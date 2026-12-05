@@ -5,8 +5,9 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
@@ -16,7 +17,7 @@ const TYPE_TIP = { act: '守护发出的动作（含演练）', fail: '没成功
 const HEALER = 'Owenheal';
 // decision-tree nodes (decide/trees/*.py): the `by` path of an action, e.g. Owenheal/C_fight/C2_danger
 const NODE = {
-  A_no_pos: '读不到位置', B_out_of_combat: '脱战', C_fight: '战斗', casting: '施法中', C0_casting: '施法中',
+  A_breath: '上浮换气', A_no_pos: '读不到位置', B_out_of_combat: '脱战', C_fight: '战斗', casting: '施法中', C0_casting: '施法中',
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C3_safe_spot: '安全站位',
   stop_follow: '停止跟随', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
@@ -250,8 +251,38 @@ function formatSpot(r, t, member) {
   return { t, type: 'event', cls: bad ? 'c-error' : 'c-incident', label: '站位', text: (r.dry_run ? '【演练】' : '') + spotText(r), key: 'spot', who: member };
 }
 
+// ---------------------------------------------------------------- under-water breath lines (decide/trees/breath.py)
+const BREATH_LEVEL = { 1: '提示', 2: '重要', 3: '警告' };
+const BREATH_HOW = { up: '原地垂直往上（高 30 码）', air: '回到最后能呼吸的点' };
+const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一步', no_progress: '3 秒没往上走' };
+const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error' };
+function breathText(r) {
+  const left = r.left_s != null ? `剩 ${r.left_s} 秒${r.max_s ? `（满 ${r.max_s} 秒）` : ''}` : '';
+  const where = r.at ? `，在 ${xyz(r.at)}` : '';
+  const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
+  const better = r.from && r.stage && r.from > r.stage ? `（从${BREATH_LEVEL[r.from] || r.from}好转，气变长了）` : '';
+  const how = (h) => BREATH_HOW[h] || h || '?';
+  switch (r.breath) {
+    case 'notice': return `【提示】在水下，无法呼吸：${left}${where}${better}`;
+    case 'important': return `【重要】气不多了：${left}${held}${where}${better}`;
+    case 'warning':
+      if (r.again) return `【警告】还在憋气，快溺水了：${left}${held}${where}；正在上浮：${how(r.how)}，已发 ${r.sends ?? '?'} 次，升了 ${r.risen_yd ?? '?'} 码`;
+      return `【警告】快溺水了：${left}${held}${where}，主动上浮`;
+    case 'surface':
+      return `上浮：${BREATH_WHY[r.why] || '再发一次'} → ${how(r.how)}，从 ${xyz(r.from)} 到 ${xyz(r.to)}（${left}）`
+        + `${r.progress_yd != null ? `；上一段只走了 ${r.progress_yd} 码` : ''}${r.error ? `；服务器：${r.error}` : ''}${r.air_age_s != null ? `；那个点是 ${r.air_age_s} 秒前待过的` : ''}`;
+    case 'ok': return `能呼吸了：憋气 ${r.no_air_s ?? '?'} 秒，最少剩 ${r.low_s ?? '?'} 秒${r.surfaced ? `，主动上浮（发了 ${r.sends ?? '?'} 次，升了 ${r.risen_yd ?? '?'} 码）` : '，没用上浮'}${where}`;
+    case 'log_error': return `呼吸日志出错（不影响决策）：${r.error || ''}`;
+    default: return `呼吸：${r.breath}`;
+  }
+}
+function formatBreath(r, t, member) {
+  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r), key: 'breath', who: member };
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
+  if (r.breath) return formatBreath(r, t, member);
   if (r.action) {
     const res = r.result;
     const failed = res && res.ok === false;

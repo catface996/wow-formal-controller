@@ -1,5 +1,6 @@
 """Owenheal (healer) decision tree: v2 of 决策树/Owenheal-治疗-决策树.md, part one. One action a round.
 
+  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                  -> nothing
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      else follow the main
@@ -39,6 +40,7 @@ Fixes of 2026-12-04 (reviews/review-trees-20261204.md, issue numbers there):
   17 drinking out of combat: heal only below OOC_DRINK_HEAL_HP
   18 cast times by the entry's own rank (a downranked Lesser Heal is shorter)"""
 from decide.tree import HOLD, Group, Rule
+from . import breath
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -594,6 +596,7 @@ def bar_s(c, e):
 
 TREE = Group(
     "Owenheal",
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),

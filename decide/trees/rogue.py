@@ -1,6 +1,7 @@
 """Owenblade (rogue) decision tree: the current (v1) behaviour of 决策树/Owenblade-盗贼-决策树.md, part two (ported
 2026-12-04 from the old teamfight/lib/rogueguard.py and its shell watch/rogue_guard.py). One action a round.
 
+  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                   -> nothing
   [B] out of combat                                 -> nothing (v1: no follow, no back-off)
   [C] in combat
@@ -49,6 +50,7 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
 import math
 
 from decide.tree import HOLD, Group, Rule
+from . import breath
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -412,6 +414,7 @@ def fight(c):
 
 TREE = Group(
     "Owenblade",
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",

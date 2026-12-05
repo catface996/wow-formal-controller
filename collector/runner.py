@@ -31,8 +31,10 @@ from . import config, mcp, record, snapshot
 LOGS = snapshot.ROOT / "logs"
 # creatures for the mobs, players for the party (their targets, who sees whom): one look, friendly units included
 LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACTIONS), "alive": True, "limit": 40}
-STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport"]
-# flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator
+STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport", "swimming", "breath"]
+# flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator;
+# swimming: in water; breath: the underwater-breath bar {remaining_sec, max_sec, state draining / recovering}, null
+# while it is not shown (decide/trees/breath.py)
 MIN_GAP_S = 0.3     # after a round slower than the period, still leave the server this much air
 SUMMARY_S = 60.0
 DEADLINE_MIN_S = 2.0    # a round waits at most max(DEADLINE_MIN_S, DEADLINE_ROUNDS x poll_s) for the replies

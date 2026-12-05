@@ -16,6 +16,8 @@ Rules:
     when nobody sees it or it targets nothing).
   - hostile_aoe: the hostile ground areas (Blizzard, a fire / poison cloud ...) a member stands in, from its own
     look's area_effects.
+  - swimming / breath (2026-12-05): from the member's own last status, like auras: in water, and the underwater-breath
+    bar (remaining_sec as read, status_age_s old; None while it breathes). decide/trees/breath.py surfaces with it.
 """
 import math
 
@@ -24,7 +26,8 @@ REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
-               "flying", "transport")
+               "flying", "transport", "swimming", "breath")
+BREATH_STATES = ("draining", "recovering")
 
 
 def _aboard(st):
@@ -32,6 +35,25 @@ def _aboard(st):
     status reply did not say."""
     tr = st.get("transport") if isinstance(st, dict) else None
     return bool(tr.get("on")) if isinstance(tr, dict) else None
+
+
+def _swimming(st):
+    """status.swimming (in water) -> True / False; None when the status reply did not say."""
+    return bool(st.get("swimming")) if isinstance(st, dict) and st.get("swimming") is not None else None
+
+
+def _breath(st):
+    """status.breath, the underwater-breath bar -> {"remaining_sec", "max_sec", "state"}; None while the bar is not
+    shown (it breathes) or the reply did not say. remaining_sec is as the status read it (status_age_s tells how old)."""
+    b = st.get("breath") if isinstance(st, dict) else None
+    if not isinstance(b, dict):
+        return None
+    left, mx, state = b.get("remaining_sec"), b.get("max_sec"), b.get("state")
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+    if not num(left):
+        return None
+    return {"remaining_sec": left, "max_sec": mx if num(mx) else None,
+            "state": state if state in BREATH_STATES else None}
 
 
 def xyz(pos):
@@ -219,7 +241,7 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
                        alive=alive, life=_life(alive, st), combat=bool(me.get("combat")),
                        attacked=bool(attackers), attackers=attackers, auras=_auras(st), hostile_aoe=hostile_aoe(lk),
                        flying=(bool(st.get("flying")) if isinstance(st, dict) and "flying" in st else None),
-                       transport=_aboard(st))
+                       transport=_aboard(st), swimming=_swimming(st), breath=_breath(st))
         else:
             failed.append(name)
         rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"])  # what the others see of it

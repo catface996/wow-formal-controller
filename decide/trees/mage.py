@@ -1,6 +1,7 @@
 """Owenfrost (mage) decision tree: v2 of 决策树/Owenfrost-法师-决策树.md, part one (ported 2026-12-04 from the old
 teamfight frost guard). One action a round.
 
+  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                  -> nothing
   [B] out of combat                                -> follow the main (within 5 yd)
   [C] in combat
@@ -48,6 +49,7 @@ Flamestrike while walking, a due refresh stops the walk first."""
 import math
 
 from decide.tree import HOLD, Group, Rule
+from . import breath
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -740,6 +742,7 @@ def casts(rule, new_sheep=False):
 
 TREE = Group(
     "Owenfrost",
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),

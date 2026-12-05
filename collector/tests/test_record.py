@@ -211,3 +211,36 @@ class PartySightings(unittest.TestCase):
         r = build({TANK: look([0, 0, 0], [m]), HEAL: look([5, 5, 5])})
         self.assertEqual(r["mobs"][0]["facing"], 1.5)
 
+
+class Water(unittest.TestCase):
+    """swimming / breath from the member's own status (2026-12-05, decide/trees/breath.py)."""
+
+    def test_status_fields_ask_for_swimming_and_breath(self):
+        from collector import runner
+        self.assertIn("swimming", runner.STATUS_FIELDS)
+        self.assertIn("breath", runner.STATUS_FIELDS)
+        self.assertIn("swimming", record.MEMBER_KEYS)
+        self.assertIn("breath", record.MEMBER_KEYS)
+
+    def test_breath_bar_and_swimming_reach_the_member(self):
+        st = {TANK: {"life": {"state": "alive"}, "swimming": True,
+                     "breath": {"remaining_sec": 42, "max_sec": 60, "state": "draining"}},
+              HEAL: {"life": {"state": "alive"}, "swimming": False, "breath": None}}
+        r = build({TANK: look([1, 2, -8]), HEAL: look([5, 5, 5])}, st, {TANK: 1.2, HEAL: 0.3})
+        t, h = r["members"][TANK], r["members"][HEAL]
+        self.assertEqual((t["swimming"], t["breath"], t["status_age_s"]),
+                         (True, {"remaining_sec": 42, "max_sec": 60, "state": "draining"}, 1.2))
+        self.assertEqual((h["swimming"], h["breath"]), (False, None))
+
+    def test_breath_parsing(self):
+        self.assertIsNone(record._breath(None))
+        self.assertIsNone(record._breath({"breath": None}))
+        self.assertIsNone(record._breath({"breath": {"max_sec": 60}}))           # no seconds left: not usable
+        self.assertIsNone(record._breath({"breath": {"remaining_sec": True}}))
+        self.assertEqual(record._breath({"breath": {"remaining_sec": 9.5, "max_sec": "x", "state": "odd"}}),
+                         {"remaining_sec": 9.5, "max_sec": None, "state": None})
+        self.assertEqual(record._breath({"breath": {"remaining_sec": 50, "max_sec": 60, "state": "recovering"}})["state"],
+                         "recovering")
+        self.assertIsNone(record._swimming({"map": 0}))
+        self.assertIsNone(record._swimming({"swimming": None}))
+        self.assertIs(record._swimming({"swimming": 1}), True)

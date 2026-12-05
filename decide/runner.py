@@ -23,7 +23,9 @@ The guard calls the game only to act, plus its spellbook; it never reads look / 
 Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (and forgetting
 after a long unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
 that cannot be read (once), new spells found in the spellbook, the stop_follow at exit, a summary a minute (passes,
-actions, failures, decide and execute time, latency from the collector's reads to the decision)."""
+actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
+lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
+breath.py: 提示 / 重要 / 警告, surfacing, breathing again)."""
 import json
 import os
 import time
@@ -244,7 +246,8 @@ class Guard:
             self.note_marks_problems(problems)
             res = decide(self.tree, ctx)
             self.publish_marks(now0)
-            spot_lines = ctx.flags.get("spot_log") or []
+            # the positioning log (decide/trees/spotlog.py) and the under-water breath log (decide/trees/breath.py)
+            spot_lines = (ctx.flags.get("spot_log") or []) + (ctx.flags.get("breath_log") or [])
         now = self.clock()
         src = info.get("source") or {}
         latency = round((now - float(src["ts"])) * 1000) if src.get("ts") else None
@@ -279,7 +282,7 @@ class Guard:
         elif not watch and res["by"] != self.held:  # which node holds, logged when it changes
             self.held = res["by"]
             self.log({"hold": res["by"], "src": src.get("seq")})
-        for line_ in spot_lines:  # the positioning log (decide/trees/spotlog.py), after the action it came with
+        for line_ in spot_lines:  # positioning and breath lines (spotlog.py, breath.py), after the action they came with
             self.log({**line_, "src": src.get("seq"), **({"dry_run": True} if self.dry_run else {})})
         if res["errors"]:
             self.error_count += 1

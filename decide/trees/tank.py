@@ -2,6 +2,7 @@
 watch/tank_guard.py, described in 决策树/Owentank-坦克-决策树.md part two), ported 2026-12-04. Part one of that file
 is a draft with open questions: not implemented. One action a round.
 
+  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                    -> nothing
   [B] out of combat                                  -> nothing (the tank never follows and never pulls)
   [C] in combat, on ONE locked mob (prepare: lock_step)
@@ -65,6 +66,7 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
 import math
 
 from decide.tree import HOLD, Group, Rule
+from . import breath
 from . import shared as S
 from .shared import dist
 
@@ -399,6 +401,7 @@ def step_out(c):
 
 TREE = Group(
     "Owentank",
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",

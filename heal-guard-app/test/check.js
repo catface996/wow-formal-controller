@@ -264,6 +264,33 @@ f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: fa
 check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
 f = g({ observe: 'transport' });
 check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
+// the under-water breath lines (decide/trees/breath.py)
+f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
+check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'
+  && f.text.startsWith('【提示】在水下，无法呼吸') && f.text.includes('剩 57.8 秒（满 60 秒）') && f.text.includes('(1, 2, -12)') && !/undefined/.test(f.text), f);
+f = g({ breath: 'important', level: '重要', stage: 2, from: 1, left_s: 29.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 28, at: [0, 0, -12] });
+check('breath important', f.cls === 'c-incident' && f.text.startsWith('【重要】') && f.text.includes('已憋气 28 秒') && !f.text.includes('好转'), f);
+f = g({ breath: 'warning', level: '警告', stage: 3, from: 2, left_s: 19.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 38, at: [0, 0, -12] });
+check('breath warning: surfaces', f.cls === 'c-error' && f.text.startsWith('【警告】快溺水了') && f.text.includes('主动上浮'), f);
+f = g({ breath: 'warning', level: '警告', stage: 3, again: true, how: 'up', sends: 2, risen_yd: 15, left_s: 14.8, max_s: 60, age_s: 0.2, no_air_s: 43, at: [0, 0, 3] });
+check('breath warning again: progress', f.text.includes('还在憋气') && f.text.includes('原地垂直往上') && f.text.includes('已发 2 次') && f.text.includes('升了 15 码'), f);
+f = g({ breath: 'surface', how: 'air', why: 'no_progress', from: [10, 0, -15], to: [30, 0, 1], left_s: 12, progress_yd: 0, air_age_s: 6 });
+check('breath surface: way changed', f.key === 'breath' && f.text.includes('3 秒没往上走') && f.text.includes('回到最后能呼吸的点') && f.text.includes('(30, 0, 1)')
+  && f.text.includes('只走了 0 码') && f.text.includes('6 秒前待过') && !/undefined/.test(f.text), f);
+f = g({ breath: 'surface', how: 'up', why: 'refused', from: [10, 0, -15], to: [10, 0, 15], left_s: 14, error: 'ERR move: not started — no route' });
+check('breath surface: refused', f.text.includes('服务器拒绝了上一步') && f.text.includes('no route'), f);
+f = g({ breath: 'ok', no_air_s: 12, low_s: 13.8, surfaced: true, sends: 1, risen_yd: 10.5, left_s: 20, at: [0, 0, 0.5] });
+check('breath ok', f.cls === 'c-event' && f.text.includes('能呼吸了') && f.text.includes('最少剩 13.8 秒') && f.text.includes('升了 10.5 码'), f);
+f = g({ breath: 'ok', no_air_s: 5, low_s: 50, surfaced: false, sends: 0, risen_yd: null, left_s: null, at: null });
+check('breath ok without surfacing', f.text.includes('没用上浮') && !/undefined|null/.test(f.text), f);
+f = g({ breath: 'notice', level: '提示', stage: 1, from: 3, left_s: 169.8, max_s: 180, age_s: 0.2, no_air_s: 2, at: [0, 0, -10], dry_run: true });
+check('breath stage going down, dry run', f.text.startsWith('【演练】【提示】') && f.text.includes('从警告好转'), f);
+f = g({ breath: 'log_error', event: 'ok', error: 'TypeError: x' });
+check('breath log error', f.cls === 'c-error' && f.text.includes('不影响决策'), f);
+f = g({ hold: 'Owenheal/A_breath' });
+check('breath hold node translated', f.text.includes('上浮换气'), f);
+f = g({ action: { do: 'move', pos: [10, 0, 15], why: 'breath 15 s left: surface (up)' }, by: 'Owenheal/A_breath', result: { ok: true, tool: 'move_to', ms: 40 } });
+check('breath move action', f.label === '上浮换气' && f.text.includes('移动到 (10, 0, 15)'), f);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });

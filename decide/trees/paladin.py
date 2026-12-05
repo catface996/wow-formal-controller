@@ -2,6 +2,7 @@
 (wow/teamfight/lib/paladinguard.py + watch/paladin_guard.py; 决策树/Owenlight-圣骑士-决策树.md part two), ported
 2026-12-04. Part one of that file (v2) is a proposal nobody has confirmed: not implemented. One action a round.
 
+  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                   -> nothing
   drop_controlled   auto-attacking a sheep / a gouged mob -> stop_attack
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
@@ -36,6 +37,7 @@ last one (the server's chase can stop, issue 15); a mob read with hp 0 or called
 (shared.drop_dead). The rescue stays as it was (user: "骑士照旧救治疗"); a mob on the mage is not rescued (the
 rescue is only for Owenheal: "怪在打法师，血量不低的时候，不需要tank或者骑士救")."""
 from decide.tree import HOLD, Group, Rule
+from . import breath
 from . import shared as S
 from .shared import dist, top
 
@@ -406,6 +408,7 @@ def a_judgement(c):
 
 TREE = Group(
     "Owenlight",
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),

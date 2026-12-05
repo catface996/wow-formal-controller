@@ -39,7 +39,7 @@
 ## 每轮读什么
 
 - `look`：每个角色每轮一次，取活着的怪和玩家（敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`（友好的不要）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
-- `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras` 五个字段。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
+- `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
 - 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
 
 ## 记录格式 `data/snapshot.json`
@@ -65,6 +65,7 @@
       ],
       "auras": [{"name": "Renew", "type": "buff", "remaining_sec": 12}],
       "status_age_s": 0.2,
+      "flying": false, "transport": false, "swimming": false, "breath": null,
       "target": {"id": "17379390969236957052", "name": "Redridge Mystic"},
       "seen_by": ["Owentank", "Owenfrost"],
       "hostile_aoe": [],
@@ -93,6 +94,7 @@
 ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他自己站在里面的敌方地面效果 [{name, spell_id, center, radius, left_ms}]。
 - `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
+- `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
 
 ## 读取（给其他模块）
