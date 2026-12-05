@@ -1,7 +1,7 @@
 {
   "character": "Owenlight",
   "class": "paladin",
-  "updated": "2026-12-04",
+  "updated": "2026-12-05",
   "note": "圣骑士技能配置。守护启动时读一次；改了要重启守护。",
   "skills": {
     "Blessing of Might": {"use": "buff", "target": "ally", "duration_s": 300},
@@ -22,6 +22,9 @@
     "zzOLDHip Shot III": {"use": "utility", "target": "enemy", "enabled": false, "note": "服务器的废弃技能"},
     "Perception": {"use": "utility", "target": "self", "enabled": false},
     "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
-    "Honorless Target": {"use": "utility", "target": "self", "enabled": false}
+    "Honorless Target": {"use": "utility", "target": "self", "enabled": false},
+    "Consecration": {"use": "aoe", "target": "self", "cast_s": 0, "radius_yd": 8, "duration_s": {"1": 8},
+                     "damage": {"1": 64, "2": 120, "3": 192, "4": 280, "5": 384},
+                     "note": "天赋，2026-12-05 学会。以自己为中心 8 码的地面持续伤害，8 秒冷却；打破附近的羊和凿击、会拉到没开打的怪、仇恨算在骑士身上。还没有规则使用它"}
   }
 }
