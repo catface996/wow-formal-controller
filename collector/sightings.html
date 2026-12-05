@@ -67,6 +67,17 @@ function spawnNo(id) {
     return hi === 0xF130 || hi === 0xF110 || hi === 0xF140 ? String(g & 0xFFFFFFn) : String(id);
   } catch { return String(id ?? ''); }
 }
+// who saw it, on one line: "Owenlight 96" for one viewer, "5 人 · 最近 Owenblade 22" for several; the full list
+// (every viewer and yards) is the cell's tooltip
+function seenText(seen) {
+  const all = Object.entries(seen || {});
+  if (!all.length) return { short: '', full: '' };
+  const full = all.map(([n, d]) => `${n}${d != null ? ' ' + d : ''}`).join('、');
+  const near = all.filter(([, d]) => d != null).sort((a, b) => a[1] - b[1])[0];
+  const who = (e) => `${e[0]}${e[1] != null ? ' ' + Math.round(e[1]) : ''}`;
+  if (all.length === 1) return { short: who(all[0]), full };
+  return { short: `${all.length} 人 · 最近 ${who(near || all[0])}`, full };
+}
 const td = (text, cls) => { const e = document.createElement('td'); if (cls) e.className = cls; e.textContent = text ?? ''; return e; };
 function stateText(v) {
   const s = v.state || {}; const parts = [];
@@ -130,11 +141,12 @@ async function loadRows() {
     const s = v.state || {};
     const lvl = `${s.level ?? ''}${RANK[s.rank] ? ' ' + RANK[s.rank] : ''}`;
     const cat = document.createElement('td'); const b = document.createElement('span'); b.className = `cat c-${v.category}`; b.textContent = v.label; cat.append(b);
-    const seen = Object.entries(v.seen_by || {}).map(([n, d]) => `${n}${d != null ? ' ' + d : ''}`).join('、');
+    const seen = seenText(v.seen_by);
+    const seenTd = td(seen.short); seenTd.title = seen.full;
     tr.append(td(`${clock(v.last_seen)}（${ago(v.age_s)}）`), td(clock(v.first_seen), 'age'), cat, td(s.name), td(spawnNo(v.id)),
       td(lvl, RANK[s.rank] ? 'elite' : ''), td(stateText(v), 'wrap ' + stateClass(v)),
       td(v.pos ? `(${v.pos.map((x) => Math.round(x)).join(', ')})` : ''), td(v.near_yd != null ? v.near_yd : ''),
-      td([v.zone, v.map != null ? `地图 ${v.map}` : ''].filter(Boolean).join(' · ')), td(seen, 'wrap'),
+      td([v.zone, v.map != null ? `地图 ${v.map}` : ''].filter(Boolean).join(' · ')), seenTd,
       td(`${v.entry ?? ''}`, 'age'));
     tr.title = `id ${v.id}`;
     return tr;
