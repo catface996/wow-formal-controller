@@ -45,7 +45,7 @@
   <span id="stat">读取中…</span>
 </header>
 <table>
-  <thead><tr><th>最后看到</th><th>首次看到</th><th>类别</th><th>名称</th><th>等级</th><th>状态</th><th>坐标</th><th id="th-near">距离</th><th>区域</th><th>看到的人（码）</th><th>编号</th></tr></thead>
+  <thead><tr><th>最后看到</th><th>首次看到</th><th>类别</th><th>名称</th><th>个体编号</th><th>等级</th><th>状态</th><th>坐标</th><th id="th-near">距离</th><th>区域</th><th>看到的人（码）</th><th>种类编号</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <div id="empty" class="empty" hidden>没有符合条件的记录</div>
@@ -58,6 +58,15 @@ const QSTAT = { available: '有任务可接（!）', unavailable: '有任务，�
 const pad = (n) => String(n).padStart(2, '0');
 const clock = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
 const ago = (s) => (s < 60 ? `${Math.round(s)} 秒前` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒前`);
+// the spawn number: the low 24 bits of a creature / object id (high 16 bits F130 / F110 / F140); two Auberdine
+// Sentinels share the name and the kind number (6086) but not this. Any other id is shown whole.
+function spawnNo(id) {
+  try {
+    const g = BigInt(String(id));
+    const hi = Number(g >> 48n);
+    return hi === 0xF130 || hi === 0xF110 || hi === 0xF140 ? String(g & 0xFFFFFFn) : String(id);
+  } catch { return String(id ?? ''); }
+}
 const td = (text, cls) => { const e = document.createElement('td'); if (cls) e.className = cls; e.textContent = text ?? ''; return e; };
 function stateText(v) {
   const s = v.state || {}; const parts = [];
@@ -122,7 +131,7 @@ async function loadRows() {
     const lvl = `${s.level ?? ''}${RANK[s.rank] ? ' ' + RANK[s.rank] : ''}`;
     const cat = document.createElement('td'); const b = document.createElement('span'); b.className = `cat c-${v.category}`; b.textContent = v.label; cat.append(b);
     const seen = Object.entries(v.seen_by || {}).map(([n, d]) => `${n}${d != null ? ' ' + d : ''}`).join('、');
-    tr.append(td(`${clock(v.last_seen)}（${ago(v.age_s)}）`), td(clock(v.first_seen), 'age'), cat, td(s.name),
+    tr.append(td(`${clock(v.last_seen)}（${ago(v.age_s)}）`), td(clock(v.first_seen), 'age'), cat, td(s.name), td(spawnNo(v.id)),
       td(lvl, RANK[s.rank] ? 'elite' : ''), td(stateText(v), 'wrap ' + stateClass(v)),
       td(v.pos ? `(${v.pos.map((x) => Math.round(x)).join(', ')})` : ''), td(v.near_yd != null ? v.near_yd : ''),
       td([v.zone, v.map != null ? `地图 ${v.map}` : ''].filter(Boolean).join(' · ')), td(seen, 'wrap'),
