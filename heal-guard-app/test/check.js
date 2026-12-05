@@ -264,6 +264,19 @@ f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: fa
 check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
 f = g({ observe: 'transport' });
 check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
+// the healer's sight follow (2026-12-05: out of sight it follows the person instead of walking to a point)
+f = g({ spot: 'follow', rule: 'C4_heal/los', target: 'Owentank', why: 'Owentank 82%: no line of sight', at: [-4856, -3917, 305], yd: 23.8, trigger: { hit_by: [], hp: 90 } });
+check('sight follow line', f.key === 'spot' && f.cls === 'c-incident' && f.text.startsWith('治疗看不到要加血的人：Owentank 82% 要加血，看不到他') && f.text.includes('跟随 Owentank（相距 23.8 码）') && !/undefined/.test(f.text), f);
+f = g({ spot: 'follow_end', rule: 'C2_danger/los', target: 'Owentank', why: 'sees him', after_s: 2, yd: 15.2, sees: true, at: [1, 2, 3], hp: 90 });
+check('sight follow end: sees him', f.cls === 'c-incident' && f.text.includes('看到他了，停下加血') && f.text.includes('跟了 2 秒') && f.text.includes('看得到他'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'timeout', after_s: 10, yd: 18, sees: false, at: [1, 2, 3], hp: 90 });
+check('sight follow end: timeout is a warning', f.cls === 'c-error' && f.text.includes('放弃'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owenfrost', why: 'switch to Owentank', after_s: 3, yd: null, sees: null, at: [1, 2, 3], hp: 80 });
+check('sight follow end: switch', f.text.includes('改去跟 Owentank') && !/undefined|null/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight', trigger: { hit_by: [], hp: 90 }, at: [0, 0, 0], candidates: null, fallback: 'the next one', follow: 'refused or timed out lately', anchor: 'Owentank' });
+check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
+f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
+check('sight follow node translated', f.text.includes('跟过去看到人'), f);
 // the under-water breath lines (decide/trees/breath.py)
 f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
 check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'

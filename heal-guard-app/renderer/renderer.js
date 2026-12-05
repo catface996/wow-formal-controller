@@ -6,7 +6,7 @@ const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
-const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点',
+const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
@@ -19,7 +19,7 @@ const HEALER = 'Owenheal';
 const NODE = {
   A_breath: '上浮换气', A_no_pos: '读不到位置', B_out_of_combat: '脱战', C_fight: '战斗', casting: '施法中', C0_casting: '施法中',
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C3_safe_spot: '安全站位',
-  stop_follow: '停止跟随', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
+  stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻',
@@ -141,7 +141,7 @@ function formatCommon(r, t) {
 
 // ---------------------------------------------------------------- safe-spot lines (decide/trees/spotlog.py)
 const SPOT_RULE = { C3_safe_spot: '治疗安全点', C2_survive: '法师保命后撤', C3_walk_off: '法师冰环后撤', C4_threat: '盗贼靠向坦克',
-  'C2_danger/los': '治疗看不到濒危的人，换位置', 'C2_danger/approach': '治疗走近濒危的人', 'C4_heal/los': '治疗看不到要加血的人，换位置',
+  'C2_danger/los': '治疗看不到濒危的人', 'C2_danger/approach': '治疗走近濒危的人', 'C4_heal/los': '治疗看不到要加血的人',
   'C4_heal/approach': '治疗走近要加血的人', C4_los: '法师看不到目标，换位置', C4_step_in: '法师走近到射程内',
   'C3_rescue/step_in': '法师走近去救治疗' };
 const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位', timeout: '12 秒没走到，算到位' };
@@ -214,17 +214,29 @@ function spotState(r) {
     a.name ? `离 ${a.name} ${a.yd ?? '?'} 码${a.sees === false ? '，看不到它' : a.sees ? '，看得到' : ''}` : '',
     mob ? `最近在打的怪 ${mob.name || who(mob.id)} ${mob.yd} 码` : ''].filter(Boolean).join('，');
 }
+const FOLLOW_END = { 'sees him': '看到他了，停下加血', close: '已经到他身边 5 码内', timeout: '跟了 10 秒还看不到，放弃，8 秒内不再跟他',
+  refused: '服务器拒绝跟随，8 秒内不再跟他', broken: '被别的动作打断（安全点、停下读条）', gone: '他死了或不在附近', 'fight over': '战斗结束' };
+function followEnd(w) {
+  const k = /^switch to (\S+)$/.exec(String(w || ''));
+  return k ? `改去跟 ${k[1]}` : FOLLOW_END[w] || w || '';
+}
 function spotText(r) {
   const rule = SPOT_RULE[r.rule] || r.rule || '';
   const a = r.anchor || {};
   const mob = r.nearest_fight_mob;
   switch (r.spot) {
+    case 'follow':
+      return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 跟随 ${r.target}（相距 ${r.yd ?? '?'} 码），在 ${xyz(r.at)}；不选点，服务器带过去`;
+    case 'follow_end':
+      return `${rule}：停止跟随 ${r.target}：${followEnd(r.why)}（跟了 ${r.after_s ?? '?'} 秒${r.yd != null ? `，相距 ${r.yd} 码` : ''}`
+        + `${r.sees === true ? '，看得到他' : r.sees === false ? '，看不到他' : ''}${r.hp != null ? `，自己血量 ${r.hp}%` : ''}），在 ${xyz(r.at)}`;
     case 'pick':
       return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 从 ${xyz(r.from)} 去 ${xyz(r.to)}，走 ${r.walk_yd} 码；`
         + `${spotSource(r)}${a.name ? `；这个点离 ${a.name} ${a.yd_from_spot ?? '?'} 码` : ''}${r.target ? `，离目标 ${r.target.name || who(r.target.id)} ${r.target.yd_from_spot} 码` : ''}`
         + `${mob ? `，离最近在打的怪 ${mob.name || who(mob.id)} ${mob.yd} 码` : ''}`
         + `${r.candidates ? '；' + spotCands(r.candidates) : ''}${r.replaces ? `；换掉 ${r.replaces.after_s} 秒前选的 ${xyz(r.replaces.to)}（${r.replaces.arrived ? '已到位' : '没到位'}）` : ''}`;
     case 'none':
+      if (r.follow) return `${rule}：${spotWhy(r.why)}，刚跟随失败或超时，暂不再跟（${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
       return `${rule}：没有合格的真实点位（${spotWhy(r.why)}；${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；${spotCands(r.candidates)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
     case 'arrived':
       return `${rule}：${SPOT_HOW[r.how] || r.how}，用时 ${r.after_s} 秒，离点 ${r.gap_yd} 码；${spotState(r)}`;
@@ -247,7 +259,8 @@ function spotText(r) {
   }
 }
 function formatSpot(r, t, member) {
-  const bad = r.spot === 'none' || r.spot === 'void' || r.spot === 'away' || r.spot === 'log_error' || (r.spot === 'check' && (r.hit_by || []).length > 0);
+  const bad = r.spot === 'none' || r.spot === 'void' || r.spot === 'away' || r.spot === 'log_error' || (r.spot === 'check' && (r.hit_by || []).length > 0)
+    || (r.spot === 'follow_end' && ['timeout', 'refused'].includes(r.why));
   return { t, type: 'event', cls: bad ? 'c-error' : 'c-incident', label: '站位', text: (r.dry_run ? '【演练】' : '') + spotText(r), key: 'spot', who: member };
 }
 

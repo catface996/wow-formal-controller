@@ -6,6 +6,8 @@
                      else follow the main
   [C] in combat
       C0 casting (a cast bar is running)           -> nothing (moving would break it)
+      C1 following someone out of sight (C2 / C4 start that follow after two sight failures on him, user
+         2026-12-05 "看不到人，就跟随") -> stop_follow once its own look shows him, within 5 yd, after 10 s
       C2 someone in danger                          -> emergency heal (main -> self -> others); while the server
                                                        follow is still on, a cast-bar heal becomes stop_follow first;
                                                        while walking (not to the safe spot): an instant, else stop
@@ -44,8 +46,7 @@ from . import breath
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
-from .shared import (dist, rank_no, same_map, mana, go, top, b_follow, los_fails,
-                     stop_follow as c_stop_follow)
+from .shared import (dist, rank_no, same_map, mana, go, top, b_follow, los_fails)
 
 # ---------- numbers (md part one, section 2) ----------
 DANGER_HP, DANGER_AHEAD_S = 20, 3
@@ -55,7 +56,12 @@ RENEW_EVERY_S = 15.0
 SHIELD_EVERY_S = 15.0        # Weakened Soul
 CAST_RANGE_YD, APPROACH_OVER_YD, APPROACH_TO_YD, APPROACH_MOB_GAP_YD = 40.0, 36.0, 28.0, 12.0
 LOS_FAILS, LOS_WINDOW_S, LOS_STAND_YD = 2, 8.0, 3.0
-LOS_SEER_YD = 36.0           # out of sight: walk where a member who sees him stands, at most this far from him
+# out of sight (user 2026-12-05 "看不到人，就跟随，不就过去了吗"; live 05:33:10-05:34:21 the walk to real points bounced 30
+# times between two of the tank's trail points 6 yd apart, neither with sight: 0 of 15 casts landed, tank 89% -> 23%):
+# follow him (the server follow on his unit id) until Owenheal's own look shows him (after LOS_FOLLOW_SEEN_S of
+# following when its look showed him at the start already), or within LOS_FOLLOW_CLOSE_YD, or for LOS_FOLLOW_MAX_S; a
+# refused or timed-out follow on him is not tried again for LOS_FOLLOW_RETRY_S
+LOS_FOLLOW_CLOSE_YD, LOS_FOLLOW_MAX_S, LOS_FOLLOW_RETRY_S, LOS_FOLLOW_SEEN_S = LOS_STAND_YD + 2, 10.0, 8.0, 2.0
 SAFE_ANCHOR_YD, SAFE_FIGHT_MOB_YD, SAFE_IDLE_MOB_YD = 30.0, 12.0, 15.0
 SAFE_VOID_YD, AOE_MARGIN_YD = 4.0, 2.0   # a spot without sight to the main voids its neighbours too
 SAFE_REPICK_S = 6.0
@@ -241,35 +247,48 @@ def approach_spot(c, p, anchored=False):
     return best["pos"] if best else None
 
 
-def los_spot(c, p):
-    """Out of his sight, real points only (realspots), at most LOS_SEER_YD from him, at least SAFE_VOID_YD from here
-    (here it is blocked), clear of mobs, not on another floor. In this order: where a member whose look shows him
-    stands now; the points of his own trail, newest first (he walked from there to where he is, so it most likely
-    sees him; review-real-points item 1: a tank in melee is never clear of mobs himself); any other real point near
-    him (the others' trails, its own). Then the shortest walk. None: no walk. flags["walk_cands"]: the counts."""
-    seers = set((c.collected.get(p["name"]) or {}).get("seen_by") or [])
-    seers.discard(c.name)
-    spots, here = S.mob_spots(c), c.my["pos"]
+def sees(c, p):
+    """Owenheal's own look shows him (the collector's seen_by; look is line-of-sight filtered like a client)."""
+    return c.name in ((c.collected.get(p["name"]) or {}).get("seen_by") or [])
 
-    def test(pt):
-        pos = pt["pos"]
-        if dist(pos, p["pos"]) > LOS_SEER_YD:
-            return "far_from_target"
-        if dist(pos, here) < SAFE_VOID_YD:
-            return "here"
-        if RS.other_level(pos, here, p["pos"]):
-            return "other_level"
-        return S.spot_ok(c, pos, spots=spots, fight_yd=APPROACH_MOB_GAP_YD, idle_yd=SAFE_IDLE_MOB_YD)
 
-    def rank(pt):
-        if pt["source"] == "member":
-            return 0 if pt["member"] in seers else 2
-        if pt["source"] == "trail" and pt["member"] == p["name"]:
-            return 1 + pt["n"] / 1000.0  # his own trail, newest first
-        return 2
+def los_following(c):
+    """memory["los_follow"] (the sight follow) while the server follow is on that person, else None."""
+    lf, f = c.memory.get("los_follow"), c.memory.get("follow")
+    return lf if lf and f and f.get("id") == lf["id"] else None
 
-    best, c.flags["walk_cands"] = RS.choose(c, RS.gather(c, RS.ANY), test, rank)
-    return best["pos"] if best else None
+
+def sight_follow(c, rule, p, why):
+    """p is out of sight (LOS_FAILS sight failures): follow him; the server walks Owenheal toward where he really is,
+    no walk point (user 2026-12-05 "看不到人，就跟随"). Already following him: HOLD (no cast bar now, it would break;
+    C1 ends the follow once Owenheal sees him). None: not again yet (a follow on him was refused or timed out less
+    than LOS_FOLLOW_RETRY_S ago)."""
+    lf = los_following(c)
+    if lf and lf["id"] == p["id"]:
+        return HOLD
+    if c.now - (c.memory.get("los_follow_fail") or {}).get(p["id"], -1e9) < LOS_FOLLOW_RETRY_S:
+        return None
+    if c.memory.get("los_follow"):
+        end_sight_follow(c, f"switch to {p['name']}")
+    c.memory["los_follow"] = {"id": p["id"], "name": p["name"], "t": c.now, "rule": rule, "seen0": sees(c, p)}
+    spotlog.follow(c, rule, p["name"], f"{why}: no line of sight", p["dist"])
+    return {"do": "follow", "target": p["id"], "why": f"{why}: no line of sight, follow him"}
+
+
+def end_sight_follow(c, why, p=None):
+    """The sight follow is over (one positioning line). Seen / close: his sight failures were from where it stood
+    before, so they no longer count; refused / timed out: no new follow on him for LOS_FOLLOW_RETRY_S."""
+    m = c.memory
+    lf = m.pop("los_follow", None)
+    if not lf:
+        return None
+    if why in ("sees him", "close"):
+        (m.get("los") or {}).pop(lf["id"], None)
+    if why in ("refused", "timeout"):
+        m.setdefault("los_follow_fail", {})[lf["id"]] = c.now
+    spotlog.follow_end(c, lf["rule"], lf["name"], why, c.now - lf["t"], p["dist"] if p else None,
+                       sees(c, p) if p else None)
+    return lf
 
 
 # ---------- prepare: bookkeeping before the rules, every pass ----------
@@ -290,6 +309,18 @@ def prepare(c):
     if s and not s["arrived"] and (dist(c.my["pos"], s["to"]) <= ARRIVE_YD or now - s["picked"] > WALK_MAX_S
                                    or S.stuck_on(c, s["to"])):
         s["arrived"], s["arrived_t"] = True, now  # 12 s and not there, or stuck: counts as there
+    lf = m.get("los_follow")
+    if lf:
+        if ended:
+            end_sight_follow(c, "fight over")
+        elif not los_following(c):  # refused, or broken by a move / stop_follow of another rule
+            la, lr = (last or {}).get("action") or {}, (last or {}).get("result") or {}
+            refused = la.get("do") == "follow" and str(la.get("target")) == str(lf["id"]) and lr.get("ok") is False
+            if refused:
+                m.pop("follow_refused", None)  # b_follow's out-of-combat refusal timer is not about this follow
+            end_sight_follow(c, "refused" if refused else "broken")
+        else:
+            c.flags["walking"] = True  # the server follow moves it: no cast bar (C2 / C4 cast instants or stop)
     # mobs on the main: since when (Shadow Word: Pain waits SWP_ON_MAIN_S)
     main = c.main["name"] if c.main else None
     on_main = m.setdefault("on_main", {})
@@ -363,14 +394,12 @@ def c2_danger(c):
     bars = [s for s in (top(c, "Heal"), top(c, "Lesser Heal")) if s]
     if p["role"] != "self":
         if los_fails(c, p["id"]) >= LOS_FAILS and p["dist"] > LOS_STAND_YD + 2:
-            spot = los_spot(c, p)
-            if spot:
-                spotlog.pick(c, "C2_danger/los", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
-                             why=f"{why}: no line of sight", cands=c.flags["walk_cands"])
-                return go(c, spot, f"{why}: no line of sight") or HOLD
-            spotlog.none(c, "C2_danger/los", c.flags.get("walk_cands"), "the rules below", why=f"{why}: no line of sight",
-                         anchor=p["name"])
-            return None  # no clear spot to see him from: no casts into the wall, the rules below go on (fix review 2)
+            act = sight_follow(c, "C2_danger/los", p, why)
+            if act is not None:
+                return act
+            spotlog.none(c, "C2_danger/los", None, "the rules below", why=f"{why}: no line of sight",
+                         anchor=p["name"], follow="refused or timed out lately")
+            return None  # no follow now: no casts into the wall, the rules below go on (fix review 2)
         if p["dist"] > APPROACH_OVER_YD:
             spot = approach_spot(c, p)
             if spot:
@@ -511,15 +540,13 @@ def c4_heal(c):
         renew = top(c, RENEW) if not renewed(c, p["id"]) else None
         if p["role"] != "self" and not mode:  # mode: C3 owns the walking this round
             if los_fails(c, p["id"]) >= LOS_FAILS and p["dist"] > LOS_STAND_YD + 2:
-                spot = None if stay else los_spot(c, p)
-                if spot:
-                    spotlog.pick(c, "C4_heal/los", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
-                                 why=f"{why}: no line of sight", cands=c.flags["walk_cands"])
-                    return go(c, spot, f"{why}: no line of sight") or HOLD
+                act = None if stay else sight_follow(c, "C4_heal/los", p, why)
+                if act is not None:
+                    return act
                 if not stay:
-                    spotlog.none(c, "C4_heal/los", c.flags.get("walk_cands"), "the next one",
-                                 why=f"{why}: no line of sight", anchor=p["name"])
-                continue  # blocked from here and no walk to him: the next one
+                    spotlog.none(c, "C4_heal/los", None, "the next one", why=f"{why}: no line of sight",
+                                 anchor=p["name"], follow="refused or timed out lately")
+                continue  # blocked from here and no follow to him now: the next one
             if p["dist"] > APPROACH_OVER_YD:
                 spot = None if stay else approach_spot(c, p, anchored=True)
                 if spot:
@@ -590,6 +617,34 @@ def fight(c):
     return c.flags.get("fight")
 
 
+def c1_sight_follow(c):
+    """While following someone out of sight (sight_follow): stop_follow once Owenheal's own look shows him in cast
+    range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_FOLLOW_MAX_S, or when he is gone (dead,
+    away). Else None: the rules below go on (they hold, or cast instants, while it follows)."""
+    lf = los_following(c)
+    if not lf:
+        return None
+    p = next((x for x in people(c) if x["id"] == lf["id"]), None)
+    if p is None:
+        why = "gone"
+    elif sees(c, p) and p["dist"] <= CAST_RANGE_YD and (not lf["seen0"] or c.now - lf["t"] >= LOS_FOLLOW_SEEN_S):
+        why = "sees him"
+    elif p["dist"] <= LOS_FOLLOW_CLOSE_YD:
+        why = "close"
+    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:
+        why = "timeout"
+    else:
+        return None
+    end_sight_follow(c, why, p)
+    return {"do": "stop_follow", "why": f"followed {lf['name']} out of sight: {why}"}
+
+
+def c_stop_follow(c):
+    """In a fight: leave the server follow (it drags the healer into melee, breaks cast bars), except the sight
+    follow, which C1 ends."""
+    return None if los_following(c) else S.stop_follow(c)
+
+
 def bar_s(c, e):
     return cast_time(e, c)
 
@@ -605,6 +660,7 @@ TREE = Group(
           when=lambda c: not fight(c)),
     Group("C_fight",
           Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          Rule("C1_sight_follow", lambda c: True, c1_sight_follow),
           Rule("C2_danger", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),
           Rule("C3_safe_spot", lambda c: True, S.no_cast_in_gcd(c3_safe, hold=False)),
           Rule("stop_follow", lambda c: True, c_stop_follow),  # a move above ends a follow anyway; casts need it off

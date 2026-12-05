@@ -50,7 +50,7 @@ def episodes(lines):
             eps.append({"pick": r, "after": []})
         elif r["spot"] == "none":
             loose.append(r)
-        elif r["spot"] in ("resume", "log_error") or not eps:
+        elif r["spot"] in ("resume", "log_error", "follow", "follow_end") or not eps:
             loose.append(r)
         else:
             # to the latest pick of the same rule (rules interleave: a void / arrived of the safe spot after a
@@ -89,6 +89,11 @@ def show_member(member, lines, verbose):
         for r in loose:
             if r["spot"] == "resume":
                 print(f"{r['t'][11:19]} {r['rule']:<13} resume -> {r['to']} ({r.get('gap_yd')} yd)")
+            elif r["spot"] == "follow":
+                print(f"{r['t'][11:19]} {r['rule']:<13} FOLLOW {r.get('target')} ({r.get('why')}) {r.get('yd')} yd from {r.get('at')}")
+            elif r["spot"] == "follow_end":
+                print(f"{r['t'][11:19]} {r['rule']:<13} follow end: {r.get('why')} after {r.get('after_s')} s,"
+                      f" {r.get('yd')} yd, sees {r.get('sees')}")
             elif r["spot"] == "log_error":
                 print(f"{r['t'][11:19]} LOG ERROR in {r.get('where')}: {r.get('error')}")
             elif r["spot"] == "none":

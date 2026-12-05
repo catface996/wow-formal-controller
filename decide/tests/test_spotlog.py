@@ -125,9 +125,9 @@ class Healer(unittest.TestCase):
 
 
 class WalkInAndSight(unittest.TestCase):
-    """Live 2026-12-04 17:43:49-17:43:58: Renew on the tank failed twice for sight, C4 walked to a spot beside the
-    tank that was off the navmesh, and the server walked Owenheal 37 yd past the tank toward the nearest reachable
-    point. Such walks are logged too, and walking away from the spot gets an "away" line."""
+    """Live 2026-12-04 17:43:49-17:43:58: a walk-in spot was off the navmesh and the server walked Owenheal 37 yd past
+    the tank: walking away from a spot gets an "away" line. Out of sight the healer follows him since 2026-12-05
+    (follow / follow_end lines)."""
 
     def sight_sim(self):
         s = H.Sim()
@@ -139,19 +139,28 @@ class WalkInAndSight(unittest.TestCase):
         s.round()                                         # every spell fails for sight
         return s
 
-    def test_a_line_of_sight_walk_is_logged(self):
+    def test_a_sight_follow_is_logged(self):
         s = self.sight_sim()
         d = s.round()
-        self.assertEqual(H.act(d)["do"], "move")
-        (p,) = spots(s, "pick")
-        self.assertTrue(p["rule"].endswith("/los"), p["rule"])
-        self.assertEqual(p["anchor"]["name"], "Owenfrost")
-        self.assertIn(p["source"], ("trail", "member"))
-        self.assertEqual(p["candidates"]["picked"]["member"], "Owenfrost", "a point of his own trail / where he stands")
+        self.assertEqual(H.act(d)["do"], "follow")
+        (f,) = spots(s, "follow")
+        self.assertEqual((f["rule"], f["target"], f["yd"]), ("C4_heal/los", "Owenfrost", 20.0))
+        self.assertIn("no line of sight", f["why"])
+        self.assertEqual(spots(s, "pick"), [])
+        s.set("Owenfrost", hp=50, max_hp=372, pos=(20, 0, 0))
+        s.party["Owenfrost"]["seen_by"] = ["Owenheal"]
+        s.round()
+        (e,) = spots(s, "follow_end")
+        self.assertEqual((e["why"], e["target"], e["sees"]), ("sees him", "Owenfrost", True))
 
     def test_walking_away_from_the_spot_is_logged_once(self):
-        s = self.sight_sim()
+        s = H.Sim()
+        s.mobs = [H.mob("m1", (5, 0, 0), attacking="Owentank")]
+        s.set("Owentank", combat=True, pos=(5, 0, 0), max_hp=654)
+        s.set("Owenblade", hp=60, pos=(38, 0, 0))
+        s.walked("Owenblade", [(x, 0, 0) for x in range(0, 39, 5)])
         d = s.round()
+        self.assertEqual(H.act(d)["do"], "move")           # out of range: to a real point near him
         to = H.act(d)["pos"]
         x = s.party["Owenheal"]["pos"][0]
         for i in range(1, 5):                             # the server walks it the other way, 6 yd a round

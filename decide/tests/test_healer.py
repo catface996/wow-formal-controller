@@ -396,7 +396,10 @@ class RegularHeal(unittest.TestCase):
         self.assertNotEqual(act(d).get("do"), "move")
         self.assertEqual((act(d)["spell"], act(d)["target"]), (RENEW, "2139"))
 
-    def test_two_sight_failures_walk_beside_him(self):
+    def test_two_sight_failures_follow_him_until_it_sees_him(self):
+        """Out of sight: follow him (user 2026-12-05 "看不到人，就跟随，不就过去了吗"), no walk point; hold while
+        following (no cast bar, the in-fight stop_follow leaves this follow alone); its look shows him: stop_follow,
+        then the heal (his old sight failures no longer count)."""
         s = Sim()
         self.fight(s)
         s.set("Owenfrost", hp=50, max_hp=372, pos=(20, 0, 0))
@@ -404,41 +407,89 @@ class RegularHeal(unittest.TestCase):
             s.game.fail[("cast", spell)] = "ERR no line of sight to target"
         s.round()                                     # every spell of the fallback list fails for sight
         d = s.round()
-        self.assertEqual(act(d)["do"], "move")
-        self.assertAlmostEqual(act(d)["pos"][0], 20.0)  # to where he stands (nobody else's look shows him)
+        self.assertEqual((act(d)["do"], act(d)["target"], d["by"]), ("follow", "2138", "Owenheal/C_fight/C4_heal"))
+        d = s.round()
+        self.assertEqual((d["action"], d["by"]), (None, "Owenheal/C_fight/C4_heal"), "following him: hold")
+        s.game.fail.clear()
+        s.set("Owenfrost", hp=50, max_hp=372, pos=(20, 0, 0))
+        s.party["Owenfrost"]["seen_by"] = ["Owenheal"]  # its look shows him now
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("stop_follow", "Owenheal/C_fight/C1_sight_follow"))
+        s.party["Owenfrost"]["seen_by"] = ["Owenheal"]
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("cast", "2138"))
 
-    def test_out_of_sight_of_the_tank_in_melee_walks_back_along_his_trail(self):
-        """review-real-points item 1: the tank is in melee (so is everybody who sees him): his own trail, newest point
-        clear of the mobs, is where to see him from."""
+    def test_out_of_sight_of_the_tank_in_melee_follows_him(self):
+        """review-real-points item 1 case (the tank in melee, out of sight): an emergency follow, no walk to his trail;
+        within LOS_FOLLOW_CLOSE_YD it stops following even if it still does not see him."""
         s = Sim()
         s.mobs = [mob("m1", (6, 0, 0), attacking="Owentank")]
         s.set("Owentank", combat=True, pos=(5, 0, 0), hp=15)
         s.set("Owenheal", pos=(-20, 0, 0))
-        s.set("Owenlight", pos=(5, 2, 0))
-        s.set("Owenblade", pos=(7, 1, 0))
-        s.set("Owenfrost", pos=(-22, 2, 0))
-        s.walked("Owentank", [(x, 0, 0) for x in range(-20, 6, 5)])   # he walked in from where the healer stands
+        s.walked("Owentank", [(x, 0, 0) for x in range(-20, 6, 5)])
         for spell in (HEAL, LH3, RENEW, LH2, LH1, PWS):
             s.game.fail[("cast", spell)] = "ERR no line of sight to target"
-        s.party["Owentank"]["seen_by"] = ["Owenlight", "Owenblade"]
         s.round()                                         # every spell fails for sight
-        s.party["Owentank"]["seen_by"] = ["Owenlight", "Owenblade"]
         d = s.round()
-        self.assertEqual((act(d).get("do"), d["by"]), ("move", "Owenheal/C_fight/C2_danger"))
-        self.assertEqual(act(d)["pos"], [-10.0, 0.0, 0.0], "his newest trail point 12+ yd from m1")
+        self.assertEqual((act(d).get("do"), act(d).get("target"), d["by"]), ("follow", "2136", "Owenheal/C_fight/C2_danger"))
+        s.set("Owenheal", pos=(1, 0, 0))                  # the follow brought it next to him
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("stop_follow", "Owenheal/C_fight/C1_sight_follow"))
+        self.assertIn("close", act(d)["why"])
 
-    def test_out_of_sight_walks_to_a_member_who_sees_him(self):
+    def test_no_bouncing_between_two_trail_points(self):
+        """Live 2026-12-05 05:33:10-05:34:21 (Mo'grosh): two of the tank's trail points 6 yd apart, neither with
+        sight; the old walk went back and forth 30 times while the tank fell from 89 % to 23 %. Now: one follow, no
+        move, and after LOS_FOLLOW_MAX_S without sight it gives up and does not follow him again for a while."""
+        s = Sim()
+        s.mobs = [mob("m1", (-4872, -3950, 300), attacking="Owentank")]
+        s.set("Owentank", combat=True, pos=(-4870, -3940, 300), hp=70, max_hp=654)
+        s.set("Owenheal", pos=(-4856, -3917, 305))
+        s.walked("Owentank", [(-4856, -3917, 305.5), (-4862, -3916, 304), (-4866, -3925, 302), (-4870, -3940, 300)])
+        for spell in (HEAL, LH3, RENEW, LH2, LH1, PWS):
+            s.game.fail[("cast", spell)] = "ERR no line of sight to target"
+        res = [s.round() for _ in range(12)]
+        dos = [act(d).get("do") for d in res]
+        self.assertNotIn("move", dos)
+        self.assertEqual(dos.count("follow"), 1, dos)
+        i = dos.index("stop_follow")
+        self.assertIn("timeout", act(res[i])["why"])
+        self.assertNotIn("follow", dos[i + 1:], "not again within LOS_FOLLOW_RETRY_S")
+
+    def test_a_refused_follow_is_not_sent_again_at_once(self):
         s = Sim()
         self.fight(s)
         s.set("Owenfrost", hp=50, max_hp=372, pos=(20, 0, 0))
-        s.set("Owenlight", pos=(0, 12, 0))
-        s.party["Owenfrost"]["seen_by"] = ["Owenlight"]   # Owenlight's look shows him, Owenheal's does not
         for spell in (HEAL, LH3, RENEW, LH2, LH1):
             s.game.fail[("cast", spell)] = "ERR no line of sight to target"
+        s.game.fail["follow"] = "ERR no such target"
         s.round()
-        s.party["Owenfrost"]["seen_by"] = ["Owenlight"]
         d = s.round()
-        self.assertEqual((act(d)["do"], act(d)["pos"]), ("move", [0.0, 12.0, 0.0]), "where Owenlight stands")
+        self.assertEqual((act(d)["do"], d["result"]["ok"]), ("follow", False))
+        dos = [act(s.round()).get("do") for _ in range(4)]
+        self.assertNotIn("follow", dos)
+        self.assertNotIn("follow_refused", s.guard.memory, "b_follow's own refusal timer is untouched")
+
+    def test_attacked_while_following_the_safe_spot_wins(self):
+        s = Sim()
+        s.walk_in()                                       # its own trail x = 0 .. 55
+        s.mobs = [mob("m1", (60, 0, 0), attacking="Owentank")]
+        s.set("Owentank", combat=True, pos=(60, 0, 0), max_hp=654)
+        s.set("Owenfrost", hp=50, max_hp=372, pos=(75, 0, 0))
+        for spell in (HEAL, LH3, RENEW, LH2, LH1):
+            s.game.fail[("cast", spell)] = "ERR no line of sight to target"
+        dos = []
+        for _ in range(6):                                # stop the walk-in follow, sight failures, then follow
+            dos.append(act(s.round()).get("do"))
+            if dos[-1] == "follow":
+                break
+        self.assertEqual(dos[-1], "follow", dos)
+        s.set("Owenheal", attackers=["m2"])
+        s.mobs = s.mobs + [mob("m2", (56, 1, 0), attacking="Owenheal")]
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("move", "Owenheal/C_fight/C3_safe_spot"))
+        s.round()
+        self.assertNotIn("los_follow", s.guard.memory, "the move ended the follow")
 
     def test_casting_holds_the_next_rounds(self):
         s = Sim()
