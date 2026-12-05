@@ -23,6 +23,9 @@ teamfight frost guard). One action a round.
                of 4+ around the main: only one outside it
          群攻  Flamestrike on the centre of the pack around the main (2+ mobs, 2+ of them on the main 3 s, no sheep /
                gouged / idle mob within 11 yd, hp >= 70 %, mana >= 35 %, 8 s apart)
+      C4 逃跑 a fleeing mob (shared.fleeing: <= 30 % hp, no target, running from the party; user 2026-12-05 "对于有其他
+         怪的情况，只能让远程攻击"): Fire Blast > Frostbolt > Fireball from where it stands, never a walk toward it;
+         one no melee chases (a mob ahead of it) first
       C4 高输出 on the main's target (tank: once it held it 2 s), best damage per second first; blocked sight twice:
          walk to a spot that sees it; all out of range: step in to 28 yd (a clear spot only)
       C6 otherwise                                  -> nothing
@@ -445,6 +448,7 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.drop_dead(c)
+    S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     _f, started, ended = S.fight_clock(c)
     if started or ended:
         for k in ("walk_off", "save", "save_void"):  # issue 20: nothing of the last fight carries over
@@ -713,6 +717,37 @@ def c4_nuke(c):
     return hit(c, x, "nuke")
 
 
+FLEE_NUKES = (BLAST, "Frostbolt", "Fireball")   # instant first: the mob runs out of range during a cast bar
+
+
+def c4_flee(c):
+    """A fleeing mob (shared.fleeing; user 2026-12-05 "对于有其他怪的情况，只能让远程攻击"): shot from where the mage
+    stands, never a walk toward it: Fire Blast > Frostbolt (it slows) > Fireball, the ones ready and in range (no cast
+    bar while walking or into a sheep's refresh window). One that no melee chases (a mob ahead) first, then the
+    nearest; a sheep / gouged one or one it lately could not see is left out. None: the rules below."""
+    fl = S.fleeing(c)
+    if not fl:
+        return None
+    here, sleep = c.my["pos"], asleep(c)
+    for f in sorted(fl.values(), key=lambda f: (f["chase"], dist(here, f["mob"]["pos"]), f["mob"]["id"])):
+        x = f["mob"]
+        if x["id"] in sleep or S.los_fails(c, x["id"], LOS_WINDOW_S):
+            continue
+        d, opts = dist(here, x["pos"]), []
+        for n in FLEE_NUKES:
+            s = top(c, n)
+            if not s or d > float(s.get("range") or 30):
+                continue
+            cs = cast_time(c, s)
+            if cs > 0 and (c.flags.get("walking") or bar_blocked(c, cs)):
+                continue
+            opts.append(s)
+        if opts:
+            return cast(opts[0], x["id"], opts[1:], why=f"fleeing {x['name']} ({x.get('hp_pct')} %, {d:.0f} yd)"
+                                                         + ("" if f["chase"] else ": a mob ahead, ranged only"))
+    return None
+
+
 def rescue_target(c):
     """The mob on Owenheal the mage takes (user 2026-12-04): not the tank's lock (focus mark: the tank taunts it back),
     not a sheep / gouged one (stunned ones are hit); the lowest hp first. None while Owenheal is not alive."""
@@ -762,6 +797,7 @@ TREE = Group(
                 Rule("flamestrike", lambda c: True, casts(c3_flamestrike)),
                 when=group_mode),
           Rule("stop_follow", lambda c: True, S.stop_follow),  # before the nukes: a follow drags it and breaks bars
+          Rule("C4_flee", lambda c: True, casts(c4_flee)),
           Rule("C4_line_of_sight", lambda c: True, c4_los),
           Rule("C4_nuke", lambda c: True, casts(c4_nuke)),
           Rule("C6_nothing", lambda c: True, lambda c: HOLD),

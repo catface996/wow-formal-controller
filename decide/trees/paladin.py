@@ -5,6 +5,9 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   [A] no position                                   -> nothing
   drop_controlled   auto-attacking a sheep / a gouged mob -> stop_attack
+  stop_chase        its attack order is on a fleeing mob with a hostile mob that has not started within 20 yd of its
+                    path ahead, out of melee -> stop_attack (shared.b_stop_chase, the same for all melee; user
+                    2026-12-05 "追的前提是前方没有更多的怪"); nothing ahead: chased as before
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
                     save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
@@ -169,6 +172,7 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.drop_dead(c)
+    S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     check_stuns(c)
     verify_buffs(c)
     for k in ("buff_wait", "buff_skip"):
@@ -412,6 +416,7 @@ TREE = Group(
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
+    Rule("stop_chase", lambda c: True, S.b_stop_chase),
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
           Rule("hammer_of_justice", lambda c: not gcd(c), r_stun),

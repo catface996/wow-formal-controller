@@ -262,6 +262,137 @@ def self_buff_check(c, spell):
     return "missed", p
 
 
+# ---------- fleeing mobs (user 2026-12-05) ----------
+# User: "当怪物残血，会逃跑，此时近战要不要跟上去，如果跟上去，可能就拉到其他怪的仇恨，要有算法判断。对于有其他怪的情况，
+# 只能让远程攻击", then "所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪；治疗不攻击逃跑的怪；没别的就照常追".
+# A mob flees when, at FLEE_HP % or less and having fought the party within FLEE_FOUGHT_S, it has no target and got
+# FLEE_AWAY_YD farther from the party within FLEE_TRACK_S (seen live: Defias Watchman 7 %, Defias Evoker 5 %, Goblin
+# Craftsman 3 %, all with no target). Its path ahead is the segment from where it is to where it will be FLEE_AHEAD_S
+# later at its own speed; a hostile mob that has not started within FLEE_DANGER_YD of that path is "a mob ahead":
+# then no melee chases it (b_stop_chase: the server's attack order would walk them after it), the mage shoots it.
+# Only the mobs the five looks show count (one behind a corner does not). Log lines {"flee": start / chase / no_chase /
+# end} go to flags["flee_log"] (written by the runner after the action).
+FLEE_HP = 30
+FLEE_FOUGHT_S = 10.0
+FLEE_AWAY_YD = 1.5
+FLEE_TRACK_S = 2.5
+FLEE_AHEAD_S = 3.0
+FLEE_DANGER_YD = 20.0
+MELEE_REACH_YD = 5.0
+
+
+def _party_gap(c, pos):
+    """Yards from pos to the nearest member alive here (members' positions now)."""
+    return min((dist(pos, i["pos"]) for i in c.members.values()
+                if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")), default=math.inf)
+
+
+def _flee_log(c, kind, mid, f=None, **extra):
+    line = {"flee": kind, "mob": mid}
+    if f:
+        x = f["mob"]
+        line.update(name=x.get("name"), hp=x.get("hp_pct"), yd=round(dist(c.my["pos"], x["pos"]), 1),
+                    speed=f["speed"], chase=f["chase"], ahead=[round(v, 1) for v in f["ahead"]],
+                    danger=[{"name": n, "id": i, "yd": d} for n, i, d in f["danger"][:3]])
+    line.update(extra)
+    c.flags.setdefault("flee_log", []).append(line)
+
+
+def fleeing(c):
+    """{mob id: {"mob", "speed" (yd/s), "ahead" (where it will be in FLEE_AHEAD_S), "danger" [(name, id, yd from its
+    path)], "chase" (no mob ahead)}} of the mobs fleeing now; once a pass (flags), keeping memory["flee"] = {"track":
+    {id: [(t, pos)]}, "fought": {id: t}, "on": {id: chase}} and logging start / chase / no_chase / end."""
+    if "fleeing" in c.flags:
+        return c.flags["fleeing"]
+    c.flags["fleeing"] = out = {}
+    if not c.my.get("pos"):
+        return out
+    st, now = c.memory.setdefault("flee", {}), c.now
+    track, fought, on = (st.setdefault(k, {}) for k in ("track", "fought", "on"))
+    party = {i.get("id") for i in c.members.values() if isinstance(i, dict) and i.get("id")}
+    here = {x["id"]: x for x in c.mobs if x.get("pos")}
+    for k in [k for k in track if k not in here]:
+        del track[k]
+    for k in [k for k, t in fought.items() if now - t > FLEE_FOUGHT_S]:
+        del fought[k]
+    ctl = controlled(c)
+    for mid, x in here.items():
+        tgt = str((x.get("target") or {}).get("id") or "")
+        if tgt and tgt in party:
+            fought[mid] = now
+        pts = [(t, p) for t, p in track.get(mid, []) if now - t <= FLEE_TRACK_S] + [(now, list(x["pos"]))]
+        track[mid] = pts
+        hp = x.get("hp_pct")
+        if tgt or mid not in fought or mid in ctl or not isinstance(hp, (int, float)) or hp > FLEE_HP:
+            continue
+        t0, p0 = pts[0]
+        away = _party_gap(c, x["pos"]) - _party_gap(c, p0)
+        if mid not in on and (now - t0 < 0.5 or away < FLEE_AWAY_YD):
+            continue
+        older = [(t, p) for t, p in pts[:-1] if now - t >= 0.5]
+        tv, pv = older[-1] if older else (t0, p0)   # its speed now: from the latest point at least 0.5 s old
+        dt = max(now - tv, 1e-6)
+        v = [(x["pos"][i] - pv[i]) / dt for i in (0, 1)]
+        speed = math.hypot(*v) if older else 0.0
+        ahead = [x["pos"][0] + v[0] * FLEE_AHEAD_S, x["pos"][1] + v[1] * FLEE_AHEAD_S] + list(x["pos"][2:3])
+        out[mid] = {"mob": x, "speed": round(speed, 1), "ahead": ahead, "danger": []}
+    fight = fighting_ids(c)
+    for mid, f in out.items():
+        x = f["mob"]
+        for y in c.mobs:
+            if y["id"] == mid or y["id"] in out or y["id"] in fight or y["id"] in ctl or not y.get("pos"):
+                continue
+            if y.get("reaction") != "hostile" or str((y.get("target") or {}).get("id") or "") in party:
+                continue
+            gap = seg_dist(y["pos"], x["pos"], f["ahead"])
+            if gap <= FLEE_DANGER_YD:
+                f["danger"].append((y.get("name"), y["id"], round(gap, 1)))
+        f["danger"].sort(key=lambda d: d[2])
+        f["chase"] = not f["danger"]
+        if mid not in on:
+            _flee_log(c, "start", mid, f)
+        elif on[mid] != f["chase"]:
+            _flee_log(c, "chase" if f["chase"] else "no_chase", mid, f)
+        on[mid] = f["chase"]
+    for k in [k for k in on if k not in out]:
+        x = here.get(k)
+        if x is None:
+            why = "gone"          # dead or out of every look
+        elif (x.get("target") or {}).get("id"):
+            why = "target"        # it has a target again: a normal mob
+        elif k in ctl:
+            why = "controlled"
+        elif not isinstance(x.get("hp_pct"), (int, float)) or x["hp_pct"] > FLEE_HP:
+            why = "hp"
+        else:
+            why = "fought_long_ago"  # no party target for FLEE_FOUGHT_S: no longer counted as this fight's
+        _flee_log(c, "end", k, why=why, name=(x or {}).get("name"))
+        del on[k]
+    return out
+
+
+def no_chase(c):
+    """Ids of the fleeing mobs no melee may chase: a mob ahead of them."""
+    return {k for k, f in fleeing(c).items() if not f["chase"]}
+
+
+def b_stop_chase(c):
+    """All melee (tank, rogue, paladin; user "所有近战，都要是一样的逻辑"): its attack order is on a fleeing mob with
+    a mob ahead and that mob is out of melee reach: stop_attack, or the server walks it after the mob into the others.
+    Still in reach: nothing here (it may be hit this round). A fleeing mob with nothing ahead is chased as before."""
+    a = c.memory.get("attacking")
+    f = fleeing(c).get(a) if a else None
+    if not f or f["chase"]:
+        return None
+    x = f["mob"]
+    d = dist(c.my["pos"], x["pos"])
+    if d <= MELEE_REACH_YD:
+        return None
+    n, _i, yd = f["danger"][0]
+    return {"do": "stop_attack", "why": f"{x.get('name')} flees ({x.get('hp_pct')} %, {d:.0f} yd): {n} {yd:.0f} yd "
+                                        f"from its path ahead, no chase (ranged only)"}
+
+
 # ---------- moving ----------
 def stuck_on(c, to):
     """The walk to (about) `to` was found stuck less than STUCK_SKIP_S ago."""

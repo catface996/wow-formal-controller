@@ -489,13 +489,14 @@ class ComboPoints(unittest.TestCase):
         self.assertEqual(act(self.cast(s))["spell"], BACKSTAB, "0 cp after the finisher")
         self.assertEqual(s.guard.memory["cp"], 0)
 
-    def test_slice_and_dice_on_an_elite_at_2_cp_goes_to_its_own_id(self):
-        """With no target the server said OK and it never landed (Rhahk'Zor 13:08: 9 casts, no aura, no energy)."""
+    def test_slice_and_dice_on_an_elite_at_2_cp_goes_to_the_mob(self):
+        """With no target (Rhahk'Zor 13:08: 9 casts) and with its own id (Goblin Craftsmen 13:43-13:58: 8 casts) the
+        server said OK and it never landed: the mob's id, the combo points' holder."""
         s = self.setup(rank="boss")
         self.assertEqual(self.spells(s, 2), [BACKSTAB, BACKSTAB], "no Slice and Dice at 1 cp")
         d = self.cast(s)
-        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (SND, IDS["Owenblade"], [BACKSTAB, SS]))
-        self.assertEqual(s.sent, [("cast", {"spell": SND, "target": IDS["Owenblade"]})])
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (SND, "A", [BACKSTAB, SS]))
+        self.assertEqual(s.sent, [("cast", {"spell": SND, "target": "A"})])
         s.set("Owenblade", auras=["Slice and Dice"])                       # it landed
         self.assertEqual(self.spells(s, 5), [BACKSTAB] * 4 + [EVIS], "the aura is on: builders, then Eviscerate")
         self.assertEqual([x["rotation"] for x in self.rotation_lines(s)], ["buff_landed"])

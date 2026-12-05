@@ -5,9 +5,10 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
+  flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
@@ -22,7 +23,8 @@ const NODE = {
   stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
-  C3_rescue: '解救治疗', C3_control: '控制和群攻',
+  C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
+  interrupt: '打断',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
@@ -307,15 +309,35 @@ function formatRotation(r, t, member) {
   return { t, type: 'event', cls: 'c-event', label: '技能', text: `${dry}技能：${r.rotation} ${r.spell || ''}`.trim(), who: member };
 }
 
+// ---------------------------------------------------------------- fleeing-mob lines (decide/trees/shared.py fleeing)
+const FLEE_END = { gone: '死了或看不见了', target: '又有目标了，按正常的怪打', controlled: '被控住了', hp: '血量回到 30% 以上', fought_long_ago: '10 秒没打队员，不再算这场战斗的怪' };
+function fleeText(r) {
+  const name = r.name || r.mob || '?';
+  const ahead = (r.danger || []).map((d) => `${d.name}（离它的去路 ${d.yd} 码）`).join('、');
+  const decide = r.chase ? '前方 20 码内没有别的怪：近战照常追' : `前方有 ${ahead || '别的怪'}：近战不追，只让远程打`;
+  switch (r.flee) {
+    case 'start': return `${name}（${r.hp ?? '?'}%）逃跑，${r.speed ?? '?'} 码/秒，离我 ${r.yd ?? '?'} 码；${decide}`;
+    case 'chase': case 'no_chase': return `${name} 还在逃（${r.hp ?? '?'}%），判断变了：${decide}`;
+    case 'end': return `${name} 不再算逃跑：${FLEE_END[r.why] || r.why || '?'}`;
+    default: return `逃跑：${r.flee} ${name}`;
+  }
+}
+function formatFlee(r, t, member) {
+  const cls = r.flee === 'end' ? 'c-event' : r.chase ? 'c-event' : 'c-incident';
+  return { t, type: 'event', cls, label: '逃跑', text: (r.dry_run ? '【演练】' : '') + fleeText(r), key: 'flee', who: member };
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
   if (r.breath) return formatBreath(r, t, member);
   if (r.rotation) return formatRotation(r, t, member);
+  if (r.flee) return formatFlee(r, t, member);
   if (r.action) {
     const res = r.result;
     const failed = res && res.ok === false;
     const spell = String(r.action.spell || '');
-    const key = failed ? 'failed' : DANGER_NODES.some((n) => String(r.by).includes(n)) ? 'danger' : /polymorph/i.test(spell) ? 'polymorph' : null;
+    const key = failed ? 'failed' : DANGER_NODES.some((n) => String(r.by).includes(n)) ? 'danger' : /polymorph/i.test(spell) ? 'polymorph'
+      : /\/(C0_)?stop_chase$|\/C4_flee$/.test(String(r.by)) ? 'flee' : null;
     const path = nodePath(r.by);
     const why = r.action.why != null ? String(r.action.why) : '';
     const act = actText(r.action);

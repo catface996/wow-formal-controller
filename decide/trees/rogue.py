@@ -6,6 +6,9 @@
   [B] out of combat                                 -> nothing (v1: no follow, no back-off)
   [C] in combat
       C0 auto-attacking a sheep / gouged mob         -> stop_attack
+      C0 stop_chase: its attack order is on a fleeing mob with a hostile mob that has not started within 20 yd of
+         its path ahead, out of melee -> stop_attack (shared.b_stop_chase, the same for all melee; user 2026-12-05
+         "追的前提是前方没有更多的怪"); nothing ahead: chased as before
       C1 survive: a mob on it, hp < 35 %, no Evasion aura -> Evasion
       C2 interrupt: interruptible casts at Owenheal > at other members > heals / buffs on mobs, the shortest cast
          first. Within 5 yd: Kick (Gouge as fallback when the cast ends within 1.5 s and the mob is not controlled;
@@ -52,7 +55,9 @@ Rotation of 2026-12-05 (user "优化技能组合", "先从盗贼和坦克开始"
 Dice at 1 cp, 24 at 2 cp, 4 Eviscerates in all):
   - Slice and Dice never landed: cast with no target, the server said "OK queued" and nothing happened (Rhahk'Zor
     13:08:20-13:08:52: 9 accepted, no aura on the next reads, no energy spent), the Blessing of Might self-cast story
-    of 2026-12-03. It goes to the rogue's own id now, and shared.self_buff_check judges every accepted one on the next
+    of 2026-12-03. It went to the rogue's own id at first (87999bb); that missed too (13:43-13:58, 8 accepted on elite
+    Goblin Craftsmen, none in its auras), so now it goes to the mob's id, the combo points' holder.
+    shared.self_buff_check judges every accepted one on the next
     status reads: not there 1.5 s later -> it missed: the combo points are given back (nothing was spent) and Slice
     and Dice waits 30 s, twice as long each miss in a row (up to 240 s); log lines {"rotation": "buff_landed" /
     "buff_missed"}.
@@ -249,13 +254,13 @@ def snd_wanted(c, x, cp):
 
 
 def combo(c, x, behind):
-    """The one combo cast on x: Slice and Dice (snd_wanted; on its own id: with no target it never landed) /
-    Eviscerate at 4+ cp (2+ on a mob below EXECUTE_HP %), then Backstab (from behind), Sinister Strike; only spells
-    that are ready and that the energy pays. None when none is."""
+    """The one combo cast on x: Slice and Dice (snd_wanted; on the mob's id, the combo points' holder: with no target
+    and with its own id it never landed) / Eviscerate at 4+ cp (2+ on a mob below EXECUTE_HP %), then Backstab (from
+    behind), Sinister Strike; only spells that are ready and that the energy pays. None when none is."""
     cp, hp = c.memory.get("cp", 0), x.get("hp_pct")
     want = []
     if snd_wanted(c, x, cp):
-        want.append((SND, c.my["id"]))
+        want.append((SND, x["id"]))
     if cp >= FINISH_CP or (cp >= 2 and hp is not None and hp < EXECUTE_HP):
         want.append((EVISCERATE, x["id"]))
     want += [(b, x["id"]) for b in (BUILDERS if behind else (SS,))]
@@ -299,6 +304,7 @@ def prepare(c):
     if check and check[0] == "missed" and m.get("cp_target") == check[1].get("target"):
         m["cp"] = min(MAX_CP, m.get("cp", 0) + int(check[1].get("cp") or 0))  # it did not land: the points are there
     S.drop_dead(c)
+    S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     _f, _started, ended = S.fight_clock(c)
     S.walk_state(c)
     m.setdefault("marks", {}).pop("gouge", None)  # no gouge marks any more (2026-12-04)
@@ -463,6 +469,7 @@ TREE = Group(
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",
           Rule("C0_drop_controlled", lambda c: True, c0_drop_controlled),
+          Rule("C0_stop_chase", lambda c: True, S.b_stop_chase),
           Rule("C1_survive", lambda c: True, c1_survive),
           Rule("C2_interrupt", lambda c: True, c2_interrupt),
           Group("C3_protect_healer",

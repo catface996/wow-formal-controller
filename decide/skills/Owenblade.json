@@ -7,7 +7,7 @@
     "Sinister Strike": {"use": "builder", "target": "enemy"},
     "Backstab": {"use": "builder", "target": "enemy", "note": "要在怪背后，要匕首"},
     "Eviscerate": {"use": "finisher", "target": "enemy"},
-    "Slice and Dice": {"use": "finisher", "target": "self", "note": "1 级：1 个连击点 9 秒，每多 1 点加 3 秒。目标要填自己的 id，不带目标服务器回 OK 但不生效；只对精英 / 稀有 / 首领、2–3 连击点放（2026-12-05）"},
+    "Slice and Dice": {"use": "finisher", "target": "self", "note": "1 级：1 个连击点 9 秒，每多 1 点加 3 秒。不带目标、填自己的 id，服务器都回 OK 但不生效，现在填怪的 id；只对精英 / 稀有 / 首领、2–3 连击点放（2026-12-05）"},
     "Kick": {"use": "interrupt", "target": "enemy"},
     "Gouge": {"use": "control", "target": "enemy", "duration_s": 4, "note": "打了会醒"},
     "Feint": {"use": "threat", "target": "enemy", "note": "降低仇恨"},

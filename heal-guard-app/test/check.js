@@ -286,6 +286,17 @@ f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight'
 check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
 check('sight follow node translated', f.text.includes('跟过去看到人'), f);
+// the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
+f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');
+check('flee start, a mob ahead', f.key === 'flee' && f.label === '逃跑' && f.cls === 'c-incident' && f.text.includes('Defias Miner（12%）逃跑') && f.text.includes('Defias Overseer（离它的去路 12 码）') && f.text.includes('近战不追'), f);
+f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: true, ahead: [18, 0, 0], danger: [] }, 'rogue', 'Owenblade');
+check('flee start, nothing ahead', f.cls === 'c-event' && f.text.includes('近战照常追') && !/undefined/.test(f.text), f);
+f = g({ flee: 'end', mob: '1', name: 'Defias Miner', why: 'target' }, 'paladin', 'Owenlight');
+check('flee end', f.key === 'flee' && f.text === 'Defias Miner 不再算逃跑：又有目标了，按正常的怪打', f);
+f = g({ action: { do: 'stop_attack', why: 'Defias Miner flees (12 %, 6 yd): Defias Overseer 12 yd from its path ahead, no chase (ranged only)' }, by: 'Owentank/C_fight/stop_chase', result: { ok: true } }, 'tank', 'Owentank');
+check('stop chase is a flee key event', f.key === 'flee' && f.text.includes('不追逃跑的怪'), f);
+f = g({ action: { do: 'cast', spell: 2137, target: '1', why: 'fleeing Defias Miner (12 %, 16 yd): a mob ahead, ranged only' }, by: 'Owenfrost/C_fight/C4_flee', result: { ok: true } }, 'frost', 'Owenfrost');
+check('the mage shooting a fleeing mob is a flee key event', f.key === 'flee' && f.text.includes('打逃跑的怪'), f);
 // the rotation lines (decide/trees/shared.py self_buff_check)
 f = g({ rotation: 'buff_missed', spell: 'Slice and Dice', misses: 2, retry_in_s: 60 });
 check('rotation: a buff that did not land', f.label === '技能' && f.cls === 'c-incident' && f.text.includes('Slice and Dice') && f.text.includes('连续第 2 次') && f.text.includes('60 秒内不再放') && !/undefined/.test(f.text), f);

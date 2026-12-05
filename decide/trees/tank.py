@@ -7,6 +7,8 @@ is a draft with open questions: not implemented. One action a round.
   [B] out of combat                                  -> nothing (the tank never follows and never pulls)
   [C] in combat, on ONE locked mob (prepare: lock_step)
       drop_sheep        the mob it auto-attacks is a sheep / gouged with > SHEEP_REENGAGE_S left -> stop_attack
+      stop_chase        its attack order is on a fleeing mob with a mob ahead, out of melee reach -> stop_attack
+                        (shared.b_stop_chase, the same for all melee; user 2026-12-05)
       lock_out_of_view  the lock is in nobody's view, less than LOCK_GONE_S (a pillar) -> nothing, no new lock
       no_target         nothing to lock (nothing fights the party, or all of it asleep) -> nothing
       taunt             the lock on another member (any hp: user 2026-12-04 "先普通攻击，再嘲讽"), the tank's own auto-attack on it
@@ -36,6 +38,9 @@ hitting Owenheal (or anyone) never makes the tank switch. The lock ends when the
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
   sleeps     a sheep / gouge mark (decide/marks.py), unless a sheep in its last SHEEP_REENGAGE_S (a gouge: never)
   fight over the fight clock says the fight is over
+  flees      it flees (shared.fleeing: <= 30 % hp, no target, running from the party) with a hostile mob that has not
+             started within 20 yd of its path ahead: no chase (user 2026-12-05 "追的前提是前方没有更多的怪"); with
+             nothing ahead it is kept and chased as before
 While a lock is in view it is published as the "focus" mark for FOCUS_S (data/marks/Owentank.json): the mage does not
 sheep it.
 
@@ -243,6 +248,8 @@ def update_lock(c):
                 ended = "gone"
         elif not usable(c, x, sleep):
             ended = "controlled"
+        elif x["id"] in S.no_chase(c):
+            ended = "fled"  # it flees with a mob ahead: no chase (user 2026-12-05), the next mob fighting the party
         else:
             lk.pop("away", None)
             d = dist(x.get("pos"), me)
@@ -292,6 +299,7 @@ def prepare(c):
         learn(c, c.last)
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
+    S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     on, _, _ = S.fight_clock(c)
     marks = m.setdefault("marks", {})
     c.flags.update(lock=None, lock_why=None, yd=math.inf)
@@ -513,6 +521,7 @@ TREE = Group(
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",
           Rule("drop_sheep", lambda c: True, drop_sheep),
+          Rule("stop_chase", lambda c: True, S.b_stop_chase),
           Rule("lock_out_of_view", lambda c: c.flags.get("lock_why") == "kept_out_of_view", lambda c: HOLD),
           Rule("no_target", lambda c: not lock(c), lambda c: HOLD),
           Rule("taunt", lambda c: bool(lock(c)) and not S.gcd(c), taunt),
