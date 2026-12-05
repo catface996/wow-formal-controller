@@ -2,6 +2,7 @@
   "poll_s": 1,
   "status_s": 1,
   "range_yd": 100,
+  "sightings_port": 8771,
   "members": {
     "Owentank": {"server": "wow_owenzb", "id": "2136"},
     "Owenlight": {"server": "wow_owenza", "id": "2135"},

@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld('guard', {
   onProcChanged: (fn) => ipcRenderer.on('proc:changed', () => fn()),
   subscribe: () => ipcRenderer.invoke('log:subscribe'),
   saveConfig: (c) => ipcRenderer.invoke('config:save', c),
+  openSightings: () => ipcRenderer.invoke('sightings:open'),
   onLines: (fn) => ipcRenderer.on('log:lines', (_e, msg) => fn(msg)),
 });

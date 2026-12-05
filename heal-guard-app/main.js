@@ -554,6 +554,34 @@ ipcMain.handle('config:save', (_e, c) => {
   return { ok: true, config };
 });
 
+// ---- the sightings page (collector/sightings_http.py): what the five saw in the last 10 minutes, served by the
+// collector on 127.0.0.1:<sightings_port of collector/config.json, default 8771>. An owned window of the main one: it
+// closes with it, and it never becomes the process's "main window" (the restart recipe closes that one).
+let sightWin = null;
+function sightingsUrl() {
+  const c = readJson(files().collectorConfig) || {};
+  const port = Number.isInteger(c.sightings_port) ? c.sightings_port : 8771;
+  return port > 0 ? `http://127.0.0.1:${port}/` : null;
+}
+async function openSightings() {
+  const url = sightingsUrl();
+  if (!url) return { ok: false, error: 'collector/config.json 里 sightings_port 是 0：视野缓存关着' };
+  if (sightWin && !sightWin.isDestroyed()) { sightWin.show(); sightWin.focus(); return { ok: true, url }; }
+  sightWin = new BrowserWindow({ width: 1400, height: 860, title: '视野缓存（最近 10 分钟）', backgroundColor: '#14171c', parent: win || undefined,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  sightWin.setMenuBarVisibility(false);
+  sightWin.on('closed', () => { sightWin = null; });
+  try {
+    await sightWin.loadURL(url);
+    return { ok: true, url };
+  } catch (e) {
+    const msg = `打不开 ${url}：采集没在运行，或者还是旧版本（重启采集后才有视野缓存）。`;
+    sightWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(`<body style="background:#14171c;color:#d8dde5;font:14px sans-serif;padding:24px">${msg}</body>`));
+    return { ok: false, url, error: msg };
+  }
+}
+ipcMain.handle('sightings:open', () => openSightings());
+
 app.whenReady().then(() => {
   loadConfig();
   win = new BrowserWindow({

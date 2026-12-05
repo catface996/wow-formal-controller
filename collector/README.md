@@ -39,7 +39,8 @@
 ## 每轮读什么
 
 - `look`：每个角色每轮一次，取活着的怪和玩家（敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`（友好的不要）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
-- `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
+- `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。
+- 宽视野 `look`（物件、NPC、尸体）：每轮轮到一个人，只给视野缓存用（见下面"视野缓存"）。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
 - 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
 
 ## 记录格式 `data/snapshot.json`
@@ -97,6 +98,21 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
 
+## 视野缓存（`sightings.py`、`sightings_http.py`、`sightings.html`）
+
+用户 2026-12-05："每秒扫描一次，把看到的所有怪物，矿石，宝箱等等，记录到一个缓存中，保留最近10分钟看到的，可以通过名称来检索，返回结果带坐标，以及状态"；"直接放在内存中，不放json，不放Redis，但是，要做一个展示界面，能查看，那时间先后倒序查看，要把物品种类聚合成下拉，可以根据下拉选择查看"。
+
+- 只在采集进程的内存里，不写文件，也不用 Redis；采集重启就清空。超过 10 分钟没再看到的条目自动删掉，最多保留 20000 条。
+- 来源：每个人每轮的 look（活着的怪，敌对、中立、友好都算），加上每轮轮到一个人的宽视野 look（`WIDE_LOOK_ARGS`：物件、NPC、尸体，即草药、矿、宝箱、任务物品等）。5 个人轮流，每人每 5 秒一次，每秒多 1 次调用。宽视野只进缓存，记录里的 `mobs` 和队员数据不受影响，守护看到的东西不变。
+- 按 id 合并：每只刷出来的怪、每个物件一条，尸体和活着时是同一个 id。同一轮几个人都看到时，用离得最近的人看到的位置和状态；记下首次和最后看到的时间、谁看到的、离他几码。状态是最后一次看到时的样子：没再看到可能是走开了、被墙挡了，也可能已经被打死或采走。
+- 类别（页面第一个下拉）：敌对怪、中立怪、尸体、任务物品（闪光）、草药、矿、宝箱 / 可开启（`go_type` 3 或能拾取）、其他物件、NPC / 友好。名称（第二个下拉）按名字聚合，带个数。
+- 种类编号 `entry` 从 id 里解出（高 16 位 `F130` 是怪、`F110` 是物件，接下来 24 位就是编号；2026-12-05 用 Mo'grosh Ogre 1178、Raging Reef Crawler 2236、Briarthorn 1621、Terenthis 3693 核对过）。工具说明把 id 写成不透明的，服务器改了就可能解不出来，那时是 `null`。
+- 网页和接口：采集启动时在 `127.0.0.1:<sightings_port>`（`config.json`，默认 8771，0 = 整个功能关闭）开一个只读的 HTTP 服务，只监听本机。控制台的「视野缓存」按钮打开这个页面；Agent 也可以直接调接口：
+  - `GET /api/sightings?category=&name=（名称片段，不分大小写）&exact=（完整名称）&alive=1|0&sort=last|first&limit=500&near=<角色名>`：按最后看到（或首次看到）倒序；`near` 给出离那个角色现在多远。
+  - `GET /api/names?category=`、`GET /api/categories`、`GET /api/health`。
+  - 例：`curl "http://127.0.0.1:8771/api/sightings?name=briar"`。
+- 端口被占用时记一条 `sightings_http_error`，采集照常；缓存出错时记 `sightings_error`（第 1、10 次和之后每 60 次），这一轮的记录照常写。
+
 ## 读取（给其他模块）
 
 ```python
@@ -113,6 +129,7 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
 - `config.py` / `config.json`：配置。
+- `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试）
 
 运行时文件：`data/snapshot.json`；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。

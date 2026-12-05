@@ -59,6 +59,7 @@ class Base(unittest.TestCase):
         self.c.close()
 
     def write_cfg(self, **tun):
+        tun.setdefault("sightings_port", 0)   # no wide looks / page unless a test turns them on (test_sightings.py)
         self.cfg.write_text(json.dumps({**tun, "members": MEMBERS}), encoding="utf-8")
 
     def calls(self, tool):

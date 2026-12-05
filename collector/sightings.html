@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>视野缓存</title>
+<style>
+  :root { --bg:#14171c; --panel:#1c2027; --line:#2a303a; --fg:#d8dde5; --mute:#8b94a3; --acc:#4c9aff; --bad:#ff7070; --ok:#5fd38d; --warn:#f0b35a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 "Segoe UI","Microsoft YaHei",sans-serif; }
+  header { position:sticky; top:0; z-index:2; background:var(--panel); border-bottom:1px solid var(--line); padding:8px 12px; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; }
+  h1 { font-size:15px; margin:0 8px 0 0; }
+  label { color:var(--mute); display:flex; gap:6px; align-items:center; }
+  select, input[type=search], button { background:#252b34; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:3px 6px; font:inherit; }
+  select { max-width:280px; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  #stat { color:var(--mute); margin-left:auto; }
+  #err { color:var(--bad); }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:4px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; white-space:nowrap; }
+  th { position:sticky; top:var(--hd,46px); background:#20252d; color:var(--mute); font-weight:normal; z-index:1; }
+  td.wrap { white-space:normal; min-width:180px; }
+  tr:hover td { background:#1f242c; }
+  .age { color:var(--mute); }
+  .cat { padding:1px 6px; border-radius:3px; background:#2a3140; }
+  .c-mob_hostile { background:#5a2a2a; } .c-mob_neutral { background:#4a4326; } .c-corpse { background:#3a3a3a; }
+  .c-quest { background:#5a4a12; } .c-herb { background:#24502f; } .c-ore { background:#3b3f52; }
+  .c-chest { background:#4d3720; } .c-npc { background:#1f4058; } .c-object { background:#30343d; }
+  .elite { color:var(--warn); } .dead { color:var(--mute); } .hot { color:var(--bad); } .good { color:var(--ok); }
+  .old td { opacity:.6; }
+  .empty { color:var(--mute); padding:24px; text-align:center; }
+</style>
+</head>
+<body>
+<header id="hd">
+  <h1>视野缓存</h1>
+  <label>类别 <select id="cat"></select></label>
+  <label>名称 <select id="name"></select></label>
+  <label>搜索 <input id="q" type="search" placeholder="名称片段，不分大小写" spellcheck="false"></label>
+  <label>状态 <select id="alive"><option value="">全部</option><option value="1">活着 / 还在</option><option value="0">已死（尸体）</option></select></label>
+  <label>排序 <select id="sort"><option value="last">最后看到，新的在前</option><option value="first">首次看到，新的在前</option></select></label>
+  <label>距离参照 <select id="near"><option value="">不算</option><option>Owentank</option><option>Owenlight</option><option>Owenheal</option><option>Owenfrost</option><option>Owenblade</option></select></label>
+  <label><input id="auto" type="checkbox" checked> 每 2 秒刷新</label>
+  <button id="go">刷新</button>
+  <span id="err"></span>
+  <span id="stat">读取中…</span>
+</header>
+<table>
+  <thead><tr><th>最后看到</th><th>首次看到</th><th>类别</th><th>名称</th><th>等级</th><th>状态</th><th>坐标</th><th id="th-near">距离</th><th>区域</th><th>看到的人（码）</th><th>编号</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div id="empty" class="empty" hidden>没有符合条件的记录</div>
+<script>
+const $ = (s) => document.querySelector(s);
+const RANK = { normal: '', elite: '精英', rare: '稀有', rare_elite: '稀有精英', boss: '首领' };
+const DIFF = { trivial: '很弱（灰）', easy: '容易（绿）', even: '相当（黄）', hard: '难（橙）', very_difficult: '很难（红）', impossible: '打不过（红）', deadly: '致命（红，高很多级）' };
+const SKILL = { herbalism: '草药学', mining: '采矿', skinning: '剥皮' };
+const QSTAT = { available: '有任务可接（!）', unavailable: '有任务，等级不够', accepted: '任务进行中（?）', completable: '可以交任务（?）' };
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const ago = (s) => (s < 60 ? `${Math.round(s)} 秒前` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒前`);
+const td = (text, cls) => { const e = document.createElement('td'); if (cls) e.className = cls; e.textContent = text ?? ''; return e; };
+function stateText(v) {
+  const s = v.state || {}; const parts = [];
+  const can = s.can || [];
+  if (v.category === 'corpse') {
+    if (can.includes('loot')) parts.push(`可拾取${s.loot_owner ? '（归 ' + s.loot_owner + '）' : ''}`);
+    else if (s.looted) parts.push('已拾空');
+    else parts.push('不能拾取');
+    if (s.skinnable) parts.push('可剥皮');
+  } else if (s.kind === 'object') {
+    if (s.quest_objective) parts.push('任务需要');
+    if (can.includes('gather')) parts.push(`可采集${s.gather_skill ? '（' + (SKILL[s.gather_skill] || s.gather_skill) + '）' : ''}`);
+    if (can.includes('use')) parts.push('可使用');
+    if (can.includes('loot')) parts.push('可拾取');
+  } else {
+    if (s.hp_pct != null) parts.push(`血量 ${s.hp_pct}%`);
+    if (s.difficulty) parts.push(DIFF[s.difficulty] || s.difficulty);
+    if (s.aggressive) parts.push('主动攻击');
+    if (s.target && s.target.name) parts.push(`目标 ${s.target.name}`);
+    if (s.casting) parts.push(`读条 ${s.casting}`);
+    if (s.quest_status && s.quest_status !== 'none') parts.push(QSTAT[s.quest_status] || s.quest_status);
+    if ((s.roles || []).length) parts.push(s.roles.join('/'));
+  }
+  return parts.join('，');
+}
+function stateClass(v) {
+  const s = v.state || {};
+  if (v.category === 'corpse') return 'dead';
+  if (s.target && /^Owen/.test(s.target.name || '')) return 'hot';
+  if (s.quest_objective || (s.can || []).includes('gather')) return 'good';
+  return '';
+}
+const qs = (o) => Object.entries(o).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+async function getJson(path) { const r = await fetch(path, { cache: 'no-store' }); if (!r.ok) throw new Error(`${r.status} ${path}`); return r.json(); }
+async function loadCats() {
+  const { categories } = await getJson('/api/categories');
+  const sel = $('#cat'); const keep = sel.value;
+  const total = categories.reduce((a, c) => a + c.count, 0);
+  sel.replaceChildren(new Option(`全部（${total}）`, ''), ...categories.map((c) => new Option(`${c.label}（${c.count}）`, c.category)));
+  sel.value = keep;
+}
+async function loadNames() {
+  const { names } = await getJson('/api/names?' + qs({ category: $('#cat').value }));
+  const sel = $('#name'); const keep = sel.value;
+  const filtered = !!$('#cat').value;
+  const opts = names.map((n) => {
+    const parts = Object.entries(n.by_category || {}).map(([c, k]) => `${(n.labels || {})[c] || c} ${k}`);
+    return new Option(`${n.name}（${n.count}${!filtered && parts.length ? '：' + parts.join('、') : ''}）`, n.name);
+  });
+  sel.replaceChildren(new Option(`全部（${names.length} 种）`, ''), ...opts);
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+async function loadRows() {
+  const near = $('#near').value;
+  const res = await getJson('/api/sightings?' + qs({ category: $('#cat').value, exact: $('#name').value, name: $('#q').value.trim(),
+    alive: $('#alive').value, sort: $('#sort').value, near, limit: 1000 }));
+  $('#th-near').textContent = near ? `离 ${near}（码）` : '距离';
+  const rows = res.items.map((v) => {
+    const tr = document.createElement('tr');
+    if (v.age_s > 60) tr.className = 'old';
+    const s = v.state || {};
+    const lvl = `${s.level ?? ''}${RANK[s.rank] ? ' ' + RANK[s.rank] : ''}`;
+    const cat = document.createElement('td'); const b = document.createElement('span'); b.className = `cat c-${v.category}`; b.textContent = v.label; cat.append(b);
+    const seen = Object.entries(v.seen_by || {}).map(([n, d]) => `${n}${d != null ? ' ' + d : ''}`).join('、');
+    tr.append(td(`${clock(v.last_seen)}（${ago(v.age_s)}）`), td(clock(v.first_seen), 'age'), cat, td(s.name),
+      td(lvl, RANK[s.rank] ? 'elite' : ''), td(stateText(v), 'wrap ' + stateClass(v)),
+      td(v.pos ? `(${v.pos.map((x) => Math.round(x)).join(', ')})` : ''), td(v.near_yd != null ? v.near_yd : ''),
+      td([v.zone, v.map != null ? `地图 ${v.map}` : ''].filter(Boolean).join(' · ')), td(seen, 'wrap'),
+      td(`${v.entry ?? ''}`, 'age'));
+    tr.title = `id ${v.id}`;
+    return tr;
+  });
+  $('#rows').replaceChildren(...rows);
+  $('#empty').hidden = rows.length > 0;
+  $('#stat').textContent = `共 ${res.total} 条${res.total > res.count ? `（显示 ${res.count}）` : ''} · 最近一轮 ${res.now ? clock(res.now) : '-'}`;
+}
+let busy = false;
+async function refresh(all) {
+  if (busy) return; busy = true;
+  try {
+    const picking = document.activeElement && document.activeElement.tagName === 'SELECT'; // an open drop-down stays as it is
+    if (all && !picking) { await loadCats(); await loadNames(); }
+    await loadRows(); $('#err').textContent = '';
+  }
+  catch (e) { $('#err').textContent = `读不到采集（${e.message}）：采集没在运行？`; }
+  finally { busy = false; }
+}
+$('#cat').onchange = async () => { $('#name').value = ''; try { await loadNames(); } catch (e) { /* refresh shows it */ } await refresh(false); };
+for (const id of ['#name', '#alive', '#sort', '#near']) $(id).onchange = () => refresh(false);
+let t = null; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => refresh(false), 250); };
+$('#go').onclick = () => refresh(true);
+const fixHead = () => document.documentElement.style.setProperty('--hd', `${$('#hd').offsetHeight}px`);
+window.addEventListener('resize', fixHead); fixHead();
+setInterval(() => { if ($('#auto').checked) refresh(true); }, 2000);
+refresh(true);
+</script>
+</body>
+</html>

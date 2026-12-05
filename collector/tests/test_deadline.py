@@ -63,7 +63,7 @@ class Clock:
 
 def collector(tmp, world, clock=time.time, deadline=0.3):
     cfg = Path(tmp) / "config.json"
-    cfg.write_text(json.dumps({"poll_s": 1, "status_s": 2, "members": MEMBERS}), encoding="utf-8")
+    cfg.write_text(json.dumps({"poll_s": 1, "status_s": 2, "members": MEMBERS, "sightings_port": 0}), encoding="utf-8")
     c = runner.Collector(cfg, Path(tmp) / "snapshot.json", Path(tmp) / "logs", client_factory=world.factory,
                          clock=clock, sleep=lambda s: None, out=lambda s: None)
     c.deadline_min_s, c.deadline_rounds = deadline, 0.0
@@ -236,7 +236,8 @@ class Legacy(unittest.TestCase):
     def test_collector_refuses_to_start(self):
         from collector import __main__ as cmain
         cfg = self.tmp / "config.json"
-        cfg.write_text(json.dumps({"members": MEMBERS, "exclusive_with": self.files()}), encoding="utf-8")
+        cfg.write_text(json.dumps({"members": MEMBERS, "exclusive_with": self.files(), "sightings_port": 0}),
+                       encoding="utf-8")
         logs = self.tmp / "logs"
 
         def no_game(server):

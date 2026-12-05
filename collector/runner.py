@@ -26,11 +26,15 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, mcp, record, snapshot
+from . import config, mcp, record, sightings_http, snapshot
+from . import sightings as sightings_mod
 
 LOGS = snapshot.ROOT / "logs"
 # creatures for the mobs, players for the party (their targets, who sees whom): one look, friendly units included
 LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACTIONS), "alive": True, "limit": 40}
+# the sightings cache (collector/sightings.py): one member a round in turn also looks wider: objects (herbs, ore,
+# chests, quest objects), NPCs and corpses. Only the cache uses it; the record (mobs, party) comes from LOOK_ARGS alone.
+WIDE_LOOK_ARGS = {"kinds": ["object", "npc", "creature"], "limit": 40}
 STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport", "swimming", "breath"]
 # flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator;
 # swimming: in water; breath: the underwater-breath bar {remaining_sec, max_sec, state draining / recovering}, null
@@ -83,6 +87,12 @@ class Collector:
         self.pool = None
         self.inflight = {}    # member -> (future, round start): a read that missed its round's deadline, still running
         self.deadline_min_s, self.deadline_rounds = DEADLINE_MIN_S, DEADLINE_ROUNDS
+        self.sightings_port = cfg["sightings_port"]   # 0: no wide looks, no cache, no page
+        self.sightings = sightings_mod.Sightings()
+        self.wide_turn = 0        # whose turn the wide look is (round robin over the members)
+        self.http = None
+        self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
+        self.sight_errors = 0
         self.stats = self._new_stats()
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
 
@@ -140,7 +150,7 @@ class Collector:
 
     @staticmethod
     def _new_stats():
-        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "look_failed": {}, "status_failed": 0,
+        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "look_failed": {}, "status_failed": 0,
                 "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
 
     # ---- one round ----------------------------------------------------------------------------------------------
@@ -152,31 +162,33 @@ class Collector:
                 due.append(n)
         return due
 
-    def read_one(self, name, with_status):
-        """-> (name, {"look": reply, "status": reply or None, "read_ts": when the look reply arrived}); a failed call
-        gives {"_error": text}. Runs in a pool thread; a dropped session is ended in the background (discard)."""
-        out = {"look": None, "status": None, "read_ts": None}
+    def read_one(self, name, with_status, with_wide=False):
+        """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "read_ts": when the look
+        reply arrived}); a failed call gives {"_error": text}. Runs in a pool thread; a dropped session is ended in the
+        background (discard)."""
+        out = {"look": None, "status": None, "wide": None, "read_ts": None}
         client = self.clients.get(name)
         if client is None:
             try:
                 client = self.clients[name] = self.client_factory(self.members[name]["server"])
             except Exception as e:  # noqa: BLE001  config missing or server down: tried again next round
                 err = {"_error": f"connect: {type(e).__name__}: {str(e)[:160]}"}
-                return name, {"look": err, "status": err if with_status else None, "read_ts": None}
-        calls = [("look", LOOK_ARGS)] + ([("status", {"fields": STATUS_FIELDS})] if with_status else [])
-        for tool, args in calls:
+                return name, {"look": err, "status": err if with_status else None, "wide": None, "read_ts": None}
+        calls = ([("look", "look", LOOK_ARGS)] + ([("status", "status", {"fields": STATUS_FIELDS})] if with_status else [])
+                 + ([("wide", "look", WIDE_LOOK_ARGS)] if with_wide else []))
+        for key, tool, args in calls:
             try:
-                out[tool] = client.call(tool, **args)
-                if tool == "look":
+                out[key] = client.call(tool, **args)
+                if key == "look":
                     out["read_ts"] = self.clock()
             except mcp.ToolError as e:
-                out[tool] = {"_error": str(e)[:200]}
+                out[key] = {"_error": str(e)[:200]}
             except Exception as e:  # noqa: BLE001  a dropped session: a new one next round
-                out[tool] = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
+                out[key] = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
                 if self.clients.get(name) is client:
                     self.clients.pop(name, None)
                 mcp.discard(client)
-                if tool == "look" and with_status:
+                if key == "look" and with_status:
                     out["status"] = {"_error": "not read: look failed"}
                 break
         return name, out
@@ -191,6 +203,9 @@ class Collector:
         deadline = self.deadline_s
         due = self.status_due(t0)
         late = timeout_text(deadline)
+        names = list(self.members)
+        wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
+        self.wide_turn += 1
         res, futs, waiting = {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
@@ -198,7 +213,7 @@ class Collector:
                 waiting[n] = busy[1]        # its last read is still running: no second call to that server
                 continue
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
-            futs[n] = self.pool.submit(self.read_one, n, n in due)
+            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide)
         wait(list(futs.values()), timeout=deadline)
         for n, f in futs.items():
             if f.done():
@@ -206,12 +221,12 @@ class Collector:
                     res[n] = f.result()[1]
                 except Exception as e:  # noqa: BLE001  read_one catches its calls; this is a bug, not the game
                     err = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
-                    res[n] = {"look": err, "status": err, "read_ts": None}
+                    res[n] = {"look": err, "status": err, "wide": None, "read_ts": None}
             else:
                 self.inflight[n] = (f, t0)
                 waiting[n] = t0
         for n in waiting:
-            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "read_ts": None}
+            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "read_ts": None}
         now = self.clock()
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
@@ -244,7 +259,40 @@ class Collector:
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
         self._count(rec, len(futs), len(asked), len(waiting))
+        self.stats["wide"] += sum(1 for n in futs if n == wide)
+        self.feed_sightings(t0, res, body)
         return rec
+
+    def feed_sightings(self, t0, res, body):
+        """This round's looks into the sightings cache (collector/sightings.py). Never breaks the round: an error is
+        logged (the 1st, 10th and every 60th) and the record is written anyway."""
+        if not self.sightings_port:
+            return
+        try:
+            looks = []
+            for n, r in res.items():
+                looks.append((n, r.get("look")))
+                if r.get("wide") is not None:
+                    looks.append((n, r["wide"]))
+            places = {n: {"map": m.get("map"), "zone": m.get("zone")} for n, m in body["members"].items()}
+            self.last_pos = {n: m.get("pos") for n, m in body["members"].items() if m.get("pos")}
+            self.sightings.add_round(t0, looks, places)
+        except Exception as e:  # noqa: BLE001  the cache is a view; the party's eyes come first
+            self.sight_errors += 1
+            if self.sight_errors in (1, 10) or self.sight_errors % 60 == 0:
+                self.log({"sightings_error": f"{type(e).__name__}: {str(e)[:200]}", "count": self.sight_errors,
+                          "at": where(e)})
+
+    def start_sightings_http(self):
+        """The sightings page / API on 127.0.0.1:sightings_port; a port that is taken is logged, the collector runs on."""
+        if not self.sightings_port:
+            return None
+        try:
+            self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m))
+        except OSError as e:
+            self.http = None
+            self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
+        return self.http
 
     def _count(self, rec, looks, statuses, waiting):
         st = self.stats
@@ -269,8 +317,9 @@ class Collector:
             return
         ms = st["ms"] or [0]
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
-                              "calls_per_s": round((st["look"] + st["status"]) / max(secs, 1), 2),
-                              "look": st["look"], "status": st["status"], "look_failed": st["look_failed"],
+                              "calls_per_s": round((st["look"] + st["status"] + st["wide"]) / max(secs, 1), 2),
+                              "look": st["look"], "status": st["status"], "wide_look": st["wide"],
+                              "sightings": len(self.sightings.items), "look_failed": st["look_failed"],
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],
                               "errors": st["errors"], "round_ms_avg": round(sum(ms) / len(ms)), "round_ms_max": max(ms)}})
@@ -292,9 +341,11 @@ class Collector:
         """Run until the stop file appears, the parent (--parent-pid) is gone, Ctrl+C, or `rounds` rounds
         (0 = no limit)."""
         self.stop_file.unlink(missing_ok=True)
+        http = self.start_sightings_http()
         self.log({"started": True, **self.tun, "members": list(self.members), "snapshot": str(self.snapshot_path),
                   "status_fields": STATUS_FIELDS, "deadline_s": self.deadline_s, "pid": os.getpid(),
-                  "parent_pid": self.parent.pid or None})
+                  "parent_pid": self.parent.pid or None,
+                  "sightings": (f"http://127.0.0.1:{self.sightings_port}/" if http else None)})
         n = 0
         try:
             while not stopping(self):
@@ -322,6 +373,13 @@ class Collector:
         return 0
 
     def close(self):
+        if self.http is not None:
+            try:
+                self.http.shutdown()
+                self.http.server_close()
+            except Exception:  # noqa: BLE001  exiting anyway
+                pass
+            self.http = None
         if self.pool is not None:
             self.pool.shutdown(wait=True)
             self.pool = None

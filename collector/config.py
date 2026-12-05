@@ -1,11 +1,13 @@
 """collector/config.json: the five members, the poll period and the mob range.
 
-poll_s / status_s / range_yd are re-read every round (a change applies without a restart); members, mcp_config
-and exclusive_with are read once at start."""
+poll_s / status_s / range_yd are re-read every round (a change applies without a restart); members, mcp_config,
+exclusive_with and sightings_port (the sightings view, collector/sightings_http.py; 0 = no wide looks, no cache, no
+page) are read once at start."""
 import json
 from pathlib import Path
 
 CONFIG = Path(__file__).with_name("config.json")
+SIGHTINGS_PORT = 8771   # the sightings page / API on 127.0.0.1
 TUNABLES = {  # name: (default, lowest, highest), whole numbers
     "poll_s": (1, 1, 60),        # seconds between two rounds
     "status_s": (2, 1, 600),     # seconds between two status reads of one member (<= poll_s: every round)
@@ -57,6 +59,7 @@ def load(path=CONFIG):
     if not isinstance(raw, dict):
         raise ValueError("config: a JSON object is expected")
     ex = raw.get("exclusive_with") or []
-    return {**tunables(raw), "members": members_of(raw),
+    port = whole(raw.get("sightings_port", SIGHTINGS_PORT), 0, 65535)
+    return {**tunables(raw), "members": members_of(raw), "sightings_port": SIGHTINGS_PORT if port is None else port,
             "mcp_config": str(raw.get("mcp_config") or "~/.kiro/settings/mcp.json"),
             "exclusive_with": [str(p) for p in ex] if isinstance(ex, list) else []}

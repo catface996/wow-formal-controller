@@ -114,15 +114,17 @@ function actionSig(a, by, r) {
 }
 
 function formatCollector(r, t) {
-  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.parent_pid ? '' : '（不是应用启动的）'}` };
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
   if (r.summary) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
-    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
       + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}` };
   }
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
+  if (r.sightings_http_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存网页开不了（端口 ${r.port}，可能被占用）：${r.sightings_http_error}；采集照常`, key: 'error' };
   if (r.member && r.life) return { t, type: 'event', cls: r.life === 'died' ? 'c-error' : 'c-event', label: '成员', text: `${r.member} ${r.life === 'died' ? '死亡' : '复活'}`, key: 'death', who: r.member };
   if (r.member) {
     const ok = r.state === 'ok';
@@ -822,6 +824,10 @@ $('#proc-toggle').onclick = toggleProcs;
 $('#proc-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleProcs(); } };
 window.guard.onProcChanged(() => refreshProcs());
 $('#btn-settings').onclick = () => $('#settings').classList.toggle('hidden');
+$('#btn-sightings').onclick = async () => {
+  const r = window.guard.openSightings ? await window.guard.openSightings() : { ok: false, error: '这个窗口的程序太旧，重启控制台后才有' };
+  if (!r || !r.ok) say((r && r.error) || '打不开视野缓存', false);
+};
 $('#cfg-save').onclick = async () => {
   const r = await window.guard.saveConfig({ projectDir: $('#cfg-dir').value, python: $('#cfg-py').value });
   say(r.ok ? '已保存，日志已重新加载' : r.error, r.ok);

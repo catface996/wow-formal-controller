@@ -264,6 +264,15 @@ f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: fa
 check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
 f = g({ observe: 'transport' });
 check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
+// the sightings cache lines of the collector (collector/sightings.py)
+f = g({ started: true, poll_s: 1, status_s: 1, range_yd: 100, members: ['a', 'b'], status_fields: ['life'], sightings: 'http://127.0.0.1:8771/', parent_pid: 1 }, 'collector', null);
+check('collector start names the sightings page', f.text.includes('视野缓存 http://127.0.0.1:8771/'), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, wide_look: 60, sightings: 120, round_ms_avg: 150, round_ms_max: 170 } }, 'collector', null);
+check('collector summary counts the wide looks', f.text.includes('宽视野 look 60') && !/undefined/.test(f.text), f);
+f = g({ sightings_error: 'RuntimeError: x', count: 1, at: ['sightings.py:1 add_round'] }, 'collector', null);
+check('sightings error', f.key === 'error' && f.text.includes('不影响采集'), f);
+f = g({ sightings_http_error: 'OSError: [WinError 10048]', port: 8771 }, 'collector', null);
+check('sightings page port taken', f.key === 'error' && f.text.includes('端口 8771') && f.text.includes('采集照常'), f);
 // the healer's sight follow (2026-12-05: out of sight it follows the person instead of walking to a point)
 f = g({ spot: 'follow', rule: 'C4_heal/los', target: 'Owentank', why: 'Owentank 82%: no line of sight', at: [-4856, -3917, 305], yd: 23.8, trigger: { hit_by: [], hp: 90 } });
 check('sight follow line', f.key === 'spot' && f.cls === 'c-incident' && f.text.startsWith('治疗看不到要加血的人：Owentank 82% 要加血，看不到他') && f.text.includes('跟随 Owentank（相距 23.8 码）') && !/undefined/.test(f.text), f);
