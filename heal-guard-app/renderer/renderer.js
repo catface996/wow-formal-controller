@@ -1,0 +1,823 @@
+// Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
+// textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl.
+const $ = (s) => document.querySelector(s);
+const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
+const MAX_KEY = 2000;
+const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
+// key events, derived from the module logs (the modules write no separate key-event log)
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
+const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点',
+  failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
+const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
+// row types of the full pane (format() sets f.type)
+const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
+const TYPE_TIP = { act: '守护发出的动作（含演练）', fail: '没成功的动作、读取失败、规则错误、进程退出',
+  hold: '决策树停在哪个节点（本轮不动作），节点变了才记一行', event: '死亡/复活、主力切换、读取恢复、只观察', sys: '启动、停止、每分钟统计、设置变化' };
+const HEALER = 'Owenheal';
+// decision-tree nodes (decide/trees/*.py): the `by` path of an action, e.g. Owenheal/C_fight/C2_danger
+const NODE = {
+  A_no_pos: '读不到位置', B_out_of_combat: '脱战', C_fight: '战斗', casting: '施法中', C0_casting: '施法中',
+  heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C3_safe_spot: '安全站位',
+  stop_follow: '停止跟随', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
+  C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
+  flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
+  C3_rescue: '解救治疗', C3_control: '控制和群攻',
+  // tank
+  drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
+  hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
+  // paladin
+  drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
+  buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',
+  // rogue
+  C0_drop_controlled: '不打被控的怪', C1_survive: '保命', C2_interrupt: '打断', C3_protect_healer: '保护治疗', gouge: '凿击',
+  walk_to_mob: '走向怪', C4_threat: '降仇恨', C5_assist: '协助主力', target_asleep: '目标被控', leash: '太远不追',
+};
+const DANGER_NODES = ['C2_danger', 'C2_survive', 'save_healer', 'C1_survive'];
+const allRows = []; // formatted rows {t, type, cls, label, text, parts, key, who, by, sig, daemon, member, seq, raw}
+const keyRows = [];
+const whoSeen = new Set();
+const cutoff = { all: localStorage.getItem('clear-all') || '', key: localStorage.getItem('clear-key') || '' };
+const after = (f, pane) => !cutoff[pane] || !f.t || String(f.t) > cutoff[pane];
+let lastStatus = null;
+
+// view choices, remembered across restarts
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* full / disabled */ } },
+};
+const hide = { who: new Set(store.get('ui-hide-who', [])), type: new Set(store.get('ui-hide-type', [])), kind: new Set(store.get('ui-hide-kind', [])) };
+let fold = store.get('ui-fold', true) !== false;
+let query = '';
+
+// ---------------------------------------------------------------- formatting
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const hhmmss = (t) => {
+  if (!t) return '';
+  const d = new Date(t);
+  return isNaN(d) ? String(t).slice(11, 23) : `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 100)}`;
+};
+const secs = (t) => (t ? Date.parse(t) / 1000 : NaN);
+
+const nodePath = (by) => String(by || '').split('/').slice(1).map((p) => NODE[p] || p).join(' › ');
+const nodeLast = (by) => { const p = String(by || '').split('/'); return NODE[p[p.length - 1]] || p[p.length - 1] || ''; };
+const who = (id, name) => (name || (id != null ? `#${String(id).slice(-6)}` : ''));
+const xyz = (p) => (Array.isArray(p) ? `(${p.map((v) => Math.round(v)).join(', ')})` : '');
+
+function actText(a) {
+  if (!a || typeof a !== 'object') return '';
+  switch (a.do) {
+    case 'cast': {
+      const fb = (a.fallback || []).map((o) => o && o.spell).filter(Boolean);
+      return `施放 ${a.spell}${a.target != null ? ' → ' + who(a.target, a.target_name) : ''}${a.target_pos ? ' @' + xyz(a.target_pos) : ''}`
+        + (fb.length ? `（备选 ${fb.join('、')}）` : '');
+    }
+    case 'attack': return `攻击 ${who(a.target, a.target_name)}`;
+    case 'stop_attack': return '停止攻击';
+    case 'move': return `移动到 ${xyz(a.pos)}`;
+    case 'follow': return `跟随 ${who(a.target, a.target_name)}`;
+    case 'stop_follow': return '停止跟随';
+    default: return JSON.stringify(a);
+  }
+}
+
+const WHY = { cooldown: '冷却', gcd: '公共冷却', power: '缺蓝/怒/能量', target: '目标问题', transport: '连接出错，后面的不再试', other: '失败' };
+const DETAIL = { sight: '视线被挡', range: '距离不够', facing: '没面对目标', invalid: '目标无效' };
+const SKIP = { not_ready: '未就绪', unknown: '未学会', disabled: '技能文件里禁用' };
+// the spells the executor tried, in order: [{c, s}] (c = c-ok / c-bad / c-skip / c-dry)
+const triedParts = (r) => (r.tried || []).map((t) => (t.ok ? { c: 'c-ok', s: `${t.spell}✓` } : t.dry_run ? { c: 'c-dry', s: `${t.spell}` }
+  : t.skip ? { c: 'c-skip', s: `${t.spell}(${SKIP[t.skip] || t.skip})` } : { c: 'c-bad', s: `${t.spell}(${DETAIL[t.detail] || WHY[t.why] || t.why})` }));
+function resultText(r) {
+  if (!r) return '';
+  const tried = triedParts(r).map((p) => p.s).join(' → ');
+  if (r.ok === null || r.dry_run) return `演练，未发送${tried ? '：' + tried : ''}`;
+  if (r.ok) return `成功${tried ? '：' + tried : ''}${r.ms != null ? `（${r.ms} ms）` : ''}`;
+  return `失败：${tried || r.error || ''}`;
+}
+// the result as display parts: a badge, the chain of tried spells (left out when it only repeats the action's spell)
+function resultParts(r, a) {
+  if (!r) return [];
+  const chain = triedParts(r).map((p, i) => ({ c: p.c, s: (i ? '→ ' : '') + p.s }));
+  const plain = chain.length === 1 && a && (r.tried[0] || {}).spell === a.spell && r.ok !== false;
+  const out = [r.ok === null || r.dry_run ? { c: 'badge dry', s: '演练' } : r.ok ? { c: 'badge ok', s: '✓' } : { c: 'badge bad', s: '✗ 失败' }];
+  if (!plain) out.push(...chain);
+  if (r.ok === false && !chain.length && r.error) out.push({ c: 'c-bad', s: String(r.error) });
+  if (r.ok && r.ms != null) out.push({ c: 'ms', s: `${r.ms} ms` });
+  return out;
+}
+// what makes two actions of one member "the same" for folding: action, spell, target (not the position of a move),
+// node, and the result with its chain of tried spells
+function actionSig(a, by, r) {
+  const st = !r ? '-' : r.ok === null || r.dry_run ? 'dry' : r.ok ? 'ok' : 'bad';
+  const chain = (r && r.tried || []).map((t) => `${t.spell}/${t.ok ? 1 : t.dry_run ? 'd' : t.skip || t.detail || t.why || ''}`).join(',');
+  return `${a.do}|${a.spell || ''}|${a.do === 'move' ? '' : a.target ?? ''}|${by || ''}|${st}|${chain}|${r && r.ok === false ? r.error || '' : ''}`;
+}
+
+function formatCollector(r, t) {
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.parent_pid ? '' : '（不是应用启动的）'}` };
+  if (r.summary) {
+    const s = r.summary;
+    const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}` };
+  }
+  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）` };
+  if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.member && r.life) return { t, type: 'event', cls: r.life === 'died' ? 'c-error' : 'c-event', label: '成员', text: `${r.member} ${r.life === 'died' ? '死亡' : '复活'}`, key: 'death', who: r.member };
+  if (r.member) {
+    const ok = r.state === 'ok';
+    return { t, type: ok ? 'event' : 'fail', cls: ok ? 'c-event' : 'c-error', label: '成员', text: ok ? `${r.member} 恢复读取` : `${r.member} 读取失败：${r.state}`, key: ok ? null : 'error', who: r.member };
+  }
+  return null;
+}
+
+function formatCommon(r, t) {
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `主力顺序 ${(r.lead_order || []).join(' > ')}，主力至少保持 ${r.main_hold_s} 秒，来路最多 ${r.trail_max_points} 个点` };
+  if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
+  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
+  if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
+  return null;
+}
+
+// ---------------------------------------------------------------- safe-spot lines (decide/trees/spotlog.py)
+const SPOT_RULE = { C3_safe_spot: '治疗安全点', C2_survive: '法师保命后撤', C3_walk_off: '法师冰环后撤', C4_threat: '盗贼靠向坦克',
+  'C2_danger/los': '治疗看不到濒危的人，换位置', 'C2_danger/approach': '治疗走近濒危的人', 'C4_heal/los': '治疗看不到要加血的人，换位置',
+  'C4_heal/approach': '治疗走近要加血的人', C4_los: '法师看不到目标，换位置', C4_step_in: '法师走近到射程内',
+  'C3_rescue/step_in': '法师走近去救治疗' };
+const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位', timeout: '12 秒没走到，算到位' };
+const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
+  ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
+  anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
+  other_level: '不在同一层（高度差超过 6 码）' };
+const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
+const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
+  'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
+function spotWhy(w) {
+  const s = String(w || '');
+  const fixed = { attacked: '被怪打', 'still attacked 6 s after the last pick': '上次选点 6 秒后还在被打，换点', 'a mob casts at it': '被怪的读条瞄准',
+    'in a hostile ground area': '站在敌方地面技能里', 'after Frost Nova': '放完冰霜新星', 'fight over': '战斗结束',
+    'no line of sight to the main from there': '那里看不到主力', 'walk stuck': '走不过去',
+    'walking elsewhere': '改走别处了（别的规则的走位、停下读条）', 'not walking there any more': '不再往那走了（移动被拒或已停下）',
+    'map changed': '换了地图（进出副本）', teleported: '被传送了', replaced: '换成接着走之前的点' };
+  if (fixed[s]) return fixed[s];
+  const tail = { 'no line of sight': '看不到他', 'out of range': '离得太远' };
+  let k = /^danger (\S+) (\d+)% \(3 s: (-?\d+)%\): (no line of sight|out of range)$/.exec(s);
+  if (k) return `${k[1]} 濒危 ${k[2]}%（3 秒后约 ${k[3]}%），${tail[k[4]]}`;
+  k = /^(\S+) (\d+)%: (no line of sight|out of range)$/.exec(s);
+  if (k) return `${k[1]} ${k[2]}% 要加血，${tail[k[3]]}`;
+  k = /^no sight on (.+)$/.exec(s);
+  if (k) return `看不到目标 ${k[1]}`;
+  k = /^(nuke|rescue Owenheal from|assist \S+:?) ?(.*): out of range$/.exec(s);
+  if (k) return `${k[1].startsWith('rescue') ? '救治疗要打' : '要打'} ${k[2]}，离得太远`;
+  let m = /^hp (\d+)%, (\S+) (\d+) yd away(, out of its sight)?$/.exec(s);
+  if (m) return `血量 ${m[1]}%，离 ${m[2]} ${m[3]} 码${m[4] ? '，看不到它' : ''}`;
+  m = /^no line of sight to (\S+)$/.exec(s);
+  if (m) return `那里看不到 ${m[1]}`;
+  m = /^(.*) on me$/.exec(s);
+  if (m) return `${m[1]} 在打它`;
+  return s;
+}
+const spotNames = (list) => ((list || []).length ? list.map((h) => h.name || who(h.id)).join('、') : '没有');
+function spotCands(c) {
+  if (!c) return '';
+  const drop = (d) => Object.entries(d || {}).map(([k, n]) => `${SPOT_DROP[k] || k} ${n}`).join('、');
+  const src = Object.entries(c.sources || {}).map(([k, n]) => `${SPOT_SRC[k] || k} ${n}`).join('、');
+  let s = `候选 ${c.looked} 个${src ? '（' + src + '）' : ''}、合格 ${c.ok} 个${Object.keys(c.dropped || {}).length ? '，淘汰：' + drop(c.dropped) : ''}`;
+  if (c.near_anchor) s += `；锚点周围 ${c.near_anchor.radius_yd} 码的圈上 ${c.near_anchor.looked} 个点、合格 ${c.near_anchor.ok} 个${Object.keys(c.near_anchor.dropped || {}).length ? '，淘汰：' + drop(c.near_anchor.dropped) : ''}`;
+  return s;
+}
+function spotSource(r) {
+  const c = r.candidates || {};
+  const pk = c.picked || {};
+  if (r.source === 'own') return `自己走过的轨迹第 ${c.trail_n ?? pk.n ?? '?'} 个点（1 = 最近）`;
+  if (r.source === 'trail' && pk.member) return `${pk.member} 走过的轨迹第 ${pk.n ?? '?'} 个点`;
+  if (r.source === 'member') return `${pk.member || (r.anchor || {}).name || '队友'} 现在站的位置`;
+  if (r.source === 'trail') return `自己轨迹的第 ${c.trail_n ?? '?'} 个点（1 = 最近）`;
+  if (r.source === 'near_anchor') return `${(r.anchor || {}).name || '锚点'}周围的圈上`;
+  if (r.source === 'beside_tank') return '坦克身旁 3 码、背向怪的一侧';
+  if (r.source === 'circle') return `${(r.anchor || {}).name || ((r.target || {}).name) || '目标'}周围 ${c.radius_yd ?? '?'} 码的圈上`;
+  if (r.source === 'line_to_seer') return `目标和看得到它的 ${(r.anchor || {}).name || '队友'}之间的连线上`;
+  return r.source || '';
+}
+function spotTrigger(tr) {
+  if (!tr) return '';
+  const parts = [`打它的：${spotNames(tr.hit_by)}`];
+  if ((tr.cast_at_me || []).length) parts.push(`对它读条：${tr.cast_at_me.map((x) => `${x.name || who(x.id)}${x.spell ? '（' + x.spell + '）' : ''}`).join('、')}`);
+  if (tr.ground_aoe) parts.push('站在敌方地面技能里');
+  if (tr.hp != null) parts.push(`血量 ${tr.hp}%`);
+  return parts.join('，');
+}
+function spotState(r) {
+  const a = r.anchor || {};
+  const mob = r.nearest_fight_mob;
+  return [`还在打它的：${spotNames(r.hit_by)}`, r.hp != null ? `血量 ${r.hp}%` : '',
+    a.name ? `离 ${a.name} ${a.yd ?? '?'} 码${a.sees === false ? '，看不到它' : a.sees ? '，看得到' : ''}` : '',
+    mob ? `最近在打的怪 ${mob.name || who(mob.id)} ${mob.yd} 码` : ''].filter(Boolean).join('，');
+}
+function spotText(r) {
+  const rule = SPOT_RULE[r.rule] || r.rule || '';
+  const a = r.anchor || {};
+  const mob = r.nearest_fight_mob;
+  switch (r.spot) {
+    case 'pick':
+      return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 从 ${xyz(r.from)} 去 ${xyz(r.to)}，走 ${r.walk_yd} 码；`
+        + `${spotSource(r)}${a.name ? `；这个点离 ${a.name} ${a.yd_from_spot ?? '?'} 码` : ''}${r.target ? `，离目标 ${r.target.name || who(r.target.id)} ${r.target.yd_from_spot} 码` : ''}`
+        + `${mob ? `，离最近在打的怪 ${mob.name || who(mob.id)} ${mob.yd} 码` : ''}`
+        + `${r.candidates ? '；' + spotCands(r.candidates) : ''}${r.replaces ? `；换掉 ${r.replaces.after_s} 秒前选的 ${xyz(r.replaces.to)}（${r.replaces.arrived ? '已到位' : '没到位'}）` : ''}`;
+    case 'none':
+      return `${rule}：没有合格的真实点位（${spotWhy(r.why)}；${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；${spotCands(r.candidates)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
+    case 'arrived':
+      return `${rule}：${SPOT_HOW[r.how] || r.how}，用时 ${r.after_s} 秒，离点 ${r.gap_yd} 码；${spotState(r)}`;
+    case 'check':
+      return `${rule}：到位 ${r.after_arrival_s} 秒后复查：${spotState(r)}`;
+    case 'void':
+      return `${rule}：放弃 ${xyz(r.to)}（${spotWhy(r.why)}），下次换别的点`;
+    case 'away':
+      return `${rule}：越走离点越远！点在 ${xyz(r.to)}，现在在 ${xyz(r.at)}，离点 ${r.gap_yd} 码（最近时 ${r.closest_yd} 码，选点后 ${r.after_s} 秒）`
+        + `，服务器可能在绕路（换地图、传送不会记成这一行）；${spotState(r)}`;
+    case 'end':
+      if (r.why && r.why !== 'fight over') return `${rule}：没走到 ${xyz(r.to)} 就结束了：${spotWhy(r.why)}（选点后 ${r.after_s} 秒${r.gap_yd != null ? '，离点 ' + r.gap_yd + ' 码' : ''}）`;
+      return `${rule}：战斗结束，${r.arrived ? '已到位' : '没到位'}（选点后 ${r.after_s} 秒）`;
+    case 'resume':
+      return `${rule}：接着走向之前选的点 ${xyz(r.to)}（还差 ${r.gap_yd} 码）`;
+    case 'log_error':
+      return `站位日志出错（${r.where}）：${r.error}；不影响决策，这个点不再跟踪`;
+    default:
+      return `${rule}：${r.spot}`;
+  }
+}
+function formatSpot(r, t, member) {
+  const bad = r.spot === 'none' || r.spot === 'void' || r.spot === 'away' || r.spot === 'log_error' || (r.spot === 'check' && (r.hit_by || []).length > 0);
+  return { t, type: 'event', cls: bad ? 'c-error' : 'c-incident', label: '站位', text: (r.dry_run ? '【演练】' : '') + spotText(r), key: 'spot', who: member };
+}
+
+function formatGuard(r, t, member) {
+  if (r.spot) return formatSpot(r, t, member);
+  if (r.action) {
+    const res = r.result;
+    const failed = res && res.ok === false;
+    const spell = String(r.action.spell || '');
+    const key = failed ? 'failed' : DANGER_NODES.some((n) => String(r.by).includes(n)) ? 'danger' : /polymorph/i.test(spell) ? 'polymorph' : null;
+    const path = nodePath(r.by);
+    const why = r.action.why != null ? String(r.action.why) : '';
+    const act = actText(r.action);
+    return { t, type: failed ? 'fail' : 'act', cls: failed ? 'c-error' : res && res.ok === null ? 'c-tick' : 'c-event', label: nodeLast(r.by) || '动作',
+      text: `${act}${res ? ' → ' + resultText(res) : ''}${why ? '（' + why + '）' : ''} · ${path}`,
+      parts: [{ c: 'act', s: act }, ...resultParts(res, r.action), { c: 'tail', s: [why, path].filter(Boolean).join(' · ') }],
+      key, who: member, by: String(r.by || ''), sig: actionSig(r.action, r.by, res) };
+  }
+  if (r.hold) return { t, type: 'hold', cls: 'c-tick', label: '等待', text: `${nodePath(r.hold)}：本轮不动作`, tick: true, who: member, by: String(r.hold), sig: `hold|${r.hold}` };
+  if (r.observe) {
+    const ST = { dead: '死亡', ghost: '灵魂状态', unreadable: '读不到状态', unknown: '状态未知', paused_legacy: '旧版 teamfight 脚本在运行', flying: '飞行中（坐飞行点）', transport: '在船、飞艇、电车或电梯上' };
+    const end = r.observe === 'end';
+    if (r.forgot) return { t, type: 'event', cls: 'c-error', label: '观察', text: r.text || `${ST[r.observe] || r.observe} ${r.after_s ?? '?'} 秒：清空决策树记忆和标记`, key: null, who: member };
+    const old = (r.legacy || []).map((x) => `${String(x.file || '').split(/[\\/]/).pop()} PID ${x.pid}`).join('、');
+    const endText = r.was === 'flying' ? '落地了，重新开始决策（记忆保留）' : r.was === 'transport' ? '下了交通工具，重新开始决策（记忆保留）' : r.was === 'paused_legacy' ? '旧版脚本已不在，重新开始决策' : r.was === 'unreadable' ? '又读到了，接着决策（记忆保留）' : '恢复存活，重新开始决策';
+    return { t, type: 'event', cls: end ? 'c-event' : 'c-error', label: '观察', text: end ? endText : `${ST[r.observe] || r.observe}：只观察，不做任何动作${old ? '（' + old + '）' : ''}`,
+      key: end || r.observe === 'unreadable' || r.observe === 'flying' || r.observe === 'transport' ? null : r.observe === 'paused_legacy' ? 'error' : 'death', who: member };
+  }
+  if (r.follow) {
+    const res = r.result;
+    const text = r.follow === 'kept' ? (r.why || '退出时没有停止跟随') : `退出时停止服务器跟随：${res ? (res.ok ? '成功' : `失败（${res.error || '?'}）`) : '?'}`;
+    return { t, type: res && res.ok === false ? 'fail' : 'sys', cls: res && res.ok === false ? 'c-error' : 'c-event', label: '跟随', text, who: member };
+  }
+  if (r.marks_error) return { t, type: 'fail', cls: 'c-error', label: '标记', text: `${r.text || '标记文件读不了'}：${String(r.file || '').split(/[\\/]/).pop()}（${r.marks_error}）`, key: 'error', who: member };
+  if (r.spellbook) return { t, type: 'sys', cls: 'c-event', label: '技能书', text: `技能书更新（共 ${r.spells ?? '?'} 个）：新增 ${(r.new || []).join('、') || '-'}`, who: member };
+  if (r.started) {
+    const sk = r.skills || {};
+    const skill = sk.error ? `技能文件读不了（${sk.error}），所有技能都可用`
+      : `技能文件启用 ${sk.enabled ?? '?'} 个${(sk.not_learned || []).length ? '，还没学会 ' + sk.not_learned.join('、') : ''}${(sk.unconfigured || []).length ? '，没配置 ' + sk.unconfigured.join('、') : ''}`;
+    const mode = r.execute === 'dry_run' ? '演练模式（不发送）' : r.execute === 'live' ? '实战模式' : '只决策';
+    return { t, type: 'sys', cls: 'c-event', label: '启动', text: `${mode}，${r.self}${r.server ? `（${r.server}）` : ''}，技能书 ${r.spells ?? '?'} 个，${skill}${r.parent_pid ? '' : '（不是应用启动的）'}` };
+  }
+  if (r.skills === 'unconfigured') return { t, type: 'fail', cls: 'c-error', label: '技能', text: r.text || `没配置的技能：${(r.names || []).join('、')}`, key: 'error', who: member };
+  if (r.rule_errors) return { t, type: 'fail', cls: 'c-error', label: '规则错误', text: `${[].concat(r.rule_errors).map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).join('\n')}（第 ${r.count} 次）`, key: 'error', who: member };
+  if (r.summary) {
+    const s = r.summary;
+    const q = (v) => v ?? '?';
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
+  }
+  return null;
+}
+
+function format(line) {
+  const r = line.rec;
+  if (!r) return { t: '', type: 'fail', cls: 'c-error', label: '原始', text: line.raw };
+  const t = r.t;
+  const f = line.daemon === 'collector' ? formatCollector(r, t) : line.daemon === 'common' ? formatCommon(r, t) : formatGuard(r, t, line.member);
+  if (f) return f;
+  if (r.round_error) return { t, type: 'fail', cls: 'c-error', label: '错误', text: `${r.round_error}${r.count ? `（第 ${r.count} 次）` : ''}${Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : ''}`, key: 'error', who: line.member };
+  if (r.exit) return { t, type: 'fail', cls: 'c-error', label: '退出', text: r.exit === 'parent_gone' ? `启动它的应用（PID ${r.parent_pid}）已不在，自动退出` : r.exit, key: 'error', who: line.member };
+  if (r.interrupted) return { t, type: 'sys', cls: 'c-event', label: '中断', text: 'Ctrl+C' };
+  if (r.stopped) {
+    const n = r.rounds ?? r.records ?? r.passes;
+    return { t, type: 'sys', cls: 'c-event', label: '停止', text: `已退出${n != null ? `（共 ${n} 轮）` : ''}` };
+  }
+  const { t: _t, ...rest } = r;
+  return { t, type: 'sys', cls: '', label: '其他', text: JSON.stringify(rest) };
+}
+
+// ---------------------------------------------------------------- folding (no DOM)
+// A member's row that repeats its previous one (same actionSig, e.g. a follow / move re-sent every few rounds) is merged
+// into it: the count goes up, the time range grows, the row shows the latest details. A wait at the node of the action
+// just shown (the guard waits between two re-sends) is absorbed into it. Any other row of that member ends the run,
+// except its minute summary. gapS > 0: only merge rows at most that many seconds apart.
+function placer(on, gapS) {
+  const last = new Map(); // member -> its last group
+  return (f) => {
+    const m = f.member;
+    const g = m ? last.get(m) : null;
+    if (on && g && !g.dead && (!gapS || secs(f.t) - secs(g.endT) <= gapS)) {
+      if (f.sig && g.sig === f.sig) { g.count++; g.lastF = f; g.endT = f.t; g.endSeq = f.seq; return { group: g, merged: true }; }
+      if (f.tick && !g.tick && g.by && g.by === f.by) { g.holds++; g.endSeq = f.seq; return { group: g, absorbed: true }; }
+    }
+    const n = { f, lastF: f, count: 1, holds: 0, sig: f.sig || null, by: f.by || null, tick: !!f.tick, firstSeq: f.seq, endSeq: f.seq,
+      endT: f.t, el: null, x: null, gen: 0 };
+    if (m && !(f.type === 'sys' && f.label === '统计')) last.set(m, n);
+    return { group: n, merged: false };
+  };
+}
+
+// ---------------------------------------------------------------- log panes
+function allVisible(f) {
+  if (hide.who.has(f.daemon) || hide.type.has(f.type)) return false;
+  if (!query) return true;
+  if (f.hay === undefined) f.hay = `${SRC_LABEL[f.daemon] || ''} ${f.member || ''} ${f.label} ${f.text}`.toLowerCase();
+  return f.hay.includes(query);
+}
+function keyVisible(f) {
+  const w = $('#key-who').value;
+  return !!f.key && !hide.kind.has(f.key) && (!w || f.who === w);
+}
+
+const P = {
+  all: { id: 'all', rows: allRows, max: MAX_ALL, gap: 0, visible: allVisible, empty: '暂无日志' },
+  key: { id: 'key', rows: keyRows, max: MAX_KEY, gap: KEY_GAP_S, visible: keyVisible, empty: '暂无关键事件' },
+};
+for (const p of Object.values(P)) {
+  Object.assign(p, { box: $('#' + p.id), jump: $(`#${p.id}-jump`), groups: [], pending: [], dirty: new Set(), follow: true, fresh: 0, gen: 0,
+    lastTop: 0, place: placer(fold, p.gap) });
+  // auto-scroll while the view is at the bottom. Scrolling up (wheel, scrollbar, keys, a key-event jump) pauses it and
+  // the jump button counts the new rows; back at the bottom it follows again. A layout change alone never pauses it.
+  p.box.onscroll = () => {
+    const b = p.box;
+    if (b.scrollHeight - b.scrollTop - b.clientHeight < 30) { p.follow = true; p.fresh = 0; } else if (b.scrollTop < p.lastTop - 2) p.follow = false;
+    p.lastTop = b.scrollTop;
+    jumpBtn(p);
+  };
+  p.jump.onclick = () => { p.follow = true; p.fresh = 0; toBottom(p); jumpBtn(p); };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (p.follow) toBottom(p); }).observe(p.box);
+}
+
+const span = (c, s) => { const e = document.createElement('span'); if (c) e.className = c; if (s != null) e.textContent = s; return e; };
+
+function fill(g) {
+  const f = g.lastF;
+  const parts = (f.parts || [{ c: 'txt', s: f.text }]).filter((q) => q.s);
+  const els = parts.filter((q) => q.c !== 'tail').map((q) => span(q.c, q.s));
+  if (g.count > 1) {
+    const r = span('rep', `×${g.count} · 至 ${hhmmss(g.endT)}`);
+    r.title = `同一动作连续 ${g.count} 次${g.holds ? `，中间在同一节点等待 ${g.holds} 次` : ''}：${hhmmss(g.f.t)} – ${hhmmss(g.endT)}（显示的是最后一次的细节）`;
+    els.push(r);
+  }
+  for (const q of parts) if (q.c === 'tail') els.push(span(q.c, q.s)); // why / node path, muted, last
+  g.x.replaceChildren(...els);
+}
+
+function rowEl(p, g) {
+  const f0 = g.f;
+  const f = g.lastF;
+  const el = document.createElement('div');
+  el.className = `ln t-${f.type || 'sys'}${f.key ? ' k-' + f.key : ''}${p.id === 'key' && f.who === HEALER ? ' healer' : ''}`;
+  el.dataset.who = f.daemon || '';
+  const t = span('t', hhmmss(f0.t));
+  if (f0.raw) t.title = String(f0.raw).slice(0, 1500); // the original log line
+  const w = span('who r-' + (f.daemon || 'x'), SRC_LABEL[f.daemon] || f.daemon || '?');
+  if (f.member) w.title = f.member;
+  const k = p.id === 'key' ? span('k kb-' + f.key, KEY_LABEL[f.key] || f.label) : span('k', f.label);
+  k.title = f.by ? nodePath(f.by) || f.by : f.label;
+  g.x = span('x');
+  el.append(t, w, k, g.x);
+  g.el = el;
+  g.gen = p.gen;
+  fill(g);
+  if (p.id === 'key') { el.title = '点击：在全量日志里定位到这一行'; el.onclick = () => locate(g.f); }
+  return el;
+}
+
+function placeholder(p) {
+  const e = document.createElement('div');
+  e.className = 'empty';
+  e.textContent = p.rows.length ? '没有符合筛选条件的日志' : p.empty;
+  p.box.appendChild(e);
+}
+function toBottom(p) { p.box.scrollTop = p.box.scrollHeight; p.lastTop = p.box.scrollTop; }
+function jumpBtn(p) {
+  p.jump.classList.toggle('hidden', p.follow);
+  p.jump.textContent = p.fresh ? `↓ ${p.fresh} 条新日志` : '↓ 回到最新';
+}
+
+// a new row for pane p: folded into an earlier one or queued for the next flush
+function add(p, f) {
+  if (!p.visible(f)) return;
+  const r = p.place(f);
+  f['g_' + p.id] = r.group;
+  if (r.merged || r.absorbed) { if (r.group.el) p.dirty.add(r.group); } else p.pending.push(r.group);
+}
+
+function flush(p) {
+  for (const g of p.dirty) if (g.el) fill(g);
+  p.dirty.clear();
+  if (p.pending.length) {
+    const frag = document.createDocumentFragment();
+    for (const g of p.pending) { frag.appendChild(rowEl(p, g)); p.groups.push(g); }
+    if (p.groups.length === p.pending.length) p.box.replaceChildren(); // the placeholder
+    p.box.appendChild(frag);
+    if (!p.follow) p.fresh += p.pending.length;
+    p.pending = [];
+  }
+  trim(p);
+  if (p.follow) toBottom(p);
+  jumpBtn(p);
+}
+
+// drop rows past the cap; rows still being folded into stay. Scrolled up: keep the view where it is.
+function trim(p) {
+  const min = p.rows.length ? p.rows[0].seq : Infinity;
+  let n = 0;
+  while (n < p.groups.length && (p.groups[n].endSeq < min || p.groups.length - n > p.max)) n++;
+  if (!n) return;
+  const h = p.follow ? 0 : p.box.scrollHeight;
+  for (const g of p.groups.splice(0, n)) { g.dead = true; if (g.el) g.el.remove(); } // dropped: nothing folds into it any more
+  if (!p.follow) p.box.scrollTop -= h - p.box.scrollHeight;
+  if (!p.groups.length) placeholder(p);
+}
+
+function rerender(p) {
+  p.gen++;
+  p.place = placer(fold, p.gap);
+  p.groups = [];
+  p.pending = [];
+  p.dirty.clear();
+  p.fresh = 0;
+  for (const f of p.rows) {
+    if (!p.visible(f)) continue;
+    const r = p.place(f);
+    f['g_' + p.id] = r.group;
+    if (!r.merged && !r.absorbed) p.groups.push(r.group);
+  }
+  const frag = document.createDocumentFragment();
+  for (const g of p.groups) frag.appendChild(rowEl(p, g));
+  p.box.replaceChildren(frag);
+  if (!p.groups.length) placeholder(p);
+  if (p.follow) toBottom(p);
+  jumpBtn(p);
+}
+
+// a key event -> its row in the full pane (or the nearest shown row before it when filters hide it)
+let flashed = null;
+function locate(f) {
+  const p = P.all;
+  let g = f.g_all;
+  let near = false;
+  if (!g || g.gen !== p.gen || !g.el || !g.el.isConnected) {
+    g = null;
+    near = true;
+    let lo = 0;
+    let hi = p.groups.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (p.groups[mid].firstSeq <= f.seq) { g = p.groups[mid]; lo = mid + 1; } else hi = mid - 1;
+    }
+  }
+  if (!g || !g.el) { say(`全量日志里没有 ${hhmmss(f.t)} 这一行（已清理、被筛选掉，或超出保留的 ${MAX_ALL} 条）`, false); return; }
+  if (flashed) flashed.classList.remove('flash');
+  flashed = g.el;
+  g.el.classList.add('flash');
+  setTimeout(() => { if (flashed === g.el) { g.el.classList.remove('flash'); flashed = null; } }, 2500);
+  g.el.scrollIntoView({ block: 'center' });
+  if (near) say(`${hhmmss(f.t)} 这一行在全量日志里被筛选隐藏了，已定位到它之前最近的一行`, true);
+}
+
+function cap(rows, max) { if (rows.length > max) rows.splice(0, rows.length - max); }
+
+// filter chips: click = show / hide, right click = only this one (right click again = all)
+const chips = { who: {}, type: {}, kind: {} };
+function makeChips(box, kind, labels, cls, tips) {
+  for (const [k, label] of Object.entries(labels)) {
+    const el = document.createElement('button');
+    el.className = `chip ${cls}`;
+    el.dataset[kind] = k;
+    const n = span('n', '');
+    el.append(document.createTextNode(label), n);
+    el.title = `${tips[k] ? tips[k] + '\n' : ''}点击：显示 / 隐藏；右键：只看它（再右键恢复全部）`;
+    el.onclick = () => toggleChip(kind, k, false);
+    el.oncontextmenu = (e) => { e.preventDefault(); toggleChip(kind, k, true); };
+    chips[kind][k] = { el, n };
+    box.appendChild(el);
+  }
+  paintChips(kind);
+}
+function paintChips(kind) { for (const [k, c] of Object.entries(chips[kind])) c.el.classList.toggle('on', !hide[kind].has(k)); }
+function toggleChip(kind, k, solo) {
+  const set = hide[kind];
+  const keys = Object.keys(chips[kind]);
+  if (solo) {
+    const only = !set.has(k) && keys.every((x) => x === k || set.has(x));
+    set.clear();
+    if (!only) for (const x of keys) if (x !== k) set.add(x);
+  } else if (set.has(k)) set.delete(k);
+  else set.add(k);
+  store.set('ui-hide-' + kind, [...set]);
+  paintChips(kind);
+  rerender(kind === 'kind' ? P.key : P.all);
+  counts();
+}
+makeChips($('#all-who'), 'who', SRC_LABEL, 'role', {});
+for (const k of Object.keys(SRC_LABEL)) chips.who[k].el.classList.add('r-' + k);
+makeChips($('#all-type'), 'type', TYPE_LABEL, 'type', TYPE_TIP);
+makeChips($('#key-kinds'), 'kind', KEY_LABEL, 'kind', KEY_TIP);
+for (const k of Object.keys(KEY_LABEL)) chips.kind[k].el.classList.add('kc-' + k);
+
+function counts() {
+  const shown = P.all.groups.length;
+  $('#all-count').textContent = `共 ${allRows.length} 条${shown !== allRows.length ? ` · 显示 ${shown} 行` : ''}`;
+  const by = {};
+  for (const f of allRows) by[f.type] = (by[f.type] || 0) + 1;
+  for (const [k, c] of Object.entries(chips.type)) { c.n.textContent = String(by[k] || 0); c.el.classList.toggle('hot', k === 'fail' && by[k] > 0); }
+  const kn = {};
+  for (const f of keyRows) kn[f.key] = (kn[f.key] || 0) + 1;
+  for (const [k, c] of Object.entries(chips.kind)) { c.n.textContent = String(kn[k] || 0); c.el.classList.toggle('hot', (k === 'danger' || k === 'error' || k === 'failed') && kn[k] > 0); }
+  $('#key-count').textContent = `共 ${keyRows.length} 条`;
+}
+
+function addWho(name) {
+  if (!name || whoSeen.has(name)) return;
+  whoSeen.add(name);
+  const o = document.createElement('option'); o.value = name; o.textContent = name; $('#key-who').appendChild(o);
+}
+
+let seq = 0;
+window.guard.onLines(({ lines, reset }) => {
+  if (reset) { allRows.length = 0; keyRows.length = 0; }
+  for (const line of lines) {
+    const f = format(line);
+    f.daemon = line.daemon;
+    f.member = line.member || null;
+    f.seq = ++seq;
+    f.raw = line.raw;
+    if (after(f, 'all')) { allRows.push(f); if (!reset) add(P.all, f); }
+    if (f.key && after(f, 'key')) { addWho(f.who); keyRows.push(f); if (!reset) add(P.key, f); }
+  }
+  cap(allRows, MAX_ALL);
+  cap(keyRows, MAX_KEY);
+  if (reset) { rerender(P.all); rerender(P.key); } else { flush(P.all); flush(P.key); }
+  counts();
+});
+
+// ---------------------------------------------------------------- status and controls
+let sayTimer = null;
+function say(text, ok) {
+  const m = $('#msg');
+  $('#msg-text').textContent = text || '';
+  m.className = 'msg' + (text ? ' show ' + (ok ? 'ok' : 'bad') : '');
+  clearTimeout(sayTimer);
+  if (text && ok) sayTimer = setTimeout(() => say(''), 15000); // errors stay until closed
+}
+$('#msg-x').onclick = () => say('');
+
+const label = (id) => (lastStatus?.daemons.find((d) => d.id === id) || {}).label || ({ legacy: '旧版脚本', query: '进程查询' }[id] || id);
+
+async function refresh() {
+  const s = await window.guard.status();
+  lastStatus = s;
+  renderCards(s);
+  const stopped = s.daemons.filter((d) => d.stopFile).map((d) => d.label);
+  const c = s.collector;
+  const live = c && c.ageS < Math.max(3, 2.5 * (c.pollS || 1));
+  const failedNames = c && Array.isArray(c.failed) ? c.failed.filter((x) => typeof x === 'string') : [];
+  $('#sub').textContent = (live
+    ? `采集第 ${c.seq} 轮（${c.ageS} 秒前）· ${c.ok}/${c.total} 人读到${failedNames.length ? '（读不到 ' + failedNames.join('、') + '）' : ''} · 怪 ${c.mobs} 只${c.main !== undefined ? ' · 主力 ' + (c.main || '无') : ''}`
+    : '采集：没有新记录') + (stopped.length ? ' · 停止文件存在：' + stopped.join('、') : '');
+  $('#sub').classList.toggle('live', !!live);
+  for (const [id, v] of [['#poll-s', s.settings.pollS], ['#status-s', s.settings.statusS]]) {
+    const el = $(id);
+    if (document.activeElement !== el && !el.classList.contains('dirty')) el.value = v;
+  }
+  $('#foot').textContent = `项目 ${s.config.projectDir} · 日志 ${s.files.logs} · 设置 ${s.files.collectorConfig}`
+    + s.daemons.filter((d) => !d.scriptExists).map((d) => ` · 找不到 ${d.paths.module}`).join('');
+  if (!$('#cfg-dir').value) { $('#cfg-dir').value = s.config.projectDir; $('#cfg-py').value = s.config.python; }
+}
+
+// module strip: one small block per module (state colour, name, state text, start / stop)
+const cards = {};
+function makeCard(d) {
+  const el = document.createElement('div');
+  el.dataset.d = d.id;
+  const dot = span('dot');
+  const info = span('info');
+  const l1 = span('l1');
+  l1.append(span('nm', d.label), span('who', d.who));
+  const st = span('st', '');
+  info.append(l1, st);
+  const go = document.createElement('button'); go.className = 'go'; go.textContent = '▶'; go.title = `启动${d.label}`;
+  const sp = document.createElement('button'); sp.className = 'stop'; sp.textContent = '■'; sp.title = `停止${d.label}`;
+  go.onclick = () => busy(go, async () => {
+    say(`启动${d.label}中…${d.infra ? '' : '（读技能书）'}`, true);
+    const r = await window.guard.start(d.id, { dryRun: $('#opt-dry').checked });
+    const inf = (r.infra || []).map((x) => (x.ok ? `${label(x.id)}也已启动 PID ${x.pid}` : `${label(x.id)}启动失败：${x.error}${x.tail ? '\n' + x.tail : ''}`)).join('；');
+    say(r.ok ? `${d.label}已启动 PID ${r.pid}：${r.args.join(' ')}${inf ? '；' + inf : ''}` : `${d.label}启动失败：${r.error}${r.tail ? '\n' + r.tail : ''}${inf ? '\n' + inf : ''}`, r.ok);
+  });
+  sp.onclick = () => busy(sp, async () => {
+    if (d.infra && procs.some((x) => x.daemon && !['collector', 'common', 'legacy'].includes(x.daemon))
+      && !confirm(`守护都靠${d.label}的文件做决策。停掉它，正在运行的守护会停下等待。继续？`)) return;
+    say(`已写${d.label}的停止文件，等它自己退出（最多 15 秒）…`, true);
+    const r = await window.guard.stop(d.id);
+    say(r.ok ? (r.already ? `${d.label}本来就没有在运行` : `${d.label}已停止（PID ${r.pids.join(', ')}）`) : r.error, r.ok);
+  });
+  el.append(dot, info, go, sp);
+  return { el, st, go, sp };
+}
+
+function renderCards(s) {
+  const box = $('#daemons');
+  for (const d of s.daemons) {
+    let c = cards[d.id];
+    if (!c) { c = cards[d.id] = makeCard(d); box.appendChild(c.el); }
+    const mine = procs.filter((x) => x.daemon === d.id);
+    const ext = mine.filter((x) => x.owner === 'external').length;
+    const stale = d.running && d.heartbeatAge != null && d.heartbeatAge > 30;
+    const state = !d.running ? (mine.length ? 'other' : d.stalePidFile ? 'dead' : 'off') : stale ? 'stale' : d.mode === 'dry' ? 'dry' : 'on';
+    c.el.className = `mod s-${state} r-${d.id}${mine.length > 1 ? ' dup' : ''}${ext ? ' ext' : ''}`;
+    const text = {
+      off: '未运行', dead: '未运行 · 上次异常退出', other: `有进程 · PID ${mine.map((x) => x.pid).join(', ')}`,
+      stale: `${d.heartbeatAge} 秒没有新数据`, dry: `演练中 · PID ${d.pid}`, on: `运行中 · PID ${d.pid}`,
+    }[state] + (mine.length > 1 ? ` · ${mine.length} 个进程！` : '') + (ext ? ' · 外部启动' : '');
+    c.st.textContent = text;
+    c.el.title = [`${d.label}（${d.who}）：${text}`,
+      d.running ? `模式：${d.mode === 'dry' ? '演练（不操作游戏）' : '实战'}` : '',
+      d.heartbeatAge != null ? `心跳：${d.heartbeatAge} 秒前（${d.paths.pulse}）` : '',
+      mine.length ? `进程：${mine.map((x) => `PID ${x.pid}（${OWNER[x.owner] || x.owner}）`).join('、')}` : '',
+      d.stopFile ? `停止文件存在：${d.paths.stop}` : '',
+      `模块：${d.paths.module}${d.scriptExists ? '' : '（找不到）'}`, `日志：${d.paths.log}`].filter(Boolean).join('\n');
+    c.go.disabled = mine.length > 0 || d.running || !d.scriptExists;
+    c.sp.disabled = !mine.length && !d.running;
+  }
+}
+
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } finally { await refresh(); await refreshProcs(); }
+}
+
+for (const id of ['#poll-s', '#status-s']) $(id).oninput = () => $(id).classList.add('dirty');
+$('#poll-apply').onclick = async () => {
+  const r = await window.guard.setPoll(Number($('#poll-s').value), Number($('#status-s').value));
+  if (r.ok) for (const id of ['#poll-s', '#status-s']) $(id).classList.remove('dirty');
+  say(r.ok ? `已设置：每 ${r.pollS} 秒读一次 5 人的 look，每人的 status 每 ${r.statusS} 秒一次（立即生效）` : r.error, r.ok);
+  refresh();
+};
+
+$('#btn-start-all').onclick = () => busy($('#btn-start-all'), async () => {
+  const dry = $('#opt-dry').checked;
+  say(`一键启动中：采集 → 共享信息 → 没在运行的守护${dry ? '（守护用演练模式）' : ''}…`, true);
+  const r = await window.guard.startAll({ dryRun: dry });
+  if (r.already) { say('采集、共享信息和五个守护都已在运行', true); return; }
+  const ok = r.started.map((x) => `${label(x.id)} ${x.pid}`).join('、');
+  const bad = r.failed.map((x) => `${label(x.id)}：${x.error}${x.tail ? '\n' + x.tail : ''}`).join('；');
+  const ab = (r.aborted || []).length ? `\n没有启动：${r.aborted.map(label).join('、')}（前面的模块没起来）` : '';
+  say(`${ok ? '已启动 ' + ok : ''}${r.skipped.length ? `（${r.skipped.map(label).join('、')} 本来就在运行）` : ''}${bad ? '\n失败：' + bad : ''}${ab}`, r.ok);
+});
+
+$('#btn-stop-all').onclick = () => busy($('#btn-stop-all'), async () => {
+  say('一键停止：已写全部停止文件，等守护、共享信息和采集自己退出（最多 15 秒）…', true);
+  const r = await window.guard.stopAll();
+  say(r.ok ? (r.already ? '本来就没有模块在运行' : `已全部停止（PID ${r.pids.join(', ')}）`) : r.error, r.ok);
+});
+
+$('#btn-kill').onclick = () => busy($('#btn-kill'), async () => {
+  // only this project's modules, the very list the dialog shows; old teamfight scripts are ended one by one in the table
+  const mods = procs.filter((x) => x.daemon !== 'legacy');
+  const legacyN = procs.length - mods.length;
+  if (!mods.length) { say('没有本项目的模块进程可结束' + (legacyN ? `（旧版 teamfight 脚本 ${legacyN} 个，在进程表里逐个结束）` : ''), false); return; }
+  if (!confirm(`强制结束本项目的全部模块进程（${mods.map((x) => `${x.label || x.daemon} PID ${x.pid}`).join('、')}）？\n正在做的动作会立刻中断。`
+    + (legacyN ? `\n旧版 teamfight 脚本（${legacyN} 个）不在其中，要在进程表里逐个结束。` : ''))) return;
+  const r = await window.guard.kill({ pids: mods.map((x) => x.pid) });
+  const sk = r.skipped?.length ? `；PID ${r.skipped.join(', ')} 已不在或不是本项目的模块，没有结束` : '';
+  say(r.ok ? `已强制结束 PID ${r.pids.join(', ') || '（无）'}${r.cleared?.length ? '，清理了 ' + r.cleared.join('、') : ''}${sk}` : `强制结束失败：${r.error || JSON.stringify(r.results)}`, r.ok);
+});
+
+// ---------------------------------------------------------------- processes: one-line summary, table on demand
+let procs = [];
+const OWNER = { child: '本应用子进程（关闭应用时自动结束）', other_app: '另一个应用窗口的子进程', external: '外部启动（关闭应用不会结束它）' };
+
+function td(text, cls) { const e = document.createElement('td'); e.textContent = text; if (cls) e.className = cls; return e; }
+
+// the summary line and its warnings (old guards running, one module twice, processes this app did not start)
+function procSummary(list) {
+  const mods = list.filter((x) => x.daemon !== 'legacy');
+  const legacy = list.filter((x) => x.daemon === 'legacy');
+  const own = (o) => mods.filter((x) => x.owner === o).length;
+  const parts = [['本应用', own('child')], ['其他窗口', own('other_app')], ['外部', own('external')], ['旧版', legacy.length]].filter(([, n]) => n);
+  const text = list.length ? `${list.length} 个在运行（${parts.map(([k, n]) => `${k} ${n}`).join(' · ')}）` : '没有模块在运行';
+  const per = mods.reduce((m, x) => ((m[x.daemon] = (m[x.daemon] || 0) + 1), m), {});
+  const dup = Object.entries(per).filter(([, n]) => n > 1).map(([id, n]) => `${label(id)} ${n} 个`);
+  const ext = mods.filter((x) => x.owner !== 'child').length;
+  const warn = [
+    legacy.length ? `⚠ ${legacy.length} 个旧版 teamfight 脚本在运行：新模块不会启动，先结束它们（强制结束全部不含它们，在表里逐个结束）` : '',
+    dup.length ? `⚠ 同一个模块有多个进程（${dup.join('、')}），会互相抢操作` : '',
+    ext ? `${ext} 个不是本应用启动的，关闭本应用不会结束它们` : '',
+  ].filter(Boolean);
+  const tip = [...warn, legacy.length ? `旧版：${legacy.map((x) => `${x.script || x.label} PID ${x.pid}`).join('、')}` : ''].filter(Boolean).join('\n');
+  return { text, warn, tip, bad: !!(legacy.length || dup.length) };
+}
+
+async function refreshProcs() { renderProcs(await window.guard.processes()); }
+
+function renderProcs(list) {
+  procs = list;
+  const body = $('#proc-rows');
+  body.replaceChildren();
+  for (const x of procs) {
+    const tr = document.createElement('tr');
+    if (x.daemon === 'legacy') tr.className = 'legacy';
+    tr.append(td(x.label || x.daemon), td(String(x.pid)), td(x.mode === 'dry' ? '演练' : '实战'),
+      td(x.created ? new Date(x.created).toLocaleString('zh-CN', { hour12: false }) : '?'),
+      td(OWNER[x.owner] || x.owner, 'own-' + x.owner));
+    const c = td(x.cmd, 'cmd'); c.title = x.cmd; tr.append(c);
+    const k = document.createElement('td');
+    const b = document.createElement('button'); b.className = 'btn small danger'; b.textContent = '结束';
+    b.onclick = async () => {
+      if (!confirm(`强制结束 PID ${x.pid}（${x.label}）？`)) return;
+      const r = await window.guard.kill(x.pid);
+      say(r.ok ? `已结束 PID ${x.pid}${r.cleared?.length ? '，清理了 ' + r.cleared.join('、') : ''}` : `结束失败：${r.error || JSON.stringify(r.results)}`, r.ok);
+      refresh();
+    };
+    k.append(b); tr.append(k); body.append(tr);
+  }
+  if (!procs.length) {
+    const tr = document.createElement('tr'); tr.className = 'none';
+    const c = td('没有模块在运行'); c.colSpan = 7; tr.append(c); body.append(tr);
+  }
+  const sum = procSummary(procs);
+  $('#proc-summary').textContent = sum.text;
+  $('#proc-warn').textContent = sum.warn.join('；');
+  $('#proc-warn').title = sum.tip;
+  $('#procs').classList.toggle('warn', sum.bad);
+  const mods = procs.filter((x) => x.daemon !== 'legacy');
+  $('#btn-kill').disabled = !mods.length;
+  $('#btn-stop-all').disabled = !mods.length;
+  $('#btn-start-all').disabled = lastStatus ? lastStatus.daemons.every((d) => d.running || procs.some((x) => x.daemon === d.id)) : false;
+  if (lastStatus) renderCards(lastStatus);
+}
+function toggleProcs() {
+  const closed = $('#procs').classList.toggle('closed');
+  $('#proc-caret').textContent = closed ? '▸' : '▾';
+  $('#proc-hint').textContent = closed ? '展开' : '收起';
+}
+$('#proc-toggle').onclick = toggleProcs;
+$('#proc-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleProcs(); } };
+window.guard.onProcChanged(() => refreshProcs());
+$('#btn-settings').onclick = () => $('#settings').classList.toggle('hidden');
+$('#cfg-save').onclick = async () => {
+  const r = await window.guard.saveConfig({ projectDir: $('#cfg-dir').value, python: $('#cfg-py').value });
+  say(r.ok ? '已保存，日志已重新加载' : r.error, r.ok);
+  refresh();
+};
+
+// ---------------------------------------------------------------- filters, search, clearing
+let qTimer = null;
+$('#all-q').oninput = () => {
+  clearTimeout(qTimer);
+  qTimer = setTimeout(() => { query = $('#all-q').value.trim().toLowerCase(); rerender(P.all); counts(); }, 150);
+};
+$('#all-q').onkeydown = (e) => { if (e.key === 'Escape') { $('#all-q').value = ''; query = ''; rerender(P.all); counts(); } };
+$('#all-fold').checked = fold;
+$('#all-fold').onchange = () => { fold = $('#all-fold').checked; store.set('ui-fold', fold); rerender(P.all); rerender(P.key); counts(); };
+$('#key-who').onchange = () => { rerender(P.key); counts(); };
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'f') { e.preventDefault(); $('#all-q').focus(); $('#all-q').select(); }
+});
+// clearing is remembered (localStorage): rows older than the clear stay hidden after a reload / restart; restore undoes it
+function clearPane(pane) {
+  cutoff[pane] = new Date().toISOString();
+  localStorage.setItem('clear-' + pane, cutoff[pane]);
+  P[pane].rows.length = 0;
+  rerender(P[pane]);
+  counts();
+  say(`已清理${pane === 'key' ? '关键' : '全量'}日志（${hhmmss(cutoff[pane])} 之前的不再显示，点「恢复」可找回）`, true);
+}
+function restorePane(pane) {
+  cutoff[pane] = '';
+  localStorage.removeItem('clear-' + pane);
+  window.guard.subscribe(); // re-reads the log tail; the other pane keeps its own cut-off
+  say(`已恢复${pane === 'key' ? '关键' : '全量'}日志`, true);
+}
+$('#all-clear').onclick = () => clearPane('all');
+$('#key-clear').onclick = () => clearPane('key');
+$('#all-restore').onclick = () => restorePane('all');
+$('#key-restore').onclick = () => restorePane('key');
+
+window.guard.subscribe();
+refresh().then(refreshProcs);
+setInterval(refresh, 2000);
+setInterval(refreshProcs, 4000);

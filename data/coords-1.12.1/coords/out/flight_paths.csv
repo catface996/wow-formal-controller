@@ -1,0 +1,288 @@
+id,kind,from_id,from,to_id,to,price_copper,length_yd,waypoint_count
+6,flight,2,"Stormwind, Elwynn",4,"Sentinel Hill, Westfall",110,2318.8,28
+7,flight,4,"Sentinel Hill, Westfall",2,"Stormwind, Elwynn",110,2565.5,27
+8,flight,5,"Lakeshire, Redridge",2,"Stormwind, Elwynn",210,3374.2,23
+9,flight,2,"Stormwind, Elwynn",5,"Lakeshire, Redridge",210,3368.1,43
+12,flight,6,"Ironforge, Dun Morogh",2,"Stormwind, Elwynn",50,6306.8,68
+13,flight,2,"Stormwind, Elwynn",6,"Ironforge, Dun Morogh",50,7747.7,62
+15,flight,8,"Thelsamar, Loch Modan",6,"Ironforge, Dun Morogh",110,3266.0,39
+16,flight,6,"Ironforge, Dun Morogh",8,"Thelsamar, Loch Modan",110,3037.2,35
+17,flight,7,"Menethil Harbor, Wetlands",6,"Ironforge, Dun Morogh",330,2658.4,35
+18,flight,6,"Ironforge, Dun Morogh",7,"Menethil Harbor, Wetlands",330,3860.6,38
+20,flight,11,"Undercity, Tirisfal",10,"The Sepulcher, Silverpine Forest",110,3180.5,50
+21,flight,10,"The Sepulcher, Silverpine Forest",11,"Undercity, Tirisfal",110,3344.8,48
+22,flight,12,"Darkshire, Duskwood",2,"Stormwind, Elwynn",330,2628.9,17
+23,flight,2,"Stormwind, Elwynn",12,"Darkshire, Duskwood",330,3469.4,20
+24,flight,13,"Tarren Mill, Hillsbrad",11,"Undercity, Tirisfal",330,4171.5,56
+25,flight,11,"Undercity, Tirisfal",13,"Tarren Mill, Hillsbrad",330,4223.5,44
+26,flight,14,"Southshore, Hillsbrad",6,"Ironforge, Dun Morogh",330,6183.4,46
+27,flight,6,"Ironforge, Dun Morogh",14,"Southshore, Hillsbrad",330,7937.7,58
+30,flight,16,"Refuge Pointe, Arathi",6,"Ironforge, Dun Morogh",530,8108.9,62
+31,flight,6,"Ironforge, Dun Morogh",16,"Refuge Pointe, Arathi",530,7585.1,41
+32,flight,17,"Hammerfall, Arathi",11,"Undercity, Tirisfal",530,7763.5,80
+33,flight,11,"Undercity, Tirisfal",17,"Hammerfall, Arathi",530,9013.8,90
+34,flight,20,"Grom'gol, Stranglethorn",18,"Booty Bay, Stranglethorn",630,2421.7,12
+35,flight,18,"Booty Bay, Stranglethorn",20,"Grom'gol, Stranglethorn",630,3047.2,23
+36,flight,18,"Booty Bay, Stranglethorn",21,"Kargath, Badlands",630,12190.5,41
+37,flight,21,"Kargath, Badlands",18,"Booty Bay, Stranglethorn",630,12492.9,54
+38,flight,21,"Kargath, Badlands",11,"Undercity, Tirisfal",630,14918.1,131
+39,flight,11,"Undercity, Tirisfal",21,"Kargath, Badlands",630,14630.0,145
+40,flight,2,"Stormwind, Elwynn",19,"Booty Bay, Stranglethorn",630,7317.2,71
+41,flight,19,"Booty Bay, Stranglethorn",2,"Stormwind, Elwynn",630,6584.6,52
+42,flight,23,"Orgrimmar, Durotar",22,"Thunder Bluff, Mulgore",50,6745.0,44
+44,flight,25,"Crossroads, The Barrens",22,"Thunder Bluff, Mulgore",110,5461.1,32
+45,flight,25,"Crossroads, The Barrens",23,"Orgrimmar, Durotar",110,4252.1,24
+46,flight,22,"Thunder Bluff, Mulgore",25,"Crossroads, The Barrens",110,4752.5,27
+47,flight,23,"Orgrimmar, Durotar",25,"Crossroads, The Barrens",110,3304.1,27
+50,flight,28,"Astranaar, Ashenvale",26,"Auberdine, Darkshore",330,4425.8,37
+51,flight,26,"Auberdine, Darkshore",28,"Astranaar, Ashenvale",330,5270.2,31
+52,flight,29,"Sun Rock Retreat, Stonetalon Mountains",22,"Thunder Bluff, Mulgore",210,5227.5,33
+53,flight,22,"Thunder Bluff, Mulgore",29,"Sun Rock Retreat, Stonetalon Mountains",210,5438.7,28
+54,flight,30,"Freewind Post, Thousand Needles",22,"Thunder Bluff, Mulgore",430,6764.1,36
+55,flight,22,"Thunder Bluff, Mulgore",30,"Freewind Post, Thousand Needles",430,6112.8,36
+56,flight,32,"Theramore, Dustwallow Marsh",31,"Thalanaar, Feralas",430,4886.5,27
+57,flight,31,"Thalanaar, Feralas",32,"Theramore, Dustwallow Marsh",730,4779.7,27
+58,flight,33,"Stonetalon Peak, Stonetalon Mountains",26,"Auberdine, Darkshore",330,5304.5,23
+59,flight,26,"Auberdine, Darkshore",33,"Stonetalon Peak, Stonetalon Mountains",330,5431.8,23
+82,flight,18,"Booty Bay, Stranglethorn",56,"Stonard, Swamp of Sorrows",630,7985.8,88
+101,flight,26,"Auberdine, Darkshore",27,"Rut'theran Village, Teldrassil",0,2525.0,15
+102,flight,27,"Rut'theran Village, Teldrassil",26,"Auberdine, Darkshore",0,2551.4,14
+121,flight,56,"Stonard, Swamp of Sorrows",18,"Booty Bay, Stranglethorn",630,7797.6,81
+141,flight,37,"Nijel's Point, Desolace",32,"Theramore, Dustwallow Marsh",530,9219.7,68
+161,flight,38,"Shadowprey Village, Desolace",22,"Thunder Bluff, Mulgore",530,5342.1,40
+162,flight,22,"Thunder Bluff, Mulgore",38,"Shadowprey Village, Desolace",530,4772.0,36
+163,flight,32,"Theramore, Dustwallow Marsh",37,"Nijel's Point, Desolace",530,10012.5,57
+181,flight,26,"Auberdine, Darkshore",32,"Theramore, Dustwallow Marsh",630,20249.5,116
+182,flight,32,"Theramore, Dustwallow Marsh",26,"Auberdine, Darkshore",630,18599.5,120
+201,flight,39,"Gadgetzan, Tanaris",32,"Theramore, Dustwallow Marsh",630,4606.1,22
+222,flight,32,"Theramore, Dustwallow Marsh",39,"Gadgetzan, Tanaris",730,4693.6,24
+223,flight,40,"Gadgetzan, Tanaris",23,"Orgrimmar, Durotar",730,10495.4,66
+224,flight,23,"Orgrimmar, Durotar",40,"Gadgetzan, Tanaris",730,12500.1,92
+225,flight,41,"Feathermoon, Feralas",26,"Auberdine, Darkshore",730,14013.9,80
+226,flight,26,"Auberdine, Darkshore",41,"Feathermoon, Feralas",730,14167.9,68
+227,flight,42,"Camp Mojache, Feralas",22,"Thunder Bluff, Mulgore",730,7777.3,46
+228,flight,22,"Thunder Bluff, Mulgore",42,"Camp Mojache, Feralas",730,7563.1,45
+229,flight,43,"Aerie Peak, The Hinterlands",14,"Southshore, Hillsbrad",330,2039.2,14
+230,flight,14,"Southshore, Hillsbrad",43,"Aerie Peak, The Hinterlands",730,2139.1,22
+241,transport,34,"Transport, Booty Bay - Ratchet",35,"Transport, Orgrimmar Zepplins",0,5831.8,37
+242,flight,44,"Valormok, Azshara",23,"Orgrimmar, Durotar",830,3622.2,33
+243,flight,23,"Orgrimmar, Durotar",44,"Valormok, Azshara",830,2964.8,25
+244,flight,45,"Nethergarde Keep, Blasted Lands",2,"Stormwind, Elwynn",830,5672.3,46
+245,flight,2,"Stormwind, Elwynn",45,"Nethergarde Keep, Blasted Lands",830,5268.5,31
+249,flight,4,"Sentinel Hill, Westfall",5,"Lakeshire, Redridge",210,3890.0,32
+250,flight,4,"Sentinel Hill, Westfall",12,"Darkshire, Duskwood",330,2897.4,19
+252,flight,12,"Darkshire, Duskwood",4,"Sentinel Hill, Westfall",110,2793.6,16
+253,special,46,"Southshore Ferry, Hillsbrad",7,"Menethil Harbor, Wetlands",0,6250.3,30
+254,flight,5,"Lakeshire, Redridge",4,"Sentinel Hill, Westfall",110,4003.2,25
+255,flight,4,"Sentinel Hill, Westfall",19,"Booty Bay, Stranglethorn",630,5560.5,36
+256,flight,19,"Booty Bay, Stranglethorn",4,"Sentinel Hill, Westfall",530,5438.9,29
+257,flight,5,"Lakeshire, Redridge",12,"Darkshire, Duskwood",330,1812.2,19
+258,flight,12,"Darkshire, Duskwood",5,"Lakeshire, Redridge",210,1787.2,16
+259,flight,12,"Darkshire, Duskwood",19,"Booty Bay, Stranglethorn",630,5134.7,26
+260,flight,19,"Booty Bay, Stranglethorn",12,"Darkshire, Duskwood",330,5242.4,25
+261,flight,12,"Darkshire, Duskwood",45,"Nethergarde Keep, Blasted Lands",830,2903.1,20
+262,flight,45,"Nethergarde Keep, Blasted Lands",12,"Darkshire, Duskwood",330,2747.6,19
+263,flight,6,"Ironforge, Dun Morogh",43,"Aerie Peak, The Hinterlands",730,8941.1,63
+264,flight,43,"Aerie Peak, The Hinterlands",6,"Ironforge, Dun Morogh",730,7686.3,43
+265,flight,8,"Thelsamar, Loch Modan",7,"Menethil Harbor, Wetlands",330,4564.4,29
+266,flight,7,"Menethil Harbor, Wetlands",8,"Thelsamar, Loch Modan",110,4876.7,26
+267,flight,8,"Thelsamar, Loch Modan",16,"Refuge Pointe, Arathi",530,4901.7,29
+268,flight,16,"Refuge Pointe, Arathi",8,"Thelsamar, Loch Modan",110,5112.8,30
+269,flight,7,"Menethil Harbor, Wetlands",16,"Refuge Pointe, Arathi",530,3388.5,21
+270,flight,16,"Refuge Pointe, Arathi",7,"Menethil Harbor, Wetlands",330,3775.6,21
+271,flight,7,"Menethil Harbor, Wetlands",14,"Southshore, Hillsbrad",330,3215.2,12
+272,flight,14,"Southshore, Hillsbrad",7,"Menethil Harbor, Wetlands",330,3301.4,14
+273,flight,16,"Refuge Pointe, Arathi",14,"Southshore, Hillsbrad",330,2596.3,15
+274,flight,14,"Southshore, Hillsbrad",16,"Refuge Pointe, Arathi",530,2214.1,13
+275,flight,16,"Refuge Pointe, Arathi",43,"Aerie Peak, The Hinterlands",730,2151.9,16
+276,flight,43,"Aerie Peak, The Hinterlands",16,"Refuge Pointe, Arathi",530,2266.9,14
+279,flight,25,"Crossroads, The Barrens",29,"Sun Rock Retreat, Stonetalon Mountains",210,4495.0,24
+280,flight,29,"Sun Rock Retreat, Stonetalon Mountains",25,"Crossroads, The Barrens",210,4476.7,29
+281,flight,25,"Crossroads, The Barrens",30,"Freewind Post, Thousand Needles",430,5531.9,23
+282,flight,30,"Freewind Post, Thousand Needles",25,"Crossroads, The Barrens",430,5809.6,22
+283,flight,25,"Crossroads, The Barrens",44,"Valormok, Azshara",830,5051.1,23
+284,flight,44,"Valormok, Azshara",25,"Crossroads, The Barrens",830,5162.7,25
+285,transport,47,"Transport, Grom'gol - Orgrimmar",35,"Transport, Orgrimmar Zepplins",0,4044.6,27
+286,flight,48,"Bloodvenom Post, Felwood",25,"Crossroads, The Barrens",930,7227.5,50
+287,flight,25,"Crossroads, The Barrens",48,"Bloodvenom Post, Felwood",930,7603.1,50
+289,flight,26,"Auberdine, Darkshore",49,Moonglade,830,4525.1,23
+290,flight,22,"Thunder Bluff, Mulgore",44,"Valormok, Azshara",830,8069.8,34
+291,flight,44,"Valormok, Azshara",22,"Thunder Bluff, Mulgore",830,7700.0,30
+292,transport,50,"Transport, Menethil Ships",36,"Generic, World target",0,4977.1,30
+293,transport,51,"Transport, Rut'theran - Auberdine",50,"Transport, Menethil Ships",0,4504.7,25
+295,transport,50,"Transport, Menethil Ships",51,"Transport, Rut'theran - Auberdine",0,3924.0,32
+298,flight,52,"Everlook, Winterspring",49,Moonglade,830,3638.8,24
+301,transport,35,"Transport, Orgrimmar Zepplins",20,"Grom'gol, Stranglethorn",0,18649.6,29
+302,transport,35,"Transport, Orgrimmar Zepplins",24,"Generic, World target for Zeppelin Paths",0,5688.6,36
+303,transport,54,"Transport, Feathermoon - Feralas",24,"Generic, World target for Zeppelin Paths",0,4487.1,22
+304,flight,55,"Brackenwall Village, Dustwallow Marsh",25,"Crossroads, The Barrens",630,4847.6,28
+305,flight,58,"Zoram'gar Outpost, Ashenvale",25,"Crossroads, The Barrens",110,6826.8,59
+306,flight,53,"Everlook, Winterspring",48,"Bloodvenom Post, Felwood",930,5853.1,34
+307,flight,48,"Bloodvenom Post, Felwood",53,"Everlook, Winterspring",1020,5699.8,33
+308,flight,30,"Freewind Post, Thousand Needles",40,"Gadgetzan, Tanaris",730,2781.6,21
+309,flight,22,"Thunder Bluff, Mulgore",40,"Gadgetzan, Tanaris",730,8692.9,51
+310,flight,40,"Gadgetzan, Tanaris",30,"Freewind Post, Thousand Needles",430,2601.9,18
+311,flight,40,"Gadgetzan, Tanaris",22,"Thunder Bluff, Mulgore",730,9107.0,49
+312,flight,59,"Dun Baldar, Alterac Valley",6,"Ironforge, Dun Morogh",0,3800.0,31
+313,flight,60,"Frostwolf Keep, Alterac Valley",11,"Undercity, Tirisfal",0,482.4,8
+314,flight,6,"Ironforge, Dun Morogh",59,"Dun Baldar, Alterac Valley",1020,3798.5,32
+315,flight,62,"Nighthaven, Moonglade",27,"Rut'theran Village, Teldrassil",0,4558.8,31
+316,flight,63,"Nighthaven, Moonglade",22,"Thunder Bluff, Mulgore",0,16313.3,78
+317,flight,21,"Kargath, Badlands",56,"Stonard, Swamp of Sorrows",710,8424.1,45
+318,flight,56,"Stonard, Swamp of Sorrows",21,"Kargath, Badlands",630,8555.3,51
+319,flight,21,"Kargath, Badlands",17,"Hammerfall, Arathi",630,7880.7,39
+320,flight,17,"Hammerfall, Arathi",21,"Kargath, Badlands",630,7760.1,41
+321,flight,17,"Hammerfall, Arathi",13,"Tarren Mill, Hillsbrad",330,3493.3,20
+322,flight,13,"Tarren Mill, Hillsbrad",17,"Hammerfall, Arathi",530,3532.3,20
+323,flight,39,"Gadgetzan, Tanaris",31,"Thalanaar, Feralas",430,5303.6,33
+324,flight,31,"Thalanaar, Feralas",39,"Gadgetzan, Tanaris",730,5121.5,31
+325,flight,31,"Thalanaar, Feralas",41,"Feathermoon, Feralas",630,5335.2,30
+326,flight,41,"Feathermoon, Feralas",31,"Thalanaar, Feralas",430,4635.2,28
+327,flight,61,"Splintertree Post, Ashenvale",23,"Orgrimmar, Durotar",530,2869.0,25
+328,flight,23,"Orgrimmar, Durotar",61,"Splintertree Post, Ashenvale",530,2680.4,23
+329,flight,64,"Talrendis Point, Azshara",26,"Auberdine, Darkshore",730,9038.4,53
+330,flight,26,"Auberdine, Darkshore",64,"Talrendis Point, Azshara",730,8980.7,54
+332,flight,64,"Talrendis Point, Azshara",65,"Talonbranch Glade, Felwood",730,8502.0,53
+333,flight,61,"Splintertree Post, Ashenvale",25,"Crossroads, The Barrens",530,4806.4,33
+334,flight,25,"Crossroads, The Barrens",61,"Splintertree Post, Ashenvale",530,4871.2,35
+335,flight,23,"Orgrimmar, Durotar",55,"Brackenwall Village, Dustwallow Marsh",630,6853.5,58
+336,flight,55,"Brackenwall Village, Dustwallow Marsh",23,"Orgrimmar, Durotar",630,6496.4,58
+338,flight,23,"Orgrimmar, Durotar",48,"Bloodvenom Post, Felwood",830,7558.2,63
+339,flight,52,"Everlook, Winterspring",65,"Talonbranch Glade, Felwood",730,3670.0,26
+341,flight,48,"Bloodvenom Post, Felwood",23,"Orgrimmar, Durotar",930,7747.3,65
+343,flight,56,"Stonard, Swamp of Sorrows",20,"Grom'gol, Stranglethorn",630,5646.0,54
+344,flight,20,"Grom'gol, Stranglethorn",56,"Stonard, Swamp of Sorrows",630,6151.5,51
+345,flight,22,"Thunder Bluff, Mulgore",55,"Brackenwall Village, Dustwallow Marsh",630,7148.8,26
+346,flight,66,"Chillwind Camp, Western Plaguelands",14,"Southshore, Hillsbrad",330,2559.1,28
+347,flight,14,"Southshore, Hillsbrad",66,"Chillwind Camp, Western Plaguelands",830,2417.6,25
+348,flight,55,"Brackenwall Village, Dustwallow Marsh",22,"Thunder Bluff, Mulgore",630,6728.8,28
+349,flight,43,"Aerie Peak, The Hinterlands",67,"Light's Hope Chapel, Eastern Plaguelands",1020,4921.7,28
+350,flight,58,"Zoram'gar Outpost, Ashenvale",61,"Splintertree Post, Ashenvale",530,5013.4,50
+351,flight,61,"Splintertree Post, Ashenvale",58,"Zoram'gar Outpost, Ashenvale",330,4994.9,49
+352,flight,67,"Light's Hope Chapel, Eastern Plaguelands",43,"Aerie Peak, The Hinterlands",730,4870.9,26
+353,flight,42,"Camp Mojache, Feralas",25,"Crossroads, The Barrens",730,7915.3,43
+354,flight,25,"Crossroads, The Barrens",58,"Zoram'gar Outpost, Ashenvale",330,6902.3,59
+355,flight,25,"Crossroads, The Barrens",42,"Camp Mojache, Feralas",730,7546.7,36
+356,flight,38,"Shadowprey Village, Desolace",29,"Sun Rock Retreat, Stonetalon Mountains",210,5965.8,40
+357,flight,11,"Undercity, Tirisfal",68,"Light's Hope Chapel, Eastern Plaguelands",1020,7849.1,37
+358,flight,29,"Sun Rock Retreat, Stonetalon Mountains",38,"Shadowprey Village, Desolace",530,4297.4,29
+359,flight,68,"Light's Hope Chapel, Eastern Plaguelands",11,"Undercity, Tirisfal",1020,7837.1,39
+360,flight,25,"Crossroads, The Barrens",55,"Brackenwall Village, Dustwallow Marsh",630,4877.5,28
+361,flight,20,"Grom'gol, Stranglethorn",21,"Kargath, Badlands",630,9802.2,70
+362,flight,21,"Kargath, Badlands",20,"Grom'gol, Stranglethorn",530,9375.6,70
+363,flight,53,"Everlook, Winterspring",69,Moonglade,830,4015.8,25
+364,flight,69,Moonglade,48,"Bloodvenom Post, Felwood",930,4712.6,43
+365,flight,48,"Bloodvenom Post, Felwood",69,Moonglade,830,4947.3,42
+366,flight,69,Moonglade,53,"Everlook, Winterspring",1020,4255.9,25
+367,flight,49,Moonglade,52,"Everlook, Winterspring",1020,3900.1,24
+368,flight,49,Moonglade,26,"Auberdine, Darkshore",830,4247.0,20
+369,flight,65,"Talonbranch Glade, Felwood",26,"Auberdine, Darkshore",730,5621.8,39
+371,flight,65,"Talonbranch Glade, Felwood",52,"Everlook, Winterspring",1020,3600.8,26
+372,flight,65,"Talonbranch Glade, Felwood",64,"Talrendis Point, Azshara",730,8465.4,52
+373,flight,37,"Nijel's Point, Desolace",41,"Feathermoon, Feralas",730,6948.9,32
+374,flight,41,"Feathermoon, Feralas",37,"Nijel's Point, Desolace",730,6797.5,32
+375,flight,42,"Camp Mojache, Feralas",38,"Shadowprey Village, Desolace",730,6016.0,34
+376,flight,38,"Shadowprey Village, Desolace",42,"Camp Mojache, Feralas",730,5873.1,34
+377,flight,70,"Flame Crest, Burning Steppes",21,"Kargath, Badlands",830,2993.7,22
+378,flight,21,"Kargath, Badlands",70,"Flame Crest, Burning Steppes",830,2593.0,22
+379,flight,70,"Flame Crest, Burning Steppes",56,"Stonard, Swamp of Sorrows",830,6376.4,38
+380,flight,56,"Stonard, Swamp of Sorrows",70,"Flame Crest, Burning Steppes",830,5916.3,40
+381,flight,71,"Morgan's Vigil, Burning Steppes",45,"Nethergarde Keep, Blasted Lands",830,6288.0,20
+382,flight,45,"Nethergarde Keep, Blasted Lands",71,"Morgan's Vigil, Burning Steppes",830,6251.4,22
+383,flight,11,"Undercity, Tirisfal",60,"Frostwolf Keep, Alterac Valley",1020,482.4,8
+384,flight,37,"Nijel's Point, Desolace",26,"Auberdine, Darkshore",530,8458.2,34
+385,flight,26,"Auberdine, Darkshore",37,"Nijel's Point, Desolace",530,8722.7,33
+386,flight,26,"Auberdine, Darkshore",65,"Talonbranch Glade, Felwood",730,5681.7,38
+387,flight,22,"Thunder Bluff, Mulgore",23,"Orgrimmar, Durotar",50,6213.2,20
+388,flight,40,"Gadgetzan, Tanaris",55,"Brackenwall Village, Dustwallow Marsh",630,6647.4,15
+389,flight,40,"Gadgetzan, Tanaris",42,"Camp Mojache, Feralas",630,5973.0,37
+390,flight,55,"Brackenwall Village, Dustwallow Marsh",40,"Gadgetzan, Tanaris",730,6659.6,15
+391,flight,42,"Camp Mojache, Feralas",40,"Gadgetzan, Tanaris",630,6024.1,27
+392,flight,40,"Gadgetzan, Tanaris",25,"Crossroads, The Barrens",730,9008.2,27
+393,flight,25,"Crossroads, The Barrens",40,"Gadgetzan, Tanaris",730,9093.2,28
+394,flight,39,"Gadgetzan, Tanaris",73,"Cenarion Hold, Silithus",1020,5906.5,25
+395,flight,40,"Gadgetzan, Tanaris",72,"Cenarion Hold, Silithus",1020,6975.7,32
+398,flight,53,"Everlook, Winterspring",23,"Orgrimmar, Durotar",1020,9114.8,49
+399,flight,23,"Orgrimmar, Durotar",53,"Everlook, Winterspring",1020,9582.2,43
+400,flight,44,"Valormok, Azshara",48,"Bloodvenom Post, Felwood",930,6955.5,45
+401,flight,48,"Bloodvenom Post, Felwood",44,"Valormok, Azshara",830,7221.0,47
+402,flight,74,"Thorium Point, Searing Gorge",6,"Ironforge, Dun Morogh",830,2801.5,24
+404,flight,6,"Ironforge, Dun Morogh",74,"Thorium Point, Searing Gorge",830,2594.0,20
+406,flight,21,"Kargath, Badlands",75,"Thorium Point, Searing Gorge",830,1682.2,10
+407,flight,75,"Thorium Point, Searing Gorge",21,"Kargath, Badlands",630,2090.0,13
+408,flight,70,"Flame Crest, Burning Steppes",75,"Thorium Point, Searing Gorge",830,2153.6,13
+409,flight,75,"Thorium Point, Searing Gorge",70,"Flame Crest, Burning Steppes",830,2297.0,12
+410,flight,71,"Morgan's Vigil, Burning Steppes",74,"Thorium Point, Searing Gorge",830,3089.9,13
+411,flight,74,"Thorium Point, Searing Gorge",71,"Morgan's Vigil, Burning Steppes",830,2865.5,13
+412,flight,76,"Revantusk Village, The Hinterlands",13,"Tarren Mill, Hillsbrad",330,4767.1,18
+413,flight,13,"Tarren Mill, Hillsbrad",76,"Revantusk Village, The Hinterlands",730,5839.9,15
+414,flight,11,"Undercity, Tirisfal",76,"Revantusk Village, The Hinterlands",730,8530.4,67
+415,flight,76,"Revantusk Village, The Hinterlands",11,"Undercity, Tirisfal",730,8538.3,68
+416,flight,77,"Camp Taurajo, The Barrens",25,"Crossroads, The Barrens",110,2380.3,12
+417,flight,25,"Crossroads, The Barrens",77,"Camp Taurajo, The Barrens",110,2705.3,10
+419,flight,22,"Thunder Bluff, Mulgore",77,"Camp Taurajo, The Barrens",110,2598.6,9
+420,flight,77,"Camp Taurajo, The Barrens",22,"Thunder Bluff, Mulgore",110,3409.6,14
+421,flight,77,"Camp Taurajo, The Barrens",30,"Freewind Post, Thousand Needles",430,3750.1,21
+422,flight,30,"Freewind Post, Thousand Needles",77,"Camp Taurajo, The Barrens",430,4111.2,21
+423,flight,72,"Cenarion Hold, Silithus",40,"Gadgetzan, Tanaris",730,7224.1,33
+424,flight,73,"Cenarion Hold, Silithus",39,"Gadgetzan, Tanaris",730,5652.0,23
+425,flight,71,"Morgan's Vigil, Burning Steppes",2,"Stormwind, Elwynn",830,4527.8,29
+427,flight,2,"Stormwind, Elwynn",71,"Morgan's Vigil, Burning Steppes",830,4699.9,27
+428,flight,6,"Ironforge, Dun Morogh",66,"Chillwind Camp, Western Plaguelands",1020,8816.3,45
+429,flight,66,"Chillwind Camp, Western Plaguelands",6,"Ironforge, Dun Morogh",1020,7808.7,36
+431,flight,66,"Chillwind Camp, Western Plaguelands",67,"Light's Hope Chapel, Eastern Plaguelands",1020,4390.2,18
+432,flight,67,"Light's Hope Chapel, Eastern Plaguelands",66,"Chillwind Camp, Western Plaguelands",1020,4483.9,17
+436,special,78,Naxxramas,24,"Generic, World target for Zeppelin Paths",0,1367.0,13
+437,flight,67,"Light's Hope Chapel, Eastern Plaguelands",6,"Ironforge, Dun Morogh",1020,11040.2,48
+438,flight,6,"Ironforge, Dun Morogh",67,"Light's Hope Chapel, Eastern Plaguelands",1020,10453.6,35
+439,special,36,"Generic, World target",24,"Generic, World target for Zeppelin Paths",0,738.3,17
+440,flight,10,"The Sepulcher, Silverpine Forest",13,"Tarren Mill, Hillsbrad",330,2847.0,14
+441,flight,13,"Tarren Mill, Hillsbrad",10,"The Sepulcher, Silverpine Forest",110,2968.7,14
+443,flight,28,"Astranaar, Ashenvale",33,"Stonetalon Peak, Stonetalon Mountains",330,4599.0,25
+444,flight,33,"Stonetalon Peak, Stonetalon Mountains",28,"Astranaar, Ashenvale",330,4613.4,23
+445,flight,32,"Theramore, Dustwallow Marsh",64,"Talrendis Point, Azshara",730,7051.9,23
+446,flight,64,"Talrendis Point, Azshara",32,"Theramore, Dustwallow Marsh",630,7241.6,21
+447,flight,64,"Talrendis Point, Azshara",52,"Everlook, Winterspring",1030,5354.7,21
+448,flight,52,"Everlook, Winterspring",64,"Talrendis Point, Azshara",730,5265.1,19
+449,flight,72,"Cenarion Hold, Silithus",42,"Camp Mojache, Feralas",730,3895.2,29
+450,flight,42,"Camp Mojache, Feralas",72,"Cenarion Hold, Silithus",1030,3896.9,29
+451,flight,73,"Cenarion Hold, Silithus",41,"Feathermoon, Feralas",730,5238.7,29
+452,flight,79,"Marshal's Refuge, Un'Goro Crater",39,"Gadgetzan, Tanaris",730,3100.0,16
+453,flight,79,"Marshal's Refuge, Un'Goro Crater",40,"Gadgetzan, Tanaris",730,3395.9,17
+454,flight,79,"Marshal's Refuge, Un'Goro Crater",72,"Cenarion Hold, Silithus",1030,3003.4,17
+455,flight,79,"Marshal's Refuge, Un'Goro Crater",73,"Cenarion Hold, Silithus",1030,2823.3,17
+456,flight,72,"Cenarion Hold, Silithus",79,"Marshal's Refuge, Un'Goro Crater",830,2896.1,17
+457,flight,73,"Cenarion Hold, Silithus",79,"Marshal's Refuge, Un'Goro Crater",830,2744.8,17
+458,flight,39,"Gadgetzan, Tanaris",79,"Marshal's Refuge, Un'Goro Crater",830,3114.7,14
+459,flight,40,"Gadgetzan, Tanaris",79,"Marshal's Refuge, Un'Goro Crater",830,3218.4,16
+460,flight,80,"Ratchet, The Barrens",32,"Theramore, Dustwallow Marsh",630,3148.6,13
+461,flight,80,"Ratchet, The Barrens",25,"Crossroads, The Barrens",110,2041.2,14
+462,flight,25,"Crossroads, The Barrens",80,"Ratchet, The Barrens",110,1545.4,11
+464,flight,32,"Theramore, Dustwallow Marsh",80,"Ratchet, The Barrens",110,3445.8,13
+465,flight,64,"Talrendis Point, Azshara",80,"Ratchet, The Barrens",110,4061.8,17
+466,flight,80,"Ratchet, The Barrens",64,"Talrendis Point, Azshara",730,3960.1,16
+467,flight,28,"Astranaar, Ashenvale",64,"Talrendis Point, Azshara",730,4428.1,34
+468,flight,64,"Talrendis Point, Azshara",28,"Astranaar, Ashenvale",330,4577.8,34
+469,flight,5,"Lakeshire, Redridge",71,"Morgan's Vigil, Burning Steppes",830,1824.6,13
+470,flight,71,"Morgan's Vigil, Burning Steppes",5,"Lakeshire, Redridge",210,1884.3,15
+471,flight,41,"Feathermoon, Feralas",73,"Cenarion Hold, Silithus",1030,4773.8,26
+472,special,81,Filming,24,"Generic, World target for Zeppelin Paths",0,0,0
+473,flight,76,"Revantusk Village, The Hinterlands",68,"Light's Hope Chapel, Eastern Plaguelands",1030,4159.4,21
+474,flight,68,"Light's Hope Chapel, Eastern Plaguelands",76,"Revantusk Village, The Hinterlands",730,4232.0,16
+475,flight,43,"Aerie Peak, The Hinterlands",66,"Chillwind Camp, Western Plaguelands",1020,1590.2,16
+476,flight,66,"Chillwind Camp, Western Plaguelands",43,"Aerie Peak, The Hinterlands",730,1957.6,15
+477,flight,37,"Nijel's Point, Desolace",33,"Stonetalon Peak, Stonetalon Mountains",330,3581.1,27
+478,flight,33,"Stonetalon Peak, Stonetalon Mountains",37,"Nijel's Point, Desolace",530,3802.9,25
+479,flight,49,Moonglade,65,"Talonbranch Glade, Felwood",730,1840.0,20
+480,flight,65,"Talonbranch Glade, Felwood",49,Moonglade,1020,2005.3,17
+481,flight,61,"Splintertree Post, Ashenvale",44,"Valormok, Azshara",830,2869.6,29
+482,flight,44,"Valormok, Azshara",61,"Splintertree Post, Ashenvale",530,2795.4,26
+484,flight,17,"Hammerfall, Arathi",76,"Revantusk Village, The Hinterlands",730,2704.6,21
+485,flight,76,"Revantusk Village, The Hinterlands",17,"Hammerfall, Arathi",530,2784.9,16
+486,flight,42,"Camp Mojache, Feralas",30,"Freewind Post, Thousand Needles",430,3215.0,29
+487,flight,30,"Freewind Post, Thousand Needles",42,"Camp Mojache, Feralas",730,3684.9,26
+494,special,84,"Plaguewood Tower, Eastern Plaguelands",85,"Northpass Tower, Eastern Plaguelands",0,1478.0,17
+495,special,84,"Plaguewood Tower, Eastern Plaguelands",86,"Eastwall Tower, Eastern Plaguelands",0,1897.4,18
+496,special,84,"Plaguewood Tower, Eastern Plaguelands",87,"Crown Guard Tower, Eastern Plaguelands",0,1538.7,21
+499,flight,53,"Everlook, Winterspring",44,"Valormok, Azshara",830,4041.0,22
+500,flight,44,"Valormok, Azshara",53,"Everlook, Winterspring",1020,3905.1,19

@@ -1,0 +1,511 @@
+"""Pieces every character's tree uses (moved out of healer.py on 2026-12-04 when the mage tree came).
+
+  geometry       dist, toward, same_map, rank_no, seg_dist
+  what is around fighting_ids, mob_spots / mob_groups (fighting / idle positions), controlled, idle_near,
+                 drop_dead, drinking, mana
+  spells         top (highest rank, ready), rank_table (a skill-file table at an entry's own rank), gcd
+  moving         go: a move, re-sent only every MOVE_RESEND_S while walking to about the same place;
+                 walk_state (walking, judged by position too), stop_here, spot_ok / clear_spot (where it may walk)
+  fight clock    fight_clock: in a fight while anyone near fights; over after FIGHT_CALM_S of calm
+  bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
+                 failures, mobs the server called dead)
+  rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
+                 unfollow_first, no_cast_in_gcd (rule wrappers)
+The fight-start back-off along the trail (retreat_yd) was dropped on 2026-12-04 (user: v2 needs no back-off; the
+healer's safe spot and the mage's survive rule handle danger).
+A tree keeps its own rules and imports these.
+
+Fixes of 2026-12-04 (reviews/review-trees-20261204.md):
+  - issue 4: every accepted cast, instants too, starts GCD_S of no casting (memory["gcd_until"], as the paladin tree
+    and v1 did); moves and HOLD go on meanwhile.
+  - issue 3: walking is judged by position as well: a move after which the character advanced less than
+    WALK_STILL_YD in each of the last WALK_STILL_ROUNDS rounds is over (move_to answers OK and reports "no path" /
+    a stop only in events).
+  - issue 5: walk destinations come from clear_spot / spot_ok (v1 healguard.clear_spot): >= SPOT_FIGHT_YD from mobs
+    fighting the party, >= SPOT_IDLE_YD from hostile mobs that have not started (crowd-controlled mobs count as such:
+    they wake up), the straight walk >= SPOT_PATH_YD from them; no such spot -> no walk (never a straight fallback).
+  - issue 6: idle_near: an AoE must not reach a mob that has not started (radius + AOE_IDLE_MARGIN_YD).
+  - dead mobs: a mob read with hp 0, or one the server called dead, is left out of the pass (drop_dead)."""
+import math
+
+from decide import skills as skills_mod
+from decide.tree import HOLD
+
+MOVE_RESEND_S = 3.0
+MOVE_SAME_YD = 4.0           # a new destination this close to the last one is the same walk (no re-send before 3 s)
+TICK_SLACK_S = 0.5           # rounds come once a second, a little late: "every 3 s" means the round at about 3 s
+ARRIVE_YD, WALK_MAX_S = 3.0, 12.0
+WALK_STILL_YD, WALK_STILL_ROUNDS = 1.0, 2   # advanced less than 1 yd in each of the last 2 rounds: not walking
+STUCK_SKIP_S = 6.0           # a walk found stuck: the same destination is not sent again for this long
+FIGHT_RANGE_YD, FIGHT_CALM_S = 300.0, 3.0
+FOLLOW_MAX_YD, REFOLLOW_S, FOLLOW_STAND_YD, FOLLOW_REFUSED_S, FOLLOW_MOVE_S = 5.0, 3.0, 2.5, 10.0, 1.5
+STOP_FOLLOW_GIVE_UP = 2      # stop_follow refused this many times in a row: count the follow as over
+# fewer follow re-sends (user 2026-12-04 "减少重复跟随"): while the server follow is on, it lags 5-8 yd behind a
+# walking main (live: each follower re-sent follow ~4.4 times a minute). Within FOLLOW_RESEND_YD it is sent again only
+# when the character has not moved FOLLOW_STILL_YD for REFOLLOW_S (the follow broke); farther, every REFOLLOW_S as before.
+FOLLOW_RESEND_YD, FOLLOW_STILL_YD = 10.0, 1.0
+DRINK_AURAS = ("Drink", "Food", "Refreshment")
+GCD_S = 1.5                  # the global cooldown: no cast for this long after any accepted cast (instants too)
+# warrior and rogue: 1 s (classic; live 2026-12-04: the tank's casts 8 of 8 and the rogue's 86 of 87 were accepted
+# about 1 s after the previous one, fix-round review item 3). Casters keep 1.5 s.
+GCD_BY_MEMBER = {"Owentank": 0.8, "Owenblade": 0.8}  # 1 s less the jitter of once-a-second rounds
+
+
+def gcd_s(c):
+    return GCD_BY_MEMBER.get(getattr(c, "name", None), GCD_S)
+SPOT_FIGHT_YD, SPOT_IDLE_YD, SPOT_PATH_YD = 12.0, 15.0, 10.0   # clear_spot (issue 5)
+SPOT_SPREAD_DEG, SPOT_ANGLES = 75.0, 13   # candidate spots: +-75 deg around the side the walker comes from (v1)
+AOE_IDLE_MARGIN_YD = 2.0     # an AoE of radius r is not cast with a mob that has not started within r + 2 yd
+DEAD_FORGET_S = 60.0         # a mob the server called dead is left out this long
+CONTROL_KINDS = ("sheep", "gouge", "stun")
+
+
+# ---------- geometry ----------
+def dist(a, b):
+    if not a or not b:
+        return math.inf
+    dz = a[2] - b[2] if len(a) > 2 and len(b) > 2 and a[2] is not None and b[2] is not None else 0.0
+    return math.hypot(a[0] - b[0], a[1] - b[1], dz)
+
+
+def rank_no(entry):
+    digits = "".join(ch if ch.isdigit() else " " for ch in str((entry or {}).get("rank") or "")).split()
+    return int(digits[0]) if digits else 0
+
+
+def toward(frm, to, yd):
+    """The point `yd` yards from `frm` in the direction of `to` (z of frm)."""
+    d = math.hypot(to[0] - frm[0], to[1] - frm[1])
+    if d < 1e-6:
+        return list(frm)
+    return [frm[0] + (to[0] - frm[0]) / d * yd, frm[1] + (to[1] - frm[1]) / d * yd, frm[2]]
+
+
+def same_map(a, b):
+    return a is None or b is None or a == b
+
+
+def seg_dist(p, a, b):
+    """Shortest distance from point p to the segment a-b (2D)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    u = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return math.hypot(p[0] - (a[0] + u * dx), p[1] - (a[1] + u * dy))
+
+
+# ---------- what is around ----------
+def fighting_ids(c):
+    """Ids of the mobs fighting the party: a member is their look target, or a member's status lists them."""
+    ids = {m["id"] for m in c.mobs if m.get("attacking")}
+    away = getattr(c, "away", ())  # members not here (context.AREA_YD): their attackers are elsewhere
+    for n, m in c.collected.items():
+        if n not in away and isinstance(m, dict) and m.get("ok"):
+            ids |= {str(a.get("id")) for a in m.get("attackers") or []}
+    return ids - set(c.flags.get("dead") or ())
+
+
+def controlled(c):
+    """Mob ids under anyone's crowd control (sheep, gouge, stun marks)."""
+    return c.marked(*CONTROL_KINDS)
+
+
+def mob_spots(c):
+    """-> (fight, idle): [(id, pos)] of the mobs fighting the party, and of the hostile mobs that have not started
+    plus the crowd-controlled ones (a sheep keeps its last victim as target, and a controlled mob wakes up: keep the
+    distance of an idle mob from it, issue 8)."""
+    fight, ctl, dead = fighting_ids(c), controlled(c), set(c.flags.get("dead") or ())
+    f, idle = [], []
+    for m in c.mobs:
+        if not m.get("pos"):
+            continue
+        if m["id"] in ctl:
+            idle.append((m["id"], m["pos"]))
+        elif m["id"] in fight:
+            f.append((m["id"], m["pos"]))
+        elif m.get("reaction") == "hostile":
+            idle.append((m["id"], m["pos"]))
+    seen = {m["id"] for m in c.mobs} | dead
+    away = getattr(c, "away", ())
+    for mm in (v for k, v in c.collected.items() if k not in away):  # attackers from a status, behind a wall
+        if isinstance(mm, dict) and mm.get("ok"):
+            for a in mm.get("attackers") or []:
+                aid = str(a.get("id"))
+                if a.get("pos") and aid not in seen:
+                    seen.add(aid)
+                    (idle if aid in ctl else f).append((aid, a["pos"]))
+    return f, idle
+
+
+def mob_groups(c):
+    """-> (positions of mobs fighting the party, positions of hostile mobs that have not started or are controlled)."""
+    f, idle = mob_spots(c)
+    return [p for _, p in f], [p for _, p in idle]
+
+
+def idle_near(c, center, radius, margin=AOE_IDLE_MARGIN_YD):
+    """Hostile mobs that have not started within radius + margin of center: an AoE there would pull them (issue 6)."""
+    fight = fighting_ids(c)
+    return [x for x in c.mobs if x["id"] not in fight and x.get("reaction") == "hostile" and x.get("pos")
+            and dist(x["pos"], center) <= radius + margin]
+
+
+def drop_dead(c):
+    """Leave dead mobs out of this pass: hp 0 in the record, or the server answered "target is (already) dead" to an
+    attack / cast on it within DEAD_FORGET_S (memory["dead"]). -> the ids left out (also flags["dead"])."""
+    dead = c.memory.setdefault("dead", {})
+    for k in [k for k, t in dead.items() if c.now - t > DEAD_FORGET_S]:
+        del dead[k]
+    out = {x["id"] for x in c.mobs if x["id"] in dead
+           or (isinstance(x.get("hp_pct"), (int, float)) and not isinstance(x.get("hp_pct"), bool) and x["hp_pct"] <= 0)}
+    if out:
+        c.info["collected"]["mobs"] = [x for x in c.mobs if x["id"] not in out]
+    c.flags["dead"] = out
+    return out
+
+
+def drinking(c):
+    return any((a.get("name") or "") in DRINK_AURAS for a in c.me.get("auras") or [])
+
+
+def mana(c):
+    """-> (mana %, mana points) or (None, None)."""
+    p = c.me.get("power") or {}
+    if p.get("type") != "mana":
+        return None, None
+    return p.get("pct"), p.get("cur")
+
+
+def top(c, name):
+    """The highest rank of a spell, when it is known and ready."""
+    s = c.spell(name)
+    return s if s and c.ready(name) else None
+
+
+def rank_table(c, entry, table, default=None):
+    """A skill-file rank table (cast_s, damage, heal, duration_s ...) at THIS spellbook entry's own rank (issue 18: a
+    downranked Lesser Heal casts faster than the top rank); None / default when the file does not list it."""
+    e = c.skill((entry or {}).get("name"))
+    if table not in e:
+        return default
+    return skills_mod.rank_value(e[table], skills_mod.rank_num(entry), default)
+
+
+def gcd(c):
+    """Inside the global cooldown of the last accepted cast (learn_common sets memory["gcd_until"])."""
+    return c.now < c.memory.get("gcd_until", 0.0)
+
+
+# ---------- moving ----------
+def stuck_on(c, to):
+    """The walk to (about) `to` was found stuck less than STUCK_SKIP_S ago."""
+    st = c.memory.get("move_stuck")
+    return bool(st) and c.now - st["t"] < STUCK_SKIP_S and dist(st["to"], to) <= MOVE_SAME_YD
+
+
+def go(c, to, why, resend_s=MOVE_RESEND_S):
+    """A move to `to`, unless the character is already walking to (about) there and sent it less than resend_s ago:
+    then None, and the round is free for an instant. A destination more than MOVE_SAME_YD from the last one (the
+    teammate moved, another purpose) is sent at once. A destination whose walk was just found stuck: None too, with
+    flags["stuck"] (it is not walking)."""
+    to = [to[0], to[1], to[2] if len(to) > 2 and to[2] is not None else c.my["pos"][2]]
+    if stuck_on(c, to):
+        c.flags["stuck"] = True
+        return None
+    mv = c.memory.get("move")
+    if mv and dist(mv["to"], to) <= MOVE_SAME_YD and c.now - mv["sent"] < resend_s - TICK_SLACK_S:
+        c.flags["walking"] = True
+        return None
+    return {"do": "move", "pos": [round(v, 2) for v in to], "why": why}
+
+
+def stop_here(c, why):
+    """A move to where the character stands: ends a walk in one action, so the next round can cast a bar (issue 3)."""
+    return {"do": "move", "pos": [round(v, 2) for v in c.my["pos"]], "why": why}
+
+
+def walk_state(c):
+    """A move sent lately and not arrived (memory["move"]) sets flags["walking"]. Judged by position too (issue 3):
+    once two rounds were read after the walk began and the character advanced less than WALK_STILL_YD in each of the
+    last WALK_STILL_ROUNDS rounds, it is not walking (blocked, no path, rooted): memory["move"] is cleared and
+    memory["move_stuck"] keeps the destination for STUCK_SKIP_S (go() does not send the same walk again at once)."""
+    m, pos = c.memory, c.my.get("pos")
+    track = m.setdefault("walk_track", [])
+    if pos:
+        track.append((c.now, list(pos)))
+    del track[:-(WALK_STILL_ROUNDS + 1)]
+    mv = m.get("move")
+    if mv and (dist(pos, mv["to"]) <= ARRIVE_YD or c.now - mv["started"] > WALK_MAX_S):
+        # why it ended, for the positioning log (spotlog.track: arrived / timeout rather than a false "end")
+        m["move_done"] = {"to": mv["to"], "t": c.now,
+                          "why": "arrived" if dist(pos, mv["to"]) <= ARRIVE_YD else "timeout"}
+        m["move"] = mv = None
+    if mv and len(track) == WALK_STILL_ROUNDS + 1 and track[1][0] > mv["started"]:
+        steps = [dist(a[1], b[1]) for a, b in zip(track, track[1:])]
+        if all(s < WALK_STILL_YD for s in steps):
+            m["move_stuck"] = {"to": mv["to"], "t": c.now}
+            m["move"] = mv = None
+    c.flags["walking"] = mv is not None
+
+
+def spot_ok(c, pt, frm=None, spots=None, fight_yd=SPOT_FIGHT_YD, idle_yd=SPOT_IDLE_YD, path_yd=SPOT_PATH_YD,
+            skip=()):
+    """None when a walk from `frm` (default: where it stands) to `pt` is allowed, else why not: "fight_mob" (closer
+    than fight_yd to a mob fighting the party), "idle_mob" (closer than idle_yd to a hostile mob that has not started,
+    or a controlled one), "idle_path" (the straight walk passes one closer than path_yd). skip: mob ids not counted
+    (the walker's own target)."""
+    fight, idle = spots if spots is not None else mob_spots(c)
+    frm = frm or c.my["pos"]
+    if fight_yd and any(dist(pt, p) < fight_yd for k, p in fight if k not in skip):
+        return "fight_mob"
+    if any(dist(pt, p) < idle_yd for k, p in idle if k not in skip):
+        return "idle_mob"
+    if frm and any(seg_dist(p, frm, pt) < path_yd for k, p in idle if k not in skip):
+        return "idle_path"
+    return None
+
+
+def clear_spot(c, center, yd, frm=None, near=None, near_yd=None, skip=(), min_walk=0.0, **limits):
+    """Where to stand `yd` from `center` (v1 healguard.clear_spot, issue 5): on the circle around it, +-SPOT_SPREAD_DEG
+    around the side `frm` (default: where it stands) is on, every spot spot_ok(**limits), within near_yd of `near`
+    when given (the healer's anchor) and at least min_walk from `frm`; the shortest walk wins. None when no spot
+    qualifies: then nobody walks there (never a straight-line fallback). flags["spot_why"] counts why spots were
+    dropped."""
+    frm = frm or c.my["pos"]
+    spots = mob_spots(c)
+    base = math.atan2(frm[1] - center[1], frm[0] - center[0])
+    z = center[2] if len(center) > 2 and center[2] is not None else frm[2]
+    best, best_d, why = None, None, {}
+    for i in range(SPOT_ANGLES):
+        off = math.radians(-SPOT_SPREAD_DEG + i * 2 * SPOT_SPREAD_DEG / (SPOT_ANGLES - 1))
+        pt = [center[0] + math.cos(base + off) * yd, center[1] + math.sin(base + off) * yd, z]
+        d = dist(frm, pt)
+        if near is not None and dist(pt, near) > near_yd:
+            bad = "anchor"
+        elif d < min_walk:
+            bad = "here"
+        else:
+            bad = spot_ok(c, pt, frm, spots, skip=skip, **limits)
+        if bad:
+            why[bad] = why.get(bad, 0) + 1
+            continue
+        if best_d is None or d < best_d:
+            best, best_d = pt, d
+    c.flags["spot_why"] = why
+    return best
+
+
+# ---------- the fight clock ----------
+def fight_clock(c):
+    """In a fight: this character in combat, a mob on a member, or a living member within FIGHT_RANGE_YD in combat;
+    over after FIGHT_CALM_S of none. Sets flags["fight"]. -> (fight, started, ended)."""
+    m, now, me = c.memory, c.now, c.my
+    near = [i for n, i in c.members.items() if i["state"] == "alive" and i["pos"] and same_map(i["map"], me["map"])
+            and dist(me["pos"], i["pos"]) <= FIGHT_RANGE_YD]
+    # members here only (context.AREA_YD): one 11 000 yd away being hit is no fight for this guard (live 14:30)
+    attacked = any(i.get("attacked") for i in c.members.values() if isinstance(i, dict) and i.get("state") == "alive")
+    on = bool(me["combat"]) or attacked or bool(fighting_ids(c)) or any(i["combat"] for i in near)
+    if on:
+        m["fight_t"] = now
+    fight = m.get("fight_t") is not None and now - m["fight_t"] < FIGHT_CALM_S
+    started, ended = fight and not m.get("in_fight"), (not fight) and bool(m.get("in_fight"))
+    m["in_fight"] = fight
+    c.flags["fight"] = fight
+    return fight, started, ended
+
+
+# ---------- what the previous action did ----------
+def learn_common(c, last, cast_time=lambda entry: 0.0):
+    """Moves, follow, cast bars (memory["busy_until"]), the global cooldown (memory["gcd_until"], any accepted cast),
+    sight failures (memory["los"][target]) and mobs the server called dead (memory["dead"]) from the previous action
+    and the server's answer; a dry run counts as accepted, so a dry run decides like a live one.
+    -> (do, ok, spell entry or {}, target id, t, result) for the tree's own bookkeeping."""
+    m, a, r, t = c.memory, last.get("action") or {}, dict(last.get("result") or {}), last.get("t") or c.now
+    if r.get("ok") is None and r.get("dry_run"):
+        r["ok"] = True
+        if a.get("do") == "cast" and "spell_id" not in r:
+            r["spell_id"] = (r.get("args") or {}).get("spell")
+    do, entry, tid = a.get("do"), {}, None
+    if do == "cast":
+        if r.get("ok"):
+            entry = c.spell(r.get("spell_id")) or {}
+            tid = (r.get("args") or {}).get("target") or c.my["id"]
+            m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # instants too (issue 4)
+            if cast_time(entry):
+                m["busy_until"] = t + cast_time(entry)
+        for tr in r.get("tried") or []:
+            if tr.get("why") == "target" and tr.get("detail") == "sight" and tr.get("target"):
+                m.setdefault("los", {}).setdefault(str(tr["target"]), []).append(t)
+            if tr.get("ok") is False and _says_dead(tr.get("error")) and tr.get("target"):
+                m.setdefault("dead", {})[str(tr["target"])] = t
+        if not r.get("ok") and r.get("why") == "transport":
+            m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # the server may have taken it
+    elif do == "move":
+        if r.get("ok"):
+            to = a["pos"]
+            old = m.get("move")
+            started = old["started"] if old and dist(old["to"], to) <= MOVE_SAME_YD else t
+            m["move"] = {"to": to, "sent": t, "started": started}
+            m["follow"] = None  # any move_to breaks a server follow
+        else:
+            m["move"] = None
+    elif do == "follow":
+        if r.get("ok"):
+            m["follow"] = {"id": a.get("target"), "sent": t}
+        else:
+            m["follow"], m["follow_refused"] = None, t
+    elif do == "stop_follow":
+        if r.get("ok"):
+            m["follow"], m["stop_follow_fails"] = None, 0
+        else:
+            # refused (not following any more, target gone...): the follow is over as far as anyone can tell; without
+            # this every later round would send stop_follow again and unfollow_first would hold back every cast bar
+            n = m.get("stop_follow_fails", 0) + 1
+            if n >= STOP_FOLLOW_GIVE_UP or "not follow" in str(r.get("error") or "").lower():
+                m["follow"], n = None, 0
+            m["stop_follow_fails"] = n
+    elif do == "attack" and r.get("ok"):
+        m["attacking"], m["attack_t"] = str(a.get("target")), t   # auto-attack on (the server chases the mob)
+    elif do == "attack" and _says_dead(r.get("error")):
+        m.setdefault("dead", {})[str(a.get("target"))] = t      # "ERR target is already dead": never again
+    elif do == "stop_attack" and r.get("ok"):
+        m["attacking"] = None
+    return do, bool(r.get("ok")), entry, tid, t, r
+
+
+def _says_dead(err):
+    txt = str(err or "").lower()
+    return "target" in txt and "dead" in txt
+
+
+def asleep(c):
+    """Mob ids that damage would wake: anyone's sheep or gouge marks."""
+    return c.marked("sheep", "gouge")
+
+
+def target_of(c, name):
+    """A member's own current target id (from the others' looks), or None."""
+    return ((c.collected.get(name) or {}).get("target") or {}).get("id")
+
+
+def mob(c, mid):
+    return next((x for x in c.mobs if x["id"] == mid), None) if mid else None
+
+
+def threat_wait(c, mob_id, hold_s, on_tank=True, forget_s=30.0):
+    """Seconds still to wait before hitting the tank's target (> 0: wait). The wait ends once the mob is on the tank
+    and hold_s have passed since it first was the tank's target; after that it is over for good, once per mob: a mob
+    that later turns to someone else (a boss on the mage) is hit on (live 15:26-15:27, Rhahk'Zor: the paladin and
+    the rogue stopped twice, 6 rounds; user rule "等坦克拉住仇恨 2-2.5 秒，每只怪只等一次").
+    memory["threat_held"] = {mob: (first seen as the tank's target, last seen[, cleared])}."""
+    held = c.memory.setdefault("threat_held", {})
+    for k in [k for k, v in held.items() if c.now - v[1] > forget_s]:
+        del held[k]
+    ent = held.get(mob_id)
+    first = ent[0] if ent else c.now
+    done = bool(ent[2]) if ent and len(ent) > 2 else False
+    if not done and on_tank and c.now - first >= hold_s:
+        done = True
+    held[mob_id] = (first, c.now, done)
+    if done:
+        return 0.0
+    left = hold_s - (c.now - first)
+    return left if on_tank else max(left, 0.1)  # not on the tank yet: wait, however long it was its target
+
+
+def own_pick(c, skip=()):
+    """A guard's own target: its last pick while that mob fights the party, else the mob on Owenheal, else the
+    nearest mob fighting the party; never one in skip."""
+    fight = [x for x in c.mobs if x.get("attacking") and x["id"] not in skip and x.get("pos")]
+    cur = next((x for x in fight if x["id"] == c.memory.get("own_target")), None)
+    if cur or not fight:
+        return cur
+    healer = (c.members.get("Owenheal") or {}).get("id")
+    x = min(fight, key=lambda m: ((m.get("target") or {}).get("id") != healer, dist(m["pos"], c.my["pos"]), m["id"]))
+    c.memory["own_target"] = x["id"]
+    return x
+
+
+def los_fails(c, tid, window_s=8.0):
+    return len([t for t in c.memory.get("los", {}).get(tid, []) if c.now - t <= window_s])
+
+
+# ---------- rules ----------
+def still_since(c):
+    """Since when the character has stood (moved less than FOLLOW_STILL_YD), as far as the rounds that called this saw:
+    memory["still"] = {"pos", "t"}, moved on whenever it is FOLLOW_STILL_YD or more from there."""
+    pos, st = c.my.get("pos"), c.memory.get("still")
+    if pos and (not st or dist(st["pos"], pos) >= FOLLOW_STILL_YD):
+        st = c.memory["still"] = {"pos": list(pos), "t": c.now}
+    return st["t"] if st else c.now
+
+
+def b_follow(c):
+    """[B] out of combat: never farther than FOLLOW_MAX_YD from the main (server follow; refused: walk there).
+    While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again."""
+    m, main, f = c.memory, c.main, c.memory.get("follow")
+    still = still_since(c)
+    if not main or not main.get("pos") or main["name"] == c.name:
+        return {"do": "stop_follow", "why": "no main"} if f else HOLD
+    if drinking(c):
+        return {"do": "stop_follow", "why": "drinking"} if f else HOLD
+    d = dist(c.my["pos"], main["pos"])
+    if f and f["id"] == main["id"]:
+        if d <= FOLLOW_MAX_YD or c.now - f["sent"] < REFOLLOW_S - TICK_SLACK_S:
+            return HOLD  # the server keeps it trailing
+        stood = c.now - max(still, f["sent"])
+        if d <= FOLLOW_RESEND_YD and stood < REFOLLOW_S - TICK_SLACK_S:
+            return HOLD  # it walks behind the main: the follow works, only lags
+        if d <= FOLLOW_RESEND_YD:
+            return {"do": "follow", "target": main["id"], "why": f"{main['name']} {d:.0f} yd, not moving {stood:.0f} s"}
+    if c.now - m.get("follow_refused", -1e9) < FOLLOW_REFUSED_S:
+        if d <= FOLLOW_MAX_YD:
+            return HOLD
+        # to where the main stands (a real point; user 2026-12-04 "不要自己算"), not a point computed beside it
+        return go(c, main["pos"], "follow refused: walk to the main", FOLLOW_MOVE_S) or HOLD
+    return {"do": "follow", "target": main["id"], "why": f"{main['name']} {d:.0f} yd"}
+
+
+def stop_follow(c):
+    """In a fight: leave the server follow (it would drag the character into melee and break cast bars)."""
+    return {"do": "stop_follow", "why": "fight"} if c.memory.get("follow") else None
+
+
+def unfollow_first(rule, secs):
+    """Wrap a fight rule that runs before the stop_follow rule (2026-12-04, with the back-off gone the first fight
+    rounds often still have the server follow on): a cast with a cast bar becomes stop_follow, the cast comes next
+    round (the follow would move the character and break the bar). Instants and moves pass (a move_to ends the
+    follow anyway); cast-bar spells are taken out of an instant's fallback. secs(c, entry) -> cast seconds."""
+    def wrapped(c):
+        act = rule(c)
+        if not (isinstance(act, dict) and act.get("do") == "cast" and c.memory.get("follow")):
+            return act
+
+        def bar(o):
+            return secs(c, c.spell(o.get("spell")) or {}) > 0
+
+        if bar(act):
+            name = (c.spell(act.get("spell")) or {}).get("name") or act.get("spell")
+            to = f" on {act['target']}" if act.get("target") is not None else ""
+            return {"do": "stop_follow", "why": f"before the cast bar of {name}{to} (next round)"}
+        fb = [o for o in act.get("fallback") or [] if not bar(o)]
+        out = {k: v for k, v in act.items() if k != "fallback"}
+        if fb:
+            out["fallback"] = fb
+        return out
+    wrapped.__name__ = getattr(rule, "__name__", "rule")
+    return wrapped
+
+
+def no_cast_in_gcd(rule, hold=True):
+    """Wrap a rule (issue 4): a cast it chooses inside the global cooldown is not sent (the server would refuse it
+    with the same "not ready" as a real cooldown). hold=True: the round waits (HOLD: nothing below may act instead,
+    the cast comes next round); hold=False: the rule counts as not deciding (None: the next rule may attack / move).
+    Moves, attacks, stop_follow and HOLD pass."""
+    def wrapped(c):
+        act = rule(c)
+        if isinstance(act, dict) and act.get("do") == "cast" and gcd(c):
+            c.flags["gcd_held"] = act.get("why") or act.get("spell")
+            return HOLD if hold else None
+        return act
+    wrapped.__name__ = getattr(rule, "__name__", "rule")
+    return wrapped

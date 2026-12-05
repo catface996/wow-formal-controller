@@ -1,0 +1,433 @@
+id,map_id,map,x,y,z,radius,box_x,box_y,box_z,box_o,zone,zone_source,zone_candidates
+45,0,Eastern Kingdoms,2924.38,-798.43,161.61,8.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+71,0,Eastern Kingdoms,-10645.9,1179.06,48.18,27.0,0.0,0.0,0.0,0.0,Westfall,bounds,Westfall
+78,0,Eastern Kingdoms,-11208.5,1685.34,25.76,7.0,0.0,0.0,0.0,0.0,Westfall,bounds_guess,Stranglethorn Vale|Westfall
+84,0,Eastern Kingdoms,16449.9,16393.2,69.44,15.0,0.0,0.0,0.0,0.0,,none,
+87,0,Eastern Kingdoms,-9077.34,-552.92,60.35,30.0,0.0,0.0,0.0,0.0,Elwynn Forest,bounds,Elwynn Forest
+88,0,Eastern Kingdoms,-9843.54,127.53,5.37,10.0,0.0,0.0,0.0,0.0,Duskwood,bounds_guess,Duskwood|Elwynn Forest|Westfall
+97,0,Eastern Kingdoms,-5660.33,755.3,389.61,15.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+98,0,Eastern Kingdoms,-11634.8,-54.07,13.44,30.0,0.0,0.0,0.0,0.0,Westfall,bounds_guess,Stranglethorn Vale|Westfall
+100,0,Eastern Kingdoms,2019.35,1904.36,105.14,7.0,0.0,0.0,0.0,0.0,Tirisfal Glades,bounds,Tirisfal Glades
+101,0,Eastern Kingdoms,-8761.85,848.56,87.81,0.0,4.97,9.69,7.44,0.66,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+107,0,Eastern Kingdoms,-8667.56,623.56,85.41,7.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+145,0,Eastern Kingdoms,-229.49,1576.35,78.89,7.0,0.0,0.0,0.0,0.0,Silverpine Forest,bounds,Silverpine Forest
+168,0,Eastern Kingdoms,-5584.21,759.83,384.29,15.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+169,0,Eastern Kingdoms,-5586.46,679.3,384.95,8.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+171,0,Eastern Kingdoms,-5763.72,-3439.58,306.37,50.0,0.0,0.0,0.0,0.0,Loch Modan,bounds,Loch Modan
+173,0,Eastern Kingdoms,1058.11,1554.68,-15.0,90.0,0.0,0.0,0.0,0.0,Silverpine Forest,bounds_guess,Silverpine Forest|Tirisfal Glades
+175,0,Eastern Kingdoms,-4086.36,-2610.95,46.01,20.0,0.0,0.0,0.0,0.0,Wetlands,bounds_guess,Dun Morogh|Wetlands
+178,0,Eastern Kingdoms,683.77,-912.14,174.5,5.0,0.0,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands
+196,0,Eastern Kingdoms,-12153.62,894.01,9.54,80.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+197,0,Eastern Kingdoms,-9796.18,157.77,25.39,9.0,0.0,0.0,0.0,0.0,Duskwood,bounds_guess,Duskwood|Elwynn Forest|Westfall
+284,0,Eastern Kingdoms,-8681.37,434.41,99.26,7.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+286,0,Eastern Kingdoms,-6053.73,-2954.63,213.69,10.0,0.0,0.0,0.0,0.0,Badlands,bounds_guess,Badlands|Dun Morogh|Loch Modan
+324,0,Eastern Kingdoms,-5161.33,939.62,258.29,10.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+342,0,Eastern Kingdoms,-9029.17,-608.33,56.47,30.0,0.0,0.0,0.0,0.0,Elwynn Forest,bounds,Elwynn Forest
+362,0,Eastern Kingdoms,-10429.43,-3828.84,-31.63,150.0,0.0,0.0,0.0,0.0,Swamp of Sorrows,bounds,Swamp of Sorrows
+382,0,Eastern Kingdoms,-8681.4,434.44,99.26,7.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+446,0,Eastern Kingdoms,-10162.7,-3998.65,-107.98,11.0,0.0,0.0,0.0,0.0,Swamp of Sorrows,bounds,Swamp of Sorrows
+482,0,Eastern Kingdoms,-8932.78,-1986.4,139.9,12.0,0.0,0.0,0.0,0.0,Redridge Mountains,bounds_guess,Burning Steppes|Redridge Mountains
+523,0,Eastern Kingdoms,-4858.27,785.03,241.06,12.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+562,0,Eastern Kingdoms,-9465.58,16.85,65.92,30.0,0.0,0.0,0.0,0.0,Elwynn Forest,bounds_guess,Elwynn Forest|Westfall
+610,0,Eastern Kingdoms,2925.18,-820.54,161.63,8.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+612,0,Eastern Kingdoms,2877.98,-839.27,163.05,6.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+614,0,Eastern Kingdoms,2859.73,-824.91,162.08,8.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+682,0,Eastern Kingdoms,-9219.37,-2149.94,70.61,30.0,0.0,0.0,0.0,0.0,Redridge Mountains,bounds,Redridge Mountains
+702,0,Eastern Kingdoms,-9023.26,892.4,33.51,7.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+704,0,Eastern Kingdoms,-9020.09,880.5,151.58,7.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+707,0,Eastern Kingdoms,-10517.0,-1158.39,39.05,30.0,0.0,0.0,0.0,0.0,Deadwind Pass,bounds_guess,Deadwind Pass|Duskwood
+708,0,Eastern Kingdoms,-854.55,-576.31,18.47,0.0,56.19,27.53,28.53,4.71,Hillsbrad Foothills,bounds_guess,Hillsbrad Foothills|Silverpine Forest
+710,0,Eastern Kingdoms,-5601.46,-530.75,395.48,35.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+712,0,Eastern Kingdoms,-5390.18,-2953.93,322.03,36.0,0.0,0.0,0.0,0.0,Loch Modan,bounds_guess,Dun Morogh|Loch Modan
+713,0,Eastern Kingdoms,-3823.06,-834.53,18.28,30.0,0.0,0.0,0.0,0.0,Wetlands,bounds,Wetlands
+719,0,Eastern Kingdoms,2266.68,245.99,44.41,30.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+720,0,Eastern Kingdoms,511.54,1638.63,75.42,50.0,0.0,0.0,0.0,0.0,Silverpine Forest,bounds,Silverpine Forest
+721,0,Eastern Kingdoms,-4.94,-934.91,62.47,0.0,24.56,25.72,11.58,5.83,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills
+802,0,Eastern Kingdoms,-3752.81,-851.56,10.12,20.0,0.0,0.0,0.0,0.0,Wetlands,bounds,Wetlands
+803,0,Eastern Kingdoms,-3668.34,-823.84,9.9,12.0,0.0,0.0,0.0,0.0,Wetlands,bounds,Wetlands
+844,0,Eastern Kingdoms,-10487.3,-3256.87,39.9,30.0,0.0,0.0,0.0,0.0,Swamp of Sorrows,bounds_guess,Deadwind Pass|Swamp of Sorrows
+862,0,Eastern Kingdoms,-14457.0,496.45,39.14,28.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+902,0,Eastern Kingdoms,-6606.48,-3762.19,266.91,12.0,0.0,0.0,0.0,0.0,Badlands,bounds,Badlands
+1042,0,Eastern Kingdoms,357.22,-2106.09,121.84,60.0,0.0,0.0,0.0,0.0,Hillsbrad Foothills,bounds_guess,Hillsbrad Foothills|The Hinterlands
+1103,0,Eastern Kingdoms,-14468.0,457.51,15.98,2.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+1104,0,Eastern Kingdoms,-5096.76,750.21,260.55,2.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+1125,0,Eastern Kingdoms,-8561.54,823.38,106.52,3.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+1205,0,Eastern Kingdoms,-295.64,-3460.68,193.88,14.0,0.0,0.0,0.0,0.0,Arathi Highlands,bounds_guess,Arathi Highlands|The Hinterlands
+1426,0,Eastern Kingdoms,-11204.5,-2730.61,14.9,2.0,0.0,0.0,0.0,0.0,Deadwind Pass,bounds_guess,Blasted Lands|Deadwind Pass|Stranglethorn Vale
+1427,0,Eastern Kingdoms,-11079.7,-2855.64,10.69,2.0,0.0,0.0,0.0,0.0,Swamp of Sorrows,bounds_guess,Blasted Lands|Deadwind Pass|Swamp of Sorrows
+1428,0,Eastern Kingdoms,-11208.1,-2960.48,9.21,2.0,0.0,0.0,0.0,0.0,Deadwind Pass,bounds_guess,Blasted Lands|Deadwind Pass|Stranglethorn Vale
+1429,0,Eastern Kingdoms,-11337.4,-2848.93,9.34,2.0,0.0,0.0,0.0,0.0,Deadwind Pass,bounds_guess,Blasted Lands|Deadwind Pass|Stranglethorn Vale
+1446,0,Eastern Kingdoms,-11185.1,-2834.63,116.47,2.0,0.0,0.0,0.0,0.0,Deadwind Pass,bounds_guess,Blasted Lands|Deadwind Pass|Stranglethorn Vale
+1466,0,Eastern Kingdoms,-7176.63,-937.67,170.21,13.0,0.0,0.0,0.0,0.0,Searing Gorge,bounds_guess,Burning Steppes|Searing Gorge
+1468,0,Eastern Kingdoms,-7518.19,-1239.13,287.24,10.0,0.0,0.0,0.0,0.0,Searing Gorge,bounds_guess,Burning Steppes|Searing Gorge
+1506,0,Eastern Kingdoms,-7921.14,-2604.18,223.35,8.0,0.0,0.0,0.0,0.0,Burning Steppes,bounds,Burning Steppes
+1606,0,Eastern Kingdoms,-6657.35,-2157.1,264.13,30.0,0.0,0.0,0.0,0.0,Searing Gorge,bounds_guess,Badlands|Dun Morogh|Searing Gorge
+1646,0,Eastern Kingdoms,-907.86,-3534.24,83.79,30.0,0.0,0.0,0.0,0.0,Arathi Highlands,bounds_guess,Arathi Highlands|The Hinterlands
+2146,0,Eastern Kingdoms,16299.2,16277.3,73.97,0.0,41.28,4.67,9.31,0.0,,none,
+2173,0,Eastern Kingdoms,-8346.46,514.03,96.6,10.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+2175,0,Eastern Kingdoms,-4840.26,-1330.46,508.17,10.0,0.0,0.0,0.0,0.0,Ironforge,bounds_guess,Dun Morogh|Ironforge|Wetlands
+2214,0,Eastern Kingdoms,3237.46,-4060.6,112.01,0.0,10.0,10.0,10.0,0.0,Eastern Plaguelands,bounds,Eastern Plaguelands
+2216,0,Eastern Kingdoms,3392.46,-3396.77,143.07,0.0,22.83,8.08,34.69,0.0,Eastern Plaguelands,bounds,Eastern Plaguelands
+2217,0,Eastern Kingdoms,3392.56,-3361.78,142.8,0.0,27.94,7.08,35.19,0.0,Eastern Plaguelands,bounds,Eastern Plaguelands
+2246,0,Eastern Kingdoms,1757.26,-1165.93,59.6,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+2248,0,Eastern Kingdoms,1855.13,-1569.22,59.18,20.0,0.33,0.33,0.33,0.0,Western Plaguelands,bounds,Western Plaguelands
+2250,0,Eastern Kingdoms,1462.13,-1864.02,58.7,20.0,0.33,0.33,0.33,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|The Hinterlands|Western Plaguelands
+2252,0,Eastern Kingdoms,1668.12,-2282.56,59.22,20.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2387,0,Eastern Kingdoms,-9897.21,-3725.09,24.67,15.0,0.0,0.0,0.0,0.0,Redridge Mountains,bounds_guess,Redridge Mountains|Swamp of Sorrows
+2412,0,Eastern Kingdoms,97.43,-176.27,127.87,0.0,10.56,16.5,22.17,5.25,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills|Silverpine Forest
+2413,0,Eastern Kingdoms,544.83,-1079.95,109.49,0.0,12.17,19.06,12.06,3.82,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands
+2532,0,Eastern Kingdoms,-8768.08,409.2,103.92,0.0,8.81,4.31,7.81,2.25,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+2567,0,Eastern Kingdoms,1282.05,-2548.73,85.4,0.0,10.56,13.03,21.67,0.47,The Hinterlands,bounds_guess,Eastern Plaguelands|The Hinterlands|Western Plaguelands
+2626,0,Eastern Kingdoms,1756.79,-1200.15,60.74,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+2627,0,Eastern Kingdoms,1723.32,-1198.38,60.01,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+2628,0,Eastern Kingdoms,1723.1,-1166.71,59.58,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+2629,0,Eastern Kingdoms,1879.6,-1546.08,59.03,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+2630,0,Eastern Kingdoms,1903.0,-1570.26,59.7,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+2631,0,Eastern Kingdoms,1878.08,-1593.74,59.47,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+2632,0,Eastern Kingdoms,1487.03,-1840.91,58.67,20.0,0.0,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands
+2633,0,Eastern Kingdoms,1510.46,-1863.24,59.11,20.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+2634,0,Eastern Kingdoms,1485.61,-1888.69,59.09,20.0,0.0,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands
+2635,0,Eastern Kingdoms,1681.12,-2250.93,59.02,20.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2636,0,Eastern Kingdoms,1712.75,-2263.28,64.09,20.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2637,0,Eastern Kingdoms,1700.25,-2295.36,58.98,20.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2647,0,Eastern Kingdoms,2841.81,-1544.52,190.52,7.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+2706,0,Eastern Kingdoms,2964.56,-2712.89,98.74,10.0,0.33,0.33,0.33,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2707,0,Eastern Kingdoms,2980.1,-2720.92,99.93,10.0,0.28,0.28,0.28,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2726,0,Eastern Kingdoms,1868.96,-3223.39,123.07,35.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+2746,0,Eastern Kingdoms,-8821.36,633.3,94.08,15.0,0.28,0.28,0.28,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+2786,0,Eastern Kingdoms,-9050.87,445.46,93.06,1.0,0.28,0.28,0.28,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+3066,0,Eastern Kingdoms,18.94,-1448.22,176.15,8.0,0.0,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills
+3106,0,Eastern Kingdoms,-30.05,-1576.5,194.45,5.0,0.0,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills|The Hinterlands
+3366,0,Eastern Kingdoms,2832.07,-1540.48,190.16,7.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+3367,0,Eastern Kingdoms,2843.4,-1553.26,190.72,7.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds,Western Plaguelands
+3528,0,Eastern Kingdoms,-7510.87,-1035.87,182.95,0.0,3.83,0.36,2.06,0.72,Searing Gorge,bounds_guess,Burning Steppes|Searing Gorge
+3529,0,Eastern Kingdoms,-7512.16,-1034.78,177.21,4.0,0.0,0.0,0.0,0.0,Searing Gorge,bounds_guess,Burning Steppes|Searing Gorge
+3530,0,Eastern Kingdoms,-8536.18,452.17,104.92,10.0,0.33,0.33,0.33,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+3547,0,Eastern Kingdoms,1642.1,239.84,62.59,13.0,0.0,0.0,0.0,0.0,Undercity,bounds_guess,Silverpine Forest|Tirisfal Glades|Undercity|Western Plaguelands
+3548,0,Eastern Kingdoms,-4754.56,-3313.8,313.56,14.0,0.0,0.0,0.0,0.0,Loch Modan,bounds_guess,Loch Modan|Wetlands
+3552,0,Eastern Kingdoms,-11413.6,1954.91,14.24,22.0,0.0,0.0,0.0,0.0,Westfall,bounds_guess,Stranglethorn Vale|Westfall
+3606,0,Eastern Kingdoms,-7514.81,-1033.12,163.81,10.0,0.0,0.0,0.0,0.0,Searing Gorge,bounds_guess,Burning Steppes|Searing Gorge
+3690,0,Eastern Kingdoms,-622.14,-4582.14,22.58,0.0,27.39,27.17,21.64,3.19,The Hinterlands,bounds,The Hinterlands
+3847,0,Eastern Kingdoms,-7663.4,-1218.37,287.79,3.0,0.0,0.0,0.0,0.0,Burning Steppes,bounds,Burning Steppes
+3886,0,Eastern Kingdoms,-12432.8,205.17,2.37,18.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+3928,0,Eastern Kingdoms,-11915.8,-1236.43,96.15,10.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+3953,0,Eastern Kingdoms,-1189.27,-2532.19,22.7,0.0,7.5,13.5,17.31,0.03,Arathi Highlands,bounds,Arathi Highlands
+3954,0,Eastern Kingdoms,-811.42,-3505.82,73.14,0.0,5.17,14.31,16.92,0.66,Arathi Highlands,bounds_guess,Arathi Highlands|The Hinterlands
+3991,0,Eastern Kingdoms,1733.32,526.47,34.25,35.0,0.0,0.0,0.0,0.0,Undercity,bounds_guess,Tirisfal Glades|Undercity
+4017,0,Eastern Kingdoms,-10636.2,-391.31,101.88,10.0,0.0,0.0,0.0,0.0,Duskwood,bounds_guess,Duskwood|Westfall
+4026,0,Eastern Kingdoms,-5049.34,-818.45,495.3,2.0,0.0,0.0,0.0,0.0,Ironforge,bounds_guess,Dun Morogh|Ironforge
+4028,0,Eastern Kingdoms,2051.36,272.57,57.16,2.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+4029,0,Eastern Kingdoms,-14294.3,516.09,8.95,2.0,0.0,0.0,0.0,0.0,Stranglethorn Vale,bounds,Stranglethorn Vale
+4030,0,Eastern Kingdoms,-3755.1,-775.7,9.89,2.0,0.0,0.0,0.0,0.0,Wetlands,bounds,Wetlands
+4032,0,Eastern Kingdoms,-8823.48,540.3,96.9,2.0,0.28,0.28,0.28,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+4055,0,Eastern Kingdoms,3133.15,-3730.29,138.66,0.0,10.03,10.03,10.03,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+4057,0,Eastern Kingdoms,3133.26,-3730.84,138.66,0.0,10.03,10.03,10.03,0.0,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands
+4058,0,Eastern Kingdoms,2298.17,-5340.98,90.88,0.0,33.5,17.69,24.56,2.18,Eastern Plaguelands,bounds,Eastern Plaguelands
+4092,0,Eastern Kingdoms,-9061.93,349.76,93.08,6.0,6.0,6.0,6.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+4094,0,Eastern Kingdoms,-9118.96,327.82,93.16,6.0,0.0,0.0,0.0,0.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City
+4095,0,Eastern Kingdoms,-9182.62,414.86,89.56,6.0,6.0,6.0,6.0,0.0,Elwynn Forest,bounds,Elwynn Forest
+4096,0,Eastern Kingdoms,-9218.13,318.63,73.88,6.0,0.0,0.0,0.0,0.0,Elwynn Forest,bounds,Elwynn Forest
+4098,0,Eastern Kingdoms,-5163.25,-645.92,397.02,6.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+4099,0,Eastern Kingdoms,-5175.19,-588.09,397.99,6.0,0.0,0.0,0.0,0.0,Dun Morogh,bounds,Dun Morogh
+4100,0,Eastern Kingdoms,1979.99,305.25,41.19,6.0,0.0,0.0,0.0,0.0,Western Plaguelands,bounds_guess,Tirisfal Glades|Western Plaguelands
+4189,0,Eastern Kingdoms,1782.2,151.59,-62.29,1.0,0.0,0.0,0.0,0.0,Undercity,bounds_guess,Tirisfal Glades|Undercity|Western Plaguelands
+4294,0,Eastern Kingdoms,2541.94,-4785.32,117.45,80.0,0.0,0.0,0.0,0.0,Eastern Plaguelands,bounds,Eastern Plaguelands
+205,1,Kalimdor,-1895.78,-1109.04,86.18,15.0,0.0,0.0,0.0,0.0,Mulgore,bounds_guess,Mulgore|The Barrens
+216,1,Kalimdor,90.1,-1943.44,79.47,9.0,0.0,0.0,0.0,0.0,The Barrens,bounds,The Barrens
+217,1,Kalimdor,10708.8,762.09,1321.37,14.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+218,1,Kalimdor,9859.09,588.76,1300.61,14.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+219,1,Kalimdor,9556.24,1654.77,1299.49,14.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+220,1,Kalimdor,10675.2,1857.45,1324.17,10.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+223,1,Kalimdor,4508.17,373.38,32.51,40.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+224,1,Kalimdor,4605.57,385.16,31.48,25.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+225,1,Kalimdor,4558.36,421.45,33.74,50.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+228,1,Kalimdor,-753.6,-2212.78,21.54,13.0,0.0,0.0,0.0,0.0,Mulgore,bounds_guess,Durotar|Mulgore|The Barrens
+230,1,Kalimdor,6744.98,41.12,47.6,13.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+231,1,Kalimdor,5996.56,365.21,21.87,40.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+232,1,Kalimdor,5980.17,330.67,21.77,40.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+233,1,Kalimdor,4916.99,328.43,36.77,50.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+234,1,Kalimdor,4641.19,55.38,66.63,60.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+235,1,Kalimdor,4554.65,146.35,59.5,70.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+236,1,Kalimdor,4643.38,145.35,57.9,50.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+237,1,Kalimdor,4504.31,32.33,86.49,80.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+238,1,Kalimdor,6876.28,-486.03,40.14,65.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+239,1,Kalimdor,3469.43,847.62,5.36,12.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Felwood
+244,1,Kalimdor,-4456.7,-1655.99,86.11,8.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+246,1,Kalimdor,-4932.53,-1596.05,84.82,20.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+257,1,Kalimdor,4252.37,756.97,-23.06,12.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Ashenvale|Darkshore|Felwood
+302,1,Kalimdor,-3463.26,-4123.13,17.1,8.0,0.0,0.0,0.0,0.0,Dustwallow Marsh,bounds_guess,Dustwallow Marsh|The Barrens
+303,1,Kalimdor,-4058.75,-2732.54,35.33,10.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+422,1,Kalimdor,-93.16,1691.15,89.06,20.0,0.0,0.0,0.0,0.0,Desolace,bounds_guess,Desolace|Stonetalon Mountains|The Barrens
+442,1,Kalimdor,-4666.52,-2536.82,86.97,10.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+522,1,Kalimdor,-1679.3,-4328.96,2.59,4.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Durotar|The Barrens
+527,1,Kalimdor,9947.48,2630.04,1318.6,10.0,0.0,0.0,0.0,0.0,Darnassus,bounds_guess,Darnassus|Teldrassil
+542,1,Kalimdor,8799.41,969.79,30.24,10.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+709,1,Kalimdor,-3615.49,-4467.34,24.31,30.0,0.0,0.0,0.0,0.0,Dustwallow Marsh,bounds_guess,Dustwallow Marsh|The Barrens
+715,1,Kalimdor,9809.05,959.19,1315.35,32.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+716,1,Kalimdor,6410.01,527.03,14.06,32.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+717,1,Kalimdor,2756.64,-423.06,119.39,32.0,0.0,0.0,0.0,0.0,Stonetalon Mountains,bounds_guess,Ashenvale|Stonetalon Mountains
+722,1,Kalimdor,-2366.7,-345.98,-1.29,30.0,0.0,0.0,0.0,0.0,Mulgore,bounds_guess,Feralas|Mulgore|The Barrens
+742,1,Kalimdor,-405.31,-2645.29,111.97,30.0,0.0,0.0,0.0,0.0,Mulgore,bounds_guess,Durotar|Mulgore|The Barrens
+743,1,Kalimdor,-1051.44,-3653.81,31.14,30.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Durotar|The Barrens
+843,1,Kalimdor,341.42,-4684.7,30.95,30.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Durotar|The Barrens
+924,1,Kalimdor,-6773.49,-2889.77,15.11,20.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Thousand Needles|Un'Goro Crater
+942,1,Kalimdor,-4950.65,-1625.14,-3.02,25.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+943,1,Kalimdor,-4950.74,-1595.14,-3.02,25.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+944,1,Kalimdor,-4950.65,-1567.1,-3.02,25.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+982,1,Kalimdor,-2372.51,-1991.64,120.97,35.0,0.0,0.0,0.0,0.0,Mulgore,bounds_guess,Dustwallow Marsh|Mulgore|The Barrens
+1022,1,Kalimdor,898.48,922.69,126.79,35.0,0.0,0.0,0.0,0.0,Stonetalon Mountains,bounds_guess,Ashenvale|Stonetalon Mountains|The Barrens
+1023,1,Kalimdor,-7162.14,-3845.95,8.78,20.0,0.0,0.0,0.0,0.0,Tanaris,bounds,Tanaris
+1024,1,Kalimdor,-4370.83,3289.15,23.78,35.0,0.0,0.0,0.0,0.0,Feralas,bounds,Feralas
+1025,1,Kalimdor,-4461.92,242.58,45.25,0.0,52.67,20.53,14.19,3.56,Feralas,bounds_guess,Feralas|The Barrens
+1387,1,Kalimdor,4260.73,-6273.64,90.23,20.0,0.0,0.0,0.0,0.0,Azshara,bounds_guess,Azshara|Winterspring
+1388,1,Kalimdor,4277.58,-6296.0,95.58,20.0,0.0,0.0,0.0,0.0,Azshara,bounds_guess,Azshara|Winterspring
+1631,1,Kalimdor,-8280.79,-4025.14,-181.06,70.0,0.0,0.0,0.0,0.0,Tanaris,bounds,Tanaris
+1632,1,Kalimdor,-8799.19,-4115.16,-200.0,70.0,0.0,0.0,0.0,0.0,Tanaris,bounds,Tanaris
+1667,1,Kalimdor,-3464.71,-4120.93,17.1,9.0,0.0,0.0,0.0,0.0,Dustwallow Marsh,bounds_guess,Dustwallow Marsh|The Barrens
+1726,1,Kalimdor,-7286.01,-2125.06,-272.11,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1727,1,Kalimdor,-7208.42,-2027.09,-271.74,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1728,1,Kalimdor,-7170.02,-1852.79,-272.99,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1729,1,Kalimdor,-7395.19,-1735.68,-279.76,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1730,1,Kalimdor,-7449.9,-2111.57,-271.77,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1731,1,Kalimdor,-7463.35,-1957.64,-272.53,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1732,1,Kalimdor,-7509.58,-1946.56,-270.54,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1733,1,Kalimdor,-7516.87,-1829.76,-272.65,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1734,1,Kalimdor,-7594.12,-1771.62,-273.61,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1735,1,Kalimdor,-7748.9,-1721.14,-271.91,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1736,1,Kalimdor,-7768.61,-1957.63,-272.13,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1737,1,Kalimdor,-7612.56,-1930.87,-271.83,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1738,1,Kalimdor,-7952.2,-1792.01,-272.89,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1739,1,Kalimdor,-7895.29,-1623.62,-269.71,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1740,1,Kalimdor,-7874.18,-1806.3,-271.46,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1766,1,Kalimdor,-7308.71,-2001.47,-272.45,12.0,0.0,0.0,0.0,0.0,Un'Goro Crater,bounds_guess,Tanaris|Un'Goro Crater
+1906,1,Kalimdor,6818.56,-391.73,40.12,50.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+1966,1,Kalimdor,4988.97,547.0,5.38,11.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+2206,1,Kalimdor,5483.9,-749.88,334.62,30.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+2207,1,Kalimdor,5552.09,-683.81,335.25,25.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+2208,1,Kalimdor,5587.02,-784.03,335.82,23.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+2211,1,Kalimdor,6107.62,-4181.6,852.32,2.0,0.0,0.0,0.0,0.0,Winterspring,bounds,Winterspring
+2213,1,Kalimdor,5893.32,-4054.83,596.32,2.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Felwood|Winterspring
+2230,1,Kalimdor,1818.4,-4427.26,-10.45,0.0,21.69,11.83,21.22,0.58,Orgrimmar,bounds,Orgrimmar
+2266,1,Kalimdor,245.59,1251.99,210.15,40.0,0.0,0.0,0.0,0.0,Desolace,bounds_guess,Desolace|Stonetalon Mountains|The Barrens
+2267,1,Kalimdor,-1596.16,3145.26,61.36,0.0,30.03,30.03,30.03,0.0,Desolace,bounds,Desolace
+2286,1,Kalimdor,-5477.91,-2460.32,89.28,20.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|Thousand Needles
+2287,1,Kalimdor,6687.99,-4670.07,723.89,20.0,0.0,0.0,0.0,0.0,Winterspring,bounds,Winterspring
+2327,1,Kalimdor,5018.91,-4563.94,851.75,50.0,0.0,0.0,0.0,0.0,Azshara,bounds_guess,Azshara|Winterspring
+2486,1,Kalimdor,6207.5,-152.83,79.82,15.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood
+2527,1,Kalimdor,1643.36,-4233.6,56.16,0.0,12.42,11.92,15.06,5.78,Orgrimmar,bounds_guess,Durotar|Orgrimmar
+2610,1,Kalimdor,2343.57,-2569.0,118.83,30.0,0.0,0.0,0.0,0.0,Ashenvale,bounds,Ashenvale
+2848,1,Kalimdor,-4768.61,-3752.11,53.43,16.0,0.0,0.0,0.0,0.0,Thousand Needles,bounds_guess,Dustwallow Marsh|The Barrens|Thousand Needles
+2926,1,Kalimdor,1999.15,-1121.28,97.35,9.0,0.0,0.0,0.0,0.0,Stonetalon Mountains,bounds_guess,Ashenvale|Stonetalon Mountains
+2946,1,Kalimdor,2.01,402.67,101.01,45.0,0.0,0.0,0.0,0.0,Desolace,bounds_guess,Desolace|Stonetalon Mountains|The Barrens
+3133,1,Kalimdor,-1484.07,2617.57,75.71,0.0,24.69,15.78,35.19,4.54,Desolace,bounds_guess,Desolace|The Barrens
+3134,1,Kalimdor,-1181.98,2861.95,85.26,0.0,31.69,17.33,34.19,3.21,Desolace,bounds,Desolace
+3146,1,Kalimdor,-7180.94,441.14,26.54,10.0,0.28,0.28,0.28,0.0,Silithus,bounds_guess,Silithus|Un'Goro Crater
+3183,1,Kalimdor,-3730.48,933.97,160.97,0.0,9.39,12.78,19.67,0.0,Feralas,bounds_guess,Feralas|The Barrens
+3184,1,Kalimdor,-3981.58,771.19,160.96,0.0,10.31,5.97,20.22,0.0,Feralas,bounds_guess,Feralas|The Barrens
+3185,1,Kalimdor,-4028.21,123.97,26.81,0.0,9.83,4.58,15.69,0.47,Feralas,bounds_guess,Feralas|The Barrens
+3186,1,Kalimdor,-3837.79,1250.23,160.22,0.0,8.19,9.08,18.36,0.0,Feralas,bounds_guess,Feralas|The Barrens
+3187,1,Kalimdor,-3741.96,1249.18,160.22,0.0,7.86,10.33,18.69,0.0,Feralas,bounds_guess,Feralas|The Barrens
+3189,1,Kalimdor,-3520.65,1068.72,161.13,0.0,9.86,11.86,23.22,0.0,Mulgore,bounds_guess,Feralas|Mulgore|The Barrens
+3546,1,Kalimdor,9933.94,2500.98,1317.82,12.0,0.0,0.0,0.0,0.0,Darnassus,bounds_guess,Darnassus|Teldrassil
+3549,1,Kalimdor,1253.79,-2227.52,92.25,15.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Ashenvale|Durotar|The Barrens
+3550,1,Kalimdor,-959.3,-3759.21,4.99,10.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Durotar|The Barrens
+3551,1,Kalimdor,-998.18,-3822.07,5.3,10.0,0.0,0.0,0.0,0.0,Durotar,bounds_guess,Durotar|The Barrens
+3586,1,Kalimdor,6221.84,-1152.75,383.23,4.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+3587,1,Kalimdor,6221.89,-1153.0,383.27,5.0,0.0,0.0,0.0,0.0,Felwood,bounds_guess,Darkshore|Felwood|Winterspring
+3650,1,Kalimdor,1422.33,-1855.33,135.77,0.0,6.58,4.83,6.94,3.04,Ashenvale,bounds_guess,Ashenvale|The Barrens
+3654,1,Kalimdor,1034.19,-2087.74,123.37,0.0,5.97,9.33,18.31,1.59,Durotar,bounds_guess,Ashenvale|Durotar|The Barrens
+3985,1,Kalimdor,-6864.98,731.61,50.0,20.0,0.0,0.0,0.0,0.0,Silithus,bounds_guess,Feralas|Silithus
+3986,1,Kalimdor,-8194.26,-4676.44,11.37,30.0,0.0,0.0,0.0,0.0,Tanaris,bounds,Tanaris
+4008,1,Kalimdor,-8424.94,1508.65,32.01,0.0,12.14,50.06,35.64,2.63,,none,
+4010,1,Kalimdor,-8230.4,2005.33,129.86,0.0,16.69,31.19,46.58,0.93,Silithus,bounds,Silithus
+4015,1,Kalimdor,5085.82,-5110.64,929.98,6.0,0.0,0.0,0.0,0.0,Azshara,bounds_guess,Azshara|Winterspring
+4027,1,Kalimdor,1332.27,-4607.67,24.37,2.0,0.28,0.28,0.28,0.0,Durotar,bounds_guess,Durotar|The Barrens
+4031,1,Kalimdor,-7166.06,-3917.94,9.4,2.0,0.0,0.0,0.0,0.0,Tanaris,bounds,Tanaris
+4085,1,Kalimdor,7763.33,-4010.72,694.28,95.0,0.0,0.0,0.0,0.0,Winterspring,bounds,Winterspring
+4090,1,Kalimdor,2716.6,1496.82,236.83,30.0,0.0,0.0,0.0,0.0,Stonetalon Mountains,bounds_guess,Ashenvale|Stonetalon Mountains
+4101,1,Kalimdor,1217.97,-4339.3,25.91,6.0,0.28,0.28,0.28,0.0,Durotar,bounds_guess,Durotar|The Barrens
+4102,1,Kalimdor,1169.55,-4320.06,20.88,6.0,0.33,0.33,0.33,0.0,Durotar,bounds_guess,Durotar|The Barrens
+4103,1,Kalimdor,-1545.39,51.3,5.39,6.0,0.28,0.28,0.28,0.0,Thunder Bluff,bounds_guess,Desolace|Mulgore|The Barrens|Thunder Bluff
+4104,1,Kalimdor,9914.17,1864.67,1321.26,6.0,0.0,0.0,0.0,0.0,Teldrassil,bounds,Teldrassil
+4105,1,Kalimdor,9948.01,1932.53,1328.7,6.0,0.0,0.0,0.0,0.0,Darnassus,bounds_guess,Darnassus|Teldrassil
+4162,1,Kalimdor,-7142.04,1397.92,4.33,4.0,0.0,0.0,0.0,0.0,Silithus,bounds,Silithus
+4168,1,Kalimdor,-7588.48,756.81,-16.42,4.0,0.0,0.0,0.0,0.0,Silithus,bounds,Silithus
+4299,1,Kalimdor,-7376.84,447.27,4.52,60.0,0.0,0.0,0.0,0.0,Silithus,bounds_guess,Silithus|Un'Goro Crater
+60,24,,47.61,-28.95,-8.82,7.0,0.0,0.0,0.0,0.0,,none,
+81,28,,-259.25,137.75,36.57,7.0,0.0,0.0,0.0,0.0,,none,
+83,28,,254.57,-4.32,6.49,8.0,0.0,0.0,0.0,0.0,,none,
+95,30,Alterac Valley,-409.83,-802.77,-13.25,9.0,0.0,0.0,0.0,0.0,Alterac Valley,bounds,Alterac Valley
+2606,30,Alterac Valley,-723.59,-707.6,52.88,0.0,9.56,14.06,16.17,5.31,Alterac Valley,bounds,Alterac Valley
+2608,30,Alterac Valley,946.83,-500.09,94.93,0.0,8.67,18.31,24.31,1.13,Alterac Valley,bounds,Alterac Valley
+3326,30,Alterac Valley,-767.07,-358.7,68.66,5.0,5.03,5.03,5.03,1.47,Alterac Valley,bounds,Alterac Valley
+3327,30,Alterac Valley,-1221.35,-352.88,57.72,5.0,5.0,5.0,5.0,0.0,Alterac Valley,bounds,Alterac Valley
+3328,30,Alterac Valley,-1305.24,-268.87,92.02,5.0,5.0,5.0,5.0,0.0,Alterac Valley,bounds,Alterac Valley
+3329,30,Alterac Valley,213.92,-373.74,56.39,5.0,0.33,0.33,0.33,0.0,Alterac Valley,bounds,Alterac Valley
+3330,30,Alterac Valley,326.27,-503.79,71.14,4.0,0.33,0.33,0.33,0.0,Alterac Valley,bounds,Alterac Valley
+3331,30,Alterac Valley,683.11,-129.85,63.6,5.0,0.33,0.33,0.33,0.0,Alterac Valley,bounds,Alterac Valley
+194,33,Shadowfang Keep,-230.95,2105.06,79.75,5.0,0.0,0.0,0.0,0.0,,none,
+254,33,Shadowfang Keep,-236.47,2202.42,97.35,5.0,0.0,0.0,0.0,0.0,,none,
+255,33,Shadowfang Keep,-223.4,2101.97,97.39,5.0,0.0,0.0,0.0,0.0,,none,
+256,33,Shadowfang Keep,-189.01,2145.69,97.39,7.0,0.0,0.0,0.0,0.0,,none,
+2406,33,Shadowfang Keep,-287.07,2175.64,36.89,0.0,98.86,185.6,80.58,2.88,,none,
+2407,33,Shadowfang Keep,-315.99,2179.63,91.75,0.0,36.06,182.8,212.6,2.9,,none,
+2408,33,Shadowfang Keep,-232.37,2077.1,68.12,0.0,44.67,123.2,43.31,4.31,,none,
+2409,33,Shadowfang Keep,-255.27,2035.76,114.44,0.0,59.69,228.5,169.4,4.33,,none,
+2410,33,Shadowfang Keep,-167.09,2104.22,73.45,0.0,53.0,114.7,17.08,6.02,,none,
+2411,33,Shadowfang Keep,-179.73,2079.37,42.69,0.0,19.03,162.1,187.1,6.09,,none,
+503,34,Stormwind Stockade,39.37,0.8,-12.79,8.0,0.0,0.0,0.0,0.0,,none,
+109,35,<unused>StormwindPrison,-0.9,16.44,-14.24,7.0,0.0,0.0,0.0,0.0,,none,
+119,36,Deadmines,-14.36,-393.38,64.56,6.0,0.0,0.0,0.0,0.0,,none,
+121,36,Deadmines,-110.76,-1009.19,34.8,7.0,0.0,0.0,0.0,0.0,,none,
+3746,36,Deadmines,-29.55,-374.5,59.36,6.0,0.0,0.0,0.0,0.0,,none,
+226,43,Wailing Caverns,-172.18,138.98,-66.65,12.0,0.0,0.0,0.0,0.0,,none,
+3766,43,Wailing Caverns,-108.56,160.91,-79.79,9.0,0.0,0.0,0.0,0.0,,none,
+242,47,Razorfen Kraul,1936.39,1534.47,86.88,8.0,0.0,0.0,0.0,0.0,,none,
+262,47,Razorfen Kraul,2019.73,2004.6,61.69,15.0,0.0,0.0,0.0,0.0,,none,
+462,47,Razorfen Kraul,2107.72,1823.77,79.97,10.0,0.0,0.0,0.0,0.0,,none,
+463,47,Razorfen Kraul,2165.75,1944.75,61.46,15.0,0.0,0.0,0.0,0.0,,none,
+259,48,Blackfathom Deeps,-148.63,121.08,-33.41,12.0,0.0,0.0,0.0,0.0,,none,
+283,48,Blackfathom Deeps,-527.66,321.11,-50.26,20.0,0.0,0.0,0.0,0.0,,none,
+762,48,Blackfathom Deeps,-842.08,-472.46,-34.07,10.0,0.0,0.0,0.0,0.0,,none,
+288,70,Uldaman,-228.19,34.16,-39.23,10.0,0.0,0.0,0.0,0.0,,none,
+822,70,Uldaman,-234.44,319.13,-47.59,20.0,0.0,0.0,0.0,0.0,,none,
+882,70,Uldaman,-213.72,370.61,-35.39,10.0,0.0,0.0,0.0,0.0,,none,
+322,90,Gnomeregan,-312.2,-4.63,-148.66,14.0,0.0,0.0,0.0,0.0,,none,
+525,90,Gnomeregan,-717.87,1.37,-241.29,12.0,0.0,0.0,0.0,0.0,,none,
+1105,90,Gnomeregan,-377.06,44.05,-156.48,15.0,0.0,0.0,0.0,0.0,,none,
+448,109,Sunken Temple,-300.0,99.0,-127.0,13.0,0.0,0.0,0.0,0.0,,none,
+1306,109,Sunken Temple,-496.85,42.69,-91.13,25.0,0.0,0.0,0.0,0.0,,none,
+1326,109,Sunken Temple,-467.52,95.31,-105.0,7.0,0.0,0.0,0.0,0.0,,none,
+4016,109,Sunken Temple,-662.11,3.83,-90.84,20.0,0.0,0.0,0.0,0.0,,none,
+444,129,Razorfen Downs,2593.94,1124.64,56.18,11.0,0.0,0.0,0.0,0.0,,none,
+602,189,Scarlet Monastery,1687.57,1040.09,20.98,8.0,0.0,0.0,0.0,0.0,,none,
+604,189,Scarlet Monastery,853.68,1308.1,19.67,8.0,0.0,0.0,0.0,0.0,,none,
+606,189,Scarlet Monastery,1608.65,-308.97,20.78,8.0,0.0,0.0,0.0,0.0,,none,
+608,189,Scarlet Monastery,253.6,-196.8,21.04,8.0,0.0,0.0,0.0,0.0,,none,
+4089,189,Scarlet Monastery,864.62,1321.6,18.07,5.0,0.0,0.0,0.0,0.0,,none,
+4261,189,Scarlet Monastery,1693.77,1053.34,18.73,5.0,0.0,0.0,0.0,0.0,,none,
+4262,189,Scarlet Monastery,1617.18,-323.43,18.68,5.0,0.0,0.0,0.0,0.0,,none,
+4263,189,Scarlet Monastery,269.06,-211.9,19.2,5.0,0.0,0.0,0.0,0.0,,none,
+922,209,Zul'Farrak,1190.35,840.59,13.43,20.0,0.0,0.0,0.0,0.0,,none,
+962,209,Zul'Farrak,1909.27,1015.11,11.52,10.0,0.0,0.0,0.0,0.0,,none,
+1447,209,Zul'Farrak,1811.05,700.98,15.29,30.0,20.0,20.0,20.0,0.0,,none,
+1470,229,Blackrock Spire,73.51,-215.04,52.39,10.0,0.0,0.0,0.0,0.0,,none,
+1628,229,Blackrock Spire,-78.58,-401.39,38.94,20.0,0.0,0.0,0.0,0.0,,none,
+1946,229,Blackrock Spire,70.86,-409.01,64.35,10.0,0.0,0.0,0.0,0.0,,none,
+1986,229,Blackrock Spire,91.09,-408.37,64.35,10.0,0.0,0.0,0.0,0.0,,none,
+1987,229,Blackrock Spire,109.61,-415.7,64.35,10.0,0.33,0.33,0.33,0.0,,none,
+2026,229,Blackrock Spire,153.76,-419.83,110.47,20.0,0.0,0.0,0.0,0.0,,none,
+2046,229,Blackrock Spire,102.43,-319.17,65.46,10.0,0.0,0.0,0.0,0.0,,none,
+2066,229,Blackrock Spire,75.26,-547.68,110.93,30.0,0.0,0.0,0.0,0.0,,none,
+2067,229,Blackrock Spire,26.46,-522.47,110.94,15.0,0.0,0.0,0.0,0.0,,none,
+2068,229,Blackrock Spire,25.93,-299.33,24.11,0.0,20.0,20.0,20.0,0.0,,none,
+3726,229,Blackrock Spire,178.73,-474.41,120.57,0.0,3.81,7.92,7.89,0.0,,none,
+1472,230,Blackrock Depths,456.97,48.37,-65.28,12.0,0.0,0.0,0.0,0.0,,none,
+1526,230,Blackrock Depths,596.43,-188.5,-50.0,8.0,0.0,0.0,0.0,0.0,,none,
+1590,230,Blackrock Depths,376.11,-191.24,-70.54,10.0,0.0,0.0,0.0,0.0,,none,
+1686,230,Blackrock Depths,319.97,-215.18,-77.95,10.0,0.0,0.0,0.0,0.0,,none,
+1746,230,Blackrock Depths,411.62,-201.65,-65.14,10.0,0.0,0.0,0.0,0.0,,none,
+1786,230,Blackrock Depths,690.52,-280.05,-43.2,7.0,0.0,0.0,0.0,0.0,,none,
+1826,230,Blackrock Depths,471.14,-9.34,-69.8,10.0,0.0,0.0,0.0,0.0,,none,
+1827,230,Blackrock Depths,1380.15,-554.6,-89.64,20.0,0.0,0.0,0.0,0.0,,none,
+1828,230,Blackrock Depths,497.4,13.23,-70.14,10.0,0.0,0.0,0.0,0.0,,none,
+1926,230,Blackrock Depths,845.91,-317.37,-50.29,10.0,0.0,0.0,0.0,0.0,,none,
+2886,230,Blackrock Depths,1097.99,-466.49,-96.07,20.0,0.0,0.0,0.0,0.0,,none,
+1064,249,Onyxia's Lair,29.24,-22.18,10.53,30.0,0.0,0.0,0.0,0.0,,none,
+1626,269,Caverns of Time,3122.2,2324.64,-129.32,70.0,0.0,0.0,0.0,0.0,,none,
+1629,269,Caverns of Time,-2061.12,6635.97,-144.6,70.0,0.0,0.0,0.0,0.0,,none,
+2547,289,Scholomance,332.87,94.31,92.22,0.0,8.19,38.44,60.42,0.0,,none,
+2548,289,Scholomance,322.88,112.14,98.67,0.0,11.25,37.44,44.03,0.8,,none,
+2549,289,Scholomance,325.18,75.62,93.87,0.0,9.69,31.42,54.17,5.24,,none,
+2568,289,Scholomance,182.26,126.45,143.71,0.0,12.33,8.89,16.39,0.0,,none,
+3926,309,Zul'Gurub,-11594.1,-1621.37,47.14,15.0,0.0,0.0,0.0,0.0,,none,
+3930,309,Zul'Gurub,-11917.0,-1221.0,97.56,10.0,0.0,0.0,0.0,0.0,,none,
+3956,309,Zul'Gurub,-11918.6,-1433.95,44.54,15.0,0.0,0.0,0.0,0.0,,none,
+3957,309,Zul'Gurub,-11916.8,-1256.7,92.54,0.0,7.81,11.17,0.33,0.0,,none,
+3958,309,Zul'Gurub,-11915.04,-1312.68,77.5,10.0,0.28,0.28,0.28,0.0,,none,
+3959,309,Zul'Gurub,-11945.69,-1597.61,36.76,10.0,0.0,0.0,0.0,0.0,,none,
+3960,309,Zul'Gurub,-11788.9,-1595.06,37.0,10.0,0.0,0.0,0.0,0.0,,none,
+3961,309,Zul'Gurub,-11614.2,-1361.51,76.84,15.0,0.0,0.0,0.0,0.0,,none,
+3962,309,Zul'Gurub,-11957.6,-1819.97,54.31,15.0,0.0,0.0,0.0,0.0,,none,
+3963,309,Zul'Gurub,-12112.9,-1794.63,80.42,15.0,0.0,0.0,0.0,0.0,,none,
+3964,309,Zul'Gurub,-11791.0,-1562.86,19.74,10.0,0.0,0.0,0.0,0.0,,none,
+3965,309,Zul'Gurub,-11610.0,-1749.86,38.73,20.0,0.0,0.0,0.0,0.0,,none,
+3966,309,Zul'Gurub,-12072.3,-1479.05,106.5,10.0,0.0,0.0,0.0,0.0,,none,
+2187,329,Stratholme,3673.6,-3633.87,139.94,5.0,0.0,0.0,0.0,0.0,,none,
+2209,329,Stratholme,3665.11,-3164.96,127.22,10.0,0.0,0.0,0.0,0.0,,none,
+2210,329,Stratholme,3663.95,-3164.27,127.36,10.0,0.0,0.0,0.0,0.0,,none,
+2221,329,Stratholme,3584.78,-3632.05,142.12,10.0,9.78,17.94,27.92,0.0,,none,
+3126,349,Maraudon,756.88,-633.96,-32.82,0.0,15.94,26.44,44.14,1.64,,none,
+3131,349,Maraudon,1005.02,-460.54,-43.25,0.0,10.14,31.42,23.42,0.02,,none,
+2166,369,Deeprun Tram,76.03,10.5,-4.3,0.0,9.42,19.0,20.64,0.0,,none,
+2171,369,Deeprun Tram,80.16,2490.88,-1.86,10.0,0.0,0.0,0.0,0.0,,none,
+2226,389,Ragefire Chasm,2.58,-0.01,-13.37,0.0,30.69,12.19,25.56,0.0,,none,
+2890,409,Molten Core,1115.22,-462.96,-95.01,20.0,0.0,0.0,0.0,0.0,,none,
+3190,429,Dire Maul,-55.97,159.87,-3.46,0.0,7.22,10.08,19.56,0.0,,none,
+3191,429,Dire Maul,24.56,159.45,-3.47,0.0,7.69,9.69,21.61,0.0,,none,
+3193,429,Dire Maul,255.25,-9.06,-2.59,0.0,8.33,8.58,20.72,0.0,,none,
+3194,429,Dire Maul,37.45,-154.82,-2.71,0.0,8.92,9.17,19.44,0.0,,none,
+3195,429,Dire Maul,-202.66,-314.88,-2.72,0.0,9.81,10.17,17.44,0.0,,none,
+3196,429,Dire Maul,4.31,-837.09,-33.04,0.0,6.17,11.44,22.94,0.0,,none,
+3197,429,Dire Maul,194.35,-240.82,-25.63,0.0,12.86,8.33,25.33,1.12,,none,
+3506,429,Dire Maul,580.75,487.51,29.46,8.0,17.0,17.0,17.0,0.0,,none,
+3507,429,Dire Maul,580.66,475.89,29.46,8.0,0.0,0.0,0.0,0.0,,none,
+3508,429,Dire Maul,592.51,486.31,29.46,8.0,0.0,0.0,0.0,0.0,,none,
+3509,429,Dire Maul,591.92,476.4,29.46,8.0,0.0,0.0,0.0,0.0,,none,
+2534,449,Alliance PVP Barracks,-0.2,-1.59,-0.26,0.0,4.81,4.86,8.25,0.0,,none,
+2530,450,Horde PVP Barracks,215.19,71.16,30.13,0.0,10.0,10.0,10.0,3.6,,none,
+2416,451,Development Land,16304.2,16318.1,69.44,0.0,22.81,7.64,25.64,2.6,,none,
+2426,469,Blackwing Lair,-7474.01,-1286.34,431.3,0.0,181.8,234.7,63.94,5.32,,none,
+2427,469,Blackwing Lair,-7375.32,-1240.14,494.28,0.0,53.86,189.9,77.06,0.73,,none,
+2428,469,Blackwing Lair,-7568.4,-1375.66,468.51,0.0,225.3,75.97,132.2,5.34,,none,
+2429,469,Blackwing Lair,-7412.97,-1371.59,413.43,0.0,243.3,72.94,245.9,3.79,,none,
+3626,469,Blackwing Lair,-7529.1,-1007.19,408.57,10.0,0.0,0.0,0.0,0.0,,none,
+3728,469,Blackwing Lair,-7676.11,-1109.71,399.12,0.0,2.47,8.69,5.08,3.75,,none,
+3646,489,Warsong Gulch,1539.89,1481.36,352.66,5.0,0.33,0.33,0.33,0.0,Warsong Gulch,bounds,Warsong Gulch
+3647,489,Warsong Gulch,918.5,1434.04,346.05,5.0,0.33,0.33,0.33,0.0,Warsong Gulch,bounds,Warsong Gulch
+3649,489,Warsong Gulch,1532.07,1151.67,373.98,10.0,0.0,0.0,0.0,0.0,Warsong Gulch,bounds,Warsong Gulch
+3669,489,Warsong Gulch,1009.17,1290.77,346.96,0.0,5.08,5.83,5.19,3.65,Warsong Gulch,bounds,Warsong Gulch
+3671,489,Warsong Gulch,1456.47,1628.47,360.35,0.0,6.44,4.83,11.44,0.87,Warsong Gulch,bounds,Warsong Gulch
+3686,489,Warsong Gulch,1449.77,1470.57,342.62,4.0,0.33,0.33,0.33,0.0,Warsong Gulch,bounds,Warsong Gulch
+3687,489,Warsong Gulch,1005.27,1447.27,335.89,4.0,0.33,0.33,0.33,0.0,Warsong Gulch,bounds,Warsong Gulch
+3688,489,Warsong Gulch,1125.23,1541.5,307.39,0.0,0.28,0.28,0.28,0.0,Warsong Gulch,bounds,Warsong Gulch
+3706,489,Warsong Gulch,1316.97,1550.97,313.23,4.0,0.28,0.28,0.28,0.0,Warsong Gulch,bounds,Warsong Gulch
+3707,489,Warsong Gulch,1319.77,1378.67,314.75,4.0,0.28,0.28,0.28,0.0,Warsong Gulch,bounds,Warsong Gulch
+3708,489,Warsong Gulch,1112.64,1351.11,316.62,4.0,0.28,0.28,0.28,0.0,Warsong Gulch,bounds,Warsong Gulch
+3709,489,Warsong Gulch,1140.07,1560.77,306.82,4.0,0.0,0.0,0.0,0.0,Warsong Gulch,bounds,Warsong Gulch
+4006,509,Ruins of Ahn'Qiraj,-8419.58,1504.28,31.74,0.0,18.0,41.81,40.5,5.79,,none,
+3866,529,Arathi Basin,1185.45,1184.71,-56.36,4.0,0.0,0.0,0.0,0.0,Arathi Basin,bounds,Arathi Basin
+3867,529,Arathi Basin,817.94,842.37,-56.54,4.0,0.0,0.0,0.0,0.0,Arathi Basin,bounds,Arathi Basin
+3868,529,Arathi Basin,809.01,1185.28,11.92,4.0,0.0,0.0,0.0,0.0,Arathi Basin,bounds,Arathi Basin
+3869,529,Arathi Basin,1147.01,816.85,-98.4,5.0,0.0,0.0,0.0,0.0,Arathi Basin,bounds,Arathi Basin
+3870,529,Arathi Basin,989.85,1009.16,-42.6,4.0,0.0,0.0,0.0,0.0,Arathi Basin,bounds,Arathi Basin
+3948,529,Arathi Basin,1394.36,1303.64,-8.03,0.0,7.31,16.89,17.64,0.37,Arathi Basin,bounds,Arathi Basin
+3949,529,Arathi Basin,627.19,699.96,-11.99,0.0,7.89,14.22,17.28,3.33,Arathi Basin,bounds,Arathi Basin
+4020,529,Arathi Basin,1313.93,1310.77,-7.7,0.0,6.33,6.36,7.58,0.0,Arathi Basin,bounds,Arathi Basin
+4021,529,Arathi Basin,683.96,681.23,-12.92,0.0,5.47,5.5,4.72,0.0,Arathi Basin,bounds,Arathi Basin
+4012,531,Ahn'Qiraj Temple,-8231.33,2003.6,129.86,0.0,38.89,10.31,81.64,5.66,,none,
+4033,531,Ahn'Qiraj Temple,-8546.23,1987.65,-96.52,5.0,0.0,0.0,0.0,0.0,,none,
+4034,531,Ahn'Qiraj Temple,-8545.68,1987.7,-32.94,15.0,0.0,0.0,0.0,0.0,,none,
+4036,531,Ahn'Qiraj Temple,-8578.0,1986.8,100.22,7.0,0.0,0.0,0.0,0.0,,none,
+4047,531,Ahn'Qiraj Temple,-8967.96,1312.62,-104.7,20.0,0.28,0.28,0.28,0.0,,none,
+4052,531,Ahn'Qiraj Temple,-8176.83,1673.37,-32.22,0.0,19.42,48.11,26.42,6.09,,none,
+4086,533,Naxxramas,3292.74,-3151.59,297.57,10.0,0.0,0.0,0.0,0.0,,none,
+4087,533,Naxxramas,3291.11,-3151.29,297.58,100.0,0.0,0.0,0.0,0.0,,none,
+4088,533,Naxxramas,3321.29,-3119.88,297.57,90.0,0.0,0.0,0.0,0.0,,none,
+4097,533,Naxxramas,3320.94,-3119.12,297.57,100.0,0.0,0.0,0.0,0.0,,none,
+4112,533,Naxxramas,3716.38,-5106.78,141.29,10.0,0.0,0.0,0.0,0.0,,none,
+4113,533,Naxxramas,3432.81,-3007.21,295.61,10.0,0.0,0.0,0.0,0.0,,none,
+4114,533,Naxxramas,3432.3,-3007.28,295.61,10.0,0.0,0.0,0.0,0.0,,none,
+4115,533,Naxxramas,3322.74,-3700.38,262.7,20.0,0.0,0.0,0.0,0.0,,none,
+4116,533,Naxxramas,2740.0,-3383.42,267.68,10.0,0.0,0.0,0.0,0.0,,none,
+4117,533,Naxxramas,2917.03,-3344.55,298.15,12.0,0.0,0.0,0.0,0.0,,none,
+4119,533,Naxxramas,3214.34,-3476.68,287.07,10.0,0.0,0.0,0.0,0.0,,none,
+4120,533,Naxxramas,3493.45,-5375.38,138.17,50.0,0.0,0.0,0.0,0.0,,none,
+4156,533,Naxxramas,3006.09,-3434.17,306.2,6.0,0.28,0.28,0.28,0.0,,none,
+4158,533,Naxxramas,3754.55,-5115.36,142.43,0.0,30.72,19.22,16.89,6.07,,none,
+4163,533,Naxxramas,3320.73,-3115.07,297.61,100.0,0.28,0.28,0.28,0.0,,none,
+4166,533,Naxxramas,3310.22,-2990.24,294.66,100.0,0.28,0.28,0.28,0.0,,none,
+4167,533,Naxxramas,3498.16,-5349.03,144.97,50.0,0.0,0.0,0.0,0.0,,none,
+4177,533,Naxxramas,2661.04,-3467.17,262.14,90.0,0.0,0.0,0.0,0.0,,none,
+4180,533,Naxxramas,3374.04,-3059.25,294.66,0.0,26.61,41.94,41.89,0.0,,none,
+4184,533,Naxxramas,2797.84,-3670.6,273.67,6.0,0.28,0.28,0.28,0.0,,none,

@@ -1,0 +1,187 @@
+"""Test helper (not a test module): the five real guards on one shared marks directory, one module-2 pipeline and a
+fake game per character, so cross-character timing shows: a mark one guard writes is read by the others only on a
+later pass, a cast can be refused for the global cooldown, a move can make the walker advance (or not).
+
+Taken over from the review's C:\\Users\\Administrator\\AppData\\Local\\Temp\\review_trees\\party_sim.py (2026-12-04)
+and used by test_party.py. Never reads the live decide/config.json (settings.of is patched)."""
+import math
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from collector import mcp
+from common import config as common_config
+from common.pipeline import Pipeline
+from decide import marks, runner, skills
+from decide.execute import Executor
+from decide.tests.spellbooks import PALADIN, ROGUE, WARRIOR
+from decide.tests.test_healer import PRIEST
+from decide.tests.test_mage import MAGE
+from decide.trees import TREES
+
+IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+BOOKS = {"Owentank": WARRIOR, "Owenlight": PALADIN, "Owenheal": PRIEST, "Owenfrost": MAGE, "Owenblade": ROGUE}
+POWER = {"Owentank": ("rage", 400, 1000), "Owenblade": ("energy", 100, 100)}
+SPELL = {n: {s["name"]: s["id"] for s in b["spells"]} for n, b in BOOKS.items()}   # name -> top-rank-ish id
+
+
+class Game:
+    """Fake MCP server. gcd_s > 0: a cast within gcd_s of the last accepted one fails like the real server ("spell
+    not ready (on cooldown)"). fail: {(tool, spell id) or tool: error}."""
+
+    def __init__(self, book, clock, gcd_s=0.0):
+        self.book, self.clock, self.gcd_s = book, clock, gcd_s
+        self.calls, self.fail, self.last_cast = [], {}, -1e9
+
+    def client(self, server):
+        game = self
+
+        class C:
+            def call(self, tool, **args):
+                game.calls.append((round(game.clock(), 1), tool, args))
+                if tool == "spellbook":
+                    return game.book
+                err = game.fail.get((tool, args.get("spell"))) or game.fail.get(tool)
+                if err:
+                    raise mcp.ToolError(f"{tool}: {err}")
+                if tool == "cast" and game.gcd_s and game.clock() - game.last_cast < game.gcd_s:
+                    raise mcp.ToolError("cast: ERR spell not ready (on cooldown)")
+                if tool == "cast":
+                    game.last_cast = game.clock()
+                return f"OK queued {tool}"
+
+            def close(self):
+                pass
+        return C()
+
+    def acts(self):
+        return [c for c in self.calls if c[1] != "spellbook"]
+
+
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, alive=True, ok=True,
+        auras=(), seen_by=None, mana_pct=90):
+    if not ok:
+        return {"server": "x", "id": IDS[name], "ok": False, "error": "timeout", "attackers": [], "attacked": None,
+                "seen_by": [], "target": None}
+    t, cur, mx = POWER.get(name, ("mana", mana_pct * 10, 1000))
+    return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+            "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp},
+            "power": {"type": t, "cur": cur, "max": mx, "pct": round(100 * cur / mx)},
+            "alive": alive, "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
+            "attackers": [{"id": a, "name": "Mob " + a, "seen": True} for a in attackers],
+            "auras": [{"name": a, "type": "buff", "remaining_sec": 290} if isinstance(a, str) else a for a in auras],
+            "status_age_s": 0.2, "target": {"id": target, "name": "Mob " + target} if target else None,
+            "seen_by": seen_by, "hostile_aoe": []}
+
+
+def mob(mid, pos, attacking=None, hp=100, reaction="hostile", cast=None, facing=0.0):
+    t = {"id": IDS[attacking], "name": attacking} if attacking else None
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": cast,
+            "facing": facing, "distance": 5.0, "nearest": "Owentank", "seen_by": {n: 5.0 for n in IDS}}
+
+
+BUFFS = {"Owentank": ["Blessing of Might"], "Owenheal": ["Blessing of Wisdom"],
+         "Owenlight": [{"name": "Devotion Aura", "type": "buff", "remaining_sec": None}, "Blessing of Might",
+                       {"name": "Seal of Righteousness", "type": "buff", "remaining_sec": 25}],
+         "Owenfrost": ["Blessing of Wisdom"], "Owenblade": ["Blessing of Might"]}
+
+
+class Party:
+    """party = {name: collected member}; mobs = [collected mob]; round() runs each guard once on the same record (in
+    `order`), executes its action and advances the clock. walkers: {name: yd a round} makes a member's accepted moves
+    advance it toward the destination (0: it stays where it is, a stuck walk)."""
+
+    def __init__(self, who=tuple(IDS), gcd_s=0.0):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.0]
+        self.seq = 0
+        self.pipe = Pipeline(common_config.defaults())
+        self.guards, self.games = {}, {}
+        self.walkers, self.dest = {}, {}
+        for n in who:
+            g = Game(BOOKS[n], lambda: self.now[0], gcd_s)
+            ex = Executor("x", client_factory=g.client, clock=lambda: self.now[0])
+            ex.load_spellbook()
+            sk, err = skills.load(n)
+            if not err:
+                ex.allowed = set(skills.enabled(sk))
+            self.games[n] = g
+            self.guards[n] = runner.Guard(n, TREES[n], ex, in_path=self.tmp / f"{n}.json",
+                                          out_path=self.tmp / "out" / f"{n}.json", log_dir=self.tmp / "logs",
+                                          clock=lambda: self.now[0], sleep=lambda s: None, out=lambda s: None,
+                                          skills=sk, marks_dir=self.tmp / "marks")
+        self.party = {n: mem(n, auras=BUFFS[n]) for n in IDS}
+        self.mobs = []
+
+    def walked(self, name, points):
+        """Trail points `name` walked before (into module 2's queue, oldest first): the real points a walk may use
+        (decide/trees/realspots.py; user 2026-12-04 "优先用真实的点位，不要自己算")."""
+        q = self.pipe.queue(name)
+        for k, p in enumerate(points):
+            q.add([float(v) for v in p], self.now[0] - len(points) + k, 0)
+
+    def set(self, name, **kw):
+        cur = self.party[name]
+        if not cur.get("ok", True) and "ok" not in kw:
+            kw["ok"] = True
+        base = {"hp": (cur.get("hp") or {}).get("pct", 100), "pos": cur.get("pos") or (0, 0, 0),
+                "combat": cur.get("combat", False), "attackers": [a["id"] for a in cur.get("attackers") or []],
+                "alive": cur.get("alive", True), "target": (cur.get("target") or {}).get("id"),
+                "auras": cur.get("auras") or [], "seen_by": cur.get("seen_by")}
+        base.update(kw)
+        self.party[name] = mem(name, **base)
+
+    def pos(self, name):
+        return self.party[name]["pos"]
+
+    def round(self, order=None, dt=1.0):
+        self.seq += 1
+        rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
+               "members": {n: dict(m) for n, m in self.party.items()}, "mobs": [dict(x) for x in self.mobs]}
+        outs = self.pipe.process(rec, self.now[0])["outputs"]
+        res = {}
+        for n in order or self.guards:
+            g = self.guards[n]
+            before = len(self.games[n].calls)
+            with mock.patch("decide.runner.settings.of", lambda name: {}):  # never the live decide/config.json
+                d = g.step(outs[n])
+            d["sent"] = [c for c in self.games[n].calls[before:] if c[1] != "spellbook"]
+            res[n] = d
+            a = d["action"] or {}
+            if a.get("do") == "move" and (d["result"] or {}).get("ok"):
+                self.dest[n] = a["pos"]
+        self.now[0] += dt
+        for n, speed in self.walkers.items():
+            to = self.dest.get(n)
+            if to and speed:
+                p = self.party[n]["pos"]
+                d = math.dist(p[:2], to[:2])
+                step = min(d, speed)
+                q = p if d < 1e-6 else [p[0] + (to[0] - p[0]) / d * step, p[1] + (to[1] - p[1]) / d * step, p[2]]
+                self.set(n, pos=tuple(q))
+                if d <= speed:
+                    self.dest.pop(n)
+        return res
+
+    def marks(self):
+        return marks.read_all(self.now[0], self.tmp / "marks")
+
+
+def act(d):
+    return d["action"] or {}
+
+
+def node(d):
+    return (d["by"] or "").split("/")[-1]
+
+
+def dmg_targets(res, sheep_id=None):
+    """{member: mob id} of the members that damage a mob this round (attack, or a cast at it that is not Polymorph)."""
+    out = {}
+    for n, d in res.items():
+        a = act(d)
+        if a.get("do") == "attack" or (a.get("do") == "cast" and a.get("target") is not None
+                                       and a.get("spell") != SPELL["Owenfrost"]["Polymorph"]):
+            out[n] = str(a.get("target"))
+    return out

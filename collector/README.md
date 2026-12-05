@@ -1,0 +1,116 @@
+# 模块 1：数据采集（collector）
+
+每隔 `poll_s` 秒（默认 1 秒）把五个角色读一遍，写成**一条记录** `data/snapshot.json`。五个角色和后面的模块都读这同一条记录，除了采集模块，谁都不轮询游戏。
+
+## 运行
+
+在项目根目录（`wow-formal-control`）下：
+
+    python -m collector                 # 一直跑，每轮打印一行
+    python -m collector --rounds 3      # 跑 3 轮就停（试用）
+    python -m collector --quiet         # 不打印每轮那一行
+    python -m collector --parent-pid 1234   # 进程 1234（控制台应用）不在了就自己退出
+
+停止：按 Ctrl+C，或者 `New-Item logs\collector.stop`。平时由控制台 `heal-guard-app` 启动和停止。
+
+旧项目 `wow\teamfight` 的脚本在跑的时候，采集模块会拒绝启动（退出码 3）：`exclusive_with` 里列的旧轮询器、五个旧守护的 pid 文件，以及团队锁 `teamfight\.lock`（第一个字段是持有者 PID），只要有一个的进程还活着就不启动。旧轮询器会让游戏后端的压力翻倍，旧守护和旧战斗脚本会和新守护抢着操作角色（用户规则：旧脚本不要和新守护一起跑）。要先停掉旧的。确实需要一起跑时，加 `--allow-parallel`。
+
+## 配置 `collector/config.json`
+
+| 键 | 默认 | 范围 | 说明 |
+|---|---|---|---|
+| `poll_s` | 1 | 1–60 整秒 | 两轮之间的间隔 |
+| `status_s` | 2 | 1–600 整秒 | 同一个角色两次 `status` 之间的间隔；不大于 `poll_s` 时每轮都读 |
+| `range_yd` | 100 | 1–500 码 | 离五个人都超过这个距离的怪不记录 |
+| `members` | 五个角色 | | 角色名 → `{server: MCP 服务名, id: 角色 id}` |
+| `mcp_config` | `~/.kiro/settings/mcp.json` | | 从这里读 MCP 服务的地址和请求头（凭据不会写进日志） |
+| `exclusive_with` | 旧 teamfight 的 pid 文件和团队锁 | | `teamfight\logs\` 下的 party_poller / heal_guard / tank_guard / paladin_guard / frost_guard / rogue_guard `.pid`，以及 `teamfight\.lock`。这些文件里记的进程在跑时，采集和守护都拒绝启动；守护运行中发现时暂停（见 decide/README.md）。守护也从这里读这份清单，不另存一份 |
+
+`poll_s`、`status_s`、`range_yd` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
+
+## 截止时间和数据年龄
+
+- 每轮最多等 `max(2 秒, 1.5 × poll_s)`（`runner.py` 的 `DEADLINE_MIN_S`、`DEADLINE_ROUNDS`；默认 1 秒一轮时是 2 秒）。到点还没回来的角色这一轮记为读取失败（`ok: false`，`error` 是 `timeout: no reply within 2 s`），用已经回来的角色照常写记录。一个服务器卡住，不再拖住全队。
+- 超时的那次调用在后台跑完，跑完之前不再给这个角色发新调用（一个服务器同时只有一个请求在路上）；它迟到的结果丢掉，下一轮重新读。记录里的 `waiting` 列出这样的角色和它的调用已经发出了几秒。
+- 记录的 `ts` 是**本轮开始发请求的时刻**，所有数据都是在它之后读的，所以 `现在 - ts` 是每个角色数据年龄的上限；`snapshot.is_stale` 就按它判断。以前 `ts` 是写记录的时刻，一个角色慢 6 秒时，另外四个人 8.9 秒前的数据还算新鲜（审查第 1 条）。写记录的时刻另存在 `written_ts`。
+- 每个读到的角色带 `read_ts`：它的 look 回复到达的时刻。`status_age_s` 从 `ts` 算起：`ts - status_age_s` 就是那次 `status` 的读取时刻。
+- MCP 单次请求超时 2.5 秒（`mcp.py` 的 `TIMEOUT_S`，原来 8 秒）。会话出错丢掉时，在后台用 1 秒超时关闭旧会话，不阻塞主循环。
+
+## 每轮读什么
+
+- `look`：每个角色每轮一次，取活着的怪和玩家（敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`（友好的不要）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
+- `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras` 五个字段。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
+- 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
+
+## 记录格式 `data/snapshot.json`
+
+```json
+{
+  "schema": 1, "seq": 2, "time": "2026-12-04T06:17:20.82Z", "ts": 1796364240.82, "written_ts": 1796364241.0,
+  "poll_s": 1, "status_s": 2, "range_yd": 100, "round_ms": 181, "deadline_s": 2,
+  "status_read": ["Owentank", "..."], "waiting": {},
+  "ok": ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"], "failed": [],
+  "members": {
+    "Owenheal": {
+      "server": "wow_owenzc", "id": "2137", "ok": true, "error": null,
+      "level": 21, "map": 0, "zone": "Redridge Mountains",
+      "pos": [-9425.59, -2250.41, 69.19],
+      "hp": {"cur": 452, "max": 452, "pct": 100},
+      "power": {"type": "mana", "cur": 950, "max": 950, "pct": 100},
+      "alive": true, "life": "alive", "combat": true,
+      "attacked": true,
+      "attackers": [
+        {"id": "17379390969236957052", "name": "Redridge Mystic", "level": 18,
+         "pos": [-9420.1, -2248.3, 69.0], "distance": 5.9, "seen": true}
+      ],
+      "auras": [{"name": "Renew", "type": "buff", "remaining_sec": 12}],
+      "status_age_s": 0.2,
+      "target": {"id": "17379390969236957052", "name": "Redridge Mystic"},
+      "seen_by": ["Owentank", "Owenfrost"],
+      "hostile_aoe": [],
+      "read_ts": 1796364240.93
+    }
+  },
+  "mobs": [
+    {"id": "17379390969236957052", "name": "Redridge Mystic", "level": 18, "rank": "normal",
+     "reaction": "hostile", "pos": [-9420.1, -2248.3, 69.0], "facing": 2.36, "hp_pct": 80,
+     "target": {"id": "2137", "name": "Owenheal"}, "attacking": "Owenheal",
+     "cast": {"spell_id": 686, "name": "Shadow Bolt", "target": {"id": "2137", "name": "Owenheal"}, "target_pos": null, "left_ms": 1200, "channel": false, "interruptible": true},
+     "distance": 5.9, "nearest": "Owenheal", "seen_by": {"Owenheal": 5.9, "Owentank": 8.2}}
+  ]
+}
+```
+
+- 坐标一律是 `[x, y, z]`。
+- `ts` 是本轮开始发请求的时刻（数据年龄按它算），`written_ts` 是写记录的时刻，`round_ms` 是两者之差；`time` 是 `ts` 的 UTC 文本。`status_read` 是这一轮请求了 `status` 的角色，`waiting` 是调用还没回来的角色（见上面"截止时间"）。
+- `power` 是角色的能量条，`type` 为 `mana`（法力）、`rage`（怒气）或 `energy`（能量）。
+- `attacked` 表示有没有怪在打这个角色，`attackers` 是攻击者清单，近的在前。
+  - `seen: true`：有人看得见这个怪，而且它的目标就是这个角色。
+  - `seen: false`：谁都看不见它（比如在墙后），只有这个角色自己的 `status` 列出了它。正在逃回出生点（evading）的怪不算。
+  - 有人看得见的怪，只算它当前目标的攻击者。
+- `mobs` 是五个人看到的怪的合集，按 id 合并，包括敌对怪和中立怪，只保留离至少一个人在 `range_yd` 以内的，近的在前。坐标取离它最近的那个人看到的；seen_by 记录每个看见它的人到它的距离；acing 是它面朝的方向（弧度，盗贼背刺要站它背后）。
+- 队员的 	arget 是他当前的目标（别的队员的 look 里看到的），没人看到他或他没有目标时是 
+ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他自己站在里面的敌方地面效果 [{name, spell_id, center, radius, left_ms}]。
+- `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。
+- `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
+- 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
+
+## 读取（给其他模块）
+
+```python
+from collector import snapshot
+rec = snapshot.read()              # 读不到时返回 None；Windows 下文件正被替换时会重试
+if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录不要用；ts 比现在晚 1 秒以上（时钟回拨）也算过期
+    heal = rec["members"]["Owenheal"]
+```
+
+## 文件
+
+- `record.py`：根据 `look` / `status` 拼出这条记录。纯函数，不调游戏，规则都在这里。
+- `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
+- `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；`discard()` 在后台关闭丢掉的会话。
+- `snapshot.py`：记录的原子写入和读取。
+- `config.py` / `config.json`：配置。
+- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试）
+
+运行时文件：`data/snapshot.json`；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。

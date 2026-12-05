@@ -1,0 +1,86 @@
+id,name,map_id,map,x,y,z,zone,zone_source,zone_candidates,map_x_pct,map_y_pct,faction
+1,Northshire Abbey,0,Eastern Kingdoms,-8888.98,-0.54,94.39,Elwynn Forest,bounds,Elwynn Forest,44.3,41.0,none
+2,"Stormwind, Elwynn",0,Eastern Kingdoms,-8840.56,489.7,109.61,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City,66.3,62.7,alliance
+3,Programmer Isle,0,Eastern Kingdoms,16391.81,16341.21,69.44,,none,,,,none
+4,"Sentinel Hill, Westfall",0,Eastern Kingdoms,-10628.89,1036.68,34.06,Westfall,name,Westfall,56.6,52.7,alliance
+5,"Lakeshire, Redridge",0,Eastern Kingdoms,-9429.1,-2231.4,68.65,Redridge Mountains,bounds,Redridge Mountains,30.4,59.0,alliance
+6,"Ironforge, Dun Morogh",0,Eastern Kingdoms,-4821.78,-1155.44,502.21,Dun Morogh,name,Dun Morogh|Ironforge|Wetlands,60.1,28.8,alliance
+7,"Menethil Harbor, Wetlands",0,Eastern Kingdoms,-3792.26,-783.29,9.06,Wetlands,name,Wetlands,9.5,59.7,alliance
+8,"Thelsamar, Loch Modan",0,Eastern Kingdoms,-5421.91,-2930.01,347.25,Loch Modan,name,Dun Morogh|Loch Modan,33.9,50.8,alliance
+9,"Booty Bay, Stranglethorn",0,Eastern Kingdoms,-14271.77,299.87,31.09,Stranglethorn Vale,bounds,Stranglethorn Vale,30.1,72.9,none
+10,"The Sepulcher, Silverpine Forest",0,Eastern Kingdoms,478.86,1536.59,131.32,Silverpine Forest,name,Silverpine Forest,45.6,42.4,horde
+11,"Undercity, Tirisfal",0,Eastern Kingdoms,1568.62,267.97,-43.1,Undercity,name,Silverpine Forest|Tirisfal Glades|Undercity|Western Plaguelands,63.1,48.3,horde
+12,"Darkshire, Duskwood",0,Eastern Kingdoms,-10515.46,-1261.65,41.34,Duskwood,name,Deadwind Pass|Duskwood,77.6,44.4,alliance
+13,"Tarren Mill, Hillsbrad",0,Eastern Kingdoms,-0.06,-859.91,58.83,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills,58.7,80.4,horde
+14,"Southshore, Hillsbrad",0,Eastern Kingdoms,-711.48,-515.48,26.11,Hillsbrad Foothills,bounds_guess,Hillsbrad Foothills|Silverpine Forest,49.4,52.1,alliance
+15,Eastern Plaguelands,0,Eastern Kingdoms,2253.4,-5344.9,83.38,Eastern Plaguelands,name,Eastern Plaguelands,81.6,59.9,none
+16,"Refuge Pointe, Arathi",0,Eastern Kingdoms,-1240.53,-2515.11,22.16,Arathi Highlands,bounds,Arathi Highlands,45.8,46.1,alliance
+17,"Hammerfall, Arathi",0,Eastern Kingdoms,-916.29,-3496.89,70.45,Arathi Highlands,bounds_guess,Arathi Highlands|The Hinterlands,73.1,32.6,horde
+18,"Booty Bay, Stranglethorn",0,Eastern Kingdoms,-14444.29,509.62,26.2,Stranglethorn Vale,bounds,Stranglethorn Vale,26.8,77.0,horde
+19,"Booty Bay, Stranglethorn",0,Eastern Kingdoms,-14473.05,464.15,36.43,Stranglethorn Vale,bounds,Stranglethorn Vale,27.5,77.7,alliance
+20,"Grom'gol, Stranglethorn",0,Eastern Kingdoms,-12414.18,146.29,3.28,Stranglethorn Vale,bounds,Stranglethorn Vale,32.5,29.3,horde
+21,"Kargath, Badlands",0,Eastern Kingdoms,-6633.99,-2180.05,244.14,Badlands,name,Badlands|Dun Morogh|Searing Gorge,4.1,44.9,horde
+22,"Thunder Bluff, Mulgore",1,Kalimdor,-1197.21,29.71,176.95,Thunder Bluff,name,Desolace|Mulgore|The Barrens|Thunder Bluff,46.7,49.9,horde
+23,"Orgrimmar, Durotar",1,Kalimdor,1677.59,-4315.71,61.17,Orgrimmar,name,Durotar|Orgrimmar,45.3,63.7,horde
+24,"Generic, World target for Zeppelin Paths",0,Eastern Kingdoms,-6666.0,-2222.3,278.6,Searing Gorge,bounds_guess,Badlands|Dun Morogh|Searing Gorge,85.1,38.1,none
+25,"Crossroads, The Barrens",1,Kalimdor,-441.8,-2596.08,96.06,The Barrens,name,Durotar|Mulgore|The Barrens,51.5,30.4,horde
+26,"Auberdine, Darkshore",1,Kalimdor,6341.38,557.68,16.29,Darkshore,name,Darkshore|Felwood,36.4,45.6,alliance
+27,"Rut'theran Village, Teldrassil",1,Kalimdor,8643.59,841.05,23.3,Teldrassil,name,Teldrassil,58.4,93.9,alliance
+28,"Astranaar, Ashenvale",1,Kalimdor,2827.34,-289.24,107.16,Ashenvale,name,Ashenvale|Stonetalon Mountains,34.5,48.0,alliance
+29,"Sun Rock Retreat, Stonetalon Mountains",1,Kalimdor,966.57,1040.32,104.27,Stonetalon Mountains,name,Ashenvale|Stonetalon Mountains|The Barrens,45.2,59.9,horde
+30,"Freewind Post, Thousand Needles",1,Kalimdor,-5407.71,-2414.3,90.32,Thousand Needles,name,Dustwallow Marsh|Thousand Needles,45.0,49.1,horde
+31,"Thalanaar, Feralas",1,Kalimdor,-4491.88,-775.89,-39.52,Feralas,name,Feralas|The Barrens|Thousand Needles,89.5,45.9,alliance
+32,"Theramore, Dustwallow Marsh",1,Kalimdor,-3825.37,-4516.58,10.44,Dustwallow Marsh,name,Dustwallow Marsh|The Barrens,67.5,51.2,alliance
+33,"Stonetalon Peak, Stonetalon Mountains",1,Kalimdor,2681.13,1461.68,232.88,Stonetalon Mountains,name,Ashenvale|Stonetalon Mountains,36.5,7.2,alliance
+34,"Transport, Booty Bay - Ratchet",1,Kalimdor,-1965.17,-5824.29,-1.06,The Barrens,bounds,The Barrens,83.4,53.0,none
+35,"Transport, Orgrimmar Zepplins",1,Kalimdor,1320.07,-4649.2,21.57,Durotar,bounds_guess,Durotar|The Barrens,50.8,13.9,none
+36,"Generic, World target",0,Eastern Kingdoms,-8644.62,433.28,59.46,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City,70.5,40.8,none
+37,"Nijel's Point, Desolace",1,Kalimdor,139.24,1325.82,193.5,Desolace,name,Desolace|Stonetalon Mountains|The Barrens,64.7,10.4,alliance
+38,"Shadowprey Village, Desolace",1,Kalimdor,-1767.64,3263.89,4.94,Desolace,name,Desolace,21.6,74.0,horde
+39,"Gadgetzan, Tanaris",1,Kalimdor,-7223.97,-3734.59,8.39,Tanaris,name,Tanaris,51.0,29.3,alliance
+40,"Gadgetzan, Tanaris",1,Kalimdor,-7048.89,-3780.36,10.19,Tanaris,name,Tanaris,51.6,25.5,horde
+41,"Feathermoon, Feralas",1,Kalimdor,-4373.8,3338.65,12.27,Feralas,name,Feralas,30.3,43.3,alliance
+42,"Camp Mojache, Feralas",1,Kalimdor,-4419.86,199.31,25.06,Feralas,name,Feralas|The Barrens,75.4,44.3,horde
+43,"Aerie Peak, The Hinterlands",0,Eastern Kingdoms,283.74,-2002.76,194.74,The Hinterlands,name,Alterac Mountains|Hillsbrad Foothills|The Hinterlands,11.1,46.1,alliance
+44,"Valormok, Azshara",1,Kalimdor,3661.52,-4390.38,113.05,Azshara,name,Azshara,22.0,49.7,horde
+45,"Nethergarde Keep, Blasted Lands",0,Eastern Kingdoms,-11112.25,-3435.74,79.09,Blasted Lands,name,Blasted Lands|Swamp of Sorrows,65.5,24.4,alliance
+46,"Southshore Ferry, Hillsbrad",0,Eastern Kingdoms,-986.43,-547.86,-3.86,Hillsbrad Foothills,bounds_guess,Hillsbrad Foothills|Silverpine Forest,50.5,65.0,none
+47,"Transport, Grom'gol - Orgrimmar",0,Eastern Kingdoms,-12418.77,235.43,1.12,Stranglethorn Vale,bounds,Stranglethorn Vale,31.1,29.4,none
+48,"Bloodvenom Post, Felwood",1,Kalimdor,5068.4,-337.22,367.41,Felwood,name,Darkshore|Felwood|Winterspring,34.4,53.9,horde
+49,Moonglade,1,Kalimdor,7458.45,-2487.21,462.33,Moonglade,name,Darkshore|Moonglade|Winterspring,47.9,67.1,alliance
+50,"Transport, Menethil Ships",0,Eastern Kingdoms,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills|Silverpine Forest,28.0,80.4,none
+51,"Transport, Rut'theran - Auberdine",0,Eastern Kingdoms,0.0,0.0,0.0,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills|Silverpine Forest,28.0,80.4,none
+52,"Everlook, Winterspring",1,Kalimdor,6799.24,-4742.44,701.5,Winterspring,name,Winterspring,62.3,36.6,alliance
+53,"Everlook, Winterspring",1,Kalimdor,6813.06,-4611.12,710.67,Winterspring,name,Winterspring,60.5,36.3,horde
+54,"Transport, Feathermoon - Feralas",1,Kalimdor,-4203.87,3284.0,-12.86,Feralas,name,Feralas,31.0,39.7,none
+55,"Brackenwall Village, Dustwallow Marsh",1,Kalimdor,-3147.39,-2842.18,34.61,Dustwallow Marsh,name,Dustwallow Marsh|Mulgore|The Barrens,35.6,31.8,horde
+56,"Stonard, Swamp of Sorrows",0,Eastern Kingdoms,-10456.97,-3279.25,21.35,Swamp of Sorrows,name,Deadwind Pass|Swamp of Sorrows,46.1,54.7,horde
+57,"Fishing Village, Teldrassil",1,Kalimdor,8701.51,991.37,14.21,Teldrassil,name,Teldrassil,55.4,92.2,alliance
+58,"Zoram'gar Outpost, Ashenvale",1,Kalimdor,3374.71,996.97,5.19,Ashenvale,name,Ashenvale|Felwood,12.2,33.8,horde
+59,"Dun Baldar, Alterac Valley",30,Alterac Valley,574.21,-46.65,37.61,Alterac Valley,name,Alterac Valley,43.1,18.1,alliance
+60,"Frostwolf Keep, Alterac Valley",30,Alterac Valley,-1335.44,-319.69,90.66,Alterac Valley,name,Alterac Valley,49.6,85.7,horde
+61,"Splintertree Post, Ashenvale",1,Kalimdor,2302.39,-2524.55,104.4,Ashenvale,name,Ashenvale,73.3,61.7,horde
+62,"Nighthaven, Moonglade",1,Kalimdor,7793.61,-2403.47,489.32,Moonglade,name,Darkshore|Moonglade|Winterspring,44.3,45.3,alliance
+63,"Nighthaven, Moonglade",1,Kalimdor,7787.72,-2404.1,489.56,Moonglade,name,Darkshore|Moonglade|Winterspring,44.3,45.7,horde
+64,"Talrendis Point, Azshara",1,Kalimdor,2721.99,-3880.64,100.87,Azshara,name,Ashenvale|Azshara,11.9,77.5,alliance
+65,"Talonbranch Glade, Felwood",1,Kalimdor,6205.88,-1949.63,571.29,Felwood,name,Darkshore|Felwood|Winterspring,62.5,24.2,alliance
+66,"Chillwind Camp, Western Plaguelands",0,Eastern Kingdoms,931.32,-1430.11,64.67,Western Plaguelands,name,Alterac Mountains|Tirisfal Glades|Western Plaguelands,42.9,85.0,alliance
+67,"Light's Hope Chapel, Eastern Plaguelands",0,Eastern Kingdoms,2271.09,-5340.8,87.11,Eastern Plaguelands,name,Eastern Plaguelands,81.5,59.2,alliance
+68,"Light's Hope Chapel, Eastern Plaguelands",0,Eastern Kingdoms,2327.41,-5286.89,81.78,Eastern Plaguelands,name,Eastern Plaguelands,80.1,57.0,horde
+69,Moonglade,1,Kalimdor,7470.39,-2123.38,492.34,Moonglade,name,Darkshore|Moonglade|Winterspring,32.2,66.3,horde
+70,"Flame Crest, Burning Steppes",0,Eastern Kingdoms,-7504.03,-2187.54,165.53,Burning Steppes,name,Badlands|Burning Steppes|Searing Gorge,65.6,24.2,horde
+71,"Morgan's Vigil, Burning Steppes",0,Eastern Kingdoms,-8364.61,-2738.35,185.46,Burning Steppes,name,Burning Steppes,84.4,68.3,alliance
+72,"Cenarion Hold, Silithus",1,Kalimdor,-6811.39,836.74,49.81,Silithus,name,Feralas|Silithus,48.8,36.7,horde
+73,"Cenarion Hold, Silithus",1,Kalimdor,-6761.83,772.03,88.91,Silithus,name,Feralas|Silithus,50.7,34.6,alliance
+74,"Thorium Point, Searing Gorge",0,Eastern Kingdoms,-6552.59,-1168.27,309.31,Searing Gorge,name,Dun Morogh|Searing Gorge,37.9,30.4,alliance
+75,"Thorium Point, Searing Gorge",0,Eastern Kingdoms,-6554.93,-1100.05,309.57,Searing Gorge,name,Dun Morogh|Searing Gorge,34.8,30.6,horde
+76,"Revantusk Village, The Hinterlands",0,Eastern Kingdoms,-635.26,-4720.5,5.38,The Hinterlands,name,The Hinterlands,81.7,81.9,horde
+77,"Camp Taurajo, The Barrens",1,Kalimdor,-2380.67,-1882.67,95.85,The Barrens,name,Dustwallow Marsh|Mulgore|The Barrens,44.5,59.1,horde
+78,Naxxramas,0,Eastern Kingdoms,3133.31,-3399.93,139.53,Eastern Plaguelands,bounds_guess,Eastern Plaguelands|Western Plaguelands,31.4,25.8,none
+79,"Marshal's Refuge, Un'Goro Crater",1,Kalimdor,-6113.82,-1142.7,-187.63,Un'Goro Crater,name,Feralas|Tanaris|Thousand Needles|Un'Goro Crater,45.3,6.0,both
+80,"Ratchet, The Barrens",1,Kalimdor,-894.59,-3773.01,11.48,The Barrens,name,Durotar|The Barrens,63.1,37.1,both
+81,Filming,131074,,0.0,0.0,0.0,,none,,,,none
+84,"Plaguewood Tower, Eastern Plaguelands",0,Eastern Kingdoms,2998.71,-3050.1,117.19,Eastern Plaguelands,name,Eastern Plaguelands|Western Plaguelands,22.3,31.0,none
+85,"Northpass Tower, Eastern Plaguelands",0,Eastern Kingdoms,3109.31,-4285.13,109.45,Eastern Plaguelands,name,Eastern Plaguelands,54.2,26.8,both
+86,"Eastwall Tower, Eastern Plaguelands",0,Eastern Kingdoms,2499.23,-4742.85,93.5,Eastern Plaguelands,name,Eastern Plaguelands,66.1,50.4,both
+87,"Crown Guard Tower, Eastern Plaguelands",0,Eastern Kingdoms,1857.56,-3658.47,143.73,Eastern Plaguelands,name,Eastern Plaguelands|Western Plaguelands,38.1,75.3,both

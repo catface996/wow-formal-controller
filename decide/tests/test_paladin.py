@@ -1,0 +1,438 @@
+"""Scenario tests of Owenlight's v1 tree (decide/trees/paladin.py, after 决策树/Owenlight-圣骑士-决策树.md part two).
+Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
+game is a fake that answers OK (or a chosen error) and has the paladin's real spellbook (read 2026-12-04).
+Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common import config as common_config
+from common.pipeline import Pipeline
+from decide import marks, runner, skills
+from decide.execute import Executor
+from decide.tests.spellbooks import PALADIN
+from decide.tests.test_decide import FakeGame
+from decide.trees import paladin
+
+IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+LOH, BOP, HOJ, JUDGE = 633, 1022, 853, 20271
+MIGHT, WISDOM, DEVOTION, SEAL = 19834, 19742, 10290, 20288
+
+
+def aura(name, sec=300.0):
+    return {"name": name, "type": "buff", "remaining_sec": sec}
+
+
+def full_buffs():
+    """Every member's paladin buff on, 300 s left (Devotion Aura: no end)."""
+    return {"Owentank": [aura("Blessing of Might")], "Owenheal": [aura("Blessing of Wisdom")],
+            "Owenlight": [aura("Devotion Aura", None), aura("Blessing of Might")],
+            "Owenfrost": [aura("Blessing of Wisdom")], "Owenblade": [aura("Blessing of Might")]}
+
+
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, alive=True, auras=(),
+        mana=89, status_age=0.2):
+    return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+            "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp},
+            "power": {"type": "mana", "cur": mana * 9, "max": 900, "pct": mana}, "alive": alive,
+            "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
+            "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers],
+            "auras": None if auras is None else [dict(a) for a in auras],
+            "status_age_s": None if auras is None else status_age,
+            "target": {"id": target, "name": "Mob " + target} if target else None,
+            "seen_by": None, "hostile_aoe": []}
+
+
+def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
+    t = {"id": IDS[attacking], "name": attacking} if attacking else None
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": None,
+            "distance": 10.0, "nearest": "Owentank", "seen_by": {"Owentank": 2.0, "Owenlight": 5.0}}
+
+
+class Sim:
+    def __init__(self, buffs=True):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.0]
+        self.seq = 0
+        self.pipe = Pipeline(common_config.defaults())
+        self.game = FakeGame(book=PALADIN)
+        self.ex = Executor("wow_owenza", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.ex.load_spellbook()
+        self.guard = runner.Guard("Owenlight", paladin.TREE, self.ex, in_path=self.tmp / "in.json",
+                                  out_path=self.tmp / "out.json", log_dir=self.tmp / "logs", clock=lambda: self.now[0],
+                                  sleep=lambda s: None, out=lambda s: None, skills=skills.load("Owenlight")[0])
+        b = full_buffs() if buffs else {n: [] for n in IDS}
+        self.party = {n: mem(n, auras=b[n]) for n in IDS}
+        self.party["Owenheal"] = mem("Owenheal", pos=(-10, 5, 0), auras=b["Owenheal"])
+        self.status_t = {}   # member -> when its status was read (status_age_s follows the clock); none: fresh
+        self.mobs = []
+        self.sent = []
+
+    def set(self, name, **kw):
+        cur = self.party[name]
+        base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"],
+                "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
+                "target": (cur["target"] or {}).get("id"), "auras": cur["auras"], "mana": cur["power"]["pct"]}
+        base.update(kw)
+        self.party[name] = mem(name, **base)
+
+    def round(self, dt=1.0):
+        self.seq += 1
+        members = {}
+        for n, m in self.party.items():
+            m = dict(m)
+            if n in self.status_t and m["auras"] is not None:
+                m["status_age_s"] = round(self.now[0] - self.status_t[n], 1)
+            members[n] = m
+        rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
+               "members": members, "mobs": list(self.mobs)}
+        info = self.pipe.process(rec, self.now[0])["outputs"]["Owenlight"]
+        before = len(self.game.acts())
+        with mock.patch("decide.runner.settings.of", lambda name: {}):
+            d = self.guard.step(info)
+        assert not d["errors"], d["errors"]   # a rule that raised is skipped by the engine: never silently here
+        self.sent = self.game.acts()[before:]
+        self.now[0] += dt
+        return d
+
+    def marks(self):
+        return marks.read_all(self.now[0], self.guard.marks_dir)
+
+
+def act(d):
+    return d["action"] or {}
+
+
+def fb(d):
+    return [(f["spell"], f.get("target")) for f in act(d).get("fallback") or []]
+
+
+class Rescue(unittest.TestCase):
+    def sim(self, healer_hp, me=(-8, 4, 0), healer_auras=None):
+        s = Sim()
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]
+        s.set("Owenheal", hp=healer_hp, combat=True, attackers=["W"],
+              auras=healer_auras if healer_auras is not None else [aura("Blessing of Wisdom")])
+        s.set("Owenlight", pos=me)
+        return s
+
+    def test_lay_on_hands_first_then_protection_then_the_stun(self):
+        s = self.sim(10)
+        d = s.round()
+        self.assertEqual(d["by"], "Owenlight/rescue/save_healer")
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (LOH, "2137"))
+        self.assertEqual(fb(d), [(BOP, "2137"), (HOJ, "W")], "one action: the saves, then the stun as fallbacks")
+
+    def test_a_save_on_cooldown_falls_back_in_the_same_round(self):
+        s = self.sim(10)
+        s.game.fail[("cast", LOH)] = "spell not ready (cooldown)"
+        s.round()
+        self.assertEqual([c[1]["spell"] for c in s.sent], [LOH, BOP])
+
+    def test_protection_below_25_not_under_forbearance(self):
+        s = self.sim(20)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (BOP, "2137", [(HOJ, "W")]), "20 %: no Lay on Hands")
+        s = self.sim(20, healer_auras=[aura("Forbearance", 50)])
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/rescue/hammer_of_justice", HOJ, "W"))
+
+    def test_save_ranges(self):
+        s = self.sim(10, me=(25, 5, 0))                    # 35 yd from Owenheal: Lay on Hands (40) but no BoP (30)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (LOH, []), "and W is 36 yd off: no stun")
+        s = self.sim(10, me=(35, 5, 0))                    # 45 yd: no save at all
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
+
+    def test_stun_marked_3_s_then_attack_then_hold(self):
+        s = self.sim(80)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/rescue/hammer_of_justice", HOJ, "W"))
+        t = s.now[0] - 1
+        d = s.round()                                     # the global cooldown: attack W meanwhile
+        self.assertEqual((d["by"], act(d)), ("Owenlight/rescue/attack", {"do": "attack", "target": "W",
+                                                                         "why": "rescue Owenheal from Mob W"}))
+        self.assertAlmostEqual(s.marks()["stun"]["W"], t + 3.0 - paladin.STUN_MARGIN_S, places=1,
+                               msg="short rather than long")
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/hold", None), "attacking, W stunned, nothing else")
+
+    def test_a_stun_that_did_not_hold_is_withdrawn(self):
+        s = self.sim(80)
+        s.round()                                         # Hammer of Justice on W
+        s.round()                                         # learnt: stun mark
+        self.assertIn("W", s.marks().get("stun", {}))
+        s.mobs = [mob("W", (-16, 5, 0), "Owenheal")]      # 5 yd from where it was stunned: it was not
+        s.round()
+        self.assertNotIn("W", s.marks().get("stun", {}))
+
+    def test_attack_again_when_the_chase_stopped(self):
+        s = self.sim(80, me=(-30, 5, 0))                  # 19 yd from W, no stun in reach
+        got = [act(s.round()).get("do") for _ in range(6)]
+        self.assertEqual(got, ["attack", None, None, None, "attack", None], "still > 5 yd 4 s later: attack again")
+
+    def test_no_stun_on_a_stunned_or_far_mob(self):
+        s = self.sim(80)
+        marks.write("Owenblade", {"stun": {"W": 9e9}}, s.now[0], s.guard.marks_dir)
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
+        s = self.sim(80, me=(5, 0, 0))                     # 16 yd from W
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
+
+    def test_judgement_backs_the_stun_while_the_seal_is_on(self):
+        s = self.sim(80)
+        s.set("Owenlight", auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 25)])
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (HOJ, [(JUDGE, "W")]))
+
+    def test_rescue_the_mob_nearest_owenheal_never_a_sheep(self):
+        s = self.sim(80)
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal"), mob("V", (-14, 5, 0), "Owenheal")]
+        s.set("Owenlight", pos=(-30, 5, 0))               # far from both: attack
+        self.assertEqual(act(s.round())["target"], "W")
+        s = self.sim(80)
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal"), mob("V", (-14, 5, 0), "Owenheal")]
+        s.set("Owenlight", pos=(-30, 5, 0))
+        marks.write("Owenfrost", {"sheep": {"W": 9e9}}, s.now[0], s.guard.marks_dir)
+        self.assertEqual(act(s.round())["target"], "V")
+
+    def test_rescue_comes_before_buffs(self):
+        s = Sim(buffs=False)
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]
+        s.set("Owenlight", pos=(-30, 5, 0))
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
+
+
+class Controlled(unittest.TestCase):
+    def test_stop_attack_on_a_sheep(self):
+        s = Sim()
+        s.mobs = [mob("A", (1, 0, 0), "Owentank")]
+        s.set("Owentank", combat=True, target="A")
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("attack", "A"))
+        marks.write("Owenfrost", {"sheep": {"A": 9e9}}, s.now[0], s.guard.marks_dir)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), ("Owenlight/drop_controlled", "stop_attack"))
+        d = s.round()
+        self.assertEqual(d["by"], "Owenlight/assist/idle", "the tank's target is a sheep: no target")
+        self.assertIsNone(d["action"])
+
+
+class Buffs(unittest.TestCase):
+    def test_order_and_the_spell_for_each_member(self):
+        s = Sim(buffs=False)
+        d = s.round()
+        self.assertEqual(d["by"], "Owenlight/buffs")
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (MIGHT, "2136"))
+        self.assertEqual(fb(d), [(WISDOM, "2137"), (DEVOTION, None), (MIGHT, "2135"), (WISDOM, "2138"),
+                                 (MIGHT, "2139")])
+
+    def test_skip_rules(self):
+        s = Sim(buffs=False)
+        s.set("Owentank", auras=[aura("Blessing of Might", 200)])          # more than 30 s left
+        s.set("Owenheal", auras=[aura("Blessing of Wisdom", 20)])          # about to run out: refresh
+        s.set("Owenlight", auras=None)                                     # its status never read
+        s.set("Owenfrost", alive=False, hp=0)                              # dead
+        s.set("Owenblade", pos=(40, 0, 0))                                 # out of 30 yd
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (WISDOM, "2137", []))
+        self.assertIn("expiring", act(d)["why"])
+        s = Sim()
+        s.set("Owentank", auras=[aura("Blessing of Might", None)])         # no end
+        self.assertNotEqual(s.round()["by"], "Owenlight/buffs")
+
+    def test_no_buffs_below_15_percent_mana(self):
+        s = Sim(buffs=False)
+        s.set("Owenlight", mana=10)
+        self.assertEqual(s.round()["by"], "Owenlight/assist/idle")
+
+    def test_buffs_in_combat_before_assist(self):
+        s = Sim()
+        s.mobs = [mob("A", (1, 0, 0), "Owentank")]
+        s.set("Owentank", combat=True, target="A", auras=[])
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), ("Owenlight/buffs", "2136"))
+        d = s.round()                                     # the global cooldown: no spell, the assist attacks
+        self.assertEqual((d["by"], act(d)["do"]), ("Owenlight/assist/attack", "attack"))
+
+    def might_rounds(self, s, n):
+        out = []
+        for _ in range(n):
+            t = s.now[0]
+            d = s.round()
+            if act(d).get("spell") == MIGHT and act(d).get("target") == "2136":
+                out.append(t - 1000)
+        return out
+
+    def test_not_again_for_10_s_while_the_status_is_older_than_the_cast(self):
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.status_t["Owentank"] = 999.0                    # its last status was read before the cast
+        self.assertEqual(self.might_rounds(s, 12), [0.0, 10.0], "no read since: again after 10 s (v1)")
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.status_t["Owentank"] = 999.0
+        self.assertEqual(self.might_rounds(s, 3), [0.0])
+        s.set("Owentank", auras=[aura("Blessing of Might", 299)])
+        s.status_t["Owentank"] = 1003.0                   # the next read shows it: landed
+        self.assertEqual(self.might_rounds(s, 15), [])
+        self.assertNotIn("Owentank|Blessing of Might", s.guard.memory.get("buff_misses", {}))
+        self.assertFalse(s.guard.memory.get("buff_not_landed"))
+
+    def test_back_off_when_it_did_not_land(self):
+        s = Sim()
+        s.set("Owentank", auras=[])                       # every status read (fresh) still lacks it
+        self.assertEqual(self.might_rounds(s, 74), [0.0, 11.0, 32.0, 73.0], "wait 10, 20, 40 s after each miss")
+        notes = s.guard.memory["buff_not_landed"]
+        self.assertEqual([(n["target"], n["spell"], n["misses"], n["retry_in_s"]) for n in notes],
+                         [("Owentank", "Blessing of Might", 1, 10.0), ("Owentank", "Blessing of Might", 2, 20.0),
+                          ("Owentank", "Blessing of Might", 3, 40.0)])
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.guard.memory["buff_misses"] = {"Owentank|Blessing of Might": 5}
+        s.round()
+        s.round()                                         # 1001: the read after the cast lacks it -> miss 6
+        self.assertEqual(s.guard.memory["buff_wait"]["Owentank|Blessing of Might"], 1001.0 + 60.0, "60 s at most")
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.guard.memory["buff_misses"] = {"Owentank|Blessing of Might": 2}
+        self.assertIn("did not land 2x", act(s.round())["why"])
+
+    def test_a_buff_that_cannot_reach_its_target_skips_it_10_s(self):
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        self.assertEqual(self.might_rounds(s, 12), [0.0, 10.0])
+
+    def test_the_other_members_still_get_theirs_while_one_waits(self):
+        s = Sim(buffs=False)
+        d = s.round()
+        self.assertEqual(act(d)["target"], "2136")
+        s.round()                                         # the global cooldown
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (WISDOM, "2137"), "the tank's Might waits for its check")
+
+
+class Assist(unittest.TestCase):
+    def fight(self, s, attacking="Owentank", me=(2, 0, 0)):
+        s.mobs = [mob("A", (1, 0, 0), attacking)]
+        s.set("Owentank", combat=True, target="A")
+        s.set("Owenlight", pos=me)
+
+    def test_waits_for_the_tanks_threat_2_s_once_per_mob(self):
+        s = Sim()
+        self.fight(s)
+        self.assertEqual([s.round()["by"] for _ in range(2)], ["Owenlight/assist/wait_threat"] * 2)
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("attack", "A"))
+        s.mobs.append(mob("B", (0, 2, 0), "Owentank"))
+        s.set("Owentank", target="B")
+        self.assertEqual([s.round()["by"] for _ in range(2)], ["Owenlight/assist/wait_threat"] * 2)
+        self.assertEqual(act(s.round())["target"], "B")
+        s.set("Owentank", target="A")
+        self.assertEqual(act(s.round())["target"], "A", "A was held once already: no second wait")
+
+    def test_no_second_wait_when_the_held_mob_turns_to_the_mage(self):
+        # live 15:26-15:27, Rhahk'Zor: the boss turned to the mage twice and the paladin stopped for 4 + 2 rounds
+        s = Sim()
+        self.fight(s)
+        for _ in range(3):
+            s.round()                                                     # held 2 s by the tank, then attacked
+        s.mobs = [mob("A", (1, 0, 0), "Owenfrost")]                      # the boss turns to the mage
+        bys = [s.round()["by"] for _ in range(3)]
+        self.assertNotIn("Owenlight/assist/wait_threat", bys, bys)
+
+    def test_waits_while_the_mob_is_not_on_the_tank(self):
+        s = Sim()
+        self.fight(s, attacking="Owenfrost")
+        self.assertEqual([s.round()["by"] for _ in range(4)], ["Owenlight/assist/wait_threat"] * 4)
+        s.mobs = [mob("A", (1, 0, 0), "Owentank")]
+        self.assertEqual(act(s.round())["target"], "A", "held 4 s already: at once")
+
+    def test_tank_dead_own_pick_at_once(self):
+        s = Sim()
+        s.set("Owentank", alive=False, hp=0)
+        s.mobs = [mob("A", (3, 0, 0), "Owenfrost"), mob("C", (8, 0, 0), "Owenblade")]
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), ("Owenlight/assist/attack", "A"), "the nearest fighting")
+        s.mobs = [mob("A", (9, 0, 0), "Owenfrost"), mob("C", (1, 0, 0), "Owenblade")]
+        d = s.round()
+        self.assertNotEqual(act(d).get("do"), "attack", "keeps its current target while it fights")
+
+    def test_seal_then_judgement(self):
+        s = Sim()
+        self.fight(s)
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d).get("target")), ("Owenlight/assist/seal", SEAL, None))
+        s.set("Owenlight", auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 29)])   # the next read
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/assist/hold", None), "global cooldown")
+        self.assertNotIn("Owenlight|Seal of Righteousness", s.guard.memory["buff_misses"], "the seal landed")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/assist/judgement", JUDGE, "A"))
+        s.round()                                         # the global cooldown
+        s.set("Owenlight", auras=full_buffs()["Owenlight"])   # Judgement used the seal up
+        d = s.round()
+        self.assertEqual(act(d).get("spell"), SEAL)
+
+    def test_no_seal_again_while_it_waits_for_its_status(self):
+        s = Sim()
+        self.fight(s)
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.status_t["Owenlight"] = 999.0
+        spells = [act(s.round()).get("spell") for _ in range(8)]
+        self.assertEqual(spells.count(SEAL), 1, spells)
+
+    def test_a_stale_seal_read_before_the_judgement_is_not_used(self):
+        s = Sim()
+        self.fight(s)
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.guard.memory["attacking"] = "A"
+        s.set("Owenlight", auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 29)])
+        s.status_t["Owenlight"] = 999.5
+        self.assertEqual(act(s.round())["spell"], JUDGE)
+        s.round()
+        self.assertEqual(act(s.round()).get("spell"), SEAL, "the status still lists the seal, read before Judgement")
+
+    def test_judgement_only_within_10_yd(self):
+        s = Sim()
+        self.fight(s, me=(13, 0, 0))
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.guard.memory.update(attacking="A", attack_t=s.now[0] - 0.5)   # attacking it, the chase on its way
+        s.set("Owenlight", pos=(13, 0, 0), auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 29)])
+        self.assertEqual(s.round()["by"], "Owenlight/assist/hold")
+
+    def test_never_a_mob_that_does_not_fight_the_party(self):
+        s = Sim()
+        self.fight(s, attacking=None)
+        self.assertEqual(s.round()["by"], "Owenlight/assist/idle")
+
+    def test_out_of_combat_follows_nobody(self):
+        s = Sim()
+        s.set("Owentank", pos=(50, 0, 0))
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["by"], d["action"]), ("Owenlight/assist/idle", None))
+
+
+class OneAction(unittest.TestCase):
+    def test_one_action_a_round(self):
+        s = Sim(buffs=False)
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), mob("W", (-11, 5, 0), "Owenheal")]
+        s.set("Owentank", combat=True, target="A")
+        s.set("Owenheal", hp=12)
+        for i in range(12):
+            if i == 6:
+                s.mobs = [mob("A", (1, 0, 0), "Owentank")]   # W dead: buffs, then the assist
+            s.round()
+            self.assertLessEqual(len([c for c in s.sent if c[0] != "cast"]), 1)
+            self.assertTrue(all(c[0] == "cast" for c in s.sent) or len(s.sent) == 1, s.sent)
+
+
+if __name__ == "__main__":
+    unittest.main()

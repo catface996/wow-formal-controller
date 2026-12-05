@@ -1,0 +1,40 @@
+{
+  "data": "data/coords-1.12.1/coords/out/coords.json",
+  "links": "route/links.json",
+  "cache": "data/route/verify_cache.json",
+  "members_from": "collector/config.json",
+  "faction": "alliance",
+  "port": 8770,
+  "speeds": {
+    "run_yd_s": 7.0,
+    "walk_detour": 1.3,
+    "flight_yd_s": 30.0,
+    "flight_overhead_s": 15,
+    "boat_yd_s": 30.0,
+    "boat_overhead_s": 10,
+    "boat_wait_s": null,
+    "map_change_s": 10,
+    "hearth_s": 30
+  },
+  "tolerance_yd": {"point": 5, "flight": 10, "dock": 40, "link": 8},
+  "dock_max_dz": 15,
+  "max_walk_yd": 3000,
+  "max_rounds": 12,
+  "plan_timeout_s": 15,
+  "snapshot_max_age_s": 10,
+  "known_nodes": {},
+  "dock_points": {
+    "293:17": [6581.15, 763.41, 6.02]
+  },
+  "transports": {
+    "241": {"name": "藏宝海湾—棘齿城 船", "faction": "both"},
+    "292": {"name": "米奈希尔港—塞拉摩 船", "faction": "alliance"},
+    "293": {"name": "奥伯丁—鲁瑟兰村 船", "faction": "alliance"},
+    "295": {"name": "米奈希尔港—奥伯丁 船", "faction": "alliance"},
+    "303": {"name": "羽月要塞 渡船", "faction": "alliance"},
+    "285": {"name": "格罗姆高—奥格瑞玛 飞艇", "faction": "horde"},
+    "301": {"name": "格罗姆高—幽暗城 飞艇", "faction": "horde"},
+    "302": {"name": "奥格瑞玛—幽暗城 飞艇", "faction": "horde"}
+  }
+}
+

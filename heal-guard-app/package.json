@@ -1,0 +1,46 @@
+{
+  "name": "heal-guard-app",
+  "version": "1.0.0",
+  "description": "WoW five-man console: start / stop the wow-formal-control modules (collector, common, five decide guards) and read their logs",
+  "main": "main.js",
+  "private": true,
+  "author": "Owen",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win --dir",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.owen.heal-guard-app",
+    "executableName": "HealGuard",
+    "copyright": "Owen",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "!**/*.bak-*"
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "zip", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WoW 守护控制台"
+    }
+  }
+}

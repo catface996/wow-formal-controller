@@ -1,0 +1,1145 @@
+{
+  "timestamp": "2026-12-03T05:32:34.727Z",
+  "party": {
+    "in_party": true,
+    "leader": "Owentank",
+    "loot_method": "free_for_all",
+    "members": [
+      {
+        "auras": [],
+        "hp_pct": 94,
+        "id": "2135",
+        "leader": false,
+        "level": 21,
+        "name": "Owenlight",
+        "online": true,
+        "pos": [
+          -10688.2,
+          1265.18,
+          62.0774
+        ],
+        "power": "mana",
+        "power_pct": 76
+      },
+      {
+        "auras": [
+          {
+            "name": "Defensive Stance",
+            "spell_id": 71,
+            "type": "buff"
+          },
+          {
+            "name": "Resurrection Sickness",
+            "spell_id": 15007,
+            "type": "debuff"
+          }
+        ],
+        "hp_pct": 100,
+        "id": "2136",
+        "leader": true,
+        "level": 21,
+        "name": "Owentank",
+        "online": true,
+        "pos": [
+          -10586.7,
+          1223.67,
+          33.2189
+        ],
+        "power": "rage",
+        "power_pct": 0
+      },
+      {
+        "auras": [
+          {
+            "name": "Resurrection Sickness",
+            "spell_id": 15007,
+            "type": "debuff"
+          }
+        ],
+        "hp_pct": 100,
+        "id": "2137",
+        "leader": false,
+        "level": 21,
+        "name": "Owenheal",
+        "online": true,
+        "pos": [
+          -10559,
+          1200,
+          31.4001
+        ],
+        "power": "mana",
+        "power_pct": 100
+      },
+      {
+        "auras": [
+          {
+            "name": "Resurrection Sickness",
+            "spell_id": 15007,
+            "type": "debuff"
+          }
+        ],
+        "hp_pct": 100,
+        "id": "2138",
+        "leader": false,
+        "level": 20,
+        "name": "Owenfrost",
+        "online": true,
+        "pos": [
+          -10559,
+          1206.87,
+          31.3923
+        ],
+        "power": "mana",
+        "power_pct": 100
+      },
+      {
+        "auras": [
+          {
+            "name": "Resurrection Sickness",
+            "spell_id": 15007,
+            "type": "debuff"
+          }
+        ],
+        "hp_pct": 91,
+        "id": "2139",
+        "leader": false,
+        "level": 20,
+        "name": "Owenblade",
+        "online": true,
+        "pos": [
+          -10582.4,
+          1220.03,
+          32.7557
+        ],
+        "power": "energy",
+        "power_pct": 100
+      }
+    ]
+  },
+  "bots": {
+    "owenza": {
+      "level": 21,
+      "xp": {
+        "cur": 5920,
+        "next": 25200
+      },
+      "map": 0,
+      "zone": "Westfall",
+      "pos": {
+        "o": 5.66261,
+        "x": -10688.2,
+        "y": 1265.18,
+        "z": 62.0774
+      },
+      "life": "alive",
+      "combat": false,
+      "quests": [
+        {
+          "id": 20,
+          "title": "Blackrock Menace",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Battleworn Axe",
+              "id": 3014,
+              "have": 0,
+              "need": 10,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 92,
+          "title": "Redridge Goulash",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Great Goretusk Snout",
+              "id": 2296,
+              "have": 5,
+              "need": 5,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Tough Condor Meat",
+              "id": 1080,
+              "have": 4,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Crisp Spider Meat",
+              "id": 1081,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 116,
+          "title": "Dry Times",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Keg of Thunderbrew Lager",
+              "id": 1262,
+              "have": 0,
+              "need": 1,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Cask of Merlot",
+              "id": 1941,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Bottle of Moonshine",
+              "id": 1942,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Skin of Sweet Rum",
+              "id": 1939,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 89,
+          "title": "The Everstill Bridge",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Iron Pike",
+              "id": 2856,
+              "have": 3,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Iron Rivet",
+              "id": 1013,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 126,
+          "title": "Howling in the Hills",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Yowler's Paw",
+              "id": 3614,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 152,
+          "title": "The Coast Isn't Clear",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "kill",
+              "name": "Murloc Coastrunner",
+              "id": 126,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Warrior",
+              "id": 171,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Tidehunter",
+              "id": 127,
+              "have": 7,
+              "need": 7,
+              "done": true
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Oracle",
+              "id": 517,
+              "have": 7,
+              "need": 7,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 169,
+          "title": "Wanted: Gath'Ilzogg",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Head of Gath'Ilzogg",
+              "id": 3633,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 297,
+          "title": "Gathering Idols",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Carved Stone Idol",
+              "id": 2636,
+              "have": 1,
+              "need": 8,
+              "done": false
+            }
+          ]
+        }
+      ]
+    },
+    "owenzb": {
+      "level": 21,
+      "xp": {
+        "cur": 7563,
+        "next": 25200
+      },
+      "map": 0,
+      "zone": "Westfall",
+      "pos": {
+        "o": 2.43428,
+        "x": -10586.7,
+        "y": 1223.67,
+        "z": 33.2189
+      },
+      "life": "alive",
+      "combat": false,
+      "quests": [
+        {
+          "id": 20,
+          "title": "Blackrock Menace",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Battleworn Axe",
+              "id": 3014,
+              "have": 0,
+              "need": 10,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 116,
+          "title": "Dry Times",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Keg of Thunderbrew Lager",
+              "id": 1262,
+              "have": 0,
+              "need": 1,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Cask of Merlot",
+              "id": 1941,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Bottle of Moonshine",
+              "id": 1942,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Skin of Sweet Rum",
+              "id": 1939,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 89,
+          "title": "The Everstill Bridge",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Iron Pike",
+              "id": 2856,
+              "have": 3,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Iron Rivet",
+              "id": 1013,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 126,
+          "title": "Howling in the Hills",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Yowler's Paw",
+              "id": 3614,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 152,
+          "title": "The Coast Isn't Clear",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "kill",
+              "name": "Murloc Coastrunner",
+              "id": 126,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Warrior",
+              "id": 171,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Tidehunter",
+              "id": 127,
+              "have": 7,
+              "need": 7,
+              "done": true
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Oracle",
+              "id": 517,
+              "have": 7,
+              "need": 7,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 169,
+          "title": "Wanted: Gath'Ilzogg",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Head of Gath'Ilzogg",
+              "id": 3633,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 297,
+          "title": "Gathering Idols",
+          "status": "complete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Carved Stone Idol",
+              "id": 2636,
+              "have": 8,
+              "need": 8,
+              "done": true
+            }
+          ]
+        }
+      ]
+    },
+    "owenzc": {
+      "level": 21,
+      "xp": {
+        "cur": 389,
+        "next": 25200
+      },
+      "map": 0,
+      "zone": "Westfall",
+      "pos": {
+        "o": 4.71239,
+        "x": -10559,
+        "y": 1200,
+        "z": 31.4001
+      },
+      "life": "alive",
+      "combat": false,
+      "quests": [
+        {
+          "id": 20,
+          "title": "Blackrock Menace",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Battleworn Axe",
+              "id": 3014,
+              "have": 0,
+              "need": 10,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 92,
+          "title": "Redridge Goulash",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Great Goretusk Snout",
+              "id": 2296,
+              "have": 5,
+              "need": 5,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Tough Condor Meat",
+              "id": 1080,
+              "have": 1,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Crisp Spider Meat",
+              "id": 1081,
+              "have": 2,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 116,
+          "title": "Dry Times",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Keg of Thunderbrew Lager",
+              "id": 1262,
+              "have": 0,
+              "need": 1,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Cask of Merlot",
+              "id": 1941,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Bottle of Moonshine",
+              "id": 1942,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Skin of Sweet Rum",
+              "id": 1939,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 89,
+          "title": "The Everstill Bridge",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Iron Pike",
+              "id": 2856,
+              "have": 3,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Iron Rivet",
+              "id": 1013,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 126,
+          "title": "Howling in the Hills",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Yowler's Paw",
+              "id": 3614,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 152,
+          "title": "The Coast Isn't Clear",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "kill",
+              "name": "Murloc Coastrunner",
+              "id": 126,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Warrior",
+              "id": 171,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Tidehunter",
+              "id": 127,
+              "have": 7,
+              "need": 7,
+              "done": true
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Oracle",
+              "id": 517,
+              "have": 7,
+              "need": 7,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 169,
+          "title": "Wanted: Gath'Ilzogg",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Head of Gath'Ilzogg",
+              "id": 3633,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 297,
+          "title": "Gathering Idols",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Carved Stone Idol",
+              "id": 2636,
+              "have": 0,
+              "need": 8,
+              "done": false
+            }
+          ]
+        }
+      ]
+    },
+    "owenzd": {
+      "level": 20,
+      "xp": {
+        "cur": 21029,
+        "next": 23200
+      },
+      "map": 0,
+      "zone": "Westfall",
+      "pos": {
+        "o": 2.46935,
+        "x": -10559,
+        "y": 1206.87,
+        "z": 31.3923
+      },
+      "life": "alive",
+      "combat": false,
+      "quests": [
+        {
+          "id": 20,
+          "title": "Blackrock Menace",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Battleworn Axe",
+              "id": 3014,
+              "have": 0,
+              "need": 10,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 92,
+          "title": "Redridge Goulash",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Great Goretusk Snout",
+              "id": 2296,
+              "have": 5,
+              "need": 5,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Tough Condor Meat",
+              "id": 1080,
+              "have": 1,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Crisp Spider Meat",
+              "id": 1081,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 116,
+          "title": "Dry Times",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Keg of Thunderbrew Lager",
+              "id": 1262,
+              "have": 0,
+              "need": 1,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Cask of Merlot",
+              "id": 1941,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Bottle of Moonshine",
+              "id": 1942,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Skin of Sweet Rum",
+              "id": 1939,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 89,
+          "title": "The Everstill Bridge",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Iron Pike",
+              "id": 2856,
+              "have": 1,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Iron Rivet",
+              "id": 1013,
+              "have": 0,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 126,
+          "title": "Howling in the Hills",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Yowler's Paw",
+              "id": 3614,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 152,
+          "title": "The Coast Isn't Clear",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "kill",
+              "name": "Murloc Coastrunner",
+              "id": 126,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Warrior",
+              "id": 171,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Tidehunter",
+              "id": 127,
+              "have": 7,
+              "need": 7,
+              "done": true
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Oracle",
+              "id": 517,
+              "have": 7,
+              "need": 7,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 169,
+          "title": "Wanted: Gath'Ilzogg",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Head of Gath'Ilzogg",
+              "id": 3633,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 297,
+          "title": "Gathering Idols",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Carved Stone Idol",
+              "id": 2636,
+              "have": 0,
+              "need": 8,
+              "done": false
+            }
+          ]
+        }
+      ]
+    },
+    "owenze": {
+      "level": 20,
+      "xp": {
+        "cur": 21327,
+        "next": 23200
+      },
+      "map": 0,
+      "zone": "Westfall",
+      "pos": {
+        "o": 2.43423,
+        "x": -10582.4,
+        "y": 1220.03,
+        "z": 32.7557
+      },
+      "life": "alive",
+      "combat": false,
+      "quests": [
+        {
+          "id": 20,
+          "title": "Blackrock Menace",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Battleworn Axe",
+              "id": 3014,
+              "have": 0,
+              "need": 10,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 92,
+          "title": "Redridge Goulash",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Great Goretusk Snout",
+              "id": 2296,
+              "have": 5,
+              "need": 5,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Tough Condor Meat",
+              "id": 1080,
+              "have": 0,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Crisp Spider Meat",
+              "id": 1081,
+              "have": 3,
+              "need": 5,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 116,
+          "title": "Dry Times",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Keg of Thunderbrew Lager",
+              "id": 1262,
+              "have": 0,
+              "need": 1,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Cask of Merlot",
+              "id": 1941,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Bottle of Moonshine",
+              "id": 1942,
+              "have": 1,
+              "need": 1,
+              "done": true
+            },
+            {
+              "type": "collect",
+              "name": "Skin of Sweet Rum",
+              "id": 1939,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 89,
+          "title": "The Everstill Bridge",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Iron Pike",
+              "id": 2856,
+              "have": 1,
+              "need": 5,
+              "done": false
+            },
+            {
+              "type": "collect",
+              "name": "Iron Rivet",
+              "id": 1013,
+              "have": 5,
+              "need": 5,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 126,
+          "title": "Howling in the Hills",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Yowler's Paw",
+              "id": 3614,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 152,
+          "title": "The Coast Isn't Clear",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "kill",
+              "name": "Murloc Coastrunner",
+              "id": 126,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Warrior",
+              "id": 171,
+              "have": 0,
+              "need": 7,
+              "done": false
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Tidehunter",
+              "id": 127,
+              "have": 7,
+              "need": 7,
+              "done": true
+            },
+            {
+              "type": "kill",
+              "name": "Murloc Oracle",
+              "id": 517,
+              "have": 7,
+              "need": 7,
+              "done": true
+            }
+          ]
+        },
+        {
+          "id": 169,
+          "title": "Wanted: Gath'Ilzogg",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Head of Gath'Ilzogg",
+              "id": 3633,
+              "have": 0,
+              "need": 1,
+              "done": false
+            }
+          ]
+        },
+        {
+          "id": 297,
+          "title": "Gathering Idols",
+          "status": "incomplete",
+          "objectives": [
+            {
+              "type": "collect",
+              "name": "Carved Stone Idol",
+              "id": 2636,
+              "have": 0,
+              "need": 8,
+              "done": false
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

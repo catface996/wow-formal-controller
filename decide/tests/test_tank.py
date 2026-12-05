@@ -1,0 +1,474 @@
+"""Scenario tests of Owentank's v1 tree (decide/trees/tank.py, after 决策树/Owentank-坦克-决策树.md part two).
+Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
+game is a fake that answers OK (or a chosen error) and has the warrior's real spellbook (read 2026-12-04).
+Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common import config as common_config
+from common.pipeline import Pipeline
+from decide import marks, runner, skills
+from decide.execute import Executor
+from decide.tests.spellbooks import WARRIOR
+from decide.tests.test_decide import FakeGame
+from decide.trees import tank
+
+IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+SPELL_ID = {s["name"]: s["id"] for s in WARRIOR["spells"]}
+TAUNT, MOCK, TC, DEMO, SUNDER, HS, BASH = ("Taunt", "Mocking Blow", "Thunder Clap", "Demoralizing Shout",
+                                           "Sunder Armor", "Heroic Strike", "Shield Bash")
+P = "Owentank/C_fight/"
+
+
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True, rage=300):
+    power = ({"type": "rage", "cur": rage, "max": 1000, "pct": rage // 10} if name == "Owentank"
+             else {"type": "mana", "cur": 800, "max": 900, "pct": 89})
+    return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+            "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp}, "power": power,
+            "alive": alive, "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
+            "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers], "auras": [], "status_age_s": 0.2,
+            "target": {"id": target, "name": "Mob " + target} if target else None,
+            "seen_by": seen_by, "hostile_aoe": []}
+
+
+def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
+    t = {"id": IDS[attacking], "name": attacking} if attacking else None
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": None,
+            "facing": 0.0, "distance": 5.0, "nearest": "Owentank", "seen_by": {"Owentank": 5.0, "Owenheal": 20.0}}
+
+
+class Sim:
+    def __init__(self, rage=300):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.0]
+        self.seq = 0
+        self.pipe = Pipeline(common_config.defaults())
+        self.game = FakeGame(book=WARRIOR)
+        self.ex = Executor("wow_owenzb", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.ex.load_spellbook()
+        sk, err = skills.load("Owentank")
+        if not err:
+            self.ex.allowed = set(skills.enabled(sk))   # as python -m decide does
+        self.guard = runner.Guard("Owentank", tank.TREE, self.ex, in_path=self.tmp / "in.json",
+                                  out_path=self.tmp / "out.json", log_dir=self.tmp / "logs", clock=lambda: self.now[0],
+                                  sleep=lambda s: None, out=lambda s: None, skills=sk)
+        self.party = {n: mem(n) for n in IDS}
+        self.party["Owenheal"] = mem("Owenheal", pos=(-15, 5, 0))
+        self.set("Owentank", rage=rage)
+        self.mobs = []
+        self.sent = []
+
+    def set(self, name, **kw):
+        cur = self.party[name]
+        base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"],
+                "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
+                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"]}
+        if name == "Owentank":
+            base["rage"] = cur["power"]["cur"]
+        base.update(kw)
+        self.party[name] = mem(name, **base)
+
+    def round(self, dt=1.0):
+        self.seq += 1
+        rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
+               "members": {n: dict(m) for n, m in self.party.items()}, "mobs": list(self.mobs)}
+        info = self.pipe.process(rec, self.now[0])["outputs"]["Owentank"]
+        before = len(self.game.acts())
+        with mock.patch("decide.runner.settings.of", lambda name: {}):
+            d = self.guard.step(info)
+        self.sent = self.game.acts()[before:]
+        self.now[0] += dt
+        if d["errors"]:
+            raise AssertionError(f"rule errors: {d['errors']}")  # a rule that raised is skipped: never hide it
+        return d
+
+    def fight(self, mobs):
+        self.mobs = mobs
+        self.set("Owentank", combat=True)
+
+    def lock(self):
+        return (self.guard.memory.get("lock") or {}).get("id")
+
+    def ended(self):
+        return [e["why"] for e in self.guard.memory.get("lock_ended") or []]
+
+    def mark(self, who, kind, mob_id, left_s):
+        marks.write(who, {kind: {mob_id: self.now[0] + left_s}}, self.now[0], self.guard.marks_dir)
+
+    def marks(self):
+        return marks.read_all(self.now[0], self.guard.marks_dir)
+
+
+def act(d):
+    return d["action"] or {}
+
+
+def spells(a):
+    return [a.get("spell")] + [f["spell"] for f in a.get("fallback") or []]
+
+
+class Lock(unittest.TestCase):
+    def test_one_lock_until_it_dies_a_mob_on_the_healer_does_not_switch_it(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank", hp=90)])
+        d = s.round()
+        self.assertEqual((act(d), d["by"]), ({"do": "attack", "target": "A", "why": "lock Mob A 2 yd"}, P + "attack"))
+        s.mobs = [mob("A", (2, 0, 0), "Owentank", hp=60), mob("B", (1, 1, 0), "Owenheal")]  # B is nearer, hits the healer
+        for _ in range(6):
+            d = s.round()
+            self.assertEqual(s.lock(), "A")
+            self.assertNotEqual(act(d).get("target"), "B", d)
+            self.assertFalse([c for c in s.sent if c[1].get("target") == "B"], s.sent)
+        s.mobs = [mob("B", (1, 1, 0), "Owenheal")]                       # A died next to the tank: no corpse listed
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended()[-1]), ("B", "dead"))
+        self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "attack", "attack", "B"), "attack it first")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), (P + "taunt", TAUNT, "B"))
+
+    def test_first_lock_is_the_mob_it_already_attacks_else_the_nearest(self):
+        s = Sim()
+        s.fight([mob("A", (5, 0, 0), "Owenfrost"), mob("C", (2, 0, 0), "Owenlight")])
+        s.round()
+        self.assertEqual(s.lock(), "C", "the nearest")
+        s = Sim()
+        s.guard.memory["attacking"] = "A"
+        s.fight([mob("A", (5, 0, 0), "Owenfrost"), mob("C", (2, 0, 0), "Owenlight")])
+        s.round()
+        self.assertEqual(s.lock(), "A", "already attacking A")
+
+    def test_vanished_far_away_is_a_pillar_kept_3_s(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenfrost", hp=80), mob("C", (26, 5, 0), "Owenblade")])
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.mobs = [mob("C", (26, 5, 0), "Owenblade")]                    # A behind a pillar at t = 1001
+        for _ in range(3):                                              # 1001, 1002, 1003: < 3 s away
+            d = s.round()
+            self.assertEqual((s.lock(), d["by"], d["action"]), ("A", P + "lock_out_of_view", None))
+        s.round()                                                       # 1004: 3 s out of view
+        self.assertEqual((s.lock(), s.ended()[-1]), ("C", "gone"))
+
+    def test_vanished_far_away_with_low_hp_is_a_death(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenfrost", hp=15), mob("C", (26, 5, 0), "Owenblade")])
+        s.round()
+        s.mobs = [mob("C", (26, 5, 0), "Owenblade")]
+        s.round()
+        self.assertEqual((s.lock(), s.ended()[-1]), ("C", "dead"))
+
+    def test_evaded_far_away_is_released_near_the_tank_kept(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenfrost"), mob("C", (30, 0, 0), "Owenblade")])
+        s.round()
+        s.mobs = [mob("A", (20, 0, 0)), mob("C", (30, 0, 0), "Owenblade")]  # A lost its target (walking home)
+        for _ in range(6):                                              # 1001 .. 1006: seen fighting <= 6 s ago
+            s.round()
+            self.assertEqual(s.lock(), "A")
+        s.round()
+        self.assertEqual((s.lock(), s.ended()[-1]), ("C", "not_fighting"))
+        s = Sim()
+        s.fight([mob("A", (3, 0, 0), "Owentank"), mob("C", (30, 0, 0), "Owenblade")])
+        s.round()
+        s.mobs = [mob("A", (3, 0, 0)), mob("C", (30, 0, 0), "Owenblade")]  # stunned next to the tank
+        for _ in range(9):
+            s.round()
+        self.assertEqual(s.lock(), "A")
+
+    def test_never_pulls_an_idle_mob(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenfrost"), mob("I", (2, 0, 0))])  # I stands next to the tank, fights nobody
+        for _ in range(8):
+            d = s.round()
+            self.assertEqual(s.lock(), "A")
+            self.assertNotEqual(act(d).get("target"), "I")
+
+
+class Taunt(unittest.TestCase):
+    def test_taunt_the_lock_on_the_healer_then_mocking_blow_then_attack(self):
+        s = Sim()
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        d = s.round()                                                   # user: auto-attack it first
+        self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "attack", "attack", "A"))
+        d = s.round()                                                   # on it, 3 yd: now the taunt
+        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT, MOCK], "A"))
+        self.assertEqual(s.sent, [("cast", {"spell": SPELL_ID[TAUNT], "target": "A"})])
+        d = s.round()                                                   # no second taunt within TAUNT_RETRY_S
+        self.assertNotEqual(d["by"], P + "taunt")
+        got = [s.round() for _ in range(3)]                            # still on Owenheal, Taunt cooling (10 s)
+        self.assertIn((P + "taunt", [MOCK]), [(d["by"], spells(act(d))) for d in got])
+        self.assertIn(P + "threat", [d["by"] for d in got], "the threat casts in between (1 s cooldown)")
+        s.mobs = [mob("A", (3, 0, 0), "Owentank")]
+        s.round()
+        self.assertNotEqual(s.round()["by"], P + "taunt")
+
+    def test_the_lock_on_the_mage_is_taunted_off_at_any_hp_after_the_attack(self):
+        # user 2026-12-04, asked whether a healthy mage's lock is taunted too: "先普通攻击，再嘲讽，保证普通攻击是
+        # 让tank近身到目标，确保嘲讽生效"
+        s = Sim()
+        s.fight([mob("A", (3, 0, 0), "Owenfrost")])                    # the mage at full hp
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "the attack first")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), (P + "taunt", TAUNT, "A"), "then the taunt")
+
+    def test_attack_again_to_close_in_when_short_of_the_taunt(self):
+        s = Sim()
+        s.fight([mob("A", (5.5, 0, 0), "Owenfrost")])                  # within melee reach, beyond Taunt's 4.5 yd
+        s.round()                                                       # the attack
+        sent = []
+        for _ in range(4):
+            d = s.round()
+            sent.append((d["by"], act(d).get("do")))
+            self.assertNotEqual(d["by"], P + "taunt")
+        self.assertIn((P + "attack", "attack"), sent, "the attack again: the chase brings the tank in")
+
+    def test_no_mocking_blow_without_rage(self):
+        s = Sim(rage=50)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        self.assertEqual(act(s.round())["do"], "attack")
+        self.assertEqual(spells(act(s.round())), [TAUNT], "Mocking Blow costs 10 rage")
+
+    def test_attack_first_then_taunt_only_once_close_enough(self):
+        # user 2026-12-04: "先进行平A一次，保证距离足够，再嘲讽，所以必须判断距离够，才能用嘲讽"
+        s = Sim()
+        s.fight([mob("A", (5.5, 0, 0), "Owenheal")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "never a taunt as the first action")
+        for _ in range(3):                                              # attacking, but still 5.5 yd: no taunt
+            d = s.round()
+            self.assertNotEqual(d["by"], P + "taunt")
+            self.assertFalse([c for c in s.sent if c[0] == "cast" and c[1].get("spell") == SPELL_ID[TAUNT]])
+        s.mobs = [mob("A", (4.0, 0, 0), "Owenheal")]                    # the server walked the tank in
+        got = [s.round() for _ in range(2)]                            # (a threat cast may hold the global cooldown)
+        self.assertIn((P + "taunt", TAUNT), [(d["by"], act(d).get("spell")) for d in got])
+
+    def test_an_attack_refused_is_no_licence_to_taunt(self):
+        s = Sim()
+        s.game.fail["attack"] = "ERR can't reach"
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        for _ in range(3):
+            d = s.round()
+            self.assertNotEqual(d["by"], P + "taunt", "the attack never got accepted")
+
+    def test_no_taunt_out_of_reach(self):
+        s = Sim()
+        s.fight([mob("A", (10, 0, 0), "Owenheal")])
+        for _ in range(6):
+            self.assertNotEqual(s.round()["by"], P + "taunt")
+
+    def test_taunt_reach_is_the_spellbook_range(self):
+        s = Sim()
+        s.fight([mob("A", (5.5, 0, 0), "Owenheal")])                   # live 13:57: 5-6 yd got 31 failed Taunts
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "Taunt reaches 5 yd: attack, walk in")
+        s.mobs = [mob("A", (4.0, 0, 0), "Owenheal")]
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), (P + "taunt", TAUNT))
+
+    def test_a_taunt_refused_for_range_falls_through_to_attack_for_3_s(self):
+        s = Sim()
+        s.guard.memory.update(attacking="A", attack_t=990.0)          # already swinging at it
+        s.game.fail["cast"] = "ERR out of range"
+        s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), (P + "taunt", TAUNT))
+        self.assertEqual(len(s.sent), 2, "Taunt, then Mocking Blow: both out of range")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "attack again: the server walks in")
+        s.game.fail.clear()
+        self.assertNotEqual(s.round()["by"], P + "taunt")              # 1002: within 3 s of the refusal, no taunt
+        got = [s.round()["by"] for _ in range(3)]                      # from 1003: 3 s later it may taunt again
+        self.assertIn(P + "taunt", got)
+
+
+class Threat(unittest.TestCase):
+    def test_attack_then_threat_rotation_every_1_2_s(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        by = []
+        for _ in range(5):
+            d = s.round()
+            by.append(d["by"].split("/")[-1])
+            if d["by"] == P + "threat":
+                self.assertEqual((spells(act(d)), act(d)["target"]), ([SUNDER, HS, BASH], "A"))
+        self.assertEqual(by, ["attack", "threat", "hit", "threat", "hit"])
+
+    def test_spells_the_rage_cannot_pay_are_left_out(self):
+        s = Sim(rage=120)
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        self.assertEqual(spells(act(s.round())), [BASH], "Sunder Armor / Heroic Strike cost 15 rage, 12 here")
+        s = Sim(rage=50)
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        d = s.round()
+        self.assertEqual((d["by"], d["action"], s.sent), (P + "hit", None, []))
+
+    def test_a_failed_spell_falls_back_and_is_skipped_next_time(self):
+        s = Sim()
+        s.game.fail[("cast", SPELL_ID[SUNDER])] = "Not enough rage"
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        d = s.round()
+        self.assertEqual([c[1]["spell"] for c in s.sent], [SPELL_ID[SUNDER], SPELL_ID[HS]])
+        self.assertTrue(d["result"]["ok"])
+        s.round()
+        self.assertEqual(spells(act(s.round())), [HS, BASH], "Sunder Armor marked for 3 s")
+
+    def aoe_first(self, mobs, sheep=None):
+        s = Sim()
+        s.fight(mobs)
+        if sheep:
+            s.mark("Owenfrost", "sheep", sheep, 15)
+        s.round()
+        d = s.round()
+        self.assertEqual(d["by"], P + "threat")
+        return spells(act(d))
+
+    def test_aoe_threat_only_with_2_mobs_within_8_yd_and_no_sheep_near(self):
+        self.assertEqual(self.aoe_first([mob("A", (2, 0, 0), "Owentank")]), [SUNDER, HS, BASH])
+        two = [mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owenlight")]
+        self.assertEqual(self.aoe_first(two), [TC, DEMO, SUNDER, HS, BASH])
+        self.assertEqual(self.aoe_first(two + [mob("B", (6, 6, 0), "Owenfrost")], sheep="B"), [SUNDER, HS, BASH],
+                         "a sheep 8.5 yd away: Thunder Clap would wake it")
+        self.assertEqual(self.aoe_first([mob("A", (2, 0, 0), "Owentank"), mob("C", (12, 0, 0), "Owenlight")]),
+                         [SUNDER, HS, BASH], "C is 12 yd away")
+
+    def test_no_aoe_threat_with_an_idle_mob_in_its_radius(self):
+        two = [mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")]
+        self.assertEqual(self.aoe_first(two + [mob("I", (-6, -3, 0))]), [SUNDER, HS, BASH],
+                         "issue 6: an idle hostile 6.7 yd away would be pulled")
+        self.assertEqual(self.aoe_first(two + [mob("I", (-11, 0, 0))]), [TC, SUNDER, HS, BASH],
+                         "11 yd: out of Thunder Clap's 8 + 2, inside Demoralizing Shout's 10 + 2")
+        self.assertEqual(self.aoe_first(two + [mob("N", (-6, -3, 0), reaction="neutral")]), [TC, DEMO, SUNDER, HS, BASH],
+                         "a neutral mob does not join")
+
+    def test_thunder_clap_goes_out_without_a_target(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")])
+        s.round()
+        s.round()
+        self.assertEqual(s.sent, [("cast", {"spell": SPELL_ID[TC]})])
+
+
+class FarLock(unittest.TestCase):
+    def test_far_lock_waits_while_it_comes_then_4_s_then_attacks(self):
+        s = Sim()
+        by = []
+        for i in range(15):
+            x = max(18, 30 - 3 * i)                                     # comes from 30 yd, stops at 18 yd
+            s.fight([mob("A", (x, 0, 0), "Owenfrost")])
+            d = s.round()
+            by.append(d["by"].split("/")[-1])
+            if by[-1] == "step_out":
+                self.assertEqual(act(d)["do"], "attack")
+            self.assertFalse([c for c in s.sent if c[0] == "move_to"], "never a move_to")
+        self.assertEqual(by, ["wait_coming"] * 6 + ["wait_for_member"] * 4 + ["step_out"] + ["chase"] * 3 + ["attack"],
+                         "stopped at t = 1006: 4 s; attacking it out of reach: attack again every 4 s")
+
+    def test_far_lock_on_the_healer_no_wait_once_it_stops(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenheal")])
+        by = [s.round()["by"].split("/")[-1] for _ in range(3)]
+        self.assertEqual(by, ["wait_coming", "wait_coming", "step_out"], "2 s first watch, then at once")
+
+
+class Marks(unittest.TestCase):
+    def test_focus_mark_on_the_lock_while_engaged_gone_with_it(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        self.assertEqual(s.marks().get("focus"), {"A": 1004.0})
+        s.round()
+        self.assertEqual(s.marks().get("focus"), {"A": 1005.0}, "refreshed every round")
+        s.mobs = []
+        s.round()                                                       # A died next to the tank
+        self.assertIsNone(s.marks().get("focus"))
+
+    def test_stop_attack_on_a_mob_that_became_a_sheep(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenheal")])
+        self.assertEqual(act(s.round()), {"do": "attack", "target": "A", "why": "lock Mob A 2 yd"})
+        s.mark("Owenblade", "gouge", "A", 4)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"], s.lock(), s.ended()[-1]),
+                         (P + "drop_sheep", "stop_attack", "C", "controlled"))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "attack", "attack", "C"),
+                         "the new lock, on Owenheal: attack it first")
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), (P + "taunt", "C"), "then taunt it off Owenheal")
+
+    def test_a_sheep_in_its_last_2_s_is_a_mob_again(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenlight")])
+        s.round()
+        s.mark("Owenfrost", "sheep", "A", 1.5)
+        d = s.round()
+        self.assertNotEqual(d["by"], P + "drop_sheep")
+        self.assertEqual(s.lock(), "A")
+
+    def test_a_gouge_is_kept_off_to_its_end(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenlight")])
+        s.round()
+        s.mark("Owenblade", "gouge", "A", 1.5)                          # issue 12: only a sheep re-engages early
+        d = s.round()
+        self.assertEqual((d["by"], s.lock()), (P + "drop_sheep", "C"))
+
+    def test_a_dead_mob_is_never_attacked(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank", hp=0), mob("C", (3, 1, 0), "Owenlight")])
+        d = s.round()
+        self.assertEqual((s.lock(), act(d)["target"]), ("C", "C"), "hp 0: not a lock")
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenlight")])
+        s.game.fail["attack"] = "ERR target is already dead"
+        self.assertEqual(act(s.round())["target"], "A")
+        s.game.fail.clear()
+        d = s.round()                                                   # the server said dead: the lock moves on
+        self.assertEqual((s.lock(), act(d).get("target"), s.ended()[-1]), ("C", "C", "dead"))
+
+
+class Rounds(unittest.TestCase):
+    def test_one_action_a_round(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owenheal"), mob("B", (1, 2, 0), "Owenheal"), mob("C", (25, 0, 0), "Owenfrost")])
+        for i in range(12):                                             # the game answers OK: one call a round
+            d = s.round()
+            self.assertTrue(d["action"] is None or isinstance(d["action"], dict))
+            self.assertLessEqual(len(s.sent), 1, s.sent)
+            if i == 4:
+                s.mobs[0] = mob("A", (2, 0, 0), "Owentank")
+        s.game.fail[("cast", SPELL_ID[TC])] = "Spell not ready yet (cooldown)"
+        s.game.fail[("cast", SPELL_ID[SUNDER])] = "Not enough rage"
+        for _ in range(6):                                              # failures: a cast tries its fallbacks
+            s.round()
+            other = [c for c in s.sent if c[0] != "cast"]
+            self.assertLessEqual(len(other), 1)
+            self.assertFalse(other and len(s.sent) > 1, s.sent)
+
+    def test_nothing_out_of_combat_no_follow(self):
+        s = Sim()
+        s.mobs = [mob("I", (3, 0, 0))]                                  # an idle mob next to it, nobody fights
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["action"], d["by"], s.sent), (None, "Owentank/B_out_of_combat", []))
+
+    def test_fight_over_releases_the_lock(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenfrost")])
+        s.round()
+        s.mobs = [mob("A", (20, 0, 0))]                                 # it stops fighting, nobody in combat
+        s.set("Owentank", combat=False)
+        for _ in range(4):
+            d = s.round()
+        self.assertEqual((s.lock(), s.ended()[-1], d["by"]), (None, "fight_over", "Owentank/B_out_of_combat"))
+
+
+if __name__ == "__main__":
+    unittest.main()

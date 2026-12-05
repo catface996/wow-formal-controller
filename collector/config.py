@@ -1,0 +1,62 @@
+"""collector/config.json: the five members, the poll period and the mob range.
+
+poll_s / status_s / range_yd are re-read every round (a change applies without a restart); members, mcp_config
+and exclusive_with are read once at start."""
+import json
+from pathlib import Path
+
+CONFIG = Path(__file__).with_name("config.json")
+TUNABLES = {  # name: (default, lowest, highest), whole numbers
+    "poll_s": (1, 1, 60),        # seconds between two rounds
+    "status_s": (2, 1, 600),     # seconds between two status reads of one member (<= poll_s: every round)
+    "range_yd": (100, 1, 500),   # mobs farther than this from every member are left out
+}
+
+
+def whole(x, lo, hi):
+    """x as a whole number within [lo, hi], or None when it is not a number."""
+    if isinstance(x, bool):
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return int(min(max(round(v), lo), hi))
+
+
+def tunables(raw, current=None):
+    """-> {poll_s, status_s, range_yd} from a parsed config; a missing or bad value keeps the current one."""
+    out = {}
+    for k, (default, lo, hi) in TUNABLES.items():
+        keep = (current or {}).get(k, default)
+        v = whole(raw.get(k), lo, hi) if k in raw else None
+        out[k] = keep if v is None else v
+    return out
+
+
+def members_of(raw):
+    """-> {name: {"server", "id"}} in config order. Raises ValueError on a bad list."""
+    ms = raw.get("members")
+    if not isinstance(ms, dict) or not ms:
+        raise ValueError("config: 'members' must map each character name to {server, id}")
+    out = {}
+    for name, m in ms.items():
+        if not isinstance(m, dict) or not m.get("server") or m.get("id") in (None, ""):
+            raise ValueError(f"config: member {name!r} needs 'server' and 'id'")
+        out[str(name)] = {"server": str(m["server"]), "id": str(m["id"])}
+    if len({m["id"] for m in out.values()}) != len(out):
+        raise ValueError("config: two members share one id")
+    return out
+
+
+def load(path=CONFIG):
+    """The whole config at start. Raises OSError / ValueError when it is missing or invalid."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("config: a JSON object is expected")
+    ex = raw.get("exclusive_with") or []
+    return {**tunables(raw), "members": members_of(raw),
+            "mcp_config": str(raw.get("mcp_config") or "~/.kiro/settings/mcp.json"),
+            "exclusive_with": [str(p) for p in ex] if isinstance(ex, list) else []}

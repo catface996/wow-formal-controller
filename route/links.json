@@ -1,0 +1,4 @@
+{
+  "note": "Extra links the client data does not have: portals, elevators, the tram. Each: name, type (portal / elevator / tram / teleport), a and b {map, x, y, z, name?, tol?}, seconds (wait + ride), both_ways (default true), faction (alliance / horde / both), how (tool hint). Add only points someone really stood on.",
+  "links": []
+}

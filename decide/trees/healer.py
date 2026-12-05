@@ -1,0 +1,613 @@
+"""Owenheal (healer) decision tree: v2 of 决策树/Owenheal-治疗-决策树.md, part one. One action a round.
+
+  [A] no position                                  -> nothing
+  [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
+                     else follow the main
+  [C] in combat
+      C0 casting (a cast bar is running)           -> nothing (moving would break it)
+      C2 someone in danger                          -> emergency heal (main -> self -> others); while the server
+                                                       follow is still on, a cast-bar heal becomes stop_follow first;
+                                                       while walking (not to the safe spot): an instant, else stop
+                                                       here, the bar next round
+      C3 attacked (crowd-controlled mobs left out) or targeted by a mob's cast -> safe spot from the trail
+         (then: leave the server follow if it is still on: a move above ends it anyway, a cast bar needs it off)
+      (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none; C3 handles danger)
+      C4 someone below the Renew line               -> regular heal (no walk for anyone while someone is in danger,
+                                                       Owenheal is attacked or it settled on a safe spot < 6 s ago)
+      C5 Shadow Word: Pain on a mob hitting the main
+      C6 otherwise                                  -> nothing
+
+One action a round (user rule): where v2 says "同轮附带" (an instant in the same round as a move), the move is sent
+again only every 3 s, and the rounds in between, while the character walks, cast that instant.
+
+Data (2026-12-04, the merge): the collector says who sees whom (a safe spot without line of sight to the main is
+dropped), the hostile ground areas Owenheal stands in (they count as being hit by a spell, like a mob casting at it),
+each member's own target (Shadow Word: Pain takes the main's target first); the marks of the other guards
+(decide/marks.py: no DoT on a sheep or a gouged mob; Owenheal marks its DoTs so the mage does not sheep them).
+Heal amounts and cast times per rank come from decide/skills/Owenheal.json (built-in values when it lacks them).
+
+Fixes of 2026-12-04 (reviews/review-trees-20261204.md, issue numbers there):
+  3  walking (by position too, shared.walk_state) no longer keeps the big heal from a person in danger: a walk that
+     is not the safe spot's is ended first (shared.stop_here); nobody is walked to while someone is in danger
+  4  no cast inside the global cooldown (shared.no_cast_in_gcd), instants included
+  5  every walk destination (to a person out of range, beside a person out of sight) comes from shared.clear_spot;
+     none qualifies -> no walk (an instant from here, or the next person)
+  8  mobs under crowd control (sheep, gouge, stun marks) do not count as attackers (C3, Fade), and a safe spot keeps
+     the idle-mob distance from them
+  9  attacked, or settled on a safe spot less than SAFE_SETTLE_S ago: C4 walks to nobody (Renew on who is 36-40 yd
+     off); a walk-in spot also keeps the safe spot's rules (<= 30 yd from the anchor, the mob distances, the path)
+  17 drinking out of combat: heal only below OOC_DRINK_HEAL_HP
+  18 cast times by the entry's own rank (a downranked Lesser Heal is shorter)"""
+from decide.tree import HOLD, Group, Rule
+from . import shared as S
+from . import realspots as RS
+from . import spotlog
+from .shared import (dist, rank_no, same_map, mana, go, top, b_follow, los_fails,
+                     stop_follow as c_stop_follow)
+
+# ---------- numbers (md part one, section 2) ----------
+DANGER_HP, DANGER_AHEAD_S = 20, 3
+HEAL_LINE = {"main": 75, "self": 70, "mate": 65}
+RENEW_LINE = {"main": 90, "self": 85, "mate": 80}
+RENEW_EVERY_S = 15.0
+SHIELD_EVERY_S = 15.0        # Weakened Soul
+CAST_RANGE_YD, APPROACH_OVER_YD, APPROACH_TO_YD, APPROACH_MOB_GAP_YD = 40.0, 36.0, 28.0, 12.0
+LOS_FAILS, LOS_WINDOW_S, LOS_STAND_YD = 2, 8.0, 3.0
+LOS_SEER_YD = 36.0           # out of sight: walk where a member who sees him stands, at most this far from him
+SAFE_ANCHOR_YD, SAFE_FIGHT_MOB_YD, SAFE_IDLE_MOB_YD = 30.0, 12.0, 15.0
+SAFE_VOID_YD, AOE_MARGIN_YD = 4.0, 2.0   # a spot without sight to the main voids its neighbours too
+SAFE_REPICK_S = 6.0
+SAFE_SETTLE_S = 6.0          # after reaching a safe spot: C4 walks to nobody this long (issue 9)
+ARRIVE_YD, MOVE_RESEND_S, WALK_MAX_S = S.ARRIVE_YD, S.MOVE_RESEND_S, S.WALK_MAX_S
+FADE_MAIN_YD = 10.0
+LOW_MANA, OOM = 35, 15
+RESERVE_SPELL = "Lesser Heal"
+DOWNRANK_COVER = 0.85
+OOC_HEAL_HP, OOC_DRINK_HEAL_HP = 70, 40
+SWP_MANA, SWP_MOB_HP, SWP_ON_MAIN_S, SWP_EVERY_S, SWP_NEAR_MAIN_YD = 50, 25, 3.0, 18.0, 10.0
+FIGHT_RANGE_YD = S.FIGHT_RANGE_YD
+
+# average heal per rank (classic 1.12; the spellbook has ranks and costs but no amounts) and cast times
+HEAL_AMOUNT = {"Lesser Heal": {1: 52, 2: 84, 3: 154}, "Heal": {1: 318, 2: 460, 3: 604, 4: 758}}
+CAST_TIME_S = {"Lesser Heal": {1: 1.5, 2: 2.0, 3: 2.5}, "Heal": 3.0, "Greater Heal": 3.0, "Flash Heal": 1.5}
+PWS, RENEW, DP, FADE, SWP = "Power Word: Shield", "Renew", "Desperate Prayer", "Fade", "Shadow Word: Pain"
+
+
+# ---------- small helpers ----------
+def cast_time(entry, c=None):
+    """Cast seconds of this spellbook entry: decide/skills/Owenheal.json's cast_s at the entry's own rank (issue 18),
+    else built in."""
+    name, rank = (entry or {}).get("name"), rank_no(entry)
+    if c is not None:
+        v = S.rank_table(c, entry, "cast_s")
+        if v is not None:
+            return float(v)
+    t = CAST_TIME_S.get(name)
+    if isinstance(t, dict):
+        return t.get(rank, max(t.values()))
+    return t or 0.0
+
+
+def heal_amounts(c, name):
+    """{rank: average heal} of a heal: the skill file's "heal" table, else the built-in classic values."""
+    tab = c.skill(name).get("heal")
+    if isinstance(tab, dict) and tab:
+        return {int(k): v for k, v in tab.items()}
+    return HEAL_AMOUNT.get(name, {})
+
+
+# ---------- what the rules look at (computed once a pass, in ctx.flags) ----------
+def people(c):
+    """Every living member on Owenheal's map with a position: name, id, role (main / self / mate), hp, loss,
+    predicted hp, distance, max hp."""
+    me = c.my
+    out = []
+    for name, i in c.members.items():
+        if i["state"] != "alive" or not i["pos"] or not same_map(i["map"], me["map"]):
+            continue
+        role = "self" if name == c.name else ("main" if c.main and name == c.main["name"] else "mate")
+        loss = i.get("hp_loss_per_s") or 0.0
+        hp = i["hp_pct"] if i["hp_pct"] is not None else 100
+        mx = ((c.collected.get(name) or {}).get("hp") or {}).get("max")
+        out.append({"name": name, "id": i["id"], "role": role, "hp": hp, "loss": loss,
+                    "ahead": hp - loss * DANGER_AHEAD_S, "pos": i["pos"], "dist": dist(me["pos"], i["pos"]),
+                    "max_hp": mx})
+    return out
+
+
+def attackers(c):
+    """Ids of the mobs attacking Owenheal (its record's attackers, any mob whose target it is), crowd-controlled ones
+    left out: a sheep keeps its last victim as target (issue 8)."""
+    if "attackers" not in c.flags:
+        ids = {str(a.get("id")) for a in c.me.get("attackers") or [] if a.get("id") is not None}
+        ids |= {x["id"] for x in c.mobs if (x.get("target") or {}).get("id") == c.my["id"]}
+        c.flags["attackers"] = ids - S.controlled(c) - set(c.flags.get("dead") or ())
+    return c.flags["attackers"]
+
+
+def hit_by_cast(c):
+    """Hit by an enemy spell: a mob is casting at Owenheal, or it stands in a hostile ground area (its own look)."""
+    mid = c.my["id"]
+    if c.me.get("hostile_aoe"):
+        return True
+    return any((m.get("cast") or {}).get("target") and m["cast"]["target"]["id"] == mid for m in c.mobs)
+
+
+def main_seen(c):
+    """Does Owenheal's own look show the main (line of sight)? None when the record does not say."""
+    if not c.main:
+        return None
+    sb = (c.collected.get(c.main["name"]) or {}).get("seen_by")
+    return None if sb is None else c.name in sb
+
+
+def weakened(c, tid):
+    """Weakened Soul: a shield of ours on him within 15 s, or the debuff on his last status."""
+    if c.now - c.memory.get("shield", {}).get(tid, -1e9) < SHIELD_EVERY_S:
+        return True
+    m = next((x for x in c.collected.values() if isinstance(x, dict) and x.get("id") == tid), None)
+    return bool(m) and any(a.get("name") == "Weakened Soul" for a in m.get("auras") or [])
+
+
+def renewed(c, tid):
+    return c.now - c.memory.get("renew", {}).get(tid, -1e9) < RENEW_EVERY_S
+
+
+def anchor(c):
+    """The safe spot's anchor: the main, else the nearest living teammate; None."""
+    if c.main and c.main.get("pos"):
+        return c.main["pos"]
+    mates = [p for p in people(c) if p["role"] != "self"]
+    return min(mates, key=lambda p: p["dist"])["pos"] if mates else None
+
+
+def anchor_name(c):
+    """Who the safe spot's anchor is (the positioning log): the main, else the nearest living teammate; None."""
+    if c.main and c.main.get("pos"):
+        return c.main["name"]
+    mates = [p for p in people(c) if p["role"] != "self"]
+    return min(mates, key=lambda p: p["dist"])["name"] if mates else None
+
+
+def safe_walk(c):
+    """Walking to the C3 safe spot (that walk is not stopped for a cast bar)."""
+    s, mv = c.memory.get("safe"), c.memory.get("move")
+    return bool(c.flags.get("walking") and s and not s["arrived"] and mv and dist(mv["to"], s["to"]) <= S.MOVE_SAME_YD)
+
+
+def settling(c):
+    """It reached a safe spot less than SAFE_SETTLE_S ago (issue 9)."""
+    s = c.memory.get("safe")
+    return bool(s and s["arrived"] and c.now - s.get("arrived_t", -1e9) < SAFE_SETTLE_S)
+
+
+# ---------- actions ----------
+def cast(spell, target=None, fallback=(), why=None):
+    """One cast action. spell: an entry from the spellbook; target: a unit id, None = self."""
+    a = {"do": "cast", "spell": spell["id"]}
+    if target is not None:
+        a["target"] = target
+    fb = [{"spell": s["id"], **({"target": target} if target is not None else {})} for s in fallback]
+    if fb:
+        a["fallback"] = fb
+    if why:
+        a["why"] = why
+    return a
+
+
+def downrank(c, name, p):
+    """The cheapest rank whose heal covers 85 % of what p is missing; the top rank when nothing covers it or the
+    max hp is unknown. None when the spell is not ready."""
+    if not c.ready(name):
+        return None
+    ranks = c.ranks(name)
+    amounts = heal_amounts(c, name)
+    if p.get("max_hp") and ranks:
+        deficit = p["max_hp"] * (100 - p["hp"]) / 100.0
+        for s in ranks:
+            if amounts.get(rank_no(s), 0) >= deficit * DOWNRANK_COVER:
+                return s
+    return c.spell(name)
+
+
+def target_of(c, p):
+    return None if p["role"] == "self" else p["id"]
+
+
+def approach_spot(c, p, anchored=False):
+    """Where to walk to heal p: a REAL point (realspots: its own trail, the others' trails, where they stand; user
+    2026-12-04 "优先用真实的点位，不要自己算") at most APPROACH_TO_YD from him, clear of mobs (>= 12 yd from fighting
+    mobs, >= 15 yd from idle / controlled ones, the straight walk >= 10 yd from those, issue 5); anchored (C4, issue
+    9): also within SAFE_ANCHOR_YD of the anchor, like a safe spot. The shortest walk wins. None: no walk.
+    flags["walk_cands"]: the candidate counts for the positioning log."""
+    a = anchor(c) if anchored else None
+    spots, here = S.mob_spots(c), c.my["pos"]
+
+    def test(pt):
+        pos = pt["pos"]
+        if dist(pos, p["pos"]) > APPROACH_TO_YD:
+            return "far_from_target"
+        if a is not None and dist(pos, a) > SAFE_ANCHOR_YD:
+            return "anchor_far"
+        if dist(pos, here) <= ARRIVE_YD:
+            return "here"
+        if RS.other_level(pos, here, p["pos"]):
+            return "other_level"
+        return S.spot_ok(c, pos, spots=spots, fight_yd=APPROACH_MOB_GAP_YD, idle_yd=SAFE_IDLE_MOB_YD)
+
+    best, c.flags["walk_cands"] = RS.choose(c, RS.gather(c, RS.ANY), test)
+    return best["pos"] if best else None
+
+
+def los_spot(c, p):
+    """Out of his sight, real points only (realspots), at most LOS_SEER_YD from him, at least SAFE_VOID_YD from here
+    (here it is blocked), clear of mobs, not on another floor. In this order: where a member whose look shows him
+    stands now; the points of his own trail, newest first (he walked from there to where he is, so it most likely
+    sees him; review-real-points item 1: a tank in melee is never clear of mobs himself); any other real point near
+    him (the others' trails, its own). Then the shortest walk. None: no walk. flags["walk_cands"]: the counts."""
+    seers = set((c.collected.get(p["name"]) or {}).get("seen_by") or [])
+    seers.discard(c.name)
+    spots, here = S.mob_spots(c), c.my["pos"]
+
+    def test(pt):
+        pos = pt["pos"]
+        if dist(pos, p["pos"]) > LOS_SEER_YD:
+            return "far_from_target"
+        if dist(pos, here) < SAFE_VOID_YD:
+            return "here"
+        if RS.other_level(pos, here, p["pos"]):
+            return "other_level"
+        return S.spot_ok(c, pos, spots=spots, fight_yd=APPROACH_MOB_GAP_YD, idle_yd=SAFE_IDLE_MOB_YD)
+
+    def rank(pt):
+        if pt["source"] == "member":
+            return 0 if pt["member"] in seers else 2
+        if pt["source"] == "trail" and pt["member"] == p["name"]:
+            return 1 + pt["n"] / 1000.0  # his own trail, newest first
+        return 2
+
+    best, c.flags["walk_cands"] = RS.choose(c, RS.gather(c, RS.ANY), test, rank)
+    return best["pos"] if best else None
+
+
+# ---------- prepare: bookkeeping before the rules, every pass ----------
+def prepare(c):
+    m, now = c.memory, c.now
+    last = c.last
+    if last and last.get("t") != m.get("last_t"):
+        m["last_t"] = last.get("t")
+        learn(c, last)
+    S.drop_dead(c)
+    # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)
+    _fight, started, ended = S.fight_clock(c)
+    if started or ended:
+        m.pop("safe", None)
+        m.pop("safe_void", None)
+    S.walk_state(c)  # walking: a move sent lately and not arrived (and the character really advances)
+    s = m.get("safe")
+    if s and not s["arrived"] and (dist(c.my["pos"], s["to"]) <= ARRIVE_YD or now - s["picked"] > WALK_MAX_S
+                                   or S.stuck_on(c, s["to"])):
+        s["arrived"], s["arrived_t"] = True, now  # 12 s and not there, or stuck: counts as there
+    # mobs on the main: since when (Shadow Word: Pain waits SWP_ON_MAIN_S)
+    main = c.main["name"] if c.main else None
+    on_main = m.setdefault("on_main", {})
+    hitting = {x["id"] for x in c.mobs if main and x.get("attacking") == main}
+    for k in list(on_main):
+        if k not in hitting:
+            del on_main[k]
+    for k in hitting:
+        on_main.setdefault(k, now)
+    for tid in list(m.get("los", {})):
+        m["los"][tid] = [t for t in m["los"][tid] if now - t <= LOS_WINDOW_S]
+    spotlog.track(c, ended=ended)  # the positioning log, last: arrived / check / away / end (never raises)
+
+
+def learn(c, last):
+    """Update the memory from the previous action and what the server answered (shared.learn_common: moves, follow,
+    cast bars, the global cooldown, sight failures; a dry run counts as accepted), plus the healer's own timers:
+    Renew, the shield, its Shadow Word: Pain (also published as a dot mark, so the mage does not sheep that mob)."""
+    do, ok, entry, tid, t, _r = S.learn_common(c, last, lambda e: cast_time(e, c))
+    if do != "cast" or not ok:
+        return
+    m, name = c.memory, entry.get("name")
+    if name == RENEW:
+        m.setdefault("renew", {})[tid] = t
+    elif name == PWS:
+        m.setdefault("shield", {})[tid] = t
+    elif name == SWP:
+        m.setdefault("swp", {})[tid] = t
+        m.setdefault("marks", {}).setdefault("dot", {})[tid] = t + SWP_EVERY_S
+
+
+# ---------- [B] out of combat ----------
+def b_heal(c):
+    line = OOC_DRINK_HEAL_HP if S.drinking(c) else OOC_HEAL_HP  # issue 17: a cast ends the drink
+    low = [p for p in people(c) if p["hp"] < line and p["dist"] <= CAST_RANGE_YD]
+    if not low:
+        return None
+    p = min(low, key=lambda x: (x["hp"], x["name"]))
+    lh = downrank(c, "Lesser Heal", p) if not c.flags.get("walking") else None  # no cast bar while walking
+    rn = top(c, RENEW) if not renewed(c, p["id"]) else None
+    spells = [s for s in (lh, rn) if s]
+    if not spells:
+        return None
+    return cast(spells[0], target_of(c, p), spells[1:], why=f"out of combat {p['name']} {p['hp']}%")
+
+
+# ---------- [C] in combat ----------
+def dangers(c):
+    if "dangers" not in c.flags:
+        d = [p for p in people(c) if p["hp"] < DANGER_HP or p["ahead"] < DANGER_HP]
+        order = {"main": 0, "self": 1, "mate": 2}
+        c.flags["dangers"] = sorted(d, key=lambda p: (order[p["role"]], p["ahead"], p["name"]))
+    return c.flags["dangers"]
+
+
+def c2_danger(c):
+    """Emergency heal on ONE person: the main in danger, else Owenheal, else the teammate whose hp in 3 s is lowest.
+    One cast action whose fallbacks follow the md's order, so a spell that fails hands over in the same round:
+    self: Desperate Prayer -> Power Word: Shield (no Weakened Soul) -> Heal -> Lesser Heal -> Renew (top ranks);
+    others: Power Word: Shield (no Weakened Soul) -> Heal -> Lesser Heal -> Renew.
+    Walking to the safe spot: instants only. Walking for anything else (issue 3): an instant when one is ready, else
+    stop here (one action) so the next round casts the bar."""
+    ds = dangers(c)
+    if not ds:
+        return None
+    p = ds[0]
+    why = f"danger {p['name']} {p['hp']}% (3 s: {p['ahead']:.0f}%)"
+    tgt = target_of(c, p)
+    shield = top(c, PWS) if not weakened(c, p["id"]) else None
+    renew = top(c, RENEW) if not renewed(c, p["id"]) else None
+    bars = [s for s in (top(c, "Heal"), top(c, "Lesser Heal")) if s]
+    if p["role"] != "self":
+        if los_fails(c, p["id"]) >= LOS_FAILS and p["dist"] > LOS_STAND_YD + 2:
+            spot = los_spot(c, p)
+            if spot:
+                spotlog.pick(c, "C2_danger/los", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
+                             why=f"{why}: no line of sight", cands=c.flags["walk_cands"])
+                return go(c, spot, f"{why}: no line of sight") or HOLD
+            spotlog.none(c, "C2_danger/los", c.flags.get("walk_cands"), "the rules below", why=f"{why}: no line of sight",
+                         anchor=p["name"])
+            return None  # no clear spot to see him from: no casts into the wall, the rules below go on (fix review 2)
+        if p["dist"] > APPROACH_OVER_YD:
+            spot = approach_spot(c, p)
+            if spot:
+                spotlog.pick(c, "C2_danger/approach", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
+                             why=f"{why}: out of range", cands=c.flags["walk_cands"])
+            else:
+                spotlog.none(c, "C2_danger/approach", c.flags.get("walk_cands"), "no walk", why=f"{why}: out of range",
+                             anchor=p["name"])
+            act = go(c, spot, f"{why}: out of range") if spot else None
+            if act:
+                return act
+            if p["dist"] <= CAST_RANGE_YD:
+                inst = [s for s in (shield, renew) if s]  # 36-40 yd: the shield, else Renew (fix review 2)
+                if inst:
+                    return cast(inst[0], p["id"], inst[1:],
+                                why=why + (" (walking in)" if spot else " (no clear spot to walk to)"))
+            # walking in: keep walking (the round is the walk's); no clear spot: the rules below go on (fix review 2:
+            # a HOLD here left the tank 5 yd away unhealed and the healer standing in melee for rounds)
+            return HOLD if spot else None
+    instants = [s for s in ([top(c, DP)] if p["role"] == "self" else []) + [shield] if s]
+    walking = bool(c.flags.get("walking"))
+    if walking and not safe_walk(c):
+        if instants and not S.gcd(c):
+            return cast(instants[0], tgt, instants[1:] + ([renew] if renew else []), why=why + " (walking)")
+        if bars:
+            return S.stop_here(c, f"{why}: stop walking for {bars[0]['name']}")
+        return cast(renew, tgt, why=why + " (walking)") if renew else None
+    spells = instants + ([] if walking else bars) + ([renew] if renew else [])
+    # nothing castable (all cooling): the rules below go on, so a hit healer still walks to its safe spot (fix review 2)
+    return cast(spells[0], tgt, spells[1:], why=why) if spells else None
+
+
+def safe_candidates(c):
+    """The safe spot: a WALKED point, its own trail or a teammate's (realspots.RETREAT; user 2026-12-04 "后退只能用
+    走过的，队友的也算"), at most 30 yd from the anchor, 12 yd from every mob fighting the party and 15 yd from every
+    hostile mob that has not started or is crowd-controlled (issue 8), reached by a straight walk 10 yd clear of those
+    (issue 5), out of hostile ground areas, not voided, not where it stands, not on another floor; the shortest walk.
+    -> [that point] or []. flags["safe_cands"]: the candidate counts (picked: whose trail, which point)."""
+    spots = S.mob_spots(c)
+    anc = anchor(c)
+    void = c.memory.get("safe_void") or []
+    aoe = [(a["center"], float(a.get("radius") or 0)) for a in c.me.get("hostile_aoe") or [] if a.get("center")]
+    here = c.my["pos"]
+
+    def test(pt):
+        pos = pt["pos"]
+        if anc is not None and dist(pos, anc) > SAFE_ANCHOR_YD:
+            return "anchor_far"
+        if any(dist(pos, v) < SAFE_VOID_YD for v in void):
+            return "void"
+        if any(dist(pos, ctr) <= r + AOE_MARGIN_YD for ctr, r in aoe):
+            return "ground_aoe"
+        if RS.other_level(pos, here, anc):
+            return "other_level"
+        bad = S.spot_ok(c, pos, spots=spots, fight_yd=SAFE_FIGHT_MOB_YD, idle_yd=SAFE_IDLE_MOB_YD)
+        if bad:
+            return bad
+        return "here" if dist(pos, here) <= ARRIVE_YD else None  # hit where it stands: that spot is not safe
+
+    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test)
+    if best and best["source"] == "own":
+        cands["trail_n"] = best["n"]
+    c.flags["safe_cands"] = cands
+    return [best["pos"]] if best else []
+
+
+def safe_why(c, attacked, repick=False):
+    if repick:
+        return "still attacked 6 s after the last pick"
+    if attacked:
+        return "attacked"
+    return "a mob casts at it" if not c.me.get("hostile_aoe") else "in a hostile ground area"
+
+
+def c3_safe(c):
+    attacked = bool(attackers(c))
+    if not (attacked or hit_by_cast(c)) or c.flags.get("mode"):
+        return None
+    m, s = c.memory, c.memory.get("safe")
+    if s and not s["arrived"]:
+        spotlog.resume(c, "C3_safe_spot", s["to"], anchor_name(c))
+        act = go(c, s["to"], "safe spot")
+        if act:
+            return act
+        c.flags["mode"] = "safe"  # on the way: only Renew on C4's first this round
+        return None
+    repick = False
+    if s and s["arrived"]:
+        if main_seen(c) is False:
+            m.setdefault("safe_void", []).append(s["to"])  # no line of sight to the main from there: the next spot
+            spotlog.void(c, "C3_safe_spot", s["to"], "no line of sight to the main from there")
+        elif not (attacked and c.now - s["picked"] >= SAFE_REPICK_S):
+            return None  # there: heal standing (C4)
+        else:
+            repick = True
+    spots = safe_candidates(c)
+    main = c.main
+    why = safe_why(c, attacked, repick)
+    if spots:
+        m["safe"] = {"to": spots[0], "picked": c.now, "arrived": False}
+        spotlog.pick(c, "C3_safe_spot", spots[0], RS.source(c.flags["safe_cands"]), anchor=anchor_name(c), why=why,
+                     cands=c.flags["safe_cands"])
+        return go(c, spots[0], "safe spot") or None
+    fade = attacked and main and dist(c.my["pos"], main.get("pos")) <= FADE_MAIN_YD and top(c, FADE)
+    spotlog.none(c, "C3_safe_spot", c.flags.get("safe_cands"), "Fade" if fade else "heal where it stands", why=why,
+                 anchor=anchor_name(c))
+    if fade:
+        return cast(top(c, FADE), None, why="attacked, no safe spot, main near")
+    return None
+
+
+def c4_order(c):
+    """Below the Heal line first, then below the Renew line; in each: main -> self -> others (lowest hp, then the
+    fastest loss)."""
+    role = {"main": 0, "self": 1, "mate": 2}
+    out = []
+    for p in people(c):
+        if p["hp"] >= RENEW_LINE[p["role"]]:
+            continue
+        tier = 0 if p["hp"] < HEAL_LINE[p["role"]] else 1
+        out.append((tier, role[p["role"]], p["hp"], -p["loss"], p["name"], p))
+    return [x[-1] for x in sorted(out, key=lambda x: x[:5])]
+
+
+def c4_heal(c):
+    pct, cur = mana(c)
+    if pct is not None and pct < OOM:
+        return None  # mana only for emergencies
+    order = c4_order(c)
+    mode = c.flags.get("mode")
+    instant = bool(mode or c.flags.get("walking"))
+    if mode == "safe":
+        order = order[:1]  # walking to the safe spot: Renew on the first only
+    # issue 3 / 9: no walking to anybody while someone is in danger, Owenheal is attacked or it just settled
+    stay = bool(dangers(c)) or bool(attackers(c)) or settling(c)
+    for p in order:
+        tid, why = target_of(c, p), f"{p['name']} {p['hp']}%"
+        renew = top(c, RENEW) if not renewed(c, p["id"]) else None
+        if p["role"] != "self" and not mode:  # mode: C3 owns the walking this round
+            if los_fails(c, p["id"]) >= LOS_FAILS and p["dist"] > LOS_STAND_YD + 2:
+                spot = None if stay else los_spot(c, p)
+                if spot:
+                    spotlog.pick(c, "C4_heal/los", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
+                                 why=f"{why}: no line of sight", cands=c.flags["walk_cands"])
+                    return go(c, spot, f"{why}: no line of sight") or HOLD
+                if not stay:
+                    spotlog.none(c, "C4_heal/los", c.flags.get("walk_cands"), "the next one",
+                                 why=f"{why}: no line of sight", anchor=p["name"])
+                continue  # blocked from here and no walk to him: the next one
+            if p["dist"] > APPROACH_OVER_YD:
+                spot = None if stay else approach_spot(c, p, anchored=True)
+                if spot:
+                    spotlog.pick(c, "C4_heal/approach", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
+                                 why=f"{why}: out of range", cands=c.flags["walk_cands"])
+                elif not stay:
+                    spotlog.none(c, "C4_heal/approach", c.flags.get("walk_cands"), "no walk",
+                                 why=f"{why}: out of range", anchor=p["name"])
+                act = go(c, spot, f"{why}: out of range") if spot else None
+                if act:
+                    return act
+                if renew and p["dist"] <= CAST_RANGE_YD:
+                    return cast(renew, tid, why=why + (" (walking in)" if spot else " (no walk)"))
+                if spot and c.flags.get("walking"):
+                    return HOLD  # walking in to him
+                continue
+        if instant:  # walking: no cast bar, only Renew
+            if renew and p["dist"] <= CAST_RANGE_YD:
+                return cast(renew, tid, why=why + " (walking)")
+            continue
+        if p["hp"] < HEAL_LINE[p["role"]]:
+            names = ("Lesser Heal", "Heal") if pct is not None and pct < LOW_MANA else ("Heal", "Lesser Heal")
+            reserve = (c.spell(RESERVE_SPELL) or {}).get("cost") or 0
+            spells = [s for s in (downrank(c, n, p) for n in names) if s]
+            if cur is not None:
+                spells = [s for s in spells if cur - (s.get("cost") or 0) >= reserve]
+            if renew:
+                spells.append(renew)
+            if spells:
+                return cast(spells[0], tid, spells[1:], why=why)
+            continue
+        if renew:
+            return cast(renew, tid, why=why)
+    return None
+
+
+def c5_swp(c):
+    if c.flags.get("mode") or not c.main or not c.main.get("pos"):
+        return None
+    pct, _ = mana(c)
+    s = top(c, SWP)
+    if s is None or pct is None or pct < SWP_MANA:
+        return None
+    rng = s.get("range") or 30
+    since, done = c.memory.get("on_main", {}), c.memory.get("swp", {})
+    asleep = c.marked("sheep", "gouge")  # damage would wake them
+    main_target = ((c.collected.get(c.main["name"]) or {}).get("target") or {}).get("id")
+    cands = []
+    for x in c.mobs:
+        if x.get("attacking") != c.main["name"] or not x.get("pos") or x["id"] in asleep:
+            continue
+        if c.now - since.get(x["id"], c.now) < SWP_ON_MAIN_S or (x.get("hp_pct") or 0) < SWP_MOB_HP:
+            continue
+        if c.now - done.get(x["id"], -1e9) < SWP_EVERY_S or dist(c.my["pos"], x["pos"]) > rng:
+            continue
+        d_main = dist(x["pos"], c.main["pos"])
+        if x["id"] == main_target:
+            cands.append((0, 0.0, x["id"], x))          # the main's own target first
+        elif d_main <= SWP_NEAR_MAIN_YD:
+            cands.append((1, d_main, x["id"], x))       # else another mob on the main, nearest to it
+    if not cands:
+        return None
+    x = min(cands)[3]
+    return cast(s, x["id"], why=f"{x['name']} on {c.main['name']}")
+
+
+def fight(c):
+    return c.flags.get("fight")
+
+
+def bar_s(c, e):
+    return cast_time(e, c)
+
+
+TREE = Group(
+    "Owenheal",
+    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    Group("B_out_of_combat",
+          Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          Rule("heal_below_70", lambda c: True, S.no_cast_in_gcd(b_heal)),
+          Rule("follow_main", lambda c: True, b_follow),
+          when=lambda c: not fight(c)),
+    Group("C_fight",
+          Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          Rule("C2_danger", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),
+          Rule("C3_safe_spot", lambda c: True, S.no_cast_in_gcd(c3_safe, hold=False)),
+          Rule("stop_follow", lambda c: True, c_stop_follow),  # a move above ends a follow anyway; casts need it off
+          Rule("C4_heal", lambda c: True, S.no_cast_in_gcd(c4_heal)),
+          Rule("C5_shadow_word_pain", lambda c: True, S.no_cast_in_gcd(c5_swp)),
+          Rule("C6_nothing", lambda c: True, lambda c: HOLD),
+          when=fight),
+    prepare=prepare,
+)

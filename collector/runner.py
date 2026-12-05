@@ -1,0 +1,492 @@
+"""The collector loop: one round every poll_s seconds reads all five members in parallel and writes ONE record,
+data/snapshot.json, that all five read (one poll for the whole party: nobody else polls the game).
+
+A round, per member:
+  - look (living creatures and players, at most 40, nearest first) -> vitals from look.self, the mobs, the party
+    members it sees (their targets, line of sight), the hostile ground areas it stands in;
+  - status (life, attacker_details, map, zone, auras) when it is due: every status_s seconds; at once when its last read
+    failed, when it died or came back, or when it is attacked by a mob nobody can see (that list only comes from
+    status). With the defaults (poll_s 1, status_s 2) every member's status is read every second round.
+Budget with the defaults: 5 look a second + 5 status every 2 s = 7.5 calls a second for the party.
+
+Deadline (infra review 2026-12-04, items 1 and 4): a round waits at most max(DEADLINE_MIN_S, DEADLINE_ROUNDS x poll_s)
+for the replies. A member that has not answered by then is written as a timeout (ok false) and its read goes on in
+the background; it gets no new call until that read has ended. So one stuck server no longer holds the whole party,
+and the record's ts is the moment the round started (every read was sent at or after it): now - ts is an upper bound
+of the age of every member's data, whatever a slow member did. Each member also carries read_ts, when its own look
+reply arrived.
+
+Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, a
+summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
+import json
+import os
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import config, mcp, record, snapshot
+
+LOGS = snapshot.ROOT / "logs"
+# creatures for the mobs, players for the party (their targets, who sees whom): one look, friendly units included
+LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACTIONS), "alive": True, "limit": 40}
+STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport"]
+# flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator
+MIN_GAP_S = 0.3     # after a round slower than the period, still leave the server this much air
+SUMMARY_S = 60.0
+DEADLINE_MIN_S = 2.0    # a round waits at most max(DEADLINE_MIN_S, DEADLINE_ROUNDS x poll_s) for the replies
+DEADLINE_ROUNDS = 1.5
+
+
+def utc(ts=None):
+    ts = time.time() if ts is None else ts
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-4] + "Z"
+
+
+def where(e, n=3):
+    """The last n frames of an exception's traceback, for a round_error log line: ["file.py:12 func", ...]."""
+    return [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in traceback.extract_tb(e.__traceback__)[-n:]]
+
+
+def timeout_text(deadline_s):
+    """The error of a member whose read did not answer in time (the same text while its read goes on, so the state
+    log says it once)."""
+    return f"timeout: no reply within {deadline_s:g} s"
+
+
+class Collector:
+    def __init__(self, config_path=config.CONFIG, snapshot_path=snapshot.SNAPSHOT, log_dir=LOGS,
+                 client_factory=None, clock=time.time, sleep=time.sleep, out=print):
+        self.config_path = Path(config_path)
+        cfg = config.load(self.config_path)
+        self.members = cfg["members"]
+        self.mcp_config = cfg["mcp_config"]
+        self.exclusive_with = cfg["exclusive_with"]
+        self.tun = {k: cfg[k] for k in config.TUNABLES}
+        self._cfg_key = self._file_key()
+        self.snapshot_path = Path(snapshot_path)
+        self.log_dir = Path(log_dir)
+        self.log_path = self.log_dir / "collector.jsonl"
+        self.pid_file = self.log_dir / "collector.pid"
+        self.stop_file = self.log_dir / "collector.stop"
+        self.client_factory = client_factory or (lambda server: mcp.Client(server, self.mcp_config))
+        self.clock, self.sleep, self.out = clock, sleep, out
+        self.clients = {}
+        self.slow = {n: {"tried": 0.0, "failed": False, "ok_t": None, "st": None} for n in self.members}
+        self.hidden = set()   # members attacked by a mob nobody sees: status again next round
+        self.alive = {}       # member -> alive in its last look: a change reads its status (life) next round
+        self.state = {}       # member -> "ok" or the error text, logged when it changes
+        self.seq = 0
+        self.pool = None
+        self.inflight = {}    # member -> (future, round start): a read that missed its round's deadline, still running
+        self.deadline_min_s, self.deadline_rounds = DEADLINE_MIN_S, DEADLINE_ROUNDS
+        self.stats = self._new_stats()
+        self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
+
+    @property
+    def poll_s(self):
+        return self.tun["poll_s"]
+
+    @property
+    def deadline_s(self):
+        """How long one round waits for the members' replies."""
+        return max(self.deadline_min_s, self.deadline_rounds * self.poll_s)
+
+    @property
+    def status_s(self):
+        return self.tun["status_s"]
+
+    @property
+    def range_yd(self):
+        return self.tun["range_yd"]
+
+    # ---- config, log ------------------------------------------------------------------------------------------
+    def _file_key(self):
+        try:
+            st = self.config_path.stat()
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
+    def reload_config(self):
+        """Apply a changed poll_s / status_s / range_yd; a config that cannot be read keeps the current values."""
+        key = self._file_key()
+        if key is None or key == self._cfg_key:
+            return
+        self._cfg_key = key
+        try:
+            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError) as e:
+            self._cfg_key = None  # caught mid-write: read again next time
+            self.log({"config_error": f"{type(e).__name__}: {str(e)[:120]}"})
+            return
+        new = config.tunables(raw, self.tun)
+        if new != self.tun:
+            self.log({"config": new, "was": self.tun})
+            self.tun = new
+
+    def log(self, rec):
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            with self.log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": utc(), **rec}, ensure_ascii=False, default=str) + "\n")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _new_stats():
+        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "look_failed": {}, "status_failed": 0,
+                "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
+
+    # ---- one round ----------------------------------------------------------------------------------------------
+    def status_due(self, now):
+        due = []
+        for n, s in self.slow.items():
+            if (s["ok_t"] is None or s["failed"] or n in self.hidden
+                    or now - s["tried"] >= self.status_s - self.poll_s / 2):  # half a period early still counts
+                due.append(n)
+        return due
+
+    def read_one(self, name, with_status):
+        """-> (name, {"look": reply, "status": reply or None, "read_ts": when the look reply arrived}); a failed call
+        gives {"_error": text}. Runs in a pool thread; a dropped session is ended in the background (discard)."""
+        out = {"look": None, "status": None, "read_ts": None}
+        client = self.clients.get(name)
+        if client is None:
+            try:
+                client = self.clients[name] = self.client_factory(self.members[name]["server"])
+            except Exception as e:  # noqa: BLE001  config missing or server down: tried again next round
+                err = {"_error": f"connect: {type(e).__name__}: {str(e)[:160]}"}
+                return name, {"look": err, "status": err if with_status else None, "read_ts": None}
+        calls = [("look", LOOK_ARGS)] + ([("status", {"fields": STATUS_FIELDS})] if with_status else [])
+        for tool, args in calls:
+            try:
+                out[tool] = client.call(tool, **args)
+                if tool == "look":
+                    out["read_ts"] = self.clock()
+            except mcp.ToolError as e:
+                out[tool] = {"_error": str(e)[:200]}
+            except Exception as e:  # noqa: BLE001  a dropped session: a new one next round
+                out[tool] = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
+                if self.clients.get(name) is client:
+                    self.clients.pop(name, None)
+                mcp.discard(client)
+                if tool == "look" and with_status:
+                    out["status"] = {"_error": "not read: look failed"}
+                break
+        return name, out
+
+    def round(self):
+        """One round: send every member that has no read still running its look (and status when due), wait until
+        the deadline, write the record with what came back. ts = the round's start."""
+        self.reload_config()
+        if self.pool is None:
+            self.pool = ThreadPoolExecutor(max_workers=len(self.members))
+        t0 = self.clock()
+        deadline = self.deadline_s
+        due = self.status_due(t0)
+        late = timeout_text(deadline)
+        res, futs, waiting = {}, {}, {}
+        for n in self.members:
+            busy = self.inflight.get(n)
+            if busy is not None and not busy[0].done():
+                waiting[n] = busy[1]        # its last read is still running: no second call to that server
+                continue
+            self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
+            futs[n] = self.pool.submit(self.read_one, n, n in due)
+        wait(list(futs.values()), timeout=deadline)
+        for n, f in futs.items():
+            if f.done():
+                try:
+                    res[n] = f.result()[1]
+                except Exception as e:  # noqa: BLE001  read_one catches its calls; this is a bug, not the game
+                    err = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
+                    res[n] = {"look": err, "status": err, "read_ts": None}
+            else:
+                self.inflight[n] = (f, t0)
+                waiting[n] = t0
+        for n in waiting:
+            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "read_ts": None}
+        now = self.clock()
+        asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
+        for n in asked:
+            s, st = self.slow[n], res[n]["status"]
+            s["tried"] = t0
+            if isinstance(st, dict) and "_error" not in st:
+                s.update(failed=False, ok_t=t0, st=st)
+            else:
+                s["failed"] = True
+                self.stats["status_failed"] += 1
+        looks = {n: res[n]["look"] for n in self.members}
+        statuses = {n: s["st"] for n, s in self.slow.items()}
+        ages = {n: (t0 - s["ok_t"]) if s["ok_t"] is not None else None for n, s in self.slow.items()}  # ts - age = read
+        read_ts = {n: res[n]["read_ts"] for n in self.members}
+        body = record.build_record(self.members, looks, statuses, ages, self.range_yd, keep_s=2 * self.poll_s + 1.0,
+                                   read_ts=read_ts)
+        for n, m in body["members"].items():
+            if m["alive"] is None:
+                continue
+            if n in self.alive and self.alive[n] != m["alive"]:
+                self.slow[n]["tried"] = 0.0  # died or came back: read its life next round, not status_s later
+                self.log({"member": n, "life": "revived" if m["alive"] else "died"})
+            self.alive[n] = m["alive"]
+        self.hidden = {n for n, m in body["members"].items() if any(not a["seen"] for a in m["attackers"])}
+        self.seq += 1
+        rec = {"schema": record.SCHEMA, "seq": self.seq, "time": utc(t0), "ts": round(t0, 3), "pid": os.getpid(),
+               "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": self.status_s, "range_yd": self.range_yd,
+               "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
+               "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, **body}
+        if not snapshot.write(rec, self.snapshot_path):
+            self.stats["write_failed"] += 1
+        self._count(rec, len(futs), len(asked), len(waiting))
+        return rec
+
+    def _count(self, rec, looks, statuses, waiting):
+        st = self.stats
+        st["rounds"] += 1
+        st["look"] += looks
+        st["status"] += statuses
+        st["timeouts"] += waiting
+        st["ms"].append(rec["round_ms"])
+        for n, m in rec["members"].items():
+            now_state = "ok" if m["ok"] else str(m["error"])[:80]
+            if not m["ok"]:
+                st["look_failed"][n] = st["look_failed"].get(n, 0) + 1
+            if self.state.get(n) != now_state:
+                if n in self.state or now_state != "ok":
+                    self.log({"member": n, "state": now_state})
+                self.state[n] = now_state
+
+    def summary(self, force=False):
+        st = self.stats
+        secs = time.time() - st["t0"]
+        if not st["rounds"] or (not force and secs < SUMMARY_S):
+            return
+        ms = st["ms"] or [0]
+        self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
+                              "calls_per_s": round((st["look"] + st["status"]) / max(secs, 1), 2),
+                              "look": st["look"], "status": st["status"], "look_failed": st["look_failed"],
+                              "status_failed": st["status_failed"], "write_failed": st["write_failed"],
+                              "timeouts": st["timeouts"],
+                              "errors": st["errors"], "round_ms_avg": round(sum(ms) / len(ms)), "round_ms_max": max(ms)}})
+        self.stats = self._new_stats()
+
+    # ---- the loop ----------------------------------------------------------------------------------------------
+    def wait_next(self, started):
+        """Sleep until one period after the round started, in short steps (a stop file or a new period applies at
+        once); a round slower than the period still leaves MIN_GAP_S before the next one."""
+        end = max(started + self.poll_s, self.clock() + MIN_GAP_S)
+        while self.clock() < end and not stopping(self):
+            self.sleep(max(0.0, min(end - self.clock(), 0.25)))
+            period = self.poll_s
+            self.reload_config()
+            if self.poll_s != period:
+                end = max(started + self.poll_s, self.clock() + MIN_GAP_S)
+
+    def run(self, rounds=0, quiet=False):
+        """Run until the stop file appears, the parent (--parent-pid) is gone, Ctrl+C, or `rounds` rounds
+        (0 = no limit)."""
+        self.stop_file.unlink(missing_ok=True)
+        self.log({"started": True, **self.tun, "members": list(self.members), "snapshot": str(self.snapshot_path),
+                  "status_fields": STATUS_FIELDS, "deadline_s": self.deadline_s, "pid": os.getpid(),
+                  "parent_pid": self.parent.pid or None})
+        n = 0
+        try:
+            while not stopping(self):
+                started = self.clock()
+                try:
+                    rec = self.round()
+                    if not quiet:
+                        self._print(line(rec))
+                except Exception as e:  # noqa: BLE001  one bad round must not stop the party's eyes
+                    self.stats["errors"] += 1
+                    if self.stats["errors"] in (1, 10) or self.stats["errors"] % 60 == 0:
+                        self.log({"round_error": f"{type(e).__name__}: {str(e)[:200]}", "count": self.stats["errors"],
+                                  "at": where(e)})
+                n += 1
+                self.summary()
+                if rounds and n >= rounds:
+                    break
+                self.wait_next(started)
+        except KeyboardInterrupt:
+            self.log({"interrupted": True})
+        finally:
+            self.summary(force=True)
+            self.close()
+            self.log({"stopped": True, "rounds": n})
+        return 0
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True)
+            self.pool = None
+        for c in list(self.clients.values()):
+            close = getattr(c, "close", None)
+            if close:
+                close()
+        self.clients.clear()
+
+    def _print(self, text):
+        try:
+            self.out(text)
+        except (UnicodeEncodeError, OSError):
+            pass
+
+
+def line(rec):
+    """One console line per round: who is attacked, how many mobs, who failed."""
+    ms = rec["members"]
+    hit = ", ".join(f"{n} x{len(m['attackers'])}" for n, m in ms.items() if m["attacked"])
+    parts = [f"#{rec['seq']} {rec['time'][11:19]}", f"{len(rec['ok'])}/{len(ms)} ok", f"mobs {len(rec['mobs'])}",
+             f"attacked: {hit or '-'}"]
+    if rec["failed"]:
+        parts.append("failed: " + ", ".join(f"{n}({ms[n]['error']})" for n in rec["failed"]))
+    parts.append(f"{rec['round_ms']} ms")
+    return " | ".join(parts)
+
+
+# ---- processes -----------------------------------------------------------------------------------------------------
+def pid_alive(pid):
+    """True if process `pid` is running. Never signals it (on Windows os.kill(pid, 0) would terminate it)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = ctypes.c_uint32()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def running_pid(pid_file):
+    """The pid in a pid file ("<pid> ...") when that process is alive and is not this one, else None. The old
+    teamfight team lock (.lock: "<holder pid> <utc> <mode>") reads the same way."""
+    try:
+        pid = int(Path(pid_file).read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if pid != os.getpid() and pid_alive(pid) else None
+
+
+def others_running(paths):
+    """[(path, pid)] of the pid / lock files in `paths` (collector/config.json exclusive_with: the old teamfight
+    poller, guards and team lock) whose process runs."""
+    out = []
+    for p in paths or []:
+        pid = running_pid(p)
+        if pid:
+            out.append((str(p), pid))
+    return out
+
+
+def _k32():
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.WaitForSingleObject.restype = ctypes.c_uint32
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return ctypes, k32
+
+
+SYNCHRONIZE = 0x00100000
+WAIT_OBJECT_0, WAIT_TIMEOUT = 0x0, 0x102
+
+
+def open_process(pid):
+    """Windows: a handle that can wait on process `pid`, or None (no such process, access denied, not Windows).
+    While the handle is open the system does not give this pid to another process."""
+    if os.name != "nt" or pid <= 0:
+        return None
+    try:
+        _, k32 = _k32()
+        return k32.OpenProcess(SYNCHRONIZE | 0x1000, False, pid) or None  # | PROCESS_QUERY_LIMITED_INFORMATION
+    except (OSError, AttributeError):
+        return None
+
+
+def handle_alive(h):
+    """True while the process behind an open_process() handle runs; None when the wait itself failed."""
+    try:
+        _, k32 = _k32()
+        r = k32.WaitForSingleObject(h, 0)
+    except (OSError, AttributeError):
+        return None
+    if r == WAIT_TIMEOUT:
+        return True
+    if r == WAIT_OBJECT_0:
+        return False
+    return None
+
+
+class ParentWatch:
+    """--parent-pid: heal-guard-app starts every module as its child, and a child must not outlive the app
+    (user rule). check() is True once that process has exited; it asks the system at most every `every_s`
+    seconds. With no parent pid it is never True.
+
+    Windows (infra review item 10): the watch opens a handle to the parent when it is made (the module's start) and
+    keeps it, then asks that handle. An open handle keeps the pid from being reused, so a new process that happens
+    to get the app's pid cannot make a module believe its app is still there. When the handle cannot be opened
+    (access denied) it falls back to asking whether the pid runs."""
+
+    def __init__(self, pid=0, alive=None, every_s=1.0):
+        self.pid = int(pid or 0)
+        self.every_s = every_s
+        self.t = None
+        self.gone = False
+        self.handle = None
+        if alive is None and self.pid:
+            self.handle = open_process(self.pid)   # None: asked by pid (pid_alive) instead
+        self.alive = alive or self._alive
+
+    def _alive(self, pid):
+        if self.handle is not None:
+            a = handle_alive(self.handle)
+            if a is not None:
+                return a
+        return pid_alive(pid)
+
+    def check(self, now=None):
+        if not self.pid or self.gone:
+            return self.gone
+        now = time.monotonic() if now is None else now
+        if self.t is not None and now - self.t < self.every_s:
+            return False
+        self.t = now
+        self.gone = not self.alive(self.pid)
+        return self.gone
+
+
+def stopping(runner):
+    """True when a module loop must end: its stop file is there, or its parent (runner.parent) is gone; the
+    second is logged once as {"exit": "parent_gone"}."""
+    if runner.stop_file.exists():
+        return True
+    was = runner.parent.gone
+    if runner.parent.check():
+        if not was:
+            runner.log({"exit": "parent_gone", "parent_pid": runner.parent.pid})
+        return True
+    return False

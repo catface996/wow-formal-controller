@@ -1,0 +1,123 @@
+id,name,map_id,map,x,y,z,zone,zone_source,zone_candidates,map_x_pct,map_y_pct
+1,Stormwind,0,Eastern Kingdoms,-9115.0,423.0,96.0,Stormwind City,bounds_guess,Elwynn Forest|Stormwind City,71.3,93.3
+2,Redridge Mountains,0,Eastern Kingdoms,-9271.0,-2305.0,71.0,Redridge Mountains,name,Redridge Mountains,33.8,48.1
+3,"Duskwood, Darkshire",0,Eastern Kingdoms,-10774.26,-1189.67,33.15,Duskwood,name,Deadwind Pass|Duskwood,74.9,58.8
+4,"Westfall, Sentinel Hill",0,Eastern Kingdoms,-10546.9,1197.24,31.73,Westfall,name,Westfall,52.0,49.2
+5,Dun Morogh,0,Eastern Kingdoms,-5687.0,-515.0,398.0,Dun Morogh,name,Dun Morogh,47.0,55.1
+6,"Loch Modan, Thelsamar",0,Eastern Kingdoms,-5351.23,-2881.58,340.94,Loch Modan,name,Dun Morogh|Loch Modan,32.2,47.0
+7,"Wetlands, Crossroads",0,Eastern Kingdoms,-3289.12,-2435.99,18.6,Wetlands,name,Wetlands,49.5,41.4
+8,"Badlands, Graveyard NE ",0,Eastern Kingdoms,-6289.91,-3493.11,251.48,Badlands,name,Badlands|Loch Modan,56.8,24.1
+10,"The Barrens, The Crossroads",1,Kalimdor,-592.6,-2523.49,91.79,The Barrens,name,Durotar|Mulgore|The Barrens,50.8,32.6
+31,"Desolace, Ghost Walker Post",1,Kalimdor,-1443.49,1973.37,85.49,Desolace,name,Desolace|Mulgore|The Barrens,50.3,63.2
+32,"Durotar, Razor Hill",1,Kalimdor,233.46,-4793.73,10.19,Durotar,name,Durotar|The Barrens,53.5,44.7
+33,"Durotar, Orgrimmar",1,Kalimdor,1357.1,-4412.01,28.38,Orgrimmar,name,Durotar|Orgrimmar|The Barrens,52.1,98.0
+34,"Mulgore, Red Cloud Mesa",1,Kalimdor,-2944.56,-153.22,65.79,Mulgore,name,Feralas|Mulgore|The Barrens,42.8,78.0
+35,"Darkshore, Auberdine",1,Kalimdor,6739.19,209.99,23.28,Darkshore,name,Darkshore|Felwood,41.7,36.5
+36,"Deadwind Pass, Morgan's Plot",0,Eastern Kingdoms,-11110.38,-1833.24,71.86,Deadwind Pass,name,Blasted Lands|Deadwind Pass|Duskwood,40.0,74.6
+39,"Thousand Needles, The Great Lift",1,Kalimdor,-4656.0,-1765.0,-41.0,Thousand Needles,name,Dustwallow Marsh|The Barrens|Thousand Needles,30.3,23.5
+49,Plains of Snow - Horde Start,37,Azshara Crater,-661.53,-485.31,385.89,,none,,,
+70,"Silithus, Valor's Rest",1,Kalimdor,-6432.26,-278.29,3.79,Silithus,name,Feralas|Silithus|Tanaris|Un'Goro Crater,80.8,20.4
+89,"Mulgore, Bloodhoof Village",1,Kalimdor,-2175.19,-342.03,-5.51,Mulgore,name,Mulgore|The Barrens,46.5,55.5
+90,"Teldrassil, Darnassus",1,Kalimdor,10054.3,2117.12,1329.63,Teldrassil,name,Darnassus|Teldrassil,33.3,52.4
+91,"Teldrassil, Dolanaar",1,Kalimdor,9701.25,945.62,1291.36,Teldrassil,name,Teldrassil,56.3,62.8
+92,"Ashenvale, Astranaar",1,Kalimdor,2633.41,-629.74,107.58,Ashenvale,name,Ashenvale|Stonetalon Mountains,40.4,53.1
+93,"Teldrassil, Aldrassil",1,Kalimdor,10384.81,811.53,1317.54,Teldrassil,name,Teldrassil,59.0,42.6
+94,"Tirisfal Glades, Deathknell",0,Eastern Kingdoms,1882.94,1629.11,94.42,Tirisfal Glades,name,Tirisfal Glades,31.1,64.9
+96,"Tirisfal Glades, Undercity",0,Eastern Kingdoms,1822.61,214.67,60.14,Tirisfal Glades,name,Tirisfal Glades|Undercity|Western Plaguelands,62.4,66.9
+97,"Silverpine Forest, The Sepulcher",0,Eastern Kingdoms,516.19,1589.81,127.54,Silverpine Forest,name,Silverpine Forest,44.3,41.1
+98,"Hillsbrad Foothills, Tarren Mill",0,Eastern Kingdoms,-18.68,-981.17,55.84,Hillsbrad Foothills,name,Alterac Mountains|Hillsbrad Foothills,64.0,19.6
+99,Arathi Highlands,0,Eastern Kingdoms,-1472.29,-2617.96,49.28,Arathi Highlands,name,Arathi Highlands,48.6,55.8
+100,"Dun Morogh, Anvilmar",0,Eastern Kingdoms,-6164.23,336.32,399.79,Dun Morogh,name,Dun Morogh,29.8,69.7
+101,"Dun Morogh, Kharanos",0,Eastern Kingdoms,-5680.04,-518.92,396.27,Dun Morogh,name,Dun Morogh,47.1,54.9
+102,"Dun Morogh, Ironforge",0,Eastern Kingdoms,-5049.45,-809.7,495.13,Dun Morogh,name,Dun Morogh|Ironforge,53.0,35.7
+103,"Badlands, Kargath",0,Eastern Kingdoms,-6805.0,-2287.19,280.75,Badlands,name,Badlands|Dun Morogh|Searing Gorge,8.4,55.2
+104,"Redridge Mountains, Lakeshire",0,Eastern Kingdoms,-9403.25,-2037.69,58.37,Redridge Mountains,name,Redridge Mountains,21.5,57.2
+105,"Elwynn Forest, Northshire",0,Eastern Kingdoms,-8935.33,-188.65,80.42,Elwynn Forest,name,Elwynn Forest,49.7,43.0
+106,"Elwynn Forest, Goldshire",0,Eastern Kingdoms,-9339.46,171.41,61.56,Elwynn Forest,name,Elwynn Forest,39.3,60.5
+107,"Elwynn Forest, Stormwind",0,Eastern Kingdoms,-9151.98,410.94,92.7,Elwynn Forest,name,Elwynn Forest|Stormwind City,32.4,52.4
+108,"Swamp of Sorrows, Stonard",0,Eastern Kingdoms,-10567.81,-3377.2,22.25,Swamp of Sorrows,name,Blasted Lands|Swamp of Sorrows,50.3,61.9
+109,"Stranglethorn Vale, Booty Bay",0,Eastern Kingdoms,-14284.96,288.45,32.33,Stranglethorn Vale,name,Stranglethorn Vale,30.3,73.3
+129,"Teldrassil, Rut'theran Village",1,Kalimdor,8706.0,965.0,13.27,Teldrassil,name,Teldrassil,56.0,92.1
+149,"Hillsbrad Foothills, Southshore",0,Eastern Kingdoms,-732.8,-592.5,22.66,Hillsbrad Foothills,name,Hillsbrad Foothills|Silverpine Forest,51.8,53.1
+169,"Alterac Valley, Snowfall Graveyard (Mid)",30,Alterac Valley,-157.41,31.21,77.05,Alterac Valley,name,Alterac Valley,41.3,44.0
+189,"Dustwallow Marsh, Theramore Isle",1,Kalimdor,-3525.71,-4315.46,7.0,Dustwallow Marsh,name,Dustwallow Marsh|The Barrens,63.6,42.6
+209,"Tanaris, Gadgetzan",1,Kalimdor,-7190.95,-3944.65,9.23,Tanaris,name,Tanaris,54.0,28.6
+229,"The Barrens, Camp Taurajo",1,Kalimdor,-2517.75,-1972.64,91.78,The Barrens,name,Dustwallow Marsh|Mulgore|The Barrens,45.4,61.1
+249,"The Barrens, Ratchet",1,Kalimdor,-1081.4,-3478.68,63.61,The Barrens,name,Durotar|The Barrens,60.2,39.9
+269,Plains of Snow - Alliance Start,37,Azshara Crater,-448.19,-1027.86,430.72,,none,,,
+289,"Tirisfal Glades, Brill",0,Eastern Kingdoms,2348.67,492.03,33.37,Tirisfal Glades,name,Tirisfal Glades,56.2,49.4
+309,"Feralas, Feathermoon Stronghold",1,Kalimdor,-4596.4,3229.43,8.99,Feralas,name,Feralas,31.8,48.1
+310,"Feralas, Camp Mojache",1,Kalimdor,-4439.97,370.15,51.36,Feralas,name,Feralas|The Barrens,73.0,44.7
+329,"Thousand Needles, Shimmering Flats",1,Kalimdor,-5530.28,-3459.28,-45.74,Thousand Needles,name,Dustwallow Marsh|Thousand Needles,68.8,53.3
+349,"The Hinterlands, Aerie Peak",0,Eastern Kingdoms,323.51,-2227.2,137.62,The Hinterlands,name,The Hinterlands,16.9,44.5
+369,"Azshara, Talrendis Point",1,Kalimdor,2681.06,-4009.75,107.85,Azshara,name,Ashenvale|Azshara,14.4,78.7
+370,"Blasted Lands, Dreadmaul Hold",0,Eastern Kingdoms,-10846.57,-2949.49,13.23,Blasted Lands,name,Blasted Lands|Deadwind Pass|Swamp of Sorrows,51.0,12.5
+389,"Stranglethorn Vale, Northern Stranglethorn",0,Eastern Kingdoms,-11542.56,-228.64,27.84,Stranglethorn Vale,name,Stranglethorn Vale|Westfall,38.4,8.8
+409,"Stonetalon Mountains, Webwinder Path",1,Kalimdor,898.26,434.53,65.73,Stonetalon Mountains,name,Ashenvale|Stonetalon Mountains|The Barrens,57.6,62.0
+429,"Tirisfal Glades, Faol's Rest",0,Eastern Kingdoms,2604.52,-543.39,89.0,Tirisfal Glades,name,Tirisfal Glades|Western Plaguelands,79.2,40.9
+449,"Felwood, Morlos'Aran",1,Kalimdor,3806.54,-1600.29,218.83,Felwood,name,Ashenvale|Felwood|Winterspring,56.4,86.8
+450,"Un'Goro Crater, The Marshlands",1,Kalimdor,-7205.56,-2436.67,-218.16,Un'Goro Crater,name,Tanaris|Un'Goro Crater,80.3,50.2
+469,"Darkshore, Twilight Vale",1,Kalimdor,4291.28,96.96,43.08,Darkshore,name,Ashenvale|Darkshore|Felwood,43.4,92.6
+489,"Wetlands, Baradin Bay",0,Eastern Kingdoms,-3347.72,-856.71,1.06,Wetlands,name,Wetlands,11.3,43.5
+509,"Western Plaguelands, Chillwind Camp",0,Eastern Kingdoms,908.32,-1520.29,55.04,Western Plaguelands,name,Alterac Mountains|Western Plaguelands,45.0,85.8
+510,"Eastern Plaguelands, Light's Hope Chapel",0,Eastern Kingdoms,2116.79,-5287.34,81.13,Eastern Plaguelands,name,Eastern Plaguelands,80.1,65.2
+511,"Winterspring, Everlook",1,Kalimdor,6875.76,-4661.54,701.09,Winterspring,name,Winterspring,61.2,35.0
+512,"Ashenvale, Kargathia",1,Kalimdor,2421.72,-2953.62,123.47,Ashenvale,name,Ashenvale,80.7,58.6
+529,Programmer Isle,451,Development Land,16310.33,16268.94,69.44,,none,,,
+549,Programmer Isle,0,Eastern Kingdoms,16223.82,16278.57,20.89,,none,,,
+569,"Western Plaguelands, Bulwark",0,Eastern Kingdoms,1750.34,-669.79,44.57,Western Plaguelands,name,Tirisfal Glades|Western Plaguelands,25.3,56.4
+589,GM Island,1,Kalimdor,16310.33,16268.94,69.44,,none,,,
+609,"Azshara, Southridge Beach",1,Kalimdor,2942.76,-6037.13,5.17,Azshara,name,Azshara,54.4,70.9
+610,"Alterac Valley, Horde Safe",30,Alterac Valley,-818.56,-619.25,54.04,Alterac Valley,name,Alterac Valley,56.6,67.4
+611,"Alterac Valley, Alliance Safe",30,Alterac Valley,873.0,-491.28,96.54,Alterac Valley,name,Alterac Valley,53.6,7.5
+629,TEST for GM Client Only - Do Not Bug,0,Eastern Kingdoms,908.32,-1520.29,55.04,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands,82.3,31.7
+630,"Azshara, Legash Encampment",1,Kalimdor,4788.78,-6845.0,89.79,Azshara,name,Azshara|Winterspring,70.4,16.4
+631,"Dustwallow Marsh, Brackenwall Village",1,Kalimdor,-3127.69,-3046.94,33.83,Dustwallow Marsh,name,Dustwallow Marsh|Mulgore|The Barrens,39.5,31.3
+632,"Burning Steppes, Flame Crest",0,Eastern Kingdoms,-7490.45,-2132.62,142.19,Burning Steppes,name,Badlands|Burning Steppes|Searing Gorge,63.7,23.5
+633,Moonglade,1,Kalimdor,7426.0,-2809.0,464.0,Moonglade,name,Darkshore|Moonglade|Winterspring,61.9,69.2
+634,"Eastern Plaguelands, Darrowshire",0,Eastern Kingdoms,1392.0,-3701.0,77.0,Eastern Plaguelands,name,Eastern Plaguelands|The Hinterlands|Western Plaguelands,39.2,93.3
+635,"Felwood, Irontree Woods",1,Kalimdor,5935.47,-1217.75,383.2,Felwood,name,Darkshore|Felwood|Winterspring,49.7,31.2
+636,"Searing Gorge, Thorium Point",0,Eastern Kingdoms,-6450.61,-1113.51,308.02,Searing Gorge,name,Dun Morogh|Searing Gorge,35.4,23.6
+649,"Durotar, Sen'jin Village",1,Kalimdor,-778.0,-4985.0,19.0,Durotar,name,Durotar|The Barrens,57.2,73.4
+669,"Programmer Isle, Bucklers Cemetery 2",451,Development Land,16614.81,16662.98,21.34,,none,,,
+670,"Programmer Isle, Bucklers Cemetery 1",451,Development Land,16620.74,16622.7,21.34,,none,,,
+671,"Programmer Isle, Bucklers Cemetery 3",451,Development Land,16619.52,16577.46,43.9,,none,,,
+689,"Alterac Valley, Stormpike Graveyard (Hi)",30,Alterac Valley,676.0,-374.0,30.0,Alterac Valley,name,Alterac Valley,50.9,14.5
+690,"Alterac Valley, Frostwolf Graveyard (Lo)",30,Alterac Valley,-1090.48,-253.31,57.67,Alterac Valley,name,Alterac Valley,48.0,77.0
+709,"Durotar, Valley of Trials",1,Kalimdor,-634.63,-4296.03,40.53,Durotar,name,Durotar|The Barrens,44.1,69.3
+729,"Alterac Valley, PvP Alliance Choke Graveyard (A-choke)",30,Alterac Valley,73.42,-496.43,48.73,Alterac Valley,name,Alterac Valley,53.8,35.8
+749,"Alterac Valley, PvP Horde Choke Graveyard (H-choke)",30,Alterac Valley,-531.22,-405.23,49.55,Alterac Valley,name,Alterac Valley,51.6,57.2
+750,"Alterac Valley, Frostwolf Relief Hut (H-base)",30,Alterac Valley,-1496.07,-333.34,101.13,Alterac Valley,name,Alterac Valley,49.9,91.4
+751,"Alterac Valley, Stormpike Aid Station (A-base)",30,Alterac Valley,643.0,44.0,69.74,Alterac Valley,name,Alterac Valley,41.0,15.7
+769,Warsong Gulch - Alliance Enter Loc,489,Warsong Gulch,1519.53,1481.87,352.02,Warsong Gulch,name,Warsong Gulch,48.9,14.1
+770,Warsong Gulch - Horde Enter Loc,489,Warsong Gulch,933.33,1433.72,345.54,Warsong Gulch,name,Warsong Gulch,53.1,90.7
+771,Warsong Gulch - Alliance Rez Loc,489,Warsong Gulch,1415.33,1554.79,343.16,Warsong Gulch,name,Warsong Gulch,42.5,27.7
+772,Warsong Gulch - Horde Rez Loc,489,Warsong Gulch,1029.14,1387.49,340.84,Warsong Gulch,name,Warsong Gulch,57.1,78.2
+789,"The Hinterlands, The Overlook Cliffs",0,Eastern Kingdoms,-291.0,-4374.0,107.0,The Hinterlands,name,Arathi Highlands|The Hinterlands,72.7,68.5
+809,Warsong Gulch - Horde Exit Loc,1,Kalimdor,1035.27,-2104.28,122.94,Durotar,bounds_guess,Ashenvale|Durotar|The Barrens,2.7,21.9
+810,Warsong Gulch - Alliance Exit Loc,1,Kalimdor,1459.17,-1858.67,124.76,Ashenvale,bounds_guess,Ashenvale|The Barrens,61.7,83.6
+829,"Alterac Valley, Alliance Exit",0,Eastern Kingdoms,101.14,-184.93,127.34,Alterac Mountains,bounds_guess,Alterac Mountains|Hillsbrad Foothills|Silverpine Forest,34.6,74.9
+830,"Alterac Valley, Horde Exit",0,Eastern Kingdoms,536.49,-1085.72,106.27,Alterac Mountains,bounds_guess,Alterac Mountains|Western Plaguelands,66.8,51.6
+849,"Feralas, Dire Maul",1,Kalimdor,-4590.41,1632.08,93.97,Feralas,name,Feralas|The Barrens,54.8,48.0
+850,"Durotar, Northern Durotar",1,Kalimdor,1177.78,-4464.24,21.35,Durotar,name,Durotar|The Barrens,47.3,17.9
+851,"Mulgore, Thunder Bluff",1,Kalimdor,-981.92,-74.65,20.13,Thunder Bluff,name,Desolace|Mulgore|The Barrens|Thunder Bluff,56.7,19.0
+852,"Dun Morogh, Gates of Ironforge",0,Eastern Kingdoms,-5165.52,-874.66,507.18,Dun Morogh,name,Dun Morogh,54.4,39.2
+853,"Tirisfal Glades, Ruins of Lordaeron",0,Eastern Kingdoms,1780.11,221.76,59.62,Tirisfal Glades,name,Tirisfal Glades|Undercity|Western Plaguelands,62.2,68.3
+854,"Elwynn Forest, Eastvale Logging Camp",0,Eastern Kingdoms,-9552.46,-1374.05,51.23,Elwynn Forest,name,Elwynn Forest,83.8,69.7
+869,"Western Plaguelands, Caer Darrow",0,Eastern Kingdoms,1236.89,-2411.99,60.68,Western Plaguelands,name,Eastern Plaguelands|The Hinterlands|Western Plaguelands,65.8,74.3
+889,Arathi Basin - Horde Entrance,529,Arathi Basin,684.01,681.22,-12.92,Arathi Basin,name,Arathi Basin,67.0,70.4
+890,Arathi Basin - Alliance Entrance,529,Arathi Basin,1313.9,1310.74,-9.01,Arathi Basin,name,Arathi Basin,31.2,16.6
+891,Arathi Basin - Horde Exit,0,Eastern Kingdoms,-831.88,-3518.52,72.48,Arathi Highlands,bounds_guess,Arathi Highlands|The Hinterlands,73.7,29.1
+892,Arathi Basin - Alliance Exit,0,Eastern Kingdoms,-1215.59,-2531.75,21.67,Arathi Highlands,bounds,Arathi Highlands,46.3,45.1
+893,"Arathi Basin - Graveyard, H-Mid (Farm)",529,Arathi Basin,834.73,784.98,-57.08,Arathi Basin,name,Arathi Basin,61.1,57.5
+894,"Arathi Basin - Graveyard, Mid (Blacksmith)",529,Arathi Basin,1016.59,955.18,-42.83,Arathi Basin,name,Arathi Basin,51.4,42.0
+895,"Arathi Basin - Graveyard, A-Mid (Stables)",529,Arathi Basin,1201.87,1163.13,-56.29,Arathi Basin,name,Arathi Basin,39.6,26.2
+896,"Arathi Basin - Graveyard, ALT-N (Gold Mine)",529,Arathi Basin,1211.52,781.56,-82.71,Arathi Basin,name,Arathi Basin,61.3,25.4
+897,"Arathi Basin - Graveyard, ALT-S (Lumber Mill)",529,Arathi Basin,772.76,1213.11,15.8,Arathi Basin,name,Arathi Basin,36.7,62.8
+898,"Arathi Basin - Graveyard, A-Base (Trollbane Hall)",529,Arathi Basin,1354.7,1270.27,-11.13,Arathi Basin,name,Arathi Basin,33.5,13.1
+899,"Arathi Basin - Graveyard, H-Base (Defiler's Den)",529,Arathi Basin,713.71,638.36,-10.6,Arathi Basin,name,Arathi Basin,69.5,67.9
+909,"Eastern Plaguelands, Blackwood Lake",0,Eastern Kingdoms,2647.55,-4014.39,105.94,Eastern Plaguelands,name,Eastern Plaguelands,47.3,44.6
+910,"Silithus, Cenarion Hold",1,Kalimdor,-6831.32,891.44,33.87,Silithus,name,Feralas|Silithus,47.3,37.6
+911,"Duskwood, Ravenhill",0,Eastern Kingdoms,-10606.8,294.05,31.8,Duskwood,name,Duskwood|Westfall,20.0,49.5
+913,"Silithus, Scarab Wall (AQ Only)",1,Kalimdor,-7991.57,1557.8,4.97,Silithus,name,Silithus,28.1,87.5
+927,"Eastern Plaguelands, Graveyard CG Tower",0,Eastern Kingdoms,1978.47,-3655.89,119.79,Eastern Plaguelands,name,Eastern Plaguelands|Western Plaguelands,38.0,70.6

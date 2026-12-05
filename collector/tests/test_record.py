@@ -1,0 +1,213 @@
+"""Offline tests of the shared record (collector/record.py). Run from the project root:
+    python -m unittest discover -s collector/tests -t ."""
+import unittest
+
+from collector import record
+
+TANK, HEAL = "Owentank", "Owenheal"
+MEMBERS = {TANK: {"server": "wow_owenzb", "id": "2136"}, HEAL: {"server": "wow_owenzc", "id": "2137"}}
+
+
+def look(pos, entities=(), hp_pct=100, combat=False, level=22, power=None):
+    return {"self": {"level": level, "pos": list(pos), "hp_pct": hp_pct, "hp": {"cur": 5 * hp_pct, "max": 500},
+                     "power": power or {"type": "mana", "cur": 700, "max": 734, "pct": 95}, "combat": combat},
+            "entities": list(entities)}
+
+
+def mob(mid, pos, dist, name="Redridge Brute", reaction="hostile", target=None, kind="creature", alive=True):
+    e = {"id": mid, "kind": kind, "name": name, "level": 17, "rank": "normal", "reaction": reaction,
+         "pos": list(pos), "distance": dist, "hp": {"pct": 80}, "alive": alive}
+    if target:
+        e["target"] = target
+    return e
+
+
+def build(looks, statuses=None, ages=None, range_yd=100, keep_s=5.0, members=MEMBERS):
+    return record.build_record(members, looks, statuses or {}, ages or {}, range_yd, keep_s)
+
+
+class Vitals(unittest.TestCase):
+    def test_member_fields_from_look_self(self):
+        st = {TANK: {"life": {"state": "alive"}, "map": 0, "zone": "Redridge Mountains", "attacker_details": []}}
+        r = build({TANK: look([1, 2, 3], hp_pct=40, combat=True, power={"type": "rage", "cur": 30, "max": 1000, "pct": 3}),
+                   HEAL: look([5, 5, 5])}, st, {TANK: 0.4})
+        t = r["members"][TANK]
+        self.assertEqual(r["ok"], [TANK, HEAL])
+        self.assertEqual(t["pos"], [1, 2, 3])
+        self.assertEqual(t["hp"], {"cur": 200, "max": 500, "pct": 40})
+        self.assertEqual(t["power"]["type"], "rage")
+        self.assertTrue(t["combat"])
+        self.assertTrue(t["alive"])
+        self.assertEqual((t["life"], t["map"], t["zone"], t["status_age_s"]), ("alive", 0, "Redridge Mountains", 0.4))
+        self.assertFalse(t["attacked"])
+        self.assertEqual(t["attackers"], [])
+        self.assertEqual(set(t), set(record.MEMBER_KEYS))
+
+    def test_failed_and_loading_look(self):
+        r = build({TANK: {"_error": "timeout"}, HEAL: look([0, 0, 0], level=0)})
+        self.assertEqual(r["failed"], [TANK, HEAL])
+        self.assertEqual(r["members"][TANK]["error"], "timeout")
+        self.assertEqual(r["members"][HEAL]["error"], "loading")
+        self.assertFalse(r["members"][TANK]["ok"])
+        self.assertIsNone(r["members"][TANK]["attacked"])  # unknown, not "not attacked"
+        self.assertEqual(set(r["members"][TANK]), set(record.MEMBER_KEYS))
+
+    def test_dead_and_ghost(self):
+        r = build({TANK: look([0, 1, 0], hp_pct=0), HEAL: look([0, 2, 0], hp_pct=0)},
+                  {TANK: {"life": {"state": "ghost"}}, HEAL: {"life": {"state": "alive"}}}, {TANK: 1, HEAL: 1})
+        self.assertEqual((r["members"][TANK]["alive"], r["members"][TANK]["life"]), (False, "ghost"))
+        self.assertEqual(r["members"][HEAL]["life"], "dead")  # hp 0 now, the status from before still said alive
+
+
+class Mobs(unittest.TestCase):
+    def test_merged_from_every_viewer_nearest_sighting_wins(self):
+        r = build({TANK: look([0, 0, 0], [mob("A", [10, 0, 0], 10.0)]),
+                   HEAL: look([20, 0, 0], [mob("A", [10.5, 0, 0], 9.5), mob("B", [50, 0, 0], 30.0, "Boar", "neutral")])})
+        self.assertEqual([m["id"] for m in r["mobs"]], ["A", "B"])
+        a, b = r["mobs"]
+        self.assertEqual((a["pos"], a["distance"], a["nearest"]), ([10.5, 0, 0], 9.5, HEAL))
+        self.assertEqual(a["seen_by"], {TANK: 10.0, HEAL: 9.5})
+        self.assertEqual((b["reaction"], b["seen_by"]), ("neutral", {HEAL: 30.0}))
+        self.assertEqual((a["level"], a["rank"], a["hp_pct"]), (17, "normal", 80))
+
+    def test_range_counts_from_the_nearest_member(self):
+        r = build({TANK: look([0, 0, 0], [mob("in", [100, 0, 0], 100.0), mob("out", [100.5, 0, 0], 100.5),
+                                          mob("far", [130, 0, 0], 130.0)]),
+                   HEAL: look([200, 0, 0], [mob("far", [130, 0, 0], 70.0)])})
+        self.assertEqual(sorted(m["id"] for m in r["mobs"]), ["far", "in"])
+        r2 = build({TANK: look([0, 0, 0], [mob("x", [60, 0, 0], 60.0)]), HEAL: look([0, 0, 0])}, range_yd=50)
+        self.assertEqual(r2["mobs"], [])
+
+    def test_friendly_npc_player_and_corpses_left_out(self):
+        r = build({TANK: look([0, 0, 0], [mob("f", [1, 0, 0], 1.0, reaction="friendly"),
+                                          mob("n", [2, 0, 0], 2.0, kind="npc"),
+                                          mob("p", [3, 0, 0], 3.0, kind="player"),
+                                          mob("dead", [4, 0, 0], 4.0, alive=False)]),
+                   HEAL: look([0, 0, 0])})
+        self.assertEqual(r["mobs"], [])
+
+    def test_a_failed_viewer_adds_nothing(self):
+        r = build({TANK: {"_error": "x", "entities": [mob("A", [1, 0, 0], 1.0)]}, HEAL: look([0, 0, 0])})
+        self.assertEqual(r["mobs"], [])
+
+    def test_distance_computed_when_the_reply_lacks_it(self):
+        e = mob("A", [3, 4, 0], None)
+        del e["distance"]
+        r = build({TANK: look([0, 0, 0], [e]), HEAL: look([500, 0, 0])})
+        self.assertEqual(r["mobs"][0]["distance"], 5.0)
+
+
+class Attackers(unittest.TestCase):
+    def test_look_target_names_the_victim(self):
+        r = build({TANK: look([0, 0, 0], [mob("A", [3, 0, 0], 3.0, target={"id": "2137", "name": HEAL})]),
+                   HEAL: look([10, 0, 0])})
+        h = r["members"][HEAL]
+        self.assertTrue(h["attacked"])
+        self.assertEqual(h["attackers"], [{"id": "A", "name": "Redridge Brute", "level": 17, "pos": [3, 0, 0],
+                                           "distance": 7.0, "seen": True}])  # from Owenheal, who does not see it
+        self.assertFalse(r["members"][TANK]["attacked"])
+        self.assertEqual(r["mobs"][0]["attacking"], HEAL)
+
+    def test_you_means_the_viewer(self):
+        r = build({TANK: look([0, 0, 0]), HEAL: look([0, 0, 0], [mob("A", [2, 0, 0], 2.0, target={"id": "2137", "name": "you"})])})
+        self.assertEqual([a["id"] for a in r["members"][HEAL]["attackers"]], ["A"])
+        self.assertEqual(r["mobs"][0]["target"], {"id": "2137", "name": HEAL})
+
+    def test_occluded_attacker_from_status(self):
+        st = {HEAL: {"attacker_details": [
+            {"id": "W", "name": "Wall Mob", "level": 18, "pos": [5, 5, 0], "distance": 7.1, "evading": False},
+            {"id": "E", "name": "Going Home", "level": 18, "pos": [9, 9, 0], "distance": 12.0, "evading": True}]}}
+        r = build({TANK: look([0, 0, 0]), HEAL: look([0, 0, 0])}, st, {HEAL: 1.0})
+        self.assertEqual(r["members"][HEAL]["attackers"],
+                         [{"id": "W", "name": "Wall Mob", "level": 18, "pos": [5, 5, 0], "distance": 7.1, "seen": False}])
+        self.assertTrue(r["members"][HEAL]["attacked"])
+        self.assertEqual(r["mobs"], [])  # nobody sees it: an attacker, but not a mob "around" anyone
+
+    def test_old_status_is_not_trusted(self):
+        st = {HEAL: {"attacker_details": [{"id": "W", "name": "Wall Mob", "distance": 7.1}]}}
+        r = build({TANK: look([0, 0, 0]), HEAL: look([0, 0, 0])}, st, {HEAL: 6.0}, keep_s=5.0)
+        self.assertFalse(r["members"][HEAL]["attacked"])
+
+    def test_a_seen_mob_counts_only_for_its_look_target(self):
+        st = {TANK: {"attacker_details": [{"id": "A", "name": "Redridge Brute", "distance": 2.0}]}}
+        r = build({TANK: look([0, 0, 0], [mob("A", [2, 0, 0], 2.0, target={"id": "2137", "name": HEAL})]),
+                   HEAL: look([4, 0, 0])}, st, {TANK: 0.5})
+        self.assertFalse(r["members"][TANK]["attacked"])
+        self.assertEqual([a["id"] for a in r["members"][HEAL]["attackers"]], ["A"])
+
+    def test_attackers_nearest_first(self):
+        r = build({TANK: look([0, 0, 0], [mob("far", [9, 0, 0], 9.0, target={"id": "2136", "name": TANK}),
+                                          mob("near", [2, 0, 0], 2.0, target={"id": "2136", "name": TANK})]),
+                   HEAL: look([0, 0, 0])})
+        self.assertEqual([a["id"] for a in r["members"][TANK]["attackers"]], ["near", "far"])
+
+
+class CastsAndAuras(unittest.TestCase):
+    def test_a_mobs_cast_and_its_target(self):
+        e = mob("C", [3, 0, 0], 3.0)
+        e["cast"] = {"spell_id": 686, "name": "Shadow Bolt", "left_ms": 1200, "total_ms": 3000, "interruptible": True,
+                     "target": {"id": "2137", "name": "you"}}
+        r = build({TANK: look([0, 0, 0]), HEAL: look([0, 0, 0], [e])})
+        self.assertEqual(r["mobs"][0]["cast"], {"spell_id": 686, "name": "Shadow Bolt", "target": {"id": "2137", "name": HEAL},
+                                                "target_pos": None, "left_ms": 1200, "channel": False, "interruptible": True})
+        r = build({TANK: look([0, 0, 0], [mob("D", [3, 0, 0], 3.0)]), HEAL: look([0, 0, 0])})
+        self.assertIsNone(r["mobs"][0]["cast"])
+
+    def test_auras_from_the_last_status(self):
+        st = {HEAL: {"auras": [{"name": "Drink", "spell_id": 430, "type": "buff", "remaining_sec": 18}]}}
+        r = build({TANK: look([0, 0, 0]), HEAL: look([0, 0, 0])}, st, {HEAL: 1.0})
+        self.assertEqual(r["members"][HEAL]["auras"], [{"name": "Drink", "type": "buff", "remaining_sec": 18}])
+        self.assertIsNone(r["members"][TANK]["auras"])  # no status read yet: unknown, not "none"
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+def player(pid, name, pos, target=None):
+    e = {"id": pid, "kind": "player", "name": name, "reaction": "friendly", "pos": list(pos), "alive": True}
+    if target:
+        e["target"] = target
+    return e
+
+
+class PartySightings(unittest.TestCase):
+    """2026-12-04: who sees whom (line of sight), each member's own target, the hostile ground areas it stands in."""
+    MEMBERS3 = {**MEMBERS, "Owenfrost": {"server": "wow_owenzd", "id": "2138"}}
+
+    def test_seen_by_and_target_from_the_others_looks(self):
+        looks = {TANK: look([0, 0, 0], [player("2137", HEAL, [5, 0, 0])]),
+                 HEAL: look([5, 0, 0], [player("2136", TANK, [0, 0, 0], {"id": 99, "name": "Brute"}),
+                                        player("9999", "Stranger", [6, 0, 0])]),
+                 "Owenfrost": look([9, 9, 0], [player("2136", TANK, [0, 0, 0], {"id": 99, "name": "Brute"}),
+                                               player("2137", HEAL, [5, 0, 0], {"name": "you"})])}
+        r = build(looks, members=self.MEMBERS3)
+        t, h, f = (r["members"][n] for n in (TANK, HEAL, "Owenfrost"))
+        self.assertEqual((t["seen_by"], t["target"]), (["Owenfrost", "Owenheal"], {"id": "99", "name": "Brute"}))
+        self.assertEqual((h["seen_by"], h["target"]), (["Owenfrost", "Owentank"], {"id": "2138", "name": "Owenfrost"}),
+                         "'you' in Owenfrost's look is Owenfrost")
+        self.assertEqual((f["seen_by"], f["target"]), ([], None), "nobody sees Owenfrost: no target known")
+        self.assertEqual(r["mobs"], [], "players are not mobs")
+
+    def test_hostile_ground_areas_it_stands_in(self):
+        lk = look([0, 0, 0])
+        lk["area_effects"] = [{"name": "Poison Cloud", "spell_id": 1, "hostile": True, "inside": True,
+                               "center": [1, 1, 0], "radius": 6, "left_ms": 4000},
+                              {"name": "Blizzard", "hostile": False, "inside": True, "center": [0, 0, 0], "radius": 8},
+                              {"name": "Fire", "hostile": True, "inside": False, "center": [20, 0, 0], "radius": 5}]
+        r = build({TANK: lk, HEAL: look([5, 5, 5])})
+        self.assertEqual([a["name"] for a in r["members"][TANK]["hostile_aoe"]], ["Poison Cloud"])
+        self.assertEqual(r["members"][TANK]["hostile_aoe"][0]["center"], [1, 1, 0])
+        self.assertEqual(r["members"][HEAL]["hostile_aoe"], [])
+
+    def test_friendly_creatures_are_not_mobs(self):
+        guard = mob("7", [3, 0, 0], 3.0, name="Watcher", reaction="friendly")
+        r = build({TANK: look([0, 0, 0], [guard]), HEAL: look([5, 5, 5])})
+        self.assertEqual(r["mobs"], [])
+
+    def test_a_mob_keeps_its_facing(self):
+        m = mob("5", [3, 0, 0], 3.0)
+        m["facing"] = 1.5
+        r = build({TANK: look([0, 0, 0], [m]), HEAL: look([5, 5, 5])})
+        self.assertEqual(r["mobs"][0]["facing"], 1.5)
+

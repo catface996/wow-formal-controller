@@ -1,0 +1,229 @@
+"""The one shared record, built from the five members' look / status replies.
+
+Pure functions: no game calls, no files, so every rule here is testable offline. All five members read this same
+record (see collector/README.md for the format).
+
+Rules:
+  - mobs: every living hostile or neutral creature that ANY member's look shows, merged by id; a mob keeps the
+    sighting of its nearest viewer (most exact position) plus the distance from every viewer (seen_by). The record
+    lists the ones within range_yd of at least one member, nearest first.
+  - attackers of a member: mobs whose look target is that member (seen: true), plus mobs its own status lists
+    that nobody's look shows (behind a wall: seen: false), while that status is at most keep_s old and the mob is
+    not evading (running home). A mob somebody sees counts only for the member its look target names.
+  - vitals (pos, hp, power, combat, level) come from each member's own look.self, which is read every round.
+  - a member as the others see it (2026-12-04): seen_by = the members whose look shows it (look is line-of-sight
+    filtered, so this says who has it in sight); target = its own current target {id, name} from their looks (None
+    when nobody sees it or it targets nothing).
+  - hostile_aoe: the hostile ground areas (Blizzard, a fire / poison cloud ...) a member stands in, from its own
+    look's area_effects.
+"""
+import math
+
+SCHEMA = 1
+REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
+LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
+MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
+               "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
+               "flying", "transport")
+
+
+def _aboard(st):
+    """status.transport.on (a ship, zeppelin, tram or elevator carries the character) -> True / False; None when the
+    status reply did not say."""
+    tr = st.get("transport") if isinstance(st, dict) else None
+    return bool(tr.get("on")) if isinstance(tr, dict) else None
+
+
+def xyz(pos):
+    """[x, y, z] from a position given as a list or as {x, y, z}; None when it is missing."""
+    if isinstance(pos, dict):
+        pos = [pos.get("x"), pos.get("y"), pos.get("z")]
+    if not isinstance(pos, (list, tuple)) or len(pos) < 2 or pos[0] is None or pos[1] is None:
+        return None
+    return [pos[0], pos[1], pos[2] if len(pos) > 2 else None]
+
+
+def distance(a, b):
+    """Yards between two [x, y, z] (z ignored when either one lacks it), one decimal; None when one is missing."""
+    if not a or not b:
+        return None
+    dz = a[2] - b[2] if a[2] is not None and b[2] is not None else 0.0
+    return round(math.hypot(a[0] - b[0], a[1] - b[1], dz), 1)
+
+
+def look_error(look):
+    """Why this look reply cannot be used, or None when it can."""
+    if not isinstance(look, dict):
+        return "no reply"
+    if "_error" in look:
+        return str(look["_error"])[:200]
+    if not isinstance(look.get("self"), dict) or not isinstance(look.get("entities"), list):
+        return "bad look reply"
+    if look["self"].get("level") == 0:
+        return "loading"  # while the world loads, look.self reads level 0 at 0, 0, 0
+    return None
+
+
+def _target(t, viewer, viewer_id):
+    """A unit's target as {id, name}; a look names its own viewer "you"."""
+    if not isinstance(t, dict):
+        return None
+    tid, name = t.get("id"), t.get("name")
+    if name == "you":
+        tid, name = viewer_id, viewer
+    if tid is None:
+        return None
+    return {"id": str(tid), "name": name}
+
+
+def _cast(c, viewer, viewer_id):
+    """What a mob is casting right now: {spell_id, name, target {id, name} or None, target_pos, left_ms, channel,
+    interruptible}, or None."""
+    if not isinstance(c, dict):
+        return None
+    return {"spell_id": c.get("spell_id"), "name": c.get("name"), "target": _target(c.get("target"), viewer, viewer_id),
+            "target_pos": c.get("target_pos"), "left_ms": c.get("left_ms"), "channel": bool(c.get("channel")),
+            "interruptible": bool(c.get("interruptible"))}
+
+
+def _auras(status):
+    """Own buff / debuff bar from the last status: [{name, type, remaining_sec}], or None when never read."""
+    auras = (status or {}).get("auras")
+    if not isinstance(auras, list):
+        return None
+    return [{"name": a.get("name"), "type": a.get("type"), "remaining_sec": a.get("remaining_sec")}
+            for a in auras if isinstance(a, dict)]
+
+
+def merge_mobs(members, looks):
+    """-> {mob id: mob} of every living hostile or neutral creature any member sees (no range filter)."""
+    member_of = {m["id"]: name for name, m in members.items()}
+    mobs = {}
+    for name, m in members.items():
+        lk = looks.get(name)
+        if look_error(lk):
+            continue
+        me = xyz(lk["self"].get("pos"))
+        for e in lk["entities"]:
+            if not isinstance(e, dict) or e.get("id") is None:
+                continue
+            if e.get("kind") != "creature" or e.get("reaction") not in REACTIONS or e.get("alive") is False:
+                continue
+            eid = str(e["id"])  # opaque 64-bit ids: kept as text
+            pos = xyz(e.get("pos"))
+            d = e.get("distance")
+            if not isinstance(d, (int, float)) or isinstance(d, bool):
+                d = distance(me, pos)
+            cur = mobs.get(eid)
+            seen_by = dict(cur["seen_by"]) if cur else {}
+            seen_by[name] = d
+            if cur is None or (d is not None and (cur["distance"] is None or d < cur["distance"])):
+                hp = e.get("hp")
+                target = _target(e.get("target"), name, m["id"])
+                mobs[eid] = {"id": eid, "name": e.get("name"), "level": e.get("level"), "rank": e.get("rank"),
+                             "reaction": e.get("reaction"), "pos": pos,
+                             "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
+                             "target": target, "attacking": member_of.get(target["id"]) if target else None,
+                             "cast": _cast(e.get("cast"), name, m["id"]),
+                             "facing": e.get("facing"),  # radians: the rogue's Backstab needs its back
+                             "distance": d, "nearest": name}
+            mobs[eid]["seen_by"] = seen_by
+    return mobs
+
+
+def party_sightings(members, looks):
+    """-> {member: {"seen_by": [viewer, ...], "target": {id, name} or None}} from the players in every look."""
+    by_id = {m["id"]: name for name, m in members.items()}
+    out = {name: {"seen_by": [], "target": None} for name in members}
+    for viewer, m in members.items():
+        lk = looks.get(viewer)
+        if look_error(lk):
+            continue
+        for e in lk["entities"]:
+            if not isinstance(e, dict) or e.get("kind") != "player" or str(e.get("id")) not in by_id:
+                continue
+            who = by_id[str(e["id"])]
+            if who == viewer:
+                continue
+            out[who]["seen_by"].append(viewer)
+            if out[who]["target"] is None:
+                out[who]["target"] = _target(e.get("target"), viewer, m["id"])
+    for s in out.values():
+        s["seen_by"].sort()
+    return out
+
+
+def hostile_aoe(look):
+    """The hostile ground areas this look's viewer stands in: [{name, spell_id, center, radius, left_ms}]."""
+    return [{"name": a.get("name"), "spell_id": a.get("spell_id"), "center": xyz(a.get("center")),
+             "radius": a.get("radius"), "left_ms": a.get("left_ms")}
+            for a in (look or {}).get("area_effects") or [] if isinstance(a, dict) and a.get("hostile") and a.get("inside")]
+
+
+def attackers_of(name, member, me_pos, mobs, status, status_age, keep_s):
+    """The mobs attacking one member, nearest first (see the module docstring for the rule)."""
+    out = [{"id": mob["id"], "name": mob["name"], "level": mob["level"], "pos": mob["pos"],
+            "distance": mob["seen_by"].get(name) if mob["seen_by"].get(name) is not None else distance(me_pos, mob["pos"]),
+            "seen": True}
+           for mob in mobs.values() if mob["target"] and mob["target"]["id"] == member["id"]]
+    if isinstance(status, dict) and status_age is not None and status_age <= keep_s:
+        for a in status.get("attacker_details") or []:
+            if not isinstance(a, dict) or a.get("id") is None or a.get("evading"):
+                continue
+            aid = str(a["id"])
+            if aid in mobs:
+                continue  # somebody sees it: its look target (read this round) decides whom it attacks
+            out.append({"id": aid, "name": a.get("name"), "level": a.get("level"), "pos": xyz(a.get("pos")),
+                        "distance": a.get("distance"), "seen": False})
+    out.sort(key=lambda a: (a["distance"] is None, a["distance"] or 0.0, a["id"]))
+    return out
+
+
+def _life(alive, status):
+    state = ((status or {}).get("life") or {}).get("state")
+    if alive:
+        return "alive"  # look.self is read every round: fresher than a status a few seconds old
+    if alive is False:
+        return state if state in ("dead", "ghost") else "dead"  # a corpse and a ghost both read hp 0
+    return state
+
+
+def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_ts=None):
+    """members: name -> {"server", "id"}; looks: name -> look reply (or {"_error": ...});
+    statuses: name -> the last good status reply or None; status_ages: name -> its age in seconds or None;
+    read_ts: name -> when its look reply arrived (None: not read this round).
+    -> {"ok", "failed", "members", "mobs"}: the body of the shared record."""
+    mobs = merge_mobs(members, looks)
+    seen = party_sightings(members, looks)
+    out, ok, failed = {}, [], []
+    for name, m in members.items():
+        lk = looks.get(name)
+        st = statuses.get(name) if isinstance(statuses.get(name), dict) else None
+        age = status_ages.get(name)
+        rec = dict.fromkeys(MEMBER_KEYS)
+        rec.update(server=m["server"], id=m["id"], error=look_error(lk), attackers=[],
+                   status_age_s=round(age, 1) if age is not None else None)
+        rec["ok"] = rec["error"] is None
+        if rec["ok"]:
+            ok.append(name)
+            t = (read_ts or {}).get(name)
+            rec["read_ts"] = round(t, 3) if isinstance(t, (int, float)) else None
+            me = lk["self"]
+            pos = xyz(me.get("pos"))
+            pct = me.get("hp_pct")
+            hp = me.get("hp") if isinstance(me.get("hp"), dict) else {}
+            alive = pct > 0 if isinstance(pct, (int, float)) else None
+            attackers = attackers_of(name, m, pos, mobs, st, age, keep_s)
+            rec.update(level=me.get("level"), map=(st or {}).get("map"), zone=(st or {}).get("zone"), pos=pos,
+                       hp={"cur": hp.get("cur"), "max": hp.get("max"), "pct": pct}, power=me.get("power"),
+                       alive=alive, life=_life(alive, st), combat=bool(me.get("combat")),
+                       attacked=bool(attackers), attackers=attackers, auras=_auras(st), hostile_aoe=hostile_aoe(lk),
+                       flying=(bool(st.get("flying")) if isinstance(st, dict) and "flying" in st else None),
+                       transport=_aboard(st))
+        else:
+            failed.append(name)
+        rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"])  # what the others see of it
+        out[name] = rec
+    near = [mob for mob in mobs.values() if mob["distance"] is not None and mob["distance"] <= range_yd]
+    near.sort(key=lambda mob: (mob["distance"], mob["id"]))
+    return {"ok": ok, "failed": failed, "members": out, "mobs": near}

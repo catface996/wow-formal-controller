@@ -1,0 +1,22 @@
+{
+  "poll_s": 1,
+  "status_s": 1,
+  "range_yd": 100,
+  "members": {
+    "Owentank": {"server": "wow_owenzb", "id": "2136"},
+    "Owenlight": {"server": "wow_owenza", "id": "2135"},
+    "Owenheal": {"server": "wow_owenzc", "id": "2137"},
+    "Owenfrost": {"server": "wow_owenzd", "id": "2138"},
+    "Owenblade": {"server": "wow_owenze", "id": "2139"}
+  },
+  "mcp_config": "~/.kiro/settings/mcp.json",
+  "exclusive_with": [
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/party_poller.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/heal_guard.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/tank_guard.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/paladin_guard.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/frost_guard.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/logs/rogue_guard.pid",
+    "C:/Users/Administrator/Desktop/wow/teamfight/.lock"
+  ]
+}

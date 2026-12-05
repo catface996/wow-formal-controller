@@ -1,0 +1,418 @@
+"""Owentank (tank) decision tree: v1, the old teamfight tank guard (wow/teamfight/lib/tankguard.py and
+watch/tank_guard.py, described in 决策树/Owentank-坦克-决策树.md part two), ported 2026-12-04. Part one of that file
+is a draft with open questions: not implemented. One action a round.
+
+  [A] no position                                    -> nothing
+  [B] out of combat                                  -> nothing (the tank never follows and never pulls)
+  [C] in combat, on ONE locked mob (prepare: lock_step)
+      drop_sheep        the mob it auto-attacks is a sheep / gouged with > SHEEP_REENGAGE_S left -> stop_attack
+      lock_out_of_view  the lock is in nobody's view, less than LOCK_GONE_S (a pillar) -> nothing, no new lock
+      no_target         nothing to lock (nothing fights the party, or all of it asleep) -> nothing
+      taunt             the lock on another member (any hp: user 2026-12-04 "先普通攻击，再嘲讽"), the tank's own auto-attack on it
+                        accepted at least TAUNT_AFTER_ATTACK_S ago (user: "先进行平A一次…必须判断距离够，才能用嘲讽"),
+                        within a taunt's spellbook range (less TAUNT_MARGIN_YD), not refused for range on it within
+                        TAUNT_FAR_S, out of the global cooldown: Taunt -> Mocking Blow, every TAUNT_RETRY_S
+      attack            the lock within reach or already attacked: attack it when the tank is not on it yet; out of
+                        reach (the server chases it): again every ATTACK_REFRESH_S; a taunt refused for range: again
+      threat            the lock within reach, every THREAT_EVERY_S, out of the global cooldown: [Thunder Clap,
+                        Demoralizing Shout when 2+ mobs fight within THUNDER_YD, no sheep / gouge within SHEEP_NEAR_YD
+                        and no idle hostile within the spell's radius + 2 yd] Sunder Armor -> Heroic Strike -> Shield
+                        Bash: ONE cast with the rest as fallback
+      hit / chase       engaged, nothing to send this round
+      far lock          it is coming (COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S
+                        ago) -> wait_coming; stopped: wait TANK_WAIT_S (0 s when it hits Owenheal) -> wait_for_member;
+                        then attack it, the server walks the tank there -> step_out (no move_to is ever sent)
+
+The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then
+the nearest mob fighting the party; the first lock of a fight is the mob the tank already attacks, if it fights. A mob
+hitting Owenheal (or anyone) never makes the tank switch. The lock ends when the mob
+  dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
+  is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
+  evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
+  sleeps     a sheep / gouge mark (decide/marks.py), unless a sheep in its last SHEEP_REENGAGE_S (a gouge: never)
+  fight over the fight clock says the fight is over
+While a lock is in view it is published as the "focus" mark for FOCUS_S (data/marks/Owentank.json): the mage does not
+sheep it.
+
+Differences from v1 and why:
+  - v1 sent taunt + attack + threat cast in one round. One action a round now (user rule), by priority:
+    stop_attack on a sheep > taunt > attack > threat cast. "Attacking" is the last attack / stop_attack the server
+    accepted (shared.learn_common: memory["attacking"], memory["attack_t"]).
+  - The record lists only living mobs: v1 released a lock when its corpse was seen; here a lock that vanishes is a
+    death when it was last seen low or next to the tank, else a pillar (LOCK_GONE_S).
+  - A threat / taunt spell that costs more rage than the tank has is left out of the cast (no wasted calls); a cast
+    with nothing left is not sent.
+  - Mobs fighting the party: any mob whose target is a member (v1: hostile ones only; a neutral mob that attacks is
+    fighting too).
+  - "Every N s" against rounds that come once a second, a little late: the taunt retry and the 4 s attack refresh and
+    the 4 s wait take shared.TICK_SLACK_S off (the round at about N s); the threat rotation keeps v1's strict 1.2 s,
+    i.e. every second round, which also leaves the 1.5 s global cooldown time to run out.
+Taunt / threat timers are stamped when the rule picks the cast (as v1 did): the chosen action is always sent.
+
+Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
+  - user: "打治疗的怪，如果是tank主抗的，tank自己抢回来"; "怪在打法师，血量不低的时候，不需要tank或者骑士救" (the tank
+    does not go after a mob that is not its lock); then, asked whether the lock on the mage is taunted off too:
+    "先普通攻击，再嘲讽，保证普通攻击是让tank近身到目标，确保嘲讽生效": the lock is taunted off any member, always
+    after the tank's own attack on it has walked it in (TAUNT_AFTER_ATTACK_S, the taunt's range); while a taunt is
+    wanted and the tank is still out of its reach, the attack is sent again every ATTACK_CLOSE_S to keep it closing in.
+  - live 13:57:53-13:58:23: a lock 5-6 yd away got 31 "out of range" Taunts in a row and no attack. A taunt spell is
+    tried only within its spellbook range less TAUNT_MARGIN_YD; refused for range / sight -> no taunt on that mob for
+    TAUNT_FAR_S and attack it again (the server walks in).
+  - issue 4: no taunt / threat cast inside the global cooldown (shared.gcd); the attack still goes out.
+  - issue 6: Thunder Clap / Demoralizing Shout only without an idle hostile within their radius + 2 yd.
+  - issue 12: only a sheep counts as a mob again in its last SHEEP_REENGAGE_S; a gouge is kept off to its end.
+  - a mob read with hp 0 or called dead by the server is dropped (shared.drop_dead): the lock ends as dead."""
+import math
+
+from decide.tree import HOLD, Group, Rule
+from . import shared as S
+from .shared import dist
+
+SELF, HEALER = "Owentank", "Owenheal"
+TAUNT, MOCKING_BLOW = "Taunt", "Mocking Blow"
+THUNDER_CLAP, DEMO_SHOUT = "Thunder Clap", "Demoralizing Shout"
+SUNDER, HEROIC_STRIKE, SHIELD_BASH = "Sunder Armor", "Heroic Strike", "Shield Bash"
+TAUNTS = (TAUNT, MOCKING_BLOW)
+SINGLE_THREAT = (SUNDER, HEROIC_STRIKE, SHIELD_BASH)
+
+TAUNT_REACH_YD = 6.0        # melee reach (Taunt / Mocking Blow / melee range 5 + 1): attack, threat casts
+TAUNT_MARGIN_YD = 0.5       # a taunt is tried only within its spellbook range less this (Taunt 5 yd: 4.5 yd)
+TAUNT_RANGE_DEFAULT_YD = 5.0
+TAUNT_FAR_S = 3.0           # a taunt refused for range / sight on a mob: no taunt on it for this long, attack it
+TAUNT_RETRY_S = 2.5          # after a taunt: the next one no sooner (the mob's new target shows in the data a round
+                             # or two later; with the warrior's 1 s cooldown a 1 s retry burnt Mocking Blow on a
+                             # mob the Taunt had already taken)
+TAUNT_AFTER_ATTACK_S = 0.8  # user 2026-12-04: auto-attack first; taunt from the round after the attack was accepted
+TANK_WAIT_S = 4.0           # the far lock stopped coming and is not on Owenheal: wait this long first
+COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
+COMING_MIN_YD = 1.5
+PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
+THREAT_EVERY_S = 1.2
+THUNDER_YD = 8.0            # Thunder Clap radius: 2+ mobs fighting within it
+DEMO_YD = 10.0              # Demoralizing Shout radius (skill file radius_yd first)
+SHEEP_NEAR_YD = 10.0        # a sheep / gouged mob this close: no Thunder Clap / Demoralizing Shout
+SHEEP_REENGAGE_S = 2.0      # a sheep counts as a mob again in its last 2 s (a gouge does not, issue 12)
+LOCK_GONE_S = 3.0           # the lock vanished (not a death): keep it this long (a pillar)
+LOCK_IDLE_S = 6.0           # the lock in view with no party target this long ...
+LOCK_EVADE_YD = 15.0        # ... and farther than this from the tank: it evaded, release
+DEAD_HP = 20                # a lock that vanishes, last seen with hp <= this % ...
+DEAD_NEAR_YD = 8.0          # ... or within this many yards of the tank, died (the record lists no corpses)
+ATTACK_REFRESH_S = 4.0      # attacking the lock but out of reach: send attack again this often
+ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out of the taunt's reach: attack again
+FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
+LOCK_ENDED_KEEP = 5
+
+
+# ---------- what the rules look at ----------
+def fight(c):
+    return c.flags.get("fight")
+
+
+def asleep(c):
+    """{mob id: until} of the mobs damage would wake: anyone's sheep or gouge marks (the latest until wins)."""
+    out = {}
+    for k in c.marked("sheep", "gouge"):
+        out[k] = max(float((c.marks.get(kind) or {}).get(k, 0.0)) for kind in ("sheep", "gouge"))
+    return out
+
+
+def usable(c, x, sleep):
+    """A mob the tank may lock and hit: not asleep, or a sheep (not gouged) in its last SHEEP_REENGAGE_S."""
+    if x["id"] not in sleep:
+        return True
+    return x["id"] not in c.marked("gouge") and sleep[x["id"]] - c.now <= SHEEP_REENGAGE_S
+
+
+def rage(c):
+    """Rage now, in the spellbook's units (x10), or None when the record does not say."""
+    p = c.me.get("power") or {}
+    cur = p.get("cur")
+    return float(cur) if p.get("type") == "rage" and isinstance(cur, (int, float)) and not isinstance(cur, bool) else None
+
+
+def castable(c, names, yd=None):
+    """The spells of `names` (in order) the tank knows, that no recent failure marked, and whose cost the rage pays;
+    yd given: only those whose spellbook range (less TAUNT_MARGIN_YD) reaches that far (the taunts)."""
+    r = rage(c)
+    out = []
+    for n in names:
+        s = c.spell(n)
+        if not s or not c.ready(n) or (r is not None and float(s.get("cost") or 0) > r):
+            continue
+        if yd is not None and yd > taunt_reach(s):
+            continue
+        out.append(n)
+    return out
+
+
+def taunt_reach(s):
+    """How far a taunt spell is tried: its spellbook range less TAUNT_MARGIN_YD (Taunt: 5 -> 4.5 yd)."""
+    rng = float(s.get("range") or 0) or TAUNT_RANGE_DEFAULT_YD
+    return rng - TAUNT_MARGIN_YD
+
+
+def cast(names, target, why):
+    """One cast action: the first spell, the others as its fallback (a self-centred spell gets no target)."""
+    a = {"do": "cast", "spell": names[0], "target": target, "why": why}
+    if len(names) > 1:
+        a["fallback"] = [{"spell": n, "target": target} for n in names[1:]]
+    return a
+
+
+def lock(c):
+    return c.flags.get("lock")
+
+
+def in_reach(c):
+    return bool(lock(c)) and c.flags["yd"] <= TAUNT_REACH_YD
+
+
+def on_lock(c):
+    """The tank's auto-attack is on the lock (the last attack the server accepted)."""
+    return bool(lock(c)) and c.memory.get("attacking") == lock(c)["id"]
+
+
+def engaged(c):
+    return in_reach(c) or on_lock(c)
+
+
+def far(c):
+    return bool(lock(c)) and not engaged(c)
+
+
+def victim(x):
+    return x.get("attacking")
+
+
+# ---------- the lock ----------
+def end_lock(c, lk, why):
+    c.memory.pop("lock", None)
+    ended = (c.memory.get("lock_ended") or [])[-(LOCK_ENDED_KEEP - 1):]
+    c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
+
+
+def update_lock(c):
+    """Rule 1. memory["lock"] = {"id", "name", "t0", "seen" (last round it fought the party), "hp", "yd" (at the last
+    sighting), "away" (first round it was out of view)}. -> (locked mob or None, why): "kept", "first", or the old
+    lock's end (dead, gone, controlled, not_fighting) when this round took a new one; (None, "kept_out_of_view") while
+    the lock is behind a pillar; (None, end or None) when nothing is left to lock."""
+    m, now, me = c.memory, c.now, c.my["pos"]
+    sleep = asleep(c)
+    lk, ended = m.get("lock"), None
+    if lk:
+        x = next((y for y in c.mobs if y["id"] == lk["id"]), None)
+        if x is None:
+            low = lk.get("hp") is not None and lk["hp"] <= DEAD_HP
+            if low or lk.get("yd", math.inf) <= DEAD_NEAR_YD or lk["id"] in (c.flags.get("dead") or ()):
+                ended = "dead"
+            else:
+                lk.setdefault("away", now)
+                if now - lk["away"] < LOCK_GONE_S:
+                    return None, "kept_out_of_view"  # behind a pillar for a moment: no new target meanwhile
+                ended = "gone"
+        elif not usable(c, x, sleep):
+            ended = "controlled"
+        else:
+            lk.pop("away", None)
+            d = dist(x.get("pos"), me)
+            lk["hp"], lk["yd"] = x.get("hp_pct"), d
+            if victim(x):
+                lk["seen"] = now
+            if now - lk["seen"] <= LOCK_IDLE_S or d <= LOCK_EVADE_YD:
+                return x, "kept"
+            ended = "not_fighting"
+        end_lock(c, lk, ended)
+    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]
+    if not cands:
+        return None, ended
+    cur = m.get("attacking")
+    x = next((y for y in cands if y["id"] == cur and not lk), None) or \
+        min(cands, key=lambda y: (dist(y["pos"], me), y["id"]))
+    m["lock"] = {"id": x["id"], "name": x.get("name"), "t0": now, "seen": now, "hp": x.get("hp_pct"),
+                 "yd": dist(x["pos"], me)}
+    return x, ended or "first"
+
+
+def coming(c):
+    """Is the far lock walking toward the tank? Keeps the last COMING_WINDOW_S of its positions and measures its own
+    walk against where the tank stands now. -> (coming, yards it got closer); once a pass (flags)."""
+    if "coming" in c.flags:
+        return c.flags["coming"]
+    x, m, now, me = lock(c), c.memory, c.now, c.my["pos"]
+    keep = S.fighting_ids(c) | {x["id"]}
+    track, first, stall = (m.setdefault(k, {}) for k in ("track", "first_seen", "stall"))
+    for d in (track, first, stall):
+        for k in [k for k in d if k not in keep]:
+            del d[k]
+    here = list(x["pos"][:2])
+    hist = [(t, p) for t, p in track.get(x["id"], []) if now - t <= COMING_WINDOW_S] + [(now, here)]
+    track[x["id"]] = hist
+    gain = dist(hist[0][1], me[:2]) - dist(here, me[:2])
+    fresh = now - first.setdefault(x["id"], now) < PULL_WATCH_S
+    c.flags["coming"] = (fresh or gain >= COMING_MIN_YD, gain)
+    return c.flags["coming"]
+
+
+# ---------- prepare / learn ----------
+def prepare(c):
+    m = c.memory
+    if c.last and c.last.get("t") != m.get("last_t"):
+        m["last_t"] = c.last.get("t")
+        learn(c, c.last)
+    S.drop_dead(c)
+    on, _, _ = S.fight_clock(c)
+    marks = m.setdefault("marks", {})
+    c.flags.update(lock=None, lock_why=None, yd=math.inf)
+    if not on:
+        if m.get("lock"):
+            end_lock(c, m["lock"], "fight_over")
+        marks.pop("focus", None)
+        return
+    x, why = update_lock(c)
+    c.flags.update(lock=x, lock_why=why, yd=dist(x.get("pos"), c.my["pos"]) if x else math.inf)
+    if x:
+        marks["focus"] = {x["id"]: c.now + FOCUS_S}  # the locked mob: Owenfrost does not sheep it
+    elif why != "kept_out_of_view":
+        marks.pop("focus", None)
+
+
+def learn(c, last):
+    """The previous action: attack / stop_attack -> memory["attacking"], ["attack_t"] (shared bookkeeping); a taunt
+    the server refused for range / sight -> memory["taunt_far"][mob] = t (no taunt on it for TAUNT_FAR_S, attack)."""
+    do, ok, _entry, _tid, t, r = S.learn_common(c, last)
+    if do != "cast" or ok:
+        return
+    for tr in r.get("tried") or []:
+        if tr.get("spell") in TAUNTS and tr.get("why") == "target" and tr.get("detail") in ("range", "sight") \
+                and tr.get("target"):
+            c.memory.setdefault("taunt_far", {})[str(tr["target"])] = t
+
+
+# ---------- [C] rules ----------
+def drop_sheep(c):
+    """Stop auto-attacking a mob that became a sheep / gouged (a sheep counts again in its last SHEEP_REENGAGE_S)."""
+    a = c.memory.get("attacking")
+    until = asleep(c).get(a) if a else None
+    if until is None or usable(c, {"id": a}, asleep(c)):
+        return None
+    return {"do": "stop_attack", "why": f"{a} is asleep (sheep / gouge) {until - c.now:.0f} s more"}
+
+
+def taunt_far(c, x):
+    """When a taunt on x was last refused for range / sight, if within TAUNT_FAR_S; else None."""
+    t = (c.memory.get("taunt_far") or {}).get(x["id"])
+    return t if t is not None and c.now - t < TAUNT_FAR_S else None
+
+
+def taunt(c):
+    """Only the lock, off any member (user 2026-12-04: "打治疗的怪，如果是tank主抗的，tank自己抢回来"; "先普通攻击，再
+    嘲讽，保证普通攻击是让tank近身到目标，确保嘲讽生效"). The tank's own auto-attack goes on the mob first (the server
+    walks it into melee); a taunt only once that attack was accepted at least TAUNT_AFTER_ATTACK_S ago, so this round's
+    distance is measured after the walk-in, and only within the taunt's spellbook range; refused for range lately:
+    attack first."""
+    x, m = lock(c), c.memory
+    v = victim(x)
+    if v is None or v == SELF:  # on the tank already, or no target at all (stunned, fleeing): no taunt
+        return None
+    if m.get("attacking") != x["id"] or c.now - m.get("attack_t", c.now) < TAUNT_AFTER_ATTACK_S:
+        return None  # attack it first (the attack rule): the taunt comes once the tank is on it and close
+    if taunt_far(c, x) is not None:
+        return None
+    if c.now - m.get("taunt_t", -1e9) < TAUNT_RETRY_S - S.TICK_SLACK_S:
+        return None
+    names = castable(c, TAUNTS, c.flags["yd"])
+    if not names:
+        return None  # both cooling, no rage, or out of their range: the round goes to the attack / threat
+    m["taunt_t"] = c.now
+    return cast(names, x["id"], f"taunt {x['name']} off {v} ({c.flags['yd']:.1f} yd)")
+
+
+def attack(c):
+    x, m, d = lock(c), c.memory, c.flags["yd"]
+    if m.get("attacking") != x["id"]:
+        return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {d:.0f} yd"}
+    far = taunt_far(c, x)
+    if far is not None and m.get("attack_t", -1e9) < far:
+        return {"do": "attack", "target": x["id"], "why": f"taunt out of range on {x['name']} {d:.1f} yd: attack, walk in"}
+    if d > TAUNT_REACH_YD and c.now - m.get("attack_t", -1e9) >= ATTACK_REFRESH_S - S.TICK_SLACK_S:
+        return {"do": "attack", "target": x["id"], "why": f"chase {x['name']} {d:.0f} yd: attack again"}
+    v = victim(x)
+    if v is not None and v != SELF and taunt_reach_any(c) < d <= TAUNT_REACH_YD \
+            and c.now - m.get("attack_t", -1e9) >= ATTACK_CLOSE_S - S.TICK_SLACK_S:
+        # user: the attack is what brings the tank in for the taunt; still short of it: attack again (the chase)
+        return {"do": "attack", "target": x["id"], "why": f"close in on {x['name']} {d:.1f} yd for the taunt off {v}"}
+    return None
+
+
+def taunt_reach_any(c):
+    """The farthest a known taunt reaches (its spellbook range less TAUNT_MARGIN_YD)."""
+    reach = [taunt_reach(s) for s in (c.spell(n) for n in TAUNTS) if s]
+    return max(reach) if reach else TAUNT_RANGE_DEFAULT_YD - TAUNT_MARGIN_YD
+
+
+def aoe_clear(c, name, radius):
+    """No idle hostile within the AoE's radius + 2 yd (issue 6)."""
+    s = c.spell(name)
+    r = float(S.rank_table(c, s, "radius_yd") or radius) if s else radius
+    return not S.idle_near(c, c.my["pos"], r)
+
+
+def threat(c):
+    x, m, me = lock(c), c.memory, c.my["pos"]
+    if c.now - m.get("threat_t", -1e9) < THREAT_EVERY_S:
+        return None
+    sleep = asleep(c)
+    close = [y for y in c.mobs if victim(y) and y["id"] not in sleep and dist(y.get("pos"), me) <= THUNDER_YD]
+    sheep_near = any(y["id"] in sleep and dist(y.get("pos"), me) <= SHEEP_NEAR_YD for y in c.mobs)
+    aoe = len(close) >= 2 and not sheep_near
+    aoe_names = tuple(n for n, r in ((THUNDER_CLAP, THUNDER_YD), (DEMO_SHOUT, DEMO_YD)) if aoe and aoe_clear(c, n, r))
+    names = castable(c, aoe_names + SINGLE_THREAT)
+    if not names:
+        return None  # nothing the rage pays: wait for rage
+    m["threat_t"] = c.now
+    return cast(names, x["id"], f"threat on {x['name']}" + (f", {len(close)} mobs within 8 yd" if aoe_names else ""))
+
+
+def wait_coming(c):
+    if not coming(c)[0]:
+        return None
+    c.memory.setdefault("stall", {}).pop(lock(c)["id"], None)
+    return HOLD
+
+
+def patience(c, x):
+    healer = (c.members.get(HEALER) or {}).get("id")
+    return 0.0 if (x.get("target") or {}).get("id") == healer else TANK_WAIT_S
+
+
+def wait_for_member(c):
+    x = lock(c)
+    waited = c.now - c.memory.setdefault("stall", {}).setdefault(x["id"], c.now)
+    return HOLD if waited < max(0.0, patience(c, x) - S.TICK_SLACK_S) else None
+
+
+def step_out(c):
+    x = lock(c)
+    return {"do": "attack", "target": x["id"],
+            "why": f"step out to {x['name']} {c.flags['yd']:.0f} yd (on {victim(x) or 'nobody'})"}
+
+
+TREE = Group(
+    "Owentank",
+    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
+    Group("C_fight",
+          Rule("drop_sheep", lambda c: True, drop_sheep),
+          Rule("lock_out_of_view", lambda c: c.flags.get("lock_why") == "kept_out_of_view", lambda c: HOLD),
+          Rule("no_target", lambda c: not lock(c), lambda c: HOLD),
+          Rule("taunt", lambda c: bool(lock(c)) and not S.gcd(c), taunt),
+          Rule("attack", engaged, attack),
+          Rule("threat", lambda c: in_reach(c) and not S.gcd(c), threat),
+          Rule("hit", in_reach, lambda c: HOLD),
+          Rule("chase", on_lock, lambda c: HOLD),
+          Rule("wait_coming", far, wait_coming),
+          Rule("wait_for_member", far, wait_for_member),
+          Rule("step_out", far, step_out),
+          when=fight),
+    prepare=prepare,
+)

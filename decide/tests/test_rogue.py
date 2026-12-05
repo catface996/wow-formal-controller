@@ -1,0 +1,541 @@
+"""Scenario tests of Owenblade's v1 tree (decide/trees/rogue.py, after 决策树/Owenblade-盗贼-决策树.md part two).
+Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
+game is a fake that answers OK (or a chosen error) and has the rogue's real spellbook (decide/tests/spellbooks.py).
+Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common import config as common_config
+from common.pipeline import Pipeline
+from decide import marks, runner, skills
+from decide.execute import Executor
+from decide.tests.spellbooks import ROGUE
+from decide.tests.test_decide import FakeGame
+from decide.trees import rogue
+
+IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+SS, KICK, SND, EVASION, GOUGE, FEINT, BACKSTAB, EVIS = 1758, 1766, 5171, 5277, 1777, 1966, 2589, 6761
+HOME = {"Owentank": (0, 0, 0), "Owenlight": (0, -3, 0), "Owenheal": (-20, 0, 0), "Owenfrost": (-15, 5, 0),
+        "Owenblade": (-2, 0, 0)}
+
+
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, target=None, auras=(), alive=True):
+    power = ({"type": "energy", "cur": 100, "max": 100, "pct": 100} if name == "Owenblade"
+             else {"type": "mana", "cur": 800, "max": 900, "pct": 89})
+    return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+            "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp if alive else 0},
+            "power": power, "alive": alive, "life": "alive" if alive else "dead", "combat": combat,
+            "attacked": False, "attackers": [], "auras": [{"name": a, "type": "buff", "remaining_sec": 10} for a in auras],
+            "status_age_s": 0.2, "target": {"id": target, "name": "Mob " + target} if target else None,
+            "seen_by": None, "hostile_aoe": []}
+
+
+def mob(mid, pos, attacking=None, hp=100, facing=None, cast=None, reaction="hostile"):
+    t = {"id": IDS[attacking], "name": attacking} if attacking else None
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": cast,
+            "facing": facing, "distance": 5.0, "nearest": "Owentank", "seen_by": {"Owentank": 2.0}}
+
+
+def casting(at, left_ms, name="Shadow Bolt", interruptible=True):
+    """A cast bar at a member (by name) or at a mob (by id)."""
+    tgt = {"id": IDS[at], "name": at} if at in IDS else {"id": at, "name": "Mob " + at}
+    return {"spell_id": 686, "name": name, "target": tgt, "target_pos": None, "left_ms": left_ms, "channel": False,
+            "interruptible": interruptible}
+
+
+class Sim:
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.0]
+        self.seq = 0
+        self.pipe = Pipeline(common_config.defaults())
+        self.game = FakeGame(book=ROGUE)
+        self.ex = Executor("wow_owenze", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.ex.load_spellbook()
+        self.guard = runner.Guard("Owenblade", rogue.TREE, self.ex, in_path=self.tmp / "in.json",
+                                  out_path=self.tmp / "out.json", log_dir=self.tmp / "logs", clock=lambda: self.now[0],
+                                  sleep=lambda s: None, out=lambda s: None, skills=skills.load("Owenblade")[0])
+        self.party = {n: mem(n, pos=HOME[n]) for n in IDS}
+        self.mobs = []
+        self.sent = []
+
+    def set(self, name, **kw):
+        cur = self.party[name]
+        base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"], "alive": cur["alive"],
+                "target": (cur["target"] or {}).get("id"), "auras": [a["name"] for a in cur["auras"]]}
+        base.update(kw)
+        self.party[name] = mem(name, **base)
+
+    def round(self, dt=1.0):
+        self.seq += 1
+        rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
+               "members": {n: dict(m) for n, m in self.party.items()}, "mobs": list(self.mobs)}
+        info = self.pipe.process(rec, self.now[0])["outputs"]["Owenblade"]
+        before = len(self.game.acts())
+        with mock.patch("decide.runner.settings.of", lambda name: {}):
+            d = self.guard.step(info)
+        self.sent = self.game.acts()[before:]
+        self.now[0] += dt
+        return d
+
+    def walked(self, name, points):
+        """Trail points `name` walked before (into module 2's queue, oldest first): the real points a walk may use."""
+        q = self.pipe.queue(name)
+        for k, p in enumerate(points):
+            q.add([float(v) for v in p], self.now[0] - len(points) + k, 0)
+
+    def fight(self, mobs, me=None, tank_target=None):
+        self.mobs = mobs
+        self.set("Owentank", combat=True, target=tank_target)
+        if me is not None:
+            self.set("Owenblade", pos=me)
+
+    def skip_threat_wait(self, *mob_ids):
+        self.guard.memory["threat_held"] = {k: (900.0, 999.0) for k in mob_ids}
+
+    def tank_dead(self, paladin_target=None):
+        self.set("Owentank", alive=False, combat=False, target=None)
+        self.set("Owenlight", combat=True, target=paladin_target)
+
+
+def act(d):
+    return d["action"] or {}
+
+
+def by(d):
+    return (d["by"] or "").replace("Owenblade/", "", 1)
+
+
+def fb(d):
+    return [f["spell"] for f in act(d).get("fallback") or []]
+
+
+class Survive(unittest.TestCase):
+    def test_evasion_when_hit_below_35(self):
+        s = Sim()
+        s.fight([mob("X", (-3, 0, 0), "Owenblade")])
+        s.set("Owenblade", hp=30)
+        d = s.round()
+        self.assertEqual((act(d).get("spell"), by(d)), (EVASION, "C_fight/C1_survive"))
+        self.assertEqual(s.sent, [("cast", {"spell": EVASION})], "range 0: no target")
+        self.assertNotEqual(act(s.round()).get("spell"), EVASION, "cooling (5 min): not again")
+
+    def test_no_evasion_with_its_aura_or_above_35(self):
+        s = Sim()
+        s.fight([mob("X", (-3, 0, 0), "Owenblade")])
+        s.set("Owenblade", hp=30, auras=["Evasion"])
+        self.assertNotEqual(act(s.round()).get("spell"), EVASION)
+        s = Sim()
+        s.fight([mob("X", (-3, 0, 0), "Owenblade")])
+        s.set("Owenblade", hp=40)
+        self.assertNotEqual(act(s.round()).get("spell"), EVASION)
+
+
+class Interrupt(unittest.TestCase):
+    def test_kick_in_melee(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 2500))])
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d), by(d)), (KICK, "C", [], "C_fight/C2_interrupt"))
+
+    def test_gouge_fallback_when_the_cast_ends_within_1_5_s(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (KICK, [GOUGE]))
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        s.ex.unavailable["Kick"] = s.now[0] + 8                 # Kick cooling
+        self.assertEqual(act(s.round())["spell"], GOUGE)
+
+    def test_kick_cooling_and_time_left_holds(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 2500))])
+        s.ex.unavailable["Kick"] = s.now[0] + 8
+        d = s.round()
+        self.assertEqual((d["action"], by(d)), (None, "C_fight/C2_interrupt"), "v1: the caster in melee owns the round")
+
+    def test_no_gouge_on_a_controlled_caster(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        marks.write("Owenlight", {"stun": {"C": 9e9}}, s.now[0], s.guard.marks_dir)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (KICK, []))
+
+    def test_cast_at_owenheal_first(self):
+        s = Sim()
+        s.fight([mob("C1", (-1, 1, 0), "Owentank", cast=casting("Owenfrost", 500)),
+                 mob("C2", (-1, -1, 0), "Owentank", cast=casting("Owenheal", 2500))])
+        self.assertEqual(act(s.round())["target"], "C2")
+        s = Sim()
+        s.fight([mob("C1", (-1, 1, 0), "Owentank", cast=casting("Owenfrost", 2500)),
+                 mob("H", (-1, -1, 0), "Owentank", cast=casting("C1", 500, "Heal"))])
+        self.assertEqual(act(s.round())["target"], "C1", "a cast at a member before a heal on a mob")
+
+    def test_not_interruptible_ignored(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 2500, interruptible=False))])
+        self.assertNotEqual(by(s.round()), "C_fight/C2_interrupt")
+
+    def test_walk_to_a_caster_only_when_in_time(self):
+        s = Sim()
+        s.fight([mob("C", (12, 0, 0), "Owentank", cast=casting("Owenheal", 3000))])   # 14 yd: 2.0 + 0.4 s < 3 s
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["pos"], by(d)), ("move", [12.0, 0.0, 0.0], "C_fight/C2_interrupt"))
+        s = Sim()
+        s.fight([mob("C", (12, 0, 0), "Owentank", cast=casting("Owenheal", 2300))])   # 2.0 + 0.4 s > 2.3 s: too late
+        d = s.round()
+        self.assertNotEqual(act(d).get("do"), "move")
+        self.assertNotEqual(by(d), "C_fight/C2_interrupt")
+
+    def test_no_walk_to_a_caster_past_30_yd_from_the_tank(self):
+        s = Sim()
+        s.fight([mob("C", (33, 0, 0), "Owentank", cast=casting("Owenheal", 9000))])   # in time, 33 yd from the tank
+        self.assertNotEqual(act(s.round()).get("do"), "move")
+        s.set("Owentank", pos=(20, 0, 0))                                              # 13 yd from the tank now
+        self.assertEqual(act(s.round()).get("do"), "move")
+
+    def test_the_interrupt_gouge_writes_no_mark(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owentank", 1000))])
+        s.ex.unavailable["Kick"] = s.now[0] + 8
+        self.assertEqual(act(s.round())["spell"], GOUGE)
+        s.round()                                                    # learns it
+        self.assertFalse(marks.read_all(s.now[0], s.guard.marks_dir).get("gouge"), "issue 12: nobody is frozen")
+
+    def test_an_idle_caster_buffing_itself_is_left_alone(self):
+        buff = casting("I", 1200, "Demon Skin")
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("I", (-2, 3, 0), cast=buff)], tank_target="A")
+        self.assertNotEqual(by(s.round()), "C_fight/C2_interrupt", "issue 7: it would be pulled")
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("H", (-2, 3, 0), "Owenfrost", cast=casting("A", 1200, "Heal"))],
+                tank_target="A")
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (KICK, "H"),
+                         "a caster that fights the party, healing its friend, is kicked")
+
+    def test_no_run_to_a_caster_past_an_idle_mob(self):
+        s = Sim()
+        s.fight([mob("C", (12, 0, 0), "Owentank", cast=casting("Owenheal", 3000)), mob("I", (5, 1, 0))])
+        d = s.round()                                                # the walk from (-2, 0) passes 1 yd from I
+        self.assertNotEqual(act(d).get("do"), "move")
+
+    def test_kick_waits_for_the_global_cooldown(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 2500))])
+        s.guard.memory["gcd_until"] = s.now[0] + 1.0
+        d = s.round()
+        self.assertEqual((d["action"], by(d), s.sent), (None, "C_fight/C2_interrupt", []))
+        self.assertEqual(act(s.round())["spell"], KICK)
+
+
+class Protect(unittest.TestCase):
+    """W hits Owenheal at (-20, 0): 19 yd from the tank at (0, 0), which cannot reach it. User 2026-12-04: the mob on
+    Owenheal is the tank's or the mage's; Owenblade hits it and no longer Gouges it (the mage's damage breaks it)."""
+
+    def setup(self, me=(-17, 0, 0)):
+        s = Sim()
+        s.fight([mob("W", (-19, 0, 0), "Owenheal", facing=math.pi)], me=me)
+        return s
+
+    def test_hits_the_mob_on_the_healer_no_gouge(self):
+        s = self.setup()
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"], by(d)), ("attack", "W", "C_fight/C3_protect_healer/hit"))
+        spells = [act(s.round()).get("spell") for _ in range(6)]
+        self.assertNotIn(GOUGE, spells)
+        self.assertTrue({SS, BACKSTAB} & set(spells), f"it hits W: {spells}")
+        self.assertFalse(marks.read_all(s.now[0], s.guard.marks_dir).get("gouge"), "no gouge mark")
+
+    def test_far_mob_attack_the_server_walks(self):
+        s = self.setup(me=(0, 5, 0))
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"], by(d)), ("attack", "W", "C_fight/C3_protect_healer/hit"))
+        self.assertFalse([c for c in s.sent if c[0] == "move_to"], "no move_to: it would cancel the chase")
+
+    def test_the_tank_can_reach_it_hit_it(self):
+        s = self.setup()
+        s.set("Owentank", pos=(-15, 0, 0))                           # 4 yd from W
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"], by(d)), ("attack", "W", "C_fight/C3_protect_healer/hit"))
+
+    def test_a_cast_refused_for_facing_turns_it_with_an_attack(self):
+        s = self.setup()
+        self.assertEqual(act(s.round())["do"], "attack")
+        for sp in (SS, BACKSTAB):
+            s.game.fail[("cast", sp)] = "ERR target needs to be in front of you (facing)"
+        d = s.round()
+        self.assertIn(act(d)["spell"], (SS, BACKSTAB))
+        self.assertFalse(d["result"]["ok"])
+        d = s.round()                                                # issue 14: attack first (it turns to the mob)
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("attack", "W"))
+        self.assertIn("face it", act(d)["why"])
+        s.game.fail.clear()
+        self.assertIn(act(s.round()).get("spell"), (SS, BACKSTAB), "then the cast again")
+
+
+class Threat(unittest.TestCase):
+    def test_feint_then_step_behind_the_tank(self):
+        s = Sim()
+        s.set("Owentank", pos=(10, 0, 0))
+        s.fight([mob("X", (1, 0, 0), "Owenblade")], me=(0, 0, 0))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], by(d)), (FEINT, "X", "C_fight/C4_threat"))
+        d = s.round()                                                # Feint cooling (10 s)
+        self.assertEqual((act(d)["do"], by(d)), ("move", "C_fight/C4_threat"))
+        self.assertEqual(act(d)["pos"], [10.0, 0.0, 0.0], "where the tank stands (a real point, not computed)")
+
+    def test_a_ranged_mob_on_it_one_walk_to_the_tank_then_no_more(self):
+        """review-real-points item 2: a point 4-5 yd from the tank made it move_to its own feet every round."""
+        s = Sim()
+        s.set("Owentank", pos=(10, 0, 0))
+        s.walked("Owentank", [(20, 0, 0), (14.6, 0, 0), (10, 0, 0)])
+        s.fight([mob("X", (-10, 0, 0), "Owenblade")], me=(16, 0, 0))   # 26 yd off: no Feint
+        d = s.round()
+        if act(d).get("do") == "attack":
+            d = s.round()
+        self.assertEqual(act(d).get("do"), "move")
+        to = act(d)["pos"]
+        self.assertLessEqual(math.dist(to[:2], (10, 0)), 3.5, f"within 3.5 yd of the tank: {to}")
+        s.set("Owenblade", pos=tuple(to))                           # there
+        moves = 0
+        for _ in range(6):
+            moves += act(s.round()).get("do") == "move"
+        self.assertEqual(moves, 0, "no more walks once by the tank")
+
+    def test_near_the_tank_goes_on_to_assist(self):
+        s = Sim()
+        s.set("Owentank", pos=(3, 0, 0))
+        s.fight([mob("X", (1, 0, 0), "Owenblade")], me=(0, 0, 0))
+        s.ex.unavailable["Feint"] = s.now[0] + 8
+        self.assertNotEqual(by(s.round()), "C_fight/C4_threat")
+
+    def test_tank_dead_no_threat_rule(self):
+        s = Sim()
+        s.fight([mob("X", (-3, 0, 0), "Owenblade")])
+        s.tank_dead(paladin_target="X")
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"], by(d)), ("attack", "X", "C_fight/C5_assist/hit"))
+
+
+class Assist(unittest.TestCase):
+    def test_threat_wait_once_per_mob(self):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0), mob("B", (0, 1, 0), "Owentank", facing=0.0)],
+                tank_target="A")
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/wait_threat"))
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("attack", "A"), "2.5 s passed")
+        s.set("Owentank", target="B")
+        self.assertEqual(by(s.round()), "C_fight/C5_assist/wait_threat", "a new mob: its own wait")
+        s.set("Owentank", target="A")
+        d = s.round()
+        self.assertEqual((by(d), act(d).get("target")), ("C_fight/C5_assist/hit", "A"), "A waited once: no wait again")
+
+    def test_no_second_wait_when_the_held_mob_turns_to_the_mage(self):
+        # live 15:26-15:27, Rhahk'Zor: the boss turned to the mage and the rogue stopped hitting it twice
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], tank_target="A")
+        for _ in range(4):
+            s.round()                                                     # 2.5 s held by the tank, then hit
+        s.mobs = [mob("A", (0, 0, 0), "Owenfrost", facing=0.0)]
+        bys = [by(s.round()) for _ in range(3)]
+        self.assertNotIn("C_fight/C5_assist/wait_threat", bys, bys)
+
+    def test_wait_until_the_mob_is_on_the_tank(self):
+        s = Sim()
+        s.fight([mob("A", (0, -2, 0), "Owenlight")], tank_target="A")
+        for _ in range(5):
+            self.assertEqual(by(s.round()), "C_fight/C5_assist/wait_threat")
+
+    def test_tank_dead_paladin_target_at_once(self):
+        s = Sim()
+        s.fight([mob("B", (0, -2, 0), "Owenlight"), mob("D", (-3, 0, 0), "Owenfrost")])
+        s.tank_dead(paladin_target="B")
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"], by(d)), ("attack", "B", "C_fight/C5_assist/hit"))
+
+    def test_paladin_target_no_good_own_pick(self):
+        s = Sim()
+        s.fight([mob("D", (-3, 0, 0), "Owenfrost")])
+        s.tank_dead(paladin_target=None)
+        self.assertEqual(act(s.round())["target"], "D")
+
+    def test_tank_and_paladin_dead_own_pick(self):
+        s = Sim()
+        s.fight([mob("D", (-3, 0, 0), "Owenfrost"), mob("E", (-10, 0, 0), "Owenfrost")])
+        s.tank_dead()
+        s.set("Owenlight", alive=False, combat=False)
+        self.assertEqual(act(s.round())["target"], "D", "it is the main itself: the nearest mob fighting the party")
+
+    def test_tank_target_not_fighting_holds(self):
+        s = Sim()
+        s.fight([mob("A", (3, 0, 0)), mob("D", (-3, 0, 0), "Owenfrost")], tank_target="A")
+        d = s.round()
+        self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/no_target"), "the tank leads: no own pick")
+
+    def test_leash_30_yd_from_the_main(self):
+        s = Sim()
+        s.set("Owenfrost", pos=(36, 0, 0))
+        s.fight([mob("B", (35, -3, 0), "Owenfrost")])
+        s.tank_dead(paladin_target="B")                              # Owenlight at (0, -3): B is 35 yd away
+        d = s.round()
+        self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/leash"))
+
+    def test_never_hits_a_sheep_and_drops_auto_attack_on_it(self):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], tank_target="A")
+        s.skip_threat_wait("A")
+        self.assertEqual(act(s.round())["do"], "attack")
+        marks.write("Owenfrost", {"sheep": {"A": 9e9}}, s.now[0], s.guard.marks_dir)
+        d = s.round()
+        self.assertEqual((act(d)["do"], by(d)), ("stop_attack", "C_fight/C0_drop_controlled"))
+        d = s.round()
+        self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/target_asleep"))
+
+
+class Hitting(unittest.TestCase):
+    """A at (0, 0) faces +x (the tank at (0, 0) nearby): its back is at (-2, 0)."""
+
+    def setup(self, me=(-2, 0, 0), hp=100, attacking="Owentank"):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), attacking, hp=hp, facing=0.0)], me=me, tank_target="A")
+        s.set("Owentank", pos=(1.5, 0, 0))
+        s.skip_threat_wait("A")
+        return s
+
+    def test_behind_backstab_with_sinister_strike_fallback(self):
+        s = self.setup()
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (BACKSTAB, "A", [SS]))
+
+    def test_not_behind_no_walk_round_it_sinister_strike(self):
+        """User 2026-12-04 "盗贼不再绕背": beside the mob it stays and hits with Sinister Strike."""
+        s = self.setup(me=(0, 2, 0))                                 # beside it (90 deg off its back)
+        self.assertEqual(act(s.round())["do"], "attack")
+        for _ in range(4):
+            d = s.round()
+            self.assertNotEqual(act(d).get("do"), "move", "no walk behind the mob")
+            if act(d).get("do") == "cast":
+                self.assertNotIn(BACKSTAB, [act(d)["spell"]] + fb(d), "not behind: no Backstab")
+        self.assertFalse([a for a in s.game.acts() if a[0] == "move_to"])
+
+    def test_mob_on_me_sinister_strike_no_move(self):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owenblade", facing=math.pi)], me=(-1.5, 0, 0))
+        s.tank_dead(paladin_target="A")
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (SS, []), "it faces me: no Backstab, no walking round it")
+
+    def test_out_of_melee_attack_resent_every_4_s(self):
+        s = self.setup(me=(-12, 0, 0))
+        got = [act(s.round()).get("do") for _ in range(6)]
+        self.assertEqual(got, ["attack", None, None, None, "attack", None], "the server chases; no move of its own")
+
+    def test_all_combo_spells_short_of_energy_holds(self):
+        s = self.setup()
+        s.round()
+        for n in ("Backstab", "Sinister Strike"):
+            s.ex.unavailable[n] = s.now[0] + 3
+        d = s.round()
+        self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/hit"))
+
+
+class ComboPoints(unittest.TestCase):
+    def setup(self, hp=100):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", hp=hp, facing=0.0), mob("B", (0, 0.5, 0), "Owentank", facing=0.0)],
+                me=(-2, 0, 0), tank_target="A")
+        s.skip_threat_wait("A", "B")
+        self.assertEqual(act(s.round())["do"], "attack")
+        return s
+
+    def cast(self, s):
+        """The next round that casts; the round between is the global cooldown (nothing sent)."""
+        d = s.round()
+        if act(d).get("do") != "cast":
+            self.assertEqual((d["action"], s.sent), (None, []), "only the global cooldown in between")
+            d = s.round()
+        return d
+
+    def test_slice_and_dice_then_eviscerate_at_4(self):
+        s = self.setup()
+        self.assertEqual(act(self.cast(s))["spell"], BACKSTAB)             # 0 -> 1 cp
+        d = self.cast(s)
+        self.assertEqual((act(d)["spell"], fb(d)), (SND, [BACKSTAB, SS]), "1 cp, no Slice and Dice aura")
+        self.assertNotIn("target", act(d))
+        self.assertEqual(s.sent, [("cast", {"spell": SND})])
+        s.set("Owenblade", auras=["Slice and Dice"])                       # 0 cp now
+        for n in range(4):
+            self.assertEqual(act(self.cast(s))["spell"], BACKSTAB, f"builder {n + 1}")
+        d = self.cast(s)                                                    # learns the 4th builder: 4 cp
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (EVIS, "A", [BACKSTAB, SS]))
+        self.assertEqual(act(self.cast(s))["spell"], BACKSTAB, "0 cp after the finisher")
+        self.assertEqual(s.guard.memory["cp"], 0)
+
+    def test_eviscerate_at_2_on_a_low_mob(self):
+        s = self.setup(hp=20)
+        s.set("Owenblade", auras=["Slice and Dice"])
+        self.assertEqual(act(self.cast(s))["spell"], BACKSTAB)
+        self.assertEqual(act(self.cast(s))["spell"], BACKSTAB)
+        self.assertEqual(act(self.cast(s))["spell"], EVIS, "2 cp, A below 25 %")
+
+    def test_a_failed_builder_counts_nothing(self):
+        s = self.setup()
+        s.game.fail[("cast", BACKSTAB)] = "ERR target is dodging"
+        s.game.fail[("cast", SS)] = "ERR target is dodging"
+        s.round()
+        s.round()
+        self.assertEqual(s.guard.memory.get("cp", 0), 0)
+
+    def test_a_new_target_starts_at_0(self):
+        s = self.setup()
+        s.set("Owenblade", auras=["Slice and Dice"])
+        self.cast(s)
+        self.cast(s)
+        s.round()                                                           # learns the 2nd Backstab
+        self.assertEqual(s.guard.memory["cp"], 2)
+        s.set("Owentank", target="B")
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["target"]), ("attack", "B"))
+        self.assertEqual((s.guard.memory["cp"], s.guard.memory["cp_target"]), (0, "B"))
+
+
+class OneAction(unittest.TestCase):
+    def test_one_action_a_round(self):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0),
+                 mob("C", (4, 4, 0), "Owentank", cast=casting("Owenheal", 1200)),
+                 mob("W", (-19, 1, 0), "Owenheal", facing=math.pi),
+                 mob("X", (-3, 0, 0), "Owenblade")], tank_target="A")
+        s.set("Owenblade", hp=30)
+        for _ in range(12):
+            d = s.round()
+            self.assertLessEqual(len(s.sent), 1, d)
+            self.assertEqual(d["errors"], [])
+
+    def test_out_of_combat_nothing(self):
+        s = Sim()
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["action"], by(d), s.sent), (None, "B_out_of_combat", []))
+
+    def test_no_rule_errors_in_a_fight(self):
+        s = Sim()
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], tank_target="A")
+        s.skip_threat_wait("A")
+        for _ in range(6):
+            self.assertEqual(s.round()["errors"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

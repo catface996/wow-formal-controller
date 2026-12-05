@@ -1,0 +1,1082 @@
+id,map_id,parent_zone_id,name,team,map,parent_zone
+1,0,0,Dun Morogh,alliance,Eastern Kingdoms,
+2,0,40,Longshore,contested,Eastern Kingdoms,Westfall
+3,0,0,Badlands,contested,Eastern Kingdoms,
+4,0,0,Blasted Lands,contested,Eastern Kingdoms,
+7,0,33,Blackwater Cove,contested,Eastern Kingdoms,Stranglethorn Vale
+8,0,0,Swamp of Sorrows,contested,Eastern Kingdoms,
+9,0,12,Northshire Valley,contested,Eastern Kingdoms,Elwynn Forest
+10,0,0,Duskwood,contested,Eastern Kingdoms,
+11,0,0,Wetlands,contested,Eastern Kingdoms,
+12,0,0,Elwynn Forest,alliance,Eastern Kingdoms,
+13,0,10,The World Tree,contested,Eastern Kingdoms,Duskwood
+14,1,0,Durotar,horde,Kalimdor,
+15,1,0,Dustwallow Marsh,contested,Kalimdor,
+16,1,0,Azshara,contested,Kalimdor,
+17,1,0,The Barrens,horde,Kalimdor,
+18,0,12,Crystal Lake,contested,Eastern Kingdoms,Elwynn Forest
+19,0,33,Zul'Gurub,contested,Eastern Kingdoms,Stranglethorn Vale
+20,0,40,Moonbrook,contested,Eastern Kingdoms,Westfall
+21,0,0,Kul Tiras,contested,Eastern Kingdoms,
+22,451,0,Programmer Isle,contested,Development Land,
+23,0,12,Northshire River,contested,Eastern Kingdoms,Elwynn Forest
+24,0,12,Northshire Abbey,contested,Eastern Kingdoms,Elwynn Forest
+25,0,0,Blackrock Mountain,contested,Eastern Kingdoms,
+26,0,40,Lighthouse,contested,Eastern Kingdoms,Westfall
+28,0,0,Western Plaguelands,contested,Eastern Kingdoms,
+30,0,0,Nine,contested,Eastern Kingdoms,
+32,0,10,The Cemetary,contested,Eastern Kingdoms,Duskwood
+33,0,0,Stranglethorn Vale,contested,Eastern Kingdoms,
+34,0,12,Echo Ridge Mine,contested,Eastern Kingdoms,Elwynn Forest
+35,0,33,Booty Bay,contested,Eastern Kingdoms,Stranglethorn Vale
+36,0,0,Alterac Mountains,contested,Eastern Kingdoms,
+37,0,33,Lake Nazferiti,contested,Eastern Kingdoms,Stranglethorn Vale
+38,0,0,Loch Modan,alliance,Eastern Kingdoms,
+40,0,0,Westfall,alliance,Eastern Kingdoms,
+41,0,0,Deadwind Pass,contested,Eastern Kingdoms,
+42,0,10,Darkshire,contested,Eastern Kingdoms,Duskwood
+43,0,33,Wild Shore,contested,Eastern Kingdoms,Stranglethorn Vale
+44,0,0,Redridge Mountains,contested,Eastern Kingdoms,
+45,0,0,Arathi Highlands,contested,Eastern Kingdoms,
+46,0,0,Burning Steppes,contested,Eastern Kingdoms,
+47,0,0,The Hinterlands,contested,Eastern Kingdoms,
+49,0,22,Dead Man's Hole,contested,Eastern Kingdoms,Programmer Isle
+51,0,0,Searing Gorge,contested,Eastern Kingdoms,
+53,0,12,Thieves Camp,contested,Eastern Kingdoms,Elwynn Forest
+54,0,12,Jasperlode Mine,contested,Eastern Kingdoms,Elwynn Forest
+55,0,12,Valley of Heroes UNUSED,contested,Eastern Kingdoms,Elwynn Forest
+56,0,12,Heroes' Vigil,contested,Eastern Kingdoms,Elwynn Forest
+57,0,12,Fargodeep Mine,contested,Eastern Kingdoms,Elwynn Forest
+59,0,12,Northshire Vineyards,contested,Eastern Kingdoms,Elwynn Forest
+60,0,12,Forest's Edge,contested,Eastern Kingdoms,Elwynn Forest
+61,0,12,Thunder Falls,contested,Eastern Kingdoms,Elwynn Forest
+62,0,12,Brackwell Pumpkin Patch,contested,Eastern Kingdoms,Elwynn Forest
+63,0,12,The Stonefield Farm,contested,Eastern Kingdoms,Elwynn Forest
+64,0,12,The Maclure Vineyards,contested,Eastern Kingdoms,Elwynn Forest
+65,0,0,***On Map Dungeon***,contested,Eastern Kingdoms,
+66,1,0,***On Map Dungeon***,contested,Kalimdor,
+67,17,0,***On Map Dungeon***,contested,,
+68,0,44,Lake Everstill,contested,Eastern Kingdoms,Redridge Mountains
+69,0,44,Lakeshire,contested,Eastern Kingdoms,Redridge Mountains
+70,0,44,Stonewatch,contested,Eastern Kingdoms,Redridge Mountains
+71,0,44,Stonewatch Falls,contested,Eastern Kingdoms,Redridge Mountains
+72,0,4,The Dark Portal,contested,Eastern Kingdoms,Blasted Lands
+73,0,4,The Tainted Scar,contested,Eastern Kingdoms,Blasted Lands
+74,0,8,Pool of Tears,contested,Eastern Kingdoms,Swamp of Sorrows
+75,0,8,Stonard,contested,Eastern Kingdoms,Swamp of Sorrows
+76,0,8,Fallow Sanctuary,contested,Eastern Kingdoms,Swamp of Sorrows
+77,0,1,Anvilmar,contested,Eastern Kingdoms,Dun Morogh
+80,0,12,Stormwind Mountains,alliance,Eastern Kingdoms,Elwynn Forest
+81,451,22,Jeff NE Quadrant Changed,contested,Development Land,Programmer Isle
+82,451,22,Jeff NW Quadrant,contested,Development Land,Programmer Isle
+83,451,22,Jeff SE Quadrant,contested,Development Land,Programmer Isle
+84,451,22,Jeff SW Quadrant,contested,Development Land,Programmer Isle
+85,0,0,Tirisfal Glades,horde,Eastern Kingdoms,
+86,0,12,Stone Cairn Lake,contested,Eastern Kingdoms,Elwynn Forest
+87,0,12,Goldshire,contested,Eastern Kingdoms,Elwynn Forest
+88,0,12,Eastvale Logging Camp,contested,Eastern Kingdoms,Elwynn Forest
+89,0,12,Mirror Lake Orchard,contested,Eastern Kingdoms,Elwynn Forest
+91,0,12,Tower of Azora,contested,Eastern Kingdoms,Elwynn Forest
+92,0,12,Mirror Lake,contested,Eastern Kingdoms,Elwynn Forest
+93,0,10,Vul'Gol Ogre Mound,contested,Eastern Kingdoms,Duskwood
+94,0,10,Raven Hill,contested,Eastern Kingdoms,Duskwood
+95,0,44,Redridge Canyons,contested,Eastern Kingdoms,Redridge Mountains
+96,0,44,Tower of Ilgalar,contested,Eastern Kingdoms,Redridge Mountains
+97,0,44,Alther's Mill,contested,Eastern Kingdoms,Redridge Mountains
+98,0,44,Rethban Caverns,contested,Eastern Kingdoms,Redridge Mountains
+99,0,33,Rebel Camp,contested,Eastern Kingdoms,Stranglethorn Vale
+100,0,33,Nesingwary's Expedition,contested,Eastern Kingdoms,Stranglethorn Vale
+101,0,33,Kurzen's Compound,contested,Eastern Kingdoms,Stranglethorn Vale
+102,0,33,Ruins of Zul'Kunda,contested,Eastern Kingdoms,Stranglethorn Vale
+103,0,33,Ruins of Zul'Mamwe,contested,Eastern Kingdoms,Stranglethorn Vale
+104,0,33,The Vile Reef,contested,Eastern Kingdoms,Stranglethorn Vale
+105,0,33,Mosh'Ogg Ogre Mound,contested,Eastern Kingdoms,Stranglethorn Vale
+106,0,33,The Stockpile,contested,Eastern Kingdoms,Stranglethorn Vale
+107,0,40,Saldean's Farm,contested,Eastern Kingdoms,Westfall
+108,0,40,Sentinel Hill,contested,Eastern Kingdoms,Westfall
+109,0,40,Furlbrow's Pumpkin Farm,contested,Eastern Kingdoms,Westfall
+111,0,40,Jangolode Mine,contested,Eastern Kingdoms,Westfall
+113,0,40,Gold Coast Quarry,contested,Eastern Kingdoms,Westfall
+115,0,40,Westfall Lighthouse,contested,Eastern Kingdoms,Westfall
+116,0,8,Misty Valley,contested,Eastern Kingdoms,Swamp of Sorrows
+117,0,33,Grom'gol Base Camp,contested,Eastern Kingdoms,Stranglethorn Vale
+118,0,11,Whelgar's Excavation Site,contested,Eastern Kingdoms,Wetlands
+120,0,12,Westbrook Garrison,contested,Eastern Kingdoms,Elwynn Forest
+121,0,10,Tranquil Gardens Cemetery,contested,Eastern Kingdoms,Duskwood
+122,0,33,Zuuldaia Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+123,0,33,Bal'lal Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+125,0,33,Kal'ai Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+126,0,33,Tkashi Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+127,0,33,Balia'mah Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+128,0,33,Ziata'jai Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+129,0,33,Mizjah Ruins,contested,Eastern Kingdoms,Stranglethorn Vale
+130,0,0,Silverpine Forest,horde,Eastern Kingdoms,
+131,0,1,Kharanos,contested,Eastern Kingdoms,Dun Morogh
+132,0,1,Coldridge Valley,contested,Eastern Kingdoms,Dun Morogh
+133,0,1,Gnomeregan,contested,Eastern Kingdoms,Dun Morogh
+134,0,1,Gol'Bolar Quarry,contested,Eastern Kingdoms,Dun Morogh
+135,0,1,Frostmane Hold,contested,Eastern Kingdoms,Dun Morogh
+136,0,1,The Grizzled Den,contested,Eastern Kingdoms,Dun Morogh
+137,0,1,Brewnall Village,contested,Eastern Kingdoms,Dun Morogh
+138,0,1,Misty Pine Refuge,contested,Eastern Kingdoms,Dun Morogh
+139,0,0,Eastern Plaguelands,contested,Eastern Kingdoms,
+141,1,0,Teldrassil,alliance,Kalimdor,
+142,0,38,Ironband's Excavation Site,contested,Eastern Kingdoms,Loch Modan
+143,0,38,Mo'grosh Stronghold,contested,Eastern Kingdoms,Loch Modan
+144,0,38,Thelsamar,contested,Eastern Kingdoms,Loch Modan
+145,0,38,Algaz Gate,contested,Eastern Kingdoms,Loch Modan
+146,0,38,Stonewrought Dam,contested,Eastern Kingdoms,Loch Modan
+147,0,38,The Farstrider Lodge,contested,Eastern Kingdoms,Loch Modan
+148,1,0,Darkshore,alliance,Kalimdor,
+149,0,38,Silver Stream Mine,contested,Eastern Kingdoms,Loch Modan
+150,0,11,Menethil Harbor,contested,Eastern Kingdoms,Wetlands
+151,451,0,Designer Island,contested,Development Land,
+152,0,85,The Bulwark,contested,Eastern Kingdoms,Tirisfal Glades
+153,0,85,Ruins of Lordaeron,contested,Eastern Kingdoms,Tirisfal Glades
+154,0,85,Deathknell,contested,Eastern Kingdoms,Tirisfal Glades
+155,0,85,Night Web's Hollow,contested,Eastern Kingdoms,Tirisfal Glades
+156,0,85,Solliden Farmstead,contested,Eastern Kingdoms,Tirisfal Glades
+157,0,85,Agamand Mills,contested,Eastern Kingdoms,Tirisfal Glades
+158,0,85,Agamand Family Crypt,contested,Eastern Kingdoms,Tirisfal Glades
+159,0,85,Brill,contested,Eastern Kingdoms,Tirisfal Glades
+160,0,85,Whispering Gardens,contested,Eastern Kingdoms,Tirisfal Glades
+161,0,85,Terrace of Repose,contested,Eastern Kingdoms,Tirisfal Glades
+162,0,85,Brightwater Lake,contested,Eastern Kingdoms,Tirisfal Glades
+163,0,85,Gunther's Retreat,contested,Eastern Kingdoms,Tirisfal Glades
+164,0,85,Garren's Haunt,contested,Eastern Kingdoms,Tirisfal Glades
+165,0,85,Balnir Farmstead,contested,Eastern Kingdoms,Tirisfal Glades
+166,0,85,Cold Hearth Manor,contested,Eastern Kingdoms,Tirisfal Glades
+167,0,85,Crusader Outpost,contested,Eastern Kingdoms,Tirisfal Glades
+168,0,85,The North Coast,contested,Eastern Kingdoms,Tirisfal Glades
+169,0,85,Whispering Shore,contested,Eastern Kingdoms,Tirisfal Glades
+170,0,0,Lordamere Lake,contested,Eastern Kingdoms,
+172,0,130,Fenris Isle,contested,Eastern Kingdoms,Silverpine Forest
+173,0,85,Faol's Rest,contested,Eastern Kingdoms,Tirisfal Glades
+186,1,141,Dolanaar,contested,Kalimdor,Teldrassil
+187,1,141,Darnassus UNUSED,contested,Kalimdor,Teldrassil
+188,1,141,Shadowglen,contested,Kalimdor,Teldrassil
+189,0,1,Steelgrill's Depot,contested,Eastern Kingdoms,Dun Morogh
+190,0,28,Hearthglen,contested,Eastern Kingdoms,Western Plaguelands
+192,0,28,Northridge Lumber Camp,contested,Eastern Kingdoms,Western Plaguelands
+193,0,28,Ruins of Andorhal,contested,Eastern Kingdoms,Western Plaguelands
+195,0,28,School of Necromancy,contested,Eastern Kingdoms,Western Plaguelands
+196,0,28,Uther's Tomb,contested,Eastern Kingdoms,Western Plaguelands
+197,0,28,Sorrow Hill,contested,Eastern Kingdoms,Western Plaguelands
+198,0,28,The Weeping Cave,contested,Eastern Kingdoms,Western Plaguelands
+199,0,28,Felstone Field,contested,Eastern Kingdoms,Western Plaguelands
+200,0,28,Dalson's Tears,contested,Eastern Kingdoms,Western Plaguelands
+201,0,28,Gahrron's Withering,contested,Eastern Kingdoms,Western Plaguelands
+202,0,28,The Writhing Haunt,contested,Eastern Kingdoms,Western Plaguelands
+203,0,28,Mardenholde Keep,contested,Eastern Kingdoms,Western Plaguelands
+204,0,130,Pyrewood Village,contested,Eastern Kingdoms,Silverpine Forest
+205,0,11,Dun Modr,contested,Eastern Kingdoms,Wetlands
+206,36,0,Westfall,contested,Deadmines,
+207,36,0,The Great Sea,contested,Deadmines,
+208,36,0,Unused Ironcladcove,contested,Deadmines,
+209,33,0,Shadowfang Keep,horde,Shadowfang Keep,
+210,36,0,***On Map Dungeon***,contested,Deadmines,
+211,0,1,Iceflow Lake,contested,Eastern Kingdoms,Dun Morogh
+212,0,1,Helm's Bed Lake,contested,Eastern Kingdoms,Dun Morogh
+213,0,130,Deep Elem Mine,contested,Eastern Kingdoms,Silverpine Forest
+214,0,0,The Great Sea,contested,Eastern Kingdoms,
+215,1,0,Mulgore,horde,Kalimdor,
+219,0,40,Alexston Farmstead,contested,Eastern Kingdoms,Westfall
+220,1,215,Red Cloud Mesa,contested,Kalimdor,Mulgore
+221,1,215,Camp Narache,contested,Kalimdor,Mulgore
+222,1,215,Bloodhoof Village,contested,Kalimdor,Mulgore
+223,1,215,Stonebull Lake,contested,Kalimdor,Mulgore
+224,1,215,Ravaged Caravan,contested,Kalimdor,Mulgore
+225,1,215,Red Rocks,contested,Kalimdor,Mulgore
+226,0,130,The Skittering Dark,contested,Eastern Kingdoms,Silverpine Forest
+227,0,130,Valgan's Field,contested,Eastern Kingdoms,Silverpine Forest
+228,0,130,The Sepulcher,contested,Eastern Kingdoms,Silverpine Forest
+229,0,130,Olsen's Farthing,contested,Eastern Kingdoms,Silverpine Forest
+230,0,130,The Greymane Wall,contested,Eastern Kingdoms,Silverpine Forest
+231,0,130,Beren's Peril,contested,Eastern Kingdoms,Silverpine Forest
+232,0,130,The Dawning Isles,contested,Eastern Kingdoms,Silverpine Forest
+233,0,130,Ambermill,contested,Eastern Kingdoms,Silverpine Forest
+235,0,130,Fenris Keep,contested,Eastern Kingdoms,Silverpine Forest
+236,0,130,Shadowfang Keep,contested,Eastern Kingdoms,Silverpine Forest
+237,0,130,The Decrepit Ferry,contested,Eastern Kingdoms,Silverpine Forest
+238,0,130,Malden's Orchard,contested,Eastern Kingdoms,Silverpine Forest
+239,0,130,The Ivar Patch,contested,Eastern Kingdoms,Silverpine Forest
+240,0,130,The Dead Field,contested,Eastern Kingdoms,Silverpine Forest
+241,0,10,The Rotting Orchard,contested,Eastern Kingdoms,Duskwood
+242,0,10,Brightwood Grove,contested,Eastern Kingdoms,Duskwood
+243,0,10,Forlorn Rowe,contested,Eastern Kingdoms,Duskwood
+244,0,10,The Whipple Estate,contested,Eastern Kingdoms,Duskwood
+245,0,10,The Yorgen Farmstead,contested,Eastern Kingdoms,Duskwood
+246,0,51,The Cauldron,contested,Eastern Kingdoms,Searing Gorge
+247,0,51,Grimesilt Dig Site,contested,Eastern Kingdoms,Searing Gorge
+249,0,46,Dreadmaul Rock,contested,Eastern Kingdoms,Burning Steppes
+250,0,46,Ruins of Thaurissan,contested,Eastern Kingdoms,Burning Steppes
+251,0,46,Flame Crest,contested,Eastern Kingdoms,Burning Steppes
+252,0,46,Blackrock Stronghold,contested,Eastern Kingdoms,Burning Steppes
+253,0,46,The Pillar of Ash,contested,Eastern Kingdoms,Burning Steppes
+254,0,46,Blackrock Mountain,contested,Eastern Kingdoms,Burning Steppes
+255,0,46,Altar of Storms,contested,Eastern Kingdoms,Burning Steppes
+256,1,141,Aldrassil,contested,Kalimdor,Teldrassil
+257,1,141,Shadowthread Cave,contested,Kalimdor,Teldrassil
+258,1,141,Fel Rock,contested,Kalimdor,Teldrassil
+259,1,141,Lake Al'Ameth,contested,Kalimdor,Teldrassil
+260,1,141,Starbreeze Village,contested,Kalimdor,Teldrassil
+261,1,141,Gnarlpine Hold,contested,Kalimdor,Teldrassil
+262,1,141,Ban'ethil Barrow Den,contested,Kalimdor,Teldrassil
+263,1,141,The Cleft,contested,Kalimdor,Teldrassil
+264,1,141,The Oracle Glade,contested,Kalimdor,Teldrassil
+265,1,141,Wellspring River,contested,Kalimdor,Teldrassil
+266,1,141,Wellspring Lake,contested,Kalimdor,Teldrassil
+267,0,0,Hillsbrad Foothills,contested,Eastern Kingdoms,
+268,37,0,Azshara Crater,contested,Azshara Crater,
+269,0,0,Dun Algaz,contested,Eastern Kingdoms,
+271,0,267,Southshore,contested,Eastern Kingdoms,Hillsbrad Foothills
+272,0,267,Tarren Mill,contested,Eastern Kingdoms,Hillsbrad Foothills
+275,0,267,Durnholde Keep,contested,Eastern Kingdoms,Hillsbrad Foothills
+276,0,0,UNUSED Stonewrought Pass,contested,Eastern Kingdoms,
+277,0,36,The Foothill Caverns,contested,Eastern Kingdoms,Alterac Mountains
+278,0,36,Lordamere Internment Camp,contested,Eastern Kingdoms,Alterac Mountains
+279,0,36,Dalaran,contested,Eastern Kingdoms,Alterac Mountains
+280,0,36,Strahnbrad,contested,Eastern Kingdoms,Alterac Mountains
+281,0,36,Ruins of Alterac,contested,Eastern Kingdoms,Alterac Mountains
+282,0,36,Crushridge Hold,contested,Eastern Kingdoms,Alterac Mountains
+283,0,36,Slaughter Hollow,contested,Eastern Kingdoms,Alterac Mountains
+284,0,36,The Uplands,contested,Eastern Kingdoms,Alterac Mountains
+285,0,267,Southpoint Tower,contested,Eastern Kingdoms,Hillsbrad Foothills
+286,0,267,Hillsbrad Fields,contested,Eastern Kingdoms,Hillsbrad Foothills
+287,0,267,Hillsbrad,contested,Eastern Kingdoms,Hillsbrad Foothills
+288,0,267,Azurelode Mine,contested,Eastern Kingdoms,Hillsbrad Foothills
+289,0,267,Nethander Stead,contested,Eastern Kingdoms,Hillsbrad Foothills
+290,0,267,Dun Garok,contested,Eastern Kingdoms,Hillsbrad Foothills
+293,0,0,Thoradin's Wall,contested,Eastern Kingdoms,
+294,0,267,Eastern Strand,contested,Eastern Kingdoms,Hillsbrad Foothills
+295,0,267,Western Strand,contested,Eastern Kingdoms,Hillsbrad Foothills
+296,0,0,South Seas UNUSED,contested,Eastern Kingdoms,
+297,0,33,Jaguero Isle,contested,Eastern Kingdoms,Stranglethorn Vale
+298,0,11,Baradin Bay,contested,Eastern Kingdoms,Wetlands
+299,0,11,Menethil Bay,contested,Eastern Kingdoms,Wetlands
+300,0,8,Misty Reed Strand,contested,Eastern Kingdoms,Swamp of Sorrows
+301,0,33,The Savage Coast,contested,Eastern Kingdoms,Stranglethorn Vale
+302,0,33,The Crystal Shore,contested,Eastern Kingdoms,Stranglethorn Vale
+303,0,33,Shell Beach,contested,Eastern Kingdoms,Stranglethorn Vale
+305,0,130,North Tide's Run,contested,Eastern Kingdoms,Silverpine Forest
+306,0,130,South Tide's Run,contested,Eastern Kingdoms,Silverpine Forest
+307,0,47,The Overlook Cliffs,contested,Eastern Kingdoms,The Hinterlands
+308,0,0,The Forbidding Sea,contested,Eastern Kingdoms,
+309,0,11,Ironbeard's Tomb,contested,Eastern Kingdoms,Wetlands
+310,0,33,Crystalvein Mine,contested,Eastern Kingdoms,Stranglethorn Vale
+311,0,33,Ruins of Aboraz,contested,Eastern Kingdoms,Stranglethorn Vale
+312,0,33,Janeiro's Point,contested,Eastern Kingdoms,Stranglethorn Vale
+313,0,45,Northfold Manor,contested,Eastern Kingdoms,Arathi Highlands
+314,0,45,Go'Shek Farm,contested,Eastern Kingdoms,Arathi Highlands
+315,0,45,Dabyrie's Farmstead,contested,Eastern Kingdoms,Arathi Highlands
+316,0,45,Boulderfist Hall,contested,Eastern Kingdoms,Arathi Highlands
+317,0,45,Witherbark Village,contested,Eastern Kingdoms,Arathi Highlands
+318,0,45,Drywhisker Gorge,contested,Eastern Kingdoms,Arathi Highlands
+320,0,45,Refuge Pointe,contested,Eastern Kingdoms,Arathi Highlands
+321,0,45,Hammerfall,contested,Eastern Kingdoms,Arathi Highlands
+322,0,45,Blackwater Shipwrecks,contested,Eastern Kingdoms,Arathi Highlands
+323,0,45,O'Breen's Camp,contested,Eastern Kingdoms,Arathi Highlands
+324,0,45,Stromgarde Keep,contested,Eastern Kingdoms,Arathi Highlands
+325,0,45,The Tower of Arathor,contested,Eastern Kingdoms,Arathi Highlands
+326,0,45,The Sanctum,contested,Eastern Kingdoms,Arathi Highlands
+327,0,45,Faldir's Cove,contested,Eastern Kingdoms,Arathi Highlands
+328,0,45,The Drowned Reef,contested,Eastern Kingdoms,Arathi Highlands
+330,0,0,Thandol Span,contested,Eastern Kingdoms,
+331,1,0,Ashenvale,contested,Kalimdor,
+332,1,0,The Great Sea,contested,Kalimdor,
+333,0,45,Circle of East Binding,contested,Eastern Kingdoms,Arathi Highlands
+334,0,45,Circle of West Binding,contested,Eastern Kingdoms,Arathi Highlands
+335,0,45,Circle of Inner Binding,contested,Eastern Kingdoms,Arathi Highlands
+336,0,45,Circle of Outer Binding,contested,Eastern Kingdoms,Arathi Highlands
+337,0,3,Apocryphan's Rest,contested,Eastern Kingdoms,Badlands
+338,0,3,Angor Fortress,contested,Eastern Kingdoms,Badlands
+339,0,3,Lethlor Ravine,contested,Eastern Kingdoms,Badlands
+340,0,3,Kargath,contested,Eastern Kingdoms,Badlands
+341,0,3,Camp Kosh,contested,Eastern Kingdoms,Badlands
+342,0,3,Camp Boff,contested,Eastern Kingdoms,Badlands
+343,0,3,Camp Wurg,contested,Eastern Kingdoms,Badlands
+344,0,3,Camp Cagg,contested,Eastern Kingdoms,Badlands
+345,0,3,Agmond's End,contested,Eastern Kingdoms,Badlands
+346,0,3,Hammertoe's Digsite,contested,Eastern Kingdoms,Badlands
+347,0,3,Dustbelch Grotto,contested,Eastern Kingdoms,Badlands
+348,0,47,Aerie Peak,contested,Eastern Kingdoms,The Hinterlands
+349,0,47,Wildhammer Keep,contested,Eastern Kingdoms,The Hinterlands
+350,0,47,Quel'Danil Lodge,contested,Eastern Kingdoms,The Hinterlands
+351,0,47,Skulk Rock,contested,Eastern Kingdoms,The Hinterlands
+352,0,47,Zun'watha,contested,Eastern Kingdoms,The Hinterlands
+353,0,47,Shadra'Alor,contested,Eastern Kingdoms,The Hinterlands
+354,0,47,Jintha'Alor,contested,Eastern Kingdoms,The Hinterlands
+355,0,47,The Altar of Zul,contested,Eastern Kingdoms,The Hinterlands
+356,0,47,Seradane,contested,Eastern Kingdoms,The Hinterlands
+357,1,0,Feralas,contested,Kalimdor,
+358,1,215,Brambleblade Ravine,contested,Kalimdor,Mulgore
+359,1,17,Bael Modan,contested,Kalimdor,The Barrens
+360,1,215,The Venture Co. Mine,contested,Kalimdor,Mulgore
+361,1,0,Felwood,contested,Kalimdor,
+362,1,14,Razor Hill,contested,Kalimdor,Durotar
+363,1,14,Valley of Trials,contested,Kalimdor,Durotar
+364,1,14,The Den,contested,Kalimdor,Durotar
+365,1,14,Burning Blade Coven,contested,Kalimdor,Durotar
+366,1,14,Kolkar Crag,contested,Kalimdor,Durotar
+367,1,14,Sen'jin Village,contested,Kalimdor,Durotar
+368,1,14,Echo Isles,contested,Kalimdor,Durotar
+369,1,14,Thunder Ridge,contested,Kalimdor,Durotar
+370,1,14,Drygulch Ravine,contested,Kalimdor,Durotar
+371,1,14,Dustwind Cave,contested,Kalimdor,Durotar
+372,1,14,Tiragarde Keep,contested,Kalimdor,Durotar
+373,1,14,Scuttle Coast,contested,Kalimdor,Durotar
+374,1,14,Bladefist Bay,contested,Kalimdor,Durotar
+375,1,14,Deadeye Shore,contested,Kalimdor,Durotar
+377,1,0,Southfury River,contested,Kalimdor,
+378,1,17,Camp Taurajo,contested,Kalimdor,The Barrens
+379,1,17,Far Watch Post,contested,Kalimdor,The Barrens
+380,1,17,The Crossroads,contested,Kalimdor,The Barrens
+381,1,17,Boulder Lode Mine,contested,Kalimdor,The Barrens
+382,1,17,The Sludge Fen,contested,Kalimdor,The Barrens
+383,1,17,The Dry Hills,contested,Kalimdor,The Barrens
+384,1,17,Dreadmist Peak,contested,Kalimdor,The Barrens
+385,1,17,Northwatch Hold,contested,Kalimdor,The Barrens
+386,1,17,The Forgotten Pools,contested,Kalimdor,The Barrens
+387,1,17,Lushwater Oasis,contested,Kalimdor,The Barrens
+388,1,17,The Stagnant Oasis,contested,Kalimdor,The Barrens
+390,1,17,Field of Giants,contested,Kalimdor,The Barrens
+391,1,17,The Merchant Coast,contested,Kalimdor,The Barrens
+392,1,17,Ratchet,contested,Kalimdor,The Barrens
+393,1,14,Darkspear Strand,contested,Kalimdor,Durotar
+394,0,0,Darrowmere Lake UNUSED,contested,Eastern Kingdoms,
+395,0,394,Caer Darrow UNUSED,contested,Eastern Kingdoms,Darrowmere Lake UNUSED
+396,1,215,Winterhoof Water Well,contested,Kalimdor,Mulgore
+397,1,215,Thunderhorn Water Well,contested,Kalimdor,Mulgore
+398,1,215,Wildmane Water Well,contested,Kalimdor,Mulgore
+399,1,215,Skyline Ridge,contested,Kalimdor,Mulgore
+400,1,0,Thousand Needles,contested,Kalimdor,
+401,1,17,The Tidus Stair,contested,Kalimdor,The Barrens
+403,1,15,Shady Rest Inn,contested,Kalimdor,Dustwallow Marsh
+404,1,215,Bael'dun Digsite,contested,Kalimdor,Mulgore
+405,1,0,Desolace,contested,Kalimdor,
+406,1,0,Stonetalon Mountains,contested,Kalimdor,
+407,1,14,Orgrimmar UNUSED,contested,Kalimdor,Durotar
+408,0,0,Gillijim's Isle,contested,Eastern Kingdoms,
+409,0,0,Island of Doctor Lapidis,contested,Eastern Kingdoms,
+410,1,14,Razorwind Canyon,contested,Kalimdor,Durotar
+411,1,331,Bathran's Haunt,contested,Kalimdor,Ashenvale
+412,1,331,The Ruins of Ordil'Aran,contested,Kalimdor,Ashenvale
+413,1,331,Maestra's Post,contested,Kalimdor,Ashenvale
+414,1,331,The Zoram Strand,contested,Kalimdor,Ashenvale
+415,1,331,Astranaar,contested,Kalimdor,Ashenvale
+416,1,331,The Shrine of Aessina,contested,Kalimdor,Ashenvale
+417,1,331,Fire Scar Shrine,contested,Kalimdor,Ashenvale
+418,1,331,The Ruins of Stardust,contested,Kalimdor,Ashenvale
+419,1,331,The Howling Vale,contested,Kalimdor,Ashenvale
+420,1,331,Silverwind Refuge,contested,Kalimdor,Ashenvale
+421,1,331,Mystral Lake,contested,Kalimdor,Ashenvale
+422,1,331,Fallen Sky Lake,contested,Kalimdor,Ashenvale
+424,1,331,Iris Lake,contested,Kalimdor,Ashenvale
+425,1,331,Moonwell,contested,Kalimdor,Ashenvale
+426,1,331,Raynewood Retreat,contested,Kalimdor,Ashenvale
+427,1,331,The Shady Nook,contested,Kalimdor,Ashenvale
+428,1,331,Night Run,contested,Kalimdor,Ashenvale
+429,1,331,Xavian,contested,Kalimdor,Ashenvale
+430,1,331,Satyrnaar,contested,Kalimdor,Ashenvale
+431,1,331,Splintertree Post,contested,Kalimdor,Ashenvale
+432,1,331,The Dor'Danil Barrow Den,contested,Kalimdor,Ashenvale
+433,1,331,Falfarren River,contested,Kalimdor,Ashenvale
+434,1,331,Felfire Hill,contested,Kalimdor,Ashenvale
+435,1,331,Demon Fall Canyon,contested,Kalimdor,Ashenvale
+436,1,331,Demon Fall Ridge,contested,Kalimdor,Ashenvale
+437,1,331,Warsong Lumber Camp,contested,Kalimdor,Ashenvale
+438,1,331,Bough Shadow,contested,Kalimdor,Ashenvale
+439,1,400,The Shimmering Flats,contested,Kalimdor,Thousand Needles
+440,1,0,Tanaris,contested,Kalimdor,
+441,1,331,Lake Falathim,contested,Kalimdor,Ashenvale
+442,1,148,Auberdine,contested,Kalimdor,Darkshore
+443,1,148,Ruins of Mathystra,contested,Kalimdor,Darkshore
+444,1,148,Tower of Althalaxx,contested,Kalimdor,Darkshore
+445,1,148,Cliffspring Falls,contested,Kalimdor,Darkshore
+446,1,148,Bashal'Aran,contested,Kalimdor,Darkshore
+447,1,148,Ameth'Aran,contested,Kalimdor,Darkshore
+448,1,148,Grove of the Ancients,contested,Kalimdor,Darkshore
+449,1,148,The Master's Glaive,contested,Kalimdor,Darkshore
+450,1,148,Remtravel's Excavation,contested,Kalimdor,Darkshore
+452,1,148,Mist's Edge,contested,Kalimdor,Darkshore
+453,1,148,The Long Wash,contested,Kalimdor,Darkshore
+454,1,148,Wildbend River,contested,Kalimdor,Darkshore
+455,1,148,Blackwood Den,contested,Kalimdor,Darkshore
+456,1,148,Cliffspring River,contested,Kalimdor,Darkshore
+457,1,0,The Veiled Sea,contested,Kalimdor,
+458,1,17,Gold Road,contested,Kalimdor,The Barrens
+459,0,85,Scarlet Watch Post,contested,Eastern Kingdoms,Tirisfal Glades
+460,1,406,Sun Rock Retreat,contested,Kalimdor,Stonetalon Mountains
+461,1,406,Windshear Crag,contested,Kalimdor,Stonetalon Mountains
+463,1,406,Cragpool Lake,contested,Kalimdor,Stonetalon Mountains
+464,1,406,Mirkfallon Lake,contested,Kalimdor,Stonetalon Mountains
+465,1,406,The Charred Vale,contested,Kalimdor,Stonetalon Mountains
+466,1,406,Valley of the Bloodfuries,contested,Kalimdor,Stonetalon Mountains
+467,1,406,Stonetalon Peak,contested,Kalimdor,Stonetalon Mountains
+468,1,406,The Talon Den,contested,Kalimdor,Stonetalon Mountains
+469,1,406,Greatwood Vale,contested,Kalimdor,Stonetalon Mountains
+470,1,215,Thunder Bluff UNUSED,contested,Kalimdor,Mulgore
+471,1,215,Brave Wind Mesa,contested,Kalimdor,Mulgore
+472,1,215,Fire Stone Mesa,contested,Kalimdor,Mulgore
+473,1,215,Mantle Rock,contested,Kalimdor,Mulgore
+474,1,215,Hunter Rise UNUSED,contested,Kalimdor,Mulgore
+475,1,215,Spirit RiseUNUSED,contested,Kalimdor,Mulgore
+476,1,215,Elder RiseUNUSED,contested,Kalimdor,Mulgore
+477,0,33,Ruins of Jubuwal,contested,Eastern Kingdoms,Stranglethorn Vale
+478,1,141,Pools of Arlithrien,contested,Kalimdor,Teldrassil
+479,1,400,The Rustmaul Dig Site,contested,Kalimdor,Thousand Needles
+480,1,400,Camp E'thok,contested,Kalimdor,Thousand Needles
+481,1,400,Splithoof Crag,contested,Kalimdor,Thousand Needles
+482,1,400,Highperch,contested,Kalimdor,Thousand Needles
+483,1,400,The Screeching Canyon,contested,Kalimdor,Thousand Needles
+484,1,400,Freewind Post,contested,Kalimdor,Thousand Needles
+485,1,400,The Great Lift,contested,Kalimdor,Thousand Needles
+486,1,400,Galak Hold,contested,Kalimdor,Thousand Needles
+487,1,400,Roguefeather Den,contested,Kalimdor,Thousand Needles
+488,1,400,The Weathered Nook,contested,Kalimdor,Thousand Needles
+489,1,357,Thalanaar,contested,Kalimdor,Feralas
+490,1,0,Un'Goro Crater,contested,Kalimdor,
+491,47,0,Razorfen Kraul,horde,Razorfen Kraul,
+492,0,10,Raven Hill Cemetery,contested,Eastern Kingdoms,Duskwood
+493,1,0,Moonglade,contested,Kalimdor,
+495,0,0,DELETE ME,contested,Eastern Kingdoms,
+496,1,15,Brackenwall Village,contested,Kalimdor,Dustwallow Marsh
+497,1,15,Swamplight Manor,contested,Kalimdor,Dustwallow Marsh
+498,1,15,Bloodfen Burrow,contested,Kalimdor,Dustwallow Marsh
+499,1,15,Darkmist Cavern,contested,Kalimdor,Dustwallow Marsh
+500,1,15,Moggle Point,contested,Kalimdor,Dustwallow Marsh
+501,1,15,Beezil's Wreck,contested,Kalimdor,Dustwallow Marsh
+502,1,15,Witch Hill,contested,Kalimdor,Dustwallow Marsh
+503,1,15,Sentry Point,contested,Kalimdor,Dustwallow Marsh
+504,1,15,North Point Tower,contested,Kalimdor,Dustwallow Marsh
+505,1,15,West Point Tower,contested,Kalimdor,Dustwallow Marsh
+506,1,15,Lost Point,contested,Kalimdor,Dustwallow Marsh
+507,1,15,Bluefen,contested,Kalimdor,Dustwallow Marsh
+508,1,15,Stonemaul Ruins,contested,Kalimdor,Dustwallow Marsh
+509,1,15,The Den of Flame,contested,Kalimdor,Dustwallow Marsh
+510,1,15,The Dragonmurk,contested,Kalimdor,Dustwallow Marsh
+511,1,15,Wyrmbog,contested,Kalimdor,Dustwallow Marsh
+512,1,15,Onyxia's Lair UNUSED,contested,Kalimdor,Dustwallow Marsh
+513,1,15,Theramore Isle,contested,Kalimdor,Dustwallow Marsh
+514,1,15,Foothold Citadel,contested,Kalimdor,Dustwallow Marsh
+515,1,15,Ironclad Prison,contested,Kalimdor,Dustwallow Marsh
+516,1,15,Dustwallow Bay,contested,Kalimdor,Dustwallow Marsh
+517,1,15,Tidefury Cove,contested,Kalimdor,Dustwallow Marsh
+518,1,15,Dreadmurk Shore,contested,Kalimdor,Dustwallow Marsh
+536,0,10,Addle's Stead,contested,Eastern Kingdoms,Duskwood
+537,1,490,Fire Plume Ridge,contested,Kalimdor,Un'Goro Crater
+538,1,490,Lakkari Tar Pits,contested,Kalimdor,Un'Goro Crater
+539,1,490,Terror Run,contested,Kalimdor,Un'Goro Crater
+540,1,490,The Slithering Scar,contested,Kalimdor,Un'Goro Crater
+541,1,490,Marshal's Refuge,contested,Kalimdor,Un'Goro Crater
+542,1,490,Fungal Rock,contested,Kalimdor,Un'Goro Crater
+543,1,490,Golakka Hot Springs,contested,Kalimdor,Un'Goro Crater
+556,0,38,The Loch,contested,Eastern Kingdoms,Loch Modan
+576,0,10,Beggar's Haunt,contested,Eastern Kingdoms,Duskwood
+596,1,405,Kodo Graveyard,contested,Kalimdor,Desolace
+597,1,405,Ghost Walker Post,contested,Kalimdor,Desolace
+598,1,405,Sar'theris Strand,contested,Kalimdor,Desolace
+599,1,405,Thunder Axe Fortress,contested,Kalimdor,Desolace
+600,1,405,Bolgan's Hole,contested,Kalimdor,Desolace
+602,1,405,Mannoroc Coven,contested,Kalimdor,Desolace
+603,1,405,Sargeron,contested,Kalimdor,Desolace
+604,1,405,Magram Village,contested,Kalimdor,Desolace
+606,1,405,Gelkis Village,contested,Kalimdor,Desolace
+607,1,405,Valley of Spears,contested,Kalimdor,Desolace
+608,1,405,Nijel's Point,contested,Kalimdor,Desolace
+609,1,405,Kolkar Village,contested,Kalimdor,Desolace
+616,1,0,Hyjal,contested,Kalimdor,
+618,1,0,Winterspring,contested,Kalimdor,
+636,1,406,Blackwolf River,contested,Kalimdor,Stonetalon Mountains
+637,1,215,Kodo Rock,contested,Kalimdor,Mulgore
+638,1,14,Hidden Path,contested,Kalimdor,Durotar
+639,1,14,Spirit Rock,contested,Kalimdor,Durotar
+640,1,14,Shrine of the Dormant Flame,contested,Kalimdor,Durotar
+656,1,493,Lake Elune'ara,contested,Kalimdor,Moonglade
+657,0,8,The Harborage,contested,Eastern Kingdoms,Swamp of Sorrows
+676,150,0,Outland,contested,,
+696,1,141,Craftsmen's Terrace UNUSED,contested,Kalimdor,Teldrassil
+697,1,141,Tradesmen's Terrace UNUSED,contested,Kalimdor,Teldrassil
+698,1,141,The Temple Gardens UNUSED,contested,Kalimdor,Teldrassil
+699,1,141,Temple of Elune UNUSED,contested,Kalimdor,Teldrassil
+700,1,141,Cenarion Enclave UNUSED,contested,Kalimdor,Teldrassil
+701,1,141,Warrior's Terrace UNUSED,contested,Kalimdor,Teldrassil
+702,1,141,Rut'theran Village,contested,Kalimdor,Teldrassil
+716,0,1,Ironband's Compound,contested,Eastern Kingdoms,Dun Morogh
+717,34,0,The Stockade,alliance,Stormwind Stockade,
+718,43,0,Wailing Caverns,horde,Wailing Caverns,
+719,48,0,Blackfathom Deeps,contested,Blackfathom Deeps,
+720,1,17,Fray Island,contested,Kalimdor,The Barrens
+721,90,0,Gnomeregan,alliance,Gnomeregan,
+722,129,0,Razorfen Downs,horde,Razorfen Downs,
+736,1,141,Ban'ethil Hollow,contested,Kalimdor,Teldrassil
+796,189,0,Scarlet Monastery,horde,Scarlet Monastery,
+797,0,12,Jerod's Landing,contested,Eastern Kingdoms,Elwynn Forest
+798,0,12,Ridgepoint Tower,contested,Eastern Kingdoms,Elwynn Forest
+799,0,10,The Darkened Bank,contested,Eastern Kingdoms,Duskwood
+800,0,1,Coldridge Pass,contested,Eastern Kingdoms,Dun Morogh
+801,0,1,Chill Breeze Valley,contested,Eastern Kingdoms,Dun Morogh
+802,0,1,Shimmer Ridge,contested,Eastern Kingdoms,Dun Morogh
+803,0,1,Amberstill Ranch,contested,Eastern Kingdoms,Dun Morogh
+804,0,1,The Tundrid Hills,contested,Eastern Kingdoms,Dun Morogh
+805,0,1,South Gate Pass,contested,Eastern Kingdoms,Dun Morogh
+806,0,1,South Gate Outpost,contested,Eastern Kingdoms,Dun Morogh
+807,0,1,North Gate Pass,contested,Eastern Kingdoms,Dun Morogh
+808,0,1,North Gate Outpost,contested,Eastern Kingdoms,Dun Morogh
+809,0,1,Gates of Ironforge,contested,Eastern Kingdoms,Dun Morogh
+810,0,85,Stillwater Pond,contested,Eastern Kingdoms,Tirisfal Glades
+811,0,85,Nightmare Vale,contested,Eastern Kingdoms,Tirisfal Glades
+812,0,85,Venomweb Vale,contested,Eastern Kingdoms,Tirisfal Glades
+813,0,28,The Bulwark,contested,Eastern Kingdoms,Western Plaguelands
+814,1,14,Southfury River,contested,Kalimdor,Durotar
+815,1,17,Southfury River,contested,Kalimdor,The Barrens
+816,1,14,Razormane Grounds,contested,Kalimdor,Durotar
+817,1,14,Skull Rock,contested,Kalimdor,Durotar
+818,1,215,Palemane Rock,contested,Kalimdor,Mulgore
+819,1,215,Windfury Ridge,contested,Kalimdor,Mulgore
+820,1,215,The Golden Plains,contested,Kalimdor,Mulgore
+821,1,215,The Rolling Plains,contested,Kalimdor,Mulgore
+836,0,11,Dun Algaz,contested,Eastern Kingdoms,Wetlands
+837,0,38,Dun Algaz,contested,Eastern Kingdoms,Loch Modan
+838,0,38,North Gate Pass,contested,Eastern Kingdoms,Loch Modan
+839,0,38,South Gate Pass,contested,Eastern Kingdoms,Loch Modan
+856,0,10,Twilight Grove,contested,Eastern Kingdoms,Duskwood
+876,1,0,GM Island,contested,Kalimdor,
+877,1,17,Delete ME,contested,Kalimdor,The Barrens
+878,1,16,Southfury River,contested,Kalimdor,Azshara
+879,1,331,Southfury River,contested,Kalimdor,Ashenvale
+880,0,45,Thandol Span,contested,Eastern Kingdoms,Arathi Highlands
+881,0,11,Thandol Span,contested,Eastern Kingdoms,Wetlands
+896,0,267,Purgation Isle,contested,Eastern Kingdoms,Hillsbrad Foothills
+916,0,40,The Jansen Stead,contested,Eastern Kingdoms,Westfall
+917,0,40,The Dead Acre,contested,Eastern Kingdoms,Westfall
+918,0,40,The Molsen Farm,contested,Eastern Kingdoms,Westfall
+919,0,40,Stendel's Pond,contested,Eastern Kingdoms,Westfall
+920,0,40,The Dagger Hills,contested,Eastern Kingdoms,Westfall
+921,0,40,Demont's Place,contested,Eastern Kingdoms,Westfall
+922,0,40,The Dust Plains,contested,Eastern Kingdoms,Westfall
+923,0,38,Stonesplinter Valley,contested,Eastern Kingdoms,Loch Modan
+924,0,38,Valley of Kings,contested,Eastern Kingdoms,Loch Modan
+925,0,38,Algaz Station,contested,Eastern Kingdoms,Loch Modan
+926,0,130,Bucklebree Farm,contested,Eastern Kingdoms,Silverpine Forest
+927,0,130,The Shining Strand,contested,Eastern Kingdoms,Silverpine Forest
+928,0,130,North Tide's Hollow,contested,Eastern Kingdoms,Silverpine Forest
+936,0,38,Grizzlepaw Ridge,contested,Eastern Kingdoms,Loch Modan
+956,169,0,The Verdant Fields,contested,Emerald Dream,
+976,1,440,Gadgetzan,contested,Kalimdor,Tanaris
+977,1,440,Steamwheedle Port,contested,Kalimdor,Tanaris
+978,1,440,Zul'Farrak,contested,Kalimdor,Tanaris
+979,1,440,Sandsorrow Watch,contested,Kalimdor,Tanaris
+980,1,440,Thistleshrub Valley,contested,Kalimdor,Tanaris
+981,1,440,The Gaping Chasm,contested,Kalimdor,Tanaris
+982,1,440,The Noxious Lair,contested,Kalimdor,Tanaris
+983,1,440,Dunemaul Compound,contested,Kalimdor,Tanaris
+984,1,440,Eastmoon Ruins,contested,Kalimdor,Tanaris
+985,1,440,Waterspring Field,contested,Kalimdor,Tanaris
+986,1,440,Zalashji's Den,contested,Kalimdor,Tanaris
+987,1,440,Land's End Beach,contested,Kalimdor,Tanaris
+988,1,440,Wavestrider Beach,contested,Kalimdor,Tanaris
+989,1,440,Uldum,contested,Kalimdor,Tanaris
+990,1,440,Valley of the Watchers,contested,Kalimdor,Tanaris
+991,1,440,Gunstan's Post,contested,Kalimdor,Tanaris
+992,1,440,Southmoon Ruins,contested,Kalimdor,Tanaris
+996,0,44,Render's Camp,contested,Eastern Kingdoms,Redridge Mountains
+997,0,44,Render's Valley,contested,Eastern Kingdoms,Redridge Mountains
+998,0,44,Render's Rock,contested,Eastern Kingdoms,Redridge Mountains
+999,0,44,Stonewatch Tower,contested,Eastern Kingdoms,Redridge Mountains
+1000,0,44,Galardell Valley,contested,Eastern Kingdoms,Redridge Mountains
+1001,0,44,Lakeridge Highway,contested,Eastern Kingdoms,Redridge Mountains
+1002,0,44,Three Corners,contested,Eastern Kingdoms,Redridge Mountains
+1016,0,11,Direforge Hill,contested,Eastern Kingdoms,Wetlands
+1017,0,11,Raptor Ridge,contested,Eastern Kingdoms,Wetlands
+1018,0,11,Black Channel Marsh,contested,Eastern Kingdoms,Wetlands
+1019,0,139,The Green Belt,contested,Eastern Kingdoms,Eastern Plaguelands
+1020,0,11,Mosshide Fen,contested,Eastern Kingdoms,Wetlands
+1021,0,11,Thelgen Rock,contested,Eastern Kingdoms,Wetlands
+1022,0,11,Bluegill Marsh,contested,Eastern Kingdoms,Wetlands
+1023,0,11,Saltspray Glen,contested,Eastern Kingdoms,Wetlands
+1024,0,11,Sundown Marsh,contested,Eastern Kingdoms,Wetlands
+1025,0,11,The Green Belt,contested,Eastern Kingdoms,Wetlands
+1036,0,11,Angerfang Encampment,contested,Eastern Kingdoms,Wetlands
+1037,0,11,Grim Batol,contested,Eastern Kingdoms,Wetlands
+1038,0,11,Dragonmaw Gates,contested,Eastern Kingdoms,Wetlands
+1039,0,11,The Lost Fleet,contested,Eastern Kingdoms,Wetlands
+1056,0,267,Darrow Hill,contested,Eastern Kingdoms,Hillsbrad Foothills
+1057,0,267,Thoradin's Wall,contested,Eastern Kingdoms,Hillsbrad Foothills
+1076,1,406,Webwinder Path,contested,Kalimdor,Stonetalon Mountains
+1097,0,10,The Hushed Bank,contested,Eastern Kingdoms,Duskwood
+1098,0,10,Manor Mistmantle,contested,Eastern Kingdoms,Duskwood
+1099,1,357,Camp Mojache,contested,Kalimdor,Feralas
+1100,1,357,Grimtotem Compound,contested,Kalimdor,Feralas
+1101,1,357,The Writhing Deep,contested,Kalimdor,Feralas
+1102,1,357,Wildwind Lake,contested,Kalimdor,Feralas
+1103,1,357,Gordunni Outpost,contested,Kalimdor,Feralas
+1104,1,357,Mok'Gordun,contested,Kalimdor,Feralas
+1105,1,357,Feral Scar Vale,contested,Kalimdor,Feralas
+1106,1,357,Frayfeather Highlands,contested,Kalimdor,Feralas
+1107,1,357,Idlewind Lake,contested,Kalimdor,Feralas
+1108,1,357,The Forgotten Coast,contested,Kalimdor,Feralas
+1109,1,357,East Pillar,contested,Kalimdor,Feralas
+1110,1,357,West Pillar,contested,Kalimdor,Feralas
+1111,1,357,Dream Bough,contested,Kalimdor,Feralas
+1112,1,357,Jademir Lake,contested,Kalimdor,Feralas
+1113,1,357,Oneiros,contested,Kalimdor,Feralas
+1114,1,357,Ruins of Ravenwind,contested,Kalimdor,Feralas
+1115,1,357,Rage Scar Hold,contested,Kalimdor,Feralas
+1116,1,357,Feathermoon Stronghold,contested,Kalimdor,Feralas
+1117,1,357,Ruins of Solarsal,contested,Kalimdor,Feralas
+1118,1,357,Lower Wilds UNUSED,contested,Kalimdor,Feralas
+1119,1,357,The Twin Colossals,contested,Kalimdor,Feralas
+1120,1,357,Sardor Isle,contested,Kalimdor,Feralas
+1121,1,357,Isle of Dread,contested,Kalimdor,Feralas
+1136,1,357,High Wilderness,contested,Kalimdor,Feralas
+1137,1,357,Lower Wilds,contested,Kalimdor,Feralas
+1156,1,17,Southern Barrens,contested,Kalimdor,The Barrens
+1157,1,17,Southern Gold Road,contested,Kalimdor,The Barrens
+1176,209,0,Zul'Farrak,contested,Zul'Farrak,
+1196,1,0,UNUSEDAlcaz Island,contested,Kalimdor,
+1216,1,16,Timbermaw Hold,contested,Kalimdor,Azshara
+1217,1,16,Vanndir Encampment,contested,Kalimdor,Azshara
+1218,1,16,TESTAzshara,contested,Kalimdor,Azshara
+1219,1,16,Legash Encampment,contested,Kalimdor,Azshara
+1220,1,16,Thalassian Base Camp,contested,Kalimdor,Azshara
+1221,1,16,Ruins of Eldarath ,contested,Kalimdor,Azshara
+1222,1,16,Hetaera's Clutch,contested,Kalimdor,Azshara
+1223,1,16,Temple of Zin-Malor,contested,Kalimdor,Azshara
+1224,1,16,Bear's Head,contested,Kalimdor,Azshara
+1225,1,16,Ursolan,contested,Kalimdor,Azshara
+1226,1,16,Temple of Arkkoran,contested,Kalimdor,Azshara
+1227,1,16,Bay of Storms,contested,Kalimdor,Azshara
+1228,1,16,The Shattered Strand,contested,Kalimdor,Azshara
+1229,1,16,Tower of Eldara,contested,Kalimdor,Azshara
+1230,1,16,Jagged Reef,contested,Kalimdor,Azshara
+1231,1,16,Southridge Beach,contested,Kalimdor,Azshara
+1232,1,16,Ravencrest Monument,contested,Kalimdor,Azshara
+1233,1,16,Forlorn Ridge,contested,Kalimdor,Azshara
+1234,1,16,Lake Mennar,contested,Kalimdor,Azshara
+1235,1,16,Shadowsong Shrine,contested,Kalimdor,Azshara
+1236,1,16,Haldarr Encampment,contested,Kalimdor,Azshara
+1237,1,16,Valormok,contested,Kalimdor,Azshara
+1256,1,16,The Ruined Reaches,contested,Kalimdor,Azshara
+1276,1,331,The Talondeep Path,contested,Kalimdor,Ashenvale
+1277,1,406,The Talondeep Path,contested,Kalimdor,Stonetalon Mountains
+1296,1,14,Rocktusk Farm,contested,Kalimdor,Durotar
+1297,1,14,Jaggedswine Farm,contested,Kalimdor,Durotar
+1316,1,17,Razorfen Downs,contested,Kalimdor,The Barrens
+1336,1,440,Lost Rigger Cove,contested,Kalimdor,Tanaris
+1337,70,0,Uldaman,contested,Uldaman,
+1338,0,130,Lordamere Lake,contested,Eastern Kingdoms,Silverpine Forest
+1339,0,36,Lordamere Lake,contested,Eastern Kingdoms,Alterac Mountains
+1357,0,36,Gallows' Corner,contested,Eastern Kingdoms,Alterac Mountains
+1377,1,0,Silithus,contested,Kalimdor,
+1397,169,0,Emerald Forest,contested,Emerald Dream,
+1417,109,0,Sunken Temple,contested,Sunken Temple,
+1437,0,4,Dreadmaul Hold,contested,Eastern Kingdoms,Blasted Lands
+1438,0,4,Nethergarde Keep,contested,Eastern Kingdoms,Blasted Lands
+1439,0,4,Dreadmaul Post,contested,Eastern Kingdoms,Blasted Lands
+1440,0,4,Serpent's Coil,contested,Eastern Kingdoms,Blasted Lands
+1441,0,4,Altar of Storms,contested,Eastern Kingdoms,Blasted Lands
+1442,0,51,Firewatch Ridge,contested,Eastern Kingdoms,Searing Gorge
+1443,0,51,The Slag Pit,contested,Eastern Kingdoms,Searing Gorge
+1444,0,51,The Sea of Cinders,contested,Eastern Kingdoms,Searing Gorge
+1445,0,51,Blackrock Mountain,contested,Eastern Kingdoms,Searing Gorge
+1446,0,51,Thorium Point,contested,Eastern Kingdoms,Searing Gorge
+1457,0,4,Garrison Armory,contested,Eastern Kingdoms,Blasted Lands
+1477,0,0,The Temple of Atal'Hakkar,contested,Eastern Kingdoms,
+1497,0,0,Undercity,horde,Eastern Kingdoms,
+1517,0,3,Uldaman,contested,Eastern Kingdoms,Badlands
+1518,0,40,Not Used Deadmines,contested,Eastern Kingdoms,Westfall
+1519,0,0,Stormwind City,alliance,Eastern Kingdoms,
+1537,0,0,Ironforge,alliance,Eastern Kingdoms,
+1557,1,400,Splithoof Hold,contested,Kalimdor,Thousand Needles
+1577,0,33,The Cape of Stranglethorn,contested,Eastern Kingdoms,Stranglethorn Vale
+1578,0,33,Southern Savage Coast,contested,Eastern Kingdoms,Stranglethorn Vale
+1579,0,0,Unused The Deadmines 002,alliance,Eastern Kingdoms,
+1580,36,1579,Unused Ironclad Cove 003,contested,Deadmines,Unused The Deadmines 002
+1581,36,0,The Deadmines,alliance,Deadmines,
+1582,36,1581,Ironclad Cove,alliance,Deadmines,The Deadmines
+1583,0,0,Blackrock Spire,contested,Eastern Kingdoms,
+1584,0,0,Blackrock Depths,contested,Eastern Kingdoms,
+1597,1,17,Raptor Grounds UNUSED,horde,Kalimdor,The Barrens
+1598,1,17,Grol'dom Farm UNUSED,horde,Kalimdor,The Barrens
+1599,1,17,Mor'shan Base Camp,horde,Kalimdor,The Barrens
+1600,1,17,Honor's Stand UNUSED,horde,Kalimdor,The Barrens
+1601,1,17,Blackthorn Ridge UNUSED,horde,Kalimdor,The Barrens
+1602,1,17,Bramblescar UNUSED,horde,Kalimdor,The Barrens
+1603,1,17,Agama'gor UNUSED,horde,Kalimdor,The Barrens
+1617,0,1519,Valley of Heroes,alliance,Eastern Kingdoms,Stormwind City
+1637,1,0,Orgrimmar,horde,Kalimdor,
+1638,1,0,Thunder Bluff,horde,Kalimdor,
+1639,1,1638,Elder Rise,horde,Kalimdor,Thunder Bluff
+1640,1,1638,Spirit Rise,horde,Kalimdor,Thunder Bluff
+1641,1,1638,Hunter Rise,horde,Kalimdor,Thunder Bluff
+1657,1,0,Darnassus,alliance,Kalimdor,
+1658,1,1657,Cenarion Enclave,alliance,Kalimdor,Darnassus
+1659,1,1657,Craftsmen's Terrace,alliance,Kalimdor,Darnassus
+1660,1,1657,Warrior's Terrace,alliance,Kalimdor,Darnassus
+1661,1,1657,The Temple Gardens,alliance,Kalimdor,Darnassus
+1662,1,1657,Tradesmen's Terrace,alliance,Kalimdor,Darnassus
+1677,0,36,Gavin's Naze,contested,Eastern Kingdoms,Alterac Mountains
+1678,0,36,Sofera's Naze,contested,Eastern Kingdoms,Alterac Mountains
+1679,0,36,Corrahn's Dagger,contested,Eastern Kingdoms,Alterac Mountains
+1680,0,36,The Headland,contested,Eastern Kingdoms,Alterac Mountains
+1681,0,36,Misty Shore,contested,Eastern Kingdoms,Alterac Mountains
+1682,0,36,Dandred's Fold,contested,Eastern Kingdoms,Alterac Mountains
+1683,0,36,Growless Cave,contested,Eastern Kingdoms,Alterac Mountains
+1684,0,36,Chillwind Point,contested,Eastern Kingdoms,Alterac Mountains
+1697,1,17,Raptor Grounds,horde,Kalimdor,The Barrens
+1698,1,17,Bramblescar,horde,Kalimdor,The Barrens
+1699,1,17,Thorn Hill,horde,Kalimdor,The Barrens
+1700,1,17,Agama'gor,horde,Kalimdor,The Barrens
+1701,1,17,Blackthorn Ridge,horde,Kalimdor,The Barrens
+1702,1,17,Honor's Stand,horde,Kalimdor,The Barrens
+1703,1,17,The Mor'shan Rampart,horde,Kalimdor,The Barrens
+1704,1,17,Grol'dom Farm,horde,Kalimdor,The Barrens
+1717,1,17,Razorfen Kraul,horde,Kalimdor,The Barrens
+1718,1,17,The Great Lift,horde,Kalimdor,The Barrens
+1737,0,33,Mistvale Valley,contested,Eastern Kingdoms,Stranglethorn Vale
+1738,0,33,Nek'mani Wellspring,contested,Eastern Kingdoms,Stranglethorn Vale
+1739,0,33,Bloodsail Compound,contested,Eastern Kingdoms,Stranglethorn Vale
+1740,0,33,Venture Co. Base Camp,contested,Eastern Kingdoms,Stranglethorn Vale
+1741,0,33,Gurubashi Arena,contested,Eastern Kingdoms,Stranglethorn Vale
+1742,0,33,Spirit Den,contested,Eastern Kingdoms,Stranglethorn Vale
+1757,0,33,The Crimson Veil,contested,Eastern Kingdoms,Stranglethorn Vale
+1758,0,33,The Riptide,contested,Eastern Kingdoms,Stranglethorn Vale
+1759,0,33,The Damsel's Luck,contested,Eastern Kingdoms,Stranglethorn Vale
+1760,0,33,Venture Co. Operations Center,contested,Eastern Kingdoms,Stranglethorn Vale
+1761,1,361,Deadwood Village,contested,Kalimdor,Felwood
+1762,1,361,Felpaw Village,contested,Kalimdor,Felwood
+1763,1,361,Jaedenar,contested,Kalimdor,Felwood
+1764,1,361,Bloodvenom River,contested,Kalimdor,Felwood
+1765,1,361,Bloodvenom Falls,contested,Kalimdor,Felwood
+1766,1,361,Shatter Scar Vale,contested,Kalimdor,Felwood
+1767,1,361,Irontree Woods,contested,Kalimdor,Felwood
+1768,1,361,Irontree Cavern,contested,Kalimdor,Felwood
+1769,1,361,Timbermaw Hold,contested,Kalimdor,Felwood
+1770,1,361,Shadow Hold,contested,Kalimdor,Felwood
+1771,1,361,Shrine of the Deceiver,contested,Kalimdor,Felwood
+1777,0,8,Itharius's Cave,contested,Eastern Kingdoms,Swamp of Sorrows
+1778,0,8,Sorrowmurk,contested,Eastern Kingdoms,Swamp of Sorrows
+1779,0,8,Draenil'dur Village,contested,Eastern Kingdoms,Swamp of Sorrows
+1780,0,8,Splinterspear Junction,contested,Eastern Kingdoms,Swamp of Sorrows
+1797,0,8,Stagalbog,contested,Eastern Kingdoms,Swamp of Sorrows
+1798,0,8,The Shifting Mire,contested,Eastern Kingdoms,Swamp of Sorrows
+1817,0,8,Stagalbog Cave,contested,Eastern Kingdoms,Swamp of Sorrows
+1837,0,45,Witherbark Caverns,contested,Eastern Kingdoms,Arathi Highlands
+1857,0,45,Thoradin's Wall,contested,Eastern Kingdoms,Arathi Highlands
+1858,0,45,Boulder'gor,contested,Eastern Kingdoms,Arathi Highlands
+1877,0,3,Valley of Fangs,contested,Eastern Kingdoms,Badlands
+1878,0,3,The Dustbowl,contested,Eastern Kingdoms,Badlands
+1879,0,3,Mirage Flats,contested,Eastern Kingdoms,Badlands
+1880,0,47,Featherbeard's Hovel,contested,Eastern Kingdoms,The Hinterlands
+1881,0,47,Shindigger's Camp,contested,Eastern Kingdoms,The Hinterlands
+1882,0,47,Plaguemist Ravine,contested,Eastern Kingdoms,The Hinterlands
+1883,0,47,Valorwind Lake,contested,Eastern Kingdoms,The Hinterlands
+1884,0,47,Agol'watha,contested,Eastern Kingdoms,The Hinterlands
+1885,0,47,Hiri'watha,contested,Eastern Kingdoms,The Hinterlands
+1886,0,47,The Creeping Ruin,contested,Eastern Kingdoms,The Hinterlands
+1887,0,47,Bogen's Ledge,contested,Eastern Kingdoms,The Hinterlands
+1897,0,3,The Maker's Terrace,contested,Eastern Kingdoms,Badlands
+1898,0,3,Dustwind Gulch,contested,Eastern Kingdoms,Badlands
+1917,0,47,Shaol'watha,contested,Eastern Kingdoms,The Hinterlands
+1937,1,440,Noonshade Ruins,contested,Kalimdor,Tanaris
+1938,1,440,Broken Pillar,contested,Kalimdor,Tanaris
+1939,1,440,Abyssal Sands,contested,Kalimdor,Tanaris
+1940,1,440,Southbreak Shore,contested,Kalimdor,Tanaris
+1941,1,0,Caverns of Time,contested,Kalimdor,
+1942,1,490,The Marshlands,contested,Kalimdor,Un'Goro Crater
+1943,1,490,Ironstone Plateau,contested,Kalimdor,Un'Goro Crater
+1957,0,51,Blackchar Cave,contested,Eastern Kingdoms,Searing Gorge
+1958,0,51,Tanner Camp,contested,Eastern Kingdoms,Searing Gorge
+1959,0,51,Dustfire Valley,contested,Eastern Kingdoms,Searing Gorge
+1977,309,0,Zul'Gurub,contested,Zul'Gurub,
+1978,0,8,Misty Reed Post,contested,Eastern Kingdoms,Swamp of Sorrows
+1997,1,361,Bloodvenom Post ,contested,Kalimdor,Felwood
+1998,1,361,Talonbranch Glade ,contested,Kalimdor,Felwood
+2017,329,0,Stratholme,contested,Stratholme,
+2037,0,0,UNUSEDShadowfang Keep 003,contested,Eastern Kingdoms,
+2057,289,0,Scholomance,contested,Scholomance,
+2077,1,148,Twilight Vale,contested,Kalimdor,Darkshore
+2078,1,148,Twilight Shore,contested,Kalimdor,Darkshore
+2079,1,15,Alcaz Island,contested,Kalimdor,Dustwallow Marsh
+2097,1,400,Darkcloud Pinnacle,contested,Kalimdor,Thousand Needles
+2098,0,10,Dawning Wood Catacombs,contested,Eastern Kingdoms,Duskwood
+2099,0,44,Stonewatch Keep,contested,Eastern Kingdoms,Redridge Mountains
+2100,349,0,Maraudon,contested,Maraudon,
+2101,0,38,Stoutlager Inn,contested,Eastern Kingdoms,Loch Modan
+2102,0,1,Thunderbrew Distillery,contested,Eastern Kingdoms,Dun Morogh
+2103,0,11,Menethil Keep,contested,Eastern Kingdoms,Wetlands
+2104,0,11,Deepwater Tavern,contested,Eastern Kingdoms,Wetlands
+2117,0,85,Shadow Grave,contested,Eastern Kingdoms,Tirisfal Glades
+2118,0,85,Brill Town Hall,contested,Eastern Kingdoms,Tirisfal Glades
+2119,0,85,Gallows' End Tavern,contested,Eastern Kingdoms,Tirisfal Glades
+2137,1,215,The Pools of VisionUNUSED,contested,Kalimdor,Mulgore
+2138,1,17,Dreadmist Den,contested,Kalimdor,The Barrens
+2157,1,17,Bael'dun Keep,contested,Kalimdor,The Barrens
+2158,1,15,Emberstrife's Den,contested,Kalimdor,Dustwallow Marsh
+2159,1,0,Onyxia's Lair,contested,Kalimdor,
+2160,1,406,Windshear Mine,contested,Kalimdor,Stonetalon Mountains
+2161,0,10,Roland's Doom,contested,Eastern Kingdoms,Duskwood
+2177,0,33,Battle Ring,contested,Eastern Kingdoms,Stranglethorn Vale
+2197,1,1638,The Pools of Vision,horde,Kalimdor,Thunder Bluff
+2198,1,405,Shadowbreak Ravine,contested,Kalimdor,Desolace
+2217,1,405,Broken Spear Village,contested,Kalimdor,Desolace
+2237,1,400,Whitereach Post,contested,Kalimdor,Thousand Needles
+2238,1,400,Gornia,contested,Kalimdor,Thousand Needles
+2239,1,400,Zane's Eye Crater,contested,Kalimdor,Thousand Needles
+2240,1,400,Mirage Raceway,contested,Kalimdor,Thousand Needles
+2241,1,618,Frostsaber Rock,contested,Kalimdor,Winterspring
+2242,1,618,The Hidden Grove,contested,Kalimdor,Winterspring
+2243,1,618,Timbermaw Post,contested,Kalimdor,Winterspring
+2244,1,618,Winterfall Village,contested,Kalimdor,Winterspring
+2245,1,618,Mazthoril,contested,Kalimdor,Winterspring
+2246,1,618,Frostfire Hot Springs,contested,Kalimdor,Winterspring
+2247,1,618,Ice Thistle Hills,contested,Kalimdor,Winterspring
+2248,1,618,Dun Mandarr,contested,Kalimdor,Winterspring
+2249,1,618,Frostwhisper Gorge,contested,Kalimdor,Winterspring
+2250,1,618,Owl Wing Thicket,contested,Kalimdor,Winterspring
+2251,1,618,Lake Kel'Theril,contested,Kalimdor,Winterspring
+2252,1,618,The Ruins of Kel'Theril,contested,Kalimdor,Winterspring
+2253,1,618,Starfall Village,contested,Kalimdor,Winterspring
+2254,1,618,Ban'Thallow Barrow Den,contested,Kalimdor,Winterspring
+2255,1,618,Everlook,contested,Kalimdor,Winterspring
+2256,1,618,Darkwhisper Gorge,contested,Kalimdor,Winterspring
+2257,369,0,Deeprun Tram,alliance,Deeprun Tram,
+2258,0,139,The Fungal Vale,contested,Eastern Kingdoms,Eastern Plaguelands
+2259,0,139,UNUSEDThe Marris Stead,contested,Eastern Kingdoms,Eastern Plaguelands
+2260,0,139,The Marris Stead,contested,Eastern Kingdoms,Eastern Plaguelands
+2261,0,139,The Undercroft,contested,Eastern Kingdoms,Eastern Plaguelands
+2262,0,139,Darrowshire,contested,Eastern Kingdoms,Eastern Plaguelands
+2263,0,139,Crown Guard Tower,contested,Eastern Kingdoms,Eastern Plaguelands
+2264,0,139,Corin's Crossing,contested,Eastern Kingdoms,Eastern Plaguelands
+2265,0,139,Scarlet Base Camp,contested,Eastern Kingdoms,Eastern Plaguelands
+2266,0,139,Tyr's Hand,contested,Eastern Kingdoms,Eastern Plaguelands
+2267,0,139,The Scarlet Basilica,contested,Eastern Kingdoms,Eastern Plaguelands
+2268,0,139,Light's Hope Chapel,contested,Eastern Kingdoms,Eastern Plaguelands
+2269,0,139,Browman Mill,contested,Eastern Kingdoms,Eastern Plaguelands
+2270,0,139,The Noxious Glade,contested,Eastern Kingdoms,Eastern Plaguelands
+2271,0,139,Eastwall Tower,contested,Eastern Kingdoms,Eastern Plaguelands
+2272,0,139,Northdale,contested,Eastern Kingdoms,Eastern Plaguelands
+2273,0,139,Zul'Mashar,contested,Eastern Kingdoms,Eastern Plaguelands
+2274,0,139,Mazra'Alor,contested,Eastern Kingdoms,Eastern Plaguelands
+2275,0,139,Northpass Tower,contested,Eastern Kingdoms,Eastern Plaguelands
+2276,0,139,Quel'Lithien Lodge,contested,Eastern Kingdoms,Eastern Plaguelands
+2277,0,139,Plaguewood,contested,Eastern Kingdoms,Eastern Plaguelands
+2278,0,139,Scourgehold,contested,Eastern Kingdoms,Eastern Plaguelands
+2279,0,139,Stratholme,contested,Eastern Kingdoms,Eastern Plaguelands
+2280,0,0,UNUSED Stratholme,contested,Eastern Kingdoms,
+2297,0,28,Darrowmere Lake,contested,Eastern Kingdoms,Western Plaguelands
+2298,0,28,Caer Darrow,contested,Eastern Kingdoms,Western Plaguelands
+2299,0,139,Darrowmere Lake,contested,Eastern Kingdoms,Eastern Plaguelands
+2300,1,440,Caverns of Time,contested,Kalimdor,Tanaris
+2301,1,331,Thistlefur Village,contested,Kalimdor,Ashenvale
+2302,1,15,The Quagmire,contested,Kalimdor,Dustwallow Marsh
+2303,1,400,Windbreak Canyon,contested,Kalimdor,Thousand Needles
+2317,1,440,South Seas,contested,Kalimdor,Tanaris
+2318,1,15,The Great Sea,contested,Kalimdor,Dustwallow Marsh
+2319,1,17,The Great Sea,contested,Kalimdor,The Barrens
+2320,1,14,The Great Sea,contested,Kalimdor,Durotar
+2321,1,16,The Great Sea,contested,Kalimdor,Azshara
+2322,1,141,The Veiled Sea,alliance,Kalimdor,Teldrassil
+2323,1,357,The Veiled Sea,contested,Kalimdor,Feralas
+2324,1,405,The Veiled Sea,contested,Kalimdor,Desolace
+2325,1,331,The Veiled Sea,contested,Kalimdor,Ashenvale
+2326,1,148,The Veiled Sea,alliance,Kalimdor,Darkshore
+2337,1,14,Razor Hill Barracks,horde,Kalimdor,Durotar
+2338,0,33,South Seas,contested,Eastern Kingdoms,Stranglethorn Vale
+2339,0,33,The Great Sea,contested,Eastern Kingdoms,Stranglethorn Vale
+2357,1,331,Bloodtooth Camp,contested,Kalimdor,Ashenvale
+2358,1,331,Forest Song,contested,Kalimdor,Ashenvale
+2359,1,331,Greenpaw Village,contested,Kalimdor,Ashenvale
+2360,1,331,Silverwing Outpost,contested,Kalimdor,Ashenvale
+2361,1,493,Nighthaven,contested,Kalimdor,Moonglade
+2362,1,493,Shrine of Remulos,contested,Kalimdor,Moonglade
+2363,1,493,Stormrage Barrow Dens,contested,Kalimdor,Moonglade
+2364,0,40,The Great Sea,contested,Eastern Kingdoms,Westfall
+2365,0,11,The Great Sea,contested,Eastern Kingdoms,Wetlands
+2366,269,0,The Black Morass,contested,Caverns of Time,
+2367,269,0,Old Hillsbrad Foothills,contested,Caverns of Time,
+2368,269,2367,Tarren Mill,contested,Caverns of Time,Old Hillsbrad Foothills
+2369,269,2367,Southshore,contested,Caverns of Time,Old Hillsbrad Foothills
+2370,269,2367,Durnholde Keep,contested,Caverns of Time,Old Hillsbrad Foothills
+2371,269,2367,Dun Garok,contested,Caverns of Time,Old Hillsbrad Foothills
+2372,269,2367,Hillsbrad Fields,contested,Caverns of Time,Old Hillsbrad Foothills
+2373,269,2367,Eastern Strand,contested,Caverns of Time,Old Hillsbrad Foothills
+2374,269,2367,Nethander Stead,contested,Caverns of Time,Old Hillsbrad Foothills
+2375,269,2367,Darrow Hill,contested,Caverns of Time,Old Hillsbrad Foothills
+2376,269,2367,Southpoint Tower,contested,Caverns of Time,Old Hillsbrad Foothills
+2377,269,2367,Thoradin's Wall,contested,Caverns of Time,Old Hillsbrad Foothills
+2378,269,2367,Western Strand,contested,Caverns of Time,Old Hillsbrad Foothills
+2379,269,2367,Azurelode Mine,contested,Caverns of Time,Old Hillsbrad Foothills
+2397,0,267,The Great Sea,contested,Eastern Kingdoms,Hillsbrad Foothills
+2398,0,130,The Great Sea,contested,Eastern Kingdoms,Silverpine Forest
+2399,0,85,The Great Sea,contested,Eastern Kingdoms,Tirisfal Glades
+2400,0,47,The Forbidding Sea,contested,Eastern Kingdoms,The Hinterlands
+2401,0,45,The Forbidding Sea,contested,Eastern Kingdoms,Arathi Highlands
+2402,0,11,The Forbidding Sea,contested,Eastern Kingdoms,Wetlands
+2403,0,8,The Forbidding Sea,contested,Eastern Kingdoms,Swamp of Sorrows
+2404,1,405,Tethris Aran,contested,Kalimdor,Desolace
+2405,1,405,Ethel Rethor,contested,Kalimdor,Desolace
+2406,1,405,Ranazjar Isle,contested,Kalimdor,Desolace
+2407,1,405,Kormek's Hut,contested,Kalimdor,Desolace
+2408,1,405,Shadowprey Village,contested,Kalimdor,Desolace
+2417,0,46,Blackrock Pass,contested,Eastern Kingdoms,Burning Steppes
+2418,0,46,Morgan's Vigil,contested,Eastern Kingdoms,Burning Steppes
+2419,0,46,Slither Rock,contested,Eastern Kingdoms,Burning Steppes
+2420,0,46,Terror Wing Path,contested,Eastern Kingdoms,Burning Steppes
+2421,0,46,Draco'dar,contested,Eastern Kingdoms,Burning Steppes
+2437,389,0,Ragefire Chasm,horde,Ragefire Chasm,
+2457,1,331,Nightsong Woods,contested,Kalimdor,Ashenvale
+2477,1,1377,The Veiled Sea,contested,Kalimdor,Silithus
+2478,1,361,Morlos'Aran,contested,Kalimdor,Felwood
+2479,1,361,Emerald Sanctuary,contested,Kalimdor,Felwood
+2480,1,361,Jadefire Glen,contested,Kalimdor,Felwood
+2481,1,361,Ruins of Constellas,contested,Kalimdor,Felwood
+2497,1,16,Bitter Reaches,contested,Kalimdor,Azshara
+2517,0,4,Rise of the Defiler,contested,Eastern Kingdoms,Blasted Lands
+2518,1,357,Lariss Pavilion,contested,Kalimdor,Feralas
+2519,1,357,Woodpaw Hills,contested,Kalimdor,Feralas
+2520,1,357,Woodpaw Den,contested,Kalimdor,Feralas
+2521,1,357,Verdantis River,contested,Kalimdor,Feralas
+2522,1,357,Ruins of Isildien,contested,Kalimdor,Feralas
+2537,1,406,Grimtotem Post,contested,Kalimdor,Stonetalon Mountains
+2538,1,406,Camp Aparaje,contested,Kalimdor,Stonetalon Mountains
+2539,1,406,Malaka'jin,contested,Kalimdor,Stonetalon Mountains
+2540,1,406,Boulderslide Ravine,contested,Kalimdor,Stonetalon Mountains
+2541,1,406,Sishir Canyon,contested,Kalimdor,Stonetalon Mountains
+2557,429,0,Dire Maul,contested,Dire Maul,
+2558,0,41,Deadwind Ravine,contested,Eastern Kingdoms,Deadwind Pass
+2559,0,41,Diamondhead River,contested,Eastern Kingdoms,Deadwind Pass
+2560,0,41,Ariden's Camp,contested,Eastern Kingdoms,Deadwind Pass
+2561,0,41,The Vice,contested,Eastern Kingdoms,Deadwind Pass
+2562,0,41,Karazhan,contested,Eastern Kingdoms,Deadwind Pass
+2563,0,41,Morgan's Plot,contested,Eastern Kingdoms,Deadwind Pass
+2577,1,357,Dire Maul,contested,Kalimdor,Feralas
+2597,30,0,Alterac Valley,contested,Alterac Valley,
+2617,1,405,Scrabblescrew's Camp,contested,Kalimdor,Desolace
+2618,1,361,Jadefire Run,contested,Kalimdor,Felwood
+2619,0,139,Thondroril River,contested,Eastern Kingdoms,Eastern Plaguelands
+2620,0,28,Thondroril River,contested,Eastern Kingdoms,Western Plaguelands
+2621,0,139,Lake Mereldar,contested,Eastern Kingdoms,Eastern Plaguelands
+2622,0,139,Pestilent Scar,contested,Eastern Kingdoms,Eastern Plaguelands
+2623,0,139,The Infectis Scar,contested,Eastern Kingdoms,Eastern Plaguelands
+2624,0,139,Blackwood Lake,contested,Eastern Kingdoms,Eastern Plaguelands
+2625,0,139,Eastwall Gate,contested,Eastern Kingdoms,Eastern Plaguelands
+2626,0,139,Terrorweb Tunnel,contested,Eastern Kingdoms,Eastern Plaguelands
+2627,0,139,Terrordale,contested,Eastern Kingdoms,Eastern Plaguelands
+2637,1,331,Kargathia Keep,contested,Kalimdor,Ashenvale
+2657,1,405,Valley of Bones,contested,Kalimdor,Desolace
+2677,469,0,Blackwing Lair,contested,Blackwing Lair,
+2697,0,41,Deadman's Crossing,contested,Eastern Kingdoms,Deadwind Pass
+2717,409,0,Molten Core,contested,Molten Core,
+2737,1,1377,The Scarab Wall,contested,Kalimdor,Silithus
+2738,1,1377,Southwind Village,contested,Kalimdor,Silithus
+2739,1,1377,Twilight Base Camp,contested,Kalimdor,Silithus
+2740,1,1377,The Crystal Vale,contested,Kalimdor,Silithus
+2741,1,1377,The Scarab Dais,contested,Kalimdor,Silithus
+2742,1,1377,Hive'Ashi,contested,Kalimdor,Silithus
+2743,1,1377,Hive'Zora,contested,Kalimdor,Silithus
+2744,1,1377,Hive'Regal,contested,Kalimdor,Silithus
+2757,1,17,Shrine of the Fallen Warrior,contested,Kalimdor,The Barrens
+2777,0,267,UNUSED Alterac Valley,contested,Eastern Kingdoms,Hillsbrad Foothills
+2797,1,331,Blackfathom Deeps,contested,Kalimdor,Ashenvale
+2817,30,0,***On Map Dungeon***,contested,Alterac Valley,
+2837,1,41,The Master's Cellar,contested,Kalimdor,Deadwind Pass
+2838,0,51,Stonewrought Pass,contested,Eastern Kingdoms,Searing Gorge
+2839,0,36,Alterac Valley,contested,Eastern Kingdoms,Alterac Mountains
+2857,1,440,The Rumble Cage,contested,Kalimdor,Tanaris
+2877,451,22,Chunk Test,contested,Development Land,Programmer Isle
+2897,1,331,Zoram'gar Outpost,contested,Kalimdor,Ashenvale
+2917,1,0,Hall of Legends,horde,Kalimdor,
+2918,449,0,Champions' Hall,alliance,Alliance PVP Barracks,
+2937,0,41,Grosh'gok Compound,contested,Eastern Kingdoms,Deadwind Pass
+2938,0,41,Sleeping Gorge,contested,Eastern Kingdoms,Deadwind Pass
+2957,30,2597,Irondeep Mine,contested,Alterac Valley,Alterac Valley
+2958,30,2597,Stonehearth Outpost,contested,Alterac Valley,Alterac Valley
+2959,30,2597,Dun Baldar,contested,Alterac Valley,Alterac Valley
+2960,30,2597,Icewing Pass,contested,Alterac Valley,Alterac Valley
+2961,30,2597,Frostwolf Village,contested,Alterac Valley,Alterac Valley
+2962,30,2597,Tower Point,contested,Alterac Valley,Alterac Valley
+2963,30,2597,Coldtooth Mine,contested,Alterac Valley,Alterac Valley
+2964,30,2597,Winterax Hold,contested,Alterac Valley,Alterac Valley
+2977,30,2597,Iceblood Garrison,contested,Alterac Valley,Alterac Valley
+2978,30,2597,Frostwolf Keep,contested,Alterac Valley,Alterac Valley
+2979,1,14,Tor'kren Farm,contested,Kalimdor,Durotar
+3017,30,2597,Frost Dagger Pass,contested,Alterac Valley,Alterac Valley
+3037,1,400,Ironstone Camp,contested,Kalimdor,Thousand Needles
+3038,1,400,Weazel's Crater,contested,Kalimdor,Thousand Needles
+3039,1,400,Tahonda Ruins,contested,Kalimdor,Thousand Needles
+3057,30,2597,Field of Strife,contested,Alterac Valley,Alterac Valley
+3058,30,2597,Icewing Cavern,contested,Alterac Valley,Alterac Valley
+3077,1,1377,Valor's Rest,contested,Kalimdor,Silithus
+3097,1,1377,The Swarming Pillar,contested,Kalimdor,Silithus
+3098,1,1377,Twilight Post,contested,Kalimdor,Silithus
+3099,1,1377,Twilight Outpost,contested,Kalimdor,Silithus
+3100,1,1377,Ravaged Twilight Camp,contested,Kalimdor,Silithus
+3117,1,357,Shalzaru's Lair,contested,Kalimdor,Feralas
+3137,1,16,Talrendis Point,contested,Kalimdor,Azshara
+3138,1,16,Rethress Sanctum,contested,Kalimdor,Azshara
+3139,1,618,Moon Horror Den,contested,Kalimdor,Winterspring
+3140,1,16,Scalebeard's Cave,contested,Kalimdor,Azshara
+3157,1,406,Boulderslide Cavern,contested,Kalimdor,Stonetalon Mountains
+3177,1,331,Warsong Labor Camp,contested,Kalimdor,Ashenvale
+3197,0,28,Chillwind Camp,contested,Eastern Kingdoms,Western Plaguelands
+3217,1,2557,The Maul,contested,Kalimdor,Dire Maul
+3237,1,2557,The Maul UNUSED,contested,Kalimdor,Dire Maul
+3257,1,1377,Bones of Grakkarond,contested,Kalimdor,Silithus
+3277,489,0,Warsong Gulch,contested,Warsong Gulch,
+3297,30,2597,Frostwolf Graveyard,contested,Alterac Valley,Alterac Valley
+3298,30,2597,Frostwolf Pass,contested,Alterac Valley,Alterac Valley
+3299,30,2597,Dun Baldar Pass,contested,Alterac Valley,Alterac Valley
+3300,30,2597,Iceblood Graveyard,contested,Alterac Valley,Alterac Valley
+3301,30,2597,Snowfall Graveyard,contested,Alterac Valley,Alterac Valley
+3302,30,2597,Stonehearth Graveyard,contested,Alterac Valley,Alterac Valley
+3303,30,2597,Stormpike Graveyard,contested,Alterac Valley,Alterac Valley
+3304,30,2597,Icewing Bunker,contested,Alterac Valley,Alterac Valley
+3305,30,2597,Stonehearth Bunker,contested,Alterac Valley,Alterac Valley
+3306,30,2597,Wildpaw Ridge,contested,Alterac Valley,Alterac Valley
+3317,0,47,Revantusk Village,contested,Eastern Kingdoms,The Hinterlands
+3318,30,2597,Rock of Durotan,contested,Alterac Valley,Alterac Valley
+3319,1,331,Silverwing Grove,contested,Kalimdor,Ashenvale
+3320,489,3277,Warsong Lumber Mill,contested,Warsong Gulch,Warsong Gulch
+3321,489,3277,Silverwing Hold,contested,Warsong Gulch,Warsong Gulch
+3337,30,2597,Wildpaw Cavern,contested,Alterac Valley,Alterac Valley
+3338,30,2597,The Veiled Cleft,contested,Alterac Valley,Alterac Valley
+3357,0,33,Yojamba Isle,contested,Eastern Kingdoms,Stranglethorn Vale
+3358,529,0,Arathi Basin,contested,Arathi Basin,
+3377,309,1977,The Coil,contested,Zul'Gurub,Zul'Gurub
+3378,309,1977,Altar of Hir'eek,contested,Zul'Gurub,Zul'Gurub
+3379,309,1977,Shadra'zaar,contested,Zul'Gurub,Zul'Gurub
+3380,309,1977,Hakkari Grounds,contested,Zul'Gurub,Zul'Gurub
+3381,309,1977,Naze of Shirvallah,contested,Zul'Gurub,Zul'Gurub
+3382,309,1977,Temple of Bethekk,contested,Zul'Gurub,Zul'Gurub
+3383,309,1977,The Bloodfire Pit,contested,Zul'Gurub,Zul'Gurub
+3384,309,1977,Altar of the Blood God,contested,Zul'Gurub,Zul'Gurub
+3397,309,1977,Zanza's Rise,contested,Zul'Gurub,Zul'Gurub
+3398,309,1977,Edge of Madness,contested,Zul'Gurub,Zul'Gurub
+3417,529,3358,Trollbane Hall,contested,Arathi Basin,Arathi Basin
+3418,529,3358,Defiler's Den,contested,Arathi Basin,Arathi Basin
+3419,309,1977,Pagle's Pointe,contested,Zul'Gurub,Zul'Gurub
+3420,529,3358,Farm,contested,Arathi Basin,Arathi Basin
+3421,529,3358,Blacksmith,contested,Arathi Basin,Arathi Basin
+3422,529,3358,Lumber Mill,contested,Arathi Basin,Arathi Basin
+3423,529,3358,Gold Mine,contested,Arathi Basin,Arathi Basin
+3424,529,3358,Stables,contested,Arathi Basin,Arathi Basin
+3425,1,1377,Cenarion Hold,contested,Kalimdor,Silithus
+3426,1,1377,Staghelm Point,contested,Kalimdor,Silithus
+3427,1,1377,Bronzebeard Encampment,contested,Kalimdor,Silithus
+3428,531,0,Ahn'Qiraj,contested,Ahn'Qiraj Temple,
+3429,509,0,Ruins of Ahn'Qiraj,contested,Ruins of Ahn'Qiraj,
+3446,1,1377,Twilight's Run,contested,Kalimdor,Silithus
+3447,1,1377,Ortell's Hideout,contested,Kalimdor,Silithus
+3448,509,3429,Scarab Terrace,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3449,509,3429,General's Terrace,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3450,509,3429,The Reservoir,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3451,509,3429,The Hatchery,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3452,509,3429,The Comb,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3453,509,3429,Watchers' Terrace,contested,Ruins of Ahn'Qiraj,Ruins of Ahn'Qiraj
+3454,1,1377,Ruins of Ahn'Qiraj,contested,Kalimdor,Silithus
+3456,533,0,Naxxramas,contested,Naxxramas,
+3459,0,0,City,contested,Eastern Kingdoms,
+3478,1,0,Gates of Ahn'Qiraj,contested,Kalimdor,
+3486,0,36,Ravenholdt Manor,contested,Eastern Kingdoms,Alterac Mountains

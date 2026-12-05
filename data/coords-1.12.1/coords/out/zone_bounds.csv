@@ -1,0 +1,52 @@
+id,map_id,map,area_id,zone,internal_name,y_left,y_right,x_top,x_bottom
+4,1,Kalimdor,14,Durotar,Durotar,-1962.5,-7250.0,1808.33,-1716.67
+9,1,Kalimdor,215,Mulgore,Mulgore,2047.92,-3089.58,-272.92,-3697.92
+11,1,Kalimdor,17,The Barrens,Barrens,2622.92,-7510.42,1612.5,-5143.75
+13,1,Kalimdor,0,Kalimdor,Kalimdor,17066.6,-19733.21,12799.9,-11733.3
+14,0,Eastern Kingdoms,0,Azeroth,Azeroth,16000.0,-19199.9,7466.6,-16000.0
+15,0,Eastern Kingdoms,36,Alterac Mountains,Alterac,783.33,-2016.67,1500.0,-366.67
+16,0,Eastern Kingdoms,45,Arathi Highlands,Arathi,-866.67,-4466.67,-133.33,-2533.33
+17,0,Eastern Kingdoms,3,Badlands,Badlands,-2079.17,-4566.67,-5889.58,-7547.92
+19,0,Eastern Kingdoms,4,Blasted Lands,BlastedLands,-1241.67,-4591.67,-10566.67,-12800.0
+20,0,Eastern Kingdoms,85,Tirisfal Glades,Tirisfal,3033.33,-1485.42,3837.5,825.0
+21,0,Eastern Kingdoms,130,Silverpine Forest,Silverpine,3450.0,-750.0,1666.67,-1133.33
+22,0,Eastern Kingdoms,28,Western Plaguelands,WesternPlaguelands,416.67,-3883.33,3366.67,500.0
+23,0,Eastern Kingdoms,139,Eastern Plaguelands,EasternPlaguelands,-2185.42,-6056.25,3800.0,1218.75
+24,0,Eastern Kingdoms,267,Hillsbrad Foothills,Hilsbrad,1066.67,-2133.33,400.0,-1733.33
+26,0,Eastern Kingdoms,47,The Hinterlands,Hinterlands,-1575.0,-5425.0,1466.67,-1100.0
+27,0,Eastern Kingdoms,1,Dun Morogh,DunMorogh,1802.08,-3122.92,-3877.08,-7160.42
+28,0,Eastern Kingdoms,51,Searing Gorge,SearingGorge,-322.92,-2554.17,-6100.0,-7587.5
+29,0,Eastern Kingdoms,46,Burning Steppes,BurningSteppes,-266.67,-3195.83,-7031.25,-8983.33
+30,0,Eastern Kingdoms,12,Elwynn Forest,Elwynn,1535.42,-1935.42,-7939.58,-10254.17
+32,0,Eastern Kingdoms,41,Deadwind Pass,DeadwindPass,-833.33,-3333.33,-9866.67,-11533.33
+34,0,Eastern Kingdoms,10,Duskwood,Duskwood,833.33,-1866.67,-9716.67,-11516.67
+35,0,Eastern Kingdoms,38,Loch Modan,LochModan,-1993.75,-4752.08,-4487.5,-6327.08
+36,0,Eastern Kingdoms,44,Redridge Mountains,Redridge,-1570.83,-3741.67,-8575.0,-10022.92
+37,0,Eastern Kingdoms,33,Stranglethorn Vale,Stranglethorn,2220.83,-4160.42,-11168.75,-15422.92
+38,0,Eastern Kingdoms,8,Swamp of Sorrows,SwampOfSorrows,-2222.92,-4516.67,-9620.83,-11150.0
+39,0,Eastern Kingdoms,40,Westfall,Westfall,3016.67,-483.33,-9400.0,-11733.33
+40,0,Eastern Kingdoms,11,Wetlands,Wetlands,-389.58,-4525.0,-2147.92,-4904.17
+41,1,Kalimdor,141,Teldrassil,Teldrassil,3814.58,-1277.08,11831.25,8437.5
+42,1,Kalimdor,148,Darkshore,Darkshore,2941.67,-3608.33,8333.33,3966.67
+43,1,Kalimdor,331,Ashenvale,Ashenvale,1700.0,-4066.67,4672.92,829.17
+61,1,Kalimdor,400,Thousand Needles,ThousandNeedles,-433.33,-4833.33,-3966.67,-6900.0
+81,1,Kalimdor,406,Stonetalon Mountains,StonetalonMountains,3245.83,-1637.5,2916.67,-339.58
+101,1,Kalimdor,405,Desolace,Desolace,4233.33,-262.5,452.08,-2545.83
+121,1,Kalimdor,357,Feralas,Feralas,5441.67,-1508.33,-2366.67,-7000.0
+141,1,Kalimdor,15,Dustwallow Marsh,Dustwallow,-975.0,-6225.0,-2033.33,-5533.33
+161,1,Kalimdor,440,Tanaris,Tanaris,-218.75,-7118.75,-5875.0,-10475.0
+181,1,Kalimdor,16,Azshara,Aszhara,-3277.08,-8347.92,5341.67,1960.42
+182,1,Kalimdor,361,Felwood,Felwood,1641.67,-4108.33,7133.33,3300.0
+201,1,Kalimdor,490,Un'Goro Crater,UngoroCrater,533.33,-3166.67,-5966.67,-8433.33
+241,1,Kalimdor,493,Moonglade,Moonglade,-1381.25,-3689.58,8491.67,6952.08
+261,1,Kalimdor,1377,Silithus,Silithus,2537.5,-945.83,-5958.33,-8281.25
+281,1,Kalimdor,618,Winterspring,Winterspring,-316.67,-7416.67,8533.33,3800.0
+301,0,Eastern Kingdoms,1519,Stormwind City,Stormwind,1380.97,36.7,-8278.85,-9175.21
+321,1,Kalimdor,1637,Orgrimmar,Ogrimmar,-3680.6,-5083.21,2273.88,1338.46
+341,0,Eastern Kingdoms,1537,Ironforge,Ironforge,-713.59,-1504.22,-4569.24,-5096.85
+362,1,Kalimdor,1638,Thunder Bluff,ThunderBluff,516.67,-527.08,-850.0,-1545.83
+381,1,Kalimdor,1657,Darnassus,Darnassis,2938.36,1880.03,10238.32,9532.59
+382,0,Eastern Kingdoms,1497,Undercity,Undercity,873.19,-86.18,1877.95,1237.84
+401,30,Alterac Valley,2597,Alterac Valley,AlteracValley,1781.25,-2456.25,1085.42,-1739.58
+443,489,Warsong Gulch,3277,Warsong Gulch,WarsongGulch,2041.67,895.83,1627.08,862.5
+461,529,Arathi Basin,3358,Arathi Basin,ArathiBasin,1858.33,102.08,1508.33,337.5

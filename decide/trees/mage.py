@@ -1,0 +1,767 @@
+"""Owenfrost (mage) decision tree: v2 of 决策树/Owenfrost-法师-决策树.md, part one (ported 2026-12-04 from the old
+teamfight frost guard). One action a round.
+
+  [A] no position                                  -> nothing
+  [B] out of combat                                -> follow the main (within 5 yd)
+  [C] in combat
+      C0 casting (a cast bar is running)           -> nothing
+      (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
+      C2 保命: hp < 50 % (walking: < 60 %), out of Owenheal's 30 yd or sight
+                                                    -> Frost Nova when a mob hits it in melee (next round: walk);
+                                                       walk to a trail point 15-30 yd from Owenheal, clear of mobs,
+                                                       else a clear spot 25 yd from it; none: Frost Nova / Fire Blast
+                                                       where it stands; Fire Blast while walking
+      C3 group mode: 2+ enemies (its own sheep counts)
+         群控  2+ mobs within 10 yd of it, none on the main, no idle mob within 12 yd -> Frost Nova, then walk off
+         续羊  its sheep in its last 3 s -> Polymorph it again (the mark is extended the same round)
+      C3 解救 a mob hits Owenheal and it is not the tank's lock (focus mark): nuke it at once (no threat wait, no
+         sheep; sheep / gouged ones left out, stunned ones hit). User 2026-12-04: "打治疗的怪，如果是tank主抗的，tank
+         自己抢回来，否则，让法师攻击"; "不需要等怪的目标是tank再开火，就是要解救heal的"
+      C3 group mode, control and AoE:
+         控制  sheep a mob nobody in the party attacks and that is not on Owenheal (mage's attacker > most hp); a pack
+               of 4+ around the main: only one outside it
+         群攻  Flamestrike on the centre of the pack around the main (2+ mobs, 2+ of them on the main 3 s, no sheep /
+               gouged / idle mob within 11 yd, hp >= 70 %, mana >= 35 %, 8 s apart)
+      C4 高输出 on the main's target (tank: once it held it 2 s), best damage per second first; blocked sight twice:
+         walk to a spot that sees it; all out of range: step in to 28 yd (a clear spot only)
+      C6 otherwise                                  -> nothing
+      (C5, the old rescue only when C4 could not hit, is gone: the rescue above replaced it.)
+
+One action a round (user rule): where v2 says "同轮附带" (Frost Nova and a move, a move and Fire Blast), the move is
+sent again only every 3 s and the rounds in between cast the instant; after Frost Nova the next round walks.
+Spell numbers (damage, cast time, sheep time, radius) come from decide/skills/Owenfrost.json; Owenfrost publishes its
+sheep in data/marks (decide/marks.py) so nobody hits them.
+
+Sheep marks (2026-12-04, reviews/review-trees-20261204.md issues 1, 10, 11):
+  - the round a Polymorph is chosen, its mark goes out "pending" (until = now + cast + SHEEP_PENDING_S): the runner
+    publishes marks before it executes, so the teammates keep off it from the next round; accepted -> the full time
+    from the end of the cast (t + cast + duration); refused -> withdrawn
+  - a refresh extends the mark the round it is due (above the tank's 2 s re-engage window), even if that round waits
+  - woken: from the end of the cast (plus SHEEP_LAND_S) the mob counts as awake when its hp is below the hp at the
+    cast, it casts, or it runs (>= SHEEP_AWAKE_YD_S); then the mark is withdrawn (broken_at)
+  - out of every look: kept to its end; while it is kept no second sheep (one Polymorph at a time)
+  - a cast bar that would end inside the refresh window is not started (instants only)
+Other fixes that day: no cast in the global cooldown (issue 4, shared.no_cast_in_gcd); step-in, survive and walk-off
+spots from shared.clear_spot / spot_ok, no spot -> no walk (issue 5); no Frost Nova with an idle mob within its
+radius + 2 yd (issue 6); walk_off / save / save_void forgotten when a fight starts or ends (issue 20); no Polymorph or
+Flamestrike while walking, a due refresh stops the walk first."""
+import math
+
+from decide.tree import HOLD, Group, Rule
+from . import shared as S
+from . import realspots as RS
+from . import spotlog
+from .shared import dist, go, top
+
+SELF, TANK, HEALER = "Owenfrost", "Owentank", "Owenheal"
+POLY, NOVA, BLAST, FLAMESTRIKE = "Polymorph", "Frost Nova", "Fire Blast", "Flamestrike"
+GCD_S = S.GCD_S
+ASSIST_HOLD_S = 2.0
+THREAT_FORGET_S = 30.0
+MAX_SHEEP, MIN_FIGHTING_FOR_SHEEP = 1, 2
+SHEEP_DEFAULT_S, RESHEEP_GAP_S, RESHEEP_LEFT_S, SHEEP_LOS_SKIP_S = 20.0, 6.0, 3.0, 6.0
+SHEEP_PENDING_S = 1.0        # a chosen Polymorph's mark: until the end of its cast + this, until the server accepts it
+SHEEP_REFRESH_HOLD_S = 2.0   # a due refresh keeps the mark this much above the end of its cast (tank re-engages at 2 s)
+SHEEP_LAND_S = 0.5           # break checks start this long after the cast ends
+SHEEP_AWAKE_YD_S = 4.0       # a sheep wanders; a mob running this fast is awake
+SURVIVE_HP, SURVIVE_EXIT_HP = 50, 60
+SAVE_MIN_YD, SAVE_MAX_YD, SAVE_FIGHT_CLEAR_YD, SAVE_IDLE_CLEAR_YD = 15.0, 30.0, 12.0, 15.0
+SAVE_VOID_YD = 4.0
+NOVA_YD, NOVA_CC_CLEAR_YD = 10.0, 12.0
+GROUP_MIN = 2
+PACK_FROM_MAIN_YD, PACK_RADIUS_YD, PACK_CLEAR_YD, PACK_SHEEP_LIMIT = 10.0, 8.0, 11.0, 4
+FS_MIN_PACK, FS_MIN_ON_MAIN, FS_ON_MAIN_S, FS_HP, FS_MANA, FS_EVERY_S = 2, 2, 3.0, 70, 35, 8.0
+APPROACH_YD, APPROACH_MOB_GAP_YD = 28.0, 12.0
+LOS_FAILS, LOS_WINDOW_S, LOS_MIN_YD, LOS_MAX_YD, LOS_FIGHT_CLEAR_YD = 2, 8.0, 12.0, 28.0, 8.0
+
+# built-in numbers, used only when decide/skills/Owenfrost.json lacks them (classic 1.12)
+DAMAGE = {"Fireball": {1: 18, 2: 41, 3: 69, 4: 111, 5: 163, 6: 216, 7: 272, 8: 335},
+          "Frostbolt": {1: 19, 2: 33, 3: 54, 4: 78, 5: 104, 6: 130, 7: 162},
+          "Fire Blast": {1: 28, 2: 64, 3: 85, 4: 117, 5: 151}, "Scorch": {1: 62, 2: 85, 3: 109}}
+CAST_S = {"Fireball": {1: 1.5, 2: 2.0, 3: 2.5, 4: 3.0, 5: 3.5}, "Frostbolt": {1: 1.5, 2: 1.8, 3: 2.2, 4: 2.6, 5: 3.0},
+          "Fire Blast": 0.0, "Scorch": 1.5, "Polymorph": 1.5, "Flamestrike": 3.0, "Frost Nova": 0.0}
+
+
+def _at_rank(table, rank):
+    if isinstance(table, (int, float)):
+        return float(table)
+    lower = [k for k in table if k <= rank]
+    return float(table[max(lower)]) if lower else None
+
+
+# ---------- spell numbers ----------
+def cast_time(c, entry):
+    """Cast seconds at the entry's own rank: the skill file's cast_s, else built in, else 0 (instant)."""
+    name, rank = (entry or {}).get("name"), S.rank_no(entry)
+    v = S.rank_table(c, entry, "cast_s")
+    if v is not None:
+        return float(v)
+    t = CAST_S.get(name)
+    return (_at_rank(t, rank) or 0.0) if t is not None else 0.0
+
+
+def nukes(c):
+    """[(damage per second, damage, spellbook entry, cast s)] of the nukes it knows, best first. A nuke = an enabled
+    skill with use "nuke" and a damage table in the skill file (built in: DAMAGE)."""
+    names = [n for n, e in (c.skills.get("skills") or {}).items()
+             if e.get("use") == "nuke" and e.get("enabled", True) and isinstance(e.get("damage"), dict)] or list(DAMAGE)
+    out = []
+    for n in names:
+        s = c.spell(n)
+        if not s:
+            continue
+        dmg = c.skill_value(n, "damage")
+        if dmg is None:
+            dmg = _at_rank(DAMAGE.get(n, {}), S.rank_no(s)) or 0.0
+        cs = cast_time(c, s)
+        out.append((dmg / max(cs, GCD_S), float(dmg), s, cs))
+    out.sort(key=lambda x: (-x[0], -x[1]))
+    return out
+
+
+def sheep_secs(c):
+    v = c.skill_value(POLY, "duration_s")
+    return float(v) if v else SHEEP_DEFAULT_S
+
+
+# ---------- what the rules look at ----------
+def own_sheep(c):
+    """{mob id: mark until} of its own sheep, pending ones included (one Polymorph at a time)."""
+    return {k: t for k, t in (c.memory.get("sheep") or {}).items() if t > c.now}
+
+
+def sheep_info(c):
+    return c.memory.setdefault("sheep_info", {})
+
+
+def controlled(c):
+    """Mob ids under crowd control: anyone's sheep, gouge or stun marks, and its own sheep."""
+    return c.marked("sheep", "gouge", "stun") | set(own_sheep(c))
+
+
+def asleep(c):
+    """Mob ids that damage would wake: sheep and gouged mobs."""
+    return c.marked("sheep", "gouge") | set(own_sheep(c))
+
+
+def fighting(c):
+    """Mobs fighting the party, crowd-controlled ones left out (a sheep keeps its last victim as target)."""
+    ctl = controlled(c)
+    return [x for x in c.mobs if x.get("attacking") and x["id"] not in ctl and x.get("pos")]
+
+
+def member_id(c, name):
+    return (c.members.get(name) or {}).get("id")
+
+
+def target_of(c, name):
+    return ((c.collected.get(name) or {}).get("target") or {}).get("id")
+
+
+def mob(c, mid):
+    return next((x for x in c.mobs if x["id"] == mid), None)
+
+
+def attacked_by_party(c):
+    """被我方攻击: a living member's target, the tank's lock (focus mark), a DoT on it (dot mark), its own target."""
+    ids = {target_of(c, n) for n, i in c.members.items() if i["state"] == "alive"} - {None}
+    ids |= c.marked("focus", "dot")
+    if c.flags.get("tgt"):
+        ids.add(c.flags["tgt"]["id"])
+    return ids
+
+
+def held_sheep(c):
+    """{mob id: real until} of its own sheep the server accepted (a due refresh's extension left out)."""
+    info = sheep_info(c)
+    return {k: info[k].get("held_until", t) for k, t in own_sheep(c).items() if (info.get(k) or {}).get("accepted")}
+
+
+def refresh_wanted(c, k):
+    """Another mob still fights the party: the sheep k is worth keeping."""
+    return any(o["id"] != k for o in fighting(c))
+
+
+def bar_blocked(c, cs):
+    """A cast bar of cs seconds would end inside a sheep's refresh window: not started (issue 10)."""
+    return cs > 0 and any(until - c.now <= RESHEEP_LEFT_S + cs and refresh_wanted(c, k)
+                          for k, until in held_sheep(c).items())
+
+
+def pick_target(c):
+    """[C4] whom to hit: the main's target while it fights the party; the main is not the tank and that target is no
+    good: its own pick (its last one while it fights, else the mob on Owenheal, else the nearest fighting).
+    -> (mob or None, why it cannot be hit now or None)."""
+    main = c.main
+    if not main:
+        return None, "no_main"
+    mt = mob(c, target_of(c, main["name"]))
+    if mt and mt.get("attacking"):
+        tgt = mt
+    elif main["name"] == TANK:
+        return None, "tank_target_not_fighting"
+    else:
+        fight = [x for x in c.mobs if x.get("attacking") and x["id"] not in asleep(c) and x.get("pos")]
+        cur = next((x for x in fight if x["id"] == c.memory.get("own_target")), None)
+        healer = member_id(c, HEALER)
+        tgt = cur or (min(fight, key=lambda x: ((x.get("target") or {}).get("id") != healer,
+                                                 dist(x["pos"], c.my["pos"]), x["id"])) if fight else None)
+        if tgt:
+            c.memory["own_target"] = tgt["id"]
+    if not tgt:
+        return None, "idle"
+    c.flags["tgt"] = tgt
+    if tgt["id"] in asleep(c):
+        return tgt, "target_controlled"
+    if main["name"] == TANK and mt is tgt:
+        held = c.memory.setdefault("threat_held", {})
+        first = held.get(tgt["id"], (c.now, c.now))[0]
+        held[tgt["id"]] = (first, c.now)
+        if c.now - first < ASSIST_HOLD_S:
+            return tgt, "wait_threat"
+    return tgt, None
+
+
+def pack(c):
+    """(centre [x, y, z], [mobs within PACK_RADIUS_YD of it]) of the mobs fighting near the main; (None, [])."""
+    if not c.main or not c.main.get("pos"):
+        return None, []
+    fight = fighting(c)
+    near = [x for x in fight if dist(x["pos"], c.main["pos"]) <= PACK_FROM_MAIN_YD]
+    if not near:
+        return None, []
+    z = c.main["pos"][2] if c.main["pos"][2] is not None else near[0]["pos"][2]
+    ctr = [sum(x["pos"][0] for x in near) / len(near), sum(x["pos"][1] for x in near) / len(near), z]
+    return ctr, [x for x in fight if dist(x["pos"], ctr) <= PACK_RADIUS_YD]
+
+
+def heal_anchor(c):
+    """[C2] whom to walk toward: Owenheal alive, else the main. -> (name, pos, seen: its own look shows it / None)."""
+    h = c.members.get(HEALER)
+    name = HEALER if h and h["state"] == "alive" and h["pos"] else (c.main["name"] if c.main else None)
+    if not name or name == SELF:
+        return None, None, None
+    pos = c.members[name]["pos"]
+    sb = (c.collected.get(name) or {}).get("seen_by")
+    return name, pos, (None if sb is None else SELF in sb)
+
+
+def save_point(c, anchor):
+    """A WALKED point, its own trail or a teammate's (realspots.RETREAT; user 2026-12-04 "后退只能用走过的，队友的也算"),
+    SAVE_MIN_YD-SAVE_MAX_YD from the anchor, not voided, clear of mobs, reached by a clear walk (shared.spot_ok), not on
+    another floor; the shortest walk -> (point, "own" / "trail"); none -> (None, None): no walk (no computed fallback:
+    the circle around Owenheal is gone). flags["save_cands"]: the candidate counts for the positioning log."""
+    spots, here = S.mob_spots(c), c.my["pos"]
+    void = c.memory.get("save_void") or []
+
+    def test(pt):
+        pos = pt["pos"]
+        if not SAVE_MIN_YD <= dist(pos, anchor) <= SAVE_MAX_YD:
+            return "anchor_range"
+        if any(dist(pos, v) < SAVE_VOID_YD for v in void):
+            return "void"
+        if RS.other_level(pos, here, anchor):
+            return "other_level"
+        return S.spot_ok(c, pos, spots=spots, fight_yd=SAVE_FIGHT_CLEAR_YD, idle_yd=SAVE_IDLE_CLEAR_YD)
+
+    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test)
+    if best and best["source"] == "own":
+        cands["trail_n"] = best["n"]
+    c.flags["save_cands"] = cands
+    return (best["pos"], best["source"]) if best else (None, None)
+
+
+def nova_ok(c, need_on_me):
+    s = top(c, NOVA)
+    if not s:
+        return False
+    ctl = controlled(c)
+    if any(x["id"] in ctl and dist(x["pos"], c.my["pos"]) < NOVA_CC_CLEAR_YD for x in c.mobs if x.get("pos")):
+        return False
+    if S.idle_near(c, c.my["pos"], float(S.rank_table(c, s, "radius_yd") or NOVA_YD)):
+        return False  # issue 6: it would pull them
+    me_id = c.my["id"]
+    return not need_on_me or any((x.get("target") or {}).get("id") == me_id and dist(x["pos"], c.my["pos"]) <= NOVA_YD
+                                 for x in c.mobs if x.get("pos"))
+
+
+# ---------- actions ----------
+def cast(spell, target=None, fallback=(), why=None, pos=None):
+    a = {"do": "cast", "spell": spell["id"]}
+    if pos is not None:
+        a["target_pos"] = [round(float(v), 2) for v in pos]
+    elif target is not None:
+        a["target"] = target
+    fb = [{"spell": s["id"], **({"target": target} if target is not None else {})} for s in fallback]
+    if fb:
+        a["fallback"] = fb
+    if why:
+        a["why"] = why
+    return a
+
+
+def step_in_spot(c, x):
+    """Out of range of x: a REAL point (realspots: its own trail, the others' trails, where they stand; user
+    2026-12-04 "优先用真实的点位，不要自己算") LOS_MIN_YD-APPROACH_YD from x (never in its melee), clear of the other mobs
+    (shared.spot_ok), not where it stands, not on another floor; the shortest walk. None: no walk.
+    flags["walk_cands"]: counts for the positioning log."""
+    spots, here = S.mob_spots(c), c.my["pos"]
+
+    def test(pt):
+        pos = pt["pos"]
+        if dist(pos, x["pos"]) > APPROACH_YD:
+            return "far_from_target"
+        if dist(pos, x["pos"]) < LOS_MIN_YD:
+            return "near_target"  # review-real-points item 3: not into its melee (the tank's spot is a real point)
+        if dist(pos, here) <= S.ARRIVE_YD:
+            return "here"
+        if RS.other_level(pos, here, x["pos"]):
+            return "other_level"
+        return S.spot_ok(c, pos, spots=spots, fight_yd=APPROACH_MOB_GAP_YD, idle_yd=SAVE_IDLE_CLEAR_YD, skip={x["id"]})
+
+    best, c.flags["walk_cands"] = RS.choose(c, RS.gather(c, RS.ANY), test)
+    return best["pos"] if best else None
+
+
+def hit(c, x, why, hold=True):
+    """[D] the best ready nuke on x (damage per second; no cast bar while walking or when it would end inside a
+    sheep's refresh window); all out of range: step in to a clear spot (none: no walk). Nothing to do: HOLD, or None
+    with hold=False (the next rule may act)."""
+    d = dist(c.my["pos"], x["pos"])
+    usable, skipped = [], []
+    for _dps, _dmg, s, cs in nukes(c):
+        if not c.ready(s["name"]):
+            skipped.append(f"{s['name']}:not_ready")
+        elif d > float(s.get("range") or 30):
+            skipped.append(f"{s['name']}:range")
+        elif cs > 0 and c.flags.get("walking"):
+            skipped.append(f"{s['name']}:walking")
+        elif bar_blocked(c, cs):
+            skipped.append(f"{s['name']}:sheep_refresh")
+        else:
+            usable.append(s)
+    nothing = HOLD if hold else None
+    if usable:
+        return cast(usable[0], x["id"], usable[1:], why=f"{why} {x['name']}")
+    if skipped and all(k.endswith(":range") for k in skipped):
+        spot = step_in_spot(c, x)
+        rule = "C3_rescue/step_in" if str(why).startswith("rescue") else "C4_step_in"  # review: name the caller
+        if spot is None:
+            spotlog.none(c, rule, c.flags.get("walk_cands"), "no walk", why=f"{why} {x['name']}: out of range")
+            return nothing  # no clear real point in reach of it: no walk (issue 5)
+        spotlog.pick(c, rule, spot, RS.source(c.flags["walk_cands"]), why=f"{why} {x['name']}: out of range",
+                     cands=c.flags["walk_cands"], target=spotlog.mob_ref(c, x, spot))
+        return go(c, spot, f"{why}: step in") or nothing
+    return nothing
+
+
+# ---------- sheep marks ----------
+def publish_sheep(c):
+    c.memory.setdefault("marks", {})["sheep"] = dict(own_sheep(c))  # data/marks: nobody hits them
+
+
+def drop_sheep(c, k, broke=None):
+    c.memory.setdefault("sheep", {}).pop(k, None)
+    sheep_info(c).pop(k, None)
+    if broke:
+        c.memory.setdefault("broken_at", {})[k] = c.now
+        c.memory["broke_why"] = {"id": k, "why": broke, "t": c.now}
+
+
+def pending_sheep(c, k, entry):
+    """The round a Polymorph on k is chosen (issue 1): its mark goes out at once. A new sheep: until the end of the cast
+    + SHEEP_PENDING_S, hp baseline taken now. A refresh of a held sheep: the mark kept SHEEP_REFRESH_HOLD_S above the
+    end of the cast, at most that much past its real end (issue 10)."""
+    sheep, info, now = c.memory.setdefault("sheep", {}), sheep_info(c), c.now
+    cs = cast_time(c, entry)
+    i = info.get(k)
+    if i and i.get("accepted") and sheep.get(k, 0) > now:
+        real = i.get("held_until", sheep[k])
+        i["held_until"] = real
+        sheep[k] = max(sheep[k], min(now, real) + cs + SHEEP_PENDING_S + SHEEP_REFRESH_HOLD_S)
+    else:
+        x = mob(c, k) or {}
+        sheep[k] = now + cs + SHEEP_PENDING_S
+        info[k] = {"t0": now, "hp0": x.get("hp_pct"), "accepted": False, "landed_t": now + cs, "pos": None}
+    publish_sheep(c)
+
+
+def sheep_pick(rule):
+    """Outermost wrapper of the new-sheep rule: when the round's action is a Polymorph, its pending mark goes out."""
+    def wrapped(c):
+        act = rule(c)
+        if isinstance(act, dict) and act.get("do") == "cast" and act.get("target") is not None:
+            s = c.spell(act.get("spell"))
+            if s and s.get("name") == POLY:
+                pending_sheep(c, str(act["target"]), s)
+        return act
+    wrapped.__name__ = getattr(rule, "__name__", "rule")
+    return wrapped
+
+
+def sheep_update(c):
+    """Every pass: expired sheep dropped; one out of every look kept to its end (issue 11); one that landed (cast end +
+    SHEEP_LAND_S) and lost hp since the cast, casts, or runs counts as woken: mark withdrawn (issue 1)."""
+    now, sheep, info = c.now, c.memory.setdefault("sheep", {}), sheep_info(c)
+    seen = {x["id"]: x for x in c.mobs}
+    for k, until in list(sheep.items()):
+        i = info.setdefault(k, {"accepted": True, "landed_t": now - SHEEP_LAND_S, "hp0": None, "pos": None})
+        if until <= now:
+            drop_sheep(c, k)
+            continue
+        x = seen.get(k)
+        if x is None:
+            continue  # behind a pillar: kept to its end, and no second sheep meanwhile
+        if not i.get("accepted") or now < i["landed_t"] + SHEEP_LAND_S:
+            i["pos"] = None  # not landed yet: movement before it does not count
+            # nor does damage taken during the cast bar: the baseline is the last read before it landed (fix-round
+            # review item 4: a hit during the 1.5 s bar read as a broken sheep, and the mage sheeped a second mob)
+            i["hp0"] = x.get("hp_pct")
+            continue
+        hp = x.get("hp_pct")
+        if i.get("hp0") is None:
+            i["hp0"] = hp
+        woke = None
+        if hp is not None and i["hp0"] is not None and hp < i["hp0"]:
+            woke = "hp"
+        elif x.get("cast"):
+            woke = "casting"
+        elif i.get("pos") and x.get("pos") and now - i["pos_t"] >= 0.5 \
+                and dist(i["pos"], x["pos"]) / (now - i["pos_t"]) >= SHEEP_AWAKE_YD_S:
+            woke = "running"
+        if woke:
+            drop_sheep(c, k, woke)
+            continue
+        i["pos"], i["pos_t"] = x.get("pos"), now
+    publish_sheep(c)
+
+
+# ---------- prepare / learn ----------
+def prepare(c):
+    m, now = c.memory, c.now
+    if c.last and c.last.get("t") != m.get("last_t"):
+        m["last_t"] = c.last.get("t")
+        learn(c, c.last)
+    S.drop_dead(c)
+    _f, started, ended = S.fight_clock(c)
+    if started or ended:
+        for k in ("walk_off", "save", "save_void"):  # issue 20: nothing of the last fight carries over
+            m.pop(k, None)
+    S.walk_state(c)
+    sheep_update(c)
+    # mobs on the main: since when (Flamestrike waits for the tank)
+    on = m.setdefault("on_main", {})
+    hitting = {x["id"] for x in c.mobs if c.main and x.get("attacking") == c.main["name"]}
+    for k in [k for k in on if k not in hitting]:
+        del on[k]
+    for k in hitting:
+        on.setdefault(k, now)
+    held = m.setdefault("threat_held", {})
+    for k in [k for k, (_, seen) in held.items() if now - seen > THREAT_FORGET_S]:
+        del held[k]
+    c.flags["tgt_hold"] = None
+    tgt, hold = pick_target(c) if c.flags.get("fight") else (None, "idle")
+    c.flags["tgt"], c.flags["tgt_hold"] = tgt, hold
+    spotlog.track(c, ended=ended)  # the positioning log, last: arrived / check / away / end (never raises)
+
+
+def learn(c, last):
+    do, ok, entry, tid, t, r = S.learn_common(c, last, lambda e: cast_time(c, e))
+    m = c.memory
+    if do != "cast":
+        return
+    name = entry.get("name")
+    if ok and name == POLY and tid:
+        cs = cast_time(c, entry)
+        i = sheep_info(c).setdefault(tid, {"t0": t, "hp0": None, "pos": None})
+        until = t + cs + sheep_secs(c)
+        m.setdefault("sheep", {})[tid] = until
+        i.update(accepted=True, landed_t=t + cs, held_until=until)
+    if ok and name == NOVA:
+        m["walk_off"] = t
+    if name == FLAMESTRIKE or any(tr.get("spell") == FLAMESTRIKE for tr in r.get("tried") or []):
+        m["flamestrike_t"] = t  # cast, or refused (range / sight to the point): not again for FS_EVERY_S
+    for tr in r.get("tried") or []:
+        if tr.get("spell") != POLY or tr.get("ok") is not False or tr.get("why") == "transport":
+            continue  # (a transport error: the server may have taken it, the pending mark runs out by itself)
+        tgt = str(tr.get("target") or (last.get("action") or {}).get("target") or "")
+        i = sheep_info(c).get(tgt)
+        if i and i.get("accepted") and i.get("held_until"):
+            m.setdefault("sheep", {})[tgt] = i["held_until"]  # a refused refresh: back to the real end
+        else:
+            m.setdefault("sheep", {}).pop(tgt, None)          # a refused new sheep: the pending mark goes
+            sheep_info(c).pop(tgt, None)
+        if "immune" in str(tr.get("error")).lower():
+            m.setdefault("immune", []).append(tgt)
+        elif tr.get("detail") == "sight":
+            m.setdefault("sheep_los", {})[tgt] = t + SHEEP_LOS_SKIP_S
+    publish_sheep(c)
+
+
+# ---------- [C] rules ----------
+def c2_survive(c):
+    m, hp = c.memory, c.my["hp_pct"] if c.my["hp_pct"] is not None else 100
+    sv = m.get("save")
+    if hp >= (SURVIVE_EXIT_HP if sv else SURVIVE_HP):
+        m.pop("save", None)
+        return None
+    name, anchor, seen = heal_anchor(c)
+    if not anchor:
+        m.pop("save", None)
+        return None
+    if sv:
+        stuck = S.stuck_on(c, sv["to"])
+        if dist(c.my["pos"], sv["to"]) > S.ARRIVE_YD and c.now - sv["t0"] <= S.WALK_MAX_S and not stuck:
+            spotlog.resume(c, "C2_survive", sv["to"], name)
+            act = go(c, sv["to"], f"survive: to {name}")
+            if act:
+                return act
+            bl = blast(c)
+            return bl or HOLD
+        m.pop("save", None)
+        if seen is False or stuck:
+            m.setdefault("save_void", []).append(sv["to"])
+            spotlog.void(c, "C2_survive", sv["to"], f"no line of sight to {name}" if seen is False else "walk stuck")
+    if dist(c.my["pos"], anchor) <= SAVE_MAX_YD and seen is not False:
+        return None  # in Owenheal's reach and sight: carry on
+    if nova_ok(c, need_on_me=True) and not m.get("walk_off"):
+        return cast(top(c, NOVA), why="survive: freeze the mob on me")
+    m.pop("walk_off", None)
+    to, how = save_point(c, anchor)
+    why = (f"hp {hp}%, {name} {dist(c.my['pos'], anchor):.0f} yd away"
+           + (", out of its sight" if seen is False else ""))
+    if to is None:  # no clear spot (issue 5): stay, Frost Nova / Fire Blast from here, else carry on fighting
+        nova = nova_ok(c, need_on_me=True)
+        bl = None if nova else blast(c)
+        spotlog.none(c, "C2_survive", c.flags.get("save_cands"),
+                     "Frost Nova" if nova else "Fire Blast" if bl else "fight on from here", why=why, anchor=name)
+        if nova:
+            return cast(top(c, NOVA), why="survive: no clear spot, freeze the mob on me")
+        return bl
+    m["save"] = {"to": to, "t0": c.now, "how": how}
+    spotlog.pick(c, "C2_survive", to, how, anchor=name, why=why, cands=c.flags.get("save_cands"))
+    act = go(c, to, f"survive: to {name} ({how})")
+    if act:
+        return act
+    if c.flags.get("stuck"):  # that walk was just found stuck: another point next time, fight from here now
+        m.pop("save", None)
+        m.setdefault("save_void", []).append(to)
+        spotlog.void(c, "C2_survive", to, "walk stuck")
+        return blast(c)
+    return HOLD
+
+
+def blast(c):
+    """Fire Blast (instant) on the current target / the mob on Owenheal while walking, when in reach."""
+    x = c.flags.get("tgt") if not c.flags.get("tgt_hold") else rescue_target(c)
+    s = top(c, BLAST)
+    if x and s and dist(c.my["pos"], x["pos"]) <= float(s.get("range") or 20):
+        return cast(s, x["id"], why=f"walking: Fire Blast {x['name']}")
+    return None
+
+
+def group_mode(c):
+    alive = {x["id"] for x in c.mobs}
+    return len(fighting(c)) + sum(1 for k in own_sheep(c) if k in alive) >= GROUP_MIN
+
+
+def c3_walk_off(c):
+    """The round after a group Frost Nova: walk off (toward Owenheal, on the trail; no clear spot: stay)."""
+    if not c.memory.get("walk_off"):
+        return None
+    c.memory.pop("walk_off", None)
+    name, anchor, _ = heal_anchor(c)
+    if not anchor:
+        return None
+    to, how = save_point(c, anchor)
+    if to is None:
+        spotlog.none(c, "C3_walk_off", c.flags.get("save_cands"), "stay", why="after Frost Nova", anchor=name)
+        return None
+    spotlog.pick(c, "C3_walk_off", to, how, anchor=name, why="after Frost Nova", cands=c.flags.get("save_cands"))
+    return go(c, to, f"walk off after Frost Nova ({how})")
+
+
+def c3_nova(c):
+    near = [x for x in fighting(c) if dist(x["pos"], c.my["pos"]) <= NOVA_YD]
+    main = c.main["name"] if c.main else None
+    if len(near) >= 2 and not any(x.get("attacking") == main for x in near) and nova_ok(c, need_on_me=False):
+        return cast(top(c, NOVA), why=f"群控 {', '.join(x['name'] for x in near)}")
+    return None
+
+
+def c3_refresh(c):
+    """Its held sheep in the last RESHEEP_LEFT_S (real end): extend the mark now, even if this round waits (GCD); walking:
+    stop first (a cast bar); else Polymorph it again."""
+    s = top(c, POLY)
+    if not s:
+        return None
+    for k, until in held_sheep(c).items():
+        x = mob(c, k)
+        if x and until - c.now <= RESHEEP_LEFT_S and refresh_wanted(c, k) \
+                and dist(x["pos"], c.my["pos"]) <= float(s.get("range") or 30):
+            pending_sheep(c, k, s)
+            if c.flags.get("walking"):
+                return S.stop_here(c, f"stop for 补羊 {x['name']}")
+            return cast(s, k, why=f"补羊 {x['name']}")
+    return None
+
+
+def sheep_candidate(c, ctr=None, pack_n=0):
+    s = top(c, POLY)
+    if not s or len(own_sheep(c)) >= MAX_SHEEP or len(fighting(c)) < MIN_FIGHTING_FOR_SHEEP:
+        return None
+    m = c.memory
+    skip = attacked_by_party(c) | controlled(c) | set(m.get("immune") or [])
+    skip |= {k for k, t in (m.get("broken_at") or {}).items() if c.now - t < RESHEEP_GAP_S}
+    skip |= {k for k, t in (m.get("sheep_los") or {}).items() if t > c.now}
+    healer, me = member_id(c, HEALER), c.my["id"]
+    rng = float(s.get("range") or 30)
+    cands = []
+    for x in c.mobs:
+        if x["id"] in skip or not x.get("attacking") or not x.get("pos") or dist(x["pos"], c.my["pos"]) > rng:
+            continue
+        if ctr is not None and pack_n >= PACK_SHEEP_LIMIT and dist(x["pos"], ctr) < PACK_CLEAR_YD:
+            continue
+        t = (x.get("target") or {}).get("id")
+        if t == healer:
+            continue  # user rule 2026-12-04: the mob on Owenheal is the tank's (its lock) or the mage's to kill
+        cands.append((0 if t == me else 1, -(x.get("hp_pct") or 0), x["id"], x))
+    return min(cands)[3] if cands else None
+
+
+def c3_polymorph(c):
+    if c.flags.get("walking"):
+        return None  # a cast bar while walking would fail
+    ctr, mobs = pack(c)
+    x = sheep_candidate(c, ctr, len(mobs))
+    return cast(top(c, POLY), x["id"], why=f"变羊 {x['name']}") if x else None
+
+
+def flamestrike_check(c):
+    """-> (centre, why): centre None when it may not go out (why says what is missing)."""
+    s = top(c, FLAMESTRIKE)
+    ctr, mobs = pack(c)
+    if not s or ctr is None:
+        return None, "not_ready"
+    if c.flags.get("walking") or bar_blocked(c, cast_time(c, s)):
+        return None, "walking_or_sheep_refresh"
+    if len(mobs) < FS_MIN_PACK:
+        return None, "pack_small"
+    on = c.memory.get("on_main") or {}
+    if sum(1 for x in mobs if c.now - on.get(x["id"], c.now) >= FS_ON_MAIN_S) < FS_MIN_ON_MAIN:
+        return None, "tank_not_holding"
+    ctl = controlled(c)
+    if any(dist(x["pos"], ctr) < PACK_CLEAR_YD for x in c.mobs if x.get("pos")
+           and (x["id"] in ctl or (not x.get("attacking") and x.get("reaction") == "hostile"))):
+        return None, "sheep_or_idle_near"
+    pct, _ = S.mana(c)
+    if (c.my["hp_pct"] or 0) < FS_HP or (pct is not None and pct < FS_MANA):
+        return None, "hp_or_mana"
+    if c.now - c.memory.get("flamestrike_t", -1e9) < FS_EVERY_S:
+        return None, "burning"
+    if dist(c.my["pos"], ctr) > float(s.get("range") or 30):
+        return None, "out_of_range"
+    return ctr, "ok"
+
+
+def c3_flamestrike(c):
+    ctr, why = flamestrike_check(c)
+    c.flags["flamestrike"] = why
+    if ctr is None:
+        return None
+    return cast(top(c, FLAMESTRIKE), pos=ctr, why=f"群攻 {len(pack(c)[1])} mobs")
+
+
+def c4_los(c):
+    """The target blocked by sight LOS_FAILS times within LOS_WINDOW_S: walk to where a member whose look shows it
+    stands (a real point, LOS_MIN_YD-LOS_MAX_YD from it: not the tank's melee spot, clear of the other mobs, by a
+    walk clear of idle ones, same floor); the shortest walk. None of them: the rules below."""
+    x = c.flags.get("tgt")
+    if not x or c.flags.get("tgt_hold") or S.los_fails(c, x["id"], LOS_WINDOW_S) < LOS_FAILS:
+        return None
+    spots, here = S.mob_spots(c), c.my["pos"]
+    seers = set(x.get("seen_by") or {}) - {SELF}
+
+    def test(pt):
+        pos = pt["pos"]
+        if dist(pos, x["pos"]) > LOS_MAX_YD:
+            return "far_from_target"
+        if dist(pos, x["pos"]) < LOS_MIN_YD:
+            return "near_target"  # review-real-points item 3: the tank sees it from its melee, the mage must not go there
+        if dist(pos, here) < S.ARRIVE_YD:
+            return "here"
+        if RS.other_level(pos, here, x["pos"]):
+            return "other_level"
+        return S.spot_ok(c, pos, spots=spots, fight_yd=LOS_FIGHT_CLEAR_YD, idle_yd=SAVE_IDLE_CLEAR_YD, skip={x["id"]})
+
+    # where a member whose look shows x stands now: a real point (user 2026-12-04 "优先用真实的点位，不要自己算")
+    best, cands = RS.choose(c, RS.gather(c, ("member",), members=seers), test)
+    if best is None:
+        spotlog.none(c, "C4_los", cands, "the rules below", why=f"no sight on {x['name']}")
+        return None
+    spotlog.pick(c, "C4_los", best["pos"], best["source"], anchor=best["member"], why=f"no sight on {x['name']}",
+                 cands=cands, target=spotlog.mob_ref(c, x, best["pos"]))
+    return go(c, best["pos"], f"no sight on {x['name']}: to where {best['member']} sees it") or HOLD
+
+
+def c4_nuke(c):
+    x = c.flags.get("tgt")
+    if not x or c.flags.get("tgt_hold"):
+        return None
+    return hit(c, x, "nuke")
+
+
+def rescue_target(c):
+    """The mob on Owenheal the mage takes (user 2026-12-04): not the tank's lock (focus mark: the tank taunts it back),
+    not a sheep / gouged one (stunned ones are hit); the lowest hp first. None while Owenheal is not alive."""
+    h = c.members.get(HEALER) or {}
+    if h.get("state") != "alive":
+        return None
+    healer, skip = h.get("id"), asleep(c) | c.marked("focus")
+    on = [x for x in c.mobs if (x.get("target") or {}).get("id") == healer and x["id"] not in skip and x.get("pos")]
+    return min(on, key=lambda x: (x.get("hp_pct") if x.get("hp_pct") is not None else 100, x["id"])) if on else None
+
+
+def c3_rescue(c):
+    x = rescue_target(c)
+    return hit(c, x, "rescue Owenheal from", hold=False) if x else None
+
+
+def fight(c):
+    return c.flags.get("fight")
+
+
+def casts(rule, new_sheep=False):
+    """A fight rule that casts: no cast inside the global cooldown (the round waits), a cast bar while the server
+    follow is on becomes stop_follow; new_sheep: its Polymorph's pending mark goes out (outermost)."""
+    r = S.no_cast_in_gcd(S.unfollow_first(rule, cast_time))
+    return sheep_pick(r) if new_sheep else r
+
+
+TREE = Group(
+    "Owenfrost",
+    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    Group("B_out_of_combat",
+          Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          Rule("follow_main", lambda c: True, S.b_follow),
+          when=lambda c: not fight(c)),
+    Group("C_fight",
+          Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          Rule("C2_survive", lambda c: True, casts(c2_survive)),
+          Group("C3_group",
+                Rule("walk_off", lambda c: True, c3_walk_off),
+                Rule("frost_nova", lambda c: True, casts(c3_nova)),
+                Rule("refresh_sheep", lambda c: True, casts(c3_refresh)),
+                when=group_mode),
+          Rule("C3_rescue", lambda c: True, casts(c3_rescue)),
+          Group("C3_control",
+                Rule("polymorph", lambda c: True, casts(c3_polymorph, new_sheep=True)),
+                Rule("flamestrike", lambda c: True, casts(c3_flamestrike)),
+                when=group_mode),
+          Rule("stop_follow", lambda c: True, S.stop_follow),  # before the nukes: a follow drags it and breaks bars
+          Rule("C4_line_of_sight", lambda c: True, c4_los),
+          Rule("C4_nuke", lambda c: True, casts(c4_nuke)),
+          Rule("C6_nothing", lambda c: True, lambda c: HOLD),
+          when=fight),
+    prepare=prepare,
+)

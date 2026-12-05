@@ -1,0 +1,548 @@
+// Offline checks of the app without Electron: node test/check.js (from heal-guard-app).
+// main.js and renderer.js run in a vm with stubbed electron / DOM; nothing is started, the game is never called.
+// The project's config files are copied to a temp dir first, so the real ones are never written.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+
+const appDir = path.resolve(__dirname, '..');
+const project = path.resolve(appDir, '..');
+let failed = 0;
+let passed = 0;
+function check(name, cond, detail) {
+  if (cond) { passed++; return; }
+  failed++;
+  console.log(`FAIL ${name}${detail !== undefined ? ': ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''}`);
+}
+const j = (x) => JSON.parse(JSON.stringify(x)); // across vm realms
+
+// ---------------------------------------------------------------- main.js
+function loadMain() {
+  const src = fs.readFileSync(path.join(appDir, 'main.js'), 'utf8');
+  const handlers = {};
+  const electron = {
+    app: { on() {}, getPath: () => os.tmpdir(), whenReady: () => new Promise(() => {}), quit() {} },
+    BrowserWindow: function BrowserWindow() {},
+    ipcMain: { handle: (n, f) => { handlers[n] = f; } },
+  };
+  const sandbox = { require: (m) => (m === 'electron' ? electron : require(m)), process, console, __dirname: appDir, setTimeout,
+    setInterval, clearInterval, Buffer, SharedArrayBuffer, Int32Array, Atomics };
+  const api = vm.runInNewContext(`${src}
+;({ DAEMONS, setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, projectSettings, writeCollectorConfig,
+    collectorNow, annotate, refreshNames, names, paths, status, launch })`, sandbox, { filename: 'main.js' });
+  return { api, handlers };
+}
+
+const { api: M, handlers: H } = loadMain();
+
+// process command lines -> module
+const PY = '"C:\\Program Files\\Python312\\python.exe"';
+const match = (cl) => Object.keys(M.DAEMONS).filter((k) => M.DAEMONS[k].re.test(cl));
+check('match decide', j(match(`${PY} -m decide Owenheal --quiet --parent-pid 12`)).join() === 'heal');
+check('match decide dry', j(match(`${PY} -m decide Owenblade --quiet --parent-pid 12 --dry-run`)).join() === 'rogue');
+check('match collector', j(match(`${PY} -m collector --quiet --parent-pid 12`)).join() === 'collector');
+check('match common', j(match('python -m common')).join() === 'common');
+check('no skills_sync', match('python -m decide.skills_sync --write').length === 0);
+check('no unittest', match('python -m unittest discover -s collector/tests -t .').length === 0);
+check('no other member', match('python -m decide Owenheal2').length === 0);
+check('start order', j(Object.keys(M.DAEMONS)).slice(0, 2).join() === 'collector,common');
+
+// settings files, in a temp copy of the project
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-'));
+for (const d of ['collector', 'decide', 'data', 'logs']) fs.mkdirSync(path.join(tmp, d), { recursive: true });
+fs.copyFileSync(path.join(project, 'collector', 'config.json'), path.join(tmp, 'collector', 'config.json'));
+const decideCfg = JSON.stringify({ Owenheal: { other: 1 } }, null, 2);
+fs.writeFileSync(path.join(tmp, 'decide', 'config.json'), decideCfg);
+fs.writeFileSync(path.join(tmp, 'collector', '__main__.py'), '');
+M.setConfig({ projectDir: tmp });
+
+const before = fs.readFileSync(path.join(tmp, 'collector', 'config.json'), 'utf8');
+check('collector config written', M.writeCollectorConfig(3, 7) === true);
+const after = fs.readFileSync(path.join(tmp, 'collector', 'config.json'), 'utf8');
+const cj = JSON.parse(after);
+check('poll_s / status_s set', cj.poll_s === 3 && cj.status_s === 7, { poll_s: cj.poll_s, status_s: cj.status_s });
+check('rest of the file kept', before.split('\n').length === after.split('\n').length
+  && before.replace(/"poll_s": \d+/, '').replace(/"status_s": \d+/, '') === after.replace(/"poll_s": \d+/, '').replace(/"status_s": \d+/, ''));
+check('members kept', JSON.stringify(cj.members) === JSON.stringify(JSON.parse(before).members));
+const st = j(M.projectSettings());
+check('settings read back', st.pollS === 3 && st.statusS === 7 && !('retreatYd' in st), st);
+
+// the IPC handler validates first
+check('poll 0 refused', H['poll:set'](null, 0, 2).ok === false);
+check('status 1.5 refused', H['poll:set'](null, 2, 1.5).ok === false);
+const okSet = j(H['poll:set'](null, 2, 4));
+check('valid set', okSet.ok === true && okSet.pollS === 2 && okSet.statusS === 4 && !('retreatYd' in okSet), okSet);
+const st2 = j(M.projectSettings());
+check('valid set on disk', st2.pollS === 2 && st2.statusS === 4, st2);
+check('decide/config.json never written (no back-off setting any more)',
+  fs.readFileSync(path.join(tmp, 'decide', 'config.json'), 'utf8') === decideCfg);
+check('project dir must hold the modules', H['config:save'](null, { projectDir: os.tmpdir(), python: 'python' }).ok === false);
+
+// names for action targets, from the collector's record
+fs.writeFileSync(path.join(tmp, 'data', 'snapshot.json'), JSON.stringify({ seq: 5, ts: Date.now() / 1000, poll_s: 1, status_s: 2, ok: ['Owentank'],
+  members: { Owentank: { id: '2136' } }, mobs: [{ id: '17379390965411746134', name: 'Skeletal Horror' }] }));
+M.refreshNames();
+const rec = { action: { do: 'cast', spell: 'Flash Heal', target: '2136', fallback: [{ spell: 'Renew', target: '17379390965411746134' }] } };
+M.annotate(rec);
+check('member name', rec.action.target_name === 'Owentank', rec);
+check('mob name', rec.action.fallback[0].target_name === 'Skeletal Horror', rec);
+const now = j(M.collectorNow());
+check('collector now', now.seq === 5 && now.ok === 1 && now.mobs === 1 && now.pollS === 1, now);
+const s = j(M.status());
+check('status has 7 modules', s.daemons.length === 7 && s.daemons.every((d) => d.paths.log.startsWith(tmp)), s.daemons.map((d) => d.paths.log));
+check('status heartbeat from pulse file', s.daemons.find((d) => d.id === 'collector').heartbeatAge !== null);
+
+// ---------------------------------------------------------------- renderer.js
+// a minimal DOM element: children, className with a working classList, the properties renderer.js sets
+function el(tag) {
+  const e = { tagName: tag, value: '', checked: true, textContent: '', className: '', title: '', dataset: {}, children: [], disabled: false,
+    isConnected: true, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+    appendChild(c) { this.children.push(c); return c; }, append(...c) { this.children.push(...c); },
+    replaceChildren(...c) { this.children = c; }, querySelector: () => null, get childElementCount() { return this.children.length; },
+    get firstChild() { return this.children[0] || { remove() {} }; }, remove() {}, scrollIntoView() {}, addEventListener() {}, focus() {}, select() {} };
+  const names = () => e.className.split(/\s+/).filter(Boolean);
+  e.classList = {
+    add: (...c) => { e.className = [...new Set([...names(), ...c])].join(' '); },
+    remove: (...c) => { e.className = names().filter((n) => !c.includes(n)).join(' '); },
+    contains: (c) => names().includes(c),
+    toggle: (c, force) => { const on = force === undefined ? !names().includes(c) : !!force; if (on) e.classList.add(c); else e.classList.remove(c); return on; },
+  };
+  return e;
+}
+const els = {};
+let onLines = null;
+const realStatus = s;
+let fakeProcs = [];
+const timers = [];
+const rsandbox = {
+  document: { querySelector: (q) => (els[q] = els[q] || el()), querySelectorAll: () => [], createElement: el, createTextNode: el,
+    createDocumentFragment: el, addEventListener() {}, activeElement: null },
+  window: { guard: { onLines: (fn) => { onLines = fn; }, status: async () => realStatus, processes: async () => fakeProcs, subscribe() {}, onProcChanged() {} } },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
+};
+const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards,
+    TYPE_LABEL, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
+const TYPES = Object.keys(R.TYPE_LABEL);
+
+// every line of the project's real logs formats without an error
+let other = 0;
+let lines = 0;
+const realLines = []; // {raw, rec, src, daemon, member} as main.js sends them
+for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'],
+  ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
+  const text = fs.existsSync(path.join(project, 'logs', file)) ? fs.readFileSync(path.join(project, 'logs', file), 'utf8') : '';
+  for (const raw of text.split(/\r?\n/).filter((x) => x.trim())) {
+    lines++;
+    let f;
+    let rec = null;
+    try { rec = JSON.parse(raw); } catch { /* the raw line */ }
+    realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
+    try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
+    if (f.label === '其他') { other++; console.log(`  unformatted ${file}: ${raw.slice(0, 160)}`); }
+    check(`text ${file}`, typeof f.text === 'string' && !/undefined/.test(f.text), `${f.text} <- ${raw.slice(0, 160)}`);
+    check(`type ${file}`, TYPES.includes(f.type), `${f.type} <- ${raw.slice(0, 160)}`);
+    if (rec && rec.action) {
+      check(`parts ${file}`, Array.isArray(f.parts) && f.parts.every((p) => typeof p.s === 'string' && !/undefined/.test(p.s)) && typeof f.sig === 'string',
+        `${JSON.stringify(f.parts)} <- ${raw.slice(0, 160)}`);
+    }
+  }
+}
+check('real log lines read', lines > 0, lines);
+realLines.sort((a, b) => String(a.rec?.t || '').localeCompare(String(b.rec?.t || '')));
+
+const T = (sec) => `2026-12-04T10:00:${String(sec).padStart(2, '0')}.00Z`;
+const g = (rec, daemon = 'heal', member = 'Owenheal') => j(R.format({ raw: '', rec: { t: '2026-12-04T10:00:00.00Z', ...rec }, daemon, member }));
+let f = g({ action: { do: 'cast', spell: 'Flash Heal', target: '2136', target_name: 'Owentank' }, by: 'Owenheal/C_fight/C2_danger',
+  result: { ok: true, tool: 'cast', tried: [{ spell: 'Flash Heal', ok: true }], ms: 80 } });
+check('danger key', f.key === 'danger' && f.label === '极速治疗' && f.text.includes('Owentank') && f.text.includes('战斗 › 极速治疗'), f);
+check('ok result: badge and ms, no chain that only repeats the spell', f.parts.map((p) => p.s).join('|') === '施放 Flash Heal → Owentank|✓|80 ms|战斗 › 极速治疗', f.parts);
+f = g({ action: { do: 'cast', spell: 'Polymorph', target: '17379390965411746134' }, by: 'Owenfrost/C_fight/C3_group/polymorph', result: { ok: null, dry_run: true, tried: [{ spell: 'Polymorph', dry_run: true }] } }, 'frost', 'Owenfrost');
+check('polymorph key, dry run', f.key === 'polymorph' && f.text.includes('#746134') && f.text.includes('演练') && f.type === 'act', f);
+f = g({ action: { do: 'cast', spell: 'Frostbolt', target: '1' }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: false, error: 'no spell was cast', tried: [{ spell: 'Frostbolt', ok: false, why: 'target', detail: 'sight' }, { spell: 'Fire Blast', skip: 'not_ready' }] } }, 'frost', 'Owenfrost');
+check('failed key', f.key === 'failed' && f.type === 'fail' && f.text.includes('视线被挡') && f.text.includes('未就绪'), f);
+check('failed chain parts', j(f.parts.slice(1, 4)).map((p) => `${p.c}:${p.s}`).join('|') === 'badge bad:✗ 失败|c-bad:Frostbolt(视线被挡)|c-skip:→ Fire Blast(未就绪)', f.parts);
+f = g({ action: { do: 'cast', spell: 'Frostbolt', target: '1', fallback: [{ spell: 'Fire Blast' }] }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: true, ms: 120, tried: [{ spell: 'Frostbolt', ok: false, why: 'target', detail: 'sight' }, { spell: 'Fire Blast', ok: true }] } }, 'frost', 'Owenfrost');
+check('fallback chain shown', f.parts.map((p) => p.s).join('|').includes('✓|Frostbolt(视线被挡)|→ Fire Blast✓|120 ms'), f.parts);
+f = g({ action: { do: 'move', pos: [1.4, 2.6, 3] }, by: 'Owenheal/C_fight/C3_safe_spot', result: { ok: true, tool: 'move_to', ms: 50 } });
+check('move', f.key === null && f.text.includes('移动到 (1, 3, 3)') && f.label === '安全站位', f);
+f = g({ action: { do: 'follow', target: '2136', target_name: 'Owentank', why: 'Owentank 10 yd' }, by: 'Owenheal/B_out_of_combat/follow_main',
+  result: { ok: null, dry_run: true, tool: 'follow', ms: 0 } });
+check('why shown', f.text.includes('Owentank 10 yd') && f.parts[f.parts.length - 1].s === 'Owentank 10 yd · 脱战 › 跟随主力', f.parts);
+f = g({ hold: 'Owentank/C_fight/wait_coming' }, 'tank', 'Owentank');
+check('hold is a tick', f.tick === true && f.type === 'hold' && f.text.includes('等怪过来'), f);
+f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);
+check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
+f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);
+check('death', f.key === 'death' && f.who === 'Owenheal', f);
+f = g({ exit: 'parent_gone', parent_pid: 4242 }, 'common', null);
+check('parent gone', f.key === 'error' && f.type === 'fail' && f.text.includes('4242'), f);
+f = g({ observe: 'dead' });
+check('observe dead', f.key === 'death', f);
+f = g({ started: true, self: 'Owenheal', server: 'wow_owenzc', execute: 'dry_run', spells: 31, parent_pid: 1,
+  skills: { file: 'x', enabled: 12, not_learned: ['Scorch'], unconfigured: [], rank_missing: [] } });
+check('guard started', f.type === 'sys' && f.text.includes('演练模式') && f.text.includes('Scorch') && f.text.includes('31'), f);
+f = g({ rule_errors: ['C4_heal: KeyError'], count: 1 });
+check('rule errors', f.key === 'error' && f.type === 'fail', f);
+// the lines added by the infra fixes of 2026-12-04
+f = g({ observe: 'paused_legacy', why: 'x', legacy: [{ file: 'C:/wow/teamfight/.lock', pid: 77 }] });
+check('paused for an old script', f.key === 'error' && f.text.includes('旧版 teamfight 脚本在运行') && f.text.includes('.lock PID 77'), f);
+f = g({ observe: 'end', was: 'paused_legacy', after_s: 9 });
+check('pause end', f.key === null && f.text.includes('旧版脚本已不在'), f);
+f = g({ observe: 'end', was: 'unreadable', after_s: 1 });
+check('unreadable end keeps memory', f.key === null && f.text.includes('记忆保留'), f);
+f = g({ observe: 'unreadable', forgot: true, after_s: 6, text: '连续 6 秒读不到，清空决策树记忆和标记' });
+check('forgot after 6 s', f.text.includes('清空') && !/undefined/.test(f.text), f);
+// the safe-spot lines (decide/trees/spotlog.py)
+f = g({ spot: 'pick', rule: 'C3_safe_spot', why: 'attacked', trigger: { hit_by: [{ id: 'm1', name: 'Defias Watchman' }], hp: 72 },
+  from: [55, 0, 0], to: [40, 0, 0], walk_yd: 15, source: 'trail', anchor: { name: 'Owentank', yd_from_spot: 15, yd_now: 0 },
+  nearest_fight_mob: { id: 'm1', name: 'Defias Watchman', yd: 16.1 },
+  candidates: { looked: 12, ok: 8, dropped: { fight_mob: 3, here: 1 }, trail_n: 4 }, src: 9 });
+check('spot pick: key event with why, where, trail point, candidates', f.key === 'spot' && f.label === '站位' && f.who === 'Owenheal'
+  && f.text.includes('治疗安全点') && f.text.includes('被怪打') && f.text.includes('Defias Watchman') && f.text.includes('第 4 个点')
+  && f.text.includes('(40, 0, 0)') && f.text.includes('走 15 码') && f.text.includes('离 Owentank 15 码') && f.text.includes('离在打的怪太近 3')
+  && f.text.includes('候选 12 个、合格 8 个') && !/undefined/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C2_survive', why: 'hp 40%, Owenheal 60 yd away, out of its sight', trigger: { hit_by: [], hp: 40 }, at: [0, 15, 0],
+  candidates: { looked: 1, ok: 0, dropped: { here: 1 }, near_anchor: { looked: 13, ok: 0, dropped: { idle_path: 13 }, radius_yd: 25 } },
+  fallback: 'Fire Blast', anchor: 'Owenheal' });
+check('spot none: reasons and fallback', f.key === 'spot' && f.cls === 'c-error' && f.text.includes('法师保命后撤') && f.text.includes('血量 40%，离 Owenheal 60 码，看不到它')
+  && f.text.includes('路线经过没开打的怪 13') && f.text.includes('放火焰冲击') && !/undefined/.test(f.text), f);
+f = g({ spot: 'arrived', rule: 'C4_threat', how: 'arrived', to: [13, 0, 0], after_s: 2, gap_yd: 1.2, hit_by: [{ id: 'X', name: 'Mob X' }], hp: 80,
+  anchor: { name: 'Owentank', yd: 3.1, sees: true } }, 'rogue', 'Owenblade');
+check('spot arrived', f.key === 'spot' && f.text.includes('盗贼靠向坦克') && f.text.includes('到位，用时 2 秒') && f.text.includes('还在打它的：Mob X')
+  && f.text.includes('离 Owentank 3.1 码，看得到'), f);
+f = g({ spot: 'check', rule: 'C3_safe_spot', to: [40, 0, 0], after_arrival_s: 3, hit_by: [], hp: 90, anchor: { name: 'Owentank', yd: 15, sees: true } });
+check('spot check, nobody on it', f.cls === 'c-incident' && f.text.includes('到位 3 秒后复查') && f.text.includes('还在打它的：没有'), f);
+f = g({ spot: 'void', rule: 'C3_safe_spot', to: [40, 0, 0], why: 'no line of sight to the main from there', at: [40, 0, 0] });
+check('spot void', f.cls === 'c-error' && f.text.includes('那里看不到主力'), f);
+f = g({ spot: 'pick', rule: 'C4_heal/los', why: 'Owentank 72%: no line of sight', trigger: { hit_by: [], hp: 80 }, from: [0, 0, 0],
+  to: [20, 0, 0], walk_yd: 20, source: 'member', anchor: { name: 'Owentank', yd_from_spot: 15, yd_now: 18 },
+  candidates: { looked: 2, ok: 1, dropped: { fight_mob: 1 }, sources: { member: 2 }, picked: { source: 'member', member: 'Owenfrost', n: null } } });
+check('spot pick of a real point: where a member stands', f.text.includes('Owenfrost 现在站的位置') && f.text.includes('候选 2 个（队友站位 2）') && !/undefined/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C4_heal/approach', why: 'Owentank 60%: out of range', trigger: { hit_by: [], hp: 90 }, from: [0, 0, 0],
+  to: [30, 0, 0], walk_yd: 30, source: 'trail', anchor: { name: 'Owentank', yd_from_spot: 25, yd_now: 55 },
+  candidates: { looked: 40, ok: 6, dropped: { far_from_target: 30, fight_mob: 4 }, sources: { own: 10, trail: 26, member: 4 },
+    picked: { source: 'trail', member: 'Owentank', n: 7 } } });
+check('spot pick of a real point: a member trail', f.text.includes('Owentank 走过的轨迹第 7 个点') && f.text.includes('太远 30')
+  && f.text.includes('自己轨迹 10、队友轨迹 26、队友站位 4'), f);
+f = g({ spot: 'pick', rule: 'C3_safe_spot', why: 'attacked', trigger: { hit_by: [], hp: 70 }, from: [55, 0, 0], to: [40, 0, 0], walk_yd: 15,
+  source: 'own', candidates: { looked: 12, ok: 4, dropped: { fight_mob: 3 }, trail_n: 4 } });
+check('spot pick of the own trail', f.text.includes('自己走过的轨迹第 4 个点'), f);
+f = g({ spot: 'pick', rule: 'C4_heal/los', why: 'Owentank 72%: no line of sight', trigger: { hit_by: [], hp: 80 }, from: [-252.9, -486.8, 50],
+  to: [-262.9, -497.3, 49.2], walk_yd: 14.6, source: 'circle', anchor: { name: 'Owentank', yd_from_spot: 13, yd_now: 18.3 },
+  candidates: { looked: 13, ok: 5, dropped: { fight_mob: 8 }, radius_yd: 13 } });
+check('spot pick of a sight walk', f.text.includes('治疗看不到要加血的人') && f.text.includes('Owentank周围 13 码的圈上') && !/undefined/.test(f.text), f);
+f = g({ spot: 'away', rule: 'C4_heal/los', to: [-261.6, -496.1, 49.2], at: [-280.4, -492, 49.9], gap_yd: 19.2, closest_yd: 10.8, after_s: 3,
+  hit_by: [], hp: 80, anchor: { name: 'Owentank', yd: 10, sees: true } });
+check('spot away: a warning', f.key === 'spot' && f.cls === 'c-error' && f.text.includes('越走离点越远') && f.text.includes('19.2 码') && !/undefined/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C4_step_in', why: 'nuke Defias Pirate: out of range', trigger: { hit_by: [], hp: 90 }, from: [0, 0, 0], to: [10, 0, 0],
+  walk_yd: 10, source: 'circle', target: { id: 'm9', name: 'Defias Pirate', yd_from_spot: 28 }, candidates: { looked: 13, ok: 13, dropped: {}, radius_yd: 28 } }, 'frost', 'Owenfrost');
+check('spot pick for a mob target', f.text.includes('法师走近到射程内') && f.text.includes('离目标 Defias Pirate 28 码') && f.text.includes('Defias Pirate周围 28 码'), f);
+f = g({ spot: 'end', rule: 'C4_heal/los', to: [-261.6, -496.1, 49.2], after_s: 2, arrived: false, why: 'walking elsewhere', at: [-258, -486, 50], gap_yd: 10.8 });
+check('spot end: walking elsewhere', f.text.includes('改走别处了') && f.text.includes('离点 10.8 码') && !/undefined/.test(f.text), f);
+f = g({ spot: 'resume', rule: 'C3_safe_spot', to: [40, 0, 0], at: [50, 0, 0], gap_yd: 10 });
+check('spot resume', f.text.includes('接着走向之前选的点') && f.text.includes('还差 10 码'), f);
+f = g({ spot: 'log_error', where: 'track', error: 'KeyError: pos' });
+check('spot log error', f.cls === 'c-error' && f.text.includes('不影响决策'), f);
+f = g({ spot: 'pick', rule: 'C2_danger/los', why: 'danger Owentank 15% (3 s: 5%): no line of sight', trigger: { hit_by: [], hp: 90 }, from: [0, 0, 0],
+  to: [5, 5, 0], walk_yd: 7, source: 'member', candidates: { looked: 1, ok: 1, dropped: {}, sources: { member: 1 }, picked: { source: 'member', member: 'Owenlight', n: null } }, dry_run: true });
+check('spot why translated, dry run marked', f.text.startsWith('【演练】') && f.text.includes('Owentank 濒危 15%（3 秒后约 5%），看不到他'), f);
+f = g({ spot: 'pick', rule: 'C4_heal/approach', why: 'Owenblade 60%: out of range', trigger: { hit_by: [], hp: 90 }, from: [0, 0, 0], to: [20, 0, 0],
+  walk_yd: 20, source: 'trail', candidates: { looked: 5, ok: 1, dropped: {}, picked: { source: 'trail', member: 'Owenblade', n: 3 } } });
+check('spot why: heal out of range', f.text.includes('Owenblade 60% 要加血，离得太远'), f);
+f = g({ spot: 'none', rule: 'C4_heal/approach', why: 'Owenfrost 55%: out of range', trigger: { hit_by: [], hp: 100 }, at: [0, 0, 0],
+  candidates: { looked: 15, ok: 0, dropped: { near_target: 2, other_level: 3 } }, fallback: 'no walk', anchor: 'Owenfrost' });
+check('spot none of a walk: fallback and new reasons translated', f.text.includes('改为：不走') && f.text.includes('没有合格的真实点位')
+  && f.text.includes('离目标太近') && f.text.includes('不在同一层') && !/no walk/.test(f.text), f);
+f = g({ spot: 'end', rule: 'C3_safe_spot', to: [1, 2, 3], after_s: 2, arrived: false, why: 'map changed', at: [-14.6, -385.5, 62.5] });
+check('spot end on a map change', f.text.includes('换了地图'), f);
+f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: false, why: 'fight over' }, 'frost', 'Owenfrost');
+check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
+f = g({ observe: 'transport' });
+check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
+f = g({ observe: 'end', was: 'transport', after_s: 40 });
+check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
+f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });
+check('stop follow at exit', f.label === '跟随' && f.text.includes('成功'), f);
+f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: false, error: 'TimeoutError: timed out', why: 'transport' } });
+check('stop follow failed', f.type === 'fail' && f.text.includes('TimeoutError'), f);
+f = g({ follow: 'kept', why: '旧 teamfight 脚本在运行，退出时不发 stop_follow' });
+check('follow kept', f.text.includes('不发 stop_follow'), f);
+f = g({ marks_error: 'ValueError: not a JSON object', file: 'C:/p/data/marks/Owenblade.json', text: '这个标记文件读不了' });
+check('marks error', f.key === 'error' && f.text.includes('Owenblade.json'), f);
+f = g({ spellbook: 'updated', new: ['Heal Rank 2'], spells: 32 });
+check('spellbook update', f.text.includes('Heal Rank 2') && f.text.includes('32'), f);
+f = g({ round_error: 'KeyError: x', count: 1, at: ['runner.py:200 run', 'healer.py:12 pick'] });
+check('round error frames', f.text.includes('runner.py:200 run → healer.py:12 pick'), f);
+f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
+  result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
+check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);
+
+// ---- folding: repeated actions of one member merge, waits at the same node are absorbed
+let seq = 0;
+const row = (rec, sec, daemon = 'heal', member = 'Owenheal') => {
+  const r = R.format({ raw: '', rec: { t: T(sec), ...rec }, daemon, member });
+  r.daemon = daemon; r.member = member; r.seq = ++seq;
+  return r;
+};
+const follow = (why, sec, member = 'Owenheal', daemon = 'heal') => row({ action: { do: 'follow', target: '2136', why },
+  by: `${member}/B_out_of_combat/follow_main`, result: { ok: null, dry_run: true, tool: 'follow', ms: 0 } }, sec, daemon, member);
+const hold = (sec, member = 'Owenheal', daemon = 'heal', node = 'B_out_of_combat/follow_main') => row({ hold: `${member}/${node}` }, sec, daemon, member);
+function groups(rows, on = true, gap = 0) {
+  const place = R.placer(on, gap);
+  const out = [];
+  for (const r of rows) { const p = place(r); if (!p.merged && !p.absorbed) out.push(p.group); }
+  return out;
+}
+// the pattern of the real log: action, wait, action, wait ... of two members interleaved
+let gs = groups([follow('10 yd', 1), follow('32 yd', 1, 'Owenfrost', 'frost'), hold(2), hold(2, 'Owenfrost', 'frost'), follow('9 yd', 4),
+  follow('28 yd', 4, 'Owenfrost', 'frost'), hold(5), follow('11 yd', 7)]);
+check('fold: one row per member', gs.length === 2, gs.map((x) => x.count));
+check('fold: count, waits, time range, latest details', gs[0].count === 3 && gs[0].holds === 2 && gs[0].endT === T(7)
+  && gs[0].lastF.text.includes('11 yd') && gs[1].count === 2 && gs[1].holds === 1, gs.map((x) => [x.count, x.holds, x.endT]));
+check('fold off: every row', groups([follow('a', 1), hold(2), follow('b', 3)], false).length === 3);
+const tgt = row({ action: { do: 'follow', target: '999' }, by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: null, dry_run: true } }, 3);
+check('fold: other target is a new row', groups([follow('a', 1), tgt]).length === 2);
+const fail = row({ action: { do: 'follow', target: '2136' }, by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: false, error: 'x' } }, 3);
+check('fold: failure does not merge with success', groups([follow('a', 1), fail]).length === 2);
+const sum = row({ summary: { seconds: 60, passes: 60, actions: 3 } }, 2);
+gs = groups([follow('a', 1), sum, follow('b', 3)]);
+check('fold: the minute summary does not end a run', gs.length === 2 && gs[0].count === 2, gs.map((x) => x.count));
+gs = groups([follow('a', 1), hold(2, 'Owenheal', 'heal', 'C_fight/C6_nothing'), follow('b', 3)]);
+check('fold: a wait at another node ends the run', gs.length === 3, gs.length);
+const mv = (x, sec) => row({ action: { do: 'move', pos: [x, 0, 0] }, by: 'Owenheal/C_fight/C3_safe_spot', result: { ok: true, ms: 40 } }, sec);
+gs = groups([mv(1, 1), mv(5, 2), mv(9, 3)]);
+check('fold: moves to a changing spot merge', gs.length === 1 && gs[0].count === 3 && gs[0].lastF.text.includes('(9, 0, 0)'), gs.map((x) => x.count));
+check('fold: key pane gap', groups([follow('a', 1), follow('b', 40)], true, 15).length === 2 && groups([follow('a', 1), follow('b', 10)], true, 15).length === 1);
+check('fold: collector / common rows never fold', groups([row({ summary: { seconds: 60, rounds: 60 } }, 1, 'collector', null),
+  row({ summary: { seconds: 60, rounds: 60 } }, 2, 'collector', null)]).length === 2);
+{ // a row dropped past the cap takes no more repeats: the next one starts a new row
+  const place = R.placer(true, 0);
+  const first = place(follow('a', 1)).group;
+  first.dead = true;
+  check('fold: nothing folds into a dropped row', place(follow('b', 2)).merged === false);
+}
+check('time format', R.hhmmss('2026-12-04T10:00:07.25Z').endsWith(':00:07.2') && R.hhmmss('') === '', R.hhmmss('2026-12-04T10:00:07.25Z'));
+// on the real logs
+const realRows = realLines.map((l) => { const r = R.format(l); r.daemon = l.daemon; r.member = l.member; r.seq = ++seq; return r; });
+const realGroups = groups(realRows);
+check('fold real logs', realGroups.length > 0 && realGroups.length <= realRows.length, [realGroups.length, realRows.length]);
+
+// ---- process summary
+const P0 = { cmd: 'python', created: null, mode: 'live' };
+const legacy = ['party_poller.py', 'heal_guard.py'].map((sc, i) => ({ ...P0, pid: 100 + i, daemon: 'legacy', script: sc, owner: 'other_app', label: `旧版 ${sc}` }));
+let ps = j(R.procSummary(legacy));
+check('summary: old guards are a warning', ps.bad && /旧版/.test(ps.warn[0]) && ps.tip.includes('party_poller.py PID 100') && /2 个在运行/.test(ps.text), ps);
+ps = j(R.procSummary([{ ...P0, pid: 1, daemon: 'heal', owner: 'child' }, { ...P0, pid: 2, daemon: 'heal', owner: 'external' }]));
+check('summary: one module twice is a warning', ps.bad && ps.warn.some((w) => w.includes('多个进程')) && ps.warn.some((w) => w.includes('1 个不是本应用')), ps);
+ps = j(R.procSummary([{ ...P0, pid: 1, daemon: 'collector', owner: 'external' }]));
+check('summary: external alone is a note', !ps.bad && ps.warn.length === 1 && ps.text.includes('外部 1'), ps);
+ps = j(R.procSummary([]));
+check('summary: nothing running', !ps.bad && !ps.warn.length && ps.text === '没有模块在运行', ps);
+
+// ---------------------------------------------------------------- main.js process management, with stubs
+// (infra review 2026-12-04 items 7, 9, 13, 14, 15, 18): child_process (powershell, taskkill, spawn), process.kill and
+// the timers are stubs; the project is a temp dir. Nothing is listed, started or killed for real.
+async function processChecks() {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const st = { alive: new Set([99990]), taskkill: [], spawn: [], ps: [], psRunning: 0, psMax: 0, cimErr: null, nextPid: 5000, kids: [], extra: [] };
+  const procRow = (pid, cl) => ({ ProcessId: pid, ParentProcessId: 1, CommandLine: cl, Created: '2026-12-04T00:00:00Z' });
+  const rows = () => [...st.extra, ...st.kids].filter((r) => st.alive.has(r.pid)).map((r) => procRow(r.pid, r.cl));
+  const cp = {
+    execFile(cmd, args, opts, cb) {
+      if (typeof opts === 'function') { cb = opts; opts = {}; }
+      if (cmd === 'powershell') {
+        st.ps.push(args[args.length - 1]);
+        st.psRunning++; st.psMax = Math.max(st.psMax, st.psRunning);
+        setTimeout(() => { st.psRunning--; if (st.cimErr) cb(new Error(st.cimErr), '', st.cimErr); else cb(null, JSON.stringify(rows()), ''); }, 5);
+        return;
+      }
+      if (cmd === 'taskkill') { const pid = +args[1]; st.taskkill.push(pid); st.alive.delete(pid); setImmediate(() => cb(null, 'ok', '')); return; }
+      throw new Error(`unexpected execFile ${cmd}`);
+    },
+    spawn(cmd, args) {
+      const child = new EventEmitter();
+      child.pid = st.nextPid++;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      st.alive.add(child.pid);
+      st.spawn.push(args.slice(1).join(' '));
+      st.kids.push({ pid: child.pid, cl: `${PY} ${args.join(' ')}` });
+      return child;
+    },
+  };
+  const fakeProcess = { pid: 99990, env: {}, argv: [], execPath: process.execPath,
+    kill(pid, sig) { if (sig !== 0) throw new Error('only signal 0'); if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } return true; } };
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
+  const handlers = {};
+  const electron = { app: { on() {}, getPath: () => userData, whenReady: () => new Promise(() => {}), quit() {} },
+    BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
+  const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
+  const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : require(m)), process: fakeProcess, console,
+    __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
+  const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
+;({ setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, listProcesses, procChanged, CIM_CMD, toPid, isDaemon })`,
+  sandbox, { filename: 'main.js' });
+  const K = handlers;
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-proc-'));
+  for (const d of ['collector', 'common', 'decide', 'data', 'logs']) fs.mkdirSync(path.join(proj, d), { recursive: true });
+  for (const d of ['collector', 'common', 'decide']) fs.writeFileSync(path.join(proj, d, '__main__.py'), '');
+  S.setConfig({ projectDir: proj, legacyDir: path.join(proj, 'teamfight') });
+  const reset = () => { for (const k of st.kids) st.alive.delete(k.pid); st.kids.length = 0; st.extra = []; st.taskkill.length = 0; st.spawn.length = 0; st.cimErr = null; };
+  const live = (rs) => { st.extra = rs.map(([pid, cl]) => ({ pid, cl })); for (const [pid] of rs) st.alive.add(pid); };
+  const TF = 'C:\\Users\\Administrator\\Desktop\\wow\\teamfight';
+  const both = [[101, `${PY} -m collector --quiet --parent-pid 99990`], [102, `${PY} -m common --quiet --parent-pid 99990`],
+    [103, `${PY} -m decide Owenheal --quiet --parent-pid 99990`], [201, `${PY} ${TF}\\watch\\heal_guard.py --parent-pid 43080`],
+    [202, `${PY} ${TF}\\team_fight.py --target defend`]];
+
+  // the query: filtered by command line in CIM, a failure is an error
+  check('cim filter by command line', /-Filter "Name like 'python%' and \(CommandLine like '%-m collector%'/.test(S.CIM_CMD)
+    && S.CIM_CMD.includes("CommandLine like '%-m decide%'") && S.CIM_CMD.includes("CommandLine like '%teamfight%'") && S.CIM_CMD.includes('-ErrorAction Stop'), S.CIM_CMD);
+  live(both);
+  const listed = j(await S.listProcesses(true));
+  check('any teamfight command line is old', listed.filter((x) => x.daemon === 'legacy').map((x) => `${x.pid}:${x.script}`).join() === '201:heal_guard.py,202:team_fight.py', listed);
+
+  // A. kill: no pid = this project's modules only; pids must be positive whole numbers in the fresh list
+  let r = j(await K['guard:kill'](null, undefined));
+  check('kill all: modules only, never the old scripts', j(st.taskkill).join() === '101,102,103' && r.ok, [st.taskkill, r]);
+  for (const bad of [0, -3, 1.5, 'abc', '101', true, { pids: [] }, { pids: ['x'] }, { pids: [101, 0] }]) {
+    reset(); live(both);
+    const n = st.ps.length;
+    r = j(await K['guard:kill'](null, bad));
+    check(`kill(${JSON.stringify(bad)}) refused`, r.ok === false && !st.taskkill.length && st.ps.length === n, [r, st.taskkill]);
+  }
+  reset(); live(both);
+  r = j(await K['guard:kill'](null, { pids: [101, 201, 999] }));
+  check('kill list: list ∩ fresh query ∩ not old', j(st.taskkill).join() === '101' && j(r.skipped).join() === '201,999', [st.taskkill, r]);
+  reset(); live(both);
+  r = j(await K['guard:kill'](null, 202));
+  check('an old script by its own pid', j(st.taskkill).join() === '202' && r.ok, [st.taskkill, r]);
+  reset(); live(both);
+  r = j(await K['guard:kill'](null, 4242));
+  check('kill: a pid not in the list is refused', r.ok === false && !st.taskkill.length, r);
+
+  // B. the query fails: nothing is started, stopped or killed
+  reset(); live(both); st.cimErr = 'Command failed: timeout';
+  const bStart = j(await K['guard:start'](null, 'heal', {}));
+  const bAll = j(await K['guard:startAll'](null, {}));
+  const bStop = j(await K['guard:stop'](null, 'heal'));
+  const bKill = j(await K['guard:kill'](null, undefined));
+  check('query failed: start refused', bStart.ok === false && /查不到进程列表/.test(bStart.error), bStart);
+  check('query failed: startAll refused', bAll.ok === false && bAll.failed[0].id === 'query', bAll);
+  check('query failed: stop refused', bStop.ok === false && /查不到进程列表/.test(bStop.error), bStop);
+  check('query failed: kill refused', bKill.ok === false && /查不到进程列表/.test(bKill.error), bKill);
+  check('query failed: nothing spawned, killed or stopped', !st.spawn.length && !st.taskkill.length
+    && !fs.readdirSync(path.join(proj, 'logs')).some((f) => f.endsWith('.stop')), [st.spawn, st.taskkill]);
+  check('query failed: the window list still answers', Array.isArray(await K['proc:list']()));
+
+  // B2. any old teamfight script blocks starting
+  reset(); live([[301, `${PY} ${TF}\\dungeon_fight.py --run deadmines`]]);
+  r = j(await K['guard:start'](null, 'heal', {}));
+  check('old dungeon_fight blocks start', r.ok === false && r.error.includes('dungeon_fight.py PID 301') && !st.spawn.length, r);
+
+  // C. module ids by own key only
+  reset();
+  const n0 = st.ps.length;
+  for (const bad of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    const a = j(await K['guard:start'](null, bad, {}));
+    const b = j(await K['guard:stop'](null, bad));
+    check(`id ${bad} refused`, a.ok === false && b.ok === false && /未知模块/.test(a.error) && /未知模块/.test(b.error), [a, b]);
+  }
+  check('bad ids: no query, no stop file, no spawn', st.ps.length === n0 && !st.spawn.length
+    && !fs.readdirSync(path.join(proj, 'logs')).some((f) => f.endsWith('.stop')), [st.ps.length - n0, st.spawn]);
+  check('isDaemon', S.isDaemon('heal') && !S.isDaemon('constructor') && !S.isDaemon(undefined));
+  check('toPid', S.toPid(12) === 12 && S.toPid(0) === null && S.toPid('12') === null && S.toPid(2 ** 60) === null);
+
+  // D. opts: only a real boolean dryRun counts
+  reset();
+  r = j(await K['guard:start'](null, 'heal', { dryRun: 'yes', extra: ['--evil'] }));
+  check('start heal: collector, common, heal', r.ok && j(st.spawn).map((s) => s.split(' --')[0]).join() === 'collector,common,decide Owenheal', st.spawn);
+  check('dryRun "yes" is not a dry run', !st.spawn.some((s) => s.includes('--dry-run') || s.includes('--evil')), st.spawn);
+  r = j(await K['guard:start'](null, 'frost', { dryRun: true }));
+  check('dryRun true, collector / common not started twice', r.ok && st.spawn.length === 4 && st.spawn[3].startsWith('decide Owenfrost') && st.spawn[3].includes('--dry-run'), st.spawn);
+  // stop all: stop files, then the processes go
+  setTimeout(() => { for (const k of st.kids) st.alive.delete(k.pid); }, 20);
+  r = j(await K['guard:stopAll']());
+  const stops = fs.readdirSync(path.join(proj, 'logs')).filter((f) => f.endsWith('.stop')).sort();
+  check('stop all', r.ok && stops.join() === 'collector.stop,common.stop,decide_Owenfrost.stop,decide_Owenheal.stop', [r, stops]);
+  for (const f of stops) fs.rmSync(path.join(proj, 'logs', f));
+
+  // E. two starts at once run one after the other: one collector, one common
+  reset();
+  const [e1, e2] = j(await Promise.all([K['guard:start'](null, 'tank', {}), K['guard:start'](null, 'rogue', {})]));
+  check('serialized starts', e1.ok && e2.ok && j(st.spawn).map((s) => s.split(' --')[0]).join() === 'collector,common,decide Owentank,decide Owenblade', st.spawn);
+
+  // F. one query at a time, shared; a query begun before a process change is not reused by a fresh call
+  reset(); live(both);
+  let ps0 = st.ps.length;
+  st.psMax = 0;
+  await Promise.all([S.listProcesses(true), S.listProcesses(true), K['proc:list']()]);
+  check('concurrent queries share one', st.ps.length - ps0 === 1 && st.psMax === 1, [st.ps.length - ps0, st.psMax]);
+  ps0 = st.ps.length;
+  const p1 = S.listProcesses(true);
+  S.procChanged();
+  const p2 = S.listProcesses(true);
+  await Promise.all([p1, p2]);
+  check('after a change: a new query, still one at a time', st.ps.length - ps0 === 2 && st.psMax === 1, [st.ps.length - ps0, st.psMax]);
+
+  // config:save: the python path must exist
+  const bad1 = j(K['config:save'](null, { projectDir: proj, python: path.join(proj, 'no-python.exe') }));
+  const bad2 = j(K['config:save'](null, { projectDir: proj, python: 'python' }));
+  const good = j(K['config:save'](null, { projectDir: proj, python: process.execPath }));
+  check('config:save checks python', bad1.ok === false && /找不到 Python/.test(bad1.error) && bad2.ok === false && good.ok === true
+    && S.getConfig().python === process.execPath, [bad1, bad2, good]);
+  fs.rmSync(proj, { recursive: true, force: true });
+  fs.rmSync(userData, { recursive: true, force: true });
+}
+
+// ---- the panes with the real logs (stub DOM): first load, then lines one batch at a time
+(async () => {
+  try { await processChecks(); } catch (e) { check('process checks run', false, e.stack); }
+  let threw = null;
+  try {
+    onLines({ lines: realLines.slice(0, Math.max(1, realLines.length - 20)), reset: true });
+    for (let i = Math.max(1, realLines.length - 20); i < realLines.length; i += 3) onLines({ lines: realLines.slice(i, i + 3), reset: false });
+  } catch (e) { threw = e; }
+  check('panes take the real logs', !threw, threw && threw.stack);
+  check('full pane rows', R.P.all.groups.length > 0 && R.P.all.groups.length <= R.allRows.length && R.P.all.groups.every((x) => x.el && x.x), R.P.all.groups.length);
+  check('full pane keeps at most MAX_ALL', R.allRows.length <= R.MAX_ALL, R.allRows.length);
+  check('key pane only key rows', R.P.key.groups.every((x) => x.f.key), R.P.key.groups.length);
+  const k = R.keyRows.find((x) => x.g_all);
+  if (k) {
+    R.locate(k);
+    check('locate marks the full-pane row', k.g_all.el.className.split(' ').includes('flash'), k.g_all.el.className);
+  }
+  // past the cap: the oldest lines and their rows go, the page never holds more than MAX_ALL rows
+  const many = [];
+  for (let i = 0; i < R.MAX_ALL + 600; i++) {
+    many.push({ raw: '', src: 'heal', daemon: 'heal', member: 'Owenheal', rec: { t: new Date(Date.UTC(2026, 11, 4, 12, 0, 0) + i * 100).toISOString(),
+      action: { do: 'move', pos: [i, 0, 0] }, by: `Owenheal/C_fight/${i % 2 ? 'C3_safe_spot' : 'walk_off'}`, result: { ok: true, ms: 1 } } });
+  }
+  try { for (let i = 0; i < many.length; i += 250) onLines({ lines: many.slice(i, i + 250), reset: false }); } catch (e) { threw = e; }
+  check('cap: no error', !threw, threw && threw.stack);
+  check('cap: lines', R.allRows.length === R.MAX_ALL, R.allRows.length);
+  check('cap: page rows', R.P.all.groups.length <= R.MAX_ALL && R.P.all.groups[0].endSeq >= R.allRows[0].seq
+    && R.P.all.groups.every((x) => !x.dead), [R.P.all.groups.length, R.P.all.groups[0]?.endSeq, R.allRows[0]?.seq]);
+
+  // module strip and process summary from a status of the temp project and fake processes
+  fakeProcs = [...legacy, { ...P0, pid: 7, daemon: 'heal', owner: 'external', label: '治疗' }, { ...P0, pid: 8, daemon: 'heal', owner: 'child', label: '治疗' }];
+  try { await R.refresh(); await R.refreshProcs(); } catch (e) { threw = e; }
+  check('refresh runs', !threw, threw && threw.stack);
+  check('7 module blocks', Object.keys(R.cards).length === 7, Object.keys(R.cards));
+  const heal = R.cards.heal;
+  check('module block: processes not in the pid file', heal && /有进程/.test(heal.st.textContent) && /2 个进程/.test(heal.st.textContent)
+    && /外部启动/.test(heal.st.textContent) && heal.el.className.includes('dup') && heal.go.disabled === true && heal.sp.disabled === false, heal && [heal.st.textContent, heal.el.className]);
+  const coll = R.cards.collector;
+  check('module block: not running', coll && coll.st.textContent.startsWith('未运行') && coll.el.className.includes('s-') && coll.go.disabled === false && coll.sp.disabled === true, coll && [coll.st.textContent, coll.el.className]);
+  check('process summary warns', els['#procs'].classList.contains('warn') && /旧版/.test(els['#proc-warn'].textContent) && /4 个在运行/.test(els['#proc-summary'].textContent),
+    [els['#procs'].className, els['#proc-summary'].textContent, els['#proc-warn'].textContent]);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(`${passed} passed, ${failed} failed (${lines} real log lines, ${other} without a format, ${realGroups.length} rows after folding)`);
+  process.exit(failed ? 1 : 0);
+})();

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+<title>WoW 五人守护</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>WoW 五人守护</h1>
+    <div class="sub" id="sub">读取状态…</div>
+  </div>
+  <span class="pollset" title="采集每隔几秒读一次 5 人的 look；每人的 status（buff、生死、被挡住的攻击者）每隔几秒读一次（collector/config.json）。整数秒，改了立即生效，不用重启">
+    采集每 <input id="poll-s" type="number" min="1" max="60" step="1"> 秒 · status 每 <input id="status-s" type="number" min="1" max="600" step="1"> 秒
+    <button id="poll-apply" class="btn small">应用</button>
+  </span>
+  <label class="opt dry" title="勾选后启动的守护带 --dry-run：只决策，不向游戏发送动作"><input type="checkbox" id="opt-dry"> 演练（不操作游戏）</label>
+  <button id="btn-start-all" class="btn go" title="按顺序启动采集、共享信息和所有没在运行的守护（勾了「演练」就以演练模式启动守护）">一键启动</button>
+  <button id="btn-stop-all" class="btn danger" title="写停止文件，等所有守护、共享信息和采集自己退出（最多 15 秒）">一键停止</button>
+  <button id="btn-kill" class="btn ghost" title="taskkill 强制结束进程表里的全部进程">强制结束全部</button>
+  <button id="btn-settings" class="btn ghost" title="项目目录和 Python 路径">设置</button>
+</header>
+<div id="msg" class="msg"><span id="msg-text"></span><button id="msg-x" class="msg-x" title="关闭">×</button></div>
+
+<section id="settings" class="settings hidden">
+  <label>项目目录 <input id="cfg-dir" spellcheck="false"></label>
+  <label>Python <input id="cfg-py" spellcheck="false"></label>
+  <button id="cfg-save" class="btn">保存</button>
+  <span class="hint" id="cfg-paths"></span>
+</section>
+
+<section class="mods" id="daemons" aria-label="模块"></section>
+
+<section class="procs closed" id="procs">
+  <div class="procs-hd" id="proc-toggle" role="button" tabindex="0" title="点击展开 / 收起进程表">
+    <span class="caret" id="proc-caret">▸</span>
+    <h2>进程</h2>
+    <span class="count" id="proc-summary">读取中…</span>
+    <span id="proc-warn" class="warn-text"></span>
+    <span class="spacer"></span>
+    <span class="hint" id="proc-hint">展开</span>
+  </div>
+  <div class="proc-table" id="proc-table">
+    <table><thead><tr><th>模块</th><th>PID</th><th>模式</th><th>启动时间</th><th>归属</th><th>命令行</th><th></th></tr></thead><tbody id="proc-rows"></tbody></table>
+  </div>
+</section>
+
+<main>
+  <section class="pane">
+    <div class="pane-hd">
+      <h2>全量日志</h2>
+      <span class="count" id="all-count">0</span>
+      <div class="spacer"></div>
+      <input id="all-q" type="search" placeholder="搜索（Ctrl+F，Esc 清空）" spellcheck="false">
+      <label class="opt" title="同一角色连续重复的动作（同一节点、同一目标、同一结果，比如反复重发的跟随 / 移动）合并成一行，显示次数和时间范围；动作之间同一节点的等待也并进去"><input type="checkbox" id="all-fold" checked> 折叠重复</label>
+      <button class="btn small" id="all-clear" title="清掉这一屏现有的日志，重启应用后也不再显示">清理</button>
+      <button class="btn small ghost" id="all-restore" title="重新显示清理前的日志">恢复</button>
+    </div>
+    <div class="pane-tools">
+      <div class="chips" id="all-who"></div>
+      <span class="sep"></span>
+      <div class="chips" id="all-type"></div>
+    </div>
+    <div class="logwrap">
+      <div class="log" id="all"></div>
+      <button class="jump hidden" id="all-jump"></button>
+    </div>
+  </section>
+  <section class="pane">
+    <div class="pane-hd">
+      <h2>关键日志</h2>
+      <span class="count" id="key-count">0</span>
+      <div class="spacer"></div>
+      <select id="key-who" title="只看和这个角色有关的关键事件"><option value="">全部角色</option></select>
+      <button class="btn small" id="key-clear" title="清掉这一屏现有的日志，重启应用后也不再显示">清理</button>
+      <button class="btn small ghost" id="key-restore" title="重新显示清理前的日志">恢复</button>
+    </div>
+    <div class="pane-tools">
+      <div class="chips" id="key-kinds"></div>
+      <span class="hint">点一条事件，在全量日志里定位</span>
+    </div>
+    <div class="logwrap">
+      <div class="log" id="key"></div>
+      <button class="jump hidden" id="key-jump"></button>
+    </div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<script src="renderer.js"></script>
+</body>
+</html>

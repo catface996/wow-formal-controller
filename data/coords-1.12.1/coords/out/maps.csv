@@ -1,0 +1,45 @@
+id,internal_name,name,type
+0,Azeroth,Eastern Kingdoms,world
+1,Kalimdor,Kalimdor,world
+13,test,Testing,world
+25,ScottTest,Scott Test,world
+29,Test,CashTest,dungeon
+30,PVPZone01,Alterac Valley,battleground
+33,Shadowfang,Shadowfang Keep,dungeon
+34,StormwindJail,Stormwind Stockade,dungeon
+35,StormwindPrison,<unused>StormwindPrison,world
+36,DeadminesInstance,Deadmines,dungeon
+37,PVPZone02,Azshara Crater,world
+42,Collin,Collin's Test,world
+43,WailingCaverns,Wailing Caverns,dungeon
+44,Monastery,<unused> Monastery,dungeon
+47,RazorfenKraulInstance,Razorfen Kraul,dungeon
+48,Blackfathom,Blackfathom Deeps,dungeon
+70,Uldaman,Uldaman,dungeon
+90,GnomeragonInstance,Gnomeregan,dungeon
+109,SunkenTemple,Sunken Temple,dungeon
+129,RazorfenDowns,Razorfen Downs,dungeon
+169,EmeraldDream,Emerald Dream,raid
+189,MonasteryInstances,Scarlet Monastery,dungeon
+209,TanarisInstance,Zul'Farrak,dungeon
+229,BlackRockSpire,Blackrock Spire,dungeon
+230,BlackrockDepths,Blackrock Depths,dungeon
+249,OnyxiaLairInstance,Onyxia's Lair,raid
+269,CavernsOfTime,Caverns of Time,dungeon
+289,SchoolofNecromancy,Scholomance,dungeon
+309,Zul'gurub,Zul'Gurub,raid
+329,Stratholme,Stratholme,dungeon
+349,Mauradon,Maraudon,dungeon
+369,DeeprunTram,Deeprun Tram,world
+389,OrgrimmarInstance,Ragefire Chasm,dungeon
+409,MoltenCore,Molten Core,raid
+429,DireMaul,Dire Maul,dungeon
+449,AlliancePVPBarracks,Alliance PVP Barracks,world
+450,HordePVPBarracks,Horde PVP Barracks,world
+451,development,Development Land,world
+469,BlackwingLair,Blackwing Lair,raid
+489,PVPZone03,Warsong Gulch,battleground
+509,AhnQiraj,Ruins of Ahn'Qiraj,raid
+529,PVPZone04,Arathi Basin,battleground
+531,AhnQirajTemple,Ahn'Qiraj Temple,raid
+533,Stratholme Raid,Naxxramas,raid

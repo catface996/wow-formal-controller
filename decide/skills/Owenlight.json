@@ -1,0 +1,27 @@
+{
+  "character": "Owenlight",
+  "class": "paladin",
+  "updated": "2026-12-04",
+  "note": "圣骑士技能配置。守护启动时读一次；改了要重启守护。",
+  "skills": {
+    "Blessing of Might": {"use": "buff", "target": "ally", "duration_s": 300},
+    "Blessing of Wisdom": {"use": "buff", "target": "ally", "duration_s": 300},
+    "Devotion Aura": {"use": "buff", "target": "self"},
+    "Retribution Aura": {"use": "buff", "target": "self"},
+    "Seal of Righteousness": {"use": "buff", "target": "self", "duration_s": 30},
+    "Seal of the Crusader": {"use": "buff", "target": "self", "duration_s": 30},
+    "Judgement": {"use": "nuke", "target": "enemy", "note": "消耗身上的圣印"},
+    "Hammer of Justice": {"use": "control", "target": "enemy", "duration_s": 3},
+    "Holy Light": {"use": "heal", "target": "ally", "cast_s": 2.5},
+    "Lay on Hands": {"use": "heal", "target": "ally", "note": "冷却 60 分钟"},
+    "Blessing of Protection": {"use": "defensive", "target": "ally"},
+    "Divine Protection": {"use": "defensive", "target": "self"},
+    "Blessing of Freedom": {"use": "utility", "target": "ally"},
+    "Purify": {"use": "utility", "target": "ally"},
+    "Righteous Fury": {"use": "threat", "target": "self", "note": "提高神圣伤害的仇恨；v2 当主力时用"},
+    "zzOLDHip Shot III": {"use": "utility", "target": "enemy", "enabled": false, "note": "服务器的废弃技能"},
+    "Perception": {"use": "utility", "target": "self", "enabled": false},
+    "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
+    "Honorless Target": {"use": "utility", "target": "self", "enabled": false}
+  }
+}

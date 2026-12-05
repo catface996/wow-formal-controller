@@ -1,0 +1,572 @@
+// Main process: starts / stops the modules of this project (wow-formal-control) and streams their logs to the window.
+//   collector  python -m collector         reads the five characters every poll_s -> data/snapshot.json
+//   common     python -m common            indicators, main, trails -> data/guards/<member>.json
+//   5 guards   python -m decide <member>   one decision a round, the ONE action carried out by the guard itself
+// It never talks to the game. Each module runs as a child of this app with --parent-pid (it exits by itself when the
+// app is gone) and is stopped when the app quits. Starting a guard starts the collector and common first when they
+// are not running; stopping the last guard stops them too. Stop = the module's stop file (logs/<name>.stop); force
+// kill only on an explicit click (or if a child ignores its stop file at quit).
+// The old teamfight scripts (any python process whose command line names teamfight: the guards, the poller,
+// team_fight / dungeon_fight / farm ...) are listed as well: nothing is started while one of them runs, two
+// controllers for one character would fight over it. They are only ended one by one (by PID), never by "kill all".
+// start / startAll / stop / kill run one after another (a promise queue), each on a fresh process query; a query
+// that fails is an error for them, never "nothing is running".
+const { app, BrowserWindow, ipcMain } = require('electron');
+const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const HERE = path.resolve(__dirname, '..'); // this app lives in the project (a packaged build does not)
+const DEFAULTS = {
+  projectDir: fs.existsSync(path.join(HERE, 'collector', '__main__.py')) ? HERE : 'C:\\Users\\Administrator\\Desktop\\wow-formal-control',
+  python: 'C:\\Program Files\\Python312\\python.exe',
+  legacyDir: 'C:\\Users\\Administrator\\Desktop\\wow\\teamfight', // only to list / kill the old guards
+};
+const POLL_RANGE = [1, 60]; // collector/config.json poll_s (collector/config.py TUNABLES)
+const STATUS_RANGE = [1, 600]; // collector/config.json status_s
+
+function guard(member, label) {
+  return { label, who: member, member, args: ['decide', member], base: `decide_${member}`, pulse: ['data', 'decisions', `${member}.json`] };
+}
+// one entry per module: `python -m <args>` from the project root; logs/<base>.jsonl / .pid / .stop; `pulse` is the file
+// it rewrites every round (its age is the heartbeat)
+const DAEMONS = {
+  collector: { label: '采集', who: '5 人', args: ['collector'], base: 'collector', pulse: ['data', 'snapshot.json'], infra: true },
+  common: { label: '共享信息', who: '5 人', args: ['common'], base: 'common', pulse: ['data', 'guards', 'Owentank.json'], infra: true },
+  heal: guard('Owenheal', '治疗'),
+  tank: guard('Owentank', '坦克'),
+  paladin: guard('Owenlight', '骑士'),
+  frost: guard('Owenfrost', '法师'),
+  rogue: guard('Owenblade', '盗贼'),
+};
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+for (const d of Object.values(DAEMONS)) d.re = new RegExp(`(^|\\s)-m\\s+${d.args.map(esc).join('\\s+')}(\\s|$)`);
+const INFRA = Object.keys(DAEMONS).filter((k) => DAEMONS[k].infra); // start order: collector, then common
+const GUARDS = Object.keys(DAEMONS).filter((k) => !DAEMONS[k].infra);
+const isDaemon = (id) => typeof id === 'string' && Object.hasOwn(DAEMONS, id); // not "constructor", "__proto__" ...
+// the old teamfight scripts known by name (their pid files are in teamfight/logs); any other python command line that
+// names teamfight is old as well
+const LEGACY = ['party_poller.py', 'heal_guard.py', 'tank_guard.py', 'paladin_guard.py', 'frost_guard.py', 'rogue_guard.py'];
+const TAIL_BYTES = 2 * 1024 * 1024; // first load: the last 2 MB of each log
+const POLL_MS = 700;
+
+let win = null;
+let config = { ...DEFAULTS };
+const configPath = () => path.join(app.getPath('userData'), 'config.json');
+
+function loadConfig() {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch { /* first run */ }
+  // only the paths are the app's own; poll / status live in the project's config files
+  config = { ...DEFAULTS, ...(saved.projectDir ? { projectDir: saved.projectDir } : {}), ...(saved.python ? { python: saved.python } : {}),
+    ...(saved.legacyDir ? { legacyDir: saved.legacyDir } : {}) };
+}
+
+function saveConfig() {
+  fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+  const { projectDir, python, legacyDir } = config;
+  fs.writeFileSync(configPath(), JSON.stringify({ projectDir, python, legacyDir }, null, 2));
+}
+
+const P = (...parts) => path.join(config.projectDir, ...parts);
+const files = () => ({ collectorConfig: P('collector', 'config.json'),
+  snapshot: P('data', 'snapshot.json'), mainFile: P('data', 'guards', 'Owentank.json'), logs: P('logs') });
+
+// a whole number in [lo, hi], or null
+function whole(x, [lo, hi]) {
+  const n = Number(x);
+  return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+}
+
+function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } }
+function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } }
+function tailText(p, n = 1200) { const t = readText(p); return t ? t.slice(-n) : ''; }
+
+// replace a file the modules re-read (rename over the old one; retried while a reader has it open)
+function writeAtomic(f, text) {
+  const tmp = `${f}.tmp${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, text);
+    for (let i = 0; i < 6; i++) {
+      try { fs.renameSync(tmp, f); return true; } catch { /* a module is reading it: try again */ }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+    }
+    fs.rmSync(tmp, { force: true });
+  } catch { /* project dir missing */ }
+  return false;
+}
+
+// ---- settings: the project's own file is the truth (the collector re-reads its config every round: no restart).
+// The fight-start back-off of the healer and the mage (decide/config.json retreat_yd) was dropped on 2026-12-04.
+function projectSettings() {
+  const c = readJson(files().collectorConfig) || {};
+  return { pollS: c.poll_s ?? 1, statusS: c.status_s ?? 2 };
+}
+
+// poll_s / status_s in collector/config.json: only those two numbers change, the rest of the file keeps its layout
+function writeCollectorConfig(pollS, statusS) {
+  const f = files().collectorConfig;
+  const text = readText(f);
+  if (text === null) return false;
+  let next = text;
+  for (const [k, v] of [['poll_s', pollS], ['status_s', statusS]]) {
+    const re = new RegExp(`("${k}"\\s*:\\s*)-?\\d+(\\.\\d+)?`);
+    next = re.test(next) ? next.replace(re, `$1${v}`) : null;
+    if (next === null) break;
+  }
+  try {
+    const parsed = JSON.parse(next);
+    if (parsed.poll_s !== pollS || parsed.status_s !== statusS) throw new Error('mismatch');
+  } catch {
+    const raw = JSON.parse(text);
+    next = JSON.stringify({ ...raw, poll_s: pollS, status_s: statusS }, null, 2) + '\n';
+  }
+  return next === text || writeAtomic(f, next);
+}
+
+// what the collector is doing now, from its last record; who is main, from common's file
+function collectorNow() {
+  const d = readJson(files().snapshot);
+  if (!d) return null;
+  const m = readJson(files().mainFile);
+  return { seq: d.seq, ageS: Math.round((Date.now() / 1000 - d.ts) * 10) / 10, pollS: d.poll_s, statusS: d.status_s, ms: d.round_ms,
+    ok: (d.ok || []).length, total: Object.keys(d.members || {}).length, failed: d.failed || [], mobs: (d.mobs || []).length,
+    main: m && m.main ? m.main.name ?? null : undefined };
+}
+
+function paths(id) {
+  const d = DAEMONS[id];
+  return {
+    root: config.projectDir,
+    module: P(d.args[0], '__main__.py'),
+    log: P('logs', `${d.base}.jsonl`),
+    pid: P('logs', `${d.base}.pid`),
+    stop: P('logs', `${d.base}.stop`),
+    out: P('logs', `${d.base}-app.out`),
+    err: P('logs', `${d.base}-app.err`),
+    pulse: P(...d.pulse),
+  };
+}
+
+function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } // signal 0 only tests existence
+}
+
+function daemonStatus(id) {
+  const p = paths(id);
+  const pid = parseInt((readText(p.pid) || '').trim().split(/\s+/)[0], 10) || null;
+  const running = pidAlive(pid);
+  let heartbeatAge = null;
+  try { heartbeatAge = Math.round((Date.now() - fs.statSync(p.pulse).mtimeMs) / 1000); } catch { /* none yet */ }
+  const mode = running ? (children.get(pid)?.mode || procCache.rows.find((x) => x.pid === pid)?.mode || 'live') : null;
+  return {
+    id, label: DAEMONS[id].label, who: DAEMONS[id].who, infra: !!DAEMONS[id].infra, running, pid: running ? pid : null, mode,
+    stalePidFile: !!pid && !running, heartbeatAge, stopFile: fs.existsSync(p.stop), scriptExists: fs.existsSync(p.module), paths: p,
+  };
+}
+
+function status() {
+  return {
+    daemons: Object.keys(DAEMONS).map(daemonStatus), config, settings: projectSettings(), files: files(),
+    children: [...children.keys()], appPid: process.pid, collector: collectorNow(),
+  };
+}
+
+// ---- modules as children of this app. When the app quits it stops every child (stop file, then kill). If the app
+// dies without quitting, each module sees its --parent-pid gone and exits by itself within a second.
+const children = new Map(); // pid -> { child, id, mode, startedAt }
+
+function notify() { if (win && !win.isDestroyed()) win.webContents.send('proc:changed'); }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// spawn one module as our child (no checks); the returned run gets .exited when it ends
+function spawnDaemon(id, opts = {}) {
+  const p = paths(id);
+  if (!fs.existsSync(p.module)) return { ok: false, id, error: `找不到模块 ${p.module}` };
+  try { fs.rmSync(p.stop, { force: true }); } catch { /* ignore */ }
+  const dry = !!opts.dryRun && !DAEMONS[id].infra; // collector and common only read: no dry mode
+  const args = ['-m', ...DAEMONS[id].args, '--quiet', '--parent-pid', String(process.pid)];
+  if (dry) args.push('--dry-run');
+  fs.mkdirSync(path.dirname(p.out), { recursive: true });
+  let child;
+  try {
+    child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+  } catch (e) {
+    return { ok: false, id, error: String(e) };
+  }
+  child.stdout.pipe(fs.createWriteStream(p.out, { flags: 'a' }));
+  child.stderr.pipe(fs.createWriteStream(p.err, { flags: 'a' }));
+  const run = { ok: true, id, pid: child.pid, args, exited: null };
+  children.set(child.pid, { child, id, mode: dry ? 'dry' : 'live', startedAt: new Date().toISOString() });
+  child.on('exit', (code) => { run.exited = code; children.delete(child.pid); procChanged(); notify(); });
+  child.on('error', (e) => { run.exited = String(e); children.delete(child.pid); procChanged(); notify(); });
+  procChanged();
+  notify();
+  return run;
+}
+
+// after the start-up wait: did it survive?
+function settle(run) {
+  if (!run.ok) return run;
+  if (run.exited !== null) {
+    const p = paths(run.id);
+    return { ok: false, id: run.id, error: `${DAEMONS[run.id].label}进程立即退出（${run.exited}）`, tail: tailText(p.err) || tailText(p.out) };
+  }
+  return { ok: true, id: run.id, pid: run.pid, args: run.args };
+}
+
+// start `ids` in order: collector, common (each must survive its first second: the collector refuses to run beside the
+// old poller), then the guards together (they read their spellbook at start)
+async function launch(ids, opts) {
+  const res = [];
+  for (const id of INFRA.filter((i) => ids.includes(i))) {
+    const run = spawnDaemon(id, opts);
+    if (run.ok) await sleep(1000);
+    const r = settle(run);
+    res.push(r);
+    if (!r.ok) return { res, aborted: ids.filter((i) => !DAEMONS[i].infra) };
+  }
+  const runs = GUARDS.filter((i) => ids.includes(i)).map((i) => spawnDaemon(i, opts));
+  if (runs.length) await sleep(2500);
+  res.push(...runs.map(settle));
+  return { res, aborted: [] };
+}
+
+function legacyError(rows) {
+  return `旧版 teamfight 脚本还在运行（${rows.map((x) => `${x.script} PID ${x.pid}`).join('、')}），会和新守护抢着操作角色。先在 teamfight 那边停掉，或在进程表里逐个结束它们`;
+}
+
+// a fresh process list for start / stop / kill; a failed query is an error, never "nothing runs"
+async function freshProcs() {
+  try { return { rows: await listProcesses(true) }; } catch (e) {
+    return { error: `查不到进程列表（${String(e && e.message || e).slice(0, 200)}），为安全起见这次不做操作，稍后再试` };
+  }
+}
+
+async function start(id, opts = {}) {
+  if (!isDaemon(id)) return { ok: false, error: `未知模块 ${id}` };
+  const q = await freshProcs();
+  if (q.error) return { ok: false, id, error: q.error };
+  const procs = q.rows;
+  const legacy = procs.filter((x) => x.daemon === 'legacy');
+  if (legacy.length) return { ok: false, error: legacyError(legacy) };
+  const mine = procs.filter((x) => x.daemon === id);
+  if (mine.length) return { ok: false, error: `${DAEMONS[id].label}已在运行（PID ${mine.map((x) => x.pid).join(', ')}），先结束它` };
+  const need = DAEMONS[id].infra ? [] : INFRA.filter((i) => !procs.some((x) => x.daemon === i)); // a guard needs their files
+  const { res, aborted } = await launch([...need, id], opts);
+  const main = res.find((r) => r.id === id) || { ok: false, id, error: `没有启动：${res.find((r) => !r.ok)?.error || '?'}` };
+  return { ...main, infra: res.filter((r) => r.id !== id), aborted };
+}
+
+// one click: collector, common and every guard that is not running yet
+async function startAll(opts = {}) {
+  const q = await freshProcs();
+  if (q.error) return { ok: false, started: [], failed: [{ id: 'query', error: q.error }], skipped: [], aborted: [] };
+  const procs = q.rows;
+  const legacy = procs.filter((x) => x.daemon === 'legacy');
+  if (legacy.length) return { ok: false, started: [], failed: [{ id: 'legacy', error: legacyError(legacy) }], skipped: [], aborted: [] };
+  const running = new Set(procs.map((x) => x.daemon));
+  const ids = Object.keys(DAEMONS).filter((id) => !running.has(id));
+  if (!ids.length) return { ok: true, already: true, started: [], failed: [], skipped: [...running], aborted: [] };
+  const { res, aborted } = await launch(ids, opts);
+  return { ok: res.every((r) => r.ok) && !aborted.length, started: res.filter((r) => r.ok).map((r) => ({ id: r.id, pid: r.pid })),
+    failed: res.filter((r) => !r.ok), skipped: [...running].filter((x) => isDaemon(x)), aborted };
+}
+
+async function stop(id, waitS = 15) {
+  // a stop file stops every process of that module; wait for all of them. No id = everything (one-click stop).
+  if (id !== null && !isDaemon(id)) return { ok: false, error: `未知模块 ${id}`, pids: [] };
+  const q = await freshProcs();
+  if (q.error) return { ok: false, error: q.error, pids: [] };
+  const all = q.rows.filter((x) => isDaemon(x.daemon));
+  let ids = id ? [id] : Object.keys(DAEMONS);
+  if (id && !DAEMONS[id].infra && !all.some((x) => GUARDS.includes(x.daemon) && x.daemon !== id)) ids = [id, ...INFRA]; // the last guard
+  const procs = all.filter((x) => ids.includes(x.daemon));
+  if (!procs.length) return { ok: true, already: true, pids: [] };
+  for (const i of new Set(procs.map((x) => x.daemon))) fs.writeFileSync(paths(i).stop, new Date().toISOString());
+  for (let i = 0; i < waitS * 2; i++) {
+    await sleep(500);
+    if (!procs.some((x) => pidAlive(x.pid))) { procChanged(); notify(); return { ok: true, pids: procs.map((x) => x.pid) }; }
+  }
+  return { ok: false, pids: procs.filter((x) => pidAlive(x.pid)).map((x) => x.pid),
+    error: `${waitS} 秒内没有退出（可能在等 MCP 响应），可以再等或强制结束` };
+}
+
+function killPid(row) {
+  const { pid } = row;
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], (e, _so, se) => {
+      // a killed process never runs its finally: clear its pid file (and an old guard's team lock) if it held them
+      const cleared = [];
+      if (!pidAlive(pid)) {
+        const pf = isDaemon(row.daemon) ? paths(row.daemon).pid
+          : row.script ? path.join(config.legacyDir, 'logs', row.script.replace(/\.py$/, '.pid')) : null;
+        const lock = row.daemon === 'legacy' ? path.join(config.legacyDir, '.lock') : null;
+        for (const f of [pf, lock].filter(Boolean)) {
+          if ((readText(f) || '').trim().split(/\s+/)[0] === String(pid)) { fs.rmSync(f, { force: true }); cleared.push(path.basename(f)); }
+        }
+      }
+      procChanged();
+      notify();
+      resolve({ ok: !pidAlive(pid), pid, cleared, error: e ? String(se || e).trim() : null });
+    });
+  });
+}
+
+// a positive whole PID, or null
+function toPid(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null; }
+
+// Force kill (taskkill /T /F), always against a fresh process query:
+//   kill(pid)            that one process (a module or an old teamfight script: the per-row button)
+//   kill({ pids: [...] }) "kill all" with the list its confirm dialog showed: only those that are still this project's
+//                         modules now (list ∩ fresh query ∩ not old); the old scripts are never ended this way
+//   kill()               every module process of this project, never an old script
+async function forceKill(arg) {
+  let want = null;
+  let single = null;
+  if (arg !== undefined && arg !== null) {
+    if (typeof arg === 'object' && Array.isArray(arg.pids)) {
+      want = arg.pids.map(toPid);
+      if (!want.length) return { ok: false, error: '没有要结束的 PID', pids: [] };
+      if (want.includes(null)) return { ok: false, error: `PID 必须是正整数：${JSON.stringify(arg.pids).slice(0, 120)}`, pids: [] };
+    } else {
+      single = toPid(arg);
+      if (single === null) return { ok: false, error: `PID 必须是正整数：${String(arg).slice(0, 40)}`, pids: [] };
+    }
+  }
+  const q = await freshProcs();
+  if (q.error) return { ok: false, error: q.error, pids: [] };
+  const procs = q.rows;
+  let targets;
+  if (single !== null) {
+    targets = procs.filter((x) => x.pid === single);
+    if (!targets.length) return { ok: false, error: `PID ${single} 不是守护进程（或已经退出）`, pids: [] }; // never kill anything else
+  } else {
+    targets = procs.filter((x) => isDaemon(x.daemon) && (!want || want.includes(x.pid)));
+  }
+  const skipped = want ? want.filter((p) => !targets.some((x) => x.pid === p)) : [];
+  const res = [];
+  for (const x of targets) res.push(await killPid(x));
+  return { ok: res.every((r) => r.ok), results: res, pids: targets.map((x) => x.pid), skipped, cleared: res.flatMap((r) => r.cleared) };
+}
+
+// every python process running one of the modules (ours or started elsewhere) or an old teamfight script, via CIM.
+// The command line is filtered in the query itself (only these four kinds come back, not every python process on
+// the machine); one query runs at a time and callers share it. A query that began before this app started or
+// ended a process is not shared with a fresh call: that call waits for it and runs its own. Cached 3 s for the
+// window's periodic refresh.
+const procCache = { t: 0, rows: [] };
+const proc = { gen: 0, query: null }; // gen: bumped on every start / end of a process this app knows of
+function procChanged() { proc.gen++; procCache.t = 0; }
+const CIM_FILTER = "Name like 'python%' and (CommandLine like '%-m collector%' or CommandLine like '%-m common%'"
+  + " or CommandLine like '%-m decide%' or CommandLine like '%teamfight%')";
+const CIM_CMD = `Get-CimInstance Win32_Process -ErrorAction Stop -Filter "${CIM_FILTER}" | `
+  + 'Select-Object ProcessId, ParentProcessId, CommandLine, @{n="Created";e={$_.CreationDate.ToUniversalTime().ToString("o")}} | ConvertTo-Json -Compress';
+
+function classify(r) {
+  const cl = String(r.CommandLine);
+  const m = cl.match(/--parent-pid\s+(\d+)/);
+  const owner = children.has(r.ProcessId) ? 'child' : (m && pidAlive(+m[1]) ? 'other_app' : 'external');
+  const base = { pid: r.ProcessId, ppid: r.ParentProcessId, created: r.Created, cmd: cl, owner, parentPid: m ? +m[1] : null,
+    mode: /--dry-run/.test(cl) ? 'dry' : 'live' };
+  const id = Object.keys(DAEMONS).find((k) => DAEMONS[k].re.test(cl));
+  if (id) return { ...base, daemon: id, label: DAEMONS[id].label };
+  if (/teamfight/i.test(cl)) { // any old teamfight script (guards, poller, team_fight, dungeon_fight, farm ...)
+    const script = LEGACY.find((s) => cl.includes(s)) || (cl.match(/([^\\/\s"']+\.py)/i) || [])[1] || 'teamfight';
+    return { ...base, daemon: 'legacy', script, label: `旧版 ${script}` };
+  }
+  return null;
+}
+
+function runQuery() {
+  return new Promise((resolve, reject) => {
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', CIM_CMD], { windowsHide: true, timeout: 15000 }, (e, so, se) => {
+      if (e) { reject(new Error(String(se || e.message || e).trim().split(/\r?\n/)[0] || 'powershell failed')); return; }
+      let rows;
+      try { rows = String(so || '').trim() ? [].concat(JSON.parse(so)) : []; } catch { reject(new Error('进程查询的输出不是 JSON')); return; }
+      resolve(rows.filter((r) => r && r.CommandLine).map(classify).filter(Boolean));
+    });
+  });
+}
+
+function queryProcesses() {
+  if (proc.query && proc.query.gen === proc.gen) return proc.query.promise; // one at a time, shared
+  const before = proc.query ? proc.query.promise.catch(() => null) : Promise.resolve();
+  const gen = proc.gen;
+  const promise = before.then(runQuery).then((rows) => {
+    if (gen === proc.gen) { procCache.t = Date.now(); procCache.rows = rows; }
+    return rows;
+  }).finally(() => { if (proc.query && proc.query.promise === promise) proc.query = null; });
+  proc.query = { gen, promise };
+  return promise;
+}
+
+// fresh: start / stop / kill (rejects when the query fails); otherwise the window's list, cached rows on a failure
+function listProcesses(fresh = false) {
+  if (fresh) return queryProcesses();
+  if (Date.now() - procCache.t < 3000) return Promise.resolve(procCache.rows);
+  return queryProcesses().catch(() => procCache.rows);
+}
+
+// start / startAll / stop / kill one after another: two clicks never both see "the collector is not running"
+let queue = Promise.resolve();
+function serial(fn) {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => null);
+  return run;
+}
+
+// quit: stop our children first (their stop files, up to 8 s), then kill whatever is left of them
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting || !children.size) return;
+  e.preventDefault();
+  quitting = true;
+  (async () => {
+    const kids = [...children.entries()].map(([pid, c]) => ({ pid, daemon: c.id }));
+    for (const id of new Set(kids.map((k) => k.daemon))) { try { fs.writeFileSync(paths(id).stop, new Date().toISOString()); } catch { /* */ } }
+    for (let i = 0; i < 16 && kids.some((k) => pidAlive(k.pid)); i++) await sleep(500);
+    for (const k of kids.filter((x) => pidAlive(x.pid))) await killPid(k);
+    app.quit();
+  })();
+});
+
+// ---- log tail: every module log, merged by time. A guard's action names its target by id: the name is added from
+// the collector's latest record (members and mobs it has seen).
+const names = new Map(); // id -> name
+let namesKey = null;
+function refreshNames() {
+  let st;
+  try { st = fs.statSync(files().snapshot); } catch { return; }
+  if (st.mtimeMs === namesKey) return;
+  const d = readJson(files().snapshot);
+  if (!d) return; // caught mid-replace: next time
+  namesKey = st.mtimeMs;
+  for (const [n, m] of Object.entries(d.members || {})) if (m && m.id != null) names.set(String(m.id), n);
+  for (const m of d.mobs || []) {
+    if (m && m.id != null && m.name) { names.delete(String(m.id)); names.set(String(m.id), m.name); }
+  }
+  while (names.size > 5000) names.delete(names.keys().next().value);
+}
+
+function annotate(rec) {
+  const a = rec && rec.action;
+  if (!a || typeof a !== 'object') return;
+  const name = (t) => (t != null ? names.get(String(t)) : undefined);
+  if (name(a.target)) a.target_name = name(a.target);
+  for (const o of Array.isArray(a.fallback) ? a.fallback : []) if (o && name(o.target)) o.target_name = name(o.target);
+}
+
+function parseLines(t, text) {
+  const all = (t.partial + text).split(/\r?\n/);
+  t.partial = all.pop();
+  const out = [];
+  for (const raw of all) {
+    if (!raw.trim()) continue;
+    let rec = null;
+    try { rec = JSON.parse(raw); } catch { /* keep the raw line */ }
+    out.push({ raw, rec });
+  }
+  return out;
+}
+
+function readFrom(file, start, end) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(end - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+    return buf.toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+
+function send(lines, reset = false) {
+  if (win && !win.isDestroyed() && (lines.length || reset)) win.webContents.send('log:lines', { lines, reset });
+}
+
+function sources() { return Object.keys(DAEMONS).map((id) => ({ src: id, file: paths(id).log })); }
+const tails = [];
+let tailTimer = null;
+
+function readNew(t, initial) {
+  let size;
+  try { size = fs.statSync(t.file).size; } catch { return []; }
+  if (size < t.offset) { t.offset = 0; t.partial = ''; } // truncated / replaced
+  if (size <= t.offset) return [];
+  const from = initial ? Math.max(0, size - TAIL_BYTES) : t.offset;
+  let text = readFrom(t.file, from, size);
+  if (initial && from > 0) text = text.slice(text.indexOf('\n') + 1); // drop the cut first line
+  t.offset = size;
+  return parseLines(t, text).map((l) => {
+    if (DAEMONS[t.src].member) annotate(l.rec);
+    return { ...l, src: t.src, daemon: t.src, member: DAEMONS[t.src].member || null };
+  });
+}
+
+function collect(initial) {
+  refreshNames();
+  const lines = tails.flatMap((t) => readNew(t, initial));
+  lines.sort((a, b) => String(a.rec?.t || '').localeCompare(String(b.rec?.t || '')));
+  return lines;
+}
+
+function startTail() {
+  stopTail();
+  tails.length = 0;
+  for (const s of sources()) tails.push({ ...s, offset: 0, partial: '' });
+  send(collect(true), true);
+  tailTimer = setInterval(() => send(collect(false)), POLL_MS);
+}
+
+function stopTail() { if (tailTimer) clearInterval(tailTimer); tailTimer = null; }
+
+// ---- IPC (the renderer is trusted, but its arguments are still checked: module ids by own key, opts reduced to dryRun)
+const startOpts = (opts) => ({ dryRun: !!opts && typeof opts === 'object' && opts.dryRun === true });
+ipcMain.handle('guard:status', () => status());
+ipcMain.handle('guard:start', (_e, id, opts) => serial(() => start(String(id), startOpts(opts))));
+ipcMain.handle('guard:startAll', (_e, opts) => serial(() => startAll(startOpts(opts))));
+ipcMain.handle('guard:stop', (_e, id) => serial(() => stop(id ? String(id) : null)));
+ipcMain.handle('guard:stopAll', () => serial(() => stop(null)));
+ipcMain.handle('guard:kill', (_e, arg) => serial(() => forceKill(arg)));
+ipcMain.handle('proc:list', () => listProcesses());
+ipcMain.handle('log:subscribe', () => { startTail(); return { files: sources().map((s) => s.file) }; });
+ipcMain.handle('poll:set', (_e, pollS, statusS) => {
+  const p = whole(pollS, POLL_RANGE);
+  const s = whole(statusS, STATUS_RANGE);
+  if (p === null) return { ok: false, error: `轮询周期要填 ${POLL_RANGE[0]}-${POLL_RANGE[1]} 的整数秒` };
+  if (s === null) return { ok: false, error: `status 周期要填 ${STATUS_RANGE[0]}-${STATUS_RANGE[1]} 的整数秒` };
+  let ok = false;
+  try { ok = writeCollectorConfig(p, s); } catch { ok = false; }
+  return { ok, pollS: p, statusS: s, error: ok ? null : `写不了 ${files().collectorConfig}` };
+});
+ipcMain.handle('config:save', (_e, c) => {
+  const next = { ...config, projectDir: String(c?.projectDir || '').trim(), python: String(c?.python || '').trim() };
+  if (!next.projectDir || !next.python) return { ok: false, error: '路径不能为空' };
+  if (!fs.existsSync(path.join(next.projectDir, 'collector', '__main__.py'))) return { ok: false, error: `不是项目目录（没有 collector 模块）：${next.projectDir}` };
+  let pyFile = false;
+  try { pyFile = path.isAbsolute(next.python) && fs.statSync(next.python).isFile(); } catch { pyFile = false; }
+  if (!pyFile) return { ok: false, error: `找不到 Python：${next.python}（填 python.exe 的完整路径）` };
+  config = next;
+  saveConfig();
+  startTail();
+  return { ok: true, config };
+});
+
+app.whenReady().then(() => {
+  loadConfig();
+  win = new BrowserWindow({
+    width: 1500, height: 940, title: 'WoW 五人守护（采集 / 共享 / 治疗 / 坦克 / 骑士 / 法师 / 盗贼）',
+    backgroundColor: '#0f1115',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('closed', () => { stopTail(); win = null; });
+  // electron . --start-all [--dry-run]: launch and start every module, as the 一键启动 button does
+  const dryRun = process.argv.includes('--dry-run');
+  if (process.argv.includes('--start-all')) win.webContents.once('did-finish-load', () => serial(() => startAll({ dryRun })).then(() => notify()));
+});
+
+app.on('window-all-closed', () => app.quit()); // before-quit stops the module children

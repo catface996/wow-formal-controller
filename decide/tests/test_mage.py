@@ -1,0 +1,479 @@
+"""Scenario tests of Owenfrost's v2 tree (decide/trees/mage.py, after 决策树/Owenfrost-法师-决策树.md part one).
+Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
+game is a fake that answers OK (or a chosen error) and has the mage's real spellbook (read 2026-12-04).
+Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common import config as common_config
+from common.pipeline import Pipeline
+from decide import marks, runner, skills
+from decide.execute import Executor
+from decide.tests.test_decide import FakeGame
+from decide.trees import mage
+
+IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+MAGE = {"spells": [
+    {"id": 2137, "name": "Fire Blast", "rank": "Rank 2", "cost": 75, "range": 20, "cooldown_ms": 8000},
+    {"id": 3140, "name": "Fireball", "rank": "Rank 4", "cost": 95, "range": 35, "cooldown_ms": 0},
+    {"id": 837, "name": "Frostbolt", "rank": "Rank 3", "cost": 50, "range": 30, "cooldown_ms": 0},
+    {"id": 118, "name": "Polymorph", "rank": "Rank 1", "cost": 60, "range": 30, "cooldown_ms": 0},
+    {"id": 122, "name": "Frost Nova", "rank": "Rank 1", "cost": 55, "range": 0, "cooldown_ms": 25000},
+    {"id": 2120, "name": "Flamestrike", "rank": "Rank 1", "cost": 195, "range": 30, "cooldown_ms": 0},
+    {"id": 1449, "name": "Arcane Explosion", "rank": "Rank 1", "cost": 75, "range": 0, "cooldown_ms": 0},
+    {"id": 5019, "name": "Shoot", "rank": "", "cost": 0, "range": 30, "cooldown_ms": 0},
+]}
+FB, FBALL, FBOLT, POLY, NOVA, FS = 2137, 3140, 837, 118, 122, 2120
+
+
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True):
+    m = {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+         "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp},
+         "power": {"type": "mana", "cur": 800, "max": 900, "pct": 89}, "alive": alive,
+         "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
+         "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers], "auras": [], "status_age_s": 0.2,
+         "target": {"id": target, "name": "Mob " + target} if target else None,
+         "seen_by": seen_by, "hostile_aoe": []}
+    return m
+
+
+def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
+    t = {"id": IDS[attacking], "name": attacking} if attacking else None
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": None,
+            "distance": 10.0, "nearest": "Owentank", "seen_by": {"Owentank": 2.0, "Owenfrost": 20.0}}
+
+
+class Sim:
+    def __init__(self, skill_file=True):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.0]
+        self.seq = 0
+        self.pipe = Pipeline(common_config.defaults())
+        self.game = FakeGame(book=MAGE)
+        self.ex = Executor("wow_owenzd", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.ex.load_spellbook()
+        sk = skills.load("Owenfrost")[0] if skill_file else {}
+        self.guard = runner.Guard("Owenfrost", mage.TREE, self.ex, in_path=self.tmp / "in.json",
+                                  out_path=self.tmp / "out.json", log_dir=self.tmp / "logs", clock=lambda: self.now[0],
+                                  sleep=lambda s: None, out=lambda s: None, skills=sk)
+        self.party = {n: mem(n) for n in IDS}
+        self.party["Owenheal"] = mem("Owenheal", pos=(-10, 5, 0))
+        self.mobs = []
+
+    def set(self, name, **kw):
+        cur = self.party[name]
+        base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"],
+                "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
+                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"]}
+        base.update(kw)
+        self.party[name] = mem(name, **base)
+
+    def round(self, dt=1.0):
+        self.seq += 1
+        rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
+               "members": {n: dict(m) for n, m in self.party.items()}, "mobs": list(self.mobs)}
+        info = self.pipe.process(rec, self.now[0])["outputs"]["Owenfrost"]
+        before = len(self.game.acts())
+        with mock.patch("decide.runner.settings.of", lambda name: {}):  # never the live decide/config.json
+            d = self.guard.step(info)
+        self.sent = self.game.acts()[before:]
+        self.now[0] += dt
+        return d
+
+    def walked(self, name, points):
+        """Trail points `name` walked before (into module 2's queue, oldest first): the real points a walk may use
+        (decide/trees/realspots.py; user 2026-12-04 "优先用真实的点位，不要自己算")."""
+        q = self.pipe.queue(name)
+        for k, p in enumerate(points):
+            q.add([float(v) for v in p], self.now[0] - len(points) + k, 0)
+
+    def fight(self, mobs, me=(-5, 15, 0), tank_target="A"):
+        self.mobs = mobs
+        self.set("Owentank", combat=True, target=tank_target)
+        self.set("Owenfrost", pos=me)
+
+    def hold_threat(self):
+        """The tank has had its target 2 s: two rounds pass."""
+        self.round()
+        self.round()
+
+
+def act(d):
+    return d["action"] or {}
+
+
+class Damage(unittest.TestCase):
+    def test_damage_per_second_order_from_the_skill_file(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank")])
+        d = s.round()
+        self.assertEqual(d["by"], "Owenfrost/C_fight/C6_nothing", "the tank's threat first: 2 s")
+        s.round()
+        d = s.round()
+        self.assertEqual((act(d)["spell"], [f["spell"] for f in act(d)["fallback"]]), (FB, [FBALL, FBOLT]),
+                         "64/1.5 > 111/3.0 > 54/2.2 (Fire Blast 16 yd away is in its 20 yd)")
+        d = s.round()
+        self.assertEqual((d["action"], d["by"]), (None, "Owenfrost/C_fight/C4_nuke"), "the global cooldown")
+        d = s.round()
+        self.assertEqual(act(d)["spell"], FBALL, "Fire Blast cooling (8 s): Fireball")
+
+    def test_no_cast_bar_while_walking_and_step_in(self):
+        s = Sim()
+        s.fight([mob("A", (60, 0, 0), "Owentank")], me=(0, 0, 0))
+        s.walked("Owentank", [(x, 0, 0) for x in range(0, 61, 5)])   # the tank walked to A
+        s.hold_threat()
+        d = s.round()
+        self.assertEqual(act(d)["do"], "move", "all out of range: step in")
+        self.assertAlmostEqual(act(d)["pos"][0], 35.0, places=0)   # the tank's trail point within 28 yd of A
+        s.set("Owenfrost", pos=(10, 0, 0))                # on the way: A is 30 yd off now, still walking to 32
+        d = s.round()                                     # walking: Fireball / Frostbolt need a cast bar
+        self.assertIsNone(d["action"])
+
+    def test_one_action_a_round(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenheal"), mob("C", (2, 2, 0), "Owentank")])
+        for _ in range(10):
+            s.round()
+            self.assertLessEqual(len(s.sent), 1 + 3)      # one action (a cast may try its fallbacks)
+            self.assertLessEqual(len([c for c in s.sent if c[0] != "cast"]), 1)
+
+
+class Control(unittest.TestCase):
+    def test_sheep_a_mob_nobody_attacks(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], d["by"]), (POLY, "B", "Owenfrost/C_fight/C3_control/polymorph"))
+        self.assertIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}), "pending: out the same round")
+        s.round()                                         # learns its sheep: the full time
+        self.assertAlmostEqual(marks.read_all(s.now[0], s.guard.marks_dir)["sheep"]["B"], 1000 + 1.5 + 20, places=1)
+
+    def test_the_mob_on_the_healer_is_nuked_at_once_never_sheeped(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenheal")])
+        spells = []
+        for i in range(6):
+            d = s.round()
+            if i == 0:
+                self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenfrost/C_fight/C3_rescue", FB, "B"),
+                                 "no threat wait, before the sheep and the main's target")
+            spells.append((act(d).get("spell"), act(d).get("target")))
+        self.assertNotIn((POLY, "B"), spells)
+        self.assertNotIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}))
+
+    def test_the_tanks_lock_on_the_healer_is_left_to_the_tank(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owenheal")])
+        marks.write("Owentank", {"focus": {"A": 9e9}}, s.now[0], s.guard.marks_dir)
+        d = s.round()
+        self.assertNotEqual(d["by"], "Owenfrost/C_fight/C3_rescue", "the tank taunts it back")
+        self.assertEqual(d["by"], "Owenfrost/C_fight/C6_nothing", "the tank's target: its threat first")
+
+    def test_a_stunned_mob_on_the_healer_is_hit_a_sheep_is_not(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenheal")])
+        marks.write("Owenlight", {"stun": {"B": 9e9}}, s.now[0], s.guard.marks_dir)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), ("Owenfrost/C_fight/C3_rescue", "B"))
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenheal")])
+        marks.write("Owenblade", {"gouge": {"B": 9e9}}, s.now[0], s.guard.marks_dir)
+        self.assertNotEqual(act(s.round()).get("target"), "B")
+
+    def test_fight_starts_while_following_stop_follow_before_the_sheep(self):
+        s = Sim()
+        s.set("Owentank", pos=(-3, 15, 0))
+        s.set("Owenfrost", pos=(-5, 15, 0))
+        s.round()                                         # out of combat: follow the main
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        d = s.round()                                     # no back-off any more; Polymorph has a cast bar
+        self.assertEqual((act(d)["do"], d["by"]), ("stop_follow", "Owenfrost/C_fight/C3_control/polymorph"))
+        self.assertNotIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}), "no pending mark: no cast")
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (POLY, "B"))
+
+    def test_never_sheep_what_a_teammate_attacks(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        s.set("Owenblade", target="B")
+        self.assertNotEqual(act(s.round()).get("spell"), POLY)
+
+    def test_single_enemy_no_sheep(self):
+        s = Sim()
+        s.fight([mob("B", (-12, 4, 0), "Owenheal")], tank_target=None)
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("spell"), POLY)
+
+    def test_refresh_the_sheep_in_its_last_3_s(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        self.assertEqual(act(s.round())["spell"], POLY)   # sheep B: accepted at 1000, ends 1000 + 1.5 + 20
+        seen = []
+        for _ in range(22):
+            d = s.round()
+            seen.append((round(s.now[0] - 1 - 1000), act(d).get("spell"), act(d).get("target")))
+        refresh = [t for t, sp, tg in seen if sp == POLY and tg == "B"]
+        self.assertTrue(refresh, seen)
+        self.assertGreaterEqual(refresh[0], 19, "only in its last 3 s (it ends at 21.5)")
+        self.assertLessEqual(refresh[0], 20)
+        bar_s = {FBALL: 3.0, FBOLT: 2.2}
+        bars = [(t, sp) for t, sp, tg in seen if sp in bar_s and t < refresh[0]]
+        self.assertTrue(all(t + bar_s[sp] <= 21.5 - mage.RESHEEP_LEFT_S for t, sp in bars),
+                        f"no cast bar into the refresh window: {seen}")
+
+    def test_the_mark_is_extended_the_round_the_refresh_is_due(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        s.round()
+        s.round()                                         # learns: B until 1021.5
+        s.guard.memory["gcd_until"] = 1e12                # say every cast waits: the extension still goes out
+        s.now[0] = 1019.0
+        d = s.round()
+        self.assertEqual((d["action"], d["by"]), (None, "Owenfrost/C_fight/C3_group/refresh_sheep"))
+        until = marks.read_all(s.now[0], s.guard.marks_dir)["sheep"]["B"]
+        self.assertGreater(until - 1019.0, 2.0 + 1.5, "above the tank's 2 s re-engage window until the cast ends")
+
+    def test_a_sheep_out_of_view_is_kept_and_no_second_sheep(self):
+        s = Sim()
+        mobs = [mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost"), mob("C", (2, 2, 0), "Owenblade")]
+        s.fight(mobs)
+        self.assertEqual(act(s.round())["target"], "B")
+        s.round()
+        s.mobs = [mobs[0], mobs[2]]                       # B behind a pillar
+        for _ in range(3):
+            d = s.round()
+            self.assertIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}))
+            self.assertNotEqual(act(d).get("spell"), POLY, "one Polymorph at a time: C is not sheeped")
+
+    def test_a_sheep_that_loses_hp_after_landing_is_withdrawn(self):
+        # fix-round review item 4: the baseline is the last hp read before it landed, so a hit during the 1.5 s cast
+        # bar does not count (it read as a broken sheep and the mage sheeped a second mob); a hit after does
+        for when, broken in ((1, False), (3, True)):
+            s = Sim()
+            mobs = [mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")]
+            s.fight(mobs)
+            s.round()                                     # Polymorph B at 1000 (hp 100)
+            for r in range(1, 6):
+                if r == when:
+                    s.mobs = [mobs[0], mob("B", (-12, 4, 0), "Owenfrost", hp=96)]
+                s.round()
+                got = marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {})
+                if broken and r >= max(when, 2):          # checked from the end of the cast + 0.5 s
+                    self.assertNotIn("B", got, f"hit at round {when}, round {r}")
+                if not broken:
+                    self.assertIn("B", got, f"hit during the cast bar (round {when}) is no break, round {r}")
+            self.assertEqual("B" in s.guard.memory.get("broken_at", {}), broken, when)
+
+    def test_a_sheep_that_runs_is_withdrawn(self):
+        s = Sim()
+        mobs = [mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")]
+        s.fight(mobs)
+        s.round()
+        s.round()
+        s.round()                                         # 1002: landed, position noted
+        s.mobs = [mobs[0], mob("B", (-6, 9, 0), "Owenfrost")]   # 7.8 yd in a second: awake, chasing
+        s.round()
+        self.assertNotIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}))
+        self.assertEqual(s.guard.memory["broke_why"]["why"], "running")
+
+    def test_a_refused_polymorph_withdraws_its_pending_mark(self):
+        s = Sim()
+        s.game.fail[("cast", POLY)] = "ERR invalid target for that spell"
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        s.round()
+        self.assertIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}), "pending")
+        s.round()
+        self.assertNotIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}))
+
+
+class GroupMode(unittest.TestCase):
+    def pack(self, extra=()):
+        return [mob("A", (1, 0, 0), "Owentank"), mob("B", (-1, 1, 0), "Owentank"), mob("C", (0, 2, 0), "Owentank"),
+                mob("D", (1, -1, 0), "Owentank")] + list(extra)
+
+    def test_flamestrike_on_the_pack_once_the_tank_holds_it(self):
+        s = Sim()
+        s.fight(self.pack())
+        actions = [act(s.round()) for _ in range(6)]
+        fs = [a for a in actions if a.get("spell") == FS]
+        self.assertTrue(fs, actions)
+        self.assertLess(abs(fs[0]["target_pos"][0] - 0.25) + abs(fs[0]["target_pos"][1] - 0.5), 0.01)
+        self.assertEqual(actions.index(fs[0]), 4, "rounds 0-1: threat wait; 2: Fire Blast; 3: its global cooldown")
+
+    def test_no_flamestrike_next_to_a_sheep_or_an_idle_mob(self):
+        for extra in ([mob("I", (6, 6, 0))],):
+            s = Sim()
+            s.fight(self.pack(extra))
+            self.assertFalse([a for a in (act(s.round()) for _ in range(5)) if a.get("spell") == FS])
+        s = Sim()
+        s.fight(self.pack())
+        marks.write("Owenblade", {"gouge": {"D": 9e9}}, s.now[0], s.guard.marks_dir)
+        self.assertFalse([a for a in (act(s.round()) for _ in range(5)) if a.get("spell") == FS])
+
+    def test_big_pack_sheep_only_outside_it(self):
+        s = Sim()
+        s.fight(self.pack([mob("E", (-15, 5, 0), "Owenfrost")]))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (POLY, "E"))
+
+    def test_frost_nova_then_walk_off(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (-4, 13, 0), "Owenfrost"), mob("Y", (-6, 13, 0), "Owenfrost")])
+        s.walked("Owenfrost", [(x, 15, 0) for x in range(-40, -4, 5)])  # it came from the west
+        d = s.round()
+        self.assertEqual(act(d)["spell"], NOVA)
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("move", "Owenfrost/C_fight/C3_group/walk_off"))
+
+    def test_no_frost_nova_with_an_idle_mob_in_its_radius(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (-4, 13, 0), "Owenfrost"), mob("Y", (-6, 13, 0), "Owenfrost"),
+                 mob("I", (-5, 26, 0))])                   # 11 yd away, not started: inside 10 + 2
+        self.assertNotEqual(act(s.round()).get("spell"), NOVA)
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (-4, 13, 0), "Owenfrost"), mob("Y", (-6, 13, 0), "Owenfrost"),
+                 mob("I", (-5, 28, 0))])                   # 13 yd away
+        self.assertEqual(act(s.round()).get("spell"), NOVA)
+
+    def test_walk_off_and_save_forgotten_when_the_fight_ends(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (-4, 13, 0), "Owenfrost"), mob("Y", (-6, 13, 0), "Owenfrost")])
+        s.round()                                         # group Frost Nova
+        s.round()                                         # learns it: walk_off ... and the fight ends at once
+        s.guard.memory["walk_off"] = s.now[0]
+        s.guard.memory["save_void"] = [[1.0, 2.0, 0.0]]
+        s.mobs = []
+        s.set("Owentank", combat=False, target=None)
+        for _ in range(5):
+            s.round()
+        self.assertNotIn("walk_off", s.guard.memory)
+        self.assertNotIn("save_void", s.guard.memory)
+
+
+class Survive(unittest.TestCase):
+    def test_low_hp_walks_toward_the_healer_on_the_trail(self):
+        s = Sim()
+        for i in range(8):                                # walk in from x = -35 to 0 (trail points every 5 yd)
+            for n in s.party:
+                s.set(n, pos=(-35 + 5 * i, 0, 0))
+            s.round()
+        s.set("Owenheal", pos=(-40, 0, 0))
+        s.fight([mob("A", (1, 0, 0), "Owentank")], me=(0, 0, 0))
+        s.set("Owenfrost", hp=40)
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("move", "Owenfrost/C_fight/C2_survive"))
+        self.assertEqual(act(d)["pos"][0], -15.0, "the nearest trail point 15-30 yd from Owenheal, 12+ yd from A")
+
+    def test_frost_nova_first_when_hit_in_melee(self):
+        s = Sim()
+        s.set("Owenheal", pos=(-60, 0, 0))
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (1, 15, 0), "Owenfrost")], me=(0, 15, 0))
+        s.walked("Owenfrost", [(x, 15, 0) for x in range(-40, 1, 5)])  # it came from the west
+        s.set("Owenfrost", hp=40)
+        self.assertEqual(act(s.round())["spell"], NOVA)
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["pos"]), ("move", [-35.0, 15.0, 0.0]), "back along its own trail")
+
+    def test_survive_retreats_onto_a_teammates_walked_points(self):
+        """User 2026-12-04 "后退只能用走过的，队友的也算": its own trail has nothing 15-30 yd from Owenheal, but
+        Owenheal walked in along y = 15: back onto Owenheal's trail."""
+        s = Sim()
+        s.set("Owenheal", pos=(-60, 0, 0))
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (1, 15, 0), "Owenfrost")], me=(0, 15, 0))
+        s.walked("Owenheal", [(x, 15, 0) for x in range(-60, 1, 5)])
+        s.set("Owenfrost", hp=40)
+        self.assertEqual(act(s.round())["spell"], NOVA)
+        d = s.round()
+        self.assertEqual((act(d).get("do"), act(d).get("pos")), ("move", [-35.0, 15.0, 0.0]))
+
+    def test_survive_no_walked_point_no_walk(self):
+        """Nobody walked anywhere 15-30 yd from Owenheal: no walk (no computed point)."""
+        s = Sim()
+        s.set("Owenheal", pos=(-60, 0, 0))
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("X", (1, 15, 0), "Owenfrost")], me=(0, 15, 0))
+        s.set("Owenfrost", hp=40)
+        self.assertEqual(act(s.round())["spell"], NOVA)
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "move")
+
+    def test_in_reach_and_in_sight_no_walk(self):
+        s = Sim()
+        s.set("Owenheal", pos=(-20, 15, 0), seen_by=["Owenfrost"])
+        s.fight([mob("A", (1, 0, 0), "Owentank")], me=(0, 15, 0))
+        s.set("Owenfrost", hp=40)
+        self.assertNotEqual(s.round()["by"], "Owenfrost/C_fight/C2_survive")
+
+
+class RealPointsNotInMelee(unittest.TestCase):
+    """review-real-points item 3: the tank's spot is a real point that sees the mob, but it is in its melee."""
+
+    def test_line_of_sight_to_a_seer_out_of_melee_not_the_tank(self):
+        s = Sim()
+        s.set("Owenlight", pos=(20, 0, 0))
+        s.fight([mob("A", (40, 0, 0), "Owentank")], me=(20, 15, 0))   # 25 yd from A: in range, but no sight
+        s.set("Owentank", pos=(39, 0, 0), combat=True, target="A")
+        for sp in (FB, FBALL, FBOLT):
+            s.game.fail[("cast", sp)] = "ERR no line of sight to target"
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.mobs[0]["seen_by"] = {"Owentank": 1.0, "Owenlight": 20.0}
+        moves = []
+        for _ in range(4):
+            s.mobs[0]["seen_by"] = {"Owentank": 1.0, "Owenlight": 20.0}
+            d = s.round()
+            if act(d).get("do") == "move":
+                moves.append((act(d)["pos"], d["by"]))
+        self.assertTrue(moves, "it walks to see A")
+        self.assertEqual(moves[0], ([20.0, 0.0, 0.0], "Owenfrost/C_fight/C4_line_of_sight"), "where Owenlight sees A, 20 yd off")
+
+    def test_step_in_never_to_the_tank_in_melee(self):
+        s = Sim()
+        s.fight([mob("A", (60, 0, 0), "Owentank")], me=(0, 0, 0))
+        s.set("Owentank", pos=(59, 0, 0), combat=True, target="A")
+        s.walked("Owentank", [(59, 30, 0), (59, 10, 0), (59, 0, 0)])  # it came from the north: no point 12-28 yd
+        s.hold_threat()
+        for _ in range(3):
+            d = s.round()
+            if act(d).get("do") == "move":
+                self.assertGreaterEqual(math.dist(act(d)["pos"][:2], (60, 0)), 12.0, "not into A's melee")
+
+
+class Rescue(unittest.TestCase):
+    def test_rescue_at_once_even_when_the_main_target_can_be_hit(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("W", (-9, 5, 0), "Owenheal")])
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}  # the tank has held A long enough
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), ("Owenfrost/C_fight/C3_rescue", "W"),
+                         "user 2026-12-04: the mob on the healer first, no threat wait")
+        s.mobs = [mob("A", (1, 0, 0), "Owentank")]       # W dead: back to the main's target
+        s.round()                                         # (the global cooldown)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), ("Owenfrost/C_fight/C4_nuke", "A"))
+
+    def test_rescue_comes_after_survive_and_the_group_frost_nova(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("W", (-9, 5, 0), "Owenheal"),
+                 mob("X", (-4, 13, 0), "Owenfrost"), mob("Y", (-6, 13, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenfrost/C_fight/C3_group/frost_nova", NOVA))
+
+    def test_never_hits_a_sheep(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank")])
+        marks.write("Owenfrost-other", {"sheep": {"A": 9e9}}, s.now[0], s.guard.marks_dir)
+        for _ in range(4):
+            self.assertNotEqual(act(s.round()).get("target"), "A")
+
+    def test_no_cast_inside_the_global_cooldown(self):
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("W", (-9, 5, 0), "Owenheal")])
+        got = [act(s.round()).get("spell") for _ in range(4)]
+        self.assertEqual(got, [FB, None, FBALL, None], "a cast every other round: 1.5 s after any accepted cast")
+
+
+if __name__ == "__main__":
+    unittest.main()

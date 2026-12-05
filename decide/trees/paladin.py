@@ -1,0 +1,428 @@
+"""Owenlight (paladin) decision tree: the current (v1) behaviour of the old teamfight paladin guard
+(wow/teamfight/lib/paladinguard.py + watch/paladin_guard.py; 决策树/Owenlight-圣骑士-决策树.md part two), ported
+2026-12-04. Part one of that file (v2) is a proposal nobody has confirmed: not implemented. One action a round.
+
+  [A] no position                                   -> nothing
+  drop_controlled   auto-attacking a sheep / a gouged mob -> stop_attack
+  rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
+                    save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
+                                        no Forbearance); Hammer of Justice / Judgement as the last fallbacks
+                    hammer_of_justice   within 10 yd, the mob not stunned / gouged (Judgement as fallback when the
+                                        seal is on)
+                    attack              when it is not attacking that mob yet (the server's attack walks into melee)
+                    hold                nothing else happens while Owenheal is hit
+  buffs             every member's paladin buff in BUFF_ORDER, in and out of combat; ONE cast whose fallbacks are
+                    the other buffs needed (each with its own target). Skipped: on with > 30 s left (or permanent),
+                    member dead / out of 30 yd / its status never read, a member a buff could not reach the last 10 s,
+                    a buff waiting for its landing check; mana < 15 %: no buffs
+  assist            the main's target (the tank: once the mob targets the tank and has been its target 2 s, counted
+                    once per mob; Owenlight itself is the main: its own pick, at once); never a sheep / gouged mob,
+                    never a mob that does not fight the party
+                    attack > Seal of Righteousness (not on) > Judgement (seal on, 10 yd) > hold
+
+Bookkeeping (prepare, every pass):
+  - the global cooldown: no spell for shared.GCD_S after a cast the server accepted (v1 busy; since 2026-12-04 kept
+    by shared.learn_common for every tree, memory["gcd_until"])
+  - landing check (v1 verify_buffs): a buff / Devotion Aura / the seal the server accepted is not cast again on that
+    member for BUFF_VERIFY_S; the first status of that member read after the cast decides: still missing (or <= 30 s
+    left; the seal: <= 1 s) -> it did not land: wait BUFF_VERIFY_S, twice as long each time, up to
+    BUFF_BACKOFF_MAX_S (memory["buff_not_landed"], and the next cast of it says so in its why)
+  - Hammer of Justice accepted -> memory["marks"]["stun"][mob] = t + duration - STUN_MARGIN_S (data/marks/
+    Owenlight.json; short rather than long, 2026-12-04 issue 1); withdrawn early when that mob casts or moves
+Out of combat the paladin follows nobody (v1).
+
+Changes of 2026-12-04: the attack is sent again when the mob is still farther than MELEE_YD ATTACK_RESEND_S after the
+last one (the server's chase can stop, issue 15); a mob read with hp 0 or called dead by the server is no target
+(shared.drop_dead). The rescue stays as it was (user: "骑士照旧救治疗"); a mob on the mage is not rescued (the
+rescue is only for Owenheal: "怪在打法师，血量不低的时候，不需要tank或者骑士救")."""
+from decide.tree import HOLD, Group, Rule
+from . import shared as S
+from .shared import dist, top
+
+SELF, TANK, HEALER = "Owenlight", "Owentank", "Owenheal"
+BUFF_ORDER = ("Owentank", "Owenheal", "Owenlight", "Owenfrost", "Owenblade")
+BLESSING_FOR = {"Owentank": "Blessing of Might", "Owenheal": "Blessing of Wisdom", "Owenlight": "Blessing of Might",
+                "Owenfrost": "Blessing of Wisdom", "Owenblade": "Blessing of Might"}
+AURA, SEAL, JUDGE = "Devotion Aura", "Seal of Righteousness", "Judgement"
+HOJ, LOH, BOP, FORBEARANCE = "Hammer of Justice", "Lay on Hands", "Blessing of Protection", "Forbearance"
+TRACKED = frozenset(BLESSING_FOR.values()) | {AURA, SEAL}   # casts whose effect shows in the member's auras
+
+REFRESH_S, SEAL_FRESH_S = 30.0, 1.0
+BUFF_RANGE_YD = 30.0
+BUFF_VERIFY_S, BUFF_BACKOFF_MAX_S = 10.0, 60.0
+VERIFY_MARGIN_S = 0.2       # a status read this soon after the cast may not show it yet (v1)
+BUFF_LOS_SKIP_S = 10.0      # a member a buff could not reach (sight, range) is skipped this long
+BUFF_MIN_MANA_PCT = 15
+ASSIST_HOLD_S = 2.0
+HOJ_YD, JUDGE_YD = 10.0, 10.0
+LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
+STUN_DEFAULT_S = 3.0
+STUN_MARGIN_S = 0.5         # the stun mark ends this much before the stun itself (short rather than long)
+STUN_MOVED_YD = 3.0         # a "stunned" mob this far from where it was: the stun did not hold, mark withdrawn
+GCD_S = S.GCD_S
+MELEE_YD = 5.0
+ATTACK_RESEND_S = 4.0       # attacking but still out of melee this long after the last attack: attack again
+NOTES_KEEP = 20
+
+
+# ---------- small helpers ----------
+def member_id(c, name):
+    return (c.members.get(name) or {}).get("id")
+
+
+def name_of_id(c, mid):
+    return next((n for n, i in c.members.items() if mid is not None and i.get("id") == str(mid)), None)
+
+
+def auras_of(c, name):
+    """A member's auras from its last status read, or None when its status was never read."""
+    col = c.collected.get(name) or {}
+    a = col.get("auras")
+    return a if col.get("ok") and isinstance(a, list) else None
+
+
+def aura(c, name, spell):
+    return next((a for a in auras_of(c, name) or [] if a.get("name") == spell), None)
+
+
+def read_t(c, name):
+    """When that member's status (its auras) was read: record ts - status_age_s; None when never read."""
+    age = (c.collected.get(name) or {}).get("status_age_s")
+    if age is None:
+        return None
+    src = (c.info.get("source") or {}).get("ts")
+    return float(src if src is not None else c.now) - float(age)
+
+
+def left_s(c, name, a):
+    """Seconds an aura has left now (its remaining_sec less the time since the read); None: no end (permanent)."""
+    rem = a.get("remaining_sec")
+    if rem is None:
+        return None
+    rt = read_t(c, name)
+    return float(rem) - (max(0.0, c.now - rt) if rt is not None else 0.0)
+
+
+def key_of(member, spell):
+    return f"{member}|{spell}"
+
+
+def gcd(c):
+    return S.gcd(c)
+
+
+def asleep(c):
+    """Sheep and gouged mobs: damage would wake them."""
+    return S.asleep(c)
+
+
+def stun_secs(c):
+    v = c.skill_value(HOJ, "duration_s")
+    return float(v) if v else STUN_DEFAULT_S
+
+
+def seal_on(c):
+    """Seal of Righteousness on Owenlight: in its last status, read after the last Judgement (which uses it up), with
+    time left."""
+    a = aura(c, SELF, SEAL)
+    if not a:
+        return False
+    rt = read_t(c, SELF)
+    if rt is not None and rt <= c.memory.get("judged_t", -1e9):
+        return False
+    left = left_s(c, SELF, a)
+    return left is None or left > 0
+
+
+def cast(opts, why):
+    """opts: [(spellbook entry, target id or None)] in priority order -> one cast action, the rest as fallbacks."""
+    (s0, t0), rest = opts[0], opts[1:]
+    a = {"do": "cast", "spell": s0["id"]}
+    if t0 is not None:
+        a["target"] = str(t0)
+    fb = [{"spell": s["id"], **({"target": str(t)} if t is not None else {})} for s, t in rest]
+    if fb:
+        a["fallback"] = fb
+    a["why"] = why
+    return a
+
+
+def attack(x, why):
+    return {"do": "attack", "target": x["id"], "why": f"{why} {x.get('name')}"}
+
+
+def attack_due(c, x):
+    """Not attacking x yet, or still out of melee ATTACK_RESEND_S after the last attack (the server's chase stopped:
+    "can't reach" comes only in events, issue 15)."""
+    m = c.memory
+    if m.get("attacking") != x["id"]:
+        return True
+    return dist(c.my["pos"], x["pos"]) > MELEE_YD and c.now - m.get("attack_t", -1e9) >= ATTACK_RESEND_S - S.TICK_SLACK_S
+
+
+# ---------- prepare / learn ----------
+def prepare(c):
+    m = c.memory
+    if c.last and c.last.get("t") != m.get("last_t"):
+        m["last_t"] = c.last.get("t")
+        learn(c, c.last)
+    S.drop_dead(c)
+    check_stuns(c)
+    verify_buffs(c)
+    for k in ("buff_wait", "buff_skip"):
+        d = m.setdefault(k, {})
+        for kk in [kk for kk, t in d.items() if t <= c.now]:
+            del d[kk]
+    c.flags["rescue"] = rescue_target(c)
+
+
+def check_stuns(c):
+    """Its own stun marks: withdrawn when the mob casts or is STUN_MOVED_YD from where it was (not stunned after all)."""
+    stun, where = c.memory.setdefault("marks", {}).setdefault("stun", {}), c.memory.setdefault("stun_pos", {})
+    for k in list(stun):
+        x = S.mob(c, k)
+        if stun[k] <= c.now:
+            stun.pop(k)
+            where.pop(k, None)
+        elif x and x.get("pos"):
+            p0 = where.setdefault(k, x["pos"])
+            if x.get("cast") or dist(p0, x["pos"]) > STUN_MOVED_YD:
+                stun.pop(k)
+                where.pop(k, None)
+    for k in [k for k in where if k not in stun]:
+        where.pop(k)
+
+
+def learn(c, last):
+    do, ok, entry, tid, t, r = S.learn_common(c, last)
+    if do != "cast":
+        return
+    m, a = c.memory, last.get("action") or {}
+    if ok:
+        name = entry.get("name")
+        if name in TRACKED:  # not again before the member's next status shows whether it landed
+            who = name_of_id(c, tid) or SELF   # Devotion Aura / the seal: no target, on Owenlight
+            k = key_of(who, name)
+            m.setdefault("buff_pending", {})[k] = t
+            wait = m.setdefault("buff_wait", {})
+            wait[k] = max(wait.get(k, 0.0), t + BUFF_VERIFY_S)
+        if name == HOJ and tid:  # stunned: it does not break on damage, but nobody stacks another stun on it
+            m.setdefault("marks", {}).setdefault("stun", {})[str(tid)] = t + max(0.0, stun_secs(c) - STUN_MARGIN_S)
+            m.setdefault("stun_pos", {}).pop(str(tid), None)
+        if name == JUDGE:
+            m["judged_t"] = t
+    if str(a.get("why") or "").startswith("buff"):
+        for tr in r.get("tried") or []:
+            if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
+                m.setdefault("buff_skip", {})[str(tr["target"])] = t + BUFF_LOS_SKIP_S
+
+
+def verify_buffs(c):
+    """Did each accepted buff show up? Decided on the first status of that member read after the cast."""
+    m, now = c.memory, c.now
+    pend, wait = m.setdefault("buff_pending", {}), m.setdefault("buff_wait", {})
+    misses = m.setdefault("buff_misses", {})
+    for k, cast_t in list(pend.items()):
+        who, spell = k.split("|", 1)
+        rt = read_t(c, who)
+        if auras_of(c, who) is None or rt is None or rt < cast_t + VERIFY_MARGIN_S:
+            if now - cast_t > BUFF_BACKOFF_MAX_S:
+                pend.pop(k)  # never read again (member gone): stop checking
+            continue
+        pend.pop(k)
+        a = aura(c, who, spell)
+        rem = a.get("remaining_sec") if a else None
+        fresh = SEAL_FRESH_S if spell == SEAL else REFRESH_S  # a seal lasts only 30 s
+        if a and (rem is None or rem > fresh):
+            misses.pop(k, None)
+            wait.pop(k, None)
+            continue
+        n = misses[k] = misses.get(k, 0) + 1
+        w = min(BUFF_BACKOFF_MAX_S, BUFF_VERIFY_S * 2 ** (n - 1))
+        wait[k] = now + w
+        notes = m.setdefault("buff_not_landed", [])
+        notes.append({"t": round(now, 2), "target": who, "spell": spell, "misses": n, "retry_in_s": w,
+                      "remaining_sec": rem,
+                      "text": f"{spell} -> {who}: accepted, not in its status (miss {n}"
+                              f"{f', old one {rem} s left' if rem else ''}), retry in {w:.0f} s"})
+        del notes[:-NOTES_KEEP]
+
+
+# ---------- rescue Owenheal ----------
+def rescue_target(c):
+    """The mob hitting Owenheal nearest to it (sheep and gouged mobs left out), while Owenheal is alive."""
+    h = c.members.get(HEALER)
+    if not h or h["state"] != "alive":
+        return None
+    sleep = asleep(c)
+    on = [x for x in c.mobs if x.get("pos") and x["id"] not in sleep
+          and ((x.get("target") or {}).get("id") == h["id"] or x.get("attacking") == HEALER)]
+    return min(on, key=lambda x: (dist(x["pos"], h["pos"]), x["id"])) if on else None
+
+
+def healer_saves(c):
+    """[(spell, Owenheal's id)]: Lay on Hands below LOH_HP, Blessing of Protection below BOP_HP (no Forbearance)."""
+    h = c.members[HEALER]
+    hp = h["hp_pct"] if h["hp_pct"] is not None else 100
+    d = dist(c.my["pos"], h["pos"])
+    out = []
+    if hp < LOH_HP and d <= LOH_YD and top(c, LOH):
+        out.append((top(c, LOH), h["id"]))
+    forbearance = any(a.get("name") == FORBEARANCE for a in auras_of(c, HEALER) or [])
+    if hp < BOP_HP and d <= BOP_YD and not forbearance and top(c, BOP):
+        out.append((top(c, BOP), h["id"]))
+    return out
+
+
+def stun_opts(c, x):
+    """Hammer of Justice on x within HOJ_YD when it is not stunned / gouged / a sheep; Judgement as its fallback while
+    the seal is on (v1)."""
+    d = dist(c.my["pos"], x["pos"])
+    if d > HOJ_YD or x["id"] in c.marked("sheep", "gouge", "stun"):
+        return []
+    out = [(top(c, HOJ), x["id"])]
+    if seal_on(c) and d <= JUDGE_YD:
+        out.append((top(c, JUDGE), x["id"]))
+    return [(s, t) for s, t in out if s]
+
+
+def r_save(c):
+    saves = healer_saves(c)
+    if not saves:
+        return None
+    x = c.flags["rescue"]
+    hp = c.members[HEALER]["hp_pct"]
+    return cast(saves + stun_opts(c, x), f"save {HEALER} ({hp} %) from {x.get('name')}")
+
+
+def r_stun(c):
+    x = c.flags["rescue"]
+    opts = stun_opts(c, x)
+    return cast(opts, f"stun {x.get('name')} on {HEALER}") if opts else None
+
+
+def r_attack(c):
+    x = c.flags["rescue"]
+    return attack(x, f"rescue {HEALER} from") if attack_due(c, x) else None
+
+
+# ---------- buffs ----------
+def buff_needs(c):
+    """[(member, spell, target id or None, why)] in BUFF_ORDER. why: missing / expiring, or skip_not_read / skip_dead /
+    skip_out_of_range (then no target). A buff on with more than REFRESH_S left, or permanent, is not listed."""
+    out = []
+    for name in BUFF_ORDER:
+        wanted = ([AURA] if name == SELF else []) + [BLESSING_FOR[name]]
+        info = c.members.get(name) or {}
+        for sp in wanted:
+            if not c.spell(sp):
+                continue
+            if auras_of(c, name) is None:
+                out.append((name, sp, None, "skip_not_read"))
+                continue
+            a = aura(c, name, sp)
+            if a:
+                left = left_s(c, name, a)
+                if left is None or left > REFRESH_S:
+                    continue
+            if info.get("state") != "alive":
+                out.append((name, sp, None, "skip_dead"))
+                continue
+            if name != SELF and dist(info.get("pos"), c.my["pos"]) > BUFF_RANGE_YD:
+                out.append((name, sp, None, "skip_out_of_range"))
+                continue
+            tid = None if sp == AURA else (c.my["id"] if name == SELF else info.get("id"))
+            out.append((name, sp, tid, "expiring" if a else "missing"))
+    return out
+
+
+def r_buffs(c):
+    pct, _ = S.mana(c)
+    if pct is not None and pct < BUFF_MIN_MANA_PCT:
+        return None
+    m, now = c.memory, c.now
+    needs = buff_needs(c)
+    c.flags["buff_needs"] = needs
+    skip = {k for k, t in (m.get("buff_skip") or {}).items() if t > now}
+    waiting = {k for k, t in (m.get("buff_wait") or {}).items() if t > now}
+    todo = [n for n in needs if n[3] in ("missing", "expiring") and (n[2] is None or str(n[2]) not in skip)
+            and key_of(n[0], n[1]) not in waiting and c.ready(n[1])]
+    if not todo:
+        return None
+    name, sp, _tid, why = todo[0]
+    miss = (m.get("buff_misses") or {}).get(key_of(name, sp))
+    text = f"buff {sp} -> {name} ({why}{f', did not land {miss}x before' if miss else ''})"
+    if len(todo) > 1:
+        text += f"; then {', '.join(f'{n}:{s}' for n, s, _, _ in todo[1:])}"
+    return cast([(c.spell(s), t) for _, s, t, _ in todo], text)
+
+
+# ---------- assist the main ----------
+def assist_target(c):
+    """-> (mob or None, hold reason or None). The main's target while it fights the party (no sheep / gouged mob);
+    Owenlight is the main: its own pick (its current target while it fights, else the mob on Owenheal, else the
+    nearest fighting the party), at once. The tank: hold until the mob targets the tank and has been its target
+    ASSIST_HOLD_S, counted once per mob."""
+    main, sleep = c.main, asleep(c)
+    if not main:
+        return None, "no_main"
+    if main["name"] == SELF:
+        if c.memory.get("attacking"):
+            c.memory["own_target"] = c.memory["attacking"]   # v1: its current target is the one it attacks
+        x = S.own_pick(c, skip=sleep)
+        return (x, None) if x else (None, "idle")
+    x = S.mob(c, S.target_of(c, main["name"]))
+    if not x or not x.get("attacking") or x["id"] in sleep or not x.get("pos"):
+        return None, "idle"
+    if main["name"] == TANK:
+        on_tank = (x.get("target") or {}).get("id") == main["id"]
+        if S.threat_wait(c, x["id"], ASSIST_HOLD_S, on_tank) > 0:  # once per mob: later it may turn to anyone
+            return x, "wait_threat"
+    return x, None
+
+
+def assist_prepare(c):
+    c.flags["tgt"], c.flags["tgt_hold"] = assist_target(c)
+
+
+def a_attack(c):
+    x = c.flags["tgt"]
+    return attack(x, f"assist {c.main['name']}:") if attack_due(c, x) else None
+
+
+def a_seal(c):
+    s = top(c, SEAL)
+    if not s or seal_on(c) or c.memory.get("buff_wait", {}).get(key_of(SELF, SEAL), 0.0) > c.now:
+        return None
+    return cast([(s, None)], "seal up")
+
+
+def a_judgement(c):
+    x, s = c.flags["tgt"], top(c, JUDGE)
+    if not s or not seal_on(c) or dist(c.my["pos"], x["pos"]) > JUDGE_YD:
+        return None
+    return cast([(s, x["id"])], f"judgement {x.get('name')}")
+
+
+TREE = Group(
+    "Owenlight",
+    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
+         lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
+    Group("rescue",
+          Rule("save_healer", lambda c: not gcd(c), r_save),
+          Rule("hammer_of_justice", lambda c: not gcd(c), r_stun),
+          Rule("attack", lambda c: True, r_attack),
+          Rule("hold", lambda c: True, lambda c: HOLD),
+          when=lambda c: c.flags.get("rescue") is not None),
+    Rule("buffs", lambda c: not gcd(c), r_buffs),
+    Group("assist",
+          Rule("idle", lambda c: c.flags.get("tgt") is None, lambda c: HOLD),
+          Rule("wait_threat", lambda c: c.flags.get("tgt_hold") == "wait_threat", lambda c: HOLD),
+          Rule("attack", lambda c: True, a_attack),
+          Rule("seal", lambda c: not gcd(c), a_seal),
+          Rule("judgement", lambda c: not gcd(c), a_judgement),
+          Rule("hold", lambda c: True, lambda c: HOLD),
+          prepare=assist_prepare),
+    prepare=prepare,
+)

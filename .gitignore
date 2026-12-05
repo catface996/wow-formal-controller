@@ -1,0 +1,28 @@
+# Runtime output of the running modules (rewritten every round)
+logs/
+data/snapshot.json
+data/guards/
+data/decisions/
+data/marks/
+data/marks-dry/
+data/route/
+data/observe/
+*.pid
+*.stop
+
+# Python
+__pycache__/
+*.pyc
+
+# Console app: installed packages, packaged build, smoke-test screenshots
+heal-guard-app/node_modules/
+heal-guard-app/dist/
+heal-guard-app/test/shots/
+
+# Process output, generated pages, old manual backups and archives
+*.err
+*.out
+*.log
+healer-defense.html
+*.bak-*
+*.zip

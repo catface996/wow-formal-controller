@@ -1,0 +1,31 @@
+{
+  "character": "Owenheal",
+  "class": "priest",
+  "updated": "2026-12-04",
+  "note": "治疗技能配置。守护启动时读一次；改了要重启守护。heal 是每级的平均治疗量（经典 1.12），用于降级选等级；cast_s 守护按施法用的那一级算读条时间（2026-12-04 起）。",
+  "skills": {
+    "Lesser Heal": {"use": "heal", "target": "ally", "cast_s": {"1": 1.5, "2": 2.0, "3": 2.5},
+                    "heal": {"1": 52, "2": 84, "3": 154}},
+    "Heal": {"use": "heal", "target": "ally", "cast_s": 3.0,
+             "heal": {"1": 318, "2": 460, "3": 604, "4": 758}},
+    "Renew": {"use": "heal", "target": "ally", "cast_s": 0, "duration_s": 15, "note": "持续治疗"},
+    "Power Word: Shield": {"use": "defensive", "target": "ally", "cast_s": 0, "duration_s": 30,
+                           "note": "上过之后同一个人 15 秒内不能再上（虚弱灵魂）"},
+    "Desperate Prayer": {"use": "heal", "target": "self", "cast_s": 0, "note": "只能给自己，冷却 10 分钟"},
+    "Fade": {"use": "defensive", "target": "self", "cast_s": 0, "note": "临时降低仇恨"},
+    "Shadow Word: Pain": {"use": "debuff", "target": "enemy", "cast_s": 0, "duration_s": 18},
+    "Power Word: Fortitude": {"use": "buff", "target": "ally"},
+    "Inner Fire": {"use": "buff", "target": "self"},
+    "Smite": {"use": "nuke", "target": "enemy"},
+    "Mind Blast": {"use": "nuke", "target": "enemy"},
+    "Resurrection": {"use": "utility", "target": "ally"},
+    "Dispel Magic": {"use": "utility", "target": "ally"},
+    "Cure Disease": {"use": "utility", "target": "ally"},
+    "Psychic Scream": {"use": "control", "target": "self", "enabled": false,
+                       "note": "用户规则：副本里不用恐惧，会把怪赶去引来下一群"},
+    "Shoot": {"use": "utility", "target": "enemy", "enabled": false, "note": "魔杖"},
+    "Perception": {"use": "utility", "target": "self", "enabled": false},
+    "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
+    "Honorless Target": {"use": "utility", "target": "self", "enabled": false}
+  }
+}

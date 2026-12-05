@@ -1,0 +1,27 @@
+{
+  "character": "Owenblade",
+  "class": "rogue",
+  "updated": "2026-12-04",
+  "note": "盗贼技能配置。守护启动时读一次；改了要重启守护。能量消耗、冷却从技能书读。",
+  "skills": {
+    "Sinister Strike": {"use": "builder", "target": "enemy"},
+    "Backstab": {"use": "builder", "target": "enemy", "note": "要在怪背后，要匕首"},
+    "Eviscerate": {"use": "finisher", "target": "enemy"},
+    "Slice and Dice": {"use": "finisher", "target": "self", "note": "1 级：1 个连击点 9 秒，每多 1 点加 3 秒"},
+    "Kick": {"use": "interrupt", "target": "enemy"},
+    "Gouge": {"use": "control", "target": "enemy", "duration_s": 4, "note": "打了会醒"},
+    "Feint": {"use": "threat", "target": "enemy", "note": "降低仇恨"},
+    "Evasion": {"use": "defensive", "target": "self"},
+    "Expose Armor": {"use": "debuff", "target": "enemy", "note": "和坦克的 Sunder Armor 冲突，不用"},
+    "Sap": {"use": "control", "target": "enemy", "note": "只能潜行时、对没进战斗的人形怪用；守护不用"},
+    "Garrote": {"use": "nuke", "target": "enemy", "note": "潜行开场技；守护不用"},
+    "Sprint": {"use": "utility", "target": "self"},
+    "Stealth": {"use": "utility", "target": "self", "enabled": false, "note": "潜行会停掉战斗动作，守护不用"},
+    "Throw": {"use": "utility", "target": "enemy", "enabled": false, "note": "远程投掷，会拉怪"},
+    "Pick Pocket": {"use": "utility", "target": "enemy", "enabled": false},
+    "Pick Lock": {"use": "utility", "target": "self", "enabled": false},
+    "Perception": {"use": "utility", "target": "self", "enabled": false},
+    "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
+    "Honorless Target": {"use": "utility", "target": "self", "enabled": false}
+  }
+}

@@ -1,0 +1,309 @@
+"""Execution: each character's guard process carries out the ONE action its decision tree chose (user 2026-12-04:
+"每个角色都有决策树对应的后台进程，由这个后台进程来执行").
+
+Only these actions exist; anything else is refused without a call, so a tree can never reach another game tool:
+  {"do": "cast", "spell": name or id, "target": id?, "target_pos": [x, y, z]?,
+   "fallback": [{"spell", "target"?, "target_pos"?}, ...]?}
+  {"do": "attack", "target": id}      {"do": "stop_attack"}
+  {"do": "move", "pos": [x, y, z]}
+  {"do": "follow", "target": id}      {"do": "stop_follow"}
+
+Cast with fallback (user rule 2026-12-03): one cast action carries its spells in priority order; the guard tries
+the first, then each fallback, until the server accepts one. A failure marks that spell unavailable for a while,
+and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooling down:
+  global cooldown     -> "not ready" less than GCD_S (2.6 s, measured) after the server last accepted a cast of this guard, or
+                         on a spell without a cooldown of its own: 1 s, and no other spell this round (every other
+                         spell fails the same way now). The server answers the global cooldown with the same text
+                         as a real cooldown (infra review item 3): Taunt, Kick, Hammer of Justice are no longer locked
+                         for 5-15 s by it.
+  cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
+                         cooldown should be about over, 1 s (the server's runs a little longer); else half that
+                         cooldown, 2-15 s
+  not enough power    -> 3 s
+  range / sight / facing / invalid target -> not marked (the target is the problem), the next spell is tried
+  transport           -> the call itself failed (timeout, dropped connection: infra review item 5). The server may
+                         have run it, so the whole chain ends here: no spell marked, no next spell on a new session,
+                         result why "transport"; the tree decides again on the next round's data.
+  anything else       -> 2 s
+An accepted cast ("OK queued") only means the server took it; whether it landed shows in the next rounds' data.
+
+The guard reads the spellbook once at start (names -> ids; retried every 5 s while it is empty, e.g. out of the
+world), again at most once a minute when a tree names a spell it does not know (a new spell after a level), and
+every BOOK_FORCE_S (10 min) anyway, so a new rank of a known spell (Heal Rank 2) is used without a restart."""
+import re
+import time
+
+from collector import mcp
+
+COOLDOWN_MIN_S, COOLDOWN_MAX_S = 2.0, 15.0
+# "not ready" this soon after an accepted cast is the global cooldown. Measured on this server (fix-round review,
+# 2026-12-04): the GCD often lasts about 2 s; 1.8-2.2 s after an accepted cast 29 of 137 casts were refused "not
+# ready", after 2.6 s none of 81. 1.5 s classed those as the spell's own cooldown and locked Lay on Hands, Blessing of
+# Protection, Hammer of Justice, Desperate Prayer for 15 s.
+GCD_S = 2.6
+GCD_WAIT_S = 1.0
+GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
+COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
+POWER_WAIT_S = 3.0
+OTHER_WAIT_S = 2.0
+BOOK_RETRY_S = 5.0       # spellbook empty or unread: try again after this long
+BOOK_REFRESH_S = 60.0    # a spell name the book does not know: read the book again, at most this often
+BOOK_FORCE_S = 600.0     # read the book again this often anyway (new ranks after a level)
+STOP_FOLLOW_TIMEOUT_S = 1.5   # the stop_follow a guard sends when it exits
+
+
+def _target(a):
+    t = a.get("target")
+    if not isinstance(t, (str, int)) or isinstance(t, bool) or str(t) == "":
+        raise ValueError("needs a target id")
+    return {"target": str(t)}
+
+
+def _xyz(p, what="pos"):
+    if (not isinstance(p, (list, tuple)) or len(p) != 3
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p)):
+        raise ValueError(f"{what} must be [x, y, z]")
+    return [float(v) for v in p]
+
+
+def _move(a):
+    x, y, z = _xyz(a.get("pos"))
+    return {"x": x, "y": y, "z": z}
+
+
+SIMPLE = {  # do -> (game tool, arguments from the action)
+    "attack": ("attack", _target),
+    "stop_attack": ("stop_attack", lambda a: {}),
+    "move": ("move_to", _move),
+    "follow": ("follow", _target),
+    "stop_follow": ("stop_follow", lambda a: {}),
+}
+ACTIONS = ("cast",) + tuple(SIMPLE)
+
+
+def classify(err):
+    """-> (why, detail): why is cooldown / power / target / other."""
+    txt = str(err).lower()
+    if "cooldown" in txt or "not ready" in txt:
+        return "cooldown", None
+    if "power" in txt or "mana" in txt or "rage" in txt or "energy" in txt:
+        return "power", None
+    if "sight" in txt:
+        return "target", "sight"
+    if "range" in txt:
+        return "target", "range"
+    if "facing" in txt:
+        return "target", "facing"
+    if "invalid target" in txt or "no such target" in txt or "target is dead" in txt or "no target" in txt:
+        return "target", "invalid"
+    return "other", None
+
+
+def _rank(s):
+    m = re.search(r"(\d+)", str(s.get("rank") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _short(v, n=160):
+    s = v if isinstance(v, str) else str(v)
+    return s if len(s) <= n else s[:n] + "..."
+
+
+class Executor:
+    def __init__(self, server, client_factory=None, clock=time.time, dry_run=False, mcp_config=mcp.DEFAULT_CONFIG):
+        self.server = server
+        self.client_factory = client_factory or (lambda s: mcp.Client(s, mcp_config))
+        self.clock, self.dry_run = clock, dry_run
+        self.client = None
+        self.spells = {}        # name -> the highest rank the book lists: {id, name, rank, cost, power, range, cooldown_ms}
+        self.by_id = {}         # spell id -> its entry, every rank
+        self.all_ranks = {}     # name -> every rank, lowest first
+        self.unavailable = {}   # spell name -> until
+        self.allowed = None     # names the skill file enables (decide/skills); None: every spell is allowed
+        self._book_t = None     # last spellbook read tried
+        self._book_ok_t = None  # last spellbook read that listed spells
+        self.book_news = []     # spells (name rank) a later read found that the one before did not: logged by the guard
+        self.cast_ok_t = None   # when the server last accepted a cast of this guard (the global cooldown runs from it)
+        self.cast_at = {}       # spell name -> when this guard's cast of it was accepted (its own cooldown runs)
+
+    # ---- game calls --------------------------------------------------------------------------------------------
+    def _call(self, tool, args=None, timeout=None):
+        """-> (ok, reply or error text, transport). transport is True when the call itself failed (timeout, dropped
+        connection, no session) rather than the tool refusing: the server may or may not have run it. The client
+        is then dropped (its session ended in the background) and a new one is opened on the next call."""
+        try:
+            if self.client is None:
+                self.client = self.client_factory(self.server)
+            client = self.client
+            if timeout is not None and hasattr(client, "timeout"):
+                old, client.timeout = client.timeout, timeout
+                try:
+                    return True, client.call(tool, **(args or {})), False
+                finally:
+                    client.timeout = old
+            return True, client.call(tool, **(args or {})), False
+        except mcp.ToolError as e:
+            return False, str(e), False
+        except Exception as e:  # noqa: BLE001
+            if self.client is not None:
+                mcp.discard(self.client)
+            self.client = None
+            return False, f"{type(e).__name__}: {str(e)[:160]}", True
+
+    def load_spellbook(self, force=False):
+        """Read the spellbook while it is still empty (every BOOK_RETRY_S at most), when forced (a spell name it
+        does not know) or every BOOK_FORCE_S anyway (a new rank after a level); a book already read is read again
+        at most every BOOK_REFRESH_S. -> how many spells are known."""
+        now = self.clock()
+        if self.spells:
+            due = force or self._book_ok_t is None or now - self._book_ok_t >= BOOK_FORCE_S
+            if not due or (self._book_t is not None and now - self._book_t < BOOK_REFRESH_S):
+                return len(self.spells)
+        elif self._book_t is not None and now - self._book_t < BOOK_RETRY_S:
+            return 0
+        self._book_t = now
+        ok, book, _ = self._call("spellbook")
+        if ok and isinstance(book, dict):
+            ranks = {}
+            for s in book.get("spells") or []:
+                if isinstance(s, dict) and s.get("name") and isinstance(s.get("id"), int):
+                    ranks.setdefault(s["name"], []).append(s)
+            if ranks:
+                old = set(self.by_id)
+                self.all_ranks = {n: sorted(rs, key=_rank) for n, rs in ranks.items()}
+                self.spells = {n: rs[-1] for n, rs in self.all_ranks.items()}
+                self.by_id = {s["id"]: s for rs in self.all_ranks.values() for s in rs}
+                self._book_ok_t = now
+                if old:
+                    self.book_news += [f"{s['name']} {s.get('rank') or ''}".strip()
+                                       for i, s in self.by_id.items() if i not in old]
+        return len(self.spells)
+
+    # ---- what the tree may ask ---------------------------------------------------------------------------------
+    def spell(self, name_or_id):
+        if isinstance(name_or_id, int) and not isinstance(name_or_id, bool):
+            return self.by_id.get(name_or_id)
+        return self.spells.get(name_or_id)
+
+    def ranks(self, name):
+        return list(self.all_ranks.get(name) or [])
+
+    def ready(self, name_or_id, now=None):
+        """True when the character knows this spell, its skill file enables it and no failure marked it unavailable."""
+        s = self.spell(name_or_id)
+        now = self.clock() if now is None else now
+        return bool(s) and self.enabled(s["name"]) and self.unavailable.get(s["name"], 0.0) <= now
+
+    def enabled(self, name):
+        return self.allowed is None or name in self.allowed
+
+    def book(self):
+        """Every spellbook entry read (all ranks), for comparing with the skill file."""
+        return [s for rs in self.all_ranks.values() for s in rs]
+
+    # ---- the one action ----------------------------------------------------------------------------------------
+    def execute(self, action):
+        """Carry out one action. -> {"ok": True / False / None (dry run), "tool", "args", "reply" or "error",
+        "tried" (casts), "ms"}"""
+        t0 = time.perf_counter()
+        do = action.get("do") if isinstance(action, dict) else None
+        try:
+            if do == "cast":
+                res = self._cast(action)
+            elif do in SIMPLE:
+                tool, build = SIMPLE[do]
+                args = build(action)
+                if self.dry_run:
+                    res = {"ok": None, "dry_run": True, "tool": tool, "args": args}
+                else:
+                    ok, reply, transport = self._call(tool, args)
+                    res = {"ok": ok, "tool": tool, "args": args, ("reply" if ok else "error"): _short(reply)}
+                    if transport:
+                        res["why"] = "transport"
+            else:
+                res = {"ok": False, "error": f"unknown action {do!r}: only {', '.join(ACTIONS)}"}
+        except ValueError as e:
+            res = {"ok": False, "error": f"bad {do} action: {e}"}
+        res["ms"] = round((time.perf_counter() - t0) * 1000)
+        return res
+
+    def _cast(self, action):
+        options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
+        tried = []
+        for opt in options:
+            if self.spell(opt.get("spell")) is None:
+                self.load_spellbook(force=True)  # maybe a spell learnt since the book was read
+            s = self.spell(opt.get("spell"))
+            name = s["name"] if s else str(opt.get("spell"))
+            if s is None:
+                tried.append({"spell": name, "skip": "unknown"})
+                continue
+            if not self.enabled(name):
+                tried.append({"spell": name, "skip": "disabled"})  # enabled: false in the skill file
+                continue
+            now = self.clock()
+            if not self.ready(name, now):
+                tried.append({"spell": name, "skip": "not_ready", "for_s": round(self.unavailable[name] - now, 1)})
+                continue
+            args = {"spell": s["id"]}
+            if opt.get("target_pos") is not None:
+                args["target_pos"] = _xyz(opt["target_pos"], "target_pos")
+            elif opt.get("target") is not None and (s.get("range") or 0) > 0:
+                args.update(_target(opt))  # a self-centred spell (range 0) takes no target
+            if self.dry_run:
+                tried.append({"spell": name, "dry_run": True})
+                return {"ok": None, "dry_run": True, "tool": "cast", "args": args, "tried": tried}
+            ok, reply, transport = self._call("cast", args)
+            own_cd = float(s.get("cooldown_ms") or 0) / 1000.0
+            if ok:
+                self.cast_ok_t = self.clock()
+                self.cast_at[name] = now
+                if own_cd > GCD_SPELL_S:  # cast: its own cooldown runs now (Desperate Prayer 10 min, the shield 4 s)
+                    self.unavailable[name] = now + own_cd
+                tried.append({"spell": name, "id": s["id"], "ok": True})
+                return {"ok": True, "tool": "cast", "args": args, "spell": name, "spell_id": s["id"],
+                        "reply": _short(reply), "tried": tried}
+            if transport:  # the server may have taken it: no next spell on a new session, nothing marked
+                self.cast_ok_t = self.clock()  # ... but its global cooldown may be running: "not ready" next is the GCD
+                tried.append({"spell": name, "ok": False, "why": "transport", "error": _short(reply, 120)})
+                return {"ok": False, "tool": "cast", "args": args, "why": "transport",
+                        "error": f"transport: {_short(reply, 120)}", "tried": tried}
+            why, detail = classify(reply)
+            if why == "cooldown" and (own_cd == 0 or (self.cast_ok_t is not None and now - self.cast_ok_t < GCD_S)):
+                # the global cooldown: every other spell fails the same way now
+                self.unavailable[name] = now + GCD_WAIT_S
+                tried.append({"spell": name, "ok": False, "why": "gcd", "error": _short(reply, 120)})
+                break
+            if why == "cooldown":
+                timed = self.cast_at.get(name)
+                if timed is not None and now - timed < own_cd + COOLDOWN_END_S + GCD_S:
+                    # its own cooldown, which this guard timed from its cast: the server's runs a little longer
+                    # (Taunt, Fire Blast refused just after their time): nearly over, not half the cooldown again
+                    self.unavailable[name] = now + COOLDOWN_END_S
+                else:  # its own cooldown (cast by somebody else's hand, before a restart ...)
+                    self.unavailable[name] = now + min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, own_cd / 2))
+            elif why == "power":
+                self.unavailable[name] = now + POWER_WAIT_S
+            elif why == "other":
+                self.unavailable[name] = now + OTHER_WAIT_S
+            tried.append({"spell": name, "ok": False, "why": why, "detail": detail,
+                          "target": opt.get("target"), "error": _short(reply, 120)})
+        return {"ok": False, "tool": "cast", "error": "no spell was cast", "tried": tried}
+
+    def stop_follow_now(self, timeout=STOP_FOLLOW_TIMEOUT_S):
+        """When the guard exits: end the server-side follow (the server keeps it going after the guard is gone).
+        One call with a short timeout. -> the result, or None in a dry run (nothing is sent)."""
+        if self.dry_run:
+            return None
+        t0 = time.perf_counter()
+        ok, reply, transport = self._call("stop_follow", {}, timeout=timeout)
+        res = {"ok": ok, "tool": "stop_follow", ("reply" if ok else "error"): _short(reply),
+               "ms": round((time.perf_counter() - t0) * 1000)}
+        if transport:
+            res["why"] = "transport"
+        return res
+
+    def close(self):
+        if self.client is not None and hasattr(self.client, "close"):
+            self.client.close()
+        self.client = None

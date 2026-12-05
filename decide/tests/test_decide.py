@@ -1,0 +1,329 @@
+"""Offline tests of module 3 (decide/). Run from the project root:
+    python -m unittest discover -s decide/tests -t ."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from collector import mcp, snapshot
+from common import config as common_config
+from common.pipeline import Pipeline
+from common.tests.test_common import member, record
+from decide import runner, trees
+from decide.context import Context
+from decide.execute import Executor
+from decide.tree import Group, Rule, decide
+
+NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
+
+
+def guard_info(name="Owenheal", **over):
+    """What module 2 writes for one guard, from a collector-shaped record."""
+    rec = record(1, 1000.0, **over)
+    return Pipeline(common_config.defaults()).process(rec, 1000.2)["outputs"][name]
+
+
+class Engine(unittest.TestCase):
+    def ctx(self):
+        return Context(guard_info())
+
+    def test_first_match_wins_and_only_one_action(self):
+        seen = []
+
+        def rule(name, ok, action):
+            def when(c):
+                seen.append(name)
+                return ok
+            return Rule(name, when, lambda c: action)
+
+        tree = Group("T", rule("a", False, {"do": "a"}), rule("b", True, {"do": "b"}), rule("c", True, {"do": "c"}))
+        res = decide(tree, self.ctx())
+        self.assertEqual((res["action"], res["by"]), ({"do": "b"}, "T/b"))
+        self.assertEqual(seen, ["a", "b"])  # c is never evaluated: one pass, one action
+
+    def test_nested_groups(self):
+        tree = Group("T", Group("defend", Rule("x", lambda c: False, lambda c: {"do": "x"})),
+                     Group("attack", Rule("y", lambda c: True, lambda c: {"do": "y", "target": "m1"})))
+        res = decide(tree, self.ctx())
+        self.assertEqual((res["action"], res["by"]), ({"do": "y", "target": "m1"}, "T/attack/y"))
+
+    def test_then_none_goes_on(self):
+        tree = Group("T", Rule("maybe", lambda c: True, lambda c: None), Rule("next", lambda c: True, lambda c: {"do": "n"}))
+        self.assertEqual(decide(tree, self.ctx())["by"], "T/next")
+
+    def test_a_broken_rule_is_skipped(self):
+        tree = Group("T", Rule("boom", lambda c: 1 / 0, lambda c: {"do": "x"}),
+                     Rule("bad", lambda c: True, lambda c: ["cast", "move"]),  # two actions is not an action
+                     Rule("ok", lambda c: True, lambda c: {"do": "ok"}))
+        res = decide(tree, self.ctx())
+        self.assertEqual(res["action"], {"do": "ok"})
+        self.assertEqual([e["node"] for e in res["errors"]], ["T/boom", "T/bad"])
+
+    def test_empty_tree_no_action(self):
+        res = decide(Group("T"), self.ctx())
+        self.assertEqual((res["action"], res["by"], res["errors"]), (None, None, []))
+
+    def test_every_character_has_a_tree(self):
+        self.assertEqual(list(trees.TREES), NAMES)
+
+
+class ContextView(unittest.TestCase):
+    def test_short_names(self):
+        c = Context(guard_info(Owenheal=member("Owenheal", pos=(5, 5, 0), attackers=["m1"])))
+        self.assertEqual(c.name, "Owenheal")
+        self.assertEqual((c.my["state"], c.my["attacked"]), ("alive", True))
+        self.assertEqual(c.me["attackers"][0]["id"], "m1")
+        self.assertEqual(c.main["name"], "Owentank")
+        self.assertEqual(set(c.members), set(NAMES))
+        self.assertEqual(c.trail.nth(1)["pos"], [5, 5, 0])
+        self.assertEqual(c.mobs, [])
+        self.assertEqual(c.party["attacked"], ["Owenheal"])
+
+
+class GuardLoop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.now = [1000.5]
+        self.tree = Group("T", Rule("hit", lambda c: c.my["attacked"], lambda c: {"do": "attack", "target": c.me["attackers"][0]["id"]}))
+
+    def guard(self, name="Owenheal", executor=None):
+        return runner.Guard(name, self.tree, executor, in_path=self.tmp / f"{name}.json",
+                            out_path=self.tmp / "out" / f"{name}.json", log_dir=self.tmp / "logs",
+                            clock=lambda: self.now[0], sleep=lambda s: None, out=lambda s: None)
+
+    def put(self, info, name="Owenheal"):
+        snapshot.write(info, self.tmp / f"{name}.json")
+
+    def test_one_decision_per_round(self):
+        g = self.guard()
+        self.put(guard_info(Owenheal=member("Owenheal", attackers=["m7"])))
+        rec = g.step(g.new_info())
+        self.assertEqual((rec["action"], rec["by"], rec["state"]), ({"do": "attack", "target": "m7"}, "T/hit", "alive"))
+        self.assertEqual(rec["latency_ms"], 500)  # collector read at 1000.0, decided at 1000.5
+        self.assertEqual(snapshot.read(self.tmp / "out" / "Owenheal.json")["action"]["target"], "m7")
+        self.assertIsNone(g.new_info())  # the same round is not decided twice
+        self.assertIn('"attack"', runner.line(rec))
+
+    def test_not_alive_only_watches(self):
+        g = self.guard()
+        self.put(guard_info(Owenheal=member("Owenheal", alive=False, attackers=["m7"])))
+        rec = g.step(g.new_info())
+        self.assertEqual((rec["action"], rec["by"], rec["state"]), (None, "observe", "dead"))
+        self.put(guard_info(Owenheal=member("Owenheal", ok=False)))
+        g._key = None
+        g.last_src = None
+        self.assertEqual(g.step(g.new_info())["by"], "observe")
+        log = (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"observe": "dead"', log)
+        self.assertIn('"observe": "unreadable"', log)
+
+    def test_stale_or_foreign_file_ignored(self):
+        g = self.guard()
+        self.put(guard_info())
+        self.now[0] = 1010.0
+        self.assertIsNone(g.new_info())          # older than 3 s: not acted on
+        g2 = self.guard("Owenfrost")
+        self.put(guard_info("Owenheal"), "Owenfrost")
+        self.now[0] = 1000.5
+        self.assertIsNone(g2.new_info())         # a file written for somebody else
+
+    def test_run(self):
+        g = self.guard()
+        self.put(guard_info())
+        g.run(rounds=1, quiet=True)
+        log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(log[0]["started"])
+        self.assertTrue(any("summary" in x for x in log))
+        self.assertTrue(log[-1]["stopped"])
+
+    def test_parent_gone_ends_the_loop(self):
+        from collector.runner import ParentWatch
+        g = self.guard()
+        g.parent = ParentWatch(4242, alive=lambda pid: False, every_s=0)
+        g.run(rounds=0, quiet=True)  # no new round and no stop file: only the parent ends it
+        log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(log[0]["parent_pid"], 4242)
+        self.assertEqual([x["exit"] for x in log if "exit" in x], ["parent_gone"])
+        self.assertTrue(log[-1]["stopped"])
+
+    def test_the_guard_executes_its_one_action(self):
+        game = FakeGame()
+        g = self.guard(executor=Executor("wow_owenzc", client_factory=game.client, clock=lambda: self.now[0]))
+        self.put(guard_info(Owenheal=member("Owenheal", attackers=["m7"])))
+        rec = g.step(g.new_info())
+        self.assertEqual(game.acts(), [("attack", {"target": "m7"})])  # exactly one call to act
+        self.assertEqual((rec["result"]["ok"], rec["result"]["tool"]), (True, "attack"))
+        self.assertEqual(snapshot.read(self.tmp / "out" / "Owenheal.json")["result"]["ok"], True)
+        self.assertIn("-> ok", runner.line(rec))
+        log = (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"result"', log)
+
+    def test_a_dead_character_sends_nothing(self):
+        game = FakeGame()
+        g = self.guard(executor=Executor("wow_owenzc", client_factory=game.client, clock=lambda: self.now[0]))
+        self.put(guard_info(Owenheal=member("Owenheal", alive=False, attackers=["m7"])))
+        rec = g.step(g.new_info())
+        self.assertEqual((rec["action"], rec["result"], game.calls), (None, None, []))
+
+    def test_rules_see_spell_readiness(self):
+        game = FakeGame()
+        ex = Executor("wow_owenzc", client_factory=game.client, clock=lambda: self.now[0])
+        self.tree = Group("T", Rule("heal", lambda c: c.ready("Heal"), lambda c: {"do": "cast", "spell": "Heal", "target": "2136"}))
+        g = self.guard(executor=ex)
+        self.put(guard_info())
+        self.assertEqual(g.step(g.new_info())["result"]["args"], {"spell": 2054, "target": "2136"})
+        ex.unavailable["Heal"] = self.now[0] + 5
+        self.put(guard_info())
+        g._key = g.last_src = None
+        self.assertIsNone(g.step(g.new_info())["action"])  # the tree saw Heal is not ready: no action
+
+
+BOOK = {"spells": [
+    {"id": 2050, "name": "Lesser Heal", "rank": "Rank 1", "range": 40, "cooldown_ms": 0},
+    {"id": 2052, "name": "Lesser Heal", "rank": "Rank 2", "range": 40, "cooldown_ms": 0},
+    {"id": 2054, "name": "Heal", "rank": "Rank 1", "range": 40, "cooldown_ms": 0},
+    {"id": 139, "name": "Renew", "rank": "Rank 1", "range": 40, "cooldown_ms": 0},
+    {"id": 586, "name": "Fade", "rank": "Rank 1", "range": 0, "cooldown_ms": 30000},
+    {"id": 10, "name": "Blizzard", "rank": "Rank 1", "range": 30, "cooldown_ms": 0},
+]}
+
+
+class FakeGame:
+    """Answers like the WoW MCP server; `fail` maps a tool (or (tool, spell id)) to an error text."""
+
+    def __init__(self, book=BOOK):
+        self.book, self.calls, self.fail, self.made, self.drop = book, [], {}, 0, 0
+
+    def client(self, server):
+        self.made += 1
+        game = self
+
+        class C:
+            def call(self, tool, **args):
+                game.calls.append((tool, args))
+                if game.drop:
+                    game.drop -= 1
+                    raise ConnectionError("reset")
+                if tool == "spellbook":
+                    return game.book
+                err = game.fail.get((tool, args.get("spell"))) or game.fail.get(tool)
+                if err:
+                    raise mcp.ToolError(f"{tool}: {err}")
+                return f"OK queued {tool}"
+
+            def close(self):
+                pass
+        return C()
+
+    def acts(self):
+        return [c for c in self.calls if c[0] != "spellbook"]
+
+
+class Execute(unittest.TestCase):
+    def setUp(self):
+        self.now = [100.0]
+        self.game = FakeGame()
+        self.ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.assertEqual(self.ex.load_spellbook(), 5)
+
+    def test_spellbook_highest_rank_and_ids(self):
+        self.assertEqual(self.ex.spell("Lesser Heal")["id"], 2052)
+        self.assertEqual(self.ex.spell(2054)["name"], "Heal")
+        self.assertTrue(self.ex.ready("Heal"))
+        self.assertFalse(self.ex.ready("Smite"))
+
+    def test_empty_spellbook_retried_after_5_s(self):
+        game = FakeGame(book={"spells": []})
+        ex = Executor("x", client_factory=game.client, clock=lambda: self.now[0])
+        self.assertEqual(ex.load_spellbook(), 0)
+        self.assertEqual(ex.load_spellbook(), 0)
+        self.assertEqual(len(game.calls), 1)  # not every round
+        game.book = BOOK
+        self.now[0] += 5
+        self.assertEqual(ex.load_spellbook(), 5)
+
+    def test_cast_by_name(self):
+        r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136"})
+        self.assertEqual((r["ok"], r["args"]), (True, {"spell": 2054, "target": "2136"}))
+        self.ex.execute({"do": "cast", "spell": "Fade", "target": "2136"})
+        self.assertEqual(self.game.acts()[-1], ("cast", {"spell": 586}))  # range 0: cast on itself, no target
+        self.ex.execute({"do": "cast", "spell": "Blizzard", "target_pos": [1, 2, 3]})
+        self.assertEqual(self.game.acts()[-1], ("cast", {"spell": 10, "target_pos": [1.0, 2.0, 3.0]}))
+
+    def test_fallback_after_cooldown(self):
+        self.game.fail[("cast", 586)] = "ERR spell not ready (on cooldown)"
+        r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
+        self.assertEqual((r["ok"], r["args"]), (True, {"spell": 139, "target": "2137"}))
+        self.assertEqual([t["spell"] for t in r["tried"]], ["Fade", "Renew"])
+        self.assertEqual(self.ex.unavailable["Fade"], 115.0)  # half of 30 s, at most 15 s
+        self.assertFalse(self.ex.ready("Fade"))
+        r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
+        self.assertEqual(r["tried"][0], {"spell": "Fade", "skip": "not_ready", "for_s": 15.0})  # not pressed again
+        self.assertEqual(sum(1 for c in self.game.acts() if c[1].get("spell") == 586), 1)
+
+    def test_global_cooldown_stops_the_round(self):
+        self.game.fail[("cast", 2054)] = "ERR spell not ready (on cooldown)"
+        r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136",
+                             "fallback": [{"spell": "Renew", "target": "2136"}]})
+        self.assertEqual((r["ok"], r["tried"][-1]["why"], len(self.game.acts())), (False, "gcd", 1))
+        self.assertEqual(self.ex.unavailable["Heal"], 101.0)
+
+    def test_failure_kinds(self):
+        self.game.fail[("cast", 2054)] = "ERR not enough power (mana)"
+        self.game.fail[("cast", 2052)] = "ERR out of range"
+        self.game.fail[("cast", 139)] = "ERR something odd"
+        r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136",
+                             "fallback": [{"spell": "Lesser Heal", "target": "2136"}, {"spell": "Renew", "target": "2136"}]})
+        self.assertFalse(r["ok"])
+        self.assertEqual([t["why"] for t in r["tried"]], ["power", "target", "other"])
+        self.assertEqual(self.ex.unavailable, {"Heal": 103.0, "Renew": 102.0})  # range: the spell is fine
+
+    def test_unknown_spell_rereads_the_book_once_a_minute(self):
+        r = self.ex.execute({"do": "cast", "spell": "Smite"})
+        self.assertEqual((r["ok"], r["tried"]), (False, [{"spell": "Smite", "skip": "unknown"}]))
+        self.ex.execute({"do": "cast", "spell": "Smite"})
+        self.assertEqual(sum(1 for c in self.game.calls if c[0] == "spellbook"), 1)  # read at start: not again yet
+        self.now[0] += 60
+        self.game.book = {"spells": BOOK["spells"] + [{"id": 585, "name": "Smite", "rank": "Rank 1", "range": 30}]}
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Smite", "target": "m1"})["ok"])  # learnt meanwhile
+        self.assertEqual(sum(1 for c in self.game.calls if c[0] == "spellbook"), 2)
+
+    def test_simple_actions(self):
+        for action, call in [({"do": "attack", "target": "m1"}, ("attack", {"target": "m1"})),
+                             ({"do": "stop_attack"}, ("stop_attack", {})),
+                             ({"do": "move", "pos": [1, 2, 3]}, ("move_to", {"x": 1.0, "y": 2.0, "z": 3.0})),
+                             ({"do": "follow", "target": "2136"}, ("follow", {"target": "2136"})),
+                             ({"do": "stop_follow"}, ("stop_follow", {}))]:
+            self.assertTrue(self.ex.execute(action)["ok"])
+            self.assertEqual(self.game.acts()[-1], call)
+
+    def test_only_known_actions_reach_the_game(self):
+        n = len(self.game.calls)
+        for bad in ({"do": "destroy_item", "item": "Hearthstone"}, {"do": "status"}, {"do": "move", "pos": [1, 2]},
+                    {"do": "attack"}, {"do": "follow", "target": True}):
+            self.assertFalse(self.ex.execute(bad)["ok"])
+        self.assertEqual(len(self.game.calls), n)  # refused before any call
+
+    def test_failed_simple_action(self):
+        self.game.fail["attack"] = "ERR no such target"
+        r = self.ex.execute({"do": "attack", "target": "m1"})
+        self.assertEqual((r["ok"], r["error"]), (False, "attack: ERR no such target"))
+
+    def test_dropped_connection_reopens(self):
+        self.game.drop = 1
+        self.assertFalse(self.ex.execute({"do": "stop_attack"})["ok"])
+        self.assertTrue(self.ex.execute({"do": "stop_attack"})["ok"])
+        self.assertEqual(self.game.made, 2)
+
+    def test_dry_run_sends_nothing(self):
+        ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0], dry_run=True)
+        ex.load_spellbook()
+        n = len(self.game.acts())
+        r1 = ex.execute({"do": "cast", "spell": "Heal", "target": "2136"})
+        r2 = ex.execute({"do": "attack", "target": "m1"})
+        self.assertEqual((r1["ok"], r1["args"], r2["ok"], r2["tool"]), (None, {"spell": 2054, "target": "2136"}, None, "attack"))
+        self.assertEqual(len(self.game.acts()), n)
+
+
+if __name__ == "__main__":
+    unittest.main()
