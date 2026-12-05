@@ -7,6 +7,12 @@ Only these actions exist; anything else is refused without a call, so a tree can
   {"do": "attack", "target": id}      {"do": "stop_attack"}
   {"do": "move", "pos": [x, y, z]}
   {"do": "follow", "target": id}      {"do": "stop_follow"}
+  {"do": "use_item", "item": name or id, "fallback": [{"item"}, ...]?}   (a potion on itself, 2026-12-05)
+
+Use an item with fallback (the mana potion, user 2026-12-05 "增加使用法力药水的逻辑"): the guard tries the first item,
+then each fallback, until the server takes one. Refused as not ready (the potions' shared cooldown) -> that item off
+ITEM_COOLDOWN_S and no other item this round; a transport error ends the chain; any other refusal (not in the bags,
+level too low) -> that item off ITEM_MISSING_S, the next one is tried. ctx.item_ready() tells the tree.
 
 Cast with fallback (user rule 2026-12-03): one cast action carries its spells in priority order; the guard tries
 the first, then each fallback, until the server accepts one. A failure marks that spell unavailable for a while,
@@ -46,6 +52,8 @@ GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
 OTHER_WAIT_S = 2.0
+ITEM_MISSING_S = 300.0   # an item the server would not use (none in the bags, level too low): not tried again so soon
+ITEM_COOLDOWN_S = 30.0   # an item refused as not ready (potions share a 2 min cooldown): look again this much later
 BOOK_RETRY_S = 5.0       # spellbook empty or unread: try again after this long
 BOOK_REFRESH_S = 60.0    # a spell name the book does not know: read the book again, at most this often
 BOOK_FORCE_S = 600.0     # read the book again this often anyway (new ranks after a level)
@@ -78,7 +86,7 @@ SIMPLE = {  # do -> (game tool, arguments from the action)
     "follow": ("follow", _target),
     "stop_follow": ("stop_follow", lambda a: {}),
 }
-ACTIONS = ("cast",) + tuple(SIMPLE)
+ACTIONS = ("cast", "use_item") + tuple(SIMPLE)
 
 
 def classify(err):
@@ -197,6 +205,11 @@ class Executor:
     def enabled(self, name):
         return self.allowed is None or name in self.allowed
 
+    def item_ready(self, item, now=None):
+        """No recent refusal marked this bag item (by name or id) off (ITEM_MISSING_S / ITEM_COOLDOWN_S)."""
+        now = self.clock() if now is None else now
+        return self.unavailable.get(f"item:{item}", 0.0) <= now
+
     def book(self):
         """Every spellbook entry read (all ranks), for comparing with the skill file."""
         return [s for rs in self.all_ranks.values() for s in rs]
@@ -210,6 +223,8 @@ class Executor:
         try:
             if do == "cast":
                 res = self._cast(action)
+            elif do == "use_item":
+                res = self._use_item(action)
             elif do in SIMPLE:
                 tool, build = SIMPLE[do]
                 args = build(action)
@@ -289,6 +304,42 @@ class Executor:
             tried.append({"spell": name, "ok": False, "why": why, "detail": detail,
                           "target": opt.get("target"), "error": _short(reply, 120)})
         return {"ok": False, "tool": "cast", "error": "no spell was cast", "tried": tried}
+
+    def _use_item(self, action):
+        """use_item with fallback: the first item the server takes, on itself. -> like a cast's result, "tried" with
+        {"item", "ok", "why", "error"} (why: cooldown / transport / other; skip not_ready)."""
+        options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
+        tried = []
+        for opt in options:
+            item = opt.get("item")
+            if item is None or isinstance(item, bool) or not isinstance(item, (str, int)):
+                raise ValueError(f"item {item!r}")
+            now = self.clock()
+            if not self.item_ready(item, now):
+                tried.append({"item": item, "skip": "not_ready",
+                              "for_s": round(self.unavailable[f"item:{item}"] - now, 1)})
+                continue
+            args = {"item": item}
+            if self.dry_run:
+                tried.append({"item": item, "dry_run": True})
+                return {"ok": None, "dry_run": True, "tool": "use_item", "args": args, "tried": tried}
+            ok, reply, transport = self._call("use_item", args)
+            if ok:
+                tried.append({"item": item, "ok": True})
+                return {"ok": True, "tool": "use_item", "args": args, "item": item, "reply": _short(reply),
+                        "tried": tried}
+            if transport:  # the server may have used it: no next item on a new session
+                tried.append({"item": item, "ok": False, "why": "transport", "error": _short(reply, 120)})
+                return {"ok": False, "tool": "use_item", "args": args, "why": "transport",
+                        "error": f"transport: {_short(reply, 120)}", "tried": tried}
+            why, _detail = classify(reply)
+            if why == "cooldown":  # the potions' shared cooldown: every other one fails the same way now
+                self.unavailable[f"item:{item}"] = now + ITEM_COOLDOWN_S
+                tried.append({"item": item, "ok": False, "why": "cooldown", "error": _short(reply, 120)})
+                break
+            self.unavailable[f"item:{item}"] = now + ITEM_MISSING_S
+            tried.append({"item": item, "ok": False, "why": "other", "error": _short(reply, 120)})
+        return {"ok": False, "tool": "use_item", "error": "no item was used", "tried": tried}
 
     def stop_follow_now(self, timeout=STOP_FOLLOW_TIMEOUT_S):
         """When the guard exits: end the server-side follow (the server keeps it going after the guard is gone).

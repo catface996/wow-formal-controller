@@ -286,6 +286,10 @@ f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight'
 check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
 check('sight follow node translated', f.text.includes('跟过去看到人'), f);
+// the mana potion (decide/trees/healer.py C2_mana_potion, executor use_item)
+f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
+  result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });
+check('mana potion: item and fallback, tried items', f.text.includes('使用 Mana Potion（备选 Lesser Mana Potion）') && f.text.includes('Lesser Mana Potion✓') && f.text.includes('法力药水') && !/undefined/.test(f.text), f);
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');
 check('flee start, a mob ahead', f.key === 'flee' && f.label === '逃跑' && f.cls === 'c-incident' && f.text.includes('Defias Miner（12%）逃跑') && f.text.includes('Defias Overseer（离它的去路 12 码）') && f.text.includes('近战不追'), f);

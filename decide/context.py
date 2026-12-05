@@ -97,6 +97,10 @@ class Context:
         """True when the character knows the spell and no recent failure (cooldown, no power) marked it unavailable."""
         return self._book.ready(name) if self._book is not None else False
 
+    def item_ready(self, item):
+        """No recent use_item refusal marked this bag item off (not in the bags, the potions' cooldown)."""
+        return self._book.item_ready(item) if self._book is not None else False
+
     @property
     def my(self):
         """This character's basic indicators: state, hp_pct, hp_loss_per_s, power_pct, combat, attacked, pos, ..."""

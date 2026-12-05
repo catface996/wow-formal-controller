@@ -12,6 +12,8 @@
                                                        follow is still on, a cast-bar heal becomes stop_follow first;
                                                        while walking (not to the safe spot): an instant, else stop
                                                        here, the bar next round
+      C2 mana <= 30 % and the potions' 2 min cooldown over -> drink a mana potion (use_item; the biggest that wastes
+         none first, the others as fallback; user 2026-12-05 "增加使用法力药水的逻辑")
       C3 attacked (crowd-controlled mobs left out) or targeted by a mob's cast -> safe spot from the trail
          (then: leave the server follow if it is still on: a move above ends it anyway, a cast bar needs it off)
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none; C3 handles danger)
@@ -74,6 +76,12 @@ DOWNRANK_COVER = 0.85
 OOC_HEAL_HP, OOC_DRINK_HEAL_HP = 70, 40
 SWP_MANA, SWP_MOB_HP, SWP_ON_MAIN_S, SWP_EVERY_S, SWP_NEAR_MAIN_YD = 50, 25, 3.0, 18.0, 10.0
 FIGHT_RANGE_YD = S.FIGHT_RANGE_YD
+# mana potions (user 2026-12-05 "增加使用法力药水的逻辑"): (name, level needed, mana restored min, max), classic 1.12
+MANA_POTIONS = (("Major Mana Potion", 49, 1350, 2250), ("Superior Mana Potion", 41, 900, 1500),
+                ("Greater Mana Potion", 31, 700, 900), ("Mana Potion", 22, 455, 585),
+                ("Lesser Mana Potion", 14, 280, 360), ("Minor Mana Potion", 5, 140, 180))
+POTION_MANA_PCT = 30         # in a fight, mana at or below this: drink one
+POTION_CD_S = 120.0          # the potions' shared cooldown after one was used
 
 # average heal per rank (classic 1.12; the spellbook has ranks and costs but no amounts) and cast times
 HEAL_AMOUNT = {"Lesser Heal": {1: 52, 2: 84, 3: 154}, "Heal": {1: 318, 2: 460, 3: 604, 4: 758}}
@@ -340,6 +348,9 @@ def learn(c, last):
     cast bars, the global cooldown, sight failures; a dry run counts as accepted), plus the healer's own timers:
     Renew, the shield, its Shadow Word: Pain (also published as a dot mark, so the mage does not sheep that mob)."""
     do, ok, entry, tid, t, _r = S.learn_common(c, last, lambda e: cast_time(e, c))
+    if do == "use_item" and ok:
+        c.memory["potion_t"] = t  # the potions' shared cooldown starts
+        return
     if do != "cast" or not ok:
         return
     m, name = c.memory, entry.get("name")
@@ -583,6 +594,37 @@ def c4_heal(c):
     return None
 
 
+def potion_order(c, missing):
+    """The mana potions to try, in order: the level allows them; the biggest whose least mana fits in what is missing
+    first (none wasted), then the smaller ones, then the bigger ones (some wasted, better than none)."""
+    lvl = c.me.get("level")
+    lvl = lvl if isinstance(lvl, int) and not isinstance(lvl, bool) else None
+    usable = [p for p in MANA_POTIONS if lvl is None or p[1] <= lvl]
+    fits = [p for p in usable if p[2] <= missing]            # biggest first (the table is biggest first)
+    big = [p for p in reversed(usable) if p[2] > missing]    # smallest of the too-big ones first
+    return [p[0] for p in fits + big]
+
+
+def c2_mana_potion(c):
+    """In a fight, mana at or below POTION_MANA_PCT % and the potions' cooldown over: drink a mana potion (user
+    2026-12-05 "增加使用法力药水的逻辑"). One use_item action, the other potions as its fallback; one not in the bags is
+    left out for a while by the executor (ctx.item_ready). After C2_danger: a heal for someone in danger comes first."""
+    pct, cur = mana(c)
+    if pct is None or pct > POTION_MANA_PCT:
+        return None
+    if c.now - c.memory.get("potion_t", -1e9) < POTION_CD_S:
+        return None
+    mx = (c.me.get("power") or {}).get("max")
+    missing = (float(mx) - float(cur)) if isinstance(mx, (int, float)) and isinstance(cur, (int, float)) else 0.0
+    names = [n for n in potion_order(c, missing) if c.item_ready(n)]
+    if not names:
+        return None
+    a = {"do": "use_item", "item": names[0], "why": f"mana {pct}% ({cur}/{mx}): {names[0]}"}
+    if len(names) > 1:
+        a["fallback"] = [{"item": n} for n in names[1:]]
+    return a
+
+
 def c5_swp(c):
     if c.flags.get("mode") or not c.main or not c.main.get("pos"):
         return None
@@ -662,6 +704,7 @@ TREE = Group(
           Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("C1_sight_follow", lambda c: True, c1_sight_follow),
           Rule("C2_danger", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),
+          Rule("C2_mana_potion", lambda c: True, c2_mana_potion),
           Rule("C3_safe_spot", lambda c: True, S.no_cast_in_gcd(c3_safe, hold=False)),
           Rule("stop_follow", lambda c: True, c_stop_follow),  # a move above ends a follow anyway; casts need it off
           Rule("C4_heal", lambda c: True, S.no_cast_in_gcd(c4_heal)),

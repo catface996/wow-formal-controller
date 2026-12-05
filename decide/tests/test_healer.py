@@ -118,6 +118,12 @@ def act(d):
     return d["action"] or {}
 
 
+def no_potions(s):
+    """No mana potion in the bags (as the executor marks them after the server refused each)."""
+    for name, *_ in healer.MANA_POTIONS:
+        s.ex.unavailable[f"item:{name}"] = s.now[0] + 1e6
+
+
 class OutOfCombat(unittest.TestCase):
     def test_follows_the_main_and_keeps_following(self):
         s = Sim()
@@ -328,11 +334,13 @@ class RegularHeal(unittest.TestCase):
     def test_low_mana_lesser_heal_first_and_the_reserve(self):
         s = Sim()
         self.fight(s)
+        no_potions(s)
         s.set("Owenfrost", hp=50, max_hp=372)
         s.set("Owenheal", mana=(300, 1000))           # 30 %: Lesser Heal before Heal
         self.assertEqual(act(s.round())["spell"], LH3)
         s = Sim()
         self.fight(s)
+        no_potions(s)
         s.set("Owenfrost", hp=50, max_hp=372)
         s.set("Owenheal", mana=(200, 1000))           # 20 %: Heal (155) would leave 45 < 75: not Heal
         self.assertEqual(act(s.round())["spell"], LH3)
@@ -340,6 +348,7 @@ class RegularHeal(unittest.TestCase):
     def test_out_of_mana_only_emergencies(self):
         s = Sim()
         self.fight(s)
+        no_potions(s)
         s.set("Owenfrost", hp=50, max_hp=372)
         s.set("Owenheal", mana=(100, 1000))           # 10 %
         self.assertIsNone(s.round()["action"])
@@ -519,6 +528,67 @@ class ShadowWordPain(unittest.TestCase):
         s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank")]
         for _ in range(5):
             self.assertIsNone(s.round()["action"])
+
+
+class ManaPotion(unittest.TestCase):
+    """User 2026-12-05 "增加使用法力药水的逻辑": in a fight at <= 30 % mana, one potion per 2 min."""
+
+    def fight(self, mana):
+        s = Sim()
+        s.set("Owentank", combat=True, pos=(10, 0, 0))
+        s.set("Owenheal", mana=mana)
+        s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank")]
+        return s
+
+    def test_the_biggest_that_wastes_none_with_the_others_as_fallback(self):
+        s = self.fight((250, 1000))                       # 750 missing, level 22: no Greater Mana Potion (31)
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["item"], [f["item"] for f in act(d)["fallback"]], d["by"]),
+                         ("use_item", "Mana Potion", ["Lesser Mana Potion", "Minor Mana Potion"],
+                          "Owenheal/C_fight/C2_mana_potion"))
+        self.assertEqual(s.sent, [("use_item", {"item": "Mana Potion"})])
+
+    def test_order_when_the_big_one_would_waste_mana(self):
+        s = self.fight((180, 600))
+        d = s.round()
+        self.assertEqual([act(d)["item"]] + [f["item"] for f in act(d)["fallback"]],
+                         ["Lesser Mana Potion", "Minor Mana Potion", "Mana Potion"])
+
+    def test_once_per_2_min_and_not_above_30_percent_or_out_of_combat(self):
+        s = self.fight((250, 1000))
+        self.assertEqual(act(s.round())["do"], "use_item")
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "use_item", "the potions' 2 min cooldown")
+        s.now[0] += 120
+        self.assertEqual(act(s.round())["do"], "use_item")
+        s = self.fight((310, 1000))
+        self.assertIsNone(s.round()["action"], "31 %: no potion")
+        s = Sim()
+        s.set("Owenheal", mana=(100, 1000))
+        self.assertNotEqual(act(s.round()).get("do"), "use_item", "out of combat: no potion")
+
+    def test_one_not_in_the_bags_is_skipped_for_a_while(self):
+        s = self.fight((250, 1000))
+        s.game.fail[("use_item", "Mana Potion")] = "ERR you don't have that item"
+        d = s.round()
+        self.assertEqual([c[1]["item"] for c in s.sent], ["Mana Potion", "Lesser Mana Potion"])
+        self.assertTrue(d["result"]["ok"])
+        s.now[0] += 120
+        d = s.round()
+        self.assertEqual((act(d)["item"], [f["item"] for f in act(d)["fallback"]]),
+                         ("Lesser Mana Potion", ["Minor Mana Potion"]), "the Mana Potion is left out 5 min")
+
+    def test_refused_for_its_cooldown_no_other_potion_that_round(self):
+        s = self.fight((250, 1000))
+        s.game.fail[("use_item", "Mana Potion")] = "ERR item not ready (on cooldown)"
+        d = s.round()
+        self.assertEqual(([c[1]["item"] for c in s.sent], d["result"]["ok"]), (["Mana Potion"], False))
+
+    def test_a_heal_for_someone_in_danger_comes_first(self):
+        s = self.fight((250, 1000))
+        s.set("Owentank", hp=15)
+        d = s.round()
+        self.assertEqual((act(d)["do"], d["by"]), ("cast", "Owenheal/C_fight/C2_danger"))
 
 
 class OneActionARound(unittest.TestCase):

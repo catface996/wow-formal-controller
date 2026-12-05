@@ -19,7 +19,7 @@ const HEALER = 'Owenheal';
 // decision-tree nodes (decide/trees/*.py): the `by` path of an action, e.g. Owenheal/C_fight/C2_danger
 const NODE = {
   A_breath: '上浮换气', A_no_pos: '读不到位置', B_out_of_combat: '脱战', C_fight: '战斗', casting: '施法中', C0_casting: '施法中',
-  heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C3_safe_spot: '安全站位',
+  heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C2_mana_potion: '法力药水', C3_safe_spot: '安全站位',
   stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
@@ -79,6 +79,10 @@ function actText(a) {
     case 'move': return `移动到 ${xyz(a.pos)}`;
     case 'follow': return `跟随 ${who(a.target, a.target_name)}`;
     case 'stop_follow': return '停止跟随';
+    case 'use_item': {
+      const fb = (a.fallback || []).map((o) => o && o.item).filter(Boolean);
+      return `使用 ${a.item}` + (fb.length ? `（备选 ${fb.join('、')}）` : '');
+    }
     default: return JSON.stringify(a);
   }
 }
@@ -86,9 +90,9 @@ function actText(a) {
 const WHY = { cooldown: '冷却', gcd: '公共冷却', power: '缺蓝/怒/能量', target: '目标问题', transport: '连接出错，后面的不再试', other: '失败' };
 const DETAIL = { sight: '视线被挡', range: '距离不够', facing: '没面对目标', invalid: '目标无效' };
 const SKIP = { not_ready: '未就绪', unknown: '未学会', disabled: '技能文件里禁用' };
-// the spells the executor tried, in order: [{c, s}] (c = c-ok / c-bad / c-skip / c-dry)
-const triedParts = (r) => (r.tried || []).map((t) => (t.ok ? { c: 'c-ok', s: `${t.spell}✓` } : t.dry_run ? { c: 'c-dry', s: `${t.spell}` }
-  : t.skip ? { c: 'c-skip', s: `${t.spell}(${SKIP[t.skip] || t.skip})` } : { c: 'c-bad', s: `${t.spell}(${DETAIL[t.detail] || WHY[t.why] || t.why})` }));
+// the spells (or bag items) the executor tried, in order: [{c, s}] (c = c-ok / c-bad / c-skip / c-dry)
+const triedParts = (r) => (r.tried || []).map((t) => { const n = t.spell || t.item; return (t.ok ? { c: 'c-ok', s: `${n}✓` } : t.dry_run ? { c: 'c-dry', s: `${n}` }
+  : t.skip ? { c: 'c-skip', s: `${n}(${SKIP[t.skip] || t.skip})` } : { c: 'c-bad', s: `${n}(${DETAIL[t.detail] || WHY[t.why] || t.why})` }); });
 function resultText(r) {
   if (!r) return '';
   const tried = triedParts(r).map((p) => p.s).join(' → ');

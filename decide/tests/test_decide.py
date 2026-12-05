@@ -206,7 +206,8 @@ class FakeGame:
                     raise ConnectionError("reset")
                 if tool == "spellbook":
                     return game.book
-                err = game.fail.get((tool, args.get("spell"))) or game.fail.get(tool)
+                err = game.fail.get((tool, args.get("spell"))) or game.fail.get((tool, args.get("item"))) \
+                    or game.fail.get(tool)
                 if err:
                     raise mcp.ToolError(f"{tool}: {err}")
                 return f"OK queued {tool}"
