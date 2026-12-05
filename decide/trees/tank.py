@@ -15,10 +15,13 @@ is a draft with open questions: not implemented. One action a round.
                         TAUNT_FAR_S, out of the global cooldown: Taunt -> Mocking Blow, every TAUNT_RETRY_S
       attack            the lock within reach or already attacked: attack it when the tank is not on it yet; out of
                         reach (the server chases it): again every ATTACK_REFRESH_S; a taunt refused for range: again
+      interrupt         the lock casting something interruptible within Shield Bash's range less TAUNT_MARGIN_YD, out
+                        of the global cooldown: Shield Bash (2026-12-05: only here, no threat filler any more)
       threat            the lock within reach, every THREAT_EVERY_S, out of the global cooldown: [Thunder Clap,
                         Demoralizing Shout when 2+ mobs fight within THUNDER_YD, no sheep / gouge within SHEEP_NEAR_YD
-                        and no idle hostile within the spell's radius + 2 yd] Sunder Armor -> Heroic Strike -> Shield
-                        Bash: ONE cast with the rest as fallback
+                        and no idle hostile within the spell's radius + 2 yd] Revenge (Defensive State on) -> Battle
+                        Shout (not on the tank, the lock on the tank, 25+ rage) -> Heroic Strike (45+ rage) -> Sunder
+                        Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
       far lock          it is coming (COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S
                         ago) -> wait_coming; stopped: wait TANK_WAIT_S (0 s when it hits Owenheal) -> wait_for_member;
@@ -37,7 +40,7 @@ sheep it.
 
 Differences from v1 and why:
   - v1 sent taunt + attack + threat cast in one round. One action a round now (user rule), by priority:
-    stop_attack on a sheep > taunt > attack > threat cast. "Attacking" is the last attack / stop_attack the server
+    stop_attack on a sheep > taunt > attack > interrupt > threat cast. "Attacking" is the last attack / stop_attack the server
     accepted (shared.learn_common: memory["attacking"], memory["attack_t"]).
   - The record lists only living mobs: v1 released a lock when its corpse was seen; here a lock that vanishes is a
     death when it was last seen low or next to the tank, else a pillar (LOCK_GONE_S).
@@ -62,7 +65,20 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - issue 4: no taunt / threat cast inside the global cooldown (shared.gcd); the attack still goes out.
   - issue 6: Thunder Clap / Demoralizing Shout only without an idle hostile within their radius + 2 yd.
   - issue 12: only a sheep counts as a mob again in its last SHEEP_REENGAGE_S; a gouge is kept off to its end.
-  - a mob read with hp 0 or called dead by the server is dropped (shared.drop_dead): the lock ends as dead."""
+  - a mob read with hp 0 or called dead by the server is dropped (shared.drop_dead): the lock ends as dead.
+
+Rotation of 2026-12-05 (user "优化技能组合", "先从盗贼和坦克开始"; today since 00:00 UTC: Shield Bash 199 accepted,
+Demoralizing Shout 47, Sunder Armor 43, Heroic Strike 0; a Deadmines fight read live at 13:07-13:08: the tank's rage
+stays between 1 and 20, and Defensive State, the block / dodge / parry aura that opens Revenge, is on most rounds):
+  - Shield Bash only interrupts (the interrupt rule above). As the threat filler it took the 10-15 rage that Sunder
+    Armor needed, and it was cooling when a caster cast.
+  - Revenge first while Defensive State is on: 5 rage, the most threat per rage. The aura comes in the status the
+    collector already reads (status.reactive says the same, but the collector does not keep that field).
+  - Bloodrage (no cost, 60 s cooldown, some health) while the rage cannot pay Sunder Armor: the fight starts at 0.
+  - Heroic Strike only from 45 rage, as a rage dump before Sunder Armor.
+  - Battle Shout when it is not on the tank, the lock is on the tank and 25+ rage leaves Sunder Armor paid after it;
+    judged on the next status reads like the rogue's Slice and Dice (shared.self_buff_check: a miss waits 30 s,
+    twice as long each miss in a row)."""
 import math
 
 from decide.tree import HOLD, Group, Rule
@@ -74,8 +90,9 @@ SELF, HEALER = "Owentank", "Owenheal"
 TAUNT, MOCKING_BLOW = "Taunt", "Mocking Blow"
 THUNDER_CLAP, DEMO_SHOUT = "Thunder Clap", "Demoralizing Shout"
 SUNDER, HEROIC_STRIKE, SHIELD_BASH = "Sunder Armor", "Heroic Strike", "Shield Bash"
+REVENGE, BLOODRAGE, BATTLE_SHOUT = "Revenge", "Bloodrage", "Battle Shout"
+DEFENSIVE_STATE = "Defensive State"   # the aura a block / dodge / parry gives for 5 s: Revenge is usable meanwhile
 TAUNTS = (TAUNT, MOCKING_BLOW)
-SINGLE_THREAT = (SUNDER, HEROIC_STRIKE, SHIELD_BASH)
 
 TAUNT_REACH_YD = 6.0        # melee reach (Taunt / Mocking Blow / melee range 5 + 1): attack, threat casts
 TAUNT_MARGIN_YD = 0.5       # a taunt is tried only within its spellbook range less this (Taunt 5 yd: 4.5 yd)
@@ -103,6 +120,12 @@ ATTACK_REFRESH_S = 4.0      # attacking the lock but out of reach: send attack a
 ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out of the taunt's reach: attack again
 FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
 LOCK_ENDED_KEEP = 5
+# the single-target rotation (2026-12-05), rage in the spellbook's units (x10)
+HS_DUMP_RAGE = 450          # Heroic Strike only from 45 rage (before Sunder Armor): rage that would go to waste
+BATTLE_SHOUT_RAGE = 250     # Battle Shout (10) only with Sunder Armor (15) still paid after it
+BLOODRAGE_BELOW_RAGE = 150  # Bloodrage while the rage cannot pay Sunder Armor ...
+BLOODRAGE_MIN_HP = 50       # ... and the tank's hp is at least this (it costs health)
+REVENGE_MIN_LEFT_S = 1.0    # Revenge while Defensive State has at least this long left
 
 
 # ---------- what the rules look at ----------
@@ -261,6 +284,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
     on, _, _ = S.fight_clock(c)
     marks = m.setdefault("marks", {})
@@ -281,7 +305,9 @@ def prepare(c):
 def learn(c, last):
     """The previous action: attack / stop_attack -> memory["attacking"], ["attack_t"] (shared bookkeeping); a taunt
     the server refused for range / sight -> memory["taunt_far"][mob] = t (no taunt on it for TAUNT_FAR_S, attack)."""
-    do, ok, _entry, _tid, t, r = S.learn_common(c, last)
+    do, ok, entry, _tid, t, r = S.learn_common(c, last)
+    if do == "cast" and ok and entry.get("name") == BATTLE_SHOUT:
+        S.self_buff_cast(c, BATTLE_SHOUT, t)  # judged on the next status reads (shared.self_buff_check)
     if do != "cast" or ok:
         return
     for tr in r.get("tried") or []:
@@ -359,6 +385,41 @@ def aoe_clear(c, name, radius):
     return not S.idle_near(c, c.my["pos"], r)
 
 
+def my_aura(c, name):
+    """The tank's own aura of that name from its last status read, or None."""
+    return next((a for a in c.me.get("auras") or [] if a.get("name") == name), None)
+
+
+def revenge_open(c):
+    """Defensive State is on (a block, dodge or parry in the last 5 s) with REVENGE_MIN_LEFT_S left: Revenge works."""
+    a = my_aura(c, DEFENSIVE_STATE)
+    if not a:
+        return False
+    left = a.get("remaining_sec")
+    return left is None or float(left) - float(c.me.get("status_age_s") or 0) >= REVENGE_MIN_LEFT_S
+
+
+def single_threat(c, x):
+    """The single-target part of the threat cast, in order (2026-12-05; castable() then drops what the rage cannot
+    pay): Revenge while Defensive State is on (5 rage, the most threat per rage) > Battle Shout when it is not on the
+    tank, the lock is on the tank and the rage pays Sunder Armor after it > Heroic Strike from HS_DUMP_RAGE >
+    Sunder Armor > Bloodrage while the rage cannot pay Sunder Armor and hp >= BLOODRAGE_MIN_HP. Shield Bash is no
+    threat spell any more (interrupt())."""
+    r, hp = rage(c), c.my.get("hp_pct")
+    out = []
+    if revenge_open(c):
+        out.append(REVENGE)
+    if (my_aura(c, BATTLE_SHOUT) is None and victim(x) == SELF and r is not None and r >= BATTLE_SHOUT_RAGE
+            and not S.self_buff_pending(c, BATTLE_SHOUT) and not S.self_buff_off(c, BATTLE_SHOUT)):
+        out.append(BATTLE_SHOUT)
+    if r is not None and r >= HS_DUMP_RAGE:
+        out.append(HEROIC_STRIKE)
+    out.append(SUNDER)
+    if (r is None or r < BLOODRAGE_BELOW_RAGE) and (hp is None or hp >= BLOODRAGE_MIN_HP):
+        out.append(BLOODRAGE)
+    return tuple(out)
+
+
 def threat(c):
     x, m, me = lock(c), c.memory, c.my["pos"]
     if c.now - m.get("threat_t", -1e9) < THREAT_EVERY_S:
@@ -368,11 +429,26 @@ def threat(c):
     sheep_near = any(y["id"] in sleep and dist(y.get("pos"), me) <= SHEEP_NEAR_YD for y in c.mobs)
     aoe = len(close) >= 2 and not sheep_near
     aoe_names = tuple(n for n, r in ((THUNDER_CLAP, THUNDER_YD), (DEMO_SHOUT, DEMO_YD)) if aoe and aoe_clear(c, n, r))
-    names = castable(c, aoe_names + SINGLE_THREAT)
+    names = castable(c, aoe_names + single_threat(c, x))
     if not names:
         return None  # nothing the rage pays: wait for rage
     m["threat_t"] = c.now
     return cast(names, x["id"], f"threat on {x['name']}" + (f", {len(close)} mobs within 8 yd" if aoe_names else ""))
+
+
+def interrupt(c):
+    """Shield Bash only to interrupt (2026-12-05; before, it was the threat filler: 199 casts today, most with 10-15
+    rage that could not pay Sunder Armor, and none kept for a cast): the lock casting something interruptible, within
+    the spell's range (less TAUNT_MARGIN_YD). Only the lock: a melee spell on another mob would turn the tank's
+    auto-attack to it (rule 1)."""
+    x = lock(c)
+    cst = x.get("cast") or {}
+    if not cst.get("interruptible"):
+        return None
+    names = castable(c, (SHIELD_BASH,), c.flags["yd"])
+    if not names:
+        return None
+    return cast(names, x["id"], f"interrupt {x['name']} {cst.get('name')} {cst.get('left_ms')} ms")
 
 
 def wait_coming(c):
@@ -410,6 +486,7 @@ TREE = Group(
           Rule("no_target", lambda c: not lock(c), lambda c: HOLD),
           Rule("taunt", lambda c: bool(lock(c)) and not S.gcd(c), taunt),
           Rule("attack", engaged, attack),
+          Rule("interrupt", lambda c: in_reach(c) and not S.gcd(c), interrupt),
           Rule("threat", lambda c: in_reach(c) and not S.gcd(c), threat),
           Rule("hit", in_reach, lambda c: HOLD),
           Rule("chase", on_lock, lambda c: HOLD),

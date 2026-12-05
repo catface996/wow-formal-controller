@@ -295,9 +295,22 @@ function formatBreath(r, t, member) {
   return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r), key: 'breath', who: member };
 }
 
+// ---------------------------------------------------------------- rotation lines (decide/trees/shared.py self_buff_check)
+function formatRotation(r, t, member) {
+  const dry = r.dry_run ? '【演练】' : '';
+  if (r.rotation === 'buff_landed') {
+    return { t, type: 'event', cls: 'c-event', label: '技能', text: `${dry}${r.spell} 上身了${r.after_misses ? `（之前连续 ${r.after_misses} 次没上身）` : ''}`, who: member };
+  }
+  if (r.rotation === 'buff_missed') {
+    return { t, type: 'event', cls: 'c-incident', label: '技能', text: `${dry}${r.spell} 服务器接受了但没上身（连续第 ${r.misses ?? '?'} 次），${r.retry_in_s ?? '?'} 秒内不再放`, who: member };
+  }
+  return { t, type: 'event', cls: 'c-event', label: '技能', text: `${dry}技能：${r.rotation} ${r.spell || ''}`.trim(), who: member };
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
   if (r.breath) return formatBreath(r, t, member);
+  if (r.rotation) return formatRotation(r, t, member);
   if (r.action) {
     const res = r.result;
     const failed = res && res.ok === false;

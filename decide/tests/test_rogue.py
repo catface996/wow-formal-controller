@@ -2,6 +2,7 @@
 Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
 game is a fake that answers OK (or a chosen error) and has the rogue's real spellbook (decide/tests/spellbooks.py).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
 import math
 import tempfile
 import unittest
@@ -22,8 +23,8 @@ HOME = {"Owentank": (0, 0, 0), "Owenlight": (0, -3, 0), "Owenheal": (-20, 0, 0),
         "Owenblade": (-2, 0, 0)}
 
 
-def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, target=None, auras=(), alive=True):
-    power = ({"type": "energy", "cur": 100, "max": 100, "pct": 100} if name == "Owenblade"
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, target=None, auras=(), alive=True, energy=100):
+    power = ({"type": "energy", "cur": energy, "max": 100, "pct": energy} if name == "Owenblade"
              else {"type": "mana", "cur": 800, "max": 900, "pct": 89})
     return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
             "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp if alive else 0},
@@ -33,9 +34,9 @@ def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, target=None, auras=(), 
             "seen_by": None, "hostile_aoe": []}
 
 
-def mob(mid, pos, attacking=None, hp=100, facing=None, cast=None, reaction="hostile"):
+def mob(mid, pos, attacking=None, hp=100, facing=None, cast=None, reaction="hostile", rank="normal"):
     t = {"id": IDS[attacking], "name": attacking} if attacking else None
-    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
+    return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": rank, "reaction": reaction,
             "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": cast,
             "facing": facing, "distance": 5.0, "nearest": "Owentank", "seen_by": {"Owentank": 2.0}}
 
@@ -67,6 +68,8 @@ class Sim:
         cur = self.party[name]
         base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"], "alive": cur["alive"],
                 "target": (cur["target"] or {}).get("id"), "auras": [a["name"] for a in cur["auras"]]}
+        if name == "Owenblade":
+            base["energy"] = cur["power"]["cur"]
         base.update(kw)
         self.party[name] = mem(name, **base)
 
@@ -451,10 +454,10 @@ class Hitting(unittest.TestCase):
 
 
 class ComboPoints(unittest.TestCase):
-    def setup(self, hp=100):
+    def setup(self, hp=100, rank="normal"):
         s = Sim()
-        s.fight([mob("A", (0, 0, 0), "Owentank", hp=hp, facing=0.0), mob("B", (0, 0.5, 0), "Owentank", facing=0.0)],
-                me=(-2, 0, 0), tank_target="A")
+        s.fight([mob("A", (0, 0, 0), "Owentank", hp=hp, facing=0.0, rank=rank),
+                 mob("B", (0, 0.5, 0), "Owentank", facing=0.0)], me=(-2, 0, 0), tank_target="A")
         s.skip_threat_wait("A", "B")
         self.assertEqual(act(s.round())["do"], "attack")
         return s
@@ -467,20 +470,59 @@ class ComboPoints(unittest.TestCase):
             d = s.round()
         return d
 
-    def test_slice_and_dice_then_eviscerate_at_4(self):
+    def spells(self, s, n):
+        return [act(self.cast(s))["spell"] for _ in range(n)]
+
+    def rotation_lines(self, s):
+        path = s.tmp / "logs" / "decide_Owenblade.jsonl"
+        lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+        return [x for x in lines if "rotation" in x]
+
+    def test_a_normal_mob_gets_no_slice_and_dice_eviscerate_at_4(self):
+        """2026-12-05: 261 Slice and Dice at 1 cp, 4 Eviscerates all day; a normal mob dies before the buff pays."""
         s = self.setup()
-        self.assertEqual(act(self.cast(s))["spell"], BACKSTAB)             # 0 -> 1 cp
-        d = self.cast(s)
-        self.assertEqual((act(d)["spell"], fb(d)), (SND, [BACKSTAB, SS]), "1 cp, no Slice and Dice aura")
-        self.assertNotIn("target", act(d))
-        self.assertEqual(s.sent, [("cast", {"spell": SND})])
-        s.set("Owenblade", auras=["Slice and Dice"])                       # 0 cp now
         for n in range(4):
-            self.assertEqual(act(self.cast(s))["spell"], BACKSTAB, f"builder {n + 1}")
+            d = self.cast(s)
+            self.assertEqual((act(d)["spell"], fb(d)), (BACKSTAB, [SS]), f"builder {n + 1}: no Slice and Dice")
         d = self.cast(s)                                                    # learns the 4th builder: 4 cp
         self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (EVIS, "A", [BACKSTAB, SS]))
         self.assertEqual(act(self.cast(s))["spell"], BACKSTAB, "0 cp after the finisher")
         self.assertEqual(s.guard.memory["cp"], 0)
+
+    def test_slice_and_dice_on_an_elite_at_2_cp_goes_to_its_own_id(self):
+        """With no target the server said OK and it never landed (Rhahk'Zor 13:08: 9 casts, no aura, no energy)."""
+        s = self.setup(rank="boss")
+        self.assertEqual(self.spells(s, 2), [BACKSTAB, BACKSTAB], "no Slice and Dice at 1 cp")
+        d = self.cast(s)
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (SND, IDS["Owenblade"], [BACKSTAB, SS]))
+        self.assertEqual(s.sent, [("cast", {"spell": SND, "target": IDS["Owenblade"]})])
+        s.set("Owenblade", auras=["Slice and Dice"])                       # it landed
+        self.assertEqual(self.spells(s, 5), [BACKSTAB] * 4 + [EVIS], "the aura is on: builders, then Eviscerate")
+        self.assertEqual([x["rotation"] for x in self.rotation_lines(s)], ["buff_landed"])
+
+    def test_a_slice_and_dice_that_did_not_land_gives_the_points_back_and_waits(self):
+        s = self.setup(rank="elite")
+        self.assertEqual(self.spells(s, 3), [BACKSTAB, BACKSTAB, SND])
+        # no aura on the next reads: 1.5 s on it missed, the 2 points are back (3 with the next builder)
+        self.assertEqual(self.spells(s, 3), [BACKSTAB, BACKSTAB, EVIS])
+        self.assertEqual([(x["rotation"], x["retry_in_s"]) for x in self.rotation_lines(s)], [("buff_missed", 30.0)])
+        self.assertEqual(self.spells(s, 3), [BACKSTAB] * 3, "no Slice and Dice for 30 s at 2-3 cp")
+        s.now[0] += 30
+        s.guard.memory["threat_held"] = {k: (s.now[0] - 10, s.now[0], True) for k in ("A", "B")}  # waited long ago
+        self.assertEqual(self.spells(s, 1), [SND], "30 s later it is tried again (3 cp)")
+
+    def test_no_slice_and_dice_on_a_mob_about_to_die(self):
+        s = self.setup(hp=20, rank="elite")
+        self.assertEqual(self.spells(s, 3), [BACKSTAB, BACKSTAB, EVIS], "2 cp, below 25 %: Eviscerate")
+
+    def test_a_combo_spell_the_energy_cannot_pay_is_not_sent(self):
+        s = self.setup()
+        s.set("Owenblade", energy=40)                                       # Backstab 60, Sinister Strike 45
+        d = s.round()
+        self.assertEqual((d["action"], by(d), s.sent), (None, "C_fight/C5_assist/hit", []))
+        s.set("Owenblade", energy=50)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (SS, []), "50 energy: Sinister Strike, no Backstab after it")
 
     def test_eviscerate_at_2_on_a_low_mob(self):
         s = self.setup(hp=20)

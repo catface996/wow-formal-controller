@@ -169,6 +169,13 @@ engage 一旦接手就是最终决定，下面的行为本轮不再问。
 | 8 码内有 ≥ 2 只在打队伍的怪（不算羊），且 10 码内没有羊 | Thunder Clap → Demoralizing Shout → 下面这一行 |
 | 其他情况 | Sunder Armor → Heroic Strike → Shield Bash |
 
+> **2026-12-05 起已改**（`decide/trees/tank.py`，用户"优化技能组合""先从盗贼和坦克开始"）：
+> - Shield Bash 只用来打断：锁定的怪在读可打断的法术、在 4.5 码内（规则 `interrupt`，排在 attack 之后、仇恨技能之前）。只打断锁定的怪，对别的怪放近战技能会把自动攻击带过去。
+> - "其他情况"一行改为：Revenge（身上有 Defensive State，剩 ≥ 1 秒）→ Battle Shout（身上没有、锁定的怪在打坦克、怒气 ≥ 25）→ Heroic Strike（怒气 ≥ 45）→ Sunder Armor → Bloodrage（怒气 < 15 且血量 ≥ 50%），怒气付不起的不放进去。
+> - 依据：当天 Shield Bash 受理 199 次、Sunder Armor 43、Heroic Strike 0、Revenge 和 Bloodrage 从没用过；13:07–13:08 实测怒气一直在 1–20 之间，Defensive State（格挡、躲闪、招架后 5 秒，Revenge 能用的信号）大部分轮次都在。
+> - Battle Shout 受理后看状态，没上身 30 秒内不再放（和盗贼的 Slice and Dice 同一套）。
+> - 和第一部分草案第 86、88 行基本一致；"Sunder Armor 叠满 5 层前"没做（look 看不到怪身上的层数）。
+
 ### 3. 与其他角色的联动
 
 - 坦克在 hit / taunt / chase / step_out / 等待时，把锁定目标写进 `logs\tank_focus.json`，4 秒有效。Owenfrost 不会把这只变羊。

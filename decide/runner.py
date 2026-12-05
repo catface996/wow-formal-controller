@@ -246,8 +246,10 @@ class Guard:
             self.note_marks_problems(problems)
             res = decide(self.tree, ctx)
             self.publish_marks(now0)
-            # the positioning log (decide/trees/spotlog.py) and the under-water breath log (decide/trees/breath.py)
-            spot_lines = (ctx.flags.get("spot_log") or []) + (ctx.flags.get("breath_log") or [])
+            # the positioning log (decide/trees/spotlog.py), the under-water breath log (decide/trees/breath.py) and
+            # the rotation log (shared.self_buff_check: did a buff on itself land)
+            spot_lines = (ctx.flags.get("spot_log") or []) + (ctx.flags.get("breath_log") or []) + \
+                (ctx.flags.get("rotation_log") or [])
         now = self.clock()
         src = info.get("source") or {}
         latency = round((now - float(src["ts"])) * 1000) if src.get("ts") else None
@@ -282,7 +284,7 @@ class Guard:
         elif not watch and res["by"] != self.held:  # which node holds, logged when it changes
             self.held = res["by"]
             self.log({"hold": res["by"], "src": src.get("seq")})
-        for line_ in spot_lines:  # positioning and breath lines (spotlog.py, breath.py), after the action they came with
+        for line_ in spot_lines:  # positioning, breath and rotation lines, after the action they came with
             self.log({**line_, "src": src.get("seq"), **({"dry_run": True} if self.dry_run else {})})
         if res["errors"]:
             self.error_count += 1

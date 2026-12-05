@@ -20,10 +20,10 @@
          its target no good: its own pick; both dead: its own pick). The tank's target: wait until the mob is on
          the tank and 2.5 s, once per mob. Never past 30 yd from the main
   [hit] (C3 and C5): attack it when not engaged on it (the server walks into melee; still out of melee 4 s later:
-        attack again) > one combo cast: Slice and Dice at 1-3 cp without its aura, Eviscerate at 4 cp (2+ cp on a
-        mob < 25 %), Backstab when it happens to stand behind, Sinister Strike, as ONE cast with that fallback order
-        > nothing. It no longer walks behind the mob (user 2026-12-04 "盗贼不再绕背": that point was computed, and
-        walk destinations are real points only).
+        attack again) > one combo cast: Slice and Dice at 2-3 cp on an elite / rare / boss mob without its aura,
+        Eviscerate at 4 cp (2+ cp on a mob < 25 %), Backstab when it happens to stand behind, Sinister Strike, as ONE
+        cast with that fallback order, only the spells the energy pays > nothing. It no longer walks behind the mob
+        (user 2026-12-04 "盗贼不再绕背": that point was computed, and walk destinations are real points only).
 
 One action a round (user rule): v1 sent a move, an attack and a cast together. Here the hit sends attack first,
 then the cast, one per round. move_to supersedes the server's attack order (the attack tool: "a new
@@ -46,7 +46,19 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - issue 14: a cast on a mob refused for a target reason (facing, range, sight): within TARGET_REFUSED_S the round
     goes to attack on it first (the attack turns it to the mob and the server walks in), then casts again.
   - issue 4: no cast inside the global cooldown (shared.gcd): the attack and the moves still go.
-  - a mob read with hp 0 or called dead by the server is no target (shared.drop_dead)."""
+  - a mob read with hp 0 or called dead by the server is no target (shared.drop_dead).
+
+Rotation of 2026-12-05 (user "优化技能组合", "先从盗贼和坦克开始"; today's logs since 00:00 UTC: 261 accepted Slice and
+Dice at 1 cp, 24 at 2 cp, 4 Eviscerates in all):
+  - Slice and Dice never landed: cast with no target, the server said "OK queued" and nothing happened (Rhahk'Zor
+    13:08:20-13:08:52: 9 accepted, no aura on the next reads, no energy spent), the Blessing of Might self-cast story
+    of 2026-12-03. It goes to the rogue's own id now, and shared.self_buff_check judges every accepted one on the next
+    status reads: not there 1.5 s later -> it missed: the combo points are given back (nothing was spent) and Slice
+    and Dice waits 30 s, twice as long each miss in a row (up to 240 s); log lines {"rotation": "buff_landed" /
+    "buff_missed"}.
+  - Slice and Dice only at 2-3 cp and only on an elite / rare / boss mob above EXECUTE_HP %: a normal mob dies before a
+    buff pays (Deadmines trash: normal, level 18); the points go to Eviscerate.
+  - a combo spell the energy last read does not pay is left out (a refusal for power kept the spell off 3 s)."""
 import math
 
 from decide.tree import HOLD, Group, Rule
@@ -62,6 +74,8 @@ KICK, GOUGE, FEINT, EVASION = "Kick", "Gouge", "Feint", "Evasion"
 BUILDERS = (BACKSTAB, SS)
 FINISHERS = (EVISCERATE, SND)
 MAX_CP, FINISH_CP, EXECUTE_HP = 5, 4, 25
+SND_MIN_CP = 2               # Slice and Dice at 2-3 cp (12-15 s), never at 1 (9 s)
+LONG_FIGHT_RANKS = ("elite", "rare", "rare_elite", "boss")   # Slice and Dice only on these: a normal mob dies first
 MELEE_YD = 5.0
 RUN_YD_S = 7.0
 INTERRUPT_SLACK_MS = 400     # walk to a caster only when yd / RUN_YD_S + this < the cast left
@@ -126,6 +140,21 @@ def on_me(c):
 
 def my_auras(c):
     return {a.get("name") for a in c.me.get("auras") or []}
+
+
+def energy(c):
+    """Energy now, or None when the record does not say."""
+    p = c.me.get("power") or {}
+    cur = p.get("cur")
+    return float(cur) if p.get("type") == "energy" and isinstance(cur, (int, float)) and not isinstance(cur, bool) \
+        else None
+
+
+def affordable(c, s):
+    """The spell's energy cost is paid by the energy last read (a cast the server refuses for power marks the spell
+    off for 3 s, longer than the energy takes to come back)."""
+    e = energy(c)
+    return e is None or float(s.get("cost") or 0) <= e
 
 
 def is_behind(me, x):
@@ -210,17 +239,27 @@ def cast(options, why):
     return a
 
 
+def snd_wanted(c, x, cp):
+    """Slice and Dice (2026-12-05): only on a mob that lasts (elite / rare / boss) and is not nearly dead, at 2-3 cp,
+    without its aura, not waiting to see whether the last one landed and not backing off after one that did not."""
+    hp = x.get("hp_pct")
+    return (SND_MIN_CP <= cp < FINISH_CP and (x.get("rank") or "normal") in LONG_FIGHT_RANKS
+            and (hp is None or hp >= EXECUTE_HP) and SND not in my_auras(c)
+            and not S.self_buff_pending(c, SND) and not S.self_buff_off(c, SND))
+
+
 def combo(c, x, behind):
-    """The one combo cast on x: Slice and Dice / Eviscerate by combo points, then Backstab (from behind), Sinister
-    Strike; only spells that are ready. None when none is."""
+    """The one combo cast on x: Slice and Dice (snd_wanted; on its own id: with no target it never landed) /
+    Eviscerate at 4+ cp (2+ on a mob below EXECUTE_HP %), then Backstab (from behind), Sinister Strike; only spells
+    that are ready and that the energy pays. None when none is."""
     cp, hp = c.memory.get("cp", 0), x.get("hp_pct")
     want = []
-    if 1 <= cp < FINISH_CP and SND not in my_auras(c):
-        want.append((SND, None))
+    if snd_wanted(c, x, cp):
+        want.append((SND, c.my["id"]))
     if cp >= FINISH_CP or (cp >= 2 and hp is not None and hp < EXECUTE_HP):
         want.append((EVISCERATE, x["id"]))
     want += [(b, x["id"]) for b in (BUILDERS if behind else (SS,))]
-    opts = [(top(c, n), t) for n, t in want if top(c, n)]
+    opts = [(top(c, n), t) for n, t in want if top(c, n) and affordable(c, top(c, n))]
     return cast(opts, f"combo {cp} cp on {x['name']}") if opts else None
 
 
@@ -256,6 +295,9 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    check = S.self_buff_check(c, SND)
+    if check and check[0] == "missed" and m.get("cp_target") == check[1].get("target"):
+        m["cp"] = min(MAX_CP, m.get("cp", 0) + int(check[1].get("cp") or 0))  # it did not land: the points are there
     S.drop_dead(c)
     _f, _started, ended = S.fight_clock(c)
     S.walk_state(c)
@@ -280,6 +322,8 @@ def learn(c, last):
                 m["cp_target"], m["cp"] = tid, 0
             m["cp"] = min(MAX_CP, m.get("cp", 0) + 1)
         elif name in FINISHERS:
+            if name == SND:  # judged on the next status reads; a miss gives the points back (nothing was spent)
+                S.self_buff_cast(c, SND, t, cp=m.get("cp", 0), target=m.get("cp_target"))
             m["cp"] = 0
     elif do == "cast":
         tried = [tr for tr in r.get("tried") or [] if tr.get("ok") is False]

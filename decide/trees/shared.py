@@ -195,6 +195,73 @@ def gcd(c):
     return c.now < c.memory.get("gcd_until", 0.0)
 
 
+# ---------- did a buff on itself land ----------
+# "OK queued" only says the server took the cast: a buff can silently not land, nothing spent and no event (Blessing of
+# Might cast with no target, 2026-12-03; the rogue's Slice and Dice with no target, 2026-12-05: 9 accepted casts on
+# Rhahk'Zor, no aura, no energy spent). A buff a guard casts on itself is judged on its own status reads after the
+# cast; a miss keeps the spell off for a while, twice as long each miss in a row. Log lines go to
+# flags["rotation_log"] ({"rotation": "buff_landed" / "buff_missed"}, written by the runner after the action).
+SELF_BUFF_SEEN_S = 0.2       # a status read at least this long after the cast may show the aura
+SELF_BUFF_MISS_S = 1.5       # a read this long after the cast without it: it did not land
+SELF_BUFF_FORGET_S = 15.0    # no status read this long after the cast: drop the check
+SELF_BUFF_BACKOFF_S, SELF_BUFF_BACKOFF_MAX_S = 30.0, 240.0
+
+
+def rotation_log(c, line):
+    c.flags.setdefault("rotation_log", []).append(line)
+
+
+def status_read_t(c, name=None):
+    """When a member's status (its auras) was read: the record's ts less status_age_s; None when never read."""
+    col = c.collected.get(name or c.name) or {}
+    age = col.get("status_age_s")
+    if age is None or not col.get("ok") or not isinstance(col.get("auras"), list):
+        return None
+    src = (c.info.get("source") or {}).get("ts")
+    return float(src if src is not None else c.now) - float(age)
+
+
+def self_buff_cast(c, spell, t, **extra):
+    """The server accepted a cast of `spell` (a buff on this character) at t: check it on the next status reads."""
+    c.memory.setdefault("self_buff", {})[spell] = {"t": t, **extra}
+
+
+def self_buff_pending(c, spell):
+    return spell in (c.memory.get("self_buff") or {})
+
+
+def self_buff_off(c, spell):
+    """The buff missed lately: not cast again until its back-off ends."""
+    return c.now < (c.memory.get("self_buff_off") or {}).get(spell, 0.0)
+
+
+def self_buff_check(c, spell):
+    """prepare: judge a pending cast of `spell` -> None (nothing to judge yet), ("landed", entry) or ("missed", entry)
+    with the extra fields self_buff_cast was given."""
+    pend = c.memory.get("self_buff") or {}
+    p = pend.get(spell)
+    if not p:
+        return None
+    rt, since = status_read_t(c), c.now - p["t"]
+    names = {a.get("name") for a in c.me.get("auras") or []} if rt is not None else set()
+    if rt is not None and rt >= p["t"] + SELF_BUFF_SEEN_S and spell in names:
+        pend.pop(spell)
+        n0 = (c.memory.get("self_buff_misses") or {}).pop(spell, 0)
+        rotation_log(c, {"rotation": "buff_landed", "spell": spell, **({"after_misses": n0} if n0 else {})})
+        return "landed", p
+    if rt is None or rt < p["t"] + SELF_BUFF_MISS_S:
+        if since > SELF_BUFF_FORGET_S:
+            pend.pop(spell)  # never read again (the status keeps failing): stop checking
+        return None
+    pend.pop(spell)
+    misses = c.memory.setdefault("self_buff_misses", {})
+    n = misses[spell] = misses.get(spell, 0) + 1
+    wait = min(SELF_BUFF_BACKOFF_MAX_S, SELF_BUFF_BACKOFF_S * 2 ** (n - 1))
+    c.memory.setdefault("self_buff_off", {})[spell] = c.now + wait
+    rotation_log(c, {"rotation": "buff_missed", "spell": spell, "misses": n, "retry_in_s": wait})
+    return "missed", p
+
+
 # ---------- moving ----------
 def stuck_on(c, to):
     """The walk to (about) `to` was found stuck less than STUCK_SKIP_S ago."""

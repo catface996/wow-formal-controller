@@ -286,6 +286,13 @@ f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight'
 check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
 check('sight follow node translated', f.text.includes('跟过去看到人'), f);
+// the rotation lines (decide/trees/shared.py self_buff_check)
+f = g({ rotation: 'buff_missed', spell: 'Slice and Dice', misses: 2, retry_in_s: 60 });
+check('rotation: a buff that did not land', f.label === '技能' && f.cls === 'c-incident' && f.text.includes('Slice and Dice') && f.text.includes('连续第 2 次') && f.text.includes('60 秒内不再放') && !/undefined/.test(f.text), f);
+f = g({ rotation: 'buff_landed', spell: 'Battle Shout', after_misses: 1 });
+check('rotation: landed after a miss', f.cls === 'c-event' && f.text.includes('Battle Shout 上身了') && f.text.includes('连续 1 次'), f);
+f = g({ rotation: 'buff_landed', spell: 'Slice and Dice' });
+check('rotation: landed', f.text === 'Slice and Dice 上身了', f);
 // the under-water breath lines (decide/trees/breath.py)
 f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
 check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'

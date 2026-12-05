@@ -2,6 +2,7 @@
 Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
 game is a fake that answers OK (or a chosen error) and has the warrior's real spellbook (read 2026-12-04).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,29 +20,42 @@ IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost":
 SPELL_ID = {s["name"]: s["id"] for s in WARRIOR["spells"]}
 TAUNT, MOCK, TC, DEMO, SUNDER, HS, BASH = ("Taunt", "Mocking Blow", "Thunder Clap", "Demoralizing Shout",
                                            "Sunder Armor", "Heroic Strike", "Shield Bash")
+REVENGE, BLOODRAGE, BATTLE_SHOUT, DEF_STATE = "Revenge", "Bloodrage", "Battle Shout", "Defensive State"
+TAUNTS = (TAUNT, MOCK)
 P = "Owentank/C_fight/"
 
 
-def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True, rage=300):
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True, rage=300,
+        auras=()):
     power = ({"type": "rage", "cur": rage, "max": 1000, "pct": rage // 10} if name == "Owentank"
              else {"type": "mana", "cur": 800, "max": 900, "pct": 89})
     return {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
             "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp}, "power": power,
             "alive": alive, "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
-            "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers], "auras": [], "status_age_s": 0.2,
+            "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers],
+            "auras": [{"name": a, "type": "buff", "remaining_sec": left} for a, left in
+                      ((x, 5) if isinstance(x, str) else x for x in auras)], "status_age_s": 0.2,
             "target": {"id": target, "name": "Mob " + target} if target else None,
             "seen_by": seen_by, "hostile_aoe": []}
 
 
-def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
+def mob(mid, pos, attacking=None, hp=100, reaction="hostile", cast=None):
     t = {"id": IDS[attacking], "name": attacking} if attacking else None
     return {"id": mid, "name": "Mob " + mid, "level": 22, "rank": "normal", "reaction": reaction,
-            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": None,
+            "pos": [float(v) for v in pos], "hp_pct": hp, "target": t, "attacking": attacking, "cast": cast,
             "facing": 0.0, "distance": 5.0, "nearest": "Owentank", "seen_by": {"Owentank": 5.0, "Owenheal": 20.0}}
 
 
+def casting(at, left_ms=1500, interruptible=True):
+    return {"spell_id": 686, "name": "Shadow Bolt", "target": {"id": IDS[at], "name": at}, "target_pos": None,
+            "left_ms": left_ms, "channel": False, "interruptible": interruptible}
+
+
+BS_ON = (("Battle Shout", 100),)   # the tank has its Battle Shout: the threat tests below are about the rest
+
+
 class Sim:
-    def __init__(self, rage=300):
+    def __init__(self, rage=300, auras=()):
         self.tmp = Path(tempfile.mkdtemp())
         self.now = [1000.0]
         self.seq = 0
@@ -57,7 +71,7 @@ class Sim:
                                   sleep=lambda s: None, out=lambda s: None, skills=sk)
         self.party = {n: mem(n) for n in IDS}
         self.party["Owenheal"] = mem("Owenheal", pos=(-15, 5, 0))
-        self.set("Owentank", rage=rage)
+        self.set("Owentank", rage=rage, auras=auras)
         self.mobs = []
         self.sent = []
 
@@ -65,7 +79,8 @@ class Sim:
         cur = self.party[name]
         base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"],
                 "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
-                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"]}
+                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"],
+                "auras": [(a["name"], a["remaining_sec"]) for a in cur["auras"]]}
         if name == "Owentank":
             base["rage"] = cur["power"]["cur"]
         base.update(kw)
@@ -287,40 +302,42 @@ class Taunt(unittest.TestCase):
 
 class Threat(unittest.TestCase):
     def test_attack_then_threat_rotation_every_1_2_s(self):
-        s = Sim()
+        s = Sim(auras=BS_ON)
         s.fight([mob("A", (2, 0, 0), "Owentank")])
         by = []
         for _ in range(5):
             d = s.round()
             by.append(d["by"].split("/")[-1])
             if d["by"] == P + "threat":
-                self.assertEqual((spells(act(d)), act(d)["target"]), ([SUNDER, HS, BASH], "A"))
+                self.assertEqual((spells(act(d)), act(d)["target"]), ([SUNDER], "A"))
         self.assertEqual(by, ["attack", "threat", "hit", "threat", "hit"])
 
     def test_spells_the_rage_cannot_pay_are_left_out(self):
-        s = Sim(rage=120)
+        s = Sim(rage=120, auras=BS_ON)
         s.fight([mob("A", (2, 0, 0), "Owentank")])
         s.round()
-        self.assertEqual(spells(act(s.round())), [BASH], "Sunder Armor / Heroic Strike cost 15 rage, 12 here")
-        s = Sim(rage=50)
+        self.assertEqual(spells(act(s.round())), [BLOODRAGE],
+                         "Sunder Armor costs 15 rage, 12 here: Bloodrage, no Shield Bash as threat")
+        s = Sim(rage=50, auras=BS_ON)
         s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.ex.unavailable[BLOODRAGE] = s.now[0] + 60
         s.round()
         d = s.round()
         self.assertEqual((d["by"], d["action"], s.sent), (P + "hit", None, []))
 
     def test_a_failed_spell_falls_back_and_is_skipped_next_time(self):
-        s = Sim()
-        s.game.fail[("cast", SPELL_ID[SUNDER])] = "Not enough rage"
+        s = Sim(rage=500, auras=BS_ON)
+        s.game.fail[("cast", SPELL_ID[HS])] = "Not enough rage"
         s.fight([mob("A", (2, 0, 0), "Owentank")])
         s.round()
         d = s.round()
-        self.assertEqual([c[1]["spell"] for c in s.sent], [SPELL_ID[SUNDER], SPELL_ID[HS]])
+        self.assertEqual([c[1]["spell"] for c in s.sent], [SPELL_ID[HS], SPELL_ID[SUNDER]])
         self.assertTrue(d["result"]["ok"])
         s.round()
-        self.assertEqual(spells(act(s.round())), [HS, BASH], "Sunder Armor marked for 3 s")
+        self.assertEqual(spells(act(s.round())), [SUNDER], "Heroic Strike marked for 3 s")
 
     def aoe_first(self, mobs, sheep=None):
-        s = Sim()
+        s = Sim(auras=BS_ON)
         s.fight(mobs)
         if sheep:
             s.mark("Owenfrost", "sheep", sheep, 15)
@@ -330,21 +347,21 @@ class Threat(unittest.TestCase):
         return spells(act(d))
 
     def test_aoe_threat_only_with_2_mobs_within_8_yd_and_no_sheep_near(self):
-        self.assertEqual(self.aoe_first([mob("A", (2, 0, 0), "Owentank")]), [SUNDER, HS, BASH])
+        self.assertEqual(self.aoe_first([mob("A", (2, 0, 0), "Owentank")]), [SUNDER])
         two = [mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owenlight")]
-        self.assertEqual(self.aoe_first(two), [TC, DEMO, SUNDER, HS, BASH])
-        self.assertEqual(self.aoe_first(two + [mob("B", (6, 6, 0), "Owenfrost")], sheep="B"), [SUNDER, HS, BASH],
+        self.assertEqual(self.aoe_first(two), [TC, DEMO, SUNDER])
+        self.assertEqual(self.aoe_first(two + [mob("B", (6, 6, 0), "Owenfrost")], sheep="B"), [SUNDER],
                          "a sheep 8.5 yd away: Thunder Clap would wake it")
         self.assertEqual(self.aoe_first([mob("A", (2, 0, 0), "Owentank"), mob("C", (12, 0, 0), "Owenlight")]),
-                         [SUNDER, HS, BASH], "C is 12 yd away")
+                         [SUNDER], "C is 12 yd away")
 
     def test_no_aoe_threat_with_an_idle_mob_in_its_radius(self):
         two = [mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")]
-        self.assertEqual(self.aoe_first(two + [mob("I", (-6, -3, 0))]), [SUNDER, HS, BASH],
+        self.assertEqual(self.aoe_first(two + [mob("I", (-6, -3, 0))]), [SUNDER],
                          "issue 6: an idle hostile 6.7 yd away would be pulled")
-        self.assertEqual(self.aoe_first(two + [mob("I", (-11, 0, 0))]), [TC, SUNDER, HS, BASH],
+        self.assertEqual(self.aoe_first(two + [mob("I", (-11, 0, 0))]), [TC, SUNDER],
                          "11 yd: out of Thunder Clap's 8 + 2, inside Demoralizing Shout's 10 + 2")
-        self.assertEqual(self.aoe_first(two + [mob("N", (-6, -3, 0), reaction="neutral")]), [TC, DEMO, SUNDER, HS, BASH],
+        self.assertEqual(self.aoe_first(two + [mob("N", (-6, -3, 0), reaction="neutral")]), [TC, DEMO, SUNDER],
                          "a neutral mob does not join")
 
     def test_thunder_clap_goes_out_without_a_target(self):
@@ -353,6 +370,91 @@ class Threat(unittest.TestCase):
         s.round()
         s.round()
         self.assertEqual(s.sent, [("cast", {"spell": SPELL_ID[TC]})])
+
+
+class Rotation(unittest.TestCase):
+    """2026-12-05 (user "优化技能组合"): Shield Bash 199 casts today as the threat filler, Heroic Strike 0, Revenge and
+    Bloodrage never; the tank's rage stays at 1-20 in a fight and Defensive State is on most rounds."""
+
+    def threat_cast(self, rage=300, auras=BS_ON, victim="Owentank", hp=100, cast=None):
+        s = Sim(rage=rage, auras=auras)
+        s.fight([mob("A", (2, 0, 0), victim, cast=cast)])
+        s.set("Owentank", hp=hp)
+        for n in TAUNTS:
+            s.ex.unavailable[n] = s.now[0] + 60  # no taunt in the way when the lock is on someone else
+        self.assertEqual(act(s.round())["do"], "attack")
+        return s, s.round()
+
+    def test_shield_bash_only_interrupts_the_locks_cast(self):
+        _, d = self.threat_cast()
+        self.assertNotIn(BASH, spells(act(d)), "no Shield Bash as a threat spell")
+        s, d = self.threat_cast(cast=casting("Owenfrost"))
+        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "interrupt", [BASH], "A"))
+        _, d = self.threat_cast(cast=casting("Owenfrost", interruptible=False))
+        self.assertEqual((d["by"], spells(act(d))), (P + "threat", [SUNDER]), "not interruptible: no Shield Bash")
+
+    def test_no_shield_bash_on_a_caster_that_is_not_the_lock(self):
+        s = Sim(auras=BS_ON)
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owenheal", cast=casting("Owenheal"))])
+        s.round()
+        d = s.round()
+        self.assertNotIn(BASH, spells(act(d)), "a melee spell on C would turn the tank's auto-attack off the lock")
+
+    def test_shield_bash_only_within_its_range(self):
+        s, d = self.threat_cast(cast=casting("Owenfrost"))
+        s.mobs[0]["pos"] = [4.8, 0.0, 0.0]                                  # 4.8 yd: past 5 - 0.5
+        s.ex.unavailable.pop(BASH, None)
+        s.guard.memory["threat_t"] = -1e9
+        d = s.round()
+        self.assertNotEqual(d["by"], P + "interrupt")
+
+    def test_revenge_first_while_defensive_state_is_on(self):
+        _, d = self.threat_cast(auras=BS_ON + ((DEF_STATE, 4),))
+        self.assertEqual(spells(act(d)), [REVENGE, SUNDER])
+        _, d = self.threat_cast(auras=BS_ON + ((DEF_STATE, 1),))
+        self.assertEqual(spells(act(d)), [SUNDER], "1 s left, read 0.2 s ago: too late for Revenge")
+
+    def test_bloodrage_while_the_rage_cannot_pay_sunder_and_hp_allows(self):
+        _, d = self.threat_cast(rage=0)
+        self.assertEqual((spells(act(d)), act(d)["do"]), ([BLOODRAGE], "cast"))
+        s, d = self.threat_cast(rage=0, hp=40)
+        self.assertEqual((d["action"], s.sent), (None, []), "hp 40 %: no Bloodrage, wait for rage")
+
+    def test_heroic_strike_only_as_a_rage_dump(self):
+        self.assertEqual(spells(act(self.threat_cast(rage=440)[1])), [SUNDER])
+        self.assertEqual(spells(act(self.threat_cast(rage=450)[1])), [HS, SUNDER])
+
+    def test_battle_shout_when_missing_the_lock_on_the_tank_and_rage_for_sunder_after(self):
+        _, d = self.threat_cast(auras=())
+        self.assertEqual(spells(act(d)), [BATTLE_SHOUT, SUNDER])
+        self.assertEqual(spells(act(self.threat_cast(auras=(), rage=240)[1])), [SUNDER], "24 rage: Sunder Armor first")
+        self.assertEqual(spells(act(self.threat_cast(auras=(), victim="Owenlight")[1])), [SUNDER],
+                         "the lock is not on the tank: threat first")
+
+    def test_a_battle_shout_that_did_not_land_waits_30_s(self):
+        s, d = self.threat_cast(auras=())
+        self.assertEqual(spells(act(d)), [BATTLE_SHOUT, SUNDER])
+        s.round()                                                           # not read yet
+        d = s.round()                                                       # read 1.8 s after: not on the tank
+        self.assertEqual(spells(act(d)), [SUNDER])
+        lines = [json.loads(x) for x in (s.tmp / "logs" / "decide_Owentank.jsonl").read_text(encoding="utf-8")
+                 .splitlines()]
+        self.assertEqual([(x["rotation"], x["spell"], x["retry_in_s"]) for x in lines if "rotation" in x],
+                         [("buff_missed", BATTLE_SHOUT, 30.0)])
+        s.now[0] += 30
+        s.guard.memory["threat_t"] = -1e9
+        self.assertEqual(spells(act(s.round()))[0], BATTLE_SHOUT, "30 s later it is tried again")
+
+    def test_a_battle_shout_that_landed_is_not_cast_again(self):
+        s, d = self.threat_cast(auras=())
+        self.assertEqual(spells(act(d))[0], BATTLE_SHOUT)
+        s.set("Owentank", auras=BS_ON)
+        s.round()
+        d = s.round()
+        self.assertEqual(spells(act(d)), [SUNDER])
+        lines = [json.loads(x) for x in (s.tmp / "logs" / "decide_Owentank.jsonl").read_text(encoding="utf-8")
+                 .splitlines()]
+        self.assertEqual([x["rotation"] for x in lines if "rotation" in x], ["buff_landed"])
 
 
 class FarLock(unittest.TestCase):
