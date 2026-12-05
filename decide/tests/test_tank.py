@@ -202,6 +202,56 @@ class Lock(unittest.TestCase):
             self.assertNotEqual(act(d).get("target"), "I")
 
 
+class NextLock(unittest.TestCase):
+    """User 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多": a new lock is the quickest kill within 10 yd
+    of the tank (hp % x 1 normal / 3 elite / 10 boss), never one that brings the tank near a mob that has not started;
+    none of them: the nearest, as before."""
+
+    def next_lock(self, others, dead_at=(2, 0, 0)):
+        s = Sim()
+        s.fight([mob("A", dead_at, "Owentank", hp=10)] + others)
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.mobs = list(others)                                           # A died next to the tank
+        s.round()
+        self.assertEqual(s.ended()[-1], "dead")
+        return s.lock()
+
+    def test_the_lowest_hp_not_the_nearest(self):
+        self.assertEqual(self.next_lock([mob("B", (2, 0, 0), "Owentank", hp=80), mob("C", (6, 0, 0), "Owenlight", hp=30)]),
+                         "C", "C: 30 left, B: 80 left; both within 10 yd")
+
+    def test_an_elite_counts_three_times(self):
+        e = mob("E", (3, 0, 0), "Owentank", hp=30)
+        e["rank"] = "elite"
+        self.assertEqual(self.next_lock([e, mob("F", (5, 0, 0), "Owenlight", hp=80)]), "F", "elite 30 % = 90 > 80")
+
+    def test_only_within_10_yd(self):
+        self.assertEqual(self.next_lock([mob("G", (14, 0, 0), "Owenfrost", hp=10), mob("H", (3, 0, 0), "Owentank")]),
+                         "H", "G is 14 yd away: walking there is not worth it")
+
+    def test_not_one_that_stirs_an_idle_mob(self):
+        others = [mob("B", (2, 0, 0), "Owentank", hp=80), mob("C", (0, 7, 0), "Owenlight", hp=20),
+                  mob("I", (0, 20, 0))]                                 # I: 13 yd from C, 20 yd from the tank
+        self.assertEqual(self.next_lock(others), "B", "C would bring the tank within 15 yd of I")
+        others = [mob("B", (2, 0, 0), "Owentank", hp=80), mob("C", (0, 7, 0), "Owenlight", hp=20),
+                  mob("I", (0, 12, 0))]                                 # I is already 12 yd from the tank
+        self.assertEqual(self.next_lock(others), "C", "I is that close already: C stirs nobody new")
+
+    def test_none_within_10_yd_the_nearest(self):
+        self.assertEqual(self.next_lock([mob("J", (25, 0, 0), "Owenfrost", hp=10), mob("K", (15, 0, 0), "Owenheal")]),
+                         "K")
+
+    def test_the_why_says_how_it_was_picked(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank", hp=10), mob("B", (2, 1, 0), "Owentank", hp=80),
+                 mob("C", (6, 0, 0), "Owenlight", hp=30)])
+        s.round()
+        s.mobs = s.mobs[1:]
+        d = s.round()
+        self.assertEqual((act(d)["target"], act(d)["why"]), ("C", "lock Mob C 6 yd (quickest kill of 2: 30 % normal)"))
+
+
 class Taunt(unittest.TestCase):
     def test_taunt_the_lock_on_the_healer_then_mocking_blow_then_attack(self):
         s = Sim()
@@ -528,7 +578,8 @@ class Marks(unittest.TestCase):
     def test_stop_attack_on_a_mob_that_became_a_sheep(self):
         s = Sim()
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenheal")])
-        self.assertEqual(act(s.round()), {"do": "attack", "target": "A", "why": "lock Mob A 2 yd"})
+        self.assertEqual(act(s.round()), {"do": "attack", "target": "A",
+                                          "why": "lock Mob A 2 yd (quickest kill of 2: 100 % normal)"})
         s.mark("Owenblade", "gouge", "A", 4)
         d = s.round()
         self.assertEqual((d["by"], act(d)["do"], s.lock(), s.ended()[-1]),

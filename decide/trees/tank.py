@@ -30,8 +30,12 @@ is a draft with open questions: not implemented. One action a round.
                         ago) -> wait_coming; stopped: wait TANK_WAIT_S (0 s when it hits Owenheal) -> wait_for_member;
                         then attack it, the server walks the tank there -> step_out (no move_to is ever sent)
 
-The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then
-the nearest mob fighting the party; the first lock of a fight is the mob the tank already attacks, if it fights. A mob
+The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
+next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
+kill within EASY_PICK_YD of the tank: least hp % x RANK_COST (normal 1, elite / rare 3, boss 10), then the nearest;
+never one whose spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than
+PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the nearest, as before. The first lock
+of a fight is the mob the tank already attacks, if it fights. A mob
 hitting Owenheal (or anyone) never makes the tank switch. The lock ends when the mob
   dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
@@ -131,6 +135,13 @@ ATTACK_REFRESH_S = 4.0      # attacking the lock but out of reach: send attack a
 ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out of the taunt's reach: attack again
 FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
 LOCK_ENDED_KEEP = 5
+# a new lock (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多"): the quickest kill within EASY_PICK_YD
+# of the tank, by hp % x RANK_COST (look gives hp % only; an elite has about 3x a normal mob's hp), never one whose
+# spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than PICK_IDLE_YD from the
+# tank now (walking there would bring it in); none of them: the nearest, as before
+EASY_PICK_YD = 10.0
+PICK_IDLE_YD = 15.0
+RANK_COST = {"normal": 1.0, "elite": 3.0, "rare": 3.0, "rare_elite": 3.0, "boss": 10.0}
 # the single-target rotation (2026-12-05), rage in the spellbook's units (x10)
 HS_DUMP_RAGE = 450          # Heroic Strike only from 45 rage (before Sunder Armor): rage that would go to waste
 BATTLE_SHOUT_RAGE = 250     # Battle Shout (10) only with Sunder Armor (15) still paid after it
@@ -227,6 +238,37 @@ def end_lock(c, lk, why):
     c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
 
 
+def kill_cost(x):
+    """How much there is left to kill: hp % x RANK_COST (unknown hp: 100 %; unknown rank: a normal mob)."""
+    hp = x.get("hp_pct")
+    hp = float(hp) if isinstance(hp, (int, float)) and not isinstance(hp, bool) else 100.0
+    return hp * RANK_COST.get(x.get("rank") or "normal", 1.0)
+
+
+def stirs(c, y, idle):
+    """Locking y would bring the tank near a mob that has not started: one within PICK_IDLE_YD of y that is farther
+    than PICK_IDLE_YD from the tank now. -> that mob or None."""
+    me = c.my["pos"]
+    return next((z for z in idle if dist(z["pos"], y["pos"]) <= PICK_IDLE_YD and dist(z["pos"], me) > PICK_IDLE_YD),
+                None)
+
+
+def pick_lock(c, cands):
+    """A new lock among the mobs fighting the party: within EASY_PICK_YD of the tank and stirring nobody, the least
+    kill_cost (then the nearest); none of them: the nearest, as before. -> (mob, why text)."""
+    me, fight, ctl = c.my["pos"], S.fighting_ids(c), S.controlled(c)
+    flee = set(S.fleeing(c))
+    idle = [z for z in c.mobs if z.get("pos") and z.get("reaction") == "hostile" and z["id"] not in fight
+            and z["id"] not in ctl and z["id"] not in flee]
+    near = [y for y in cands if dist(y["pos"], me) <= EASY_PICK_YD and not stirs(c, y, idle)]
+    if near:
+        x = min(near, key=lambda y: (kill_cost(y), dist(y["pos"], me), y["id"]))
+        why = f"quickest kill of {len(near)}: {x.get('hp_pct')} % {x.get('rank') or 'normal'}" if len(near) > 1 else ""
+        return x, why
+    x = min(cands, key=lambda y: (dist(y["pos"], me), y["id"]))
+    return x, ("nearest: none within 10 yd that stirs nobody" if len(cands) > 1 else "")
+
+
 def update_lock(c):
     """Rule 1. memory["lock"] = {"id", "name", "t0", "seen" (last round it fought the party), "hp", "yd" (at the last
     sighting), "away" (first round it was out of view)}. -> (locked mob or None, why): "kept", "first", or the old
@@ -264,8 +306,11 @@ def update_lock(c):
     if not cands:
         return None, ended
     cur = m.get("attacking")
-    x = next((y for y in cands if y["id"] == cur and not lk), None) or \
-        min(cands, key=lambda y: (dist(y["pos"], me), y["id"]))
+    x = next((y for y in cands if y["id"] == cur and not lk), None)
+    pick_why = ""
+    if x is None:
+        x, pick_why = pick_lock(c, cands)
+    c.flags["lock_pick"] = pick_why
     m["lock"] = {"id": x["id"], "name": x.get("name"), "t0": now, "seen": now, "hp": x.get("hp_pct"),
                  "yd": dist(x["pos"], me)}
     return x, ended or "first"
@@ -374,7 +419,8 @@ def taunt(c):
 def attack(c):
     x, m, d = lock(c), c.memory, c.flags["yd"]
     if m.get("attacking") != x["id"]:
-        return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {d:.0f} yd"}
+        pick = c.flags.get("lock_pick")
+        return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {d:.0f} yd" + (f" ({pick})" if pick else "")}
     far = taunt_far(c, x)
     if far is not None and m.get("attack_t", -1e9) < far:
         return {"do": "attack", "target": x["id"], "why": f"taunt out of range on {x['name']} {d:.1f} yd: attack, walk in"}
