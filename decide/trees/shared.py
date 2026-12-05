@@ -266,8 +266,9 @@ def self_buff_check(c, spell):
 # User: "当怪物残血，会逃跑，此时近战要不要跟上去，如果跟上去，可能就拉到其他怪的仇恨，要有算法判断。对于有其他怪的情况，
 # 只能让远程攻击", then "所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪；治疗不攻击逃跑的怪；没别的就照常追".
 # A mob flees when, at FLEE_HP % or less and having fought the party within FLEE_FOUGHT_S, it has no target and got
-# FLEE_AWAY_YD farther from the party within FLEE_TRACK_S (seen live: Defias Watchman 7 %, Defias Evoker 5 %, Goblin
-# Craftsman 3 %, all with no target). Its path ahead is the segment from where it is to where it will be FLEE_AHEAD_S
+# FLEE_AWAY_YD farther from the centre of the party within FLEE_TRACK_S (seen live: Defias Watchman 7 %, Defias Evoker
+# 5 %, Goblin Craftsman 3 %, all with no target; a low mob with no target that stands still is not fleeing, live
+# 14:06-14:14 Defias Squallshapers at 4-12 % showed no target for 1-3 rounds without moving). Its path ahead is the segment from where it is to where it will be FLEE_AHEAD_S
 # later at its own speed; a hostile mob that has not started within FLEE_DANGER_YD of that path is "a mob ahead":
 # then no melee chases it (b_stop_chase: the server's attack order would walk them after it), the mage shoots it.
 # Only the mobs the five looks show count (one behind a corner does not). Log lines {"flee": start / chase / no_chase /
@@ -282,9 +283,14 @@ MELEE_REACH_YD = 5.0
 
 
 def _party_gap(c, pos):
-    """Yards from pos to the nearest member alive here (members' positions now)."""
-    return min((dist(pos, i["pos"]) for i in c.members.values()
-                if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")), default=math.inf)
+    """Yards from pos to the centre of the members alive here (their positions now). The centre, not the nearest
+    member: a melee the server's attack walks after the mob stays next to it (live 14:08:38-40, Goblin Shipbuilder:
+    4.6 yd/s away, the tank 2.2-2.4 yd from it all along)."""
+    pts = [i["pos"] for i in c.members.values() if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")]
+    if not pts:
+        return math.inf
+    centre = [sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)]
+    return math.hypot(pos[0] - centre[0], pos[1] - centre[1])
 
 
 def _flee_log(c, kind, mid, f=None, **extra):

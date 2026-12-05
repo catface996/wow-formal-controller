@@ -126,6 +126,16 @@ class Detection(unittest.TestCase):
         self.assertFalse(self.fleeing_after(target={"id": IDS["Owenfrost"], "name": "Owenfrost"},
                                             attacking="Owenfrost"), "it runs to the mage: a normal mob")
 
+    def test_found_while_the_melee_already_run_after_it(self):
+        """Live 14:08:38-40, Goblin Shipbuilder: the server's attack kept the tank 2.2-2.4 yd from it while it ran
+        4.6 yd/s; measured from the party's centre it is still running away."""
+        p = setup(idle_at=(30, 0, 0))
+        flee(p, 6)
+        for n, pos in (("Owentank", (5, 0, 0)), ("Owenblade", (4.5, 1, 0)), ("Owenlight", (4.5, -1, 0))):
+            p.set(n, pos=pos)
+        p.round()
+        self.assertEqual([(x["flee"], x["mob"]) for x in lines(p, "Owentank")], [("start", "A")])
+
     def test_a_low_mob_that_never_fought_the_party_is_not_fleeing(self):
         p = Party()
         for n, pos in HOME.items():
