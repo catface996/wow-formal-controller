@@ -19,7 +19,8 @@ is a draft with open questions: not implemented. One action a round.
                         of the global cooldown: Shield Bash (2026-12-05: only here, no threat filler any more)
       threat            the lock within reach, every THREAT_EVERY_S, out of the global cooldown: [Thunder Clap,
                         Demoralizing Shout when 2+ mobs fight within THUNDER_YD, no sheep / gouge within SHEEP_NEAR_YD
-                        and no idle hostile within the spell's radius + 2 yd] Revenge (Defensive State on) -> Battle
+                        and no idle hostile within the spell's radius + 2 yd; Demoralizing Shout not again within its
+                        30 s unless a new mob fights within its radius] Revenge (Defensive State on) -> Battle
                         Shout (not on the tank, the lock on the tank, 25+ rage) -> Heroic Strike (45+ rage) -> Sunder
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
@@ -78,7 +79,10 @@ stays between 1 and 20, and Defensive State, the block / dodge / parry aura that
   - Heroic Strike only from 45 rage, as a rage dump before Sunder Armor.
   - Battle Shout when it is not on the tank, the lock is on the tank and 25+ rage leaves Sunder Armor paid after it;
     judged on the next status reads like the rogue's Slice and Dice (shared.self_buff_check: a miss waits 30 s,
-    twice as long each miss in a row)."""
+    twice as long each miss in a row).
+  - Demoralizing Shout not again within its duration (30 s, skill file duration_s) unless a mob fighting within its
+    radius was not among the ones the last one reached (demo_on; live 13:39:42 / 13:39:44 and 13:39:55 / 13:39:57: cast
+    twice 2 s apart, 10 rage each, while Thunder Clap was cooling). The mobs' debuffs cannot be read."""
 import math
 
 from decide.tree import HOLD, Group, Rule
@@ -109,6 +113,8 @@ PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is 
 THREAT_EVERY_S = 1.2
 THUNDER_YD = 8.0            # Thunder Clap radius: 2+ mobs fighting within it
 DEMO_YD = 10.0              # Demoralizing Shout radius (skill file radius_yd first)
+DEMO_DURATION_S = 30.0      # Demoralizing Shout lasts this long (skill file duration_s first): no second one meanwhile
+                            # unless a mob fighting within its radius was not there at the last one (2026-12-05)
 SHEEP_NEAR_YD = 10.0        # a sheep / gouged mob this close: no Thunder Clap / Demoralizing Shout
 SHEEP_REENGAGE_S = 2.0      # a sheep counts as a mob again in its last 2 s (a gouge does not, issue 12)
 LOCK_GONE_S = 3.0           # the lock vanished (not a death): keep it this long (a pillar)
@@ -308,6 +314,8 @@ def learn(c, last):
     do, ok, entry, _tid, t, r = S.learn_common(c, last)
     if do == "cast" and ok and entry.get("name") == BATTLE_SHOUT:
         S.self_buff_cast(c, BATTLE_SHOUT, t)  # judged on the next status reads (shared.self_buff_check)
+    if do == "cast" and ok and entry.get("name") == DEMO_SHOUT:
+        c.memory["demo_shout"] = {"t": t, "ids": c.memory.pop("demo_pending", [])}  # demo_on()
     if do != "cast" or ok:
         return
     for tr in r.get("tried") or []:
@@ -420,6 +428,26 @@ def single_threat(c, x):
     return tuple(out)
 
 
+def demo_ids(c):
+    """Mob ids fighting the party (not asleep) within Demoralizing Shout's radius of the tank."""
+    s = c.spell(DEMO_SHOUT)
+    r = float(S.rank_table(c, s, "radius_yd") or DEMO_YD) if s else DEMO_YD
+    sleep = asleep(c)
+    return {y["id"] for y in c.mobs if victim(y) and y["id"] not in sleep and dist(y.get("pos"), c.my["pos"]) <= r}
+
+
+def demo_on(c):
+    """The last Demoralizing Shout is still on every mob it can reach: less than its duration ago, and every mob
+    fighting within its radius now was there then (live 13:39:42 / 13:39:44: cast twice 2 s apart, 10 rage each, while
+    Thunder Clap was cooling). The debuff on the mobs cannot be read (look shows no mob auras)."""
+    d = c.memory.get("demo_shout")
+    if not d:
+        return False
+    s = c.spell(DEMO_SHOUT)
+    dur = float(S.rank_table(c, s, "duration_s") or DEMO_DURATION_S) if s else DEMO_DURATION_S
+    return c.now - d["t"] < dur and not (demo_ids(c) - set(d["ids"]))
+
+
 def threat(c):
     x, m, me = lock(c), c.memory, c.my["pos"]
     if c.now - m.get("threat_t", -1e9) < THREAT_EVERY_S:
@@ -428,11 +456,14 @@ def threat(c):
     close = [y for y in c.mobs if victim(y) and y["id"] not in sleep and dist(y.get("pos"), me) <= THUNDER_YD]
     sheep_near = any(y["id"] in sleep and dist(y.get("pos"), me) <= SHEEP_NEAR_YD for y in c.mobs)
     aoe = len(close) >= 2 and not sheep_near
-    aoe_names = tuple(n for n, r in ((THUNDER_CLAP, THUNDER_YD), (DEMO_SHOUT, DEMO_YD)) if aoe and aoe_clear(c, n, r))
+    aoe_names = tuple(n for n, r in ((THUNDER_CLAP, THUNDER_YD), (DEMO_SHOUT, DEMO_YD))
+                      if aoe and aoe_clear(c, n, r) and not (n == DEMO_SHOUT and demo_on(c)))
     names = castable(c, aoe_names + single_threat(c, x))
     if not names:
         return None  # nothing the rage pays: wait for rage
     m["threat_t"] = c.now
+    if DEMO_SHOUT in names:
+        m["demo_pending"] = sorted(demo_ids(c))  # the mobs it reaches, kept by learn() if it is the one accepted
     return cast(names, x["id"], f"threat on {x['name']}" + (f", {len(close)} mobs within 8 yd" if aoe_names else ""))
 
 

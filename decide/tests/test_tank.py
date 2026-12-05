@@ -456,6 +456,40 @@ class Rotation(unittest.TestCase):
                  .splitlines()]
         self.assertEqual([x["rotation"] for x in lines if "rotation" in x], ["buff_landed"])
 
+    def demo_fight(self):
+        """Two mobs on the tank within 8 yd, Thunder Clap cooling: the AoE part is Demoralizing Shout alone."""
+        s = Sim(auras=BS_ON)
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")])
+        s.ex.unavailable[TC] = s.now[0] + 1000
+        s.round()
+        d = s.round()
+        self.assertEqual(spells(act(d)), [DEMO, SUNDER])
+        return s
+
+    def threat_after(self, s):
+        """The next threat cast (every 1.2 s: every second round)."""
+        for _ in range(3):
+            d = s.round()
+            if d["by"] == P + "threat":
+                return spells(act(d))
+        self.fail("no threat cast")
+
+    def test_no_second_demoralizing_shout_within_its_30_s(self):
+        """Live 13:39:42 / 13:39:44: cast twice 2 s apart, 10 rage each, while Thunder Clap was cooling."""
+        s = self.demo_fight()
+        self.assertEqual(self.threat_after(s), [SUNDER], "the debuff is on both mobs for 30 s")
+        s.now[0] += 28                                                      # 31 s after the cast
+        self.assertEqual(self.threat_after(s), [DEMO, SUNDER], "it ran out: again")
+
+    def test_a_new_mob_within_its_radius_gets_demoralizing_shout_again(self):
+        s = self.demo_fight()
+        self.assertEqual(self.threat_after(s), [SUNDER])
+        s.mobs.append(mob("N", (-3, -3, 0), "Owenlight"))                     # joined, 4.2 yd away
+        self.assertEqual(self.threat_after(s), [DEMO, SUNDER], "N has no Demoralizing Shout on it")
+        self.assertEqual(sorted(s.guard.memory["demo_shout"]["ids"]), ["A", "C"])
+        s.round()
+        self.assertEqual(sorted(s.guard.memory["demo_shout"]["ids"]), ["A", "C", "N"])
+
 
 class FarLock(unittest.TestCase):
     def test_far_lock_waits_while_it_comes_then_4_s_then_attacks(self):

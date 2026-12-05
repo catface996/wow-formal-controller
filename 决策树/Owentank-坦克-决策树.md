@@ -174,6 +174,7 @@ engage 一旦接手就是最终决定，下面的行为本轮不再问。
 > - "其他情况"一行改为：Revenge（身上有 Defensive State，剩 ≥ 1 秒）→ Battle Shout（身上没有、锁定的怪在打坦克、怒气 ≥ 25）→ Heroic Strike（怒气 ≥ 45）→ Sunder Armor → Bloodrage（怒气 < 15 且血量 ≥ 50%），怒气付不起的不放进去。
 > - 依据：当天 Shield Bash 受理 199 次、Sunder Armor 43、Heroic Strike 0、Revenge 和 Bloodrage 从没用过；13:07–13:08 实测怒气一直在 1–20 之间，Defensive State（格挡、躲闪、招架后 5 秒，Revenge 能用的信号）大部分轮次都在。
 > - Battle Shout 受理后看状态，没上身 30 秒内不再放（和盗贼的 Slice and Dice 同一套）。
+> - Demoralizing Shout 放过后 30 秒（技能文件 duration_s）内不再放，除非 10 码内出现了上次没覆盖到的在打队伍的怪。依据：重启后实战 13:39:42 / 13:39:44、13:39:55 / 13:39:57 在 Thunder Clap 冷却时隔 2 秒连放两次，每次 10 怒气。怪身上的 debuff 读不到，按自己记的时间和怪 id 判断。
 > - 和第一部分草案第 86、88 行基本一致；"Sunder Armor 叠满 5 层前"没做（look 看不到怪身上的层数）。
 
 ### 3. 与其他角色的联动
