@@ -49,12 +49,23 @@ Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd i
 stuck_reset_yd of progress between, each strike plans again), a straggler, a failed call, a step the v1 does not do,
 a stop request (request_stop: applied at the next tick). Every stop outside the air stops the main where it stands.
 
+The estimate (state eta_s = walk_eta_s + fight_eta_s + the other segments' planned seconds):
+  walk_eta_s   the plan's walk seconds x walk_factor (walking alone took 1.08-1.43 x the plan, median 1.21, in the
+               6 walks of 2026-12-06 19:48-20:22 UTC);
+  fight_eta_s  the walks' yards x the fight seconds a yard learnt from the last fight_learn_n finished walk segments
+               on the same map (a fight / retreat pause until the walk goes on, the rest after it included; the
+               same walks spent 0-15 s every 100 yd, Duskwood the most), fight_s_per_100yd while they cover less
+               than fight_learn_min_yd. A walk segment stopped half way teaches nothing.
+
 Everything outside comes through `deps` (live.py in the app, fakes in the tests): view(), call(member, tool, **a),
-plan(req), flight_masters(member), clock(), log(event)."""
+plan(req), flight_masters(member), clock(), log(event); optional load_nodes() / save_nodes(d) and load_fights() /
+save_fights(samples) (what it learnt, kept across moves)."""
 import math
 
 ALIVE = "alive"
 GONE = ("dead", "ghost")
+FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
+FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 
 
 def d3(a, b):
@@ -121,9 +132,15 @@ class Walker:
         self.stop_req = None         # request_stop(): applied at the next tick
         self.last_mp = None          # the main's last known position (a halt without fresh data)
         self.replans = 0
-        self.eta_s = None            # the plan's time with walks x walk_factor (field tests 3 / 4: fights on the way)
+        self.eta_s = None            # walk_eta_s + fight_eta_s + the rest as planned (module docstring)
+        self.walk_eta_s = self.fight_eta_s = None
+        self.fight_rate = None       # [{map, s_per_100yd, samples, yd}] the fight estimate used
+        self.start_map = None        # the main's map at the start: a segment without its own map
+        self.pause_t0 = None         # a fight / retreat pause began then (closed when the walk goes on)
+        self.seg_paused = 0.0        # fight seconds in this segment
         self.seg_t0 = None
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
+        self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
         self._reset_timers()
         self.t0 = None
 
@@ -162,6 +179,47 @@ class Walker:
         """Every flight node some member is known not to have discovered."""
         return sorted(set().union(*self.nodes["undiscovered"].values())) if self.nodes["undiscovered"] else []
 
+    # --- fight time knowledge ------------------------------------------------------------------------------------
+    def _load_fights(self):
+        try:
+            raw = self.deps.load_fights() if hasattr(self.deps, "load_fights") else []
+        except Exception:  # noqa: BLE001
+            raw = []
+        ok = []
+        for s in raw if isinstance(raw, list) else []:
+            if isinstance(s, dict) and all(isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool)
+                                           for k in ("yd", "paused_s")) and s["yd"] > 0 and s["paused_s"] >= 0:
+                ok.append(s)
+        return ok[-FIGHTS_KEPT:]
+
+    def _learn_fights(self, sample):
+        self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]
+        try:
+            if hasattr(self.deps, "save_fights"):
+                self.deps.save_fights(list(self.fights))
+        except Exception:  # noqa: BLE001  knowledge is a help, never a reason to stop
+            pass
+
+    def _fight_rate(self, map_id):
+        """-> {map, s_per_100yd, samples, yd}: the fight seconds every 100 yd over the last fight_learn_n walk
+        segments on this map, the default while they cover less than fight_learn_min_yd."""
+        c = self.cfg
+        mine = [s for s in self.fights if s.get("map") == map_id][-int(c["fight_learn_n"]):]
+        yd = sum(float(s["yd"]) for s in mine)
+        if mine and yd >= c["fight_learn_min_yd"]:
+            return {"map": map_id, "s_per_100yd": round(100.0 * sum(float(s["paused_s"]) for s in mine) / yd, 1),
+                    "samples": len(mine), "yd": round(yd)}
+        return {"map": map_id, "s_per_100yd": float(c["fight_s_per_100yd"]), "samples": 0, "yd": round(yd)}
+
+    def _pause_open(self, now):
+        if self.pause_t0 is None:
+            self.pause_t0 = now
+
+    def _pause_close(self, now):
+        if self.pause_t0 is not None:
+            self.seg_paused += max(0.0, now - self.pause_t0)
+            self.pause_t0 = None
+
     # --- outside -------------------------------------------------------------------------------------------------
     def log(self, event, **kw):
         e = {"event": event, "t": round(self.deps.clock(), 2), **kw}
@@ -186,6 +244,7 @@ class Walker:
                     "ride_stage": (self.r or {}).get("stage") if seg and seg.get("kind") in ("boat", "link") else None,
                     "strikes": w.get("strikes"), "stopping": bool(self.stop_req), "since": self.t0,
                     "plan_s": (self.plan or {}).get("total_s"), "eta_s": self.eta_s,
+                    "walk_eta_s": self.walk_eta_s, "fight_eta_s": self.fight_eta_s, "fight_rate": self.fight_rate,
                     "elapsed_s": round(self.deps.clock() - self.t0, 1) if self.t0 and self.phase == "moving" else None,
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
@@ -235,13 +294,17 @@ class Walker:
             return plan
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or [])}, plan, main
+        self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
         self._reset_timers()
         self.replans, self.t0 = 0, t0
+        self.pause_t0, self.seg_paused = None, 0.0
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
+        self._eta()
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
-                 total_s=plan.get("total_s"), eta_s=self._eta(), warnings=plan.get("warnings"))
+                 total_s=plan.get("total_s"), eta_s=self.eta_s, walk_eta_s=self.walk_eta_s,
+                 fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"))
         self._begin_segment()
         return {"ok": True, "plan": plan}
 
@@ -323,6 +386,8 @@ class Walker:
                 main_hit = (mem.get(self.main) or {}).get("combat") or (mem.get(self.main) or {}).get("attacked")
                 if key == "fight" and v.get("travel") not in ("released", "fight") and not main_hit:
                     self._halt_main(mp)
+            if key in FIGHT_KEYS:
+                self._pause_open(now)
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
@@ -381,6 +446,7 @@ class Walker:
 
     def _resumed(self, now, replan):
         """Back from a wait / pause: the paused time does not count for the straggler and gathering timers."""
+        self._pause_close(now)
         if self.wait:
             self.log("resume", key=self.wait[0])
         self.wait, self.far_since, self.hit_since = None, None, None
@@ -444,6 +510,7 @@ class Walker:
 
     def _begin_segment(self):
         self.seg_t0 = self.deps.clock()
+        self.pause_t0, self.seg_paused = None, 0.0
         if self.seg_i >= len(self.segments):
             return self._end("arrived", "到达目的地")
         seg = self.segments[self.seg_i]
@@ -462,7 +529,8 @@ class Walker:
             target = pt(chk.get("actual_end")) if chk.get("state") == "verified" else None
             target = target or pt((seg.get("to") or {}).get("pos"))
             self.w = {"target": target, "tol": self._tol(seg), "path": None, "i": 0, "final": False, "partial": None,
-                      "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "strike_at": None, "hist": []}
+                      "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "strike_at": None, "hist": [],
+                      "map": None, "zone": None}   # where the main walks it (the fight time sample)
         elif seg.get("kind") == "fly":
             self.f = {"stage": "find", "fm": None, "t0": None, "sent": {}, "flew_t": None, "air": set()}
         self.log("segment", **seg_brief(seg, self.seg_i))
@@ -478,18 +546,40 @@ class Walker:
         return 5.0
 
     def _eta(self):
-        """The plan's seconds with every walk x walk_factor: field tests 3 / 4 took +44 % / +80 % on open-world walks
-        (fights on the way, corners in cities); flights / rides as planned."""
+        """eta_s = walk_eta_s (the walks' planned seconds x walk_factor) + fight_eta_s (their yards x the fight
+        seconds a yard learnt on their map) + the flights / rides as planned (module docstring)."""
         f = self.cfg["walk_factor"]
-        self.eta_s = round(sum(float(x.get("seconds") or 0) * (f if x.get("kind") == "walk" else 1.0)
-                               for x in self.segments))
+        walk = fight = other = 0.0
+        rates = {}
+        for x in self.segments:
+            s = float(x.get("seconds") or 0)
+            if x.get("kind") != "walk":
+                other += s
+                continue
+            walk += s * f
+            m = (x.get("to") or {}).get("map")
+            m = self.start_map if m is None else m
+            if m not in rates:
+                rates[m] = self._fight_rate(m)
+            fight += float(x.get("yd") or 0) * rates[m]["s_per_100yd"] / 100.0
+        self.walk_eta_s, self.fight_eta_s = round(walk), round(fight)
+        self.fight_rate = list(rates.values()) or None
+        self.eta_s = self.walk_eta_s + self.fight_eta_s + round(other)
         return self.eta_s
 
     def _next(self):
         seg = self.segments[self.seg_i]
         now = self.deps.clock()
+        self._pause_close(now)
+        after = round(now - self.seg_t0, 1) if self.seg_t0 is not None else None
         self.log("segment_done", n=self.seg_i + 1, kind=seg.get("kind"), planned_s=seg.get("seconds"),
-                 after_s=round(now - self.seg_t0, 1) if self.seg_t0 is not None else None)
+                 after_s=after, paused_s=round(self.seg_paused, 1))
+        if seg.get("kind") == "walk" and self.w and isinstance(seg.get("yd"), (int, float)) and seg["yd"] > 0:
+            m = self.w.get("map")
+            m = (seg.get("to") or {}).get("map") if m is None else m
+            self._learn_fights({"t": round(now), "map": self.start_map if m is None else m,
+                                "zone": self.w.get("zone"), "yd": seg["yd"], "planned_s": seg.get("seconds"),
+                                "after_s": after, "paused_s": round(self.seg_paused, 1)})
         self.seg_i += 1
         self._begin_segment()
 
@@ -525,7 +615,10 @@ class Walker:
         if w["target"] is None:
             return self._stop(f"第 {seg.get('n')} 段步行没有终点坐标")
         nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
-        here_map = (mem.get(self.main) or {}).get("map")
+        mm = mem.get(self.main) or {}
+        here_map = mm.get("map")
+        if w["map"] is None:
+            w["map"], w["zone"] = here_map, mm.get("zone")
         if nxt and nxt.get("kind") == "link" and here_map is not None and here_map != (seg.get("to") or {}).get("map"):
             return self._next()                     # it walked into the entrance: the ride takes over
         if self._arrived(mp, w):

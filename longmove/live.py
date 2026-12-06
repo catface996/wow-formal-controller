@@ -12,6 +12,8 @@ servers, the route planner, the log file.
                     becomes route's "known": every flight node of the faction except those.
   clock()           time.time.
   load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
+  load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
+                    data/longmove/fights.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
   log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
 import http.client
@@ -44,7 +46,7 @@ def utc(ts=None):
 def member_view(m):
     m = m if isinstance(m, dict) else {}
     hp, pw = m.get("hp") or {}, m.get("power") or {}
-    return {"id": m.get("id"), "pos": m.get("pos"), "map": m.get("map"), "life": m.get("life"),
+    return {"id": m.get("id"), "pos": m.get("pos"), "map": m.get("map"), "zone": m.get("zone"), "life": m.get("life"),
             "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
             "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
@@ -114,25 +116,40 @@ class Live:
         self.route = None
         self.route_lock = threading.Lock()
         self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
+        self.fights_path = ROOT / "data" / "longmove" / "fights.json"
 
     def clock(self):
         return time.time()
 
-    def load_nodes(self):
+    @staticmethod
+    def _read_json(path, kind):
         try:
-            d = json.loads(self.nodes_path.read_text(encoding="utf-8"))
-            return d if isinstance(d, dict) else {}
+            d = json.loads(path.read_text(encoding="utf-8"))
+            return d if isinstance(d, kind) else kind()
         except (OSError, ValueError):
-            return {}
+            return kind()
 
-    def save_nodes(self, d):
+    @staticmethod
+    def _write_json(path, d):
         try:
-            self.nodes_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.nodes_path.with_suffix(".tmp")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.nodes_path)
+            tmp.replace(path)
         except OSError:
             pass
+
+    def load_nodes(self):
+        return self._read_json(self.nodes_path, dict)
+
+    def save_nodes(self, d):
+        self._write_json(self.nodes_path, d)
+
+    def load_fights(self):
+        return self._read_json(self.fights_path, list)
+
+    def save_fights(self, samples):
+        self._write_json(self.fights_path, samples)
 
     # --- reading -------------------------------------------------------------------------------------------------
     def _get(self, path, **q):

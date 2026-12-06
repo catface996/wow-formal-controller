@@ -149,7 +149,7 @@ class Live(unittest.TestCase):
         missing = [n for n in used if not callable(getattr(live, n, None))]
         self.assertEqual(missing, [])
         self.assertLess(abs(live.clock() - _time.time()), 1.0)
-        for n in ("load_nodes", "save_nodes"):
+        for n in ("load_nodes", "save_nodes", "load_fights", "save_fights"):
             self.assertTrue(callable(getattr(live, n, None)), n)
 
     def test_member_view_has_every_member_field_the_walker_reads(self):

@@ -105,7 +105,8 @@ flowchart TD
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |
 | `takeoff_max_s` / `flight_max_s` | 15 / 600 | 起飞超时（至少采集读两次 status 的时间）；落地超时（至少计划秒数的 1.5 倍加 60） |
-| `walk_factor` | 1.4 | 状态里的 `eta_s`：计划时间里的步行段乘这个系数（实地测试 3、4 的野外步行比计划多了 80%、44%，主要是路上的战斗；城里拐角多也慢约 25%）。`plan_s` 是 route 的原始估计，`elapsed_s` 是已经走了多久；每段结束的 `segment_done` 事件带 `planned_s` 和 `after_s`，用来以后调系数 |
+| `walk_factor` | 1.2 | 状态里的 `walk_eta_s`：计划时间里的步行段乘这个系数（2026-12-06 的 6 段步行，去掉战斗后是计划的 1.08–1.43 倍，中位 1.21）。`eta_s` = `walk_eta_s` + `fight_eta_s` + 飞行 / 乘车的计划时间；`plan_s` 是 route 的原始估计，`elapsed_s` 是已经走了多久 |
+| `fight_s_per_100yd` / `fight_learn_n` / `fight_learn_min_yd` | 8 / 5 / 300 | 状态里的 `fight_eta_s`：步行段的码数 × 每码的战斗秒数。每码战斗秒数从同一张地图最近 `fight_learn_n` 段走完的步行里学（从战斗 / 撤退暂停到继续走，含战后休息；记在 `data/longmove/fights.json`），这几段加起来不到 `fight_learn_min_yd` 码时用 `fight_s_per_100yd`。同一天杜斯伍德的步行每 100 码 0–15 秒，平均 9.4。状态里的 `fight_rate` 说明用了哪张地图的几段。中途停下的那段不学。每段结束的 `segment_done` 事件带 `planned_s`、`after_s` 和 `paused_s` |
 | `max_replans` | 3 | 有人缺这一跳的航点时，避开它重新规划的次数上限（0 = 直接停下） |
 | `load_max_s` | 45 | 坐车 / 坐船时读不到人（读图）最多等多久 |
 | `tram_map` / `tram_exits` / `tram_platforms` | 369 / 两个出口 / 两个站台 | 地铁地图、出口（AreaTrigger 2166 铁炉堡一侧、2171 暴风城一侧）、车停靠的站台点 |

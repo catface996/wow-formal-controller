@@ -41,6 +41,7 @@ class World:
     def __init__(self, segments, start=(0.0, 0.0, 0.0)):
         self.now = 1000.0
         self.m = {n: {"id": IDS[n], "pos": [start[0] - 2.0 * i, start[1], start[2]], "map": 0, "life": "alive",
+                      "zone": "Elwynn Forest",
                       "combat": False, "attacked": False, "flying": False, "transport": False, "swimming": False,
                       "hp_pct": 100, "mana_pct": 100, "goal": None, "follow": None, "stuck": False, "land": None,
                       "aboard": None, "transports": []}
@@ -63,6 +64,8 @@ class World:
         self.no_takeoff = set()
         self.plan_reqs = []
         self.saved_nodes = None
+        self.fights_in = []        # what load_fights answers (earlier walks)
+        self.saved_fights = None
         self.plans = None          # optional: req -> plan (else the fixed segments)
 
     # deps
@@ -90,6 +93,12 @@ class World:
 
     def save_nodes(self, d):
         self.saved_nodes = d
+
+    def load_fights(self):
+        return list(self.fights_in)
+
+    def save_fights(self, samples):
+        self.saved_fights = samples
 
     def flight_masters(self, member):
         return list(self.fms)
@@ -251,17 +260,78 @@ class Walking(unittest.TestCase):
                 moves[(t, mem)] = moves.get((t, mem), 0) + 1
         self.assertEqual(max(moves.values()), 1, "one movement order per member a tick")
 
-    def test_eta_and_per_segment_times_for_tuning_the_estimates(self):
-        """Field tests 3 / 4: open-world walks took +44 % / +80 % of the plan (fights on the way)."""
+    def test_eta_is_the_walk_plus_a_fight_allowance(self):
+        """2026-12-06, 6 walks: walking alone took 1.08-1.43 x the plan (median 1.21), the fights on the way 0-15 s
+        every 100 yd; one factor of 1.4 for both was short in Duskwood (484 s for an eta of 357) and long elsewhere."""
         wd, w = started(LONG, 0)
-        self.assertEqual(w.state()["eta_s"], round(LONG[0]["seconds"] * config.DEFAULTS["walk_factor"]))
-        self.assertEqual(w.state()["plan_s"], 60)
+        st = w.state()
+        walk = round(LONG[0]["seconds"] * config.DEFAULTS["walk_factor"])
+        fight = round(LONG[0]["yd"] * config.DEFAULTS["fight_s_per_100yd"] / 100)
+        self.assertEqual((st["walk_eta_s"], st["fight_eta_s"], st["eta_s"]), (walk, fight, walk + fight))
+        self.assertEqual(st["fight_rate"], [{"map": 0, "s_per_100yd": 8.0, "samples": 0, "yd": 0}])
+        self.assertEqual(st["plan_s"], 60)
+        start = [e for e in wd.events if e["event"] == "start"][0]
+        self.assertEqual((start["eta_s"], start["walk_eta_s"], start["fight_eta_s"]), (walk + fight, walk, fight))
         wd.run(w, 120)
         done = [e for e in wd.events if e["event"] == "segment_done"]
-        self.assertEqual((done[0]["kind"], done[0]["planned_s"]), ("walk", LONG[0]["seconds"]))
+        self.assertEqual((done[0]["kind"], done[0]["planned_s"], done[0]["paused_s"]), ("walk", LONG[0]["seconds"], 0))
         self.assertGreater(done[0]["after_s"], 0)
         end = [e for e in wd.events if e["event"] == "end"][0]
         self.assertEqual((end["plan_s"], end["eta_s"]), (60, w.eta_s))
+
+    def test_the_fight_time_of_a_walk_is_learnt_for_the_next_estimate(self):
+        """The pause from the fight until the walk goes on (rest included) is the walk's fight time; the next move's
+        fight_eta_s uses it (kept across moves through save_fights / load_fights)."""
+        wd, w = started(LONG, 10)
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 20)                          # the pause opens at the first of these ticks
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        paused = 19 + config.DEFAULTS["calm_s"]   # opened at the 1st step's tick, closed calm_s after the 20th
+        done = [e for e in wd.events if e["event"] == "segment_done"][0]
+        self.assertEqual(done["paused_s"], paused)
+        self.assertEqual(len(wd.saved_fights), 1)
+        s = wd.saved_fights[0]
+        self.assertEqual((s["map"], s["zone"], s["yd"], s["planned_s"], s["paused_s"]),
+                         (0, "Elwynn Forest", LONG[0]["yd"], LONG[0]["seconds"], paused))
+        self.assertEqual(s["after_s"], done["after_s"])
+        wd2 = World(LONG)
+        wd2.fights_in = wd.saved_fights
+        w2 = walker(wd2)
+        self.assertTrue(w2.start("0:1,2,3")["ok"])
+        rate = round(100.0 * paused / LONG[0]["yd"], 1)
+        self.assertEqual(w2.state()["fight_rate"], [{"map": 0, "s_per_100yd": rate, "samples": 1, "yd": LONG[0]["yd"]}])
+        self.assertEqual(w2.state()["fight_eta_s"], round(LONG[0]["yd"] * rate / 100))
+
+    def test_the_fight_rate_reads_the_last_walks_on_the_same_map_only(self):
+        wd = World(LONG)
+        wd.fights_in = ([{"map": 0, "yd": 1000, "paused_s": 900.0}]          # older than the last fight_learn_n
+                        + [{"map": 0, "yd": 500, "paused_s": 50.0}] * 5
+                        + [{"map": 1, "yd": 1000, "paused_s": 500.0}]        # Kalimdor: not this map
+                        + [{"map": 0, "yd": 0, "paused_s": 5.0}, "junk", {"map": 0, "yd": 100}])   # unusable
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        self.assertEqual(w.state()["fight_rate"], [{"map": 0, "s_per_100yd": 10.0, "samples": 5, "yd": 2500}])
+        wd2 = World(LONG)
+        wd2.fights_in = [{"map": 0, "yd": 200, "paused_s": 100.0}]          # under fight_learn_min_yd: the default
+        w2 = walker(wd2)
+        self.assertTrue(w2.start("0:1,2,3")["ok"])
+        self.assertEqual(w2.state()["fight_rate"], [{"map": 0, "s_per_100yd": 8.0, "samples": 0, "yd": 200}])
+        wd3 = World([dict(LONG[0], to=dict(LONG[0]["to"], map=1))])           # the plan's own map wins
+        wd3.fights_in = wd.fights_in
+        w3 = walker(wd3)
+        self.assertTrue(w3.start("0:1,2,3")["ok"])
+        self.assertEqual(w3.state()["fight_rate"], [{"map": 1, "s_per_100yd": 50.0, "samples": 1, "yd": 1000}])
+
+    def test_a_walk_stopped_half_way_teaches_nothing(self):
+        wd, w = started(LONG, 10)
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 5)
+        w.request_stop()
+        w.tick()
+        self.assertEqual(w.phase, "stopped")
+        self.assertIsNone(wd.saved_fights)
 
     def test_the_healer_and_the_mage_get_no_follow_orders(self):
         """Their guards follow the main themselves; a follow from here cuts their out-of-combat cast bars (review

@@ -36,7 +36,10 @@ DEFAULTS_RANGED = {
     "gather_max_s": (30.0, 5.0, 300.0),
     "takeoff_max_s": (15.0, 5.0, 120.0),   # every member seen flying this soon after the fly (at least 2 status reads)
     "flight_max_s": (600.0, 60.0, 3600.0),  # landed by then (or 1.5 x the plan's seconds + 60), else stop
-    "walk_factor": (1.4, 1.0, 3.0),     # eta_s: the plan's walks x this (field tests 3 / 4: +80 % / +44 %, fights)
+    "walk_factor": (1.2, 1.0, 3.0),     # walk_eta_s: the plan's walks x this (walking alone: 1.08-1.43 x, median 1.21)
+    "fight_s_per_100yd": (8.0, 0.0, 120.0),  # fight_eta_s before any is learnt (2026-12-06: 0-15, 9.4 overall)
+    "fight_learn_n": (5, 1, 50),        # fight_eta_s from the last this many finished walk segments on the map ...
+    "fight_learn_min_yd": (300.0, 0.0, 20000.0),  # ... once they cover this many yards
     "max_replans": (3, 0, 10),          # a hop someone lacks: plan again (avoiding it) at most this often a move
     # rides (the Deeprun Tram, boats)
     "load_max_s": (45.0, 5.0, 300.0),   # during a ride a member may be unread this long (a loading screen)
