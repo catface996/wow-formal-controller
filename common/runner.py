@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from collector import snapshot
+from collector import logfile, snapshot
 from collector.runner import ParentWatch, stopping, utc, where
 from . import config
 from .pipeline import Pipeline
@@ -71,10 +71,8 @@ class Common:
             self.pipe.cfg = new
 
     def log(self, rec):
-        try:
-            self.log_dir.mkdir(parents=True, exist_ok=True)
-            with self.log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps({"t": utc(), **rec}, ensure_ascii=False, default=str) + "\n")
+        try:   # archived at a day change or past 20 MB, archives kept 30 days (collector/logfile.py)
+            logfile.append(self.log_path, json.dumps({"t": utc(), **rec}, ensure_ascii=False, default=str))
         except OSError:
             pass
 
