@@ -290,6 +290,10 @@ check('sight follow node translated', f.text.includes('跟过去看到人'), f);
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });
 check('mana potion: item and fallback, tried items', f.text.includes('使用 Mana Potion（备选 Lesser Mana Potion）') && f.text.includes('Lesser Mana Potion✓') && f.text.includes('法力药水') && !/undefined/.test(f.text), f);
+// the trail drops an out-and-back (common/trail.py, user 2026-12-06 "往返跑的不能计入")
+f = g({ trail_cut: 'Owenheal', map: 0, dropped: 2, back_to: [0.4, 1.6, 2], at: [5, 0, 0], left: 7 }, 'common', null);
+check('trail cut', f.label === '来路' && f.type === 'sys' && f.who === 'Owenheal' && f.text === 'Owenheal 走了回头路：来路去掉 2 个点，回到 (0, 2, 2)，还剩 7 个点', f);
+
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);
 check('travel hold', f.key === 'travel' && f.label === '赶路' && f.type === 'event' && f.text === '赶路中被怪打，全队不还手：主力 Owentank 每秒 6.8 码，1 只怪（Young Wetlands Crocolisk）' && f.who === 'Owentank', f);

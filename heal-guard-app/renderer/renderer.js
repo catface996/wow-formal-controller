@@ -145,6 +145,7 @@ function formatCommon(r, t) {
   if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
   if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
 }

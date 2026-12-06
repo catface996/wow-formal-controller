@@ -13,6 +13,13 @@ together) from the most recent point, or more than CLIMB_YD (5 yd) above or belo
 ~6 yd over the next: the walk up a ramp gets a point on each floor). Measured 2026-12-06 on the old 2 yd setting:
 100 points covered ~630 yd, gaps 5.6 yd median (a run read once a second); at 10 yd the same walk kept ~45 points.
 
+Only the way forward is kept (user 2026-12-06: "往返跑的不能计入，比如a到b，再到a，有折返的不要记录，当如如果平面有折返，
+但是高度有变化，说明在爬升，是可以的。本质上，就是要记录前进的过程，排除掉折返的线路"): a new coordinate within RETURN_YD on
+the flat (and CLIMB_YD in height) of an older point of the queue means the walk came back there; the points after that
+one are dropped (the out-and-back) and the new coordinate is not added, so the queue goes on from the point it came
+back to. The oldest such point counts (the whole loop goes). Back on the flat but higher or lower (a ramp that turns,
+a spiral stair) is no return: it is recorded. last_cut says what was dropped (module 2 logs it).
+
     from common import trail
     q = trail.of(info)                  # info = the parsed data/guards/<name>.json: its queue on the map it is on
     q.nth(1)                            # the most recent coordinate
@@ -23,6 +30,7 @@ from collections import deque
 
 SAME_YD = 10.0      # a coordinate within this many yards (3D) of the most recent one is a repeat (0: identical only)
 CLIMB_YD = 5.0      # ... unless it is more than this above or below it (a new floor)
+RETURN_YD = 5.0     # back within this on the flat (and CLIMB_YD in height) of an older point: an out-and-back (0: off)
 MAX_POINTS = 100    # per map
 JUMP_YD = 60.0      # two neighbouring points farther apart than this are not one path (teleport, hearthstone)
 
@@ -49,9 +57,12 @@ def _dz(a, b):
 
 
 class Trail:
-    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, points=(), climb_yd=CLIMB_YD):
+    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, points=(), climb_yd=CLIMB_YD,
+                 return_yd=RETURN_YD):
         self.same_yd, self.jump_yd, self.climb_yd = float(same_yd), float(jump_yd), float(climb_yd)
+        self.return_yd = float(return_yd)
         self.points = deque((dict(p) for p in points), maxlen=int(max_points))
+        self.last_cut = None   # the last out-and-back dropped: {"dropped", "back_to", "t"}
 
     def __len__(self):
         return len(self.points)
@@ -66,10 +77,34 @@ class Trail:
         return not _other_map(map_, last.get("map")) and dist(last["pos"], p) <= self.same_yd \
             and _dz(last["pos"], p) <= self.climb_yd
 
+    def returns_to(self, pos, map_=None):
+        """The index of the oldest point (not the most recent) that pos comes back to: within return_yd on the flat and
+        climb_yd in height, on the same map; None when it comes back to none (or return_yd is 0)."""
+        if self.return_yd <= 0 or len(self.points) < 2:
+            return None
+        for i, q in enumerate(self.points):
+            if i == len(self.points) - 1:
+                break
+            if not _other_map(map_, q.get("map")) and math.hypot(q["pos"][0] - pos[0], q["pos"][1] - pos[1]) \
+                    <= self.return_yd and _dz(q["pos"], pos) <= self.climb_yd:
+                return i
+        return None
+
     def add(self, pos, t=None, map_=None):
-        """Record a coordinate unless it repeats the most recent one. -> True when it was recorded."""
+        """Record a coordinate unless it repeats the most recent one, or it comes back to an older point (then the
+        points after that one are dropped, last_cut). -> True when it was recorded."""
         p = xyz(pos)
-        if p is None or self.is_repeat(p, map_):
+        if p is None:
+            return False
+        # the return first: back near A, a reading can still be within same_yd of B (A-B ~10 yd apart)
+        back = self.returns_to(p, map_)
+        if back is not None:
+            dropped = len(self.points) - 1 - back
+            for _ in range(dropped):
+                self.points.pop()
+            self.last_cut = {"dropped": dropped, "back_to": list(self.points[-1]["pos"]), "t": t}
+            return False
+        if self.is_repeat(p, map_):
             return False
         self.points.append({"t": t, "pos": p, "map": map_})
         return True
@@ -122,16 +157,19 @@ class MapTrails:
     dungeon's door where it ended; inside, the dungeon's own queue. A coordinate whose map is not known goes to the
     map of the last one."""
 
-    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, climb_yd=CLIMB_YD):
+    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, climb_yd=CLIMB_YD, return_yd=RETURN_YD):
         self.same_yd, self.max_points, self.jump_yd, self.climb_yd = same_yd, max_points, jump_yd, climb_yd
+        self.return_yd = return_yd
         self.queues = {}     # map id -> Trail
         self.map = None      # the map of the most recent coordinate given
 
-    def settings(self, same_yd, max_points, jump_yd, climb_yd):
+    def settings(self, same_yd, max_points, jump_yd, climb_yd, return_yd=RETURN_YD):
         """A config change applies to every queue."""
         self.same_yd, self.max_points, self.jump_yd, self.climb_yd = same_yd, max_points, jump_yd, climb_yd
+        self.return_yd = return_yd
         for q in self.queues.values():
-            q.same_yd, q.jump_yd, q.climb_yd = float(same_yd), float(jump_yd), float(climb_yd)
+            q.same_yd, q.jump_yd, q.climb_yd, q.return_yd = float(same_yd), float(jump_yd), float(climb_yd), \
+                float(return_yd)
             q.resize(max_points)
 
     def queue(self, map_=None):
@@ -139,13 +177,20 @@ class MapTrails:
         key = self.map if map_ is None else map_
         q = self.queues.get(key)
         if q is None:
-            q = self.queues[key] = Trail(self.same_yd, self.max_points, self.jump_yd, climb_yd=self.climb_yd)
+            q = self.queues[key] = Trail(self.same_yd, self.max_points, self.jump_yd, climb_yd=self.climb_yd,
+                                         return_yd=self.return_yd)
         return q
 
     def add(self, pos, t=None, map_=None):
         if map_ is not None:
             self.map = map_
         return self.queue(self.map).add(pos, t, self.map)
+
+    def take_cut(self):
+        """The out-and-back the last add dropped on the current map ({"dropped", "back_to", "t", "map"}), once."""
+        q = self.queue()
+        cut, q.last_cut = q.last_cut, None
+        return {**cut, "map": self.map} if cut else None
 
     def __len__(self):
         return len(self.queue())
@@ -161,4 +206,4 @@ def of(info):
     s = (info or {}).get("trail_settings") or {}
     pts = ((info or {}).get("trail") or {}).get("points") or []
     return Trail(s.get("same_yd", SAME_YD), s.get("max_points", MAX_POINTS), s.get("jump_yd", JUMP_YD), pts,
-                 climb_yd=s.get("climb_yd", CLIMB_YD))
+                 climb_yd=s.get("climb_yd", CLIMB_YD), return_yd=s.get("return_yd", RETURN_YD))

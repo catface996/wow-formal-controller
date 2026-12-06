@@ -11,6 +11,7 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     "hp_rate_window_s": (4.0, 1.0, 60.0, False),          # hp loss per second is measured over this many seconds
     "trail_same_yd": (trail.SAME_YD, 0.0, 50.0, False),   # within this (3D) of the most recent coordinate: a repeat
     "trail_climb_yd": (trail.CLIMB_YD, 0.5, 50.0, False),  # ... unless it is more than this above / below it
+    "trail_return_yd": (trail.RETURN_YD, 0.0, 50.0, False),  # back this near an older point (flat): an out-and-back, 0 off
     "trail_max_points": (trail.MAX_POINTS, 2, 10000, True),
     "trail_jump_yd": (trail.JUMP_YD, 5.0, 5000.0, False),  # neighbouring points farther apart: a break in the path
     # travelling, hold fire (travel.py, user 2026-12-06): an attacked member below this hp % -> the party fights

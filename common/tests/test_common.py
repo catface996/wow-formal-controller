@@ -108,7 +108,7 @@ class Queue(unittest.TestCase):
         return q
 
     def test_records_and_skips_repeats(self):
-        q = trail.Trail(same_yd=2)
+        q = trail.Trail(same_yd=2, return_yd=0)    # the repeat rule alone (the out-and-back rule: below)
         self.assertTrue(q.add([0, 0, 0], 1, 0))
         self.assertFalse(q.add([0, 0, 0], 2, 0))      # the same coordinate
         self.assertFalse(q.add([1.5, 0, 0], 3, 0))    # within 2 yd of the most recent one
@@ -207,6 +207,66 @@ class Queue(unittest.TestCase):
         self.assertEqual(len(trail.of({})), 0)
 
 
+class OutAndBack(unittest.TestCase):
+    """User 2026-12-06: "往返跑的不能计入，比如a到b，再到a，有折返的不要记录，当如如果平面有折返，但是高度有变化，说明在爬升，
+    是可以的。本质上，就是要记录前进的过程，排除掉折返的线路"."""
+
+    def xs(self, q):
+        return [p["pos"][0] for p in q.points]
+
+    def test_a_to_b_and_back_to_a_keeps_a(self):
+        q = trail.Trail()
+        for i, x in enumerate((0, 11, 22)):
+            q.add([x, 0, 0], i, 0)
+        self.assertFalse(q.add([11.5, 0, 0], 3, 0), "back past B: C was a dead end")
+        self.assertEqual((self.xs(q), q.last_cut["dropped"], q.last_cut["back_to"]), ([0, 11], 1, [11, 0, 0]))
+        self.assertFalse(q.add([1, 0, 0], 4, 0), "back at A (still within 10 yd of B: the return counts first)")
+        self.assertEqual(self.xs(q), [0])
+        self.assertFalse(q.add([-6, 0, 0], 5, 0), "within 10 yd of A")
+        self.assertTrue(q.add([-11, 0, 0], 6, 0), "on the other way: forward again")
+        self.assertEqual(self.xs(q), [0, -11])
+        self.assertEqual(q.back([-11, 0, 0], 5)["pos"], [0, 0, 0], "the way back skips the out-and-back to C")
+
+    def test_the_whole_loop_goes_back_to_its_oldest_point(self):
+        q = trail.Trail()
+        for i, p in enumerate(([0, 0, 0], [11, 0, 0], [11, 11, 0], [0, 11, 0])):
+            q.add(p, i, 0)
+        self.assertFalse(q.add([1, -1, 0], 4, 0))
+        self.assertEqual(([p["pos"] for p in q.points], q.last_cut["dropped"]), ([[0, 0, 0]], 3))
+
+    def test_back_on_the_flat_but_higher_is_a_climb_not_a_return(self):
+        """A spiral stair / a ramp that turns: over the same spot, one floor up."""
+        q = trail.Trail()
+        for i, p in enumerate(([0, 0, 0], [11, 0, 3], [11, 11, 6], [0, 11, 9], [0, 0, 12])):
+            self.assertTrue(q.add(p, i, 0), p)
+        self.assertEqual(len(q), 5)
+        self.assertIsNone(q.last_cut)
+
+    def test_return_yd_0_keeps_every_point(self):
+        q = trail.Trail(return_yd=0)
+        for i, x in enumerate((0, 11, 22, 5)):
+            self.assertTrue(q.add([x, 0, 0], i, 0))
+        self.assertEqual(self.xs(q), [0, 11, 22, 5])
+
+    def test_the_pipeline_logs_each_cut(self):
+        p = pipeline.Pipeline(cfg())
+        out = None
+        for i, x in enumerate((0, 11, 22, 5)):
+            res = p.process(record(i + 1, 1000.0 + i, Owenheal=member("Owenheal", pos=(x, 0, 0))), 0)
+            out = res
+        self.assertEqual([x["pos"][0] for x in out["outputs"]["Owenheal"]["trail"]["points"]], [0])
+        self.assertEqual(out["trail_cuts"], [{"trail_cut": "Owenheal", "map": 0, "dropped": 2, "back_to": [0, 0, 0],
+                                              "at": [5, 0, 0], "left": 1}])
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "config.json").write_text(json.dumps({}), encoding="utf-8")
+        c = runner.Common(tmp / "config.json", tmp / "snapshot.json", tmp / "guards", tmp / "logs",
+                          clock=lambda: 0.0, sleep=lambda s: None, out=lambda s: None)
+        for i, x in enumerate((0, 11, 22, 5)):
+            c.step(record(i + 1, 1000.0 + i, Owenheal=member("Owenheal", pos=(x, 0, 0))))
+        lines = [json.loads(x) for x in (tmp / "logs" / "common.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x["dropped"] for x in lines if "trail_cut" in x], [2])
+
+
 class PerMap(unittest.TestCase):
     """One queue per map (user 2026-12-06: "每个地图一个点位队列也是可以的，这样可以保证跨地图的时候，点位也是连续的")."""
 
@@ -265,7 +325,7 @@ class Config(unittest.TestCase):
     def test_parse(self):
         c = config.parse({})
         self.assertEqual(c, {"lead_order": ORDER, "main_hold_s": 6.0, "hp_rate_window_s": 4.0, "trail_same_yd": 10.0,
-                             "trail_climb_yd": 5.0, "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
+                             "trail_climb_yd": 5.0, "trail_return_yd": 5.0, "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
                              "travel_max_attackers": 3, "travel_hold_in_instances": 0})
         c2 = config.parse({"lead_order": ["Owenlight"], "trail_max_points": 1.6, "trail_same_yd": "x"}, c)
         self.assertEqual((c2["lead_order"], c2["trail_max_points"], c2["trail_same_yd"]), (["Owenlight"], 2, 10.0))

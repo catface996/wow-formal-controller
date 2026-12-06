@@ -48,9 +48,10 @@ class Pipeline:
         q = self.trails.get(name)
         if q is None:
             q = self.trails[name] = trail.MapTrails(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"],
-                                                    c["trail_climb_yd"])
+                                                    c["trail_climb_yd"], c["trail_return_yd"])
         else:  # a config change applies to the existing queues
-            q.settings(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"], c["trail_climb_yd"])
+            q.settings(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"], c["trail_climb_yd"],
+                       c["trail_return_yd"])
         return q
 
     def process(self, rec, now):
@@ -72,7 +73,8 @@ class Pipeline:
             why = next((f"{s['name']} {s['state']}" for s in states if s["name"] == self.main), None)
             change = {"main": main, "was": self.main, "why": why, "lead": states}
             self.main, self.main_since = main, ts
-        # 3. trails
+        # 3. trails (an out-and-back is dropped: only the way forward; trail.py, user 2026-12-06)
+        cuts = []
         for name, i in ind["members"].items():
             q = self.queue(name)
             # only where it walked alive: not a corpse, not a ghost's run; and not while the server carries it (a
@@ -80,6 +82,12 @@ class Pipeline:
             # "真实的点位是走过的")
             if i["state"] == "alive" and not i.get("flying") and not i.get("transport"):
                 q.add(i["pos"], ts, i["map"])
+                cut = q.take_cut()
+                if cut:
+                    cuts.append({"trail_cut": name, "map": cut["map"], "dropped": cut["dropped"],
+                                 "back_to": [round(v, 1) for v in cut["back_to"] if v is not None],
+                                 "at": [round(v, 1) for v in (i["pos"] or []) if v is not None],
+                                 "left": len(q.queue())})
         # 4. travelling, hold fire (the main's walk before the fight, the attacked members' hp, the mobs on the party)
         trav, trav_changes = self.travel.step(ind, rec, main, ts, self.cfg)
         # 5. one output per guard
@@ -92,7 +100,8 @@ class Pipeline:
                 "main": {"name": main, "id": mi["id"], "pos": mi["pos"], "since": self.main_since} if mi else None,
                 "lead": states, "indicators": ind, "travel": trav,
                 "trail_settings": {"same_yd": self.cfg["trail_same_yd"], "max_points": self.cfg["trail_max_points"],
-                                   "jump_yd": self.cfg["trail_jump_yd"], "climb_yd": self.cfg["trail_climb_yd"]},
+                                   "jump_yd": self.cfg["trail_jump_yd"], "climb_yd": self.cfg["trail_climb_yd"],
+                                   "return_yd": self.cfg["trail_return_yd"]},
                 "collected": {"members": rec.get("members") or {}, "mobs": rec.get("mobs") or []}}
         outputs = {}
         for name, i in ind["members"].items():
@@ -102,7 +111,7 @@ class Pipeline:
             others = {n: self.trails[n].queues[here].to_json()["points"] if here in self.trails[n].queues else []
                       for n in ind["members"] if n != name}
             outputs[name] = for_guard(name, base, mine.queue(here), others)
-        return {"main_change": change, "travel_changes": trav_changes, "outputs": outputs}
+        return {"main_change": change, "travel_changes": trav_changes, "trail_cuts": cuts, "outputs": outputs}
 
 
 def for_guard(name, base, queue, trails=None):

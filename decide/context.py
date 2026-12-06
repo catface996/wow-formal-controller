@@ -164,4 +164,5 @@ class Context:
         pts = (self.info.get("party_trails") or {}).get(name) or []
         s = self.info.get("trail_settings") or {}
         return trail.Trail(s.get("same_yd", trail.SAME_YD), s.get("max_points", trail.MAX_POINTS),
-                           s.get("jump_yd", trail.JUMP_YD), pts, climb_yd=s.get("climb_yd", trail.CLIMB_YD))
+                           s.get("jump_yd", trail.JUMP_YD), pts, climb_yd=s.get("climb_yd", trail.CLIMB_YD),
+                           return_yd=s.get("return_yd", trail.RETURN_YD))
