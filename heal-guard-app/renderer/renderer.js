@@ -141,7 +141,7 @@ function formatCollector(r, t) {
 }
 
 function formatCommon(r, t) {
-  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `主力顺序 ${(r.lead_order || []).join(' > ')}，主力至少保持 ${r.main_hold_s} 秒，来路每张地图最多 ${r.trail_max_points} 个点${r.trail_same_yd != null ? `（隔 ${r.trail_same_yd} 码${r.trail_climb_yd != null ? `、上下 ${r.trail_climb_yd} 码` : '}记一个）` : '}` };
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `主力顺序 ${(r.lead_order || []).join(' > ')}，主力至少保持 ${r.main_hold_s} 秒，来路每张地图最多 ${r.trail_max_points} 个点${r.trail_same_yd != null ? `（隔 ${r.trail_same_yd} 码${r.trail_climb_yd != null ? `、上下 ${r.trail_climb_yd} 码` : ''}记一个）` : ''}` };
   if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
