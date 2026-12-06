@@ -92,18 +92,21 @@ class Held(unittest.TestCase):
             self.assertNotEqual(act(res[n]).get("do"), "stop_attack", n)
 
     def test_a_finished_fight_forgets_its_attack_order(self):
-        """Review item 2: the tank kept attacking: "A" after A died, and the next hold sent stop_attack."""
+        """Review item 2: the tank kept attacking: "A" after A died, and the next hold sent stop_attack. The paladin
+        too (its tree had no fight clock)."""
         w = Walk()
         for _ in range(5):
             w.step(0.0)
         w.chased(yd=0.0)                                           # a fight while standing: the tank attacks A
         w.chased(yd=0.0)
         self.assertEqual(w.p.guards["Owentank"].memory.get("attacking"), "A")
+        w.p.guards["Owenlight"].memory["attacking"] = "A"
         w.p.mobs = []
         w.p.set("Owentank", combat=False, attackers=[])
         for _ in range(5):
             w.step(0.0)                                            # A died; 3 s of calm: the fight is over
         self.assertIsNone(w.p.guards["Owentank"].memory.get("attacking"))
+        self.assertIsNone(w.p.guards["Owenlight"].memory.get("attacking"))
         for _ in range(4):
             w.step()
         res = w.chased(mobs=("B",))

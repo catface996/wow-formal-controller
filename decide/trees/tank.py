@@ -60,7 +60,7 @@ Differences from v1 and why:
     fighting too).
   - "Every N s" against rounds that come once a second, a little late: the taunt retry and the 4 s attack refresh and
     the 4 s wait take shared.TICK_SLACK_S off (the round at about N s); the threat rotation keeps v1's strict 1.2 s,
-    i.e. every second round, which also leaves the 1.5 s global cooldown time to run out.
+    i.e. every second round, which also leaves the 0.8 s global cooldown (shared.GCD_BY_MEMBER) time to run out.
 Taunt / threat timers are stamped when the rule picks the cast (as v1 did): the chosen action is always sent.
 
 Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):

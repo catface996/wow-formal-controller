@@ -1,9 +1,180 @@
 # Owentank（坦克）决策树
 
-本文件分两部分：
+本文件分三部分：
 
-- **一、首要任务（草案，评分和待确认的问题）**：你定的坦克首要任务、评分，以及写成可实现版本之前要你决定的事。
-- **二、当前代码的决策过程**：旧 teamfight 守护的行为。2026-12-04 已原样移植到新项目 `wow-formal-control\decide\trees\tank.py`（一轮一个动作），和旧代码的差别见 `wow-formal-control\decide\README.md` 的"坦克决策树"一节。
+- **〇、当前决策流程**：按 2026-12-06 的代码 `decide\trees\tank.py` 整理。现在的行为以这一节为准。
+- **一、首要任务（草案，评分和待确认的问题）**：历史记录，留作对照。你定的坦克首要任务、评分，以及当时要你决定的事。
+- **二、当前代码的决策过程**：历史记录，留作对照。旧 teamfight 守护的行为（标题里的"当前代码"指 2026-12-04 移植之前）。2026-12-04 移植到 `decide\trees\tank.py` 时的差别见 `decide\README.md` 的"坦克决策树"一节。
+
+---
+
+## 〇、当前决策流程（按 2026-12-06 代码整理，`decide\trees\tank.py`）
+
+这里只写坦克自己的部分。每轮外层和决策树之前的免动作检查（数据过期、旧脚本在跑、死亡 / 灵魂、读不到、坐飞行点、在交通工具上、读不到自己的位置，任一条成立这一轮就不动作）、决策引擎、上浮换气 / 大撤退 / 赶路不还手三组的通用做法、战斗计时、逃跑的怪、死怪过滤、公共冷却、标记文件，见 [通用-决策流程.md](通用-决策流程.md)。一轮最多发一个动作。
+
+### 1. 每轮准备（`prepare`，挂在树根上，在所有节点之前跑）
+
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令（`memory["attacking"]`、`attack_t`）、公共冷却（坦克 0.8 秒）、视线失败、服务器说"已经死了"的怪；Battle Shout 被受理，交给 `self_buff_check` 核对；Demoralizing Shout 被受理，记下时间和当时半径内的怪（`memory["demo_shout"]`）；嘲讽因距离或视线被拒，记 `memory["taunt_far"][怪]`。
+2. `self_buff_check(Battle Shout)`：受理 1.5 秒后的状态里没有它，算没上身，30 秒内不再放，连续没上身每次翻倍，最多 240 秒。
+3. `drop_dead`、`fleeing`（每轮都跑，怪的轨迹才连续）、`fight_clock`。
+4. 不在战斗中：锁定以 `fight_over` 结束，撤掉 `focus` 标记，准备结束。
+5. 在战斗中：`update_lock` 更新锁定，结果放进 `flags["lock"]`、`flags["lock_why"]`、`flags["yd"]`（离锁定多远）。锁定看得见就写 `focus` 标记 `{怪: 现在 + 4 秒}`；暂时看不见时标记不动（到期自己失效）；没有锁定就撤掉。
+
+**锁定**（用户 2026-12-04："每次只锁定一个目标，直到目标死亡，再更换最近的目标"）：
+
+```mermaid
+stateDiagram-v2
+    state "无锁定" as NoLock
+    state "锁定中" as Locked
+    state "暂时看不见" as Away
+    [*] --> NoLock
+    NoLock --> Locked : 有在打队伍、可用的怪，pick_lock 选一只
+    Locked --> Away : 从记录里消失，不像死了
+    Away --> Locked : 3 秒内又看见
+    Away --> NoLock : 超过 3 秒，gone
+    Locked --> NoLock : dead、controlled、fled、not_fighting、fight_over
+```
+
+旧锁定结束的那一轮就从候选里选下一只；没有候选才是"无锁定"。
+
+| 情况 | 结果 |
+|---|---|
+| 消失了，最后一次看到时血量 ≤ 20%、或离坦克 ≤ 8 码、或在死怪名单里 | 结束：`dead` |
+| 消失了，不像死了 | 3 秒内保留（`kept_out_of_view`，可能被柱子挡住），本轮不换；超过 3 秒结束：`gone` |
+| 被羊或被 Gouge（羊剩 ≤ 2 秒时又算可打，Gouge 一直不算） | 结束：`controlled` |
+| 在逃跑，前方 20 码内有没开打的敌对怪（`shared.no_chase`） | 结束：`fled`（用户 2026-12-05："追的前提是前方没有更多的怪"） |
+| 6 秒没打队员，而且离坦克超过 15 码 | 结束：`not_fighting`（脱战回家；离得近的可能是被晕或在逃，保留） |
+
+选新锁定（`pick_lock`，用户 2026-12-05："按这个改，目标就是尽快干死一个，但是不能招惹更多"）：候选是在打队伍、可用的怪。这场还没有锁定、坦克已经在打其中一只时，先锁它。否则在坦克 10 码内、不会惊动别的怪的候选里，选"血量 % × 品级系数"最小的（普通 1，精英、稀有、稀有精英 3，首领 10），一样就选近的。惊动 = 候选 15 码内有没开打的敌对怪，而那只怪离坦克现在超过 15 码。一只都不合格就选最近的。锁定结束的原因只记在 `memory["lock_ended"]`（最近 5 条），不写日志。
+
+### 2. 决策树
+
+```mermaid
+flowchart TD
+    G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、战斗计时、更新锁定、写 focus 标记"]
+    P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
+    A1 -- 是 --> A1Y["上浮 move（重发间隔里不动）"]
+    A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
+    R -- 是 --> RY["stop_attack（一次） → walk 沿来路往回走 → hold"]
+    R -- 否 --> T{"T_travel：赶路不还手？"}
+    T -- 是 --> TY["stop_attack（一次） → hold"]
+    T -- 否 --> B{"B_out_of_combat：不在战斗中？"}
+    B -- 是 --> BY["不动：不跟随、不拉怪"]
+    B -- 否 --> C1{"drop_sheep：自动攻击挂在羊或被 Gouge 的怪上？"}
+    C1 -- 是 --> C1Y["stop_attack"]
+    C1 -- 否 --> C2{"stop_chase：攻击的怪在逃、前方有怪、已在 5 码外？"}
+    C2 -- 是 --> C2Y["stop_attack"]
+    C2 -- 否 --> C3{"lock_out_of_view：锁定暂时看不见？"}
+    C3 -- 是 --> C3Y["不动，不换目标"]
+    C3 -- 否 --> C4{"no_target：没有锁定？"}
+    C4 -- 是 --> C4Y["不动"]
+    C4 -- 否 --> C5{"taunt：锁定在打别的队员、平A已受理 0.8 秒、嘲讽够得着？"}
+    C5 -- 是 --> C5Y["Taunt，回退 Mocking Blow"]
+    C5 -- 否 --> C6{"attack：6 码内或攻击已挂在锁定上，并且该发 attack？"}
+    C6 -- 是 --> C6Y["attack 锁定"]
+    C6 -- 否 --> C7{"interrupt：6 码内，锁定在读可打断的法术？"}
+    C7 -- 是 --> C7Y["Shield Bash"]
+    C7 -- 否 --> C8{"threat：6 码内，离上次 1.2 秒以上，有付得起的技能？"}
+    C8 -- 是 --> C8Y["一个仇恨施法，其余作回退"]
+    C8 -- 否 --> C9{"hit / chase：6 码内，或攻击已挂在锁定上？"}
+    C9 -- 是 --> C9Y["不动：服务器在打或在追"]
+    C9 -- 否 --> C10{"wait_coming：锁定在朝坦克走？"}
+    C10 -- 是 --> C10Y["不动，等它过来"]
+    C10 -- 否 --> C11{"wait_for_member：停下后还没等满 4 秒（打治疗的 0 秒）？"}
+    C11 -- 是 --> C11Y["不动"]
+    C11 -- 否 --> C12["step_out：attack 锁定，服务器带坦克走过去"]
+```
+
+| 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
+|---|---|---|---|---|
+| 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
+| 2 | `R_retreat` | 模块 2 要撤退、有坦克自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；坦克没加自己的规则 | 用户 2026-12-06 |
+| 3 | `T_travel` | 模块 2 说赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `hold`：不锁定、不嘲讽、不攻击 | 用户 2026-12-06 |
+| 4 | `B_out_of_combat` | 战斗计时说不在战斗中 | 不动。坦克从不跟随、从不拉怪 | v1 |
+| 5 | `C_fight` | 在战斗中 | 下面的规则 | |
+| 5.1 | 　`drop_sheep` | 自动攻击挂在羊上（剩 > 2 秒）或被 Gouge 的怪上 | `stop_attack` | 审查问题 12 |
+| 5.2 | 　`stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；5 码内这条不管 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
+| 5.3 | 　`lock_out_of_view` | 锁定消失不到 3 秒 | 不动，不换目标 | v1 |
+| 5.4 | 　`no_target` | 没有锁定（没有在打队伍的怪，或都被控） | 不动 | |
+| 5.5 | 　`taunt` | 不在公共冷却里；锁定的目标是别的队员（不论血量）；坦克对它的 attack 已受理 ≥ 0.8 秒；3 秒内没因距离 / 视线被拒；离上次嘲讽 ≥ 2.5 秒；有射程够（技能书射程 − 0.5 码，Taunt 5 码 → 4.5 码）、怒气付得起的嘲讽 | Taunt，回退 Mocking Blow，目标是锁定 | 用户 2026-12-04："打治疗的怪，如果是tank主抗的，tank自己抢回来"；"先普通攻击，再嘲讽，保证普通攻击是让tank近身到目标，确保嘲讽生效"；"先进行平A一次…必须判断距离够，才能用嘲讽"；不是锁定的怪不去管："怪在打法师，血量不低的时候，不需要tank或者骑士救"；实战 13:57:53–13:58:23 连发 31 次 out of range |
+| 5.6 | 　`attack` | 6 码内，或攻击已挂在锁定上 | 按顺序：攻击还没挂在锁定上 → attack；嘲讽被拒（距离 / 视线）之后还没 attack 过 → attack；锁定在 6 码外、离上次 attack ≥ 4 秒 → attack；锁定在打别的队员、在 4.5–6 码之间、离上次 attack ≥ 2 秒 → attack（继续走近好嘲讽）；都不是就往下看 | 用户 2026-12-04 同上 |
+| 5.7 | 　`interrupt` | 6 码内、不在公共冷却里；锁定在读可打断的法术，在 Shield Bash 射程 − 0.5 码内 | Shield Bash 锁定。只打断锁定，别的怪不管 | 2026-12-05 技能组合调整 |
+| 5.8 | 　`threat` | 6 码内、不在公共冷却里、离上次仇恨技能 ≥ 1.2 秒 | 一个施法，顺序见下表，怒气付不起的不放进去；一个都付不起就往下看 | 2026-12-05 用户"优化技能组合""先从盗贼和坦克开始"；审查问题 4、6 |
+| 5.9 | 　`hit` | 6 码内 | 不动（自动攻击在打） | |
+| 5.10 | 　`chase` | 攻击已挂在锁定上，它在 6 码外 | 不动（服务器在追） | |
+| 5.11 | 　`wait_coming` | 锁定在 6 码外、还没打它，它在走过来：2 秒内靠近 ≥ 1.5 码，或第一次看它不到 2 秒 | 不动 | v1 |
+| 5.12 | 　`wait_for_member` | 锁定停下了，等了不到 4 秒（它在打 Owenheal 时不等） | 不动 | v1 |
+| 5.13 | 　`step_out` | 其他 | attack 锁定，服务器带坦克走过去。坦克从不发 move | v1 |
+
+**仇恨技能的顺序**（`threat`，目标都是锁定的怪；Thunder Clap、Demoralizing Shout 这类自身范围技能由执行器去掉目标）：
+
+| 顺序 | 技能 | 列入的条件 |
+|---|---|---|
+| 1 | Thunder Clap | 8 码内有 ≥ 2 只在打队伍、没睡着的怪；10 码内没有羊或被 Gouge 的怪；半径（技能文件 `radius_yd`，缺省 8）+ 2 码内没有没开打的敌对怪 |
+| 2 | Demoralizing Shout | 前两条同上；半径（缺省 10）+ 2 码内没有没开打的敌对怪；上次放后不到 30 秒（技能文件 `duration_s`）、而且半径内在打的怪上次都覆盖到了，就不列入 |
+| 3 | Revenge | 身上有 Defensive State，扣掉状态年龄还剩 ≥ 1 秒（没写剩余时间也算） |
+| 4 | Battle Shout | 身上没有；锁定在打坦克；怒气 ≥ 25；不在等上身核对，也不在没上身后的等待期 |
+| 5 | Heroic Strike | 怒气 ≥ 45 |
+| 6 | Sunder Armor | 总是列入 |
+| 7 | Bloodrage | 怒气 < 15（或读不到）且血量 ≥ 50%（或读不到） |
+
+### 3. 关键数值
+
+带"约"的间隔在代码里少算 0.5 秒（`shared.TICK_SLACK_S`），因为每秒一轮、总是稍晚一点到。
+
+| 名字 | 值 | 含义 |
+|---|---|---|
+| `TAUNT_REACH_YD` | 6 码 | 近战够得着：`attack`、`interrupt`、`threat`、`hit` 的前提 |
+| `TAUNT_MARGIN_YD` | 0.5 码 | 嘲讽和 Shield Bash 只在技能书射程减这么多以内放 |
+| `TAUNT_AFTER_ATTACK_S` | 0.8 秒 | attack 受理这么久以后才嘲讽 |
+| `TAUNT_RETRY_S` | 2.5 秒（约 2 秒） | 两次嘲讽的最小间隔 |
+| `TAUNT_FAR_S` | 3 秒 | 嘲讽被拒（距离 / 视线）后，这么久不嘲讽它，先 attack |
+| `ATTACK_REFRESH_S` / `ATTACK_CLOSE_S` | 4 秒 / 2 秒（约 3.5 / 1.5 秒） | 追不上时重发 attack / 要嘲讽但还差一点时重发 attack |
+| `THREAT_EVERY_S` | 1.2 秒 | 仇恨技能间隔，严格比较，实际每两轮一次 |
+| `THUNDER_YD` / `DEMO_YD` / `DEMO_DURATION_S` | 8 码 / 10 码 / 30 秒 | 群体技能的半径、Demoralizing Shout 不重放的时间（技能文件优先） |
+| `SHEEP_NEAR_YD` / `SHEEP_REENGAGE_S` | 10 码 / 2 秒 | 这么近有羊就不放群体技能 / 羊最后 2 秒重新算可打 |
+| `HS_DUMP_RAGE` / `BATTLE_SHOUT_RAGE` / `BLOODRAGE_BELOW_RAGE` | 450 / 250 / 150 | 技能书的怒气单位（×10），即 45 / 25 / 15 怒气 |
+| `BLOODRAGE_MIN_HP` / `REVENGE_MIN_LEFT_S` | 50% / 1 秒 | |
+| `LOCK_GONE_S` | 3 秒 | 锁定消失后保留多久 |
+| `LOCK_IDLE_S` / `LOCK_EVADE_YD` | 6 秒 / 15 码 | 判定锁定脱战回家 |
+| `DEAD_HP` / `DEAD_NEAR_YD` | 20% / 8 码 | 消失的锁定按死了算 |
+| `EASY_PICK_YD` / `PICK_IDLE_YD` / `RANK_COST` | 10 码 / 15 码 / 1、3、10 | 选新锁定 |
+| `TANK_WAIT_S` | 4 秒（约 3.5 秒） | 锁定停下不过来时先等多久；打 Owenheal 的不等 |
+| `COMING_WINDOW_S` / `COMING_MIN_YD` / `PULL_WATCH_S` | 2 秒 / 1.5 码 / 2 秒 | 判断"在走过来" |
+| `FOCUS_S` | 4 秒 | `focus` 标记有效期，每轮刷新 |
+| 公共冷却（`shared.GCD_BY_MEMBER`） | 0.8 秒 | 战士 1 秒减去每秒一轮的误差 |
+
+### 4. 和其他角色的联动
+
+- **`focus` 标记**（`data\marks\Owentank.json`）：法师不把它变羊；它打 Owenheal 时法师也不去解救，归坦克嘲讽。
+- **读别人的标记**：`sheep`、`gouge` 的怪不锁、不打，10 码内有就不放群体技能。`stun`（骑士的眩晕）坦克不看，晕住的怪照锁照打。
+- **主力链**：坦克活着就是主力（模块 2）。骑士等仇恨 2 秒、盗贼 2.5 秒：从怪第一次成为坦克的目标算起，满了、而且怪在打坦克才打，每只怪只等一次；法师等 2 秒，只看是不是坦克的目标，不要求怪在打坦克。治疗的安全点以主力为锚点；盗贼被怪打时走向坦克；骑士补 buff 第一个是坦克（Blessing of Might）。
+- **打治疗的怪**：只有它是锁定时坦克才去嘲讽；不是锁定的不换锁定，交给法师、骑士、盗贼。
+- 坦克不跟随任何人，脱战时不动。
+
+### 5. 日志行和控制台
+
+日志在 `logs\decide_Owentank.jsonl`，控制台是 `heal-guard-app`。
+
+| 日志行 | 什么时候写 | 控制台显示 |
+|---|---|---|
+| `action`（`by`、`why`、结果） | 每个动作 | 「动作」行，标签是节点中文名：不打羊、不追逃跑的怪、嘲讽、攻击、打断、拉仇恨、上前接怪、停止攻击；路径如「战斗 › 嘲讽」 |
+| `hold` | 停住的节点变了才写一行 | 「等待」，如「战斗 › 等怪过来：本轮不动作」（锁定目标看不见、没有目标、在打、追目标、等队友带怪） |
+| `rotation` `buff_landed` / `buff_missed` | Battle Shout 核对完 | 「技能」：「Battle Shout 上身了」/「服务器接受了但没上身（连续第 N 次），N 秒内不再放」 |
+| `flee` `start` / `chase` / `no_chase` / `end` | 坦克的 `prepare` 跑 `fleeing` | 「逃跑」，关键事件「逃跑的怪」；`stop_chase` 的停止攻击也归这一类 |
+| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」；`R_retreat` 里的停止攻击和 `done` 进关键事件 |
+| `T_travel` 里的停止攻击 | 赶路不还手时 | 关键事件「赶路不还手」 |
+| `breath` | 水下 | 「呼吸」 |
+
+动作的 `why`：`lock 怪 N yd`（换锁定时带 `quickest kill of N: 30 % normal` 或 `nearest: none within 10 yd that stirs nobody`）、`taunt 怪 off 队员 (N yd)`、`taunt out of range on 怪 N yd: attack, walk in`、`chase 怪 N yd: attack again`、`close in on 怪 N yd for the taunt off 队员`、`interrupt 怪 法术 N ms`、`threat on 怪`（群体时加 `, N mobs within 8 yd`）、`step out to 怪 N yd (on 队员)`、`怪id is asleep (sheep / gouge) N s more`。
+
+### 6. 和原来设计（第一部分草案）的不同
+
+- boss 没有单独认：只在选新锁定时按 `rank` 给首领系数 10；"高输出的敌方"排序没做，换成"最快能杀死、不招惹别的怪"。
+- 锁定不中途换，只在旧锁定结束时挑下一只（第 5 节问题 3 的第一种）。
+- 嘲讽：只嘲讽锁定的怪，它打任何队员都嘲讽，不看血量。第 5 节问题 4 括号里"只在它打 Owenheal 或打血量 < 50% 的队员时"已经不对。
+- 技能：Revenge、Battle Shout、Bloodrage 用上了；Heroic Strike 门槛 45 怒气（草案 40）；Shield Bash 只用来打断；Sunder Armor 不数层数（看不到怪身上的层数）；Bloodrage 不是"开打第一轮"，而是怒气 < 15 且血量 ≥ 50% 时；Rend、Hamstring、Disarm、Shield Block 没用。
+- 第二部分末尾表里的 `TAUNT_RETRY_S` 1 秒，现在是 2.5 秒；嘲讽前要先平A，一轮只发一个动作。
 
 ---
 

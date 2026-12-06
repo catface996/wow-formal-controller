@@ -2,20 +2,27 @@
 
 每个角色的守护每轮怎么决定做什么。2026-12-04 起守护在本项目 `wow-formal-control` 里：一个角色一个进程（`python -m decide <角色名>`），决策树在 `decide\trees\`，一轮只做一个动作。旧的 `wow\teamfight\watch\*_guard.py` 不再使用，各文件的第二部分记的是它们的行为，用来对照。改了守护规则后，同步更新对应文件。
 
+一共 7 个文件：两个通用流程，加上五个角色各一个。
+
+| 内容 | 文件 |
+|---|---|
+| 通用：数据采集与加工（采集、公共模块：指标、主力、来路队列、赶路不还手、大撤退、给守护的文件） | [通用-数据采集与加工流程.md](通用-数据采集与加工流程.md) |
+| 通用：决策流程（每轮外层、决策引擎、五棵树共有的顶部、共用概念、执行、日志） | [通用-决策流程.md](通用-决策流程.md) |
+
 | 角色 | 职业 | 文件 | 决策代码 | 版本 |
 |---|---|---|---|---|
-| Owentank | 坦克（战士） | [Owentank-坦克-决策树.md](Owentank-坦克-决策树.md)（第一部分是首要任务草案、评分和待确认的问题，第二部分是旧代码） | `decide\trees\tank.py` | v1 移植 |
-| Owenheal | 治疗（牧师） | [Owenheal-治疗-决策树.md](Owenheal-治疗-决策树.md)（第一部分是 v2 规则，第二部分是旧代码） | `decide\trees\healer.py` | v2 |
-| Owenfrost | 法师 | [Owenfrost-法师-决策树.md](Owenfrost-法师-决策树.md)（第一部分是 v2 规则，第二部分是旧代码） | `decide\trees\mage.py` | v2 |
-| Owenlight | 圣骑士 | [Owenlight-圣骑士-决策树.md](Owenlight-圣骑士-决策树.md)（第一部分是 v2 建议版，第二部分是旧代码） | `decide\trees\paladin.py` | v1 移植 |
-| Owenblade | 盗贼 | [Owenblade-盗贼-决策树.md](Owenblade-盗贼-决策树.md)（第一部分是 v2 建议版，第二部分是旧代码） | `decide\trees\rogue.py` | v1 移植 |
+| Owentank | 坦克（战士） | [Owentank-坦克-决策树.md](Owentank-坦克-决策树.md)（〇是当前代码的决策流程；一是首要任务草案、评分和待确认的问题，二是旧代码，留作对照） | `decide\trees\tank.py` | v1 移植 |
+| Owenheal | 治疗（牧师） | [Owenheal-治疗-决策树.md](Owenheal-治疗-决策树.md)（〇是当前代码的决策流程；一是 v2 规则，二是旧代码） | `decide\trees\healer.py` | v2 |
+| Owenfrost | 法师 | [Owenfrost-法师-决策树.md](Owenfrost-法师-决策树.md)（〇是当前代码的决策流程；一是 v2 规则，二是旧代码） | `decide\trees\mage.py` | v2 |
+| Owenlight | 圣骑士 | [Owenlight-圣骑士-决策树.md](Owenlight-圣骑士-决策树.md)（〇是当前代码的决策流程；一是 v2 建议版，二是旧代码） | `decide\trees\paladin.py` | v1 移植 |
+| Owenblade | 盗贼 | [Owenblade-盗贼-决策树.md](Owenblade-盗贼-决策树.md)（〇是当前代码的决策流程；一是 v2 建议版，二是旧代码） | `decide\trees\rogue.py` | v1 移植 |
 
 实现和文档的差别，每个角色在 `decide\README.md` 里各有一节。
 
 ## 共同结构
 
 - **三个模块**：采集（`python -m collector`，每秒读一次 5 人的 look，status 按设置的间隔读）→ 共享信息（`python -m common`，算主力、来路、指标，给每个守护写一个文件）→ 守护（`python -m decide <角色名>`，决策并执行）。控制台 `heal-guard-app` 按这个顺序启动它们。
-- **外层**（`decide\runner.py`）：等共享信息的新文件 → 角色死亡/不可读就只观察 → 决策 → 执行这一个动作 → 写 `data\decisions\<角色名>.json`。
+- **外层**（`decide\runner.py`）：等共享信息的新文件 → 免动作检查（`decide\gate.py` 的责任链：数据过期、旧脚本、死亡、读不到、飞行、交通工具、没有位置，第一条成立就这一轮不动作）→ 决策 → 执行这一个动作 → 写 `data\decisions\<角色名>.json`。
 - **决策**（`decide\tree.py`）：节点按优先级排，第一个给出动作（或 HOLD）的节点胜出，一轮最多一个动作。
 - **技能配置**（`decide\skills\<角色名>.json`，`decide\skills.py`）：每个角色一份，守护启动时加载里面启用的技能和数值表。升级学了新技能后运行 `python -m decide.skills_sync --write` 加进文件，再重启守护。
 - **施法回退**（`decide\execute.py`）：一个施法动作带一串备选技能，按顺序试，冷却/缺蓝就标记并试下一个，距离/视线问题不标记技能。

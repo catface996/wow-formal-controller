@@ -172,6 +172,9 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.drop_dead(c)
+    # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its
+    # attack order (review-travel-hold-20261206 item 2; the docs sub-agent found the paladin never ran it)
+    S.fight_clock(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     check_stuns(c)
     verify_buffs(c)

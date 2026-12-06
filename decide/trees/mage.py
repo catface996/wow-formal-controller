@@ -10,7 +10,7 @@ teamfight frost guard). One action a round.
       C2 保命: hp < 50 % (walking: < 60 %), out of Owenheal's 30 yd or sight
                                                     -> Frost Nova when a mob hits it in melee (next round: walk);
                                                        walk to a trail point 15-30 yd from Owenheal, clear of mobs,
-                                                       else a clear spot 25 yd from it; none: Frost Nova / Fire Blast
+                                                       none (the circle around Owenheal is gone): Frost Nova / Fire Blast
                                                        where it stands; Fire Blast while walking
       C3 group mode: 2+ enemies (its own sheep counts)
          群控  2+ mobs within 10 yd of it, none on the main, no idle mob within 12 yd -> Frost Nova, then walk off

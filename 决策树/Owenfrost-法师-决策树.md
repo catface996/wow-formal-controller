@@ -1,9 +1,180 @@
 # Owenfrost（法师）决策树
 
-本文件分两部分：
+本文件分三部分：
 
-- **一、目标决策（v2）**：你定的首要任务，补上了具体数值。2026-12-04 已在新项目 `wow-formal-control\decide\trees\mage.py` 实现，和本文的差别见 `wow-formal-control\decide\README.md` 的"法师决策树"一节。
-- **二、当前代码的决策过程**：改之前的样子，用来对照。
+- **〇、当前决策流程**：按 2026-12-06 的代码 `decide\trees\mage.py` 整理。现在的行为以这一节为准。
+- **一、目标决策（v2）**：历史记录，留作对照。你定的首要任务，补上了具体数值；2026-12-04 按它实现，和它的差别见 `decide\README.md` 的"法师决策树"一节。
+- **二、当前代码的决策过程**：历史记录，留作对照。旧 teamfight 守护改之前的样子（标题里的"当前代码"指 2026-12-04 之前）。
+
+---
+
+## 〇、当前决策流程（按 2026-12-06 代码整理，`decide\trees\mage.py`）
+
+这里只写法师自己的部分。每轮外层和决策树之前的免动作检查（数据过期、旧脚本在跑、死亡 / 灵魂、读不到、坐飞行点、在交通工具上、读不到自己的位置，任一条成立这一轮就不动作）、决策引擎、上浮换气 / 大撤退 / 赶路不还手三组的通用做法、跟随主力 `b_follow`、战斗计时、逃跑的怪、走位只去真实点位、站位日志、公共冷却、标记文件，见 [通用-决策流程.md](通用-决策流程.md)。一轮最多发一个动作。
+
+### 1. 每轮准备（`prepare`，挂在树根上）
+
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记读条到什么时候、公共冷却 1.5 秒、跟随、移动、视线失败、死怪。Polymorph 被受理：羊标记到期 = 受理时间 + 读条 + 持续时间（技能文件 `duration_s`，缺省 20 秒）。Frost Nova 被受理：记 `walk_off`，下一轮走开。Flamestrike 放了或被拒（距离、视线）：8 秒内不再放。Polymorph 被拒：续羊退回原来的到期时间，新羊撤掉标记；报免疫的记进免疫名单；视线被挡的 6 秒内不羊它。
+2. `drop_dead`、`fleeing`、`fight_clock`（战斗开始或结束时清掉 `walk_off`、保命点、作废点，审查问题 20）、`walk_state`。
+3. `sheep_update`：到期的羊去掉；看不见的保留到期（期间不羊第二只）；读条结束 0.5 秒后开始看，血量比落羊前低、在读条、或每秒移动 ≥ 4 码，算醒了，撤标记，6 秒内不再羊它。落羊前的血量每轮更新，读条中挨的打不算（修复审查第 4 条）。
+4. 记每只怪从什么时候开始打主力（Flamestrike 要等 3 秒）；30 秒没再看到的等仇恨记录忘掉。
+5. 在战斗中选目标（`pick_target`），结果放进 `flags["tgt"]` 和 `flags["tgt_hold"]`（打不了的原因）：
+   - 主力的目标在打队伍 → 打它；
+   - 主力是坦克、它的目标没在打队伍 → 没有目标（`tank_target_not_fighting`），不自己挑；
+   - 主力不是坦克、它的目标不行 → 自己挑：上次挑的（还在打队伍）→ 打 Owenheal 的 → 最近的在打队伍的，羊和被 Gouge 的不挑；
+   - 目标是羊或被 Gouge → `target_controlled`；
+   - 主力是坦克、目标就是坦克的目标：从第一次看到它是坦克目标起不到 2 秒 → `wait_threat`。不要求怪在打坦克，每只怪只等一次。
+6. 最后写站位日志（`spotlog.track`）。
+
+### 2. 决策树
+
+```mermaid
+flowchart TD
+    G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、战斗计时、走路状态、羊的状态、选目标"]
+    P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
+    A1 -- 是 --> A1Y["上浮 move"]
+    A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
+    R -- 是 --> RY["stop_attack → frost_nova 冰住身边的怪 → walk 沿来路 → hold"]
+    R -- 否 --> T{"T_travel：赶路不还手？"}
+    T -- 是 --> TY["stop_attack → casting 读条中不动 → follow_main → hold，不施法"]
+    T -- 否 --> B{"不在战斗中？"}
+    B -- 是 --> BY["casting 读条中不动，否则 follow_main 跟随主力"]
+    B -- 否 --> C0{"C0_casting：正在读条？"}
+    C0 -- 是 --> C0Y["不动"]
+    C0 -- 否 --> C2{"C2_survive 保命：血量低于 50%（在路上 60%），离治疗超过 30 码或看不到它？"}
+    C2 -- 是 --> C2Y["Frost Nova，或 move 保命点，或 Fire Blast"]
+    C2 -- 否 --> G1{"群体模式：在打队伍的怪加自己的羊 ≥ 2？"}
+    G1 -- 是 --> G1a{"C3_group：要冰环后撤、群控或续羊？"}
+    G1a -- 是 --> G1Y["move 走开 / Frost Nova / Polymorph 续羊"]
+    G1a -- 否 --> RS
+    G1 -- 否 --> RS{"C3_rescue 解救治疗：有怪打 Owenheal，不是坦克锁定的？"}
+    RS -- 是 --> RSY["伤害技能打它，射程不够就走近"]
+    RS -- 否 --> G2{"群体模式？"}
+    G2 -- 是 --> G2a{"C3_control：有合格的变羊目标，或烈焰风暴条件全满足？"}
+    G2a -- 是 --> G2Y["Polymorph / Flamestrike"]
+    G2a -- 否 --> SF
+    G2 -- 否 --> SF{"stop_follow：服务器跟随还开着？"}
+    SF -- 是 --> SFY["stop_follow"]
+    SF -- 否 --> FL{"C4_flee：有逃跑的怪，有射程够的技能？"}
+    FL -- 是 --> FLY["Fire Blast → Frostbolt → Fireball，原地打"]
+    FL -- 否 --> LOS{"C4_line_of_sight：对目标 8 秒内视线失败 2 次？"}
+    LOS -- 是 --> LOSY["move 到看得到它的队友站的地方"]
+    LOS -- 否 --> NK{"C4_nuke：有目标，不在等仇恨，没被控？"}
+    NK -- 是 --> NKY["伤害技能；全都射程不够就走近；都不行就不动"]
+    NK -- 否 --> C6["C6_nothing：不动"]
+```
+
+战斗里会施法的规则都套了两层（`casts`）：公共冷却里选出的施法不发，这一轮不动；服务器跟随还开着而首选要读条，这一轮先 `stop_follow`。`walk_off` 和 `C4_line_of_sight` 只发移动，不套。
+
+| 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
+|---|---|---|---|---|
+| 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold` | 用户 2026-12-06 |
+| 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |
+| 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`follow_main`：跟随主力 | 用户 2026-12-04："减少重复跟随" |
+| 5 | `C_fight` | 在战斗中 | | |
+| 5.1 | 　`C0_casting` | 读条没完 | 不动 | |
+| 5.2 | 　`C2_survive` | 血量 < 50%（已在去保命点的路上：< 60% 才继续）。锚点：Owenheal 活着用它，否则主力 | 见下面"保命" | v2；用户 2026-12-04："后退只能用走过的，队友的也算"；审查问题 5 |
+| 5.3 | 　`C3_group` | 群体模式：在打队伍、没被控的怪，加上自己还活着的羊，≥ 2 | 按顺序 `walk_off`、`frost_nova`、`refresh_sheep` | |
+| 5.3a | 　　`walk_off` | 上一轮 Frost Nova 被受理 | 走到保命点（规则同保命）；没有合格点就原地不走，往下看 | |
+| 5.3b | 　　`frost_nova` | 10 码内 ≥ 2 只在打队伍的怪、都不在打主力、`nova_ok` | Frost Nova（群控） | 审查问题 6 |
+| 5.3c | 　　`refresh_sheep` | 自己的羊（服务器已受理）按真正的到期只剩 ≤ 3 秒，还有别的怪在打队伍，在 Polymorph 射程内 | 当轮就把标记延长到读条结束后 2 秒以上（即使这一轮因公共冷却不施法）；在走就先停下；否则 Polymorph 同一只 | 审查问题 10 |
+| 5.4 | 　`C3_rescue` | Owenheal 活着；有怪的目标是 Owenheal，不是羊或被 Gouge（被眩晕的照打），不是坦克的 `focus` | 血量最低的那只：伤害技能（见下面"打一只怪"），不等仇恨，不羊它；什么都做不了就往下看 | 用户 2026-12-04："打治疗的怪，如果是tank主抗的，tank自己抢回来，否则，让法师攻击"；"不需要等怪的目标是tank再开火，就是要解救heal的" |
+| 5.5 | 　`C3_control` | 群体模式 | 按顺序 `polymorph`、`flamestrike` | |
+| 5.5a | 　　`polymorph` | 不在走；Polymorph 就绪；自己没有羊（看不见的也算）；在打队伍、没被控的怪 ≥ 2 | 候选见下；选中的那一轮就写"待生效"标记（到期 = 现在 + 读条 + 1 秒），执行前发布 | 审查问题 1 |
+| 5.5b | 　　`flamestrike` | 条件见下 | Flamestrike，落点是主力周围怪群的中心 | v2 |
+| 5.6 | 　`stop_follow` | 服务器跟随还开着 | `stop_follow` | |
+| 5.7 | 　`C4_flee` | 有逃跑的怪 | 前方有怪（近战不追）的先，再按近的；跳过羊、被 Gouge 的和 8 秒内视线失败过的；Fire Blast → Frostbolt → Fireball 里就绪、射程够的（走路时、会读进续羊窗口的读条技能不放），站在原地打，从不为它走位 | 用户 2026-12-05："对于有其他怪的情况，只能让远程攻击" |
+| 5.8 | 　`C4_line_of_sight` | 有目标、不在等；8 秒内对它视线失败 ≥ 2 次 | 走到看得到它的队友现在站的地方：离它 12–28 码、离别的在打的怪 ≥ 8 码、离没开打的怪 ≥ 15 码、路线 ≥ 10 码、不在脚下、同一层，走得最近的；在走就不动；没有合格点就往下看 | 用户 2026-12-04："优先用真实的点位，不要自己算"；审查 review-real-points 第 3 条 |
+| 5.9 | 　`C4_nuke` | 有目标、`tgt_hold` 为空 | 打一只怪；什么都做不了就不动 | v2 |
+| 5.10 | 　`C6_nothing` | 其他（没有目标、等仇恨、目标被控） | 不动 | |
+
+**保命**（`C2_survive`）：
+
+1. 已经在去保命点：没到（> 3 码）、没超过 12 秒、没卡住 → 到重发时间就重发移动，中间几轮放 Fire Blast（20 码内），放不了就不动。否则这次保命点结束；到了却看不到锚点，或路走不动，这个点作废。
+2. 离锚点 ≤ 30 码、看得到它（或不知道）→ 不用走，往下看。
+3. 有怪的目标是自己、在 10 码内，`nova_ok`，而且不是刚放过 → Frost Nova，下一轮再走。
+4. 选保命点：自己和队友走过的点里，离锚点 15–30 码、不在作废点 4 码内、同一层、离在打的怪 ≥ 12 码、离没开打或被控的怪 ≥ 15 码、路线 ≥ 10 码，走得最近的。有 → 移动（刚判为卡住就作废这个点，放 Fire Blast）；没有 → 不走：能放 Frost Nova 就放（有怪在打自己），否则 Fire Blast，再不行往下看接着打。
+
+`nova_ok`：Frost Nova 就绪；12 码内没有被控的怪（羊、Gouge、眩晕、自己的羊）；半径（技能文件 `radius_yd`，缺省 10）+ 2 码内没有没开打的敌对怪；保命时还要有怪在 10 码内打自己。
+
+**变羊候选**：在打队员、在射程内（缺省 30 码）；不是"被我方攻击"的（活着的队员的目标、坦克 `focus`、治疗 `dot`、法师自己的目标）；没被控、不免疫；6 秒内没被打破过、6 秒内没因视线被拒；不在打 Owenheal（用户 2026-12-04，归坦克或法师打）；主力周围的怪群 ≥ 4 只时，只挑离怪群中心 ≥ 11 码的。打法师的先，然后血多的先。
+
+**烈焰风暴**（按顺序检查，第一条不满足的原因记在 `flags["flamestrike"]`）：技能就绪、主力 10 码内有在打的怪（`not_ready`）→ 不在走、读完时羊不进续羊窗口（`walking_or_sheep_refresh`）→ 怪群中心 8 码内 ≥ 2 只（`pack_small`）→ 其中 ≥ 2 只打主力满 3 秒（`tank_not_holding`）→ 中心 11 码内没有被控或没开打的怪（`sheep_or_idle_near`）→ 法师血量 ≥ 70%、蓝 ≥ 35%（`hp_or_mana`）→ 离上次 ≥ 8 秒（`burning`）→ 中心在射程内（`out_of_range`）。
+
+**打一只怪**（`hit`，解救和输出共用）：伤害技能取技能文件里 `use` 为 `nuke`、有 `damage` 表的，按"伤害 ÷ max(读条, 1.5 秒)"从高到低。跳过：没就绪、射程不够（技能书射程，缺省 30 码）、在走时的读条技能、读完时羊已进入最后 3 秒的读条技能。第一个放，其余作回退。只因射程不够全被跳过时，走到真实点位：离它 12–28 码、离别的在打的怪 ≥ 12 码、离没开打的怪 ≥ 15 码、不在脚下、同一层；没有就不走。
+
+**羊的标记**：
+
+```mermaid
+stateDiagram-v2
+    state "没有羊" as NoSheep
+    state "待生效：读条加 1 秒" as Pending
+    state "羊在" as Held
+    state "该续了：最后 3 秒" as Due
+    [*] --> NoSheep
+    NoSheep --> Pending : 选中 Polymorph 的那一轮写标记
+    Pending --> Held : 服务器受理，到期等于读条结束加持续时间
+    Pending --> NoSheep : 被拒，撤标记
+    Held --> Due : 还有别的怪在打队伍
+    Due --> Held : 续羊受理，或被拒退回原来的到期
+    Held --> NoSheep : 到期，或醒了（掉血、读条、跑动），6 秒内不再羊它
+```
+
+### 3. 关键数值
+
+| 名字 | 值 | 含义 |
+|---|---|---|
+| `SURVIVE_HP` / `SURVIVE_EXIT_HP` | 50% / 60% | 保命开始 / 已在路上时回到这么多才停 |
+| `SAVE_MIN_YD` / `SAVE_MAX_YD` | 15 / 30 码 | 保命点离锚点 |
+| `SAVE_FIGHT_CLEAR_YD` / `SAVE_IDLE_CLEAR_YD` / `SAVE_VOID_YD` | 12 / 15 / 4 码 | 保命点离在打的怪 / 没开打的怪 / 作废点 |
+| `NOVA_YD` / `NOVA_CC_CLEAR_YD` | 10 / 12 码 | Frost Nova 范围 / 这么近有被控的怪就不放 |
+| `GROUP_MIN` | 2 | 群体模式 |
+| `MAX_SHEEP` / `MIN_FIGHTING_FOR_SHEEP` | 1 / 2 | 同时一只羊；在打的怪 ≥ 2 才羊 |
+| `SHEEP_DEFAULT_S` | 20 秒 | 技能文件没写持续时间时 |
+| `RESHEEP_LEFT_S` / `RESHEEP_GAP_S` / `SHEEP_LOS_SKIP_S` | 3 / 6 / 6 秒 | 续羊时机 / 打破后不再羊 / 视线被拒后不再羊 |
+| `SHEEP_PENDING_S` / `SHEEP_REFRESH_HOLD_S` / `SHEEP_LAND_S` | 1 / 2 / 0.5 秒 | 待生效标记的余量 / 续羊时标记高出读条结束 / 读条结束后多久开始查醒没醒 |
+| `SHEEP_AWAKE_YD_S` | 4 码/秒 | 跑这么快算醒了 |
+| `PACK_FROM_MAIN_YD` / `PACK_RADIUS_YD` / `PACK_CLEAR_YD` / `PACK_SHEEP_LIMIT` | 10 / 8 / 11 码 / 4 只 | 怪群、Flamestrike 半径、落点净空、怪群大到只羊群外 |
+| `FS_MIN_PACK` / `FS_MIN_ON_MAIN` / `FS_ON_MAIN_S` | 2 / 2 / 3 秒 | Flamestrike 的怪群条件 |
+| `FS_HP` / `FS_MANA` / `FS_EVERY_S` | 70% / 35% / 8 秒 | Flamestrike 的自身条件和间隔 |
+| `APPROACH_YD` / `APPROACH_MOB_GAP_YD` | 28 / 12 码 | 射程不够时走到离目标多近 / 离别的在打的怪 |
+| `LOS_FAILS` / `LOS_WINDOW_S` / `LOS_MIN_YD` / `LOS_MAX_YD` / `LOS_FIGHT_CLEAR_YD` | 2 次 / 8 秒 / 12 / 28 / 8 码 | 视线修正；走近点也不进目标 12 码内 |
+| `ASSIST_HOLD_S` / `THREAT_FORGET_S` | 2 秒 / 30 秒 | 等坦克仇恨 / 忘掉等仇恨记录 |
+| 公共冷却 | 1.5 秒 | |
+
+### 4. 和其他角色的联动
+
+- **写 `sheep` 标记**（`data\marks\Owenfrost.json`）：所有人不打羊；坦克不锁、羊剩最后 2 秒才重新算可打；治疗不给羊上暗言术：痛，选安全点时离羊 15 码。
+- **读别人的标记**：坦克的 `focus`（不羊，打治疗时不去解救）、治疗的 `dot`（不羊）、`sheep` / `gouge` / `stun`（算被控，不再羊、不放 Frost Nova、不放 Flamestrike）。
+- **主力**：脱战和赶路时跟着主力；输出打主力的目标；Flamestrike 落在主力周围的怪群；群控只在怪都不在打主力时放。
+- **治疗**：保命和冰环后撤以 Owenheal 为锚点（15–30 码，在它 40 码射程内，又不把追自己的怪带到它身上）；打 Owenheal 的怪由法师立刻打（坦克锁定的那只除外）。
+- **等仇恨**：自己的写法（`pick_target`），从第一次看到它是坦克的目标起 2 秒，不要求怪在打坦克；不用 `shared.threat_wait`。
+- **逃跑的怪**：近战因为前方有怪不追的那只，法师先打。
+
+### 5. 日志行和控制台
+
+| 日志行 | 什么时候写 | 控制台显示 |
+|---|---|---|
+| `action` | 每个动作 | 「动作」，标签：保命、离开近战、冰霜新星、续羊、解救治疗、变羊、烈焰风暴、停止跟随、打逃跑的怪、视线、输出、跟随主力；`C2_survive` 进关键事件「濒危救治」，Polymorph 进「变羊」，`C4_flee` 进「逃跑的怪」 |
+| `hold` | 停住的节点变了 | 「等待」，如「战斗 › 无事可做」、「战斗 › 输出：本轮不动作」 |
+| `spot` | `C2_survive`、`C3_walk_off`、`C4_los`、`C4_step_in`、`C3_rescue/step_in` 选点、找不到点、作废、到位、复查 | 「站位」：法师保命后撤、法师冰环后撤、法师看不到目标，换位置、法师走近到射程内、法师走近去救治疗；关键事件「安全站位」 |
+| `flee` | 法师的 `prepare` 跑 `fleeing` | 「逃跑」 |
+| `retreat` `frost_nova` / `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」：「撤退前先放冰霜新星：怪名」等 |
+| `breath` | 水下 | 「呼吸」 |
+
+动作的 `why`：`survive: to 名字 (own/trail)`、`survive: freeze the mob on me`、`survive: no clear spot, freeze the mob on me`、`walking: Fire Blast 怪`、`walk off after Frost Nova (own/trail)`、`群控 怪, 怪`、`stop for 补羊 怪`、`补羊 怪`、`rescue Owenheal from 怪`、`变羊 怪`、`群攻 N mobs`、`fleeing 怪 (N %, N yd)`（前方有怪时加 `: a mob ahead, ranged only`）、`no sight on 怪: to where 队员 sees it`、`nuke 怪`、`nuke: step in`、`retreat: Frost Nova on 怪, 怪`。
+
+### 6. 和原来设计（第一部分 v2）的不同
+
+- "同轮附带"：放完 Frost Nova 的下一轮才走；移动每 3 秒重发，中间几轮放 Fire Blast。
+- 解救治疗排在群控、续羊之后，变羊、群攻、输出之前（v2 补充里已写）；"续羊排在解救之前"当时写的是待你确认，代码现在还是这样。
+- 输出打不了（等仇恨、目标被控、没目标）时不再去解救（解救已经在前面），直接不动。
+- Frost Nova 另要半径 + 2 码内没有没开打的怪；"被控"包括骑士的眩晕。
+- 羊的标记：选中当轮写待生效、续羊当轮延长、醒了就撤；读完时会读进续羊窗口的读条技能不放。v2 没有这些。
+- 保命点、冰环后撤点走不动也作废；Flamestrike 被拒也算放过，8 秒内不再放。
+- v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）。
+- 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"；标记在 `data\marks`，不是 `sheep.json`、`tank_focus.json`、`dots.json`。
 
 ---
 

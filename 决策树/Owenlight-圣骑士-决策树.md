@@ -1,9 +1,162 @@
 # Owenlight（圣骑士）决策树
 
-本文件分两部分：
+本文件分三部分：
 
-- **一、目标决策（v2 建议版，待你确认）**：你还没给骑士定首要任务。这一版是我按你之前定的骑士规则、今天的日志和技能书整理的，并和治疗、法师 v2 对齐（主力、濒危、救治疗）。
-- **二、当前代码的决策过程**：旧 teamfight 守护的行为。2026-12-04 已原样移植到新项目 `wow-formal-control\decide\trees\paladin.py`（一轮一个动作），和旧代码的差别见 `wow-formal-control\decide\README.md` 的"圣骑士决策树"一节。
+- **〇、当前决策流程**：按 2026-12-06 的代码 `decide\trees\paladin.py` 整理。现在的行为以这一节为准。
+- **一、目标决策（v2 建议版，待你确认）**：历史记录，留作对照。按你之前定的骑士规则、2026-12-04 的日志和技能书整理的建议，没有确认，也没有实现。
+- **二、当前代码的决策过程**：历史记录，留作对照。旧 teamfight 守护的行为（标题里的"当前代码"指 2026-12-04 移植之前）。移植到 `decide\trees\paladin.py` 时的差别见 `decide\README.md` 的"圣骑士决策树"一节。
+
+---
+
+## 〇、当前决策流程（按 2026-12-06 代码整理，`decide\trees\paladin.py`）
+
+这里只写骑士自己的部分。每轮外层和决策树之前的免动作检查（数据过期、旧脚本在跑、死亡 / 灵魂、读不到、坐飞行点、在交通工具上、读不到自己的位置，任一条成立这一轮就不动作）、决策引擎、上浮换气 / 大撤退 / 赶路不还手三组的通用做法、逃跑的怪、死怪过滤、等仇恨 `threat_wait`、公共冷却、标记文件，见 [通用-决策流程.md](通用-决策流程.md)。一轮最多发一个动作。
+
+骑士的树没有"脱战 / 战斗"两组，也不跑 `fight_clock`：救治疗、补 buff、协助主力在战斗中和脱战时都按同一个顺序看。脱战时主力的目标不在打队伍，协助这一组就是"待命"。
+
+### 1. 每轮准备
+
+树根的 `prepare`：
+
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令、公共冷却 1.5 秒、死怪等。buff、Devotion Aura、圣印被受理：记下待核对（`buff_pending`），同一人同一 buff 10 秒内不再放（`buff_wait`）。Hammer of Justice 被受理：写眩晕标记，到期 = 受理时间 + 持续时间（技能文件 `duration_s`，缺省 3 秒）− 0.5 秒。Judgement 被受理：记 `judged_t`（它用掉圣印）。补 buff 的动作因目标问题（距离、视线）失败：这个人 10 秒内跳过（`buff_skip`）。
+2. `drop_dead`、`fleeing`（每轮都跑，怪的轨迹才连续）。
+3. `check_stuns`：自己的眩晕标记到期就去掉；被晕的怪在读条，或离被晕时的位置超过 3 码，提前撤（宁短勿长，审查问题 1）。
+4. `verify_buffs`：施法之后第一次读到那个人的状态（读到的时间晚于施法 0.2 秒以上）还没有这个 buff，或剩 ≤ 30 秒（圣印 ≤ 1 秒），算没生效：等 10 秒再试，连续没生效每次翻倍，最多 60 秒；记进 `memory["buff_not_landed"]`（最近 20 条）。60 秒都没读到那个人的状态就不再核对。
+5. 清掉到期的 `buff_wait`、`buff_skip`；找打治疗的怪，放进 `flags["rescue"]`（见下）。
+
+`assist` 组自己的 `prepare`（`assist_target`）选协助目标，放进 `flags["tgt"]` 和 `flags["tgt_hold"]`。
+
+### 2. 决策树
+
+```mermaid
+flowchart TD
+    G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、眩晕标记核对、buff 生效核对、找打治疗的怪"]
+    P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
+    A1 -- 是 --> A1Y["上浮 move"]
+    A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
+    R -- 是 --> RY["stop_attack（一次） → walk 沿来路 → hold"]
+    R -- 否 --> T{"T_travel：赶路不还手？"}
+    T -- 是 --> TY["stop_attack（一次） → buffs 只补 buff → hold"]
+    T -- 否 --> D1{"drop_controlled：自动攻击挂在羊或被 Gouge 的怪上？"}
+    D1 -- 是 --> D1Y["stop_attack"]
+    D1 -- 否 --> D2{"stop_chase：攻击的怪在逃、前方有怪、已在 5 码外？"}
+    D2 -- 是 --> D2Y["stop_attack"]
+    D2 -- 否 --> RS{"rescue：有怪在打 Owenheal，Owenheal 活着？"}
+    RS -- 是 --> RS1{"save_healer：Owenheal 低于 15% 或 25%，保命技能可放？"}
+    RS1 -- 是 --> RS1Y["Lay on Hands 或 Blessing of Protection，回退 Hammer of Justice、Judgement"]
+    RS1 -- 否 --> RS2{"hammer_of_justice：10 码内，怪没被控？"}
+    RS2 -- 是 --> RS2Y["Hammer of Justice，回退 Judgement"]
+    RS2 -- 否 --> RS3{"attack：还没打它，或在 5 码外、4 秒没重发？"}
+    RS3 -- 是 --> RS3Y["attack 这只怪"]
+    RS3 -- 否 --> RS4["hold：不做别的"]
+    RS -- 否 --> BF{"buffs：有人缺 buff 或只剩 30 秒，蓝够，不在公共冷却？"}
+    BF -- 是 --> BFY["补 buff：一个施法，其余要补的作回退"]
+    BF -- 否 --> AS{"assist：有可以打的目标？"}
+    AS -- 否 --> ASN["idle：不动"]
+    AS -- 是 --> AW{"wait_threat：主力是坦克，还在等仇恨？"}
+    AW -- 是 --> AWY["不动"]
+    AW -- 否 --> AA{"attack：还没打它，或在 5 码外、4 秒没重发？"}
+    AA -- 是 --> AAY["attack 目标"]
+    AA -- 否 --> SE{"seal：身上没有 Seal of Righteousness？"}
+    SE -- 是 --> SEY["Seal of Righteousness"]
+    SE -- 否 --> JU{"judgement：有圣印，10 码内？"}
+    JU -- 是 --> JUY["Judgement"]
+    JU -- 否 --> HO["hold：不动"]
+```
+
+带"不在公共冷却"的规则（`save_healer`、`hammer_of_justice`、`buffs`、`seal`、`judgement`）在公共冷却里直接跳过，往下看；attack 不受公共冷却限制。
+
+| 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
+|---|---|---|---|---|
+| 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；骑士没加自己的规则 | 用户 2026-12-06 |
+| 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
+| 4 | `drop_controlled` | 自动攻击挂在羊或被 Gouge 的怪上 | `stop_attack` | v1 |
+| 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
+| 6 | `rescue` | Owenheal 活着；有怪的目标是 Owenheal 或在打 Owenheal，不是羊或被 Gouge（被眩晕的也算） | 只管离 Owenheal 最近的那只；这一组里总会做出决定，不往下看 | 用户 2026-12-04："骑士照旧救治疗"；只救 Owenheal："怪在打法师，血量不低的时候，不需要tank或者骑士救" |
+| 6.1 | 　`save_healer` | 不在公共冷却里；Owenheal < 15% 且 40 码内（Lay on Hands），或 < 25%、30 码内、身上没有 Forbearance（Blessing of Protection） | 一个施法：保命技能，Hammer of Justice、Judgement 作回退 | v1 |
+| 6.2 | 　`hammer_of_justice` | 不在公共冷却里；那只怪在 10 码内，没有羊、Gouge、眩晕标记 | Hammer of Justice；有圣印、10 码内时 Judgement 作回退 | v1 |
+| 6.3 | 　`attack` | 还没在打它；或在打它、它在 5 码外、离上次 attack ≥ 4 秒 | attack，服务器带骑士走进近战 | 审查问题 15 |
+| 6.4 | 　`hold` | 其他 | 不动：救治疗时不做别的 | v1 |
+| 7 | `buffs` | 不在公共冷却里；蓝 ≥ 15% | 按下面的顺序列出要补的，一个施法动作，其余放进回退，每个带自己的目标 | v1；2026-12-03 Blessing of Might 没上身 |
+| 8 | `assist` | 总是看（`prepare` 先选目标） | | |
+| 8.1 | 　`idle` | 没有目标 | 不动 | |
+| 8.2 | 　`wait_threat` | 主力是坦克，`threat_wait` 还要等 | 不动 | 用户规则"等坦克拉住仇恨 2-2.5 秒，每只怪只等一次" |
+| 8.3 | 　`attack` | 同 6.3 | attack 目标 | 审查问题 15 |
+| 8.4 | 　`seal` | 不在公共冷却里；身上没有 Seal of Righteousness（Judgement 之前读到的状态不算）；不在等圣印的生效核对 | Seal of Righteousness | v1 |
+| 8.5 | 　`judgement` | 不在公共冷却里；有圣印，目标在 10 码内 | Judgement | v1 |
+| 8.6 | 　`hold` | 其他 | 不动 | |
+
+**补 buff**：
+
+| 顺序 | 队员 | buff |
+|---|---|---|
+| 1 | Owentank | Blessing of Might |
+| 2 | Owenheal | Blessing of Wisdom |
+| 3 | Owenlight（自己） | Devotion Aura（不带目标），然后 Blessing of Might（目标是自己） |
+| 4 | Owenfrost | Blessing of Wisdom |
+| 5 | Owenblade | Blessing of Might |
+
+不补的：没学会的；身上有、剩 > 30 秒或永久的；从没读到过状态的人、不在这里（死亡、离开 100 码）的人、30 码外的人（自己除外）；10 秒内因距离或视线失败过的人；在等生效核对或没生效后等待期里的；没就绪的。剩余时间 = 状态里的 `remaining_sec` 减去这份状态读到现在过了的秒数。
+
+**协助目标**（`assist_target`）：
+
+- 没有主力 → 没有目标。
+- 自己是主力（坦克死了）→ 自己挑，立刻打：当前在打的那只（还在打队伍时）→ 打 Owenheal 的 → 最近的在打队伍的；羊和被 Gouge 的不挑。
+- 否则打主力的目标：要在打队伍、不是羊或被 Gouge、有位置，否则没有目标。主力是坦克时 `threat_wait`：从这只怪第一次成为坦克的目标算起满 2 秒、而且它在打坦克才打，每只怪只等一次；30 秒没再是坦克的目标就忘掉。
+
+### 3. 关键数值
+
+| 名字 | 值 | 含义 |
+|---|---|---|
+| `REFRESH_S` / `SEAL_FRESH_S` | 30 秒 / 1 秒 | buff 剩这么多以内就补 / 圣印剩这么多以内算没有 |
+| `BUFF_RANGE_YD` | 30 码 | 补 buff 的距离 |
+| `BUFF_VERIFY_S` / `BUFF_BACKOFF_MAX_S` | 10 秒 / 60 秒 | 受理后不重放、没生效后的等待（翻倍，封顶） |
+| `VERIFY_MARGIN_S` | 0.2 秒 | 施法后这么快读到的状态不算 |
+| `BUFF_LOS_SKIP_S` | 10 秒 | 补 buff 因目标问题失败的人跳过多久 |
+| `BUFF_MIN_MANA_PCT` | 15% | 蓝低于这个不补 buff |
+| `LOH_HP` / `LOH_YD` | 15% / 40 码 | Lay on Hands |
+| `BOP_HP` / `BOP_YD` | 25% / 30 码 | Blessing of Protection |
+| `HOJ_YD` / `JUDGE_YD` | 10 码 / 10 码 | Hammer of Justice / Judgement |
+| `STUN_DEFAULT_S` / `STUN_MARGIN_S` / `STUN_MOVED_YD` | 3 秒 / 0.5 秒 / 3 码 | 眩晕持续（技能文件优先）/ 标记提前结束 / 移动这么远就撤标记 |
+| `ASSIST_HOLD_S` | 2 秒 | 等坦克仇恨 |
+| `MELEE_YD` / `ATTACK_RESEND_S` | 5 码 / 4 秒（按轮约 3.5 秒） | 超出近战多久重发 attack |
+| `NOTES_KEEP` | 20 | 没生效记录保留条数 |
+| 公共冷却 | 1.5 秒 | |
+
+### 4. 和其他角色的联动
+
+- **写 `stun` 标记**（`data\marks\Owenlight.json`）：法师算它被控（不羊、12 码内有它就不放 Frost Nova、Flamestrike 落点 11 码内有它就不放）；盗贼不在它身上叠 Gouge；治疗不把它算作打自己的怪。骑士自己也不对有眩晕标记的怪放 Hammer of Justice。坦克不看这个标记。
+- **读别人的标记**：`sheep`、`gouge` 的怪不打、不救，自动攻击挂在上面就停。
+- **主力链**：坦克活着时协助坦克的目标，等仇恨 2 秒；坦克死了骑士自己是主力，自己挑目标，立刻打；这时治疗、法师跟着骑士走，盗贼打骑士的目标。
+- **救治疗**：只救 Owenheal。同一只怪，法师也会立刻打（不羊它），盗贼也会直接打它；如果它是坦克的锁定，坦克嘲讽。
+- **补 buff**：给全队五个人。
+- 脱战不跟随任何人，也从不发 move（大撤退除外）：服务器的 attack 带它走进近战。
+
+### 5. 日志行和控制台
+
+| 日志行 | 什么时候写 | 控制台显示 |
+|---|---|---|
+| `action` | 每个动作 | 「动作」，标签：不打被控的怪、不追逃跑的怪、保治疗、制裁之锤、攻击、加 buff、圣印、审判、停止攻击；`save_healer` 进关键事件「濒危救治」 |
+| `hold` | 停住的节点变了 | 「等待」，如「解围治疗 › 保持：本轮不动作」、「协助主力 › 待命」、「协助主力 › 等坦克仇恨」 |
+| `flee` | 骑士的 `prepare` 跑 `fleeing` | 「逃跑」；`stop_chase` 的停止攻击进关键事件「逃跑的怪」 |
+| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」 |
+| `breath` | 水下 | 「呼吸」 |
+
+buff 没生效不单独写日志，只记在 `memory["buff_not_landed"]`，下次再补这个 buff 时写进动作的 `why`。骑士不选点，没有 `spot` 行；也没有 `rotation` 行。
+
+动作的 `why`：`target 怪id is a sheep / gouged`、`save Owenheal (N %) from 怪`、`stun 怪 on Owenheal`、`rescue Owenheal from 怪`、`buff Blessing of Might -> Owentank (missing)`（或 `expiring`，没生效过时加 `, did not land Nx before`；还有要补的加 `; then 队员:buff, ...`）、`assist Owentank: 怪`、`seal up`、`judgement 怪`。
+
+### 6. 和原来设计（第一部分 v2 建议版）的不同
+
+第一部分没有确认，代码是旧守护（第二部分）的移植，所以 v2 里新增的几项都没有：
+
+- 没有保命（Divine Protection）、应急治疗（Holy Light）、当主力时开 Righteous Fury。
+- buff：战斗中和脱战都是剩 30 秒以内就补、五个人都补；v2 建议的"脱战 60 秒、战斗中只补主力、Owenheal 和自己的光环"没做。
+- 等仇恨：仍要求怪在打坦克；v2 建议的"目标在打骑士自己时不用等"没做。
+- 不单独移动到怪前 2 码，靠 attack 让服务器走过去，5 码外 4 秒重发。
+- 脱战不跟随（v2 第 7 节的问题没有答复）。
+- v2 之后加的：不追逃跑的怪（2026-12-05）、大撤退和赶路不还手（2026-12-06，赶路时只补 buff）、眩晕标记提前 0.5 秒结束并在怪读条或移动时撤掉、不打死怪。
 
 ---
 
