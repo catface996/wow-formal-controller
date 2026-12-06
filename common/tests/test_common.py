@@ -101,7 +101,8 @@ class Main(unittest.TestCase):
 
 class Queue(unittest.TestCase):
     def line(self, xs, **kw):
-        q = trail.Trail(**kw)
+        """A queue that keeps every point it is given (2 yd spacing): these tests are about nth / back / the size."""
+        q = trail.Trail(**{"same_yd": 2, **kw})
         for i, x in enumerate(xs):
             q.add([x, 0, 0], t=i, map_=0)
         return q
@@ -123,6 +124,31 @@ class Queue(unittest.TestCase):
         q.add([0, 0, 0])
         self.assertFalse(q.add([0, 0, 0]))
         self.assertTrue(q.add([0.1, 0, 0]))
+
+    def test_more_than_10_yd_in_3d_or_more_than_5_yd_up_or_down(self):
+        """User 2026-12-06: "是否超过10 ... 不仅要考虑平面，还要考虑垂直，可能平面没变，但是垂直发生变化了"."""
+        q = trail.Trail()
+        self.assertEqual((q.same_yd, q.climb_yd, q.points.maxlen), (10.0, 5.0, 100))
+        self.assertTrue(q.add([0, 0, 0], 1, 0))
+        self.assertFalse(q.add([9, 0, 0], 2, 0))
+        self.assertFalse(q.add([10, 0, 0], 3, 0), "10 yd: not more than 10")
+        self.assertTrue(q.add([6, 8.1, 0], 4, 0), "10.06 yd away, x and y together")
+        self.assertFalse(q.add([6, 8.1, 4.5], 5, 0), "4.5 yd straight up: the same floor")
+        self.assertTrue(q.add([6, 8.1, 5.5], 6, 0), "5.5 yd straight up, nothing on the flat: a new floor")
+        self.assertTrue(q.add([6, 8.1 + 8, 11.5], 7, 0), "8 yd on, 6 yd up: 10 yd in 3D, but up a floor")
+        self.assertFalse(q.add([6, 8.1 + 8 + 9, 11.5], 8, 0))
+        self.assertEqual(len(q), 4)
+
+    def test_a_ramp_gets_a_point_on_each_floor(self):
+        """The Deadmines: floors ~6 yd over each other (decide/trees/realspots.py LEVEL_YD), a ramp 2 yd up for every
+        4 yd on: a point every ~5 yd of height, never a floor without one."""
+        q = trail.Trail()
+        for i in range(31):
+            q.add([i * 1.0, 0, i * 0.5], i, 36)
+        zs = [p["pos"][2] for p in q.points]
+        self.assertTrue(all(b - a <= 6.0 for a, b in zip(zs, zs[1:])), zs)
+        self.assertEqual(zs[0], 0.0)
+        self.assertGreaterEqual(zs[-1], 15 - 6)
 
     def test_keeps_the_most_recent_max_points(self):
         q = self.line([i * 5.0 for i in range(10)], max_points=4)
@@ -146,7 +172,7 @@ class Queue(unittest.TestCase):
         self.assertEqual(q.back([41, 0, 0], 1)["pos"], [40, 0, 0])
 
     def test_back_straight_line_on_a_bend(self):
-        q = trail.Trail()
+        q = trail.Trail(same_yd=2)
         for i, p in enumerate([[0, 30, 0], [0, 20, 0], [0, 10, 0], [0, 0, 0], [10, 0, 0], [20, 0, 0]]):
             q.add(p, i, 0)
         got = q.back([20, 0, 0], 25)  # 25 yd straight from here: past the corner
@@ -174,20 +200,75 @@ class Queue(unittest.TestCase):
 
     def test_round_trip_through_a_guard_file(self):
         q = self.line([0, 10, 20], same_yd=3, max_points=50, jump_yd=40)
-        info = {"trail_settings": {"same_yd": 3, "max_points": 50, "jump_yd": 40}, "trail": q.to_json()}
+        info = {"trail_settings": {"same_yd": 3, "max_points": 50, "jump_yd": 40, "climb_yd": 4}, "trail": q.to_json()}
         q2 = trail.of(json.loads(json.dumps(info)))
-        self.assertEqual((list(q2.points), q2.same_yd, q2.jump_yd, q2.points.maxlen), (list(q.points), 3.0, 40.0, 50))
+        self.assertEqual((list(q2.points), q2.same_yd, q2.jump_yd, q2.points.maxlen, q2.climb_yd),
+                         (list(q.points), 3.0, 40.0, 50, 4.0))
         self.assertEqual(len(trail.of({})), 0)
+
+
+class PerMap(unittest.TestCase):
+    """One queue per map (user 2026-12-06: "每个地图一个点位队列也是可以的，这样可以保证跨地图的时候，点位也是连续的")."""
+
+    def test_out_of_a_dungeon_the_continent_queue_goes_on(self):
+        m = trail.MapTrails()
+        for i in range(5):
+            m.add([i * 11.0, 0, 0], i, 0)              # Westfall, up to the Deadmines' door at x = 44
+        for i in range(3):
+            m.add([500.0 + i * 11.0, 0, 0], 10 + i, 36)  # inside
+        self.assertEqual([p["pos"][0] for p in m.queue().points], [500.0, 511.0, 522.0], "inside: the dungeon's own")
+        m.add([46.0, 0, 0], 20, 0)                      # out again at the door: a repeat of the last Westfall point
+        m.add([57.0, 0, 0], 21, 0)
+        self.assertEqual([p["pos"][0] for p in m.queue().points], [0.0, 11.0, 22.0, 33.0, 44.0, 57.0])
+        self.assertEqual(m.queue(0).back([57.0, 0, 0], 30)["pos"], [22.0, 0, 0], "the way in from before the dungeon")
+        self.assertEqual(len(m.queue(36)), 3, "the dungeon's points are kept for the next time")
+
+    def test_a_coordinate_without_a_map_goes_to_the_last_map(self):
+        m = trail.MapTrails()
+        m.add([0, 0, 0], 1, 1)
+        m.add([20, 0, 0], 2, None)
+        self.assertEqual((set(m.queues), len(m.queue(1))), ({1}, 2))
+
+    def test_at_most_max_points_on_each_map_and_a_config_change_reaches_all(self):
+        m = trail.MapTrails(max_points=3)
+        for map_ in (0, 1):
+            for i in range(5):
+                m.add([i * 20.0, 0, 0], i, map_)
+        self.assertEqual([len(m.queue(k)) for k in (0, 1)], [3, 3])
+        m.settings(10.0, 2, 60.0, 5.0)
+        self.assertEqual([len(m.queue(k)) for k in (0, 1)], [2, 2])
+
+    def test_each_guard_gets_the_queues_of_the_map_it_is_on(self):
+        p = pipeline.Pipeline(cfg())
+        seq = [0]
+
+        def at(heal_pos, heal_map, tank_pos=(0.0, 0.0, 0.0)):
+            seq[0] += 1
+            rec = record(seq[0], 1000.0 + seq[0], Owenheal=member("Owenheal", pos=heal_pos, map_=heal_map),
+                         Owentank=member("Owentank", pos=tank_pos))
+            return p.process(rec, 0)["outputs"]
+
+        at((0, 0, 0), 0, (0, 0, 0))
+        at((11, 0, 0), 0, (11, 0, 0))
+        out = at((500, 0, 0), 36, (22, 0, 0))           # the healer went in, the tank walks on outside
+        heal = out["Owenheal"]
+        self.assertEqual([x["pos"][0] for x in heal["trail"]["points"]], [500])
+        self.assertEqual(heal["party_trails"]["Owentank"], [], "the tank never walked the dungeon")
+        self.assertEqual([x["pos"][0] for x in out["Owentank"]["party_trails"]["Owenheal"]], [0, 11],
+                         "the tank on the continent gets the healer's continent points")
+        out = at((12, 0, 0), 0, (22, 0, 0))             # out again
+        self.assertEqual([x["pos"][0] for x in out["Owenheal"]["trail"]["points"]], [0, 11])
+        self.assertEqual([x["pos"][0] for x in out["Owenheal"]["party_trails"]["Owentank"]], [0, 11, 22])
 
 
 class Config(unittest.TestCase):
     def test_parse(self):
         c = config.parse({})
-        self.assertEqual(c, {"lead_order": ORDER, "main_hold_s": 6.0, "hp_rate_window_s": 4.0, "trail_same_yd": 2.0,
-                             "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
+        self.assertEqual(c, {"lead_order": ORDER, "main_hold_s": 6.0, "hp_rate_window_s": 4.0, "trail_same_yd": 10.0,
+                             "trail_climb_yd": 5.0, "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
                              "travel_max_attackers": 3, "travel_hold_in_instances": 0})
         c2 = config.parse({"lead_order": ["Owenlight"], "trail_max_points": 1.6, "trail_same_yd": "x"}, c)
-        self.assertEqual((c2["lead_order"], c2["trail_max_points"], c2["trail_same_yd"]), (["Owenlight"], 2, 2.0))
+        self.assertEqual((c2["lead_order"], c2["trail_max_points"], c2["trail_same_yd"]), (["Owenlight"], 2, 10.0))
         self.assertEqual(config.parse({"lead_order": ["A", "A"]}, c)["lead_order"], ORDER)  # bad list ignored
         self.assertEqual(config.load(config.CONFIG), c)
 
@@ -245,11 +326,11 @@ class Pipeline(unittest.TestCase):
     def test_queues_follow_the_members(self):
         p = pipeline.Pipeline(cfg())
         for i in range(5):
-            p.process(record(i + 1, 1000.0 + 2 * i, Owenheal=member("Owenheal", pos=(i * 10.0, 0, 0))), 0)
-        out = p.process(record(6, 1010.0, Owenheal=member("Owenheal", pos=(41.0, 0, 0))), 0)["outputs"]
-        self.assertEqual([x["pos"][0] for x in out["Owenheal"]["trail"]["points"]], [0.0, 10.0, 20.0, 30.0, 40.0])
+            p.process(record(i + 1, 1000.0 + 2 * i, Owenheal=member("Owenheal", pos=(i * 11.0, 0, 0))), 0)
+        out = p.process(record(6, 1010.0, Owenheal=member("Owenheal", pos=(45.0, 0, 0))), 0)["outputs"]
+        self.assertEqual([x["pos"][0] for x in out["Owenheal"]["trail"]["points"]], [0.0, 11.0, 22.0, 33.0, 44.0])
         self.assertEqual(len(out["Owentank"]["trail"]["points"]), 1)  # standing still: one point
-        self.assertEqual(trail.of(out["Owenheal"]).back([41.0, 0, 0], 30)["pos"], [10.0, 0, 0])
+        self.assertEqual(trail.of(out["Owenheal"]).back([45.0, 0, 0], 30)["pos"], [11.0, 0, 0])
 
     def test_no_main(self):
         dead = {n: member(n, alive=False) for n in ORDER}
@@ -313,7 +394,7 @@ class Loop(unittest.TestCase):
         self.cfg.write_text(json.dumps({"trail_max_points": 3}), encoding="utf-8")
         out = self.c.step(record(2, 1002.0))
         self.assertEqual(out["Owenheal"]["trail_settings"]["max_points"], 3)
-        self.assertEqual(self.c.pipe.trails["Owenheal"].points.maxlen, 3)
+        self.assertEqual(self.c.pipe.trails["Owenheal"].queue().points.maxlen, 3)
 
     def test_run_writes_the_files(self):
         self.put(record(1, 1000.0))

@@ -1,20 +1,29 @@
-"""Position queue: one per character. It knows nothing about the collector or its poll period. It only:
+"""Position queue: one per character and map (MapTrails). It knows nothing about the collector or its poll period. A
+Trail only:
   - records a coordinate it is given (add), unless it repeats the most recent one (is_repeat);
   - gives the n-th most recent coordinate (nth);
   - given a current coordinate and a number of yards, picks the queue coordinate to go to (back).
 
 Points are {"t": time given, "pos": [x, y, z], "map": map id or None}, oldest first, at most max_points.
 
+User 2026-12-06 ("每次加入队列新的坐标的时候，要计算下，是否超过10 ... 不仅要考虑平面，还要考虑垂直，可能平面没变，但是垂直
+发生变化了，最多保留100个点位 ... 每个地图一个点位队列也是可以的，这样可以保证跨地图的时候，点位也是连续的"; agreed: a height
+change of its own counts, one queue per map): a new coordinate is recorded when it is more than SAME_YD (10 yd, x y z
+together) from the most recent point, or more than CLIMB_YD (5 yd) above or below it (a floor of the Deadmines is
+~6 yd over the next: the walk up a ramp gets a point on each floor). Measured 2026-12-06 on the old 2 yd setting:
+100 points covered ~630 yd, gaps 5.6 yd median (a run read once a second); at 10 yd the same walk kept ~45 points.
+
     from common import trail
-    q = trail.of(info)                  # info = the parsed data/guards/<name>.json
+    q = trail.of(info)                  # info = the parsed data/guards/<name>.json: its queue on the map it is on
     q.nth(1)                            # the most recent coordinate
     q.back(here, 30)                    # a coordinate of the way in, at least 30 yd from here
 """
 import math
 from collections import deque
 
-SAME_YD = 2.0       # a coordinate within this many yards of the most recent one is a repeat (0: identical only)
-MAX_POINTS = 100
+SAME_YD = 10.0      # a coordinate within this many yards (3D) of the most recent one is a repeat (0: identical only)
+CLIMB_YD = 5.0      # ... unless it is more than this above or below it (a new floor)
+MAX_POINTS = 100    # per map
 JUMP_YD = 60.0      # two neighbouring points farther apart than this are not one path (teleport, hearthstone)
 
 
@@ -35,21 +44,27 @@ def _other_map(a, b):
     return a is not None and b is not None and a != b
 
 
+def _dz(a, b):
+    return abs(a[2] - b[2]) if a[2] is not None and b[2] is not None else 0.0
+
+
 class Trail:
-    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, points=()):
-        self.same_yd, self.jump_yd = float(same_yd), float(jump_yd)
+    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, points=(), climb_yd=CLIMB_YD):
+        self.same_yd, self.jump_yd, self.climb_yd = float(same_yd), float(jump_yd), float(climb_yd)
         self.points = deque((dict(p) for p in points), maxlen=int(max_points))
 
     def __len__(self):
         return len(self.points)
 
     def is_repeat(self, pos, map_=None):
-        """True when pos is within same_yd of the most recent coordinate (on the same map)."""
+        """True when pos is within same_yd (3D) of the most recent coordinate, on the same map, and not more than
+        climb_yd above or below it."""
         p = xyz(pos)
         if p is None or not self.points:
             return False
         last = self.points[-1]
-        return not _other_map(map_, last.get("map")) and dist(last["pos"], p) <= self.same_yd
+        return not _other_map(map_, last.get("map")) and dist(last["pos"], p) <= self.same_yd \
+            and _dz(last["pos"], p) <= self.climb_yd
 
     def add(self, pos, t=None, map_=None):
         """Record a coordinate unless it repeats the most recent one. -> True when it was recorded."""
@@ -101,8 +116,49 @@ class Trail:
         return {"points": [dict(p) for p in self.points]}
 
 
+class MapTrails:
+    """One character's queues, one Trail per map (user 2026-12-06: "每个地图一个点位队列也是可以的，这样可以保证跨地图
+    的时候，点位也是连续的"): out of a dungeon and back on the continent, the continent's queue goes on from the
+    dungeon's door where it ended; inside, the dungeon's own queue. A coordinate whose map is not known goes to the
+    map of the last one."""
+
+    def __init__(self, same_yd=SAME_YD, max_points=MAX_POINTS, jump_yd=JUMP_YD, climb_yd=CLIMB_YD):
+        self.same_yd, self.max_points, self.jump_yd, self.climb_yd = same_yd, max_points, jump_yd, climb_yd
+        self.queues = {}     # map id -> Trail
+        self.map = None      # the map of the most recent coordinate given
+
+    def settings(self, same_yd, max_points, jump_yd, climb_yd):
+        """A config change applies to every queue."""
+        self.same_yd, self.max_points, self.jump_yd, self.climb_yd = same_yd, max_points, jump_yd, climb_yd
+        for q in self.queues.values():
+            q.same_yd, q.jump_yd, q.climb_yd = float(same_yd), float(jump_yd), float(climb_yd)
+            q.resize(max_points)
+
+    def queue(self, map_=None):
+        """The queue of this map (the map of the last coordinate when None), made when it is new."""
+        key = self.map if map_ is None else map_
+        q = self.queues.get(key)
+        if q is None:
+            q = self.queues[key] = Trail(self.same_yd, self.max_points, self.jump_yd, climb_yd=self.climb_yd)
+        return q
+
+    def add(self, pos, t=None, map_=None):
+        if map_ is not None:
+            self.map = map_
+        return self.queue(self.map).add(pos, t, self.map)
+
+    def __len__(self):
+        return len(self.queue())
+
+    def to_json(self):
+        """The queue of the map it is on (what its guard file carries)."""
+        return self.queue().to_json()
+
+
 def of(info):
-    """This guard's own queue from its parsed data/guards/<name>.json, with the settings it was recorded with."""
+    """This guard's own queue from its parsed data/guards/<name>.json (the map it is on), with the settings it was
+    recorded with."""
     s = (info or {}).get("trail_settings") or {}
     pts = ((info or {}).get("trail") or {}).get("points") or []
-    return Trail(s.get("same_yd", SAME_YD), s.get("max_points", MAX_POINTS), s.get("jump_yd", JUMP_YD), pts)
+    return Trail(s.get("same_yd", SAME_YD), s.get("max_points", MAX_POINTS), s.get("jump_yd", JUMP_YD), pts,
+                 climb_yd=s.get("climb_yd", CLIMB_YD))

@@ -2,13 +2,13 @@
 
   1. basic indicators from the collected data           (indicators.compute)
   2. who is the main, from the basic indicators         (lead.lead_states / pick_main)
-  3. record each member's trail in the position queue   (trail.Trail.add)
+  3. record each member's trail in its map's queue      (trail.MapTrails.add)
   4. travelling, hold fire: one judgement for all five   (travel.Travel.step, user 2026-12-06)
   5. the processed data for each of the five guards     (for_guard)
 
 The pipeline keeps what must outlive one record: when each member was last seen alive (stage 2), the current main
-and since when, the five queues (stage 3) and the travel state (stage 4). No game calls, no files: runner.py feeds it
-and writes its output."""
+and since when, the members' queues, one per map (stage 3), and the travel state (stage 4). No game calls, no
+files: runner.py feeds it and writes its output."""
 import os
 
 from collector.runner import utc
@@ -43,13 +43,14 @@ class Pipeline:
         return round(drops / span, 1)
 
     def queue(self, name):
+        """This member's queues, one per map (trail.MapTrails)."""
         c = self.cfg
         q = self.trails.get(name)
         if q is None:
-            q = self.trails[name] = trail.Trail(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"])
+            q = self.trails[name] = trail.MapTrails(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"],
+                                                    c["trail_climb_yd"])
         else:  # a config change applies to the existing queues
-            q.same_yd, q.jump_yd = c["trail_same_yd"], c["trail_jump_yd"]
-            q.resize(c["trail_max_points"])
+            q.settings(c["trail_same_yd"], c["trail_max_points"], c["trail_jump_yd"], c["trail_climb_yd"])
         return q
 
     def process(self, rec, now):
@@ -91,15 +92,22 @@ class Pipeline:
                 "main": {"name": main, "id": mi["id"], "pos": mi["pos"], "since": self.main_since} if mi else None,
                 "lead": states, "indicators": ind, "travel": trav,
                 "trail_settings": {"same_yd": self.cfg["trail_same_yd"], "max_points": self.cfg["trail_max_points"],
-                                   "jump_yd": self.cfg["trail_jump_yd"]},
+                                   "jump_yd": self.cfg["trail_jump_yd"], "climb_yd": self.cfg["trail_climb_yd"]},
                 "collected": {"members": rec.get("members") or {}, "mobs": rec.get("mobs") or []}}
-        trails = {name: self.trails[name].to_json()["points"] for name in ind["members"]}
-        outputs = {name: for_guard(name, base, self.trails[name], trails) for name in ind["members"]}
+        outputs = {}
+        for name, i in ind["members"].items():
+            # its own queue and the others' on the map it is on (where it is read, else where it last walked)
+            mine = self.trails[name]
+            here = i.get("map") if i.get("map") is not None else mine.map
+            others = {n: self.trails[n].queues[here].to_json()["points"] if here in self.trails[n].queues else []
+                      for n in ind["members"] if n != name}
+            outputs[name] = for_guard(name, base, mine.queue(here), others)
         return {"main_change": change, "travel_changes": trav_changes, "outputs": outputs}
 
 
 def for_guard(name, base, queue, trails=None):
-    """The data one guard reads: everything of this round, plus which member it is, that member's own trail, and
-    the other members' trails (party_trails: real points they walked, decide/trees/realspots.py)."""
+    """The data one guard reads: everything of this round, plus which member it is, that member's own trail on the
+    map it is on, and the other members' trails on that map (party_trails: real points they walked,
+    decide/trees/realspots.py)."""
     return {**base, "self": name, "trail": queue.to_json(),
             "party_trails": {n: pts for n, pts in (trails or {}).items() if n != name}}

@@ -50,14 +50,16 @@
 
 ## ③ 位置队列（`trail.py`）
 
-每个角色一个队列，旧的在前，元素是 `{"t", "pos": [x, y, z], "map"}`。只有状态为 `alive`、而且不在飞行点上、不在船 / 飞艇 / 电车 / 电梯上的角色坐标才会交给队列（那些不是脚走过的地面，用户 2026-12-04“真实的点位是走过的”）；尸体位置和跑尸路线不记录。队列只做四件事：
+每个角色每张地图一个队列（`MapTrails`，用户 2026-12-06："每个地图一个点位队列也是可以的，这样可以保证跨地图的时候，点位也是连续的"），旧的在前，元素是 `{"t", "pos": [x, y, z], "map"}`，每个队列最多 `max_points`（100）个点。出副本回到野外，野外的队列接着上次的记（上次最后一个点就在副本门口）；副本自己的点留着，下次进去还在。读不到地图的坐标算在上一次的地图上。守护文件里只放角色**当前所在地图**的队列，`party_trails` 也是另外四个人在这张地图上的队列。只有状态为 `alive`、而且不在飞行点上、不在船 / 飞艇 / 电车 / 电梯上的角色坐标才会交给队列（那些不是脚走过的地面，用户 2026-12-04“真实的点位是走过的”）；尸体位置和跑尸路线不记录。队列只做四件事：
 
 | 功能 | 方法 | 说明 |
 |---|---|---|
 | 记录 | `add(pos, t, map)` | 不是重复点就加到队尾。超过 `max_points` 个时，挤掉最旧的 |
-| 判断重复 | `is_repeat(pos, map)` | 和最近一个点距离不超过 `same_yd`（默认 2 码）、并且在同一张地图上，就算重复。设为 0 时，只有坐标完全相同才算重复 |
+| 判断重复 | `is_repeat(pos, map)` | 和最近一个点的三维距离（x、y、z 一起算）不超过 `same_yd`（默认 10 码）、高度差不超过 `climb_yd`（默认 5 码）、并且在同一张地图上，就算重复。所以新坐标离最近一个点超过 10 码，或者比它高 / 低 5 码以上（平面没动、只上下了一层也算），才记下来。设为 0 时，只有坐标完全相同才算重复 |
 | 最近第 n 个坐标 | `nth(n)` | `nth(1)` 是最近一个；队列不够长时返回 `None` |
 | 按距离取坐标 | `back(当前坐标, 码数, map)` | 从最近的点往旧的方向找，返回第一个与当前坐标直线距离不小于这个码数的点 |
+
+间隔的依据（用户 2026-12-06："每次加入队列新的坐标的时候，要计算下，是否超过10 ... 不仅要考虑平面，还要考虑垂直"）：原来 2 码一个点时实测 100 个点只覆盖约 630 码（每秒读一次，跑步时相邻点中位数 5.6 码，打架时来回挪也会记），同一段路按 10 码只留约 45 个点，所以现在 100 个点大约能覆盖 1400 码来路。高度单独算是因为死亡矿井的楼层上下只隔约 6 码（`decide/trees/realspots.py` 的 `LEVEL_YD`），沿坡道每层都要有点。点变稀以后，守护选站位点（治疗安全点、法师后撤、治疗走近）的候选会少一些；上线后用 `scripts/spot_report.py` 看"找不到点"是不是变多，变多就把 `trail_same_yd` 调小。
 
 `back` 的返回值是 `{"t", "pos", "map", "n", "distance_yd", "enough"}`，其中 `n` 表示这是最近第几个点。
 
@@ -92,7 +94,7 @@
   "lead": [{"name": "Owentank", "state": "alive", "eligible": true}, "..."],
   "travel": {"hold": false, "state": "travelling", "since": 1796372920.5, "why": null, "main": "Owentank", "main_speed_yd_s": 6.9, "attackers": 0, "hp_pct": 50, "max_attackers": 3},
   "indicators": {"members": {"Owenheal": {"state": "alive", "hp_pct": 100, "...": "..."}}, "party": {"combat": false, "...": "..."}},
-  "trail_settings": {"same_yd": 2.0, "max_points": 100, "jump_yd": 60.0},
+  "trail_settings": {"same_yd": 10.0, "max_points": 100, "jump_yd": 60.0, "climb_yd": 5.0},
   "collected": {"members": {"...": "模块 1 的原始数据"}, "mobs": ["..."]},
   "self": "Owenheal",
   "trail": {"points": [{"t": 1796372928.71, "pos": [-9435.0, -2236.0, 69.11], "map": 0}, "..."]}
@@ -102,7 +104,7 @@
 - `main` 在没有主力时为 `null`。
 - `ts` 是本模块写这个文件的时刻；`source` 是它所依据的那条采集记录：`source.ts` 是采集**发出这一轮读取请求的时刻**（数据真实的年龄按它算），`poll_s` 是采集周期，`failed` 是这一轮没读到的角色。守护判断数据是否过期时两个时间都看（见 decide/README.md）。
 - `collected` 是模块 1 记录里的 `members` 和 `mobs`，原样保留，里面有攻击者清单、周围怪物的坐标等。
-- `trail` 只放这个角色自己的位置队列。
+- `trail` 只放这个角色自己在当前地图上的位置队列；`party_trails` 是另外四个人在这张地图上的队列（没走过这张地图的人是空的）。
 
 守护进程这样读：
 
@@ -125,8 +127,9 @@ if info and not snapshot.is_stale(info) and not snapshot.is_stale(info["source"]
 | `lead_order` | `["Owentank", "Owenlight", "Owenblade"]` | 角色名列表，不能重复 |
 | `main_hold_s` | 6 | 0–600 秒 |
 | `hp_rate_window_s` | 4 | 1–60 秒 |
-| `trail_same_yd` | 2 | 0–50 码 |
-| `trail_max_points` | 100 | 2–10000 个 |
+| `trail_same_yd` | 10 | 0–50 码：新坐标离最近一个点超过它（三维）才记 |
+| `trail_climb_yd` | 5 | 0.5–50 码：比最近一个点高 / 低超过它也记 |
+| `trail_max_points` | 100 | 2–10000 个，每张地图一个队列各自的上限 |
 | `trail_jump_yd` | 60 | 5–5000 码 |
 | `travel_hold_hp_pct` | 50 | 0–100%：被打的人低于它就开打 |
 | `travel_max_attackers` | 3 | 1–40 只：打队伍的怪到这么多就开打；1 = 有怪就打，等于关掉不还手 |
@@ -138,9 +141,9 @@ if info and not snapshot.is_stale(info) and not snapshot.is_stale(info["source"]
 
 - `indicators.py`：① 基础指标，纯函数。
 - `lead.py`：② 主力，纯函数。
-- `trail.py`：③ 位置队列，不依赖其他任何模块。
+- `trail.py`：③ 位置队列（`Trail` 一个队列，`MapTrails` 一个角色每张地图一个），不依赖其他任何模块。
 - `travel.py`：④ 赶路不还手，自己记主力最近几秒的位置和状态。
-- `pipeline.py`：把 ①–⑤ 按顺序串起来，保存跨轮次的状态（最后一次活着的时间、当前主力、5 个队列、赶路状态）。
+- `pipeline.py`：把 ①–⑤ 按顺序串起来，保存跨轮次的状态（最后一次活着的时间、当前主力、每人每张地图的队列、赶路状态）。
 - `runner.py`：主循环，等新记录、跑流程、写 5 个文件、记日志（一条记录出错时记出错位置，即 traceback 最后三帧，第 1、10 次和之后每 60 次记一条）。过期的采集记录（按采集的 `ts`，也包括比现在晚 1 秒以上的）不处理。
 - `config.py` / `config.json`：配置。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s common/tests -t .`

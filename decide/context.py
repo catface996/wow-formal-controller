@@ -159,8 +159,9 @@ class Context:
         return self._trail
 
     def party_trail(self, name):
-        """Another member's position queue (common.trail.Trail; empty when the guard file has none)."""
+        """Another member's position queue on the map this guard is on (common.trail.Trail; empty when the guard file has
+        none)."""
         pts = (self.info.get("party_trails") or {}).get(name) or []
         s = self.info.get("trail_settings") or {}
         return trail.Trail(s.get("same_yd", trail.SAME_YD), s.get("max_points", trail.MAX_POINTS),
-                           s.get("jump_yd", trail.JUMP_YD), pts)
+                           s.get("jump_yd", trail.JUMP_YD), pts, climb_yd=s.get("climb_yd", trail.CLIMB_YD))
