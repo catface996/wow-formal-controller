@@ -278,16 +278,23 @@ class Walker:
             return self._stop("、".join(f"{n}（{mem[n].get('life')}）" for n in gone) + " 死了")
         seg = self.segments[self.seg_i]
         riding = seg.get("kind") in ("boat", "link") and self.r is not None
-        limit = c["load_max_s"] if riding else c["unread_max_s"]   # a map change (tram, boat) shows a loading screen
+        nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+        entering = (seg.get("kind") == "walk" and nxt is not None and nxt.get("kind") in ("boat", "link") and self.w
+                    and self.last_mp is not None and self.w.get("target") is not None
+                    and d3(self.last_mp, self.w["target"]) <= 30.0)   # about to walk into an entrance
+        limit = c["load_max_s"] if riding or entering else c["unread_max_s"]   # a map change shows a loading screen
         unread = [n for n, m in mem.items() if m.get("life") != ALIVE]
-        if not unread and v.get("main") != self.main and riding:
+        switched = not unread and v.get("main") != self.main and (riding or entering)
+        if switched:
             unread = [self.main]                  # module 2 may switch the main while the tank loads: wait it out
         if unread:
             if self.unread_since is None:
                 self.unread_since = now
             if now - self.unread_since > limit:
-                return self._stop(f"{'、'.join(unread)} 连续 {limit:.0f} 秒读不到")
-            return self._wait("unread", "这一轮读不到 " + "、".join(unread))
+                return self._stop(f"主力从 {self.main} 换成了 {v.get('main')}，{limit:.0f} 秒没换回来" if switched
+                                  else f"{'、'.join(unread)} 连续 {limit:.0f} 秒读不到")
+            return self._wait("unread", f"等 {self.main} 读图（主力暂时是 {v.get('main')}）" if switched
+                              else "这一轮读不到 " + "、".join(unread))
         self.unread_since = None
         if v.get("main") != self.main:
             return self._stop(f"主力从 {self.main} 变成了 {v.get('main')}")
@@ -375,6 +382,8 @@ class Walker:
         self.wait, self.far_since, self.hit_since = None, None, None
         if self.f and self.f.get("stage") == "gather":
             self.f["t0"], self.f["sent"] = now, {}
+        if self.r and self.r.get("stage") in ("enter", "station", "dock"):
+            self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
             if replan:
@@ -417,8 +426,9 @@ class Walker:
             pass
 
     def _stop(self, why, split=False):
-        if not (self.f and self.f.get("stage") == "air") and not self.aboard:
-            self._halt_main()
+        on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
+        if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
+            self._halt_main()           # a ride (maps change, decks) is never halted: move_to is refused aboard
         self.split = split
         self._end("stopped", why)
 
@@ -435,10 +445,12 @@ class Walker:
         self.wait, self.far_since = None, None
         if seg.get("kind") == "link" and (seg.get("info") or {}).get("type") == "tram":
             self.r = {"kind": "tram", "stage": "enter", "t0": self.deps.clock(), "sent": {}, "car": None,
-                      "origin": None, "boarded": set(), "left": set()}
+                      "origin": None, "boarded": set(), "left": set(), "t_board": None, "off_since": None,
+                      "off_ticks": 0, "arrived_at": None}
         elif seg.get("kind") == "boat":
             self.r = {"kind": "boat", "stage": "dock", "t0": self.deps.clock(), "sent": {}, "car": None,
-                      "origin": None, "boarded": set(), "left": set()}
+                      "origin": None, "boarded": set(), "left": set(), "t_board": None, "off_since": None,
+                      "off_ticks": 0, "arrived_at": None}
         if seg.get("kind") == "walk":
             chk = seg.get("check") or {}
             target = pt(chk.get("actual_end")) if chk.get("state") == "verified" else None
@@ -456,7 +468,7 @@ class Walker:
         if nxt and nxt.get("kind") == "boat":
             return 40.0     # route's dock tolerance: the jetty
         if nxt and nxt.get("kind") == "link":
-            return 8.0      # a tram entrance: inside its area trigger (radius 10)
+            return 15.0     # a tram entrance: just outside its area trigger (radius 10), the ride walks in
         return 5.0
 
     def _next(self):
@@ -725,17 +737,23 @@ class Walker:
                 r["boarded"].add(n)
             except Exception:  # noqa: BLE001  logged
                 failed.append(n)
-        if r["car"] is None:
+        if r["boarded"] and r["car"] is None:
             r["car"], r["origin"], r["t_board"] = str(car["id"]), car["pos"], now
         self.log("board", car=str(car["id"]), name=car.get("name"), at=r1(car["pos"]), members=sorted(r["boarded"]),
                  failed=failed or None, departs_in_sec=car.get("departs_in_sec"))
         return failed
 
+    def _split_maps(self, mem, alive):
+        maps = {mem[n].get("map") for n in alive}
+        return len(maps) > 1
+
     def _ride(self, v, mem, mp, seg, now):
         c, r = self.cfg, self.r
         alive = [n for n, m in mem.items() if m.get("life") == ALIVE]
         tram = r["kind"] == "tram"
+        what = "车" if tram else "船"
         cars = self._cars(mem, ("tram",) if tram else ("ship", "zeppelin"))
+        age = max(0.0, now - float(v.get("ts") or now))       # how old these readings are
         if r["stage"] == "enter":                              # tram: everyone into the entrance trigger
             entrance = pt((seg.get("from") or {}).get("pos"))
             if entrance is None:
@@ -746,24 +764,25 @@ class Walker:
                 self.log("ride_stage", stage="station")
                 return self._wait("car", "进了地铁站，等车")
             if now - r["t0"] > c["enter_max_s"]:
-                return self._stop(f"{'、'.join(out)} {c['enter_max_s']:.0f} 秒没走进地铁入口")
+                return self._stop(f"{'、'.join(out)} {c['enter_max_s']:.0f} 秒没走进地铁入口",
+                                  split=self._split_maps(mem, alive))
             for n in out:
                 self._resend(n, entrance, now)
             return self._wait("enter", "走进地铁入口：" + "、".join(out))
         if r["stage"] in ("station", "dock"):                 # wait for a car / ship, everyone next to it, board
             if tram:
                 near = [t for t in cars.values() if d3(t["pos"], mp) <= c["car_near_yd"]]
-                anchor, reach, min_left = mp, c["board_yd"], c["min_board_s"]
+                anchor, reach, cap, min_left = mp, c["board_yd"], 15.0, c["min_board_s"]
             else:
                 pier = pt((seg.get("from") or {}).get("pos"))
                 if pier is None or pt((seg.get("to") or {}).get("pos")) is None:
                     return self._stop(f"第 {seg.get('n')} 段坐船没有码头坐标")
                 near = [t for t in cars.values() if d3(t["pos"], pier) <= c["ship_near_yd"]]
-                anchor, reach, min_left = pier, c["ship_board_yd"], c["min_board_ship_s"]
-                for n in alive:                                # stand on the pier meanwhile
+                anchor, reach, cap, min_left = pier, c["ship_board_yd"], 40.0, c["min_board_ship_s"]
+                for n in alive:      # stay together where the walk ended (on the jetty; the pier point is on the water)
                     p = pt(mem[n].get("pos"))
-                    if p is not None and d3(p, pier) > 15.0:
-                        self._resend(n, pier, now)
+                    if n != self.main and p is not None and d3(p, mp) > 12.0:
+                        self._resend(n, mp, now)
             wait_max = c["station_max_s"] if tram else c["boat_wait_max_s"]
             car = min(near, key=lambda t: (t.get("state") != "docked", d3(t["pos"], anchor))) if near else None
             if tram:
@@ -777,57 +796,84 @@ class Walker:
                 if now - r["t0"] > wait_max:
                     return self._stop(f"等了 {wait_max:.0f} 秒没有{'地铁车' if tram else '船'}靠站")
                 return self._wait("car", "等地铁车" if tram else f"在码头等船（{(seg.get('info') or {}).get('transport')}）")
-            far = [n for n in alive if pt(mem[n].get("pos")) is None or d3(pt(mem[n]["pos"]), car["pos"]) > reach + 2]
+            margin = min(reach + 2.0, cap)
+            far = [n for n in alive if pt(mem[n].get("pos")) is None or d3(pt(mem[n]["pos"]), car["pos"]) > margin]
             left = car.get("departs_in_sec")
-            if car.get("state") != "docked" or far or (isinstance(left, (int, float)) and left < min_left):
+            left = left - age if isinstance(left, (int, float)) else None   # the reading is `age` s old
+            need = min_left + 0.2 * len(alive)                 # the boards go out one after the other
+            if car.get("state") != "docked" or far or (left is not None and left < need):
                 if now - r["t0"] > wait_max:
-                    return self._stop(f"等了 {wait_max:.0f} 秒没上{'车' if tram else '船'}")
-                return self._wait("car", f"等{'车' if tram else '船'}：{car.get('name') or car['id']} {car.get('state')}"
+                    return self._stop(f"等了 {wait_max:.0f} 秒没上{what}")
+                return self._wait("car", f"等{what}：{car.get('name') or car['id']} {car.get('state')}"
                                          + (f"，{'、'.join(far)} 还没到旁边" if far else "")
-                                         + (f"，{left:.0f} 秒后开" if isinstance(left, (int, float)) else ""))
-            failed = self._board(alive, car, now)
-            r.update(stage="board" if failed else "ride", t0=now)
-            return self._wait("ride", "上车 / 上船")
+                                         + (f"，{left:.0f} 秒后开" if left is not None else ""))
+            self._board(alive, car, now)
+            if not r["boarded"]:                               # nobody got on: wait for the next one
+                r.update(car=None, origin=None)
+                return self._wait("car", f"没上去，等下一班{what}")
+            r.update(stage="board" if set(alive) - r["boarded"] else "ride", t0=now, off_since=None)
+            return self._wait("ride", f"上{what}")
         car = cars.get(r["car"]) if r["car"] else None
+        if car is None and r["car"] and not tram:              # a ship's id after a continent change: the nearest
+            ships = sorted(cars.values(), key=lambda t: d3(t["pos"], mp))
+            car = ships[0] if ships and d3(ships[0]["pos"], mp) <= c["ship_near_yd"] else None
         if r["stage"] == "board":                              # some got on, the others try again while it waits
-            up = [n for n in alive if mem[n].get("transport") or n in r["boarded"]]
-            down = [n for n in alive if n not in up]
+            down = [n for n in alive if n not in r["boarded"]]
             if not down:
-                r.update(stage="ride", t0=now)
-                return self._wait("ride", "坐车 / 坐船")
+                r.update(stage="ride", t0=now, off_since=None)
+                return self._wait("ride", f"坐{what}")
             if car is None or car.get("state") != "docked":
-                return self._stop(f"{'、'.join(down)} 没上去，{'、'.join(up)} 已经在{'车' if tram else '船'}上走了，"
+                return self._stop(f"{'、'.join(down)} 没上去，{'、'.join(sorted(r['boarded']))} 已经在{what}上走了，"
                                   f"队伍分开了", split=True)
+            for n in down:                                     # closer, then again
+                p = pt(mem[n].get("pos"))
+                if p is not None and d3(p, car["pos"]) > min(c["board_yd"] if tram else c["ship_board_yd"], 15.0 if tram else 40.0):
+                    self._resend(n, car["pos"], now)
             self._board(down, car, now)
-            return self._wait("ride", "上车：" + "、".join(down))
+            return self._wait("ride", f"上{what}：" + "、".join(down))
         if r["stage"] == "ride":
             ride_max = c["ride_max_s"] if tram else max(c["ride_max_s"], 2.0 * float(seg.get("seconds") or 0) + 300)
             if now - r["t0"] > ride_max:
                 return self._stop(f"坐了 {ride_max:.0f} 秒还没到站")
+            # a member counted aboard whose status says otherwise (after the status had time to show it): split
+            settle = 2.0 + 2.0 * float(v.get("status_s") or 1)
+            off = [n for n in alive if n in r["boarded"] and not mem[n].get("transport")]
+            if off and now - r["t_board"] > settle:
+                if r["off_since"] is None:
+                    r["off_since"] = now
+                if now - r["off_since"] > 3.0:
+                    return self._stop(f"{'、'.join(off)} 不在{what}上，队伍分开了", split=True)
+            else:
+                r["off_since"] = None
             if car is None:
-                return self._wait("ride", "坐车 / 坐船（看不到它）")
+                return self._wait("ride", f"坐{what}（看不到它）")
             if tram:
                 there = car.get("state") == "docked" and d3(car["pos"], r["origin"]) > c["tram_far_yd"]
             else:
                 dest = pt((seg.get("to") or {}).get("pos"))
                 there = car.get("state") == "docked" and dest is not None and d3(car["pos"], dest) <= c["ship_far_yd"]
             if not there:
-                return self._wait("ride", f"坐{'车' if tram else '船'}：{car.get('name') or car['id']} {car.get('state')}")
-            r.update(stage="leave", t0=now, arrived_at=car["pos"])
+                return self._wait("ride", f"坐{what}：{car.get('name') or car['id']} {car.get('state')}")
+            r.update(stage="leave", t0=now, arrived_at=car["pos"], left=set(), off_ticks=0)
             self.log("ride_stage", stage="leave", at=r1(car["pos"]))
         if r["stage"] == "leave":                              # all off while it waits at this stop
             on = [n for n in alive if mem[n].get("transport")]
-            if not on and r["left"] >= set(alive) - set(on):
+            r["off_ticks"] = 0 if on else r["off_ticks"] + 1
+            done = set(alive) <= r["left"] or (not on and r["off_ticks"] >= 2 + float(v.get("status_s") or 1))
+            if done:
                 if not tram:
                     self.log("ride_stage", stage="done")
                     return self._next()
                 r.update(stage="exit", t0=now, sent={})
                 self.log("ride_stage", stage="exit")
                 return self._wait("exit", "下车了，走进出口")
-            if car is not None and car.get("state") != "docked" and on and r["left"]:
-                return self._stop(f"{'、'.join(on)} 没下来，{'车' if tram else '船'}又开了，队伍分开了", split=True)
+            if car is not None and car.get("state") != "docked":
+                if r["left"]:
+                    return self._stop(f"{'、'.join(on) or '有人'} 没下来，{what}又开了，队伍分开了", split=True)
+                r.update(stage="ride", t0=now)                 # nobody got off: ride on to the next stop here
+                return self._wait("ride", f"没下去，坐{what}等下一次到站")
             for n in alive:
-                if n in r["left"] and not mem[n].get("transport"):
+                if n in r["left"]:
                     continue
                 try:
                     self._call(n, "leave_transport")
@@ -835,20 +881,20 @@ class Walker:
                 except Exception:  # noqa: BLE001  logged: again next tick while it waits
                     pass
             if now - r["t0"] > c["leave_max_s"]:
-                return self._stop(f"{'、'.join(on) or '有人'} {c['leave_max_s']:.0f} 秒没下来")
-            return self._wait("ride", "下车 / 下船")
+                return self._stop(f"{'、'.join(on) or '有人'} {c['leave_max_s']:.0f} 秒没下来", split=bool(r["left"]))
+            return self._wait("ride", f"下{what}")
         if r["stage"] == "exit":                               # tram: into the exit at this station
             out = [n for n in alive if mem[n].get("map") == c["tram_map"]]
             if not out:
                 self.log("ride_stage", stage="done")
                 return self._next()
             if now - r["t0"] > c["exit_max_s"]:
-                return self._stop(f"{'、'.join(out)} {c['exit_max_s']:.0f} 秒没走出地铁出口")
+                return self._stop(f"{'、'.join(out)} {c['exit_max_s']:.0f} 秒没走出地铁出口",
+                                  split=self._split_maps(mem, alive))
             exit_p = min((pt(e) for e in c["tram_exits"]), key=lambda e: d3(e, r["arrived_at"]))
             for n in out:
                 self._resend(n, exit_p, now)
             return self._wait("exit", "走进地铁出口：" + "、".join(out))
-
 
 KIND_ZH = {"walk": "步行", "fly": "飞行", "boat": "坐船", "link": "连接（电梯 / 地铁 / 传送门）", "hearth": "炉石"}
 

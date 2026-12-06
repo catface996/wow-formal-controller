@@ -152,6 +152,22 @@ class Live(unittest.TestCase):
         for n in ("load_nodes", "save_nodes"):
             self.assertTrue(callable(getattr(live, n, None)), n)
 
+    def test_member_view_has_every_member_field_the_walker_reads(self):
+        """review rides 1: member_view dropped transports, the tests' world bypassed it (like field test 1)."""
+        import inspect
+        import re
+        from collector import record
+        from longmove import engine
+        from longmove.live import member_view
+        keys = set(re.findall(r'(?:mem\[[^\]]+\]|\bm|\bmm|\bh)\.get\("([a-z_]+)"', inspect.getsource(engine)))
+        self.assertTrue({"life", "pos", "map", "transport", "transports", "flying", "combat"} <= keys, keys)
+        sample = dict.fromkeys(record.MEMBER_KEYS)
+        sample.update(id="2136", pos=[1, 2, 3], map=0, life="alive", hp={"pct": 90}, power={"type": "mana", "pct": 50},
+                      transports=[{"id": "177", "type": "tram", "pos": [1, 2, 3], "state": "docked"}])
+        mv = member_view(sample)
+        self.assertEqual(keys - set(mv), set(), "fields the walker reads that the real view never fills")
+        self.assertEqual(mv["transports"][0]["id"], "177")
+
     def test_the_tram_link_is_planned_with_the_triggers_coordinates(self):
         """longmove/links.json: the Deeprun Tram between the two entrances of AreaTrigger.dbc (2175 / 2173)."""
         import csv
@@ -159,7 +175,8 @@ class Live(unittest.TestCase):
         from longmove.live import LINKS
         tram = [ln for ln in load_links(LINKS) if ln.get("type") == "tram"]
         self.assertEqual(len(tram), 1)
-        rows = {r["id"]: r for r in csv.DictReader(open("data/coords-1.12.1/coords/out/area_triggers.csv", encoding="utf-8"))}
+        with open("data/coords-1.12.1/coords/out/area_triggers.csv", encoding="utf-8") as f:
+            rows = {r["id"]: r for r in csv.DictReader(f)}
         for side, tid in (("a", "2175"), ("b", "2173")):
             e, row = tram[0][side], rows[tid]
             self.assertEqual((e["map"], e["x"], e["y"], e["z"]), (0, float(row["x"]), float(row["y"]), float(row["z"])))

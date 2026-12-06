@@ -46,8 +46,10 @@ class World:
                       "aboard": None, "transports": []}
                   for i, n in enumerate(NAMES)}
         self.vehicle = None        # a Tram / Ship below
-        self.triggers = []         # [(map, point, to_map, to_point)]: walking within 8 yd teleports
+        self.triggers = []         # [(map, point, to_map, to_point)]: walking within 10 yd teleports
         self.no_board = set()
+        self.lag = False           # the transport flag (a status field) shows a tick late
+        self.age = 0.0             # how old the view's readings are
         self.main, self.travel, self.retreat = "Owentank", "idle", False
         self.fresh = True
         self.segments = segments
@@ -70,9 +72,15 @@ class World:
     def view(self):
         if not self.fresh:
             return None
-        return {"ts": self.now, "status_s": 1, "main": self.main, "travel": self.travel, "retreat": self.retreat,
-                "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
-                                if k not in ("goal", "follow", "stuck", "land", "aboard")} for n, m in self.m.items()}}
+        out = {"ts": self.now - self.age, "status_s": 1, "main": self.main, "travel": self.travel,
+               "retreat": self.retreat,
+               "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
+                               if k not in ("goal", "follow", "stuck", "land", "aboard", "transport_seen")}
+                           for n, m in self.m.items()}}
+        if self.lag:
+            for n, m in self.m.items():
+                out["members"][n]["transport"] = m.get("transport_seen", False)
+        return out
 
     def plan(self, req):
         self.plan_reqs.append(req)
@@ -127,12 +135,14 @@ class World:
         self.now += dt
         main = self.m[self.main]
         car = self.vehicle.view(self.now) if self.vehicle else None
+        for m in self.m.values():
+            m["transport_seen"] = m["transport"]
         for n, m in self.m.items():
             if m["aboard"]:
                 m["pos"] = list(car["pos"])
                 continue
             for mp_, pt_, to_map, to_pt in self.triggers:
-                if m["map"] == mp_ and d3(m["pos"], pt_) <= 8.0:
+                if m["map"] == mp_ and d3(m["pos"], pt_) <= 10.0:
                     m["map"], m["pos"], m["goal"], m["follow"] = to_map, list(to_pt), None, None
                     break
             if m["flying"]:
@@ -661,6 +671,132 @@ class Riding(unittest.TestCase):
         car = wd.vehicle.view(boards[0][0])
         self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
         self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+
+    def test_the_walk_to_the_entrance_ends_outside_its_trigger(self):
+        """review rides 2: the loading screen must fall in the ride (load_max_s), not in the walk (unread_max_s)."""
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+        self.assertGreater(w.w["tol"], 10.0, "the trigger's radius is 10 yd")
+
+    def test_a_loading_screen_and_a_switched_main_while_entering_are_waited_out(self):
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+
+        def load(x):
+            tank = x.m["Owentank"]
+            if not hasattr(x, "_t") and (tank["map"] == 369 or d3(tank["pos"], IF_ENTRANCE) <= 13.0):
+                x._t = x.now                                       # the loading screen starts at the trigger
+            if hasattr(x, "_t") and x.now - x._t < 10:
+                x.m["Owentank"]["life"], x.main = None, "Owenlight"    # 10 s loading: module 2 took Owenlight
+            else:
+                x.m["Owentank"]["life"], x.main = "alive", "Owentank"
+        wd.run(w, 600, each=load)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_a_stop_right_after_boarding_moves_nobody_aboard(self):
+        """review rides 3: the transport flags come from status, a tick late; the main must not get a halt."""
+        wd, _ = self.tram_world()
+        wd.lag = True
+        w = walker(wd)
+        w.start("node:Stormwind")
+        for _ in range(400):
+            w.tick()
+            if wd.sent("board_transport"):
+                break
+            wd.advance()
+        t = wd.now
+        w.request_stop()
+        w.tick()
+        self.assertEqual(w.phase, "stopped")
+        self.assertFalse(wd.sent("move_to", since=t), "nobody aboard gets a move_to")
+
+    def test_nobody_got_on_waits_for_the_next_car_without_a_split(self):
+        wd, _ = self.tram_world()
+        wd.no_board = set(NAMES)
+        w = walker(wd)
+        w.start("node:Stormwind")
+
+        def open_after_first_try(x):
+            if x.sent("board_transport") and x.vehicle.view(x.now)["state"] == "moving":
+                x.no_board = set()                                 # that car left without anyone: the next one
+        wd.run(w, 800, each=open_after_first_try)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+
+    def test_a_member_not_aboard_during_the_ride_is_a_split(self):
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+
+        def fall_off(x):
+            if (w.r or {}).get("stage") == "ride" and x.m["Owenblade"]["aboard"] and x.now - (w.r["t_board"] or x.now) > 1:
+                x.m["Owenblade"]["aboard"], x.m["Owenblade"]["transport"] = None, False
+        wd.run(w, 600, each=fall_off)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        self.assertIn("Owenblade", w.why)
+
+    def test_an_old_reading_of_departs_in_sec_is_counted(self):
+        """review rides 6: a docked car read 2 s ago with 7 s left has 5 s: too little for five boards."""
+        wd, _ = self.tram_world()
+        wd.vehicle.dock_s = 7.0
+        wd.age = 2.0
+        w = walker(wd, station_max_s=100.0)
+        w.start("node:Stormwind")
+        wd.run(w, 200)
+        self.assertFalse(wd.sent("board_transport"), "never enough time left on this car")
+        wd2, _ = self.tram_world()
+        wd2.vehicle.dock_s = 9.0
+        w2 = walker(wd2)
+        w2.start("node:Stormwind")
+        wd2.run(w2, 600)
+        self.assertEqual(w2.phase, "arrived", w2.why)
+
+    def test_the_station_wait_does_not_count_a_fight(self):
+        wd, _ = self.tram_world()
+        wd.vehicle.t0 = wd.now + 10_000               # no car for now
+        w = walker(wd, station_max_s=60.0)
+        w.start("node:Stormwind")
+        for _ in range(200):
+            if (w.r or {}).get("stage") == "station":
+                break
+            wd.step(w)
+        self.assertEqual(((w.r or {}).get("stage"), w.phase), ("station", "moving"))
+        wd.m["Owenlight"]["attacked"], wd.travel = True, "fight"
+        wd.step(w, 80)                                # longer than station_max_s, all of it fighting
+        wd.m["Owenlight"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, 10)
+        self.assertEqual(w.phase, "moving", w.why)
+
+    def test_one_left_outside_the_entrance_is_a_split(self):
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+
+        def stuck_at_the_entrance(x):
+            if (w.r or {}).get("stage") == "enter" and x.m["Owenblade"]["map"] == 0:
+                x.m["Owenblade"]["stuck"] = True
+        wd.run(w, 300, each=stuck_at_the_entrance)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split, w.why)
+        self.assertIn("Owenblade", w.why)
+
+    def test_waiting_for_a_ship_nobody_walks_to_the_pier_point_on_the_water(self):
+        pier_a = (100.0, 0.0, 0.0)
+        segs = [walk_seg(1, (0, 0, 0), (80.0, 0.0, 0.0), "Menethil"),
+                {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                 "to": {"name": "Auberdine", "pos": [600.0, 0.0, 0.0], "map": 0},
+                 "info": {"path": 293, "transport": "Bravery"}, "seconds": 120}]
+        wd = World(segs)
+        wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), wd.now + 10_000, 0,
+                             reach=40.0, seen_yd=5000.0)
+        wd.vehicle.map = 0
+        w = walker(wd)
+        w.start("0:600,0,0")
+        wd.run(w, 40)
+        self.assertFalse([c for c in wd.sent("move_to") if abs(c[3]["x"] - 100.0) < 0.5], "no move to the pier point")
 
     def test_a_link_of_another_kind_hands_back(self):
         wd = World([walk_seg(1, (0, 0, 0), (50.0, 0.0, 0.0), "电梯"),

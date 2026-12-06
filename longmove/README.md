@@ -18,7 +18,7 @@
 | 请求 | 作用 |
 |---|---|
 | `GET /` | 页面 |
-| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程） |
+| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程） |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...]}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...]}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝 |
 
@@ -77,8 +77,13 @@ flowchart TD
 - 车和船的位置、停靠 / 行驶、几秒后开（departs_in_sec）来自采集：采集每轮的 look 里本来就有 `transports`，现在写进快照的每个队员（`transports`），长途移动不额外调用游戏。
 - 地铁：五人走进入口（地图变成 369）→ 走到站台（`tram_platforms`，执行者站过的点）→ 车停靠、离开还有 `min_board_s` 秒以上、五人都在车旁 `board_yd` 码内时，同一轮给五人发 board_transport → 每秒看这辆车，停靠在离上车处 `tram_far_yd` 码外的那一站时，同一轮给五人发 leave_transport → 走进离这一站最近的出口（`tram_exits`）→ 五人都回到大陆地图，下一段。
 - 船：五人站在计划的码头上 → 码头 `ship_near_yd` 码内有船停靠、还有 `min_board_ship_s` 秒以上才开、五人都在 `ship_board_yd` 码内时，同一轮全部上船 → 船停靠在目的码头 `ship_far_yd` 码内时，同一轮全部下船。
-- 有人上去了、有人没上去，车 / 船开走了：停下，`split` 为 true，why 写清谁在车上谁没在。有人在车上时主力不会收到 move_to（在车上不能 move_to）。
-- 坐车 / 坐船期间不因为战斗暂停；读不到人（换地图的读图）最多容忍 `load_max_s` 秒。
+- 一个人都没上去：不算分开，等下一班。有人上去了、有人没上去，车 / 船开走了：停下，`split` 为 true，why 写清谁在车上谁没在。坐的途中有人的 status 显示不在车上（超过 3 秒）：也算分开。进站 / 出站超时时五个人分在两张地图上：也算分开。
+- 上车用的"还有几秒开"扣掉了快照的年龄，并给五次上车调用留了时间（`min_board_s` + 每人 0.2 秒）。
+- 下车：每人的 leave_transport 成功，或者 status 连续两秒以上显示没人在车上，就算下完了。谁都没下来车又开了：接着坐，等它下一次到站；有人下来了、有人没下来车又开了：分开，停下。
+- 等船时大家站在上一段步行的终点（码头栈桥上）附近，不往码头点走（大多数码头点是船停的位置，在水上）。
+- 坐车 / 坐船期间不因为战斗暂停，也不给任何人发停下的 move_to（在车上不能 move_to）；读不到人（换地图的读图）、读图时 module 2 暂时换了主力，最多容忍 `load_max_s` 秒。走到地铁入口的那一段在触发器外 15 码就算到了（触发器半径 10 码），读图落在坐车这一段里。暂停（打架、休息）的时间不算进进站、等车、等船的超时。
+- 坐车时治疗和法师也会收到 move_to（走进入口、走到车旁、走进出口），这时它们的守护照常决策，没有冲突：脱战时守护只是跟随主力。
+- 跨大陆坐船后如果按 id 找不到原来那条船，就用主力旁边最近的船。部落的飞艇塔两条航线只隔 50–60 码，按距离会认错，联盟队伍用不到。
 
 ## 谁在控制角色
 
@@ -111,7 +116,7 @@ flowchart TD
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / segment_done / end（到达）/ stop（原因，split）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 

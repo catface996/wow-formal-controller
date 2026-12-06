@@ -48,7 +48,8 @@ def member_view(m):
             "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
             "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
-            "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None}
+            "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None,
+            "transports": [t for t in m.get("transports") or [] if isinstance(t, dict)]}
 
 
 LINKS = ROOT / "longmove" / "links.json"
