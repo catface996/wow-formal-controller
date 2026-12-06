@@ -88,7 +88,7 @@
   - 主力停下超过 3 秒（采集周期长时按两个周期算），两次 `move_to` 之间的短暂停顿不算；被“眩晕”减速到一半也算在走（至少 1.5 码/秒）；
   - 没有主力。
 - **恢复开打**以后，这场战斗打完之前不再回到不还手，免得来回切换。战斗结束 = 3 秒内没人在战斗中、没人被打。- **状态** `state`：`idle`（没打、主力没走）/ `travelling`（没打、主力在走）/ `hold`（不还手）/ `released`（这场恢复开打）/ `fight`（站着时开始的战斗，照常打）。
-- **日志**（`logs/common.jsonl`，控制台关键事件「赶路不还手」，每行都带 `main`）：`{"travel": "hold", "why", "main", "speed_yd_s", "attackers", "mobs"}` 开始不还手；`{"travel": "release", "why", "main", "held_s", "attackers", "mobs", "low"}` 恢复开打和原因，当轮就放开时只写这一行、`held_s` 为 0、`hold_why` 是本来要不还手的原因；`{"travel": "end", "main", "how": "outran" | "fought", "fight_s", "held_s", "released"}` 这场战斗结束：甩掉了 / 打完了（`held_s` 算到最后一次被打，不含 3 秒平静期；`released` 是开打原因）。还没定的两件事（审查第 7、11 条）：不还手要不要设时长上限；被打的人自己没在走要不要单独放开。
+- **日志**（`logs/common.jsonl`，控制台关键事件「赶路不还手」，每行都带 `main`）：`{"travel": "hold", "why", "main", "speed_yd_s", "attackers", "mobs"}` 开始不还手；`{"travel": "release", "why", "main", "held_s", "attackers", "mobs", "low"}` 恢复开打和原因，当轮就放开时只写这一行、`held_s` 为 0、`hold_why` 是本来要不还手的原因；`{"travel": "end", "main", "how": "outran" | "fought", "fight_s", "held_s", "released"}` 这场战斗结束：甩掉了 / 打完了（`held_s` 算到最后一次被打，不含 3 秒平静期；`released` 是开打原因）；`{"travel": "fight", "why", "main", "step_yd_s", "attackers", "mobs"}` 赶路中开始的战斗没有不还手，写一行原因（主力自己在打 / 已经停下 / 在副本里），供分析。还没定的两件事（审查第 7、11 条）：不还手要不要设时长上限；被打的人自己没在走要不要单独放开。
 - 野外怪什么时候放弃（上游 cmangos-classic 的默认值，这台服务器是它的分支，没有实测）：怪追击计时默认 15 秒，任一方的直接伤害都会重新计时；计时到了、而它的目标离它最后一次重新计时的位置超过 `LeashRadius`（默认 30 码），它就脱战回去。所以一直追得上、打得到人的怪不会放弃。
 ## ⑤ 大撤退（`retreat.py`）
 

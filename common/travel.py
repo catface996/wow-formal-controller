@@ -33,8 +33,8 @@ or attacked, a mob on a member).
 
 Pure apart from its own short memory (the main's positions of the last seconds, the state): no game calls, no files.
 The pipeline hands the output to every guard (data/guards/<member>.json "travel") and logs the changes
-(common.jsonl {"travel": "hold" / "release" / "end", "main", ...}; a hold released in its first round is one release
-line with held_s 0)."""
+(common.jsonl {"travel": "hold" / "release" / "end" / "fight", "main", ...}; a hold released in its first round is one
+release line with held_s 0; "fight" is a fight that began while travelling and was not held, with its why)."""
 import math
 
 TRAVEL_WINDOW_S = 2.0      # the main's speed: straight-line yards over the readings of the last 2 s (2 poll periods)
@@ -162,6 +162,11 @@ class Travel:
                     self.crew = {n: ts for n in alive}
                     started = {"travel": "hold", "why": self.why, "main": main, "speed_yd_s": round(v, 1),
                                "attackers": len(att), "mobs": _names(att)}
+                if self.state == "fight" and self.why:
+                    # a fight that began on the way and was not held: one line with its why, for the analysis
+                    changes.append({"travel": "fight", "why": self.why, "main": main,
+                                    "step_yd_s": round(self.step_v, 1) if self.step_v is not None else None,
+                                    "attackers": len(att), "mobs": _names(att)})
             if self.state == "hold":
                 if v is not None and v >= TRAVEL_KEEP_YD_S:
                     self.moving_t = ts

@@ -110,9 +110,18 @@ class Hold(unittest.TestCase):
         p.attacked("Owentank", "m1")
         t = p.round()
         self.assertEqual((t["hold"], t["state"]), (False, "fight"))
-        self.assertEqual(p.log, [])
+        self.assertEqual([(x["travel"], x["why"]) for x in p.log], [("fight", "Owentank had stopped (0.0 yd/s): fought")],
+                         "no hold; the line says why")
         for _ in range(3):
             self.assertFalse(p.round(RUN)["hold"], "a walk inside a fight does not start a hold")
+        self.assertEqual(len(p.log), 1)
+
+    def test_a_fight_from_idle_logs_nothing(self):
+        p = Party()
+        p.walk(10, step=0.0)
+        p.attacked("Owentank", "m1")
+        self.assertEqual(p.round()["state"], "fight")
+        self.assertEqual(p.log, [], "no walk before it: nothing to explain")
 
     def test_a_slow_poll_still_holds(self):
         """Review item 4: the speed window follows poll_s (a 2.5 s window never saw two 3 s readings)."""
@@ -144,6 +153,10 @@ class NoHold(unittest.TestCase):
         t = p.round(RUN)
         self.assertEqual((t["hold"], t["state"]), (False, "fight"))
         self.assertIn("Owentank attacks Mob m1", t["why"])
+        self.assertEqual([(x["travel"], x["why"], x["mobs"], x["step_yd_s"]) for x in p.log],
+                         [("fight", t["why"], ["Mob m1"], RUN)], "a fight on the way, not held: one line with its why")
+        p.walk(3)
+        self.assertEqual(len(p.log), 1, "logged once, when it began")
 
     def test_the_main_stopped_a_second_before(self):
         """Review item 3: 1-4 s after the stop it used to hold 4-1 rounds ("0.0 yd/s")."""

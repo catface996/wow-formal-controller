@@ -183,9 +183,9 @@ function formatRetreat(r, t, who) {
   const cls = r.retreat === 'start' || r.retreat === 'stuck_skip' ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
   return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null };
 }
-// travelling, hold fire (common/travel.py): hold / release / end lines in common.jsonl
+// travelling, hold fire (common/travel.py): hold / release / end / fight lines in common.jsonl
 function travelWhy(w) {
-  const s = String(w || '');
+  const s = String(w || '').replace(/[:,] fought$/, '');
   let m;
   if ((m = s.match(/^(.+) below ([\d.]+) %$/))) return `被打的 ${m[1]} 血量低于 ${m[2]}%`;
   if ((m = s.match(/^(.+) hp unknown$/))) return `被打的 ${m[1]} 血量读不到`;
@@ -196,6 +196,8 @@ function travelWhy(w) {
   if ((m = s.match(/^(\d+) mobs on the party \(fight at (\d+)\)$/))) return `${m[1]} 只怪在打队伍（${m[2]} 只就开打）`;
   if ((m = s.match(/^elite: (.+)$/))) return `有精英：${m[1]}`;
   if ((m = s.match(/^(\S+) stopped \((\d+) s without walking\)$/))) return `主力 ${m[1]} 停下了（${m[2]} 秒没走）`;
+  if ((m = s.match(/^(\S+) had stopped \(([\d.]+) yd\/s\)$/))) return `主力 ${m[1]} 已经停下（最后一步每秒 ${m[2]} 码）`;
+  if (/^travelling in an instance/.test(s)) return '在副本里（或地图读不到）：副本里怪不脱战，不能甩';
   if (s === 'no main') return '没有主力';
   return s || '?';
 }
@@ -203,6 +205,7 @@ function travelText(r) {
   const mobs = (r.mobs || []).join('、');
   if (r.travel === 'hold') return `赶路中被怪打，全队不还手：主力 ${r.main || '?'} 每秒 ${r.speed_yd_s ?? '?'} 码，${r.attackers ?? 0} 只怪${mobs ? '（' + mobs + '）' : ''}`;
   if (r.travel === 'release') return r.hold_why ? `赶路中被怪打，当场就开打：${travelWhy(r.why)}` : `恢复开打：${travelWhy(r.why)}（不还手了 ${r.held_s ?? 0} 秒）`;
+  if (r.travel === 'fight') return `赶路中被怪打，没有不还手：${travelWhy(r.why)}${mobs ? '（' + mobs + '）' : ''}`;
   if (r.travel === 'end') return r.how === 'outran' ? `这场战斗结束：甩掉了（不还手 ${r.held_s ?? 0} 秒）` : `这场战斗结束：打完了（先不还手 ${r.held_s ?? 0} 秒，战斗 ${r.fight_s ?? 0} 秒${r.released ? '，开打原因：' + travelWhy(r.released) : ''}）`;
   return `赶路：${r.travel}`;
 }

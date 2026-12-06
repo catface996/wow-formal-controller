@@ -345,6 +345,13 @@ for (const [why, want] of [['Owentank hp unknown', '被打的 Owentank 血量读
 }
 f = g({ travel: 'end', main: 'Owentank', how: 'fought', fight_s: 20, held_s: 3, released: 'Owenblade dead' }, 'common', null);
 check('travel end, fought, with the release reason', f.text === '这场战斗结束：打完了（先不还手 3 秒，战斗 20 秒，开打原因：有人倒下或读不到：Owenblade 死亡）' && f.who === 'Owentank', f);
+// a fight that began on the way and was not held (2026-12-06): one "fight" line with its why
+for (const [why, want] of [['Owentank attacks Thistlefur Shaman: fought', '主力 Owentank 自己在打 Thistlefur Shaman'],
+  ['Owentank had stopped (0.4 yd/s): fought', '主力 Owentank 已经停下（最后一步每秒 0.4 码）'],
+  ['travelling in an instance (or on an unknown map): no leash there, fought', '在副本里（或地图读不到）：副本里怪不脱战，不能甩']]) {
+  f = g({ travel: 'fight', why, main: 'Owentank', step_yd_s: 0.4, attackers: 1, mobs: ['Thistlefur Shaman'] }, 'common', null);
+  check(`travel fight: ${why}`, f.key === 'travel' && f.cls === 'c-event' && f.who === 'Owentank' && f.text === `赶路中被怪打，没有不还手：${want}（Thistlefur Shaman）`, f);
+}
 f = g({ hold: 'Owentank/T_travel/hold' }, 'tank', 'Owentank');
 check('travel hold node', f.text.includes('赶路不还手 › 保持'), f);
 f = g({ action: { do: 'stop_attack', why: 'travelling, hold fire (Owentank attacked while travelling (6.8 yd/s))' }, by: 'Owenblade/T_travel/stop_attack', result: { ok: true } }, 'rogue', 'Owenblade');
