@@ -42,6 +42,21 @@ class Vitals(unittest.TestCase):
         self.assertFalse(t["attacked"])
         self.assertEqual(t["attackers"], [])
         self.assertEqual(set(t), set(record.MEMBER_KEYS))
+        self.assertEqual(t["transports"], [], "no transport in sight")
+
+    def test_transports_from_the_members_own_look(self):
+        """For the long move: the tram car / ship it can board, docked or moving, with departs_in_sec."""
+        lk = look([1, 2, 3])
+        lk["transports"] = [{"id": 177, "name": "Subway", "type": "tram", "pos": [-10.0, 12.0, -4.0], "distance": 9.5,
+                             "state": "docked", "docked": True, "departs_in_sec": 12, "can": ["board"]},
+                            {"id": "s1", "name": "The Bravery", "type": "ship", "pos": [5, 5, 0], "docked": False},
+                            {"name": "no id"}]
+        t = build({TANK: lk, HEAL: look([5, 5, 5])})["members"][TANK]
+        self.assertEqual(t["transports"], [
+            {"id": "177", "name": "Subway", "type": "tram", "pos": [-10.0, 12.0, -4.0], "state": "docked",
+             "departs_in_sec": 12, "distance": 9.5},
+            {"id": "s1", "name": "The Bravery", "type": "ship", "pos": [5, 5, 0], "state": "moving",
+             "departs_in_sec": None, "distance": None}])
 
     def test_failed_and_loading_look(self):
         r = build({TANK: {"_error": "timeout"}, HEAL: look([0, 0, 0], level=0)})

@@ -42,8 +42,12 @@ class World:
         self.now = 1000.0
         self.m = {n: {"id": IDS[n], "pos": [start[0] - 2.0 * i, start[1], start[2]], "map": 0, "life": "alive",
                       "combat": False, "attacked": False, "flying": False, "transport": False, "swimming": False,
-                      "hp_pct": 100, "mana_pct": 100, "goal": None, "follow": None, "stuck": False, "land": None}
+                      "hp_pct": 100, "mana_pct": 100, "goal": None, "follow": None, "stuck": False, "land": None,
+                      "aboard": None, "transports": []}
                   for i, n in enumerate(NAMES)}
+        self.vehicle = None        # a Tram / Ship below
+        self.triggers = []         # [(map, point, to_map, to_point)]: walking within 8 yd teleports
+        self.no_board = set()
         self.main, self.travel, self.retreat = "Owentank", "idle", False
         self.fresh = True
         self.segments = segments
@@ -68,7 +72,7 @@ class World:
             return None
         return {"ts": self.now, "status_s": 1, "main": self.main, "travel": self.travel, "retreat": self.retreat,
                 "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
-                                if k not in ("goal", "follow", "stuck", "land")} for n, m in self.m.items()}}
+                                if k not in ("goal", "follow", "stuck", "land", "aboard")} for n, m in self.m.items()}}
 
     def plan(self, req):
         self.plan_reqs.append(req)
@@ -102,13 +106,35 @@ class World:
             if member not in self.no_takeoff:
                 m["flying"], m["land"], m["goal"], m["follow"] = True, self.now + self.flight_s, None, None
             return "OK"
+        if tool == "board_transport":
+            car = self.vehicle.view(self.now)
+            if member in self.no_board or car["state"] != "docked" or a["id"] != car["id"] \
+                    or m["map"] != self.vehicle.map or d3(m["pos"], car["pos"]) > self.vehicle.reach:
+                raise RuntimeError(f"board_transport: ERR {car['state']} / too far")
+            m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+            return {"ok": True}
+        if tool == "leave_transport":
+            car = self.vehicle.view(self.now)
+            if not m["aboard"] or car["state"] != "docked":
+                raise RuntimeError("leave_transport: ERR still moving")
+            m["aboard"], m["transport"] = None, False
+            m["pos"] = [car["pos"][0], car["pos"][1] + 3.0, car["pos"][2]]
+            return {"ok": True}
         raise AssertionError(f"unexpected tool {tool}")
 
     # time
     def advance(self, dt=1.0):
         self.now += dt
         main = self.m[self.main]
+        car = self.vehicle.view(self.now) if self.vehicle else None
         for n, m in self.m.items():
+            if m["aboard"]:
+                m["pos"] = list(car["pos"])
+                continue
+            for mp_, pt_, to_map, to_pt in self.triggers:
+                if m["map"] == mp_ and d3(m["pos"], pt_) <= 8.0:
+                    m["map"], m["pos"], m["goal"], m["follow"] = to_map, list(to_pt), None, None
+                    break
             if m["flying"]:
                 if self.now >= m["land"]:
                     m["flying"], m["pos"] = False, list(self.landing)
@@ -116,16 +142,23 @@ class World:
             if m["stuck"]:
                 continue
             if n in GUARD_FOLLOW and not m["goal"] and not m["follow"] and d3(m["pos"], main["pos"]) > 5.0 \
-                    and not (m["combat"] or m["attacked"]):
+                    and not (m["combat"] or m["attacked"]) and m["map"] == main["map"] and not main["aboard"]:
                 m["follow"] = self.main
             if m["goal"]:
                 m["pos"] = toward(m["pos"], m["goal"], RUN * dt)
                 if d3(m["pos"], m["goal"]) < 0.5:
                     m["goal"] = None
             elif m["follow"]:
+                if self.m[m["follow"]]["map"] != m["map"]:
+                    continue
                 t = self.m[m["follow"]]["pos"]
                 if d3(m["pos"], t) > 2.0:
                     m["pos"] = toward(m["pos"], t, min(RUN * dt, d3(m["pos"], t) - 2.0))
+
+        car = self.vehicle.view(self.now) if self.vehicle else None
+        for m in self.m.values():
+            m["transports"] = ([dict(car)] if car and m["map"] == self.vehicle.map
+                               and d3(m["pos"], car["pos"]) <= self.vehicle.seen_yd else [])
 
     def run(self, w, ticks, each=None):
         for _ in range(ticks):
@@ -148,6 +181,33 @@ class World:
     def last_move(self, member):
         a = self.sent("move_to", member)[-1][3]
         return [a["x"], a["y"], a["z"]]
+
+
+class Shuttle:
+    """A tram car / ship going back and forth between two stops: docked `dock_s`, moving `move_s`."""
+
+    def __init__(self, vid, kind, a, b, map_, t0, dock_s=15.0, move_s=40.0, reach=15.0, seen_yd=100.0):
+        self.id, self.kind, self.a, self.b, self.map, self.t0 = vid, kind, list(a), list(b), map_, t0
+        self.dock_s, self.move_s, self.reach, self.seen_yd = dock_s, move_s, reach, seen_yd
+
+    def view(self, now):
+        cyc = 2 * (self.dock_s + self.move_s)
+        t = (now - self.t0) % cyc
+        legs = ((self.a, self.a, self.dock_s, True), (self.a, self.b, self.move_s, False),
+                (self.b, self.b, self.dock_s, True), (self.b, self.a, self.move_s, False))
+        for p, q, dur, docked in legs:
+            if t < dur:
+                f = t / dur
+                pos = [p[i] + (q[i] - p[i]) * f for i in range(3)]
+                return {"id": self.id, "name": "Subway" if self.kind == "tram" else "The Bravery", "type": self.kind,
+                        "pos": pos, "state": "docked" if docked else "moving",
+                        "departs_in_sec": round(dur - t, 1) if docked else None, "distance": 0.0}
+            t -= dur
+        raise AssertionError
+
+
+IF_ENTRANCE, SW_ENTRANCE = (-4840.26, -1330.46, 508.17), (-8346.46, 514.03, 96.6)
+IF_EXIT, SW_EXIT = (76.03, 10.5, -4.3), (80.16, 2490.88, -1.86)
 
 
 def walker(world, **over):
@@ -401,15 +461,6 @@ class Stops(unittest.TestCase):
         self.assertIn("Owenheal", w.why)
         self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 0.01, "halted where it stands")
 
-    def test_a_boat_segment_hands_back(self):
-        wd = World([walk_seg(1, (0, 0, 0), (50.0, 0.0, 0.0), "码头"),
-                    {"n": 2, "kind": "boat", "from": {"name": "码头"}, "to": {"name": "对岸"}, "how": "board_transport"}])
-        w = walker(wd)
-        w.start("0:50,0,0")
-        wd.run(w, 40)
-        self.assertEqual(w.phase, "stopped")
-        self.assertIn("坐船", w.why)
-
     def test_a_stop_request_is_applied_at_the_next_tick_and_halts_the_main(self):
         wd, w = started(LONG, 5)
         self.assertEqual(w.request_stop()["phase"], "stopping")
@@ -528,6 +579,98 @@ class Flying(unittest.TestCase):
         wd.run(w, 60)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("飞行管理员", w.why)
+
+
+class Riding(unittest.TestCase):
+    """Field test 2 asked for the Deeprun Tram (the executor missed the docked car twice) and boats."""
+
+    def tram_world(self):
+        if_fp, sw_fp = (-4821.0, -1152.0, 502.0), (-8840.6, 489.7, 109.6)
+        segs = [walk_seg(1, if_fp, IF_ENTRANCE, "铁炉堡 矿道地铁入口"),
+                {"n": 2, "kind": "link", "from": {"name": "铁炉堡 矿道地铁入口", "pos": list(IF_ENTRANCE), "map": 0},
+                 "to": {"name": "暴风城 矿道地铁入口", "pos": list(SW_ENTRANCE), "map": 0},
+                 "info": {"link": "Deeprun Tram", "type": "tram"}, "seconds": 240},
+                walk_seg(3, SW_ENTRANCE, sw_fp, "Stormwind")]
+        for s_ in segs:
+            s_["to"].setdefault("map", 0)
+        wd = World(segs, start=if_fp)
+        wd.vehicle = Shuttle("177", "tram", (-10.0, 12.0, -4.0), (-10.0, 2490.0, -4.0), 369, wd.now)
+        wd.triggers = [(0, IF_ENTRANCE, 369, (60.0, 12.0, -4.0)), (0, SW_ENTRANCE, 369, (60.0, 2488.0, -2.0)),
+                       (369, IF_EXIT, 0, (-4835.0, -1315.0, 508.0)), (369, SW_EXIT, 0, (-8354.2, 524.1, 91.8))]
+        return wd, sw_fp
+
+    def test_the_tram_from_ironforge_to_stormwind(self):
+        wd, sw_fp = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+        stages = []
+        wd.run(w, 600, each=lambda _: stages.append((w.r or {}).get("stage")))
+        self.assertEqual(w.phase, "arrived", w.why)
+        for n in NAMES:
+            self.assertEqual(wd.m[n]["map"], 0, n)
+            self.assertLess(d3(wd.m[n]["pos"], sw_fp), 30.0, n)
+        boards, leaves = wd.sent("board_transport"), wd.sent("leave_transport")
+        self.assertEqual({c[1] for c in boards}, set(NAMES))
+        self.assertEqual(len({c[0] for c in boards}), 1, "all five boarded in the same tick")
+        self.assertEqual(len({c[0] for c in leaves}), 1, "all five left in the same tick")
+        t_on, t_off = boards[0][0], leaves[0][0]
+        self.assertFalse([c for c in wd.sent("move_to") if t_on <= c[0] < t_off], "no move_to while aboard")
+        self.assertTrue({"enter", "station", "ride", "leave", "exit"} <= set(stages), stages)
+
+    def test_a_member_left_behind_by_the_car_splits_and_stops(self):
+        wd, _ = self.tram_world()
+        wd.no_board = {"Owenblade"}
+        w = walker(wd)
+        w.start("node:Stormwind")
+        wd.run(w, 600)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        self.assertIn("Owenblade", w.why)
+
+    def test_a_loading_screen_during_the_ride_is_waited_out(self):
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+
+        def load(x):
+            if (w.r or {}).get("stage") == "station" and not hasattr(x, "_loaded"):
+                x._loaded = x.now
+            if hasattr(x, "_loaded") and x.now - x._loaded < 12:
+                x.m["Owenheal"]["life"] = None             # 12 s of loading screen: longer than unread_max_s
+            else:
+                x.m["Owenheal"]["life"] = "alive"
+        wd.run(w, 600, each=load)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_a_boat_waits_at_the_pier_boards_with_time_left_and_gets_off_at_the_far_pier(self):
+        pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+        segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                 "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                 "info": {"path": 293, "transport": "Bravery"}, "seconds": 120},
+                walk_seg(3, pier_b, end, "终点")]
+        wd = World(segs)
+        wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), 0, wd.now, dock_s=30.0,
+                             move_s=60.0, reach=40.0, seen_yd=5000.0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        wd.run(w, 600)
+        self.assertEqual(w.phase, "arrived", w.why)
+        boards = wd.sent("board_transport")
+        self.assertEqual({c[1] for c in boards}, set(NAMES))
+        car = wd.vehicle.view(boards[0][0])
+        self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
+        self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+
+    def test_a_link_of_another_kind_hands_back(self):
+        wd = World([walk_seg(1, (0, 0, 0), (50.0, 0.0, 0.0), "电梯"),
+                    {"n": 2, "kind": "link", "from": {"name": "电梯", "pos": [50, 0, 0]}, "to": {"name": "上面", "pos": [50, 0, 90]},
+                     "info": {"link": "Elevator", "type": "elevator"}, "how": "board_transport"}])
+        w = walker(wd)
+        w.start("0:50,0,90")
+        wd.run(w, 40)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("elevator", w.why)
 
 
 class Parsing(unittest.TestCase):

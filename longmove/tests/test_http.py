@@ -152,6 +152,31 @@ class Live(unittest.TestCase):
         for n in ("load_nodes", "save_nodes"):
             self.assertTrue(callable(getattr(live, n, None)), n)
 
+    def test_the_tram_link_is_planned_with_the_triggers_coordinates(self):
+        """longmove/links.json: the Deeprun Tram between the two entrances of AreaTrigger.dbc (2175 / 2173)."""
+        import csv
+        from route.world import load_links
+        from longmove.live import LINKS
+        tram = [ln for ln in load_links(LINKS) if ln.get("type") == "tram"]
+        self.assertEqual(len(tram), 1)
+        rows = {r["id"]: r for r in csv.DictReader(open("data/coords-1.12.1/coords/out/area_triggers.csv", encoding="utf-8"))}
+        for side, tid in (("a", "2175"), ("b", "2173")):
+            e, row = tram[0][side], rows[tid]
+            self.assertEqual((e["map"], e["x"], e["y"], e["z"]), (0, float(row["x"]), float(row["y"]), float(row["z"])))
+            self.assertLess(e["tol"], float(row["radius"]), "the walk ends inside the trigger")
+
+    def test_the_planner_gets_route_links_and_the_tram(self):
+        from unittest import mock
+        from longmove import live
+        seen = {}
+
+        class FakeService:
+            def __init__(self, cfg=None, links=None, **k):
+                seen["links"] = [ln["name"] for ln in links]
+        with mock.patch("route.service.RouteService", FakeService):
+            live.make_route()
+        self.assertIn("Deeprun Tram", seen["links"])
+
     def test_avoided_flight_points_become_the_known_list(self):
         from longmove.live import known_without
         nodes = [{"id": 6, "name": "Ironforge, Dun Morogh", "faction": "alliance"},

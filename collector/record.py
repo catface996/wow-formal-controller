@@ -18,6 +18,9 @@ Rules:
     look's area_effects.
   - swimming / breath (2026-12-05): from the member's own last status, like auras: in water, and the underwater-breath
     bar (remaining_sec as read, status_age_s old; None while it breathes). decide/trees/breath.py surfaces with it.
+  - transports (2026-12-06, add-only): the ships, zeppelins, tram cars and elevators the member's own look lists
+    ({id, name, type, pos, state docked / moving, departs_in_sec, distance}), for the long move (longmove/) to board
+    and leave them without polling the game itself.
 """
 import math
 
@@ -26,7 +29,7 @@ REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
-               "flying", "transport", "swimming", "breath")
+               "flying", "transport", "swimming", "breath", "transports")
 BREATH_STATES = ("draining", "recovering")
 
 
@@ -182,6 +185,18 @@ def hostile_aoe(look):
             for a in (look or {}).get("area_effects") or [] if isinstance(a, dict) and a.get("hostile") and a.get("inside")]
 
 
+def transports_of(look):
+    """The transports this look lists: [{id, name, type, pos, state, departs_in_sec, distance}] ([] when none)."""
+    out = []
+    for t in (look or {}).get("transports") or []:
+        if not isinstance(t, dict) or t.get("id") is None:
+            continue
+        state = t.get("state") if t.get("state") in ("docked", "moving") else ("docked" if t.get("docked") else "moving")
+        out.append({"id": str(t["id"]), "name": t.get("name"), "type": t.get("type"), "pos": xyz(t.get("pos")),
+                    "state": state, "departs_in_sec": t.get("departs_in_sec"), "distance": t.get("distance")})
+    return out
+
+
 def attackers_of(name, member, me_pos, mobs, status, status_age, keep_s):
     """The mobs attacking one member, nearest first (see the module docstring for the rule)."""
     out = [{"id": mob["id"], "name": mob["name"], "level": mob["level"], "pos": mob["pos"],
@@ -241,7 +256,7 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
                        alive=alive, life=_life(alive, st), combat=bool(me.get("combat")),
                        attacked=bool(attackers), attackers=attackers, auras=_auras(st), hostile_aoe=hostile_aoe(lk),
                        flying=(bool(st.get("flying")) if isinstance(st, dict) and "flying" in st else None),
-                       transport=_aboard(st), swimming=_swimming(st), breath=_breath(st))
+                       transport=_aboard(st), swimming=_swimming(st), breath=_breath(st), transports=transports_of(lk))
         else:
             failed.append(name)
         rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"])  # what the others see of it

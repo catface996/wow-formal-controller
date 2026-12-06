@@ -37,15 +37,39 @@ DEFAULTS_RANGED = {
     "takeoff_max_s": (15.0, 5.0, 120.0),   # every member seen flying this soon after the fly (at least 2 status reads)
     "flight_max_s": (600.0, 60.0, 3600.0),  # landed by then (or 1.5 x the plan's seconds + 60), else stop
     "max_replans": (3, 0, 10),          # a hop someone lacks: plan again (avoiding it) at most this often a move
+    # rides (the Deeprun Tram, boats)
+    "load_max_s": (45.0, 5.0, 300.0),   # during a ride a member may be unread this long (a loading screen)
+    "tram_map": (369, 1, 10000),        # the Deeprun Tram's map
+    "enter_max_s": (60.0, 10.0, 300.0),  # everyone through the tram entrance by then
+    "car_near_yd": (80.0, 10.0, 300.0),  # a tram car this close to the main is the one to take
+    "board_yd": (12.0, 5.0, 15.0),      # board_transport reaches a tram car 15 yd away (same level): walk this close
+    "min_board_s": (6.0, 0.0, 60.0),    # board a docked car only with this long left before it leaves
+    "station_max_s": (240.0, 30.0, 900.0),  # no car boarded by then: stop
+    "tram_far_yd": (500.0, 50.0, 3000.0),   # docked this far from where it was boarded: the far station
+    "ride_max_s": (300.0, 60.0, 3600.0),    # tram ride limit (a boat: at least 2 x its planned seconds + 300)
+    "leave_max_s": (20.0, 5.0, 120.0),
+    "exit_max_s": (60.0, 10.0, 300.0),
+    "ship_near_yd": (60.0, 10.0, 200.0),    # a ship / zeppelin docked this close to the planned pier is ours
+    "ship_board_yd": (38.0, 5.0, 40.0),     # board_transport reaches a deck 40 yd away
+    "min_board_ship_s": (10.0, 0.0, 120.0),
+    "boat_wait_max_s": (900.0, 60.0, 3600.0),
+    "ship_far_yd": (80.0, 10.0, 300.0),     # docked this close to the destination pier: get off
     "events_kept": (60, 10, 1000),
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS["healer"] = "Owenheal"
 DEFAULTS["follow_skip"] = ["Owenheal", "Owenfrost"]   # their guards follow the main out of combat themselves
+# the Deeprun Tram's exits in its map (client AreaTrigger.dbc 2166 Ironforge side, 2171 Stormwind side)
+DEFAULTS["tram_exits"] = [[76.03, 10.5, -4.3], [80.16, 2490.88, -1.86]]
+# where the cars stop (points of the executor's trail on the platforms, 2026-12-06 18:31 / 18:40 UTC)
+DEFAULTS["tram_platforms"] = [[-12.6, 9.7, -3.6], [-5.1, 2502.9, -3.7]]
 
 
 def _ok(k, v):
     d = DEFAULTS[k]
+    if k in ("tram_exits", "tram_platforms"):
+        return isinstance(v, list) and bool(v) and all(
+            isinstance(e, list) and len(e) == 3 and all(isinstance(x, (int, float)) for x in e) for e in v)
     if isinstance(d, list):
         return isinstance(v, list) and all(isinstance(x, str) and x for x in v)
     if isinstance(d, str):

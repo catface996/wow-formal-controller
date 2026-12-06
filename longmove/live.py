@@ -8,7 +8,7 @@ servers, the route planner, the log file.
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
-                    path_plan sessions). req["avoid"] (flight node ids or name fragments the party has not discovered)
+                    path_plan sessions; its links are route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or name fragments the party has not discovered)
                     becomes route's "known": every flight node of the faction except those.
   clock()           time.time.
   load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
@@ -49,6 +49,19 @@ def member_view(m):
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
             "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None}
+
+
+LINKS = ROOT / "longmove" / "links.json"
+
+
+def make_route(links_path=LINKS):
+    """route's planner with route's own links and the long move's (the tram)."""
+    from route import config as route_config
+    from route.service import RouteService
+    from route.world import load_links
+    rcfg = route_config.load()
+    links = load_links(route_config.path_of(rcfg, "links")) + load_links(links_path)
+    return RouteService(cfg=rcfg, links=links)
 
 
 def known_without(nodes, faction, avoid):
@@ -171,8 +184,7 @@ class Live:
     def plan(self, req):
         with self.route_lock:
             if self.route is None:
-                from route.service import RouteService
-                self.route = RouteService()
+                self.route = make_route()
         req = dict(req)
         avoid = req.pop("avoid", None)
         note = None
