@@ -249,10 +249,23 @@ class Gcd(unittest.TestCase):
         self.game.fail[("cast", 72)] = "ERR spell not ready (on cooldown)"    # Shield Bash, own cd 12 s
         r = self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1", "fallback": [{"spell": "Shield Bash", "target": "m1"}]})
         self.assertEqual([(t["spell"], t.get("why")) for t in r["tried"]], [("Taunt", "gcd")])
-        self.assertEqual({k: round(v - self.now[0], 1) for k, v in self.ex.unavailable.items()}, {"Taunt": 1.0})
+        self.assertEqual({k: round(v - self.now[0], 1) for k, v in self.ex.unavailable.items()}, {"Taunt": execute_mod.GCD_WAIT_S})
         self.assertEqual(len(self.casts()), 2)   # Heroic Strike + one Taunt: the fallback is not sent into the GCD
         self.now[0] += 1.0
         self.assertTrue(self.ex.ready("Taunt"))
+
+    def test_refused_for_the_gcd_it_goes_again_on_the_next_round(self):
+        # live 2026-12-06 11:35: Renew refused 2.0 s after Shadow Word: Pain, the next round came 0.9 s later and
+        # still found it marked (1 s), so the heal went out a round later again. No cast was refused >= 2.5 s after
+        # the last accepted one.
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Heroic Strike", "target": "m1"})["ok"])
+        self.now[0] += 2.0
+        self.game.fail[("cast", 355)] = "ERR spell not ready (on cooldown)"
+        self.assertEqual(self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1"})["tried"][0]["why"], "gcd")
+        del self.game.fail[("cast", 355)]
+        self.now[0] += 0.9
+        self.assertTrue(self.ex.ready("Taunt"), "the next round (0.9-1.1 s later) may cast it")
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1"})["ok"])
 
     def test_not_ready_later_is_the_spells_own_cooldown(self):
         self.assertTrue(self.ex.execute({"do": "cast", "spell": "Heroic Strike", "target": "m1"})["ok"])
@@ -285,7 +298,7 @@ class Gcd(unittest.TestCase):
             r = self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1",
                                  "fallback": [{"spell": "Mocking Blow", "target": "m1"}]})
             self.assertEqual([(t["spell"], t.get("why")) for t in r["tried"]], [("Taunt", "gcd")], after)
-            self.assertEqual(round(self.ex.unavailable["Taunt"] - self.now[0], 1), 1.0, after)
+            self.assertEqual(round(self.ex.unavailable["Taunt"] - self.now[0], 1), execute_mod.GCD_WAIT_S, after)
 
     def test_own_cooldown_it_timed_is_nearly_over(self):
         # Taunt cast by this guard; 10 s later the server still says "not ready" (its cooldown runs a little longer):

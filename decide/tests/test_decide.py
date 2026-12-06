@@ -11,7 +11,7 @@ from common.pipeline import Pipeline
 from common.tests.test_common import member, record
 from decide import runner, trees
 from decide.context import Context
-from decide.execute import Executor
+from decide.execute import GCD_WAIT_S, Executor
 from decide.tree import Group, Rule, decide
 
 NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
@@ -268,7 +268,7 @@ class Execute(unittest.TestCase):
         r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136",
                              "fallback": [{"spell": "Renew", "target": "2136"}]})
         self.assertEqual((r["ok"], r["tried"][-1]["why"], len(self.game.acts())), (False, "gcd", 1))
-        self.assertEqual(self.ex.unavailable["Heal"], 101.0)
+        self.assertEqual(self.ex.unavailable["Heal"], 100.0 + GCD_WAIT_S)
 
     def test_failure_kinds(self):
         self.game.fail[("cast", 2054)] = "ERR not enough power (mana)"

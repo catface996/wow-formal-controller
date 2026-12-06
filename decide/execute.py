@@ -18,10 +18,10 @@ Cast with fallback (user rule 2026-12-03): one cast action carries its spells in
 the first, then each fallback, until the server accepts one. A failure marks that spell unavailable for a while,
 and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooling down:
   global cooldown     -> "not ready" less than GCD_S (2.6 s, measured) after the server last accepted a cast of this guard, or
-                         on a spell without a cooldown of its own: 1 s, and no other spell this round (every other
-                         spell fails the same way now). The server answers the global cooldown with the same text
-                         as a real cooldown (infra review item 3): Taunt, Kick, Hammer of Justice are no longer locked
-                         for 5-15 s by it.
+                         on a spell without a cooldown of its own: GCD_WAIT_S (0.5 s: free again on the next round),
+                         and no other spell this round (every other spell fails the same way now). The server
+                         answers the global cooldown with the same text as a real cooldown (infra review item 3):
+                         Taunt, Kick, Hammer of Justice are no longer locked for 5-15 s by it.
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
@@ -47,7 +47,11 @@ COOLDOWN_MIN_S, COOLDOWN_MAX_S = 2.0, 15.0
 # ready", after 2.6 s none of 81. 1.5 s classed those as the spell's own cooldown and locked Lay on Hands, Blessing of
 # Protection, Hammer of Justice, Desperate Prayer for 15 s.
 GCD_S = 2.6
-GCD_WAIT_S = 1.0
+# a spell refused for the global cooldown waits this long. Live 2026-12-06 (09:37-11:38): no cast was refused 2.5 s or
+# more after the last accepted one, and the next round comes ~1 s after the refusal (>= 2.9 s after that cast); with
+# 1.0 s the round-to-round jitter (0.9-1.1 s) hid the spell for that round in half the healer's and paladin's
+# refusals (Renew on Owentank 87 % refused 11:35:24, skipped 11:35:25, cast 11:35:26).
+GCD_WAIT_S = 0.5
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
