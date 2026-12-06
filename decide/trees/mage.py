@@ -65,6 +65,7 @@ ASSIST_HOLD_S = 2.0
 THREAT_FORGET_S = 30.0
 MAX_SHEEP, MIN_FIGHTING_FOR_SHEEP = 1, 2
 SHEEP_DEFAULT_S, RESHEEP_GAP_S, RESHEEP_LEFT_S, SHEEP_LOS_SKIP_S = 20.0, 6.0, 3.0, 6.0
+NO_SHEEP_NAME_AFTER = 2   # Polymorph refused "invalid target" / "immune" this often on mobs of one name: not that kind
 SHEEP_PENDING_S = 1.0        # a chosen Polymorph's mark: until the end of its cast + this, until the server accepts it
 SHEEP_REFRESH_HOLD_S = 2.0   # a due refresh keeps the mark this much above the end of its cast (tank re-engages at 2 s)
 SHEEP_LAND_S = 0.5           # break checks start this long after the cast ends
@@ -497,8 +498,16 @@ def learn(c, last):
         else:
             m.setdefault("sheep", {}).pop(tgt, None)          # a refused new sheep: the pending mark goes
             sheep_info(c).pop(tgt, None)
-        if "immune" in str(tr.get("error")).lower():
+        if "immune" in str(tr.get("error")).lower() or tr.get("detail") == "invalid":
+            # this server answers Polymorph on a mob it cannot change (undead, golem, elemental) with "invalid target
+            # for that spell", not "immune" (live 2026-12-06: 77 such refusals, up to 6 on one mob, 35 on Remote-
+            # Controlled Golems): that mob is not tried again, and after NO_SHEEP_NAME_AFTER refusals no mob of that
+            # name either (one refusal may be a mob that died just then)
             m.setdefault("immune", []).append(tgt)
+            x = next((x for x in c.mobs if x["id"] == tgt), None)
+            if x and x.get("name"):
+                names = m.setdefault("no_sheep_names", {})
+                names[x["name"]] = names.get(x["name"], 0) + 1
         elif tr.get("detail") == "sight":
             m.setdefault("sheep_los", {})[tgt] = t + SHEEP_LOS_SKIP_S
     publish_sheep(c)
@@ -633,6 +642,8 @@ def sheep_candidate(c, ctr=None, pack_n=0):
     skip = attacked_by_party(c) | controlled(c) | set(m.get("immune") or [])
     skip |= {k for k, t in (m.get("broken_at") or {}).items() if c.now - t < RESHEEP_GAP_S}
     skip |= {k for k, t in (m.get("sheep_los") or {}).items() if t > c.now}
+    no_names = {n for n, k in (m.get("no_sheep_names") or {}).items() if k >= NO_SHEEP_NAME_AFTER}
+    skip |= {x["id"] for x in c.mobs if x.get("name") in no_names}
     healer, me = member_id(c, HEALER), c.my["id"]
     rng = float(s.get("range") or 30)
     cands = []
