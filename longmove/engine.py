@@ -43,11 +43,16 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, at most rest_max_s; then the walk is planned again from where the main
     stands. The time spent paused never counts for the straggler / gathering timers;
+  - a fight (or retreat) that begins within near_fight_yd of the move's end, on its last walk: once it is over the
+    move stops (near_target {left_yd}) instead of resting and walking on (field report 5, 2026-12-06 20:53: the end
+    was a Nightbane camp's centre; it walked on after the first fight, pulled four more, Owenheal died in the
+    retreat). Unknown hostiles at the destination go back to the model;
   - the data: no fresh snapshot or module 2 output (stale_max_s -> stop), a member the collector could not read
     this round (unread_max_s -> stop).
 Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd in stuck_s, max_strikes times without
 stuck_reset_yd of progress between, each strike plans again), a straggler, a failed call, a step the v1 does not do,
 a stop request (request_stop: applied at the next tick). Every stop outside the air stops the main where it stands.
+A start's stop_short_yd ends the move that many yards (straight line) before its end, the main stopped there.
 
 The estimate (state eta_s = walk_eta_s + fight_eta_s + the other segments' planned seconds):
   walk_eta_s   the plan's walk seconds x walk_factor (walking alone took 1.08-1.43 x the plan, median 1.21, in the
@@ -138,6 +143,8 @@ class Walker:
         self.start_map = None        # the main's map at the start: a segment without its own map
         self.pause_t0 = None         # a fight / retreat pause began then (closed when the walk goes on)
         self.seg_paused = 0.0        # fight seconds in this segment
+        self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
+        self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
         self.seg_t0 = None
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
@@ -220,6 +227,36 @@ class Walker:
             self.seg_paused += max(0.0, now - self.pause_t0)
             self.pause_t0 = None
 
+    # --- the destination ---------------------------------------------------------------------------------------
+    def _last_walk(self, seg):
+        return seg.get("kind") == "walk" and self.seg_i == len(self.segments) - 1 and bool(self.w) \
+            and self.w.get("target") is not None
+
+    def _near_check(self, seg, mp):
+        """A fight within near_fight_yd of the move's end (field report 5: the end was a camp's centre, the walk
+        went on after the first fight and pulled four more; Owenheal died): once it is over, stop and hand back."""
+        lim = self.cfg["near_fight_yd"]
+        if self.near_fight is None and lim > 0 and self._last_walk(seg):
+            left = d3(mp, self.w["target"])
+            if left <= lim:
+                self.near_fight = round(left)
+                self.log("near_fight", left_yd=self.near_fight, limit_yd=lim)
+
+    def _stop_near(self, now):
+        self._pause_close(now)
+        self.near_target = {"left_yd": self.near_fight}
+        return self._stop(f"终点附近有怪：离终点 {self.near_fight} 码时打了一架（near_fight_yd "
+                          f"{self.cfg['near_fight_yd']:g}），终点可能就在怪堆里，不再自动往里走；请手动靠近（先休息）")
+
+    def _short_yd(self):
+        """stop_short_yd of the request on the move's last walk, else 0."""
+        if self.seg_i != len(self.segments) - 1:
+            return 0.0
+        return self._short_yd_req()
+
+    def _short_yd_req(self):
+        return float((self.req or {}).get("stop_short_yd") or 0.0)
+
     # --- outside -------------------------------------------------------------------------------------------------
     def log(self, event, **kw):
         e = {"event": event, "t": round(self.deps.clock(), 2), **kw}
@@ -247,6 +284,7 @@ class Walker:
                     "walk_eta_s": self.walk_eta_s, "fight_eta_s": self.fight_eta_s, "fight_rate": self.fight_rate,
                     "elapsed_s": round(self.deps.clock() - self.t0, 1) if self.t0 and self.phase == "moving" else None,
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
+                    "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
             return {"phase": self.phase, "error": f"state: {e}"}
@@ -283,8 +321,9 @@ class Walker:
             return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
         return None
 
-    def start(self, to, plan=None, avoid=None):
-        """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits)."""
+    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0):
+        """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
+        stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there."""
         bad = self.check_start()
         if bad:
             return bad
@@ -293,13 +332,15 @@ class Walker:
         if not plan.get("ok"):
             return plan
         t0 = self.deps.clock()
-        self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or [])}, plan, main
+        self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []),
+                                          "stop_short_yd": float(stop_short_yd or 0.0)}, plan, main
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
         self._reset_timers()
         self.replans, self.t0 = 0, t0
         self.pause_t0, self.seg_paused = None, 0.0
+        self.near_fight = self.near_target = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
@@ -388,6 +429,7 @@ class Walker:
                     self._halt_main(mp)
             if key in FIGHT_KEYS:
                 self._pause_open(now)
+                self._near_check(seg, mp)
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
@@ -400,14 +442,18 @@ class Walker:
                 return
             if now - self.calm_since < c["calm_s"]:
                 return
-            self.wait, self.rest_since = ("rest", "战斗结束，休息"), now
             self.log("calm")
+            if self.near_fight is not None:
+                return self._stop_near(now)
+            self.wait, self.rest_since = ("rest", "战斗结束，休息"), now
         if self.wait and self.wait[0] == "rest":
             low = self._low(mem)
             if low and now - self.rest_since < c["rest_max_s"]:
                 self.wait = ("rest", "休息：" + "、".join(low))
                 return
-            self.log("resume", rested_s=round(now - self.rest_since, 1), still_low=low or None)
+            h = mem.get(c["healer"]) or {}
+            self.log("resume", rested_s=round(now - self.rest_since, 1), still_low=low or None,
+                     hp={n: m.get("hp_pct") for n, m in mem.items()}, healer_mana=h.get("mana_pct"))
             self._resumed(now, replan=True)
         if seg.get("kind") == "walk":
             return self._walk(v, mem, mp, seg, now)
@@ -506,13 +552,16 @@ class Walker:
         self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
-                 plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s)
+                 plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s,
+                 **({"near_target": self.near_target} if self.near_target else {}))
 
     def _begin_segment(self):
         self.seg_t0 = self.deps.clock()
         self.pause_t0, self.seg_paused = None, 0.0
         if self.seg_i >= len(self.segments):
-            return self._end("arrived", "到达目的地")
+            short = (self.w or {}).get("short")
+            return self._end("arrived", "到达目的地" if short is None else
+                             f"到达目的地附近：离终点 {short} 码停下（stop_short_yd {self._short_yd_req():g}）")
         seg = self.segments[self.seg_i]
         self.w = self.f = self.r = None
         self.wait, self.far_since = None, None
@@ -587,6 +636,10 @@ class Walker:
         t = w["target"]
         if d3(mp, t) <= w["tol"]:
             return True
+        short = self._short_yd()
+        if short and d3(mp, t) <= short:
+            w["short"] = round(d3(mp, t))
+            return True
         done = w["path"] is not None and w["final"] and w["i"] >= len(w["path"]) - 1
         return done and d2(mp, t) <= min(w["tol"], 5.0) and abs(mp[2] - t[2]) <= self.cfg["arrive_dz"]
 
@@ -622,6 +675,9 @@ class Walker:
         if nxt and nxt.get("kind") == "link" and here_map is not None and here_map != (seg.get("to") or {}).get("map"):
             return self._next()                     # it walked into the entrance: the ride takes over
         if self._arrived(mp, w):
+            if w.get("short") is not None:
+                self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
+                self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             return self._next()
         far = self._follow(mem, mp, now)
         if far:

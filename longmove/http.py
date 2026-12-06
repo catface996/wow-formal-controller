@@ -5,7 +5,9 @@
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands)
-  POST /api/longmove/start      {"to": ..., "avoid"?: [...]} -> plan and start walking (refused while a move runs)
+  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200} -> plan and start walking
+                                (refused while a move runs); stop_short_yd: end that many yards (straight line)
+                                before `to`, e.g. at a mob camp's edge
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
@@ -24,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
 MAX_TO = 200
 MAX_AVOID = 30
+MAX_SHORT_YD = 200
 
 
 def avoid_of(req):
@@ -123,6 +126,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             avoid, err = avoid_of(req)
             if err:
                 return self._send(400, {"ok": False, "error": err})
+            short = req.get("stop_short_yd")
+            if path.endswith("/start") and short is not None and (
+                    isinstance(short, bool) or not isinstance(short, (int, float)) or not 0 <= short <= MAX_SHORT_YD):
+                return self._send(400, {"ok": False, "error": f"'stop_short_yd' must be a number of yards 0-{MAX_SHORT_YD}"})
             if path.endswith("/plan"):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
@@ -135,7 +142,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             if not plan.get("ok"):
                 return self._send(200, plan)
             with lock:
-                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid))
+                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid,
+                                                    **({"stop_short_yd": float(short)} if short else {})))
 
         def log_message(self, fmt, *args):  # quiet
             pass

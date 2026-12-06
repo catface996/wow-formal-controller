@@ -20,7 +20,7 @@
 | `GET /` | 页面 |
 | `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程） |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...]}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
-| `POST /api/longmove/start` `{"to": ..., "avoid"?: [...]}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝 |
+| `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心 |
 
 `avoid`：不能用的飞行点（编号或名字片段，最多 30 个，例如 `["Thorium Point", "Morgan's Vigil"]`），规划时当作没开过。另外，长途移动在飞行管理员旁边每次 flight_map 都会记下每个人开过哪些航点、缺哪个（`data/longmove/nodes.json`），之后每次规划都避开有人缺的航点；到了飞行管理员才发现有人飞不了这一跳时，它会避开这个航点从这里重新规划（每次移动最多 `max_replans` 次），而不是直接停下。记错了可以删掉这个文件。
 | `POST /api/longmove/stop` | 停止：回答 `phase: stopping`，下一轮（1 秒内）生效，主力停在原地 |
@@ -37,7 +37,7 @@ flowchart TD
     Q -- "complete / truncated" --> M["主力 move_to 沿路点往前 40 码（游泳时 8 码）\n骑士、盗贼跟随主力（治疗、法师由守护自己跟）"]
     Q -- "partial（到不了终点）/ portal / no_path / too_long" --> H["走到能到的地方，停下交回给执行者"]
     M --> C{"每秒检查"}
-    C -- "队伍在打（travel 是 released / fight，或有人在战斗而不是 hold）" --> F["不发命令，守护去打，等打完\n打完 3 秒后休息：有人血 < 70% 或治疗蓝 < 40%，最多 120 秒"]
+    C -- "队伍在打（travel 是 released / fight，或有人在战斗而不是 hold）" --> F["不发命令，守护去打，等打完\n打完 3 秒后休息：有人血 < 70% 或治疗蓝 < 60%，最多 120 秒\n最后一段离终点 100 码内打过：打完就停下交还"]
     F --> P
     C -- "有人离主力 > 30 码" --> W["主力停下等他；等 40 秒还不来就停下"]
     C -- "这一轮有人读不到 / 数据不新鲜" --> U["这一轮不发命令；读不到超过 5 秒、数据断了超过 25 秒就停下"]
@@ -100,7 +100,8 @@ flowchart TD
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人 |
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |
-| `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 40 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗） |
+| `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 60 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗）。蓝从 40 提到 60：实地报告 5。继续走时的 `resume` 事件记下当时每个人的血（`hp`）和治疗的蓝（`healer_mana`） |
+| `near_fight_yd` | 100 | 最后一段步行离终点这么近时打起来（战斗或大撤退）：打完不休息、不往里走，直接停下，状态和 stop 事件带 `near_target {left_yd}`，交还执行者手动靠近（0 = 关）。实地报告 5（2026-12-06 20:53）：终点是 Nightbane 狼人营地的中心，离终点 59 码打完一架后继续走，又拉了 4 只，撤退时 Owenheal 死了 |
 | `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜 |
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |

@@ -25,8 +25,9 @@ class FakeWalker:
     def check_start(self):
         return None
 
-    def start(self, to, plan=None, avoid=None):
-        self.calls.append(("start", to) if avoid is None else ("start", to, avoid))
+    def start(self, to, plan=None, avoid=None, **kw):
+        self.calls.append(("start", to) if avoid is None and not kw else ("start", to, avoid, kw) if kw
+                          else ("start", to, avoid))
         return {"ok": True}
 
     def request_stop(self):
@@ -88,6 +89,17 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/start", {"to": "node:Lakeshire", "avoid": ["Thorium Point", 75]})[0], 200)
         self.assertEqual(self.w.calls, [("plan", "node:Lakeshire", None, ["Thorium Point", 75]),
                                         ("start", "node:Lakeshire", ["Thorium Point", 75])])
+
+    def test_stop_short_yd_reaches_the_walker_and_bad_values_are_refused(self):
+        """Field report 5: a trip to a mob camp should end at its edge, not its centre."""
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": 40})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"stop_short_yd": 40.0}))
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": 0})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3"))
+        n = len(self.w.calls)
+        for bad in (-1, 201, "40", True, [40]):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": bad})[0], 400, bad)
+        self.assertEqual(len(self.w.calls), n, "a refused start reaches neither the planner nor the walker")
         for bad in ("Thorium", [True], [""], ["x" * 61], list(range(1, 40))):
             self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Lakeshire", "avoid": bad})[0], 400, bad)
 

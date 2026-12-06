@@ -25,8 +25,10 @@ DEFAULTS_RANGED = {
     "calm_s": (3.0, 1.0, 30.0),        # a fight is over after this long without a sign of one
     "hold_grace_s": (2.0, 0.0, 10.0),  # hit while module 2 still says travelling: no orders this long (its verdict)
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard
-    "rest_mana_pct": (40, 0, 100),     # heals out of combat below 70 %) or the healer below this mana ...
+    "rest_mana_pct": (60, 0, 100),     # heals out of combat below 70 %) or the healer below this mana (60: report 5) ...
     "rest_max_s": (120.0, 0.0, 900.0),  # ... but not longer than this
+    "near_fight_yd": (100.0, 0.0, 400.0),  # a fight this close to the move's end: stop once it is over (0 = off;
+                                           # field report 5: the end was a camp's centre)
     "snapshot_max_age_s": (5.0, 2.0, 30.0),
     "stale_max_s": (25.0, 5.0, 300.0),  # no fresh data this long: stop (the collector / module 2 stopped)
     "unread_max_s": (5.0, 1.0, 60.0),  # a member the collector could not read this long: stop

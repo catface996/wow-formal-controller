@@ -409,6 +409,97 @@ class Walking(unittest.TestCase):
 
 
 class Pauses(unittest.TestCase):
+    @staticmethod
+    def walk_until(wd, w, left_yd, target=(400.0, 0.0, 0.0)):
+        for _ in range(200):
+            if d3(wd.m["Owentank"]["pos"], target) <= left_yd:
+                return
+            wd.run(w, 1)
+        raise AssertionError("never got there")
+
+    def test_a_fight_near_the_end_stops_the_move_once_it_is_over(self):
+        """Field report 5 (2026-12-06 20:53): the end was a Nightbane camp's centre; after a fight 59 yd short the
+        walk went on, pulled four more and Owenheal died in the retreat. Now: hand back instead of walking in."""
+        wd, w = started(LONG, 0)
+        self.walk_until(wd, w, 70.0)
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        t_fight = wd.now
+        wd.step(w, 6)
+        self.assertEqual(w.phase, "moving", "the guards fight first; nothing stops in the middle of it")
+        self.assertFalse(wd.sent("move_to", "Owentank", since=t_fight))
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("终点附近有怪", w.why)
+        st = w.state()
+        self.assertIsNotNone(st["near_target"])
+        self.assertLessEqual(st["near_target"]["left_yd"], 70)
+        stop = [e for e in wd.events if e["event"] == "stop"][-1]
+        self.assertEqual(stop["near_target"], st["near_target"])
+        after = [c for c in wd.sent("move_to", "Owentank", since=t_fight)]
+        self.assertEqual(len(after), 1, "one halt where it stands, no step toward the camp")
+        self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 1.0)
+        here = list(wd.m["Owentank"]["pos"])
+        for _ in range(15):
+            wd.advance()
+        self.assertLess(d3(wd.m["Owentank"]["pos"], here), 1.0, "it stays where the fight left it")
+
+    def test_a_fight_far_from_the_end_or_before_the_last_segment_walks_on(self):
+        wd, w = started(LONG, 10)
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 5)
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        two = [walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0), "路口"), walk_seg(2, (400.0, 0.0, 0.0), (800.0, 0.0, 0.0))]
+        wd, w = started(two, 0)
+        self.walk_until(wd, w, 60.0)              # 60 yd before the end of the first segment
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 5)
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertIsNone(w.state()["near_target"])
+
+    def test_after_a_fight_it_rests_until_the_healer_has_60_percent_mana(self):
+        """Field report 5 asked for 60 % (was 40 %); the resume line now says what it saw."""
+        wd, w = started(LONG, 10)
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 5)
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.m["Owenheal"]["mana_pct"] = 50
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 2)
+        self.assertEqual(w.wait[0], "rest")
+        self.assertIn("Owenheal 蓝 50%", w.wait[1])
+        wd.m["Owenheal"]["mana_pct"] = 65
+        wd.m["Owenblade"]["hp_pct"] = 80
+        wd.step(w)
+        self.assertIsNone(w.wait)
+        res = [e for e in wd.events if e["event"] == "resume" and "rested_s" in e][-1]
+        self.assertEqual((res["healer_mana"], res["hp"]["Owenblade"], res["still_low"]), (65, 80, None))
+
+    def test_stop_short_yd_ends_the_move_before_its_end(self):
+        """Field report 5: a trip to a camp should be able to end at its edge."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3", stop_short_yd=60)["ok"])
+        self.assertEqual(w.state()["stop_short_yd"], 60.0)
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertIn("离终点", w.why)
+        for _ in range(15):
+            wd.advance()
+        left = d3(wd.m["Owentank"]["pos"], (400.0, 0.0, 0.0))
+        self.assertTrue(50.0 <= left <= 60.0, f"halted at the edge, not walked on to its step point ({left:.0f} yd)")
+        two = [walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0), "路口"), walk_seg(2, (400.0, 0.0, 0.0), (800.0, 0.0, 0.0))]
+        wd = World(two)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3", stop_short_yd=60)["ok"])
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue(50.0 <= d3(wd.m["Owentank"]["pos"], (800.0, 0.0, 0.0)) <= 60.0, "only the move's last walk")
+        self.assertEqual([e["n"] for e in wd.events if e["event"] == "segment_done"], [1, 2])
+
     def test_a_fight_module_2_called_pauses_without_a_halt_then_rest_then_on(self):
         """travel released: the guards lead (the tank's guard attacks), a halt would cut its order (review item 8)."""
         wd, w = started(LONG, 10)
