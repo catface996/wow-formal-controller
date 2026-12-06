@@ -402,6 +402,20 @@ class Assist(unittest.TestCase):
         s.round()
         self.assertEqual(act(s.round()).get("spell"), SEAL, "the status still lists the seal, read before Judgement")
 
+    def test_judgement_again_only_half_a_second_after_its_cooldown(self):
+        """Live 2026-12-06 13:45:18 / 13:45:30: Judgement 10.0-10.05 s after the last one was refused "not ready" (the
+        server's 10 s runs a little longer); user "可以加": 0.5 s more."""
+        s = Sim()
+        self.fight(s)
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.guard.memory.update(attacking="A", attack_t=s.now[0] - 5, judged_t=s.now[0] - 10.2)
+        s.set("Owenlight", auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 29)])
+        d = s.round()
+        self.assertNotEqual(act(d).get("spell"), JUDGE, "10.2 s after the last one: not yet")
+        s.now[0] += 0.4                                   # 10.2 + 1 + 0.4 = 11.6 s
+        d = s.round()
+        self.assertEqual(act(d).get("spell"), JUDGE, d["by"])
+
     def test_judgement_only_within_10_yd(self):
         s = Sim()
         self.fight(s, me=(13, 0, 0))

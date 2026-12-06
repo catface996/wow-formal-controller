@@ -77,6 +77,7 @@ class Sim:
         self.set("Owentank", rage=rage, auras=auras)
         self.mobs = []
         self.sent = []
+        self.map_ = 0   # every member's map (0 / 1 continents, anything else an instance)
 
     def set(self, name, **kw):
         cur = self.party[name]
@@ -92,7 +93,7 @@ class Sim:
     def round(self, dt=1.0):
         self.seq += 1
         rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
-               "members": {n: dict(m) for n, m in self.party.items()}, "mobs": list(self.mobs)}
+               "members": {n: dict(m, map=self.map_) for n, m in self.party.items()}, "mobs": list(self.mobs)}
         info = self.pipe.process(rec, self.now[0])["outputs"]["Owentank"]
         before = len(self.game.acts())
         with mock.patch("decide.runner.settings.of", lambda name: {}):
@@ -564,6 +565,23 @@ class FarLock(unittest.TestCase):
         s.fight([mob("A", (20, 0, 0), "Owenheal")])
         by = [s.round()["by"].split("/")[-1] for _ in range(3)]
         self.assertEqual(by, ["wait_coming", "wait_coming", "step_out"], "2 s first watch, then at once")
+
+    def test_in_a_dungeon_the_tank_waits_for_the_pull_to_come(self):
+        """User 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去". The pulled mob comes from 30 yd and stops at
+        18 yd (a caster): on a continent the tank walks up after 4 s, in an instance it keeps waiting; once the mob
+        comes into reach it is attacked as usual."""
+        for target in ("Owenfrost", "Owenheal"):
+            s = Sim()
+            s.map_ = 48                                                 # Blackfathom Deeps
+            by = []
+            for i in range(15):
+                s.fight([mob("A", (max(18, 30 - 3 * i), 0, 0), target)])
+                d = s.round()
+                by.append(d["by"].split("/")[-1])
+                self.assertFalse(s.sent, (target, i, s.sent))
+            self.assertEqual(by, ["wait_coming"] * 6 + ["wait_for_member"] * 9, target)
+            s.fight([mob("A", (3, 0, 0), target)])                     # it comes in: attacked
+            self.assertEqual(act(s.round())["do"], "attack", target)
 
 
 class Marks(unittest.TestCase):

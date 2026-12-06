@@ -60,6 +60,8 @@ BUFF_LOS_SKIP_S = 10.0      # a member a buff could not reach (sight, range) is 
 BUFF_MIN_MANA_PCT = 15
 ASSIST_HOLD_S = 2.0
 HOJ_YD, JUDGE_YD = 10.0, 10.0
+JUDGE_MARGIN_S = 0.5        # Judgement again only its cooldown + this after the last one: the server's cooldown runs a
+                            # little longer (live 2026-12-06: refused 10.0-10.05 s after, cast 1-4 s later; user "可以加")
 LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
 STUN_DEFAULT_S = 3.0
 STUN_MARGIN_S = 0.5         # the stun mark ends this much before the stun itself (short rather than long)
@@ -291,7 +293,7 @@ def stun_opts(c, x):
         return []
     out = [(top(c, HOJ), x["id"])]
     if seal_on(c) and d <= JUDGE_YD:
-        out.append((top(c, JUDGE), x["id"]))
+        out.append((judge(c), x["id"]))
     return [(s, t) for s, t in out if s]
 
 
@@ -406,8 +408,17 @@ def a_seal(c):
     return cast([(s, None)], "seal up")
 
 
+def judge(c):
+    """Judgement's spellbook entry when it may be cast: ready, and its cooldown + JUDGE_MARGIN_S past the last one."""
+    s = top(c, JUDGE)
+    if not s:
+        return None
+    cd = float(s.get("cooldown_ms") or 0) / 1000.0
+    return s if c.now - c.memory.get("judged_t", -1e9) >= cd + JUDGE_MARGIN_S else None
+
+
 def a_judgement(c):
-    x, s = c.flags["tgt"], top(c, JUDGE)
+    x, s = c.flags["tgt"], judge(c)
     if not s or not seal_on(c) or dist(c.my["pos"], x["pos"]) > JUDGE_YD:
         return None
     return cast([(s, x["id"])], f"judgement {x.get('name')}")

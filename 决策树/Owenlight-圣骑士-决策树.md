@@ -84,7 +84,7 @@ flowchart TD
 | 8.2 | 　`wait_threat` | 主力是坦克，`threat_wait` 还要等 | 不动 | 用户规则"等坦克拉住仇恨 2-2.5 秒，每只怪只等一次" |
 | 8.3 | 　`attack` | 同 6.3 | attack 目标 | 审查问题 15 |
 | 8.4 | 　`seal` | 不在公共冷却里；身上没有 Seal of Righteousness（Judgement 之前读到的状态不算）；不在等圣印的生效核对 | Seal of Righteousness | v1 |
-| 8.5 | 　`judgement` | 不在公共冷却里；有圣印，目标在 10 码内 | Judgement | v1 |
+| 8.5 | 　`judgement` | 不在公共冷却里；有圣印，目标在 10 码内；离上一次 Judgement 至少冷却 + 0.5 秒（`JUDGE_MARGIN_S`，2026-12-06：服务器的 10 秒冷却实际略长，10.0–10.05 秒时放被拒过） | Judgement | v1 |
 | 8.6 | 　`hold` | 其他 | 不动 | |
 
 **补 buff**：
@@ -194,7 +194,7 @@ buff 没生效不单独写日志，只记在 `memory["buff_not_landed"]`，下�
 | Hammer of Justice | 10 码内，怪没被控（冷却 60 秒） |
 | 近战距离 / 移动重发 | 5 码，走到怪前 2 码 / 每 1.5 秒 |
 | Holy Light | 最高级（3 级），40 码，读条 2.5 秒；只在"有人濒危且治疗顾不上"时用 |
-| Judgement | 10 码，冷却 10 秒，身上有 Seal of Righteousness 才放 |
+| Judgement | 10 码，冷却 10 秒（守护按 10.5 秒算），身上有 Seal of Righteousness 才放 |
 | 等坦克仇恨 | 主力是坦克时，每只怪从第一次成为坦克目标起等 2 秒，只等一次 |
 | buff 距离 | 30 码 |
 | buff 刷新线 | 脱战时剩 < 60 秒就补；战斗中只补"缺失"的，不补快到期的 |

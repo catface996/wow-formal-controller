@@ -28,7 +28,9 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
       hit / chase       engaged, nothing to send this round
       far lock          it is coming (COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S
                         ago) -> wait_coming; stopped: wait TANK_WAIT_S (0 s when it hits Owenheal) -> wait_for_member;
-                        then attack it, the server walks the tank there -> step_out (no move_to is ever sent)
+                        then attack it, the server walks the tank there -> step_out (no move_to is ever sent). In an
+                        instance (not map 0 / 1) wait_for_member holds for good: the tank never walks up to a far
+                        lock there (user 2026-12-06 "在副本中，拉怪的时候，等怪自己过来，tank不要走上去")
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
@@ -135,6 +137,7 @@ ATTACK_REFRESH_S = 4.0      # attacking the lock but out of reach: send attack a
 ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out of the taunt's reach: attack again
 FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
 LOCK_ENDED_KEEP = 5
+CONTINENTS = (0, 1)         # Eastern Kingdoms, Kalimdor; any other map is an instance: a far lock is not walked to
 # a new lock (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多"): the quickest kill within EASY_PICK_YD
 # of the tank, by hp % x RANK_COST (look gives hp % only; an elite has about 3x a normal mob's hp), never one whose
 # spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than PICK_IDLE_YD from the
@@ -550,8 +553,18 @@ def patience(c, x):
 
 def wait_for_member(c):
     x = lock(c)
+    if in_instance(c):
+        # user 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去" (walking up pulls the next pack): in a
+        # dungeon the far lock is never walked to, the tank waits where it stands until the mob comes into reach
+        return HOLD
     waited = c.now - c.memory.setdefault("stall", {}).setdefault(x["id"], c.now)
     return HOLD if waited < max(0.0, patience(c, x) - S.TICK_SLACK_S) else None
+
+
+def in_instance(c):
+    """On a map that is not one of the continents (a dungeon, a raid; an unknown map counts as one, as in
+    common/travel.py and common/retreat.py)."""
+    return c.my.get("map") not in CONTINENTS
 
 
 def step_out(c):
