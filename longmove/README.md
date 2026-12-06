@@ -8,6 +8,7 @@
 
 - 控制台（WOW-蜥蜴脑）启动时就在后台启动 `python -m longmove serve`（控制台的子进程，控制台退出它也退出），执行者不用等谁点按钮就能用接口。顶栏「长途移动」打开它的页面（服务没起来时顺便再起一次）。
 - 控制台的「一键停止」「强制结束全部」和退出时，都先让正在进行的长途移动停下（主力停在原地），再停其他模块。服务的错误输出写在 `logs/longmove-app.err`。
+- 服务退出后控制台会在 5–30 秒内把它重新启动（新版本上线：写 `logs/longmove.stop`，不用重启控制台）。
 - 页面：填目的地，点「规划」只看路线，点「出发」规划并开始走，「停止」随时停（主力停在原地）。
 - 目的地写法和 `route` 一样：`0:-3793,-782,9`（地图:x,y,z，0 东部王国、1 卡利姆多），或 `node:Menethil`（飞行点、码头的名字片段）。起点总是主力（module 2 的 main，一般是 Owentank）现在的位置。
 - 命令行：`python -m longmove plan --to node:Menethil` 只打印路线（JSON），什么都不动。
@@ -18,8 +19,10 @@
 |---|---|
 | `GET /` | 页面 |
 | `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程） |
-| `POST /api/longmove/plan` `{"to": ..., "from"?: ...}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
-| `POST /api/longmove/start` `{"to": ...}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝 |
+| `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...]}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
+| `POST /api/longmove/start` `{"to": ..., "avoid"?: [...]}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝 |
+
+`avoid`：不能用的飞行点（编号或名字片段，最多 30 个，例如 `["Thorium Point", "Morgan's Vigil"]`），规划时当作没开过。另外，长途移动在飞行管理员旁边每次 flight_map 都会记下每个人开过哪些航点、缺哪个（`data/longmove/nodes.json`），之后每次规划都避开有人缺的航点；到了飞行管理员才发现有人飞不了这一跳时，它会避开这个航点从这里重新规划（每次移动最多 `max_replans` 次），而不是直接停下。记错了可以删掉这个文件。
 | `POST /api/longmove/stop` | 停止：回答 `phase: stopping`，下一轮（1 秒内）生效，主力停在原地 |
 
 POST 必须是 `Content-Type: application/json`，而且只能来自没有 Origin 的程序（执行者、脚本）或这个服务自己的页面；每个请求的 Host 必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`：浏览器里别的网页不能让角色动，也读不到状态。状态和停止不等正在进行的一轮（那一轮可能在等游戏回答）；出发先规划（要几秒），规划完才提交。
@@ -83,6 +86,7 @@ flowchart TD
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |
 | `takeoff_max_s` / `flight_max_s` | 15 / 600 | 起飞超时（至少采集读两次 status 的时间）；落地超时（至少计划秒数的 1.5 倍加 60） |
+| `max_replans` | 3 | 有人缺这一跳的航点时，避开它重新规划的次数上限（0 = 直接停下） |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
 
@@ -93,7 +97,7 @@ flowchart TD
 ## 已知限制（v1）
 
 - 不坐船、不走电梯和传送门、不用炉石；副本里不能用。
-- 规划不知道每个人开过哪些航点（`route/config.json` 的 `known_nodes` 是空的），飞不了要到飞行管理员旁边 `flight_map` 时才知道。
+- 一开始不知道每个人开过哪些航点：只能靠 `avoid` 和在飞行管理员旁边学到的（见上），第一次走某条航线时可能要到飞行管理员旁边才发现飞不了，然后重新规划。
 - 看不到的怪躲不了：视野外没有数据，路上靠赶路不还手和守护。
 - 没有吃喝：休息只是等自然恢复，最多 2 分钟。
 - path_plan 能走的路，实际不一定能走（水里、陡坡）：卡住 3 次就停下交回。

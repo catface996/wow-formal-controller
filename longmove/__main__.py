@@ -23,6 +23,7 @@ def main(argv=None):
     ap.add_argument("cmd", nargs="?", default="serve", choices=("serve", "plan"))
     ap.add_argument("--to", help="plan: the destination")
     ap.add_argument("--from", dest="frm", help="plan: the start (default the main where it stands)")
+    ap.add_argument("--avoid", help="plan: flight points to leave out, comma separated (ids or name fragments)")
     ap.add_argument("--port", type=int, default=0, help="serve: port (default longmove/config.json, 8772)")
     ap.add_argument("--parent-pid", type=int, default=0, help="exit once this process (the app) is gone")
     ap.add_argument("--quiet", action="store_true")
@@ -40,7 +41,8 @@ def main(argv=None):
         if not args.to:
             print("plan: --to is required", file=sys.stderr)
             return 2
-        print(json.dumps(walker.make_plan(args.to, args.frm), ensure_ascii=False, indent=1))
+        avoid = [int(a) if a.strip().isdigit() else a.strip() for a in (args.avoid or "").split(",") if a.strip()]
+        print(json.dumps(walker.make_plan(args.to, args.frm, avoid=avoid or None), ensure_ascii=False, indent=1))
         return 0
     from .http import make_server, serve_in_thread
     logs = config.ROOT / "logs"

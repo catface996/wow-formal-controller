@@ -55,6 +55,9 @@ class World:
         self.flight_s = 20
         self.landing = None
         self.no_takeoff = set()
+        self.plan_reqs = []
+        self.saved_nodes = None
+        self.plans = None          # optional: req -> plan (else the fixed segments)
 
     # deps
     def clock(self):
@@ -68,7 +71,13 @@ class World:
                                 if k not in ("goal", "follow", "stuck", "land")} for n, m in self.m.items()}}
 
     def plan(self, req):
+        self.plan_reqs.append(req)
+        if self.plans:
+            return self.plans(req)
         return {"ok": True, "segments": self.segments, "total_s": 60, "warnings": []}
+
+    def save_nodes(self, d):
+        self.saved_nodes = d
 
     def flight_masters(self, member):
         return list(self.fms)
@@ -480,6 +489,36 @@ class Flying(unittest.TestCase):
         self.assertTrue(w.split)
         self.assertIn("Owenblade 没有起飞", w.why)
         self.assertIn("Owentank", w.why)
+
+    def test_a_hop_someone_lacks_is_learnt_and_the_route_planned_again_without_it(self):
+        """Field test 1: the plan flew over nodes the party never discovered. At the flight master the missing hop is
+        learnt, and the walker plans again from there avoiding it (here: on foot) instead of giving up."""
+        wd = self.flight_world(known_by_all=False)           # Owenblade lacks node 4
+        on_foot = [walk_seg(1, (60.0, 0.0, 0.0), (160.0, 0.0, 0.0))]
+        wd.plans = lambda req: ({"ok": True, "segments": on_foot, "total_s": 20, "warnings": []}
+                                if 4 in (req.get("avoid") or []) else
+                                {"ok": True, "segments": wd.segments, "total_s": 60, "warnings": []})
+        w = walker(wd)
+        w.start("0:160,0,0")
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(wd.sent("fly"), "nobody flew")
+        self.assertEqual(w.replans, 1)
+        self.assertEqual(wd.plan_reqs[-1]["avoid"], [4])
+        self.assertEqual(wd.saved_nodes["undiscovered"]["Owenblade"], [4])
+        self.assertIn(4, wd.saved_nodes["discovered"]["Owentank"])
+        self.assertTrue(any(e["event"] == "replan" for e in wd.events))
+        self.assertEqual(w.make_plan("0:1,2,3")["ok"], True)
+        self.assertEqual(wd.plan_reqs[-1]["avoid"], [4], "every later plan avoids what someone lacks")
+
+    def test_no_replan_allowed_stops_as_before(self):
+        wd = self.flight_world(known_by_all=False)
+        w = walker(wd, max_replans=0)
+        w.start("0:5100,100,10")
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Owenblade", w.why)
+        self.assertFalse(wd.sent("fly"))
 
     def test_no_flight_master_in_sight_stops(self):
         wd = self.flight_world()

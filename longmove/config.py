@@ -36,6 +36,7 @@ DEFAULTS_RANGED = {
     "gather_max_s": (30.0, 5.0, 300.0),
     "takeoff_max_s": (15.0, 5.0, 120.0),   # every member seen flying this soon after the fly (at least 2 status reads)
     "flight_max_s": (600.0, 60.0, 3600.0),  # landed by then (or 1.5 x the plan's seconds + 60), else stop
+    "max_replans": (3, 0, 10),          # a hop someone lacks: plan again (avoiding it) at most this often a move
     "events_kept": (60, 10, 1000),
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}

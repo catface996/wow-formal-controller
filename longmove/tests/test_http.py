@@ -18,15 +18,15 @@ class FakeWalker:
     def state(self):
         return {"phase": "idle"}
 
-    def make_plan(self, to, frm=None):
-        self.calls.append(("plan", to) if frm is None else ("plan", to, frm))
+    def make_plan(self, to, frm=None, avoid=None):
+        self.calls.append(("plan", to) if frm is None and avoid is None else ("plan", to, frm, avoid))
         return {"ok": True, "segments": []}
 
     def check_start(self):
         return None
 
-    def start(self, to, plan=None):
-        self.calls.append(("start", to))
+    def start(self, to, plan=None, avoid=None):
+        self.calls.append(("start", to) if avoid is None else ("start", to, avoid))
         return {"ok": True}
 
     def request_stop(self):
@@ -81,7 +81,24 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/stop", {})[0], 200)
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Darkshire", "from": "0:-3688.6,-838.1,11.2"})[0], 200)
         self.assertEqual(self.w.calls, [("plan", "node:Menethil"), ("plan", "0:1,2,3"), ("start", "0:1,2,3"), ("stop",),
-                                        ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2")])
+                                        ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2", None)])
+
+    def test_avoided_flight_points_reach_the_planner(self):
+        """Field test 1: the executor knows the party never discovered Thorium Point / Morgan's Vigil."""
+        self.assertEqual(self.post("/api/longmove/start", {"to": "node:Lakeshire", "avoid": ["Thorium Point", 75]})[0], 200)
+        self.assertEqual(self.w.calls, [("plan", "node:Lakeshire", None, ["Thorium Point", 75]),
+                                        ("start", "node:Lakeshire", ["Thorium Point", 75])])
+        for bad in ("Thorium", [True], [""], ["x" * 61], list(range(1, 40))):
+            self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Lakeshire", "avoid": bad})[0], 400, bad)
+
+    def test_an_error_inside_answers_500_not_an_empty_reply(self):
+        """Field test 1: Live had no clock(); the start crashed inside the handler and the client got nothing."""
+        def boom(*a, **k):
+            raise AttributeError("'Live' object has no attribute 'clock'")
+        self.w.start = boom
+        code, body = self.post("/api/longmove/start", {"to": "node:Lakeshire"})
+        self.assertEqual(code, 500)
+        self.assertIn("clock", body["error"])
 
     def test_state_and_stop_answer_while_a_tick_holds_the_lock(self):
         """review item 11: a tick waiting for the game must not hold up a stop or the page."""
@@ -119,6 +136,36 @@ class Api(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
+    def test_the_real_deps_have_everything_the_walker_uses(self):
+        """Field test 1: the walker called deps.clock(), which only the test world had."""
+        import inspect
+        import re
+        import time as _time
+        from longmove import config, engine
+        from longmove.live import Live as LiveDeps
+        used = set(re.findall(r"self\.deps\.(\w+)", inspect.getsource(engine)))
+        self.assertTrue({"clock", "view", "call", "plan", "flight_masters", "log"} <= used, used)
+        live = LiveDeps(dict(config.DEFAULTS))
+        missing = [n for n in used if not callable(getattr(live, n, None))]
+        self.assertEqual(missing, [])
+        self.assertLess(abs(live.clock() - _time.time()), 1.0)
+        for n in ("load_nodes", "save_nodes"):
+            self.assertTrue(callable(getattr(live, n, None)), n)
+
+    def test_avoided_flight_points_become_the_known_list(self):
+        from longmove.live import known_without
+        nodes = [{"id": 6, "name": "Ironforge, Dun Morogh", "faction": "alliance"},
+                 {"id": 74, "name": "Thorium Point, Searing Gorge", "faction": "alliance"},
+                 {"id": 75, "name": "Thorium Point, Searing Gorge", "faction": "horde"},
+                 {"id": 2, "name": "Stormwind, Elwynn", "faction": "alliance"},
+                 {"id": 9, "name": "Booty Bay", "faction": "both"},
+                 {"id": 1, "name": "Northshire Abbey", "faction": "none"}]
+        known, names = known_without(nodes, "alliance", ["thorium point", 2])
+        self.assertEqual(known, [6, 9])
+        self.assertEqual(names, ["Thorium Point, Searing Gorge", "Stormwind, Elwynn"])
+        with self.assertRaises(ValueError):
+            known_without(nodes, "alliance", ["Atlantis"])
+
     def test_module_2_output_that_is_old_gives_no_view(self):
         from longmove.live import compose
         rec = {"ts": 1.0, "status_s": 1, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3],

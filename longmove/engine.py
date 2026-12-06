@@ -14,7 +14,11 @@ segment by segment:
   fly    a flight master seen near the main (collector sightings, role flightmaster) -> every member walks to it
          -> nobody in a fight (a hold does not count here: nobody can take a flight in combat) -> flight_map for each
          (the destination must be listed for everyone: each character discovers its own nodes) -> fly for each -> wait
-         until all have taken off and landed. One hop per segment (the plan gives one per flight path).
+         until all have taken off and landed. One hop per segment (the plan gives one per flight path). Every
+         flight_map answer is learnt (deps.save_nodes: who has discovered which node, who lacks which); a hop someone
+         lacks makes it plan again from here avoiding every node anyone lacks (max_replans), before it gives up.
+         Every plan avoids the nodes anyone is known to lack, and the request's own avoid list (field test 1: a plan
+         over Thorium Point / Morgan's Vigil the party never discovered).
   boat / link / hearth   not in v1: stop with the segment's how, the agent does that one and starts again.
 
 Waits (no orders this tick; the guards decide as usual) and pauses:
@@ -103,12 +107,45 @@ class Walker:
         self.f = None                # the fly segment's state
         self.stop_req = None         # request_stop(): applied at the next tick
         self.last_mp = None          # the main's last known position (a halt without fresh data)
+        self.replans = 0
+        self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self._reset_timers()
         self.t0 = None
 
     def _reset_timers(self):
         self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
         self.hit_since = self.stale_since = self.unread_since = None
+
+    # --- flight node knowledge ------------------------------------------------------------------------------------
+    def _load_nodes(self):
+        try:
+            raw = self.deps.load_nodes() if hasattr(self.deps, "load_nodes") else {}
+        except Exception:  # noqa: BLE001
+            raw = {}
+        out = {"discovered": {}, "undiscovered": {}}
+        for k in out:
+            for m, ids in ((raw or {}).get(k) or {}).items():
+                out[k][m] = {int(i) for i in ids if isinstance(i, int) and not isinstance(i, bool)}
+        return out
+
+    def _save_nodes(self):
+        try:
+            if hasattr(self.deps, "save_nodes"):
+                self.deps.save_nodes({k: {m: sorted(ids) for m, ids in v.items()} for k, v in self.nodes.items()})
+        except Exception:  # noqa: BLE001  knowledge is a help, never a reason to stop
+            pass
+
+    def _learn(self, member, listed, lacks=None):
+        disc = self.nodes["discovered"].setdefault(member, set())
+        und = self.nodes["undiscovered"].setdefault(member, set())
+        disc |= listed
+        und -= listed
+        if lacks is not None:
+            und.add(lacks)
+
+    def lacking(self):
+        """Every flight node some member is known not to have discovered."""
+        return sorted(set().union(*self.nodes["undiscovered"].values())) if self.nodes["undiscovered"] else []
 
     # --- outside -------------------------------------------------------------------------------------------------
     def log(self, event, **kw):
@@ -132,13 +169,15 @@ class Walker:
                     "segments": [seg_brief(s, k) for k, s in enumerate(segs)],
                     "fly_stage": f.get("stage") if seg and seg.get("kind") == "fly" else None,
                     "strikes": w.get("strikes"), "stopping": bool(self.stop_req), "since": self.t0,
+                    "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
             return {"phase": self.phase, "error": f"state: {e}"}
 
     # --- requests ------------------------------------------------------------------------------------------------
-    def make_plan(self, to, frm=None):
+    def make_plan(self, to, frm=None, avoid=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
+        avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
         Needs no lock: it only reads the view and asks the planner (which has its own lock)."""
         v = self.deps.view()
         main = (v or {}).get("main")
@@ -147,6 +186,9 @@ class Walker:
         req = {"from": frm or f"char:{main}", "to": to}
         if main:
             req["char"] = main
+        av = list(avoid or []) + [i for i in self.lacking() if i not in (avoid or [])]
+        if av:
+            req["avoid"] = av
         try:
             return self.deps.plan(req)
         except Exception as e:  # noqa: BLE001
@@ -164,21 +206,22 @@ class Walker:
             return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
         return None
 
-    def start(self, to, plan=None):
+    def start(self, to, plan=None, avoid=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits)."""
         bad = self.check_start()
         if bad:
             return bad
         main = self.deps.view()["main"]
-        plan = plan if plan is not None else self.make_plan(to)
+        plan = plan if plan is not None else self.make_plan(to, avoid=avoid)
         if not plan.get("ok"):
             return plan
-        self.req, self.plan, self.main = {"to": to}, plan, main
+        t0 = self.deps.clock()
+        self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or [])}, plan, main
         self.segments = list(plan.get("segments") or [])
-        self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self.w = self.f = None
         self._reset_timers()
-        self.t0 = self.deps.clock()
+        self.replans, self.t0 = 0, t0
+        self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
                  total_s=plan.get("total_s"), warnings=plan.get("warnings"))
         self._begin_segment()
@@ -562,16 +605,31 @@ class Walker:
             if self.wait and self.wait[0] == "gather":
                 self.wait = None
             missing = []
+            fk = str((seg.get("from") or {}).get("key") or "")
+            here = int(fk[2:]) if fk.startswith("f:") and fk[2:].isdigit() else None
             for n in alive:
                 try:
                     r = self._call(n, "flight_map", target=fm["id"])
                 except Exception as e:  # noqa: BLE001
                     return self._stop(f"{n} 的 flight_map 失败：{str(e)[:160]}")
-                if node not in node_ids(r):
+                ids = node_ids(r) | ({here} if here is not None else set())   # flight_map discovers this one
+                self._learn(n, ids, None if node in ids else node)
+                if node not in ids:
                     missing.append(n)
+            self._save_nodes()
             if missing:
-                return self._stop(f"{'、'.join(missing)} 不能从这里飞到 {dest}（flight_map 里没有航点 {node}：没开过，"
-                                  f"或者没有直飞航线）")
+                why = (f"{'、'.join(missing)} 不能从这里飞到 {dest}（flight_map 里没有航点 {node}：没开过，"
+                       f"或者没有直飞航线）")
+                if self.replans >= c["max_replans"]:
+                    return self._stop(why + f"；已经重新规划 {self.replans} 次")
+                plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"))
+                if not plan.get("ok"):
+                    return self._stop(why + f"；避开没开过的航点重新规划也不行：{plan.get('error')}")
+                self.replans += 1
+                self.log("replan", why=why, lacking=self.lacking(), total_s=plan.get("total_s"),
+                         segments=[seg_brief(x, i) for i, x in enumerate(plan.get("segments") or [])])
+                self.plan, self.segments, self.seg_i = plan, list(plan.get("segments") or []), 0
+                return self._begin_segment()
             flown = []
             for n in alive:
                 try:

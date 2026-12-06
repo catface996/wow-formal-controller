@@ -695,8 +695,15 @@ app.whenReady().then(() => {
   });
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  // the long move's service runs from the start, so the executor agents can use its API without a click
+  // the long move's service runs from the start, so the executor agents can use its API without a click; when it
+  // exits (its stop file: a new version is put live that way, or a crash) it is started again, at most every 30 s
   ensureLongmove().then((r) => { if (!r.ok) console.error(r.error); }, (e) => console.error(String(e)));
+  let moveRestartT = 0;
+  setInterval(() => {
+    if (quitting || !moveChild || moveChild.exitCode === null || Date.now() - moveRestartT < 30000) return;
+    moveRestartT = Date.now();
+    ensureLongmove().then((r) => { if (!r.ok) console.error(r.error); }, (e) => console.error(String(e)));
+  }, 5000);
   win.on('closed', () => { stopTail(); win = null; });
   // electron . --start-all [--dry-run]: launch and start every module, as the 一键启动 button does
   const dryRun = process.argv.includes('--dry-run');

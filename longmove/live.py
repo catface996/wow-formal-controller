@@ -8,7 +8,10 @@ servers, the route planner, the log file.
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
-                    path_plan sessions).
+                    path_plan sessions). req["avoid"] (flight node ids or name fragments the party has not discovered)
+                    becomes route's "known": every flight node of the faction except those.
+  clock()           time.time.
+  load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
   log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
 import http.client
@@ -48,6 +51,27 @@ def member_view(m):
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None}
 
 
+def known_without(nodes, faction, avoid):
+    """-> (the ids of this faction's flight nodes except the avoided ones, the avoided names). avoid: ids or name
+    fragments (any case); a fragment that names no node raises ValueError."""
+    out, names = set(), []
+    for a in avoid:
+        if isinstance(a, int) and not isinstance(a, bool) or (isinstance(a, str) and a.strip().isdigit()):
+            hit = [n for n in nodes if n["id"] == int(a)]
+        else:
+            q = str(a).strip().lower()
+            hit = [n for n in nodes if q and q in n["name"].lower()]
+        if not hit:
+            raise ValueError(f"avoid: 没有叫 {a!r} 的飞行点")
+        for n in hit:
+            if n["id"] not in out:
+                out.add(n["id"])
+                if n["name"] not in names:
+                    names.append(n["name"])
+    known = sorted(n["id"] for n in nodes if n.get("faction") in (faction, "both") and n["id"] not in out)
+    return known, names
+
+
 def compose(rec, party, max_age_s):
     """The walker's view from a fresh snapshot record and /api/party, or None when module 2's output is missing or
     older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen)."""
@@ -75,6 +99,26 @@ class Live:
         self.locks = {n: threading.Lock() for n in self.members}
         self.route = None
         self.route_lock = threading.Lock()
+        self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
+
+    def clock(self):
+        return time.time()
+
+    def load_nodes(self):
+        try:
+            d = json.loads(self.nodes_path.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save_nodes(self, d):
+        try:
+            self.nodes_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.nodes_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(self.nodes_path)
+        except OSError:
+            pass
 
     # --- reading -------------------------------------------------------------------------------------------------
     def _get(self, path, **q):
@@ -129,7 +173,19 @@ class Live:
             if self.route is None:
                 from route.service import RouteService
                 self.route = RouteService()
-        return self.route.route(req)
+        req = dict(req)
+        avoid = req.pop("avoid", None)
+        note = None
+        if avoid:
+            try:
+                req["known"], names = known_without(self.route.data["flight_nodes"], self.route.cfg["faction"], avoid)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+            note = "按避开这些飞行点规划（其余的当作五个人都开过）：" + "、".join(names)
+        out = self.route.route(req)
+        if note and isinstance(out, dict):
+            out.setdefault("warnings", []).insert(0, note)
+        return out
 
     def log(self, e):
         logfile.append(self.log_path, json.dumps({"t": utc(), **{k: v for k, v in e.items() if k != "t"}},

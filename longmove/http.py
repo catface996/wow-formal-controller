@@ -2,9 +2,12 @@
 
   GET  /                        the page (page.html + page.js): destination, 规划 / 出发 / 停止, state, segments, events
   GET  /api/longmove            the walker's state (phase idle / moving / arrived / stopped, wait, segment, events)
-  POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>"} -> the route
-                                plan, nothing moves (from: default the main where it stands)
-  POST /api/longmove/start      {"to": ...} -> plan and start walking (refused while a move runs)
+  POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
+                                "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
+                                default the main where it stands)
+  POST /api/longmove/start      {"to": ..., "avoid"?: [...]} -> plan and start walking (refused while a move runs)
+Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
+An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
 
 A POST must be JSON (Content-Type application/json) and come from no page or from this server's own page (Origin
@@ -20,6 +23,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
 MAX_TO = 200
+MAX_AVOID = 30
+
+
+def avoid_of(req):
+    """-> (the request's avoid list or None, an error text or None)."""
+    a = req.get("avoid")
+    if a is None:
+        return None, None
+    if not isinstance(a, list) or len(a) > MAX_AVOID or not all(
+            (isinstance(x, int) and not isinstance(x, bool) and x > 0) or (isinstance(x, str) and 0 < len(x.strip()) <= 60)
+            for x in a):
+        return None, f"'avoid' must be a list of up to {MAX_AVOID} node ids or names (1-60 chars)"
+    return [x.strip() if isinstance(x, str) else x for x in a], None
 FILES = {"/": ("page.html", "text/html; charset=utf-8"), "/page.js": ("page.js", "text/javascript; charset=utf-8")}
 CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'"
 
@@ -46,6 +62,24 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             self.wfile.write(data)
 
         def do_GET(self):  # noqa: N802
+            try:
+                return self._get()
+            except Exception as e:  # noqa: BLE001  one bad request answers, it never kills the reply
+                return self._fail(e)
+
+        def do_POST(self):  # noqa: N802
+            try:
+                return self._post()
+            except Exception as e:  # noqa: BLE001
+                return self._fail(e)
+
+        def _fail(self, e):
+            try:
+                self._send(500, {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"})
+            except Exception:  # noqa: BLE001  the client may be gone
+                pass
+
+        def _get(self):
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
             path = self.path.split("?", 1)[0]
@@ -56,7 +90,7 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 return self._send(200, {"ok": True, **walker.state(), "service": dict(info or {})})
             self._send(404, {"ok": False, "error": "GET / or /api/longmove"})
 
-        def do_POST(self):  # noqa: N802
+        def _post(self):
             path = self.path.split("?", 1)[0].rstrip("/")
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
@@ -86,19 +120,22 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             to = req.get("to")
             if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
                 return self._send(400, {"ok": False, "error": f"'to' must be a non-empty string up to {MAX_TO} chars"})
+            avoid, err = avoid_of(req)
+            if err:
+                return self._send(400, {"ok": False, "error": err})
             if path.endswith("/plan"):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
                     return self._send(400, {"ok": False, "error": f"'from' must be a non-empty string up to {MAX_TO} chars"})
-                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None))
+                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid))
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)
-            plan = walker.make_plan(to.strip())          # seconds (path_plan checks): outside the lock
+            plan = walker.make_plan(to.strip(), avoid=avoid)   # seconds (path_plan checks): outside the lock
             if not plan.get("ok"):
                 return self._send(200, plan)
             with lock:
-                return self._send(200, walker.start(to.strip(), plan=plan))
+                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid))
 
         def log_message(self, fmt, *args):  # quiet
             pass
