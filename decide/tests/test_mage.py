@@ -109,6 +109,12 @@ def act(d):
     return d["action"] or {}
 
 
+def act_target(s):
+    """The target of the last cast sent to the fake game."""
+    casts = [a for a in s.game.acts() if a[0] == "cast"]
+    return casts[-1][1].get("target") if casts else None
+
+
 class Damage(unittest.TestCase):
     def test_damage_per_second_order_from_the_skill_file(self):
         s = Sim()
@@ -154,6 +160,26 @@ class Control(unittest.TestCase):
         self.assertIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}), "pending: out the same round")
         s.round()                                         # learns its sheep: the full time
         self.assertAlmostEqual(marks.read_all(s.now[0], s.guard.marks_dir)["sheep"]["B"], 1000 + 1.5 + 20, places=1)
+
+    def test_a_mob_it_cannot_sheep_is_not_tried_again_nor_its_kind(self):
+        """Live 2026-12-06: this server answers Polymorph on a golem / skeleton / elemental with "invalid target for
+        that spell" (not "immune"); the mage tried one Shadethicket Moss Eater 3 times in 8 s, 77 such casts in the
+        logs. Now that mob is skipped at once, and after two refusals every mob of that name."""
+        s = Sim()
+        golem = lambda mid, pos: dict(mob(mid, pos, "Owenfrost"), name="Remote-Controlled Golem")
+        s.fight([mob("A", (1, 0, 0), "Owentank"), golem("B", (-12, 4, 0))])
+        s.game.fail[("cast", POLY)] = "ERR invalid target for that spell"
+        self.assertEqual((act(s.round())["spell"], act_target(s)), (POLY, "B"))
+        polys = [act(s.round()).get("spell") == POLY for _ in range(6)]
+        self.assertFalse(any(polys), "B is not sheeped again")
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), golem("C", (-12, 4, 0))]   # another golem: tried once
+        self.assertEqual(act(s.round()).get("spell"), POLY)
+        self.assertNotEqual(act(s.round()).get("spell"), POLY, "C is not tried again")   # (it learns the refusal)
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), golem("D", (-12, 4, 0))]   # two refusals on that name: not again
+        self.assertFalse(any(act(s.round()).get("spell") == POLY for _ in range(4)))
+        del s.game.fail[("cast", POLY)]
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), mob("E", (-12, 4, 0), "Owenfrost")]   # another kind: sheeped
+        self.assertEqual(act(s.round()).get("spell"), POLY)
 
     def test_the_mob_on_the_healer_is_nuked_at_once_never_sheeped(self):
         s = Sim()
