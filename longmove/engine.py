@@ -49,7 +49,8 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     retreat). Unknown hostiles at the destination go back to the model;
   - the data: no fresh snapshot or module 2 output (stale_max_s -> stop), a member the collector could not read
     this round (unread_max_s -> stop).
-Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd in stuck_s, max_strikes times without
+Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd in stuck_s, or no checkpoint passed
+and not stuck_yd closer to the next one in noprog_s: swinging back and forth; max_strikes times without
 stuck_reset_yd of progress between, each strike plans again), a straggler, a failed call, a step the v1 does not do,
 a stop request (request_stop: applied at the next tick). Every stop outside the air stops the main where it stands.
 A start's stop_short_yd ends the move that many yards (straight line) before its end, the main stopped there.
@@ -695,24 +696,30 @@ class Walker:
             self.wait = None
         if w["path"] is None:
             return self._plan_walk(mem, mp, seg)
+        fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
+        if fresh:
+            w["prog"] = None
         if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"]:
             w["strikes"], w["strike_at"] = 0, None   # it got going again: earlier stops do not add up
         if w["sent"] is not None and now - w["hist"][0][0] >= c["stuck_s"] and \
                 max(d3(h[1], mp) for h in w["hist"]) < c["stuck_yd"]:
-            w["strikes"], w["strike_at"] = w["strikes"] + 1, mp
-            self.log("stuck", at=r1(mp), strike=w["strikes"], sent=r1(w["sent"]))
-            if w["strikes"] >= c["max_strikes"]:
-                return self._stop(f"{self.main} 卡住了：{c['stuck_s']:.0f} 秒走不到 {c['stuck_yd']:.0f} 码，"
-                                  f"已经重新规划 {w['strikes'] - 1} 次，停在 {r1(mp)}")
-            w["path"], w["hist"] = None, []
-            return self._plan_walk(mem, mp, seg)
+            return self._strike(mem, mp, seg, "still", f"{c['stuck_s']:.0f} 秒走不到 {c['stuck_yd']:.0f} 码")
         carrot, at_end = self._carrot(mp, w, self._step(mem))
         if at_end and not w["final"] and d3(mp, w["path"][-1]) <= c["reach_yd"]:
             if w["partial"]:
                 return self._stop(w["partial"])
             w["path"] = None                       # a truncated plan's end: plan the rest from here
             return self._plan_walk(mem, mp, seg)
+        # no progress along the path (2026-12-06 22:20 UTC, Stormwind: the main swung 2-4 yd back and forth for
+        # 100 s between two step points; every swing beat the stuck_yd test above): no checkpoint passed and no
+        # stuck_yd closer to the next one for noprog_s -> a strike as well
+        d_next = d3(mp, w["path"][w["i"]])
+        p = w.get("prog")
+        if p is None or w["i"] > p["i"] or d_next < p["d"] - c["stuck_yd"]:
+            w["prog"] = {"t": now, "i": w["i"], "d": d_next}
+        elif now - p["t"] >= c["noprog_s"]:
+            return self._strike(mem, mp, seg, "no_progress", f"{c['noprog_s']:.0f} 秒没有沿路线前进（来回走）")
         new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
         again = (w["sent"] is not None and now - w["sent_t"] >= c["resend_s"]
                  and d3(mp, w["sent_pos"]) < 1.0 and d3(mp, w["sent"]) > c["reach_yd"])
@@ -721,6 +728,16 @@ class Walker:
 
     def _step(self, mem):
         return self.cfg["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else self.cfg["step_yd"]
+
+    def _strike(self, mem, mp, seg, how, text):
+        """The main is stuck (how: still / no_progress): plan again from here, stop on the max_strikes-th."""
+        w, c = self.w, self.cfg
+        w["strikes"], w["strike_at"] = w["strikes"] + 1, mp
+        self.log("stuck", at=r1(mp), strike=w["strikes"], sent=r1(w["sent"]), how=how)
+        if w["strikes"] >= c["max_strikes"]:
+            return self._stop(f"{self.main} 卡住了：{text}，已经重新规划 {w['strikes'] - 1} 次，停在 {r1(mp)}")
+        w["path"], w["hist"], w["prog"] = None, [], None
+        return self._plan_walk(mem, mp, seg)
 
     def _send_step(self, mp, carrot, again=False):
         w = self.w

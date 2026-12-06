@@ -626,6 +626,39 @@ class Stops(unittest.TestCase):
         self.assertIn("卡住", w.why)
         self.assertGreaterEqual(len(wd.sent("path_plan")), 3, "each strike plans again")
 
+    def test_a_main_swinging_back_and_forth_counts_as_stuck(self):
+        """2026-12-06 22:20 UTC, Stormwind: the main went back and forth between two step points 2-4 yd apart for
+        100 s (left 137 / 139 yd); every swing was more than stuck_yd, so the stand-still test never fired."""
+        wd, w = started(LONG, 0)
+
+        def swing(x):
+            m = x.m["Owentank"]
+            if m["pos"][0] >= 96.0:
+                x.flip = not getattr(x, "flip", False)
+                m["pos"], m["goal"] = ([100.0, 0.0, 0.0] if x.flip else [96.0, 0.0, 0.0]), None
+        wd.run(w, 40, each=swing)
+        stuck = [e for e in wd.events if e["event"] == "stuck"]
+        self.assertTrue(stuck and stuck[0]["how"] == "no_progress", stuck)
+        self.assertLessEqual(stuck[0]["t"] - 1000.0, 14 + config.DEFAULTS["noprog_s"] + 3,
+                             "noprog_s after it began to swing (at x 96, about 14 s in)")
+        wd.run(w, 120, each=swing)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("没有沿路线前进", w.why)
+        self.assertEqual([e["how"] for e in wd.events if e["event"] == "stuck"], ["no_progress"] * 3)
+
+    def test_walking_round_a_bend_is_progress(self):
+        """A path that turns away from the end (a switchback) still passes checkpoints: no strike."""
+        bend = [{"x": 0, "y": 0, "z": 0}, {"x": 0, "y": 60, "z": 0}, {"x": 60, "y": 60, "z": 0},
+                {"x": 60, "y": -60, "z": 0}, {"x": 400, "y": 0, "z": 0}]
+        wd = World(LONG)
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": bend,
+                                               "actual_end": dict(zip("xyz", target))}
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
+
     def test_strikes_far_apart_do_not_add_up(self):
         wd, w = started(LONG, 0)
         for _ in range(2):

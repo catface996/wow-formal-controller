@@ -43,7 +43,7 @@ flowchart TD
     C -- "这一轮有人读不到 / 数据不新鲜" --> U["这一轮不发命令；读不到超过 5 秒、数据断了超过 25 秒就停下"]
     U --> C
     W --> C
-    C -- "6 秒走不到 2 码" --> K["卡住：重新 path_plan；第 3 次停下"]
+    C -- "6 秒走不到 2 码，或 15 秒没沿路线前进（来回走）" --> K["卡住：重新 path_plan；第 3 次停下"]
     K --> P
     C -- "到了这一段终点" --> G
     C -- "继续" --> M
@@ -96,7 +96,7 @@ flowchart TD
 | `port` | 8772 | 只监听 127.0.0.1（1024–65535） |
 | `step_yd` / `swim_step_yd` | 40 / 8 | 主力一步走多远；游泳时短一点（岸边有导航网格的洞） |
 | `reach_yd` / `resend_s` | 6 / 2 | 离这一步终点 6 码就发下一步；停下 2 秒没到就重发 |
-| `stuck_yd` / `stuck_s` / `max_strikes` / `stuck_reset_yd` | 2 / 6 / 3 / 20 | 卡住的判断和次数；走出 20 码清零 |
+| `stuck_yd` / `stuck_s` / `noprog_s` / `max_strikes` / `stuck_reset_yd` | 2 / 6 / 15 / 3 / 20 | 卡住的判断和次数：6 秒内走不到 2 码，或者 15 秒既没经过下一个路点、离它也没近 2 码（2026-12-06 22:20 在暴风城，主力在两个点之间来回走了 100 秒，每次都超过 2 码，原来的判断发现不了）；每次卡住都重新 path_plan，第 3 次停下；走出 20 码清零 |
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人 |
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |
