@@ -9,7 +9,8 @@ World axes as status.pos / move_to: x north, y west. A zone's rectangle: y_left,
 the game: Sentinel Hill (Westfall 56.6, 52.7), Auberdine (Darkshore 36.4, 45.6), Crossroads (The Barrens 51.5, 30.4).
 
 Zone rectangles overlap (a point near a border lies in two or three), so world -> percent returns every rectangle the
-point is in, smallest first (the most likely zone), as the README's zone_source "bounds_guess" does."""
+point is in: the zone the caller names (the member's own status zone) first, else the smallest first (the README's
+zone_source "bounds_guess"). Live 2026-12-06: Tranquil Gardens (Duskwood) lies in Deadwind Pass's smaller rectangle."""
 import csv
 from pathlib import Path
 
@@ -58,9 +59,11 @@ class Zones:
         return {"zone": r["zone"], "area_id": r["area_id"], "map_id": r["map_id"], "map": r["map"],
                 "x": round(x, 1), "y": round(y, 1), "pct": [xp, yp]}
 
-    def to_pct(self, map_id, x, y):
-        """World x, y on a map -> [{"zone", "area_id", "x_pct", "y_pct"}] of every zone rectangle it is in, smallest
-        rectangle first ([] outside them all)."""
+    def to_pct(self, map_id, x, y, prefer=None):
+        """World x, y on a map -> [{"zone", "area_id", "x_pct", "y_pct"}] of every zone rectangle it is in: the zone
+        named `prefer` first when it is one of them (the member's own status zone: rectangles overlap, live
+        2026-12-06 Tranquil Gardens lay in Deadwind Pass's smaller rectangle while the game said Duskwood), then
+        smallest rectangle first ([] outside them all)."""
         out = []
         for r in self.rows:
             if r["map_id"] != int(map_id):
@@ -71,7 +74,8 @@ class Zones:
             out.append(({"zone": r["zone"], "area_id": r["area_id"], "map_id": r["map_id"], "map": r["map"],
                          "x_pct": round((r["y_left"] - y) / w * 100.0, 1),
                          "y_pct": round((r["x_top"] - x) / h * 100.0, 1)}, h * w))
-        return [z for z, _a in sorted(out, key=lambda t: t[1])]
+        want = str(prefer or "").strip().lower()
+        return [z for z, _a in sorted(out, key=lambda t: (t[0]["zone"].lower() != want, t[1]))]
 
 
 _ZONES = None

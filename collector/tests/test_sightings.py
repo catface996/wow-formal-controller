@@ -291,6 +291,17 @@ class MapCoord(unittest.TestCase):
         self.assertEqual((zs[0]["zone"], zs[0]["x_pct"], zs[0]["y_pct"]), ("Westfall", 56.6, 52.7))
         self.assertEqual(self.z.to_pct(0, 99999.0, 0.0), [])
 
+    def test_the_members_status_zone_first_where_rectangles_overlap(self):
+        """Live 2026-12-06: Owenheal in Tranquil Gardens (status zone Duskwood) came out as Deadwind Pass 19.3, 65.6,
+        the smaller rectangle; the game's map said Duskwood ~79.6, 69.1."""
+        zs = self.z.to_pct(0, -10960.4, -1315.49)
+        self.assertEqual(zs[0]["zone"], "Deadwind Pass", "no zone named: smallest first, as before")
+        self.assertIn("Duskwood", [z["zone"] for z in zs])
+        d = self.z.to_pct(0, -10960.4, -1315.49, prefer="duskwood")[0]
+        self.assertEqual((d["zone"], round(d["x_pct"]), round(d["y_pct"])), ("Duskwood", 80, 69))
+        self.assertEqual(self.z.to_pct(0, -10960.4, -1315.49, prefer="Westfall")[0]["zone"], "Deadwind Pass",
+                         "a zone the point is not in changes nothing")
+
     def test_bad_zones(self):
         with self.assertRaises(ValueError):
             self.z.to_world("Nowhere", 50, 50)
@@ -369,6 +380,29 @@ class Http(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_mappct_near_a_member_takes_its_status_zone(self):
+        """2026-12-06: where rectangles overlap, ?near= answers in the member's own status zone (zone_by says which);
+        ?zone= names one for a bare map / x / y."""
+        srv = sightings_http.start(Sightings(), 0, where=lambda m: [-10960.4, -1315.49, 40.0],
+                                   map_of=lambda m: 0, zone_of=lambda m: "Duskwood" if m == "Owenheal" else None)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                return json.loads(r.read().decode("utf-8"))
+        try:
+            p = get("/api/mappct?near=Owenheal")
+            self.assertEqual((p["zone"]["zone"], round(p["zone"]["x_pct"]), p["zone_by"]), ("Duskwood", 80, "status zone"))
+            self.assertIn("Deadwind Pass", [z["zone"] for z in p["candidates"]])
+            p = get("/api/mappct?near=Owenblade")
+            self.assertEqual((p["zone"]["zone"], p["zone_by"]), ("Deadwind Pass", "smallest"), "no status zone known")
+            p = get("/api/mappct?map=0&x=-10960.4&y=-1315.49&zone=Duskwood")
+            self.assertEqual((p["zone"]["zone"], p["zone_by"]), ("Duskwood", "status zone"))
+            self.assertIsNone(get("/api/mappct?map=0&x=99999&y=0")["zone_by"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class InTheCollector(unittest.TestCase):
     """One member a round looks wide (objects, NPCs, corpses) for the cache; the record itself is unchanged."""
@@ -413,6 +447,7 @@ class InTheCollector(unittest.TestCase):
         self.assertEqual(self.c.sightings.query(exact="Briarthorn")["items"][0]["zone"], "Loch Modan")
         rec = json.loads((self.tmp / "snapshot.json").read_text(encoding="utf-8"))
         self.assertEqual([m["name"] for m in rec["mobs"]], ["Mo'grosh Ogre"], "the record: from the every-round look only")
+        self.assertEqual(self.c.last_place["Owenheal"], {"map": 0, "zone": "Loch Modan"}, "for /api/mappct?near=")
 
     def test_a_cache_error_never_breaks_the_round(self):
         def boom(*a, **k):

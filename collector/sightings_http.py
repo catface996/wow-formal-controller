@@ -103,15 +103,19 @@ class _Handler(BaseHTTPRequestHandler):
             if u.path == "/api/mapcoord":
                 return self._json(mapcoord.zones().to_world(q.get("zone"), _num(q, "x"), _num(q, "y")))
             if u.path == "/api/mappct":
+                prefer = q.get("zone")
                 if q.get("near"):
                     pos, map_id = self.server.where(q["near"]), self.server.map_of(q["near"])
                     if not pos or map_id is None:
                         raise ValueError(f"no position / map for {q['near']!r} now")
                     x, y = pos[0], pos[1]
+                    prefer = prefer or self.server.zone_of(q["near"])
                 else:
                     map_id, x, y = int(_num(q, "map")), _num(q, "x"), _num(q, "y")
-                zs = mapcoord.zones().to_pct(map_id, x, y)
-                return self._json({"map_id": map_id, "x": x, "y": y, "zone": zs[0] if zs else None, "candidates": zs})
+                zs = mapcoord.zones().to_pct(map_id, x, y, prefer=prefer)
+                by = "status zone" if prefer and zs and zs[0]["zone"].lower() == str(prefer).lower() else "smallest"
+                return self._json({"map_id": map_id, "x": x, "y": y, "zone": zs[0] if zs else None,
+                                   "zone_by": by if zs else None, "candidates": zs})
             if u.path == "/api/names":
                 return self._json({"names": s.names(cat=q.get("category") or None)})
             if u.path == "/api/categories":
@@ -134,9 +138,9 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, sightings, where, map_of):
+    def __init__(self, addr, sightings, where, map_of, zone_of):
         super().__init__(addr, _Handler)
-        self.sightings, self.where, self.map_of = sightings, where, map_of
+        self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
 
     def page(self):
         try:
@@ -145,10 +149,11 @@ class _Server(ThreadingHTTPServer):
             return f"<p>page missing: {e}</p>".encode("utf-8")
 
 
-def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None):
+def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
+          zone_of=lambda name: None):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
-    or None (for /api/mappct?near=)."""
-    srv = _Server((host, int(port)), sightings, where, map_of)
+    zone_of(member) -> its status zone now, or None (for /api/mappct?near=)."""
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

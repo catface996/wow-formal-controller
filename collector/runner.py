@@ -95,7 +95,7 @@ class Collector:
         self.wide_turn = 0        # whose turn the wide look is (round robin over the members)
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
-        self.last_map = {}        # member -> map id in the last record (/api/mappct?near=)
+        self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
         self.sight_errors = 0
         self.stats = self._new_stats()
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
@@ -280,7 +280,7 @@ class Collector:
                     looks.append((n, r["wide"]))
             places = {n: {"map": m.get("map"), "zone": m.get("zone")} for n, m in body["members"].items()}
             self.last_pos = {n: m.get("pos") for n, m in body["members"].items() if m.get("pos")}
-            self.last_map = {n: m.get("map") for n, m in body["members"].items() if m.get("map") is not None}
+            self.last_place = places   # map and status zone in the last record (/api/mappct?near=)
             self.sightings.add_round(t0, looks, places)
         except Exception as e:  # noqa: BLE001  the cache is a view; the party's eyes come first
             self.sight_errors += 1
@@ -294,7 +294,8 @@ class Collector:
             return None
         try:
             self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
-                                             map_of=lambda m: self.last_map.get(m))
+                                             map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
+                                             zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"))
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
