@@ -284,6 +284,7 @@ async function startAll(opts = {}) {
 async function stop(id, waitS = 15) {
   // a stop file stops every process of that module; wait for all of them. No id = everything (one-click stop).
   if (id !== null && !isDaemon(id)) return { ok: false, error: `未知模块 ${id}`, pids: [] };
+  if (id === null) await longmoveStop(); // the long move first: it stops the main while the collector still reads
   const q = await freshProcs();
   if (q.error) return { ok: false, error: q.error, pids: [] };
   const all = q.rows.filter((x) => isDaemon(x.daemon));
@@ -330,6 +331,7 @@ function toPid(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v
 //                         modules now (list ∩ fresh query ∩ not old); the old scripts are never ended this way
 //   kill()               every module process of this project, never an old script
 async function forceKill(arg) {
+  if (arg === undefined || arg === null || (typeof arg === 'object' && Array.isArray(arg.pids))) await longmoveStop();
   let want = null;
   let single = null;
   if (arg !== undefined && arg !== null) {
@@ -427,10 +429,17 @@ function serial(fn) {
 // quit: stop our children first (their stop files, up to 8 s), then kill whatever is left of them
 let quitting = false;
 app.on('before-quit', (e) => {
-  if (quitting || !children.size) return;
+  const mover = moveChild && moveChild.exitCode === null ? moveChild : null;
+  if (quitting || (!children.size && !mover)) return;
   e.preventDefault();
   quitting = true;
   (async () => {
+    if (mover) { // the long move first, while the collector still reads (its stop halts the main), then its stop file
+      await longmoveStop();
+      try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* */ }
+      for (let i = 0; i < 6 && mover.exitCode === null; i++) await sleep(500);
+      if (mover.exitCode === null) await killPid({ pid: mover.pid, daemon: 'longmove' });
+    }
     const kids = [...children.entries()].map(([pid, c]) => ({ pid, daemon: c.id }));
     for (const id of new Set(kids.map((k) => k.daemon))) { try { fs.writeFileSync(paths(id).stop, new Date().toISOString()); } catch { /* */ } }
     for (let i = 0; i < 16 && kids.some((k) => pidAlive(k.pid)); i++) await sleep(500);
@@ -597,11 +606,43 @@ function longmoveUrl() {
   const port = Number.isInteger(c.port) && c.port > 0 ? c.port : 8772;
   return `http://127.0.0.1:${port}/`;
 }
-function httpOk(url) {
+function longmoveState(url) { // -> its state (with service {pid, parent_pid}) or null
   return new Promise((resolve) => {
-    const req = require('http').get(`${url}api/longmove`, { timeout: 800 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    const req = require('http').get(`${url}api/longmove`, { timeout: 800 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(body) : null); } catch { resolve(null); } });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+  });
+}
+async function httpOk(url) {
+  const st = await longmoveState(url);
+  if (!st) return false;
+  const pp = st.service && st.service.parent_pid; // one left by a closed console exits within a second: not usable
+  return !(Number.isInteger(pp) && pp !== process.pid && !pidAlive(pp));
+}
+// POST stop to a running long move (the main stops where it stands at its next tick); waits a moment when one was
+// moving, so that tick still has the collector's data. Never throws.
+function longmoveStop() {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(`${longmoveUrl()}api/longmove/stop`); } catch { resolve(false); return; }
+    const req = require('http').request(u, { method: 'POST', timeout: 1500, headers: { 'Content-Type': 'application/json' } }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => {
+        let r = null;
+        try { r = JSON.parse(body); } catch { /* */ }
+        if (r && r.phase === 'stopping') sleep(1500).then(() => resolve(true)); else resolve(false);
+      });
+    });
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.end('{}');
   });
 }
 async function ensureLongmove() {
@@ -609,10 +650,14 @@ async function ensureLongmove() {
   if (await httpOk(url)) return { ok: true, url };
   if (!moveChild || moveChild.exitCode !== null) {
     let err = '';
-    try { fs.unlinkSync(path.join(config.projectDir, 'logs', 'longmove.stop')); } catch { /* none */ }
+    const logs = path.join(config.projectDir, 'logs');
+    try { fs.unlinkSync(path.join(logs, 'longmove.stop')); } catch { /* none */ }
     moveChild = spawn(config.python, ['-m', 'longmove', 'serve', '--quiet', '--parent-pid', String(process.pid)],
-      { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    moveChild.stderr.on('data', (b) => { err = (err + b.toString()).slice(-600); });
+      { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    moveChild.stderr.on('data', (b) => {
+      err = (err + b.toString()).slice(-600);
+      try { fs.mkdirSync(logs, { recursive: true }); fs.appendFileSync(path.join(logs, 'longmove-app.err'), b); } catch { /* */ }
+    });
     moveChild.on('error', (e) => { err = String(e); });
     moveChild.errText = () => err;
   }
@@ -650,6 +695,8 @@ app.whenReady().then(() => {
   });
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // the long move's service runs from the start, so the executor agents can use its API without a click
+  ensureLongmove().then((r) => { if (!r.ok) console.error(r.error); }, (e) => console.error(String(e)));
   win.on('closed', () => { stopTail(); win = null; });
   // electron . --start-all [--dry-run]: launch and start every module, as the 一键启动 button does
   const dryRun = process.argv.includes('--dry-run');

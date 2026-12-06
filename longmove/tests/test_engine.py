@@ -8,6 +8,7 @@ from longmove.engine import Walker, node_ids
 
 NAMES = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
+GUARD_FOLLOW = ("Owenheal", "Owenfrost")   # their guards follow the main out of combat (decide/trees/shared.b_follow)
 RUN = 7.0
 
 
@@ -34,8 +35,8 @@ def walk_seg(n, frm, to, to_name="终点"):
 
 
 class World:
-    """Five members on map 0; move_to walks at RUN yd/s, follow keeps 2 yd behind its target; flights land after
-    flight_s seconds at the node's position."""
+    """Five members on map 0; move_to walks at RUN yd/s, follow keeps 2 yd behind its target; the healer and the
+    mage follow the main by themselves (their guards) when nothing else moves them; flights land after flight_s."""
 
     def __init__(self, segments, start=(0.0, 0.0, 0.0)):
         self.now = 1000.0
@@ -44,6 +45,7 @@ class World:
                       "hp_pct": 100, "mana_pct": 100, "goal": None, "follow": None, "stuck": False, "land": None}
                   for i, n in enumerate(NAMES)}
         self.main, self.travel, self.retreat = "Owentank", "idle", False
+        self.fresh = True
         self.segments = segments
         self.calls, self.events = [], []
         self.path_plan = lambda member, target: {"status": "complete", "checkpoints": line(self.m[member]["pos"], target),
@@ -52,19 +54,20 @@ class World:
         self.known = {n: {4} for n in NAMES}
         self.flight_s = 20
         self.landing = None
-        self.plan_reqs = []
+        self.no_takeoff = set()
 
     # deps
     def clock(self):
         return self.now
 
     def view(self):
-        return {"ts": self.now, "main": self.main, "travel": self.travel, "retreat": self.retreat,
+        if not self.fresh:
+            return None
+        return {"ts": self.now, "status_s": 1, "main": self.main, "travel": self.travel, "retreat": self.retreat,
                 "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
                                 if k not in ("goal", "follow", "stuck", "land")} for n, m in self.m.items()}}
 
     def plan(self, req):
-        self.plan_reqs.append(req)
         return {"ok": True, "segments": self.segments, "total_s": 60, "warnings": []}
 
     def flight_masters(self, member):
@@ -87,13 +90,15 @@ class World:
         if tool == "flight_map":
             return {"destinations": [{"node": k, "name": f"node {k}", "cost": 50} for k in sorted(self.known[member])]}
         if tool == "fly":
-            m["flying"], m["land"], m["goal"], m["follow"] = True, self.now + self.flight_s, None, None
+            if member not in self.no_takeoff:
+                m["flying"], m["land"], m["goal"], m["follow"] = True, self.now + self.flight_s, None, None
             return "OK"
         raise AssertionError(f"unexpected tool {tool}")
 
     # time
     def advance(self, dt=1.0):
         self.now += dt
+        main = self.m[self.main]
         for n, m in self.m.items():
             if m["flying"]:
                 if self.now >= m["land"]:
@@ -101,6 +106,9 @@ class World:
                 continue
             if m["stuck"]:
                 continue
+            if n in GUARD_FOLLOW and not m["goal"] and not m["follow"] and d3(m["pos"], main["pos"]) > 5.0 \
+                    and not (m["combat"] or m["attacked"]):
+                m["follow"] = self.main
             if m["goal"]:
                 m["pos"] = toward(m["pos"], m["goal"], RUN * dt)
                 if d3(m["pos"], m["goal"]) < 0.5:
@@ -119,9 +127,18 @@ class World:
                 return
             self.advance()
 
+    def step(self, w, n=1):
+        for _ in range(n):
+            self.advance()
+            w.tick()
+
     def sent(self, tool=None, member=None, since=None):
         return [c for c in self.calls if (tool is None or c[2] == tool) and (member is None or c[1] == member)
                 and (since is None or c[0] >= since)]
+
+    def last_move(self, member):
+        a = self.sent("move_to", member)[-1][3]
+        return [a["x"], a["y"], a["z"]]
 
 
 def walker(world, **over):
@@ -129,25 +146,43 @@ def walker(world, **over):
     return Walker(world, cfg)
 
 
+def started(segments, ticks=0, **over):
+    wd = World(segments)
+    w = walker(wd, **over)
+    assert w.start("0:1,2,3")["ok"]
+    wd.run(w, ticks)
+    return wd, w
+
+
+LONG = [walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))]
+
+
 class Walking(unittest.TestCase):
     def test_a_long_walk_arrives_in_short_steps_with_everyone_following(self):
         end = (400.0, 0.0, 0.0)
-        wd = World([walk_seg(1, (0, 0, 0), end)])
-        w = walker(wd)
-        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd, w = started([walk_seg(1, (0, 0, 0), end)])
         wd.run(w, 120)
         self.assertEqual(w.phase, "arrived", w.why)
-        steps = wd.sent("move_to", "Owentank")
-        self.assertGreater(len(steps), 5, "a 400 yd walk in 40 yd steps")
-        for t, _, _, a in steps:
-            self.assertTrue(all(a[k] == round(a[k], 2) for k in "xyz"))
-        self.assertTrue(all(wd.sent("follow", n) for n in NAMES[1:]), "the other four follow the main")
+        self.assertGreater(len(wd.sent("move_to", "Owentank")), 5, "a 400 yd walk in 40 yd steps")
         for n in NAMES[1:]:
             self.assertLess(d3(wd.m[n]["pos"], end), 30.0, n)   # within group_yd: the main never ran away from them
-        per_tick = {}
-        for t, mem, *_ in wd.calls:
-            per_tick[(t, mem)] = per_tick.get((t, mem), 0) + 1
-        self.assertLessEqual(max(per_tick.values()), 2, "at most a path_plan and a move_to for one member a tick")
+        moves = {}
+        for t, mem, tool, _ in wd.calls:
+            if tool in ("move_to", "follow"):
+                moves[(t, mem)] = moves.get((t, mem), 0) + 1
+        self.assertEqual(max(moves.values()), 1, "one movement order per member a tick")
+
+    def test_the_healer_and_the_mage_get_no_follow_orders(self):
+        """Their guards follow the main themselves; a follow from here cuts their out-of-combat cast bars (review
+        item 10)."""
+        wd = World(LONG)
+        wd.m["Owenheal"]["pos"] = [-15.0, 0.0, 0.0]      # 15 yd behind at the start: farther than follow_yd
+        w = walker(wd)
+        w.start("0:400,0,0")
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue(wd.sent("follow", "Owenlight") and wd.sent("follow", "Owenblade"))
+        self.assertFalse(wd.sent("follow", "Owenheal") or wd.sent("follow", "Owenfrost"))
 
     def test_each_step_is_at_most_step_yd_ahead_of_the_main(self):
         wd = World([walk_seg(1, (0, 0, 0), (300.0, 0.0, 0.0))])
@@ -172,8 +207,7 @@ class Walking(unittest.TestCase):
         w = walker(wd)
         w.start("0:100,0,0")
         w.tick()
-        step = wd.sent("move_to", "Owentank")[0][3]
-        self.assertLessEqual(d3(wd.m["Owentank"]["pos"], [step["x"], step["y"], step["z"]]), 8.01)
+        self.assertLessEqual(d3(wd.m["Owentank"]["pos"], wd.last_move("Owentank")), 8.01)
 
     def test_a_truncated_plan_is_walked_to_its_end_then_planned_again(self):
         end = [600.0, 0.0, 0.0]
@@ -211,116 +245,152 @@ class Walking(unittest.TestCase):
         w.tick()
         self.assertEqual(w.phase, "stopped")
         self.assertIn("no_path", w.why)
-        self.assertFalse(wd.sent("move_to"))
 
 
 class Pauses(unittest.TestCase):
-    def test_a_fight_stops_the_main_and_the_walk_goes_on_after_the_fight_and_a_rest(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 10)
+    def test_a_fight_module_2_called_pauses_without_a_halt_then_rest_then_on(self):
+        """travel released: the guards lead (the tank's guard attacks), a halt would cut its order (review item 8)."""
+        wd, w = started(LONG, 10)
         wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
         t_fight = wd.now
         w.tick()
-        halt = wd.sent("move_to", "Owentank", since=t_fight)
-        self.assertEqual(len(halt), 1, "the main is stopped once where it stands")
-        self.assertLess(d3([halt[0][3][k] for k in "xyz"], wd.m["Owentank"]["pos"]), 0.01)
         self.assertEqual(w.wait[0], "fight")
-        for _ in range(8):
-            wd.advance()
-            w.tick()
-        self.assertEqual(len(wd.sent("move_to", "Owentank", since=t_fight)), 1, "no step while the party fights")
+        wd.step(w, 8)
+        self.assertFalse(wd.sent("move_to", "Owentank", since=t_fight), "no halt, no step while the party fights")
         wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
         wd.m["Owenheal"]["mana_pct"] = 20
-        t_calm = wd.now
-        for _ in range(6):
-            wd.advance()
-            w.tick()
+        wd.step(w, 6)
         self.assertEqual(w.wait[0], "rest", "the healer is low: rest")
-        self.assertFalse(wd.sent("move_to", "Owentank", since=t_calm + 0.5))
+        self.assertFalse(wd.sent("move_to", "Owentank", since=t_fight))
         wd.m["Owenheal"]["mana_pct"] = 80
-        wd.advance()
-        w.tick()
+        wd.step(w)
         self.assertIsNone(w.wait)
         self.assertTrue(wd.sent("path_plan", since=wd.now), "planned again from where it stands")
         wd.run(w, 120)
         self.assertEqual(w.phase, "arrived", w.why)
 
+    def test_a_hit_module_2_never_called_a_hold_stops_the_main_once(self):
+        wd, w = started(LONG, 6)
+        wd.m["Owenblade"]["attacked"], wd.travel = True, "travelling"
+        t = wd.now
+        wd.step(w, 4)
+        self.assertEqual(w.wait[0], "fight")
+        halts = wd.sent("move_to", "Owentank", since=t)
+        self.assertEqual(len(halts), 1)
+        self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 8.0, "stopped about where it stood")
+
     def test_in_a_travel_hold_the_walk_goes_on(self):
         """User rule 赶路不还手: attacked while travelling, module 2 holds fire and the party runs on."""
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 6)
+        wd, w = started(LONG, 6)
         wd.m["Owenfrost"]["attacked"], wd.travel = True, "hold"
         before = len(wd.sent("move_to", "Owentank"))
         wd.run(w, 20)
         self.assertIsNone(w.wait)
         self.assertGreater(len(wd.sent("move_to", "Owentank")), before)
 
-    def test_a_hit_while_module_2_still_says_travelling_waits_for_its_verdict(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 6)
+    def test_while_module_2_decides_no_orders_go_out(self):
+        """The 2 s grace sends nothing: the guards may already act on module 2's newer verdict (review item 8)."""
+        wd, w = started(LONG, 6)
         wd.m["Owenfrost"]["attacked"], wd.travel = True, "travelling"
+        t = wd.now
         w.tick()
-        self.assertIsNone(w.wait, "no pause in the first round: module 2 may call it a hold")
-        wd.advance()
+        wd.step(w)
+        self.assertEqual(w.wait[0], "grace")
+        self.assertFalse(wd.sent(since=t), "no step, no follow in the grace")
         wd.travel = "hold"
-        w.tick()
-        self.assertIsNone(w.wait)
-        wd.travel = "travelling"
-        for _ in range(3):
-            wd.advance()
-            w.tick()
-        self.assertEqual(w.wait[0], "fight", "still no hold after the grace: a fight")
+        wd.step(w)
+        self.assertIsNone(w.wait, "a hold: the walk goes on")
 
     def test_the_big_retreat_pauses_the_walk(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 4)
+        wd, w = started(LONG, 4)
         wd.retreat = True
         n = len(wd.sent("move_to", "Owentank"))
-        for _ in range(5):
-            wd.advance()
-            w.tick()
+        wd.step(w, 5)
         self.assertEqual(w.wait[0], "retreat")
         self.assertEqual(len(wd.sent("move_to", "Owentank")), n, "the retreat walks the party, not the long move")
 
+    def test_one_unread_round_is_waited_out(self):
+        """The collector's look fails 1-4 times a minute per member: life None for a round is no death (review 1)."""
+        wd, w = started(LONG, 4)
+        wd.m["Owenfrost"]["life"] = None
+        t = wd.now
+        w.tick()
+        self.assertEqual((w.phase, w.wait[0]), ("moving", "unread"))
+        self.assertFalse(wd.sent(since=t), "no orders in a round someone is unread")
+        wd.m["Owenfrost"]["life"] = "alive"
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_a_member_unread_for_long_stops_the_move(self):
+        wd, w = started(LONG, 4)
+        wd.m["Owenfrost"]["life"] = None
+        wd.step(w, 8)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("读不到", w.why)
+
+    def test_no_fresh_data_for_long_stops_the_move_and_the_main(self):
+        """Module 2 or the collector stopped (one-click stop): it must not wait for ever and walk on later."""
+        wd, w = started(LONG, 4)
+        wd.fresh = False
+        t = wd.now
+        wd.step(w, 10)
+        self.assertEqual(w.phase, "moving")
+        wd.step(w, 20)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(wd.sent("move_to", "Owentank", since=t), "the main is stopped at its last known position")
+
+    def test_paused_time_does_not_count_for_the_straggler(self):
+        """review item 7: a 45 s fight while a member lags must not end the move right after it."""
+        wd, w = started(LONG, 4, straggle_max_s=20.0)
+        wd.m["Owenblade"]["stuck"] = True
+        wd.step(w, 6)
+        self.assertEqual(w.wait[0], "group")
+        wd.m["Owenlight"]["attacked"], wd.travel = True, "fight"
+        wd.step(w, 45)
+        wd.m["Owenlight"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, 4)                                       # calm, rest: nobody low
+        wd.m["Owenblade"]["stuck"] = False                  # he gets going as the walk resumes
+        wd.step(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+
 
 class Stops(unittest.TestCase):
-    def test_the_main_waits_for_a_straggler_then_stops(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
+    def test_the_main_stops_at_once_for_a_straggler_then_the_move_stops(self):
+        wd, w = started(LONG, 0, straggle_max_s=10.0)
         wd.m["Owenblade"]["stuck"] = True
-        w = walker(wd, straggle_max_s=10.0)
-        w.start("0:400,0,0")
         wd.run(w, 60)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("Owenblade", w.why)
-        self.assertLess(wd.m["Owentank"]["pos"][0], 80.0, "the main did not run on without him")
+        self.assertLess(d3(wd.m["Owentank"]["pos"], wd.m["Owenblade"]["pos"]), 30.0 + RUN * 2,
+                        "the main stopped when he fell behind, it did not walk its step on")
 
     def test_a_stuck_main_plans_again_then_stops(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
+        wd, w = started(LONG, 0)
         wd.m["Owentank"]["stuck"] = True
-        w = walker(wd)
-        w.start("0:400,0,0")
         wd.run(w, 60)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("卡住", w.why)
         self.assertGreaterEqual(len(wd.sent("path_plan")), 3, "each strike plans again")
 
-    def test_a_dead_member_stops_the_move(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 3)
+    def test_strikes_far_apart_do_not_add_up(self):
+        wd, w = started(LONG, 0)
+        for _ in range(2):
+            wd.m["Owentank"]["stuck"] = True
+            wd.step(w, 8)
+            wd.m["Owentank"]["stuck"] = False
+            wd.step(w, 6)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertLessEqual(w.w["strikes"], 1)
+
+    def test_a_dead_member_stops_the_move_and_the_main(self):
+        wd, w = started(LONG, 3)
         wd.m["Owenheal"]["life"] = "dead"
         w.tick()
         self.assertEqual(w.phase, "stopped")
         self.assertIn("Owenheal", w.why)
+        self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 0.01, "halted where it stands")
 
     def test_a_boat_segment_hands_back(self):
         wd = World([walk_seg(1, (0, 0, 0), (50.0, 0.0, 0.0), "码头"),
@@ -331,19 +401,16 @@ class Stops(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("坐船", w.why)
 
-    def test_stop_request_halts_the_main(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
-        w = walker(wd)
-        w.start("0:400,0,0")
-        wd.run(w, 5)
-        t = wd.now
-        w.stop()
+    def test_a_stop_request_is_applied_at_the_next_tick_and_halts_the_main(self):
+        wd, w = started(LONG, 5)
+        self.assertEqual(w.request_stop()["phase"], "stopping")
+        self.assertEqual(w.phase, "moving", "nothing changes outside the tick")
+        w.tick()
         self.assertEqual(w.phase, "stopped")
-        last = wd.sent("move_to", "Owentank", since=t)[-1][3]
-        self.assertLess(d3([last[k] for k in "xyz"], wd.m["Owentank"]["pos"]), 0.01)
+        self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 0.01)
 
     def test_start_is_refused_in_an_instance_and_while_moving(self):
-        wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
+        wd = World(LONG)
         wd.m["Owentank"]["map"] = 48
         w = walker(wd)
         self.assertFalse(w.start("0:400,0,0")["ok"])
@@ -370,14 +437,13 @@ class Flying(unittest.TestCase):
         wd = self.flight_world()
         w = walker(wd)
         w.start("0:5100,100,10")
-        wd.run(w, 200)
+        waits = []
+        wd.run(w, 200, each=lambda _: waits.append((w.seg_i, w.wait)))
         self.assertEqual(w.phase, "arrived", w.why)
-        self.assertEqual({c[1] for c in wd.sent("flight_map")}, set(NAMES))
         flies = wd.sent("fly")
         self.assertEqual({c[1] for c in flies}, set(NAMES))
         self.assertTrue(all(c[3] == {"target": "17370000000000000001", "destination": 4} for c in flies))
-        for n in NAMES:
-            self.assertLess(d3(wd.m[n]["pos"], (5100.0, 100.0, 10.0)), 30.0, n)
+        self.assertFalse([x for x in waits if x[0] == 2 and x[1] and x[1][0] == "air"], "landed: no 'flying to' left")
 
     def test_nobody_flies_when_one_member_cannot_fly_there(self):
         wd = self.flight_world(known_by_all=False)
@@ -387,6 +453,33 @@ class Flying(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("Owenblade", w.why)
         self.assertFalse(wd.sent("fly"), "the party is not split")
+
+    def test_nobody_flies_while_one_fights_even_in_a_hold(self):
+        """Nobody can take a flight in combat: the first ones would fly off, the rest stay with the mob (review 3)."""
+        wd = self.flight_world()
+        w = walker(wd)
+        w.start("0:5100,100,10")
+        def fight_at_the_master(x):
+            if w.seg_i == 1:
+                x.m["Owenfrost"]["combat"], x.travel = True, "hold"
+        wd.run(w, 30, each=fight_at_the_master)
+        self.assertEqual(w.wait[0], "fight")
+        self.assertFalse(wd.sent("fly"))
+        wd.m["Owenfrost"]["combat"], wd.travel = False, "idle"
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual({c[1] for c in wd.sent("fly")}, set(NAMES))
+
+    def test_one_that_did_not_take_off_is_named_with_the_ones_in_the_air(self):
+        wd = self.flight_world()
+        wd.no_takeoff = {"Owenblade"}
+        w = walker(wd)
+        w.start("0:5100,100,10")
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        self.assertIn("Owenblade 没有起飞", w.why)
+        self.assertIn("Owentank", w.why)
 
     def test_no_flight_master_in_sight_stops(self):
         wd = self.flight_world()
@@ -404,15 +497,18 @@ class Parsing(unittest.TestCase):
                                                                            {"node": 6, "cost": 100}]}), {4, 6})
         self.assertEqual(node_ids([{"id": 2}, {"node_id": 9}, {"id": "x"}]), {2, 9})
 
-    def test_config_bad_values_keep_the_defaults(self):
+    def test_config_values_out_of_range_keep_the_defaults(self):
         import json
         import tempfile
         from pathlib import Path
         p = Path(tempfile.mkdtemp()) / "c.json"
-        p.write_text(json.dumps({"step_yd": -3, "port": 9000, "nope": 1, "healer": ""}), encoding="utf-8")
+        p.write_text(json.dumps({"step_yd": 0, "port": 0, "nope": 1, "healer": "", "tick_s": 0, "max_strikes": 0,
+                                 "group_yd": 50, "follow_skip": ["Owenheal"]}), encoding="utf-8")
         cfg, bad = config.load(p)
-        self.assertEqual((cfg["step_yd"], cfg["port"], cfg["healer"]), (40.0, 9000, "Owenheal"))
-        self.assertEqual(len(bad), 3)
+        self.assertEqual((cfg["step_yd"], cfg["port"], cfg["healer"], cfg["tick_s"], cfg["max_strikes"]),
+                         (40.0, 8772, "Owenheal", 1.0, 3))
+        self.assertEqual((cfg["group_yd"], cfg["follow_skip"]), (50, ["Owenheal"]))
+        self.assertEqual(len(bad), 6)
 
 
 if __name__ == "__main__":

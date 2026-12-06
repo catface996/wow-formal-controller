@@ -16,6 +16,20 @@ function check(name, cond, detail) {
   console.log(`FAIL ${name}${detail !== undefined ? ': ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''}`);
 }
 const j = (x) => JSON.parse(JSON.stringify(x)); // across vm realms
+// main.js talks HTTP only to the long move's service (longmove/): never the real one from a check. Every request is
+// recorded and fails at once (as if the service were not running).
+const httpCalls = [];
+const fakeReq = (rec) => {
+  httpCalls.push(rec);
+  const ee = new (require('events'))();
+  ee.destroy = () => {};
+  ee.end = () => { setImmediate(() => ee.emit('error', new Error('ECONNREFUSED (check.js)'))); };
+  return ee;
+};
+const fakeHttp = {
+  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET' }),
+  get: (u) => { const r = fakeReq({ path: String(u), method: 'GET' }); r.end(); return r; },
+};
 
 // ---------------------------------------------------------------- main.js
 const setPaths = {}; // app.setPath calls of main.js
@@ -28,7 +42,7 @@ function loadMain() {
     BrowserWindow: function BrowserWindow() {},
     ipcMain: { handle: (n, f) => { handlers[n] = f; } },
   };
-  const sandbox = { require: (m) => (m === 'electron' ? electron : require(m)), process, console, __dirname: appDir, setTimeout,
+  const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'http' ? fakeHttp : require(m)), process, console, __dirname: appDir, setTimeout, URL,
     setInterval, clearInterval, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const api = vm.runInNewContext(`${src}
 ;({ DAEMONS, setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, projectSettings, writeCollectorConfig,
@@ -534,7 +548,7 @@ async function processChecks() {
   const electron = { app: { on() {}, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() {} },
     BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
   const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
-  const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : require(m)), process: fakeProcess, console,
+  const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: fakeProcess, console, URL,
     __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
 ;({ setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, listProcesses, procChanged, CIM_CMD, toPid, isDaemon })`,
@@ -559,8 +573,10 @@ async function processChecks() {
   check('any teamfight command line is old', listed.filter((x) => x.daemon === 'legacy').map((x) => `${x.pid}:${x.script}`).join() === '201:heal_guard.py,202:team_fight.py', listed);
 
   // A. kill: no pid = this project's modules only; pids must be positive whole numbers in the fresh list
+  httpCalls.length = 0;
   let r = j(await K['guard:kill'](null, undefined));
   check('kill all: modules only, never the old scripts', j(st.taskkill).join() === '101,102,103' && r.ok, [st.taskkill, r]);
+  check('kill all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
   for (const bad of [0, -3, 1.5, 'abc', '101', true, { pids: [] }, { pids: ['x'] }, { pids: [101, 0] }]) {
     reset(); live(both);
     const n = st.ps.length;
@@ -571,8 +587,10 @@ async function processChecks() {
   r = j(await K['guard:kill'](null, { pids: [101, 201, 999] }));
   check('kill list: list ∩ fresh query ∩ not old', j(st.taskkill).join() === '101' && j(r.skipped).join() === '201,999', [st.taskkill, r]);
   reset(); live(both);
+  httpCalls.length = 0;
   r = j(await K['guard:kill'](null, 202));
   check('an old script by its own pid', j(st.taskkill).join() === '202' && r.ok, [st.taskkill, r]);
+  check('kill one pid: the long move is left alone', !httpCalls.length, httpCalls);
   reset(); live(both);
   r = j(await K['guard:kill'](null, 4242));
   check('kill: a pid not in the list is refused', r.ok === false && !st.taskkill.length, r);
@@ -618,7 +636,9 @@ async function processChecks() {
   check('dryRun true, collector / common not started twice', r.ok && st.spawn.length === 4 && st.spawn[3].startsWith('decide Owenfrost') && st.spawn[3].includes('--dry-run'), st.spawn);
   // stop all: stop files, then the processes go
   setTimeout(() => { for (const k of st.kids) st.alive.delete(k.pid); }, 20);
+  httpCalls.length = 0;
   r = j(await K['guard:stopAll']());
+  check('stop all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
   const stops = fs.readdirSync(path.join(proj, 'logs')).filter((f) => f.endsWith('.stop')).sort();
   check('stop all', r.ok && stops.join() === 'collector.stop,common.stop,decide_Owenfrost.stop,decide_Owenheal.stop', [r, stops]);
   for (const f of stops) fs.rmSync(path.join(proj, 'logs', f));

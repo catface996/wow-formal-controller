@@ -11,6 +11,7 @@ servers, the route planner, the log file.
                     path_plan sessions).
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
   log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
+import http.client
 import json
 import threading
 import time
@@ -26,6 +27,7 @@ from .config import ROOT
 
 API = "http://127.0.0.1:{port}"
 HTTP_TIMEOUT_S = 1.5
+RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}   # safe to send twice; fly is not
 
 
 class GameError(Exception):
@@ -46,9 +48,24 @@ def member_view(m):
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None}
 
 
+def compose(rec, party, max_age_s):
+    """The walker's view from a fresh snapshot record and /api/party, or None when module 2's output is missing or
+    older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen)."""
+    if not isinstance(party, dict) or not party.get("ok"):
+        return None
+    age = party.get("age_s")
+    if not isinstance(age, (int, float)) or age > max_age_s:
+        return None
+    return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
+            "members": {n: member_view(m) for n, m in (rec.get("members") or {}).items()},
+            "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
+            "retreat": bool((party.get("retreat") or {}).get("on"))}
+
+
 class Live:
-    def __init__(self, cfg, collector_cfg_path=None, log_path=None):
+    def __init__(self, cfg, collector_cfg_path=None, log_path=None, client_factory=None):
         self.cfg = cfg
+        self.client_factory = client_factory or (lambda server: mcp.Client(server, self.mcp_config, timeout=5.0))
         ccfg = collector_config.load(collector_cfg_path) if collector_cfg_path else collector_config.load()
         self.members = {n: m["server"] for n, m in ccfg["members"].items()}
         self.mcp_config = ccfg.get("mcp_config") or str(mcp.DEFAULT_CONFIG)
@@ -71,14 +88,9 @@ class Live:
             return None
         try:
             party = self._get("/api/party")
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return None
-        if not party.get("ok"):
-            return None
-        return {"ts": float(rec.get("ts") or 0), "members": {n: member_view(m) for n, m in
-                                                             (rec.get("members") or {}).items()},
-                "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
-                "retreat": bool((party.get("retreat") or {}).get("on"))}
+        return compose(rec, party, self.cfg["snapshot_max_age_s"])
 
     def flight_masters(self, member):
         r = self._get("/api/sightings", role="flightmaster", near=member, alive=1, limit=5)
@@ -94,15 +106,17 @@ class Live:
                 c = self.clients.get(member)
                 try:
                     if c is None:
-                        c = self.clients[member] = mcp.Client(self.members[member], self.mcp_config, timeout=5.0)
+                        c = self.clients[member] = self.client_factory(self.members[member])
                     out = c.call(tool, **args)
                     break
                 except mcp.ToolError as e:
                     raise GameError(str(e)) from None
-                except (mcp.McpError, OSError, ValueError) as e:
+                except (mcp.McpError, OSError, ValueError, http.client.HTTPException) as e:
                     self.clients.pop(member, None)
-                    mcp.discard(c)
-                    if attempt == 2:
+                    if c is not None:
+                        mcp.discard(c)
+                    # a fly whose answer was lost may have started the flight: never sent twice
+                    if attempt == 2 or tool not in RETRY_TOOLS:
                         raise GameError(f"{member} {tool}: {str(e)[:160]}") from None
         if isinstance(out, dict) and out.get("ok") is False:
             raise GameError(f"{tool}: {str(out.get('error') or out)[:200]}")

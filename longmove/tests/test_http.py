@@ -1,6 +1,9 @@
-"""longmove.http: the API's guards (JSON only, own page only) and its pass-through to the walker."""
+"""longmove.http: the API's guards (JSON only, own page only, own Host), its pass-through to the walker, and that
+state / stop answer while the walker's lock is held (a tick waiting for the game)."""
+import http.client
 import json
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,25 +18,30 @@ class FakeWalker:
     def state(self):
         return {"phase": "idle"}
 
-    def make_plan(self, to):
-        self.calls.append(("plan", to))
+    def make_plan(self, to, frm=None):
+        self.calls.append(("plan", to) if frm is None else ("plan", to, frm))
         return {"ok": True, "segments": []}
 
-    def start(self, to):
+    def check_start(self):
+        return None
+
+    def start(self, to, plan=None):
         self.calls.append(("start", to))
         return {"ok": True}
 
-    def stop(self):
+    def request_stop(self):
         self.calls.append(("stop",))
-        return {"ok": True, "phase": "stopped"}
+        return {"ok": True, "phase": "stopping"}
 
 
 class Api(unittest.TestCase):
     def setUp(self):
         self.w = FakeWalker()
-        self.srv = make_server(self.w, threading.Lock(), 0)
+        self.lock = threading.Lock()
+        self.srv = make_server(self.w, self.lock, 0, info={"pid": 1, "parent_pid": 2})
         serve_in_thread(self.srv)
-        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        self.port = self.srv.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
 
     def tearDown(self):
         self.srv.shutdown()
@@ -50,9 +58,19 @@ class Api(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+    def raw(self, method, path, headers, body=b""):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers.items():
+            c.putheader(k, v)
+        c.endheaders(body)
+        r = c.getresponse()
+        return r.status, r.read()
+
     def test_state_and_page(self):
         with urllib.request.urlopen(self.base + "/api/longmove", timeout=3) as r:
-            self.assertEqual(json.loads(r.read())["phase"], "idle")
+            st = json.loads(r.read())
+            self.assertEqual((st["phase"], st["service"]), ("idle", {"pid": 1, "parent_pid": 2}))
         with urllib.request.urlopen(self.base + "/", timeout=3) as r:
             self.assertIn("长途移动", r.read().decode("utf-8"))
             self.assertIn("script-src 'self'", r.headers["Content-Security-Policy"])
@@ -61,20 +79,86 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Menethil"})[0], 200)
         self.assertEqual(self.post("/api/longmove/start", {"to": " 0:1,2,3 "}, origin=self.base)[0], 200)
         self.assertEqual(self.post("/api/longmove/stop", {})[0], 200)
-        self.assertEqual(self.w.calls, [("plan", "node:Menethil"), ("start", "0:1,2,3"), ("stop",)])
+        self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Darkshire", "from": "0:-3688.6,-838.1,11.2"})[0], 200)
+        self.assertEqual(self.w.calls, [("plan", "node:Menethil"), ("plan", "0:1,2,3"), ("start", "0:1,2,3"), ("stop",),
+                                        ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2")])
+
+    def test_state_and_stop_answer_while_a_tick_holds_the_lock(self):
+        """review item 11: a tick waiting for the game must not hold up a stop or the page."""
+        with self.lock:
+            t0 = time.time()
+            self.assertEqual(self.post("/api/longmove/stop", {})[0], 200)
+            with urllib.request.urlopen(self.base + "/api/longmove", timeout=3) as r:
+                self.assertEqual(r.status, 200)
+            self.assertLess(time.time() - t0, 2.0)
 
     def test_a_form_post_or_another_page_cannot_move_anyone(self):
         code, _ = self.post("/api/longmove/start", {"to": "0:1,2,3"}, ctype="text/plain")
         self.assertEqual(code, 415)
         code, _ = self.post("/api/longmove/start", {"to": "0:1,2,3"}, origin="http://evil.example")
         self.assertEqual(code, 403)
+        code, _ = self.post("/api/longmove/stop", {}, origin="http://evil.example")
+        self.assertEqual(code, 403)
         self.assertEqual(self.w.calls, [])
 
-    def test_a_bad_destination_is_refused(self):
+    def test_another_host_name_is_refused(self):
+        """DNS rebinding: a page on evil.example resolving to 127.0.0.1 sends Host evil.example."""
+        code, _ = self.raw("GET", "/api/longmove", {"Host": f"evil.example:{self.port}"})
+        self.assertEqual(code, 403)
+        code, _ = self.raw("GET", "/api/longmove", {"Host": f"localhost:{self.port}"})
+        self.assertEqual(code, 200)
+
+    def test_a_bad_body_is_refused(self):
         self.assertEqual(self.post("/api/longmove/start", {"to": ""})[0], 400)
         self.assertEqual(self.post("/api/longmove/start", {"to": "x" * 500})[0], 400)
         self.assertEqual(self.post("/api/longmove/start", {"to": 5})[0], 400)
+        code, _ = self.raw("POST", "/api/longmove/start", {"Host": f"127.0.0.1:{self.port}",
+                                                           "Content-Type": "application/json", "Content-Length": "-1"})
+        self.assertEqual(code, 400)
         self.assertEqual(self.w.calls, [])
+
+
+class Live(unittest.TestCase):
+    def test_module_2_output_that_is_old_gives_no_view(self):
+        from longmove.live import compose
+        rec = {"ts": 1.0, "status_s": 1, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3],
+                                                                  "hp": {"pct": 90}, "power": {"pct": 0, "type": "rage"}}}}
+        party = {"ok": True, "age_s": 0.4, "main": "Owentank", "travel": {"state": "hold"}, "retreat": {"on": False}}
+        v = compose(rec, party, 5.0)
+        self.assertEqual((v["main"], v["travel"], v["members"]["Owentank"]["hp_pct"], v["members"]["Owentank"]["mana_pct"]),
+                         ("Owentank", "hold", 90, None))
+        self.assertIsNone(compose(rec, dict(party, age_s=40.0), 5.0), "module 2 stopped: its travel state is frozen")
+        self.assertIsNone(compose(rec, dict(party, age_s=None), 5.0))
+        self.assertIsNone(compose(rec, {"ok": False}, 5.0))
+
+    def test_a_lost_fly_answer_is_not_sent_again_but_a_move_is(self):
+        """review item 12: the first fly may have started the flight; a second one fails and grounds the rest."""
+        from collector import mcp
+        from longmove import config
+        from longmove.live import GameError, Live as LiveDeps
+        made = []
+
+        class Flaky:
+            def __init__(self, server):
+                made.append(server)
+                self.n = 0
+
+            def call(self, tool, **a):
+                self.n += 1
+                if len(made) == 1:
+                    raise mcp.McpError("read timed out")
+                return "OK"
+
+            def close(self, timeout=None):
+                pass
+
+        live = LiveDeps(dict(config.DEFAULTS), client_factory=Flaky)
+        with self.assertRaises(GameError):
+            live.call("Owentank", "fly", target="1", destination=4)
+        self.assertEqual(len(made), 1, "fly: no second session, no second fly")
+        made.clear()
+        self.assertEqual(live.call("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.assertEqual(len(made), 2, "move_to: reopened and sent again")
 
 
 if __name__ == "__main__":

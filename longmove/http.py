@@ -2,12 +2,16 @@
 
   GET  /                        the page (page.html + page.js): destination, 规划 / 出发 / 停止, state, segments, events
   GET  /api/longmove            the walker's state (phase idle / moving / arrived / stopped, wait, segment, events)
-  POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>"} -> the route plan, nothing moves
+  POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>"} -> the route
+                                plan, nothing moves (from: default the main where it stands)
   POST /api/longmove/start      {"to": ...} -> plan and start walking (refused while a move runs)
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
 
 A POST must be JSON (Content-Type application/json) and come from no page or from this server's own page (Origin
-http://127.0.0.1:<port> / http://localhost:<port>): another web page in a browser cannot move the characters."""
+http://127.0.0.1:<port> / http://localhost:<port>): another web page in a browser cannot move the characters. Every
+request must name this server in its Host header (no DNS rebinding). The state is read without the walker's lock
+and a stop only flags the walker (both answer while a tick waits for the game); a start plans first and takes the
+lock only to commit."""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,8 +24,16 @@ FILES = {"/": ("page.html", "text/html; charset=utf-8"), "/page.js": ("page.js",
 CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'"
 
 
-def make_server(walker, lock, port, host="127.0.0.1"):
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = False   # Windows SO_REUSEADDR would let a second instance bind the same port
+
+
+def make_server(walker, lock, port, host="127.0.0.1", info=None):
     class Handler(BaseHTTPRequestHandler):
+        def _host_ok(self):
+            port_now = self.server.server_address[1]
+            return (self.headers.get("Host") or "") in (f"127.0.0.1:{port_now}", f"localhost:{port_now}")
+
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
@@ -34,48 +46,64 @@ def make_server(walker, lock, port, host="127.0.0.1"):
             self.wfile.write(data)
 
         def do_GET(self):  # noqa: N802
+            if not self._host_ok():
+                return self._send(403, {"ok": False, "error": "unexpected Host"})
             path = self.path.split("?", 1)[0]
             if path in FILES:
                 name, ctype = FILES[path]
                 return self._send(200, (HERE / name).read_bytes(), ctype)
             if path.rstrip("/") == "/api/longmove":
-                with lock:
-                    return self._send(200, {"ok": True, **walker.state()})
+                return self._send(200, {"ok": True, **walker.state(), "service": dict(info or {})})
             self._send(404, {"ok": False, "error": "GET / or /api/longmove"})
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0].rstrip("/")
+            if not self._host_ok():
+                return self._send(403, {"ok": False, "error": "unexpected Host"})
             if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop"):
                 return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop"})
+            try:   # the body is read first (bounded), so a refusal never cuts the client off mid-send
+                n = int(self.headers.get("Content-Length") or 0)
+                if n < 0 or n > MAX_BODY:
+                    raise ValueError("bad Content-Length")
+                body = self.rfile.read(n)
+            except ValueError as e:
+                self.close_connection = True
+                return self._send(400, {"ok": False, "error": f"bad request: {e}"})
             origin, port_now = self.headers.get("Origin"), self.server.server_address[1]
             if origin is not None and origin not in (f"http://127.0.0.1:{port_now}", f"http://localhost:{port_now}"):
                 return self._send(403, {"ok": False, "error": "only this server's own page may post"})
             if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
                 return self._send(415, {"ok": False, "error": "Content-Type application/json is required"})
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                if n > MAX_BODY:
-                    raise ValueError("body too large")
-                req = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                req = json.loads(body.decode("utf-8") or "{}")
                 if not isinstance(req, dict):
                     raise ValueError("a JSON object is expected")
             except ValueError as e:
                 return self._send(400, {"ok": False, "error": f"bad request: {e}"})
             if path.endswith("/stop"):
-                with lock:
-                    return self._send(200, walker.stop())
+                return self._send(200, walker.request_stop())
             to = req.get("to")
             if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
                 return self._send(400, {"ok": False, "error": f"'to' must be a non-empty string up to {MAX_TO} chars"})
             if path.endswith("/plan"):
-                return self._send(200, walker.make_plan(to.strip()))
+                frm = req.get("from")
+                if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
+                    return self._send(400, {"ok": False, "error": f"'from' must be a non-empty string up to {MAX_TO} chars"})
+                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None))
+            bad = walker.check_start()
+            if bad:
+                return self._send(200, bad)
+            plan = walker.make_plan(to.strip())          # seconds (path_plan checks): outside the lock
+            if not plan.get("ok"):
+                return self._send(200, plan)
             with lock:
-                return self._send(200, walker.start(to.strip()))
+                return self._send(200, walker.start(to.strip(), plan=plan))
 
         def log_message(self, fmt, *args):  # quiet
             pass
 
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = _Server((host, port), Handler)
     srv.daemon_threads = True
     return srv
 

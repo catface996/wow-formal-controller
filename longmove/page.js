@@ -11,8 +11,12 @@ function say(text, bad) {
 }
 
 async function post(path, body) {
-  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-  return r.json();
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    return await r.json();
+  } catch (e) {
+    return { ok: false, error: `连不上长途移动服务：${e.message || e}` };
+  }
 }
 
 function segRows(segs, cur) {
@@ -34,6 +38,7 @@ async function refresh() {
     + (st.to ? ` → ${esc(st.to)}` : '') + (st.main ? `（主力 ${esc(st.main)}）` : '')
     + (seg ? `<br>第 ${seg.n} / ${st.segments.length} 段：${esc(seg.kind_zh)} ${esc(seg.from)} → ${esc(seg.to)}${st.fly_stage ? `（${esc(st.fly_stage)}）` : ''}` : '')
     + (st.wait ? `<br>等待：${esc(st.wait)}` : '') + (st.why ? `<br>${esc(st.why)}` : '')
+    + (st.split ? '<br><span class="err">队伍分开了：有人已经在天上</span>' : '')
     + (st.strikes ? `<br>卡住次数：${st.strikes}` : '')
     + ((st.warnings || []).length ? `<br><span class="warn">${st.warnings.map(esc).join('<br>')}</span>` : '');
   if (st.phase === 'moving' || (st.segments || []).length) segRows(st.segments, seg && seg.n);
@@ -63,6 +68,11 @@ $('#start').onclick = async () => {
   say('已出发');
   refresh();
 };
-$('#stop').onclick = async () => { await post('/api/longmove/stop', {}); say('已停止'); refresh(); };
+$('#stop').onclick = async () => {
+  const r = await post('/api/longmove/stop', {});
+  if (!r.ok) say(r.error || '停止失败', true);
+  else say(r.phase === 'stopping' ? '正在停止（下一轮生效，主力停在原地）' : '没有在移动');
+  refresh();
+};
 refresh();
 setInterval(refresh, 1000);

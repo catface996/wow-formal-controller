@@ -1,36 +1,45 @@
-"""The long move's decisions: one tick a second, at most one order per character per tick.
+"""The long move's decisions: one tick a second. Per tick at most one movement order per character; the fly
+segment's last tick sends each member its flight_map and fly together (they must leave together).
 
 A move = the route module's plan (route/service.py RouteService.route, from the main to the destination) walked
 segment by segment:
-  walk   the main (the party's main from module 2, normally Owentank) walks; the other living members are told to
-         follow it (server follow, again when one is farther than follow_yd, at most every follow_every_s). The
-         main's own walk: path_plan from where it stands to the segment's end, then move_to a point step_yd ahead
-         along those checkpoints (swim_step_yd while it swims), the next one when it is within reach_yd of the last.
-         One move_to walks at most ~150 yd (server rule), so a short step also bounds how far the main runs on
-         after a fight starts. truncated: walk to its end and plan again; partial short of the end, portal, too_long,
+  walk   the main (the party's main from module 2, normally Owentank) walks; Owenlight / Owenblade are told to
+         follow it (server follow, again when one is farther than follow_yd, at most every follow_every_s); the
+         healer's and the mage's guards follow the main themselves (follow_skip: a follow from here would cut their
+         out-of-combat cast bars). The main's own walk: path_plan from where it stands to the segment's end, then
+         move_to a point step_yd ahead along those checkpoints (swim_step_yd while it swims), the next one when it is
+         within reach_yd of the last. One move_to walks at most ~150 yd (server rule), so a short step also bounds how
+         far the main runs on. truncated: walk to its end and plan again; partial short of the end, portal, too_long,
          no_path, shortcut: stop and hand back (user principle: unknown terrain goes to the model).
   fly    a flight master seen near the main (collector sightings, role flightmaster) -> every member walks to it
-         -> flight_map for each (the destination must be listed: each character discovers its own nodes) -> fly for
-         each -> wait until all have taken off and landed. One hop per segment (the plan gives one per flight path).
+         -> nobody in a fight (a hold does not count here: nobody can take a flight in combat) -> flight_map for each
+         (the destination must be listed for everyone: each character discovers its own nodes) -> fly for each -> wait
+         until all have taken off and landed. One hop per segment (the plan gives one per flight path).
   boat / link / hearth   not in v1: stop with the segment's how, the agent does that one and starts again.
 
-Pauses (the main gets no new step; the guards decide as usual):
+Waits (no orders this tick; the guards decide as usual) and pauses:
   - the party fights: module 2's travel state released / fight, or a member in combat / attacked while that state
     is not hold. In a hold (user rule 赶路不还手: attacked while travelling, every hp >= 50 %, few normal mobs) the walk
-    goes on, that is what the hold is for. On entering the pause the main is stopped once (move_to where it
-    stands), so it does not walk its step on into the fight;
+    goes on, that is what the hold is for. While module 2 still says travelling the walker sends nothing for
+    hold_grace_s (its verdict comes a round later). Entering the pause, the main is stopped where it stands only
+    when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
-  - a member farther than group_yd from the main (the main waits; straggle_max_s -> stop);
-  - after a fight: calm_s without one, then rest while a living member is below rest_hp_pct or the healer below
-    rest_mana_pct, at most rest_max_s; then the walk is planned again from where the main stands.
-Stops: a member not alive, the main changed, a stuck main (moved < stuck_yd in stuck_s, max_strikes times, each
-strike plans again), a straggler, a failed call, a step the v1 does not do, or a stop request.
+  - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
+    or the healer below rest_mana_pct, at most rest_max_s; then the walk is planned again from where the main
+    stands. The time spent paused never counts for the straggler / gathering timers;
+  - the data: no fresh snapshot or module 2 output (stale_max_s -> stop), a member the collector could not read
+    this round (unread_max_s -> stop).
+Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd in stuck_s, max_strikes times without
+stuck_reset_yd of progress between, each strike plans again), a straggler, a failed call, a step the v1 does not do,
+a stop request (request_stop: applied at the next tick). Every stop outside the air stops the main where it stands.
 
 Everything outside comes through `deps` (live.py in the app, fakes in the tests): view(), call(member, tool, **a),
 plan(req), flight_masters(member), clock(), log(event)."""
 import math
 
 ALIVE = "alive"
+GONE = ("dead", "ghost")
 
 
 def d3(a, b):
@@ -81,8 +90,9 @@ class Walker:
     def __init__(self, deps, cfg):
         self.deps, self.cfg = deps, cfg
         self.phase = "idle"          # idle / moving / arrived / stopped
-        self.why = None              # the last stop / arrival / wait reason, for the page
-        self.wait = None             # None or (key, text): fight / retreat / transport / rest / group / stale / ...
+        self.why = None              # the last stop / arrival reason, for the page
+        self.split = False           # stopped with some members in the air and some not
+        self.wait = None             # None or (key, text)
         self.req = None
         self.plan = None
         self.segments = []
@@ -91,12 +101,14 @@ class Walker:
         self.events = []
         self.w = None                # the walk segment's state
         self.f = None                # the fly segment's state
-        self.follow_t = {}
-        self.calm_since = None
-        self.rest_since = None
-        self.far_since = None
-        self.hit_since = None        # a member hit while module 2 still says travelling: since when (hold_grace_s)
+        self.stop_req = None         # request_stop(): applied at the next tick
+        self.last_mp = None          # the main's last known position (a halt without fresh data)
+        self._reset_timers()
         self.t0 = None
+
+    def _reset_timers(self):
+        self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
+        self.hit_since = self.stale_since = self.unread_since = None
 
     # --- outside -------------------------------------------------------------------------------------------------
     def log(self, event, **kw):
@@ -109,89 +121,139 @@ class Walker:
             pass
 
     def state(self):
-        seg = self.segments[self.seg_i] if self.phase == "moving" and self.seg_i < len(self.segments) else None
-        return {"phase": self.phase, "why": self.why, "wait": self.wait[1] if self.wait else None,
-                "wait_key": self.wait[0] if self.wait else None, "to": (self.req or {}).get("to"),
-                "main": self.main, "segment": seg_brief(seg, self.seg_i) if seg else None,
-                "segments": [seg_brief(s, i) for i, s in enumerate(self.segments)],
-                "fly_stage": (self.f or {}).get("stage"), "strikes": (self.w or {}).get("strikes"),
-                "since": self.t0, "events": list(self.events[-20:]),
-                "warnings": (self.plan or {}).get("warnings") or []}
+        """Read without the walker's lock (the page polls it while a tick waits for the game): a field changing
+        under it gives at worst a mixed view for one poll."""
+        try:
+            segs, i, wait, f, w = list(self.segments), self.seg_i, self.wait, self.f or {}, self.w or {}
+            seg = segs[i] if self.phase == "moving" and i < len(segs) else None
+            return {"phase": self.phase, "why": self.why, "split": self.split, "wait": wait[1] if wait else None,
+                    "wait_key": wait[0] if wait else None, "to": (self.req or {}).get("to"), "main": self.main,
+                    "segment": seg_brief(seg, i) if seg else None,
+                    "segments": [seg_brief(s, k) for k, s in enumerate(segs)],
+                    "fly_stage": f.get("stage") if seg and seg.get("kind") == "fly" else None,
+                    "strikes": w.get("strikes"), "stopping": bool(self.stop_req), "since": self.t0,
+                    "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
+        except Exception as e:  # noqa: BLE001
+            return {"phase": self.phase, "error": f"state: {e}"}
 
     # --- requests ------------------------------------------------------------------------------------------------
     def make_plan(self, to, frm=None):
-        """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors)."""
+        """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
+        Needs no lock: it only reads the view and asks the planner (which has its own lock)."""
         v = self.deps.view()
         main = (v or {}).get("main")
         if not frm and not main:
-            return {"ok": False, "error": "没有主力（module 2 的 main 为空）：不知道从谁出发"}
-        req = {"from": frm or f"char:{main}", "to": to, "char": main}
+            return {"ok": False, "error": "没有主力（module 2 的 main 为空，或数据不新鲜）：不知道从谁出发"}
+        req = {"from": frm or f"char:{main}", "to": to}
+        if main:
+            req["char"] = main
         try:
             return self.deps.plan(req)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": f"规划失败：{str(e)[:200]}"}
 
-    def start(self, to):
+    def check_start(self):
+        """-> an error answer when a move cannot start now, else None."""
         if self.phase == "moving":
             return {"ok": False, "error": "已经在长途移动中，先停止"}
         v = self.deps.view()
         if not v or not v.get("main"):
-            return {"ok": False, "error": "没有主力（module 2 的 main 为空），不能出发"}
-        main = v["main"]
-        mm = (v.get("members") or {}).get(main) or {}
+            return {"ok": False, "error": "没有主力（module 2 的 main 为空，或数据不新鲜），不能出发"}
+        mm = (v.get("members") or {}).get(v["main"]) or {}
         if mm.get("map") not in (0, 1):
-            return {"ok": False, "error": f"{main} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
-        plan = self.make_plan(to)
+            return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
+        return None
+
+    def start(self, to, plan=None):
+        """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits)."""
+        bad = self.check_start()
+        if bad:
+            return bad
+        main = self.deps.view()["main"]
+        plan = plan if plan is not None else self.make_plan(to)
         if not plan.get("ok"):
             return plan
         self.req, self.plan, self.main = {"to": to}, plan, main
         self.segments = list(plan.get("segments") or [])
-        self.seg_i, self.phase, self.why, self.wait = 0, "moving", None, None
+        self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self.w = self.f = None
-        self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
+        self._reset_timers()
         self.t0 = self.deps.clock()
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
                  total_s=plan.get("total_s"), warnings=plan.get("warnings"))
         self._begin_segment()
         return {"ok": True, "plan": plan}
 
+    def request_stop(self, why="停止（请求）"):
+        """Thread-safe: the next tick stops the move (and the main)."""
+        if self.phase == "moving":
+            self.stop_req = why
+            return {"ok": True, "phase": "stopping"}
+        return {"ok": True, "phase": self.phase}
+
     def stop(self, why="停止（请求）"):
+        """Stop now (the caller holds the lock: the service's exit)."""
         if self.phase != "moving":
             return {"ok": True, "phase": self.phase}
-        self._halt_main()
-        self._end("stopped", why)
+        self._stop(why)
         return {"ok": True, "phase": self.phase}
 
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self):
         if self.phase != "moving":
+            self.stop_req = None
             return
+        if self.stop_req:
+            why, self.stop_req = self.stop_req, None
+            return self._stop(why)
         c, now = self.cfg, self.deps.clock()
         v = self.deps.view()
         if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
-            return self._wait("stale", "采集的快照不新鲜，等待")
+            if self.stale_since is None:
+                self.stale_since = now
+            if now - self.stale_since > c["stale_max_s"]:
+                return self._stop(f"采集或共享信息的数据断了 {c['stale_max_s']:.0f} 秒（模块没在运行？）")
+            return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
+        self.stale_since = None
         mem = v.get("members") or {}
-        gone = [n for n, m in mem.items() if m.get("life") != ALIVE]
+        gone = [n for n, m in mem.items() if m.get("life") in GONE]
         if gone:
-            return self._stop("、".join(f"{n}（{mem[n].get('life')}）" for n in gone) + " 不是活着的状态")
+            return self._stop("、".join(f"{n}（{mem[n].get('life')}）" for n in gone) + " 死了")
+        unread = [n for n, m in mem.items() if m.get("life") != ALIVE]
+        if unread:
+            if self.unread_since is None:
+                self.unread_since = now
+            if now - self.unread_since > c["unread_max_s"]:
+                return self._stop(f"{'、'.join(unread)} 连续 {c['unread_max_s']:.0f} 秒读不到")
+            return self._wait("unread", "这一轮读不到 " + "、".join(unread))
+        self.unread_since = None
         if v.get("main") != self.main:
             return self._stop(f"主力从 {self.main} 变成了 {v.get('main')}")
         mp = pt((mem.get(self.main) or {}).get("pos"))
         if mp is None:
-            return self._wait("stale", f"{self.main} 的位置不知道")
+            return self._wait("unread", f"{self.main} 的位置不知道")
+        self.last_mp = mp
+        if self.wait and self.wait[0] in ("stale", "unread"):
+            self._resumed(now, replan=False)
         seg = self.segments[self.seg_i]
-        if seg.get("kind") == "fly" and self.f and self.f["stage"] in ("fly", "air"):
+        if seg.get("kind") == "fly" and self.f and self.f["stage"] == "air":
             return self._fly(v, mem, mp, seg, now)    # in the air nothing pauses it
-        why = self._pause_reason(v, mem, seg)
+        why = self._pause_reason(v, mem, seg, now)
         if why:
-            if not self.wait or self.wait[0] != why[0]:
-                self.log("pause", key=why[0], why=why[1])
-                if why[0] == "fight":
+            key = why[0]
+            if key == "grace":
+                return self._wait("grace", why[1])
+            if not self.wait or self.wait[0] != key:
+                self.log("pause", key=key, why=why[1])
+                main_hit = (mem.get(self.main) or {}).get("combat") or (mem.get(self.main) or {}).get("attacked")
+                if key == "fight" and v.get("travel") not in ("released", "fight") and not main_hit:
                     self._halt_main(mp)
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
             return
+        if self.wait and self.wait[0] == "grace":
+            self.wait = None                      # module 2 called it a hold (or it is over): go on
         if self.wait and self.wait[0] in ("fight", "retreat", "transport"):
             if self.calm_since is None:
                 self.calm_since = now
@@ -206,10 +268,7 @@ class Walker:
                 self.wait = ("rest", "休息：" + "、".join(low))
                 return
             self.log("resume", rested_s=round(now - self.rest_since, 1), still_low=low or None)
-            self.wait = None
-            if self.w:
-                self.w["path"] = None          # it moved during the fight: plan the walk again from here
-                self.w["hist"] = []
+            self._resumed(now, replan=True)
         if seg.get("kind") == "walk":
             return self._walk(v, mem, mp, seg, now)
         if seg.get("kind") == "fly":
@@ -218,29 +277,41 @@ class Walker:
                           f"{seg.get('how') or ''}。手动完成这一段后，从新位置再出发")
 
     # --- pieces --------------------------------------------------------------------------------------------------
-    def _pause_reason(self, v, mem, seg):
+    def _pause_reason(self, v, mem, seg, now):
         if v.get("retreat"):
             return ("retreat", "队伍在大撤退")
-        if seg.get("kind") == "walk" or (self.f or {}).get("stage") in (None, "find", "gather"):
-            up = [n for n, m in mem.items() if m.get("flying") or m.get("transport")]
-            if up:
-                return ("transport", "、".join(up) + " 在飞行 / 交通工具上")
+        up = [n for n, m in mem.items() if m.get("flying") or m.get("transport")]
+        if up:
+            return ("transport", "、".join(up) + " 在飞行 / 交通工具上")
+        hit = [n for n, m in mem.items() if m.get("combat") or m.get("attacked")]
+        if seg.get("kind") == "fly" and hit:
+            return ("fight", "、".join(hit) + " 在战斗：战斗中不能坐飞行点，打完再飞")
         travel = v.get("travel")
         if travel in ("released", "fight"):
             return ("fight", f"队伍在战斗（{travel}）")
-        hit = [n for n, m in mem.items() if m.get("combat") or m.get("attacked")]
         if not hit or travel == "hold":
             self.hit_since = None
             return None
-        now = self.deps.clock()
         if travel == "travelling":
-            # module 2 reads the same round a second later: give it hold_grace_s to call it a hold before stopping
-            # the main (stopping it would itself end the hold: the main stands -> released -> fight)
+            # module 2 reads the same round a second later: no orders for hold_grace_s while it decides (stopping
+            # the main would itself end a hold: the main stands -> released -> fight)
             if self.hit_since is None:
                 self.hit_since = now
             if now - self.hit_since < self.cfg["hold_grace_s"]:
-                return None
+                return ("grace", "有人被打，等 module 2 判断是不是赶路不还手")
         return ("fight", "、".join(hit) + " 在战斗")
+
+    def _resumed(self, now, replan):
+        """Back from a wait / pause: the paused time does not count for the straggler and gathering timers."""
+        if self.wait:
+            self.log("resume", key=self.wait[0])
+        self.wait, self.far_since, self.hit_since = None, None, None
+        if self.f and self.f.get("stage") == "gather":
+            self.f["t0"], self.f["sent"] = now, {}
+        if self.w:
+            self.w["hist"] = []
+            if replan:
+                self.w["path"] = None          # it moved during the fight: plan the walk again from here
 
     def _low(self, mem):
         c = self.cfg
@@ -266,23 +337,27 @@ class Walker:
             raise
 
     def _halt_main(self, mp=None):
-        """Stop the main where it stands (a new move_to supersedes the current one)."""
+        """Stop the main where it stands (a new move_to supersedes the current one); the last known position when
+        there is no fresh one."""
         try:
             if mp is None:
                 v = self.deps.view() or {}
-                mp = pt(((v.get("members") or {}).get(self.main) or {}).get("pos"))
+                mp = pt(((v.get("members") or {}).get(self.main) or {}).get("pos")) or self.last_mp
             if mp is not None and self.main:
-                self._call(self.main, "move_to", x=mp[0], y=mp[1], z=mp[2])
+                self._call(self.main, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
                 self.log("halt", at=r1(mp))
         except Exception:  # noqa: BLE001  logged in _call
             pass
 
-    def _stop(self, why):
+    def _stop(self, why, split=False):
+        if not (self.f and self.f.get("stage") == "air"):
+            self._halt_main()
+        self.split = split
         self._end("stopped", why)
 
     def _end(self, phase, why):
-        self.phase, self.why, self.wait = phase, why, None
-        self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1,
+        self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
+        self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1))
 
     def _begin_segment(self):
@@ -290,14 +365,13 @@ class Walker:
             return self._end("arrived", "到达目的地")
         seg = self.segments[self.seg_i]
         self.w = self.f = None
-        self.far_since = None
+        self.wait, self.far_since = None, None
         if seg.get("kind") == "walk":
             chk = seg.get("check") or {}
             target = pt(chk.get("actual_end")) if chk.get("state") == "verified" else None
             target = target or pt((seg.get("to") or {}).get("pos"))
-            tol = float((seg.get("to") or {}).get("tol") or self._tol(seg))
-            self.w = {"target": target, "tol": tol, "path": None, "i": 0, "final": False, "partial": None,
-                      "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "hist": []}
+            self.w = {"target": target, "tol": self._tol(seg), "path": None, "i": 0, "final": False, "partial": None,
+                      "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "strike_at": None, "hist": []}
         elif seg.get("kind") == "fly":
             self.f = {"stage": "find", "fm": None, "t0": None, "sent": {}, "flew_t": None, "air": set()}
         self.log("segment", **seg_brief(seg, self.seg_i))
@@ -331,7 +405,8 @@ class Walker:
             if n == self.main or p is None:
                 continue
             d = d3(p, mp)
-            if d > c["follow_yd"] and mid and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"]:
+            if (d > c["follow_yd"] and mid and n not in c["follow_skip"]
+                    and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"]):
                 self.follow_t[n] = now
                 try:
                     self._call(n, "follow", target=str(mid))
@@ -349,48 +424,57 @@ class Walker:
             return self._next()
         far = self._follow(mem, mp, now)
         if far:
+            n, d, p = max(far, key=lambda x: x[1])
             if self.far_since is None:
                 self.far_since = now
-            n, d, p = max(far, key=lambda x: x[1])
+                self._halt_main(mp)                 # wait here, do not walk the step on
+                w["sent"] = None
             if now - self.far_since > c["straggle_max_s"]:
                 return self._stop(f"{n} 掉队 {d:.0f} 码，等了 {c['straggle_max_s']:.0f} 秒没跟上，停在 {r1(p)}")
             return self._wait("group", f"等 {n}（离主力 {d:.0f} 码）")
         self.far_since = None
-        if self.wait and self.wait[0] in ("group", "stale"):
-            self.log("resume", key=self.wait[0])
+        if self.wait and self.wait[0] == "group":
+            self.log("resume", key="group")
             self.wait = None
         if w["path"] is None:
-            return self._plan_walk(mp, seg)
+            return self._plan_walk(mem, mp, seg)
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
+        if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"]:
+            w["strikes"], w["strike_at"] = 0, None   # it got going again: earlier stops do not add up
         if w["sent"] is not None and now - w["hist"][0][0] >= c["stuck_s"] and \
                 max(d3(h[1], mp) for h in w["hist"]) < c["stuck_yd"]:
-            w["strikes"] += 1
+            w["strikes"], w["strike_at"] = w["strikes"] + 1, mp
             self.log("stuck", at=r1(mp), strike=w["strikes"], sent=r1(w["sent"]))
             if w["strikes"] >= c["max_strikes"]:
                 return self._stop(f"{self.main} 卡住了：{c['stuck_s']:.0f} 秒走不到 {c['stuck_yd']:.0f} 码，"
                                   f"已经重新规划 {w['strikes'] - 1} 次，停在 {r1(mp)}")
             w["path"], w["hist"] = None, []
-            return self._plan_walk(mp, seg)
-        step = c["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else c["step_yd"]
-        carrot, at_end = self._carrot(mp, w, step)
+            return self._plan_walk(mem, mp, seg)
+        carrot, at_end = self._carrot(mp, w, self._step(mem))
         if at_end and not w["final"] and d3(mp, w["path"][-1]) <= c["reach_yd"]:
             if w["partial"]:
                 return self._stop(w["partial"])
             w["path"] = None                       # a truncated plan's end: plan the rest from here
-            return self._plan_walk(mp, seg)
+            return self._plan_walk(mem, mp, seg)
         new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
         again = (w["sent"] is not None and now - w["sent_t"] >= c["resend_s"]
                  and d3(mp, w["sent_pos"]) < 1.0 and d3(mp, w["sent"]) > c["reach_yd"])
         if new or again:
-            try:
-                self._call(self.main, "move_to", x=round(carrot[0], 2), y=round(carrot[1], 2), z=round(carrot[2], 2))
-            except Exception as e:  # noqa: BLE001
-                return self._stop(f"move_to 失败：{str(e)[:160]}")
-            w["sent"], w["sent_t"], w["sent_pos"] = carrot, now, mp
-            self.log("step", to=r1(carrot), at=r1(mp), again=bool(again and not new),
-                     left_yd=round(d3(mp, w["target"])))
+            self._send_step(mp, carrot, again=bool(again and not new))
 
-    def _plan_walk(self, mp, seg):
+    def _step(self, mem):
+        return self.cfg["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else self.cfg["step_yd"]
+
+    def _send_step(self, mp, carrot, again=False):
+        w = self.w
+        try:
+            self._call(self.main, "move_to", x=round(carrot[0], 2), y=round(carrot[1], 2), z=round(carrot[2], 2))
+        except Exception as e:  # noqa: BLE001
+            return self._stop(f"move_to 失败：{str(e)[:160]}")
+        w["sent"], w["sent_t"], w["sent_pos"] = carrot, self.deps.clock(), mp
+        self.log("step", to=r1(carrot), at=r1(mp), again=again, left_yd=round(d3(mp, w["target"])))
+
+    def _plan_walk(self, mem, mp, seg):
         w, t = self.w, self.w["target"]
         try:
             r = self._call(self.main, "path_plan", x=t[0], y=t[1], z=t[2])
@@ -420,20 +504,8 @@ class Walker:
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[])
-        return self._walk_step_now(mp)
-
-    def _walk_step_now(self, mp):
-        """Right after a plan: the first step goes out in the same tick (one order for the main)."""
-        c, w, now = self.cfg, self.w, self.deps.clock()
-        v = self.deps.view() or {}
-        step = c["swim_step_yd"] if ((v.get("members") or {}).get(self.main) or {}).get("swimming") else c["step_yd"]
-        carrot, _ = self._carrot(mp, w, step)
-        try:
-            self._call(self.main, "move_to", x=round(carrot[0], 2), y=round(carrot[1], 2), z=round(carrot[2], 2))
-        except Exception as e:  # noqa: BLE001
-            return self._stop(f"move_to 失败：{str(e)[:160]}")
-        w["sent"], w["sent_t"], w["sent_pos"] = carrot, now, mp
-        self.log("step", to=r1(carrot), at=r1(mp), again=False, left_yd=round(d3(mp, w["target"])))
+        carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
+        return self._send_step(mp, carrot)
 
     def _carrot(self, mp, w, step):
         """The point `step` yd ahead of the main along the path (checkpoints it already reached skipped).
@@ -505,23 +577,28 @@ class Walker:
                 try:
                     self._call(n, "fly", target=fm["id"], destination=node)
                 except Exception as e:  # noqa: BLE001
+                    f["stage"] = "air" if flown else f["stage"]   # a halt now would not reach the ones in the air
                     return self._stop(f"{n} 起飞失败：{str(e)[:160]}"
-                                      + (f"（{'、'.join(flown)} 已经起飞了，队伍分开了）" if flown else ""))
+                                      + (f"（{'、'.join(flown)} 已经起飞了，队伍分开了）" if flown else ""),
+                                      split=bool(flown))
                 flown.append(n)
-            f.update(stage="air", flew_t=now)
+            f.update(stage="air", flew_t=now, members=flown)
             self.log("fly", to=dest, node=node, members=flown)
             return
         if f["stage"] == "air":
             up = {n for n in alive if mem[n].get("flying")}
             f["air"] |= up
-            if now - f["flew_t"] > c["takeoff_max_s"] and set(alive) - f["air"]:
-                return self._stop(f"{'、'.join(sorted(set(alive) - f['air']))} 没有起飞")
+            takeoff = max(c["takeoff_max_s"], 2 * float(v.get("status_s") or 1) + 2)
+            if now - f["flew_t"] > takeoff and set(alive) - f["air"]:
+                down, gone = sorted(set(alive) - f["air"]), sorted(f["air"])
+                return self._stop(f"{'、'.join(down)} 没有起飞" + (f"，{'、'.join(gone)} 已经在天上，队伍分开了" if gone else ""),
+                                  split=bool(gone))
             if set(alive) <= f["air"] and not up:
                 self.log("landed", at=r1(mp), after_s=round(now - f["flew_t"], 1))
                 return self._next()
-            if now - f["flew_t"] > c["flight_max_s"]:
-                return self._stop(f"飞了 {c['flight_max_s']:.0f} 秒还没落地")
-            return self._wait("air", f"飞往 {dest}")
+            if now - f["flew_t"] > max(c["flight_max_s"], 1.5 * float(seg.get("seconds") or 0) + 60):
+                return self._stop("飞了很久还没落地")
+            self.wait = ("air", f"飞往 {dest}")
 
 
 KIND_ZH = {"walk": "步行", "fly": "飞行", "boat": "坐船", "link": "连接（电梯 / 地铁 / 传送门）", "hearth": "炉石"}
