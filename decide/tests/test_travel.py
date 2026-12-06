@@ -32,10 +32,11 @@ class Walk:
             m["pos"] = [self.x - 1.5, 0.0, 0.0]
         return self.p.round()
 
-    def chased(self, hp=100, mobs=("A",), yd=RUN, **kw):
-        """A mob on the tank's back while the party runs on."""
-        self.p.mobs = [mob(m, (self.x - 1.5, 0, 0), "Owentank") for m in mobs]
-        return self.step(yd, Owentank={"combat": True, "attackers": list(mobs), "hp": hp}, **kw)
+    def chased(self, hp=100, mobs=("A",), yd=RUN, tank_target=None, others=(), **kw):
+        """A mob on the tank's back while the party runs on. others: mobs around that fight nobody."""
+        self.p.mobs = [mob(m, (self.x - 1.5, 0, 0), "Owentank") for m in mobs] + [dict(x) for x in others]
+        tank = {"combat": True, "attackers": list(mobs), "hp": hp, **({"target": tank_target} if tank_target else {})}
+        return self.step(yd, Owentank=tank, **kw)
 
 
 def by(res, n):
@@ -69,15 +70,54 @@ class Held(unittest.TestCase):
         self.assertIn(SPELL["Owenheal"]["Renew"], spells)
         self.assertTrue(set(spells) <= INSTANT and not set(spells) & BARS, spells)
 
-    def test_an_attack_order_is_stopped_once(self):
+    def test_an_attack_order_on_a_mob_off_the_fight_is_stopped_once(self):
+        """The server would walk the rogue after Z, a mob that fights nobody now."""
         w = Walk()
-        w.p.guards["Owenblade"].memory["attacking"] = "A"
-        res = w.chased()
+        z = [mob("Z", (w.x + 20, 10, 0))]
+        w.p.guards["Owenblade"].memory["attacking"] = "Z"
+        res = w.chased(others=z)
         self.assertEqual((act(res["Owenblade"]).get("do"), by(res, "Owenblade")),
                          ("stop_attack", "Owenblade/T_travel/stop_attack"))
-        w.p.guards["Owenblade"].memory["attacking"] = "A"   # as if the server had refused it
-        res = w.chased()
+        w.p.guards["Owenblade"].memory["attacking"] = "Z"   # as if the server had refused it
+        res = w.chased(others=z)
         self.assertIsNone(res["Owenblade"]["action"], "once a hold, never a loop")
+
+    def test_an_attack_order_on_a_mob_of_this_fight_or_a_dead_one_is_left_alone(self):
+        """Review item 2: a stale id (the last fight's dead mob) or an agent's attack on the chaser: no stop_attack."""
+        w = Walk()
+        w.p.guards["Owenblade"].memory["attacking"] = "A"         # one of this fight's
+        w.p.guards["Owentank"].memory["attacking"] = "DEAD"       # gone from every look
+        res = w.chased()
+        for n in ("Owenblade", "Owentank"):
+            self.assertNotEqual(act(res[n]).get("do"), "stop_attack", n)
+
+    def test_a_finished_fight_forgets_its_attack_order(self):
+        """Review item 2: the tank kept attacking: "A" after A died, and the next hold sent stop_attack."""
+        w = Walk()
+        for _ in range(5):
+            w.step(0.0)
+        w.chased(yd=0.0)                                           # a fight while standing: the tank attacks A
+        w.chased(yd=0.0)
+        self.assertEqual(w.p.guards["Owentank"].memory.get("attacking"), "A")
+        w.p.mobs = []
+        w.p.set("Owentank", combat=False, attackers=[])
+        for _ in range(5):
+            w.step(0.0)                                            # A died; 3 s of calm: the fight is over
+        self.assertIsNone(w.p.guards["Owentank"].memory.get("attacking"))
+        for _ in range(4):
+            w.step()
+        res = w.chased(mobs=("B",))
+        self.assertEqual(by(res, "Owentank"), "Owentank/T_travel/hold")
+
+    def test_the_healer_follows_inside_its_global_cooldown(self):
+        """Review item 6: not following when the hold began and Renew to give: the GCD rounds must still follow."""
+        w = Walk()
+        w.p.guards["Owenheal"].memory["follow"] = None
+        acts = []
+        for _ in range(4):
+            res = w.chased(hp=60, Owenlight={"hp": 70}, Owenfrost={"hp": 70}, Owenblade={"hp": 70})
+            acts.append(act(res["Owenheal"]).get("do"))
+        self.assertIn("follow", acts, acts)
 
     def test_the_paladin_keeps_its_buffs_up(self):
         w = Walk()
@@ -90,17 +130,34 @@ class Held(unittest.TestCase):
 
 class Released(unittest.TestCase):
     def test_the_tank_below_50_the_party_fights(self):
+        """Review item 8: all four damage dealers take the fight up again, not only the tank."""
         w = Walk()
         w.chased()
         hit = {}
-        for _ in range(3):
-            res = w.chased(hp=45)
+        for _ in range(6):
+            res = w.chased(hp=45, tank_target="A")
             for n in IDS:
                 self.assertFalse(by(res, n).startswith(f"{n}/T_travel"), (n, res[n]["by"]))
-            hit.update(dmg_targets(res))
+            for n, tgt in dmg_targets(res).items():
+                hit.setdefault(n, tgt)
             if act(res["Owentank"]).get("do") in ("attack", "cast"):
                 hit.setdefault("Owentank", act(res["Owentank"]).get("target"))
-        self.assertEqual(hit.get("Owentank"), "A", hit)
+        self.assertEqual({n: hit.get(n) for n in ("Owentank", "Owenlight", "Owenblade", "Owenfrost")},
+                         {n: "A" for n in ("Owentank", "Owenlight", "Owenblade", "Owenfrost")}, hit)
+
+    def test_the_healer_hit_below_50_is_released_into_its_fight_rules(self):
+        """Review item 8: walking, hit, held; the healer drops below 50 %: the party is released and the healer's own
+        C2 / C3 rules take over (the most dangerous step of the release)."""
+        w = Walk()
+        w.chased()
+        w.p.mobs.append(mob("H", (w.x - 4.0, 1.5, 0), "Owenheal"))
+        heal = {"attackers": ["H"], "combat": True, "hp": 60}
+        tank = {"combat": True, "attackers": ["A"]}
+        self.assertTrue(by(w.step(Owenheal=heal, Owentank=tank), "Owenheal").startswith("Owenheal/T_travel"),
+                        "60 %, walking on: still held")
+        res = w.step(Owenheal={**heal, "hp": 45}, Owentank=tank)
+        self.assertRegex(by(res, "Owenheal"), r"^Owenheal/C_fight/C[23]_", res["Owenheal"])
+        self.assertEqual(w.p.pipe.travel.release_why, "Owenheal below 50 %")
 
     def test_a_fight_while_standing_is_fought_as_before(self):
         w = Walk()

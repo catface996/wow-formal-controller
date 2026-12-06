@@ -154,6 +154,11 @@ function travelWhy(w) {
   const s = String(w || '');
   let m;
   if ((m = s.match(/^(.+) below ([\d.]+) %$/))) return `被打的 ${m[1]} 血量低于 ${m[2]}%`;
+  if ((m = s.match(/^(.+) hp unknown$/))) return `被打的 ${m[1]} 血量读不到`;
+  if ((m = s.match(/^not seen, rank unknown: (.+)$/))) return `有怪没人看得见、不知道是不是精英：${m[1]}`;
+  if ((m = s.match(/^(\S+) attacks (.+)$/))) return `主力 ${m[1]} 自己在打 ${m[2]}`;
+  if ((m = s.match(/^(\S+)'s position unknown (\d+) s$/))) return `主力 ${m[1]} 的位置 ${m[2]} 秒读不到`;
+  if ((m = s.match(/^((?:\S+ (?:dead|ghost|unreadable|missing)(?:, )?)+)$/))) return `有人倒下或读不到：${m[1].replace(/ dead/g, ' 死亡').replace(/ ghost/g, ' 灵魂').replace(/ unreadable/g, ' 读不到').replace(/ missing/g, ' 不在')}`;
   if ((m = s.match(/^(\d+) mobs on the party \(fight at (\d+)\)$/))) return `${m[1]} 只怪在打队伍（${m[2]} 只就开打）`;
   if ((m = s.match(/^elite: (.+)$/))) return `有精英：${m[1]}`;
   if ((m = s.match(/^(\S+) stopped \((\d+) s without walking\)$/))) return `主力 ${m[1]} 停下了（${m[2]} 秒没走）`;
@@ -163,8 +168,8 @@ function travelWhy(w) {
 function travelText(r) {
   const mobs = (r.mobs || []).join('、');
   if (r.travel === 'hold') return `赶路中被怪打，全队不还手：主力 ${r.main || '?'} 每秒 ${r.speed_yd_s ?? '?'} 码，${r.attackers ?? 0} 只怪${mobs ? '（' + mobs + '）' : ''}`;
-  if (r.travel === 'release') return `恢复开打：${travelWhy(r.why)}（不还手了 ${r.held_s ?? 0} 秒）`;
-  if (r.travel === 'end') return r.how === 'outran' ? `这场战斗结束：甩掉了（不还手 ${r.held_s ?? 0} 秒）` : `这场战斗结束：打完了（先不还手 ${r.held_s ?? 0} 秒，战斗 ${r.fight_s ?? 0} 秒）`;
+  if (r.travel === 'release') return r.hold_why ? `赶路中被怪打，当场就开打：${travelWhy(r.why)}` : `恢复开打：${travelWhy(r.why)}（不还手了 ${r.held_s ?? 0} 秒）`;
+  if (r.travel === 'end') return r.how === 'outran' ? `这场战斗结束：甩掉了（不还手 ${r.held_s ?? 0} 秒）` : `这场战斗结束：打完了（先不还手 ${r.held_s ?? 0} 秒，战斗 ${r.fight_s ?? 0} 秒${r.released ? '，开打原因：' + travelWhy(r.released) : ''}）`;
   return `赶路：${r.travel}`;
 }
 

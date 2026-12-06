@@ -302,6 +302,17 @@ f = g({ travel: 'end', how: 'outran', fight_s: 9, held_s: 9 }, 'common', null);
 check('travel end, outran', f.text === '这场战斗结束：甩掉了（不还手 9 秒）', f);
 f = g({ travel: 'end', how: 'fought', fight_s: 20, held_s: 3 }, 'common', null);
 check('travel end, fought', f.text === '这场战斗结束：打完了（先不还手 3 秒，战斗 20 秒）', f);
+// review-travel-hold-20261206 fixes: one release line when held for no round, main on every line, the new reasons
+f = g({ travel: 'release', why: 'elite: Mob e1 (elite)', main: 'Owentank', held_s: 0, attackers: 1, mobs: ['Mob e1'], low: {}, hold_why: 'Owentank attacked while travelling (7.0 yd/s)' }, 'common', null);
+check('travel release in its first round', f.text === '赶路中被怪打，当场就开打：有精英：Mob e1 (elite)' && f.who === 'Owentank', f);
+for (const [why, want] of [['Owentank hp unknown', '被打的 Owentank 血量读不到'], ['not seen, rank unknown: Mob x9', '有怪没人看得见、不知道是不是精英：Mob x9'],
+  ['Owentank attacks Mob m1', '主力 Owentank 自己在打 Mob m1'], ["Owentank's position unknown 7 s", '主力 Owentank 的位置 7 秒读不到'],
+  ['Owenblade dead', '有人倒下或读不到：Owenblade 死亡'], ['Owenfrost unreadable', '有人倒下或读不到：Owenfrost 读不到']]) {
+  f = g({ travel: 'release', why, main: 'Owentank', held_s: 4, attackers: 1, mobs: ['Mob m1'], low: {} }, 'common', null);
+  check(`travel release: ${why}`, f.text === `恢复开打：${want}（不还手了 4 秒）`, f);
+}
+f = g({ travel: 'end', main: 'Owentank', how: 'fought', fight_s: 20, held_s: 3, released: 'Owenblade dead' }, 'common', null);
+check('travel end, fought, with the release reason', f.text === '这场战斗结束：打完了（先不还手 3 秒，战斗 20 秒，开打原因：有人倒下或读不到：Owenblade 死亡）' && f.who === 'Owentank', f);
 f = g({ hold: 'Owentank/T_travel/hold' }, 'tank', 'Owentank');
 check('travel hold node', f.text.includes('赶路不还手 › 保持'), f);
 f = g({ action: { do: 'stop_attack', why: 'travelling, hold fire (Owentank attacked while travelling (6.8 yd/s))' }, by: 'Owenblade/T_travel/stop_attack', result: { ok: true } }, 'rogue', 'Owenblade');

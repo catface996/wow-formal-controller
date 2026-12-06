@@ -405,7 +405,7 @@ def b_stop_chase(c):
 # User: "如果是在做任务，需要跑到目的地，但是经常会被怪物打断 ... 只要没有低于50%且在运动中，就不发起攻击，这个是可以做统一
 # 判断的". Module 2 judges it once for all five (common/travel.py: the main was walking before the fight, every attacked
 # member at 50 % or more, fewer than 3 mobs on the party, no elite, the main still walking); every tree's T_travel group
-# then keeps its guard out of the fight: no attack, taunt, damage, sheep or walk. The healer and the mage keep following
+# then keeps its guard out of the fight: no attack, taunt, damage, sheep or walk to a spot. The healer and mage keep following
 # the main, the healer casts instants only (Renew, Power Word: Shield: a cast bar would stop it), the paladin keeps its
 # buffs up (instants). Once module 2 releases it, the fight is fought as before.
 def travel(c):
@@ -424,9 +424,13 @@ def travel_why(c):
 
 
 def t_stop_attack(c):
-    """An attack order is on (the server walks a melee after its target, off the way): stop it, once a hold."""
-    since = travel(c).get("since")
-    if not c.memory.get("attacking") or c.memory.get("travel_stopped") == since:
+    """An attack order of this guard is still on a mob that is not one of this fight's (the server walks a melee after
+    its target, off the way): stop it, once a hold. An order on a mob that fights the party now is left alone (an
+    agent's own attack; review-travel-hold-20261206 item 2)."""
+    since, a = travel(c).get("since"), c.memory.get("attacking")
+    if not a or c.memory.get("travel_stopped") == since:
+        return None
+    if a in fighting_ids(c) or not any(x["id"] == a for x in c.mobs):
         return None
     c.memory["travel_stopped"] = since
     return {"do": "stop_attack", "why": travel_why(c)}
@@ -555,6 +559,10 @@ def fight_clock(c):
     fight = m.get("fight_t") is not None and now - m["fight_t"] < FIGHT_CALM_S
     started, ended = fight and not m.get("in_fight"), (not fight) and bool(m.get("in_fight"))
     m["in_fight"] = fight
+    if ended:
+        # the fight is over: its attack order is no longer this guard's business (review-travel-hold-20261206 item 2:
+        # the stale id made the next travel hold send stop_attack and cancel an agent's fresh attack)
+        m.pop("attacking", None)
     c.flags["fight"] = fight
     return fight, started, ended
 

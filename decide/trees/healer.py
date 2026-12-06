@@ -716,7 +716,7 @@ TREE = Group(
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
-                   Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal)),
+                   Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal, hold=False)),  # in the GCD: follow
                    Rule("follow_main", lambda c: True, b_follow)),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
