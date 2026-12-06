@@ -1,5 +1,6 @@
 {
   "name": "heal-guard-app",
+  "productName": "WOW-蜥蜴脑",
   "version": "1.0.0",
   "description": "WoW five-man console: start / stop the wow-formal-control modules (collector, common, five decide guards) and read their logs",
   "main": "main.js",
@@ -40,7 +41,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "WoW 守护控制台"
+      "shortcutName": "WOW-蜥蜴脑"
     }
   }
 }

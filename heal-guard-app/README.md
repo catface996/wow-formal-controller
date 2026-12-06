@@ -1,4 +1,6 @@
-# heal-guard-app
+# heal-guard-app（WOW-蜥蜴脑）
+
+应用名（窗口标题、页头、productName、桌面快捷方式）是「WOW-蜥蜴脑」；npm 包名和设置目录仍是 heal-guard-app。
 
 五人队控制台：启动 / 停止本项目（`wow-formal-control`）的模块，看它们的进程、日志和设置。它自己从不调用游戏。
 

@@ -18,11 +18,13 @@ function check(name, cond, detail) {
 const j = (x) => JSON.parse(JSON.stringify(x)); // across vm realms
 
 // ---------------------------------------------------------------- main.js
+const setPaths = {}; // app.setPath calls of main.js
 function loadMain() {
   const src = fs.readFileSync(path.join(appDir, 'main.js'), 'utf8');
   const handlers = {};
   const electron = {
-    app: { on() {}, getPath: () => os.tmpdir(), whenReady: () => new Promise(() => {}), quit() {} },
+    app: { on() {}, getPath: () => os.tmpdir(), setPath: (k, v) => { setPaths[k] = v; }, whenReady: () => new Promise(() => {}),
+      quit() {} },
     BrowserWindow: function BrowserWindow() {},
     ipcMain: { handle: (n, f) => { handlers[n] = f; } },
   };
@@ -35,6 +37,8 @@ function loadMain() {
 }
 
 const { api: M, handlers: H } = loadMain();
+// the app is named WOW-蜥蜴脑 (productName), but its settings stay in %APPDATA%\heal-guard-app
+check('userData keeps the old settings folder', path.basename(setPaths.userData || '') === 'heal-guard-app', setPaths);
 
 // process command lines -> module
 const PY = '"C:\\Program Files\\Python312\\python.exe"';
@@ -527,7 +531,7 @@ async function processChecks() {
     kill(pid, sig) { if (sig !== 0) throw new Error('only signal 0'); if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } return true; } };
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
   const handlers = {};
-  const electron = { app: { on() {}, getPath: () => userData, whenReady: () => new Promise(() => {}), quit() {} },
+  const electron = { app: { on() {}, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() {} },
     BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
   const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
   const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : require(m)), process: fakeProcess, console,

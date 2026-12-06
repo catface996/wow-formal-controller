@@ -16,6 +16,11 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
+const APP_NAME = 'WOW-蜥蜴脑'; // the console's name (user 2026-12-06): window title, page header, productName, shortcut
+// productName renames the app, and with it Electron's default userData folder: keep the settings where they were
+// (%APPDATA%\heal-guard-app\config.json). Must run before ready.
+app.setPath('userData', path.join(app.getPath('appData'), 'heal-guard-app'));
+
 const HERE = path.resolve(__dirname, '..'); // this app lives in the project (a packaged build does not)
 const DEFAULTS = {
   projectDir: fs.existsSync(path.join(HERE, 'collector', '__main__.py')) ? HERE : 'C:\\Users\\Administrator\\Desktop\\wow-formal-control',
@@ -585,7 +590,7 @@ ipcMain.handle('sightings:open', () => openSightings());
 app.whenReady().then(() => {
   loadConfig();
   win = new BrowserWindow({
-    width: 1500, height: 940, title: 'WoW 五人守护（采集 / 共享 / 治疗 / 坦克 / 骑士 / 法师 / 盗贼）',
+    width: 1500, height: 940, title: APP_NAME,
     backgroundColor: '#0f1115',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
