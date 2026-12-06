@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config, mcp, record, sightings_http, snapshot
+from . import atlas as atlas_mod
 from . import sightings as sightings_mod
 
 LOGS = snapshot.ROOT / "logs"
@@ -88,10 +89,13 @@ class Collector:
         self.inflight = {}    # member -> (future, round start): a read that missed its round's deadline, still running
         self.deadline_min_s, self.deadline_rounds = DEADLINE_MIN_S, DEADLINE_ROUNDS
         self.sightings_port = cfg["sightings_port"]   # 0: no wide looks, no cache, no page
-        self.sightings = sightings_mod.Sightings()
+        # the fixed NPCs kept past the 10 minutes, next to the snapshot (data/atlas.json; collector/atlas.py)
+        self.atlas = atlas_mod.Atlas(self.snapshot_path.with_name("atlas.json")) if self.sightings_port else None
+        self.sightings = sightings_mod.Sightings(atlas=self.atlas)
         self.wide_turn = 0        # whose turn the wide look is (round robin over the members)
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
+        self.last_map = {}        # member -> map id in the last record (/api/mappct?near=)
         self.sight_errors = 0
         self.stats = self._new_stats()
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
@@ -276,6 +280,7 @@ class Collector:
                     looks.append((n, r["wide"]))
             places = {n: {"map": m.get("map"), "zone": m.get("zone")} for n, m in body["members"].items()}
             self.last_pos = {n: m.get("pos") for n, m in body["members"].items() if m.get("pos")}
+            self.last_map = {n: m.get("map") for n, m in body["members"].items() if m.get("map") is not None}
             self.sightings.add_round(t0, looks, places)
         except Exception as e:  # noqa: BLE001  the cache is a view; the party's eyes come first
             self.sight_errors += 1
@@ -288,10 +293,13 @@ class Collector:
         if not self.sightings_port:
             return None
         try:
-            self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m))
+            self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
+                                             map_of=lambda m: self.last_map.get(m))
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
+        if self.atlas is not None:
+            self.atlas.start()   # its writer thread: data/atlas.json when something changed
         return self.http
 
     def _count(self, rec, looks, statuses, waiting):
@@ -345,7 +353,8 @@ class Collector:
         self.log({"started": True, **self.tun, "members": list(self.members), "snapshot": str(self.snapshot_path),
                   "status_fields": STATUS_FIELDS, "deadline_s": self.deadline_s, "pid": os.getpid(),
                   "parent_pid": self.parent.pid or None,
-                  "sightings": (f"http://127.0.0.1:{self.sightings_port}/" if http else None)})
+                  "sightings": (f"http://127.0.0.1:{self.sightings_port}/" if http else None),
+                  **({"atlas": self.atlas.stats()} if self.atlas is not None else {})})
         n = 0
         try:
             while not stopping(self):
@@ -380,6 +389,11 @@ class Collector:
             except Exception:  # noqa: BLE001  exiting anyway
                 pass
             self.http = None
+        if self.atlas is not None:
+            try:
+                self.atlas.close()   # the last changes to data/atlas.json
+            except Exception:  # noqa: BLE001  exiting anyway
+                pass
         if self.pool is not None:
             self.pool.shutdown(wait=True)
             self.pool = None

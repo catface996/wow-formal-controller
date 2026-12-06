@@ -102,7 +102,7 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 
 用户 2026-12-05："每秒扫描一次，把看到的所有怪物，矿石，宝箱等等，记录到一个缓存中，保留最近10分钟看到的，可以通过名称来检索，返回结果带坐标，以及状态"；"直接放在内存中，不放json，不放Redis，但是，要做一个展示界面，能查看，那时间先后倒序查看，要把物品种类聚合成下拉，可以根据下拉选择查看"。
 
-- 只在采集进程的内存里，不写文件，也不用 Redis；采集重启就清空。超过 10 分钟没再看到的条目自动删掉，最多保留 20000 条。
+- 10 分钟缓存只在采集进程的内存里，不写文件，也不用 Redis；采集重启就清空。超过 10 分钟没再看到的条目自动删掉，最多保留 20000 条。固定 NPC 另外记一份名录，内存和文件都有（2026-12-05 起，见下面"2026-12-05 加的"）。
 - 来源：每个人每轮的 look（活着的怪，敌对、中立、友好都算），加上每轮轮到一个人的宽视野 look（`WIDE_LOOK_ARGS`：物件、NPC、尸体，即草药、矿、宝箱、任务物品等）。5 个人轮流，每人每 5 秒一次，每秒多 1 次调用。宽视野只进缓存，记录里的 `mobs` 和队员数据不受影响，守护看到的东西不变。
 - 按 id 合并：每只刷出来的怪、每个物件一条，尸体和活着时是同一个 id。同一轮几个人都看到时，用离得最近的人看到的位置和状态；记下首次和最后看到的时间、谁看到的、离他几码。状态是最后一次看到时的样子：没再看到可能是走开了、被墙挡了，也可能已经被打死或采走。
 - 类别（页面第一个下拉）：敌对怪、中立怪、尸体、任务物品（闪光）、草药、矿、宝箱 / 可开启（`go_type` 3 或能拾取）、其他物件、NPC / 友好。名称（第二个下拉）按名字聚合，带个数。同名的不合并：每个个体一行，页面的「个体编号」列是 id 末尾的刷新序号（低 24 位），用来区分同名的不同个体（例如奥伯丁的 9 个 Auberdine Sentinel，种类编号都是 6086）；用户 2026-12-05 选的"不合并，加编号区别"。
@@ -112,6 +112,25 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
   - `GET /api/names?category=`、`GET /api/categories`、`GET /api/health`。
   - 例：`curl "http://127.0.0.1:8771/api/sightings?name=briar"`。
 - 端口被占用时记一条 `sightings_http_error`，采集照常；缓存出错时记 `sightings_error`（第 1、10 次和之后每 60 次），这一轮的记录照常写。
+
+### 2026-12-05 加的（给 orca Supervisor 的子 agent 用；方案见 `reviews/sightings-optimization-proposal-20261205.md`）
+
+用户确认（经 Supervisor 转达）："可以保存到文件，也要在内存中，加速查询，其他的你自行判断"。所有新东西都是加参数、加字段、加接口，不带新参数时旧接口的回答和以前一样（API 冻结：端口不变、只加不改）。
+
+- **精简输出**：`compact=1` 只回 `id, name, entry, category, pos, zone, level, alive, hp_pct, roles, age_s, near_yd, source, marker_hint`（空的不回）；`summary=1` 按名字一行：数量、活着几个、来源计数、`pick`（有 `near` 时是离那个角色最近的一只，否则是最新看到的一只，精简格式）；`fields=a,b` 自己挑字段（顶层或 state 里的都行）。回答的 JSON 不再带多余空格。实测（Deadmines 附近 71 条）：10 条完整 6183 字符，精简 2019；全部完整 42231 字符，`summary` 5495。
+- **按种类编号查**：`entry=1178,1621`（`quest_log` 里击杀 / 物体目标给的就是这个号）；`role=questgiver` 按 NPC 角色查。
+- **固定 NPC 名录**（`atlas.py`）：有服务角色（除 `gossip` 以外的任何 role）或头上有任务标记的 NPC，除了进 10 分钟缓存，还记进名录：内存里一份给查询用，`data/atlas.json` 一份跨重启保存。同一种类编号、同一张地图、30 码以内算同一个 NPC（会走动的也只记一条）；记最后看到的位置、roles、等级、首次 / 最后看到的时间、几轮看到、各人看到的任务标记。写文件由后台线程做：有新 NPC、挪了 5 码以上、roles 或名字变了、任务标记变了、或者离上次存过 5 分钟又看到时才写，最多 10 秒一次；先写临时文件再替换。文件读不了时改名留作 `atlas.json.bak-<时间>`，名录从空开始。这一条改变了用户原来"只放内存、不放 json"的决定，只对固定 NPC；10 分钟缓存仍只在内存里。
+  - 查询：`/api/sightings?...&atlas=1` 在 10 分钟缓存之外再加上名录里现在不在缓存里的 NPC；`atlas=only` 或 `/api/atlas?...` 只查名录。每条都带 `source`（`cache` / `atlas`）和 `age_s`。
+- **任务标记只作提示**（用户意见："能不能交，不该由视野缓存来判断"）：新字段 `marker_hint: {角色: {"marker", "seen_t"}}`，每个人看到的标记和时间各记一条，原样照抄 look。缓存不推断 completable / available；能不能交由子 agent 对具体角色用 `interact`（quests_completable）或 `quest_log` 的 complete 状态判断。旧的 `state.quest_status`（最后看到它的那个人的标记）留给页面，精简和汇总输出里不放。
+- **地图换算**（`mapcoord.py`，数据是 `data/coords-1.12.1/coords/out/zone_bounds.csv`，1.12.1 客户端的 WorldMapArea 矩形）：`/api/mapcoord?zone=Westfall&x=56.6&y=52.7` → 世界坐标（`zone` 写名字或 area id）；`/api/mappct?map=0&x=..&y=..` 或 `?near=<角色>` → 所在区域和百分比（矩形重叠时 `candidates` 里按面积从小到大列出全部，`zone` 是第一个）。用游戏里核对过百分比的飞行管理员测过：哨兵岭（Thor）、奥伯丁、十字路口，误差都在 15 码以内。
+- 参数错（`entry` 不是数字、没有这个区域、缺 x / y、`near` 的角色现在没有位置）回 400 和 `{"error"}`。
+- `/api/health` 多了 `atlas`：条数、文件路径、上次写入时间、读写错误。
+
+给子 agent 的用法（越短越好）：
+- 找东西：`/api/sightings?name=sven&atlas=1&summary=1&near=Owenheal`
+- 按任务目标找：`/api/sightings?entry=1178,1621&summary=1&near=Owenheal`
+- 列出附近的任务 NPC：`/api/atlas?role=questgiver&summary=1&near=Owenheal`
+- 地图百分比换坐标：`/api/mapcoord?zone=Duskwood&x=45.2&y=67.8`
 
 ## 读取（给其他模块）
 
@@ -130,6 +149,7 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `snapshot.py`：记录的原子写入和读取。
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
+- `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试）
 
-运行时文件：`data/snapshot.json`；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。

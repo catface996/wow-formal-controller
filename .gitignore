@@ -7,6 +7,8 @@ data/marks/
 data/marks-dry/
 data/route/
 data/observe/
+data/atlas.json
+data/atlas.json.tmp
 *.pid
 *.stop
 

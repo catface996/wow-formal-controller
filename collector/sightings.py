@@ -21,12 +21,30 @@ the next 24 bits the entry: checked 2026-12-05 against Mo'grosh Ogre 1178, Ragin
 The server's tool docs call the id opaque, so this can break with a server change; None when it does not decode.
 
 Read over HTTP by the page and by agents: collector/sightings_http.py. Thread-safe: the collector writes, the HTTP
-threads read, under one lock."""
+threads read, under one lock.
+
+Added 2026-12-05 for the orca supervisor's sub-agents (reviews/sightings-optimization-proposal-20261205.md; the user:
+"可以保存到文件，也要在内存中，加速查询，其他的你自行判断"; every addition leaves the old answers as they were, the API is
+frozen add-only):
+  - compact / fields / summary views (an item was ~530 characters; compact ~110; summary one line per name);
+  - entry= (template numbers: quest_log objectives give the same numbers), role=;
+  - the fixed NPCs also go to the atlas (collector/atlas.py: memory + data/atlas.json); atlas="also" adds those not in
+    the 10-minute cache, atlas="only" asks the atlas alone; every item says its source ("cache" / "atlas") and age_s;
+  - marker_hint {member: {"marker", "seen_t"}}: the quest marker over an NPC's head as each member saw it. A hint
+    only: the server gives it for one character, and a marker does not mean there is something to hand in
+    (Darkmoon Faire's ticket quests). Whether a quest can be handed in is the sub-agent's call, per character, by
+    interact (quests_completable) or the quest's complete state in quest_log. The old state.quest_status (the last
+    viewer's) stays for the page; compact and summary leave it out."""
 import math
 import threading
 
+from . import atlas as atlas_mod
+
 KEEP_S = 600.0
 MAX_ENTRIES = 20000
+# compact view: the fields an agent needs to find and go to a thing (top level or state)
+COMPACT_FIELDS = ("id", "name", "entry", "category", "pos", "zone", "level", "alive", "hp_pct", "roles", "age_s",
+                  "near_yd", "source", "marker_hint")
 CATEGORIES = (("mob_hostile", "敌对怪"), ("mob_neutral", "中立怪"), ("corpse", "尸体"), ("quest", "任务物品"),
               ("herb", "草药"), ("ore", "矿"), ("chest", "宝箱 / 可开启"), ("object", "其他物件"), ("npc", "NPC / 友好"))
 LABEL = dict(CATEGORIES)
@@ -98,13 +116,60 @@ def state_of(e, viewer):
     return {k: v for k, v in out.items() if v not in (None, [], "")}
 
 
+def compact(item, fields=None):
+    """One query item cut down to `fields` (default COMPACT_FIELDS), each read from the item or its state; empty
+    values left out."""
+    st = item.get("state") or {}
+    out = {}
+    for k in fields or COMPACT_FIELDS:
+        v = item[k] if k in item and k != "state" else st.get(k)
+        if v not in (None, [], {}, ""):
+            out[k] = v
+    return out
+
+
+def summarize(items, by_near, fields=None):
+    """Query items (sorted newest first) -> one line per name: {"name", "entry" (when one), "count", "alive",
+    "sources" {cache, atlas}, "pick" (compact without the name and entry the line has: the nearest when by_near, else
+    the newest)}, nearest / newest first."""
+    groups = {}
+    for it in items:
+        nm = (it.get("state") or {}).get("name") or "?"
+        g = groups.setdefault(nm, {"name": nm, "entries": set(), "count": 0, "alive": 0, "sources": {}, "_pick": None})
+        g["count"] += 1
+        alive = (it.get("state") or {}).get("alive") is not False and it.get("category") != "corpse"
+        g["alive"] += 1 if alive else 0
+        g["sources"][it.get("source")] = g["sources"].get(it.get("source"), 0) + 1
+        if it.get("entry") is not None:
+            g["entries"].add(it["entry"])
+        p = g["_pick"]
+        if p is None or (by_near and it.get("near_yd", math.inf) < p.get("near_yd", math.inf)):
+            g["_pick"] = it   # items come newest first: the first one is the newest
+    out = []
+    for g in groups.values():
+        pick = compact(g["_pick"], fields)
+        if not fields:
+            pick.pop("name", None)   # the line says it already
+            pick.pop("entry", None)
+        line = {"name": g["name"], "count": g["count"], "alive": g["alive"], "sources": g["sources"], "pick": pick}
+        if len(g["entries"]) == 1:
+            line["entry"] = next(iter(g["entries"]))
+        out.append((line, g["_pick"]))
+    if by_near:
+        out.sort(key=lambda t: (t[1].get("near_yd", math.inf), t[0]["name"]))
+    else:
+        out.sort(key=lambda t: (t[1].get("age_s", math.inf), t[0]["name"]))
+    return [line for line, _raw in out]
+
+
 class Sightings:
-    def __init__(self, keep_s=KEEP_S, max_entries=MAX_ENTRIES):
+    def __init__(self, keep_s=KEEP_S, max_entries=MAX_ENTRIES, atlas=None):
         self.keep_s, self.max_entries = keep_s, max_entries
         self.items = {}            # id -> entry
         self.lock = threading.Lock()
         self.rounds = 0
         self.last_ts = None
+        self.atlas = atlas         # collector/atlas.py Atlas, or None
 
     # ---- writing (the collector, once a round) ---------------------------------------------------------------
     def add_round(self, ts, looks, where=None):
@@ -144,11 +209,16 @@ class Sightings:
             cur["rounds"] += 1
             cur["seen_by"] = {}
         cur["seen_by"][viewer] = d
+        qs = e.get("quest_status")
+        if qs not in (None, ""):  # every member's own marker, nearest or not (a hint: see the module docstring)
+            cur.setdefault("marker_hint", {})[viewer] = {"marker": qs, "seen_t": ts}
         # the nearest viewer of this round describes it (most exact position)
         if same_round and cur.get("distance") is not None and d is not None and d >= cur["distance"]:
             return
         cur.update(category=cat, last_seen=ts, pos=_xyz(e.get("pos")), distance=d, viewer=viewer,
                    map=where.get("map"), zone=where.get("zone"), state=state_of(e, viewer))
+        if self.atlas is not None and atlas_mod.fixed_npc(cur["state"], cat):
+            self.atlas.note(ts, eid, cur["entry"], cur["pos"], cur["map"], cur["zone"], cur["state"], viewer)
 
     def _expire(self, now):
         old = [k for k, v in self.items.items() if now - v["last_seen"] > self.keep_s]
@@ -164,7 +234,7 @@ class Sightings:
         return now if now is not None else (self.last_ts or 0.0)
 
     @staticmethod
-    def _match(v, cat=None, name=None, exact=None, alive=None):
+    def _match(v, cat=None, name=None, exact=None, alive=None, entries=None, role=None):
         if cat and v["category"] != cat:
             return False
         nm = str(v["state"].get("name") or "")
@@ -174,25 +244,61 @@ class Sightings:
             return False
         if alive is not None and bool(v["state"].get("alive", v["category"] not in ("corpse",))) != alive:
             return False
+        if entries and v.get("entry") not in entries:
+            return False
+        if role and role not in (v["state"].get("roles") or []):
+            return False
         return True
 
-    def query(self, cat=None, name=None, exact=None, alive=None, sort="last", limit=500, now=None, near=None):
-        """Entries matching (category, a name fragment (any case), an exact name, alive), newest first: by last_seen
-        (sort "last") or first_seen ("first"); near = [x, y, z]: also each entry's distance from there.
+    @staticmethod
+    def _atlas_item(r):
+        """An atlas record in the shape of a cache entry (category npc, source atlas)."""
+        state = {k: r.get(k) for k in ("name", "kind", "level", "reaction")}
+        state.update(alive=True, roles=list(r.get("roles") or []))
+        return {"id": r.get("id"), "key": r["key"], "entry": r.get("entry"), "category": "npc", "pos": r.get("pos"),
+                "map": r.get("map"), "zone": r.get("zone"), "first_seen": r.get("first_seen"),
+                "last_seen": r.get("last_seen") or r.get("first_seen") or 0.0, "rounds": r.get("rounds"),
+                "state": {k: v for k, v in state.items() if v not in (None, [], "")},
+                "marker_hint": r.get("marker_hint") or {}, "source": "atlas"}
+
+    def query(self, cat=None, name=None, exact=None, alive=None, sort="last", limit=500, now=None, near=None,
+              entries=None, role=None, atlas=None, view="full", fields=None):
+        """Entries matching (category, a name fragment (any case), an exact name, alive, template entries, a role),
+        newest first: by last_seen (sort "last") or first_seen ("first"); near = [x, y, z]: also each entry's
+        distance from there. atlas: None (the 10-minute cache only, as before), "also" (plus the atlas's NPCs that are
+        not in the cache now), "only" (the atlas alone). view: "full" (as before, plus source / marker_hint),
+        "compact" (COMPACT_FIELDS), "summary" (one line per name: count, alive, sources, and the nearest to `near`
+        or else the newest one in compact form); fields: [names] instead of COMPACT_FIELDS.
         -> {"now", "total" (matching), "count" (returned), "items"}."""
         now = self._now(now)
         key = "first_seen" if sort == "first" else "last_seen"
         with self.lock:
-            hits = [v for v in self.items.values() if self._match(v, cat, name, exact, alive)]
-            hits.sort(key=lambda v: (v[key], v["last_seen"], v["id"]), reverse=True)
-            out = []
-            for v in hits[:max(0, int(limit))]:
-                item = {**v, "seen_by": dict(v.get("seen_by") or {}), "state": dict(v["state"]),
-                        "age_s": round(now - v["last_seen"], 1), "first_age_s": round(now - v["first_seen"], 1),
-                        "label": LABEL.get(v["category"], v["category"])}
-                if near and v.get("pos"):
-                    item["near_yd"] = round(math.dist(near[:2], v["pos"][:2]), 1)
-                out.append(item)
+            hits = [] if atlas == "only" else [
+                {**v, "seen_by": dict(v.get("seen_by") or {}), "state": dict(v["state"]), "source": "cache",
+                 "marker_hint": {k: dict(m) for k, m in (v.get("marker_hint") or {}).items()}}
+                for v in self.items.values() if self._match(v, cat, name, exact, alive, entries, role)]
+            in_cache = {v["id"] for v in self.items.values()}
+        if atlas in ("also", "only") and self.atlas is not None and cat in (None, "npc") and alive is not False:
+            for r in self.atlas.records():
+                it = self._atlas_item(r)
+                if (atlas == "also" and it["id"] in in_cache) or not self._match(it, None, name, exact, None, entries,
+                                                                                 role):
+                    continue
+                hits.append(it)
+        for it in hits:
+            it["age_s"] = round(now - it["last_seen"], 1)
+            it["first_age_s"] = round(now - it["first_seen"], 1) if it.get("first_seen") is not None else None
+            it["label"] = LABEL.get(it["category"], it["category"])
+            if near and it.get("pos"):
+                it["near_yd"] = round(math.dist(near[:2], it["pos"][:2]), 1)
+        hits.sort(key=lambda v: (v.get(key) or 0.0, v["last_seen"], str(v.get("id"))), reverse=True)
+        if view == "summary":
+            groups = summarize(hits, near is not None, fields)
+            out = groups[:max(0, int(limit))]
+        else:
+            out = hits[:max(0, int(limit))]
+            if view == "compact" or fields:
+                out = [compact(it, fields) for it in out]
         return {"now": now, "total": len(hits), "count": len(out), "items": out}
 
     def names(self, cat=None, now=None):
@@ -228,5 +334,7 @@ class Sightings:
 
     def stats(self):
         with self.lock:
-            return {"entries": len(self.items), "rounds": self.rounds, "last_ts": self.last_ts,
-                    "keep_s": self.keep_s}
+            out = {"entries": len(self.items), "rounds": self.rounds, "last_ts": self.last_ts, "keep_s": self.keep_s}
+        if self.atlas is not None:
+            out["atlas"] = self.atlas.stats()
+        return out

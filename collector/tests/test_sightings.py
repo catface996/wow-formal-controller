@@ -3,15 +3,28 @@
 project root: python -m unittest discover -s collector/tests -t ."""
 import json
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from collector import runner, sightings_http
+from collector.atlas import Atlas
+from collector.mapcoord import Zones
 from collector.sightings import Sightings, category, entry_of
 
 OGRE, OGRE2, HERB = "17379390981792429956", "17379390981792429943", "17370383789963900221"
+SVEN, LARS = "17379390967240462492", "17379390977004802203"     # Duskwood quest givers, entries 311 / 893 (live)
+
+
+def sven(eid=SVEN, pos=(-10329.0, 623.1, 27.2), status="available", roles=("questgiver",), dist=20.0, name="Sven Yorgen"):
+    e = {"id": eid, "kind": "npc", "name": name, "level": 20, "rank": "normal", "reaction": "friendly",
+         "alive": True, "hp": {"pct": 100}, "pos": list(pos), "distance": dist, "can": ["talk", "quest"],
+         "roles": list(roles)}
+    if status is not None:
+        e["quest_status"] = status
+    return e
 
 
 def look(entities, pos=(0, 0, 0), level=23):
@@ -125,6 +138,166 @@ class Cache(unittest.TestCase):
                          "every category listed")
 
 
+class Views(unittest.TestCase):
+    """2026-12-05, the orca supervisor's sub-agents: a full item is ~530 characters, limit=10 ~6000 in Duskwood."""
+
+    def setUp(self):
+        self.s = Sightings()
+        self.s.add_round(100.0, [("Owentank", look([ogre(hp=40), herb()]))])
+        self.s.add_round(101.0, [("Owentank", look([ogre(eid=OGRE2, alive=False)]))])
+
+    def test_compact_keeps_what_an_agent_needs(self):
+        full = self.s.query()["items"]
+        small = self.s.query(view="compact")["items"]
+        self.assertEqual(small[0], {"id": OGRE2, "name": "Mo'grosh Ogre", "entry": 1178, "category": "corpse",
+                                    "pos": [-4979.0, -3914.4, 306.1], "level": 19, "alive": False, "hp_pct": 100,
+                                    "age_s": 0.0, "source": "cache"})
+        self.assertLess(len(json.dumps(small)) * 2, len(json.dumps(full)), "half the size or less")
+        self.assertEqual(self.s.query(view="compact", fields=["name", "hp_pct"], exact="Briarthorn")["items"],
+                         [{"name": "Briarthorn"}], "fields: only those (empty ones left out)")
+
+    def test_summary_one_line_per_name_nearest_first(self):
+        r = self.s.query(view="summary", near=[-4921.13, -3876.59, 0])
+        self.assertEqual([(g["name"], g["count"], g["alive"], g["entry"], g["pick"]["near_yd"]) for g in r["items"]],
+                         [("Briarthorn", 1, 1, 1621, 10.0), ("Mo'grosh Ogre", 2, 1, 1178, 69.1)])
+        self.assertEqual((r["total"], r["count"]), (3, 2))
+        r = self.s.query(view="summary")
+        self.assertEqual([g["name"] for g in r["items"]], ["Mo'grosh Ogre", "Briarthorn"], "no near: newest first")
+        self.assertEqual(r["items"][0]["pick"]["id"], OGRE2, "the newest one of the name")
+
+    def test_by_template_entry_and_by_role(self):
+        self.assertEqual(sorted(v["id"] for v in self.s.query(entries={1178})["items"]), sorted([OGRE, OGRE2]))
+        self.assertEqual(len(self.s.query(entries={1178, 1621})["items"]), 3)
+        self.assertEqual(self.s.query(entries={9999})["items"], [])
+        self.s.add_round(102.0, [("Owenheal", look([sven()]))])
+        self.assertEqual([v["state"]["name"] for v in self.s.query(role="questgiver")["items"]], ["Sven Yorgen"])
+
+    def test_the_old_answer_is_unchanged_but_for_two_added_fields(self):
+        (v,) = self.s.query(exact="Briarthorn")["items"]
+        self.assertEqual(set(v) - {"source", "marker_hint"},
+                         {"id", "entry", "first_seen", "rounds", "last_seen", "seen_by", "category", "pos", "distance",
+                          "viewer", "map", "zone", "state", "age_s", "first_age_s", "label"})
+
+
+class MarkerHint(unittest.TestCase):
+    """User 2026-12-05 (through the supervisor): whether a quest can be handed in is not the cache's call; it keeps
+    the marker each member saw, with the time, as a hint."""
+
+    def test_each_members_marker_with_its_time(self):
+        s = Sightings()
+        s.add_round(100.0, [("Owenheal", look([sven(status="completable", dist=10.0)])),
+                            ("Owenblade", look([sven(status="available", dist=30.0)]))])
+        (v,) = s.query()["items"]
+        self.assertEqual(v["marker_hint"], {"Owenheal": {"marker": "completable", "seen_t": 100.0},
+                                            "Owenblade": {"marker": "available", "seen_t": 100.0}},
+                         "the farther viewer's marker is kept too")
+        (c,) = s.query(view="compact")["items"]
+        self.assertNotIn("quest_status", c, "compact leaves the merged marker out")
+        self.assertEqual(c["marker_hint"]["Owenblade"]["marker"], "available")
+        self.assertNotIn("quest_status", s.query(view="summary")["items"][0]["pick"])
+        self.assertEqual(v["state"]["quest_status"], "completable", "the old field stays for the page")
+
+
+class AtlasNpcs(unittest.TestCase):
+    """The fixed NPCs past the 10 minutes, in memory and in a file (user 2026-12-05: "可以保存到文件，也要在内存中，
+    加速查询"). Live case: Sven Yorgen (Duskwood -10329, 623) was gone from the cache and a sub-agent nearly gave up."""
+
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "atlas.json"
+        self.a = Atlas(self.path)
+        self.s = Sightings(atlas=self.a)
+
+    def test_kept_past_ten_minutes_and_marked_as_atlas(self):
+        self.s.add_round(100.0, [("Owenfrost", look([sven()]))], {"Owenfrost": {"map": 0, "zone": "Duskwood"}})
+        self.s.add_round(800.0, [("Owenfrost", look([ogre()]))])
+        self.assertEqual([v["state"]["name"] for v in self.s.query()["items"]], ["Mo'grosh Ogre"],
+                         "without atlas=: the 10-minute cache only, as before")
+        r = self.s.query(name="sven", atlas="also", view="compact")
+        self.assertEqual(r["items"], [{"id": SVEN, "name": "Sven Yorgen", "entry": 311, "category": "npc",
+                                       "pos": [-10329.0, 623.1, 27.2], "zone": "Duskwood", "level": 20, "alive": True,
+                                       "roles": ["questgiver"], "age_s": 700.0, "source": "atlas",
+                                       "marker_hint": {"Owenfrost": {"marker": "available", "seen_t": 100.0}}}])
+
+    def test_saved_and_read_back_after_a_restart(self):
+        self.s.add_round(100.0, [("Owenfrost", look([sven()]))], {"Owenfrost": {"map": 0, "zone": "Duskwood"}})
+        self.assertTrue(self.a.save())
+        self.assertFalse(self.a.save(), "nothing new: not written again")
+        s2 = Sightings(atlas=Atlas(self.path))
+        (v,) = s2.query(atlas="only", entries={311})["items"]
+        self.assertEqual((v["state"]["name"], v["pos"], v["zone"], v["source"]), ("Sven Yorgen", [-10329.0, 623.1, 27.2],
+                                                                                 "Duskwood", "atlas"))
+
+    def test_one_record_per_npc_that_walks_about(self):
+        self.s.add_round(100.0, [("Owenfrost", look([sven()]))])
+        self.a.save()
+        self.s.add_round(101.0, [("Owenfrost", look([sven(pos=(-10331.0, 624.0, 27.2))]))])
+        self.assertFalse(self.a.dirty, "2 yd: not worth a write")
+        self.s.add_round(102.0, [("Owenfrost", look([sven(pos=(-10320.0, 630.0, 27.2))]))])
+        self.assertTrue(self.a.dirty, "11 yd from the saved spot: written again")
+        self.assertEqual(len(self.a.items), 1)
+        self.s.add_round(103.0, [("Owenfrost", look([sven(pos=(-10200.0, 623.1, 27.2))]))])
+        self.assertEqual(len(self.a.items), 2, "the same entry 130 yd away: another spawn")
+        self.s.add_round(104.0, [("Owenfrost", look([sven(eid=LARS, name="Lars", pos=(-10313.9, 626.0, 26.8))]))])
+        self.assertEqual(len(self.a.items), 3, "another entry next to it: another NPC")
+
+    def test_only_fixed_npcs(self):
+        guard = sven(eid="17379390967240462400", name="Night Watch Guard", status=None, roles=("gossip",))
+        self.s.add_round(100.0, [("Owenfrost", look([ogre(), herb(), guard]))])
+        self.assertEqual(self.a.items, {}, "a hostile mob, a herb and a gossip-only guard are not kept")
+
+    def test_no_double_while_it_is_in_the_cache(self):
+        self.s.add_round(100.0, [("Owenfrost", look([sven()]))])
+        self.assertEqual([v["source"] for v in self.s.query(atlas="also")["items"]], ["cache"])
+        self.assertEqual([v["source"] for v in self.s.query(atlas="only")["items"]], ["atlas"])
+
+    def test_a_bad_file_is_kept_aside(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        a = Atlas(self.path)
+        self.assertEqual(a.items, {})
+        self.assertIn("JSONDecodeError", a.load_error)
+        self.assertEqual(len(list(self.path.parent.glob("atlas.json.bak-*"))), 1)
+
+    def test_the_writer_thread_writes_and_close_flushes(self):
+        self.a.start(every_s=0.05)
+        self.s.add_round(100.0, [("Owenfrost", look([sven()]))])
+        for _ in range(40):
+            if self.path.exists():
+                break
+            time.sleep(0.05)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["npcs"][0]["name"], "Sven Yorgen")
+        self.s.add_round(101.0, [("Owenfrost", look([sven(eid=LARS, name="Lars", pos=(-10313.9, 626.0, 26.8))]))])
+        self.a.close()
+        self.assertEqual(len(json.loads(self.path.read_text(encoding="utf-8"))["npcs"]), 2)
+
+
+class MapCoord(unittest.TestCase):
+    """Map percent <-> world (zone_bounds.csv from the 1.12.1 client). Checked points: flight masters whose map
+    percent was checked in the game (coords README)."""
+
+    def setUp(self):
+        self.z = Zones()
+
+    def near(self, got, x, y, yd=15.0):
+        self.assertLess(((got["x"] - x) ** 2 + (got["y"] - y) ** 2) ** 0.5, yd, got)
+
+    def test_percent_to_world(self):
+        self.near(self.z.to_world("Westfall", 56.6, 52.7), -10628.89, 1036.68)       # Thor, Sentinel Hill
+        self.near(self.z.to_world("darkshore", 36.4, 45.6), 6341.38, 557.68)         # Auberdine
+        self.near(self.z.to_world("The Barrens", 51.5, 30.4), -441.8, -2596.08)      # Crossroads
+        self.assertEqual(self.z.to_world("40", 56.6, 52.7)["zone"], "Westfall", "by area id")
+
+    def test_world_to_percent(self):
+        zs = self.z.to_pct(0, -10628.89, 1036.68)
+        self.assertEqual((zs[0]["zone"], zs[0]["x_pct"], zs[0]["y_pct"]), ("Westfall", 56.6, 52.7))
+        self.assertEqual(self.z.to_pct(0, 99999.0, 0.0), [])
+
+    def test_bad_zones(self):
+        with self.assertRaises(ValueError):
+            self.z.to_world("Nowhere", 50, 50)
+        with self.assertRaises(ValueError):
+            self.z.to_world("Mountains", 50, 50)   # Redridge Mountains, Alterac Mountains ...: say which
+
+
 class Http(unittest.TestCase):
     def setUp(self):
         self.s = Sightings()
@@ -157,6 +330,44 @@ class Http(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/nope")
         self.assertEqual(e.exception.code, 404)
+
+    def test_added_parameters_and_endpoints(self):
+        """2026-12-05: compact / summary / fields, entry, atlas, mapcoord, mappct; a bad parameter is a 400."""
+        s = Sightings(atlas=Atlas(Path(tempfile.mkdtemp()) / "atlas.json"))
+        s.add_round(100.0, [("Owenheal", look([ogre(), herb(), sven()]))], {"Owenheal": {"map": 0, "zone": "Duskwood"}})
+        s.add_round(800.0, [("Owenheal", look([ogre()]))])
+        srv = sightings_http.start(s, 0, where=lambda m: [-10628.89, 1036.68, 34.0] if m == "Owenheal" else None,
+                                   map_of=lambda m: 0 if m == "Owenheal" else None)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def get(path):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                return json.loads(r.read().decode("utf-8"))
+        try:
+            r = get("/api/sightings?entry=1178&compact=1")
+            self.assertEqual((r["count"], set(r["items"][0])), (1, {"id", "name", "entry", "category", "pos", "level",
+                                                                    "alive", "hp_pct", "age_s", "source"}))
+            self.assertEqual(get("/api/sightings?name=sven")["count"], 0, "gone from the 10-minute cache")
+            r = get("/api/sightings?name=sven&atlas=1&summary=1&near=Owenheal")
+            self.assertEqual((r["items"][0]["name"], r["items"][0]["sources"], r["items"][0]["pick"]["source"]),
+                             ("Sven Yorgen", {"atlas": 1}, "atlas"))
+            self.assertEqual(get("/api/atlas?role=questgiver&fields=name,pos")["items"],
+                             [{"name": "Sven Yorgen", "pos": [-10329.0, 623.1, 27.2]}])
+            m = get("/api/mapcoord?zone=Westfall&x=56.6&y=52.7")
+            self.assertEqual((m["zone"], m["map_id"], round(m["x"]), round(m["y"])), ("Westfall", 0, -10630, 1036))
+            self.assertEqual(get("/api/mappct?map=0&x=-10628.89&y=1036.68")["zone"]["zone"], "Westfall")
+            p = get("/api/mappct?near=Owenheal")
+            self.assertEqual((p["zone"]["zone"], p["zone"]["x_pct"], p["zone"]["y_pct"]), ("Westfall", 56.6, 52.7))
+            self.assertEqual(get("/api/health")["atlas"]["entries"], 1)
+            for bad in ("/api/sightings?entry=abc", "/api/mapcoord?zone=Nowhere&x=1&y=1", "/api/mapcoord?zone=Westfall",
+                        "/api/mappct?near=Owenblade"):
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    get(bad)
+                self.assertEqual(e.exception.code, 400, bad)
+                self.assertIn("error", json.loads(e.exception.read().decode("utf-8")))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 class InTheCollector(unittest.TestCase):
@@ -217,8 +428,31 @@ class InTheCollector(unittest.TestCase):
         data["sightings_port"] = 0
         self.cfg.write_text(json.dumps(data), encoding="utf-8")
         c = runner.Collector(self.cfg, self.tmp / "s2.json", self.tmp / "logs2", client_factory=lambda s: None)
-        self.assertEqual((c.sightings_port, c.start_sightings_http()), (0, None))
+        self.assertEqual((c.sightings_port, c.start_sightings_http(), c.atlas), (0, None, None))
         c.close()
+
+    def test_the_atlas_file_sits_next_to_the_snapshot(self):
+        test = self
+
+        class Client:
+            def __init__(self, server):
+                self.server = server
+
+            def call(self, tool, **args):
+                if tool == "look" and args == runner.WIDE_LOOK_ARGS:
+                    return look([sven()])
+                if tool == "look":
+                    return look([ogre()])
+                return {"life": {"state": "alive"}, "map": 0, "zone": "Duskwood"}
+
+            def close(self):
+                pass
+        c = runner.Collector(self.cfg, self.tmp / "d" / "snapshot.json", self.tmp / "logs3", client_factory=Client,
+                             clock=lambda: 1000.0, sleep=lambda s: None, out=lambda s: None)
+        c.round()
+        c.close()
+        saved = json.loads((self.tmp / "d" / "atlas.json").read_text(encoding="utf-8"))
+        test.assertEqual([(n["name"], n["entry"], n["zone"]) for n in saved["npcs"]], [("Sven Yorgen", 311, "Duskwood")])
 
 
 if __name__ == "__main__":
