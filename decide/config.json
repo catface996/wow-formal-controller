@@ -1,1 +1,7 @@
-{}
+{
+  "Owentank": {"second_action": true},
+  "Owenlight": {"second_action": true},
+  "Owenheal": {"second_action": true},
+  "Owenfrost": {"second_action": true},
+  "Owenblade": {"second_action": true}
+}

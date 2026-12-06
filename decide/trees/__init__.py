@@ -8,3 +8,10 @@ TREES = {
     "Owenfrost": mage.TREE,
     "Owenblade": rogue.TREE,
 }
+
+# (ctx, spellbook entry) -> cast seconds, for the trees with spells that have a cast bar: whether a second action in
+# the same round would break it (decide/pairing.py; the others cast instants only, plus pairing.BAR_NAMES)
+CAST_TIME = {
+    "Owenheal": lambda c, e: healer.cast_time(e, c),
+    "Owenfrost": lambda c, e: mage.cast_time(c, e),
+}

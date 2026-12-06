@@ -358,6 +358,13 @@ f = g({ action: { do: 'stop_attack', why: 'travelling, hold fire (Owentank attac
 check('travel stop_attack is a travel key event', f.key === 'travel' && f.text.includes('赶路不还手 › 停止攻击'), f);
 f = g({ action: { do: 'cast', spell: 'Renew', target: '2136', why: 'travelling, hold fire: Owentank 60%' }, by: 'Owenheal/T_travel/instant_heal', result: { ok: true, tried: [{ spell: 'Renew', ok: true }] } });
 check('travel instant heal', f.key === 'travel' && f.label === '瞬发治疗', f);
+// a second action in the same round (decide/pairing.py, 2026-12-06): its own line, marked, not folded into the first
+f = g({ action: { do: 'cast', spell: 'Taunt', target: 'A', why: 'threat on Mob A' }, by: 'Owentank/C_fight/threat', result: { ok: true, spell: 'Taunt', tried: [{ spell: 'Taunt', ok: true }] }, second: true, after: 'Owentank/C_fight/attack' }, 'tank', 'Owentank');
+check('second action marked', f.text.startsWith('同一轮第二个动作：') && f.parts[0].s.startsWith('同一轮第二个动作：') && f.sig.endsWith('|second'), f);
+f = g({ action: { do: 'cast', spell: 'Taunt', target: 'A', why: 'threat on Mob A' }, by: 'Owentank/C_fight/threat', result: { ok: true, spell: 'Taunt', tried: [{ spell: 'Taunt', ok: true }] } }, 'tank', 'Owentank');
+check('first action not marked', !f.text.includes('同一轮第二个动作') && !f.sig.endsWith('|second'), f);
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300, second: 3, second_skip: { nothing: 5 } } }, 'tank', 'Owentank');
+check('summary counts second actions', f.text.includes('动作 9（失败 0），其中同一轮第二个动作 3，'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

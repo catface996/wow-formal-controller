@@ -16,12 +16,13 @@ from collector.runner import ParentWatch, others_running, running_pid, utc
 from . import skills
 from .execute import Executor
 from .runner import Guard
-from .trees import TREES
+from .trees import CAST_TIME, TREES
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m decide",
-                                 description="One character's guard: one decision a round, at most one action, executed.")
+                                 description="One character's guard: one decision a round, its action executed "
+                                             "(a second one when the role and the spells allow it, decide/pairing.py).")
     ap.add_argument("member", choices=list(TREES), help="the character this guard decides and acts for")
     ap.add_argument("--dry-run", action="store_true", help="decide, but send nothing to the game")
     ap.add_argument("--rounds", type=int, default=0, help="stop after this many decisions (0 = until stopped)")
@@ -42,7 +43,8 @@ def main(argv=None):
     sk, sk_err = skills.load(args.member)   # decide/skills/<member>.json: which spells it may cast, its tables
     if not sk_err:
         ex.allowed = set(skills.enabled(sk))
-    g = Guard(args.member, TREES[args.member], ex, skills=sk, skills_error=sk_err, legacy_files=legacy)
+    g = Guard(args.member, TREES[args.member], ex, skills=sk, skills_error=sk_err, legacy_files=legacy,
+              cast_time=CAST_TIME.get(args.member))
     other = running_pid(g.pid_file)
     if other:
         print(f"decide {args.member}: already running (pid {other})", file=sys.stderr)

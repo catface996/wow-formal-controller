@@ -1,6 +1,8 @@
 """One guard daemon per character: on every new file module 2 writes for it (data/guards/<member>.json) it runs
-that character's decision tree once and carries out the ONE action chosen (execute.py: the guard process itself
-calls the game, user 2026-12-04). The decision and its result go to data/decisions/<member>.json.
+that character's decision tree once and carries out the action chosen (execute.py: the guard process itself
+calls the game, user 2026-12-04); when the role allows it, the tree runs once more on the same data and a second
+action goes out in the same round if the two fit together (decide/pairing.py, user 2026-12-06). The decision and its
+result go to data/decisions/<member>.json.
 
 Every round first goes through the no-action gate (decide/gate.py, user 2026-12-06: one chain of responsibility,
 judged first, the first case that holds ends the judging): stale data, an old script running, dead / ghost,
@@ -29,6 +31,7 @@ that cannot be read (once), new spells found in the spellbook, the stop_follow a
 actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
 breath.py: 提示 / 重要 / 警告, surfacing, breathing again)."""
+import copy
 import json
 import os
 import time
@@ -39,6 +42,7 @@ from collector.runner import ParentWatch, others_running, stopping, utc, where
 from common.runner import guard_file
 from . import gate
 from . import marks as marks_mod
+from . import pairing
 from . import settings
 from . import skills as skills_mod
 from .context import Context
@@ -63,8 +67,12 @@ def decision_file(name, out_dir=DECISIONS_DIR):
 
 class Guard:
     def __init__(self, name, tree, executor=None, in_path=None, out_path=None, log_dir=LOGS, clock=time.time,
-                 sleep=time.sleep, out=print, skills=None, skills_error=None, marks_dir=None, legacy_files=None):
+                 sleep=time.sleep, out=print, skills=None, skills_error=None, marks_dir=None, legacy_files=None,
+                 cast_time=None):
         self.name, self.tree = name, tree
+        # spellbook entry -> cast seconds (the tree's own table, decide/trees CAST_TIME): which spells have a cast bar,
+        # for the second action of a round (decide/pairing.py)
+        self.cast_time = cast_time or (lambda c, e: 0.0)
         self.skills, self.skills_error = skills or {}, skills_error   # decide/skills/<name>.json
         self.executor = executor  # None: decide only (tests); else it carries out the chosen action
         self.dry_run = bool(getattr(executor, "dry_run", False))
@@ -110,7 +118,7 @@ class Guard:
     @staticmethod
     def _new_stats():
         return {"t0": time.time(), "passes": 0, "actions": 0, "failed": 0, "observe": 0, "stale": 0, "ms": [],
-                "latency": [], "exec_ms": []}
+                "latency": [], "exec_ms": [], "second": 0, "second_skip": {}}
 
     def new_info(self):
         """Module 2's file for this character when a new round is there, else None. Whether it is fresh enough to
@@ -227,25 +235,24 @@ class Guard:
             self.note_marks_problems(problems)
             res = decide(self.tree, ctx)
             self.publish_marks(now0)
-            # the positioning log (decide/trees/spotlog.py), the under-water breath log (decide/trees/breath.py),
-            # the rotation log (shared.self_buff_check: did a buff on itself land) and the fleeing-mob log
-            # (shared.fleeing)
-            spot_lines = (ctx.flags.get("spot_log") or []) + (ctx.flags.get("breath_log") or []) + \
-                (ctx.flags.get("rotation_log") or []) + (ctx.flags.get("flee_log") or []) + \
-                (ctx.flags.get("retreat_log") or [])
+            spot_lines = self._flag_lines(ctx)
         now = self.clock()
         src = info.get("source") or {}
         latency = round((now - float(src["ts"])) * 1000) if src.get("ts") else None
         result = None
+        second, errors2 = None, []
         if res["action"] and self.executor is not None:
-            result = self.executor.execute(res["action"])  # the one action of this pass
+            result = self.executor.execute(res["action"])  # the round's first action
             self.last = {"action": res["action"], "result": result, "t": now}
+            if stop is None:   # a second one when the role and the spells allow it (decide/pairing.py)
+                second, errors2 = self.second_pass(info, res["action"], result)
         self.seq += 1
         rec = {"schema": SCHEMA, "seq": self.seq, "time": utc(now), "ts": round(now, 3), "pid": os.getpid(),
                "self": self.name, "source": {"seq": info.get("seq"), "snapshot_seq": src.get("seq"),
                                             "snapshot_ts": src.get("ts")},
                "state": state, "observe": watch, "action": res["action"], "by": res["by"], "result": result,
-               "errors": res["errors"], "decide_ms": res["ms"], "latency_ms": latency}
+               "second": ({k: second[k] for k in ("action", "by", "result")} if second else None),
+               "errors": res["errors"] + errors2, "decide_ms": res["ms"], "latency_ms": latency}
         if self.dry_run:
             rec["marks"] = self.marks_written or {}   # what a live guard would have published
         snapshot.write(rec, self.out_path)
@@ -267,13 +274,65 @@ class Guard:
         elif not watch and res["by"] != self.held:  # which node holds, logged when it changes
             self.held = res["by"]
             self.log({"hold": res["by"], "src": src.get("seq")})
+        if second is not None:   # the round's second action, its own line right after the first
+            st["actions"] += 1
+            st["second"] += 1
+            r2 = second["result"] or {}
+            if r2.get("ms") is not None:
+                st["exec_ms"].append(r2["ms"])
+            if r2.get("ok") is False:
+                st["failed"] += 1
+            self.log({"action": second["action"], "by": second["by"], "src": src.get("seq"), "result": second["result"],
+                      "second": True, "after": res["by"]})
+            spot_lines = spot_lines + second["lines"]
         for line_ in spot_lines:  # positioning, breath, rotation and fleeing lines, after the action they came with
             self.log({**line_, "src": src.get("seq"), **({"dry_run": True} if self.dry_run else {})})
-        if res["errors"]:
+        errors = res["errors"] + errors2
+        if errors:
             self.error_count += 1
             if self.error_count in (1, 10) or self.error_count % 60 == 0:
-                self.log({"rule_errors": res["errors"], "count": self.error_count})
+                self.log({"rule_errors": errors, "count": self.error_count})
         return rec
+
+    @staticmethod
+    def _flag_lines(ctx):
+        """The positioning log (decide/trees/spotlog.py), the under-water breath log (decide/trees/breath.py), the
+        rotation log (shared.self_buff_check: did a buff on itself land), the fleeing-mob log (shared.fleeing) and the
+        retreat log of one pass."""
+        f = ctx.flags
+        return (f.get("spot_log") or []) + (f.get("breath_log") or []) + (f.get("rotation_log") or []) + \
+            (f.get("flee_log") or []) + (f.get("retreat_log") or [])
+
+    def second_pass(self, info, first, result):
+        """The round's second action (decide/pairing.py, user 2026-12-06): the tree once more on the same data, after it
+        learned the first action (so the global cooldown, the follow that ended, the attack that started are known to
+        its rules); sent only when the role allows it and the pair works. A second decision that is not sent leaves no
+        trace: the memory is put back and the next round learns the first action as before.
+        -> ({"action", "by", "result", "lines"} or None, rule errors of this pass)"""
+        ex = self.executor
+        if ex is None or not pairing.enabled(settings.of(self.name)):
+            return None, []
+        skip = self.stats["second_skip"]
+        if not pairing._accepted(result):
+            skip["first_failed"] = skip.get("first_failed", 0) + 1
+            return None, []
+        saved = copy.deepcopy(self.memory)
+        now = self.clock()
+        ctx = Context(info, self.memory, ex, last=self.last, now=now, settings=settings.of(self.name),
+                      skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}))
+        res = decide(self.tree, ctx)
+        ok, why = pairing.allowed(first, result, res["action"], ctx, book=ex.spell, cast_time=self.cast_time)
+        if not ok:
+            self.memory.clear()
+            self.memory.update(saved)
+            skip[why] = skip.get(why, 0) + 1
+            return None, [dict(e, second=True) for e in res["errors"]]
+        r2 = ex.execute(res["action"])
+        # its own time, later than the first's: every tree learns an action once, by its "t"
+        self.last = {"action": res["action"], "result": r2, "t": max(self.clock(), self.last["t"] + 0.001)}
+        self.publish_marks(now)
+        return ({"action": res["action"], "by": res["by"], "result": r2, "lines": self._flag_lines(ctx)},
+                [dict(e, second=True) for e in res["errors"]])
 
     def note_marks_problems(self, problems):
         """Log a marks file that cannot be read once (again only when the reason changes or after it was fine)."""
@@ -310,7 +369,9 @@ class Guard:
         self.log({"summary": {"seconds": round(secs), "passes": st["passes"], "actions": st["actions"],
                               "failed": st["failed"], "observe": st["observe"], "stale": st["stale"],
                               "decide_ms_max": max(st["ms"]), "exec_ms_max": max(st["exec_ms"] or [0]),
-                              "latency_ms_avg": round(sum(lat) / len(lat)), "latency_ms_max": max(lat)}})
+                              "latency_ms_avg": round(sum(lat) / len(lat)), "latency_ms_max": max(lat),
+                              **({"second": st["second"], "second_skip": st["second_skip"]}
+                                 if st["second"] or st["second_skip"] else {})}})
         self.stats = self._new_stats()
 
     def run(self, rounds=0, quiet=False):

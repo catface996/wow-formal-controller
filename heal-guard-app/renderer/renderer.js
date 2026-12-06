@@ -409,10 +409,11 @@ function formatGuard(r, t, member) {
     const path = nodePath(r.by);
     const why = r.action.why != null ? String(r.action.why) : '';
     const act = actText(r.action);
+    const second = r.second ? '同一轮第二个动作：' : '';
     return { t, type: failed ? 'fail' : 'act', cls: failed ? 'c-error' : res && res.ok === null ? 'c-tick' : 'c-event', label: nodeLast(r.by) || '动作',
-      text: `${act}${res ? ' → ' + resultText(res) : ''}${why ? '（' + why + '）' : ''} · ${path}`,
-      parts: [{ c: 'act', s: act }, ...resultParts(res, r.action), { c: 'tail', s: [why, path].filter(Boolean).join(' · ') }],
-      key, who: member, by: String(r.by || ''), sig: actionSig(r.action, r.by, res) };
+      text: `${second}${act}${res ? ' → ' + resultText(res) : ''}${why ? '（' + why + '）' : ''} · ${path}`,
+      parts: [{ c: 'act', s: second + act }, ...resultParts(res, r.action), { c: 'tail', s: [why, path].filter(Boolean).join(' · ') }],
+      key, who: member, by: String(r.by || ''), sig: actionSig(r.action, r.by, res) + (r.second ? '|second' : '') };
   }
   if (r.hold) return { t, type: 'hold', cls: 'c-tick', label: '等待', text: `${nodePath(r.hold)}：本轮不动作`, tick: true, who: member, by: String(r.hold), sig: `hold|${r.hold}` };
   if (r.observe) {
@@ -443,7 +444,7 @@ function formatGuard(r, t, member) {
   if (r.summary) {
     const s = r.summary;
     const q = (v) => v ?? '?';
-    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
   }
   return null;
 }

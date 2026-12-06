@@ -1,6 +1,7 @@
 """decide/config.json: settings of the decision trees, one section per character, e.g.
-{"Owenheal": {"some_setting": 1}}. No tree reads a setting now (retreat_yd went with the back-off, 2026-12-04).
-Re-read when the file changes (no restart); unreadable: the last good values."""
+{"Owenheal": {"second_action": true}}. Read now: second_action (the runner, decide/pairing.py: may this character send
+a second action in the same round; missing = no). Re-read when the file changes (no restart); unreadable: the last
+good values."""
 import json
 from pathlib import Path
 

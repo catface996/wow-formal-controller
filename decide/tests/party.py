@@ -17,7 +17,7 @@ from decide.execute import Executor
 from decide.tests.spellbooks import PALADIN, ROGUE, WARRIOR
 from decide.tests.test_healer import PRIEST
 from decide.tests.test_mage import MAGE
-from decide.trees import TREES
+from decide.trees import CAST_TIME, TREES
 
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
 BOOKS = {"Owentank": WARRIOR, "Owenlight": PALADIN, "Owenheal": PRIEST, "Owenfrost": MAGE, "Owenblade": ROGUE}
@@ -113,9 +113,10 @@ class Party:
             self.guards[n] = runner.Guard(n, TREES[n], ex, in_path=self.tmp / f"{n}.json",
                                           out_path=self.tmp / "out" / f"{n}.json", log_dir=self.tmp / "logs",
                                           clock=lambda: self.now[0], sleep=lambda s: None, out=lambda s: None,
-                                          skills=sk, marks_dir=self.tmp / "marks")
+                                          skills=sk, marks_dir=self.tmp / "marks", cast_time=CAST_TIME.get(n))
         self.party = {n: mem(n, auras=BUFFS[n]) for n in IDS}
         self.mobs = []
+        self.settings = {}   # {member: its decide/config.json section} for the round (never the live file)
 
     def walked(self, name, points):
         """Trail points `name` walked before (into module 2's queue, oldest first): the real points a walk may use
@@ -147,13 +148,14 @@ class Party:
         for n in order or self.guards:
             g = self.guards[n]
             before = len(self.games[n].calls)
-            with mock.patch("decide.runner.settings.of", lambda name: {}):  # never the live decide/config.json
+            with mock.patch("decide.runner.settings.of", lambda name: self.settings.get(name, {})):  # never the live file
                 d = g.step(outs[n])
             d["sent"] = [c for c in self.games[n].calls[before:] if c[1] != "spellbook"]
             res[n] = d
-            a = d["action"] or {}
-            if a.get("do") == "move" and (d["result"] or {}).get("ok"):
-                self.dest[n] = a["pos"]
+            for a in (d["action"] or {}, (d.get("second") or {}).get("action") or {}):
+                r = d["result"] if a is d["action"] else (d.get("second") or {}).get("result")
+                if a.get("do") == "move" and (r or {}).get("ok"):
+                    self.dest[n] = a["pos"]
         self.now[0] += dt
         for n, speed in self.walkers.items():
             to = self.dest.get(n)
