@@ -1,0 +1,127 @@
+"""The long move's real surroundings (engine.Walker's deps): the collector's snapshot and API, the game's MCP
+servers, the route planner, the log file.
+
+  view()            data/snapshot.json (members: pos, map, life, combat, attacked, flying, transport, swimming, hp %,
+                    mana %, id) + module 2 through the collector's GET /api/party (main, travel state, retreat).
+                    None when either cannot be read (the walker then waits).
+  call(m, tool, a)  one MCP call for member m (its server from collector/config.json, one session each, reopened
+                    once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
+                    raises GameError.
+  plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
+                    path_plan sessions).
+  flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
+  log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+from collector import logfile, mcp, snapshot
+from collector import config as collector_config
+
+from .config import ROOT
+
+API = "http://127.0.0.1:{port}"
+HTTP_TIMEOUT_S = 1.5
+
+
+class GameError(Exception):
+    pass
+
+
+def utc(ts=None):
+    return datetime.fromtimestamp(time.time() if ts is None else ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-5] + "Z"
+
+
+def member_view(m):
+    m = m if isinstance(m, dict) else {}
+    hp, pw = m.get("hp") or {}, m.get("power") or {}
+    return {"id": m.get("id"), "pos": m.get("pos"), "map": m.get("map"), "life": m.get("life"),
+            "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
+            "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
+            "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
+            "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None}
+
+
+class Live:
+    def __init__(self, cfg, collector_cfg_path=None, log_path=None):
+        self.cfg = cfg
+        ccfg = collector_config.load(collector_cfg_path) if collector_cfg_path else collector_config.load()
+        self.members = {n: m["server"] for n, m in ccfg["members"].items()}
+        self.mcp_config = ccfg.get("mcp_config") or str(mcp.DEFAULT_CONFIG)
+        self.api = API.format(port=ccfg.get("sightings_port") or 8771)
+        self.log_path = log_path or ROOT / "logs" / "longmove.jsonl"
+        self.clients = {}
+        self.locks = {n: threading.Lock() for n in self.members}
+        self.route = None
+        self.route_lock = threading.Lock()
+
+    # --- reading -------------------------------------------------------------------------------------------------
+    def _get(self, path, **q):
+        url = self.api + path + ("?" + urllib.parse.urlencode(q) if q else "")
+        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def view(self):
+        rec = snapshot.read()
+        if not rec or snapshot.is_stale(rec):
+            return None
+        try:
+            party = self._get("/api/party")
+        except (OSError, ValueError):
+            return None
+        if not party.get("ok"):
+            return None
+        return {"ts": float(rec.get("ts") or 0), "members": {n: member_view(m) for n, m in
+                                                             (rec.get("members") or {}).items()},
+                "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
+                "retreat": bool((party.get("retreat") or {}).get("on"))}
+
+    def flight_masters(self, member):
+        r = self._get("/api/sightings", role="flightmaster", near=member, alive=1, limit=5)
+        return [{"id": x.get("id"), "pos": x.get("pos"), "name": x.get("name"), "distance": x.get("distance")}
+                for x in r.get("items") or []]
+
+    # --- the game ------------------------------------------------------------------------------------------------
+    def call(self, member, tool, **args):
+        if member not in self.members:
+            raise GameError(f"unknown member {member}")
+        with self.locks[member]:
+            for attempt in (1, 2):
+                c = self.clients.get(member)
+                try:
+                    if c is None:
+                        c = self.clients[member] = mcp.Client(self.members[member], self.mcp_config, timeout=5.0)
+                    out = c.call(tool, **args)
+                    break
+                except mcp.ToolError as e:
+                    raise GameError(str(e)) from None
+                except (mcp.McpError, OSError, ValueError) as e:
+                    self.clients.pop(member, None)
+                    mcp.discard(c)
+                    if attempt == 2:
+                        raise GameError(f"{member} {tool}: {str(e)[:160]}") from None
+        if isinstance(out, dict) and out.get("ok") is False:
+            raise GameError(f"{tool}: {str(out.get('error') or out)[:200]}")
+        if isinstance(out, str) and out.strip().upper().startswith("ERR"):
+            raise GameError(f"{tool}: {out.strip()[:200]}")
+        return out
+
+    def plan(self, req):
+        with self.route_lock:
+            if self.route is None:
+                from route.service import RouteService
+                self.route = RouteService()
+        return self.route.route(req)
+
+    def log(self, e):
+        logfile.append(self.log_path, json.dumps({"t": utc(), **{k: v for k, v in e.items() if k != "t"}},
+                                                 ensure_ascii=False))
+
+    def close(self):
+        for c in list(self.clients.values()):
+            mcp.discard(c)
+        self.clients.clear()

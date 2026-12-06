@@ -587,6 +587,60 @@ async function openSightings() {
 }
 ipcMain.handle('sightings:open', () => openSightings());
 
+// ---- 长途移动 (longmove/: python -m longmove serve, 127.0.0.1:<port of longmove/config.json, default 8772): plans with
+// the route module and walks the five. Started on first use as this app's child (--parent-pid: it exits with the
+// app; at quit it also gets its stop file, so a running move stops the main first). Its own page in an owned window.
+let moveWin = null;
+let moveChild = null;
+function longmoveUrl() {
+  const c = readJson(path.join(config.projectDir, 'longmove', 'config.json')) || {};
+  const port = Number.isInteger(c.port) && c.port > 0 ? c.port : 8772;
+  return `http://127.0.0.1:${port}/`;
+}
+function httpOk(url) {
+  return new Promise((resolve) => {
+    const req = require('http').get(`${url}api/longmove`, { timeout: 800 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+async function ensureLongmove() {
+  const url = longmoveUrl();
+  if (await httpOk(url)) return { ok: true, url };
+  if (!moveChild || moveChild.exitCode !== null) {
+    let err = '';
+    try { fs.unlinkSync(path.join(config.projectDir, 'logs', 'longmove.stop')); } catch { /* none */ }
+    moveChild = spawn(config.python, ['-m', 'longmove', 'serve', '--quiet', '--parent-pid', String(process.pid)],
+      { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    moveChild.stderr.on('data', (b) => { err = (err + b.toString()).slice(-600); });
+    moveChild.on('error', (e) => { err = String(e); });
+    moveChild.errText = () => err;
+  }
+  for (let i = 0; i < 24; i++) {
+    await sleep(250);
+    if (await httpOk(url)) return { ok: true, url };
+    if (moveChild.exitCode !== null) break;
+  }
+  return { ok: false, url, error: `长途移动服务没起来：${(moveChild.errText && moveChild.errText().trim()) || '等了 6 秒没有回应'}` };
+}
+async function openLongmove() {
+  const r = await ensureLongmove();
+  if (!r.ok) return r;
+  if (moveWin && !moveWin.isDestroyed()) { moveWin.show(); moveWin.focus(); return r; }
+  moveWin = new BrowserWindow({ width: 1100, height: 820, title: '长途移动', backgroundColor: '#14171c', parent: win || undefined,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  moveWin.setMenuBarVisibility(false);
+  moveWin.on('closed', () => { moveWin = null; });
+  try { await moveWin.loadURL(r.url); } catch (e) { return { ok: false, url: r.url, error: `打不开 ${r.url}：${e.message}` }; }
+  return r;
+}
+ipcMain.handle('longmove:open', () => openLongmove());
+app.on('will-quit', () => {
+  if (moveChild && moveChild.exitCode === null) {
+    try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* it exits with --parent-pid anyway */ }
+  }
+});
+
 app.whenReady().then(() => {
   loadConfig();
   win = new BrowserWindow({

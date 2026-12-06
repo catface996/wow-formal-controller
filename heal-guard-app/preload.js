@@ -14,5 +14,6 @@ contextBridge.exposeInMainWorld('guard', {
   subscribe: () => ipcRenderer.invoke('log:subscribe'),
   saveConfig: (c) => ipcRenderer.invoke('config:save', c),
   openSightings: () => ipcRenderer.invoke('sightings:open'),
+  openLongmove: () => ipcRenderer.invoke('longmove:open'),
   onLines: (fn) => ipcRenderer.on('log:lines', (_e, msg) => fn(msg)),
 });

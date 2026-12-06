@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>长途移动 · WOW-蜥蜴脑</title>
+<style>
+body{background:#14171c;color:#d8dde5;font:14px "Microsoft YaHei",sans-serif;margin:0;padding:16px 20px}
+h1{font-size:18px;margin:0 0 12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+input{flex:1 1 420px;background:#0f1115;color:#d8dde5;border:1px solid #3a4250;border-radius:4px;padding:6px 8px;font:inherit}
+button{background:#2b3240;color:#d8dde5;border:1px solid #3a4250;border-radius:4px;padding:6px 14px;font:inherit;cursor:pointer}
+button.go{background:#1f5133;border-color:#2e7a4c}
+button.stop{background:#5a2323;border-color:#8a3434}
+button:disabled{opacity:.45;cursor:default}
+.hint{color:#8a93a3;font-size:12px}
+.box{background:#1b1f26;border:1px solid #2a303b;border-radius:6px;padding:10px 12px;margin-bottom:10px}
+.phase{font-weight:bold}
+.moving{color:#7fd18b}.stopped{color:#e08a8a}.arrived{color:#8ab4f8}.idle{color:#a0a8b5}
+table{border-collapse:collapse;width:100%}
+td,th{border-bottom:1px solid #2a303b;padding:4px 6px;text-align:left;font-size:13px}
+tr.cur td{background:#23303d}
+.ev{font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;max-height:320px;overflow:auto}
+.warn{color:#e3c26b}
+.err{color:#e08a8a}
+</style>
+</head>
+<body>
+<h1>长途移动</h1>
+<div class="row">
+  <input id="to" placeholder="目的地：0:-3793,-782,9（地图:x,y,z，0 东部王国 / 1 卡利姆多） 或 node:Menethil（飞行点名字）">
+  <button id="plan">规划</button>
+  <button id="start" class="go">出发</button>
+  <button id="stop" class="stop">停止</button>
+</div>
+<div class="hint">从主力（一般是 Owentank）现在的位置出发。v1 只做步行和飞行；坐船、电梯、炉石会停下交回。打起来会自动暂停，打完休息后继续。</div>
+<div id="msg" class="box" hidden></div>
+<div class="box"><div id="state">读取中…</div></div>
+<div class="box"><table><thead><tr><th>#</th><th>方式</th><th>从</th><th>到</th><th>码</th><th>秒</th><th>验证</th></tr></thead><tbody id="segs"></tbody></table></div>
+<div class="box"><div class="ev" id="events"></div></div>
+<script src="page.js"></script>
+</body>
+</html>

@@ -930,6 +930,11 @@ $('#proc-toggle').onclick = toggleProcs;
 $('#proc-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleProcs(); } };
 window.guard.onProcChanged(() => refreshProcs());
 $('#btn-settings').onclick = () => $('#settings').classList.toggle('hidden');
+$('#btn-longmove').onclick = async () => {
+  say('打开长途移动…', true);
+  const r = window.guard.openLongmove ? await window.guard.openLongmove() : { ok: false, error: '这个窗口的程序太旧，重启控制台后才有' };
+  say(r && r.ok ? '' : (r && r.error) || '打不开长途移动', !!(r && r.ok));
+};
 $('#btn-sightings').onclick = async () => {
   const r = window.guard.openSightings ? await window.guard.openSightings() : { ok: false, error: '这个窗口的程序太旧，重启控制台后才有' };
   if (!r || !r.ok) say((r && r.error) || '打不开视野缓存', false);
