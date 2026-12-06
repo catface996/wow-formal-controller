@@ -2,7 +2,7 @@
 2026-12-04 from the old teamfight/lib/rogueguard.py and its shell watch/rogue_guard.py). One action a round.
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
-  [A] no position                                   -> nothing
+  (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat                                 -> nothing (v1: no follow, no back-off)
   [C] in combat
       C0 auto-attacking a sheep / gouged mob         -> stop_attack
@@ -465,7 +465,6 @@ def fight(c):
 TREE = Group(
     "Owenblade",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),

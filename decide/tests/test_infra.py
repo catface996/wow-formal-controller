@@ -143,7 +143,7 @@ class Stale(Base):
         info = self.info()
         info["source"]["ts"] = self.now[0] - 8.9   # the guard file is new, the reads behind it are not
         self.put(info)
-        self.assertIsNone(g.new_info())
+        self.assertIsNone(g.step(g.new_info()), "the gate's stale check: no decision")
         self.assertEqual(g.stats["stale"], 1)
 
     def test_fresh_round_acted_on(self):
@@ -156,11 +156,11 @@ class Stale(Base):
         info = self.info()
         info["source"]["ts"] = None
         self.put(info)
-        self.assertIsNone(g.new_info())
+        self.assertIsNone(g.step(g.new_info()))
         info = self.info()
         info["source"]["ts"] = self.now[0] + 5     # clock set back
         self.put(info)
-        self.assertIsNone(g.new_info())
+        self.assertIsNone(g.step(g.new_info()))
 
     def test_source_period_used(self):
         info = self.info()

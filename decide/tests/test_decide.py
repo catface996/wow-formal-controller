@@ -121,7 +121,8 @@ class GuardLoop(unittest.TestCase):
         g = self.guard()
         self.put(guard_info())
         self.now[0] = 1010.0
-        self.assertIsNone(g.new_info())          # older than 3 s: not acted on
+        self.assertIsNone(g.step(g.new_info()))  # older than 3 s: the gate skips it (decide/gate.py stale)
+        self.assertEqual(g.stats["stale"], 1)
         g2 = self.guard("Owenfrost")
         self.put(guard_info("Owenheal"), "Owenfrost")
         self.now[0] = 1000.5

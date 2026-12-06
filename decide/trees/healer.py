@@ -1,7 +1,7 @@
 """Owenheal (healer) decision tree: v2 of 决策树/Owenheal-治疗-决策树.md, part one. One action a round.
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
-  [A] no position                                  -> nothing
+  (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      else follow the main
   [C] in combat
@@ -718,7 +718,6 @@ def bar_s(c, e):
 TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False))),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main

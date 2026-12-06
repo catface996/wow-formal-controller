@@ -183,6 +183,10 @@ f = g({ exit: 'parent_gone', parent_pid: 4242 }, 'common', null);
 check('parent gone', f.key === 'error' && f.type === 'fail' && f.text.includes('4242'), f);
 f = g({ observe: 'dead' });
 check('observe dead', f.key === 'death', f);
+f = g({ observe: 'no_position' });
+check('gate: no position', f.key === null && f.text === '读不到自己的位置：只观察，不做任何动作', f);
+f = g({ observe: 'end', was: 'no_position', after_s: 2 });
+check('gate: position back', f.text === '又读到位置了，接着决策（记忆保留）', f);
 f = g({ started: true, self: 'Owenheal', server: 'wow_owenzc', execute: 'dry_run', spells: 31, parent_pid: 1,
   skills: { file: 'x', enabled: 12, not_learned: ['Scorch'], unconfigured: [], rank_missing: [] } });
 check('guard started', f.type === 'sys' && f.text.includes('演练模式') && f.text.includes('Scorch') && f.text.includes('31'), f);

@@ -2,7 +2,7 @@
 teamfight frost guard). One action a round.
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
-  [A] no position                                  -> nothing
+  (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat                                -> follow the main (within 5 yd)
   [C] in combat
       C0 casting (a cast bar is running)           -> nothing
@@ -791,7 +791,6 @@ def casts(rule, new_sheep=False):
 TREE = Group(
     "Owenfrost",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back
     S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main

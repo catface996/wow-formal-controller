@@ -2,8 +2,11 @@
 that character's decision tree once and carries out the ONE action chosen (execute.py: the guard process itself
 calls the game, user 2026-12-04). The decision and its result go to data/decisions/<member>.json.
 
-Guard-wide rule (user 2026-12-03): a character that is not alive (dead, ghost) or not readable only watches: its
-tree is not run, nothing is sent to the game, and the decision is no action, by "observe". What the tree remembers:
+Every round first goes through the no-action gate (decide/gate.py, user 2026-12-06: one chain of responsibility,
+judged first, the first case that holds ends the judging): stale data, an old script running, dead / ghost,
+unreadable, flying, aboard a transport, no position. A stop means: the tree is not run, nothing is sent to the game,
+and the decision is no action, by "observe" (a stale round is skipped without a record). Guard-wide rule (user
+2026-12-03): a character that is not alive or not readable only watches. What the tree remembers:
   - dead / ghost: forgotten at once (timers, follow, its marks are withdrawn): after a death the tree starts fresh;
   - unreadable (one failed look, loading): kept, marks are not rewritten (they expire by themselves). Only when it
     stays unreadable for UNREADABLE_FORGET_S (6 s) is it forgotten like a death (infra review item 2, trees review
@@ -34,6 +37,7 @@ from pathlib import Path
 from collector import snapshot
 from collector.runner import ParentWatch, others_running, stopping, utc, where
 from common.runner import guard_file
+from . import gate
 from . import marks as marks_mod
 from . import settings
 from . import skills as skills_mod
@@ -45,19 +49,12 @@ LOGS = snapshot.ROOT / "logs"
 SCHEMA = 1
 CHECK_S = 0.02     # how often the guard file is checked for a new round (a stat call)
 SUMMARY_S = 60.0
-UNREADABLE_FORGET_S = 6.0      # unreadable this long without a break: forgotten as after a death
+UNREADABLE_FORGET_S = gate.UNREADABLE_FORGET_S   # unreadable this long without a break: forgotten as after a death
 LEGACY_CHECK_S = 3.0           # how often the old teamfight pid / lock files are looked at
-FORGET_AT_ONCE = ("dead", "ghost")
 PAUSED_LEGACY = "paused_legacy"
-# on a flight path (status.flying, user 2026-12-04 "在飞行模式，就不要做决策了"): the server refuses every move,
-# follow and cast ("you're on a flight path"), so the guard only watches until it lands; memory kept. A refusal that
-# names the flight path counts as flying for FLYING_PROBE_S too (the status flag can be a round late).
-FLYING = "flying"
-FLYING_PROBE_S = 5.0
-# aboard a ship, zeppelin, tram or elevator (status.transport.on, user 2026-12-04 "坐船，坐电梯等都不需要决策"; the
-# server: "Do not move_to while aboard"): only watch until it gets off; memory kept.
-TRANSPORT = "transport"
-KEEP_MEMORY = (PAUSED_LEGACY, FLYING, TRANSPORT)   # watch states that never forget the tree's memory
+# on a flight path / aboard a transport: the server refuses every move, follow and cast; the gate (decide/gate.py)
+# stops those rounds and the memory is kept
+FLYING_PROBE_S = gate.FLYING_PROBE_S
 
 
 def decision_file(name, out_dir=DECISIONS_DIR):
@@ -118,8 +115,8 @@ class Guard:
                 "latency": [], "exec_ms": []}
 
     def new_info(self):
-        """Module 2's file for this character when a new, fresh round is there, else None. Fresh: the file itself
-        and the collector round it was made from (source.ts) are both within snapshot.is_stale."""
+        """Module 2's file for this character when a new round is there, else None. Whether it is fresh enough to
+        act on is the gate's first check (decide/gate.py stale)."""
         try:
             st = self.in_path.stat()
         except OSError:
@@ -133,10 +130,6 @@ class Guard:
         self._key = key
         src = (info.get("pid"), info.get("seq"))
         if src == self.last_src:
-            return None
-        now = self.clock()
-        if snapshot.is_stale(info, now) or source_stale(info, now):
-            self.stats["stale"] += 1
             return None
         self.last_src = src
         return info
@@ -153,31 +146,21 @@ class Guard:
             self._legacy = [{"file": p, "pid": pid} for p, pid in found] or None
         return self._legacy
 
-    def observe(self, watch, now, legacy=None):
-        """A pass that only watches: log a new watch state once; forget the tree's memory at once for dead / ghost,
-        after UNREADABLE_FORGET_S for unreadable, never for paused_legacy, flying or transport."""
-        if watch != self.observing:
-            rec = {"observe": watch}
-            if legacy:
-                rec.update(why="旧 teamfight 脚本在运行：只观察，不发任何动作", legacy=legacy)
-            self.log(rec)
-            self.observing, self.observe_since, self.forgot = watch, now, False
-        if self.forgot or watch in KEEP_MEMORY:
+    def observe(self, stop, now):
+        """A pass the gate stopped: log a new stop once; the tree's memory as the stop says (decide/gate.py): "now"
+        forgotten at once (dead / ghost), "after" once the stop lasted UNREADABLE_FORGET_S (unreadable), "keep"
+        never (an old script, flying, aboard, no position)."""
+        if stop.why != self.observing:
+            self.log({"observe": stop.why, **stop.extra})
+            self.observing, self.observe_since, self.forgot = stop.why, now, False
+        if self.forgot or stop.memory == "keep":
             return
-        if watch in FORGET_AT_ONCE or now - self.observe_since >= UNREADABLE_FORGET_S:
+        if stop.memory == "now" or now - self.observe_since >= UNREADABLE_FORGET_S:
             had = self.forget(now)
             self.forgot = True
-            if watch not in FORGET_AT_ONCE and had:
-                self.log({"observe": watch, "forgot": True, "after_s": round(now - self.observe_since, 1),
+            if stop.memory != "now" and had:
+                self.log({"observe": stop.why, "forgot": True, "after_s": round(now - self.observe_since, 1),
                           "text": f"连续 {round(now - self.observe_since)} 秒读不到，清空决策树记忆和标记"})
-
-    def flying(self, info, now):
-        """On a flight path: the collector's status flag, or the server refused the last action for it lately."""
-        if (info["indicators"]["members"].get(self.name) or {}).get("flying"):
-            return True
-        last = self.last or {}
-        err = str(((last.get("result") or {}).get("error")) or "")
-        return "flight path" in err and now - (last.get("t") or 0.0) < FLYING_PROBE_S
 
     def forget(self, now):
         """The tree starts fresh: memory, the last action and this guard's marks. -> True when there was anything."""
@@ -216,19 +199,19 @@ class Guard:
 
     # ---- one pass ----------------------------------------------------------------------------------------------
     def step(self, info):
-        """One decision pass -> the decision record (also written to the decision file)."""
-        state = (info["indicators"]["members"].get(self.name) or {}).get("state", "unreadable")
+        """One decision pass -> the decision record (also written to the decision file); None for a stale round."""
         now0 = self.clock()
-        legacy = self.legacy_running(now0)
-        watch = PAUSED_LEGACY if legacy else (None if state == "alive" else state)
-        if watch is None and self.flying(info, now0):
-            watch = FLYING
-        if watch is None and (info["indicators"]["members"].get(self.name) or {}).get("transport"):
-            watch = TRANSPORT
+        # the no-action gate first (decide/gate.py): the first case that holds ends the judging and the round
+        stop = gate.first_stop(self, info, now0)
+        if stop is not None and stop.why == "stale":
+            self.stats["stale"] += 1
+            return None
+        state = (info["indicators"]["members"].get(self.name) or {}).get("state", "unreadable")
+        watch = stop.why if stop is not None else None
         spot_lines = []
-        if watch:
+        if stop is not None:
             res = {"action": None, "by": "observe", "errors": [], "ms": 0.0}
-            self.observe(watch, now0, legacy)
+            self.observe(stop, now0)
         else:
             if self.observing is not None:
                 self.log({"observe": "end", "was": self.observing, "after_s": round(now0 - self.observe_since, 1)})
@@ -356,6 +339,9 @@ class Guard:
                     continue
                 try:
                     rec = self.step(info)
+                    if rec is None:      # a stale round: the gate skipped it
+                        self.summary()
+                        continue
                     if not quiet:
                         self._print(line(rec))
                 except Exception as e:  # noqa: BLE001  a bad round must not stop the guard
@@ -384,11 +370,7 @@ class Guard:
             pass
 
 
-def source_stale(info, now):
-    """True when the collector round a guard file was made from is too old (or has no time): its source.ts is when
-    the collector sent that round's reads."""
-    src = info.get("source") or {}
-    return snapshot.is_stale({"ts": src.get("ts"), "poll_s": src.get("poll_s") or info.get("poll_s")}, now)
+source_stale = gate.source_stale   # the collector round behind a guard file is too old (decide/gate.py)
 
 
 def line(rec):

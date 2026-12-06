@@ -160,7 +160,7 @@ def surface(c, ep, pos, r):
     judged over a window: from up["since"] (where it was then: up["from"]) to now, once a status read at least
     RESEND_S after the window began says the bar still drains."""
     if _z(pos) is None:
-        return None   # where it is is not known: A_no_pos holds
+        return None   # where it is is not known (the gate stops such a round before the tree: decide/gate.py)
     up = ep.get("up")
     if up is None:
         return _send(c, ep, pos, r, "up", "first")

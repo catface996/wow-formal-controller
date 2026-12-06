@@ -3,7 +3,7 @@ watch/tank_guard.py, described in 决策树/Owentank-坦克-决策树.md part tw
 is a draft with open questions: not implemented. One action a round.
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
-  [A] no position                                    -> nothing
+  (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat                                  -> nothing (the tank never follows and never pulls)
   [C] in combat, on ONE locked mob (prepare: lock_step)
       drop_sheep        the mob it auto-attacks is a sheep / gouged with > SHEEP_REENGAGE_S left -> stop_attack
@@ -563,7 +563,6 @@ def step_out(c):
 TREE = Group(
     "Owentank",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
     S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no lock, taunt or attack
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),

@@ -44,7 +44,8 @@ class Guard(unittest.TestCase):
 
     def step(self, **over):
         info = guard_info(**over)
-        info["ts"] = info.get("ts") or self.now[0]
+        info["ts"] = self.now[0]                             # fresh: the gate's first check skips stale rounds
+        info.setdefault("source", {})["ts"] = self.now[0]
         return self.g.step(info)
 
     def test_flying_only_watches_and_keeps_memory(self):

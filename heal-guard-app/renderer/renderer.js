@@ -413,13 +413,13 @@ function formatGuard(r, t, member) {
   }
   if (r.hold) return { t, type: 'hold', cls: 'c-tick', label: '等待', text: `${nodePath(r.hold)}：本轮不动作`, tick: true, who: member, by: String(r.hold), sig: `hold|${r.hold}` };
   if (r.observe) {
-    const ST = { dead: '死亡', ghost: '灵魂状态', unreadable: '读不到状态', unknown: '状态未知', paused_legacy: '旧版 teamfight 脚本在运行', flying: '飞行中（坐飞行点）', transport: '在船、飞艇、电车或电梯上' };
+    const ST = { dead: '死亡', ghost: '灵魂状态', unreadable: '读不到状态', unknown: '状态未知', paused_legacy: '旧版 teamfight 脚本在运行', flying: '飞行中（坐飞行点）', transport: '在船、飞艇、电车或电梯上', no_position: '读不到自己的位置' };
     const end = r.observe === 'end';
     if (r.forgot) return { t, type: 'event', cls: 'c-error', label: '观察', text: r.text || `${ST[r.observe] || r.observe} ${r.after_s ?? '?'} 秒：清空决策树记忆和标记`, key: null, who: member };
     const old = (r.legacy || []).map((x) => `${String(x.file || '').split(/[\\/]/).pop()} PID ${x.pid}`).join('、');
-    const endText = r.was === 'flying' ? '落地了，重新开始决策（记忆保留）' : r.was === 'transport' ? '下了交通工具，重新开始决策（记忆保留）' : r.was === 'paused_legacy' ? '旧版脚本已不在，重新开始决策' : r.was === 'unreadable' ? '又读到了，接着决策（记忆保留）' : '恢复存活，重新开始决策';
+    const endText = r.was === 'no_position' ? '又读到位置了，接着决策（记忆保留）' : r.was === 'flying' ? '落地了，重新开始决策（记忆保留）' : r.was === 'transport' ? '下了交通工具，重新开始决策（记忆保留）' : r.was === 'paused_legacy' ? '旧版脚本已不在，重新开始决策' : r.was === 'unreadable' ? '又读到了，接着决策（记忆保留）' : '恢复存活，重新开始决策';
     return { t, type: 'event', cls: end ? 'c-event' : 'c-error', label: '观察', text: end ? endText : `${ST[r.observe] || r.observe}：只观察，不做任何动作${old ? '（' + old + '）' : ''}`,
-      key: end || r.observe === 'unreadable' || r.observe === 'flying' || r.observe === 'transport' ? null : r.observe === 'paused_legacy' ? 'error' : 'death', who: member };
+      key: end || r.observe === 'unreadable' || r.observe === 'flying' || r.observe === 'transport' || r.observe === 'no_position' ? null : r.observe === 'paused_legacy' ? 'error' : 'death', who: member };
   }
   if (r.follow) {
     const res = r.result;
