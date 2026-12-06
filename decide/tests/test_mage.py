@@ -438,6 +438,22 @@ class Survive(unittest.TestCase):
         s.set("Owenfrost", hp=40)
         self.assertNotEqual(s.round()["by"], "Owenfrost/C_fight/C2_survive")
 
+    def test_the_mob_on_it_is_hit_while_the_tank_has_no_target(self):
+        """Live 2026-12-06 15:33:14-32 (Blackfathom Deeps): the tank's lock had died and it waited for the next mob
+        to come (dungeon rule); a Fallenroot Shadowstalker beat Owenfrost from 28 % to dead while the mage held
+        C6_nothing (tank_target_not_fighting) for 18 s. The mob on the mage itself is hit; a mob on someone else
+        still waits for the tank's pick."""
+        s = Sim()
+        s.set("Owenheal", pos=(-20, 15, 0), seen_by=["Owenfrost"])   # in reach and sight: no survive walk
+        s.fight([mob("X", (1, 15, 0), "Owenfrost")], me=(0, 15, 0), tank_target=None)
+        s.set("Owenfrost", hp=28, combat=True, attackers=["X"])
+        d = s.round()
+        self.assertEqual((act(d).get("do"), act(d).get("target"), d["by"]), ("cast", "X", "Owenfrost/C_fight/C4_nuke"))
+        s2 = Sim()
+        s2.set("Owenheal", pos=(-20, 15, 0), seen_by=["Owenfrost"])
+        s2.fight([mob("Y", (12, 15, 0), "Owenlight")], me=(0, 15, 0), tank_target=None)
+        self.assertEqual(s2.round()["by"], "Owenfrost/C_fight/C6_nothing", "not on the mage: the tank picks first")
+
 
 class RealPointsNotInMelee(unittest.TestCase):
     """review-real-points item 3: the tank's spot is a real point that sees the mob, but it is in its melee."""

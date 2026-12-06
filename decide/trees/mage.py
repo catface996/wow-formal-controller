@@ -194,9 +194,23 @@ def bar_blocked(c, cs):
                           for k, until in held_sheep(c).items())
 
 
+def on_me(c):
+    """A mob fighting the party that hits the mage itself (a sheep / gouged one left out): the lowest hp, then the
+    nearest. pick_target takes it while the tank has no target that fights the party. Live 2026-12-06 15:33:14-32
+    (Blackfathom Deeps): the tank's lock had died and it waited for the next one to come (dungeon rule), a Fallenroot
+    Shadowstalker beat Owenfrost from 28 % to dead and the mage held C6_nothing (tank_target_not_fighting) for 18 s.
+    It is on the mage already: hitting it takes no threat away from the tank."""
+    me_id, sleep = c.my["id"], asleep(c)
+    on = [x for x in c.mobs if (x.get("target") or {}).get("id") == me_id and x.get("attacking")
+          and x["id"] not in sleep and x.get("pos")]
+    return min(on, key=lambda x: (x.get("hp_pct") if x.get("hp_pct") is not None else 100,
+                                  dist(x["pos"], c.my["pos"]), x["id"])) if on else None
+
+
 def pick_target(c):
-    """[C4] whom to hit: the main's target while it fights the party; the main is not the tank and that target is no
-    good: its own pick (its last one while it fights, else the mob on Owenheal, else the nearest fighting).
+    """[C4] whom to hit: the main's target while it fights the party; the main is the tank and that target is no good:
+    the mob on the mage itself (on_me), else nothing; the main is not the tank and that target is no good: its own
+    pick (its last one while it fights, else the mob on Owenheal, else the nearest fighting).
     -> (mob or None, why it cannot be hit now or None)."""
     main = c.main
     if not main:
@@ -205,7 +219,9 @@ def pick_target(c):
     if mt and mt.get("attacking"):
         tgt = mt
     elif main["name"] == TANK:
-        return None, "tank_target_not_fighting"
+        tgt = on_me(c)   # the tank has nothing fighting the party: only the mob on the mage itself
+        if not tgt:
+            return None, "tank_target_not_fighting"
     else:
         fight = [x for x in c.mobs if x.get("attacking") and x["id"] not in asleep(c) and x.get("pos")]
         cur = next((x for x in fight if x["id"] == c.memory.get("own_target")), None)
