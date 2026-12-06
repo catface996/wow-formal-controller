@@ -5,10 +5,11 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
+  travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
@@ -24,7 +25,7 @@ const NODE = {
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
-  interrupt: '打断',
+  interrupt: '打断', T_travel: '赶路不还手', stop_attack: '停止攻击', instant_heal: '瞬发治疗',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
@@ -144,7 +145,27 @@ function formatCommon(r, t) {
   if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
+}
+
+// travelling, hold fire (common/travel.py): hold / release / end lines in common.jsonl
+function travelWhy(w) {
+  const s = String(w || '');
+  let m;
+  if ((m = s.match(/^(.+) below ([\d.]+) %$/))) return `被打的 ${m[1]} 血量低于 ${m[2]}%`;
+  if ((m = s.match(/^(\d+) mobs on the party \(fight at (\d+)\)$/))) return `${m[1]} 只怪在打队伍（${m[2]} 只就开打）`;
+  if ((m = s.match(/^elite: (.+)$/))) return `有精英：${m[1]}`;
+  if ((m = s.match(/^(\S+) stopped \((\d+) s without walking\)$/))) return `主力 ${m[1]} 停下了（${m[2]} 秒没走）`;
+  if (s === 'no main') return '没有主力';
+  return s || '?';
+}
+function travelText(r) {
+  const mobs = (r.mobs || []).join('、');
+  if (r.travel === 'hold') return `赶路中被怪打，全队不还手：主力 ${r.main || '?'} 每秒 ${r.speed_yd_s ?? '?'} 码，${r.attackers ?? 0} 只怪${mobs ? '（' + mobs + '）' : ''}`;
+  if (r.travel === 'release') return `恢复开打：${travelWhy(r.why)}（不还手了 ${r.held_s ?? 0} 秒）`;
+  if (r.travel === 'end') return r.how === 'outran' ? `这场战斗结束：甩掉了（不还手 ${r.held_s ?? 0} 秒）` : `这场战斗结束：打完了（先不还手 ${r.held_s ?? 0} 秒，战斗 ${r.fight_s ?? 0} 秒）`;
+  return `赶路：${r.travel}`;
 }
 
 // ---------------------------------------------------------------- safe-spot lines (decide/trees/spotlog.py)
@@ -341,7 +362,7 @@ function formatGuard(r, t, member) {
     const failed = res && res.ok === false;
     const spell = String(r.action.spell || '');
     const key = failed ? 'failed' : DANGER_NODES.some((n) => String(r.by).includes(n)) ? 'danger' : /polymorph/i.test(spell) ? 'polymorph'
-      : /\/(C0_)?stop_chase$|\/C4_flee$/.test(String(r.by)) ? 'flee' : null;
+      : /\/(C0_)?stop_chase$|\/C4_flee$/.test(String(r.by)) ? 'flee' : /\/T_travel\//.test(String(r.by)) ? 'travel' : null;
     const path = nodePath(r.by);
     const why = r.action.why != null ? String(r.action.why) : '';
     const act = actText(r.action);

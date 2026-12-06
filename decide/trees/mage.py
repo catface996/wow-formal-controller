@@ -779,6 +779,9 @@ TREE = Group(
     "Owenfrost",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
+    S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+                   Rule("follow_main", lambda c: True, S.b_follow)),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("follow_main", lambda c: True, S.b_follow),

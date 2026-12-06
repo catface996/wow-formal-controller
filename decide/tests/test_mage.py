@@ -361,6 +361,8 @@ class Survive(unittest.TestCase):
             for n in s.party:
                 s.set(n, pos=(-35 + 5 * i, 0, 0))
             s.round()
+        for _ in range(4):                                # arrived: no travel hold (common/travel.py)
+            s.round()
         s.set("Owenheal", pos=(-40, 0, 0))
         s.fight([mob("A", (1, 0, 0), "Owentank")], me=(0, 0, 0))
         s.set("Owenfrost", hp=40)

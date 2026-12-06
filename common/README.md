@@ -3,8 +3,8 @@
 模块 1 每写出一条新记录（`data/snapshot.json`），本模块就按下面的流程跑一遍，然后给 5 个角色的守护进程各写一个文件 `data/guards/<角色名>.json`：
 
 ```
-采集数据 ─→ ① 基础指标 ─→ ② 主力 ─→ ③ 位置队列记录轨迹 ─→ ④ 加工后的数据，分别写给 5 个守护进程
-(模块 1)    indicators.py   lead.py    trail.py                pipeline.for_guard
+采集数据 ─→ ① 基础指标 ─→ ② 主力 ─→ ③ 位置队列记录轨迹 ─→ ④ 赶路不还手 ─→ ⑤ 加工后的数据，分别写给 5 个守护进程
+(模块 1)    indicators.py   lead.py    trail.py                travel.py       pipeline.for_guard
 ```
 
 本模块不调用游戏，也不使用采集周期，采集周期只归模块 1 管。采集停了（记录过期）时，本模块就等着，不写新数据。
@@ -65,7 +65,22 @@
 - 往回找时，遇到路径断开就停：相邻两点相距超过 `jump_yd`（默认 60 码，比如传送、炉石），或者相邻两点不在同一张地图。
 - 以下情况返回 `None`：当前坐标离最近一个点超过 `jump_yd`；当前坐标与最近一个点不在同一张地图；码数小于等于 0；队列为空。
 
-## ④ 给 5 个守护进程的数据 `data/guards/<角色名>.json`
+## ④ 赶路不还手（`travel.py`）
+
+用户 2026-12-06：“如果是在做任务，需要跑到目的地，但是经常会被怪物打断，是否可以设置受到攻击的血量上限的检查，比如50%，只要没有低于50%且在运动中，就不发起攻击，这个是可以做统一判断的”，并同意了下面的细化（“可以，按照这个来优化”）。本模块统一判断一次，5 个守护照着做（各自决策树里的 `T_travel` 一组，见 decide/README.md）。
+
+- **算赶路**：脱战时主力已经在持续移动（2 秒内直线速度至少 3 码/秒，跑步约 7 码/秒）。脱战时坦克、骑士、盗贼的守护不会移动，治疗和法师只跟随主力，所以这时主力在走只能是外面（子 agent 的 `move_to`）让它走的；守护自己上前接怪不算。
+- **不还手**：赶路中开始的战斗，只要下面几条都满足，`hold` 为 true，全队不还手：
+  - 每个**被打的**队员血量都不低于 `travel_hold_hp_pct`（默认 50%）；没被打的人血量低不算；
+  - 打队伍的怪少于 `travel_max_attackers` 只（默认 3）；
+  - 其中没有精英、稀有精英、首领；
+  - 主力还在走（2 秒内速度至少 1.5 码/秒，被“眩晕”减速到一半也算在走）；停下超过 3 秒算到了（两次 `move_to` 之间的短暂停顿不算）；
+  - 不在副本里（`travel_hold_in_instances` 默认 0）：cmangos 在副本里关掉了脱战判断（`CombatManager::Update` 里写着 disabled in instances），跑多远怪都会一直追，不还手只会把怪带进下一群。地图 0、1（东部王国、卡利姆多）以外都算副本。
+- **恢复开打**：任一条不满足就恢复正常战斗，这场战斗打完之前不再回到不还手，免得来回切换。战斗结束 = 3 秒内没人在战斗中、没人被打。
+- **状态** `state`：`idle`（没打、主力没走）/ `travelling`（没打、主力在走）/ `hold`（不还手）/ `released`（这场恢复开打）/ `fight`（站着时开始的战斗，照常打）。
+- **日志**（`logs/common.jsonl`，控制台关键事件「赶路不还手」）：`{"travel": "hold", "why", "main", "speed_yd_s", "attackers", "mobs"}` 开始不还手；`{"travel": "release", "why", "held_s", "attackers", "mobs", "low"}` 恢复开打和原因；`{"travel": "end", "how": "outran" | "fought", "fight_s", "held_s"}` 这场战斗结束：甩掉了 / 打完了。
+- 野外怪什么时候放弃（上游 cmangos-classic 的默认值，这台服务器是它的分支，没有实测）：怪追击计时默认 15 秒，任一方的直接伤害都会重新计时；计时到了、而它的目标离它最后一次重新计时的位置超过 `LeashRadius`（默认 30 码），它就脱战回去。所以一直追得上、打得到人的怪不会放弃。
+## ⑤ 给 5 个守护进程的数据 `data/guards/<角色名>.json`
 
 每个守护进程只读自己的那个文件。文件里包含这一轮的全部数据，守护进程不需要再去读模块 1 的文件，所以不会出现两个文件分别来自不同轮次的情况。五个文件内容相同，只有 `self`、`trail`（自己的轨迹）和 `party_trails`（另外四个人的轨迹，守护选走位点用的真实点位，`decide/trees/realspots.py`）各不相同。
 
@@ -75,6 +90,7 @@
   "source": {"seq": 4, "ts": 1796372928.53, "time": "2026-12-04T08:28:48.53Z", "pid": 47040, "poll_s": 1, "failed": []},
   "main": {"name": "Owentank", "id": "2136", "pos": [-9435.0, -2236.0, 69.11], "since": 1796372928.71},
   "lead": [{"name": "Owentank", "state": "alive", "eligible": true}, "..."],
+  "travel": {"hold": false, "state": "travelling", "since": 1796372920.5, "why": null, "main": "Owentank", "main_speed_yd_s": 6.9, "attackers": 0, "hp_pct": 50, "max_attackers": 3},
   "indicators": {"members": {"Owenheal": {"state": "alive", "hp_pct": 100, "...": "..."}}, "party": {"combat": false, "...": "..."}},
   "trail_settings": {"same_yd": 2.0, "max_points": 100, "jump_yd": 60.0},
   "collected": {"members": {"...": "模块 1 的原始数据"}, "mobs": ["..."]},
@@ -112,6 +128,9 @@ if info and not snapshot.is_stale(info) and not snapshot.is_stale(info["source"]
 | `trail_same_yd` | 2 | 0–50 码 |
 | `trail_max_points` | 100 | 2–10000 个 |
 | `trail_jump_yd` | 60 | 5–5000 码 |
+| `travel_hold_hp_pct` | 50 | 0–100%：被打的人低于它就开打 |
+| `travel_max_attackers` | 3 | 1–40 只：打队伍的怪到这么多就开打；1 = 有怪就打，等于关掉不还手 |
+| `travel_hold_in_instances` | 0 | 0 / 1：1 = 副本里也不还手 |
 
 每条记录处理前都会检查配置文件，改动立即生效。写错的值会被忽略，沿用当前值。
 
@@ -120,7 +139,8 @@ if info and not snapshot.is_stale(info) and not snapshot.is_stale(info["source"]
 - `indicators.py`：① 基础指标，纯函数。
 - `lead.py`：② 主力，纯函数。
 - `trail.py`：③ 位置队列，不依赖其他任何模块。
-- `pipeline.py`：把 ①–④ 按顺序串起来，保存跨轮次的状态（最后一次活着的时间、当前主力、5 个队列）。
+- `travel.py`：④ 赶路不还手，自己记主力最近几秒的位置和状态。
+- `pipeline.py`：把 ①–⑤ 按顺序串起来，保存跨轮次的状态（最后一次活着的时间、当前主力、5 个队列、赶路状态）。
 - `runner.py`：主循环，等新记录、跑流程、写 5 个文件、记日志（一条记录出错时记出错位置，即 traceback 最后三帧，第 1、10 次和之后每 60 次记一条）。过期的采集记录（按采集的 `ts`，也包括比现在晚 1 秒以上的）不处理。
 - `config.py` / `config.json`：配置。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s common/tests -t .`

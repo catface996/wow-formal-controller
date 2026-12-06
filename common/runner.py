@@ -100,6 +100,8 @@ class Common:
         res = self.pipe.process(rec, self.clock())
         if res["main_change"]:
             self.log(res["main_change"])
+        for line in res.get("travel_changes") or []:
+            self.log(line)
         for name, data in res["outputs"].items():
             if not snapshot.write(data, guard_file(name, self.out_dir)):
                 self.write_failed += 1

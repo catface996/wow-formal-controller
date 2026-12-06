@@ -7,6 +7,8 @@
   moving         go: a move, re-sent only every MOVE_RESEND_S while walking to about the same place;
                  walk_state (walking, judged by position too), stop_here, spot_ok / clear_spot (where it may walk)
   fight clock    fight_clock: in a fight while anyone near fights; over after FIGHT_CALM_S of calm
+  travelling     travel / travel_hold / t_stop_attack / travel_group: module 2's "hold fire while travelling"
+                 (common/travel.py, user 2026-12-06), one T_travel group per tree
   bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
                  failures, mobs the server called dead)
   rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
@@ -29,7 +31,7 @@ Fixes of 2026-12-04 (reviews/review-trees-20261204.md):
 import math
 
 from decide import skills as skills_mod
-from decide.tree import HOLD
+from decide.tree import HOLD, Group, Rule
 
 MOVE_RESEND_S = 3.0
 MOVE_SAME_YD = 4.0           # a new destination this close to the last one is the same walk (no re-send before 3 s)
@@ -397,6 +399,46 @@ def b_stop_chase(c):
     n, _i, yd = f["danger"][0]
     return {"do": "stop_attack", "why": f"{x.get('name')} flees ({x.get('hp_pct')} %, {d:.0f} yd): {n} {yd:.0f} yd "
                                         f"from its path ahead, no chase (ranged only)"}
+
+
+# ---------- travelling, hold fire (user 2026-12-06) ----------
+# User: "如果是在做任务，需要跑到目的地，但是经常会被怪物打断 ... 只要没有低于50%且在运动中，就不发起攻击，这个是可以做统一
+# 判断的". Module 2 judges it once for all five (common/travel.py: the main was walking before the fight, every attacked
+# member at 50 % or more, fewer than 3 mobs on the party, no elite, the main still walking); every tree's T_travel group
+# then keeps its guard out of the fight: no attack, taunt, damage, sheep or walk. The healer and the mage keep following
+# the main, the healer casts instants only (Renew, Power Word: Shield: a cast bar would stop it), the paladin keeps its
+# buffs up (instants). Once module 2 releases it, the fight is fought as before.
+def travel(c):
+    """Module 2's travel judgement (data/guards/<member>.json "travel"): {"hold", "state", "since", "why", ...}, or {}."""
+    t = c.info.get("travel")
+    return t if isinstance(t, dict) else {}
+
+
+def travel_hold(c):
+    return bool(travel(c).get("hold"))
+
+
+def travel_why(c):
+    w = travel(c).get("why")
+    return f"travelling, hold fire ({w})" if w else "travelling, hold fire"
+
+
+def t_stop_attack(c):
+    """An attack order is on (the server walks a melee after its target, off the way): stop it, once a hold."""
+    since = travel(c).get("since")
+    if not c.memory.get("attacking") or c.memory.get("travel_stopped") == since:
+        return None
+    c.memory["travel_stopped"] = since
+    return {"do": "stop_attack", "why": travel_why(c)}
+
+
+def travel_group(*middle):
+    """Every tree's T_travel group: stop an attack order, then the tree's own allowed rules, else HOLD."""
+    return Group("T_travel",
+                 Rule("stop_attack", lambda c: True, t_stop_attack),
+                 *middle,
+                 Rule("hold", lambda c: True, lambda c: HOLD),
+                 when=travel_hold)
 
 
 # ---------- moving ----------

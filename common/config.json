@@ -4,5 +4,8 @@
   "hp_rate_window_s": 4,
   "trail_same_yd": 2,
   "trail_max_points": 100,
-  "trail_jump_yd": 60
+  "trail_jump_yd": 60,
+  "travel_hold_hp_pct": 50,
+  "travel_max_attackers": 3,
+  "travel_hold_in_instances": 0
 }

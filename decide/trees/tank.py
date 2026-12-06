@@ -564,6 +564,7 @@ TREE = Group(
     "Owentank",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no lock, taunt or attack
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",
           Rule("drop_sheep", lambda c: True, drop_sheep),

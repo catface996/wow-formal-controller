@@ -290,6 +290,25 @@ check('sight follow node translated', f.text.includes('跟过去看到人'), f);
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });
 check('mana potion: item and fallback, tried items', f.text.includes('使用 Mana Potion（备选 Lesser Mana Potion）') && f.text.includes('Lesser Mana Potion✓') && f.text.includes('法力药水') && !/undefined/.test(f.text), f);
+// travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
+f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);
+check('travel hold', f.key === 'travel' && f.label === '赶路' && f.type === 'event' && f.text === '赶路中被怪打，全队不还手：主力 Owentank 每秒 6.8 码，1 只怪（Young Wetlands Crocolisk）' && f.who === 'Owentank', f);
+for (const [why, want] of [['Owenheal below 50 %', '被打的 Owenheal 血量低于 50%'], ['3 mobs on the party (fight at 3)', '3 只怪在打队伍（3 只就开打）'],
+  ['elite: Mosshide Brute (elite)', '有精英：Mosshide Brute (elite)'], ['Owentank stopped (4 s without walking)', '主力 Owentank 停下了（4 秒没走）'], ['no main', '没有主力']]) {
+  f = g({ travel: 'release', why, held_s: 6, attackers: 2, mobs: ['A', 'B'], low: {} }, 'common', null);
+  check(`travel release: ${why}`, f.key === 'travel' && f.cls === 'c-incident' && f.text === `恢复开打：${want}（不还手了 6 秒）`, f);
+}
+f = g({ travel: 'end', how: 'outran', fight_s: 9, held_s: 9 }, 'common', null);
+check('travel end, outran', f.text === '这场战斗结束：甩掉了（不还手 9 秒）', f);
+f = g({ travel: 'end', how: 'fought', fight_s: 20, held_s: 3 }, 'common', null);
+check('travel end, fought', f.text === '这场战斗结束：打完了（先不还手 3 秒，战斗 20 秒）', f);
+f = g({ hold: 'Owentank/T_travel/hold' }, 'tank', 'Owentank');
+check('travel hold node', f.text.includes('赶路不还手 › 保持'), f);
+f = g({ action: { do: 'stop_attack', why: 'travelling, hold fire (Owentank attacked while travelling (6.8 yd/s))' }, by: 'Owenblade/T_travel/stop_attack', result: { ok: true } }, 'rogue', 'Owenblade');
+check('travel stop_attack is a travel key event', f.key === 'travel' && f.text.includes('赶路不还手 › 停止攻击'), f);
+f = g({ action: { do: 'cast', spell: 'Renew', target: '2136', why: 'travelling, hold fire: Owentank 60%' }, by: 'Owenheal/T_travel/instant_heal', result: { ok: true, tried: [{ spell: 'Renew', ok: true }] } });
+check('travel instant heal', f.key === 'travel' && f.label === '瞬发治疗', f);
+
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');
 check('flee start, a mob ahead', f.key === 'flee' && f.label === '逃跑' && f.cls === 'c-incident' && f.text.includes('Defias Miner（12%）逃跑') && f.text.includes('Defias Overseer（离它的去路 12 码）') && f.text.includes('近战不追'), f);

@@ -594,6 +594,25 @@ def c4_heal(c):
     return None
 
 
+def t_heal(c):
+    """Travelling, hold fire (module 2, user 2026-12-06: "治疗只用瞬发"): instants only, a cast bar would stop the walk.
+    In c4_order (below the Heal line first; main -> self -> others), in cast range and in sight: Power Word: Shield on
+    an attacked one below his Heal line (no Weakened Soul), else Renew when his has run out."""
+    pct, _cur = mana(c)
+    if pct is not None and pct < OOM:
+        return None
+    for p in c4_order(c):
+        if p["dist"] > CAST_RANGE_YD or (p["role"] != "self" and los_fails(c, p["id"]) >= LOS_FAILS):
+            continue
+        hit = bool((c.members.get(p["name"]) or {}).get("attacked"))
+        shield = top(c, PWS) if hit and p["hp"] < HEAL_LINE[p["role"]] and not weakened(c, p["id"]) else None
+        renew = top(c, RENEW) if not renewed(c, p["id"]) else None
+        spells = [s for s in (shield, renew) if s]
+        if spells:
+            return cast(spells[0], target_of(c, p), spells[1:], why=f"{S.travel_why(c)}: {p['name']} {p['hp']}%")
+    return None
+
+
 def potion_order(c, missing):
     """The mana potions to try, in order: the level allows them; the biggest whose least mana fits in what is missing
     first (none wasted), then the smaller ones, then the bigger ones (some wasted, better than none)."""
@@ -695,6 +714,10 @@ TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
+    S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+                   Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal)),
+                   Rule("follow_main", lambda c: True, b_follow)),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("heal_below_70", lambda c: True, S.no_cast_in_gcd(b_heal)),

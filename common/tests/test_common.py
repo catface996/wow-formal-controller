@@ -184,7 +184,8 @@ class Config(unittest.TestCase):
     def test_parse(self):
         c = config.parse({})
         self.assertEqual(c, {"lead_order": ORDER, "main_hold_s": 6.0, "hp_rate_window_s": 4.0, "trail_same_yd": 2.0,
-                             "trail_max_points": 100, "trail_jump_yd": 60.0})
+                             "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
+                             "travel_max_attackers": 3, "travel_hold_in_instances": 0})
         c2 = config.parse({"lead_order": ["Owenlight"], "trail_max_points": 1.6, "trail_same_yd": "x"}, c)
         self.assertEqual((c2["lead_order"], c2["trail_max_points"], c2["trail_same_yd"]), (["Owenlight"], 2, 2.0))
         self.assertEqual(config.parse({"lead_order": ["A", "A"]}, c)["lead_order"], ORDER)  # bad list ignored

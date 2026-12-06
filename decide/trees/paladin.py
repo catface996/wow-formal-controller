@@ -414,6 +414,8 @@ TREE = Group(
     "Owenlight",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on
+    S.travel_group(Rule("buffs", lambda c: not gcd(c), r_buffs)),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
     Rule("stop_chase", lambda c: True, S.b_stop_chase),

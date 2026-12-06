@@ -106,11 +106,15 @@ class Sim:
         for k, p in enumerate(points):
             q.add([float(v) for v in p], self.now[0] - len(points) + k, 0)
 
-    def walk_in(self, steps=12, step=5.0):
-        """Out of combat, everybody walks east together: Owenheal's trail gets points from x=0 to x=step*(steps-1)."""
+    def walk_in(self, steps=12, step=5.0, stand=4):
+        """Out of combat, everybody walks east together: Owenheal's trail gets points from x=0 to x=step*(steps-1);
+        then everybody stands `stand` rounds: arrived, so a fight after it is no travel hold (common/travel.py, 2026-12-06:
+        a fight that begins while the party walks is not fought back)."""
         for i in range(steps):
             for n in self.party:
                 self.set(n, pos=(i * step, 0.0, 0.0))
+            self.round()
+        for _ in range(stand):
             self.round()
 
 
