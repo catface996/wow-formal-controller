@@ -36,6 +36,7 @@ DEFAULTS_RANGED = {
     "gather_max_s": (30.0, 5.0, 300.0),
     "takeoff_max_s": (15.0, 5.0, 120.0),   # every member seen flying this soon after the fly (at least 2 status reads)
     "flight_max_s": (600.0, 60.0, 3600.0),  # landed by then (or 1.5 x the plan's seconds + 60), else stop
+    "walk_factor": (1.4, 1.0, 3.0),     # eta_s: the plan's walks x this (field tests 3 / 4: +80 % / +44 %, fights)
     "max_replans": (3, 0, 10),          # a hop someone lacks: plan again (avoiding it) at most this often a move
     # rides (the Deeprun Tram, boats)
     "load_max_s": (45.0, 5.0, 300.0),   # during a ride a member may be unread this long (a loading screen)

@@ -105,6 +105,7 @@ flowchart TD
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |
 | `takeoff_max_s` / `flight_max_s` | 15 / 600 | 起飞超时（至少采集读两次 status 的时间）；落地超时（至少计划秒数的 1.5 倍加 60） |
+| `walk_factor` | 1.4 | 状态里的 `eta_s`：计划时间里的步行段乘这个系数（实地测试 3、4 的野外步行比计划多了 80%、44%，主要是路上的战斗；城里拐角多也慢约 25%）。`plan_s` 是 route 的原始估计，`elapsed_s` 是已经走了多久；每段结束的 `segment_done` 事件带 `planned_s` 和 `after_s`，用来以后调系数 |
 | `max_replans` | 3 | 有人缺这一跳的航点时，避开它重新规划的次数上限（0 = 直接停下） |
 | `load_max_s` | 45 | 坐车 / 坐船时读不到人（读图）最多等多久 |
 | `tram_map` / `tram_exits` / `tram_platforms` | 369 / 两个出口 / 两个站台 | 地铁地图、出口（AreaTrigger 2166 铁炉堡一侧、2171 暴风城一侧）、车停靠的站台点 |

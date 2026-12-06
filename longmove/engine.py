@@ -121,6 +121,8 @@ class Walker:
         self.stop_req = None         # request_stop(): applied at the next tick
         self.last_mp = None          # the main's last known position (a halt without fresh data)
         self.replans = 0
+        self.eta_s = None            # the plan's time with walks x walk_factor (field tests 3 / 4: fights on the way)
+        self.seg_t0 = None
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self._reset_timers()
         self.t0 = None
@@ -183,6 +185,8 @@ class Walker:
                     "fly_stage": f.get("stage") if seg and seg.get("kind") == "fly" else None,
                     "ride_stage": (self.r or {}).get("stage") if seg and seg.get("kind") in ("boat", "link") else None,
                     "strikes": w.get("strikes"), "stopping": bool(self.stop_req), "since": self.t0,
+                    "plan_s": (self.plan or {}).get("total_s"), "eta_s": self.eta_s,
+                    "elapsed_s": round(self.deps.clock() - self.t0, 1) if self.t0 and self.phase == "moving" else None,
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
@@ -237,7 +241,7 @@ class Walker:
         self.replans, self.t0 = 0, t0
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
-                 total_s=plan.get("total_s"), warnings=plan.get("warnings"))
+                 total_s=plan.get("total_s"), eta_s=self._eta(), warnings=plan.get("warnings"))
         self._begin_segment()
         return {"ok": True, "plan": plan}
 
@@ -435,9 +439,11 @@ class Walker:
     def _end(self, phase, why):
         self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
-                 after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1))
+                 after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
+                 plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s)
 
     def _begin_segment(self):
+        self.seg_t0 = self.deps.clock()
         if self.seg_i >= len(self.segments):
             return self._end("arrived", "到达目的地")
         seg = self.segments[self.seg_i]
@@ -471,8 +477,19 @@ class Walker:
             return 15.0     # a tram entrance: just outside its area trigger (radius 10), the ride walks in
         return 5.0
 
+    def _eta(self):
+        """The plan's seconds with every walk x walk_factor: field tests 3 / 4 took +44 % / +80 % on open-world walks
+        (fights on the way, corners in cities); flights / rides as planned."""
+        f = self.cfg["walk_factor"]
+        self.eta_s = round(sum(float(x.get("seconds") or 0) * (f if x.get("kind") == "walk" else 1.0)
+                               for x in self.segments))
+        return self.eta_s
+
     def _next(self):
-        self.log("segment_done", n=self.seg_i + 1)
+        seg = self.segments[self.seg_i]
+        now = self.deps.clock()
+        self.log("segment_done", n=self.seg_i + 1, kind=seg.get("kind"), planned_s=seg.get("seconds"),
+                 after_s=round(now - self.seg_t0, 1) if self.seg_t0 is not None else None)
         self.seg_i += 1
         self._begin_segment()
 
@@ -677,6 +694,7 @@ class Walker:
                 self.log("replan", why=why, lacking=self.lacking(), total_s=plan.get("total_s"),
                          segments=[seg_brief(x, i) for i, x in enumerate(plan.get("segments") or [])])
                 self.plan, self.segments, self.seg_i = plan, list(plan.get("segments") or []), 0
+                self._eta()
                 return self._begin_segment()
             flown = []
             for n in alive:

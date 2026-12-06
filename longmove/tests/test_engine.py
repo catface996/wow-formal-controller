@@ -251,6 +251,18 @@ class Walking(unittest.TestCase):
                 moves[(t, mem)] = moves.get((t, mem), 0) + 1
         self.assertEqual(max(moves.values()), 1, "one movement order per member a tick")
 
+    def test_eta_and_per_segment_times_for_tuning_the_estimates(self):
+        """Field tests 3 / 4: open-world walks took +44 % / +80 % of the plan (fights on the way)."""
+        wd, w = started(LONG, 0)
+        self.assertEqual(w.state()["eta_s"], round(LONG[0]["seconds"] * config.DEFAULTS["walk_factor"]))
+        self.assertEqual(w.state()["plan_s"], 60)
+        wd.run(w, 120)
+        done = [e for e in wd.events if e["event"] == "segment_done"]
+        self.assertEqual((done[0]["kind"], done[0]["planned_s"]), ("walk", LONG[0]["seconds"]))
+        self.assertGreater(done[0]["after_s"], 0)
+        end = [e for e in wd.events if e["event"] == "end"][0]
+        self.assertEqual((end["plan_s"], end["eta_s"]), (60, w.eta_s))
+
     def test_the_healer_and_the_mage_get_no_follow_orders(self):
         """Their guards follow the main themselves; a follow from here cuts their out-of-combat cast bars (review
         item 10)."""
