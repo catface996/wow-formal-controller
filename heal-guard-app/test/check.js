@@ -294,6 +294,30 @@ check('mana potion: item and fallback, tried items', f.text.includes('使用 Man
 f = g({ trail_cut: 'Owenheal', map: 0, dropped: 2, back_to: [0.4, 1.6, 2], at: [5, 0, 0], left: 7 }, 'common', null);
 check('trail cut', f.label === '来路' && f.type === 'sys' && f.who === 'Owenheal' && f.text === 'Owenheal 走了回头路：来路去掉 2 个点，回到 (0, 2, 2)，还剩 7 个点', f);
 
+// the whole party retreats (common/retreat.py, user 2026-12-06 "整个team大撤退"): module 2's lines and the guards' legs
+f = g({ retreat: 'start', why: 'threat 6 >= 6.0', main: 'Owentank', map: 0, score: 6, line: 6, strength: 5, full: 5, here: ['Owentank'],
+  mobs: [{ id: 'a', name: 'Murloc', rank: 'normal', level: 24, w: 1, how: 'coming', yd: 30, closing_yd_s: 5 }, { id: 'b', name: 'Brute', rank: 'elite', level: 24, w: 3, how: 'fighting', yd: 2 }], routes: { Owentank: 8 } }, 'common', null);
+check('retreat start', f.key === 'retreat' && f.label === '大撤退' && f.cls === 'c-incident' && f.who === 'Owentank'
+  && f.text === '大撤退：威胁 6，门槛 6（队伍实力 5/5），2 只怪：Murloc（追来）×1、Brute×3', f);
+f = g({ retreat: 'skip', why: 'mobs on the way back: Murloc', main: 'Owentank', score: 7, line: 6, strength: 5, mobs: [] }, 'common', null);
+check('retreat skip', f.text === '威胁 7 到了门槛 6，但不撤：来路上有怪过来：Murloc', f);
+f = g({ retreat: 'end', how: 'no more points', after_s: 12, score: 4, main_moved_yd: 80, hp: {}, dead: ['Owenblade'] }, 'common', null);
+check('retreat end', f.key === 'retreat' && f.text === '大撤退结束：来路的点用完了，原地开打（12 秒，主力退了 80 码，倒下：Owenblade）', f);
+f = g({ retreat: 'assess', peak: 5, line: 6, ratio: 0.83, retreated: false, strength: 5, here: [], mobs: [], episode_s: 20 }, 'common', null);
+check('retreat assess is no key event', f.key === null && f.type === 'sys' && f.text === '这一波威胁最高 5，门槛 6（0.83 倍），没撤', f);
+f = g({ retreat: 'tick', main: 'Owentank', after_s: 5, score: 6, chasers: 2, coming: 3, main_left: 4, hp: {} }, 'common', null);
+check('retreat tick', f.type === 'sys' && f.text === '撤退中 5 秒：威胁 6，在打 2 只、追来 3 只，主力还剩 4 个点', f);
+f = g({ retreat: 'leg', leg: 2, legs: 8, from: [1, 2, 3], to: [4, 5, 6], yd: 10.5, hp: 80, hit_by: 1, after_s: 2 }, 'rogue', 'Owenblade');
+check('retreat leg', f.who === 'Owenblade' && f.key === null && f.text === '往回走第 2/8 个点：10.5 码（血量 80%，1 只怪在打它）', f);
+f = g({ retreat: 'done', legs: 8, after_s: 14, at: [1, 2, 3], hp: 70, hit_by: 0 }, 'rogue', 'Owenblade');
+check('retreat done', f.key === 'retreat' && f.text === '来路走完了（8 个点，14 秒），原地等', f);
+f = g({ retreat: 'frost_nova', mobs: ['A', 'B'], hp: 60 }, 'frost', 'Owenfrost');
+check('retreat frost nova', f.key === 'retreat' && f.text === '撤退前先放冰霜新星：A、B', f);
+f = g({ action: { do: 'move', pos: [1, 2, 3], why: 'retreat 2/8' }, by: 'Owentank/R_retreat/walk', result: { ok: true } }, 'tank', 'Owentank');
+check('a retreat move is no key event', f.key === null && f.text.includes('大撤退 › 往回走'), f);
+f = g({ action: { do: 'stop_attack', why: 'retreat: threat 6 >= 6.0' }, by: 'Owentank/R_retreat/stop_attack', result: { ok: true } }, 'tank', 'Owentank');
+check('a retreat stop_attack is a key event', f.key === 'retreat', f);
+
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);
 check('travel hold', f.key === 'travel' && f.label === '赶路' && f.type === 'event' && f.text === '赶路中被怪打，全队不还手：主力 Owentank 每秒 6.8 码，1 只怪（Young Wetlands Crocolisk）' && f.who === 'Owentank', f);

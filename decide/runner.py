@@ -250,7 +250,8 @@ class Guard:
             # the rotation log (shared.self_buff_check: did a buff on itself land) and the fleeing-mob log
             # (shared.fleeing)
             spot_lines = (ctx.flags.get("spot_log") or []) + (ctx.flags.get("breath_log") or []) + \
-                (ctx.flags.get("rotation_log") or []) + (ctx.flags.get("flee_log") or [])
+                (ctx.flags.get("rotation_log") or []) + (ctx.flags.get("flee_log") or []) + \
+                (ctx.flags.get("retreat_log") or [])
         now = self.clock()
         src = info.get("source") or {}
         latency = round((now - float(src["ts"])) * 1000) if src.get("ts") else None

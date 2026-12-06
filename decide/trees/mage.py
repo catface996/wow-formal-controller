@@ -595,6 +595,19 @@ def c3_nova(c):
     return None
 
 
+def r_nova(c):
+    """Retreating (common/retreat.py): 2+ mobs fighting the party within Frost Nova's reach and no idle / controlled
+    mob it would pull or wake: root them, then run (the walk is the next round's). Not inside the global cooldown (the
+    walk goes on instead)."""
+    if S.gcd(c):
+        return None
+    near = [x for x in fighting(c) if dist(x["pos"], c.my["pos"]) <= NOVA_YD]
+    if len(near) < 2 or not nova_ok(c, need_on_me=False):
+        return None
+    S.retreat_log(c, {"retreat": "frost_nova", "mobs": [x.get("name") for x in near], "hp": c.my.get("hp_pct")})
+    return cast(top(c, NOVA), why=f"retreat: Frost Nova on {', '.join(str(x.get('name')) for x in near)}")
+
+
 def c3_refresh(c):
     """Its held sheep in the last RESHEEP_LEFT_S (real end): extend the mark now, even if this round waits (GCD); walking:
     stop first (a cast bar); else Polymorph it again."""
@@ -779,6 +792,8 @@ TREE = Group(
     "Owenfrost",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back
+    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("follow_main", lambda c: True, S.b_follow)),

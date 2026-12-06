@@ -414,6 +414,7 @@ TREE = Group(
     "Owenlight",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on
     S.travel_group(Rule("buffs", lambda c: not gcd(c), r_buffs)),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),

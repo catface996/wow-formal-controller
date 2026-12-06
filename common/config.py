@@ -20,7 +20,13 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     "travel_max_attackers": (3, 1, 40, True),
     # 1: hold fire while travelling inside instances too (0, default: open world only; no leash in dungeons)
     "travel_hold_in_instances": (0, 0, 1, True),
+    # the party retreats (retreat.py, user 2026-12-06) when the threat reaches this x strength / full strength
+    "retreat_threat": (6.0, 0.5, 100.0, False),
+    "retreat_in_instances": (0, 0, 1, True),   # 1: inside instances too (0: open world only)
 }
+# each member's part of the party's strength (retreat.py; user 2026-12-06 "队伍没了tank，没人抗，不容打赢，没了治疗，也不容易
+# 打赢"): name -> weight, 0-10; a member not listed weighs 1
+RETREAT_WEIGHTS = {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
 
 
 def number(x, lo, hi, whole=False):
@@ -37,7 +43,8 @@ def number(x, lo, hi, whole=False):
 
 
 def defaults():
-    return {"lead_order": list(LEAD_ORDER), **{k: d for k, (d, _, _, _) in NUMBERS.items()}}
+    return {"lead_order": list(LEAD_ORDER), "retreat_weights": dict(RETREAT_WEIGHTS),
+            **{k: d for k, (d, _, _, _) in NUMBERS.items()}}
 
 
 def parse(raw, current=None):
@@ -46,6 +53,11 @@ def parse(raw, current=None):
     lo = raw.get("lead_order")
     if isinstance(lo, list) and lo and all(isinstance(x, str) and x for x in lo) and len(set(lo)) == len(lo):
         out["lead_order"] = list(lo)
+    rw = raw.get("retreat_weights")
+    if isinstance(rw, dict) and rw and all(isinstance(k, str) and k for k in rw):
+        vals = {k: number(v, 0.0, 10.0) for k, v in rw.items()}
+        if all(v is not None for v in vals.values()):
+            out["retreat_weights"] = vals
     for k, (_, a, b, whole) in NUMBERS.items():
         v = number(raw.get(k), a, b, whole) if k in raw else None
         if v is not None:

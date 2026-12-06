@@ -325,8 +325,14 @@ class Config(unittest.TestCase):
     def test_parse(self):
         c = config.parse({})
         self.assertEqual(c, {"lead_order": ORDER, "main_hold_s": 6.0, "hp_rate_window_s": 4.0, "trail_same_yd": 10.0,
-                             "trail_climb_yd": 5.0, "trail_return_yd": 5.0, "trail_max_points": 100, "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0,
-                             "travel_max_attackers": 3, "travel_hold_in_instances": 0})
+                             "trail_climb_yd": 5.0, "trail_return_yd": 5.0, "trail_max_points": 100,
+                             "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0, "travel_max_attackers": 3,
+                             "travel_hold_in_instances": 0, "retreat_threat": 6.0, "retreat_in_instances": 0,
+                             "retreat_weights": {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6,
+                                                 "Owenblade": 0.6}})
+        self.assertEqual(config.parse({"retreat_weights": {"Owentank": 3, "Owenheal": "x"}}, c)["retreat_weights"],
+                         c["retreat_weights"], "a bad weight: the table is kept as it was")
+        self.assertEqual(config.parse({"retreat_weights": {"Owentank": 30}}, c)["retreat_weights"], {"Owentank": 10.0})
         c2 = config.parse({"lead_order": ["Owenlight"], "trail_max_points": 1.6, "trail_same_yd": "x"}, c)
         self.assertEqual((c2["lead_order"], c2["trail_max_points"], c2["trail_same_yd"]), (["Owenlight"], 2, 10.0))
         self.assertEqual(config.parse({"lead_order": ["A", "A"]}, c)["lead_order"], ORDER)  # bad list ignored

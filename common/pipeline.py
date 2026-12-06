@@ -4,15 +4,16 @@
   2. who is the main, from the basic indicators         (lead.lead_states / pick_main)
   3. record each member's trail in its map's queue      (trail.MapTrails.add)
   4. travelling, hold fire: one judgement for all five   (travel.Travel.step, user 2026-12-06)
-  5. the processed data for each of the five guards     (for_guard)
+  5. the whole party retreats along the way it came      (retreat.Retreat.step, user 2026-12-06)
+  6. the processed data for each of the five guards     (for_guard)
 
 The pipeline keeps what must outlive one record: when each member was last seen alive (stage 2), the current main
-and since when, the members' queues, one per map (stage 3), and the travel state (stage 4). No game calls, no
-files: runner.py feeds it and writes its output."""
+and since when, the members' queues, one per map (stage 3), the travel state (stage 4) and the retreat (stage 5). No
+game calls, no files: runner.py feeds it and writes its output."""
 import os
 
 from collector.runner import utc
-from . import indicators, lead, trail, travel
+from . import indicators, lead, retreat, trail, travel
 
 SCHEMA = 1
 
@@ -25,6 +26,7 @@ class Pipeline:
         self.hp_seen = {}       # member -> [(ts, hp_pct)] of the last hp_rate_window_s seconds
         self.main, self.main_since = None, None
         self.travel = travel.Travel()
+        self.retreat = retreat.Retreat()
         self.seq = 0
 
     def hp_loss(self, name, ts, pct):
@@ -90,7 +92,9 @@ class Pipeline:
                                  "left": len(q.queue())})
         # 4. travelling, hold fire (the main's walk before the fight, the attacked members' hp, the mobs on the party)
         trav, trav_changes = self.travel.step(ind, rec, main, ts, self.cfg)
-        # 5. one output per guard
+        # 5. the retreat (the threat against the party's strength; each member's way back from its trail)
+        ret, ret_lines = self.retreat.step(ind, rec, main, ts, self.cfg, self.trails)
+        # 6. one output per guard
         self.seq += 1
         mi = ind["members"].get(main) if main else None
         base = {"schema": SCHEMA, "seq": self.seq, "time": utc(now), "ts": round(now, 3), "pid": os.getpid(),
@@ -98,7 +102,7 @@ class Pipeline:
                 "source": {"seq": rec.get("seq"), "ts": rec.get("ts"), "time": rec.get("time"), "pid": rec.get("pid"),
                            "poll_s": rec.get("poll_s"), "failed": rec.get("failed") or []},
                 "main": {"name": main, "id": mi["id"], "pos": mi["pos"], "since": self.main_since} if mi else None,
-                "lead": states, "indicators": ind, "travel": trav,
+                "lead": states, "indicators": ind, "travel": trav, "retreat": ret,
                 "trail_settings": {"same_yd": self.cfg["trail_same_yd"], "max_points": self.cfg["trail_max_points"],
                                    "jump_yd": self.cfg["trail_jump_yd"], "climb_yd": self.cfg["trail_climb_yd"],
                                    "return_yd": self.cfg["trail_return_yd"]},
@@ -111,7 +115,8 @@ class Pipeline:
             others = {n: self.trails[n].queues[here].to_json()["points"] if here in self.trails[n].queues else []
                       for n in ind["members"] if n != name}
             outputs[name] = for_guard(name, base, mine.queue(here), others)
-        return {"main_change": change, "travel_changes": trav_changes, "trail_cuts": cuts, "outputs": outputs}
+        return {"main_change": change, "travel_changes": trav_changes, "trail_cuts": cuts, "retreat_lines": ret_lines,
+                "outputs": outputs}
 
 
 def for_guard(name, base, queue, trails=None):

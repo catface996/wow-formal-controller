@@ -445,6 +445,97 @@ def travel_group(*middle):
                  when=travel_hold)
 
 
+# ---------- the whole party retreats (user 2026-12-06) ----------
+# User: "增加另外一个机制，就是整个team大撤退，发现有大量怪物朝队伍跑过来 ... 决定是否大撤退，如果[确定]大撤退，就要使用队列里的
+# 点位，自动move到对应的下一个点位，直到脱离战斗，或者[没]有位置可选". Module 2 decides it and gives every member its way back
+# (common/retreat.py: info["retreat"] {"on", "since", "why", "routes": {member: [points, newest first]}}); each tree's
+# R_retreat group then walks it point by point: no attack (an attack order is stopped once), the mage roots 2+ melee
+# mobs with Frost Nova first, the healer casts instants between the legs. Lines {"retreat": "leg" / "stuck_skip" /
+# "done" / "frost_nova"} go to flags["retreat_log"] (written by the runner after the action).
+RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
+
+
+def retreat(c):
+    r = c.info.get("retreat")
+    return r if isinstance(r, dict) else {}
+
+
+def retreat_on(c):
+    r = retreat(c)
+    return bool(r.get("on")) and bool((r.get("routes") or {}).get(c.name))
+
+
+def retreat_log(c, line):
+    c.flags.setdefault("retreat_log", []).append(line)
+
+
+def r_stop_attack(c):
+    """Retreating: an attack order still on (the server would walk it back after the mob): stop it, once."""
+    since = retreat(c).get("since")
+    if not c.memory.get("attacking") or c.memory.get("retreat_stopped") == since:
+        return None
+    c.memory["retreat_stopped"] = since
+    return {"do": "stop_attack", "why": f"retreat: {retreat(c).get('why') or ''}".rstrip(": ")}
+
+
+def r_walk(c):
+    """The next point of its way back: points it has reached (RETREAT_ARRIVE_YD) or already passed (it is nearer to
+    the one after than that point is) are skipped; a point whose walk got stuck is skipped too. The walk is re-sent
+    every MOVE_RESEND_S (go); None in between (the round is free for an instant), and None once every point is done
+    (it waits there: the group's HOLD)."""
+    if not c.flags.get("walk_state_ran"):
+        walk_state(c)  # the tank and the paladin never walk otherwise
+    r = retreat(c)
+    route, since = r["routes"][c.name], r.get("since")
+    st = c.memory.get("retreat_walk")
+    if not st or st.get("since") != since:
+        st = c.memory["retreat_walk"] = {"since": since, "i": 0, "n": len(route), "t0": c.now, "done": False,
+                                         "leg": None}
+    here, i = c.my["pos"], st["i"]
+    while i < len(route):
+        if dist(here, route[i]) <= RETREAT_ARRIVE_YD or \
+                (i + 1 < len(route) and dist(here, route[i + 1]) < dist(route[i], route[i + 1])):
+            i += 1
+            continue
+        break
+    act = None
+    while i < len(route):
+        act = go(c, route[i], f"retreat {i + 1}/{len(route)}")
+        if act is None and c.flags.pop("stuck", None):
+            retreat_log(c, {"retreat": "stuck_skip", "leg": i + 1, "legs": len(route), "to": route[i],
+                            "at": [round(v, 1) for v in here if v is not None]})
+            i += 1
+            continue
+        break
+    st["i"] = i
+    if i >= len(route):
+        if not st["done"]:
+            st["done"] = True
+            retreat_log(c, {"retreat": "done", "legs": len(route), "after_s": round(c.now - st["t0"], 1),
+                            "at": [round(v, 1) for v in here if v is not None], "hp": c.my.get("hp_pct"),
+                            "hit_by": len(c.me.get("attackers") or [])})
+        return None
+    if act and st["leg"] != i:
+        st["leg"] = i
+        retreat_log(c, {"retreat": "leg", "leg": i + 1, "legs": len(route), "from": [round(v, 1) for v in here if v is not None],
+                        "to": [round(v, 1) for v in route[i] if v is not None], "yd": round(dist(here, route[i]), 1),
+                        "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or []),
+                        "after_s": round(c.now - st["t0"], 1)})
+    return act
+
+
+def retreat_group(*middle, before=()):
+    """Every tree's R_retreat group: stop an attack order, `before` (the mage's Frost Nova), the walk back, `middle`
+    (the healer's instants between the legs), else HOLD."""
+    return Group("R_retreat",
+                 Rule("stop_attack", lambda c: True, r_stop_attack),
+                 *before,
+                 Rule("walk", lambda c: True, r_walk),
+                 *middle,
+                 Rule("hold", lambda c: True, lambda c: HOLD),
+                 when=retreat_on)
+
+
 # ---------- moving ----------
 def stuck_on(c, to):
     """The walk to (about) `to` was found stuck less than STUCK_SKIP_S ago."""
@@ -479,6 +570,7 @@ def walk_state(c):
     last WALK_STILL_ROUNDS rounds, it is not walking (blocked, no path, rooted): memory["move"] is cleared and
     memory["move_stuck"] keeps the destination for STUCK_SKIP_S (go() does not send the same walk again at once)."""
     m, pos = c.memory, c.my.get("pos")
+    c.flags["walk_state_ran"] = True
     track = m.setdefault("walk_track", [])
     if pos:
         track.append((c.now, list(pos)))

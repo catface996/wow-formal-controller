@@ -1,0 +1,139 @@
+"""The whole party retreats (user 2026-12-06: "整个team大撤退 ... 使用队列里的点位，自动move到对应的下一个点位，直到脱离战斗，
+或者[没]有位置可选"). Module 2 decides and hands out the ways back (common/retreat.py); here the five real guards walk them
+(each tree's R_retreat group), all on one record (decide/tests/party.py).
+Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
+import unittest
+
+from decide.tests.party import IDS, SPELL, Party, act, dmg_targets, mob
+
+OFF = {"Owentank": (0, 0), "Owenlight": (-2, 1), "Owenblade": (-2, -1), "Owenheal": (-4, 0), "Owenfrost": (-4, 2)}
+BARS = {SPELL["Owenheal"][n] for n in ("Heal", "Lesser Heal") if n in SPELL["Owenheal"]}
+
+
+class Back:
+    """The party walked 88 yd east (their trails), stood 4 s; then mobs come at it from the east."""
+
+    def __init__(self):
+        self.p = Party()
+        self.x = 0.0
+        for _ in range(8):
+            self.x += 11.0
+            self.place()
+            self.p.round()
+        for _ in range(4):
+            self.p.round()
+        self.speed = 5.0
+
+    def place(self, **kw):
+        for n, (dx, dy) in OFF.items():
+            self.p.set(n, pos=(self.x + dx, dy, 0), **kw.get(n, {}))
+
+    def coming(self, n=6, at=30.0):
+        self.p.mobs += [mob(f"m{k}", (self.x + at, k * 2.0 - n, 0)) for k in range(n)]
+        for m in self.p.mobs:
+            m["target"], m["attacking"] = None, None
+
+    def round(self):
+        res = self.p.round()
+        for m in self.p.mobs:
+            if not m.get("attacking"):
+                m["pos"] = [m["pos"][0] - self.speed, m["pos"][1], 0.0]
+        return res
+
+    def lines(self, who):
+        path = self.p.tmp / "logs" / f"decide_{who}.jsonl"
+        return [d for d in (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()) if "retreat" in d]
+
+
+def by(res, n):
+    return res[n]["by"] or ""
+
+
+def retreating(b, rounds=3):
+    """Mobs come; the rounds until the retreat is on (it starts once their closing speed is measured)."""
+    b.coming()
+    for _ in range(rounds):
+        res = b.round()
+        if b.p.pipe.retreat.state == "retreat":
+            return res
+    raise AssertionError(f"no retreat: {b.p.pipe.retreat.state}")
+
+
+class Walk(unittest.TestCase):
+    def test_everyone_walks_its_way_back_and_nobody_attacks(self):
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        res = retreating(b)
+        start = {n: list(b.p.pos(n)) for n in IDS}
+        for n in IDS:
+            self.assertEqual((act(res[n]).get("do"), by(res, n)), ("move", f"{n}/R_retreat/walk"), n)
+            self.assertLess(act(res[n])["pos"][0], start[n][0], f"{n}: west, the way it came")
+        for _ in range(4):
+            res = b.round()
+            self.assertEqual(dmg_targets(res), {})
+            for n in IDS:
+                self.assertTrue(by(res, n).startswith(f"{n}/R_retreat"), (n, res[n]["by"]))
+        for n in IDS:
+            self.assertLess(b.p.pos(n)[0], start[n][0] - 20, f"{n} ran back")
+            legs = [x for x in b.lines(n) if x["retreat"] == "leg"]
+            self.assertGreaterEqual(len(legs), 2, n)
+            self.assertEqual(legs[0]["leg"], 1)
+
+    def test_an_attack_order_is_stopped_once(self):
+        b = Back()
+        b.p.guards["Owentank"].memory["attacking"] = "m0"
+        res = retreating(b)
+        self.assertEqual((act(res["Owentank"]).get("do"), by(res, "Owentank")),
+                         ("stop_attack", "Owentank/R_retreat/stop_attack"))
+        b.p.guards["Owentank"].memory["attacking"] = "m0"
+        self.assertEqual(act(b.round()["Owentank"]).get("do"), "move")
+
+    def test_the_mage_roots_two_melee_mobs_first(self):
+        b = Back()
+        retreating(b)
+        mx, my = b.p.pos("Owenfrost")[0], b.p.pos("Owenfrost")[1]
+        b.p.mobs += [mob("a", (mx + 2, my, 0), "Owenfrost"), mob("b", (mx + 1, my + 2, 0), "Owenfrost")]
+        b.p.set("Owenfrost", attackers=["a", "b"], combat=True)
+        res = b.round()
+        a = act(res["Owenfrost"])
+        self.assertEqual((a.get("spell"), by(res, "Owenfrost")), (SPELL["Owenfrost"]["Frost Nova"],
+                                                                 "Owenfrost/R_retreat/frost_nova"))
+        self.assertIn("frost_nova", [x["retreat"] for x in b.lines("Owenfrost")])
+
+    def test_the_healer_casts_instants_between_the_legs(self):
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.place(Owentank={"hp": 60, "combat": True, "attackers": ["m0"]})
+        spells = []
+        res = retreating(b)
+        for _ in range(5):
+            res = b.round()
+            a = act(res["Owenheal"])
+            if a.get("do") == "cast":
+                self.assertEqual(by(res, "Owenheal"), "Owenheal/R_retreat/instant_heal")
+                spells.append(a["spell"])
+        self.assertTrue(spells, "a Shield / Renew while running")
+        self.assertFalse(set(spells) & BARS, spells)
+
+    def test_at_the_end_of_its_way_it_waits_and_says_so(self):
+        """The rogue runs faster than the rest: it reaches its last point first and waits there."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.p.walkers["Owenblade"] = 30.0
+        b.place(Owentank={"combat": True, "attackers": ["m0"]})   # the fight goes on: the retreat too
+        retreating(b)
+        g = b.p.guards["Owenblade"]
+        for _ in range(10):
+            res = b.round()
+            if g.memory["retreat_walk"]["done"]:
+                break
+        self.assertTrue(g.memory["retreat_walk"]["done"])
+        self.assertEqual((res["Owenblade"]["action"], by(res, "Owenblade")), (None, "Owenblade/R_retreat/hold"))
+        done = [x for x in b.lines("Owenblade") if x["retreat"] == "done"]
+        self.assertEqual(len(done), 1)
+        self.assertEqual(b.p.pipe.retreat.state, "retreat", "the others still run")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -380,6 +380,16 @@ class Http(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_party_state_for_the_agents(self):
+        """2026-12-06 (add-only): /api/party answers module 2's travel hold and retreat."""
+        srv = sightings_http.start(Sightings(), 0, party=lambda: {"ok": True, "pause_moves": True, "retreat": {"on": True}})
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/party", timeout=5) as r:
+                self.assertEqual(json.loads(r.read().decode("utf-8"))["pause_moves"], True)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_mappct_near_a_member_takes_its_status_zone(self):
         """2026-12-06: where rectangles overlap, ?near= answers in the member's own status zone (zone_by says which);
         ?zone= names one for a bare map / x / y."""
@@ -457,6 +467,17 @@ class InTheCollector(unittest.TestCase):
         self.assertEqual(rec["ok"], ["Owentank", "Owenheal"])
         log = (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8")
         self.assertIn("sightings_error", log)
+
+    def test_the_party_state_comes_from_the_guard_files(self):
+        self.assertFalse(self.c.party_state()["ok"], "no guard file yet")
+        guards = self.tmp / "guards"
+        guards.mkdir()
+        info = {"ts": 1000.0, "time": "t", "main": {"name": "Owentank"}, "travel": {"hold": False},
+                "retreat": {"on": True, "why": "threat 6 >= 6.0", "routes": {"Owentank": [[1, 2, 3], [4, 5, 6]]}}}
+        (guards / "Owenheal.json").write_text(json.dumps(info), encoding="utf-8")
+        p = self.c.party_state()
+        self.assertEqual((p["ok"], p["main"], p["pause_moves"], p["retreat"]["routes"]), (True, "Owentank", True,
+                                                                                          {"Owentank": 2}))
 
     def test_port_0_turns_it_off(self):
         data = json.loads(self.cfg.read_text(encoding="utf-8"))

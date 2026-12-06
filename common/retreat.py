@@ -1,0 +1,280 @@
+"""Stage 5: the whole party retreats (大撤退) along the way it came: one judgement for all five guards.
+
+User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现有大量怪物朝队伍跑过来，并且基于数量，等级，精英，普通等个数的判断，
+决定是否大撤退，如果[确定]大撤退，就要使用队列里的点位，自动move到对应的下一个点位，直到脱离战斗，或者[没]有位置可选"; then
+"先按照你的建议来写一个版本，记录好日志，方便后续的分析优化" (my eight proposals as they were) and "不同角色的加权值不一样，比如，
+队伍没了tank，没人抗，不容打赢，没了治疗，也不容易打赢".
+
+  threat   every mob fighting the party (on a living member's attackers) and every hostile mob coming at it (within
+           COMING_YD of the nearest member and closing in by COMING_YD_S or more, its own movement over the last
+           ~2 s against where the members stand now). Each weighs its rank (RANK_WEIGHT: normal 1, rare 2, elite 3,
+           rare elite 4, boss 10; unknown 1) times its level against the party's average (x1.2 a level above, x0.8 a
+           level below, at least 0.3). threat = the sum.
+  strength the members alive near the main (same map, HERE_YD), each by its role weight (retreat_weights: the tank
+           and the healer 1.5, the paladin 0.8, the mage and the rogue 0.6; full party 5.0): without its tank or its
+           healer the party is much weaker (the user's words above).
+  line     retreat_threat (6) x strength / full strength: 6 with all five, 4.2 without the tank (or the healer), 2.4
+           without both.
+  start    threat >= line, unless: no main; an instance or an unknown map (retreat_in_instances 0: no leash there,
+           running never sheds them, and the agents pull elites there on purpose); the main has no way back (its
+           trail on this map); a coming mob within BLOCK_YD of the first BLOCK_LEG_YD of the way back (they come from
+           behind: running back runs into them, fight here). A skip is logged when its reason changes.
+  routes   at the start, each member's own trail on the main's map, newest point first, up to a break (a jump of more
+           than the trail's jump_yd), points within ROUTE_SKIP_YD of where it stands left out; a member without one
+           takes the main's. Fixed for the retreat: the guards walk them point by point (decide/trees/shared.py
+           r_walk).
+  end      out of combat (CALM_S without any sign: nobody in combat or attacked, no mob coming), or the main at its
+           route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
+           STUCK_S), or no main. Then the party fights as before; no second retreat until that episode is over.
+
+Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (threat, line, strength, every mob with
+its weight, how it counts, distance, closing speed; route lengths), skip (why), tick (every TICK_S while it runs:
+threat, chasers, the main's points left, hp), end (how, after how long, how far the main got), and one assess line
+per danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold
+can be checked against real fights."""
+import math
+
+COMING_YD, COMING_YD_S = 40.0, 2.0
+RANK_WEIGHT = {"normal": 1.0, "rare": 2.0, "elite": 3.0, "rare_elite": 4.0, "boss": 10.0}
+LEVEL_UP, LEVEL_DOWN, LEVEL_MIN = 1.2, 0.8, 0.3
+HERE_YD = 100.0
+BLOCK_YD, BLOCK_LEG_YD, MELEE_YD = 20.0, 30.0, 8.0
+ROUTE_SKIP_YD = 4.0
+ARRIVE_YD = 4.0
+STUCK_YD, STUCK_S = 2.0, 6.0
+CALM_S = 3.0
+TICK_S = 5.0
+CONTINENTS = (0, 1)
+DEFAULT_WEIGHTS = {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
+
+
+def _d2(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _d3(a, b):
+    dz = a[2] - b[2] if len(a) > 2 and len(b) > 2 and a[2] is not None and b[2] is not None else 0.0
+    return math.hypot(a[0] - b[0], a[1] - b[1], dz)
+
+
+def _seg(p, a, b):
+    """Flat distance from p to the segment a-b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    u = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return math.hypot(p[0] - (a[0] + u * dx), p[1] - (a[1] + u * dy))
+
+
+def _r(v):
+    return None if v is None else round(v, 1)
+
+
+def _pos(p):
+    return [round(float(v), 1) for v in p[:3] if v is not None] if p else None
+
+
+def level_factor(mob_level, party_level):
+    if not isinstance(mob_level, (int, float)) or not isinstance(party_level, (int, float)):
+        return 1.0
+    d = mob_level - party_level
+    return LEVEL_UP ** d if d >= 0 else max(LEVEL_MIN, LEVEL_DOWN ** (-d))
+
+
+def route_of(trail, pos):
+    """A member's way back: its trail's points newest first, up to a break, leaving out the ones next to `pos`."""
+    if trail is None or not pos:
+        return []
+    pts = [p["pos"] for p in reversed(list(trail.points))]
+    out, prev = [], None
+    for p in pts:
+        if prev is not None and _d3(prev, p) > trail.jump_yd:
+            break
+        out.append(list(p))
+        prev = p
+    if out and _d3(out[0], pos) > trail.jump_yd:
+        return []        # not on this path (a teleport since the last point)
+    while out and _d3(out[0], pos) <= ROUTE_SKIP_YD:
+        out.pop(0)
+    return out
+
+
+class Retreat:
+    def __init__(self):
+        self.track = {}       # mob id -> [(ts, pos)] of the last seconds
+        self.state = "idle"   # idle / retreat / done (until the danger episode is over)
+        self.since = None
+        self.why = None
+        self.routes = {}
+        self.sign_t = None    # the last time there was any sign of danger
+        self.ep_start = None
+        self.peak = None      # the episode's highest threat: {"score", "line", "mobs", "t"}
+        self.last_skip = None
+        self.start_pos = None
+        self.main_seen = []   # [(ts, pos)] of the main while retreating (stuck check)
+        self.tick_t = None
+        self.retreated = False
+
+    def threats(self, ind, rec, here, ts, window):
+        """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first."""
+        members, raw = ind.get("members") or {}, rec.get("members") or {}
+        now_pos = [members[n]["pos"] for n in here if members[n].get("pos")]
+        lv = [raw[n].get("level") for n in here if isinstance((raw.get(n) or {}).get("level"), (int, float))]
+        party_level = sum(lv) / len(lv) if lv else None
+        mobs = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict) and x.get("pos")}
+        for k in [k for k in self.track if k not in mobs]:
+            del self.track[k]
+        for k, x in mobs.items():
+            pts = [(t, p) for t, p in self.track.get(k, []) if ts - t <= window and t < ts] + [(ts, list(x["pos"]))]
+            self.track[k] = pts
+        att = {}
+        for n, i in members.items():
+            if isinstance(i, dict) and i.get("state") == "alive":
+                for a in (raw.get(n) or {}).get("attackers") or []:
+                    if isinstance(a, dict) and a.get("id") is not None:
+                        att.setdefault(str(a["id"]), a)
+        out = []
+        for k in set(att) | set(mobs):
+            x = mobs.get(k)
+            yd = min((_d3(x["pos"], p) for p in now_pos), default=None) if x else None
+            closing = None
+            if x and now_pos:
+                old = [(t, p) for t, p in self.track.get(k, [])[:-1] if ts - t >= 0.5]
+                if old:
+                    t0, p0 = old[0]
+                    closing = (min(_d3(p0, p) for p in now_pos) - yd) / (ts - t0)
+            if k in att:
+                how = "fighting"
+            elif x and x.get("reaction") == "hostile" and yd is not None and yd <= COMING_YD \
+                    and closing is not None and closing >= COMING_YD_S:
+                how = "coming"
+            else:
+                continue
+            src = x or att[k]
+            rank, level = (x or {}).get("rank"), src.get("level")
+            w = RANK_WEIGHT.get(rank, 1.0) * level_factor(level, party_level)
+            out.append({"id": k, "name": src.get("name"), "rank": rank, "level": level, "w": round(w, 2),
+                        "how": how, "yd": _r(yd), "closing_yd_s": _r(closing), "pos": _pos(x["pos"]) if x else None})
+        out.sort(key=lambda m: -m["w"])
+        return out, party_level
+
+    def blocked(self, threats, route, main_pos):
+        """Coming mobs (not on the party yet) within BLOCK_YD of the first BLOCK_LEG_YD of the way back."""
+        if not route:
+            return []
+        end = next((p for p in route if _d2(p, main_pos) >= BLOCK_LEG_YD), route[-1])
+        return [m for m in threats if m["how"] == "coming" and m["pos"] and (m["yd"] or 0) > MELEE_YD
+                and _seg(m["pos"], main_pos, end) <= BLOCK_YD]
+
+    def step(self, ind, rec, main, ts, cfg, trails):
+        """One round. trails: member -> common.trail.MapTrails. -> (the output for the guards, [lines to log])."""
+        members, raw = ind.get("members") or {}, rec.get("members") or {}
+        poll = rec.get("poll_s") if isinstance(rec.get("poll_s"), (int, float)) and rec.get("poll_s") > 0 else 1.0
+        window = max(2.0, 2 * poll) + 0.5
+        mi = members.get(main) if main else None
+        mpos, mmap = (mi or {}).get("pos"), (mi or {}).get("map")
+        here = [n for n, i in members.items() if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")
+                and (not mpos or (i.get("map") == mmap and _d3(i["pos"], mpos) <= HERE_YD))]
+        weights = cfg.get("retreat_weights") or DEFAULT_WEIGHTS
+        full = sum(weights.get(n, 1.0) for n in members) or 1.0
+        strength = sum(weights.get(n, 1.0) for n in here)
+        line = cfg["retreat_threat"] * strength / full
+        threats, party_level = self.threats(ind, rec, here, ts, window)
+        score = round(sum(m["w"] for m in threats), 2)
+        fight = any(members[n].get("combat") or members[n].get("attacked") for n in here)
+        if threats or fight:
+            self.sign_t = ts
+            if self.ep_start is None:
+                self.ep_start, self.peak, self.last_skip, self.retreated = ts, None, None, False
+        active = self.sign_t is not None and ts - self.sign_t < CALM_S
+        logs = []
+        if active and (self.peak is None or score > self.peak["score"]):
+            self.peak = {"score": score, "line": round(line, 2), "mobs": threats[:8], "t": ts,
+                         "strength": round(strength, 2), "here": here}
+        if not active:
+            if self.state == "retreat":
+                logs.append(self._end(ts, "out of combat", mpos, members, score))
+            if self.ep_start is not None and self.peak is not None:
+                pk = self.peak
+                logs.append({"retreat": "assess", "peak": pk["score"], "line": pk["line"],
+                             "ratio": round(pk["score"] / pk["line"], 2) if pk["line"] else None,
+                             "retreated": self.retreated, "strength": pk["strength"], "here": pk["here"],
+                             "mobs": [{k: m[k] for k in ("name", "rank", "level", "w", "how", "yd")} for m in pk["mobs"]],
+                             "episode_s": round(ts - self.ep_start, 1), "party_level": _r(party_level)})
+            self.ep_start, self.peak = None, None
+            self.state, self.routes = "idle", {}
+        elif self.state == "idle" and score >= line and line > 0:
+            route_main = route_of(trails.get(main).queue(mmap) if main in trails else None, mpos) if mi else []
+            why_not = None
+            if mi is None:
+                why_not = "no main"
+            elif mmap not in CONTINENTS and not cfg.get("retreat_in_instances"):
+                why_not = "in an instance (or on an unknown map): no leash there"
+            elif not route_main:
+                why_not = "no way back (the main has no trail here)"
+            else:
+                blk = self.blocked(threats, route_main, mpos)
+                if blk:
+                    why_not = "mobs on the way back: " + ", ".join(str(m["name"]) for m in blk[:3])
+            if why_not:
+                if why_not != self.last_skip:
+                    self.last_skip = why_not
+                    logs.append({"retreat": "skip", "why": why_not, "main": main, "score": score, "line": round(line, 2),
+                                 "strength": round(strength, 2), "mobs": threats[:8]})
+            else:
+                self.routes = {}
+                for n in here:
+                    r = route_of(trails[n].queue(mmap), members[n]["pos"]) if n in trails else []
+                    self.routes[n] = r or route_main
+                self.state, self.since, self.retreated = "retreat", ts, True
+                self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"
+                self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
+                logs.append({"retreat": "start", "why": self.why, "main": main, "map": mmap, "score": score,
+                             "line": round(line, 2), "strength": round(strength, 2), "full": round(full, 2),
+                             "here": here, "party_level": _r(party_level), "mobs": threats[:12],
+                             "routes": {n: len(r) for n, r in self.routes.items()}})
+        elif self.state == "retreat":
+            how = None
+            if mi is None or main not in self.routes:
+                how = "no main"
+            else:
+                route = self.routes[main]
+                if mpos:
+                    self.main_seen = [(t, p) for t, p in self.main_seen if ts - t <= STUCK_S] + [(ts, list(mpos))]
+                if mpos and route and _d3(mpos, route[-1]) <= ARRIVE_YD:
+                    how = "no more points"
+                elif not route:
+                    how = "no more points"
+                elif len(self.main_seen) > 1 and ts - self.since >= STUCK_S and \
+                        ts - self.main_seen[0][0] >= STUCK_S - poll and \
+                        max(_d3(p, mpos) for _t, p in self.main_seen) < STUCK_YD:
+                    how = "stuck"
+            if how:
+                logs.append(self._end(ts, how, mpos, members, score))
+                self.state = "done"
+            elif ts - (self.tick_t or ts) >= TICK_S:
+                self.tick_t = ts
+                logs.append({"retreat": "tick", "main": main, "after_s": round(ts - self.since, 1), "score": score,
+                             "chasers": sum(1 for m in threats if m["how"] == "fighting"),
+                             "coming": sum(1 for m in threats if m["how"] == "coming"),
+                             "main_left": self._left(self.routes.get(main) or [], mpos),
+                             "hp": {n: members[n].get("hp_pct") for n in here}})
+        out = {"on": self.state == "retreat", "state": self.state, "since": self.since if self.state != "idle" else None,
+               "why": self.why if self.state != "idle" else None, "score": score, "line": round(line, 2),
+               "strength": round(strength, 2), "threats": len(threats),
+               "routes": self.routes if self.state == "retreat" else {}}
+        return out, logs
+
+    def _left(self, route, pos):
+        """Route points left from the one nearest to pos."""
+        if not route or not pos:
+            return 0
+        i = min(range(len(route)), key=lambda k: _d3(route[k], pos))
+        return len(route) - i
+
+    def _end(self, ts, how, mpos, members, score):
+        line = {"retreat": "end", "how": how, "after_s": round(ts - (self.since or ts), 1), "score": score,
+                "main_moved_yd": _r(_d3(self.start_pos, mpos)) if self.start_pos and mpos else None,
+                "hp": {n: i.get("hp_pct") for n, i in members.items() if isinstance(i, dict)},
+                "dead": [n for n, i in members.items() if isinstance(i, dict) and i.get("state") in ("dead", "ghost")]}
+        self.routes = {}
+        return line

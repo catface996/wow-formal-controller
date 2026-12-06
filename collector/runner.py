@@ -288,6 +288,23 @@ class Collector:
                 self.log({"sightings_error": f"{type(e).__name__}: {str(e)[:200]}", "count": self.sight_errors,
                           "at": where(e)})
 
+    def party_state(self):
+        """/api/party (2026-12-06, add-only): module 2's travel hold and retreat as it last wrote them for the guards
+        (data/guards/<member>.json next to the snapshot; the five files carry the same judgement, the newest one is
+        read). retreat.routes is cut to how many points each member has left to walk; pause_moves: the guards walk
+        the party back now, agents should not move_to them."""
+        files = sorted((self.snapshot_path.parent / "guards").glob("*.json"), key=lambda p: p.stat().st_mtime,
+                       reverse=True)
+        info = snapshot.read(files[0]) if files else None
+        if not isinstance(info, dict):
+            return {"ok": False, "error": "no guard file yet (module 2 not running?)"}
+        ret = dict(info.get("retreat") or {})
+        ret["routes"] = {n: len(r) for n, r in (ret.get("routes") or {}).items()}
+        ts = info.get("ts")
+        return {"ok": True, "time": info.get("time"), "age_s": round(time.time() - ts, 1) if ts else None,
+                "main": (info.get("main") or {}).get("name"), "travel": info.get("travel") or {}, "retreat": ret,
+                "pause_moves": bool(ret.get("on"))}
+
     def start_sightings_http(self):
         """The sightings page / API on 127.0.0.1:sightings_port; a port that is taken is logged, the collector runs on."""
         if not self.sightings_port:
@@ -295,7 +312,8 @@ class Collector:
         try:
             self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
-                                             zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"))
+                                             zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
+                                             party=self.party_state)
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})

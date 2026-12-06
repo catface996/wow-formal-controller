@@ -594,7 +594,12 @@ def c4_heal(c):
     return None
 
 
-def t_heal(c):
+def r_heal(c):
+    """Retreating (common/retreat.py): the same instants as while travelling (a cast bar would stop the run)."""
+    return t_heal(c, "retreat")
+
+
+def t_heal(c, why=None):
     """Travelling, hold fire (module 2, user 2026-12-06: "治疗只用瞬发"): instants only, a cast bar would stop the walk.
     In c4_order (below the Heal line first; main -> self -> others), in cast range and in sight: Power Word: Shield on
     an attacked one below his Heal line (no Weakened Soul), else Renew when his has run out."""
@@ -609,7 +614,7 @@ def t_heal(c):
         renew = top(c, RENEW) if not renewed(c, p["id"]) else None
         spells = [s for s in (shield, renew) if s]
         if spells:
-            return cast(spells[0], target_of(c, p), spells[1:], why=f"{S.travel_why(c)}: {p['name']} {p['hp']}%")
+            return cast(spells[0], target_of(c, p), spells[1:], why=f"{why or S.travel_why(c)}: {p['name']} {p['hp']}%")
     return None
 
 
@@ -714,6 +719,8 @@ TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     Rule("A_no_pos", lambda c: not c.my.get("pos"), lambda c: HOLD),
+    # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs
+    S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False))),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal, hold=False)),  # in the GCD: follow

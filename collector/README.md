@@ -132,6 +132,8 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 - 列出附近的任务 NPC：`/api/atlas?role=questgiver&summary=1&near=Owenheal`
 - 地图百分比换坐标：`/api/mapcoord?zone=Duskwood&x=45.2&y=67.8`
 
+2026-12-06 加的（只加不改）：`/api/party` 返回模块 2 最近写给守护的赶路不还手（`travel`）和大撤退（`retreat`，`routes` 只给每人剩几个点）状态，以及 `pause_moves`：为 true 时守护正在带五个人沿来路撤退，子 agent 不要再给他们发 `move_to`。读的是 `data/guards/` 里最新的那个文件（五个文件里这两项相同），`age_s` 是它的年龄；模块 2 没在跑时 `ok` 为 false。
+
 ## 读取（给其他模块）
 
 ```python
