@@ -43,9 +43,13 @@ def row(snap, decisions, marks):
         if not d:
             continue
         r = d.get("result") or {}
+        s2 = d.get("second") or {}
         dec[n] = {"seq": d.get("seq"), "src": (d.get("source") or {}).get("snapshot_seq"), "by": d.get("by"),
                   "act": d.get("action"), "ok": r.get("ok"), "err": (r.get("error") or "")[:80] or None,
-                  "tried": [(t.get("spell"), t.get("why") or t.get("skip"), t.get("ok")) for t in r.get("tried") or []] or None}
+                  "tried": [(t.get("spell"), t.get("why") or t.get("skip"), t.get("ok")) for t in r.get("tried") or []] or None,
+                  # the round's second action (decide/pairing.py), when one went out
+                  "second": ({"by": s2.get("by"), "act": s2.get("action"), "ok": (s2.get("result") or {}).get("ok")}
+                             if s2 else None)}
     return {"seq": snap.get("seq"), "ts": snap.get("ts"), "round_ms": snap.get("round_ms"), "failed": snap.get("failed"),
             "party": party, "mobs": mobs, "dec": dec, "marks": marks}
 

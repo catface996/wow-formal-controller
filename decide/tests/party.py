@@ -29,15 +29,23 @@ class Game:
     """Fake MCP server. gcd_s > 0: a cast within gcd_s of the last accepted one fails like the real server ("spell
     not ready (on cooldown)"). fail: {(tool, spell id) or tool: error}."""
 
-    def __init__(self, book, clock, gcd_s=0.0):
+    def __init__(self, book, clock, gcd_s=0.0, advance=None):
         self.book, self.clock, self.gcd_s = book, clock, gcd_s
         self.calls, self.fail, self.last_cast = [], {}, -1e9
+        self.advance = advance   # called after every game call: the clock moves on as a real call takes ~90 ms
 
     def client(self, server):
         game = self
 
         class C:
             def call(self, tool, **args):
+                try:
+                    return self._call(tool, **args)
+                finally:
+                    if game.advance and tool != "spellbook":
+                        game.advance()
+
+            def _call(self, tool, **args):
                 game.calls.append((round(game.clock(), 1), tool, args))
                 if tool == "spellbook":
                     return game.book
@@ -92,10 +100,11 @@ class Party:
     `order`), executes its action and advances the clock. walkers: {name: yd a round} makes a member's accepted moves
     advance it toward the destination (0: it stays where it is, a stuck walk)."""
 
-    def __init__(self, who=tuple(IDS), gcd_s=0.0):
+    def __init__(self, who=tuple(IDS), gcd_s=0.0, call_dt=0.0):
         self.tmp = Path(tempfile.mkdtemp())
         self.now = [1000.0]
         self.seq = 0
+        self.call_dt = call_dt   # > 0: every game call moves the clock on this much (a real call takes ~90 ms)
         # the trees' tests lay their trail points out exactly (walked(), walk-ins 5 yd a round): every point counts here,
         # also one that comes back near an older one; how module 2 spaces the points it records (10 yd, 5 yd up / down)
         # and drops an out-and-back is tested in common/tests/test_common.py
@@ -103,7 +112,8 @@ class Party:
         self.guards, self.games = {}, {}
         self.walkers, self.dest = {}, {}
         for n in who:
-            g = Game(BOOKS[n], lambda: self.now[0], gcd_s)
+            g = Game(BOOKS[n], lambda: self.now[0], gcd_s,
+                     advance=(lambda: self.now.__setitem__(0, self.now[0] + self.call_dt)) if call_dt else None)
             ex = Executor("x", client_factory=g.client, clock=lambda: self.now[0])
             ex.load_spellbook()
             sk, err = skills.load(n)
@@ -140,7 +150,10 @@ class Party:
         return self.party[name]["pos"]
 
     def round(self, order=None, dt=1.0):
+        """dt: seconds from this round's start to the next one's (the game calls inside it move the clock with
+        call_dt, the next round still starts at start + dt)."""
         self.seq += 1
+        t0 = self.now[0]
         rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
                "members": {n: dict(m) for n, m in self.party.items()}, "mobs": [dict(x) for x in self.mobs]}
         outs = self.pipe.process(rec, self.now[0])["outputs"]
@@ -156,7 +169,7 @@ class Party:
                 r = d["result"] if a is d["action"] else (d.get("second") or {}).get("result")
                 if a.get("do") == "move" and (r or {}).get("ok"):
                     self.dest[n] = a["pos"]
-        self.now[0] += dt
+        self.now[0] = max(self.now[0], t0 + dt) if self.call_dt else self.now[0] + dt
         for n, speed in self.walkers.items():
             to = self.dest.get(n)
             if to and speed:

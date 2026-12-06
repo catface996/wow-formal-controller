@@ -572,7 +572,7 @@ def walk_state(c):
     m, pos = c.memory, c.my.get("pos")
     c.flags["walk_state_ran"] = True
     track = m.setdefault("walk_track", [])
-    if pos:
+    if pos and not (track and track[-1][0] >= c.now):   # one reading a round (the second pass has the same time)
         track.append((c.now, list(pos)))
     del track[:-(WALK_STILL_ROUNDS + 1)]
     mv = m.get("move")

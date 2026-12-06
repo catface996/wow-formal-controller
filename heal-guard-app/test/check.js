@@ -364,7 +364,7 @@ check('second action marked', f.text.startsWith('同一轮第二个动作：') &
 f = g({ action: { do: 'cast', spell: 'Taunt', target: 'A', why: 'threat on Mob A' }, by: 'Owentank/C_fight/threat', result: { ok: true, spell: 'Taunt', tried: [{ spell: 'Taunt', ok: true }] } }, 'tank', 'Owentank');
 check('first action not marked', !f.text.includes('同一轮第二个动作') && !f.sig.endsWith('|second'), f);
 f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300, second: 3, second_skip: { nothing: 5 } } }, 'tank', 'Owentank');
-check('summary counts second actions', f.text.includes('动作 9（失败 0），其中同一轮第二个动作 3，'), f);
+check('summary counts second actions', f.text.includes('动作 9（失败 0），其中同一轮第二个动作 3（没发出的第二次决策：没有动作 5），'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

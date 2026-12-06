@@ -378,6 +378,8 @@ function formatRotation(r, t, member) {
 
 // ---------------------------------------------------------------- fleeing-mob lines (decide/trees/shared.py fleeing)
 const FLEE_END = { gone: '死了或看不见了', target: '又有目标了，按正常的怪打', controlled: '被控住了', hp: '血量回到 30% 以上', fought_long_ago: '10 秒没打队员，不再算这场战斗的怪' };
+// why a round's second decision was not sent (decide/pairing.py)
+const SECOND_SKIP = { nothing: '没有动作', first_failed: '第一个失败', other: '喝水吃药等', repeat: '重复', cast_bar: '第一个在读条', two_spells: '两个技能', short_gcd: '公共冷却只有一轮', moving_breaks_cast_bar: '移动后读条', two_movements: '两个移动', error: '出错' };
 function fleeText(r) {
   const name = r.name || r.mob || '?';
   const ahead = (r.danger || []).map((d) => `${d.name}（离它的去路 ${d.yd} 码）`).join('、');
@@ -444,7 +446,7 @@ function formatGuard(r, t, member) {
   if (r.summary) {
     const s = r.summary;
     const q = (v) => v ?? '?';
-    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}${s.second_skip && Object.keys(s.second_skip).length ? `（没发出的第二次决策：${Object.entries(s.second_skip).map(([k, v]) => `${SECOND_SKIP[k] || k} ${v}`).join('、')}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
   }
   return null;
 }

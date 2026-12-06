@@ -47,6 +47,7 @@ from . import settings
 from . import skills as skills_mod
 from .context import Context
 from .tree import decide
+from .trees import shared as shared_trees
 
 DECISIONS_DIR = snapshot.ROOT / "data" / "decisions"
 LOGS = snapshot.ROOT / "logs"
@@ -70,9 +71,9 @@ class Guard:
                  sleep=time.sleep, out=print, skills=None, skills_error=None, marks_dir=None, legacy_files=None,
                  cast_time=None):
         self.name, self.tree = name, tree
-        # spellbook entry -> cast seconds (the tree's own table, decide/trees CAST_TIME): which spells have a cast bar,
-        # for the second action of a round (decide/pairing.py)
-        self.cast_time = cast_time or (lambda c, e: 0.0)
+        # (ctx, spellbook entry) -> cast seconds: which spells have a cast bar, for the second action of a round
+        # (decide/pairing.py). The tree's own table (decide/trees CAST_TIME), else the skill file's cast_s
+        self.cast_time = cast_time or (lambda c, e: shared_trees.rank_table(c, e, "cast_s") or 0.0)
         self.skills, self.skills_error = skills or {}, skills_error   # decide/skills/<name>.json
         self.executor = executor  # None: decide only (tests); else it carries out the chosen action
         self.dry_run = bool(getattr(executor, "dry_run", False))
@@ -215,6 +216,7 @@ class Guard:
         state = (info["indicators"]["members"].get(self.name) or {}).get("state", "unreadable")
         watch = stop.why if stop is not None else None
         spot_lines = []
+        clean = None
         if stop is not None:
             res = {"action": None, "by": "observe", "errors": [], "ms": 0.0}
             self.observe(stop, now0)
@@ -229,6 +231,9 @@ class Guard:
                     self.log({"spellbook": "updated", "new": ex.book_news, "spells": len(ex.spells)})
                     ex.book_news = []
             problems = {}
+            # the second pass of this round (decide/pairing.py) needs the data as it came: the first pass edits it
+            # (shared.drop_dead takes the dead mobs out of info)
+            clean = copy.deepcopy(info) if ex is not None and pairing.enabled(settings.of(self.name)) else None
             ctx = Context(info, self.memory, ex, last=self.last, now=now0,
                           settings=settings.of(self.name), skills=self.skills,
                           marks=marks_mod.read_all(now0, self.marks_read, problems))
@@ -244,8 +249,8 @@ class Guard:
         if res["action"] and self.executor is not None:
             result = self.executor.execute(res["action"])  # the round's first action
             self.last = {"action": res["action"], "result": result, "t": now}
-            if stop is None:   # a second one when the role and the spells allow it (decide/pairing.py)
-                second, errors2 = self.second_pass(info, res["action"], result)
+            if stop is None and clean is not None:   # a second one when the role and the spells allow it
+                second, errors2 = self.second_pass(clean, res["action"], result, now0)
         self.seq += 1
         rec = {"schema": SCHEMA, "seq": self.seq, "time": utc(now), "ts": round(now, 3), "pid": os.getpid(),
                "self": self.name, "source": {"seq": info.get("seq"), "snapshot_seq": src.get("seq"),
@@ -303,36 +308,45 @@ class Guard:
         return (f.get("spot_log") or []) + (f.get("breath_log") or []) + (f.get("rotation_log") or []) + \
             (f.get("flee_log") or []) + (f.get("retreat_log") or [])
 
-    def second_pass(self, info, first, result):
-        """The round's second action (decide/pairing.py, user 2026-12-06): the tree once more on the same data, after it
-        learned the first action (so the global cooldown, the follow that ended, the attack that started are known to
-        its rules); sent only when the role allows it and the pair works. A second decision that is not sent leaves no
-        trace: the memory is put back and the next round learns the first action as before.
-        -> ({"action", "by", "result", "lines"} or None, rule errors of this pass)"""
+    def second_pass(self, info, first, result, now):
+        """The round's second action (decide/pairing.py, user 2026-12-06): the tree once more on the same data (a clean
+        copy: the first pass edits its own), at the same decision time (the per-round samplers, e.g. walk_state, see
+        one reading, not two), after it learned the first action (so the global cooldown, the follow that ended, the
+        attack that started are known to its rules); sent only when the role allows it and the pair works. A second
+        decision that is not sent, or that raises, leaves no trace: the memory is put back and the next round learns
+        the first action as before. -> ({"action", "by", "result", "lines"} or None, rule errors of this pass)"""
         ex = self.executor
-        if ex is None or not pairing.enabled(settings.of(self.name)):
-            return None, []
         skip = self.stats["second_skip"]
         if not pairing._accepted(result):
             skip["first_failed"] = skip.get("first_failed", 0) + 1
             return None, []
         saved = copy.deepcopy(self.memory)
-        now = self.clock()
-        ctx = Context(info, self.memory, ex, last=self.last, now=now, settings=settings.of(self.name),
-                      skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}))
-        res = decide(self.tree, ctx)
-        ok, why = pairing.allowed(first, result, res["action"], ctx, book=ex.spell, cast_time=self.cast_time)
-        if not ok:
+        try:
+            ctx = Context(info, self.memory, ex, last=self.last, now=now, settings=settings.of(self.name),
+                          skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}))
+            res = decide(self.tree, ctx)
+            ok, why = pairing.allowed(first, result, res["action"], ctx, book=ex.spell, cast_time=self.cast_time,
+                                      gcd_s=shared_trees.gcd_s(ctx))
+            errors = [dict(e, second=True) for e in res["errors"]]
+            if not ok:
+                self.memory.clear()
+                self.memory.update(saved)
+                skip[why] = skip.get(why, 0) + 1
+                return None, errors
+            self.publish_marks(now)   # before the call, as the first pass (the mage's pending sheep mark)
+            t2 = max(self.clock(), self.last["t"] + 0.001)   # later than the first's: a tree learns an action once
+            r2 = ex.execute(res["action"])
+        except Exception as e:  # noqa: BLE001  the first action stands; this pass leaves nothing behind
             self.memory.clear()
             self.memory.update(saved)
-            skip[why] = skip.get(why, 0) + 1
-            return None, [dict(e, second=True) for e in res["errors"]]
-        r2 = ex.execute(res["action"])
-        # its own time, later than the first's: every tree learns an action once, by its "t"
-        self.last = {"action": res["action"], "result": r2, "t": max(self.clock(), self.last["t"] + 0.001)}
-        self.publish_marks(now)
-        return ({"action": res["action"], "by": res["by"], "result": r2, "lines": self._flag_lines(ctx)},
-                [dict(e, second=True) for e in res["errors"]])
+            skip["error"] = skip.get("error", 0) + 1
+            try:
+                self.publish_marks(now)
+            except Exception:  # noqa: BLE001
+                pass
+            return None, [{"node": "second_pass", "error": f"{type(e).__name__}: {str(e)[:160]}", "second": True}]
+        self.last = {"action": res["action"], "result": r2, "t": t2}
+        return {"action": res["action"], "by": res["by"], "result": r2, "lines": self._flag_lines(ctx)}, errors
 
     def note_marks_problems(self, problems):
         """Log a marks file that cannot be read once (again only when the reason changes or after it was fine)."""

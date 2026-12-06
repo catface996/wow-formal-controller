@@ -126,6 +126,37 @@ def main():
     if not n:
         print("    none")
 
+    # G: the second action of a round (decide/pairing.py, 2026-12-06)
+    print("\n[G] second actions in the same round")
+    for m, rs in logs.items():
+        acts = [r for r in rs if "action" in r]
+        sec = [r for r in acts if r.get("second")]
+        skip = collections.Counter()
+        for r in rs:
+            for k, v in ((r.get("summary") or {}).get("second_skip") or {}).items():
+                skip[k] += v
+        if not sec and not skip:
+            print(f"    {m}: none")
+            continue
+        pairs = collections.Counter()
+        failed = 0
+        after_gcd = 0   # a spell refused for the global cooldown in the round after a second-slot spell
+        for r in sec:
+            res = r.get("result") or {}
+            first = str(r.get("after") or "?").split("/")[-1]
+            what = res.get("spell") or r["action"].get("spell") or r["action"].get("do")
+            pairs[f"{first} + {what}"] += 1
+            failed += res.get("ok") is False
+            if r["action"].get("do") == "cast" and res.get("ok"):
+                nxt = next((x for x in acts[acts.index(r) + 1:] if ts(x) - ts(r) > 0.5), None)
+                if nxt and ts(nxt) - ts(r) < 1.6 and any(
+                        t.get("why") == "gcd" for t in (nxt.get("result") or {}).get("tried") or []):
+                    after_gcd += 1
+        print(f"    {m}: {len(sec)} sent, {failed} failed, next-round GCD refusals after a second-slot spell {after_gcd}; "
+              f"not sent: {dict(skip.most_common())}")
+        for k, v in pairs.most_common(5):
+            print(f"        x{v} {k}")
+
 
 if __name__ == "__main__":
     main()
