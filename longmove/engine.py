@@ -47,6 +47,10 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     move stops (near_target {left_yd}) instead of resting and walking on (field report 5, 2026-12-06 20:53: the end
     was a Nightbane camp's centre; it walked on after the first fight, pulled four more, Owenheal died in the
     retreat). Unknown hostiles at the destination go back to the model;
+  - a big retreat (module 2) during the move: once it is over the move stops (retreated {why}) instead of walking
+    the same way back into what the party ran from (field report 6, 2026-12-07 00:31-00:33: it resumed three times
+    toward Mor'Ladim, elite 35, on the Raven Hill road; Owenheal and Owentank died); resume_after_retreat 1 = the
+    old behaviour;
   - the data: no fresh snapshot or module 2 output (stale_max_s -> stop), a member the collector could not read
     this round (unread_max_s -> stop).
 Stops: a member dead / ghost, the main changed, a stuck main (moved < stuck_yd in stuck_s, or no checkpoint passed
@@ -146,6 +150,8 @@ class Walker:
         self.seg_paused = 0.0        # fight seconds in this segment
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
+        self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
+        self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
@@ -249,6 +255,15 @@ class Walker:
         return self._stop(f"终点附近有怪：离终点 {self.near_fight} 码时打了一架（near_fight_yd "
                           f"{self.cfg['near_fight_yd']:g}），终点可能就在怪堆里，不再自动往里走；请手动靠近（先休息）")
 
+    def _stop_retreat(self, now):
+        """Field report 6 (2026-12-07 00:31-00:33 UTC, Raven Hill road): after each retreat from Mor'Ladim (elite 35)
+        the walk went on along the same road into it; the third time it caught the party, Owenheal and Owentank
+        died. A retreat means something on the way the party cannot fight: hand back once it is over."""
+        self._pause_close(now)
+        self.retreated = {"why": self.retreat_seen}
+        return self._stop(f"路上有打不过的怪，module 2 撤退了（{self.retreat_seen}）：不再自动沿原路走回去；"
+                          f"请绕路、等它走开或换个目的地再出发")
+
     def _short_yd(self):
         """stop_short_yd of the request on the move's last walk, else 0."""
         if self.seg_i != len(self.segments) - 1:
@@ -286,6 +301,7 @@ class Walker:
                     "elapsed_s": round(self.deps.clock() - self.t0, 1) if self.t0 and self.phase == "moving" else None,
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
+                    "retreated": self.retreated,
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
             return {"phase": self.phase, "error": f"state: {e}"}
@@ -342,6 +358,7 @@ class Walker:
         self.replans, self.t0 = 0, t0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
+        self.retreat_seen = self.retreated = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
@@ -431,6 +448,8 @@ class Walker:
             if key in FIGHT_KEYS:
                 self._pause_open(now)
                 self._near_check(seg, mp)
+            if key == "retreat" and not self.retreat_seen:
+                self.retreat_seen = v.get("retreat_why") or "大撤退"
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
@@ -444,6 +463,8 @@ class Walker:
             if now - self.calm_since < c["calm_s"]:
                 return
             self.log("calm")
+            if self.retreat_seen and not c["resume_after_retreat"]:
+                return self._stop_retreat(now)
             if self.near_fight is not None:
                 return self._stop_near(now)
             self.wait, self.rest_since = ("rest", "战斗结束，休息"), now
@@ -554,7 +575,8 @@ class Walker:
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
                  plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s,
-                 **({"near_target": self.near_target} if self.near_target else {}))
+                 **({"near_target": self.near_target} if self.near_target else {}),
+                 **({"retreated": self.retreated} if self.retreated else {}))
 
     def _begin_segment(self):
         self.seg_t0 = self.deps.clock()

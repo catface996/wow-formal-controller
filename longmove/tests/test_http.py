@@ -232,6 +232,15 @@ class Live(unittest.TestCase):
         self.assertIsNone(compose(rec, dict(party, age_s=None), 5.0))
         self.assertIsNone(compose(rec, {"ok": False}, 5.0))
 
+    def test_the_view_carries_module_2s_retreat_reason(self):
+        """Field report 6: the stop after a retreat names it (module 2's /api/party retreat.why)."""
+        from longmove.live import compose
+        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3]}}}
+        why = "threat 15.48 >= 6.0 (strength 5.0 of 5.0)"
+        v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "fight"},
+                          "retreat": {"on": True, "why": why}}, 5.0)
+        self.assertEqual((v["retreat"], v["retreat_why"]), (True, why))
+
     def test_a_lost_fly_answer_is_not_sent_again_but_a_move_is(self):
         """review item 12: the first fly may have started the flight; a second one fails and grounds the rest."""
         from collector import mcp

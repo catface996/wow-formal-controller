@@ -102,6 +102,7 @@ flowchart TD
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |
 | `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 60 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗）。蓝从 40 提到 60：实地报告 5。继续走时的 `resume` 事件记下当时每个人的血（`hp`）和治疗的蓝（`healer_mana`） |
 | `near_fight_yd` | 100 | 最后一段步行离终点这么近时打起来（战斗或大撤退）：打完不休息、不往里走，直接停下，状态和 stop 事件带 `near_target {left_yd}`，交还执行者手动靠近（0 = 关）。实地报告 5（2026-12-06 20:53）：终点是 Nightbane 狼人营地的中心，离终点 59 码打完一架后继续走，又拉了 4 只，撤退时 Owenheal 死了 |
+| `resume_after_retreat` | 0 | 0：长途移动途中 module 2 大撤退过，撤退结束后直接停下交还执行者（状态和 stop 事件带 `retreated {why}`，why 是 module 2 的撤退原因），不再沿原路走回去；1：照旧休息后继续走。实地报告 6（2026-12-07 00:31–00:33）：Raven Hill 路上连续三次从 Mor'Ladim（35 级精英）撤退，每次撤退一结束长途移动又沿同一条路走回去，第三次被它追上，Owenheal 和 Owentank 死了 |
 | `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜 |
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |

@@ -99,7 +99,8 @@ def compose(rec, party, max_age_s):
     return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
             "members": {n: member_view(m) for n, m in (rec.get("members") or {}).items()},
             "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
-            "retreat": bool((party.get("retreat") or {}).get("on"))}
+            "retreat": bool((party.get("retreat") or {}).get("on")),
+            "retreat_why": (party.get("retreat") or {}).get("why")}
 
 
 class Live:

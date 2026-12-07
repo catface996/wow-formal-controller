@@ -52,6 +52,7 @@ class World:
         self.lag = False           # the transport flag (a status field) shows a tick late
         self.age = 0.0             # how old the view's readings are
         self.main, self.travel, self.retreat = "Owentank", "idle", False
+        self.retreat_why = None
         self.fresh = True
         self.segments = segments
         self.calls, self.events = [], []
@@ -76,7 +77,7 @@ class World:
         if not self.fresh:
             return None
         out = {"ts": self.now - self.age, "status_s": 1, "main": self.main, "travel": self.travel,
-               "retreat": self.retreat,
+               "retreat": self.retreat, "retreat_why": self.retreat_why,
                "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
                                if k not in ("goal", "follow", "stuck", "land", "aboard", "transport_seen")}
                            for n, m in self.m.items()}}
@@ -560,6 +561,35 @@ class Pauses(unittest.TestCase):
         wd.step(w, 5)
         self.assertEqual(w.wait[0], "retreat")
         self.assertEqual(len(wd.sent("move_to", "Owentank")), n, "the retreat walks the party, not the long move")
+
+    def test_after_a_big_retreat_the_move_stops_instead_of_walking_back(self):
+        """Field report 6 (2026-12-07 00:31-00:33 UTC): after each retreat from Mor'Ladim (elite 35) the walk went
+        on along the same road; the third time it caught the party, Owenheal and Owentank died."""
+        wd, w = started(LONG, 4)
+        wd.retreat, wd.retreat_why = True, "threat 15.48 >= 6.0 (strength 5.0 of 5.0)"
+        wd.step(w, 6)
+        self.assertEqual((w.phase, w.wait[0]), ("moving", "retreat"), "nothing stops while module 2 runs it")
+        wd.retreat, wd.retreat_why = False, None
+        t = wd.now
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("撤退", w.why)
+        self.assertIn("15.48", w.why)
+        self.assertEqual(w.state()["retreated"], {"why": "threat 15.48 >= 6.0 (strength 5.0 of 5.0)"})
+        stop = [e for e in wd.events if e["event"] == "stop"][-1]
+        self.assertEqual(stop["retreated"], w.state()["retreated"])
+        steps = [c for c in wd.sent("move_to", "Owentank", since=t)]
+        self.assertLessEqual(len(steps), 1, "at most the halt where it stands, no step back along the road")
+        self.assertFalse(wd.sent("path_plan", since=t), "it did not plan the way on")
+
+    def test_resume_after_retreat_1_walks_on_as_before(self):
+        wd, w = started(LONG, 4, resume_after_retreat=1)
+        wd.retreat = True
+        wd.step(w, 6)
+        wd.retreat = False
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertIsNone(w.state()["retreated"])
 
     def test_one_unread_round_is_waited_out(self):
         """The collector's look fails 1-4 times a minute per member: life None for a round is no death (review 1)."""

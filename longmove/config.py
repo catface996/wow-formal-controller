@@ -30,6 +30,7 @@ DEFAULTS_RANGED = {
     "rest_max_s": (120.0, 0.0, 900.0),  # ... but not longer than this
     "near_fight_yd": (100.0, 0.0, 400.0),  # a fight this close to the move's end: stop once it is over (0 = off;
                                            # field report 5: the end was a camp's centre)
+    "resume_after_retreat": (0, 0, 1),  # 0: a big retreat stops the move once over (field report 6); 1: walk on
     "snapshot_max_age_s": (5.0, 2.0, 30.0),
     "stale_max_s": (25.0, 5.0, 300.0),  # no fresh data this long: stop (the collector / module 2 stopped)
     "unread_max_s": (5.0, 1.0, 60.0),  # a member the collector could not read this long: stop
