@@ -21,7 +21,9 @@
                                 wait_s after the request (the plan's seconds included), as wait?until=end does, with
                                 the start answer under "started"; notify {to: term_..., reply_to?: msg_...,
                                 subject_prefix?, cc?: true | term_...}: an Orca handoff (or a reply to reply_to)
-                                when the move ends (engine._notify; user 2026-12-07 "原有的能力不变，是做扩展")
+                                when the move ends (engine._notify; user 2026-12-07 "原有的能力不变，是做扩展");
+                                loot: false = no loot after this move's fights (default config loot 1, user
+                                2026-12-07 "注意，打完怪，要loot")
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
@@ -256,6 +258,9 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                     isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or not 0 <= wait_s <= MAX_WAIT_S):
                 return self._send(400, {"ok": False, "error": f"'wait_s' must be seconds 0-{int(MAX_WAIT_S)}"})
             wait_s = float(wait_s) if path.endswith("/start") and wait_s else 0.0
+            loot = req.get("loot") if path.endswith("/start") else None
+            if loot is not None and not isinstance(loot, bool):
+                return self._send(400, {"ok": False, "error": "'loot' must be true or false"})
             notify, err = notify_of(req) if path.endswith("/start") else (None, None)
             if err:
                 return self._send(400, {"ok": False, "error": err})
@@ -277,7 +282,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             with lock:
                 ans = walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
                                    **({"stop_short_yd": float(short)} if short else {}),
-                                   **({"notify": notify} if notify else {}))
+                                   **({"notify": notify} if notify else {}),
+                                   **({"loot": loot} if loot is not None else {}))
             started = brief_start(ans) if brief else ans
             if not wait_s or not (ans or {}).get("ok"):
                 return self._send(200, started)

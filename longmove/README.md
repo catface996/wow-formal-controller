@@ -21,7 +21,7 @@
 | `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
 | `GET /api/longmove/wait?since=<seq>&timeout=<1-300>` | 阻塞等待（用户 2026-12-07 经 Supervisor：“如果 longmove 可以计算出每一段跑动的时长，就可以让 AI Agent 减少轮询次数，降低 token 的消耗”）：编号 `since` 之后出现下面任一件事就立刻回答——到达 / 停下（含 split）、一段走完（`segment_done`）、开始打架或撤退的暂停、重新规划；否则到 `timeout` 秒回答。回答是完整状态加 `woke`（event / phase / timeout / cursor_old）和叫醒它的 `event`；下一次把回答里的 `seq` 当 `since`传回来就不会漏掉事件。`since` 不给就从现在算。不在移动中立刻回答（woke phase）。`&until=end`：只在整趟到达或停下时回答（同步模式，见下）；`&brief=1`：简报加去掉列表的 `event` |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
-| `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样 |
+| `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}, "loot"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样。`loot: false`：这一趟打完不拾取（见“战后拾取”） |
 | `POST /api/longmove/nodes` `{"discovered"?: [...], "undiscovered"?: [...]}` | 告诉长途移动五个人都开过 / 都没开过哪些飞行点（编号或名字片段），记进 `data/longmove/nodes.json`；回答里 `usable` 是现在能飞的航点 |
 
 `avoid`：不能用的飞行点（编号或名字片段，最多 30 个，例如 `["Thorium Point", "Morgan's Vigil"]`），规划时当作没开过。另外，长途移动在飞行管理员旁边每次 flight_map 都会记下每个人开过哪些航点、缺哪个（`data/longmove/nodes.json`），之后每次规划都避开有人缺的航点；到了飞行管理员才发现有人飞不了这一跳时，它会避开这个航点从这里重新规划（每次移动最多 `max_replans` 次），而不是直接停下。记错了可以删掉这个文件。
@@ -32,7 +32,7 @@
 
 用户 2026-12-07 经 Supervisor：“longmove 可以改成支持同步也和异步，同步就相当于到达目的地会返回结果，自动唤醒 agent，异步就是只需要提交，让 agent 自己监控”；“实现一个支持 orca cli 发消息的能力，原有的能力不变，是做扩展”。
 
-- 简报 `brief`：`GET /api/longmove?brief=1`、`wait?...&brief=1`、start 的 `"brief": true` 只回要紧的字段，约 400 字节（完整状态约 5.8 KB）：`phase`、`done`（不在移动中就是 true）、`why`、`to`、`seq`、`now`、`segment`（`n` / `of` 共几段 / `kind` / `to` / `left_s` / `expected_done_at`）、`wait` / `wait_key`、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`elapsed_s`、`eta_s`、`strikes`、`stopping`、`split`、`near_target`、`retreated`、`notify`、`error`，结束后加 `after_s`（这一趟用了多久）。没有值的字段不出现。start 的简报回答是 `ok`、`eta_s`、`segments`（每段 `n` / `kind` / `to` / `eta_s`）、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`seq` 和 `warnings`（规划没能确认的地方，只在出发时给一次）。
+- 简报 `brief`：`GET /api/longmove?brief=1`、`wait?...&brief=1`、start 的 `"brief": true` 只回要紧的字段，约 400 字节（完整状态约 5.8 KB）：`phase`、`done`（不在移动中就是 true）、`why`、`to`、`seq`、`now`、`segment`（`n` / `of` 共几段 / `kind` / `to` / `left_s` / `expected_done_at`）、`wait` / `wait_key`、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`elapsed_s`、`eta_s`、`strikes`、`stopping`、`split`、`near_target`、`retreated`、`notify`、`looted`、`error`，结束后加 `after_s`（这一趟用了多久）。没有值的字段不出现。start 的简报回答是 `ok`、`eta_s`、`segments`（每段 `n` / `kind` / `to` / `eta_s`）、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`seq` 和 `warnings`（规划没能确认的地方，只在出发时给一次）。
 - 同步 `wait?until=end` / start 的 `wait_s`：`GET /api/longmove/wait?since=<seq>&timeout=<1-300>&until=end` 只在整趟到达或停下（任何交还：split、死人、no_path、卡住、撤退后停下……）时回答，一段走完、打架这些中间的事不叫醒；到 `timeout` 还在走就回答 `woke: timeout`，把回答的 `seq` 当下一次的 `since` 接着等。start 带 `"wait_s": N`（0–300）时，出发后直接这样等：到达 / 停下或者从请求到达起 N 秒（含规划的几秒）就回答，回答是等待的结果（`woke`、`event`、状态），出发的回答放在 `started` 里。一次调用最多等 300 秒：调用方自己的超时要比 `wait_s` 长（例如 `wait_s` 240，bash 超时 300，curl `--max-time 290`）。例：
 
       curl -s -m 290 -H "Content-Type: application/json" -d '{"to":"node:Menethil","brief":true,"wait_s":240}' http://127.0.0.1:8772/api/longmove/start
@@ -40,6 +40,18 @@
 
 - 通知 `notify`（只在 start）：`{"to": "<终端 handle，term_...>", "reply_to"?: "<msg_...>", "subject_prefix"?: "<最多 40 个字符>", "cc"?: true | "<term_...>"}`。这一趟结束时（到达或任何停下，包括长途移动程序退出），长途移动用 Orca CLI 发一条消息：给了 `reply_to` 就回复那条消息（`orca orchestration reply --id`，会叫醒发那条消息的人），没给或回复失败就给 `to` 发 handoff（`orca orchestration send --type handoff`；status 不会叫醒人）。标题 `<subject_prefix>longmove <phase>: <to>`，正文：phase 和原因、主力停在哪（离终点多少码）、用时和 eta、seq、查状态的地址、最后一行 `brief {...}` 是 JSON 简报。`cc: true` 再抄送 `orca_cc`（Supervisor），也可以直接写一个 handle；默认不抄送。发送人是 `orca_from`。调用是参数列表、不经过 shell，正文从 stdin 传（`--body-file -`），每次最多 `notify_timeout_s`（10）秒，在单独的线程里发：移动从不等它，发不出去也不影响移动，只记 `notify_failed` 事件，`GET /api/longmove` 的 `notify` 是 `failed` 和原因；发出去是 `sent` 和 `message_id`。handle 和消息编号的格式不对时拒绝（400），什么都不动。
 - 执行者的兜底：start 带 `notify` 以后，执行者可以结束这一轮、等通知叫醒；同时留一个兜底，任选其一：在后台留一次 `wait?until=end`，或者到 `expected_arrival_at` + 60 秒还没收到通知时自己 `GET /api/longmove?brief=1` 看一次（通知可能发不出去：Orca 没开、handle 变了）。
+
+### 战后拾取（2026-12-07）
+
+用户 2026-12-07 经 Supervisor：“注意，打完怪，要loot”（本体 `wow:team:owen-five:rule:loot-after-every-fight:v1`）。执行者在行程中靠 notify 睡着，途中的战斗没人拾取，所以由长途移动来拾取。守护里没有战后拾取（decide/、common/ 里没有 loot 调用），不会重复。
+
+- 时机：每次打架或大撤退的暂停结束、平静 `calm_s` 秒以后，在撤退后停下 / 终点附近停下 / 休息之前。主力 look 一次，列出队伍能拾取的尸体：死了、还没被拾取、有 `loot_owner`（或者没有归属但能拾取：自由拾取），离主力不超过 `loot_yd`（30）码，尸体 `loot_enemy_yd`（20）码内没有活着的敌对怪。
+- 谁去拾取（沿用 `wow:rule:loot`）：尸体的 `loot_owner`（队伍拾取时任务物品也归他）；没有归属时由离尸体最近、没在吃喝、背包没满的人去。归属的人不在队伍里、死了、在吃喝或背包满了，就跳过并记下原因。
+- 怎么拾取：从近到远一具一具来。拾取的人走到尸体上（治疗、法师的守护会把他们拉回主力 5 码内，所以他们去拾取时主力也一起走过去），到了 `loot_reach_yd`（4）码内就 loot。每具最多 `loot_corpse_s`（10）秒，一场战斗的拾取一共最多 `loot_max_s`（30）秒，然后照常休息、重新规划、继续走。拾取中又打起来就停止拾取，打完再看一次。
+- 背包满：loot 的回答里有 `bags_full` 就记 `bag_full`，这一趟后面归他的尸体都跳过，不丢弃、不卖任何东西。
+- 记录：事件 `loot_scan`（找到哪些、跳过哪些和原因）、`loot`（尸体、谁、`ok`、金币 `gold`、拿到的 `items`、留在尸体上的 `remaining`、`bag_full`、失败原因 `error`）、`loot_done`（how：done / loot_max_s / 被打断 / 移动结束，`looted`、`failed`、`left`、`took_s`）。状态和简报里有 `looted`（这一趟拾取了几具）；状态里 `loot` 说明这一趟开没开。
+- 关掉：`longmove/config.json` 的 `loot` 设 0；或者 start 带 `"loot": false`，只对这一趟有效。
+- 没做：需要掷骰（need / greed）的物品不替任何人选；队长分配（master loot）的物品不分配，只记在 `loot` 事件的 `master_loot` 里；自由拾取时任务物品不会优先给最需要的人（拾取前不知道尸体里有什么），收集任务仍由执行者按任务名单拾取。
 
 `walk_only`：不管 route 怎么规划，都从主力现在的位置直接走过去（一次 path_plan 验证；没走到终点就走到 path_plan 停下的地方停下）。另外，从主力出发的规划里，如果 route 选了坐车 / 飞、而步行加起来超过直线距离的 `detour_ratio`（1.5）倍，长途移动会从主力直接 path_plan 一次终点：complete 而且比 route 的步行短，就改成直接步行；partial 但停在离终点不到直线 `direct_partial_left`（35%）的地方（服务器单次寻路走不完长路），就改成两段：先走到它停下的地方，再从那里规划剩下的（回答里 `direct.used`，warnings 说明）；否则保留 route 的路线，warnings 里写“绕路可疑”和 path_plan 停在哪。实地报告 7（2026-12-07 00:57）：从 Abercrombie 去暗月镇，route 给了“步行 4,421 码到 Nethergarde Keep 再飞”，原因是 route 把一次没走到终点的 path_plan（partial，差 230 码）记成了不可达，而且这条结论在 `data/route/verify_cache.json` 里会挡住整片区域；直接步行约 1,600 码。
 
@@ -140,12 +152,13 @@ flowchart TD
 | `car_near_yd` / `board_yd` / `min_board_s` / `tram_far_yd` | 80 / 12 / 6 / 500 | 认哪辆车、离车多近才上、离开前至少还剩几秒、多远算到了另一站 |
 | `ship_near_yd` / `ship_board_yd` / `min_board_ship_s` / `boat_wait_max_s` / `ship_far_yd` | 60 / 38 / 10 / 900 / 80 | 认哪条船、离甲板多近、至少还剩几秒、最多等多久、多近算到了目的码头 |
 | `orca_exe` / `orca_from` / `orca_cc` / `notify_timeout_s` | Orca 自带的 orca.exe / 蜥蜴脑的终端 / Supervisor 的终端 / 10 | start 的 `notify`：Orca CLI 的路径（文件不在时用 PATH 里的 orca）、发送人、`cc: true` 抄送给谁、一次调用最多几秒 |
+| `loot` / `loot_yd` / `loot_enemy_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 

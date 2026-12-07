@@ -233,6 +233,15 @@ class Api(unittest.TestCase):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": bad})[0], 400, bad)
         self.assertEqual(len(self.w.calls), n, "nothing planned or started")
 
+    def test_loot_false_reaches_the_walker_and_bad_values_are_refused(self):
+        """User 2026-12-07 "注意，打完怪，要loot": on by default (config loot 1), a start can turn it off."""
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "loot": False})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"loot": False}))
+        self.post("/api/longmove/start", {"to": "0:1,2,3"})
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3"), "not given: the walker's default")
+        for bad in ("no", 0, 1, [True]):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "loot": bad})[0], 400, bad)
+
     def test_plan_start_stop_reach_the_walker(self):
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Menethil"})[0], 200)
         self.assertEqual(self.post("/api/longmove/start", {"to": " 0:1,2,3 "}, origin=self.base)[0], 200)

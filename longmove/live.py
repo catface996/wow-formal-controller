@@ -39,6 +39,7 @@ API = "http://127.0.0.1:{port}"
 HTTP_TIMEOUT_S = 1.5
 RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}   # safe to send twice; fly is not
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
+DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py: eating / drinking (loot leaves them)
 
 
 def orca_exe(cfg):
@@ -94,6 +95,7 @@ def member_view(m):
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
             "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None,
+            "drinking": any(isinstance(a, dict) and a.get("name") in DRINK_AURAS for a in m.get("auras") or []),
             "transports": [t for t in m.get("transports") or [] if isinstance(t, dict)]}
 
 

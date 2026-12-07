@@ -68,6 +68,8 @@ class World:
         self.fights_in = []        # what load_fights answers (earlier walks)
         self.saved_fights = None
         self.plans = None          # optional: req -> plan (else the fixed segments)
+        self.corpses, self.hostiles = [], []   # look entities (dead / living creatures)
+        self.loot_answers, self.loots = {}, []
 
     # deps
     def clock(self):
@@ -130,6 +132,19 @@ class World:
             return {"ok": True}
         if tool == "path_plan":
             return self.path_plan(member, [a["x"], a["y"], a["z"]])
+        if tool == "look":
+            return {"entities": [dict(e) for e in self.corpses + self.hostiles]}
+        if tool == "loot":
+            e = next(x for x in self.corpses if x["id"] == a["target"])
+            if d3(m["pos"], e["pos"]) > 5.0 or e.get("looted"):
+                raise RuntimeError("loot: ERR too far / looted")
+            ans = self.loot_answers.get(e["id"], {"gold": 12, "items": [{"name": "Spider Leg", "count": 2}],
+                                                  "remaining": [], "all_stored": True})
+            if isinstance(ans, Exception):
+                raise ans
+            e["looted"], e["can"] = True, []
+            self.loots.append((self.now, member, e["id"]))
+            return ans
         if tool == "flight_map":
             return {"destinations": [{"node": k, "name": f"node {k}", "cost": 50} for k in sorted(self.known[member])]}
         if tool == "fly":
@@ -1331,6 +1346,170 @@ class Timing(unittest.TestCase):
         self.assertNotIn("plan", b)
         self.assertLess(len(json.dumps(b, ensure_ascii=False).encode("utf-8")), 600)
         self.assertEqual(brief_start({"ok": False, "error": "x"}), {"ok": False, "error": "x"})
+
+
+class Loot(unittest.TestCase):
+    """User 2026-12-07 (via the Supervisor) "注意，打完怪，要loot": after each fight of a move the party's corpses are
+    looted by their owners (wow:rule:loot), then the walk goes on; the executor sleeps during trips (notify)."""
+    PC = "Plains Creeper"
+
+    def corpse(self, n, pos, owner=None, can=True, looted=False):
+        return {"id": f"173793910050227{n:05d}", "kind": "creature", "name": f"{self.PC} {n}", "alive": False,
+                "reaction": "hostile", "pos": list(pos), "loot_owner": owner, "can": ["loot"] if can else [],
+                "looted": looted}
+
+    def fight(self, wd, w, corpses, hostiles=(), walk=10):
+        """Walk, a fight (the main hit, module 2 released), corpses around the main, the fight over."""
+        wd.run(w, walk)
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 3)
+        x, y, z = wd.m["Owentank"]["pos"]
+        wd.corpses = [self.corpse(i, (x + dx, y + dy, z), owner, **kw) for i, (dx, dy, owner, *rest) in
+                      enumerate(corpses) for kw in [rest[0] if rest else {}]]
+        wd.hostiles = [{"id": f"9{i}", "kind": "creature", "name": "Highland Strider", "alive": True,
+                        "reaction": "hostile", "pos": [x + dx, y + dy, z]} for i, (dx, dy) in enumerate(hostiles)]
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+
+    def events(self, wd, *names):
+        return [e for e in wd.events if e["event"] in names]
+
+    def test_each_owner_loots_its_corpse_then_the_walk_goes_on(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (0, 12, "Owenheal"), (0, -14, "Owenblade"), (-8, 0, None),
+                           (60, 0, "Owenlight"), (2, 2, "Stranger"), (5, 5, "Owenfrost", {"looted": True}),
+                           (6, 6, None, {"can": False})])
+        wd.run(w, 60)
+        got = {(member, cid[-1]) for _t, member, cid in wd.loots}
+        self.assertTrue({("Owentank", "0"), ("Owenheal", "1"), ("Owenblade", "2")} <= got, got)
+        self.assertEqual(len(got), 4, "owners loot their own; the free-for-all one goes to the nearest member")
+        scan = self.events(wd, "loot_scan")[0]
+        self.assertEqual(len(scan["corpses"]), 4)
+        self.assertEqual(sorted(s["why"] for s in scan["skipped"]), ["拾取者 Stranger 不在队伍里", "离主力 60 码"])
+        loots = self.events(wd, "loot")
+        self.assertTrue(all(e["ok"] for e in loots), loots)
+        self.assertEqual(loots[0]["items"], ["Spider Leg x2"])
+        self.assertEqual(self.events(wd, "loot_done")[0]["looted"], 4)
+        self.assertEqual(w.state()["looted"], 4)
+        from longmove.engine import brief_of
+        self.assertEqual(brief_of(w.state())["looted"], 4)
+        heal_spot = [round(v, 2) for v in wd.corpses[1]["pos"]]
+        self.assertIn(heal_spot, [[c[3]["x"], c[3]["y"], c[3]["z"]] for c in wd.sent("move_to", "Owentank")],
+                      "the main walks with the guard-follower (its guard keeps it within 5 yd of the main)")
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertLess(self.events(wd, "loot_done")[0]["took_s"], 30)
+
+    def test_nothing_to_loot_changes_nothing(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(self.events(wd, "loot_scan", "loot", "loot_done"), [])
+        self.assertEqual(len(wd.sent("look")), 1, "one look after the fight")
+
+    def test_no_loot_near_a_living_enemy(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (25, 0, "Owenblade")], hostiles=[(40, 0)])
+        wd.run(w, 40)
+        self.assertEqual([m for _t, m, _c in wd.loots], ["Owentank"])
+        self.assertEqual(self.events(wd, "loot_scan")[0]["skipped"],
+                         [{"name": f"{self.PC} 1", "why": "20 码内有活着的敌人", "who": "Owenblade"}])
+
+    def test_full_bags_skip_that_members_corpses_and_destroy_nothing(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (-3, 0, "Owentank")])
+        wd.loot_answers[wd.corpses[0]["id"]] = {"gold": 5, "items": [], "all_stored": False, "note": "bag full — some items not looted",
+                                                "remaining": [{"name": "Linen Cloth", "count": 2, "reason": "bags_full"}]}
+        wd.run(w, 40)
+        loots = self.events(wd, "loot")
+        self.assertEqual((loots[0]["ok"], loots[0].get("bag_full"), loots[0]["remaining"]),
+                         (True, True, ["Linen Cloth x2 (bags_full)"]))
+        self.assertEqual((loots[1]["ok"], loots[1]["error"]), (False, "bag_full"))
+        self.assertEqual(len(wd.loots), 1)
+        self.assertFalse([c for c in wd.calls if c[2] in ("destroy_item", "sell", "unequip")])
+
+    def test_a_corpse_out_of_reach_times_out_and_everything_has_a_cap(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(0, -20, "Owenblade"), (3, 0, "Owentank")])
+        wd.m["Owenblade"]["stuck"] = True
+        wd.run(w, 40)
+        loots = self.events(wd, "loot")
+        self.assertEqual([(e["who"], e["ok"]) for e in loots], [("Owentank", True), ("Owenblade", False)])
+        self.assertEqual(loots[1]["error"], "10 秒没走到")
+        wd, w = started(LONG, 0, loot_max_s=5)
+        self.fight(wd, w, [(0, -20, "Owenblade"), (3, 0, "Owentank")])
+        wd.m["Owenblade"]["stuck"] = True
+        wd.run(w, 40)
+        done = self.events(wd, "loot_done")[0]
+        self.assertEqual((done["how"], done["looted"], done["left"]), ("loot_max_s 5 s", 1, 1))
+        self.assertEqual(w.phase, "moving", "it walks on")
+
+    def test_a_failed_loot_call_is_noted_and_the_next_corpse_follows(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (-3, 0, "Owentank")])
+        wd.loot_answers[wd.corpses[0]["id"]] = RuntimeError("loot: ERR you have no loot rights")
+        wd.run(w, 40)
+        loots = self.events(wd, "loot")
+        self.assertEqual((loots[0]["ok"], "no loot rights" in loots[0]["error"]), (False, True))
+        self.assertTrue(loots[1]["ok"])
+        self.assertEqual(w.state()["looted"], 1)
+        self.assertEqual(w.phase, "moving")
+
+    def test_a_new_fight_ends_the_stage_and_the_next_calm_loots_again(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(0, -20, "Owenblade"), (3, 0, "Owentank")])
+        wd.step(w, 5)                                   # calm, looting the blade's corpse
+        self.assertEqual(w.wait[0], "loot")
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 2)
+        self.assertEqual(w.wait[0], "fight")
+        self.assertEqual(self.events(wd, "loot_done")[0]["how"], "interrupted: fight")
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 60)
+        self.assertEqual({m for _t, m, _c in wd.loots}, {"Owenblade", "Owentank"})
+        self.assertEqual(len(self.events(wd, "loot_scan")), 2)
+
+    def test_after_a_retreat_it_loots_then_stops_as_before(self):
+        wd, w = started(LONG, 0)
+        wd.run(w, 10)
+        wd.retreat, wd.retreat_why = True, "threat 6.1 >= 6.0"
+        wd.step(w, 3)
+        x, y, z = wd.m["Owentank"]["pos"]
+        wd.corpses = [self.corpse(0, (x + 3, y, z), "Owentank")]
+        wd.retreat = False
+        wd.run(w, 30)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(w.retreated, {"why": "threat 6.1 >= 6.0"})
+        self.assertEqual(len(wd.loots), 1, "looted before the hand-back")
+        order = [e["event"] for e in wd.events if e["event"] in ("loot", "loot_done", "stop")]
+        self.assertEqual(order, ["loot", "loot_done", "stop"])
+
+    def test_loot_can_be_turned_off_per_move_or_in_the_config(self):
+        for w_kw, cfg in (({"loot": False}, {}), ({}, {"loot": 0})):
+            wd = World(LONG)
+            w = walker(wd, **cfg)
+            self.assertTrue(w.start("0:1,2,3", **w_kw)["ok"])
+            self.assertFalse(w.state()["loot"])
+            self.fight(wd, w, [(3, 0, "Owentank")])
+            wd.run(w, 200)
+            self.assertEqual(w.phase, "arrived")
+            self.assertEqual((wd.loots, wd.sent("look")), ([], []))
+
+    def test_who_loots_a_free_for_all_corpse(self):
+        from longmove.engine import loot_corpses
+        from longmove import config as cfgmod
+        mem = {n: {"life": "alive", "pos": [float(i * 10), 0.0, 0.0]} for i, n in enumerate(NAMES)}
+        look = {"entities": [self.corpse(0, (21, 0, 0))]}
+        todo, _ = loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)
+        self.assertEqual(todo[0]["who"], "Owenheal", "the nearest (20 yd)")
+        mem["Owenheal"]["drinking"] = True
+        self.assertEqual(loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)[0][0]["who"], "Owenfrost",
+                         "not one who eats / drinks")
+        self.assertEqual(loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS, bag_full={"Owenfrost"})[0][0]["who"],
+                         "Owenlight", "not one whose bags are full")
+        look = {"entities": [self.corpse(0, (5, 0, 0), "Owenheal")]}
+        todo, skipped = loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)
+        self.assertEqual((todo, skipped), ([], [{"name": f"{self.PC} 0", "why": "Owenheal 在吃喝", "who": "Owenheal"}]))
 
 
 class Notify(unittest.TestCase):
