@@ -755,6 +755,34 @@ class Stops(unittest.TestCase):
         self.assertIn("卡住", w.why)
         self.assertEqual([e["strike"] for e in wd.events if e["event"] == "stuck"], [1, 2, 3])
 
+    def test_re_plans_round_the_same_wall_still_stop(self):
+        """Review 2026-12-07: a wall the plans do not know at x 100.5; from A (y 0) the plan first goes 12 yd
+        sideways to B (y 12), from B back to A, then on. Each strike there had more than stuck_progress_yd less
+        route left than the re-plan before it, though the main got no nearer: compared with the least route left
+        at a strike, the third one stops the move."""
+        wd = World(LONG)
+
+        def plan(member, target):
+            p = wd.m[member]["pos"]
+            side = 12.0 if p[1] < 6.0 else 0.0
+            pts = [list(p), [100.0, side, 0.0], [130.0, side, 0.0], list(target)]
+            return {"status": "complete", "checkpoints": [dict(zip("xyz", q)) for q in pts],
+                    "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = plan
+        advance = wd.advance
+
+        def walled(dt=1.0):
+            advance(dt)
+            for m in wd.m.values():
+                m["pos"][0] = min(m["pos"][0], 100.5)
+        wd.advance = walled
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 600)
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertIn("卡住", w.why)
+        self.assertEqual([e["strike"] for e in wd.events if e["event"] == "stuck"], [1, 2, 3])
+
     def test_strikes_far_apart_do_not_add_up(self):
         wd, w = started(LONG, 0)
         for _ in range(2):

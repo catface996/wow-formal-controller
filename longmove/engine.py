@@ -1665,10 +1665,12 @@ class Walker:
 
     def _strike(self, mem, mp, seg, how, text):
         """The main is stuck (how: still / no_progress): plan again from here, stop on the max_strikes-th.
-        Strikes count only while the route does not get shorter: one that comes after stuck_progress_yd less to
-        walk along the route than at the last strike starts the count again (2026-12-07 21:11, Wetlands: on a
-        steep slope each re-plan took the main 11-13 yd further up before it stood again; three such strikes
-        stopped a move that was getting there)."""
+        Strikes count only while the route does not get shorter: one with stuck_progress_yd less to walk along
+        the route than the least seen at any earlier strike of this walk starts the count again (2026-12-07 21:11,
+        Wetlands: on a steep slope each re-plan took the main 11-13 yd further up before it stood again; three
+        such strikes stopped a move that was getting there). The least, not the last: a re-plan that first goes
+        sideways and then into the same wall must not count its sideways yards as gained (review 2026-12-07:
+        between two blocked points the count stayed at 1 for ever)."""
         w, c = self.w, self.cfg
         left = self._route_left(mp)
         prev = w.get("strike_left")
@@ -1682,7 +1684,8 @@ class Walker:
             return self._stop(f"{self.main} 卡住了：{text}，已经重新规划 {w['strikes'] - 1} 次，停在 {r1(mp)}")
         w["path"], w["hist"], w["prog"] = None, [], None
         out = self._plan_walk(mem, mp, seg)
-        w["strike_left"] = self._route_left(mp)   # on the new plan: what the next strike compares with
+        lows = [x for x in (prev, left, self._route_left(mp)) if x is not None]
+        w["strike_left"] = min(lows) if lows else None   # the least route left at a strike of this walk
         return out
 
     def _route_left(self, mp):
