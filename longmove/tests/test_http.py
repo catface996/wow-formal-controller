@@ -396,6 +396,8 @@ class Live(unittest.TestCase):
         ok = '{"ok": true, "result": {"terminal": {"handle": "%s"}}}' % h
         self.assertIs(orca_terminal_ok(cfg, h, run=answer(ok)), True)
         self.assertEqual(seen[-1], [sys.executable, "terminal", "show", "--terminal", h, "--json"])
+        exited = '{"ok": true, "result": {"terminal": {"handle": "%s", "orphaned": true, "connected": false}}}' % h
+        self.assertIs(orca_terminal_ok(cfg, h, run=answer(exited)), False, "an exited terminal is still listed")
         stale = '{"ok": false, "error": {"code": "terminal_handle_stale"}}'
         self.assertIs(orca_terminal_ok(cfg, h, run=answer(stale, 1)), False)
         self.assertIsNone(orca_terminal_ok(cfg, h, run=answer('{"ok": false, "error": {"code": "runtime_down"}}', 1)))

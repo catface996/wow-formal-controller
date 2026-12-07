@@ -2130,6 +2130,63 @@ class Outbox(unittest.TestCase):
         wd.run(w, 5)
         self.assertEqual(len([x for x in wd.events if x["event"] == "outbox_save_failed"]), 1)
 
+    def wait_inbox(self, w, n=1):
+        import time as tm
+        for _ in range(100):
+            if len(w.notify_inbox) >= n:
+                return
+            tm.sleep(0.02)
+
+    def test_a_stall_notice_to_a_gone_target_is_forwarded_and_a_timeout_is_not_resent(self):
+        sup = "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
+        wd = self.world([{"ok": False, "kind": "gone", "error": "terminal_not_found"}, {"ok": True}])
+        w = walker(wd, orca_cc=sup)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        self.assertTrue(w.check_stall(wd.now + 130))
+        self.wait_inbox(w)
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO, sup])
+        self.assertTrue(wd.sent_msgs[1][1].startswith(f"[转发：{self.TO} 不存在] longmove stalled"))
+        wd = self.world([{"ok": False, "kind": "timeout", "error": "orca did not answer in 10 s"}])
+        w = walker(wd, notify_retry_s=10)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        self.assertTrue(w.check_stall(wd.now + 130))
+        self.wait_inbox(w)
+        self.assertEqual(len(wd.sent_msgs), 1, "a timeout may have arrived: no second copy")
+
+    def test_a_stall_retry_is_dropped_when_the_move_went_on_and_replans_get_three_times_the_limit(self):
+        from unittest import mock
+        wd = self.world([{"ok": False, "kind": "error", "error": "orca exit 1"}])
+        w = walker(wd, notify_retry_s=10)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        with mock.patch("longmove.engine.time.sleep", lambda s: setattr(w, "tick_t", wd.now + 500)):
+            self.assertTrue(w.check_stall(wd.now + 130))
+            self.wait_inbox(w)
+        self.assertEqual(len(wd.sent_msgs), 1, "the tick went on before the retry: no stale second notice")
+        self.assertEqual(w.notify_inbox[-1][1][-1]["how"], "stall_skipped")
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        w.busy = "重新规划路线"
+        self.assertFalse(w.check_stall(wd.now + 200), "planning again: 3 x tick_stall_s")
+        self.assertTrue(w.check_stall(wd.now + 400))
+        self.wait_inbox(w)
+        self.assertIn("重新规划路线", wd.sent_msgs[0][2])
+
+    def test_an_outbox_failure_inside_a_tick_never_stops_the_move(self):
+        from unittest import mock
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        with mock.patch.object(w, "_outbox_beat", side_effect=RuntimeError("boom")), \
+                mock.patch.object(w, "_outbox_retry", side_effect=KeyError("x")):
+            wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue([x for x in wd.events if x["event"] == "outbox_error"])
+
     def test_a_tick_that_hangs_gets_one_stall_notice(self):
         wd = self.world()
         w = walker(wd)
@@ -2168,6 +2225,8 @@ class Service(unittest.TestCase):
         from longmove import config as cfgmod, http as lmhttp
         tmp = Path(tempfile.mkdtemp())
         order = []
+        import time as tm
+        times = {"start": tm.monotonic()}
 
         class FakeLive:
             def __init__(self, cfg):
@@ -2189,6 +2248,7 @@ class Service(unittest.TestCase):
 
             def recover_outbox(self):
                 order.append("recover")
+                times.setdefault("recover", tm.monotonic())
                 return []
 
             def check_stall(self, now):
@@ -2230,6 +2290,7 @@ class Service(unittest.TestCase):
                 mock.patch.object(lmhttp, "make_server", lambda *a, **k: Srv()), \
                 mock.patch.object(lmhttp, "serve_in_thread", lambda srv: order.append("serve")):
             rc = svc.main(argv)
+        self.times = times
         return rc, order, tmp
 
     def test_serve_recovers_first_watches_aborts_a_failed_stop_and_exits_cleanly(self):
@@ -2257,13 +2318,24 @@ class Service(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertNotIn("recover", order, "another outbox command holds the lock")
 
-    def test_a_service_start_waits_for_a_running_outbox_command(self):
+    def test_a_service_start_waits_for_a_running_outbox_command_but_not_for_a_stale_lock(self):
         import os
-        import time as tm
-        t0 = tm.monotonic()
         rc, order, _ = self.run_main(["serve", "--quiet", "--port", "18998"], lock_pid=os.getppid())
-        self.assertGreaterEqual(tm.monotonic() - t0, 0.9, "it waited (LOCK_WAIT_S, 1 s in this test)")
+        self.assertGreaterEqual(self.times["recover"] - self.times["start"], 0.9,
+                                "the recover waited for the lock (LOCK_WAIT_S, 1 s in this test)")
         self.assertLess(order.index("recover"), order.index("serve"))
+        import tempfile
+        from pathlib import Path
+        from longmove import __main__ as svc
+        lock = Path(tempfile.mkdtemp()) / "notify_outbox.lock"
+        lock.write_text(f"{os.getppid()} x", encoding="utf-8")
+        self.assertEqual(svc.lock_holder(lock), os.getppid())
+        old = lock.stat().st_mtime - 3600
+        os.utime(lock, (old, old))
+        self.assertIsNone(svc.lock_holder(lock), "an hour old: stale whatever its pid (a pid reused after a reboot)")
+        self.assertTrue(svc.take_lock(lock))
+        svc.release_lock(lock)
+        self.assertFalse(lock.exists())
 
 
 class Parsing(unittest.TestCase):

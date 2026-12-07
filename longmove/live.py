@@ -117,8 +117,11 @@ def orca_terminal_ok(cfg, handle, run=bounded_run, limit=None):
         return None
     if not isinstance(d, dict):
         return None
-    if d.get("ok") is True and ((d.get("result") or {}).get("terminal") or {}).get("handle") == handle:
-        return True
+    term = ((d.get("result") or {}).get("terminal") or {}) if d.get("ok") is True else {}
+    if term.get("handle") == handle:
+        # an exited terminal is still listed (orphaned, not connected): a message to it is never read (2026-12-07
+        # 08:3x: the executor's old -b198- terminal after it moved to a new one)
+        return not (term.get("orphaned") is True or term.get("connected") is False)
     code = str((d.get("error") or {}).get("code") or "") if isinstance(d.get("error"), dict) else ""
     return False if d.get("ok") is False and ("stale" in code or "not_found" in code or "unknown" in code) else None
 
@@ -337,6 +340,15 @@ class Live:
             f.flush()
             os.fsync(f.fileno())
         tmp.replace(self.outbox_path)
+
+    def save_outbox_bad(self, entries):
+        """Entries the walker set aside (wrong shape) are added to notify_outbox.bad.json, kept whole."""
+        p = self.outbox_path.with_name("notify_outbox.bad.json")
+        try:
+            old = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = []
+        self._write_json(p, (old if isinstance(old, list) else []) + [{"t": utc(), "entry": e} for e in entries])
 
     def check_terminal(self, handle):
         """True / False / None: orca_terminal_ok (at most 3 s: a start waits for it)."""

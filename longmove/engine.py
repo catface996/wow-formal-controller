@@ -222,6 +222,8 @@ class Walker:
         self.notify_threads = []
         self.outbox_lock = threading.Lock()   # the outbox: the tick, the sender threads, the watchdog
         self.outbox_bad = []                   # entries the load set aside (wrong shape), logged by recover_outbox
+        self.outbox_bad_raw = []               # ... as read (kept in notify_outbox.bad.json by recover_outbox)
+        self.outbox_no_write = False           # the file could not be read: this run never overwrites it
         self.outbox_error = self.outbox_error_logged = None   # the last failed outbox write (state, one log line)
         self.outbox = self._load_outbox()      # [entry]: notifies not sent yet (see the notify section)
         self.busy = None                       # what a long tick step is doing (check_stall's text and limit)
@@ -249,6 +251,7 @@ class Walker:
     def reload_outbox(self):
         """Read the outbox file again (the service after an outbox command's lock, before recover_outbox)."""
         with self.outbox_lock:
+            self.outbox_bad = []               # what the first read set aside is read (and logged) again now
             self.outbox = self._load_outbox()
 
     def _load_outbox(self):
@@ -257,6 +260,10 @@ class Walker:
         service from starting at all)."""
         try:
             d = self.deps.load_outbox() if hasattr(self.deps, "load_outbox") else []
+        except OSError as x:  # the file is there but cannot be read: never overwrite it this run
+            self.outbox_no_write = True
+            self.outbox_error = f"cannot read the outbox, not writing it: {type(x).__name__}: {str(x)[:120]}"
+            d = []
         except Exception as x:  # noqa: BLE001
             self.outbox_bad.append(f"load: {type(x).__name__}: {str(x)[:120]}")
             d = []
@@ -271,6 +278,7 @@ class Walker:
                 good.append(dict(e, sending=False))
             else:
                 self.outbox_bad.append(f"{e!r:.160}")
+                self.outbox_bad_raw.append(e)
         return good
 
     # --- flight node knowledge ------------------------------------------------------------------------------------
@@ -1095,6 +1103,8 @@ class Walker:
         tick logs it once, the state shows it); the in-memory outbox still sends."""
         if not hasattr(self.deps, "save_outbox"):
             return
+        if self.outbox_no_write:
+            return
         try:
             self.deps.save_outbox([{k: v for k, v in e.items() if k != "sending"} for e in self.outbox])
             self.outbox_error = None
@@ -1229,14 +1239,14 @@ class Walker:
                     timeouts = int(num(e.get("timeouts"), 0)) + (1 if any(r.get("kind") == "timeout" for r in fails)
                                                                   else 0)
                     e["timeouts"] = timeouts
-                    only_timeouts = fails and all(r.get("kind") == "timeout" for r in fails)
                     if done.get("main_given_up") or e["tries"] >= int(self.cfg.get("notify_tries", 6)) \
-                            or (only_timeouts and timeouts >= 2):
+                            or timeouts >= 2:
                         e["state"] = "gave_up"   # a second timeout: it may well have arrived; no third copy
+                        e["final"] = timeouts >= 2   # ... not even after a restart
                     else:
                         e["state"] = "failed"
                         e["next_t"] = now + min(900.0, float(self.cfg.get("notify_retry_s", 60.0)) * 2 ** tries)
-                        e["marker"] = "[重发] " if only_timeouts else None
+                        e["marker"] = "[重发] " if timeouts else None   # an earlier copy may have arrived
                 self._outbox_save()
                 state = e["state"]
             self.notify_inbox.append((e.get("move_t0"), out, state, e.get("tries"), e.get("nid")))
@@ -1283,6 +1293,12 @@ class Walker:
         for x in self.outbox_bad:
             self.log("outbox_bad", entry=str(x)[:200])
         self.outbox_bad = []
+        if self.outbox_bad_raw and hasattr(self.deps, "save_outbox_bad"):
+            try:
+                self.deps.save_outbox_bad(self.outbox_bad_raw)    # kept whole, not only in the log line
+            except Exception:  # noqa: BLE001
+                pass
+        self.outbox_bad_raw = []
         with self.outbox_lock:
             for e in list(self.outbox):
                 try:
@@ -1306,6 +1322,8 @@ class Walker:
                         e.update(state="pending", subject=subject, body=body, phase="stopped", ended=now,
                                  recovered=True, marker=None)
                     elif e.get("state") in ("pending", "failed", "gave_up"):
+                        if e.get("final"):
+                            continue              # given up after two timeouts: it most likely arrived
                         if e.get("state") != "pending":
                             e["tries"] = max(0, int(c.get("notify_tries", 6)) - 1)   # one more try
                         e["state"], e["marker"] = "pending", "[补发] "
@@ -1371,7 +1389,12 @@ class Walker:
         """A stop that itself failed (the service's tick handler): the main (and a looter) are halted if they can
         be, the move ends here anyway and its notify goes out."""
         now = self.deps.clock()
-        self._halt_main()                       # never raises
+        try:
+            on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
+            if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
+                self._halt_main()               # as _stop: never in the air or aboard (never raises itself)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if self.lt is not None:
                 self._loot_end(now, "aborted", halt=True)
@@ -1405,6 +1428,7 @@ class Walker:
                 or now - self.tick_t < limit or not hasattr(self.deps, "notify"):
             return False
         self.stall_for, t0, stalled = self.t0, self.t0, now - self.tick_t
+        stall_t = self.tick_t
         subject = f"{n.get('subject_prefix') or ''}longmove stalled: {(self.req or {}).get('to')}"
         body = "\n".join([subject, f"长途移动 {stalled:.0f} 秒没有完成一轮（{self.busy or '一次游戏调用'}）："
                                     "这一趟还没结束，也没有停下。请看状态；需要时 POST /api/longmove/stop",
@@ -1427,9 +1451,13 @@ class Walker:
                 out.append(r)
                 if r.get("kind") == "gone" and fwd and fwd != n["to"]:
                     out.append(dict(one(fwd, f"[转发：{n['to']} 不存在] {subject}", body), how="stall_forward", to=fwd))
-                if out[-1].get("ok") or r.get("kind") == "gone" or attempt:
-                    break
+                if out[-1].get("ok") or r.get("kind") in ("gone", "timeout") or attempt:
+                    break                     # a timeout may have arrived: no second copy
                 time.sleep(float(self.cfg.get("notify_retry_s", 60.0)))
+                if self.t0 != t0 or self.phase != "moving" or (self.tick_t or 0.0) > stall_t:
+                    out.append({"ok": True, "how": "stall_skipped", "to": n["to"],
+                                "error": "the move went on or ended before the retry"})
+                    break                     # recovered (or over): the notice would be wrong now
             self.notify_inbox.append((t0, out, "stall", None, None))
         threading.Thread(target=run, name="longmove-stall", daemon=True).start()
         return True

@@ -23,6 +23,18 @@ from .live import Live, utc
 
 WATCHDOG_S = 5.0      # the watchdog looks at the last tick this often
 LOCK_WAIT_S = 45.0    # a service start waits this long at most for an outbox command still sending
+LOCK_STALE_S = 120.0  # an outbox lock older than this is stale whatever its pid (the command takes < 40 s; a pid
+                      # can be reused after a reboot)
+
+
+def lock_holder(path):
+    """The live pid holding the outbox lock, or None (no lock, its process gone, or older than LOCK_STALE_S)."""
+    try:
+        if time.time() - path.stat().st_mtime > LOCK_STALE_S:
+            return None
+    except OSError:
+        return None
+    return running_pid(path)
 
 
 def take_lock(path):
@@ -33,7 +45,7 @@ def take_lock(path):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            if running_pid(path):
+            if lock_holder(path):
                 return False
             try:
                 path.unlink()
@@ -99,9 +111,11 @@ def main(argv=None):
     other = running_pid(pid_file)
     if args.cmd == "outbox":          # the console at quit, after it ended the service: send what is left
         if other:
+            live.log({"event": "outbox_command", "skipped": f"the service runs (pid {other}) and sends its own outbox"})
             print(f"longmove: the service runs (pid {other}) and sends its own outbox", file=sys.stderr)
             return 0
         if not take_lock(outbox_lock):
+            live.log({"event": "outbox_command", "skipped": "another outbox command runs"})
             print("longmove: another outbox command runs", file=sys.stderr)
             return 0
         try:
@@ -136,7 +150,7 @@ def main(argv=None):
     # before anyone can start a move: wait for an outbox command still sending (the console's quit), then send what
     # the last run left (a crash / kill); a broken outbox never keeps the service from starting
     t_wait = time.time() + LOCK_WAIT_S
-    while running_pid(outbox_lock) and time.time() < t_wait:
+    while lock_holder(outbox_lock) and time.time() < t_wait:
         time.sleep(0.5)
     try:
         walker.reload_outbox()
