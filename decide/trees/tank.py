@@ -29,8 +29,8 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
       far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
                         in_instance   not map 0 / 1                       -> stay (user 2026-12-06 "在副本中，拉怪的时候，
                                                                              等怪自己过来，tank不要走上去")
-                        next_in_fight a lock died in this fight, it fights a member, no not-started hostile within
-                                      PICK_IDLE_YD of it                  -> go now (user 2026-12-07)
+                        next_in_fight a lock died in this fight, it fights a member, the way there passes no
+                                      not-started hostile (PICK_IDLE_YD)  -> go now, also to meet it (user 2026-12-07)
                         coming        COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S ago
                                                                           -> stay until it is in reach
                         on_healer     it hits Owenheal                    -> go now
@@ -555,10 +555,11 @@ def interrupt(c):
 # One table (user 2026-12-07: "把这个决策流程整理的简单易懂，容易扩展，容易维护"). Read it top to bottom: the first case
 # whose condition holds decides, and the guard logs its name (Owentank/C_fight/far_lock/<case>). A new case is one
 # more row with a condition function; every case has its own test (decide/tests/test_tank.py FarLock).
-#   then: hold         stay where it stands this round
-#         wait_coming  stay; the lock walks in (the TANK_WAIT_S count starts again once it stops)
-#         go           attack it: the server walks the tank there (no move_to is ever sent)
-#         wait_then_go stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
+#   then (always HOLD or an action, never None: a None would fall through to the next row)
+#         hold               stay where it stands this round
+#         hold_restart_wait  stay; the lock walks in, so the TANK_WAIT_S count starts again once it stops
+#         go                 attack it: the server walks the tank there (no move_to is ever sent)
+#         wait_then_go       stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
     """On a map that is not one of the continents (a dungeon, a raid; an unknown map counts as one, as in
     common/travel.py and common/retreat.py)."""
@@ -566,7 +567,7 @@ def in_instance(c):
 
 
 def is_coming(c):
-    """The lock walks toward the tank (coming())."""
+    """The lock walks toward the tank (coming() keeps its track)."""
     return coming(c)[0]
 
 
@@ -576,19 +577,38 @@ def on_healer(c):
     return (lock(c).get("target") or {}).get("id") == healer
 
 
+def kills_this_fight(c):
+    """Locks that died in this fight: end_lock counts a lock that ends "dead"; prepare clears the count when the fight
+    clock says the fight is over (FIGHT_CALM_S without a sign of a fight: a pull right after counts as the same
+    fight). A lock that was sheeped / gouged, fled with a mob ahead, went out of view or stopped fighting is no kill."""
+    return c.memory.get("kills", 0)
+
+
+def stirs_on_the_way(c, x):
+    """Walking from the tank to x brings it within PICK_IDLE_YD of a hostile mob that has not started, and closer to
+    it than it stands now (a mob behind the tank, or one the path only passes as far as now, is no reason).
+    -> that mob or None."""
+    me = c.my["pos"]
+    for z in idle_hostiles(c):
+        near = S.seg_dist(z["pos"], me, x["pos"])
+        if near <= PICK_IDLE_YD and near < dist(z["pos"], me) - 1.0:
+            return z
+    return None
+
+
 def next_in_fight(c):
     """A group fight goes on (user 2026-12-07: "如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的
-    目标"): the tank killed a lock in this fight already, this one fights a member (anyone, the tank too: a caster at
-    range), and walking there stirs no hostile mob that has not started (stirs(), as for a new lock)."""
+    目标"): a lock died in this fight already (kills_this_fight), this one fights a member (anyone, the tank too: a
+    caster at range), and the way there passes no hostile mob that has not started (stirs_on_the_way)."""
     x = lock(c)
-    return c.memory.get("kills", 0) > 0 and victim(x) is not None and stirs(c, x, idle_hostiles(c)) is None
+    return kills_this_fight(c) > 0 and victim(x) is not None and stirs_on_the_way(c, x) is None
 
 
 def hold(c):
     return HOLD
 
 
-def wait_coming(c):
+def hold_restart_wait(c):
     c.memory.setdefault("stall", {}).pop(lock(c)["id"], None)
     return HOLD
 
@@ -605,13 +625,13 @@ def wait_then_go(c):
 
 
 FAR_LOCK = (
-    # case            condition              then           # why, and whose rule
-    ("in_instance",   in_instance,           hold),         # 副本里等怪自己过来，坦克不走上去 (user 2026-12-06)
-    ("next_in_fight", next_in_fight,         go),           # 群殴中已杀掉一只，它在打队友，附近没有没开打的怪：马上过去
-                                                            # (user 2026-12-07)
-    ("coming",        is_coming,             wait_coming),  # 它在朝坦克走：等它走到近战距离 (2026-12-03)
-    ("on_healer",     on_healer,             go),           # 它在打 Owenheal：马上过去 (2026-12-03)
-    ("other_wait",    lambda c: True,        wait_then_go), # 其他：先等 4 秒，不过来再过去 (2026-12-03)
+    # case            condition        then                # why, and whose rule
+    ("in_instance",   in_instance,     hold),              # 副本里等怪自己过来，坦克不走上去 (user 2026-12-06)
+    ("next_in_fight", next_in_fight,   go),                # 群殴中已杀掉一只，它在打队友，路上没有没开打的怪：马上
+                                                           # 过去，它在走过来也迎上去 (user 2026-12-07)
+    ("coming",        is_coming,       hold_restart_wait), # 它在朝坦克走：等它走到近战距离 (2026-12-03)
+    ("on_healer",     on_healer,       go),                # 它在打 Owenheal：马上过去 (2026-12-03)
+    ("other_wait",    lambda c: True,  wait_then_go),      # 其他：先等 4 秒，不过来再过去 (2026-12-03)
 )
 
 

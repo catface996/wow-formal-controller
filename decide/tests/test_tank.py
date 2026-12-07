@@ -657,7 +657,7 @@ class FarLock(unittest.TestCase):
         got = self.run_rounds(s, 3, [mob("B", (14, 0, 0), "Owenlight")])
         self.assertEqual([g[0] for g in got], ["coming", "coming", "other_wait"], "a new fight: no kill in it yet")
 
-    def test_a_lock_that_was_sheeped_or_fled_is_no_kill(self):
+    def test_a_sheeped_lock_is_no_kill(self):
         s = Sim()
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (14, 0, 0), "Owenlight")])
         s.round()
@@ -666,12 +666,48 @@ class FarLock(unittest.TestCase):
         self.assertEqual(s.ended()[-1], "controlled")
         self.assertIsNone(s.guard.memory.get("kills"))
 
+    def test_a_lock_gone_out_of_view_or_no_longer_fighting_is_no_kill(self):
+        s = Sim()
+        self.run_rounds(s, 2, [mob("B", (14, 0, 0), "Owenlight")])
+        self.run_rounds(s, 5, [])                                       # out of every view 14 yd away: gone
+        self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("gone", None))
+        s = Sim()
+        self.run_rounds(s, 2, [mob("B", (20, 0, 0), "Owenlight")])
+        self.run_rounds(s, 8, [mob("B", (20, 0, 0), None)])           # no target 6 s, 20 yd away: it evaded
+        self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("not_fighting", None))
+
+    def test_the_4_s_count_starts_again_when_it_walks_in_again(self):
+        """It stops, comes on again, stops again: the 4 s count from the second stop."""
+        xs = [30, 27, 24, 21, 18, 18, 18, 18, 15, 12, 12, 12, 12, 12, 12, 12]
+        got = self.run_rounds(Sim(), len(xs), lambda i: [mob("A", (xs[i], 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 6 + [("other_wait", None)] * 2 + [("coming", None)] * 3
+                         + [("other_wait", None)] * 4 + [("other_wait", "attack")])
+
+    def test_a_sheep_near_the_next_lock_does_not_hold_it_back(self):
+        """idle_hostiles leaves out mobs under crowd control: walking near a sheep pulls nothing."""
+        b, z = mob("B", (14, 0, 0), "Owenlight"), mob("Z", (24, 0, 0))
+        s = self.kill_one(Sim(), [b, z])
+        s.mark("Owenfrost", "sheep", "Z", 20)
+        self.assertEqual(self.run_rounds(s, 1, [b, z]), [("next_in_fight", "attack")])
+
+    def test_a_not_started_mob_on_the_way_keeps_the_wait_one_behind_the_tank_does_not(self):
+        b = mob("B", (30, 0, 0), "Owenlight")
+        on_the_way = mob("Z", (15, 8, 0))                               # the path passes 8 yd from it, now 17 yd away
+        s = self.kill_one(Sim(), [b, on_the_way])
+        self.assertEqual([g[0] for g in self.run_rounds(s, 3, [b, on_the_way])], ["coming", "coming", "other_wait"])
+        behind = mob("Z", (-12, 0, 0))                                  # the tank walks away from it
+        s = self.kill_one(Sim(), [b, behind])
+        self.assertEqual(self.run_rounds(s, 1, [b, behind]), [("next_in_fight", "attack")])
+
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
                          ["in_instance", "next_in_fight", "coming", "on_healer", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
+        self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
+                             {tank.hold, tank.hold_restart_wait, tank.go, tank.wait_then_go},
+                             "every then gives HOLD or an action, never None (a None would fall through)")
 
 
 class Marks(unittest.TestCase):
