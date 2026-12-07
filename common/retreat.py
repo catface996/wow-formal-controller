@@ -172,8 +172,16 @@ class Retreat:
         window = max(2.0, 2 * poll) + 0.5
         mi = members.get(main) if main else None
         mpos, mmap = (mi or {}).get("pos"), (mi or {}).get("map")
+        # carried by a flight path or a ship (2026-12-07 05:01-05:02: flying over Searing Gorge / Burning Steppes the
+        # party "met" a Magma Elemental 47 and a Rogue Black Drake 52, score 343 - mobs on the ground below a flight;
+        # only "no way back" kept it from a retreat that would have run on after landing): nobody carried is here,
+        # and while the main is carried nothing is judged
+        carried = lambda i: bool(i.get("flying") or i.get("transport"))  # noqa: E731
         here = [n for n, i in members.items() if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")
+                and not carried(i)
                 and (not mpos or (i.get("map") == mmap and _d3(i["pos"], mpos) <= HERE_YD))]
+        if mi and carried(mi):
+            here = []
         weights = cfg.get("retreat_weights") or DEFAULT_WEIGHTS
         full = sum(weights.get(n, 1.0) for n in members) or 1.0
         strength = sum(weights.get(n, 1.0) for n in here)

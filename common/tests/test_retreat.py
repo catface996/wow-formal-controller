@@ -42,6 +42,9 @@ class Party:
         self.seq += 1
         members = {n: mem(n, (self.x + (main_step or 0) if n == "Owentank" else self.x, 0, 0), self.hp.get(n, 100),
                           self.att.get(n, ()), self.state.get(n, "alive"), self.map) for n in NAMES}
+        if getattr(self, "carried", None):
+            for m in members.values():
+                m[self.carried] = True
         rec = {"schema": 1, "seq": self.seq, "ts": self.ts, "pid": 1, "poll_s": 1, "members": members,
                "mobs": [dict(m) for m, _v in self.mobs]}
         res = self.pipe.process(rec, self.ts)
@@ -189,6 +192,24 @@ class Skip(unittest.TestCase):
         p.round()
         self.assertFalse(p.round()["on"])
         self.assertIn("no way back", [x for x in p.log if x["retreat"] == "skip"][0]["why"])
+
+    def test_nothing_is_judged_while_the_party_flies_or_sails(self):
+        """2026-12-07 05:01-05:02: flying over Searing Gorge / Burning Steppes the party 'met' a Magma Elemental 47
+        and a Rogue Black Drake 52 (score 343) on the ground below; only "no way back" kept it from a retreat."""
+        for key in ("flying", "transport"):
+            p = Party()
+            p.walk_in()
+            p.carried = key
+            p.coming(6, rank="elite", level=40)
+            for _ in range(3):
+                r = p.round()
+                self.assertFalse(r["on"], key)
+            self.assertFalse([x for x in p.log if x["retreat"] in ("start", "skip")], (key, p.log))
+            p.carried = None                           # landed, a new pack coming: a retreat as usual
+            p.mobs = [(mob(f"n{k}", (p.x + 35.0, k * 2.0 - 6, 0)), (-5.0, 0.0)) for k in range(6)]
+            for _ in range(2):
+                r = p.round()
+            self.assertTrue(r["on"], key)
 
 
 class End(unittest.TestCase):
