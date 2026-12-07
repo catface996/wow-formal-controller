@@ -18,8 +18,9 @@ class FakeWalker:
     def state(self):
         return {"phase": "idle"}
 
-    def make_plan(self, to, frm=None, avoid=None):
-        self.calls.append(("plan", to) if frm is None and avoid is None else ("plan", to, frm, avoid))
+    def make_plan(self, to, frm=None, avoid=None, **kw):
+        self.calls.append(("plan", to) if frm is None and avoid is None and not kw else
+                          ("plan", to, frm, avoid, kw) if kw else ("plan", to, frm, avoid))
         return {"ok": True, "segments": []}
 
     def check_start(self):
@@ -100,6 +101,18 @@ class Api(unittest.TestCase):
         for bad in (-1, 201, "40", True, [40]):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": bad})[0], 400, bad)
         self.assertEqual(len(self.w.calls), n, "a refused start reaches neither the planner nor the walker")
+
+    def test_walk_only_reaches_plan_and_start(self):
+        """Field report 7: the executor can ask for a plain walk when route picks a flight detour."""
+        self.assertEqual(self.post("/api/longmove/plan", {"to": "0:1,2,3", "walk_only": True})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("plan", "0:1,2,3", None, None, {"walk_only": True}))
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "walk_only": True})[0], 200)
+        self.assertEqual(self.w.calls[-2:], [("plan", "0:1,2,3", None, None, {"walk_only": True}),
+                                             ("start", "0:1,2,3", None, {"walk_only": True})])
+        n = len(self.w.calls)
+        for bad in ("yes", 1, None):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "walk_only": bad})[0], 400, bad)
+        self.assertEqual(len(self.w.calls), n)
         for bad in ("Thorium", [True], [""], ["x" * 61], list(range(1, 40))):
             self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Lakeshire", "avoid": bad})[0], 400, bad)
 

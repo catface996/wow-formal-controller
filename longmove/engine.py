@@ -75,6 +75,7 @@ import math
 ALIVE = "alive"
 GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
+RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 
 
@@ -101,6 +102,18 @@ def lerp(a, b, f):
 
 def r1(p):
     return [round(v, 1) for v in p] if p else None
+
+
+def point_of(spec):
+    """'<map>:x,y,z' -> (map id, [x, y, z]), else None."""
+    try:
+        m, xyz = str(spec).strip().split(":", 1)
+        p = [float(v) for v in xyz.replace(" ", "").split(",")]
+        if len(p) != 3 or not all(math.isfinite(v) for v in p):
+            return None
+        return int(m), p
+    except (ValueError, TypeError):
+        return None
 
 
 def node_ids(answer):
@@ -307,24 +320,92 @@ class Walker:
             return {"phase": self.phase, "error": f"state: {e}"}
 
     # --- requests ------------------------------------------------------------------------------------------------
-    def make_plan(self, to, frm=None, avoid=None):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
-        Needs no lock: it only reads the view and asks the planner (which has its own lock)."""
+        walk_only: one walk from the main, whatever route would choose. From the main, a route plan that flies but
+        walks more than detour_ratio x the straight line is checked against one path_plan straight there (field
+        report 7, 2026-12-07 00:57: Abercrombie -> Darkshire came back as a 4,421 yd walk to Nethergarde Keep plus
+        a flight; route had cached one partial path_plan as unreachable; the direct walk was about 1,600 yd).
+        Needs no lock: it only reads the view, asks the planner (which has its own lock) and path_plans."""
         v = self.deps.view()
         main = (v or {}).get("main")
         if not frm and not main:
             return {"ok": False, "error": "没有主力（module 2 的 main 为空，或数据不新鲜）：不知道从谁出发"}
+        own = not frm or str(frm).strip().lower() == f"char:{main}".lower()
+        if walk_only and not own:
+            return {"ok": False, "error": "walk_only 只能从主力现在的位置规划（path_plan 从角色脚下算）"}
         req = {"from": frm or f"char:{main}", "to": to}
         if main:
             req["char"] = main
         av = list(avoid or []) + [i for i in self.lacking() if i not in (avoid or [])]
         if av:
             req["avoid"] = av
+        if walk_only:
+            req["verify"] = False            # route only names the end; the walk is checked below
         try:
-            return self.deps.plan(req)
+            plan = self.deps.plan(req)
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": f"规划失败：{str(e)[:200]}"}
+            plan = {"ok": False, "error": f"规划失败：{str(e)[:200]}"}
+        if walk_only and not (isinstance(plan, dict) and plan.get("ok")):
+            end = point_of(to)                # a plain point needs no route to name it
+            if end is None:
+                return plan
+            plan = {"ok": True, "to": {"key": "E", "kind": "end", "name": to, "map": end[0], "pos": end[1]},
+                    "segments": [], "warnings": [f"route 没给出路线（{(plan or {}).get('error')}）：按坐标直接步行"]}
+        if not own or not isinstance(plan, dict) or not plan.get("ok"):
+            return plan
+        try:
+            return self._direct_check(plan, v, main, walk_only)
+        except Exception as e:  # noqa: BLE001  the check is a help: route's own plan stands (not for walk_only)
+            if walk_only:
+                return {"ok": False, "error": f"walk_only：path_plan 失败：{str(e)[:160]}"}
+            return dict(plan, warnings=list(plan.get("warnings") or []) + [f"直接步行的检查出错：{str(e)[:120]}"])
+
+    def _direct_check(self, plan, v, main, walk_only):
+        c = self.cfg
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        mp, end = pt(mm.get("pos")), plan.get("to") or {}
+        ep = pt(end.get("pos"))
+        segs = plan.get("segments") or []
+        if mp is None or ep is None or end.get("map") != mm.get("map"):
+            if walk_only:
+                return {"ok": False, "error": "walk_only：终点不在主力所在的地图上，或位置不知道"}
+            return plan
+        walk_yd = sum(float(s.get("yd") or 0) for s in segs if s.get("kind") == "walk")
+        straight = d3(mp, ep)
+        detour = any(s.get("kind") != "walk" for s in segs) and walk_yd > c["detour_ratio"] * straight
+        if not walk_only and not detour:
+            return plan
+        r = self._call(main, "path_plan", x=ep[0], y=ep[1], z=ep[2])
+        r = r if isinstance(r, dict) else {}
+        aend = pt(r.get("actual_end"))
+        yd = float(r.get("total_yd") or 0)
+        reach = aend is not None and d2(aend, ep) <= 5.0 and abs(aend[2] - ep[2]) <= c["arrive_dz"]
+        ok = r.get("status") == "complete" or (r.get("status") == "partial" and reach)
+        info = {"route_walk_yd": round(walk_yd), "straight_yd": round(straight), "status": r.get("status"),
+                "yd": round(yd) if yd else None, "end_left_yd": round(d3(aend, ep)) if aend else None}
+        yd_cmp = yd or straight * 1.3            # no length in the answer: route's own detour estimate
+        if not walk_only and not (ok and yd_cmp < walk_yd):
+            return dict(plan, direct=info, warnings=list(plan.get("warnings") or []) + [
+                f"这条路线绕路可疑：步行 {walk_yd:.0f} 码再坐车 / 飞，而直线只有 {straight:.0f} 码；直接 path_plan "
+                f"{r.get('status')}" + (f"，停在离终点 {info['end_left_yd']} 码处" if aend and not ok else "") +
+                "。可以用 walk_only 直接走，或换个终点坐标"])
+        speed = next((float(s["yd"]) / float(s["seconds"]) for s in segs
+                      if s.get("kind") == "walk" and s.get("yd") and s.get("seconds")), RUN_YD_S)
+        yd_w = yd_cmp
+        seg = {"n": 1, "kind": "walk", "from": {"key": "S", "kind": "start", "name": main, "map": mm.get("map"),
+                                               "pos": [round(x, 2) for x in mp]},
+               "to": dict(end), "yd": round(yd_w), "seconds": round(yd_w / speed), "copper": 0, "basis": "direct",
+               "check": ({"state": "verified", "actual_end": aend, "detail": f"path_plan {r.get('status')}"} if ok else
+                         {"state": "unknown", "detail": f"path_plan {r.get('status')}"})}
+        why = ("walk_only：只步行" if walk_only else
+               f"route 的路线步行 {walk_yd:.0f} 码再坐车 / 飞，直接步行只要 {yd_cmp:.0f} 码（path_plan {r.get('status')}）："
+               f"改成直接步行")
+        warn = [why] + ([] if ok else [f"直接 path_plan {r.get('status')}，没走到终点（离终点 "
+                                       f"{info['end_left_yd']} 码）：走到那里会停下"])
+        return dict(plan, segments=[seg], total_s=seg["seconds"], copper=0, direct=dict(info, used=True),
+                    warnings=list(plan.get("warnings") or []) + warn)
 
     def check_start(self):
         """-> an error answer when a move cannot start now, else None."""
@@ -338,18 +419,19 @@ class Walker:
             return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
         return None
 
-    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0):
+    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
-        stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there."""
+        stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
+        walk_only: one walk (make_plan)."""
         bad = self.check_start()
         if bad:
             return bad
         main = self.deps.view()["main"]
-        plan = plan if plan is not None else self.make_plan(to, avoid=avoid)
+        plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only)
         if not plan.get("ok"):
             return plan
         t0 = self.deps.clock()
-        self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []),
+        self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
                                           "stop_short_yd": float(stop_short_yd or 0.0)}, plan, main
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])

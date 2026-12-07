@@ -1045,6 +1045,82 @@ class Riding(unittest.TestCase):
         self.assertIn("elevator", w.why)
 
 
+class DirectWalk(unittest.TestCase):
+    """Field report 7 (2026-12-07 00:57 UTC): from Abercrombie, route answered 'walk 4,421 yd to Nethergarde Keep
+    + fly to Darkshire' (it had cached one partial path_plan as unreachable); a direct path_plan was complete,
+    about 1,600 yd."""
+    END = [1200.0, 0.0, 0.0]
+
+    def detour_world(self, direct):
+        wd = World([])
+        end = {"key": "E", "kind": "end", "name": "Darkshire", "map": 0, "pos": list(self.END)}
+        far = [3000.0, 3000.0, 0.0]
+        detour = [{"n": 1, "kind": "walk", "from": {"name": "Owentank", "pos": [0, 0, 0], "map": 0},
+                   "to": {"name": "Nethergarde Keep", "pos": far, "map": 0}, "yd": 4421, "seconds": 632,
+                   "check": {"state": "unknown"}},
+                  {"n": 2, "kind": "fly", "from": {"name": "Nethergarde Keep", "pos": far, "map": 0},
+                   "to": dict(end), "yd": 3500, "seconds": 130, "info": {"node": 12}}]
+        wd.plans = lambda req: {"ok": True, "to": dict(end), "segments": [dict(s) for s in detour], "total_s": 762,
+                                "warnings": [], "req": req}
+        wd.path_plan = direct
+        return wd
+
+    def test_a_flight_detour_longer_than_a_direct_walk_becomes_the_walk(self):
+        wd = self.detour_world(lambda m, t: {"status": "complete", "total_yd": 1588.0, "checkpoints": line(
+            wd.m[m]["pos"], t), "actual_end": dict(zip("xyz", t))})
+        w = walker(wd)
+        p = w.make_plan("node:Darkshire")
+        self.assertEqual([s["kind"] for s in p["segments"]], ["walk"])
+        s = p["segments"][0]
+        self.assertEqual((s["yd"], s["check"]["state"], s["basis"]), (1588, "verified", "direct"))
+        self.assertEqual(p["total_s"], round(1588 / RUN))
+        self.assertTrue(p["direct"]["used"])
+        self.assertTrue(any("改成直接步行" in x for x in p["warnings"]), p["warnings"])
+        self.assertTrue(w.start("node:Darkshire", plan=p)["ok"])
+        wd.run(w, 400)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(wd.sent("fly"))
+
+    def test_when_the_direct_walk_ends_short_the_route_plan_stays_with_a_warning(self):
+        wd = self.detour_world(lambda m, t: {"status": "partial", "total_yd": 1300.0, "checkpoints": [],
+                                             "actual_end": {"x": 1000.0, "y": 0.0, "z": 0.0}})
+        p = walker(wd).make_plan("node:Darkshire")
+        self.assertEqual([s["kind"] for s in p["segments"]], ["walk", "fly"])
+        self.assertEqual((p["direct"]["status"], p["direct"]["end_left_yd"]), ("partial", 200))
+        self.assertTrue(any("绕路可疑" in x for x in p["warnings"]), p["warnings"])
+
+    def test_an_ordinary_flight_plan_is_not_checked(self):
+        """Walk to the flight master, fly: the walks are short next to the straight line, no extra path_plan."""
+        wd = self.detour_world(None)
+        end = {"key": "E", "kind": "end", "name": "Lakeshire", "map": 0, "pos": [5000.0, 0.0, 0.0]}
+        wd.plans = lambda req: {"ok": True, "to": end, "total_s": 200, "warnings": [], "segments": [
+            {"n": 1, "kind": "walk", "to": {"pos": [80.0, 0.0, 0.0], "map": 0}, "yd": 80, "seconds": 11},
+            {"n": 2, "kind": "fly", "to": dict(end), "yd": 4900, "seconds": 180, "info": {"node": 4}}]}
+        p = walker(wd).make_plan("node:Lakeshire")
+        self.assertEqual([s["kind"] for s in p["segments"]], ["walk", "fly"])
+        self.assertFalse(wd.sent("path_plan"))
+        self.assertNotIn("direct", p)
+
+    def test_walk_only_walks_even_when_route_would_fly(self):
+        wd = self.detour_world(lambda m, t: {"status": "complete", "total_yd": 1250.0, "checkpoints": line(
+            wd.m[m]["pos"], t), "actual_end": dict(zip("xyz", t))})
+        w = walker(wd)
+        self.assertTrue(w.start("0:1200,0,0", walk_only=True)["ok"])
+        self.assertEqual([s["kind"] for s in w.segments], ["walk"])
+        self.assertIs(wd.plan_reqs[-1]["verify"], False, "route only names the end")
+        wd.run(w, 400)
+        self.assertEqual(w.phase, "arrived", w.why)
+        wd2 = self.detour_world(lambda m, t: {"status": "complete", "total_yd": 1250.0, "checkpoints": [],
+                                              "actual_end": dict(zip("xyz", t))})
+        wd2.plans = lambda req: {"ok": False, "error": "没有找到路线"}
+        p = walker(wd2).make_plan("0:1200,0,0", walk_only=True)
+        self.assertTrue(p["ok"], p)
+        self.assertEqual(p["segments"][0]["to"]["pos"], self.END, "a plain point needs no route")
+        self.assertFalse(walker(wd2).make_plan("0:1200,0,0", frm="0:5,5,5", walk_only=True)["ok"])
+        wd2.path_plan = None                       # the game does not answer: no empty plan
+        self.assertFalse(walker(wd2).make_plan("0:1200,0,0", walk_only=True)["ok"])
+
+
 class Parsing(unittest.TestCase):
     def test_node_ids_from_a_flight_map_answer(self):
         self.assertEqual(node_ids({"current": "Menethil", "destinations": [{"node": 4, "name": "Ironforge"},

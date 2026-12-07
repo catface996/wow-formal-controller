@@ -5,9 +5,10 @@
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands)
-  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200} -> plan and start walking
-                                (refused while a move runs); stop_short_yd: end that many yards (straight line)
-                                before `to`, e.g. at a mob camp's edge
+  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool} -> plan and
+                                start walking (refused while a move runs); stop_short_yd: end that many yards
+                                (straight line) before `to`, e.g. at a mob camp's edge; walk_only (also on plan): one
+                                walk from the main, no flights
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
@@ -130,19 +131,23 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             if path.endswith("/start") and short is not None and (
                     isinstance(short, bool) or not isinstance(short, (int, float)) or not 0 <= short <= MAX_SHORT_YD):
                 return self._send(400, {"ok": False, "error": f"'stop_short_yd' must be a number of yards 0-{MAX_SHORT_YD}"})
+            walk_only = req.get("walk_only", False)
+            if not isinstance(walk_only, bool):
+                return self._send(400, {"ok": False, "error": "'walk_only' must be true or false"})
+            wo = {"walk_only": True} if walk_only else {}
             if path.endswith("/plan"):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
                     return self._send(400, {"ok": False, "error": f"'from' must be a non-empty string up to {MAX_TO} chars"})
-                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid))
+                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid, **wo))
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)
-            plan = walker.make_plan(to.strip(), avoid=avoid)   # seconds (path_plan checks): outside the lock
+            plan = walker.make_plan(to.strip(), avoid=avoid, **wo)   # seconds (path_plan checks): outside the lock
             if not plan.get("ok"):
                 return self._send(200, plan)
             with lock:
-                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid,
+                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
                                                     **({"stop_short_yd": float(short)} if short else {})))
 
         def log_message(self, fmt, *args):  # quiet
