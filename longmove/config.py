@@ -35,6 +35,8 @@ DEFAULTS_RANGED = {
                                         # path_plan decides (field report 7)
     "direct_partial_left": (0.35, 0.0, 0.9),  # ... a partial one ending within this share of the straight line from
                                               # the end still counts: walk there, plan the rest
+    "plan_real_walk": (1, 0, 1),        # 1: route plans walks at their real cost (walk_factor + learnt fight time) so
+                                        # flights win where they save time (user 2026-12-07); 0: route's own 7 yd/s
     "snapshot_max_age_s": (5.0, 2.0, 30.0),
     "stale_max_s": (25.0, 5.0, 300.0),  # no fresh data this long: stop (the collector / module 2 stopped)
     "unread_max_s": (5.0, 1.0, 60.0),  # a member the collector could not read this long: stop

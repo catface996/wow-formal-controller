@@ -201,11 +201,14 @@ class Live:
         return out
 
     def plan(self, req):
+        """route's plan. req["walk_yd_s"] (the walker's walk_cost): route's run speed for this plan only, so its walks
+        cost what they really take and flights win where they save time; route's own speed is back afterwards."""
         with self.route_lock:
             if self.route is None:
                 self.route = make_route()
         req = dict(req)
         avoid = req.pop("avoid", None)
+        walk = req.pop("walk_yd_s", None)
         note = None
         if avoid:
             try:
@@ -213,7 +216,15 @@ class Live:
             except ValueError as e:
                 return {"ok": False, "error": str(e)}
             note = "按避开这些飞行点规划（其余的当作五个人都开过）：" + "、".join(names)
-        out = self.route.route(req)
+        speeds = self.route.cfg["speeds"]
+        with self.route_lock:              # one plan at a time: the speed belongs to this request
+            own = speeds["run_yd_s"]
+            if isinstance(walk, (int, float)) and not isinstance(walk, bool) and 0.5 <= walk <= own:
+                speeds["run_yd_s"] = float(walk)
+            try:
+                out = self.route.route(req)
+            finally:
+                speeds["run_yd_s"] = own
         if note and isinstance(out, dict):
             out.setdefault("warnings", []).insert(0, note)
         return out

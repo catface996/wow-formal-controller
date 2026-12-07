@@ -106,11 +106,12 @@ flowchart TD
 | `near_fight_yd` | 100 | 最后一段步行离终点这么近时打起来（战斗或大撤退）：打完不休息、不往里走，直接停下，状态和 stop 事件带 `near_target {left_yd}`，交还执行者手动靠近（0 = 关）。实地报告 5（2026-12-06 20:53）：终点是 Nightbane 狼人营地的中心，离终点 59 码打完一架后继续走，又拉了 4 只，撤退时 Owenheal 死了 |
 | `resume_after_retreat` | 0 | 0：长途移动途中 module 2 大撤退过，撤退结束后直接停下交还执行者（状态和 stop 事件带 `retreated {why}`，why 是 module 2 的撤退原因），不再沿原路走回去；1：照旧休息后继续走。实地报告 6（2026-12-07 00:31–00:33）：Raven Hill 路上连续三次从 Mor'Ladim（35 级精英）撤退，每次撤退一结束长途移动又沿同一条路走回去，第三次被它追上，Owenheal 和 Owentank 死了 |
 | `detour_ratio` / `direct_partial_left` | 1.5 / 0.35 | route 的路线坐车 / 飞、步行却超过直线距离这么多倍时，从主力直接 path_plan 一次来判断；partial 停在离终点不到直线这个比例时也算能走（见上） |
+| `plan_real_walk` | 1 | 1：规划时让 route 按步行的真实代价选路：每码 = `walk_factor` / 7 秒 + 主力所在地图学到的每码战斗秒数（默认每 100 码 8 秒时约 4 码/秒，杜斯伍德每 100 码 17 秒时约 3 码/秒），只对这一次规划有效，route 自己的配置不变；这样能省时间的飞行都会被选上。用户 2026-12-07：“长途赶路没有飞行点时，能用多少段飞行就优先用多少段，目的就是运动时间最短最优”。例：杜斯伍德南边去西部荒野（2026-12-06 19:48 那趟走了 1,805 码、409 秒），按 7 码/秒算是直接走，按真实代价是走 315 码到暗月镇飞哨兵岭再走 905 码。回答里 `walk_cost` 说明这次用的速度；`plan_s` 也按这个速度算，eta 仍按码数算。0：用 route 自己的 7 码/秒 |
 | `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜 |
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |
 | `takeoff_max_s` / `flight_max_s` | 15 / 600 | 起飞超时（至少采集读两次 status 的时间）；落地超时（至少计划秒数的 1.5 倍加 60） |
-| `walk_factor` | 1.2 | 状态里的 `walk_eta_s`：计划时间里的步行段乘这个系数（2026-12-06 的 6 段步行，去掉战斗后是计划的 1.08–1.43 倍，中位 1.21）。`eta_s` = `walk_eta_s` + `fight_eta_s` + 飞行 / 乘车的计划时间；`plan_s` 是 route 的原始估计，`elapsed_s` 是已经走了多久 |
+| `walk_factor` | 1.2 | 状态里的 `walk_eta_s`：步行段的码数按 7 码/秒算的时间乘这个系数（2026-12-06 的 6 段步行，去掉战斗后是计划的 1.08–1.43 倍，中位 1.21）。`eta_s` = `walk_eta_s` + `fight_eta_s` + 飞行 / 乘车的计划时间；`plan_s` 是 route 的原始估计，`elapsed_s` 是已经走了多久 |
 | `fight_s_per_100yd` / `fight_learn_n` / `fight_learn_min_yd` | 8 / 5 / 300 | 状态里的 `fight_eta_s`：步行段的码数 × 每码的战斗秒数。每码战斗秒数从同一张地图最近 `fight_learn_n` 段走完的步行里学（从战斗 / 撤退暂停到继续走，含战后休息；记在 `data/longmove/fights.json`），这几段加起来不到 `fight_learn_min_yd` 码时用 `fight_s_per_100yd`。同一天杜斯伍德的步行每 100 码 0–15 秒，平均 9.4。状态里的 `fight_rate` 说明用了哪张地图的几段。中途停下的那段不学。每段结束的 `segment_done` 事件带 `planned_s`、`after_s` 和 `paused_s` |
 | `max_replans` | 3 | 有人缺这一跳的航点时，避开它重新规划的次数上限（0 = 直接停下） |
 | `load_max_s` | 45 | 坐车 / 坐船时读不到人（读图）最多等多久 |

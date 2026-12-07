@@ -266,7 +266,7 @@ class Walking(unittest.TestCase):
         every 100 yd; one factor of 1.4 for both was short in Duskwood (484 s for an eta of 357) and long elsewhere."""
         wd, w = started(LONG, 0)
         st = w.state()
-        walk = round(LONG[0]["seconds"] * config.DEFAULTS["walk_factor"])
+        walk = round(LONG[0]["yd"] / RUN * config.DEFAULTS["walk_factor"])
         fight = round(LONG[0]["yd"] * config.DEFAULTS["fight_s_per_100yd"] / 100)
         self.assertEqual((st["walk_eta_s"], st["fight_eta_s"], st["eta_s"]), (walk, fight, walk + fight))
         self.assertEqual(st["fight_rate"], [{"map": 0, "s_per_100yd": 8.0, "samples": 0, "yd": 0}])
@@ -1140,6 +1140,32 @@ class DirectWalk(unittest.TestCase):
         self.assertFalse(walker(wd2).make_plan("0:1200,0,0", frm="0:5,5,5", walk_only=True)["ok"])
         wd2.path_plan = None                       # the game does not answer: no empty plan
         self.assertFalse(walker(wd2).make_plan("0:1200,0,0", walk_only=True)["ok"])
+
+
+class WalkCost(unittest.TestCase):
+    """User 2026-12-07: "长途赶路没有飞行点时，能用多少段飞行就优先用多少段，目的就是运动时间最短最优": route plans walks at
+    their real cost (walk_factor x 7 yd/s plus the fight seconds a yard learnt on the map), so flights win wherever
+    they save real time (Lakeshire -> Darkshire was walked, 328 s with 100 s of fights)."""
+
+    def test_route_gets_the_real_walking_speed(self):
+        wd = World(LONG)
+        w = walker(wd)
+        p = w.make_plan("node:Darkshire")
+        per_yd = config.DEFAULTS["walk_factor"] / 7.0 + config.DEFAULTS["fight_s_per_100yd"] / 100.0
+        self.assertAlmostEqual(wd.plan_reqs[-1]["walk_yd_s"], round(1 / per_yd, 2))
+        self.assertEqual(p["walk_cost"]["fight_s_per_100yd"], config.DEFAULTS["fight_s_per_100yd"])
+        wd2 = World(LONG)
+        wd2.fights_in = [{"map": 0, "yd": 1000, "paused_s": 170.0}]       # Duskwood-like: 17 s every 100 yd
+        walker(wd2).make_plan("node:Darkshire")
+        self.assertAlmostEqual(wd2.plan_reqs[-1]["walk_yd_s"], round(1 / (config.DEFAULTS["walk_factor"] / 7 + 0.17), 2))
+        wd3 = World(LONG)
+        walker(wd3, plan_real_walk=0).make_plan("node:Darkshire")
+        self.assertNotIn("walk_yd_s", wd3.plan_reqs[-1])
+
+    def test_the_estimate_reads_yards_not_routes_slowed_seconds(self):
+        slow = [dict(LONG[0], seconds=140)]          # route's seconds at the real-walk speed
+        wd, w = started(slow, 0)
+        self.assertEqual(w.state()["walk_eta_s"], round(LONG[0]["yd"] / 7.0 * config.DEFAULTS["walk_factor"]))
 
 
 class Parsing(unittest.TestCase):

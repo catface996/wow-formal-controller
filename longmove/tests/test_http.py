@@ -177,6 +177,31 @@ class Live(unittest.TestCase):
         for n in ("load_nodes", "save_nodes", "load_fights", "save_fights"):
             self.assertTrue(callable(getattr(live, n, None)), n)
 
+    def test_route_plans_with_the_walkers_walking_speed_for_that_request_only(self):
+        """User 2026-12-07: shortest real travel time, flights wherever they save it (walker.walk_cost)."""
+        from longmove import config
+        from longmove.live import Live as LiveDeps
+        seen = []
+
+        class Route:
+            cfg = {"speeds": {"run_yd_s": 7.0}, "faction": "alliance"}
+            data = {"flight_nodes": []}
+
+            def route(self, req):
+                seen.append((self.cfg["speeds"]["run_yd_s"], "walk_yd_s" in req))
+                return {"ok": True, "segments": []}
+
+        live = LiveDeps(dict(config.DEFAULTS))
+        live.route = Route()
+        live.plan({"from": "char:Owentank", "to": "0:1,2,3", "walk_yd_s": 3.5})
+        self.assertEqual(seen[-1], (3.5, False), "route sees the speed, not the extra key")
+        self.assertEqual(live.route.cfg["speeds"]["run_yd_s"], 7.0, "route's own speed is back")
+        for bad in (0, 50, True, "3"):
+            live.plan({"from": "char:Owentank", "to": "0:1,2,3", "walk_yd_s": bad})
+            self.assertEqual(seen[-1][0], 7.0, bad)
+        live.plan({"from": "char:Owentank", "to": "0:1,2,3"})
+        self.assertEqual(seen[-1][0], 7.0)
+
     def test_member_view_has_every_member_field_the_walker_reads(self):
         """review rides 1: member_view dropped transports, the tests' world bypassed it (like field test 1)."""
         import inspect

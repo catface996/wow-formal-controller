@@ -60,8 +60,8 @@ a stop request (request_stop: applied at the next tick). Every stop outside the 
 A start's stop_short_yd ends the move that many yards (straight line) before its end, the main stopped there.
 
 The estimate (state eta_s = walk_eta_s + fight_eta_s + the other segments' planned seconds):
-  walk_eta_s   the plan's walk seconds x walk_factor (walking alone took 1.08-1.43 x the plan, median 1.21, in the
-               6 walks of 2026-12-06 19:48-20:22 UTC);
+  walk_eta_s   the walks' yards at route's run speed (7 yd/s) x walk_factor (walking alone took 1.08-1.43 x the plan,
+               median 1.21, in the 6 walks of 2026-12-06 19:48-20:22 UTC);
   fight_eta_s  the walks' yards x the fight seconds a yard learnt from the last fight_learn_n finished walk segments
                on the same map (a fight / retreat pause until the walk goes on, the rest after it included; the
                same walks spent 0-15 s every 100 yd, Duskwood the most), fight_s_per_100yd while they cover less
@@ -320,6 +320,18 @@ class Walker:
             return {"phase": self.phase, "error": f"state: {e}"}
 
     # --- requests ------------------------------------------------------------------------------------------------
+    def walk_cost(self, v, main):
+        """The walking speed route should plan with (user 2026-12-07: "长途赶路没有飞行点时，能用多少段飞行就优先用多少段，
+        目的就是运动时间最短最优"): what a yard of walking really costs, walk_factor x route's run plus the fight seconds a
+        yard learnt on the main's map (2026-12-06/07: walking alone took 1.2 x the plan, Duskwood fights 10-17 s every
+        100 yd), so a flight wins wherever it saves real time. -> {yd_s, fight_s_per_100yd, map} or None (off)."""
+        if not self.cfg["plan_real_walk"]:
+            return None
+        m = (((v or {}).get("members") or {}).get(main) or {}).get("map") if main else None
+        rate = self._fight_rate(m)
+        per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
+        return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
+
     def make_plan(self, to, frm=None, avoid=None, walk_only=False):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
@@ -338,6 +350,9 @@ class Walker:
         req = {"from": frm or f"char:{main}", "to": to}
         if main:
             req["char"] = main
+        cost = self.walk_cost(v, main)
+        if cost:
+            req["walk_yd_s"] = cost["yd_s"]
         av = list(avoid or []) + [i for i in self.lacking() if i not in (avoid or [])]
         if av:
             req["avoid"] = av
@@ -347,6 +362,8 @@ class Walker:
             plan = self.deps.plan(req)
         except Exception as e:  # noqa: BLE001
             plan = {"ok": False, "error": f"规划失败：{str(e)[:200]}"}
+        if cost and isinstance(plan, dict) and plan.get("ok"):
+            plan = dict(plan, walk_cost=cost)
         if walk_only and not (isinstance(plan, dict) and plan.get("ok")):
             end = point_of(to)                # a plain point needs no route to name it
             if end is None:
@@ -720,8 +737,8 @@ class Walker:
         return 5.0
 
     def _eta(self):
-        """eta_s = walk_eta_s (the walks' planned seconds x walk_factor) + fight_eta_s (their yards x the fight
-        seconds a yard learnt on their map) + the flights / rides as planned (module docstring)."""
+        """eta_s = walk_eta_s (the walks' yards at route's run speed x walk_factor) + fight_eta_s (their yards x the
+        fight seconds a yard learnt on their map) + the flights / rides as planned (module docstring)."""
         f = self.cfg["walk_factor"]
         walk = fight = other = 0.0
         rates = {}
@@ -730,7 +747,8 @@ class Walker:
             if x.get("kind") != "walk":
                 other += s
                 continue
-            walk += s * f
+            yd = float(x.get("yd") or 0)
+            walk += (yd / RUN_YD_S if yd else s) * f      # route's seconds carry the real-walk cost (walk_cost)
             m = (x.get("to") or {}).get("map")
             m = self.start_map if m is None else m
             if m not in rates:
