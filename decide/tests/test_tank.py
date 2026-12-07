@@ -4,6 +4,7 @@ game is a fake that answers OK (or a chosen error) and has the warrior's real sp
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -546,42 +547,131 @@ class Rotation(unittest.TestCase):
 
 
 class FarLock(unittest.TestCase):
-    def test_far_lock_waits_while_it_comes_then_4_s_then_attacks(self):
-        s = Sim()
-        by = []
-        for i in range(15):
-            x = max(18, 30 - 3 * i)                                     # comes from 30 yd, stops at 18 yd
-            s.fight([mob("A", (x, 0, 0), "Owenfrost")])
+    """The FAR_LOCK table (tank.py): the lock out of reach, the tank not on it yet; the first case that holds decides,
+    the node is Owentank/C_fight/far_lock/<case>. One test per case, then the order between them."""
+
+    @staticmethod
+    def case(d):
+        return d["by"].split("/")[-1]
+
+    def run_rounds(self, s, n, mobs):
+        """n rounds with `mobs` (a list, or a function of the round number giving one) -> [(case, action do)]."""
+        out = []
+        for i in range(n):
+            s.fight(mobs(i) if callable(mobs) else mobs)
             d = s.round()
-            by.append(d["by"].split("/")[-1])
-            if by[-1] == "step_out":
-                self.assertEqual(act(d)["do"], "attack")
+            out.append((self.case(d), act(d).get("do")))
             self.assertFalse([c for c in s.sent if c[0] == "move_to"], "never a move_to")
-        self.assertEqual(by, ["wait_coming"] * 6 + ["wait_for_member"] * 4 + ["step_out"] + ["chase"] * 3 + ["attack"],
+        return out
+
+    def kill_one(self, s, others):
+        """A first lock A on the tank, killed next to it: kills = 1 in this fight; `others` stay in the fight."""
+        s.fight([mob("A", (2, 0, 0), "Owentank")] + others)
+        self.assertEqual(act(s.round())["target"], "A")
+        s.fight(list(others))                                          # A died next to the tank
+        return s
+
+    # ---- each case ----
+    def test_other_wait_4_s_after_it_stopped_coming_then_goes(self):
+        got = self.run_rounds(Sim(), 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 6 + [("other_wait", None)] * 4 + [("other_wait", "attack")]
+                         + [("chase", None)] * 3 + [("attack", "attack")],
                          "stopped at t = 1006: 4 s; attacking it out of reach: attack again every 4 s")
 
-    def test_far_lock_on_the_healer_no_wait_once_it_stops(self):
-        s = Sim()
-        s.fight([mob("A", (20, 0, 0), "Owenheal")])
-        by = [s.round()["by"].split("/")[-1] for _ in range(3)]
-        self.assertEqual(by, ["wait_coming", "wait_coming", "step_out"], "2 s first watch, then at once")
+    def test_on_healer_goes_once_it_stops_coming(self):
+        got = self.run_rounds(Sim(), 3, [mob("A", (20, 0, 0), "Owenheal")])
+        self.assertEqual(got, [("coming", None), ("coming", None), ("on_healer", "attack")],
+                         "2 s first watch, then at once")
 
-    def test_in_a_dungeon_the_tank_waits_for_the_pull_to_come(self):
+    def test_in_instance_the_tank_waits_for_the_pull_to_come(self):
         """User 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去". The pulled mob comes from 30 yd and stops at
-        18 yd (a caster): on a continent the tank walks up after 4 s, in an instance it keeps waiting; once the mob
-        comes into reach it is attacked as usual."""
+        18 yd (a caster): in an instance the tank keeps waiting, also for a mob on the healer and after a kill; once
+        the mob comes into reach it is attacked as usual."""
         for target in ("Owenfrost", "Owenheal"):
             s = Sim()
             s.map_ = 48                                                 # Blackfathom Deeps
-            by = []
-            for i in range(15):
-                s.fight([mob("A", (max(18, 30 - 3 * i), 0, 0), target)])
-                d = s.round()
-                by.append(d["by"].split("/")[-1])
-                self.assertFalse(s.sent, (target, i, s.sent))
-            self.assertEqual(by, ["wait_coming"] * 6 + ["wait_for_member"] * 9, target)
+            got = self.run_rounds(s, 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), target)])
+            self.assertEqual(got, [("in_instance", None)] * 15, target)
             s.fight([mob("A", (3, 0, 0), target)])                     # it comes in: attacked
             self.assertEqual(act(s.round())["do"], "attack", target)
+        s = Sim()
+        s.map_ = 48
+        self.kill_one(s, [mob("B", (14, 0, 0), "Owenlight")])
+        self.assertEqual(self.run_rounds(s, 5, [mob("B", (14, 0, 0), "Owenlight")]), [("in_instance", None)] * 5)
+
+    def test_next_in_fight_goes_at_once_after_a_kill(self):
+        """Live 2026-12-07 15:53:36-15:53:43: the lock died, the next one fought Owenlight 14 yd away; the tank stood
+        1 s (first watch) + 4 s before it went. User: "如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个
+        已经在战斗的目标"."""
+        b = mob("B", (14, 0, 0), "Owenlight")
+        s = self.kill_one(Sim(), [b])
+        d = s.round()                                                   # sees A dead, locks B
+        self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("dead", 1))
+        self.assertEqual((self.case(d), act(d)), ("next_in_fight", {
+            "do": "attack", "target": "B", "why": "step out to Mob B 14 yd (on Owenlight)"}))
+
+    def test_next_in_fight_a_caster_on_the_tank_counts_too(self):
+        s = self.kill_one(Sim(), [mob("B", (35, 0, 0), "Owentank")])
+        self.assertEqual(self.case(s.round()), "next_in_fight")
+
+    def test_next_in_fight_also_when_it_walks_in(self):
+        """In a group fight the tank meets the next mob instead of waiting for it (no not-started mob near it)."""
+        s = self.kill_one(Sim(), [mob("B", (20, 0, 0), "Owenlight")])
+        got = self.run_rounds(s, 1, [mob("B", (17, 0, 0), "Owenlight")])
+        self.assertEqual(got, [("next_in_fight", "attack")])
+
+    # ---- what next_in_fight needs ----
+    def test_before_any_kill_the_old_rules_apply(self):
+        """No kill yet in this fight (the opening of a pull): the next lock waits as before."""
+        got = self.run_rounds(Sim(), 7, [mob("B", (14, 0, 0), "Owenlight")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")])
+
+    def test_a_mob_fighting_nobody_is_not_next_in_fight(self):
+        """A lock without a target (stunned, fleeing) is no "mob already in the fight" (only a kept lock can be one:
+        a new lock is always a mob fighting the party)."""
+        c = types.SimpleNamespace(memory={"kills": 1}, flags={"lock": mob("B", (14, 0, 0), None)})
+        self.assertFalse(tank.next_in_fight(c))
+        c.flags["lock"] = mob("B", (14, 0, 0), "Owenlight")
+        c.mobs, c.my, c.collected = [], {"pos": [0.0, 0.0, 0.0]}, {}
+        c.flags["fleeing"], c.marked = {}, lambda *kinds: set()
+        self.assertTrue(tank.next_in_fight(c))
+        c.memory["kills"] = 0
+        self.assertFalse(tank.next_in_fight(c))
+
+    def test_a_not_started_mob_near_it_keeps_the_wait(self):
+        """Walking there would stir it (stirs(): within 15 yd of the lock, farther than 15 yd from the tank)."""
+        idle = mob("Z", (24, 0, 0))                                     # 10 yd past B, 24 yd from the tank
+        b = mob("B", (14, 0, 0), "Owenlight")
+        s = self.kill_one(Sim(), [b, idle])
+        got = self.run_rounds(s, 7, [b, idle])
+        self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")])
+
+    def test_the_kill_count_is_for_this_fight_only(self):
+        s = self.kill_one(Sim(), [])
+        s.round()                                                       # sees A dead
+        self.assertEqual(s.guard.memory.get("kills"), 1)
+        s.set("Owentank", combat=False)
+        for _ in range(5):                                              # the fight clock runs out (3 s calm)
+            s.round()
+        self.assertIsNone(s.guard.memory.get("kills"))
+        got = self.run_rounds(s, 3, [mob("B", (14, 0, 0), "Owenlight")])
+        self.assertEqual([g[0] for g in got], ["coming", "coming", "other_wait"], "a new fight: no kill in it yet")
+
+    def test_a_lock_that_was_sheeped_or_fled_is_no_kill(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (14, 0, 0), "Owenlight")])
+        s.round()
+        s.mark("Owenfrost", "sheep", "A", 20)
+        s.round()
+        self.assertEqual(s.ended()[-1], "controlled")
+        self.assertIsNone(s.guard.memory.get("kills"))
+
+    # ---- the order ----
+    def test_the_table_order(self):
+        self.assertEqual([row[0] for row in tank.FAR_LOCK],
+                         ["in_instance", "next_in_fight", "coming", "on_healer", "other_wait"])
+        far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
+        self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
 
 
 class Marks(unittest.TestCase):

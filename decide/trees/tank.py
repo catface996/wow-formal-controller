@@ -26,11 +26,17 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         Shout (not on the tank, the lock on the tank, 25+ rage) -> Heroic Strike (45+ rage) -> Sunder
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
-      far lock          it is coming (COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S
-                        ago) -> wait_coming; stopped: wait TANK_WAIT_S (0 s when it hits Owenheal) -> wait_for_member;
-                        then attack it, the server walks the tank there -> step_out (no move_to is ever sent). In an
-                        instance (not map 0 / 1) wait_for_member holds for good: the tank never walks up to a far
-                        lock there (user 2026-12-06 "在副本中，拉怪的时候，等怪自己过来，tank不要走上去")
+      far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
+                        in_instance   not map 0 / 1                       -> stay (user 2026-12-06 "在副本中，拉怪的时候，
+                                                                             等怪自己过来，tank不要走上去")
+                        next_in_fight a lock died in this fight, it fights a member, no not-started hostile within
+                                      PICK_IDLE_YD of it                  -> go now (user 2026-12-07)
+                        coming        COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S ago
+                                                                          -> stay until it is in reach
+                        on_healer     it hits Owenheal                    -> go now
+                        other_wait                                        -> wait TANK_WAIT_S, then go
+                        "go" = attack it, the server walks the tank there (no move_to is ever sent); the wait counts
+                        from the round it stopped coming
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
@@ -239,6 +245,8 @@ def end_lock(c, lk, why):
     c.memory.pop("lock", None)
     ended = (c.memory.get("lock_ended") or [])[-(LOCK_ENDED_KEEP - 1):]
     c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
+    if why == "dead":
+        c.memory["kills"] = c.memory.get("kills", 0) + 1   # locks killed in this fight (far lock: next_in_fight)
 
 
 def kill_cost(x):
@@ -256,13 +264,17 @@ def stirs(c, y, idle):
                 None)
 
 
+def idle_hostiles(c):
+    """Hostile mobs that have not started: not fighting the party, not under crowd control, not fleeing."""
+    fight, ctl, flee = S.fighting_ids(c), S.controlled(c), set(S.fleeing(c))
+    return [z for z in c.mobs if z.get("pos") and z.get("reaction") == "hostile" and z["id"] not in fight
+            and z["id"] not in ctl and z["id"] not in flee]
+
+
 def pick_lock(c, cands):
     """A new lock among the mobs fighting the party: within EASY_PICK_YD of the tank and stirring nobody, the least
     kill_cost (then the nearest); none of them: the nearest, as before. -> (mob, why text)."""
-    me, fight, ctl = c.my["pos"], S.fighting_ids(c), S.controlled(c)
-    flee = set(S.fleeing(c))
-    idle = [z for z in c.mobs if z.get("pos") and z.get("reaction") == "hostile" and z["id"] not in fight
-            and z["id"] not in ctl and z["id"] not in flee]
+    me, idle = c.my["pos"], idle_hostiles(c)
     near = [y for y in cands if dist(y["pos"], me) <= EASY_PICK_YD and not stirs(c, y, idle)]
     if near:
         x = min(near, key=lambda y: (kill_cost(y), dist(y["pos"], me), y["id"]))
@@ -354,6 +366,7 @@ def prepare(c):
     if not on:
         if m.get("lock"):
             end_lock(c, m["lock"], "fight_over")
+        m.pop("kills", None)
         marks.pop("focus", None)
         return
     x, why = update_lock(c)
@@ -538,39 +551,68 @@ def interrupt(c):
         return None
     return cast(names, x["id"], f"interrupt {x['name']} {cst.get('name')} {cst.get('left_ms')} ms")
 
-
-def wait_coming(c):
-    if not coming(c)[0]:
-        return None
-    c.memory.setdefault("stall", {}).pop(lock(c)["id"], None)
-    return HOLD
-
-
-def patience(c, x):
-    healer = (c.members.get(HEALER) or {}).get("id")
-    return 0.0 if (x.get("target") or {}).get("id") == healer else TANK_WAIT_S
-
-
-def wait_for_member(c):
-    x = lock(c)
-    if in_instance(c):
-        # user 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去" (walking up pulls the next pack): in a
-        # dungeon the far lock is never walked to, the tank waits where it stands until the mob comes into reach
-        return HOLD
-    waited = c.now - c.memory.setdefault("stall", {}).setdefault(x["id"], c.now)
-    return HOLD if waited < max(0.0, patience(c, x) - S.TICK_SLACK_S) else None
-
-
+# ---------- [C] far lock: the lock is out of reach and the tank is not on it yet ----------
+# One table (user 2026-12-07: "把这个决策流程整理的简单易懂，容易扩展，容易维护"). Read it top to bottom: the first case
+# whose condition holds decides, and the guard logs its name (Owentank/C_fight/far_lock/<case>). A new case is one
+# more row with a condition function; every case has its own test (decide/tests/test_tank.py FarLock).
+#   then: hold         stay where it stands this round
+#         wait_coming  stay; the lock walks in (the TANK_WAIT_S count starts again once it stops)
+#         go           attack it: the server walks the tank there (no move_to is ever sent)
+#         wait_then_go stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
     """On a map that is not one of the continents (a dungeon, a raid; an unknown map counts as one, as in
     common/travel.py and common/retreat.py)."""
     return c.my.get("map") not in CONTINENTS
 
 
-def step_out(c):
+def is_coming(c):
+    """The lock walks toward the tank (coming())."""
+    return coming(c)[0]
+
+
+def on_healer(c):
+    """The lock hits Owenheal."""
+    healer = (c.members.get(HEALER) or {}).get("id")
+    return (lock(c).get("target") or {}).get("id") == healer
+
+
+def next_in_fight(c):
+    """A group fight goes on (user 2026-12-07: "如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的
+    目标"): the tank killed a lock in this fight already, this one fights a member (anyone, the tank too: a caster at
+    range), and walking there stirs no hostile mob that has not started (stirs(), as for a new lock)."""
+    x = lock(c)
+    return c.memory.get("kills", 0) > 0 and victim(x) is not None and stirs(c, x, idle_hostiles(c)) is None
+
+
+def hold(c):
+    return HOLD
+
+
+def wait_coming(c):
+    c.memory.setdefault("stall", {}).pop(lock(c)["id"], None)
+    return HOLD
+
+
+def go(c):
     x = lock(c)
     return {"do": "attack", "target": x["id"],
             "why": f"step out to {x['name']} {c.flags['yd']:.0f} yd (on {victim(x) or 'nobody'})"}
+
+
+def wait_then_go(c):
+    waited = c.now - c.memory.setdefault("stall", {}).setdefault(lock(c)["id"], c.now)
+    return HOLD if waited < TANK_WAIT_S - S.TICK_SLACK_S else go(c)
+
+
+FAR_LOCK = (
+    # case            condition              then           # why, and whose rule
+    ("in_instance",   in_instance,           hold),         # 副本里等怪自己过来，坦克不走上去 (user 2026-12-06)
+    ("next_in_fight", next_in_fight,         go),           # 群殴中已杀掉一只，它在打队友，附近没有没开打的怪：马上过去
+                                                            # (user 2026-12-07)
+    ("coming",        is_coming,             wait_coming),  # 它在朝坦克走：等它走到近战距离 (2026-12-03)
+    ("on_healer",     on_healer,             go),           # 它在打 Owenheal：马上过去 (2026-12-03)
+    ("other_wait",    lambda c: True,        wait_then_go), # 其他：先等 4 秒，不过来再过去 (2026-12-03)
+)
 
 
 TREE = Group(
@@ -590,9 +632,7 @@ TREE = Group(
           Rule("threat", lambda c: in_reach(c) and not S.gcd(c), threat),
           Rule("hit", in_reach, lambda c: HOLD),
           Rule("chase", on_lock, lambda c: HOLD),
-          Rule("wait_coming", far, wait_coming),
-          Rule("wait_for_member", far, wait_for_member),
-          Rule("step_out", far, step_out),
+          Group("far_lock", *(Rule(name, when, then) for name, when, then in FAR_LOCK), when=far),
           when=fight),
     prepare=prepare,
 )

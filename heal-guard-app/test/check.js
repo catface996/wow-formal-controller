@@ -193,6 +193,11 @@ f = g({ action: { do: 'follow', target: '2136', target_name: 'Owentank', why: 'O
 check('why shown', f.text.includes('Owentank 10 yd') && f.parts[f.parts.length - 1].s === 'Owentank 10 yd · 脱战 › 跟随主力', f.parts);
 f = g({ hold: 'Owentank/C_fight/wait_coming' }, 'tank', 'Owentank');
 check('hold is a tick', f.tick === true && f.type === 'hold' && f.text.includes('等怪过来'), f);
+f = g({ hold: 'Owentank/C_fight/far_lock/other_wait' }, 'tank', 'Owentank');
+check('far lock case named', f.type === 'hold' && f.text.includes('先等 4 秒再上前'), f);
+f = g({ action: { do: 'attack', target: '17379390971558245315', why: 'step out to Shadowhide Warrior 14 yd (on Owenlight)' },
+  by: 'Owentank/C_fight/far_lock/next_in_fight', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
+check('far lock go named', f.parts[f.parts.length - 1].s.includes('接着打下一只'), f.parts);
 f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);
 check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
 f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);

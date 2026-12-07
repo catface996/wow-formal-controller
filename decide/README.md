@@ -300,7 +300,14 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
     - 怒气 < 15（付不起 Sunder Armor）且血量 ≥ 50% → Bloodrage（不耗怒气，冷却 60 秒，扣血）。
     - Shield Bash 不再当仇恨技能用（见上一条）。
     - Battle Shout 受理后看下一次状态：1.5 秒后身上还没有，算没上身，30 秒内不再放，连续没上身每次翻倍，最多 240 秒（和盗贼的 Slice and Dice 同一套，`shared.self_buff_check`），日志 `{"rotation": "buff_landed" / "buff_missed"}`。
-11. 锁定的怪在 6 码外、还没打它：它在走过来（2 秒内靠近 1.5 码以上，或刚开始看它不到 2 秒）就等；停下后再等 4 秒（它在打 Owenheal 时不等），然后 attack，服务器会带坦克走过去。从不发 move。
+11. 锁定的怪在 6 码外、坦克还没打上它：查远处目标决策表（`tank.py` 的 `FAR_LOCK`，用户 2026-12-07 要求"简单易懂，容易扩展，容易维护"）。从上往下，第一条成立的决定这一轮，日志节点是 `Owentank/C_fight/far_lock/<情形>`：
+    1. `in_instance`：在副本里 → 不动，等怪自己过来（用户 2026-12-06）；
+    2. `next_in_fight`：这场战斗已经杀掉过一个锁定，这只在打队员（坦克自己也算），它 15 码内没有还没开打的敌对怪 → 马上 attack 过去（用户 2026-12-07："如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的目标"）；
+    3. `coming`：它在走过来（2 秒内靠近 1.5 码以上，或刚开始看它不到 2 秒）→ 不动，等它过来；
+    4. `on_healer`：它在打 Owenheal → 马上 attack 过去；
+    5. `other_wait`：其他 → 从它停下算起再等 4 秒，然后 attack 过去。
+
+    attack 之后服务器会带坦克走过去，从不发 move。加一种情形就是在表里加一行（条件函数 + 做法），并在 `decide/tests/test_tank.py` 的 `FarLock` 里加一条测试。
 
 技能组合调整的依据（2026-12-05，用户"优化技能组合""先从盗贼和坦克开始"）：当天 00:00 起 Shield Bash 受理 199 次、Demoralizing Shout 47、Sunder Armor 43、Heroic Strike 0、Revenge 和 Bloodrage 从没用过；13:07–13:08 死亡矿井实测坦克怒气一直在 1–20 之间，Defensive State 大部分轮次都在。Shield Bash 当填充技能时，用的正是 Sunder Armor 需要的 10–15 怒气，真有怪读条时又在冷却。
 
