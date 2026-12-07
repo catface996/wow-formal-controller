@@ -117,8 +117,10 @@ def main(argv=None):
         kinds[t["end"]["kind"]] = kinds.get(t["end"]["kind"], 0) + 1
     print("  outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])))
     arrived = [t for t in done if t["end"]["how"] == "arrived" and t["end"]["after_s"]]
-    print("  arrived, actual / eta: " + q([t["end"]["after_s"] / t["eta_s"] for t in arrived if t["eta_s"]]))
-    print("  arrived, actual / route plan: " + q([t["end"]["after_s"] / t["plan_s"] for t in arrived if t["plan_s"]]))
+    timed = [t for t in arrived if (t["eta_s"] or 0) >= 30]      # a few-second hop says nothing about the estimate
+    print("  arrived, actual / eta (eta >= 30 s): " + q([t["end"]["after_s"] / t["eta_s"] for t in timed]))
+    print("  arrived, actual / route plan (eta >= 30 s): " +
+          q([t["end"]["after_s"] / t["plan_s"] for t in timed if t["plan_s"]]))
     known = [t for t in done if t["has_paused"]]      # paused_s is logged since 2026-12-06 20:46
     walk = sum(t["walk_yd"] for t in known)
     paused = sum(t["paused"] for t in known)
