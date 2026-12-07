@@ -100,17 +100,18 @@ def bounded_run(args, body, limit):
             pass
 
 
-def orca_terminal_ok(cfg, handle, run=bounded_run):
+def orca_terminal_ok(cfg, handle, run=bounded_run, limit=None):
     """Does this Orca terminal handle exist? (orca terminal show --terminal <h> --json; checked when a start asks for
     notify, so a mistyped handle is refused while the executor is awake: 2026-12-07 07:26 a start named
     term_f7d20604-b194-... for -b198-..., and its end notice failed terminal_not_found.) -> True / False (Orca said it
-    is stale or unknown) / None (could not tell: no CLI, a timeout, an answer it could not read)."""
+    is stale or unknown) / None (could not tell: no CLI, a timeout, an answer it could not read). limit: seconds
+    (default notify_timeout_s)."""
     exe = orca_exe(cfg)
     if not exe:
         return None
     try:
         rc, out, _err = run([exe, "terminal", "show", "--terminal", handle, "--json"], "",
-                            float(cfg.get("notify_timeout_s") or 10.0))
+                            float(limit or cfg.get("notify_timeout_s") or 10.0))
         d = json.loads((out or b"").decode("utf-8", "replace") or "{}")
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return None
@@ -127,10 +128,12 @@ def orca_notify(cfg, to, subject, body, reply_to=None, run=bounded_run):
     reply_to: orchestration reply --id <reply_to> (it wakes that message's sender), else orchestration send --to <to>
     --type handoff --subject <subject> (a status never wakes). An argument list, no shell, the body from a file
     (--body-file: no quoting of any text), at most notify_timeout_s (bounded_run). -> {ok, message_id} or
-    {ok: False, error}."""
+    {ok: False, error, kind}: kind "timeout" (it may have arrived), "gone" (the target terminal does not exist), or
+    "error" (anything else: Orca not running, no CLI). Exit code 0 counts as delivered, a message id or not."""
     exe = orca_exe(cfg)
     if not exe:
-        return {"ok": False, "error": "orca CLI not found (longmove/config.json orca_exe, or orca on PATH)"}
+        return {"ok": False, "kind": "error",
+                "error": "orca CLI not found (longmove/config.json orca_exe, or orca on PATH)"}
     frm, limit = cfg.get("orca_from"), float(cfg.get("notify_timeout_s") or 10.0)
     if reply_to:
         args = [exe, "orchestration", "reply", "--id", reply_to, "--from", frm, "--body-file", "-"]
@@ -140,15 +143,17 @@ def orca_notify(cfg, to, subject, body, reply_to=None, run=bounded_run):
     try:
         rc, out, err = run(args, body, limit)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"orca did not answer in {limit:g} s"}
+        return {"ok": False, "kind": "timeout", "error": f"orca did not answer in {limit:g} s"}
     except OSError as e:
-        return {"ok": False, "error": f"orca: {e}"[:200]}
+        return {"ok": False, "kind": "error", "error": f"orca: {e}"[:200]}
     out = (out or b"").decode("utf-8", "replace")
     m = MSG_ID.search(out)
-    if rc == 0 and m:
-        return {"ok": True, "message_id": m.group(0)}
+    if rc == 0:
+        return {"ok": True, "message_id": m.group(0) if m else None}
     err = ((err or b"").decode("utf-8", "replace") or out).strip()
-    return {"ok": False, "error": f"orca exit {rc}: {err[:200]}"}
+    text = f"orca exit {rc}: {err[:200]}"
+    gone = any(k in err for k in ("terminal_not_found", "terminal_handle_stale", "has no live pane"))
+    return {"ok": False, "kind": "gone" if gone else "error", "error": text}
 
 
 class GameError(Exception):
@@ -303,10 +308,39 @@ class Live:
         self._write_json(self.fights_path, samples)
 
     def load_outbox(self):
-        return self._read_json(self.outbox_path, list)
+        """[] when there is no file; an unreadable one is kept as notify_outbox.bad-<time>.json and raises (the
+        walker logs it, outbox_bad)."""
+        try:
+            text = self.outbox_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        try:
+            d = json.loads(text)
+            if not isinstance(d, list):
+                raise ValueError("not a list")
+            return d
+        except ValueError as e:
+            keep = self.outbox_path.with_name(f"notify_outbox.bad-{int(time.time())}.json")
+            try:
+                self.outbox_path.replace(keep)
+            except OSError:
+                pass
+            raise ValueError(f"unreadable outbox ({e}), kept as {keep.name}") from None
 
     def save_outbox(self, entries):
-        self._write_json(self.outbox_path, entries)
+        """Written to a temp file of this process (the outbox command and the service never share one), flushed to
+        disk, then put in place. Raises on failure (the walker shows it: outbox_error)."""
+        self.outbox_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.outbox_path.with_name(f"notify_outbox.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(entries, ensure_ascii=False, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(self.outbox_path)
+
+    def check_terminal(self, handle):
+        """True / False / None: orca_terminal_ok (at most 3 s: a start waits for it)."""
+        return orca_terminal_ok(self.cfg, handle, limit=min(3.0, float(self.cfg.get("notify_timeout_s") or 10.0)))
 
     # --- reading -------------------------------------------------------------------------------------------------
     def _get(self, path, **q):
@@ -426,10 +460,6 @@ class Live:
     def notify(self, to, subject, body, reply_to=None):
         """One Orca message (orca_notify)."""
         return orca_notify(self.cfg, to, subject, body, reply_to=reply_to)
-
-    def check_terminal(self, handle):
-        """True / False / None: orca_terminal_ok."""
-        return orca_terminal_ok(self.cfg, handle)
 
     def close(self):
         for c in list(self.clients.values()):

@@ -21,6 +21,39 @@ from .engine import Walker
 from .live import Live, utc
 
 
+WATCHDOG_S = 5.0      # the watchdog looks at the last tick this often
+LOCK_WAIT_S = 45.0    # a service start waits this long at most for an outbox command still sending
+
+
+def take_lock(path):
+    """The outbox command's lock file ("<pid> <utc>", created exclusively); a stale one (its process gone) is
+    taken over. -> True when this process holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if running_pid(path):
+                return False
+            try:
+                path.unlink()
+            except OSError:
+                return False
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {utc()}")
+        return True
+    return False
+
+
+def release_lock(path):
+    try:
+        if path.read_text(encoding="utf-8").split()[0] == str(os.getpid()):
+            path.unlink()
+    except (OSError, IndexError):
+        pass
+
+
 def stop_or_abort(walker, why):
     """Stop the move; when the stop itself fails, abort it (the move ends there and its notify still goes out)."""
     try:
@@ -62,17 +95,29 @@ def main(argv=None):
     from .http import make_server, serve_in_thread
     logs = config.ROOT / "logs"
     pid_file, stop_file = logs / "longmove.pid", logs / "longmove.stop"
+    outbox_lock = config.ROOT / "data" / "longmove" / "notify_outbox.lock"
     other = running_pid(pid_file)
     if args.cmd == "outbox":          # the console at quit, after it ended the service: send what is left
         if other:
             print(f"longmove: the service runs (pid {other}) and sends its own outbox", file=sys.stderr)
             return 0
-        sent = walker.recover_outbox()
-        walker.flush_notify()
-        live.close()
-        if not args.quiet:
-            print(json.dumps({"sent": len(sent), "left": [{k: e.get(k) for k in ("to", "state", "tries")}
-                                                           for e in walker.outbox]}, ensure_ascii=False))
+        if not take_lock(outbox_lock):
+            print("longmove: another outbox command runs", file=sys.stderr)
+            return 0
+        try:
+            walker.reload_outbox()    # read after the lock: what the file holds now
+            sent = walker.recover_outbox()
+            walker.flush_notify()
+            live.log({"event": "outbox_command", "sent": len(sent),
+                      "left": [{k: e.get(k) for k in ("to", "nid", "state", "tries")} for e in walker.outbox]})
+            if not args.quiet:
+                print(json.dumps({"sent": len(sent), "left": len(walker.outbox)}, ensure_ascii=False))
+        except Exception as e:  # noqa: BLE001  its stderr goes nowhere (started detached): the log keeps it
+            live.log({"event": "error", "error": f"outbox command: {type(e).__name__}: {str(e)[:200]}",
+                      "trace": traceback.format_exc()[-1500:]})
+        finally:
+            release_lock(outbox_lock)
+            live.close()
         return 0
     if other:
         print(f"longmove: already running (pid {other})", file=sys.stderr)
@@ -88,14 +133,24 @@ def main(argv=None):
         return 2
     pid_file.write_text(f"{os.getpid()} {utc()}", encoding="utf-8")
     parent = ParentWatch(args.parent_pid)
+    # before anyone can start a move: wait for an outbox command still sending (the console's quit), then send what
+    # the last run left (a crash / kill); a broken outbox never keeps the service from starting
+    t_wait = time.time() + LOCK_WAIT_S
+    while running_pid(outbox_lock) and time.time() < t_wait:
+        time.sleep(0.5)
+    try:
+        walker.reload_outbox()
+        with lock:
+            walker.recover_outbox()
+    except Exception as e:  # noqa: BLE001
+        live.log({"event": "error", "error": f"outbox recover: {type(e).__name__}: {str(e)[:200]}",
+                  "trace": traceback.format_exc()[-1500:]})
     serve_in_thread(srv)
     live.log({"event": "serve", "port": port, "pid": os.getpid(), "parent_pid": args.parent_pid or None})
-    with lock:
-        walker.recover_outbox()       # what a crash / kill of the last run left unsent goes out now
     stop_evt = threading.Event()
 
     def watchdog():                   # a tick that hangs during a move: one stall notice (check_stall)
-        while not stop_evt.wait(5.0):
+        while not stop_evt.wait(WATCHDOG_S):
             try:
                 walker.check_stall(time.time())
             except Exception:  # noqa: BLE001

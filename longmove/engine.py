@@ -79,7 +79,10 @@ The estimate (state eta_s = walk_eta_s + fight_eta_s + the other segments' plann
 Everything outside comes through `deps` (live.py in the app, fakes in the tests): view(), call(member, tool, **a),
 plan(req), flight_masters(member), clock(), log(event); optional load_nodes() / save_nodes(d) and load_fights() /
 save_fights(samples) (what it learnt, kept across moves); notify(to, subject, body, reply_to=None) -> {ok, message_id,
-error}: one Orca message (a start's notify, sent from a thread when the move ends)."""
+error, kind}: one Orca message (a start's notify, sent from a thread when the move ends); load_outbox() /
+save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
+notify target before a start)."""
+import hashlib
 import json
 import math
 import threading
@@ -93,7 +96,7 @@ WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
-              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "error")   # brief_of
+              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "outbox_error", "error")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
@@ -129,6 +132,17 @@ def gone_target(err):
     """An orca error that says the target terminal does not exist (closed, or a mistyped handle): no retry helps."""
     e = str(err or "")
     return any(k in e for k in ("terminal_not_found", "terminal_handle_stale", "has no live pane"))
+
+
+def num(v, default):
+    """A finite number from v (an int / float / numeric string), else default."""
+    if isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 def utc_text(ts):
@@ -207,7 +221,10 @@ class Walker:
         self.notify_inbox = []       # (move t0, [results]) from the sender threads, logged by the next tick
         self.notify_threads = []
         self.outbox_lock = threading.Lock()   # the outbox: the tick, the sender threads, the watchdog
+        self.outbox_bad = []                   # entries the load set aside (wrong shape), logged by recover_outbox
+        self.outbox_error = self.outbox_error_logged = None   # the last failed outbox write (state, one log line)
         self.outbox = self._load_outbox()      # [entry]: notifies not sent yet (see the notify section)
+        self.busy = None                       # what a long tick step is doing (check_stall's text and limit)
         self.beat_t = self.retry_t = None      # the last outbox beat / retry check
         self.tick_t = None                     # the last tick began then (the watchdog's stall check)
         self.stall_for = None                  # the move (t0) a stall notice went out for
@@ -229,12 +246,32 @@ class Walker:
         self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
         self.hit_since = self.stale_since = self.unread_since = None
 
+    def reload_outbox(self):
+        """Read the outbox file again (the service after an outbox command's lock, before recover_outbox)."""
+        with self.outbox_lock:
+            self.outbox = self._load_outbox()
+
     def _load_outbox(self):
+        """The outbox file's entries; one of the wrong shape (no notify target, a number that is not one) is set
+        aside (outbox_bad, logged by recover_outbox) instead of breaking the service (review: one bad entry kept the
+        service from starting at all)."""
         try:
             d = self.deps.load_outbox() if hasattr(self.deps, "load_outbox") else []
-        except Exception:  # noqa: BLE001
+        except Exception as x:  # noqa: BLE001
+            self.outbox_bad.append(f"load: {type(x).__name__}: {str(x)[:120]}")
             d = []
-        return [dict(e) for e in d if isinstance(e, dict)] if isinstance(d, list) else []
+        good = []
+        for e in d if isinstance(d, list) else []:
+            ok = isinstance(e, dict) and isinstance(e.get("notify"), dict) and isinstance(e["notify"].get("to"), str) \
+                and e.get("state") in ("armed", "pending", "failed", "gave_up") \
+                and all(e.get(k) is None or num(e.get(k), None) is not None
+                        for k in ("created", "last_t", "ended", "next_t", "tries", "move_t0")) \
+                and isinstance(e.get("sent") or {}, dict)
+            if ok:
+                good.append(dict(e, sending=False))
+            else:
+                self.outbox_bad.append(f"{e!r:.160}")
+        return good
 
     # --- flight node knowledge ------------------------------------------------------------------------------------
     def _load_nodes(self):
@@ -456,6 +493,7 @@ class Walker:
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
+                    **({"outbox_error": self.outbox_error} if self.outbox_error else {}),
                     "looted": self.looted, "bag_full": sorted(self.bag_full),
                     "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
@@ -673,12 +711,18 @@ class Walker:
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self):
         self.tick_t = self.deps.clock()
-        self._drain_notify()
-        self._outbox_retry(self.tick_t)
+        try:
+            self._drain_notify()
+            self._outbox_retry(self.tick_t)
+        except Exception as x:  # noqa: BLE001  the outbox never stops a move
+            self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.phase != "moving":
             self.stop_req = None
             return
-        self._outbox_beat(self.tick_t)
+        try:
+            self._outbox_beat(self.tick_t)
+        except Exception as x:  # noqa: BLE001
+            self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.stop_req:
             why, self.stop_req = self.stop_req, None
             return self._stop(why)
@@ -1010,10 +1054,14 @@ class Walker:
     # Every notify is kept in the outbox (deps.load_outbox / save_outbox: data/longmove/notify_outbox.json) until it is
     # sent (user 2026-12-07: "如果longmove过程中异常，不就丢失了唤醒消息吗，所以异常要处理呀"): "armed" while its move
     # runs (with the move's last state, outbox_beat_s), "pending" once the move ended (subject and body ready),
-    # "failed" after a failed send (sent again after notify_retry_s, 2x, 4x ...; notify_tries in all, then "gave_up").
-    # A sent entry is removed. The next start of the service (recover_outbox, also `python -m longmove outbox`) sends
-    # what a crash or a kill left: an armed entry as "the service ended abnormally, the move is broken off", a pending /
-    # failed one again (补发). Older than notify_outbox_max_s: dropped (logged).
+    # "failed" after a failed send, "gave_up" when no retry can help. A sent entry is removed. Failures by kind
+    # (deps.notify answers kind): "error" (Orca down ...): again after notify_retry_s, 2x, 4x ..., notify_tries in all;
+    # "timeout" (it may have arrived): once more, marked [重发]; "gone" (the terminal does not exist): never again to
+    # it, forwarded to orca_cc instead (gave_up without one). Each notice carries its number (#nid) so a receiver can
+    # tell a repeat. The next start of the service (recover_outbox, also `python -m longmove outbox`) sends what a
+    # crash or a kill left: an armed entry as "the service ended abnormally, the move is broken off", a pending one
+    # again and a failed / gave_up one once more ([补发]). An entry whose last sign of life (armed: its last beat,
+    # else its end) is older than notify_outbox_max_s is dropped (logged), never one being sent.
     def _notify_text(self, phase):
         """-> (subject, body): phase, why, where the main stands (and how far from `to`), time vs eta, seq, the brief
         state as one JSON line."""
@@ -1043,18 +1091,25 @@ class Walker:
         return f"GET http://127.0.0.1:{int(self.cfg.get('port', 8772))}/api/longmove?brief=1"
 
     def _outbox_save(self):
-        """The outbox to its file (the caller holds outbox_lock)."""
-        if hasattr(self.deps, "save_outbox"):
-            try:
-                self.deps.save_outbox([dict(e) for e in self.outbox])
-            except Exception:  # noqa: BLE001  the in-memory outbox still sends
-                pass
+        """The outbox to its file (the caller holds outbox_lock). A failed write is kept in outbox_error (the next
+        tick logs it once, the state shows it); the in-memory outbox still sends."""
+        if not hasattr(self.deps, "save_outbox"):
+            return
+        try:
+            self.deps.save_outbox([{k: v for k, v in e.items() if k != "sending"} for e in self.outbox])
+            self.outbox_error = None
+        except Exception as x:  # noqa: BLE001
+            self.outbox_error = f"{type(x).__name__}: {str(x)[:160]}"
+
+    def _new_entry(self, notify, now, **kw):
+        nid = hashlib.sha1(f"{now:.3f}-{id(self)}-{len(self.outbox)}".encode()).hexdigest()[:6]
+        return dict({"id": f"{now:.2f}", "nid": nid, "move_t0": self.t0, "notify": dict(notify),
+                     "to": (self.req or {}).get("to"), "main": self.main, "created": now, "last_t": now, "tries": 0,
+                     "sent": {}}, **kw)
 
     def _outbox_arm(self, notify, now):
         with self.outbox_lock:
-            self.outbox.append({"id": f"{now:.2f}", "move_t0": now, "state": "armed", "notify": dict(notify),
-                                "to": (self.req or {}).get("to"), "main": self.main, "created": now, "last_t": now,
-                                "tries": 0, "sent": {}})
+            self.outbox.append(self._new_entry(notify, now, state="armed"))
             self._outbox_save()
 
     def _outbox_beat(self, now):
@@ -1082,29 +1137,37 @@ class Walker:
             return
         try:
             subject, body = self._notify_text(phase)
-        except Exception as e:  # noqa: BLE001
+        except Exception as x:  # noqa: BLE001
             subject, body = f"{n.get('subject_prefix') or ''}longmove {phase}: {self.req.get('to')}", \
-                f"phase {phase}: {self.why} (text: {type(e).__name__})"
+                f"phase {phase}: {self.why} (text: {type(x).__name__})"
         now = self.deps.clock()
         with self.outbox_lock:
-            e = next((x for x in self.outbox if x.get("move_t0") == self.t0), None)
+            e = next((x for x in self.outbox if x.get("move_t0") == self.t0 and x.get("state") == "armed"), None)
             if e is None:
-                e = {"id": f"{now:.2f}", "move_t0": self.t0, "notify": dict(n), "to": self.req.get("to"),
-                     "main": self.main, "created": now, "tries": 0, "sent": {}}
+                e = self._new_entry(n, now)
                 self.outbox.append(e)
             e.update(state="pending", subject=subject, body=body, phase=phase, ended=now)
             self._outbox_save()
-        self.notified = {"to": n["to"], "state": "pending", "phase": phase}
+        self.notified = {"to": n["to"], "state": "pending", "phase": phase, "nid": e.get("nid")}
         self._send_entry(e)
 
-    def _send_entry(self, e):
+    def _send_entry(self, e, marker=None):
         """Send one outbox entry from a daemon thread (an orca call that hangs never keeps the service from exiting):
         a reply to reply_to (it wakes that message's sender), else (or when the reply fails) a handoff to `to` (a
-        status never wakes); cc: a copy to orca_cc or the handle given. What went out is remembered (a retry sends
-        only what did not). Sent: the entry leaves the outbox; else failed and a retry time. The next tick logs it."""
+        status never wakes), forwarded to orca_cc once the target is known not to exist; cc: a copy to orca_cc or
+        the handle given. What went out (or was given up) is remembered: a retry sends only the rest. The result
+        is put in the entry (sent: removed; else failed with a retry time, or gave_up) and logged by the next tick.
+        marker: "[重发] " / "[补发] " before the subject of a repeat."""
         n = dict(e.get("notify") or {})
-        cc = self.cfg.get("orca_cc") if n.get("cc") is True else n.get("cc") or None
-        subject, body, done = e.get("subject") or "", e.get("body") or "", dict(e.get("sent") or {})
+        fwd = self.cfg.get("orca_cc")
+        cc = fwd if n.get("cc") is True else n.get("cc") or None
+        subject0, body0 = str(e.get("subject") or ""), str(e.get("body") or "")
+        done = dict(e.get("sent") or {})
+        nid, tries = e.get("nid") or "?", int(num(e.get("tries"), 0))
+        subject = f"{marker or ''}{subject0}"
+        lines = body0.split("\n")
+        note = f"notice #{nid}" + (f"（第 {tries + 1} 次发送，同一个 # 号只算一次）" if tries or marker else "")
+        body = "\n".join([f"{marker or ''}{lines[0]}", note] + lines[1:])
         e["sending"] = True
 
         def send(how, target, **kw):
@@ -1113,133 +1176,176 @@ class Walker:
                 s = f"[转发：{n['to']} 不存在] {subject}"
                 b = f"通知对象 {n['to']} 在 Orca 里不存在（已关闭或 handle 写错），这条长途移动的结束通知转给你：\n{body}"
             try:
-                return dict(self.deps.notify(target if how != "reply" else n["to"], s, b, **kw) or {},
-                            how=how, to=target)
+                r = dict(self.deps.notify(target if how != "reply" else n["to"], s, b, **kw) or {})
             except Exception as x:  # noqa: BLE001  a failed send never touches the move; the next step still runs
-                return {"ok": False, "how": how, "to": target, "error": f"{type(x).__name__}: {str(x)[:160]}"}
+                r = {"ok": False, "error": f"{type(x).__name__}: {str(x)[:160]}"}
+            if not r.get("ok") and not r.get("kind"):
+                r["kind"] = "gone" if gone_target(r.get("error")) else "error"
+            return dict(r, how=how, to=target)
 
         def run():
             out = []
             if not done.get("main"):
-                if n.get("reply_to"):
+                if n.get("reply_to") and not done.get("gone"):
                     out.append(send("reply", n["reply_to"], reply_to=n["reply_to"]))
-                if not out or not out[-1].get("ok"):
-                    out.append(send("handoff", n["to"]))
-                fwd = self.cfg.get("orca_cc")
-                if not any(r.get("ok") for r in out) and fwd and fwd != n["to"] and \
-                        all(gone_target(r.get("error")) for r in out if r.get("how") == "handoff"):
-                    # the target terminal does not exist (closed, or a mistyped handle): nobody would ever get it,
-                    # so the coordinator (orca_cc) gets it instead, once (2026-12-07 07:34: -b194- for -b198-)
-                    r = send("forward", fwd)
-                    if r.get("ok"):
-                        done["forwarded"] = True
+                if not done.get("gone") and not any(r.get("ok") for r in out):
+                    r = send("handoff", n["to"])
                     out.append(r)
-            if cc and not done.get("cc") and not (done.get("forwarded") and cc == self.cfg.get("orca_cc")):
-                out.append(send("cc", cc))
-            main_ok = bool(done.get("main")) or any(r.get("ok") for r in out if r.get("how") != "cc")
-            cc_ok = not cc or bool(done.get("cc")) or bool(done.get("forwarded") and cc == self.cfg.get("orca_cc")) \
-                or any(r.get("ok") for r in out if r.get("how") == "cc")
+                    if r.get("kind") == "gone":
+                        done["gone"] = True
+                if done.get("gone") and not any(r.get("ok") for r in out):
+                    if fwd and fwd != n["to"]:
+                        r = send("forward", fwd)
+                        out.append(r)
+                        if r.get("ok"):
+                            done["forwarded"] = True
+                    else:
+                        done["main_given_up"] = "通知对象不存在，也没有可转给的 orca_cc"
+                if any(r.get("ok") for r in out if r.get("how") != "cc"):
+                    done["main"] = True
+            if cc and not done.get("cc") and not (done.get("forwarded") and cc == fwd):
+                r = send("cc", cc)
+                out.append(r)
+                if r.get("ok"):
+                    done["cc"] = True
+                elif r.get("kind") == "gone":
+                    done["cc"], done["cc_given_up"] = True, "cc 的终端不存在"
+            if done.get("forwarded") and cc == fwd:
+                done["cc"] = True
+            main_ok, cc_ok = bool(done.get("main")), not cc or bool(done.get("cc"))
+            fails = [r for r in out if not r.get("ok")]
             now = self.deps.clock()
             with self.outbox_lock:
-                e["sent"] = {"main": main_ok, "cc": cc_ok}
-                e["sending"] = False
-                if main_ok and cc_ok:
+                e["sent"], e["sending"] = done, False
+                if (main_ok or done.get("main_given_up")) and cc_ok:
                     if e in self.outbox:
                         self.outbox.remove(e)
-                    e["state"] = "sent"
+                    e["state"] = "sent" if main_ok else "gave_up"
+                    if not main_ok:
+                        e["error"] = done["main_given_up"]
                 else:
-                    e["tries"] = int(e.get("tries") or 0) + 1
-                    e["error"] = "; ".join(str(r.get("error")) for r in out if not r.get("ok"))[:300]
-                    if e["tries"] >= int(self.cfg.get("notify_tries", 6)):
-                        e["state"] = "gave_up"
+                    e["tries"] = tries + 1
+                    e["error"] = "; ".join(str(r.get("error")) for r in fails)[:300]
+                    timeouts = int(num(e.get("timeouts"), 0)) + (1 if any(r.get("kind") == "timeout" for r in fails)
+                                                                  else 0)
+                    e["timeouts"] = timeouts
+                    only_timeouts = fails and all(r.get("kind") == "timeout" for r in fails)
+                    if done.get("main_given_up") or e["tries"] >= int(self.cfg.get("notify_tries", 6)) \
+                            or (only_timeouts and timeouts >= 2):
+                        e["state"] = "gave_up"   # a second timeout: it may well have arrived; no third copy
                     else:
                         e["state"] = "failed"
-                        e["next_t"] = now + min(900.0, float(self.cfg.get("notify_retry_s", 60.0))
-                                                * 2 ** (e["tries"] - 1))
+                        e["next_t"] = now + min(900.0, float(self.cfg.get("notify_retry_s", 60.0)) * 2 ** tries)
+                        e["marker"] = "[重发] " if only_timeouts else None
                 self._outbox_save()
                 state = e["state"]
-            self.notify_inbox.append((e.get("move_t0"), out, state, e.get("tries")))
+            self.notify_inbox.append((e.get("move_t0"), out, state, e.get("tries"), e.get("nid")))
         th = threading.Thread(target=run, name="longmove-notify", daemon=True)
         self.notify_threads.append(th)
         th.start()
 
+    def _age(self, e, now):
+        """How long since the entry's last sign of life: an armed one's last beat, else its end (else its start)."""
+        ref = e.get("last_t") if e.get("state") == "armed" else (e.get("ended") or e.get("last_t") or e.get("created"))
+        return now - num(ref, now)
+
     def _outbox_retry(self, now):
-        """Failed entries whose time has come are sent again; entries older than notify_outbox_max_s leave."""
+        """Failed entries whose time has come are sent again; stale ones (not being sent) leave."""
         if now - (self.retry_t or 0.0) < 5.0:
             return
         self.retry_t = now
         todo, dropped = [], []
         with self.outbox_lock:
             for e in list(self.outbox):
-                if now - float(e.get("created") or now) > self.cfg.get("notify_outbox_max_s", 7200.0) \
-                        and e.get("state") != "armed":
+                if e.get("sending") or e.get("state") == "armed":
+                    continue
+                if self._age(e, now) > self.cfg.get("notify_outbox_max_s", 7200.0):
                     self.outbox.remove(e)
                     dropped.append(e)
-                elif e.get("state") == "failed" and not e.get("sending") and now >= float(e.get("next_t") or 0):
+                elif e.get("state") == "failed" and now >= num(e.get("next_t"), 0.0):
                     todo.append(e)
             if dropped:
                 self._outbox_save()
         for e in dropped:
-            self.log("notify_dropped", to=e.get("to"), state=e.get("state"), tries=e.get("tries"),
-                     age_s=round(now - float(e.get("created") or now)))
+            self.log("notify_dropped", to=e.get("to"), nid=e.get("nid"), state=e.get("state"), tries=e.get("tries"),
+                     age_s=round(self._age(e, now)))
         for e in todo:
-            self.log("notify_retry", to=e.get("to"), tries=e.get("tries"))
-            self._send_entry(e)
+            self.log("notify_retry", to=e.get("to"), nid=e.get("nid"), tries=e.get("tries"))
+            self._send_entry(e, marker=e.get("marker"))
 
     def recover_outbox(self):
         """The service starts: what the last run left in the outbox goes out now. An armed entry means that run
         ended while its move was running (a crash, a kill, a reboot): it becomes a "stopped" notice that says so,
-        with the move's last state. Pending / failed / gave_up ones are sent again (补发). Too old ones are dropped.
-        -> the entries sent."""
+        with the move's last state. A pending one (never confirmed) is sent again; a failed / gave_up one gets one
+        more try. All marked [补发]. Stale ones are dropped, bad ones were set aside at load. -> the entries sent."""
         now, c = self.deps.clock(), self.cfg
-        todo, dropped = [], []
+        todo, dropped, changed = [], [], False
+        for x in self.outbox_bad:
+            self.log("outbox_bad", entry=str(x)[:200])
+        self.outbox_bad = []
         with self.outbox_lock:
             for e in list(self.outbox):
-                age = now - float(e.get("last_t") or e.get("ended") or e.get("created") or now)
-                if now - float(e.get("created") or now) > c.get("notify_outbox_max_s", 7200.0):
+                try:
+                    if self._age(e, now) > c.get("notify_outbox_max_s", 7200.0):
+                        self.outbox.remove(e)
+                        dropped.append(e)
+                        changed = True
+                        continue
+                    n = e.get("notify") or {}
+                    if e.get("state") == "armed":
+                        age = self._age(e, now)
+                        subject = f"{n.get('subject_prefix') or ''}longmove stopped: {e.get('to')}"
+                        body = "\n".join([
+                            subject,
+                            "phase stopped: 长途移动进程异常结束（崩溃、被强制结束或电脑重启），这一趟中断了，没有正常停下或到达。"
+                            "主力停在中断时的位置附近；请先看角色和状态，再决定是否重新出发",
+                            f"last heartbeat {utc_text(e.get('last_t'))} ({age:.0f} s before this notice), "
+                            f"started {utc_text(e.get('created'))}, main {e.get('main')}",
+                            "last " + json.dumps(e.get("last") or {}, ensure_ascii=False),
+                            f"state: {self._state_url()}"])
+                        e.update(state="pending", subject=subject, body=body, phase="stopped", ended=now,
+                                 recovered=True, marker=None)
+                    elif e.get("state") in ("pending", "failed", "gave_up"):
+                        if e.get("state") != "pending":
+                            e["tries"] = max(0, int(c.get("notify_tries", 6)) - 1)   # one more try
+                        e["state"], e["marker"] = "pending", "[补发] "
+                    else:
+                        continue
+                    e["sending"] = False
+                    todo.append(e)
+                    changed = True
+                except Exception as x:  # noqa: BLE001  one bad entry never blocks the others or the service
                     self.outbox.remove(e)
-                    dropped.append(e)
-                    continue
-                n = e.get("notify") or {}
-                if e.get("state") == "armed":
-                    subject = f"{n.get('subject_prefix') or ''}longmove stopped: {e.get('to')}"
-                    body = "\n".join([
-                        subject,
-                        "phase stopped: 长途移动进程异常结束（崩溃、被强制结束或电脑重启），这一趟中断了，没有正常停下或到达。"
-                        "主力停在中断时的位置附近；请先看角色和状态，再决定是否重新出发",
-                        f"last heartbeat {utc_text(e.get('last_t'))} ({age:.0f} s before this notice), "
-                        f"started {utc_text(e.get('created'))}, main {e.get('main')}",
-                        "last " + json.dumps(e.get("last") or {}, ensure_ascii=False),
-                        f"state: {self._state_url()}"])
-                    e.update(state="pending", subject=subject, body=body, phase="stopped", ended=now, recovered=True)
-                elif e.get("state") in ("pending", "failed", "gave_up"):
-                    if not str(e.get("body") or "").startswith("（补发"):
-                        e["body"] = f"（补发：长途移动重启后，原消息 {utc_text(e.get('ended'))}）\n" + str(e.get("body") or "")
-                    e["state"], e["tries"] = "pending", 0
-                else:
-                    continue
-                todo.append(e)
-            self._outbox_save()
+                    self.outbox_bad.append(f"{e!r:.160} ({type(x).__name__})")
+                    changed = True
+            if changed:
+                self._outbox_save()
+        for x in self.outbox_bad:
+            self.log("outbox_bad", entry=x)
+        self.outbox_bad = []
         for e in dropped:
-            self.log("notify_dropped", to=e.get("to"), state=e.get("state"), tries=e.get("tries"))
+            self.log("notify_dropped", to=e.get("to"), nid=e.get("nid"), state=e.get("state"), tries=e.get("tries"))
         for e in todo:
-            self.log("notify_recover", to=e.get("to"), was="armed" if e.get("recovered") else "pending",
-                     subject=e.get("subject"))
-            self._send_entry(e)
+            self.log("notify_recover", to=e.get("to"), nid=e.get("nid"), was="armed" if e.get("recovered") else
+                     "unsent", subject=e.get("subject"))
+            self._send_entry(e, marker=e.get("marker"))
         return todo
 
     def _drain_notify(self):
         """Log the sender threads' results (on the tick's thread: events and seq stay single-writer)."""
+        if self.outbox_error and self.outbox_error != self.outbox_error_logged:
+            self.log("outbox_save_failed", error=self.outbox_error)
+        self.outbox_error_logged = self.outbox_error
         while self.notify_inbox:
-            t0, out, state, tries = self.notify_inbox.pop(0)
+            t0, out, state, tries, nid = self.notify_inbox.pop(0)
             for r in out:
-                self.log("notify" if r.get("ok") else "notify_failed", how=r.get("how"), to=r.get("to"),
-                         message_id=r.get("message_id"), error=r.get("error"))
+                self.log("notify" if r.get("ok") else "notify_failed", how=r.get("how"), to=r.get("to"), nid=nid,
+                         message_id=r.get("message_id"), kind=r.get("kind"), error=r.get("error"))
             if state == "gave_up":
-                self.log("notify_gave_up", tries=tries)
+                self.log("notify_gave_up", nid=nid, tries=tries)
             main = [r for r in out if r.get("how") != "cc"]
             ok = next((r for r in main if r.get("ok")), None)
-            if t0 == self.t0 and self.notified is not None:
+            if t0 == self.t0 and self.notified is not None and state != "stall":
                 if ok or main:
                     self.notified.update(state="sent" if ok else state, how=(ok or {}).get("how"),
                                          message_id=(ok or {}).get("message_id") or self.notified.get("message_id"),
@@ -1247,7 +1353,7 @@ class Walker:
                 ccs = [r for r in out if r.get("how") == "cc"]
                 if ccs:
                     self.notified["cc"] = "sent" if ccs[0].get("ok") else "failed"
-                if tries and state != "sent":
+                if tries and state not in ("sent",):
                     self.notified["tries"] = tries
         self.notify_threads = [t for t in self.notify_threads if t.is_alive()]
 
@@ -1262,7 +1368,16 @@ class Walker:
         self._drain_notify()
 
     def abort(self, why):
-        """A stop that itself failed (the service's tick handler): the move ends here anyway and its notify goes out."""
+        """A stop that itself failed (the service's tick handler): the main (and a looter) are halted if they can
+        be, the move ends here anyway and its notify goes out."""
+        now = self.deps.clock()
+        self._halt_main()                       # never raises
+        try:
+            if self.lt is not None:
+                self._loot_end(now, "aborted", halt=True)
+        except Exception:  # noqa: BLE001
+            pass
+        self.lt = None
         self.phase, self.why, self.wait, self.stop_req = "stopped", why, None, None
         try:
             self.log("stop", why=why, aborted=True)
@@ -1280,29 +1395,42 @@ class Walker:
 
     def check_stall(self, now):
         """The service's watchdog (another thread, no lock): a move whose tick has not finished for tick_stall_s
-        (a call that hangs): one "stalled" notice to its notify target (the move is not stopped: its tick holds the
-        lock). -> True when sent."""
+        (3x while it plans again: route's path_plan checks take seconds each) gets one "stalled" notice to its
+        notify target (forwarded to orca_cc when that terminal is gone; one more try after notify_retry_s when
+        it fails; the move is not stopped: its tick holds the lock). The result is logged by the next tick.
+        -> True when a notice was started."""
         n = (self.req or {}).get("notify")
+        limit = self.cfg.get("tick_stall_s", 120.0) * (3 if self.busy else 1)
         if self.phase != "moving" or not n or self.tick_t is None or self.stall_for == self.t0 \
-                or now - self.tick_t < self.cfg.get("tick_stall_s", 120.0) or not hasattr(self.deps, "notify"):
+                or now - self.tick_t < limit or not hasattr(self.deps, "notify"):
             return False
-        self.stall_for = self.t0
+        self.stall_for, t0, stalled = self.t0, self.t0, now - self.tick_t
         subject = f"{n.get('subject_prefix') or ''}longmove stalled: {(self.req or {}).get('to')}"
-        body = "\n".join([subject, f"长途移动 {now - self.tick_t:.0f} 秒没有完成一轮（可能卡在一次游戏或规划调用里）："
+        body = "\n".join([subject, f"长途移动 {stalled:.0f} 秒没有完成一轮（{self.busy or '一次游戏调用'}）："
                                     "这一趟还没结束，也没有停下。请看状态；需要时 POST /api/longmove/stop",
                            f"state: {self._state_url()}"])
+        fwd = self.cfg.get("orca_cc")
 
-        def run():
+        def one(to, s, b):
             try:
-                r = self.deps.notify(n["to"], subject, body)
+                r = dict(self.deps.notify(to, s, b) or {})
             except Exception as x:  # noqa: BLE001
                 r = {"ok": False, "error": str(x)[:160]}
-            try:
-                self.deps.log({"event": "notify_stall", "t": round(now, 2), "ok": bool((r or {}).get("ok")),
-                               "message_id": (r or {}).get("message_id"), "error": (r or {}).get("error"),
-                               "stalled_s": round(now - self.tick_t, 1)})
-            except Exception:  # noqa: BLE001
-                pass
+            if not r.get("ok") and not r.get("kind"):
+                r["kind"] = "gone" if gone_target(r.get("error")) else "error"
+            return r
+
+        def run():
+            out = []
+            for attempt in (0, 1):
+                r = dict(one(n["to"], subject, body), how="stall", to=n["to"])
+                out.append(r)
+                if r.get("kind") == "gone" and fwd and fwd != n["to"]:
+                    out.append(dict(one(fwd, f"[转发：{n['to']} 不存在] {subject}", body), how="stall_forward", to=fwd))
+                if out[-1].get("ok") or r.get("kind") == "gone" or attempt:
+                    break
+                time.sleep(float(self.cfg.get("notify_retry_s", 60.0)))
+            self.notify_inbox.append((t0, out, "stall", None, None))
         threading.Thread(target=run, name="longmove-stall", daemon=True).start()
         return True
 
@@ -1611,7 +1739,11 @@ class Walker:
                        f"或者没有直飞航线）")
                 if self.replans >= c["max_replans"]:
                     return self._stop(why + f"；已经重新规划 {self.replans} 次")
-                plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"), allow=self.req.get("allow"))
+                self.busy = "重新规划路线"
+                try:
+                    plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"), allow=self.req.get("allow"))
+                finally:
+                    self.busy = None
                 if not plan.get("ok"):
                     return self._stop(why + f"；避开没开过的航点重新规划也不行：{plan.get('error')}")
                 self.replans += 1

@@ -416,7 +416,11 @@ class Live(unittest.TestCase):
             lv.save_outbox([{"id": "a", "state": "armed", "to": "node:Darkshire", "body": "第一行 “q”"}])
             self.assertEqual(lv.load_outbox(), [{"id": "a", "state": "armed", "to": "node:Darkshire", "body": "第一行 “q”"}])
             lv.outbox_path.write_text("{not json", encoding="utf-8")
-            self.assertEqual(lv.load_outbox(), [])
+            with self.assertRaises(ValueError):
+                lv.load_outbox()
+            self.assertEqual(len(list(lv.outbox_path.parent.glob("notify_outbox.bad-*.json"))), 1, "kept, not lost")
+            self.assertEqual(lv.load_outbox(), [], "moved aside")
+            self.assertEqual(list(lv.outbox_path.parent.glob("*.tmp")), [], "no temp file left")
         lv.close()
     def test_orca_notify_sends_a_handoff_or_a_reply_as_an_argument_list_with_the_body_in_a_file(self):
         """User 2026-12-07 via the Supervisor: orca.exe, argument list, no shell, 10 s timeout."""
@@ -441,11 +445,16 @@ class Live(unittest.TestCase):
         self.assertEqual(seen[-1][0], [sys.executable, "orchestration", "reply", "--id", "msg_ab12cd34", "--from",
                                        "term_from-0001", "--body-file", "-"])
         bad = orca_notify(cfg, "term_x", "s", "b", run=lambda a, b, t: (1, b"", b"no such terminal"))
-        self.assertEqual((bad["ok"], bad["error"]), (False, "orca exit 1: no such terminal"))
+        self.assertEqual((bad["ok"], bad["error"], bad["kind"]), (False, "orca exit 1: no such terminal", "error"))
+        self.assertEqual(orca_notify(cfg, "term_x", "s", "b", run=lambda a, b, t: (0, b"sent", b"")),
+                         {"ok": True, "message_id": None}, "exit 0 counts as delivered (review 2)")
+        gone = orca_notify(cfg, "term_x", "s", "b", run=lambda a, b, t: (1, b"", b"error: terminal_not_found: x"))
+        self.assertEqual(gone["kind"], "gone")
 
         def slow(a, b, t):
             raise subprocess.TimeoutExpired(a, t)
         self.assertEqual(orca_notify(cfg, "term_x", "s", "b", run=slow)["error"], "orca did not answer in 10 s")
+        self.assertEqual(orca_notify(cfg, "term_x", "s", "b", run=slow)["kind"], "timeout")
         gone = dict(cfg, orca_exe=r"C:\nowhere\orca.exe")
         from unittest import mock
         with mock.patch("longmove.live.shutil.which", return_value=None):

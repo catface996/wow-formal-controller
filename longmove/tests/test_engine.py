@@ -1852,7 +1852,7 @@ class Outbox(unittest.TestCase):
     def world(self, answers=None, outbox=None):
         wd = Notify().world(answers)
         wd.outbox_in, wd.outbox_saved = list(outbox or []), None
-        wd.load_outbox = lambda: [dict(e) for e in wd.outbox_in]
+        wd.load_outbox = lambda: [dict(e) if isinstance(e, dict) else e for e in wd.outbox_in]
 
         def save(entries):
             wd.outbox_saved = [dict(e) for e in entries]
@@ -1892,7 +1892,7 @@ class Outbox(unittest.TestCase):
         wd.run(w, 200)
         self.join(w)
         e = wd.outbox_saved[0]
-        self.assertEqual((e["state"], e["tries"], e["sent"]), ("failed", 1, {"main": False, "cc": True}))
+        self.assertEqual((e["state"], e["tries"], bool(e["sent"].get("main")), e["sent"].get("cc")), ("failed", 1, False, True))
         self.assertEqual(w.state()["notify"]["state"], "failed")
         wd.now = e["next_t"] - 1
         w.tick()
@@ -1949,7 +1949,8 @@ class Outbox(unittest.TestCase):
         for part in ("异常结束", "这一趟中断了", "last heartbeat", "40 s before this notice", '"kind": "fly"',
                      "/api/longmove?brief=1"):
             self.assertIn(part, crash[2])
-        self.assertTrue(by_to["term_other-0003"][2].startswith("（补发"))
+        self.assertTrue(by_to["term_other-0003"][1].startswith("[补发] longmove arrived"), by_to["term_other-0003"][1])
+        self.assertIn("notice #", by_to["term_other-0003"][2])
         self.assertEqual(wd.outbox_saved, [], "both sent; the 2.5 h old one dropped")
         self.assertEqual([x["event"] for x in wd.events if x["event"].startswith("notify_")],
                          ["notify_dropped", "notify_recover", "notify_recover"])
@@ -1992,6 +1993,143 @@ class Outbox(unittest.TestCase):
         self.join(w)
         self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO], "a timeout is retried later, not forwarded")
 
+    # --- review-longmove-notify-outbox-20261207 ------------------------------------------------------------------
+    def test_age_counts_from_the_last_sign_of_life_and_an_entry_being_sent_is_never_dropped(self):
+        """Review 1: ages were counted from the start: a 2 h trip lost its end notice, a crash 20 s ago was dropped."""
+        now = 1000.0
+        armed = {"id": "a", "move_t0": now - 9000, "state": "armed", "notify": {"to": self.TO}, "to": "node:X",
+                 "created": now - 9000, "last_t": now - 20, "tries": 0, "sent": {}}
+        wd = self.world(outbox=[armed])
+        w = walker(wd)
+        self.assertEqual(len(w.recover_outbox()), 1, "a crash 20 s ago after a long trip is reported")
+        self.join(w)
+        fail = {"ok": False, "kind": "error", "error": "orca exit 1: Orca is not running"}
+        wd = self.world([fail, fail])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        w.outbox[0]["created"] = wd.now - 9000          # the trip started 2.5 h ago
+        wd.run(w, 200)
+        self.join(w)
+        e = wd.outbox_saved[0]
+        self.assertEqual(e["state"], "failed", "ended just now: kept for its retry")
+        e_live = w.outbox[0]
+        e_live["sending"] = True
+        w.retry_t = None
+        wd.now += 8000
+        w._outbox_retry(wd.now)
+        self.assertIn(e_live, w.outbox, "being sent: never dropped")
+
+    def test_a_timeout_is_sent_once_more_marked_and_then_given_up_and_exit_0_counts_as_delivered(self):
+        """Review 2: a timeout may have arrived: one more copy marked [重发], no third one."""
+        to = {"ok": False, "kind": "timeout", "error": "orca did not answer in 10 s"}
+        wd = self.world([to, to])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        self.join(w)
+        wd.now = wd.outbox_saved[0]["next_t"] + 6
+        w.tick()
+        self.join(w)
+        self.assertEqual(len(wd.sent_msgs), 2)
+        self.assertTrue(wd.sent_msgs[1][1].startswith("[重发] longmove arrived"))
+        self.assertIn("notice #", wd.sent_msgs[1][2])
+        self.assertIn("第 2 次发送", wd.sent_msgs[1][2])
+        self.assertEqual(wd.outbox_saved[0]["state"], "gave_up")
+        wd.now += 2000
+        w.tick()
+        self.join(w)
+        self.assertEqual(len(wd.sent_msgs), 2, "no third copy")
+
+    def test_a_gone_target_without_a_coordinator_is_given_up_at_once_and_a_gone_cc_too(self):
+        gone = {"ok": False, "kind": "gone", "error": "orca exit 1: terminal_not_found"}
+        wd = self.world([gone])
+        w = walker(wd, orca_cc="")
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        self.join(w)
+        self.assertEqual((len(wd.sent_msgs), wd.outbox_saved), (1, []), "no retry can help: given up at once")
+        self.assertEqual([x.get("kind") for x in wd.events if x["event"] == "notify_failed"], ["gone"])
+        self.assertTrue([x for x in wd.events if x["event"] == "notify_gave_up"])
+        self.assertEqual(w.state()["notify"]["state"], "gave_up")
+        wd = self.world([{"ok": True, "message_id": "msg_main"}, gone])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "cc": "term_closed-0009"})
+        wd.run(w, 200)
+        self.join(w)
+        self.assertEqual(wd.outbox_saved, [], "the main notice went out; a cc that does not exist is given up")
+
+    def test_after_a_failed_forward_the_retry_only_forwards(self):
+        """Review F1: the retry sent the handoff to the gone target again before forwarding again."""
+        gone = {"ok": False, "kind": "gone", "error": "orca exit 1: terminal_not_found"}
+        err = {"ok": False, "kind": "error", "error": "orca exit 1: Orca is busy"}
+        sup = "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
+        wd = self.world([gone, err, {"ok": True, "message_id": "msg_fw"}])
+        w = walker(wd, orca_cc=sup)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        self.join(w)
+        wd.now = wd.outbox_saved[0]["next_t"] + 6
+        w.tick()
+        self.join(w)
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO, sup, sup])
+        self.assertEqual(wd.outbox_saved, [])
+
+    def test_a_bad_outbox_entry_is_set_aside_and_the_rest_still_goes_out(self):
+        """Review 3: one entry with a wrong type kept the service from starting."""
+        good = {"id": "g", "move_t0": 900.0, "state": "failed", "notify": {"to": self.TO}, "to": "0:1,2,3",
+                "created": 900.0, "ended": 950.0, "tries": 1, "sent": {}, "subject": "longmove arrived: 0:1,2,3",
+                "body": "longmove arrived: 0:1,2,3\nphase arrived"}
+        bad = [{"id": "b", "state": "failed", "notify": {"to": self.TO}, "created": "yesterday"}, "junk",
+               {"id": "c", "state": "armed", "notify": "term_x"}]
+        wd = self.world(outbox=[good] + bad)
+        w = walker(wd)
+        self.assertEqual(len(w.recover_outbox()), 1)
+        self.join(w)
+        self.assertEqual(len([x for x in wd.events if x["event"] == "outbox_bad"]), 3)
+        self.assertEqual(wd.outbox_saved, [])
+
+    def test_recover_gives_a_failed_or_given_up_entry_one_more_try_and_writes_nothing_without_entries(self):
+        """Review 12 / 13."""
+        fail = {"ok": False, "kind": "error", "error": "orca exit 1"}
+        gave = {"id": "g", "move_t0": 900.0, "state": "gave_up", "notify": {"to": self.TO}, "to": "0:1,2,3",
+                "created": 900.0, "ended": 950.0, "tries": 6, "sent": {}, "subject": "s", "body": "s\nb"}
+        wd = self.world([fail], outbox=[gave])
+        w = walker(wd)
+        w.recover_outbox()
+        self.join(w)
+        self.assertEqual((len(wd.sent_msgs), wd.outbox_saved[0]["state"]), (1, "gave_up"), "one try, not six")
+        wd = self.world()
+        w = walker(wd)
+        w.recover_outbox()
+        self.assertIsNone(wd.outbox_saved, "nothing to recover: no write")
+
+    def test_abort_halts_the_main_and_ends_the_loot_stage(self):
+        """Review 14."""
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        moves = len(wd.sent("move_to", "Owentank"))
+        w.lt = {"t0": wd.now, "queue": [], "cur": None, "done": 0, "failed": 0}
+        w.abort("长途移动出错：boom")
+        self.join(w)
+        self.assertEqual(len(wd.sent("move_to", "Owentank")), moves + 1)
+        self.assertIsNone(w.lt)
+        self.assertTrue([x for x in wd.events if x["event"] == "loot_done" and x["how"] == "aborted"])
+
+    def test_a_failed_outbox_write_shows_in_the_state_and_is_logged_once(self):
+        """Review 9."""
+        wd = self.world()
+
+        def broken(entries):
+            raise OSError("disk full")
+        wd.save_outbox = broken
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        self.assertIn("disk full", w.state()["outbox_error"])
+        wd.run(w, 5)
+        self.assertEqual(len([x for x in wd.events if x["event"] == "outbox_save_failed"]), 1)
+
     def test_a_tick_that_hangs_gets_one_stall_notice(self):
         wd = self.world()
         w = walker(wd)
@@ -2008,10 +2146,124 @@ class Outbox(unittest.TestCase):
         self.assertEqual(wd.sent_msgs[0][1], "[Pi] longmove stalled: 0:400,0,0")
         self.assertEqual(w.phase, "moving", "the move is not touched")
         for _ in range(50):
-            if [x for x in wd.events if x["event"] == "notify_stall"]:
+            if w.notify_inbox:
                 break
             tm.sleep(0.05)
-        self.assertTrue([x for x in wd.events if x["event"] == "notify_stall"])
+        w._drain_notify()                  # the next tick logs it (events stay single-writer)
+        self.assertEqual([(x["event"], x["how"]) for x in wd.events if x["event"] == "notify" and x["how"] == "stall"],
+                         [("notify", "stall")])
+
+
+class Service(unittest.TestCase):
+    """longmove/__main__.py wiring (review: string checks on its source let 10 of 14 mutations pass): the outbox is
+    recovered before anyone can start a move, the watchdog runs, a tick that fails and whose stop fails is aborted,
+    the exit stops with closing set, flushes and frees the port; the outbox command holds its lock."""
+
+    def run_main(self, argv, ticks_then_stop=3, lock_pid=None):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from longmove import __main__ as svc
+        from longmove import config as cfgmod, http as lmhttp
+        tmp = Path(tempfile.mkdtemp())
+        order = []
+
+        class FakeLive:
+            def __init__(self, cfg):
+                self.events = []
+
+            def log(self, e):
+                self.events.append(e)
+                order.append(("log", e.get("event")))
+
+            def close(self):
+                order.append("live_close")
+
+        class FW:
+            def __init__(self, live, cfg):
+                self.phase, self.n, self.closing, self.outbox = "idle", 0, False, []
+
+            def reload_outbox(self):
+                order.append("reload")
+
+            def recover_outbox(self):
+                order.append("recover")
+                return []
+
+            def check_stall(self, now):
+                order.append("stall_check")
+
+            def tick(self):
+                self.n += 1
+                order.append("tick")
+                if self.n == 1:
+                    raise RuntimeError("boom")
+                if self.n >= ticks_then_stop:
+                    (tmp / "logs" / "longmove.stop").write_text("x", encoding="utf-8")
+
+            def stop(self, why):
+                order.append(("stop", "出错" in why, self.closing))
+                if "出错" in why:
+                    raise RuntimeError("the stop failed too")
+
+            def abort(self, why):
+                order.append(("abort", why[:6]))
+
+            def flush_notify(self):
+                order.append("flush")
+
+        class Srv:
+            def shutdown(self):
+                order.append("shutdown")
+
+            def server_close(self):
+                order.append("server_close")
+        if lock_pid:
+            (tmp / "data" / "longmove").mkdir(parents=True)
+            (tmp / "data" / "longmove" / "notify_outbox.lock").write_text(f"{lock_pid} x", encoding="utf-8")
+        with mock.patch.object(cfgmod, "ROOT", tmp), \
+                mock.patch.object(cfgmod, "load", lambda: (dict(cfgmod.DEFAULTS, tick_s=0.5), [])), \
+                mock.patch.object(svc, "Live", FakeLive), mock.patch.object(svc, "Walker", FW), \
+                mock.patch.object(svc, "WATCHDOG_S", 0.05), mock.patch.object(svc, "LOCK_WAIT_S", 1.0), \
+                mock.patch.object(svc, "ParentWatch", lambda pid: type("P", (), {"check": lambda self: False})()), \
+                mock.patch.object(lmhttp, "make_server", lambda *a, **k: Srv()), \
+                mock.patch.object(lmhttp, "serve_in_thread", lambda srv: order.append("serve")):
+            rc = svc.main(argv)
+        return rc, order, tmp
+
+    def test_serve_recovers_first_watches_aborts_a_failed_stop_and_exits_cleanly(self):
+        rc, order, _ = self.run_main(["serve", "--quiet", "--port", "18999"])
+        self.assertEqual(rc, 0)
+        self.assertLess(order.index("reload"), order.index("recover"))
+        self.assertLess(order.index("recover"), order.index("serve"), "recovered before anyone can start a move")
+        self.assertLess(order.index("serve"), order.index("tick"))
+        self.assertIn("stall_check", order, "the watchdog runs")
+        first_stop = order.index(("stop", True, False))
+        self.assertEqual(order[first_stop + 1][0], "abort", "a failed stop is aborted")
+        final = [x for x in order if isinstance(x, tuple) and x[0] == "stop" and not x[1]]
+        self.assertEqual(final, [("stop", False, True)], "closing is set before the exit's stop")
+        tail = [x for x in order if x in ("flush", "shutdown", "server_close", "live_close")]
+        self.assertEqual(tail, ["flush", "shutdown", "server_close", "live_close"])
+
+    def test_the_outbox_command_holds_its_lock_and_logs_what_it_did(self):
+        rc, order, tmp = self.run_main(["outbox", "--quiet"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([x for x in order if x in ("reload", "recover", "flush")], ["reload", "recover", "flush"])
+        self.assertIn(("log", "outbox_command"), order)
+        self.assertFalse((tmp / "data" / "longmove" / "notify_outbox.lock").exists(), "released")
+        import os
+        rc, order, _ = self.run_main(["outbox", "--quiet"], lock_pid=os.getppid())
+        self.assertEqual(rc, 0)
+        self.assertNotIn("recover", order, "another outbox command holds the lock")
+
+    def test_a_service_start_waits_for_a_running_outbox_command(self):
+        import os
+        import time as tm
+        t0 = tm.monotonic()
+        rc, order, _ = self.run_main(["serve", "--quiet", "--port", "18998"], lock_pid=os.getppid())
+        self.assertGreaterEqual(tm.monotonic() - t0, 0.9, "it waited (LOCK_WAIT_S, 1 s in this test)")
+        self.assertLess(order.index("recover"), order.index("serve"))
 
 
 class Parsing(unittest.TestCase):

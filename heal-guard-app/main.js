@@ -430,7 +430,8 @@ function serial(fn) {
 let quitting = false;
 app.on('before-quit', (e) => {
   const mover = moveChild && moveChild.exitCode === null ? moveChild : null;
-  if (quitting || (!children.size && !mover)) return;
+  if (quitting) return;
+  if (!children.size && !mover) { longmoveOutbox(); return; } // e.g. the service had crashed: its notices still go
   e.preventDefault();
   quitting = true;
   (async () => {
@@ -439,8 +440,8 @@ app.on('before-quit', (e) => {
       try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* */ }
       for (let i = 0; i < 6 && mover.exitCode === null; i++) await sleep(500);
       if (mover.exitCode === null) await killPid({ pid: mover.pid, daemon: 'longmove' });
-      longmoveOutbox();
     }
+    longmoveOutbox(); // after the service is gone (or when it was not running): what it could not send
     const kids = [...children.entries()].map(([pid, c]) => ({ pid, daemon: c.id }));
     for (const id of new Set(kids.map((k) => k.daemon))) { try { fs.writeFileSync(paths(id).stop, new Date().toISOString()); } catch { /* */ } }
     for (let i = 0; i < 16 && kids.some((k) => pidAlive(k.pid)); i++) await sleep(500);
