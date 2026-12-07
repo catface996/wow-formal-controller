@@ -1166,6 +1166,9 @@ class WalkCost(unittest.TestCase):
         slow = [dict(LONG[0], seconds=140)]          # route's seconds at the real-walk speed
         wd, w = started(slow, 0)
         self.assertEqual(w.state()["walk_eta_s"], round(LONG[0]["yd"] / 7.0 * config.DEFAULTS["walk_factor"]))
+        start = [e for e in wd.events if e["event"] == "start"][-1]
+        self.assertEqual(start["walk_cost"]["yd_s"], wd.plan_reqs[-1]["walk_yd_s"],
+                         "the start line says how route priced walking (scripts/longmove_report.py)")
 
 
 class Parsing(unittest.TestCase):
