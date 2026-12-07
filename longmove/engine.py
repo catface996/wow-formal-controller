@@ -238,6 +238,7 @@ class Walker:
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
         self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
+        self.busy_retries = 0        # pauses of patient calls this move (call_busy; state)
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
@@ -503,6 +504,7 @@ class Walker:
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                     **({"outbox_error": self.outbox_error} if self.outbox_error else {}),
                     "looted": self.looted, "bag_full": sorted(self.bag_full),
+                    "busy_retries": self.busy_retries,
                     "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
@@ -674,6 +676,7 @@ class Walker:
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
         self.looted, self.looted_ids, self.bag_full = 0, set(), set()
+        self.busy_retries = 0
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
@@ -1020,12 +1023,25 @@ class Walker:
         if self.w:
             self.w["hist"] = []        # standing while it waits is no sign of being stuck
 
-    def _call(self, member, tool, **args):
+    def _call(self, member, tool, patient=False, **args):
+        """patient (only where one failure stops the whole move): deps.call_patient, which sends a call the server
+        refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once."""
         try:
+            if patient and hasattr(self.deps, "call_patient"):
+                return self.deps.call_patient(member, tool, on_busy=self._busy_note, **args)
             return self.deps.call(member, tool, **args)
         except Exception as e:  # noqa: BLE001
             self.log("call_failed", member=member, tool=tool, args=args, error=str(e)[:200])
             raise
+
+    def _busy_note(self, **kw):
+        """Before each pause of a patient call: logged (call_busy, in the events); none once a stop is asked for or
+        the service exits (the console kills it a few seconds after its stop)."""
+        if self.stop_req or self.closing:
+            return False
+        self.busy_retries += 1
+        self.log("call_busy", **kw)
+        return True
 
     def _halt_main(self, mp=None):
         """Stop the main where it stands (a new move_to supersedes the current one); the last known position when
@@ -1656,7 +1672,8 @@ class Walker:
     def _send_step(self, mp, carrot, again=False):
         w = self.w
         try:
-            self._call(self.main, "move_to", x=round(carrot[0], 2), y=round(carrot[1], 2), z=round(carrot[2], 2))
+            self._call(self.main, "move_to", patient=True, x=round(carrot[0], 2), y=round(carrot[1], 2),
+                       z=round(carrot[2], 2))
         except Exception as e:  # noqa: BLE001
             return self._stop(f"move_to 失败：{str(e)[:160]}")
         w["sent"], w["sent_t"], w["sent_pos"] = carrot, self.deps.clock(), mp
@@ -1665,7 +1682,7 @@ class Walker:
     def _plan_walk(self, mem, mp, seg):
         w, t = self.w, self.w["target"]
         try:
-            r = self._call(self.main, "path_plan", x=t[0], y=t[1], z=t[2])
+            r = self._call(self.main, "path_plan", patient=True, x=t[0], y=t[1], z=t[2])
         except Exception as e:  # noqa: BLE001
             return self._stop(f"path_plan 失败：{str(e)[:160]}")
         if not isinstance(r, dict):
@@ -1754,7 +1771,7 @@ class Walker:
             here = int(fk[2:]) if fk.startswith("f:") and fk[2:].isdigit() else None
             for n in alive:
                 try:
-                    r = self._call(n, "flight_map", target=fm["id"])
+                    r = self._call(n, "flight_map", patient=True, target=fm["id"])
                 except Exception as e:  # noqa: BLE001
                     return self._stop(f"{n} 的 flight_map 失败：{str(e)[:160]}")
                 ids = node_ids(r) | ({here} if here is not None else set())   # flight_map discovers this one

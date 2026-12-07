@@ -109,6 +109,7 @@ flowchart TD
 - **跟随**：骑士和盗贼离主力超过 8 码就发一次 follow（每人最多 5 秒一次）。治疗和法师的守护自己会跟随主力，这里不给它们发 follow（会打断它们脱战时的读条）。
 - **停下**：任何原因停止（死人、换主力、掉队、卡住、调用失败、停止请求），只要不在天上，都让主力停在原地（没有新数据时用最后知道的位置）。
 - **数据**：采集某一轮读不到某人（look 偶尔超时），这一轮不发命令，连续 5 秒读不到才停；快照或 module 2 的输出不新鲜，等待，超过 25 秒就停（模块被停了，不会等它回来又自己走）。
+- **服务器忙**（2026-12-07 12:49–12:58 UTC，游戏服务器每 3–8 秒拒绝一次调用，每次 1–2.5 秒："ERR server busy"，或 sidecar 的 "Too many open files"；以前一次被拒的 move_to 就让整趟停在离终点 116 码处）：只有"一次失败就会停掉整趟"的三种调用会等：主力的步进 move_to、步行的 path_plan、飞行点的 flight_map。被拒后等 1、2、3 秒各重发一次，四次都被拒才和以前一样停下；每次等待记一条 call_busy（在 GET /api/longmove 的 events 里），状态里的 `busy_retries` 是这一趟等了几次。已经请求停止、或服务正在退出时不再等。其余调用都只发一次：坐车 / 坐船时给每个人发的 move_to、飞行点集合、战后拾取、follow（过 `follow_every_s` 秒会再发）、停下用的 move_to。原因是这些循环本来就容忍失败、几秒后再发，在里面等几秒会让排在后面的人收到按旧视图算出的命令（地铁换图后收到另一张地图的坐标）。fly、board_transport、leave_transport、loot 不重发：命令可能已经执行了。等待期间主力还在走向上一个步进点，重发的那一步是按等待之前的位置算的，最多晚约 6 秒（重新规划时约 13 秒），这期间开始的战斗要等下一轮才暂停。单独的 "sidecar transport error"（sidecar 断线、超时）不算忙。限流中走到飞行或上车时，第二个人以后的 fly / board_transport 被拒仍然会分队。
 - **大撤退、有人在飞行 / 交通工具上**：暂停。**有人死了、主力换了人**：停止。暂停的时间不算进等人、集合的计时。
 - 打完以后从主力当时的位置重新 `path_plan`。卡住的次数在主力又走出 20 码后清零。
 
@@ -167,7 +168,7 @@ flowchart TD
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / call_busy（游戏服务器拒绝了这次调用：server busy、sidecar transport error、Too many open files；等 1、2、3 秒重发，三次都被拒才算 call_failed。只对 path_plan / flight_map / move_to / look / status 这样做：fly、board_transport 等可能已经做了的不重发，follow 由下一轮重发）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见下面"服务器忙"）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 

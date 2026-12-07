@@ -167,7 +167,8 @@ def main(argv=None):
             print(f"   {t['t'][11:19]} -> {t['to']}: {'+'.join(t['segs'])} plan {t['plan_s']} eta {t['eta_s']} "
                   f"| {e.get('kind', 'running')} {took if took is not None else ''}s{ratio}, fights "
                   + (f"{t['paused']:.0f}s" if t["has_paused"] else "-")
-                  + (f", stuck {len(t['stuck'])}" if t["stuck"] else ""))
+                  + (f", stuck {len(t['stuck'])}" if t["stuck"] else "")
+                  + (f", busy {t['busy']}" if t["busy"] else ""))
     return 0
 
 

@@ -2338,6 +2338,88 @@ class Service(unittest.TestCase):
         self.assertFalse(lock.exists())
 
 
+def patient_calls(wd, w, refuse=()):
+    """Give World a call_patient like live.Live's: the tools in `refuse` are refused as busy once each (on_busy asked,
+    then sent again). -> the list of (tool, member, ride stage) of every patient call."""
+    seen, left = [], list(refuse)
+
+    def call_patient(member, tool, on_busy=None, **a):
+        seen.append((tool, member, (w.r or {}).get("stage")))
+        if tool in left:
+            left.remove(tool)
+            if on_busy is not None and on_busy(member=member, tool=tool, retry=1, wait_s=1.0,
+                                               error=f"{tool}: ERR server busy") is False:
+                raise RuntimeError(f"{tool}: ERR server busy")
+        return wd.call(member, tool, **a)
+
+    wd.call_patient = call_patient
+    return seen
+
+
+class BusyServer(unittest.TestCase):
+    """2026-12-07 12:50:02 UTC: the server refused one move_to as busy and the walk stopped 116 yd short (review
+    busy-retry): the walker waits out a refusal only where one failure stops the whole move."""
+
+    def test_a_refused_step_is_waited_out_and_the_walk_arrives(self):
+        wd = World(LONG)
+        w = walker(wd)
+        seen = patient_calls(wd, w, refuse=("path_plan", "move_to"))
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+        busy = [e for e in w.events if e["event"] == "call_busy"]
+        self.assertEqual([(e["tool"], e["member"], e["retry"]) for e in busy],
+                         [("path_plan", "Owentank", 1), ("move_to", "Owentank", 1)])
+        self.assertTrue(all("seq" in e for e in busy), "in the walker's own events (GET /api/longmove)")
+        self.assertEqual(w.state()["busy_retries"], 2)
+        self.assertEqual({(t, m) for t, m, _ in seen}, {("path_plan", "Owentank"), ("move_to", "Owentank")},
+                         "only the main's step and path_plan; follow stays one-shot")
+        self.assertEqual(len([s for s in seen if s[0] == "move_to"]), len(wd.sent("move_to", "Owentank")))
+
+    def test_the_rides_and_halts_send_once(self):
+        """review busy-retry item 1: a pause in a ride's per-member loop gave later members orders for the old map."""
+        wd, _ = Riding.tram_world(self)
+        w = walker(wd)
+        seen = patient_calls(wd, w)
+        w.start("node:Stormwind")
+        wd.run(w, 600)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue(seen)
+        self.assertEqual({s[2] for s in seen}, {None}, "nothing patient inside a ride's stages")
+        self.assertEqual({(t, m) for t, m, _ in seen} - {("path_plan", "Owentank"), ("move_to", "Owentank")}, set())
+        self.assertGreater(len(wd.sent("move_to")), len([s for s in seen if s[0] == "move_to"]),
+                           "the ride's own move_to went out one-shot")
+
+    def test_flight_map_is_patient_and_fly_is_not(self):
+        wd = Flying.flight_world(self)
+        w = walker(wd)
+        seen = patient_calls(wd, w, refuse=("flight_map",))
+        w.start("0:5100,100,10")
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual({m for t, m, _ in seen if t == "flight_map"}, set(NAMES))
+        self.assertFalse([s for s in seen if s[0] in ("fly", "follow", "board_transport", "loot", "look")])
+        self.assertEqual({c[1] for c in wd.sent("fly")}, set(NAMES))
+
+    def test_no_pause_once_a_stop_is_asked_for_or_the_service_exits(self):
+        wd = World(LONG)
+        w = walker(wd)
+        patient_calls(wd, w)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        kw = dict(member="Owentank", tool="move_to", retry=1, wait_s=1.0, error="move_to: ERR server busy")
+        self.assertTrue(w._busy_note(**kw))
+        w.request_stop()
+        self.assertIs(w._busy_note(**kw), False)
+        w.stop_req, w.closing = None, True
+        self.assertIs(w._busy_note(**kw), False)
+        self.assertEqual(len([e for e in w.events if e["event"] == "call_busy"]), 1)
+
+    def test_deps_without_call_patient_get_the_plain_call(self):
+        wd, w = started(LONG, 3)          # World has no call_patient: everything goes through call, as before
+        self.assertTrue(wd.sent("move_to", "Owentank"))
+        self.assertEqual(w.state()["busy_retries"], 0)
+
+
 class Parsing(unittest.TestCase):
     def test_node_ids_from_a_flight_map_answer(self):
         self.assertEqual(node_ids({"current": "Menethil", "destinations": [{"node": 4, "name": "Ironforge"},

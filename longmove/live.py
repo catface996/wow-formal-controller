@@ -7,6 +7,8 @@ servers, the route planner, the log file.
   call(m, tool, a)  one MCP call for member m (its server from collector/config.json, one session each, reopened
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
+  call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
+                    files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause.
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
                     path_plan sessions; its links are route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or name fragments the party has not discovered)
                     becomes route's "known": every flight node of the faction except those.
@@ -42,13 +44,15 @@ from .config import ROOT
 API = "http://127.0.0.1:{port}"
 HTTP_TIMEOUT_S = 1.5
 RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}   # safe to send twice; fly is not
-# the game server sheds load (2026-12-07 12:49-12:54 UTC: "ERR server busy" every 3-8 s for 1-2.5 s, and its
-# sidecar "Too many open files"): one refused move_to stopped a walk 116 yd short. A refused call of a BUSY_TOOLS
-# tool is sent again after these pauses; a call still refused after the last one fails as before. follow is left
-# out: the walker already shrugs off a failed follow and sends it again on a later tick.
+# the game server sheds load (2026-12-07 12:49-12:58 UTC: "ERR server busy" every 3-8 s for 1-2.5 s, and its
+# sidecar "Too many open files"): one refused move_to stopped a walk 116 yd short. Live.call_patient sends a refused
+# call of a BUSY_TOOLS tool again after these pauses; a call still refused after the last one fails as before. The
+# walker uses it only where one failure stops the whole move (its step, path_plan, flight_map): the loops that
+# already shrug off a failure and send again a few seconds later (rides, the flight master gathering, loot, follow,
+# halt) keep the one-shot call, so no member gets an order from a view seconds old (review busy-retry item 1).
 BUSY_WAITS_S = (1.0, 2.0, 3.0)
 BUSY_TOOLS = RETRY_TOOLS - {"follow"}
-BUSY_RE = re.compile(r"server busy|sidecar transport error|too many open files", re.I)
+BUSY_RE = re.compile(r"server busy|too many open files", re.I)   # a bare "sidecar transport error" is no refusal
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py: eating / drinking (loot leaves them)
 
@@ -394,9 +398,18 @@ class Live:
 
     # --- the game ------------------------------------------------------------------------------------------------
     def call(self, member, tool, **args):
+        """One game call: an error answer raises GameError at once (a lost answer is sent again once, RETRY_TOOLS)."""
+        return self._send(member, tool, args, (), None)
+
+    def call_patient(self, member, tool, on_busy=None, **args):
+        """call, but an answer the server refused as busy (BUSY_RE) is sent again after BUSY_WAITS_S (BUSY_TOOLS
+        only). The walker uses it only where one failure would stop the whole move. on_busy(member=, tool=, retry=,
+        wait_s=, error=) is asked before each pause: False -> no pause, the GameError now."""
+        return self._send(member, tool, args, BUSY_WAITS_S if tool in BUSY_TOOLS else (), on_busy)
+
+    def _send(self, member, tool, args, waits, on_busy):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
-        waits = BUSY_WAITS_S if tool in BUSY_TOOLS else ()
         with self.locks[member]:
             attempt = busy = 0
             while True:
@@ -420,12 +433,8 @@ class Live:
                     err = answer_error(tool, out)
                     if err is None:
                         return out
-                if busy < len(waits) and BUSY_RE.search(err):
-                    try:
-                        self.log({"event": "call_busy", "member": member, "tool": tool, "try": busy + 1,
-                                  "wait_s": waits[busy], "error": err[:200]})
-                    except OSError:
-                        pass            # the log is only a record: the call goes on
+                if busy < len(waits) and BUSY_RE.search(err) and (on_busy is None or on_busy(
+                        member=member, tool=tool, retry=busy + 1, wait_s=waits[busy], error=err[:200]) is not False):
                     self.sleep(waits[busy])
                     busy += 1
                     continue
