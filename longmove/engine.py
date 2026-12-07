@@ -44,11 +44,14 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     or the healer below rest_mana_pct, at most rest_max_s; then the walk is planned again from where the main
     stands. The time spent paused never counts for the straggler / gathering timers;
   - loot (user 2026-12-07 "注意，打完怪，要loot"; config loot 1, a start's "loot": false skips it): once a fight /
-    retreat pause is calm, before the stops below and the rest, the main's look lists the party's corpses
-    (loot_corpses: within loot_yd 30 of the main, no living hostile within loot_enemy_yd 20, not looted); each goes
-    to its loot_owner (free for all: the nearest member), who walks to it (with the main when it is a guard-follower)
-    and loots it (loot_reach_yd), loot_corpse_s 10 a corpse, loot_max_s 30 in all; full bags: skipped (bag_full),
-    nothing destroyed. Events loot_scan / loot / loot_done, state looted. A new fight ends the stage;
+    retreat pause on a walk segment is calm, after the rest (the healer has nothing left to heal) or, when the move
+    hands back (the retreat / near-end stops below), before that stop, the main's look lists the party's corpses
+    (loot_corpses: within loot_yd 30 of the main, no living hostile within loot_enemy_yd 20 (after a retreat
+    loot_enemy_retreat_yd 40; an elite / rare elite / boss twice that), not looted); each goes to its loot_owner
+    (free for all: the nearest member), who walks to it (with the main when it is a guard-follower) and loots it
+    (loot_reach_yd), loot_corpse_s 10 a corpse, loot_max_s 30 in all; full bags: skipped (bag_full), nothing
+    destroyed. Events loot_scan / loot / loot_done, state looted / bag_full. A new fight ends the stage, and so does
+    anyone hit during a hold;
   - a fight (or retreat) that begins within near_fight_yd of the move's end, on its last walk: once it is over the
     move stops (near_target {left_yd}) instead of resting and walking on (field report 5, 2026-12-06 20:53: the end
     was a Nightbane camp's centre; it walked on after the first fight, pulled four more, Owenheal died in the
@@ -89,10 +92,11 @@ WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
-              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "error")   # brief_of
+              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "error")   # brief_of
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
+BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
 
 
 def d3(a, b):
@@ -189,8 +193,12 @@ class Walker:
         self.notify_threads = []
         self.closing = False         # the service exits: no new move (a start waiting for the lock is refused)
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
-        self.post_fight = False      # a pause is calm: loot, then the retreat / near-end stop or the rest
-        self.looted = 0              # corpses looted this move (state / brief)
+        self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
+        self.rested = None           # the rest is over: loot, then the resume event (its fields) and the walk
+        self.loot_due = False        # this fight's corpses are still to be looted (after the rest or before the stop)
+        self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
+        self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
+        self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
@@ -421,7 +429,8 @@ class Walker:
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
-                    "looted": self.looted, "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
+                    "looted": self.looted, "bag_full": sorted(self.bag_full),
+                    "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
             return {"phase": self.phase, "error": f"state: {e}"}
@@ -590,7 +599,8 @@ class Walker:
                                           "notify": dict(notify) if notify else None,
                                           "loot": bool(self.cfg["loot"]) if loot is None else bool(loot)}, plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
-        self.lt, self.post_fight, self.looted, self.bag_full = None, False, 0, set()
+        self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
+        self.looted, self.looted_ids, self.bag_full = 0, set(), set()
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
@@ -692,7 +702,7 @@ class Walker:
                 return self._wait("grace", why[1])
             if self.lt is not None:
                 self._loot_end(now, f"interrupted: {key}")
-            self.post_fight = False
+            self.post_stop, self.rested, self.loot_due = False, None, False
             if not self.wait or self.wait[0] != key:
                 self.log("pause", key=key, why=why[1])
                 main_hit = (mem.get(self.main) or {}).get("combat") or (mem.get(self.main) or {}).get("attacked")
@@ -716,27 +726,42 @@ class Walker:
             if now - self.calm_since < c["calm_s"]:
                 return
             self.log("calm")
-            self.post_fight = True
-            if self.wait[0] in FIGHT_KEYS and (self.req or {}).get("loot", bool(c["loot"])):
-                self._loot_begin(mem, mp, now)
-        if self.lt is not None:
-            if not self._loot_tick(mem, now):
-                return
-        if self.post_fight:
-            self.post_fight = False
-            if self.retreat_seen and not c["resume_after_retreat"]:
-                return self._stop_retreat(now)
-            if self.near_fight is not None:
-                return self._stop_near(now)
-            self.wait, self.rest_since = ("rest", "战斗结束，休息"), now
+            # loot (user 2026-12-07): on a walk segment only (loot review 1: at a pier the boat stage never walks the
+            # main back); after the rest when the walk goes on (review 8: the healer has nothing left to heal, no cast
+            # bar is cut), before the stop when it hands back
+            self.loot_due = (self.wait[0] in FIGHT_KEYS and seg.get("kind") == "walk"
+                             and bool((self.req or {}).get("loot", c["loot"])))
+            self.loot_retreat = self.wait[0] == "retreat" or bool(self.retreat_seen)
+            if (self.retreat_seen and not c["resume_after_retreat"]) or self.near_fight is not None:
+                self.post_stop = True
+                if self.loot_due:
+                    self.loot_due = False
+                    self._loot_begin(mem, mp, now)
+            else:
+                self.wait, self.rest_since = ("rest", "战斗结束，休息"), now
         if self.wait and self.wait[0] == "rest":
             low = self._low(mem)
             if low and now - self.rest_since < c["rest_max_s"]:
                 self.wait = ("rest", "休息：" + "、".join(low))
                 return
             h = mem.get(c["healer"]) or {}
-            self.log("resume", rested_s=round(now - self.rest_since, 1), still_low=low or None,
-                     hp={n: m.get("hp_pct") for n, m in mem.items()}, healer_mana=h.get("mana_pct"))
+            self.rested = dict(rested_s=round(now - self.rest_since, 1), still_low=low or None,
+                               hp={n: m.get("hp_pct") for n, m in mem.items()}, healer_mana=h.get("mana_pct"))
+            if self.loot_due:
+                self.loot_due = False
+                self._loot_begin(mem, mp, now)
+        if self.lt is not None:
+            if not self._loot_tick(mem, now):
+                return
+        if self.post_stop:
+            self.post_stop = False
+            if self.retreat_seen and not c["resume_after_retreat"]:
+                return self._stop_retreat(now)
+            if self.near_fight is not None:
+                return self._stop_near(now)
+        if self.rested is not None:
+            self.log("resume", **self.rested)
+            self.rested = None
             self._resumed(now, replan=True)
         if seg.get("kind") == "walk":
             return self._walk(v, mem, mp, seg, now)
@@ -775,7 +800,8 @@ class Walker:
 
     def _resumed(self, now, replan):
         """Back from a wait / pause: the paused time does not count for the straggler and gathering timers."""
-        self._pause_close(now)
+        if replan or self.lt is None:
+            self._pause_close(now)    # a stale / unread wait inside the loot stage keeps the fight time open
         if self.wait:
             self.log("resume", key=self.wait[0])
         self.wait, self.far_since, self.hit_since = None, None, None
@@ -806,10 +832,12 @@ class Walker:
         except Exception as e:  # noqa: BLE001  no loot this time, the walk goes on
             self.log("loot_scan", error=str(e)[:160])
             return
-        todo, skipped = loot_corpses(ans, mem, mp, self.cfg, self.bag_full)
+        c = self.cfg
+        enemy_yd = c["loot_enemy_retreat_yd"] if self.loot_retreat else c["loot_enemy_yd"]
+        todo, skipped = loot_corpses(ans, mem, mp, c, self.bag_full, enemy_yd=enemy_yd, done_ids=self.looted_ids)
         if todo or skipped:
             self.log("loot_scan", corpses=[f"{t['name']} ({t['who']}, {t['yd']} yd)" for t in todo],
-                     skipped=skipped or None)
+                     skipped=skipped or None, enemy_yd=enemy_yd)
         if todo:
             self.lt = {"t0": now, "queue": todo, "cur": None, "done": 0, "failed": 0}
             self.wait = ("loot", f"战后拾取：{len(todo)} 具")
@@ -818,8 +846,13 @@ class Walker:
         """One tick of the loot stage (at most one order per character, one loot call): the looter (and the main
         when the looter is a guard-follower, follow_skip: its guard keeps it within 5 yd of the main) walks to the
         corpse, loots it within loot_reach_yd, the next one after loot_corpse_s at most; all within loot_max_s.
-        -> True when the stage is over."""
+        Someone hit while module 2 holds fire (a hold does not pause the move): the stage ends, the walk goes on
+        (loot review 3: walking between corpses kept the hold going). -> True when the stage is over."""
         lt, c = self.lt, self.cfg
+        hit = [n for n, m in mem.items() if m.get("combat") or m.get("attacked")]
+        if hit:
+            self._loot_end(now, "attacked: " + "、".join(hit))
+            return True
         if now - lt["t0"] >= c["loot_max_s"]:
             self._loot_end(now, f"loot_max_s {c['loot_max_s']:.0f} s")
             return True
@@ -864,7 +897,8 @@ class Walker:
         r = loot_result(ans)
         if r.get("bag_full"):
             self.bag_full.add(cur["who"])     # its bags are full: skip its corpses for this move, destroy nothing
-        self.looted += 1
+        self.looted_ids.add(cur["id"])
+        self.looted = len(self.looted_ids)
         self._loot_log(cur, ok=True, **r)
 
     def _loot_log(self, cur, ok, **kw):
@@ -873,12 +907,22 @@ class Walker:
         self.log("loot", corpse=cur["name"], id=cur["id"], who=cur["who"], ok=ok,
                  **{k: v for k, v in kw.items() if v not in (None, [], "", False)})
 
-    def _loot_end(self, now, how):
+    def _loot_end(self, now, how, halt=False):
+        """End the stage (one loot_done). halt: the move ends: a looter other than the main still walking to its
+        corpse is stopped where it stands (the main is halted by the stop; loot review 9)."""
         lt = self.lt
         self.lt = None
         if lt is None:
             return
-        left = len(lt["queue"]) + (1 if lt["cur"] else 0)
+        cur = lt["cur"]
+        if halt and cur and cur.get("sent") is not None and cur["who"] != self.main:
+            try:
+                p = pt((((self.deps.view() or {}).get("members") or {}).get(cur["who"]) or {}).get("pos"))
+                if p is not None:
+                    self._call(cur["who"], "move_to", x=round(p[0], 2), y=round(p[1], 2), z=round(p[2], 2))
+            except Exception:  # noqa: BLE001  logged in _call
+                pass
+        left = len(lt["queue"]) + (1 if cur else 0)
         self.log("loot_done", how=how, looted=lt["done"], failed=lt["failed"], left=left or None,
                  took_s=round(now - lt["t0"], 1), looted_this_move=self.looted)
         if self.wait and self.wait[0] == "loot":
@@ -920,7 +964,7 @@ class Walker:
 
     def _end(self, phase, why):
         if self.lt is not None:
-            self._loot_end(self.deps.clock(), f"the move {phase}")
+            self._loot_end(self.deps.clock(), f"the move {phase}", halt=True)
         self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
@@ -1576,16 +1620,19 @@ def wakes(e, until="event"):
     return ev in WAIT_EVENTS or (ev == "pause" and (e or {}).get("key") in ("fight", "retreat", "transport"))
 
 
-def loot_corpses(look, mem, mp, cfg, bag_full=()):
+def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=()):
     """The main's look -> ([{id, name, pos, who, yd}] to loot, nearest the main first; [{name, why}] skipped).
-    A corpse to loot: a dead creature not looted yet that the party may loot (loot_owner, or can loot without an
-    owner: free for all), within loot_yd of the main, with no living hostile within loot_enemy_yd of it. Who loots
-    (wow:rule:loot): its loot_owner (group loot: quest items go to the owner too); without one the nearest living
-    member who is not eating / drinking and whose bags are not full. Skipped: the owner outside the party, dead,
-    drinking or with full bags."""
+    A corpse to loot: a dead creature not looted yet (by the server's looted flag, or done_ids: looted this move)
+    that the party may loot (loot_owner, or can loot without an owner: free for all), within loot_yd of the main,
+    with no living hostile within enemy_yd (default loot_enemy_yd; after a retreat loot_enemy_retreat_yd) of it and
+    no living elite / rare elite / boss within twice that. Who loots (wow:rule:loot): its loot_owner (group loot:
+    quest items go to the owner too); without one the nearest living member who is not eating / drinking and whose
+    bags are not full. Skipped: the owner outside the party, dead, drinking or with full bags."""
+    enemy_yd = cfg["loot_enemy_yd"] if enemy_yd is None else enemy_yd
     ents = [e for e in ((look or {}).get("entities") or []) if isinstance(e, dict)]
-    hostile = [p for p in (pt(e.get("pos")) for e in ents if e.get("kind") == "creature" and e.get("alive") is not False
-                           and e.get("reaction") == "hostile") if p]
+    living = [(p, e.get("rank") in BIG_RANKS) for e in ents
+              if e.get("kind") == "creature" and e.get("alive") is not False and e.get("reaction") == "hostile"
+              for p in [pt(e.get("pos"))] if p]
     out, skipped = [], []
     for e in ents:
         if e.get("kind") != "creature" or e.get("alive") is not False or e.get("looted") is True:
@@ -1593,12 +1640,14 @@ def loot_corpses(look, mem, mp, cfg, bag_full=()):
         owner, name, p = e.get("loot_owner"), e.get("name"), pt(e.get("pos"))
         if (not owner and "loot" not in (e.get("can") or [])) or p is None or mp is None or e.get("id") is None:
             continue                                   # not the party's kill (nobody of us may loot it)
+        if str(e["id"]) in done_ids:
+            continue                                   # looted this move already (what is left did not fit)
         d = d3(p, mp)
         why = None
         if d > cfg["loot_yd"]:
             why = f"离主力 {d:.0f} 码"
-        elif any(d3(h, p) <= cfg["loot_enemy_yd"] for h in hostile):
-            why = f"{cfg['loot_enemy_yd']:.0f} 码内有活着的敌人"
+        elif any(d3(h, p) <= enemy_yd * (2 if big else 1) for h, big in living):
+            why = f"{enemy_yd:.0f} 码内有活着的敌人（精英 {2 * enemy_yd:.0f} 码）"
         who = owner
         if why is None and not owner:
             ok = [n for n, m in mem.items() if m.get("life") == ALIVE and pt(m.get("pos")) and not m.get("drinking")
@@ -1667,6 +1716,8 @@ def brief_of(st):
     for k in BRIEF_KEYS:
         if _has(st.get(k)):
             out[k] = st[k]
+    if out.get("looted") == 0:
+        del out["looted"]                       # nothing looted (or loot off): not every poll
     if out["done"]:
         last = next((e for e in reversed(st.get("events") or []) if e.get("event") in END_EVENTS), None)
         if last and last.get("after_s") is not None:

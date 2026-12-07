@@ -70,6 +70,7 @@ class World:
         self.plans = None          # optional: req -> plan (else the fixed segments)
         self.corpses, self.hostiles = [], []   # look entities (dead / living creatures)
         self.loot_answers, self.loots = {}, []
+        self.look_error = None
 
     # deps
     def clock(self):
@@ -133,6 +134,8 @@ class World:
         if tool == "path_plan":
             return self.path_plan(member, [a["x"], a["y"], a["z"]])
         if tool == "look":
+            if self.look_error:
+                raise self.look_error
             return {"entities": [dict(e) for e in self.corpses + self.hostiles]}
         if tool == "loot":
             e = next(x for x in self.corpses if x["id"] == a["target"])
@@ -142,7 +145,8 @@ class World:
                                                   "remaining": [], "all_stored": True})
             if isinstance(ans, Exception):
                 raise ans
-            e["looted"], e["can"] = True, []
+            if not ans.get("remaining"):
+                e["looted"], e["can"] = True, []      # items left on it: still lootable (the server keeps it)
             self.loots.append((self.now, member, e["id"]))
             return ans
         if tool == "flight_map":
@@ -1400,12 +1404,19 @@ class Loot(unittest.TestCase):
         self.assertLess(self.events(wd, "loot_done")[0]["took_s"], 30)
 
     def test_nothing_to_loot_changes_nothing(self):
-        wd, w = started(LONG, 0)
-        self.fight(wd, w, [])
-        wd.run(w, 200)
-        self.assertEqual(w.phase, "arrived", w.why)
-        self.assertEqual(self.events(wd, "loot_scan", "loot", "loot_done"), [])
-        self.assertEqual(len(wd.sent("look")), 1, "one look after the fight")
+        """Loot review 4: the same orders as with loot off, the one look aside."""
+        runs = []
+        for cfg in ({}, {"loot": 0}):
+            wd, w = started(LONG, 0, **cfg)
+            self.fight(wd, w, [])
+            wd.run(w, 200)
+            self.assertEqual(w.phase, "arrived", w.why)
+            runs.append(wd)
+        self.assertEqual(self.events(runs[0], "loot_scan", "loot", "loot_done"), [])
+        self.assertEqual((len(runs[0].sent("look")), len(runs[1].sent("look"))), (1, 0), "one look after the fight")
+        self.assertEqual([c for c in runs[0].calls if c[2] != "look"], runs[1].calls)
+        self.assertEqual([(e["event"], e.get("key")) for e in runs[0].events],
+                         [(e["event"], e.get("key")) for e in runs[1].events])
 
     def test_no_loot_near_a_living_enemy(self):
         wd, w = started(LONG, 0)
@@ -1413,7 +1424,7 @@ class Loot(unittest.TestCase):
         wd.run(w, 40)
         self.assertEqual([m for _t, m, _c in wd.loots], ["Owentank"])
         self.assertEqual(self.events(wd, "loot_scan")[0]["skipped"],
-                         [{"name": f"{self.PC} 1", "why": "20 码内有活着的敌人", "who": "Owenblade"}])
+                         [{"name": f"{self.PC} 1", "why": "20 码内有活着的敌人（精英 40 码）", "who": "Owenblade"}])
 
     def test_full_bags_skip_that_members_corpses_and_destroy_nothing(self):
         wd, w = started(LONG, 0)
@@ -1510,6 +1521,162 @@ class Loot(unittest.TestCase):
         look = {"entities": [self.corpse(0, (5, 0, 0), "Owenheal")]}
         todo, skipped = loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)
         self.assertEqual((todo, skipped), ([], [{"name": f"{self.PC} 0", "why": "Owenheal 在吃喝", "who": "Owenheal"}]))
+
+    # --- loot review 2026-12-07 (review-longmove-loot-20261207.md) ------------------------------------------------
+    def test_no_loot_at_a_pier_the_boat_still_takes_everyone(self):
+        """Review 1: looting moved the main 28 yd inland at the pier; the boat stage never walks it back."""
+        pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+        segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                 "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                 "info": {"path": 293, "transport": "Bravery"}, "seconds": 120},
+                walk_seg(3, pier_b, end, "终点")]
+        wd = World(segs)
+        wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), 0, wd.now, dock_s=30.0,
+                             move_s=60.0, reach=40.0, seen_yd=5000.0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        for _ in range(100):
+            wd.step(w)
+            if w.seg_i == 1:
+                break
+        self.assertEqual(w.seg_i, 1)
+        self.fight(wd, w, [(-28, 0, "Owentank")], walk=0)
+        wd.run(w, 900)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual((wd.loots, wd.sent("look")), ([], []))
+
+    def test_near_the_end_it_loots_then_stops_and_hands_back(self):
+        wd, w = started(LONG, 0)
+        wd.run(w, 200, each=lambda x: None if d3(x.m["Owentank"]["pos"], (400.0, 0.0, 0.0)) > 60 else
+               setattr(x, "travel", "released") or x.m["Owentank"].update(attacked=True))
+        self.assertEqual(w.wait[0], "fight")
+        x, y, z = wd.m["Owentank"]["pos"]
+        wd.corpses = [self.corpse(0, (x + 3, y, z), "Owentank")]
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 30)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.near_target)
+        self.assertEqual([e["event"] for e in wd.events if e["event"] in ("loot", "loot_done", "stop")],
+                         ["loot", "loot_done", "stop"])
+
+    def test_a_stop_or_a_death_while_looting_ends_the_stage_first_and_halts_the_looter(self):
+        for how in ("stop", "death"):
+            wd, w = started(LONG, 0)
+            self.fight(wd, w, [(0, -25, "Owenblade")])
+            wd.step(w, 6)
+            self.assertEqual(w.wait[0], "loot")
+            moves = len(wd.sent("move_to", "Owenblade"))
+            if how == "stop":
+                w.request_stop()
+            else:
+                wd.m["Owenheal"]["life"] = "dead"
+            wd.step(w, 1)
+            self.assertEqual(w.phase, "stopped", how)
+            self.assertEqual([e["event"] for e in wd.events if e["event"] in ("loot_done", "stop")][-2:],
+                             ["loot_done", "stop"], how)
+            self.assertEqual(self.events(wd, "loot_done")[0]["how"], "the move stopped")
+            self.assertEqual(len(wd.sent("move_to", "Owenblade")), moves + 1, "the looter is stopped where it is")
+
+    def test_unread_or_stale_data_while_looting_waits_and_then_goes_on_looting(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(0, -20, "Owenblade")])
+        wd.step(w, 5)
+        self.assertEqual(w.wait[0], "loot")
+        wd.fresh = False
+        wd.step(w, 2)
+        self.assertEqual(w.wait[0], "stale")
+        wd.fresh = True
+        wd.run(w, 30)
+        self.assertEqual([m for _t, m, _c in wd.loots], ["Owenblade"])
+
+    def test_someone_hit_in_a_hold_ends_the_stage_and_the_walk_goes_on(self):
+        """Review 3: walking between corpses kept module 2's hold going while the party took hits."""
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(0, -25, "Owenblade"), (0, 26, "Owenlight")])
+        wd.step(w, 6)
+        self.assertEqual(w.wait[0], "loot")
+        wd.travel, wd.m["Owenfrost"]["attacked"] = "hold", True
+        wd.step(w, 1)
+        self.assertEqual(self.events(wd, "loot_done")[0]["how"], "attacked: Owenfrost")
+        self.assertNotEqual((w.wait or ("",))[0], "loot")
+        self.assertEqual(w.phase, "moving")
+
+    def test_a_failed_look_means_no_loot_and_the_walk_goes_on(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank")])
+        wd.look_error = RuntimeError("look: ERR busy")
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertIn("look", self.events(wd, "loot_scan")[0]["error"])
+        self.assertEqual(wd.loots, [])
+
+    def test_bag_full_from_the_note_alone_and_master_loot_are_recorded(self):
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (-3, 0, "Owentank")])
+        wd.loot_answers[wd.corpses[0]["id"]] = {"gold": 0, "items": [], "all_stored": False,
+                                                "note": "bag full — some items not looted",
+                                                "master_loot": [{"slot": 0, "id": 2589, "name": "Linen Cloth"}]}
+        wd.run(w, 40)
+        first = self.events(wd, "loot")[0]
+        self.assertEqual((first.get("bag_full"), first.get("master_loot")), (True, ["Linen Cloth"]))
+        self.assertEqual(w.state()["bag_full"], ["Owentank"])
+        from longmove.engine import brief_of
+        self.assertEqual(brief_of(w.state())["bag_full"], ["Owentank"], "the executor sees it when it wakes")
+
+    def test_a_corpse_looted_this_move_is_not_looted_or_counted_again(self):
+        """Review 5: after an interrupted stage the re-scan looted a corpse with items left again and counted it."""
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(3, 0, "Owentank"), (0, -25, "Owenblade")])
+        wd.loot_answers[wd.corpses[0]["id"]] = {"gold": 3, "items": [], "remaining": [
+            {"name": "Quest Thing", "reason": "unique"}], "all_stored": False}
+        wd.step(w, 6)
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 2)
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 60)
+        self.assertEqual(sorted(m for _t, m, _c in wd.loots), ["Owenblade", "Owentank"])
+        self.assertEqual(w.state()["looted"], 2)
+
+    def test_after_a_retreat_the_enemy_margin_is_wider_and_elites_count_double(self):
+        from longmove.engine import loot_corpses
+        from longmove import config as cfgmod
+        mem = {n: {"life": "alive", "pos": [0.0, 0.0, 0.0]} for n in NAMES}
+        corpse = self.corpse(0, (10, 0, 0), "Owentank")
+        mob = {"id": "9", "kind": "creature", "alive": True, "reaction": "hostile", "pos": [40.0, 0.0, 0.0],
+               "rank": "normal"}
+        look = {"entities": [corpse, mob]}
+        self.assertEqual(len(loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)[0]), 1, "30 yd off: fine")
+        self.assertEqual(loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS, enemy_yd=40)[0], [], "after a retreat")
+        look = {"entities": [corpse, dict(mob, rank="elite")]}
+        self.assertEqual(loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)[0], [], "an elite 30 yd off")
+        wd, w = started(LONG, 0)
+        wd.run(w, 10)
+        wd.retreat, wd.retreat_why = True, "threat 6.1 >= 6.0"
+        wd.step(w, 3)
+        x, y, z = wd.m["Owentank"]["pos"]
+        wd.corpses = [self.corpse(0, (x + 3, y, z), "Owentank")]
+        wd.hostiles = [{"id": "91", "kind": "creature", "alive": True, "reaction": "hostile", "pos": [x + 33, y, z]}]
+        wd.retreat = False
+        wd.run(w, 30)
+        self.assertEqual(self.events(wd, "loot_scan")[0]["enemy_yd"], 40)
+        self.assertEqual(wd.loots, [])
+
+    def test_the_rest_comes_first_then_the_loot(self):
+        """Review 8: looting moved the healer while it healed after the fight; after the rest nobody needs it."""
+        wd, w = started(LONG, 0)
+        self.fight(wd, w, [(0, 12, "Owenheal")])
+        wd.m["Owenlight"]["hp_pct"] = 50
+        wd.step(w, 8)
+        self.assertEqual(w.wait[0], "rest")
+        self.assertEqual(wd.loots, [])
+        wd.m["Owenlight"]["hp_pct"] = 90
+        t_ok = wd.now
+        wd.run(w, 40)
+        self.assertEqual([m for _t, m, _c in wd.loots], ["Owenheal"])
+        self.assertGreaterEqual(wd.loots[0][0], t_ok)
+        order = [e["event"] for e in wd.events if e["event"] in ("loot", "resume")]
+        self.assertEqual(order[:2], ["loot", "resume"], "loot, then the resume event and the walk")
 
 
 class Notify(unittest.TestCase):

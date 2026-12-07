@@ -18,7 +18,7 @@
 | 请求 | 作用 |
 |---|---|
 | `GET /` | 页面 |
-| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
+| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、loot、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
 | `GET /api/longmove/wait?since=<seq>&timeout=<1-300>` | 阻塞等待（用户 2026-12-07 经 Supervisor：“如果 longmove 可以计算出每一段跑动的时长，就可以让 AI Agent 减少轮询次数，降低 token 的消耗”）：编号 `since` 之后出现下面任一件事就立刻回答——到达 / 停下（含 split）、一段走完（`segment_done`）、开始打架或撤退的暂停、重新规划；否则到 `timeout` 秒回答。回答是完整状态加 `woke`（event / phase / timeout / cursor_old）和叫醒它的 `event`；下一次把回答里的 `seq` 当 `since`传回来就不会漏掉事件。`since` 不给就从现在算。不在移动中立刻回答（woke phase）。`&until=end`：只在整趟到达或停下时回答（同步模式，见下）；`&brief=1`：简报加去掉列表的 `event` |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}, "loot"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样。`loot: false`：这一趟打完不拾取（见“战后拾取”） |
@@ -45,13 +45,13 @@
 
 用户 2026-12-07 经 Supervisor：“注意，打完怪，要loot”（本体 `wow:team:owen-five:rule:loot-after-every-fight:v1`）。执行者在行程中靠 notify 睡着，途中的战斗没人拾取，所以由长途移动来拾取。守护里没有战后拾取（decide/、common/ 里没有 loot 调用），不会重复。
 
-- 时机：每次打架或大撤退的暂停结束、平静 `calm_s` 秒以后，在撤退后停下 / 终点附近停下 / 休息之前。主力 look 一次，列出队伍能拾取的尸体：死了、还没被拾取、有 `loot_owner`（或者没有归属但能拾取：自由拾取），离主力不超过 `loot_yd`（30）码，尸体 `loot_enemy_yd`（20）码内没有活着的敌对怪。
+- 时机：只在步行段（在码头等船、在飞行管理员旁边集合时打完不拾取：审查发现拾取把主力带离码头 28 码，船上不去）。打架或大撤退的暂停结束、平静 `calm_s` 秒以后：继续走的话，先照常休息，休息完再拾取（治疗这时没人要加血，不会被打断读条）；要交还执行者的话（撤退后停下、终点附近停下），先拾取再停下。主力 look 一次，列出队伍能拾取的尸体：死了、还没被拾取、这一趟还没拾过、有 `loot_owner`（或者没有归属但能拾取：自由拾取），离主力不超过 `loot_yd`（30）码，尸体 `loot_enemy_yd`（20）码内没有活着的敌对怪；刚大撤退过时这个距离是 `loot_enemy_retreat_yd`（40）码；活着的精英、稀有精英、首领按两倍距离算。
 - 谁去拾取（沿用 `wow:rule:loot`）：尸体的 `loot_owner`（队伍拾取时任务物品也归他）；没有归属时由离尸体最近、没在吃喝、背包没满的人去。归属的人不在队伍里、死了、在吃喝或背包满了，就跳过并记下原因。
-- 怎么拾取：从近到远一具一具来。拾取的人走到尸体上（治疗、法师的守护会把他们拉回主力 5 码内，所以他们去拾取时主力也一起走过去），到了 `loot_reach_yd`（4）码内就 loot。每具最多 `loot_corpse_s`（10）秒，一场战斗的拾取一共最多 `loot_max_s`（30）秒，然后照常休息、重新规划、继续走。拾取中又打起来就停止拾取，打完再看一次。
-- 背包满：loot 的回答里有 `bags_full` 就记 `bag_full`，这一趟后面归他的尸体都跳过，不丢弃、不卖任何东西。
-- 记录：事件 `loot_scan`（找到哪些、跳过哪些和原因）、`loot`（尸体、谁、`ok`、金币 `gold`、拿到的 `items`、留在尸体上的 `remaining`、`bag_full`、失败原因 `error`）、`loot_done`（how：done / loot_max_s / 被打断 / 移动结束，`looted`、`failed`、`left`、`took_s`）。状态和简报里有 `looted`（这一趟拾取了几具）；状态里 `loot` 说明这一趟开没开。
+- 怎么拾取：从近到远一具一具来。拾取的人走到尸体上（治疗、法师的守护会把他们拉回主力 5 码内，所以他们去拾取时主力也一起走过去），到了 `loot_reach_yd`（4）码内就 loot。每具最多 `loot_corpse_s`（10）秒，一场战斗的拾取一共最多 `loot_max_s`（30）秒，然后重新规划、继续走。拾取中又打起来就停止拾取，打完再看一次；赶路不还手（hold）时有人被打，也停止拾取，接着走。拾取中这一趟停下或有人死了：先记 `loot_done`，正在走向尸体的拾取者停在原地，再停下。状态里 `wait_key` 是 `loot`。
+- 背包满：loot 的回答里有 `bags_full`，或者 note 写着 bag full，就记 `bag_full`，这一趟后面归他的尸体都跳过，不丢弃、不卖任何东西。状态和简报里的 `bag_full` 列出这一趟背包满了的人。
+- 记录：事件 `loot_scan`（找到哪些、跳过哪些和原因、这次用的敌人距离 `enemy_yd`）、`loot`（尸体、谁、`ok`、金币 `gold`、拿到的 `items`、留在尸体上的 `remaining`、`bag_full`、`master_loot`、失败原因 `error`）、`loot_done`（how：`done`、`loot_max_s 30 s`、`interrupted: fight` 之类、`attacked: <谁>`、`the move stopped`；`looted`、`failed`、`left`、`took_s`）。状态里的 `looted` 是这一趟拾取成功的尸体数（同一具只算一次），简报里只在大于 0 时出现；状态里 `loot` 说明这一趟开没开。
 - 关掉：`longmove/config.json` 的 `loot` 设 0；或者 start 带 `"loot": false`，只对这一趟有效。
-- 没做：需要掷骰（need / greed）的物品不替任何人选；队长分配（master loot）的物品不分配，只记在 `loot` 事件的 `master_loot` 里；自由拾取时任务物品不会优先给最需要的人（拾取前不知道尸体里有什么），收集任务仍由执行者按任务名单拾取。
+- 没做：需要掷骰（need / greed）的物品不在 loot 的回答里，长途移动看不到、不记、也不替任何人选；队长分配（master loot）的物品不分配，只记在 `loot` 事件的 `master_loot` 里；自由拾取时任务物品不会优先给最需要的人（拾取前不知道尸体里有什么），收集任务仍由执行者按任务名单拾取。
 
 `walk_only`：不管 route 怎么规划，都从主力现在的位置直接走过去（一次 path_plan 验证；没走到终点就走到 path_plan 停下的地方停下）。另外，从主力出发的规划里，如果 route 选了坐车 / 飞、而步行加起来超过直线距离的 `detour_ratio`（1.5）倍，长途移动会从主力直接 path_plan 一次终点：complete 而且比 route 的步行短，就改成直接步行；partial 但停在离终点不到直线 `direct_partial_left`（35%）的地方（服务器单次寻路走不完长路），就改成两段：先走到它停下的地方，再从那里规划剩下的（回答里 `direct.used`，warnings 说明）；否则保留 route 的路线，warnings 里写“绕路可疑”和 path_plan 停在哪。实地报告 7（2026-12-07 00:57）：从 Abercrombie 去暗月镇，route 给了“步行 4,421 码到 Nethergarde Keep 再飞”，原因是 route 把一次没走到终点的 path_plan（partial，差 230 码）记成了不可达，而且这条结论在 `data/route/verify_cache.json` 里会挡住整片区域；直接步行约 1,600 码。
 
@@ -152,7 +152,7 @@ flowchart TD
 | `car_near_yd` / `board_yd` / `min_board_s` / `tram_far_yd` | 80 / 12 / 6 / 500 | 认哪辆车、离车多近才上、离开前至少还剩几秒、多远算到了另一站 |
 | `ship_near_yd` / `ship_board_yd` / `min_board_ship_s` / `boat_wait_max_s` / `ship_far_yd` | 60 / 38 / 10 / 900 / 80 | 认哪条船、离甲板多近、至少还剩几秒、最多等多久、多近算到了目的码头 |
 | `orca_exe` / `orca_from` / `orca_cc` / `notify_timeout_s` | Orca 自带的 orca.exe / 蜥蜴脑的终端 / Supervisor 的终端 / 10 | start 的 `notify`：Orca CLI 的路径（文件不在时用 PATH 里的 orca）、发送人、`cc: true` 抄送给谁、一次调用最多几秒 |
-| `loot` / `loot_yd` / `loot_enemy_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
+| `loot` / `loot_yd` / `loot_enemy_yd` / `loot_enemy_retreat_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 40 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去（大撤退后的距离）、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
 

@@ -76,7 +76,8 @@ DEFAULTS_RANGED = {
     # loot after every fight (user 2026-12-07 "注意，打完怪，要loot"; a start's "loot": false skips it for that move)
     "loot": (1, 0, 1),                  # 1: after each fight / retreat pause, loot the party's corpses before walking on
     "loot_yd": (30.0, 5.0, 60.0),       # corpses this close to the main
-    "loot_enemy_yd": (20.0, 0.0, 60.0),  # ... and no living hostile this close to the corpse
+    "loot_enemy_yd": (20.0, 0.0, 60.0),  # ... and no living hostile this close to the corpse (an elite: twice)
+    "loot_enemy_retreat_yd": (40.0, 0.0, 100.0),  # ... the same after a big retreat (loot review 2)
     "loot_reach_yd": (4.0, 1.0, 5.0),   # the looter this close to the corpse: loot (the server wants it next to it)
     "loot_corpse_s": (10.0, 3.0, 60.0),  # one corpse: walk there and loot within this long, else the next one
     "loot_max_s": (30.0, 5.0, 300.0),   # all corpses of one fight within this long, then walk on
