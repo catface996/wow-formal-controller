@@ -67,25 +67,57 @@ def make_route(links_path=LINKS):
     return RouteService(cfg=rcfg, links=links)
 
 
-def known_without(nodes, faction, avoid):
-    """-> (the ids of this faction's flight nodes except the avoided ones, the avoided names). avoid: ids or name
-    fragments (any case); a fragment that names no node raises ValueError."""
-    out, names = set(), []
-    for a in avoid:
+def resolve_nodes(nodes, items, what="avoid"):
+    """ids or name fragments (any case) -> [(id, name)]; a fragment that names no node raises ValueError."""
+    out = []
+    for a in items:
         if isinstance(a, int) and not isinstance(a, bool) or (isinstance(a, str) and a.strip().isdigit()):
             hit = [n for n in nodes if n["id"] == int(a)]
         else:
             q = str(a).strip().lower()
             hit = [n for n in nodes if q and q in n["name"].lower()]
         if not hit:
-            raise ValueError(f"avoid: 没有叫 {a!r} 的飞行点")
-        for n in hit:
-            if n["id"] not in out:
-                out.add(n["id"])
-                if n["name"] not in names:
-                    names.append(n["name"])
+            raise ValueError(f"{what}: 没有叫 {a!r} 的飞行点")
+        out += [(n["id"], n["name"]) for n in hit if n["id"] not in [i for i, _ in out]]
+    return out
+
+
+def known_without(nodes, faction, avoid):
+    """-> (the ids of this faction's flight nodes except the avoided ones, the avoided names). avoid: ids or name
+    fragments (any case); a fragment that names no node raises ValueError."""
+    gone = resolve_nodes(nodes, avoid)
+    out, names = {i for i, _ in gone}, []
+    for _i, nm in gone:
+        if nm not in names:
+            names.append(nm)
     known = sorted(n["id"] for n in nodes if n.get("faction") in (faction, "both") and n["id"] not in out)
     return known, names
+
+
+def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
+    """Default-deny (field note 8): the nodes all five are known to have, the request's allow list, and a flight
+    master within depart_yd of the start (start = (map, [x, y, z]) or None: its flight_map opens it), minus avoid.
+    -> (known ids, a note for the warnings)."""
+    by_id = {n["id"]: n for n in nodes if n.get("faction") in (faction, "both")}
+    known = {int(i) for i in discovered if int(i) in by_id}
+    allowed = [(i, nm) for i, nm in resolve_nodes(nodes, allow or [], "allow") if i in by_id]
+    known |= {i for i, _ in allowed}
+    near = []
+    if start and depart_yd:
+        m, p = start
+        for n in by_id.values():
+            if n["map_id"] == m and n["id"] not in known and \
+                    ((n["x"] - p[0]) ** 2 + (n["y"] - p[1]) ** 2 + (n["z"] - p[2]) ** 2) ** 0.5 <= depart_yd:
+                near.append((n["id"], n["name"]))
+        known |= {i for i, _ in near}
+    gone = {i for i, _ in resolve_nodes(nodes, avoid or [])}
+    known -= gone
+    names = [by_id[i]["name"].split(",")[0] for i in sorted(known)]
+    note = (f"只飞五个人都开过的飞行点（{len(names)} 个：{'、'.join(names) or '无'}）"
+            + (f"；出发点附近的 {'、'.join(nm.split(',')[0] for _, nm in near)} 也算（到了用 flight_map 就开了）" if near else "")
+            + (f"；本次另外允许 {'、'.join(nm.split(',')[0] for _, nm in allowed)}" if allowed else "")
+            + "。别的航点开过的话，用 POST /api/longmove/nodes 告诉长途移动")
+    return sorted(known), note
 
 
 def compose(rec, party, max_age_s):
@@ -209,8 +241,15 @@ class Live:
         req = dict(req)
         avoid = req.pop("avoid", None)
         walk = req.pop("walk_yd_s", None)
+        disc, allow, depart = req.pop("discovered", None), req.pop("allow", None), req.pop("depart_yd", None)
         note = None
-        if avoid:
+        if disc is not None:
+            try:
+                req["known"], note = known_only(self.route.data["flight_nodes"], self.route.cfg["faction"], disc,
+                                                allow, avoid, self._start_of(req), depart)
+            except ValueError as e:
+                return {"ok": False, "error": str(e)}
+        elif avoid:
             try:
                 req["known"], names = known_without(self.route.data["flight_nodes"], self.route.cfg["faction"], avoid)
             except ValueError as e:
@@ -228,6 +267,33 @@ class Live:
         if note and isinstance(out, dict):
             out.setdefault("warnings", []).insert(0, note)
         return out
+
+    def _start_of(self, req):
+        """(map, [x, y, z]) of the plan's start: 'char:<name>' from the view, '<map>:x,y,z', 'node:<name>'; else None."""
+        s = str(req.get("from") or "").strip()
+        try:
+            if s.lower().startswith("char:") or s.startswith("@"):
+                name = s[1:] if s.startswith("@") else s[5:]
+                m = (((self.view() or {}).get("members") or {}).get(name.strip()) or {})
+                p = m.get("pos")
+                if isinstance(p, dict):
+                    p = [p.get("x"), p.get("y"), p.get("z")]
+                return (m.get("map"), [float(v) for v in p]) if p and m.get("map") is not None else None
+            if s.lower().startswith("node:"):
+                hit = resolve_nodes(self.route.data["flight_nodes"], [s[5:]], "from")[0][0]
+                n = next(n for n in self.route.data["flight_nodes"] if n["id"] == hit)
+                return n["map_id"], [n["x"], n["y"], n["z"]]
+            from longmove.engine import point_of
+            return point_of(s)
+        except (ValueError, TypeError, StopIteration):
+            return None
+
+    def node_ids(self, items):
+        """ids or name fragments -> ids (teach); an unknown name raises ValueError."""
+        with self.route_lock:
+            if self.route is None:
+                self.route = make_route()
+        return [i for i, _ in resolve_nodes(self.route.data["flight_nodes"], items, "nodes")]
 
     def log(self, e):
         logfile.append(self.log_path, json.dumps({"t": utc(), **{k: v for k, v in e.items() if k != "t"}},

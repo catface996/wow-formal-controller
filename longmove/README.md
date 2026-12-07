@@ -21,10 +21,13 @@
 | `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程） |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心 |
+| `POST /api/longmove/nodes` `{"discovered"?: [...], "undiscovered"?: [...]}` | 告诉长途移动五个人都开过 / 都没开过哪些飞行点（编号或名字片段），记进 `data/longmove/nodes.json`；回答里 `usable` 是现在能飞的航点 |
 
 `avoid`：不能用的飞行点（编号或名字片段，最多 30 个，例如 `["Thorium Point", "Morgan's Vigil"]`），规划时当作没开过。另外，长途移动在飞行管理员旁边每次 flight_map 都会记下每个人开过哪些航点、缺哪个（`data/longmove/nodes.json`），之后每次规划都避开有人缺的航点；到了飞行管理员才发现有人飞不了这一跳时，它会避开这个航点从这里重新规划（每次移动最多 `max_replans` 次），而不是直接停下。记错了可以删掉这个文件。
 
 `walk_only`：不管 route 怎么规划，都从主力现在的位置直接走过去（一次 path_plan 验证；没走到终点就走到 path_plan 停下的地方停下）。另外，从主力出发的规划里，如果 route 选了坐车 / 飞、而步行加起来超过直线距离的 `detour_ratio`（1.5）倍，长途移动会从主力直接 path_plan 一次终点：complete 而且比 route 的步行短，就改成直接步行；partial 但停在离终点不到直线 `direct_partial_left`（35%）的地方（服务器单次寻路走不完长路），就改成两段：先走到它停下的地方，再从那里规划剩下的（回答里 `direct.used`，warnings 说明）；否则保留 route 的路线，warnings 里写“绕路可疑”和 path_plan 停在哪。实地报告 7（2026-12-07 00:57）：从 Abercrombie 去暗月镇，route 给了“步行 4,421 码到 Nethergarde Keep 再飞”，原因是 route 把一次没走到终点的 path_plan（partial，差 230 码）记成了不可达，而且这条结论在 `data/route/verify_cache.json` 里会挡住整片区域；直接步行约 1,600 码。
+
+只飞五个人都开过的飞行点（`known_nodes_only` 1，实地报告 8）：规划只用 `nodes.json` 里五个人都记着开过的航点（在飞行管理员旁边 flight_map 学到的，或用 `POST /api/longmove/nodes` 告诉它的），再加出发点 `depart_new_yd`（600）码内的飞行管理员（到了用 flight_map 就开了），减去 `avoid`；`plan` / `start` 的 `allow: [...]` 只对这一次加上几个航点。没记过的航点一律当作没开过（默认拒绝）：2026-12-07 02:58 从暗月镇去 Astranaar，旧做法规划了飞藏宝海湾、坐船到棘齿城、再飞 Talrendis Point，这三个五个人都没开过。状态里 `known_nodes` 是现在能飞的航点。
 | `POST /api/longmove/stop` | 停止：回答 `phase: stopping`，下一轮（1 秒内）生效，主力停在原地 |
 
 POST 必须是 `Content-Type: application/json`，而且只能来自没有 Origin 的程序（执行者、脚本）或这个服务自己的页面；每个请求的 Host 必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`：浏览器里别的网页不能让角色动，也读不到状态。状态和停止不等正在进行的一轮（那一轮可能在等游戏回答）；出发先规划（要几秒），规划完才提交。
@@ -107,6 +110,7 @@ flowchart TD
 | `resume_after_retreat` | 0 | 0：长途移动途中 module 2 大撤退过，撤退结束后直接停下交还执行者（状态和 stop 事件带 `retreated {why}`，why 是 module 2 的撤退原因），不再沿原路走回去；1：照旧休息后继续走。实地报告 6（2026-12-07 00:31–00:33）：Raven Hill 路上连续三次从 Mor'Ladim（35 级精英）撤退，每次撤退一结束长途移动又沿同一条路走回去，第三次被它追上，Owenheal 和 Owentank 死了 |
 | `detour_ratio` / `direct_partial_left` | 1.5 / 0.35 | route 的路线坐车 / 飞、步行却超过直线距离这么多倍时，从主力直接 path_plan 一次来判断；partial 停在离终点不到直线这个比例时也算能走（见上） |
 | `plan_real_walk` | 1 | 1：规划时让 route 按步行的真实代价选路：每码 = `walk_factor` / 7 秒 + 主力所在地图学到的每码战斗秒数（默认每 100 码 8 秒时约 4 码/秒，杜斯伍德每 100 码 17 秒时约 3 码/秒），只对这一次规划有效，route 自己的配置不变；这样能省时间的飞行都会被选上。用户 2026-12-07：“长途赶路没有飞行点时，能用多少段飞行就优先用多少段，目的就是运动时间最短最优”。例：杜斯伍德南边去西部荒野（2026-12-06 19:48 那趟走了 1,805 码、409 秒），按 7 码/秒算是直接走，按真实代价是走 315 码到暗月镇飞哨兵岭再走 905 码。回答里 `walk_cost` 说明这次用的速度；`plan_s` 也按这个速度算，eta 仍按码数算。0：用 route 自己的 7 码/秒 |
+| `known_nodes_only` / `depart_new_yd` | 1 / 600 | 1：只飞五个人都开过的航点加出发点附近的飞行管理员（见上）；0：旧做法，除了有人确定没开过的都能飞 |
 | `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜 |
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |

@@ -206,6 +206,40 @@ class Walker:
         """Every flight node some member is known not to have discovered."""
         return sorted(set().union(*self.nodes["undiscovered"].values())) if self.nodes["undiscovered"] else []
 
+    def usable_nodes(self, members=None):
+        """The flight nodes every member is known to have discovered (flight_map answers, teach()); a member with no
+        record has none (field note 8: default-deny, a plan flew over Booty Bay / Ratchet / Talrendis Point that none
+        of the five had)."""
+        names = list(members) if members else list(self.nodes["discovered"])
+        if not names:
+            return []
+        sets = [self.nodes["discovered"].get(n, set()) for n in names]
+        return sorted(set.intersection(*sets)) if sets else []
+
+    def teach(self, discovered=(), undiscovered=()):
+        """What the executor knows about the five's flight nodes (POST /api/longmove/nodes): ids or names, for all
+        five. -> {ok, discovered, undiscovered} as ids, or {ok false, error}."""
+        try:
+            disc = set(self.deps.node_ids(list(discovered or []))) if discovered else set()
+            und = set(self.deps.node_ids(list(undiscovered or []))) if undiscovered else set()
+        except (ValueError, AttributeError) as e:
+            return {"ok": False, "error": str(e)[:200]}
+        if disc & und:
+            return {"ok": False, "error": f"同一个航点不能既开过又没开过：{sorted(disc & und)}"}
+        v = self.deps.view() or {}
+        members = set((v.get("members") or {})) | set(self.nodes["discovered"]) | set(self.nodes["undiscovered"])
+        for m in members:
+            d = self.nodes["discovered"].setdefault(m, set())
+            u = self.nodes["undiscovered"].setdefault(m, set())
+            d |= disc
+            d -= und
+            u |= und
+            u -= disc
+        self._save_nodes()
+        self.log("teach", discovered=sorted(disc), undiscovered=sorted(und))
+        return {"ok": True, "discovered": sorted(disc), "undiscovered": sorted(und),
+                "usable": self.usable_nodes(sorted(members))}
+
     # --- fight time knowledge ------------------------------------------------------------------------------------
     def _load_fights(self):
         try:
@@ -313,6 +347,7 @@ class Walker:
                     "walk_eta_s": self.walk_eta_s, "fight_eta_s": self.fight_eta_s, "fight_rate": self.fight_rate,
                     "elapsed_s": round(self.deps.clock() - self.t0, 1) if self.t0 and self.phase == "moving" else None,
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
+                    "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "retreated": self.retreated,
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
@@ -332,7 +367,7 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
-    def make_plan(self, to, frm=None, avoid=None, walk_only=False):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
         walk_only: one walk from the main, whatever route would choose. From the main, a route plan that flies but
@@ -353,6 +388,11 @@ class Walker:
         cost = self.walk_cost(v, main)
         if cost:
             req["walk_yd_s"] = cost["yd_s"]
+        if self.cfg["known_nodes_only"]:
+            req["discovered"] = self.usable_nodes(sorted((v or {}).get("members") or {}))
+            req["depart_yd"] = self.cfg["depart_new_yd"]
+            if allow:
+                req["allow"] = list(allow)
         av = list(avoid or []) + [i for i in self.lacking() if i not in (avoid or [])]
         if av:
             req["avoid"] = av
@@ -456,7 +496,7 @@ class Walker:
             return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
         return None
 
-    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False):
+    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
         walk_only: one walk (make_plan)."""
@@ -464,11 +504,12 @@ class Walker:
         if bad:
             return bad
         main = self.deps.view()["main"]
-        plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only)
+        plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only, allow=allow)
         if not plan.get("ok"):
             return plan
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
+                                          "allow": list(allow or []),
                                           "stop_short_yd": float(stop_short_yd or 0.0)}, plan, main
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
@@ -996,7 +1037,7 @@ class Walker:
                        f"或者没有直飞航线）")
                 if self.replans >= c["max_replans"]:
                     return self._stop(why + f"；已经重新规划 {self.replans} 次")
-                plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"))
+                plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"), allow=self.req.get("allow"))
                 if not plan.get("ok"):
                     return self._stop(why + f"；避开没开过的航点重新规划也不行：{plan.get('error')}")
                 self.replans += 1

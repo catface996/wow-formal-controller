@@ -35,6 +35,10 @@ class FakeWalker:
         self.calls.append(("stop",))
         return {"ok": True, "phase": "stopping"}
 
+    def teach(self, discovered, undiscovered):
+        self.calls.append(("teach", discovered, undiscovered))
+        return {"ok": True}
+
 
 class Api(unittest.TestCase):
     def setUp(self):
@@ -101,6 +105,19 @@ class Api(unittest.TestCase):
         for bad in (-1, 201, "40", True, [40]):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": bad})[0], 400, bad)
         self.assertEqual(len(self.w.calls), n, "a refused start reaches neither the planner nor the walker")
+
+    def test_nodes_teaches_the_walker_and_allow_reaches_the_planner(self):
+        """Field note 8: plans fly only to nodes all five have; the executor says which ones it knows."""
+        self.assertEqual(self.post("/api/longmove/nodes", {"discovered": ["Menethil", 26], "undiscovered": [19]})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("teach", ["Menethil", 26], [19]))
+        n = len(self.w.calls)
+        for bad in ({}, {"discovered": "Menethil"}, {"undiscovered": [True]}, {"discovered": []}):
+            self.assertEqual(self.post("/api/longmove/nodes", bad)[0], 400, bad)
+        self.assertEqual(len(self.w.calls), n)
+        self.assertEqual(self.post("/api/longmove/start", {"to": "node:Astranaar", "allow": ["Auberdine"]})[0], 200)
+        self.assertEqual(self.w.calls[-2:], [("plan", "node:Astranaar", None, None, {"allow": ["Auberdine"]}),
+                                             ("start", "node:Astranaar", None, {"allow": ["Auberdine"]})])
+        self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Astranaar", "allow": "Auberdine"})[0], 400)
 
     def test_walk_only_reaches_plan_and_start(self):
         """Field report 7: the executor can ask for a plain walk when route picks a flight detour."""
@@ -201,6 +218,48 @@ class Live(unittest.TestCase):
             self.assertEqual(seen[-1][0], 7.0, bad)
         live.plan({"from": "char:Owentank", "to": "0:1,2,3"})
         self.assertEqual(seen[-1][0], 7.0)
+
+    def test_known_only_flies_to_what_all_five_have_plus_a_master_near_the_start(self):
+        """Field note 8: Booty Bay / Ratchet / Talrendis Point were planned although none of the five had them."""
+        from longmove.live import known_only
+        nodes = [{"id": 2, "name": "Stormwind, Elwynn", "faction": "alliance", "map_id": 0, "x": -8835, "y": 490, "z": 109},
+                 {"id": 5, "name": "Lakeshire, Redridge", "faction": "alliance", "map_id": 0, "x": -9435, "y": -2234, "z": 69},
+                 {"id": 6, "name": "Ironforge, Dun Morogh", "faction": "alliance", "map_id": 0, "x": -4821, "y": -1152, "z": 502},
+                 {"id": 12, "name": "Darkshire, Duskwood", "faction": "alliance", "map_id": 0, "x": -10515, "y": -1262, "z": 41},
+                 {"id": 19, "name": "Booty Bay, Stranglethorn", "faction": "both", "map_id": 0, "x": -14444, "y": 509, "z": 26},
+                 {"id": 80, "name": "Ratchet, The Barrens", "faction": "both", "map_id": 1, "x": -898, "y": -3769, "z": 11},
+                 {"id": 11, "name": "Undercity, Tirisfal", "faction": "horde", "map_id": 0, "x": 1567, "y": 267, "z": -43}]
+        known, note = known_only(nodes, "alliance", [2, 5, 11], ["Ironforge"], ["Lakeshire"],
+                                 (0, [-10530.0, -1200.0, 30.0]), 600.0)
+        self.assertEqual(known, [2, 6, 12], "discovered + allowed + the master 65 yd away - avoided; no horde node")
+        self.assertIn("Darkshire", note)
+        self.assertIn("Ironforge", note)
+        self.assertEqual(known_only(nodes, "alliance", [], [], [], None, 600.0)[0], [], "nothing known: no flights")
+        with self.assertRaises(ValueError):
+            known_only(nodes, "alliance", [], ["Atlantis"], [], None, 600.0)
+
+    def test_live_plan_turns_discovered_into_routes_known_list(self):
+        from longmove import config
+        from longmove.live import Live as LiveDeps
+        seen = []
+
+        class Route:
+            cfg = {"speeds": {"run_yd_s": 7.0}, "faction": "alliance"}
+            data = {"flight_nodes": [
+                {"id": 2, "name": "Stormwind, Elwynn", "faction": "alliance", "map_id": 0, "x": 0, "y": 0, "z": 0},
+                {"id": 19, "name": "Booty Bay, Stranglethorn", "faction": "both", "map_id": 0, "x": 9000, "y": 0, "z": 0}]}
+
+            def route(self, req):
+                seen.append(dict(req))
+                return {"ok": True, "segments": [], "warnings": []}
+
+        live = LiveDeps(dict(config.DEFAULTS))
+        live.route = Route()
+        out = live.plan({"from": "0:5000,0,0", "to": "0:1,2,3", "discovered": [2], "depart_yd": 600.0})
+        self.assertEqual(seen[-1]["known"], [2])
+        self.assertFalse({"discovered", "allow", "depart_yd"} & set(seen[-1]), "route sees only its own keys")
+        self.assertIn("只飞五个人都开过的飞行点", out["warnings"][0])
+        self.assertEqual(live.node_ids(["Booty", 2]), [19, 2])
 
     def test_member_view_has_every_member_field_the_walker_reads(self):
         """review rides 1: member_view dropped transports, the tests' world bypassed it (like field test 1)."""

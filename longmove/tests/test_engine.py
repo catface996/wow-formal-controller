@@ -95,6 +95,18 @@ class World:
     def save_nodes(self, d):
         self.saved_nodes = d
 
+    def node_ids(self, items):
+        names = {"stormwind": 2, "ironforge": 6, "booty bay": 19, "ratchet": 80}
+        out = []
+        for x in items:
+            if isinstance(x, int):
+                out.append(x)
+            elif str(x).strip().lower() in names:
+                out.append(names[str(x).strip().lower()])
+            else:
+                raise ValueError(f"nodes: 没有叫 {x!r} 的飞行点")
+        return out
+
     def load_fights(self):
         return list(self.fights_in)
 
@@ -1169,6 +1181,51 @@ class WalkCost(unittest.TestCase):
         start = [e for e in wd.events if e["event"] == "start"][-1]
         self.assertEqual(start["walk_cost"]["yd_s"], wd.plan_reqs[-1]["walk_yd_s"],
                          "the start line says how route priced walking (scripts/longmove_report.py)")
+
+
+class KnownNodes(unittest.TestCase):
+    """Field note 8 (2026-12-07 02:58 UTC): Darkshire -> Astranaar was planned over Booty Bay, Ratchet and Talrendis
+    Point, which none of the five had discovered: fly only to nodes all five are known to have (default-deny)."""
+
+    def test_plans_get_only_the_nodes_all_five_have(self):
+        wd = World(LONG)
+        w = walker(wd)
+        for n in NAMES:
+            w.nodes["discovered"][n] = {2, 4, 5, 6, 12}
+        w.nodes["discovered"]["Owenblade"] = {2, 5, 6, 12}            # one of them lacks Sentinel Hill
+        w.make_plan("node:Astranaar", allow=["Menethil"])
+        req = wd.plan_reqs[-1]
+        self.assertEqual((req["discovered"], req["allow"], req["depart_yd"]),
+                         ([2, 5, 6, 12], ["Menethil"], config.DEFAULTS["depart_new_yd"]))
+        self.assertEqual(w.state()["known_nodes"], [2, 5, 6, 12])
+        wd2 = World(LONG)
+        walker(wd2, known_nodes_only=0).make_plan("node:Astranaar")
+        self.assertNotIn("discovered", wd2.plan_reqs[-1], "the old way: everything but what someone lacks")
+
+    def test_teach_records_what_the_executor_knows_for_all_five(self):
+        wd = World(LONG)
+        w = walker(wd)
+        r = w.teach(["Ironforge", 26], ["Booty Bay"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["usable"], [6, 26])
+        for n in NAMES:
+            self.assertEqual((w.nodes["discovered"][n], w.nodes["undiscovered"][n]), ({6, 26}, {19}))
+        self.assertEqual(wd.saved_nodes["discovered"]["Owentank"], [6, 26])
+        self.assertTrue([e for e in wd.events if e["event"] == "teach"])
+        self.assertFalse(w.teach(["Atlantis"])["ok"])
+        self.assertFalse(w.teach([6], [6])["ok"], "not both at once")
+        w.teach([19])
+        self.assertEqual((w.nodes["discovered"]["Owenheal"], w.nodes["undiscovered"]["Owenheal"]), ({6, 19, 26}, set()))
+
+    def test_a_replan_keeps_the_allow_list(self):
+        wd = Flying().flight_world(known_by_all=False)          # Owenblade lacks the hop: plan again
+        w = walker(wd)
+        self.assertTrue(w.start("0:5100,100,10", allow=["Menethil"])["ok"])
+        self.assertEqual(w.state()["allow"], ["Menethil"])
+        wd.run(w, 60)
+        self.assertGreaterEqual(len(wd.plan_reqs), 2, "planned again at the master")
+        self.assertEqual(wd.plan_reqs[-1].get("allow"), ["Menethil"])
+        self.assertEqual(w.nodes["undiscovered"]["Owenblade"], {4}, "learnt at the master")
 
 
 class Parsing(unittest.TestCase):

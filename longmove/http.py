@@ -12,6 +12,10 @@
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
+  POST /api/longmove/nodes      {"discovered"?: [ids / names], "undiscovered"?: [...]}: what all five have (not)
+                                discovered; plans fly only to nodes all five have (known_nodes_only, field note 8)
+                                plus a flight master near the start; plan / start also take "allow": [...] for one
+                                plan
 
 A POST must be JSON (Content-Type application/json) and come from no page or from this server's own page (Origin
 http://127.0.0.1:<port> / http://localhost:<port>): another web page in a browser cannot move the characters. Every
@@ -30,15 +34,15 @@ MAX_AVOID = 30
 MAX_SHORT_YD = 200
 
 
-def avoid_of(req):
-    """-> (the request's avoid list or None, an error text or None)."""
-    a = req.get("avoid")
+def avoid_of(req, key="avoid"):
+    """-> (the request's avoid (or allow / discovered / undiscovered) list or None, an error text or None)."""
+    a = req.get(key)
     if a is None:
         return None, None
     if not isinstance(a, list) or len(a) > MAX_AVOID or not all(
             (isinstance(x, int) and not isinstance(x, bool) and x > 0) or (isinstance(x, str) and 0 < len(x.strip()) <= 60)
             for x in a):
-        return None, f"'avoid' must be a list of up to {MAX_AVOID} node ids or names (1-60 chars)"
+        return None, f"'{key}' must be a list of up to {MAX_AVOID} node ids or names (1-60 chars)"
     return [x.strip() if isinstance(x, str) else x for x in a], None
 FILES = {"/": ("page.html", "text/html; charset=utf-8"), "/page.js": ("page.js", "text/javascript; charset=utf-8")}
 CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'"
@@ -98,8 +102,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             path = self.path.split("?", 1)[0].rstrip("/")
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
-            if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop"):
-                return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop"})
+            if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop", "/api/longmove/nodes"):
+                return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop | nodes"})
             try:   # the body is read first (bounded), so a refusal never cuts the client off mid-send
                 n = int(self.headers.get("Content-Length") or 0)
                 if n < 0 or n > MAX_BODY:
@@ -121,6 +125,14 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 return self._send(400, {"ok": False, "error": f"bad request: {e}"})
             if path.endswith("/stop"):
                 return self._send(200, walker.request_stop())
+            if path.endswith("/nodes"):
+                disc, err1 = avoid_of(req, "discovered")
+                und, err2 = avoid_of(req, "undiscovered")
+                if err1 or err2 or not (disc or und):
+                    return self._send(400, {"ok": False,
+                                            "error": err1 or err2 or "give 'discovered' and / or 'undiscovered'"})
+                with lock:
+                    return self._send(200, walker.teach(disc or [], und or []))
             to = req.get("to")
             if not isinstance(to, str) or not to.strip() or len(to) > MAX_TO:
                 return self._send(400, {"ok": False, "error": f"'to' must be a non-empty string up to {MAX_TO} chars"})
@@ -134,7 +146,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             walk_only = req.get("walk_only", False)
             if not isinstance(walk_only, bool):
                 return self._send(400, {"ok": False, "error": "'walk_only' must be true or false"})
-            wo = {"walk_only": True} if walk_only else {}
+            allow, err = avoid_of(req, "allow")
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            wo = dict({"walk_only": True} if walk_only else {}, **({"allow": allow} if allow else {}))
             if path.endswith("/plan"):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
