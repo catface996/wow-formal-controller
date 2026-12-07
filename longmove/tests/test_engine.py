@@ -721,6 +721,40 @@ class Stops(unittest.TestCase):
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
 
+    def slope(self, per_order_yd):
+        """A steep slope (2026-12-07 21:11 UTC, Wetlands): every move_to takes the main per_order_yd further, then
+        it stands until the next one (a re-plan's)."""
+        wd, w = started(LONG, 0)
+        st = {"orders": 0, "from": list(wd.m["Owentank"]["pos"])}
+
+        def climb(x):
+            m, n = x.m["Owentank"], len(x.sent("move_to", "Owentank"))
+            if n != st["orders"]:
+                st["orders"], st["from"], m["stuck"] = n, list(m["pos"]), False
+            elif d3(m["pos"], st["from"]) >= per_order_yd:
+                m["stuck"] = True
+        return wd, w, climb
+
+    def test_a_slow_climb_with_stops_still_arrives(self):
+        """Each strike there came 11-13 yd further along the route: three of them stopped the move (stuck_reset_yd
+        is 20). A strike after stuck_progress_yd less route to walk starts the count again."""
+        wd, w, climb = self.slope(12.0)
+        wd.run(w, 400, each=climb)
+        self.assertEqual(w.phase, "arrived", w.why)
+        stuck = [e for e in wd.events if e["event"] == "stuck"]
+        self.assertGreater(len(stuck), 3, "many stops on the way")
+        self.assertEqual({e["strike"] for e in stuck}, {1}, "each one after progress: the count starts again")
+        self.assertTrue(all(e["gained_yd"] is None or e["gained_yd"] >= config.DEFAULTS["stuck_progress_yd"]
+                            for e in stuck), stuck)
+
+    def test_a_climb_too_slow_to_count_still_stops(self):
+        """Less than stuck_progress_yd a re-plan: as before, the third strike stops the move."""
+        wd, w, climb = self.slope(4.0)
+        wd.run(w, 400, each=climb)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("卡住", w.why)
+        self.assertEqual([e["strike"] for e in wd.events if e["event"] == "stuck"], [1, 2, 3])
+
     def test_strikes_far_apart_do_not_add_up(self):
         wd, w = started(LONG, 0)
         for _ in range(2):

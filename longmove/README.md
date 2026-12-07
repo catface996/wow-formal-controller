@@ -138,7 +138,7 @@ flowchart TD
 | `port` | 8772 | 只监听 127.0.0.1（1024–65535） |
 | `step_yd` / `swim_step_yd` | 40 / 8 | 主力一步走多远；游泳时短一点（岸边有导航网格的洞） |
 | `reach_yd` / `resend_s` | 6 / 2 | 离这一步终点 6 码就发下一步；停下 2 秒没到就重发 |
-| `stuck_yd` / `stuck_s` / `noprog_s` / `max_strikes` / `stuck_reset_yd` | 2 / 6 / 15 / 3 / 20 | 卡住的判断和次数：6 秒内走不到 2 码，或者 15 秒既没经过下一个路点、离它也没近 2 码（2026-12-06 22:20 在暴风城，主力在两个点之间来回走了 100 秒，每次都超过 2 码，原来的判断发现不了）；每次卡住都重新 path_plan，第 3 次停下；走出 20 码清零 |
+| `stuck_yd` / `stuck_s` / `noprog_s` / `max_strikes` / `stuck_reset_yd` / `stuck_progress_yd` | 2 / 6 / 15 / 3 / 20 / 10 | 卡住的判断和次数：6 秒内走不到 2 码，或者 15 秒既没经过下一个路点、离它也没近 2 码（2026-12-06 22:20 在暴风城，主力在两个点之间来回走了 100 秒，每次都超过 2 码，原来的判断发现不了）；每次卡住都重新 path_plan，第 3 次停下；走出 20 码清零；这次卡住时沿路线还要走的路比上次卡住时少了 10 码以上，也从头算（2026-12-07 21:11 湿地陡坡：每次重新规划都往上走了 11–13 码又停住，连续 3 次就把一趟能走到的行程停掉了）。stuck 事件带 `route_left_yd`（沿路线还剩多少码）和 `gained_yd`（比上次卡住时少了多少） |
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人 |
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |

@@ -1664,14 +1664,36 @@ class Walker:
         return self.cfg["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else self.cfg["step_yd"]
 
     def _strike(self, mem, mp, seg, how, text):
-        """The main is stuck (how: still / no_progress): plan again from here, stop on the max_strikes-th."""
+        """The main is stuck (how: still / no_progress): plan again from here, stop on the max_strikes-th.
+        Strikes count only while the route does not get shorter: one that comes after stuck_progress_yd less to
+        walk along the route than at the last strike starts the count again (2026-12-07 21:11, Wetlands: on a
+        steep slope each re-plan took the main 11-13 yd further up before it stood again; three such strikes
+        stopped a move that was getting there)."""
         w, c = self.w, self.cfg
+        left = self._route_left(mp)
+        prev = w.get("strike_left")
+        if w["strikes"] and prev is not None and left is not None and prev - left >= c["stuck_progress_yd"]:
+            w["strikes"] = 0
         w["strikes"], w["strike_at"] = w["strikes"] + 1, mp
-        self.log("stuck", at=r1(mp), strike=w["strikes"], sent=r1(w["sent"]), how=how)
+        self.log("stuck", at=r1(mp), strike=w["strikes"], sent=r1(w["sent"]), how=how,
+                 route_left_yd=round(left) if left is not None else None,
+                 gained_yd=round(prev - left, 1) if prev is not None and left is not None else None)
         if w["strikes"] >= c["max_strikes"]:
             return self._stop(f"{self.main} 卡住了：{text}，已经重新规划 {w['strikes'] - 1} 次，停在 {r1(mp)}")
         w["path"], w["hist"], w["prog"] = None, [], None
-        return self._plan_walk(mem, mp, seg)
+        out = self._plan_walk(mem, mp, seg)
+        w["strike_left"] = self._route_left(mp)   # on the new plan: what the next strike compares with
+        return out
+
+    def _route_left(self, mp):
+        """Yards still to walk along the current path from mp: to its next point, then point to point. None
+        without a path."""
+        w = self.w or {}
+        path = w.get("path")
+        if not path:
+            return None
+        i = min(int(w.get("i") or 0), len(path) - 1)
+        return d3(mp, path[i]) + sum(d3(path[k], path[k + 1]) for k in range(i, len(path) - 1))
 
     def _send_step(self, mp, carrot, again=False):
         w = self.w

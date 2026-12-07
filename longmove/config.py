@@ -18,6 +18,8 @@ DEFAULTS_RANGED = {
     "stuck_s": (6.0, 3.0, 30.0),       # ... over this long while walking: a strike (plan again)
     "max_strikes": (3, 1, 10),         # this many strikes without stuck_reset_yd of progress between: stop
     "stuck_reset_yd": (20.0, 5.0, 200.0),
+    "stuck_progress_yd": (10.0, 3.0, 100.0),  # a strike with this much less route to walk than at the last one
+                                              # starts the count again (a slow climb, 2026-12-07)
     "noprog_s": (15.0, 5.0, 120.0),    # no checkpoint passed, not stuck_yd closer to the next one this long: a strike
     "follow_yd": (8.0, 3.0, 30.0),     # a member farther than this from the main is told to follow it
     "follow_every_s": (5.0, 1.0, 30.0),
