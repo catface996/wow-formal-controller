@@ -14,9 +14,12 @@ from longmove.http import make_server, serve_in_thread
 class FakeWalker:
     def __init__(self):
         self.calls = []
+        self.phase = "idle"
+        self.seq = 0
+        self.events = []
 
     def state(self):
-        return {"phase": "idle"}
+        return {"phase": self.phase, "seq": self.seq}
 
     def make_plan(self, to, frm=None, avoid=None, **kw):
         self.calls.append(("plan", to) if frm is None and avoid is None and not kw else
@@ -80,6 +83,45 @@ class Api(unittest.TestCase):
         with urllib.request.urlopen(self.base + "/", timeout=3) as r:
             self.assertIn("长途移动", r.read().decode("utf-8"))
             self.assertIn("script-src 'self'", r.headers["Content-Security-Policy"])
+
+    def get(self, path, timeout=10):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=timeout) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_wait_answers_at_once_when_nothing_moves(self):
+        """User 2026-12-07 (via the Supervisor): fewer polls, fewer tokens; one call waits for the next event."""
+        t0 = time.monotonic()
+        code, body = self.get("/api/longmove/wait?timeout=30")
+        self.assertEqual((code, body["woke"], body["phase"]), (200, "phase", "idle"))
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(self.get("/api/longmove/wait?timeout=x")[0], 400)
+
+    def test_wait_wakes_on_the_next_event_and_honours_since(self):
+        self.w.phase, self.w.seq = "moving", 5
+        self.w.events = [{"event": "segment_done", "seq": 4}, {"event": "step", "seq": 5}]
+
+        def later():
+            time.sleep(0.6)
+            self.w.events.append({"event": "step", "seq": 6})
+            self.w.events.append({"event": "pause", "key": "fight", "seq": 7})
+            self.w.seq = 7
+        threading.Thread(target=later, daemon=True).start()
+        t0 = time.monotonic()
+        code, body = self.get("/api/longmove/wait?timeout=20")     # since = now (seq 5): the old segment_done is past
+        took = time.monotonic() - t0
+        self.assertEqual((code, body["woke"], body["event"]["seq"]), (200, "event", 7), body)
+        self.assertTrue(0.4 < took < 3.0, took)
+        code, body = self.get("/api/longmove/wait?since=3&timeout=20")   # a cursor before it: at once
+        self.assertEqual((body["woke"], body["event"]["seq"]), ("event", 4))
+        t0 = time.monotonic()
+        code, body = self.get("/api/longmove/wait?since=7&timeout=1")
+        self.assertEqual(body["woke"], "timeout")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.w.events = [{"event": "step", "seq": 50}]
+        self.assertEqual(self.get("/api/longmove/wait?since=7&timeout=20")[1]["woke"], "cursor_old")
 
     def test_plan_start_stop_reach_the_walker(self):
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Menethil"})[0], 200)

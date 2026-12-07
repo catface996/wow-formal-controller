@@ -1,7 +1,13 @@
 """The long move's HTTP side, 127.0.0.1 only (port in longmove/config.json, default 8772):
 
   GET  /                        the page (page.html + page.js): destination, 规划 / 出发 / 停止, state, segments, events
-  GET  /api/longmove            the walker's state (phase idle / moving / arrived / stopped, wait, segment, events)
+  GET  /api/longmove            the walker's state (phase idle / moving / arrived / stopped, wait, segment, events);
+                                per segment eta_s, the current one's started_at / expected_done_at / left_s, the
+                                move's remaining_eta_s / expected_arrival_at (epoch s, like now) and next_check_in_s
+  GET  /api/longmove/wait       ?since=<seq>&timeout=<1-300 s>: answers when the move ends / stops / plans again, a
+                                segment is done or a fight / retreat pause begins (after event seq `since`), else
+                                at the timeout; the answer is the state plus woke and event (user 2026-12-07: fewer
+                                polls, fewer tokens)
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands)
@@ -24,14 +30,20 @@ and a stop only flags the walker (both answer while a tick waits for the game); 
 lock only to commit."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from longmove.engine import wakes
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
 MAX_TO = 200
 MAX_AVOID = 30
 MAX_SHORT_YD = 200
+MAX_WAIT_S = 300.0
+WAIT_POLL_S = 0.5
 
 
 def avoid_of(req, key="avoid"):
@@ -96,7 +108,40 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 return self._send(200, (HERE / name).read_bytes(), ctype)
             if path.rstrip("/") == "/api/longmove":
                 return self._send(200, {"ok": True, **walker.state(), "service": dict(info or {})})
-            self._send(404, {"ok": False, "error": "GET / or /api/longmove"})
+            if path.rstrip("/") == "/api/longmove/wait":
+                return self._wait()
+            self._send(404, {"ok": False, "error": "GET /, /api/longmove or /api/longmove/wait"})
+
+        def _wait(self):
+            """GET /api/longmove/wait?since=<seq>&timeout=<s>: block until the move is not moving, or an event after
+            `since` (default: now) ends a wait (engine.wakes), or the timeout (1-300 s, default 60). -> the state plus
+            woke (phase / event / cursor_old / timeout) and the waking event. Polls the walker every 0.5 s without
+            its lock (a tick waiting for the game never delays it)."""
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                timeout = min(MAX_WAIT_S, max(1.0, float((q.get("timeout") or ["60"])[0])))
+                since = int((q.get("since") or [getattr(walker, "seq", 0)])[0])
+            except ValueError:
+                return self._send(400, {"ok": False, "error": "timeout must be seconds 1-300, since an event seq"})
+            t_end = time.monotonic() + timeout
+            woke, event = "timeout", None
+            while True:
+                evs = list(getattr(walker, "events", []) or [])
+                if evs and since < (evs[0].get("seq") or 0) - 1:
+                    woke = "cursor_old"           # events after since have rolled off: look at the state
+                    break
+                hit = next((e for e in evs if (e.get("seq") or 0) > since and wakes(e)), None)
+                if hit:
+                    woke, event = "event", hit
+                    break
+                if walker.phase != "moving":
+                    woke = "phase"
+                    break
+                if time.monotonic() >= t_end:
+                    break
+                time.sleep(WAIT_POLL_S)
+            return self._send(200, {"ok": True, "woke": woke, "event": event, **walker.state(),
+                                    "service": dict(info or {})})
 
         def _post(self):
             path = self.path.split("?", 1)[0].rstrip("/")

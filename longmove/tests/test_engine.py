@@ -1228,6 +1228,53 @@ class KnownNodes(unittest.TestCase):
         self.assertEqual(w.nodes["undiscovered"]["Owenblade"], {4}, "learnt at the master")
 
 
+class Timing(unittest.TestCase):
+    """User 2026-12-07 (via the Supervisor): per-segment estimates, when to look again, so the executor polls less."""
+
+    def test_the_state_says_when_each_segment_and_the_move_should_be_done(self):
+        wd, w = started(LONG, 0)
+        st = w.state()
+        seg = st["segment"]
+        self.assertEqual(seg["eta_s"], st["eta_s"], "one segment: its estimate is the move's")
+        self.assertEqual([s["eta_s"] for s in st["segments"]], [st["eta_s"]])
+        self.assertEqual(seg["started_at"], 1000.0)
+        self.assertAlmostEqual(st["remaining_eta_s"], seg["left_s"])
+        self.assertAlmostEqual(st["expected_arrival_at"], st["now"] + st["remaining_eta_s"], delta=1)
+        self.assertTrue(10 <= st["next_check_in_s"] <= 120, st["next_check_in_s"])
+        wd.run(w, 20)
+        st2 = w.state()
+        self.assertLess(st2["remaining_eta_s"], st["remaining_eta_s"], "it counts down as the main walks")
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 2)
+        self.assertEqual(w.state()["next_check_in_s"], 15, "a fight: look again soon")
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived")
+        self.assertIsNone(w.state()["next_check_in_s"])
+
+    def test_segments_of_a_flight_trip_add_up_and_the_start_answer_says_how_to_wait(self):
+        wd = Flying().flight_world()
+        w = walker(wd)
+        r = w.start("0:5100,100,10")
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["segment_eta_s"]), 3)
+        self.assertEqual(r["segment_eta_s"][1], 90, "a flight: as planned")
+        self.assertAlmostEqual(sum(r["segment_eta_s"]), r["eta_s"], delta=2)
+        self.assertIn("/api/longmove/wait", r["wait"])
+        self.assertEqual(r["seq"], w.seq)
+        seqs = [e["seq"] for e in wd.events]
+        self.assertEqual(seqs, sorted(seqs))
+        self.assertEqual(len(set(seqs)), len(seqs))
+
+    def test_which_events_end_a_wait(self):
+        from longmove.engine import wakes
+        for e in ({"event": "segment_done"}, {"event": "end"}, {"event": "stop"}, {"event": "replan"},
+                  {"event": "pause", "key": "fight"}, {"event": "pause", "key": "retreat"}):
+            self.assertTrue(wakes(e), e)
+        for e in ({"event": "step"}, {"event": "path"}, {"event": "wait", "key": "group"}, {"event": "calm"}, None):
+            self.assertFalse(wakes(e), e)
+
+
 class Parsing(unittest.TestCase):
     def test_node_ids_from_a_flight_map_answer(self):
         self.assertEqual(node_ids({"current": "Menethil", "destinations": [{"node": 4, "name": "Ironforge"},

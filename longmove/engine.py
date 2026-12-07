@@ -76,6 +76,8 @@ ALIVE = "alive"
 GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
+WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
+WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 
 
@@ -166,6 +168,8 @@ class Walker:
         self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
         self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
+        self.seg_eta, self.seg_cost = [], []   # per segment: estimate (s); a walk's seconds a yard (timing)
+        self.seq = 0                 # every log event's number (GET /api/longmove/wait?since=)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
         self._reset_timers()
@@ -322,7 +326,8 @@ class Walker:
 
     # --- outside -------------------------------------------------------------------------------------------------
     def log(self, event, **kw):
-        e = {"event": event, "t": round(self.deps.clock(), 2), **kw}
+        self.seq += 1
+        e = {"event": event, "t": round(self.deps.clock(), 2), "seq": self.seq, **kw}
         self.events.append(e)
         del self.events[:-int(self.cfg["events_kept"])]
         try:
@@ -330,16 +335,60 @@ class Walker:
         except Exception:  # noqa: BLE001  a log line never changes a move
             pass
 
+    def timing(self, now=None):
+        """When the move should be where (user via the Supervisor 2026-12-07: "如果 longmove 可以计算出每一段跑动的时长，
+        就可以让 AI Agent 减少轮询次数，降低 token 的消耗"): the current segment's start / expected end / seconds left
+        (a walk from the yards still to go, the rest from its estimate), the whole move's remaining seconds and
+        expected arrival (epoch seconds), and next_check_in_s: when a caller polling the state should look again."""
+        now = self.deps.clock() if now is None else now
+        out = {"segment_started_at": None, "segment_expected_done_at": None, "segment_left_s": None,
+               "remaining_eta_s": None, "expected_arrival_at": None, "next_check_in_s": None}
+        if self.phase != "moving" or self.seg_i >= len(self.segments):
+            return out
+        i, seg, c = self.seg_i, self.segments[self.seg_i], self.cfg
+        eta_i = self.seg_eta[i] if i < len(self.seg_eta) else float(seg.get("seconds") or 0)
+        start = self.seg_t0 if self.seg_t0 is not None else now
+        left = max(0.0, start + eta_i - now)
+        w = self.w or {}
+        if seg.get("kind") == "walk" and self.last_mp is not None and w.get("target") is not None:
+            per_yd = self.seg_cost[i] if i < len(self.seg_cost) else c["walk_factor"] / RUN_YD_S
+            left = d3(self.last_mp, w["target"]) * WALK_LEFT_DETOUR * per_yd   # what is still to walk
+        elif left <= 0:
+            left = 5.0                                    # overdue: soon
+        rest = sum(self.seg_eta[i + 1:])
+        out.update(segment_started_at=round(start, 1), segment_expected_done_at=round(now + left, 1),
+                   segment_left_s=round(left), remaining_eta_s=round(left + rest),
+                   expected_arrival_at=round(now + left + rest, 1))
+        key = (self.wait or ("",))[0]
+        stage = (self.f or {}).get("stage") if seg.get("kind") == "fly" else (self.r or {}).get("stage")
+        if key in ("fight", "retreat", "transport"):
+            nxt = 15.0                                     # a fight: the guards fight; look again soon
+        elif key or (stage and stage not in ("air", "ride")):
+            nxt = 10.0                                     # waiting for something / gathering / boarding / leaving
+        else:
+            nxt = min(120.0, max(10.0, 0.7 * left))
+        out["next_check_in_s"] = round(nxt)
+        return out
+
     def state(self):
         """Read without the walker's lock (the page polls it while a tick waits for the game): a field changing
         under it gives at worst a mixed view for one poll."""
         try:
             segs, i, wait, f, w = list(self.segments), self.seg_i, self.wait, self.f or {}, self.w or {}
             seg = segs[i] if self.phase == "moving" and i < len(segs) else None
+            etas = list(self.seg_eta)
+            tm = self.timing()
+            cur = seg_brief(seg, i) if seg else None
+            if cur:
+                cur.update(eta_s=etas[i] if i < len(etas) else None, started_at=tm["segment_started_at"],
+                           expected_done_at=tm["segment_expected_done_at"], left_s=tm["segment_left_s"])
             return {"phase": self.phase, "why": self.why, "split": self.split, "wait": wait[1] if wait else None,
                     "wait_key": wait[0] if wait else None, "to": (self.req or {}).get("to"), "main": self.main,
-                    "segment": seg_brief(seg, i) if seg else None,
-                    "segments": [seg_brief(s, k) for k, s in enumerate(segs)],
+                    "segment": cur,
+                    "segments": [dict(seg_brief(s, k), eta_s=etas[k] if k < len(etas) else None)
+                                 for k, s in enumerate(segs)],
+                    "remaining_eta_s": tm["remaining_eta_s"], "expected_arrival_at": tm["expected_arrival_at"],
+                    "next_check_in_s": tm["next_check_in_s"], "now": round(self.deps.clock(), 1), "seq": self.seq,
                     "fly_stage": f.get("stage") if seg and seg.get("kind") == "fly" else None,
                     "ride_stage": (self.r or {}).get("stage") if seg and seg.get("kind") in ("boat", "link") else None,
                     "strikes": w.get("strikes"), "stopping": bool(self.stop_req), "since": self.t0,
@@ -526,7 +575,14 @@ class Walker:
                  fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"),
                  walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"))
         self._begin_segment()
-        return {"ok": True, "plan": plan}
+        return {"ok": True, "plan": plan, "eta_s": self.eta_s,
+                "segment_eta_s": list(self.seg_eta), **{k: v for k, v in self.timing().items()
+                                                        if k in ("remaining_eta_s", "expected_arrival_at",
+                                                                 "next_check_in_s")},
+                "seq": self.seq,
+                "wait": "GET /api/longmove/wait?since=<seq>&timeout=<1-300 s>: answers at once when the move ends, "
+                        "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
+                        "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
 
     def request_stop(self, why="停止（请求）"):
         """Thread-safe: the next tick stops the move (and the main)."""
@@ -784,18 +840,25 @@ class Walker:
         f = self.cfg["walk_factor"]
         walk = fight = other = 0.0
         rates = {}
+        self.seg_eta, self.seg_cost = [], []
         for x in self.segments:
             s = float(x.get("seconds") or 0)
             if x.get("kind") != "walk":
                 other += s
+                self.seg_eta.append(round(s))
+                self.seg_cost.append(None)
                 continue
             yd = float(x.get("yd") or 0)
-            walk += (yd / RUN_YD_S if yd else s) * f      # route's seconds carry the real-walk cost (walk_cost)
+            w_s = (yd / RUN_YD_S if yd else s) * f          # route's seconds carry the real-walk cost (walk_cost)
+            walk += w_s
             m = (x.get("to") or {}).get("map")
             m = self.start_map if m is None else m
             if m not in rates:
                 rates[m] = self._fight_rate(m)
-            fight += float(x.get("yd") or 0) * rates[m]["s_per_100yd"] / 100.0
+            f_s = yd * rates[m]["s_per_100yd"] / 100.0
+            fight += f_s
+            self.seg_eta.append(round(w_s + f_s))
+            self.seg_cost.append(f / RUN_YD_S + rates[m]["s_per_100yd"] / 100.0)
         self.walk_eta_s, self.fight_eta_s = round(walk), round(fight)
         self.fight_rate = list(rates.values()) or None
         self.eta_s = self.walk_eta_s + self.fight_eta_s + round(other)
@@ -1274,3 +1337,10 @@ def seg_brief(s, i):
             "from": (s.get("from") or {}).get("name"), "to": (s.get("to") or {}).get("name"),
             "to_pos": (s.get("to") or {}).get("pos"), "yd": s.get("yd"), "seconds": s.get("seconds"),
             "check": (s.get("check") or {}).get("state")}
+
+
+def wakes(e):
+    """Does this event end a GET /api/longmove/wait? The move ended / stopped / planned again, a segment is done,
+    or a fight / retreat pause began."""
+    ev = (e or {}).get("event")
+    return ev in WAIT_EVENTS or (ev == "pause" and (e or {}).get("key") in ("fight", "retreat", "transport"))
