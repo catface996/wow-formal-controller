@@ -595,8 +595,25 @@ def c4_heal(c):
 
 
 def r_heal(c):
-    """Retreating (common/retreat.py): the same instants as while travelling (a cast bar would stop the run)."""
-    return t_heal(c, "retreat")
+    """Retreating (common/retreat.py). User 2026-12-07: "撤退时，除非救急，否则不加血" — only someone in danger (C2's line:
+    below DANGER_HP now or in DANGER_AHEAD_S, the dangers() order main -> self -> others) gets a heal, and only an
+    instant (a cast bar would stop the run): himself Desperate Prayer -> Power Word: Shield -> Renew, the others the
+    shield -> Renew. Any other heal draws the chasers: 2026-12-06 20:54 and 2026-12-07 00:33 it renewed / shielded the
+    tank (85 %, 73 %) while running, the mobs turned on it and it died both times."""
+    pct, _cur = mana(c)
+    if pct is not None and pct < OOM:
+        return None
+    for p in dangers(c):
+        if p["dist"] > CAST_RANGE_YD or (p["role"] != "self" and los_fails(c, p["id"]) >= LOS_FAILS):
+            continue
+        dp = top(c, DP) if p["role"] == "self" else None
+        shield = top(c, PWS) if not weakened(c, p["id"]) else None
+        renew = top(c, RENEW) if not renewed(c, p["id"]) else None
+        spells = [s for s in (dp, shield, renew) if s]
+        if spells:
+            return cast(spells[0], target_of(c, p), spells[1:],
+                        why=f"retreat, danger {p['name']} {p['hp']}% (3 s: {p['ahead']:.0f}%)")
+    return None
 
 
 def t_heal(c, why=None):

@@ -101,19 +101,42 @@ class Walk(unittest.TestCase):
                                                                  "Owenfrost/R_retreat/frost_nova"))
         self.assertIn("frost_nova", [x["retreat"] for x in b.lines("Owenfrost")])
 
-    def test_the_healer_casts_instants_between_the_legs(self):
+    def test_the_healer_heals_nobody_in_a_retreat_unless_it_is_an_emergency(self):
+        """User 2026-12-07 "撤退时，除非救急，否则不加血": 2026-12-06 20:54 and 2026-12-07 00:33 it renewed / shielded
+        the tank (85 %, 73 %) while running, the chasers turned on it and it died both times."""
         b = Back()
         b.p.walkers = {n: 7.0 for n in IDS}
         b.place(Owentank={"hp": 60, "combat": True, "attackers": ["m0"]})
-        spells = []
         res = retreating(b)
         for _ in range(5):
+            res = b.round()
+            self.assertNotEqual(act(res["Owenheal"]).get("do"), "cast", ("no heal for 60 %", res["Owenheal"]))
+            self.assertTrue(by(res, "Owenheal").startswith("Owenheal/R_retreat"), res["Owenheal"]["by"])
+        b.place(Owentank={"hp": 15, "combat": True, "attackers": ["m0"]})
+        spells = []
+        for _ in range(4):
             res = b.round()
             a = act(res["Owenheal"])
             if a.get("do") == "cast":
                 self.assertEqual(by(res, "Owenheal"), "Owenheal/R_retreat/instant_heal")
+                self.assertEqual(a.get("target"), IDS["Owentank"])
                 spells.append(a["spell"])
-        self.assertTrue(spells, "a Shield / Renew while running")
+        self.assertTrue(spells, "the tank at 15 %: a Shield / Renew while running")
+        self.assertFalse(set(spells) & BARS, spells)
+
+    def test_the_healer_in_danger_itself_saves_itself_while_running(self):
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        retreating(b)
+        b.place(Owenheal={"hp": 14, "combat": True, "attackers": ["m0"]})
+        spells = []
+        for _ in range(4):
+            res = b.round()
+            a = act(res["Owenheal"])
+            if a.get("do") == "cast":
+                self.assertIsNone(a.get("target"), "on itself")
+                spells.append(a["spell"])
+        self.assertTrue(spells, "Desperate Prayer / Shield / Renew on itself")
         self.assertFalse(set(spells) & BARS, spells)
 
     def test_at_the_end_of_its_way_it_waits_and_says_so(self):
