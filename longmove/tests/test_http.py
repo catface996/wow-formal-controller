@@ -259,6 +259,20 @@ class Api(unittest.TestCase):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": bad})[0], 400, bad)
         self.assertEqual(len(self.w.calls), n, "nothing planned or started")
 
+    def test_a_notify_terminal_orca_does_not_know_is_refused_before_anything_moves(self):
+        """2026-12-07 07:26: a start named a mistyped handle; its end notice could not be delivered."""
+        seen = []
+        self.w.notify_target_ok = lambda h: seen.append(h) or (False if "b194" in h else None)
+        bad = {"to": "term_f7d20604-b194-4dff-bb20-484b84301f1b"}
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": bad})
+        self.assertEqual(code, 400)
+        self.assertIn("term_f7d20604-b194-4dff-bb20-484b84301f1b", b["error"])
+        self.assertFalse([c for c in self.w.calls if c[0] in ("plan", "start")], "nothing planned or started")
+        good = {"to": "term_f7d20604-b198-4dff-bb20-484b84301f1b", "cc": "term_other-0002"}
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": good})[0], 200,
+                         "None (could not tell) does not block a start")
+        self.assertEqual(seen[-2:], [good["to"], "term_other-0002"], "both handles checked")
+
     def test_loot_false_reaches_the_walker_and_bad_values_are_refused(self):
         """User 2026-12-07 "注意，打完怪，要loot": on by default (config loot 1), a start can turn it off."""
         self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "loot": False})[0], 200)
@@ -365,6 +379,31 @@ class Api(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
+    def test_a_terminal_handle_is_looked_up_without_sending_anything(self):
+        import subprocess
+        import sys
+        from longmove import config
+        from longmove.live import orca_terminal_ok
+        cfg = dict(config.DEFAULTS, orca_exe=sys.executable)
+        h = "term_f7d20604-b198-4dff-bb20-484b84301f1b"
+        seen = []
+
+        def answer(text, rc=0):
+            def run(args, body, limit):
+                seen.append(args)
+                return rc, text.encode("utf-8"), b""
+            return run
+        ok = '{"ok": true, "result": {"terminal": {"handle": "%s"}}}' % h
+        self.assertIs(orca_terminal_ok(cfg, h, run=answer(ok)), True)
+        self.assertEqual(seen[-1], [sys.executable, "terminal", "show", "--terminal", h, "--json"])
+        stale = '{"ok": false, "error": {"code": "terminal_handle_stale"}}'
+        self.assertIs(orca_terminal_ok(cfg, h, run=answer(stale, 1)), False)
+        self.assertIsNone(orca_terminal_ok(cfg, h, run=answer('{"ok": false, "error": {"code": "runtime_down"}}', 1)))
+        self.assertIsNone(orca_terminal_ok(cfg, h, run=answer("not json")))
+
+        def slow(a, b, t):
+            raise subprocess.TimeoutExpired(a, t)
+        self.assertIsNone(orca_terminal_ok(cfg, h, run=slow))
     def test_the_outbox_file_round_trips_and_a_missing_or_bad_one_is_empty(self):
         import tempfile
         from pathlib import Path

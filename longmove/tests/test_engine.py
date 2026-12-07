@@ -1969,6 +1969,29 @@ class Outbox(unittest.TestCase):
         from longmove import __main__ as svc
         self.assertIn("stop_or_abort(walker", inspect.getsource(svc.main))
 
+    def test_a_target_that_does_not_exist_is_forwarded_to_the_coordinator_once(self):
+        """2026-12-07 07:34: a start named term_f7d20604-b194-... (for -b198-); the end notice failed
+        terminal_not_found and nobody was woken. Now the coordinator (orca_cc) gets it, with a note, and once."""
+        gone = {"ok": False, "error": "orca exit 1: error: terminal_not_found: Terminal term_exec-0001 has no live pane"}
+        sup = "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
+        wd = self.world([gone, {"ok": True, "message_id": "msg_fw01"}])
+        w = walker(wd, orca_cc=sup)
+        w.start("0:400,0,0", notify={"to": self.TO, "cc": True})
+        wd.run(w, 200)
+        self.join(w)
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO, sup], "no second copy to the same coordinator")
+        self.assertTrue(wd.sent_msgs[1][1].startswith(f"[转发：{self.TO} 不存在] longmove arrived"))
+        self.assertIn("不存在", wd.sent_msgs[1][2])
+        self.assertEqual(wd.outbox_saved, [])
+        self.assertEqual([(x["event"], x["how"]) for x in wd.events if x["event"] in ("notify", "notify_failed")],
+                         [("notify_failed", "handoff"), ("notify", "forward")])
+        wd = self.world([{"ok": False, "error": "orca did not answer in 10 s"}])
+        w = walker(wd, orca_cc=sup)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        self.join(w)
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO], "a timeout is retried later, not forwarded")
+
     def test_a_tick_that_hangs_gets_one_stall_notice(self):
         wd = self.world()
         w = walker(wd)

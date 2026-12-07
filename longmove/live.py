@@ -100,6 +100,28 @@ def bounded_run(args, body, limit):
             pass
 
 
+def orca_terminal_ok(cfg, handle, run=bounded_run):
+    """Does this Orca terminal handle exist? (orca terminal show --terminal <h> --json; checked when a start asks for
+    notify, so a mistyped handle is refused while the executor is awake: 2026-12-07 07:26 a start named
+    term_f7d20604-b194-... for -b198-..., and its end notice failed terminal_not_found.) -> True / False (Orca said it
+    is stale or unknown) / None (could not tell: no CLI, a timeout, an answer it could not read)."""
+    exe = orca_exe(cfg)
+    if not exe:
+        return None
+    try:
+        rc, out, _err = run([exe, "terminal", "show", "--terminal", handle, "--json"], "",
+                            float(cfg.get("notify_timeout_s") or 10.0))
+        d = json.loads((out or b"").decode("utf-8", "replace") or "{}")
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    if d.get("ok") is True and ((d.get("result") or {}).get("terminal") or {}).get("handle") == handle:
+        return True
+    code = str((d.get("error") or {}).get("code") or "") if isinstance(d.get("error"), dict) else ""
+    return False if d.get("ok") is False and ("stale" in code or "not_found" in code or "unknown" in code) else None
+
+
 def orca_notify(cfg, to, subject, body, reply_to=None, run=bounded_run):
     """One Orca message from orca_from (user 2026-12-07 via the Supervisor: "实现一个支持 orca cli 发消息的能力"):
     reply_to: orchestration reply --id <reply_to> (it wakes that message's sender), else orchestration send --to <to>
@@ -404,6 +426,10 @@ class Live:
     def notify(self, to, subject, body, reply_to=None):
         """One Orca message (orca_notify)."""
         return orca_notify(self.cfg, to, subject, body, reply_to=reply_to)
+
+    def check_terminal(self, handle):
+        """True / False / None: orca_terminal_ok."""
+        return orca_terminal_ok(self.cfg, handle)
 
     def close(self):
         for c in list(self.clients.values()):

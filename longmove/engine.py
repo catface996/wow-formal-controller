@@ -125,6 +125,12 @@ def r1(p):
     return [round(v, 1) for v in p] if p else None
 
 
+def gone_target(err):
+    """An orca error that says the target terminal does not exist (closed, or a mistyped handle): no retry helps."""
+    e = str(err or "")
+    return any(k in e for k in ("terminal_not_found", "terminal_handle_stale", "has no live pane"))
+
+
 def utc_text(ts):
     """Epoch seconds -> 'YYYY-MM-DDTHH:MM:SSZ' ('?' when there are none)."""
     try:
@@ -1102,8 +1108,12 @@ class Walker:
         e["sending"] = True
 
         def send(how, target, **kw):
+            s, b = subject, body
+            if how == "forward":
+                s = f"[转发：{n['to']} 不存在] {subject}"
+                b = f"通知对象 {n['to']} 在 Orca 里不存在（已关闭或 handle 写错），这条长途移动的结束通知转给你：\n{body}"
             try:
-                return dict(self.deps.notify(target if how != "reply" else n["to"], subject, body, **kw) or {},
+                return dict(self.deps.notify(target if how != "reply" else n["to"], s, b, **kw) or {},
                             how=how, to=target)
             except Exception as x:  # noqa: BLE001  a failed send never touches the move; the next step still runs
                 return {"ok": False, "how": how, "to": target, "error": f"{type(x).__name__}: {str(x)[:160]}"}
@@ -1115,10 +1125,20 @@ class Walker:
                     out.append(send("reply", n["reply_to"], reply_to=n["reply_to"]))
                 if not out or not out[-1].get("ok"):
                     out.append(send("handoff", n["to"]))
-            if cc and not done.get("cc"):
+                fwd = self.cfg.get("orca_cc")
+                if not any(r.get("ok") for r in out) and fwd and fwd != n["to"] and \
+                        all(gone_target(r.get("error")) for r in out if r.get("how") == "handoff"):
+                    # the target terminal does not exist (closed, or a mistyped handle): nobody would ever get it,
+                    # so the coordinator (orca_cc) gets it instead, once (2026-12-07 07:34: -b194- for -b198-)
+                    r = send("forward", fwd)
+                    if r.get("ok"):
+                        done["forwarded"] = True
+                    out.append(r)
+            if cc and not done.get("cc") and not (done.get("forwarded") and cc == self.cfg.get("orca_cc")):
                 out.append(send("cc", cc))
             main_ok = bool(done.get("main")) or any(r.get("ok") for r in out if r.get("how") != "cc")
-            cc_ok = not cc or bool(done.get("cc")) or any(r.get("ok") for r in out if r.get("how") == "cc")
+            cc_ok = not cc or bool(done.get("cc")) or bool(done.get("forwarded") and cc == self.cfg.get("orca_cc")) \
+                or any(r.get("ok") for r in out if r.get("how") == "cc")
             now = self.deps.clock()
             with self.outbox_lock:
                 e["sent"] = {"main": main_ok, "cc": cc_ok}
@@ -1249,6 +1269,14 @@ class Walker:
         except Exception:  # noqa: BLE001
             pass
         self._notify("stopped")
+
+    def notify_target_ok(self, handle):
+        """Before a start with notify (the HTTP side): True / False (Orca says the terminal does not exist) / None
+        (could not tell, or no check: the start goes on)."""
+        try:
+            return self.deps.check_terminal(handle) if hasattr(self.deps, "check_terminal") else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def check_stall(self, now):
         """The service's watchdog (another thread, no lock): a move whose tick has not finished for tick_stall_s

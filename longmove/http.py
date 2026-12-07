@@ -281,6 +281,11 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)
+            if notify:   # a terminal Orca does not know (closed, mistyped) is refused while the caller is awake
+                for h in [notify["to"]] + ([notify["cc"]] if isinstance(notify.get("cc"), str) else []):
+                    if getattr(walker, "notify_target_ok", lambda _h: None)(h) is False:
+                        return self._send(400, {"ok": False, "error": f"notify: Orca 里没有终端 {h}（已关闭或 handle "
+                                                                      f"写错），没有出发；请检查 handle"})
             plan = walker.make_plan(to.strip(), avoid=avoid, **wo)   # seconds (path_plan checks): outside the lock
             if not plan.get("ok"):
                 return self._send(200, plan)

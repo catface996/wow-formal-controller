@@ -43,6 +43,7 @@
   - 长途移动进程崩溃、被强制结束、电脑重启：控制台 5–30 秒内会把它重新拉起，新进程一启动就把上次留下的 armed 记录发成一条 `longmove stopped: <to>` 通知，正文写明“长途移动进程异常结束，这一趟中断了”、最后一次心跳的时间和最后状态；没发出去的 pending 消息加“（补发）”再发一次。超过 `notify_outbox_max_s`（2 小时）的记录不再发，记 `notify_dropped`。
   - 控制台退出：控制台结束长途移动以后，outbox 里还有消息就另起一个独立进程 `python -m longmove outbox` 把它们发出去（控制台退出后它还在）；服务在运行时这个命令什么都不做。
   - 发送失败（Orca 没开、超时）：记 `notify_failed`，过 `notify_retry_s`（60）秒再发，之后 120、240 秒……（最多 15 分钟），一共 `notify_tries`（6）次，还不行就记 `notify_gave_up`（下次服务启动时再补发一次）。已经发出去的部分（比如 cc）不会重发。
+  - 通知对象不存在：出发时先用 `orca terminal show --terminal <handle> --json` 查一次 `notify.to`（和写成 handle 的 `cc`），Orca 说没有这个终端（已关闭或写错）就拒绝出发（400），什么都不动；查不了（Orca 没开、超时）就照常出发。2026-12-07 07:26 一趟写成了 `term_f7d20604-b194-…`（应为 `-b198-`），07:34 的结束通知 `terminal_not_found`，没人被叫醒。行程结束时如果对象已经不存在（`terminal_not_found` / `terminal_handle_stale`），这条通知转给 `orca_cc`（Supervisor），标题前加“[转发：<to> 不存在]”，只转一次；超时这类临时失败照常重试。
   - 一轮卡住：长途移动有一个看门线程，移动中超过 `tick_stall_s`（120）秒没有完成一轮（卡在一次调用里）就发一条 `longmove stalled: <to>`，每趟最多一条；这一趟本身不受影响。
   - 一轮出错：这一趟照常停下并通知；停下本身也出错时直接结束这一趟（abort），通知照发。
 - 执行者的兜底：start 带 `notify` 以后，执行者可以结束这一轮、等通知叫醒；同时留一个兜底，任选其一：在后台留一次 `wait?until=end`，或者到 `expected_arrival_at` + 60 秒还没收到通知时自己 `GET /api/longmove?brief=1` 看一次（通知可能发不出去：Orca 没开、handle 变了、控制台退出时被强制结束）。
