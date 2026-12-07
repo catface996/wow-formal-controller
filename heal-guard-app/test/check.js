@@ -202,6 +202,16 @@ f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', nu
 check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
 f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);
 check('death', f.key === 'death' && f.who === 'Owenheal', f);
+f = g({ member: 'Owentank', bags: 'low', free: 3, total: 64, low_free: 4 }, 'collector', null);
+check('bags low', f.key === 'bags' && f.who === 'Owentank' && f.type === 'event' && f.text.includes('3/64') && f.text.includes('4 格'), f);
+f = g({ member: 'Owentank', bags: 'ok', free: 20, total: 64, low_free: 4 }, 'collector', null);
+check('bags ok', f.key === 'bags' && f.text.includes('20/64') && !f.text.includes('快满'), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, bags: 1, round_ms_avg: 150, round_ms_max: 170 } }, 'collector', null);
+check('collector summary counts the bag reads', f.text.includes('包裹 1'), f);
+f = g({ started: true, poll_s: 1, status_s: 1, range_yd: 100, bags_s: 300, bags_low_free: 4, members: ['a'], status_fields: ['life'], parent_pid: 1 }, 'collector', null);
+check('collector start says how often the bags are read', f.text.includes('包裹每人每 300 秒') && f.text.includes('≤ 4 格'), f);
+f = g({ config: { poll_s: 1, status_s: 1, range_yd: 100, bags_s: 600, bags_low_free: 6 }, was: { poll_s: 1, status_s: 1, range_yd: 100, bags_s: 300, bags_low_free: 4 } }, 'collector', null);
+check('collector config change shows the bag settings', f.text.includes('包裹每 600 秒、≤ 6 格提醒（原来 300 秒、4 格）'), f);
 f = g({ exit: 'parent_gone', parent_pid: 4242 }, 'common', null);
 check('parent gone', f.key === 'error' && f.type === 'fail' && f.text.includes('4242'), f);
 f = g({ observe: 'dead' });

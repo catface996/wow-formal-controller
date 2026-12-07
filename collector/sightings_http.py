@@ -13,6 +13,7 @@
   GET /api/names                ?category=   the names seen, with counts (the name drop-down)
   GET /api/categories           the categories with counts (the category drop-down)
   GET /api/health               entries, rounds, the last round's time, keep_s (and the atlas's state)
+  GET /api/bags                 each member's last bag read {free, total, level ok / low, age_s} (collector/runner.py)
 Agents can use the same API, e.g. curl "http://127.0.0.1:8771/api/sightings?name=briar&summary=1&near=Owenheal".
 A bad parameter answers 400 with {"error"}. The server runs in daemon threads; a failing request never touches the
 collector's round."""
@@ -126,6 +127,9 @@ class _Handler(BaseHTTPRequestHandler):
                 # 2026-12-06 (add-only): module 2's travel hold and retreat, for the agents: while retreat.on the
                 # guards walk the five back, an agent's move_to would pull them into the mobs again
                 return self._json(self.server.party())
+            if u.path == "/api/bags":
+                # 2026-12-07 (user: "只检查包裹是不是快满了"): bag space only, read every bags_s per member
+                return self._json(self.server.bags())
             return self._json({"error": f"no such path: {u.path}"}, 404)
         except ValueError as e:  # a bad parameter
             try:
@@ -142,10 +146,10 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, sightings, where, map_of, zone_of, party):
+    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags):
         super().__init__(addr, _Handler)
         self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
-        self.party = party
+        self.party, self.bags = party, bags
 
     def page(self):
         try:
@@ -155,11 +159,12 @@ class _Server(ThreadingHTTPServer):
 
 
 def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
-          zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"}):
+          zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"},
+          bags=lambda: {"ok": False, "error": "no bag reads here"}):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
     zone_of(member) -> its status zone now, or None (for /api/mappct?near=); party() -> the dict /api/party
-    answers (module 2's travel hold and retreat)."""
-    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party)
+    answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers."""
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

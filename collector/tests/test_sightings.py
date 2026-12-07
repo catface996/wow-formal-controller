@@ -390,6 +390,17 @@ class Http(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_bag_space_for_the_agents(self):
+        """2026-12-07 (user: "只检查包裹是不是快满了"): /api/bags answers each member's last bag read."""
+        srv = sightings_http.start(Sightings(), 0, bags=lambda: {"ok": True, "low_free": 4, "members": {
+            "Owentank": {"free": 3, "total": 80, "level": "low", "age_s": 12.0}}})
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/bags", timeout=5) as r:
+                self.assertEqual(json.loads(r.read().decode("utf-8"))["members"]["Owentank"]["level"], "low")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_mappct_near_a_member_takes_its_status_zone(self):
         """2026-12-06: where rectangles overlap, ?near= answers in the member's own status zone (zone_by says which);
         ?zone= names one for a bare map / x / y."""

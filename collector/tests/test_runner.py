@@ -26,7 +26,7 @@ class FakeClient:
         fail = self.world["fail"].get((self.server, tool))
         if fail:
             raise fail
-        return self.world[tool].get(self.server, a_look() if tool == "look" else {"life": {"state": "alive"}})
+        return self.world.get(tool, {}).get(self.server, a_look() if tool == "look" else {"life": {"state": "alive"}})
 
 
 class Clock:
@@ -60,6 +60,7 @@ class Base(unittest.TestCase):
 
     def write_cfg(self, **tun):
         tun.setdefault("sightings_port", 0)   # no wide looks / page unless a test turns them on (test_sightings.py)
+        tun.setdefault("bags_s", 0)           # no bag reads unless a test turns them on (Bags below)
         self.cfg.write_text(json.dumps({**tun, "members": MEMBERS}), encoding="utf-8")
 
     def calls(self, tool):
@@ -153,17 +154,19 @@ class Config(Base):
     def test_reload_and_clamp(self):
         self.write_cfg(poll_s=5, status_s=0, range_yd=80)
         self.c.reload_config()
-        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 1, "range_yd": 80})
+        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 1, "range_yd": 80, "bags_s": 0, "bags_low_free": 4})
         self.write_cfg(poll_s="fast", status_s=4, range_yd=80)
         self.c.reload_config()
-        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 4, "range_yd": 80})  # a bad value keeps the old one
+        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 4, "range_yd": 80, "bags_s": 0, "bags_low_free": 4},
+                         "a bad value keeps the old one")
         self.cfg.write_text("{not json", encoding="utf-8")
         self.c.reload_config()
         self.assertEqual(self.c.tun["poll_s"], 5)
 
     def test_defaults(self):
         self.cfg.write_text(json.dumps({"members": MEMBERS}), encoding="utf-8")
-        self.assertEqual(config.tunables(json.loads(self.cfg.read_text())), {"poll_s": 1, "status_s": 2, "range_yd": 100})
+        self.assertEqual(config.tunables(json.loads(self.cfg.read_text())),
+                         {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 300, "bags_low_free": 4})
 
     def test_bad_members_refused(self):
         for bad in ({}, {"members": {}}, {"members": {"A": {"server": "s"}}},
@@ -252,6 +255,78 @@ class Parent(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-c", "pass"])
         p.wait()
         self.assertTrue(runner.ParentWatch(p.pid).check())
+
+
+class Bags(Base):
+    """User 2026-12-07: "只检查包裹是不是快满了", "剩4格子": the bag space of each member every bags_s, read only."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_cfg(poll_s=2, status_s=2, bags_s=60)
+        self.world["inventory"] = {"wow_owenzb": {"slots_free": 12, "slots_total": 80, "items": [{"id": 1}]},
+                                   "wow_owenzc": {"slots_free": 4, "slots_total": 64, "items": []}}
+
+    def lines(self):
+        p = self.tmp / "logs" / "collector.jsonl"
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+    def test_one_member_a_round_in_turn_then_every_bags_s(self):
+        got = []
+        for _ in range(4):
+            self.c.round()
+            got.append(self.calls("inventory"))
+            self.clock.t += 2
+        self.assertEqual(got, [["wow_owenzb"], ["wow_owenzc"], [], []], "one a round, then not before bags_s")
+        self.clock.t = 1000.0 + 60
+        self.c.round()
+        self.assertEqual(self.calls("inventory"), ["wow_owenzb"])
+
+    def test_the_record_and_the_api_carry_only_the_counts(self):
+        self.c.round()
+        self.clock.t += 2
+        rec = self.c.round()
+        self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 2.0})
+        self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 0.0},
+                         "4 free slots or fewer: low (bags_low_free 4)")
+        api = self.c.bags_state()
+        self.assertEqual((api["every_s"], api["low_free"], api["members"]["Owenheal"]["level"]), (60, 4, "low"))
+        self.assertNotIn("items", json.dumps(rec), "no item list kept")
+
+    def test_a_level_change_is_logged_once(self):
+        for _ in range(2):
+            self.c.round()
+            self.clock.t += 2
+        low = [x for x in self.lines() if x.get("bags")]
+        self.assertEqual(low, [dict(low[0], member="Owenheal", bags="low", free=4, total=64, low_free=4)],
+                         "a first ok reading is not logged, a first low one is")
+        self.world["inventory"]["wow_owenzc"] = {"slots_free": 9, "slots_total": 64}
+        self.clock.t = 1000.0 + 62
+        for _ in range(2):
+            self.c.round()
+            self.clock.t += 2
+        self.assertEqual([(x["member"], x["bags"], x["free"]) for x in self.lines() if x.get("bags")],
+                         [("Owenheal", "low", 4), ("Owenheal", "ok", 9)])
+
+    def test_nobody_fighting_is_read_and_a_failed_read_keeps_the_last_one(self):
+        self.world["look"]["wow_owenzb"] = dict(a_look(), self=dict(a_look()["self"], combat=True))
+        self.c.round()                                                  # learns Owentank fights
+        self.calls("inventory")
+        self.clock.t += 2
+        self.c.round()
+        self.assertNotIn("wow_owenzb", self.calls("inventory"), "in combat: its bags wait")
+        self.world["fail"][("wow_owenzc", "inventory")] = runner.mcp.ToolError("inventory: not in world")
+        self.clock.t = 1000.0 + 70
+        rec = self.c.round()
+        self.assertEqual(rec["members"]["Owenheal"]["bags"]["free"], 4, "the last reading stays")
+        self.assertEqual(rec["members"]["Owenheal"]["ok"], True, "a failed bag read is no failed member")
+
+    def test_bags_s_0_reads_nothing(self):
+        self.write_cfg(poll_s=2, status_s=2, bags_s=0)
+        for _ in range(3):
+            self.c.round()
+            self.clock.t += 2
+        self.assertEqual(self.calls("inventory"), [])
+        self.assertIsNone(self.c.round()["members"]["Owentank"]["bags"])
 
 
 if __name__ == "__main__":

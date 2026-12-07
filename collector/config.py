@@ -12,6 +12,10 @@ TUNABLES = {  # name: (default, lowest, highest), whole numbers
     "poll_s": (1, 1, 60),        # seconds between two rounds
     "status_s": (2, 1, 600),     # seconds between two status reads of one member (<= poll_s: every round)
     "range_yd": (100, 1, 500),   # mobs farther than this from every member are left out
+    # bag space (user 2026-12-07: "只检查包裹是不是快满了", "剩4格子"): each member's inventory every bags_s
+    # seconds (0 = never), one member a round, not while it fights; bags_low_free free slots or fewer = low
+    "bags_s": (300, 0, 3600),
+    "bags_low_free": (4, 0, 100),
 }
 
 

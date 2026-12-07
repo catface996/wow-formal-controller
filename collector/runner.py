@@ -16,8 +16,14 @@ and the record's ts is the moment the round started (every read was sent at or a
 of the age of every member's data, whatever a slow member did. Each member also carries read_ts, when its own look
 reply arrived.
 
-Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, a
-summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
+Bag space (user 2026-12-07: "只检查包裹是不是快满了", "剩4格子"): every bags_s seconds (config, 0 = never) one
+member a round, in turn, also reads its inventory, last after its look (never while it fights: in combat or attacked
+in the last record). Only slots_free / slots_total are kept: each member's "bags" in the record {free, total, age_s,
+level} (level "low" at bags_low_free free slots or fewer, else "ok"), GET /api/bags on the sightings port, and a log
+line when a member's level changes. Nothing in the bags is touched.
+
+Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
+level changing, a summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
 import json
 import os
 import time
@@ -93,6 +99,10 @@ class Collector:
         self.atlas = atlas_mod.Atlas(self.snapshot_path.with_name("atlas.json")) if self.sightings_port else None
         self.sightings = sightings_mod.Sightings(atlas=self.atlas)
         self.wide_turn = 0        # whose turn the wide look is (round robin over the members)
+        self.bags = {}            # member -> {"free", "total", "t", "level"}: its last bag read (inventory)
+        self.bags_tried = {n: None for n in self.members}   # member -> when its bags were last asked for
+        self.bags_turn = 0        # whose turn the bag read is when several are due
+        self.fighting = set()     # members in combat or attacked in the last record: no bag read for them
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
@@ -116,6 +126,10 @@ class Collector:
     @property
     def range_yd(self):
         return self.tun["range_yd"]
+
+    @property
+    def bags_s(self):
+        return self.tun["bags_s"]
 
     # ---- config, log ------------------------------------------------------------------------------------------
     def _file_key(self):
@@ -152,8 +166,8 @@ class Collector:
 
     @staticmethod
     def _new_stats():
-        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "look_failed": {}, "status_failed": 0,
-                "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
+        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "look_failed": {},
+                "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
 
     # ---- one round ----------------------------------------------------------------------------------------------
     def status_due(self, now):
@@ -164,11 +178,52 @@ class Collector:
                 due.append(n)
         return due
 
-    def read_one(self, name, with_status, with_wide=False):
-        """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "read_ts": when the look
-        reply arrived}); a failed call gives {"_error": text}. Runs in a pool thread; a dropped session is ended in the
-        background (discard)."""
-        out = {"look": None, "status": None, "wide": None, "read_ts": None}
+    def bags_due(self, now, busy=()):
+        """The member whose bags this round reads, or None: bags_s since its last try (or never tried), not
+        fighting, not busy with a read still running; several due: in turn."""
+        if not self.bags_s:
+            return None
+        names = list(self.members)
+        for k in range(len(names)):
+            n = names[(self.bags_turn + k) % len(names)]
+            t = self.bags_tried.get(n)
+            if n in self.fighting or n in busy or (t is not None and now - t < self.bags_s - self.poll_s / 2):
+                continue
+            self.bags_turn = (self.bags_turn + k + 1) % len(names)
+            return n
+        return None
+
+    def learn_bags(self, name, reply, t0):
+        """An inventory reply -> self.bags[name]; a level change is logged. A reply without slot counts (an error,
+        not in the world) keeps the last reading."""
+        if not isinstance(reply, dict) or "_error" in reply:
+            return
+        free, total = reply.get("slots_free"), reply.get("slots_total")
+        if not all(isinstance(v, int) and not isinstance(v, bool) for v in (free, total)):
+            return
+        level = "low" if free <= self.tun["bags_low_free"] else "ok"
+        was = (self.bags.get(name) or {}).get("level")
+        self.bags[name] = {"free": free, "total": total, "t": t0, "level": level}
+        if level != was and (was is not None or level == "low"):
+            self.log({"member": name, "bags": level, "free": free, "total": total,
+                      "low_free": self.tun["bags_low_free"]})
+
+    def bags_view(self, name, now):
+        b = self.bags.get(name)
+        return None if b is None else {"free": b["free"], "total": b["total"], "level": b["level"],
+                                       "age_s": round(now - b["t"], 1)}
+
+    def bags_state(self):
+        """GET /api/bags: every member's last bag read."""
+        now = self.clock()
+        return {"ok": True, "every_s": self.bags_s, "low_free": self.tun["bags_low_free"],
+                "members": {n: self.bags_view(n, now) for n in self.members}}
+
+    def read_one(self, name, with_status, with_wide=False, with_bags=False):
+        """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "bags": the inventory or
+        None, "read_ts": when the look reply arrived}); a failed call gives {"_error": text}. Runs in a pool thread; a
+        dropped session is ended in the background (discard)."""
+        out = {"look": None, "status": None, "wide": None, "bags": None, "read_ts": None}
         client = self.clients.get(name)
         if client is None:
             try:
@@ -177,7 +232,8 @@ class Collector:
                 err = {"_error": f"connect: {type(e).__name__}: {str(e)[:160]}"}
                 return name, {"look": err, "status": err if with_status else None, "wide": None, "read_ts": None}
         calls = ([("look", "look", LOOK_ARGS)] + ([("status", "status", {"fields": STATUS_FIELDS})] if with_status else [])
-                 + ([("wide", "look", WIDE_LOOK_ARGS)] if with_wide else []))
+                 + ([("wide", "look", WIDE_LOOK_ARGS)] if with_wide else [])
+                 + ([("bags", "inventory", {})] if with_bags else []))
         for key, tool, args in calls:
             try:
                 out[key] = client.call(tool, **args)
@@ -208,6 +264,8 @@ class Collector:
         names = list(self.members)
         wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         self.wide_turn += 1
+        running = {n for n, b in self.inflight.items() if not b[0].done()}
+        bag = self.bags_due(t0, running)
         res, futs, waiting = {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
@@ -215,7 +273,10 @@ class Collector:
                 waiting[n] = busy[1]        # its last read is still running: no second call to that server
                 continue
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
-            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide)
+            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag)
+        if bag in futs:
+            self.bags_tried[bag] = t0
+            self.stats["bags"] += 1
         wait(list(futs.values()), timeout=deadline)
         for n, f in futs.items():
             if f.done():
@@ -223,12 +284,14 @@ class Collector:
                     res[n] = f.result()[1]
                 except Exception as e:  # noqa: BLE001  read_one catches its calls; this is a bug, not the game
                     err = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
-                    res[n] = {"look": err, "status": err, "wide": None, "read_ts": None}
+                    res[n] = {"look": err, "status": err, "wide": None, "bags": None, "read_ts": None}
             else:
                 self.inflight[n] = (f, t0)
                 waiting[n] = t0
         for n in waiting:
-            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "read_ts": None}
+            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "bags": None, "read_ts": None}
+        if bag in res:
+            self.learn_bags(bag, res[bag].get("bags"), t0)
         now = self.clock()
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
@@ -253,6 +316,9 @@ class Collector:
                 self.log({"member": n, "life": "revived" if m["alive"] else "died"})
             self.alive[n] = m["alive"]
         self.hidden = {n for n, m in body["members"].items() if any(not a["seen"] for a in m["attackers"])}
+        self.fighting = {n for n, m in body["members"].items() if m.get("combat") or m.get("attacked")}
+        for n, m in body["members"].items():
+            m["bags"] = self.bags_view(n, t0)
         self.seq += 1
         rec = {"schema": record.SCHEMA, "seq": self.seq, "time": utc(t0), "ts": round(t0, 3), "pid": os.getpid(),
                "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": self.status_s, "range_yd": self.range_yd,
@@ -311,7 +377,7 @@ class Collector:
             self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
                                              zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
-                                             party=self.party_state)
+                                             party=self.party_state, bags=self.bags_state)
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
@@ -343,7 +409,7 @@ class Collector:
         ms = st["ms"] or [0]
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
                               "calls_per_s": round((st["look"] + st["status"] + st["wide"]) / max(secs, 1), 2),
-                              "look": st["look"], "status": st["status"], "wide_look": st["wide"],
+                              "look": st["look"], "status": st["status"], "wide_look": st["wide"], "bags": st["bags"],
                               "sightings": len(self.sightings.items), "look_failed": st["look_failed"],
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],

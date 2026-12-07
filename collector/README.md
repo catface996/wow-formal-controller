@@ -22,11 +22,13 @@
 | `poll_s` | 1 | 1–60 整秒 | 两轮之间的间隔 |
 | `status_s` | 2 | 1–600 整秒 | 同一个角色两次 `status` 之间的间隔；不大于 `poll_s` 时每轮都读 |
 | `range_yd` | 100 | 1–500 码 | 离五个人都超过这个距离的怪不记录 |
+| `bags_s` | 300 | 0–3600 整秒 | 同一个角色两次看包裹（`inventory`）之间的间隔；0 = 不看（见下面"包裹空位"） |
+| `bags_low_free` | 4 | 0–100 格 | 空位不多于这么多格就算"快满了"（用户 2026-12-07："剩4格子"） |
 | `members` | 五个角色 | | 角色名 → `{server: MCP 服务名, id: 角色 id}` |
 | `mcp_config` | `~/.kiro/settings/mcp.json` | | 从这里读 MCP 服务的地址和请求头（凭据不会写进日志） |
 | `exclusive_with` | 旧 teamfight 的 pid 文件和团队锁 | | `teamfight\logs\` 下的 party_poller / heal_guard / tank_guard / paladin_guard / frost_guard / rogue_guard `.pid`，以及 `teamfight\.lock`。这些文件里记的进程在跑时，采集和守护都拒绝启动；守护运行中发现时暂停（见 decide/README.md）。守护也从这里读这份清单，不另存一份 |
 
-`poll_s`、`status_s`、`range_yd` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
+`poll_s`、`status_s`、`range_yd`、`bags_s`、`bags_low_free` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
 
 ## 截止时间和数据年龄
 
@@ -41,6 +43,7 @@
 - `look`：每个角色每轮一次，取活着的怪和玩家（敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`（友好的不要）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
 - `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。
 - 宽视野 `look`（物件、NPC、尸体）：每轮轮到一个人，只给视野缓存用（见下面"视野缓存"）。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
+- `inventory`（包裹）：每人每 `bags_s` 秒一次，一轮最多一个人，排在他的 `look` 后面（见下面"包裹空位"）。
 - 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
 
 ## 记录格式 `data/snapshot.json`
@@ -96,7 +99,21 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 - `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
+- 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
+
+## 包裹空位（2026-12-07）
+
+用户 2026-12-07："不是删除，是只检查包裹是不是快满了"、"剩4格子"。方案见 `reviews/design-bag-check-20261207.md`。
+
+- **只读**：只调 `inventory`，只留 `slots_free` / `slots_total` 两个数。不卖、不扔、不挪任何东西，也不给谁发消息。
+- 多久看一次：每个角色每 `bags_s` 秒（默认 300 秒）一次。一轮最多看一个人，几个人同时到期时轮流来；`inventory` 排在这个人的 `look` 之后。正在战斗或正被打（上一份记录的 `combat` / `attacked`）的人这轮跳过，打完再看。没读到（出错、超时、不在世界里）就沿用上次的结果，`bags_s` 秒后再试。
+- 快满了：空位 ≤ `bags_low_free`（默认 4 格）就是 `low`，否则 `ok`。
+- 哪里能看到：
+  - 记录里每个队员的 `bags`（见上面"记录格式"）；
+  - `GET http://127.0.0.1:8771/api/bags`：`{ok, every_s, low_free, members: {角色: {free, total, level, age_s} 或 null}}`；
+  - `logs/collector.jsonl`：一个人的 `level` 变了才记一行 `{"member", "bags": "low" / "ok", "free", "total", "low_free"}`；第一次读到就是 `ok` 不记。控制台事件栏显示"包裹快满了：只剩 3/50 格"或"包裹又有空位了"，可以按"包裹"筛选。
+  - 每分钟统计里的 `bags` 是这一分钟看了几次包裹。
 
 ## 视野缓存（`sightings.py`、`sightings_http.py`、`sightings.html`）
 
