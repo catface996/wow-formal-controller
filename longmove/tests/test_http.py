@@ -365,6 +365,20 @@ class Api(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
+    def test_the_outbox_file_round_trips_and_a_missing_or_bad_one_is_empty(self):
+        import tempfile
+        from pathlib import Path
+        from longmove import config
+        from longmove.live import Live as LiveDeps
+        lv = LiveDeps(dict(config.DEFAULTS))
+        with tempfile.TemporaryDirectory() as d:
+            lv.outbox_path = Path(d) / "sub" / "notify_outbox.json"
+            self.assertEqual(lv.load_outbox(), [])
+            lv.save_outbox([{"id": "a", "state": "armed", "to": "node:Darkshire", "body": "第一行 “q”"}])
+            self.assertEqual(lv.load_outbox(), [{"id": "a", "state": "armed", "to": "node:Darkshire", "body": "第一行 “q”"}])
+            lv.outbox_path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(lv.load_outbox(), [])
+        lv.close()
     def test_orca_notify_sends_a_handoff_or_a_reply_as_an_argument_list_with_the_body_in_a_file(self):
         """User 2026-12-07 via the Supervisor: orca.exe, argument list, no shell, 10 s timeout."""
         import subprocess

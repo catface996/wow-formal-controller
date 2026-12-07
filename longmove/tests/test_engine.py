@@ -1817,9 +1817,11 @@ class Notify(unittest.TestCase):
         import inspect
         from longmove import __main__ as svc
         src = inspect.getsource(svc.main)
-        for part in ("walker.closing = True", "walker.flush_notify()", "srv.server_close()", 'cfg["port"] = port'):
-            self.assertIn(part, src)
-        self.assertLess(src.index("walker.closing = True"), src.rindex("walker.stop("), "closing before the exit's stop")
+        for part in ("walker.closing = True", "walker.flush_notify()", "srv.server_close()", 'cfg["port"] = port',
+                     "walker.recover_outbox()", "walker.check_stall(", "walker.abort(why)"):
+            self.assertIn(part, inspect.getsource(svc))
+        self.assertLess(src.index("walker.closing = True"), src.rindex("stop_or_abort(walker"),
+                        "closing before the exit's stop")
 
     def test_the_tick_logs_the_result_and_without_notify_nothing_is_sent(self):
         wd = self.world()
@@ -1840,6 +1842,153 @@ class Notify(unittest.TestCase):
         self.assertEqual(wd.sent_msgs, [])
         self.assertNotIn("notify", w.state(), "review 10: no notify key without a notify")
         self.assertNotIn("notify", [k for e in wd.events if e["event"] == "start" for k in e])
+
+
+class Outbox(unittest.TestCase):
+    """User 2026-12-07: "如果longmove过程中异常，不就丢失了唤醒消息吗，所以异常要处理呀": a notify is kept on disk until it
+    is sent; a crash / kill is reported by the next start; a failed send is sent again; a hung tick gets a notice."""
+    TO = "term_exec-0001"
+
+    def world(self, answers=None, outbox=None):
+        wd = Notify().world(answers)
+        wd.outbox_in, wd.outbox_saved = list(outbox or []), None
+        wd.load_outbox = lambda: [dict(e) for e in wd.outbox_in]
+
+        def save(entries):
+            wd.outbox_saved = [dict(e) for e in entries]
+        wd.save_outbox = save
+        return wd
+
+    def join(self, w):
+        for t in list(w.notify_threads):
+            t.join(5)
+        w._drain_notify()
+
+    def test_a_move_with_notify_is_kept_armed_with_its_last_state_until_the_notice_is_sent(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        self.assertEqual([(e["state"], e["to"], e["notify"]["to"]) for e in wd.outbox_saved],
+                         [("armed", "0:400,0,0", self.TO)])
+        wd.run(w, 20)
+        last = wd.outbox_saved[0]["last"]
+        self.assertEqual((last["phase"], last["segment"]["kind"]), ("moving", "walk"))
+        self.assertIn("main_at", last)
+        self.assertGreater(wd.outbox_saved[0]["last_t"], wd.outbox_saved[0]["created"])
+        wd.run(w, 200)
+        self.join(w)
+        self.assertEqual(wd.outbox_saved, [], "sent: it leaves the outbox")
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0")
+        wd.run(w, 200)
+        self.assertIsNone(wd.outbox_saved, "no notify: no outbox writes")
+
+    def test_a_failed_send_stays_and_goes_out_again_later_without_a_second_copy(self):
+        fail = {"ok": False, "error": "orca exit 1: Orca is not running"}
+        wd = self.world([fail, {"ok": True, "message_id": "msg_cc01"}, fail])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "cc": "term_copy-0002"})
+        wd.run(w, 200)
+        self.join(w)
+        e = wd.outbox_saved[0]
+        self.assertEqual((e["state"], e["tries"], e["sent"]), ("failed", 1, {"main": False, "cc": True}))
+        self.assertEqual(w.state()["notify"]["state"], "failed")
+        wd.now = e["next_t"] - 1
+        w.tick()
+        self.assertEqual(len(wd.sent_msgs), 2, "not before its time")
+        wd.now = e["next_t"] + 6
+        w.tick()
+        self.join(w)
+        e2 = wd.outbox_saved[0]
+        self.assertEqual((e2["state"], e2["tries"]), ("failed", 2))
+        self.assertAlmostEqual(e2["next_t"] - wd.now, 120, delta=2, msg="60 s, then 2x")
+        wd.now = e2["next_t"] + 1
+        w.tick()
+        self.join(w)
+        self.assertEqual(wd.outbox_saved, [])
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO, "term_copy-0002", self.TO, self.TO],
+                         "the copy went out once")
+        self.assertEqual(w.state()["notify"]["state"], "sent")
+        self.assertEqual(len([x for x in wd.events if x["event"] == "notify_retry"]), 2)
+
+    def test_it_gives_up_after_notify_tries_and_drops_old_entries(self):
+        fail = {"ok": False, "error": "orca exit 1"}
+        wd = self.world([fail] * 5)
+        w = walker(wd, notify_tries=2)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        self.join(w)
+        wd.now = wd.outbox_saved[0]["next_t"] + 1
+        w.tick()
+        self.join(w)
+        self.assertEqual(wd.outbox_saved[0]["state"], "gave_up")
+        self.assertTrue([x for x in wd.events if x["event"] == "notify_gave_up"])
+        wd.now += 8000
+        w.tick()
+        self.assertEqual(wd.outbox_saved, [])
+        self.assertTrue([x for x in wd.events if x["event"] == "notify_dropped"])
+
+    def test_the_next_start_reports_a_move_a_crash_broke_off_and_resends_what_was_left(self):
+        now = 1000.0
+        armed = {"id": "a", "move_t0": now - 300, "state": "armed", "notify": {"to": self.TO, "subject_prefix": "[Pi] "},
+                 "to": "node:Darkshire", "main": "Owentank", "created": now - 300, "last_t": now - 40, "tries": 0,
+                 "sent": {}, "last": {"phase": "moving", "segment": {"n": 2, "of": 3, "kind": "fly"}}}
+        pending = {"id": "p", "move_t0": now - 900, "state": "failed", "notify": {"to": "term_other-0003"},
+                   "to": "0:1,2,3", "created": now - 900, "ended": now - 800, "tries": 3, "sent": {},
+                   "subject": "longmove arrived: 0:1,2,3", "body": "longmove arrived: 0:1,2,3\nphase arrived"}
+        old = dict(pending, id="o", created=now - 9000, ended=now - 9000)
+        wd = self.world(outbox=[armed, pending, old])
+        w = walker(wd)
+        sent = w.recover_outbox()
+        self.join(w)
+        self.assertEqual(len(sent), 2)
+        by_to = {m[0]: m for m in wd.sent_msgs}
+        crash = by_to[self.TO]
+        self.assertEqual(crash[1], "[Pi] longmove stopped: node:Darkshire")
+        for part in ("异常结束", "这一趟中断了", "last heartbeat", "40 s before this notice", '"kind": "fly"',
+                     "/api/longmove?brief=1"):
+            self.assertIn(part, crash[2])
+        self.assertTrue(by_to["term_other-0003"][2].startswith("（补发"))
+        self.assertEqual(wd.outbox_saved, [], "both sent; the 2.5 h old one dropped")
+        self.assertEqual([x["event"] for x in wd.events if x["event"].startswith("notify_")],
+                         ["notify_dropped", "notify_recover", "notify_recover"])
+
+    def test_a_stop_that_fails_still_ends_the_move_and_sends_the_notice(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        w.abort("长途移动出错：RuntimeError: boom")
+        self.join(w)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(wd.sent_msgs[0][1], "longmove stopped: 0:400,0,0")
+        self.assertIn("boom", wd.sent_msgs[0][2])
+        self.assertEqual(wd.outbox_saved, [])
+        import inspect
+        from longmove import __main__ as svc
+        self.assertIn("stop_or_abort(walker", inspect.getsource(svc.main))
+
+    def test_a_tick_that_hangs_gets_one_stall_notice(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "subject_prefix": "[Pi] "})
+        wd.run(w, 5)
+        self.assertFalse(w.check_stall(wd.now + 60), "not yet")
+        self.assertTrue(w.check_stall(wd.now + 130))
+        self.assertFalse(w.check_stall(wd.now + 200), "once a move")
+        import time as tm
+        for _ in range(50):
+            if wd.sent_msgs:
+                break
+            tm.sleep(0.05)
+        self.assertEqual(wd.sent_msgs[0][1], "[Pi] longmove stalled: 0:400,0,0")
+        self.assertEqual(w.phase, "moving", "the move is not touched")
+        for _ in range(50):
+            if [x for x in wd.events if x["event"] == "notify_stall"]:
+                break
+            tm.sleep(0.05)
+        self.assertTrue([x for x in wd.events if x["event"] == "notify_stall"])
 
 
 class Parsing(unittest.TestCase):

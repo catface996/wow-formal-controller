@@ -73,6 +73,13 @@ DEFAULTS_RANGED = {
     "ship_far_yd": (80.0, 10.0, 300.0),     # docked this close to the destination pier: get off
     "events_kept": (60, 10, 1000),
     "notify_timeout_s": (10.0, 2.0, 60.0),   # one orca call (start notify) at most this long
+    # the notify is kept in data/longmove/notify_outbox.json until it is sent (user 2026-12-07: "如果longmove过程中
+    # 异常，不就丢失了唤醒消息吗，所以异常要处理呀"): a crash / kill is reported by the next start, a failed send is retried
+    "notify_retry_s": (60.0, 10.0, 600.0),   # a failed send: again after this long, then 2x, 4x ... (at most 15 min)
+    "notify_tries": (6, 1, 20),              # ... this many sends in all
+    "notify_outbox_max_s": (7200.0, 300.0, 86400.0),  # an entry older than this is dropped (logged), not sent
+    "outbox_beat_s": (15.0, 5.0, 120.0),     # a running move writes its last state into the outbox this often
+    "tick_stall_s": (120.0, 30.0, 900.0),    # no tick finished this long during a move: one stall notice
     # loot after every fight (user 2026-12-07 "注意，打完怪，要loot"; a start's "loot": false skips it for that move)
     "loot": (1, 0, 1),                  # 1: after each fight / retreat pause, loot the party's corpses before walking on
     "loot_yd": (30.0, 5.0, 60.0),       # corpses this close to the main

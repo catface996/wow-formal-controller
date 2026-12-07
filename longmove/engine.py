@@ -83,6 +83,7 @@ error}: one Orca message (a start's notify, sent from a thread when the move end
 import json
 import math
 import threading
+import time
 
 ALIVE = "alive"
 GONE = ("dead", "ghost")
@@ -122,6 +123,14 @@ def lerp(a, b, f):
 
 def r1(p):
     return [round(v, 1) for v in p] if p else None
+
+
+def utc_text(ts):
+    """Epoch seconds -> 'YYYY-MM-DDTHH:MM:SSZ' ('?' when there are none)."""
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(ts)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "?"
 
 
 def point_of(spec):
@@ -191,6 +200,11 @@ class Walker:
         self.notified = None         # the move's notify: {to, state armed / pending / sent / failed, ...} (state)
         self.notify_inbox = []       # (move t0, [results]) from the sender threads, logged by the next tick
         self.notify_threads = []
+        self.outbox_lock = threading.Lock()   # the outbox: the tick, the sender threads, the watchdog
+        self.outbox = self._load_outbox()      # [entry]: notifies not sent yet (see the notify section)
+        self.beat_t = self.retry_t = None      # the last outbox beat / retry check
+        self.tick_t = None                     # the last tick began then (the watchdog's stall check)
+        self.stall_for = None                  # the move (t0) a stall notice went out for
         self.closing = False         # the service exits: no new move (a start waiting for the lock is refused)
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
         self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
@@ -208,6 +222,13 @@ class Walker:
     def _reset_timers(self):
         self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
         self.hit_since = self.stale_since = self.unread_since = None
+
+    def _load_outbox(self):
+        try:
+            d = self.deps.load_outbox() if hasattr(self.deps, "load_outbox") else []
+        except Exception:  # noqa: BLE001
+            d = []
+        return [dict(e) for e in d if isinstance(e, dict)] if isinstance(d, list) else []
 
     # --- flight node knowledge ------------------------------------------------------------------------------------
     def _load_nodes(self):
@@ -616,6 +637,9 @@ class Walker:
                  fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"),
                  walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"),
                  **({"notify": dict(notify)} if notify else {}), **({} if self.req["loot"] else {"loot": False}))
+        if notify:
+            self.beat_t, self.stall_for = t0, None
+            self._outbox_arm(notify, t0)
         self._begin_segment()
         return {"ok": True, "plan": plan, "eta_s": self.eta_s,
                 "segment_eta_s": list(self.seg_eta), **{k: v for k, v in self.timing().items()
@@ -642,10 +666,13 @@ class Walker:
 
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self):
+        self.tick_t = self.deps.clock()
         self._drain_notify()
+        self._outbox_retry(self.tick_t)
         if self.phase != "moving":
             self.stop_req = None
             return
+        self._outbox_beat(self.tick_t)
         if self.stop_req:
             why, self.stop_req = self.stop_req, None
             return self._stop(why)
@@ -974,6 +1001,13 @@ class Walker:
         self._notify(phase)
 
     # --- notify (a start's Orca message when the move ends) ---------------------------------------------------------
+    # Every notify is kept in the outbox (deps.load_outbox / save_outbox: data/longmove/notify_outbox.json) until it is
+    # sent (user 2026-12-07: "如果longmove过程中异常，不就丢失了唤醒消息吗，所以异常要处理呀"): "armed" while its move
+    # runs (with the move's last state, outbox_beat_s), "pending" once the move ended (subject and body ready),
+    # "failed" after a failed send (sent again after notify_retry_s, 2x, 4x ...; notify_tries in all, then "gave_up").
+    # A sent entry is removed. The next start of the service (recover_outbox, also `python -m longmove outbox`) sends
+    # what a crash or a kill left: an armed entry as "the service ended abnormally, the move is broken off", a pending /
+    # failed one again (补发). Older than notify_outbox_max_s: dropped (logged).
     def _notify_text(self, phase):
         """-> (subject, body): phase, why, where the main stands (and how far from `to`), time vs eta, seq, the brief
         state as one JSON line."""
@@ -996,16 +1030,47 @@ class Walker:
                  if k in b]
         lines = [subject, f"phase {phase}: {self.why}", f"main {self.main} at {where}",
                  f"took {b.get('after_s')} s, eta {self.eta_s} s"] + flags + [
-                 f"seq {self.seq}; state: GET http://127.0.0.1:{int(self.cfg.get('port', 8772))}/api/longmove?brief=1",
-                 "brief " + json.dumps(b, ensure_ascii=False)]
+                 f"seq {self.seq}; state: {self._state_url()}", "brief " + json.dumps(b, ensure_ascii=False)]
         return subject, "\n".join(lines)
 
+    def _state_url(self):
+        return f"GET http://127.0.0.1:{int(self.cfg.get('port', 8772))}/api/longmove?brief=1"
+
+    def _outbox_save(self):
+        """The outbox to its file (the caller holds outbox_lock)."""
+        if hasattr(self.deps, "save_outbox"):
+            try:
+                self.deps.save_outbox([dict(e) for e in self.outbox])
+            except Exception:  # noqa: BLE001  the in-memory outbox still sends
+                pass
+
+    def _outbox_arm(self, notify, now):
+        with self.outbox_lock:
+            self.outbox.append({"id": f"{now:.2f}", "move_t0": now, "state": "armed", "notify": dict(notify),
+                                "to": (self.req or {}).get("to"), "main": self.main, "created": now, "last_t": now,
+                                "tries": 0, "sent": {}})
+            self._outbox_save()
+
+    def _outbox_beat(self, now):
+        """A running move with a notify: its last state into the outbox entry, every outbox_beat_s (what a crash
+        notice can say)."""
+        if not (self.req or {}).get("notify") or now - (self.beat_t or 0.0) < self.cfg.get("outbox_beat_s", 15.0):
+            return
+        self.beat_t = now
+        b = brief_of(self.state())
+        b.pop("notify", None)
+        if self.last_mp:
+            b["main_at"] = r1(self.last_mp)
+        with self.outbox_lock:
+            e = next((x for x in self.outbox if x.get("move_t0") == self.t0 and x.get("state") == "armed"), None)
+            if e is not None:
+                e["last_t"], e["last"] = now, b
+                self._outbox_save()
+
     def _notify(self, phase):
-        """The move ended (arrived / stopped, split, a death, no_path, a service exit: every hand-back) and its start
-        asked for notify: one Orca message from a thread (the tick never waits for it): a reply to reply_to (it wakes
-        that message's sender), else (or when the reply fails) a handoff to `to` (a status never wakes); cc: a copy
-        to orca_cc. A failure changes nothing in the move: the next tick logs notify / notify_failed and the state's
-        notify says sent / failed."""
+        """The move ended (arrived / stopped, split, a death, no_path, a service exit, a tick that failed: every
+        hand-back) and its start asked for notify: its outbox entry gets the message (pending) and a thread sends it
+        (_send_entry; the tick never waits for it)."""
         n = (self.req or {}).get("notify")
         if not n or not hasattr(self.deps, "notify"):
             return
@@ -1014,58 +1079,204 @@ class Walker:
         except Exception as e:  # noqa: BLE001
             subject, body = f"{n.get('subject_prefix') or ''}longmove {phase}: {self.req.get('to')}", \
                 f"phase {phase}: {self.why} (text: {type(e).__name__})"
-        cc = self.cfg.get("orca_cc") if n.get("cc") is True else n.get("cc") or None
-        t0, spec = self.t0, dict(n)
+        now = self.deps.clock()
+        with self.outbox_lock:
+            e = next((x for x in self.outbox if x.get("move_t0") == self.t0), None)
+            if e is None:
+                e = {"id": f"{now:.2f}", "move_t0": self.t0, "notify": dict(n), "to": self.req.get("to"),
+                     "main": self.main, "created": now, "tries": 0, "sent": {}}
+                self.outbox.append(e)
+            e.update(state="pending", subject=subject, body=body, phase=phase, ended=now)
+            self._outbox_save()
         self.notified = {"to": n["to"], "state": "pending", "phase": phase}
+        self._send_entry(e)
+
+    def _send_entry(self, e):
+        """Send one outbox entry from a daemon thread (an orca call that hangs never keeps the service from exiting):
+        a reply to reply_to (it wakes that message's sender), else (or when the reply fails) a handoff to `to` (a
+        status never wakes); cc: a copy to orca_cc or the handle given. What went out is remembered (a retry sends
+        only what did not). Sent: the entry leaves the outbox; else failed and a retry time. The next tick logs it."""
+        n = dict(e.get("notify") or {})
+        cc = self.cfg.get("orca_cc") if n.get("cc") is True else n.get("cc") or None
+        subject, body, done = e.get("subject") or "", e.get("body") or "", dict(e.get("sent") or {})
+        e["sending"] = True
 
         def send(how, target, **kw):
             try:
-                return dict(self.deps.notify(target if how != "reply" else spec["to"], subject, body, **kw) or {},
+                return dict(self.deps.notify(target if how != "reply" else n["to"], subject, body, **kw) or {},
                             how=how, to=target)
-            except Exception as e:  # noqa: BLE001  a failed send never touches the move; the next step still runs
-                return {"ok": False, "how": how, "to": target, "error": f"{type(e).__name__}: {str(e)[:160]}"}
+            except Exception as x:  # noqa: BLE001  a failed send never touches the move; the next step still runs
+                return {"ok": False, "how": how, "to": target, "error": f"{type(x).__name__}: {str(x)[:160]}"}
 
         def run():
             out = []
-            if spec.get("reply_to"):
-                out.append(send("reply", spec["reply_to"], reply_to=spec["reply_to"]))
-            if not out or not out[-1].get("ok"):
-                out.append(send("handoff", spec["to"]))
-            if cc:
+            if not done.get("main"):
+                if n.get("reply_to"):
+                    out.append(send("reply", n["reply_to"], reply_to=n["reply_to"]))
+                if not out or not out[-1].get("ok"):
+                    out.append(send("handoff", n["to"]))
+            if cc and not done.get("cc"):
                 out.append(send("cc", cc))
-            self.notify_inbox.append((t0, out))
-        # a daemon: an orca call that hangs never keeps the service from exiting (flush_notify waits a bounded time)
+            main_ok = bool(done.get("main")) or any(r.get("ok") for r in out if r.get("how") != "cc")
+            cc_ok = not cc or bool(done.get("cc")) or any(r.get("ok") for r in out if r.get("how") == "cc")
+            now = self.deps.clock()
+            with self.outbox_lock:
+                e["sent"] = {"main": main_ok, "cc": cc_ok}
+                e["sending"] = False
+                if main_ok and cc_ok:
+                    if e in self.outbox:
+                        self.outbox.remove(e)
+                    e["state"] = "sent"
+                else:
+                    e["tries"] = int(e.get("tries") or 0) + 1
+                    e["error"] = "; ".join(str(r.get("error")) for r in out if not r.get("ok"))[:300]
+                    if e["tries"] >= int(self.cfg.get("notify_tries", 6)):
+                        e["state"] = "gave_up"
+                    else:
+                        e["state"] = "failed"
+                        e["next_t"] = now + min(900.0, float(self.cfg.get("notify_retry_s", 60.0))
+                                                * 2 ** (e["tries"] - 1))
+                self._outbox_save()
+                state = e["state"]
+            self.notify_inbox.append((e.get("move_t0"), out, state, e.get("tries")))
         th = threading.Thread(target=run, name="longmove-notify", daemon=True)
         self.notify_threads.append(th)
         th.start()
 
+    def _outbox_retry(self, now):
+        """Failed entries whose time has come are sent again; entries older than notify_outbox_max_s leave."""
+        if now - (self.retry_t or 0.0) < 5.0:
+            return
+        self.retry_t = now
+        todo, dropped = [], []
+        with self.outbox_lock:
+            for e in list(self.outbox):
+                if now - float(e.get("created") or now) > self.cfg.get("notify_outbox_max_s", 7200.0) \
+                        and e.get("state") != "armed":
+                    self.outbox.remove(e)
+                    dropped.append(e)
+                elif e.get("state") == "failed" and not e.get("sending") and now >= float(e.get("next_t") or 0):
+                    todo.append(e)
+            if dropped:
+                self._outbox_save()
+        for e in dropped:
+            self.log("notify_dropped", to=e.get("to"), state=e.get("state"), tries=e.get("tries"),
+                     age_s=round(now - float(e.get("created") or now)))
+        for e in todo:
+            self.log("notify_retry", to=e.get("to"), tries=e.get("tries"))
+            self._send_entry(e)
+
+    def recover_outbox(self):
+        """The service starts: what the last run left in the outbox goes out now. An armed entry means that run
+        ended while its move was running (a crash, a kill, a reboot): it becomes a "stopped" notice that says so,
+        with the move's last state. Pending / failed / gave_up ones are sent again (补发). Too old ones are dropped.
+        -> the entries sent."""
+        now, c = self.deps.clock(), self.cfg
+        todo, dropped = [], []
+        with self.outbox_lock:
+            for e in list(self.outbox):
+                age = now - float(e.get("last_t") or e.get("ended") or e.get("created") or now)
+                if now - float(e.get("created") or now) > c.get("notify_outbox_max_s", 7200.0):
+                    self.outbox.remove(e)
+                    dropped.append(e)
+                    continue
+                n = e.get("notify") or {}
+                if e.get("state") == "armed":
+                    subject = f"{n.get('subject_prefix') or ''}longmove stopped: {e.get('to')}"
+                    body = "\n".join([
+                        subject,
+                        "phase stopped: 长途移动进程异常结束（崩溃、被强制结束或电脑重启），这一趟中断了，没有正常停下或到达。"
+                        "主力停在中断时的位置附近；请先看角色和状态，再决定是否重新出发",
+                        f"last heartbeat {utc_text(e.get('last_t'))} ({age:.0f} s before this notice), "
+                        f"started {utc_text(e.get('created'))}, main {e.get('main')}",
+                        "last " + json.dumps(e.get("last") or {}, ensure_ascii=False),
+                        f"state: {self._state_url()}"])
+                    e.update(state="pending", subject=subject, body=body, phase="stopped", ended=now, recovered=True)
+                elif e.get("state") in ("pending", "failed", "gave_up"):
+                    if not str(e.get("body") or "").startswith("（补发"):
+                        e["body"] = f"（补发：长途移动重启后，原消息 {utc_text(e.get('ended'))}）\n" + str(e.get("body") or "")
+                    e["state"], e["tries"] = "pending", 0
+                else:
+                    continue
+                todo.append(e)
+            self._outbox_save()
+        for e in dropped:
+            self.log("notify_dropped", to=e.get("to"), state=e.get("state"), tries=e.get("tries"))
+        for e in todo:
+            self.log("notify_recover", to=e.get("to"), was="armed" if e.get("recovered") else "pending",
+                     subject=e.get("subject"))
+            self._send_entry(e)
+        return todo
+
     def _drain_notify(self):
         """Log the sender threads' results (on the tick's thread: events and seq stay single-writer)."""
         while self.notify_inbox:
-            t0, out = self.notify_inbox.pop(0)
+            t0, out, state, tries = self.notify_inbox.pop(0)
             for r in out:
                 self.log("notify" if r.get("ok") else "notify_failed", how=r.get("how"), to=r.get("to"),
                          message_id=r.get("message_id"), error=r.get("error"))
+            if state == "gave_up":
+                self.log("notify_gave_up", tries=tries)
             main = [r for r in out if r.get("how") != "cc"]
             ok = next((r for r in main if r.get("ok")), None)
             if t0 == self.t0 and self.notified is not None:
-                self.notified.update(state="sent" if ok else "failed", how=(ok or {}).get("how"),
-                                     message_id=(ok or {}).get("message_id"),
-                                     error=None if ok else "; ".join(str(r.get("error")) for r in main)[:300])
+                if ok or main:
+                    self.notified.update(state="sent" if ok else state, how=(ok or {}).get("how"),
+                                         message_id=(ok or {}).get("message_id") or self.notified.get("message_id"),
+                                         error=None if ok else "; ".join(str(r.get("error")) for r in main)[:300])
                 ccs = [r for r in out if r.get("how") == "cc"]
                 if ccs:
                     self.notified["cc"] = "sent" if ccs[0].get("ok") else "failed"
+                if tries and state != "sent":
+                    self.notified["tries"] = tries
         self.notify_threads = [t for t in self.notify_threads if t.is_alive()]
 
     def flush_notify(self, timeout=None):
         """The service's exit: wait (bounded: default 3 orca calls x notify_timeout_s + 5 s) for the sender threads,
-        then log their results."""
+        then log their results. What is still not sent stays in the outbox for the next start."""
         if timeout is None:
             timeout = 3 * float(self.cfg.get("notify_timeout_s") or 10.0) + 5.0
         end = self.deps.clock() + timeout
         for t in list(self.notify_threads):
             t.join(max(0.0, end - self.deps.clock()))
         self._drain_notify()
+
+    def abort(self, why):
+        """A stop that itself failed (the service's tick handler): the move ends here anyway and its notify goes out."""
+        self.phase, self.why, self.wait, self.stop_req = "stopped", why, None, None
+        try:
+            self.log("stop", why=why, aborted=True)
+        except Exception:  # noqa: BLE001
+            pass
+        self._notify("stopped")
+
+    def check_stall(self, now):
+        """The service's watchdog (another thread, no lock): a move whose tick has not finished for tick_stall_s
+        (a call that hangs): one "stalled" notice to its notify target (the move is not stopped: its tick holds the
+        lock). -> True when sent."""
+        n = (self.req or {}).get("notify")
+        if self.phase != "moving" or not n or self.tick_t is None or self.stall_for == self.t0 \
+                or now - self.tick_t < self.cfg.get("tick_stall_s", 120.0) or not hasattr(self.deps, "notify"):
+            return False
+        self.stall_for = self.t0
+        subject = f"{n.get('subject_prefix') or ''}longmove stalled: {(self.req or {}).get('to')}"
+        body = "\n".join([subject, f"长途移动 {now - self.tick_t:.0f} 秒没有完成一轮（可能卡在一次游戏或规划调用里）："
+                                    "这一趟还没结束，也没有停下。请看状态；需要时 POST /api/longmove/stop",
+                           f"state: {self._state_url()}"])
+
+        def run():
+            try:
+                r = self.deps.notify(n["to"], subject, body)
+            except Exception as x:  # noqa: BLE001
+                r = {"ok": False, "error": str(x)[:160]}
+            try:
+                self.deps.log({"event": "notify_stall", "t": round(now, 2), "ok": bool((r or {}).get("ok")),
+                               "message_id": (r or {}).get("message_id"), "error": (r or {}).get("error"),
+                               "stalled_s": round(now - self.tick_t, 1)})
+            except Exception:  # noqa: BLE001
+                pass
+        threading.Thread(target=run, name="longmove-stall", daemon=True).start()
+        return True
 
     def _begin_segment(self):
         self.seg_t0 = self.deps.clock()

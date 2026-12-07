@@ -439,6 +439,7 @@ app.on('before-quit', (e) => {
       try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* */ }
       for (let i = 0; i < 6 && mover.exitCode === null; i++) await sleep(500);
       if (mover.exitCode === null) await killPid({ pid: mover.pid, daemon: 'longmove' });
+      longmoveOutbox();
     }
     const kids = [...children.entries()].map(([pid, c]) => ({ pid, daemon: c.id }));
     for (const id of new Set(kids.map((k) => k.daemon))) { try { fs.writeFileSync(paths(id).stop, new Date().toISOString()); } catch { /* */ } }
@@ -680,6 +681,20 @@ async function openLongmove() {
   return r;
 }
 ipcMain.handle('longmove:open', () => openLongmove());
+// At quit, after the long move's service ended (or was killed): notify messages it could not send yet (a move's
+// end notice; data/longmove/notify_outbox.json, user 2026-12-07 "异常要处理呀") go out from a detached
+// `python -m longmove outbox`, which outlives this app. Nothing left: nothing started. Never throws.
+function longmoveOutbox() {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(config.projectDir, 'data', 'longmove', 'notify_outbox.json'), 'utf8'));
+    if (!Array.isArray(list) || !list.length) return false;
+    const p = spawn(config.python, ['-m', 'longmove', 'outbox', '--quiet'], { cwd: config.projectDir, detached: true,
+      windowsHide: true, stdio: 'ignore', env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    p.on('error', () => { /* python missing: the next start of the service sends it */ });
+    p.unref();
+    return true;
+  } catch { return false; }
+}
 app.on('will-quit', () => {
   if (moveChild && moveChild.exitCode === null) {
     try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* it exits with --parent-pid anyway */ }

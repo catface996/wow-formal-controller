@@ -39,6 +39,12 @@
       curl -s -m 290 "http://127.0.0.1:8772/api/longmove/wait?since=<seq>&timeout=240&until=end&brief=1"
 
 - 通知 `notify`（只在 start）：`{"to": "<终端 handle，term_...>", "reply_to"?: "<msg_...>", "subject_prefix"?: "<最多 40 个字符>", "cc"?: true | "<term_...>"}`。这一趟结束时（到达或任何停下，包括长途移动程序自己正常退出），长途移动用 Orca CLI 发一条消息：给了 `reply_to` 就回复那条消息（`orca orchestration reply --id`，会叫醒发那条消息的人），没给、或者回复失败 / 出错，就给 `to` 发 handoff（`orca orchestration send --type handoff`；status 不会叫醒人）；cc 不管前面成没成功都会发。标题 `<subject_prefix>longmove <phase>: <to>`，正文：phase 和原因、主力停在哪（离终点多少码）、用时和 eta、seq、查状态的地址、最后一行 `brief {...}` 是 JSON 简报。`cc: true` 再抄送 `orca_cc`（Supervisor），也可以直接写一个 handle；默认不抄送。发送人是 `orca_from`。调用是参数列表、不经过 shell，正文写在临时文件里（`--body-file <文件>`），输出也写临时文件、不用管道；每次最多 `notify_timeout_s`（10）秒，超时就连 orca.exe 拉起的 Orca.exe 子进程一起结束（审查 2026-12-07：orca.exe 只是启动器，原来用管道时子进程能让等待超过超时）。在单独的线程里发：移动从不等它，发不出去也不影响移动，只记 `notify_failed` 事件，`GET /api/longmove` 的 `notify` 是 `failed` 和原因；发出去是 `sent` 和 `message_id`；没要通知时状态里没有 `notify`。长途移动程序退出时最多等 3 × `notify_timeout_s` + 5 秒把通知发完；但控制台退出时只给它几秒就强制结束，那时通知可能发不出去，日志里也不会有记录。handle 和消息编号的格式不对时拒绝（400），什么都不动。
+- 异常时也会唤醒（用户 2026-12-07：“如果longmove过程中异常，不就丢失了唤醒消息吗，所以异常要处理呀”）：带 `notify` 的一趟从出发起就记在 `data/longmove/notify_outbox.json` 里（armed，每 `outbox_beat_s`（15）秒写一次这一趟的最后状态），结束时变成要发的消息（pending），发出去才删掉。
+  - 长途移动进程崩溃、被强制结束、电脑重启：控制台 5–30 秒内会把它重新拉起，新进程一启动就把上次留下的 armed 记录发成一条 `longmove stopped: <to>` 通知，正文写明“长途移动进程异常结束，这一趟中断了”、最后一次心跳的时间和最后状态；没发出去的 pending 消息加“（补发）”再发一次。超过 `notify_outbox_max_s`（2 小时）的记录不再发，记 `notify_dropped`。
+  - 控制台退出：控制台结束长途移动以后，outbox 里还有消息就另起一个独立进程 `python -m longmove outbox` 把它们发出去（控制台退出后它还在）；服务在运行时这个命令什么都不做。
+  - 发送失败（Orca 没开、超时）：记 `notify_failed`，过 `notify_retry_s`（60）秒再发，之后 120、240 秒……（最多 15 分钟），一共 `notify_tries`（6）次，还不行就记 `notify_gave_up`（下次服务启动时再补发一次）。已经发出去的部分（比如 cc）不会重发。
+  - 一轮卡住：长途移动有一个看门线程，移动中超过 `tick_stall_s`（120）秒没有完成一轮（卡在一次调用里）就发一条 `longmove stalled: <to>`，每趟最多一条；这一趟本身不受影响。
+  - 一轮出错：这一趟照常停下并通知；停下本身也出错时直接结束这一趟（abort），通知照发。
 - 执行者的兜底：start 带 `notify` 以后，执行者可以结束这一轮、等通知叫醒；同时留一个兜底，任选其一：在后台留一次 `wait?until=end`，或者到 `expected_arrival_at` + 60 秒还没收到通知时自己 `GET /api/longmove?brief=1` 看一次（通知可能发不出去：Orca 没开、handle 变了、控制台退出时被强制结束）。
 
 ### 战后拾取（2026-12-07）
@@ -152,13 +158,14 @@ flowchart TD
 | `car_near_yd` / `board_yd` / `min_board_s` / `tram_far_yd` | 80 / 12 / 6 / 500 | 认哪辆车、离车多近才上、离开前至少还剩几秒、多远算到了另一站 |
 | `ship_near_yd` / `ship_board_yd` / `min_board_ship_s` / `boat_wait_max_s` / `ship_far_yd` | 60 / 38 / 10 / 900 / 80 | 认哪条船、离甲板多近、至少还剩几秒、最多等多久、多近算到了目的码头 |
 | `orca_exe` / `orca_from` / `orca_cc` / `notify_timeout_s` | Orca 自带的 orca.exe / 蜥蜴脑的终端 / Supervisor 的终端 / 10 | start 的 `notify`：Orca CLI 的路径（文件不在时用 PATH 里的 orca）、发送人、`cc: true` 抄送给谁、一次调用最多几秒 |
+| `notify_retry_s` / `notify_tries` / `notify_outbox_max_s` / `outbox_beat_s` / `tick_stall_s` | 60 / 6 / 7200 / 15 / 120 | 通知的 outbox：失败后多久重发（之后加倍，最多 15 分钟）、一共发几次、多旧的记录不再发、移动中多久写一次最后状态、一轮多久没完成就发卡住通知 |
 | `loot` / `loot_yd` / `loot_enemy_yd` / `loot_enemy_retreat_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 40 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去（大撤退后的距离）、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ notify_stall（一轮卡住的通知）/ loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 

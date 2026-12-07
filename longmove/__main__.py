@@ -1,5 +1,8 @@
 """python -m longmove [serve] [--port N] [--parent-pid N] [--quiet]     the API and page on 127.0.0.1
    python -m longmove plan --to "<map>:x,y,z" | "node:<name>" [--from ...]   print the plan (JSON), nothing moves
+   python -m longmove outbox    send the notify messages a crash / kill left in data/longmove/notify_outbox.json
+                                (the console runs it at quit after it ended the service; a running service does it
+                                itself at its start, so this does nothing while one runs)
 
 Run from the project root, next to the collector and module 2 (the walker reads their snapshot and /api/party).
 Stop: Ctrl+C, or New-Item logs\\longmove.stop (a move that runs is stopped first: the main stops where it stands)."""
@@ -18,9 +21,20 @@ from .engine import Walker
 from .live import Live, utc
 
 
+def stop_or_abort(walker, why):
+    """Stop the move; when the stop itself fails, abort it (the move ends there and its notify still goes out)."""
+    try:
+        walker.stop(why)
+    except Exception:  # noqa: BLE001
+        try:
+            walker.abort(why)
+        except Exception:  # noqa: BLE001  the outbox entry stays armed: the next start reports it
+            pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m longmove", description="Long move: plan a route and walk the five.")
-    ap.add_argument("cmd", nargs="?", default="serve", choices=("serve", "plan"))
+    ap.add_argument("cmd", nargs="?", default="serve", choices=("serve", "plan", "outbox"))
     ap.add_argument("--to", help="plan: the destination")
     ap.add_argument("--from", dest="frm", help="plan: the start (default the main where it stands)")
     ap.add_argument("--avoid", help="plan: flight points to leave out, comma separated (ids or name fragments)")
@@ -49,6 +63,17 @@ def main(argv=None):
     logs = config.ROOT / "logs"
     pid_file, stop_file = logs / "longmove.pid", logs / "longmove.stop"
     other = running_pid(pid_file)
+    if args.cmd == "outbox":          # the console at quit, after it ended the service: send what is left
+        if other:
+            print(f"longmove: the service runs (pid {other}) and sends its own outbox", file=sys.stderr)
+            return 0
+        sent = walker.recover_outbox()
+        walker.flush_notify()
+        live.close()
+        if not args.quiet:
+            print(json.dumps({"sent": len(sent), "left": [{k: e.get(k) for k in ("to", "state", "tries")}
+                                                           for e in walker.outbox]}, ensure_ascii=False))
+        return 0
     if other:
         print(f"longmove: already running (pid {other})", file=sys.stderr)
         return 2
@@ -65,6 +90,17 @@ def main(argv=None):
     parent = ParentWatch(args.parent_pid)
     serve_in_thread(srv)
     live.log({"event": "serve", "port": port, "pid": os.getpid(), "parent_pid": args.parent_pid or None})
+    with lock:
+        walker.recover_outbox()       # what a crash / kill of the last run left unsent goes out now
+    stop_evt = threading.Event()
+
+    def watchdog():                   # a tick that hangs during a move: one stall notice (check_stall)
+        while not stop_evt.wait(5.0):
+            try:
+                walker.check_stall(time.time())
+            except Exception:  # noqa: BLE001
+                pass
+    threading.Thread(target=watchdog, name="longmove-watchdog", daemon=True).start()
     if not args.quiet:
         print(f"longmove: http://127.0.0.1:{port}/  (Ctrl+C to stop)")
     why = "stopped"
@@ -77,10 +113,7 @@ def main(argv=None):
                 except Exception as e:  # noqa: BLE001  one bad tick stops the move, never the service
                     live.log({"event": "error", "error": f"{type(e).__name__}: {str(e)[:200]}",
                               "trace": traceback.format_exc()[-1500:]})
-                    try:
-                        walker.stop(f"长途移动出错：{type(e).__name__}: {str(e)[:120]}")
-                    except Exception:  # noqa: BLE001
-                        pass
+                    stop_or_abort(walker, f"长途移动出错：{type(e).__name__}: {str(e)[:120]}")
             if stop_file.exists():
                 why = "stop_file"
                 break
@@ -94,10 +127,12 @@ def main(argv=None):
         why = f"crash: {type(e).__name__}: {str(e)[:160]}"
         live.log({"event": "error", "error": why, "trace": traceback.format_exc()[-1500:]})
     finally:
+        stop_evt.set()
         walker.closing = True         # a start that planned and waits for the lock is refused
         with lock:
-            walker.stop(f"长途移动程序退出（{why}）")
-            walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s)
+            stop_or_abort(walker, f"长途移动程序退出（{why}）")
+            walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s);
+                                      # what is not sent stays in the outbox for the next start
         srv.shutdown()
         srv.server_close()            # free the port at once (the console starts the next one there)
         live.log({"event": "exit", "why": why})

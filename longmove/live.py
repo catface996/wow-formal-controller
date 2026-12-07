@@ -14,6 +14,8 @@ servers, the route planner, the log file.
   load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
   load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
                     data/longmove/fights.json.
+  load_outbox() / save_outbox(e) the notify messages not sent yet (a running move's armed one, an ended move's
+                    pending / failed one), data/longmove/notify_outbox.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
   notify(to, s, b)  one Orca message (orca_notify: a handoff to `to`, or a reply to reply_to) for a start's notify.
   log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
@@ -243,6 +245,7 @@ class Live:
         self.route_lock = threading.Lock()
         self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
+        self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
 
     def clock(self):
         return time.time()
@@ -276,6 +279,12 @@ class Live:
 
     def save_fights(self, samples):
         self._write_json(self.fights_path, samples)
+
+    def load_outbox(self):
+        return self._read_json(self.outbox_path, list)
+
+    def save_outbox(self, entries):
+        self._write_json(self.outbox_path, entries)
 
     # --- reading -------------------------------------------------------------------------------------------------
     def _get(self, path, **q):
