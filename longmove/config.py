@@ -33,6 +33,8 @@ DEFAULTS_RANGED = {
     "resume_after_retreat": (0, 0, 1),  # 0: a big retreat stops the move once over (field report 6); 1: walk on
     "detour_ratio": (1.5, 1.0, 10.0),   # a route that flies but walks more than this x the straight line: one direct
                                         # path_plan decides (field report 7)
+    "direct_partial_left": (0.35, 0.0, 0.9),  # ... a partial one ending within this share of the straight line from
+                                              # the end still counts: walk there, plan the rest
     "snapshot_max_age_s": (5.0, 2.0, 30.0),
     "stale_max_s": (25.0, 5.0, 300.0),  # no fresh data this long: stop (the collector / module 2 stopped)
     "unread_max_s": (5.0, 1.0, 60.0),  # a member the collector could not read this long: stop

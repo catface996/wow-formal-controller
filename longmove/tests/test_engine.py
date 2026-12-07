@@ -1081,13 +1081,34 @@ class DirectWalk(unittest.TestCase):
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertFalse(wd.sent("fly"))
 
-    def test_when_the_direct_walk_ends_short_the_route_plan_stays_with_a_warning(self):
-        wd = self.detour_world(lambda m, t: {"status": "partial", "total_yd": 1300.0, "checkpoints": [],
-                                             "actual_end": {"x": 1000.0, "y": 0.0, "z": 0.0}})
+    def test_when_the_direct_walk_ends_far_short_the_route_plan_stays_with_a_warning(self):
+        wd = self.detour_world(lambda m, t: {"status": "partial", "total_yd": 400.0, "checkpoints": [],
+                                             "actual_end": {"x": 300.0, "y": 0.0, "z": 0.0}})
         p = walker(wd).make_plan("node:Darkshire")
         self.assertEqual([s["kind"] for s in p["segments"]], ["walk", "fly"])
-        self.assertEqual((p["direct"]["status"], p["direct"]["end_left_yd"]), ("partial", 200))
+        self.assertEqual((p["direct"]["status"], p["direct"]["end_left_yd"]), ("partial", 900))
         self.assertTrue(any("绕路可疑" in x for x in p["warnings"]), p["warnings"])
+
+    def test_a_direct_partial_most_of_the_way_walks_there_and_plans_the_rest(self):
+        """The 00:57 path_plan stopped 230 yd short of 1,400 (the server's search ran out on a long route)."""
+        def pp(m, t):
+            here = wd.m[m]["pos"]
+            if d3(here, t) > 300:
+                return {"status": "partial", "total_yd": 1000.0, "checkpoints": line(here, [1000.0, 0.0, 0.0]),
+                        "actual_end": {"x": 1000.0, "y": 0.0, "z": 0.0}}
+            return {"status": "complete", "total_yd": d3(here, t), "checkpoints": line(here, t),
+                    "actual_end": dict(zip("xyz", t))}
+        wd = self.detour_world(pp)
+        w = walker(wd)
+        p = w.make_plan("node:Darkshire")
+        self.assertEqual([(s["kind"], s["check"]["state"]) for s in p["segments"]],
+                         [("walk", "verified"), ("walk", "unknown")])
+        self.assertEqual((p["segments"][0]["to"]["pos"], p["segments"][1]["to"]["pos"]), ([1000.0, 0.0, 0.0], self.END))
+        self.assertEqual(p["direct"]["legs"], 2)
+        self.assertTrue(w.start("node:Darkshire", plan=p)["ok"])
+        wd.run(w, 400)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(wd.sent("fly"))
 
     def test_an_ordinary_flight_plan_is_not_checked(self):
         """Walk to the flight master, fly: the walks are short next to the straight line, no extra path_plan."""

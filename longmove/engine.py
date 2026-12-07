@@ -386,16 +386,36 @@ class Walker:
         info = {"route_walk_yd": round(walk_yd), "straight_yd": round(straight), "status": r.get("status"),
                 "yd": round(yd) if yd else None, "end_left_yd": round(d3(aend, ep)) if aend else None}
         yd_cmp = yd or straight * 1.3            # no length in the answer: route's own detour estimate
-        if not walk_only and not (ok and yd_cmp < walk_yd):
+        left = d3(aend, ep) if aend else None
+        # a partial that got most of the way: the server's search ran out on a long route (field report 7: 230 yd
+        # short of 1,400). Walk to where it ended, then plan the rest from there (a partial again stops as usual).
+        two = (not ok and r.get("status") == "partial" and left is not None and yd > 0
+               and left <= c["direct_partial_left"] * straight)
+        if two:
+            yd_cmp = yd + left * 1.3
+        if not walk_only and not ((ok or two) and yd_cmp < walk_yd):
             return dict(plan, direct=info, warnings=list(plan.get("warnings") or []) + [
                 f"这条路线绕路可疑：步行 {walk_yd:.0f} 码再坐车 / 飞，而直线只有 {straight:.0f} 码；直接 path_plan "
                 f"{r.get('status')}" + (f"，停在离终点 {info['end_left_yd']} 码处" if aend and not ok else "") +
                 "。可以用 walk_only 直接走，或换个终点坐标"])
         speed = next((float(s["yd"]) / float(s["seconds"]) for s in segs
                       if s.get("kind") == "walk" and s.get("yd") and s.get("seconds")), RUN_YD_S)
+        start_pl = {"key": "S", "kind": "start", "name": main, "map": mm.get("map"), "pos": [round(x, 2) for x in mp]}
+        if two:
+            mid = {"key": "D", "kind": "point", "name": "直接 path_plan 的终点", "map": mm.get("map"),
+                   "pos": [round(x, 2) for x in aend]}
+            new = [{"n": 1, "kind": "walk", "from": start_pl, "to": mid, "yd": round(yd), "seconds": round(yd / speed),
+                    "copper": 0, "basis": "direct",
+                    "check": {"state": "verified", "actual_end": aend, "detail": "path_plan partial（走到这里再规划）"}},
+                   {"n": 2, "kind": "walk", "from": dict(mid), "to": dict(end), "yd": round(left * 1.3),
+                    "seconds": round(left * 1.3 / speed), "copper": 0, "basis": "estimate",
+                    "check": {"state": "unknown", "detail": "第一段走完后再 path_plan"}}]
+            why = (f"route 的路线步行 {walk_yd:.0f} 码再坐车 / 飞；直接 path_plan 走了 {yd:.0f} 码停在离终点 {left:.0f} 码处"
+                   f"（服务器单次寻路走不完长路）：改成直接步行，到那里再规划剩下的")
+            return dict(plan, segments=new, total_s=sum(s["seconds"] for s in new), copper=0,
+                        direct=dict(info, used=True, legs=2), warnings=list(plan.get("warnings") or []) + [why])
         yd_w = yd_cmp
-        seg = {"n": 1, "kind": "walk", "from": {"key": "S", "kind": "start", "name": main, "map": mm.get("map"),
-                                               "pos": [round(x, 2) for x in mp]},
+        seg = {"n": 1, "kind": "walk", "from": start_pl,
                "to": dict(end), "yd": round(yd_w), "seconds": round(yd_w / speed), "copper": 0, "basis": "direct",
                "check": ({"state": "verified", "actual_end": aend, "detail": f"path_plan {r.get('status')}"} if ok else
                          {"state": "unknown", "detail": f"path_plan {r.get('status')}"})}
