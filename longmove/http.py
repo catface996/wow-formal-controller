@@ -3,18 +3,25 @@
   GET  /                        the page (page.html + page.js): destination, 规划 / 出发 / 停止, state, segments, events
   GET  /api/longmove            the walker's state (phase idle / moving / arrived / stopped, wait, segment, events);
                                 per segment eta_s, the current one's started_at / expected_done_at / left_s, the
-                                move's remaining_eta_s / expected_arrival_at (epoch s, like now) and next_check_in_s
+                                move's remaining_eta_s / expected_arrival_at (epoch s, like now) and next_check_in_s;
+                                ?brief=1: ~400 bytes instead of ~5.8 KB (engine.brief_of, Supervisor 2026-12-07)
   GET  /api/longmove/wait       ?since=<seq>&timeout=<1-300 s>: answers when the move ends / stops / plans again, a
                                 segment is done or a fight / retreat pause begins (after event seq `since`), else
                                 at the timeout; the answer is the state plus woke and event (user 2026-12-07: fewer
-                                polls, fewer tokens)
+                                polls, fewer tokens); &until=end: only when the move ends / stops (the sync mode,
+                                user 2026-12-07 "同步就相当于到达目的地会返回结果"); &brief=1: the short state
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands)
-  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool} -> plan and
-                                start walking (refused while a move runs); stop_short_yd: end that many yards
-                                (straight line) before `to`, e.g. at a mob camp's edge; walk_only (also on plan): one
-                                walk from the main, no flights
+  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool,
+                                "brief"?: bool, "wait_s"?: 0-300} -> plan and start walking (refused while a move
+                                runs); stop_short_yd: end that many yards (straight line) before `to`, e.g. at a mob
+                                camp's edge; walk_only (also on plan): one walk from the main, no flights; brief: the
+                                short start answer (engine.brief_start); wait_s: answer when the move ends / stops or
+                                wait_s after the request (the plan's seconds included), as wait?until=end does, with
+                                the start answer under "started"; notify {to: term_..., reply_to?: msg_...,
+                                subject_prefix?, cc?: true | term_...}: an Orca handoff (or a reply to reply_to)
+                                when the move ends (engine._notify; user 2026-12-07 "原有的能力不变，是做扩展")
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
@@ -29,13 +36,14 @@ request must name this server in its Host header (no DNS rebinding). The state i
 and a stop only flags the walker (both answer while a tick waits for the game); a start plans first and takes the
 lock only to commit."""
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from longmove.engine import wakes
+from longmove.engine import brief_event, brief_of, brief_start, wakes
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
@@ -44,6 +52,61 @@ MAX_AVOID = 30
 MAX_SHORT_YD = 200
 MAX_WAIT_S = 300.0
 WAIT_POLL_S = 0.5
+UNTIL = ("event", "end")
+
+
+def wait_for(walker, since, timeout, until="event"):
+    """Block until the walker is not moving, or an event after `since` ends the wait (engine.wakes: until "event"
+    any waking event, "end" only the end / stop), or `timeout` seconds. -> (woke phase / event / cursor_old /
+    timeout, the event or None). Polls every WAIT_POLL_S without the walker's lock (a tick waiting for the game
+    never delays it). cursor_old (events after since rolled off) only for until "event": "end" reads the phase."""
+    since = getattr(walker, "seq", 0) if since is None else since
+    t_end = time.monotonic() + max(0.0, timeout)
+    while True:
+        evs = list(getattr(walker, "events", []) or [])
+        if until != "end" and evs and since < (evs[0].get("seq") or 0) - 1:
+            return "cursor_old", None
+        hit = next((e for e in evs if (e.get("seq") or 0) > since and wakes(e, until)), None)
+        if hit:
+            return "event", hit
+        if walker.phase != "moving":
+            return "phase", None
+        if time.monotonic() >= t_end:
+            return "timeout", None
+        time.sleep(WAIT_POLL_S)
+
+
+def flag(v):
+    """A query / body brief flag: true / 1 / "1" / "true" / "yes"."""
+    return v is True or (isinstance(v, int) and not isinstance(v, bool) and v == 1) or \
+        (isinstance(v, str) and v.strip().lower() in ("1", "true", "yes"))
+
+
+HANDLE = re.compile(r"term_[0-9A-Za-z-]{4,64}")
+MSG_ID = re.compile(r"msg_[0-9A-Za-z]{4,40}")
+MAX_PREFIX = 40
+NOTIFY_KEYS = ("to", "reply_to", "subject_prefix", "cc")
+
+
+def notify_of(req):
+    """start's notify {to: <terminal handle>, reply_to?: <msg id>, subject_prefix?: <= 40 printable chars,
+    cc?: true (orca_cc) | <terminal handle>} -> (the spec or None, an error text or None)."""
+    n = req.get("notify")
+    if n is None:
+        return None, None
+    if not isinstance(n, dict) or set(n) - set(NOTIFY_KEYS):
+        return None, f"'notify' must be an object with {', '.join(NOTIFY_KEYS)}"
+    to, rt, pre, cc = (n.get(k) for k in NOTIFY_KEYS)
+    if not isinstance(to, str) or not HANDLE.fullmatch(to):
+        return None, "'notify.to' must be an Orca terminal handle (term_...)"
+    if rt is not None and (not isinstance(rt, str) or not MSG_ID.fullmatch(rt)):
+        return None, "'notify.reply_to' must be an Orca message id (msg_...)"
+    if pre is not None and (not isinstance(pre, str) or len(pre) > MAX_PREFIX or not pre.isprintable()):
+        return None, f"'notify.subject_prefix' must be up to {MAX_PREFIX} printable characters"
+    if cc is not None and not isinstance(cc, bool) and (not isinstance(cc, str) or not HANDLE.fullmatch(cc)):
+        return None, "'notify.cc' must be true / false or an Orca terminal handle"
+    return {"to": to, **({"reply_to": rt} if rt else {}), **({"subject_prefix": pre} if pre else {}),
+            **({"cc": cc} if cc else {})}, None
 
 
 def avoid_of(req, key="avoid"):
@@ -107,43 +170,36 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 name, ctype = FILES[path]
                 return self._send(200, (HERE / name).read_bytes(), ctype)
             if path.rstrip("/") == "/api/longmove":
+                if flag((parse_qs(urlparse(self.path).query).get("brief") or [""])[0]):
+                    return self._send(200, {"ok": True, **brief_of(walker.state())})
                 return self._send(200, {"ok": True, **walker.state(), "service": dict(info or {})})
             if path.rstrip("/") == "/api/longmove/wait":
                 return self._wait()
             self._send(404, {"ok": False, "error": "GET /, /api/longmove or /api/longmove/wait"})
 
+        def _answer(self, woke, event, brief, **extra):
+            """The wait answer: woke, the waking event and the state (brief: brief_of, the event without lists)."""
+            if brief:
+                return {"ok": True, **extra, "woke": woke, "event": brief_event(event), **brief_of(walker.state())}
+            return {"ok": True, **extra, "woke": woke, "event": event, **walker.state(), "service": dict(info or {})}
+
         def _wait(self):
-            """GET /api/longmove/wait?since=<seq>&timeout=<s>: block until the move is not moving, or an event after
-            `since` (default: now) ends a wait (engine.wakes), or the timeout (1-300 s, default 60). -> the state plus
-            woke (phase / event / cursor_old / timeout) and the waking event. Polls the walker every 0.5 s without
-            its lock (a tick waiting for the game never delays it)."""
+            """GET /api/longmove/wait?since=<seq>&timeout=<s>&until=event|end&brief=1: wait_for (timeout 1-300 s,
+            default 60; since default: now) -> the state plus woke and the waking event."""
             q = parse_qs(urlparse(self.path).query)
             try:
                 timeout = min(MAX_WAIT_S, max(1.0, float((q.get("timeout") or ["60"])[0])))
                 since = int((q.get("since") or [getattr(walker, "seq", 0)])[0])
             except ValueError:
                 return self._send(400, {"ok": False, "error": "timeout must be seconds 1-300, since an event seq"})
-            t_end = time.monotonic() + timeout
-            woke, event = "timeout", None
-            while True:
-                evs = list(getattr(walker, "events", []) or [])
-                if evs and since < (evs[0].get("seq") or 0) - 1:
-                    woke = "cursor_old"           # events after since have rolled off: look at the state
-                    break
-                hit = next((e for e in evs if (e.get("seq") or 0) > since and wakes(e)), None)
-                if hit:
-                    woke, event = "event", hit
-                    break
-                if walker.phase != "moving":
-                    woke = "phase"
-                    break
-                if time.monotonic() >= t_end:
-                    break
-                time.sleep(WAIT_POLL_S)
-            return self._send(200, {"ok": True, "woke": woke, "event": event, **walker.state(),
-                                    "service": dict(info or {})})
+            until = (q.get("until") or ["event"])[0].strip().lower()
+            if until not in UNTIL:
+                return self._send(400, {"ok": False, "error": "until must be event or end"})
+            woke, event = wait_for(walker, since, timeout, until)
+            return self._send(200, self._answer(woke, event, flag((q.get("brief") or [""])[0])))
 
         def _post(self):
+            t_req = time.monotonic()      # start's wait_s counts from here (the plan's seconds included)
             path = self.path.split("?", 1)[0].rstrip("/")
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
@@ -191,6 +247,18 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             walk_only = req.get("walk_only", False)
             if not isinstance(walk_only, bool):
                 return self._send(400, {"ok": False, "error": "'walk_only' must be true or false"})
+            brief = req.get("brief", False) if path.endswith("/start") else False
+            if not (isinstance(brief, bool) or (type(brief) is int and brief in (0, 1))):
+                return self._send(400, {"ok": False, "error": "'brief' must be true / false (or 1 / 0)"})
+            brief = bool(brief)
+            wait_s = req.get("wait_s")
+            if path.endswith("/start") and wait_s is not None and (
+                    isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)) or not 0 <= wait_s <= MAX_WAIT_S):
+                return self._send(400, {"ok": False, "error": f"'wait_s' must be seconds 0-{int(MAX_WAIT_S)}"})
+            wait_s = float(wait_s) if path.endswith("/start") and wait_s else 0.0
+            notify, err = notify_of(req) if path.endswith("/start") else (None, None)
+            if err:
+                return self._send(400, {"ok": False, "error": err})
             allow, err = avoid_of(req, "allow")
             if err:
                 return self._send(400, {"ok": False, "error": err})
@@ -207,8 +275,14 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             if not plan.get("ok"):
                 return self._send(200, plan)
             with lock:
-                return self._send(200, walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
-                                                    **({"stop_short_yd": float(short)} if short else {})))
+                ans = walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
+                                   **({"stop_short_yd": float(short)} if short else {}),
+                                   **({"notify": notify} if notify else {}))
+            started = brief_start(ans) if brief else ans
+            if not wait_s or not (ans or {}).get("ok"):
+                return self._send(200, started)
+            woke, event = wait_for(walker, ans.get("seq"), wait_s - (time.monotonic() - t_req), "end")
+            return self._send(200, self._answer(woke, event, brief, started=started))
 
         def log_message(self, fmt, *args):  # quiet
             pass

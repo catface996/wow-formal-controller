@@ -1274,6 +1274,157 @@ class Timing(unittest.TestCase):
         for e in ({"event": "step"}, {"event": "path"}, {"event": "wait", "key": "group"}, {"event": "calm"}, None):
             self.assertFalse(wakes(e), e)
 
+    def test_until_end_wakes_only_on_the_end_or_a_stop(self):
+        """The sync mode (user 2026-12-07 via the Supervisor: "同步就相当于到达目的地会返回结果")."""
+        from longmove.engine import wakes
+        for e in ({"event": "end"}, {"event": "stop"}):
+            self.assertTrue(wakes(e, "end"), e)
+        for e in ({"event": "segment_done"}, {"event": "replan"}, {"event": "pause", "key": "fight"},
+                  {"event": "pause", "key": "retreat"}, {"event": "step"}, None):
+            self.assertFalse(wakes(e, "end"), e)
+
+    def test_the_brief_state_is_short_and_has_what_an_agent_needs(self):
+        """Supervisor 2026-12-07: a full state is ~5.8 KB a poll; brief=1 gives ~400 bytes."""
+        import json
+        from longmove.engine import brief_of
+        wd = Flying().flight_world()
+        w = walker(wd)
+        w.start("0:5100,100,10")
+        wd.run(w, 4)
+        st = w.state()
+        b = brief_of(st)
+        size = len(json.dumps(b, ensure_ascii=False).encode("utf-8"))
+        self.assertLess(size, 600, b)
+        self.assertLess(size * 3, len(json.dumps(st, ensure_ascii=False).encode("utf-8")))
+        self.assertEqual((b["phase"], b["done"], b["seq"], b["to"]), ("moving", False, w.seq, "0:5100,100,10"))
+        self.assertEqual({k: b["segment"][k] for k in ("n", "of", "kind", "to")},
+                         {"n": 1, "of": 3, "kind": "walk", "to": "Menethil"})
+        for k in ("left_s", "expected_done_at"):
+            self.assertIn(k, b["segment"])
+        for k in ("remaining_eta_s", "expected_arrival_at", "next_check_in_s", "eta_s", "now"):
+            self.assertEqual(b[k], st[k], k)
+        for k in ("events", "segments", "warnings", "known_nodes", "fight_rate", "why", "near_target"):
+            self.assertNotIn(k, b, k)
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        b = brief_of(w.state())
+        self.assertEqual((b["phase"], b["done"]), ("arrived", True))
+        self.assertTrue(b["why"])
+        self.assertIsInstance(b["after_s"], float, "how long the move took")
+        self.assertNotIn("segment", b)
+        self.assertNotIn("next_check_in_s", b)
+
+    def test_the_brief_start_answer_lists_the_segments_times_and_warnings(self):
+        import json
+        from longmove.engine import brief_start
+        wd = Flying().flight_world()
+        w = walker(wd)
+        r = w.start("0:5100,100,10")
+        r["plan"]["warnings"] = ["终点没有验证"]
+        b = brief_start(r)
+        self.assertEqual([(s["n"], s["kind"], s["to"]) for s in b["segments"]],
+                         [(1, "walk", "Menethil"), (2, "fly", "Ironforge"), (3, "walk", "终点")])
+        self.assertEqual([s["eta_s"] for s in b["segments"]], r["segment_eta_s"])
+        for k in ("eta_s", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "seq"):
+            self.assertEqual(b[k], r[k], k)
+        self.assertEqual(b["warnings"], ["终点没有验证"])
+        self.assertNotIn("plan", b)
+        self.assertLess(len(json.dumps(b, ensure_ascii=False).encode("utf-8")), 600)
+        self.assertEqual(brief_start({"ok": False, "error": "x"}), {"ok": False, "error": "x"})
+
+
+class Notify(unittest.TestCase):
+    """User 2026-12-07 via the Supervisor: "实现一个支持 orca cli 发消息的能力，原有的能力不变，是做扩展": a start's
+    notify sends one Orca message when the move ends; without it nothing changes."""
+    TO, SUP = "term_exec-0001", "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
+
+    def world(self, answers=None):
+        wd = World(LONG)
+        wd.sent_msgs = []
+        answers = list(answers or [])
+
+        def notify(to, subject, body, reply_to=None):
+            wd.sent_msgs.append((to, subject, body, reply_to))
+            a = answers.pop(0) if answers else {"ok": True, "message_id": f"msg_{len(wd.sent_msgs):04d}"}
+            if isinstance(a, Exception):
+                raise a
+            return a
+        wd.notify = notify
+        return wd
+
+    def test_the_end_sends_one_handoff_with_the_result_and_a_copy_when_asked(self):
+        wd = self.world()
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0", notify={"to": self.TO, "subject_prefix": "[trip 1] ", "cc": True})["ok"])
+        self.assertEqual(w.state()["notify"], {"to": self.TO, "state": "armed"})
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        w.flush_notify(5)
+        self.assertEqual([(m[0], m[1], m[3]) for m in wd.sent_msgs],
+                         [(self.TO, "[trip 1] longmove arrived: 0:400,0,0", None),
+                          (self.SUP, "[trip 1] longmove arrived: 0:400,0,0", None)])
+        body = wd.sent_msgs[0][2]
+        for part in ("phase arrived: ", "main Owentank at 0:", "yd from the destination", "took ", "eta ",
+                     "seq ", "/api/longmove?brief=1", 'brief {"phase": "arrived", "done": true'):
+            self.assertIn(part, body)
+        st = w.state()["notify"]
+        self.assertEqual((st["state"], st["how"], st["message_id"], st["cc"]), ("sent", "handoff", "msg_0001", "sent"))
+        self.assertEqual([(e["event"], e["how"]) for e in wd.events if e["event"].startswith("notify")],
+                         [("notify", "handoff"), ("notify", "cc")])
+
+    def test_a_stop_notifies_too_and_a_reply_to_answers_that_message(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "reply_to": "msg_ab12cd34"})
+        wd.run(w, 5)
+        w.request_stop()
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        w.flush_notify(5)
+        self.assertEqual([(m[0], m[1], m[3]) for m in wd.sent_msgs],
+                         [(self.TO, "longmove stopped: 0:400,0,0", "msg_ab12cd34")])
+        self.assertEqual(w.state()["notify"]["how"], "reply")
+
+    def test_a_failed_reply_falls_back_to_a_handoff_and_a_failed_send_changes_nothing_in_the_move(self):
+        wd = self.world([{"ok": False, "error": "orca exit 1: unknown message"}])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "reply_to": "msg_ab12cd34"})
+        wd.run(w, 200)
+        w.flush_notify(5)
+        self.assertEqual([m[3] for m in wd.sent_msgs], ["msg_ab12cd34", None], "reply, then the handoff")
+        self.assertEqual(w.state()["notify"]["state"], "sent")
+        wd = self.world([RuntimeError("orca gone"), {"ok": False, "error": "orca did not answer in 10 s"}])
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "reply_to": "msg_ab12cd34"})
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", "the move never waits for or depends on the message")
+        w.flush_notify(5)
+        st = w.state()["notify"]
+        self.assertEqual(st["state"], "failed")
+        self.assertIn("orca gone", st["error"])
+        self.assertEqual([e["event"] for e in wd.events if e["event"].startswith("notify")], ["notify_failed"])
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "arrived")
+
+    def test_the_tick_logs_the_result_and_without_notify_nothing_is_sent(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        for t in list(w.notify_threads):
+            t.join(5)
+        wd.run(w, 1)        # the next tick logs it (events stay single-writer)
+        self.assertEqual(w.state()["notify"]["state"], "sent")
+        self.assertEqual([e["event"] for e in wd.events if e["event"].startswith("notify")], ["notify"])
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0")
+        wd.run(w, 200)
+        w.flush_notify(5)
+        self.assertEqual(w.phase, "arrived")
+        self.assertEqual(wd.sent_msgs, [])
+        self.assertIsNone(w.state()["notify"])
+
 
 class Parsing(unittest.TestCase):
     def test_node_ids_from_a_flight_map_answer(self):

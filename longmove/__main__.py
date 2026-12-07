@@ -95,6 +95,7 @@ def main(argv=None):
     finally:
         with lock:
             walker.stop(f"长途移动程序退出（{why}）")
+            walker.flush_notify()     # a move's notify still goes out (bounded: notify_timeout_s a message)
         srv.shutdown()
         live.log({"event": "exit", "why": why})
         live.close()

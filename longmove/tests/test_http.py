@@ -56,13 +56,13 @@ class Api(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
 
-    def post(self, path, body, ctype="application/json", origin=None):
+    def post(self, path, body, ctype="application/json", origin=None, timeout=3):
         h = {"Content-Type": ctype}
         if origin:
             h["Origin"] = origin
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers=h, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=3) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
@@ -122,6 +122,116 @@ class Api(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - t0, 0.9)
         self.w.events = [{"event": "step", "seq": 50}]
         self.assertEqual(self.get("/api/longmove/wait?since=7&timeout=20")[1]["woke"], "cursor_old")
+
+    def test_brief_state_is_the_short_one(self):
+        """Supervisor 2026-12-07: brief=1, ~400 bytes instead of the full state."""
+        self.w.state = lambda: {"phase": "moving", "seq": 9, "segments": [{"n": 1}] * 3, "events": [{"seq": 9}] * 20,
+                                "segment": {"n": 2, "kind": "fly", "to": "Ironforge", "left_s": 80, "check": None},
+                                "remaining_eta_s": 300, "warnings": ["x" * 300], "known_nodes": list(range(20))}
+        code, b = self.get("/api/longmove?brief=1")
+        self.assertEqual(code, 200)
+        self.assertEqual(b, {"ok": True, "phase": "moving", "done": False, "seq": 9, "remaining_eta_s": 300,
+                             "segment": {"n": 2, "kind": "fly", "to": "Ironforge", "left_s": 80, "of": 3}})
+        code, full = self.get("/api/longmove")
+        self.assertIn("events", full)
+        self.assertIn("service", full, "without brief: unchanged")
+
+    def test_wait_until_end_sleeps_through_segments_and_fights(self):
+        """The sync mode (user 2026-12-07: "同步就相当于到达目的地会返回结果")."""
+        self.w.phase, self.w.seq = "moving", 5
+
+        def later():
+            time.sleep(0.4)
+            self.w.events.append({"event": "segment_done", "seq": 6})
+            self.w.events.append({"event": "pause", "key": "fight", "seq": 7})
+            time.sleep(0.8)
+            self.w.events.append({"event": "end", "seq": 8, "why": "到达目的地", "after_s": 99.0,
+                                  "segments": [{"n": 1}]})
+            self.w.phase = "arrived"
+        threading.Thread(target=later, daemon=True).start()
+        t0 = time.monotonic()
+        code, b = self.get("/api/longmove/wait?since=5&timeout=20&until=end&brief=1")
+        took = time.monotonic() - t0
+        self.assertEqual((code, b["woke"], b["event"]), (200, "event", {"event": "end", "seq": 8, "why": "到达目的地",
+                                                                         "after_s": 99.0}), b)
+        self.assertTrue(1.0 < took < 4.0, took)
+        self.assertEqual((b["phase"], b["done"]), ("arrived", True))
+        self.assertNotIn("service", b)
+        self.w.phase = "moving"
+        t0 = time.monotonic()
+        self.assertEqual(self.get("/api/longmove/wait?since=8&timeout=1&until=end")[1]["woke"], "timeout")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.w.events = [{"event": "step", "seq": 50}]
+        self.assertEqual(self.get("/api/longmove/wait?since=8&timeout=1&until=end")[1]["woke"], "timeout",
+                         "until=end reads the phase, not cursor_old")
+        self.assertEqual(self.get("/api/longmove/wait?until=soon")[0], 400)
+
+    def started_walker(self, end_after=None):
+        """start answers like the real walker and the move ends end_after seconds later (None: never)."""
+        def start(to, plan=None, avoid=None, **kw):
+            self.w.calls.append(("start", to, kw))
+            self.w.phase, self.w.seq = "moving", 3
+            if end_after is not None:
+                def end():
+                    time.sleep(end_after)
+                    self.w.events.append({"event": "end", "seq": 4, "why": "到达目的地"})
+                    self.w.seq, self.w.phase = 4, "arrived"
+                threading.Thread(target=end, daemon=True).start()
+            return {"ok": True, "seq": 3, "eta_s": 70, "segment_eta_s": [70], "next_check_in_s": 49,
+                    "plan": {"ok": True, "segments": [{"n": 1, "kind": "walk", "to": {"name": "终点"}, "seconds": 60}],
+                             "warnings": ["w1"], "big": "x" * 2000}}
+        self.w.start = start
+
+    def test_start_with_wait_s_answers_at_the_end(self):
+        self.started_walker(end_after=0.8)
+        t0 = time.monotonic()
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3", "wait_s": 20, "brief": True}, timeout=30)
+        took = time.monotonic() - t0
+        self.assertEqual((code, b["woke"], b["phase"], b["done"], b["event"]["event"]), (200, "event", "arrived", True,
+                                                                                          "end"), b)
+        self.assertTrue(0.6 < took < 3.5, took)
+        self.assertEqual(b["started"], {"ok": True, "eta_s": 70, "next_check_in_s": 49, "seq": 3, "warnings": ["w1"],
+                                        "segments": [{"n": 1, "kind": "walk", "to": "终点", "eta_s": 70}]})
+        self.assertLess(len(json.dumps(b, ensure_ascii=False).encode("utf-8")), 600)
+
+    def test_start_with_wait_s_answers_still_moving_at_wait_s(self):
+        self.started_walker(end_after=None)
+        t0 = time.monotonic()
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3", "wait_s": 1}, timeout=30)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertEqual((b["woke"], b["phase"], b["started"]["plan"]["big"][:1]), ("timeout", "moving", "x"),
+                         "without brief: the full start answer and state")
+        self.assertIn("service", b)
+
+    def test_start_without_the_new_fields_answers_as_before(self):
+        self.started_walker(end_after=None)
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3"})
+        self.assertEqual((code, b["seq"], b["plan"]["big"][:1]), (200, 3, "x"))
+        self.assertNotIn("woke", b)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", {}), "no notify / wait reaches the walker")
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3", "brief": 1})
+        self.assertNotIn("plan", b)
+
+    def test_bad_brief_and_wait_s_are_refused(self):
+        for bad in ({"wait_s": True}, {"wait_s": -1}, {"wait_s": 301}, {"wait_s": "60"}, {"brief": "yes"},
+                    {"brief": 2}):
+            self.assertEqual(self.post("/api/longmove/start", dict({"to": "0:1,2,3"}, **bad))[0], 400, bad)
+        self.assertFalse([c for c in self.w.calls if c[0] == "start"])
+
+    def test_notify_reaches_the_walker_and_bad_ones_are_refused(self):
+        """User 2026-12-07 via the Supervisor: an Orca message at the end, as an extension."""
+        good = {"to": "term_f7d20604-b198-4dff-bb20-484b84301f1b", "reply_to": "msg_1985e51c8fc2",
+                "subject_prefix": "[Pi 3] ", "cc": True}
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": good})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"notify": good}))
+        self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": {"to": "term_abcd", "cc": False}})
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"notify": {"to": "term_abcd"}}))
+        n = len(self.w.calls)
+        for bad in ("term_x", {"to": "bot:pi"}, {"to": "term_abcd; rm -rf"}, {"to": "term_abcd", "reply_to": "42"},
+                    {"to": "term_abcd", "subject_prefix": "a\nb"}, {"to": "term_abcd", "subject_prefix": "x" * 41},
+                    {"to": "term_abcd", "cc": "Supervisor"}, {"to": "term_abcd", "type": "status"}, {}):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": bad})[0], 400, bad)
+        self.assertEqual(len(self.w.calls), n, "nothing planned or started")
 
     def test_plan_start_stop_reach_the_walker(self):
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Menethil"})[0], 200)
@@ -220,6 +330,40 @@ class Api(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
+    def test_orca_notify_sends_a_handoff_or_a_reply_as_an_argument_list_with_the_body_on_stdin(self):
+        """User 2026-12-07 via the Supervisor: orca.exe, argument list, no shell, 10 s timeout."""
+        import subprocess
+        import sys
+        from longmove import config
+        from longmove.live import orca_notify
+        cfg = dict(config.DEFAULTS, orca_exe=sys.executable, orca_from="term_from-0001")
+        seen = []
+
+        def run(args, **kw):
+            seen.append((args, kw))
+            return subprocess.CompletedProcess(args, 0, b'messageId=msg_30af06a44454 warnings="..."\n', b"")
+        r = orca_notify(cfg, "term_exec-0001", "longmove arrived: 0:1,2,3", "line 1\n“quotes” & | <\n", run=run)
+        self.assertEqual(r, {"ok": True, "message_id": "msg_30af06a44454"})
+        args, kw = seen[-1]
+        self.assertEqual(args, [sys.executable, "orchestration", "send", "--to", "term_exec-0001", "--from",
+                                "term_from-0001", "--type", "handoff", "--subject", "longmove arrived: 0:1,2,3",
+                                "--body-file", "-"])
+        self.assertEqual((kw["input"], kw["timeout"], kw["shell"]),
+                         ("line 1\n“quotes” & | <\n".encode("utf-8"), 10.0, False))
+        orca_notify(cfg, "term_exec-0001", "s", "b", reply_to="msg_ab12cd34", run=run)
+        self.assertEqual(seen[-1][0], [sys.executable, "orchestration", "reply", "--id", "msg_ab12cd34", "--from",
+                                       "term_from-0001", "--body-file", "-"])
+        bad = orca_notify(cfg, "term_x", "s", "b", run=lambda a, **k: subprocess.CompletedProcess(a, 1, b"", b"no such terminal"))
+        self.assertEqual((bad["ok"], bad["error"]), (False, "orca exit 1: no such terminal"))
+
+        def slow(a, **k):
+            raise subprocess.TimeoutExpired(a, k["timeout"])
+        self.assertEqual(orca_notify(cfg, "term_x", "s", "b", run=slow)["error"], "orca did not answer in 10 s")
+        gone = dict(cfg, orca_exe=r"C:\nowhere\orca.exe")
+        from unittest import mock
+        with mock.patch("longmove.live.shutil.which", return_value=None):
+            self.assertFalse(orca_notify(gone, "term_x", "s", "b", run=run)["ok"])
+
     def test_the_real_deps_have_everything_the_walker_uses(self):
         """Field test 1: the walker called deps.clock(), which only the test world had."""
         import inspect

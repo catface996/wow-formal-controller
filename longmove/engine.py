@@ -69,8 +69,11 @@ The estimate (state eta_s = walk_eta_s + fight_eta_s + the other segments' plann
 
 Everything outside comes through `deps` (live.py in the app, fakes in the tests): view(), call(member, tool, **a),
 plan(req), flight_masters(member), clock(), log(event); optional load_nodes() / save_nodes(d) and load_fights() /
-save_fights(samples) (what it learnt, kept across moves)."""
+save_fights(samples) (what it learnt, kept across moves); notify(to, subject, body, reply_to=None) -> {ok, message_id,
+error}: one Orca message (a start's notify, sent from a thread when the move ends)."""
+import json
 import math
+import threading
 
 ALIVE = "alive"
 GONE = ("dead", "ghost")
@@ -78,6 +81,11 @@ FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
+END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
+BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
+              "strikes", "stopping", "split", "near_target", "retreated", "notify", "error")   # brief_of, after the segment
+BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
+                    "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 
 
@@ -170,6 +178,9 @@ class Walker:
         self.seg_t0 = None
         self.seg_eta, self.seg_cost = [], []   # per segment: estimate (s); a walk's seconds a yard (timing)
         self.seq = 0                 # every log event's number (GET /api/longmove/wait?since=)
+        self.notified = None         # the move's notify: {to, state armed / pending / sent / failed, ...} (state)
+        self.notify_inbox = []       # (move t0, [results]) from the sender threads, logged by the next tick
+        self.notify_threads = []
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
         self._reset_timers()
@@ -398,7 +409,7 @@ class Walker:
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
-                    "retreated": self.retreated,
+                    "retreated": self.retreated, "notify": dict(self.notified) if self.notified else None,
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
             return {"phase": self.phase, "error": f"state: {e}"}
@@ -545,10 +556,11 @@ class Walker:
             return {"ok": False, "error": f"{v['main']} 不在大陆地图上（map {mm.get('map')}）：v1 不在副本里长途移动"}
         return None
 
-    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None):
+    def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None, notify=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
-        walk_only: one walk (make_plan)."""
+        walk_only: one walk (make_plan). notify: {to, reply_to?, subject_prefix?, cc?} (checked by the HTTP side):
+        an Orca message when the move ends (_notify)."""
         bad = self.check_start()
         if bad:
             return bad
@@ -559,7 +571,9 @@ class Walker:
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
                                           "allow": list(allow or []),
-                                          "stop_short_yd": float(stop_short_yd or 0.0)}, plan, main
+                                          "stop_short_yd": float(stop_short_yd or 0.0),
+                                          "notify": dict(notify) if notify else None}, plan, main
+        self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
@@ -573,7 +587,8 @@ class Walker:
         self.log("start", to=to, main=main, segments=[seg_brief(s, i) for i, s in enumerate(self.segments)],
                  total_s=plan.get("total_s"), eta_s=self.eta_s, walk_eta_s=self.walk_eta_s,
                  fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"),
-                 walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"))
+                 walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"),
+                 notify=dict(notify) if notify else None)
         self._begin_segment()
         return {"ok": True, "plan": plan, "eta_s": self.eta_s,
                 "segment_eta_s": list(self.seg_eta), **{k: v for k, v in self.timing().items()
@@ -582,7 +597,8 @@ class Walker:
                 "seq": self.seq,
                 "wait": "GET /api/longmove/wait?since=<seq>&timeout=<1-300 s>: answers at once when the move ends, "
                         "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
-                        "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
+                        "timeout; pass the answer's seq as the next since. &until=end: only at the end / stop. "
+                        "&brief=1: ~400 bytes. Or GET /api/longmove?brief=1 after next_check_in_s"}
 
     def request_stop(self, why="停止（请求）"):
         """Thread-safe: the next tick stops the move (and the main)."""
@@ -600,6 +616,7 @@ class Walker:
 
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self):
+        self._drain_notify()
         if self.phase != "moving":
             self.stop_req = None
             return
@@ -794,6 +811,94 @@ class Walker:
                  plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s,
                  **({"near_target": self.near_target} if self.near_target else {}),
                  **({"retreated": self.retreated} if self.retreated else {}))
+        self._notify(phase)
+
+    # --- notify (a start's Orca message when the move ends) ---------------------------------------------------------
+    def _notify_text(self, phase):
+        """-> (subject, body): phase, why, where the main stands (and how far from `to`), time vs eta, seq, the brief
+        state as one JSON line."""
+        n, to = self.req.get("notify") or {}, self.req.get("to")
+        subject = f"{n.get('subject_prefix') or ''}longmove {phase}: {to}"
+        b = brief_of(self.state())
+        b.pop("notify", None)          # this message is the notify
+        where, mp, m = "unknown", self.last_mp, None
+        try:
+            mm = (((self.deps.view() or {}).get("members") or {}).get(self.main) or {})
+            m, mp = mm.get("map"), pt(mm.get("pos")) or mp
+        except Exception:  # noqa: BLE001  the text goes out anyway
+            pass
+        if mp:
+            where = f"{m if m is not None else '?'}:{mp[0]:.1f},{mp[1]:.1f},{mp[2]:.1f}"
+            tgt = point_of(to)
+            if tgt and (m is None or tgt[0] == m):
+                where += f" ({d3(mp, tgt[1]):.0f} yd from the destination)"
+        flags = [f"{k} {json.dumps(b[k], ensure_ascii=False)}" for k in ("split", "near_target", "retreated")
+                 if k in b]
+        lines = [subject, f"phase {phase}: {self.why}", f"main {self.main} at {where}",
+                 f"took {b.get('after_s')} s, eta {self.eta_s} s"] + flags + [
+                 f"seq {self.seq}; state: GET http://127.0.0.1:{int(self.cfg.get('port', 8772))}/api/longmove?brief=1",
+                 "brief " + json.dumps(b, ensure_ascii=False)]
+        return subject, "\n".join(lines)
+
+    def _notify(self, phase):
+        """The move ended (arrived / stopped, split, a death, no_path, a service exit: every hand-back) and its start
+        asked for notify: one Orca message from a thread (the tick never waits for it): a reply to reply_to (it wakes
+        that message's sender), else (or when the reply fails) a handoff to `to` (a status never wakes); cc: a copy
+        to orca_cc. A failure changes nothing in the move: the next tick logs notify / notify_failed and the state's
+        notify says sent / failed."""
+        n = (self.req or {}).get("notify")
+        if not n or not hasattr(self.deps, "notify"):
+            return
+        try:
+            subject, body = self._notify_text(phase)
+        except Exception as e:  # noqa: BLE001
+            subject, body = f"{n.get('subject_prefix') or ''}longmove {phase}: {self.req.get('to')}", \
+                f"phase {phase}: {self.why} (text: {type(e).__name__})"
+        cc = self.cfg.get("orca_cc") if n.get("cc") is True else n.get("cc") or None
+        t0, spec = self.t0, dict(n)
+        self.notified = {"to": n["to"], "state": "pending", "phase": phase}
+
+        def run():
+            out = []
+            try:
+                if spec.get("reply_to"):
+                    out.append(dict(self.deps.notify(spec["to"], subject, body, reply_to=spec["reply_to"]) or {},
+                                    how="reply", to=spec["reply_to"]))
+                if not out or not out[-1].get("ok"):
+                    out.append(dict(self.deps.notify(spec["to"], subject, body) or {}, how="handoff", to=spec["to"]))
+                if cc:
+                    out.append(dict(self.deps.notify(cc, subject, body) or {}, how="cc", to=cc))
+            except Exception as e:  # noqa: BLE001  a failed send never touches the move
+                out.append({"ok": False, "how": "error", "error": f"{type(e).__name__}: {str(e)[:160]}"})
+            self.notify_inbox.append((t0, out))
+        th = threading.Thread(target=run, name="longmove-notify", daemon=False)   # a service exit still sends it
+        self.notify_threads.append(th)
+        th.start()
+
+    def _drain_notify(self):
+        """Log the sender threads' results (on the tick's thread: events and seq stay single-writer)."""
+        while self.notify_inbox:
+            t0, out = self.notify_inbox.pop(0)
+            for r in out:
+                self.log("notify" if r.get("ok") else "notify_failed", how=r.get("how"), to=r.get("to"),
+                         message_id=r.get("message_id"), error=r.get("error"))
+            main = [r for r in out if r.get("how") != "cc"]
+            ok = next((r for r in main if r.get("ok")), None)
+            if t0 == self.t0 and self.notified is not None:
+                self.notified.update(state="sent" if ok else "failed", how=(ok or {}).get("how"),
+                                     message_id=(ok or {}).get("message_id"),
+                                     error=None if ok else "; ".join(str(r.get("error")) for r in main)[:300])
+                ccs = [r for r in out if r.get("how") == "cc"]
+                if ccs:
+                    self.notified["cc"] = "sent" if ccs[0].get("ok") else "failed"
+        self.notify_threads = [t for t in self.notify_threads if t.is_alive()]
+
+    def flush_notify(self, timeout=35.0):
+        """The service's exit: wait (bounded) for the sender threads, then log their results."""
+        end = self.deps.clock() + timeout
+        for t in list(self.notify_threads):
+            t.join(max(0.0, end - self.deps.clock()))
+        self._drain_notify()
 
     def _begin_segment(self):
         self.seg_t0 = self.deps.clock()
@@ -1339,8 +1444,62 @@ def seg_brief(s, i):
             "check": (s.get("check") or {}).get("state")}
 
 
-def wakes(e):
-    """Does this event end a GET /api/longmove/wait? The move ended / stopped / planned again, a segment is done,
-    or a fight / retreat pause began."""
+def wakes(e, until="event"):
+    """Does this event end a GET /api/longmove/wait? until "event": the move ended / stopped / planned again, a
+    segment is done, or a fight / retreat pause began; until "end": only the move's end or stop."""
     ev = (e or {}).get("event")
+    if until == "end":
+        return ev in END_EVENTS
     return ev in WAIT_EVENTS or (ev == "pause" and (e or {}).get("key") in ("fight", "retreat", "transport"))
+
+
+def _has(v):
+    return v is not None and v is not False and v != "" and v != [] and v != {}
+
+
+def brief_of(st):
+    """The short state (brief=1, Supervisor 2026-12-07: the full state is ~5.8 KB a poll, an agent between checks
+    needs ~400 bytes): phase / done, why, to, seq, now, the current segment (n of m, kind, to, left_s,
+    expected_done_at), what it waits for, the times left, strikes / stopping / split / near_target / retreated /
+    error, and after a move its after_s. Fields without a value are left out."""
+    st = st or {}
+    out = {"phase": st.get("phase"), "done": st.get("phase") != "moving"}
+    for k in ("why", "to", "seq", "now"):
+        if _has(st.get(k)):
+            out[k] = st[k]
+    seg = st.get("segment")
+    if seg:
+        s = {k: seg[k] for k in ("n", "kind", "to", "left_s", "expected_done_at") if _has(seg.get(k))}
+        s["of"] = len(st.get("segments") or [])
+        out["segment"] = s
+    for k in BRIEF_KEYS:
+        if _has(st.get(k)):
+            out[k] = st[k]
+    if out["done"]:
+        last = next((e for e in reversed(st.get("events") or []) if e.get("event") in END_EVENTS), None)
+        if last and last.get("after_s") is not None:
+            out["after_s"] = last["after_s"]
+    return out
+
+
+def brief_event(e):
+    """The waking event without its lists (a replan / start event carries whole plans)."""
+    return {k: e[k] for k in BRIEF_EVENT_KEYS if _has(e.get(k))} if e else None
+
+
+def brief_start(ans):
+    """A start's short answer: the segments as n / kind / to / eta_s, the times, seq and the plan's warnings
+    (read once: they say what the plan could not check)."""
+    if not (ans or {}).get("ok"):
+        return ans
+    plan, etas = ans.get("plan") or {}, ans.get("segment_eta_s") or []
+    segs = [{"n": s.get("n", i + 1), "kind": s.get("kind"), "to": (s.get("to") or {}).get("name"),
+             "eta_s": etas[i] if i < len(etas) else s.get("seconds")}
+            for i, s in enumerate(plan.get("segments") or [])]
+    out = {"ok": True, "eta_s": ans.get("eta_s"), "segments": segs}
+    for k in ("remaining_eta_s", "expected_arrival_at", "next_check_in_s", "seq"):
+        if ans.get(k) is not None:
+            out[k] = ans[k]
+    if plan.get("warnings"):
+        out["warnings"] = plan["warnings"]
+    return out

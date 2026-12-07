@@ -15,15 +15,20 @@ servers, the route planner, the log file.
   load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
                     data/longmove/fights.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
+  notify(to, s, b)  one Orca message (orca_notify: a handoff to `to`, or a reply to reply_to) for a start's notify.
   log(e)            logs/longmove.jsonl, rotated like every module log (collector/logfile.py)."""
 import http.client
 import json
+import re
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 from collector import logfile, mcp, snapshot
 from collector import config as collector_config
@@ -33,6 +38,44 @@ from .config import ROOT
 API = "http://127.0.0.1:{port}"
 HTTP_TIMEOUT_S = 1.5
 RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}   # safe to send twice; fly is not
+MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
+
+
+def orca_exe(cfg):
+    """The Orca CLI: orca_exe when that file exists, else orca on PATH, else None."""
+    exe = cfg.get("orca_exe") or ""
+    if exe and Path(exe).is_file():
+        return exe
+    return shutil.which("orca")
+
+
+def orca_notify(cfg, to, subject, body, reply_to=None, run=subprocess.run):
+    """One Orca message from orca_from (user 2026-12-07 via the Supervisor: "实现一个支持 orca cli 发消息的能力"):
+    reply_to: orchestration reply --id <reply_to> (it wakes that message's sender), else orchestration send --to <to>
+    --type handoff --subject <subject> (a status never wakes). An argument list, no shell, the body on stdin
+    (--body-file -: no quoting of any text), at most notify_timeout_s. -> {ok, message_id} or {ok: False, error}."""
+    exe = orca_exe(cfg)
+    if not exe:
+        return {"ok": False, "error": "orca CLI not found (longmove/config.json orca_exe, or orca on PATH)"}
+    frm, limit = cfg.get("orca_from"), float(cfg.get("notify_timeout_s") or 10.0)
+    if reply_to:
+        args = [exe, "orchestration", "reply", "--id", reply_to, "--from", frm, "--body-file", "-"]
+    else:
+        args = [exe, "orchestration", "send", "--to", to, "--from", frm, "--type", "handoff", "--subject", subject,
+                "--body-file", "-"]
+    try:
+        r = run(args, input=body.encode("utf-8"), capture_output=True, timeout=limit, shell=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"orca did not answer in {limit:g} s"}
+    except OSError as e:
+        return {"ok": False, "error": f"orca: {e}"[:200]}
+    out = (r.stdout or b"").decode("utf-8", "replace")
+    m = MSG_ID.search(out)
+    if r.returncode == 0 and m:
+        return {"ok": True, "message_id": m.group(0)}
+    err = ((r.stderr or b"").decode("utf-8", "replace") or out).strip()
+    return {"ok": False, "error": f"orca exit {r.returncode}: {err[:200]}"}
 
 
 class GameError(Exception):
@@ -298,6 +341,10 @@ class Live:
     def log(self, e):
         logfile.append(self.log_path, json.dumps({"t": utc(), **{k: v for k, v in e.items() if k != "t"}},
                                                  ensure_ascii=False))
+
+    def notify(self, to, subject, body, reply_to=None):
+        """One Orca message (orca_notify)."""
+        return orca_notify(self.cfg, to, subject, body, reply_to=reply_to)
 
     def close(self):
         for c in list(self.clients.values()):

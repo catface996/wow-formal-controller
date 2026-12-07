@@ -72,9 +72,15 @@ DEFAULTS_RANGED = {
     "boat_wait_max_s": (900.0, 60.0, 3600.0),
     "ship_far_yd": (80.0, 10.0, 300.0),     # docked this close to the destination pier: get off
     "events_kept": (60, 10, 1000),
+    "notify_timeout_s": (10.0, 2.0, 60.0),   # one orca call (start notify) at most this long
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS["healer"] = "Owenheal"
+# start notify (user 2026-12-07 via the Supervisor: "实现一个支持 orca cli 发消息的能力，原有的能力不变，是做扩展"): the
+# Orca CLI, the sender handle, and who notify.cc: true copies (the Supervisor)
+DEFAULTS["orca_exe"] = r"C:\Users\Administrator\AppData\Local\Programs\orca\resources\bin\orca.exe"
+DEFAULTS["orca_from"] = "term_8bf39824-9bdd-4c8a-8d75-1af899780300"
+DEFAULTS["orca_cc"] = "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
 DEFAULTS["follow_skip"] = ["Owenheal", "Owenfrost"]   # their guards follow the main out of combat themselves
 # the Deeprun Tram's exits in its map (client AreaTrigger.dbc 2166 Ironforge side, 2171 Stormwind side)
 DEFAULTS["tram_exits"] = [[76.03, 10.5, -4.3], [80.16, 2490.88, -1.86]]
