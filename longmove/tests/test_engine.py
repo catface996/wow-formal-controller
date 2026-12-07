@@ -1574,16 +1574,85 @@ class Notify(unittest.TestCase):
         self.assertEqual(w.state()["notify"]["state"], "sent")
         wd = self.world([RuntimeError("orca gone"), {"ok": False, "error": "orca did not answer in 10 s"}])
         w = walker(wd)
-        w.start("0:400,0,0", notify={"to": self.TO, "reply_to": "msg_ab12cd34"})
+        w.start("0:400,0,0", notify={"to": self.TO, "reply_to": "msg_ab12cd34", "cc": True})
         wd.run(w, 200)
         self.assertEqual(w.phase, "arrived", "the move never waits for or depends on the message")
         w.flush_notify(5)
+        self.assertEqual([m[3] for m in wd.sent_msgs], ["msg_ab12cd34", None, None],
+                         "review 3: a reply that raises still leads to the handoff, and the copy still goes")
         st = w.state()["notify"]
-        self.assertEqual(st["state"], "failed")
+        self.assertEqual((st["state"], st["cc"]), ("failed", "sent"))
         self.assertIn("orca gone", st["error"])
-        self.assertEqual([e["event"] for e in wd.events if e["event"].startswith("notify")], ["notify_failed"])
+        self.assertIn("did not answer", st["error"])
+        self.assertEqual([(e["event"], e["how"]) for e in wd.events if e["event"].startswith("notify")],
+                         [("notify_failed", "reply"), ("notify_failed", "handoff"), ("notify", "cc")])
         wd.run(w, 2)
         self.assertEqual(w.phase, "arrived")
+
+    def test_the_tick_never_waits_for_the_message(self):
+        """Review 4: a send that hangs leaves the move ended and the state pending; its result comes later."""
+        import threading as th
+        import time as tm
+        gate = th.Event()
+        wd = self.world()
+        inner = wd.notify
+
+        def slow(*a, **k):
+            gate.wait(10)
+            return inner(*a, **k)
+        wd.notify = slow
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO, "cc": "term_other-0002"})
+        t0 = tm.monotonic()
+        wd.run(w, 200)
+        self.assertLess(tm.monotonic() - t0, 2.0)
+        self.assertEqual((w.phase, w.state()["notify"]["state"]), ("arrived", "pending"))
+        gate.set()
+        w.flush_notify(5)
+        self.assertEqual(w.state()["notify"]["state"], "sent")
+        self.assertEqual([m[0] for m in wd.sent_msgs], [self.TO, "term_other-0002"], "cc to the handle given")
+
+    def test_an_older_moves_result_does_not_change_the_new_moves_notify(self):
+        import threading as th
+        gate = th.Event()
+        wd = self.world()
+        inner = wd.notify
+
+        def slow(*a, **k):
+            gate.wait(10)
+            return inner(*a, **k)
+        wd.notify = slow
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 200)
+        wd.now += 5
+        wd.notify = inner
+        self.assertTrue(w.start("0:1,2,3", notify={"to": "term_second-0003"})["ok"])
+        gate.set()
+        for t in list(w.notify_threads):
+            t.join(5)
+        w._drain_notify()                  # what the next tick does first
+        self.assertEqual(w.state()["notify"], {"to": "term_second-0003", "state": "armed"})
+        self.assertEqual([e["to"] for e in wd.events if e["event"] == "notify"], [self.TO], "the old one is logged")
+
+    def test_the_service_exit_stops_the_move_and_still_sends_and_logs_the_notice(self):
+        wd = self.world()
+        w = walker(wd)
+        w.start("0:400,0,0", notify={"to": self.TO})
+        wd.run(w, 5)
+        w.closing = True
+        w.stop("长途移动程序退出（stop_file）")
+        w.flush_notify()
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(wd.sent_msgs[0][1], "longmove stopped: 0:400,0,0")
+        self.assertEqual([e["event"] for e in wd.events if e["event"].startswith("notify")], ["notify"])
+        self.assertEqual(w.check_start()["ok"], False, "no new move while the service exits")
+        import inspect
+        from longmove import __main__ as svc
+        src = inspect.getsource(svc.main)
+        for part in ("walker.closing = True", "walker.flush_notify()", "srv.server_close()", 'cfg["port"] = port'):
+            self.assertIn(part, src)
+        self.assertLess(src.index("walker.closing = True"), src.rindex("walker.stop("), "closing before the exit's stop")
 
     def test_the_tick_logs_the_result_and_without_notify_nothing_is_sent(self):
         wd = self.world()
@@ -1602,7 +1671,8 @@ class Notify(unittest.TestCase):
         w.flush_notify(5)
         self.assertEqual(w.phase, "arrived")
         self.assertEqual(wd.sent_msgs, [])
-        self.assertIsNone(w.state()["notify"])
+        self.assertNotIn("notify", w.state(), "review 10: no notify key without a notify")
+        self.assertNotIn("notify", [k for e in wd.events if e["event"] == "start" for k in e])
 
 
 class Parsing(unittest.TestCase):

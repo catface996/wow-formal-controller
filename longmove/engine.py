@@ -187,6 +187,7 @@ class Walker:
         self.notified = None         # the move's notify: {to, state armed / pending / sent / failed, ...} (state)
         self.notify_inbox = []       # (move t0, [results]) from the sender threads, logged by the next tick
         self.notify_threads = []
+        self.closing = False         # the service exits: no new move (a start waiting for the lock is refused)
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
         self.post_fight = False      # a pause is calm: loot, then the retreat / near-end stop or the rest
         self.looted = 0              # corpses looted this move (state / brief)
@@ -419,7 +420,7 @@ class Walker:
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
-                    "retreated": self.retreated, "notify": dict(self.notified) if self.notified else None,
+                    "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                     "looted": self.looted, "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
@@ -557,6 +558,8 @@ class Walker:
 
     def check_start(self):
         """-> an error answer when a move cannot start now, else None."""
+        if self.closing:
+            return {"ok": False, "error": "长途移动程序正在退出，不能出发"}
         if self.phase == "moving":
             return {"ok": False, "error": "已经在长途移动中，先停止"}
         v = self.deps.view()
@@ -602,7 +605,7 @@ class Walker:
                  total_s=plan.get("total_s"), eta_s=self.eta_s, walk_eta_s=self.walk_eta_s,
                  fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"),
                  walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"),
-                 notify=dict(notify) if notify else None, loot=None if self.req["loot"] else False)
+                 **({"notify": dict(notify)} if notify else {}), **({} if self.req["loot"] else {"loot": False}))
         self._begin_segment()
         return {"ok": True, "plan": plan, "eta_s": self.eta_s,
                 "segment_eta_s": list(self.seg_eta), **{k: v for k, v in self.timing().items()
@@ -611,8 +614,7 @@ class Walker:
                 "seq": self.seq,
                 "wait": "GET /api/longmove/wait?since=<seq>&timeout=<1-300 s>: answers at once when the move ends, "
                         "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
-                        "timeout; pass the answer's seq as the next since. &until=end: only at the end / stop. "
-                        "&brief=1: ~400 bytes. Or GET /api/longmove?brief=1 after next_check_in_s"}
+                        "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
 
     def request_stop(self, why="停止（请求）"):
         """Thread-safe: the next tick stops the move (and the main)."""
@@ -972,20 +974,24 @@ class Walker:
         t0, spec = self.t0, dict(n)
         self.notified = {"to": n["to"], "state": "pending", "phase": phase}
 
+        def send(how, target, **kw):
+            try:
+                return dict(self.deps.notify(target if how != "reply" else spec["to"], subject, body, **kw) or {},
+                            how=how, to=target)
+            except Exception as e:  # noqa: BLE001  a failed send never touches the move; the next step still runs
+                return {"ok": False, "how": how, "to": target, "error": f"{type(e).__name__}: {str(e)[:160]}"}
+
         def run():
             out = []
-            try:
-                if spec.get("reply_to"):
-                    out.append(dict(self.deps.notify(spec["to"], subject, body, reply_to=spec["reply_to"]) or {},
-                                    how="reply", to=spec["reply_to"]))
-                if not out or not out[-1].get("ok"):
-                    out.append(dict(self.deps.notify(spec["to"], subject, body) or {}, how="handoff", to=spec["to"]))
-                if cc:
-                    out.append(dict(self.deps.notify(cc, subject, body) or {}, how="cc", to=cc))
-            except Exception as e:  # noqa: BLE001  a failed send never touches the move
-                out.append({"ok": False, "how": "error", "error": f"{type(e).__name__}: {str(e)[:160]}"})
+            if spec.get("reply_to"):
+                out.append(send("reply", spec["reply_to"], reply_to=spec["reply_to"]))
+            if not out or not out[-1].get("ok"):
+                out.append(send("handoff", spec["to"]))
+            if cc:
+                out.append(send("cc", cc))
             self.notify_inbox.append((t0, out))
-        th = threading.Thread(target=run, name="longmove-notify", daemon=False)   # a service exit still sends it
+        # a daemon: an orca call that hangs never keeps the service from exiting (flush_notify waits a bounded time)
+        th = threading.Thread(target=run, name="longmove-notify", daemon=True)
         self.notify_threads.append(th)
         th.start()
 
@@ -1007,8 +1013,11 @@ class Walker:
                     self.notified["cc"] = "sent" if ccs[0].get("ok") else "failed"
         self.notify_threads = [t for t in self.notify_threads if t.is_alive()]
 
-    def flush_notify(self, timeout=35.0):
-        """The service's exit: wait (bounded) for the sender threads, then log their results."""
+    def flush_notify(self, timeout=None):
+        """The service's exit: wait (bounded: default 3 orca calls x notify_timeout_s + 5 s) for the sender threads,
+        then log their results."""
+        if timeout is None:
+            timeout = 3 * float(self.cfg.get("notify_timeout_s") or 10.0) + 5.0
         end = self.deps.clock() + timeout
         for t in list(self.notify_threads):
             t.join(max(0.0, end - self.deps.clock()))

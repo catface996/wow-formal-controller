@@ -61,14 +61,19 @@ def wait_for(walker, since, timeout, until="event"):
     """Block until the walker is not moving, or an event after `since` ends the wait (engine.wakes: until "event"
     any waking event, "end" only the end / stop), or `timeout` seconds. -> (woke phase / event / cursor_old /
     timeout, the event or None). Polls every WAIT_POLL_S without the walker's lock (a tick waiting for the game
-    never delays it). cursor_old (events after since rolled off) only for until "event": "end" reads the phase."""
+    never delays it). cursor_old (events after since rolled off) only for until "event": "end" reads the phase, and
+    when a move started after since only an end / stop after that start counts."""
     since = getattr(walker, "seq", 0) if since is None else since
     t_end = time.monotonic() + max(0.0, timeout)
     while True:
         evs = list(getattr(walker, "events", []) or [])
         if until != "end" and evs and since < (evs[0].get("seq") or 0) - 1:
             return "cursor_old", None
-        hit = next((e for e in evs if (e.get("seq") or 0) > since and wakes(e, until)), None)
+        cut = since
+        if until == "end":   # a move started after since: only its own end counts (an older since, review 8)
+            cut = max([since] + [e.get("seq") or 0 for e in evs if e.get("event") == "start"
+                                 and (e.get("seq") or 0) > since])
+        hit = next((e for e in evs if (e.get("seq") or 0) > cut and wakes(e, until)), None)
         if hit:
             return "event", hit
         if walker.phase != "moving":

@@ -54,6 +54,7 @@ def main(argv=None):
         return 2
     logs.mkdir(parents=True, exist_ok=True)
     port = args.port or int(cfg["port"])
+    cfg["port"] = port                # the walker's notify text names this server's address
     try:
         srv = make_server(walker, lock := threading.Lock(), port,
                           info={"pid": os.getpid(), "parent_pid": args.parent_pid or None})
@@ -93,10 +94,12 @@ def main(argv=None):
         why = f"crash: {type(e).__name__}: {str(e)[:160]}"
         live.log({"event": "error", "error": why, "trace": traceback.format_exc()[-1500:]})
     finally:
+        walker.closing = True         # a start that planned and waits for the lock is refused
         with lock:
             walker.stop(f"长途移动程序退出（{why}）")
-            walker.flush_notify()     # a move's notify still goes out (bounded: notify_timeout_s a message)
+            walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s)
         srv.shutdown()
+        srv.server_close()            # free the port at once (the console starts the next one there)
         live.log({"event": "exit", "why": why})
         live.close()
         for p in (stop_file, pid_file):

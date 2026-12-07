@@ -203,6 +203,32 @@ class Api(unittest.TestCase):
                          "without brief: the full start answer and state")
         self.assertIn("service", b)
 
+    def test_wait_s_counts_from_the_request_with_the_plans_seconds(self):
+        """Review 4: wait_s bounds the whole call (the caller's own timeout is set from it)."""
+        self.started_walker(end_after=None)
+        slow_plan = self.w.make_plan
+
+        def make_plan(*a, **k):
+            time.sleep(1.0)
+            return slow_plan(*a, **k)
+        self.w.make_plan = make_plan
+        t0 = time.monotonic()
+        code, b = self.post("/api/longmove/start", {"to": "0:1,2,3", "wait_s": 2, "brief": True}, timeout=30)
+        took = time.monotonic() - t0
+        self.assertEqual(b["woke"], "timeout")
+        self.assertTrue(1.8 < took < 2.7, took)
+
+    def test_until_end_with_an_older_since_waits_for_the_move_that_runs_now(self):
+        """Review 8: the end of an earlier move (still among the kept events) does not answer for this one."""
+        self.w.phase, self.w.seq = "moving", 6
+        self.w.events = [{"event": "end", "seq": 4}, {"event": "start", "seq": 5}, {"event": "step", "seq": 6}]
+        t0 = time.monotonic()
+        code, b = self.get("/api/longmove/wait?since=3&timeout=1&until=end")
+        self.assertEqual(b["woke"], "timeout", b)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.w.events.append({"event": "stop", "seq": 7})
+        self.assertEqual(self.get("/api/longmove/wait?since=3&timeout=5&until=end")[1]["event"]["seq"], 7)
+
     def test_start_without_the_new_fields_answers_as_before(self):
         self.started_walker(end_after=None)
         code, b = self.post("/api/longmove/start", {"to": "0:1,2,3"})
@@ -339,7 +365,7 @@ class Api(unittest.TestCase):
 
 
 class Live(unittest.TestCase):
-    def test_orca_notify_sends_a_handoff_or_a_reply_as_an_argument_list_with_the_body_on_stdin(self):
+    def test_orca_notify_sends_a_handoff_or_a_reply_as_an_argument_list_with_the_body_in_a_file(self):
         """User 2026-12-07 via the Supervisor: orca.exe, argument list, no shell, 10 s timeout."""
         import subprocess
         import sys
@@ -348,30 +374,53 @@ class Live(unittest.TestCase):
         cfg = dict(config.DEFAULTS, orca_exe=sys.executable, orca_from="term_from-0001")
         seen = []
 
-        def run(args, **kw):
-            seen.append((args, kw))
-            return subprocess.CompletedProcess(args, 0, b'messageId=msg_30af06a44454 warnings="..."\n', b"")
+        def run(args, body, limit):
+            seen.append((args, body, limit))
+            return 0, b'messageId=msg_30af06a44454 warnings="..."\n', b""
         r = orca_notify(cfg, "term_exec-0001", "longmove arrived: 0:1,2,3", "line 1\n“quotes” & | <\n", run=run)
         self.assertEqual(r, {"ok": True, "message_id": "msg_30af06a44454"})
-        args, kw = seen[-1]
+        args, body, limit = seen[-1]
         self.assertEqual(args, [sys.executable, "orchestration", "send", "--to", "term_exec-0001", "--from",
                                 "term_from-0001", "--type", "handoff", "--subject", "longmove arrived: 0:1,2,3",
                                 "--body-file", "-"])
-        self.assertEqual((kw["input"], kw["timeout"], kw["shell"]),
-                         ("line 1\n“quotes” & | <\n".encode("utf-8"), 10.0, False))
+        self.assertEqual((body, limit), ("line 1\n“quotes” & | <\n", 10.0))
         orca_notify(cfg, "term_exec-0001", "s", "b", reply_to="msg_ab12cd34", run=run)
         self.assertEqual(seen[-1][0], [sys.executable, "orchestration", "reply", "--id", "msg_ab12cd34", "--from",
                                        "term_from-0001", "--body-file", "-"])
-        bad = orca_notify(cfg, "term_x", "s", "b", run=lambda a, **k: subprocess.CompletedProcess(a, 1, b"", b"no such terminal"))
+        bad = orca_notify(cfg, "term_x", "s", "b", run=lambda a, b, t: (1, b"", b"no such terminal"))
         self.assertEqual((bad["ok"], bad["error"]), (False, "orca exit 1: no such terminal"))
 
-        def slow(a, **k):
-            raise subprocess.TimeoutExpired(a, k["timeout"])
+        def slow(a, b, t):
+            raise subprocess.TimeoutExpired(a, t)
         self.assertEqual(orca_notify(cfg, "term_x", "s", "b", run=slow)["error"], "orca did not answer in 10 s")
         gone = dict(cfg, orca_exe=r"C:\nowhere\orca.exe")
         from unittest import mock
         with mock.patch("longmove.live.shutil.which", return_value=None):
             self.assertFalse(orca_notify(gone, "term_x", "s", "b", run=run)["ok"])
+
+    def test_bounded_run_passes_the_body_file_and_stops_at_the_limit_even_with_a_grandchild(self):
+        """Review 2026-12-07 issue 1: orca.exe is a launcher; its Orca.exe child inherited the output pipes, so
+        subprocess.run(capture_output, timeout=1) returned only after the child's 8 s."""
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        import time as tm
+        from longmove.live import bounded_run
+        echo = "import sys; print('messageId=msg_abcd1234'); print(open(sys.argv[2], encoding='utf-8').read())"
+        rc, out, err = bounded_run([sys.executable, "-c", echo, "--body-file", "-"], "第一行 “q” & |\n", 10)
+        self.assertEqual(rc, 0, err)
+        text = out.decode("utf-8")
+        self.assertIn("msg_abcd1234", text)
+        self.assertIn("第一行 “q” & |", text)
+        left = [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("longmove-notify-")]
+        self.assertEqual(left, [], "the body file is removed")
+        hang = ("import subprocess, sys, time; "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); time.sleep(20)")
+        t0 = tm.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            bounded_run([sys.executable, "-c", hang], "b", 1)
+        self.assertLess(tm.monotonic() - t0, 6.0, "bounded: the launcher and its child are killed")
 
     def test_the_real_deps_have_everything_the_walker_uses(self):
         """Field test 1: the walker called deps.clock(), which only the test world had."""
