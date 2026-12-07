@@ -1,6 +1,7 @@
 """longmove.engine.Walker against a small simulated party (no game, no files): python -m unittest discover -s
 longmove/tests -t ."""
 import math
+import sys
 import unittest
 
 from longmove import config
@@ -2338,22 +2339,31 @@ class Service(unittest.TestCase):
         self.assertFalse(lock.exists())
 
 
-def patient_calls(wd, w, refuse=()):
-    """Give World a call_patient like live.Live's: the tools in `refuse` are refused as busy once each (on_busy asked,
-    then sent again). -> the list of (tool, member, ride stage) of every patient call."""
+def patient_calls(wd, w, refuse=(), during=None):
+    """Give World a call_patient like live.Live's: the tools in `refuse` are refused as busy once each (cancelled and
+    on_busy asked, `during()` runs as the pause, cancelled asked again, then sent again). -> the list of
+    (tool, member, ride stage, the walker method that called) of every patient call."""
     seen, left = [], list(refuse)
 
-    def call_patient(member, tool, on_busy=None, **a):
-        seen.append((tool, member, (w.r or {}).get("stage")))
+    def call_patient(member, tool, on_busy=None, cancelled=None, **a):
+        seen.append((tool, member, (w.r or {}).get("stage"), sys._getframe(2).f_code.co_name))
         if tool in left:
             left.remove(tool)
-            if on_busy is not None and on_busy(member=member, tool=tool, retry=1, wait_s=1.0,
-                                               error=f"{tool}: ERR server busy") is False:
-                raise RuntimeError(f"{tool}: ERR server busy")
+            err = f"{tool}: ERR server busy"
+            if (cancelled and cancelled()) or (on_busy is not None and on_busy(
+                    member=member, tool=tool, retry=1, wait_s=1.0, error=err) is False):
+                raise RuntimeError(err)
+            if during:
+                during()
+            if cancelled and cancelled():
+                raise RuntimeError(err)
         return wd.call(member, tool, **a)
 
     wd.call_patient = call_patient
     return seen
+
+
+PATIENT_SITES = {("move_to", "_send_step"), ("path_plan", "_plan_walk"), ("flight_map", "_fly")}
 
 
 class BusyServer(unittest.TestCase):
@@ -2372,23 +2382,55 @@ class BusyServer(unittest.TestCase):
                          [("path_plan", "Owentank", 1), ("move_to", "Owentank", 1)])
         self.assertTrue(all("seq" in e for e in busy), "in the walker's own events (GET /api/longmove)")
         self.assertEqual(w.state()["busy_retries"], 2)
-        self.assertEqual({(t, m) for t, m, _ in seen}, {("path_plan", "Owentank"), ("move_to", "Owentank")},
+        from longmove.engine import brief_of
+        self.assertEqual(brief_of(w.state())["busy_retries"], 2)
+        self.assertEqual({(t, m) for t, m, _, _ in seen}, {("path_plan", "Owentank"), ("move_to", "Owentank")},
                          "only the main's step and path_plan; follow stays one-shot")
-        self.assertEqual(len([s for s in seen if s[0] == "move_to"]), len(wd.sent("move_to", "Owentank")))
+        self.assertEqual(len([s for s in seen if s[0] == "move_to"]), len([e for e in wd.events if e["event"] == "step"]))
 
-    def test_the_rides_and_halts_send_once(self):
-        """review busy-retry item 1: a pause in a ride's per-member loop gave later members orders for the old map."""
+    def test_only_the_three_stop_on_failure_sites_are_patient(self):
+        """review busy-retry item 1 and its follow-up: a pause in a ride's per-member loop gave later members orders
+        for the old map; halts, the flight master gathering, loot and the direct-walk check send once as well."""
+        seen = []
+        # a walk with a fight (halt) and loot (look, move_to, loot)
+        lt = Loot("test_each_owner_loots_its_corpse_then_the_walk_goes_on")
+        wd = World(LONG)
+        w = walker(wd)
+        seen.append(patient_calls(wd, w))
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 8)
+        x, y, z = wd.m["Owentank"]["pos"]
+        wd.m["Owenblade"]["pos"] = [x - 45.0, y, z]       # a straggler: the main halts and waits for it
+        lt.fight(wd, w, [(3, 0, "Owentank"), (0, 12, "Owenheal")])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue(wd.loots and [e for e in wd.events if e["event"] == "halt"], "the scene had loot and a halt")
+        # the tram (rides)
         wd, _ = Riding.tram_world(self)
         w = walker(wd)
-        seen = patient_calls(wd, w)
+        tram = patient_calls(wd, w)
         w.start("node:Stormwind")
         wd.run(w, 600)
         self.assertEqual(w.phase, "arrived", w.why)
-        self.assertTrue(seen)
-        self.assertEqual({s[2] for s in seen}, {None}, "nothing patient inside a ride's stages")
-        self.assertEqual({(t, m) for t, m, _ in seen} - {("path_plan", "Owentank"), ("move_to", "Owentank")}, set())
-        self.assertGreater(len(wd.sent("move_to")), len([s for s in seen if s[0] == "move_to"]),
-                           "the ride's own move_to went out one-shot")
+        self.assertEqual({s[2] for s in tram}, {None}, "nothing patient inside a ride's stages")
+        self.assertGreater(len(wd.sent("move_to")), len([s for s in tram if s[0] == "move_to"]))
+        seen.append(tram)
+        # a flight (the gathering's move_to)
+        wd = Flying.flight_world(self)
+        w = walker(wd)
+        seen.append(patient_calls(wd, w))
+        w.start("0:5100,100,10")
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        # the direct-walk check of a plan (POST /plan's thread)
+        dw = DirectWalk("test_a_flight_detour_longer_than_a_direct_walk_becomes_the_walk")
+        wd = dw.detour_world(lambda m, t: {"status": "complete", "total_yd": 1588.0, "checkpoints": line(
+            wd.m[m]["pos"], t), "actual_end": dict(zip("xyz", t))})
+        w = walker(wd)
+        direct = patient_calls(wd, w)
+        self.assertTrue(w.make_plan("node:Darkshire")["direct"]["used"])
+        self.assertEqual(direct, [], "make_plan's path_plan is one-shot")
+        self.assertEqual({(t, site) for got in seen for t, _, _, site in got}, PATIENT_SITES)
 
     def test_flight_map_is_patient_and_fly_is_not(self):
         wd = Flying.flight_world(self)
@@ -2397,9 +2439,44 @@ class BusyServer(unittest.TestCase):
         w.start("0:5100,100,10")
         wd.run(w, 200)
         self.assertEqual(w.phase, "arrived", w.why)
-        self.assertEqual({m for t, m, _ in seen if t == "flight_map"}, set(NAMES))
+        self.assertEqual({m for t, m, _, _ in seen if t == "flight_map"}, set(NAMES), "each asked once")
+        self.assertEqual(len([s for s in seen if s[0] == "flight_map"]), len(NAMES))
         self.assertFalse([s for s in seen if s[0] in ("fly", "follow", "board_transport", "loot", "look")])
         self.assertEqual({c[1] for c in wd.sent("fly")}, set(NAMES))
+        self.assertEqual(len([e for e in wd.events if e["event"] == "fly_recheck"]), 1)
+
+    def test_a_fight_that_began_while_flight_map_waited_is_seen_before_anyone_flies(self):
+        """review busy-retry follow-up item 1: the fly loop ran on the view from before the pause."""
+        wd = Flying.flight_world(self)
+        w = walker(wd)
+
+        def hit():
+            wd.m["Owenfrost"]["combat"], wd.travel = True, "hold"
+        patient_calls(wd, w, refuse=("flight_map",), during=hit)
+        w.start("0:5100,100,10")
+        wd.run(w, 40)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertFalse(wd.sent("fly"), "nobody flies off while Owenfrost fights")
+        self.assertEqual(w.wait[0], "fight")
+        wd.m["Owenfrost"]["combat"], wd.travel = False, "idle"
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual({c[1] for c in wd.sent("fly")}, set(NAMES))
+
+    def test_a_stop_asked_for_during_a_pause_keeps_its_reason_and_nobody_flies(self):
+        wd = Flying.flight_world(self)
+        w = walker(wd)
+        patient_calls(wd, w, refuse=("flight_map",), during=lambda: w.request_stop())
+        w.start("0:5100,100,10")
+        wd.run(w, 60)
+        self.assertEqual((w.phase, w.why), ("stopped", "停止（请求）"))
+        self.assertFalse(wd.sent("fly"))
+        wd = World(LONG)
+        w = walker(wd)
+        patient_calls(wd, w, refuse=("move_to",), during=lambda: w.request_stop())
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 20)
+        self.assertEqual((w.phase, w.why), ("stopped", "停止（请求）"), "not 'move_to 失败'")
 
     def test_no_pause_once_a_stop_is_asked_for_or_the_service_exits(self):
         wd = World(LONG)
@@ -2408,16 +2485,20 @@ class BusyServer(unittest.TestCase):
         self.assertTrue(w.start("0:400,0,0")["ok"])
         kw = dict(member="Owentank", tool="move_to", retry=1, wait_s=1.0, error="move_to: ERR server busy")
         self.assertTrue(w._busy_note(**kw))
+        self.assertFalse(w._cancelled())
         w.request_stop()
+        self.assertTrue(w._cancelled())
         self.assertIs(w._busy_note(**kw), False)
         w.stop_req, w.closing = None, True
-        self.assertIs(w._busy_note(**kw), False)
+        self.assertTrue(w._cancelled())
         self.assertEqual(len([e for e in w.events if e["event"] == "call_busy"]), 1)
 
     def test_deps_without_call_patient_get_the_plain_call(self):
         wd, w = started(LONG, 3)          # World has no call_patient: everything goes through call, as before
         self.assertTrue(wd.sent("move_to", "Owentank"))
         self.assertEqual(w.state()["busy_retries"], 0)
+        from longmove.engine import brief_of
+        self.assertNotIn("busy_retries", brief_of(w.state()))
 
 
 class Parsing(unittest.TestCase):

@@ -96,7 +96,8 @@ WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
-              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "outbox_error", "error")
+              "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "busy_retries",
+              "outbox_error", "error")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
@@ -1028,16 +1029,19 @@ class Walker:
         refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once."""
         try:
             if patient and hasattr(self.deps, "call_patient"):
-                return self.deps.call_patient(member, tool, on_busy=self._busy_note, **args)
+                return self.deps.call_patient(member, tool, on_busy=self._busy_note, cancelled=self._cancelled, **args)
             return self.deps.call(member, tool, **args)
         except Exception as e:  # noqa: BLE001
             self.log("call_failed", member=member, tool=tool, args=args, error=str(e)[:200])
             raise
 
+    def _cancelled(self):
+        """A patient call's pauses end: a stop is asked for (the console's quit asks first) or the service exits."""
+        return bool(self.stop_req or self.closing)
+
     def _busy_note(self, **kw):
-        """Before each pause of a patient call: logged (call_busy, in the events); none once a stop is asked for or
-        the service exits (the console kills it a few seconds after its stop)."""
-        if self.stop_req or self.closing:
+        """Before each pause of a patient call: logged (call_busy, in the events) and counted (busy_retries)."""
+        if self._cancelled():
             return False
         self.busy_retries += 1
         self.log("call_busy", **kw)
@@ -1675,7 +1679,7 @@ class Walker:
             self._call(self.main, "move_to", patient=True, x=round(carrot[0], 2), y=round(carrot[1], 2),
                        z=round(carrot[2], 2))
         except Exception as e:  # noqa: BLE001
-            return self._stop(f"move_to 失败：{str(e)[:160]}")
+            return self._stop(self.stop_req or f"move_to 失败：{str(e)[:160]}")   # a stop asked for in a pause
         w["sent"], w["sent_t"], w["sent_pos"] = carrot, self.deps.clock(), mp
         self.log("step", to=r1(carrot), at=r1(mp), again=again, left_yd=round(d3(mp, w["target"])))
 
@@ -1684,7 +1688,7 @@ class Walker:
         try:
             r = self._call(self.main, "path_plan", patient=True, x=t[0], y=t[1], z=t[2])
         except Exception as e:  # noqa: BLE001
-            return self._stop(f"path_plan 失败：{str(e)[:160]}")
+            return self._stop(self.stop_req or f"path_plan 失败：{str(e)[:160]}")
         if not isinstance(r, dict):
             return self._stop(f"path_plan 回答看不懂：{str(r)[:160]}")
         st = r.get("status")
@@ -1769,16 +1773,18 @@ class Walker:
             missing = []
             fk = str((seg.get("from") or {}).get("key") or "")
             here = int(fk[2:]) if fk.startswith("f:") and fk[2:].isdigit() else None
-            for n in alive:
+            busy0 = self.busy_retries
+            for n in (alive if not f.get("mapped") else []):
                 try:
                     r = self._call(n, "flight_map", patient=True, target=fm["id"])
                 except Exception as e:  # noqa: BLE001
-                    return self._stop(f"{n} 的 flight_map 失败：{str(e)[:160]}")
+                    return self._stop(self.stop_req or f"{n} 的 flight_map 失败：{str(e)[:160]}")
                 ids = node_ids(r) | ({here} if here is not None else set())   # flight_map discovers this one
                 self._learn(n, ids, None if node in ids else node)
                 if node not in ids:
                     missing.append(n)
-            self._save_nodes()
+            if not f.get("mapped"):
+                self._save_nodes()
             if missing:
                 why = (f"{'、'.join(missing)} 不能从这里飞到 {dest}（flight_map 里没有航点 {node}：没开过，"
                        f"或者没有直飞航线）")
@@ -1797,6 +1803,13 @@ class Walker:
                 self.plan, self.segments, self.seg_i = plan, list(plan.get("segments") or []), 0
                 self._eta()
                 return self._begin_segment()
+            if self.busy_retries != busy0:
+                # a flight_map waited out the server (review busy-retry follow-up: the fly loop ran on a view seconds
+                # old: a stop asked for, a member hit meanwhile): every member can fly there; fly on the next tick,
+                # after its fresh view passed the stop / fight / gathering checks
+                f["mapped"] = True
+                self.log("fly_recheck", why="flight_map 等过服务器忙：下一轮按新的读数再起飞")
+                return
             flown = []
             for n in alive:
                 try:
@@ -2134,6 +2147,8 @@ def brief_of(st):
             out[k] = st[k]
     if out.get("looted") == 0:
         del out["looted"]                       # nothing looted (or loot off): not every poll
+    if out.get("busy_retries") == 0:
+        del out["busy_retries"]                 # no pause for a busy server this move
     if out["done"]:
         last = next((e for e in reversed(st.get("events") or []) if e.get("event") in END_EVENTS), None)
         if last and last.get("after_s") is not None:

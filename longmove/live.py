@@ -8,7 +8,8 @@ servers, the route planner, the log file.
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
   call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
-                    files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause.
+                    files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
+                    cancelled() ends one.
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
                     path_plan sessions; its links are route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or name fragments the party has not discovered)
                     becomes route's "known": every flight node of the faction except those.
@@ -51,6 +52,7 @@ RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}
 # already shrug off a failure and send again a few seconds later (rides, the flight master gathering, loot, follow,
 # halt) keep the one-shot call, so no member gets an order from a view seconds old (review busy-retry item 1).
 BUSY_WAITS_S = (1.0, 2.0, 3.0)
+PAUSE_SLICE_S = 0.25          # a stop asked for during a pause ends it this soon (the console kills ~4.5 s after)
 BUSY_TOOLS = RETRY_TOOLS - {"follow"}
 BUSY_RE = re.compile(r"server busy|too many open files", re.I)   # a bare "sidecar transport error" is no refusal
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
@@ -401,13 +403,28 @@ class Live:
         """One game call: an error answer raises GameError at once (a lost answer is sent again once, RETRY_TOOLS)."""
         return self._send(member, tool, args, (), None)
 
-    def call_patient(self, member, tool, on_busy=None, **args):
+    def call_patient(self, member, tool, on_busy=None, cancelled=None, **args):
         """call, but an answer the server refused as busy (BUSY_RE) is sent again after BUSY_WAITS_S (BUSY_TOOLS
         only). The walker uses it only where one failure would stop the whole move. on_busy(member=, tool=, retry=,
-        wait_s=, error=) is asked before each pause: False -> no pause, the GameError now."""
-        return self._send(member, tool, args, BUSY_WAITS_S if tool in BUSY_TOOLS else (), on_busy)
+        wait_s=, error=) is asked before each pause: False -> no pause, the GameError now. cancelled() (a stop was
+        asked for) ends a pause within PAUSE_SLICE_S, and the GameError comes at once."""
+        return self._send(member, tool, args, BUSY_WAITS_S if tool in BUSY_TOOLS else (), on_busy, cancelled)
 
-    def _send(self, member, tool, args, waits, on_busy):
+    def _pause(self, s, cancelled):
+        """Sleep s seconds; with cancelled in slices, False as soon as it says so."""
+        if cancelled is None:
+            self.sleep(s)
+            return True
+        left = s
+        while left > 1e-9:
+            if cancelled():
+                return False
+            d = min(PAUSE_SLICE_S, left)
+            self.sleep(d)
+            left -= d
+        return not cancelled()
+
+    def _send(self, member, tool, args, waits, on_busy, cancelled=None):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
         with self.locks[member]:
@@ -433,9 +450,9 @@ class Live:
                     err = answer_error(tool, out)
                     if err is None:
                         return out
-                if busy < len(waits) and BUSY_RE.search(err) and (on_busy is None or on_busy(
-                        member=member, tool=tool, retry=busy + 1, wait_s=waits[busy], error=err[:200]) is not False):
-                    self.sleep(waits[busy])
+                if busy < len(waits) and BUSY_RE.search(err) and not (cancelled is not None and cancelled()) and (
+                        on_busy is None or on_busy(member=member, tool=tool, retry=busy + 1, wait_s=waits[busy],
+                                                   error=err[:200]) is not False) and self._pause(waits[busy], cancelled):
                     busy += 1
                     continue
                 raise GameError(err)

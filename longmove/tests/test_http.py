@@ -730,6 +730,22 @@ class Live(unittest.TestCase):
         self.assertEqual(str(cm.exception), "move_to: ERR server busy")
         self.assertEqual((len(sent), slept), (4, [1.0, 2.0, 3.0]))
 
+    def test_a_stop_ends_a_pause_within_a_slice(self):
+        """review busy-retry follow-up item 3: the console POSTs stop and kills the service ~4.5 s later."""
+        from collector import mcp
+        from longmove.live import GameError, PAUSE_SLICE_S
+        live, sent, slept, _ = self._busy_live([mcp.ToolError("move_to: ERR server busy"), "OK"])
+        with self.assertRaises(GameError):
+            live.call_patient("Owentank", "move_to", cancelled=lambda: len(slept) >= 2)
+        self.assertEqual((sent, slept), (["move_to"], [PAUSE_SLICE_S] * 2), "no resend after the stop")
+        live, sent, slept, _ = self._busy_live([mcp.ToolError("move_to: ERR server busy"), "OK"])
+        with self.assertRaises(GameError):
+            live.call_patient("Owentank", "move_to", cancelled=lambda: True)
+        self.assertEqual((sent, slept), (["move_to"], []), "a stop already asked for: no pause")
+        live, sent, slept, _ = self._busy_live([mcp.ToolError("move_to: ERR server busy"), "OK"])
+        self.assertEqual(live.call_patient("Owentank", "move_to", cancelled=lambda: False), "OK")
+        self.assertEqual((len(sent), sum(slept)), (2, 1.0), "not cancelled: the whole pause, in slices")
+
     def test_on_busy_false_means_no_pause(self):
         """The walker's answer once a stop is asked for or the service exits: the refusal fails at once."""
         from collector import mcp
