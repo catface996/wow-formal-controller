@@ -42,6 +42,13 @@ from .config import ROOT
 API = "http://127.0.0.1:{port}"
 HTTP_TIMEOUT_S = 1.5
 RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}   # safe to send twice; fly is not
+# the game server sheds load (2026-12-07 12:49-12:54 UTC: "ERR server busy" every 3-8 s for 1-2.5 s, and its
+# sidecar "Too many open files"): one refused move_to stopped a walk 116 yd short. A refused call of a BUSY_TOOLS
+# tool is sent again after these pauses; a call still refused after the last one fails as before. follow is left
+# out: the walker already shrugs off a failed follow and sends it again on a later tick.
+BUSY_WAITS_S = (1.0, 2.0, 3.0)
+BUSY_TOOLS = RETRY_TOOLS - {"follow"}
+BUSY_RE = re.compile(r"server busy|sidecar transport error|too many open files", re.I)
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py: eating / drinking (loot leaves them)
 
@@ -163,6 +170,15 @@ class GameError(Exception):
     pass
 
 
+def answer_error(tool, out):
+    """A game answer that reports a failure -> the GameError text; None for a good answer."""
+    if isinstance(out, dict) and out.get("ok") is False:
+        return f"{tool}: {str(out.get('error') or out)[:200]}"
+    if isinstance(out, str) and out.strip().upper().startswith("ERR"):
+        return f"{tool}: {out.strip()[:200]}"
+    return None
+
+
 def utc(ts=None):
     return datetime.fromtimestamp(time.time() if ts is None else ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")[:-5] + "Z"
 
@@ -276,6 +292,7 @@ class Live:
         self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
+        self.sleep = time.sleep
 
     def clock(self):
         return time.time()
@@ -379,28 +396,40 @@ class Live:
     def call(self, member, tool, **args):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
+        waits = BUSY_WAITS_S if tool in BUSY_TOOLS else ()
         with self.locks[member]:
-            for attempt in (1, 2):
+            attempt = busy = 0
+            while True:
                 c = self.clients.get(member)
                 try:
                     if c is None:
                         c = self.clients[member] = self.client_factory(self.members[member])
                     out = c.call(tool, **args)
-                    break
                 except mcp.ToolError as e:
-                    raise GameError(str(e)) from None
+                    err = str(e)
                 except (mcp.McpError, OSError, ValueError, http.client.HTTPException) as e:
                     self.clients.pop(member, None)
                     if c is not None:
                         mcp.discard(c)
+                    attempt += 1
                     # a fly whose answer was lost may have started the flight: never sent twice
                     if attempt == 2 or tool not in RETRY_TOOLS:
                         raise GameError(f"{member} {tool}: {str(e)[:160]}") from None
-        if isinstance(out, dict) and out.get("ok") is False:
-            raise GameError(f"{tool}: {str(out.get('error') or out)[:200]}")
-        if isinstance(out, str) and out.strip().upper().startswith("ERR"):
-            raise GameError(f"{tool}: {out.strip()[:200]}")
-        return out
+                    continue
+                else:
+                    err = answer_error(tool, out)
+                    if err is None:
+                        return out
+                if busy < len(waits) and BUSY_RE.search(err):
+                    try:
+                        self.log({"event": "call_busy", "member": member, "tool": tool, "try": busy + 1,
+                                  "wait_s": waits[busy], "error": err[:200]})
+                    except OSError:
+                        pass            # the log is only a record: the call goes on
+                    self.sleep(waits[busy])
+                    busy += 1
+                    continue
+                raise GameError(err)
 
     def plan(self, req):
         """route's plan. req["walk_yd_s"] (the walker's walk_cost): route's run speed for this plan only, so its walks

@@ -67,7 +67,7 @@ def trips_of(evs):
                    "walk_yd": sum(s.get("yd") or 0 for s in e.get("segments") or [] if s.get("kind") == "walk"),
                    "warnings": e.get("warnings") or [], "walk_cost": e.get("walk_cost"), "direct": e.get("direct"),
                    "walk_only": e.get("walk_only"), "paused": 0.0, "stuck": [], "flights": [], "replans": 0,
-                   "fails": 0, "pauses": 0, "end": None, "has_paused": False}
+                   "fails": 0, "busy": 0, "pauses": 0, "end": None, "has_paused": False}
             trips.append(cur)
         elif cur is None:
             continue
@@ -82,6 +82,8 @@ def trips_of(evs):
             cur["replans"] += 1
         elif ev == "call_failed":
             cur["fails"] += 1
+        elif ev == "call_busy":
+            cur["busy"] += 1
         elif ev == "pause" and e.get("key") in ("fight", "retreat"):
             cur["pauses"] += 1
         elif ev in ("end", "stop"):
@@ -138,7 +140,8 @@ def main(argv=None):
           + (f", real-walk speed used {min(costs):.2f}-{max(costs):.2f} yd/s" if costs else ", real-walk pricing not in these starts"))
     st = [h for t in trips for h in t["stuck"]]
     print(f"  stuck strikes {len(st)} (still {st.count('still')}, no_progress {st.count('no_progress')}), "
-          f"flight re-plans {sum(t['replans'] for t in trips)}, failed calls {sum(t['fails'] for t in trips)}")
+          f"flight re-plans {sum(t['replans'] for t in trips)}, failed calls {sum(t['fails'] for t in trips)}, "
+          f"busy retries {sum(t['busy'] for t in trips)}")
     deaths = [t for t in done if t["end"]["kind"] == "death"]
     for t in deaths:
         print(f"  DEATH {t['end']['t'][11:19]}: {t['end']['why']}")

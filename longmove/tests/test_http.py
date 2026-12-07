@@ -675,6 +675,68 @@ class Live(unittest.TestCase):
         self.assertEqual(live.call("Owentank", "move_to", x=1, y=2, z=3), "OK")
         self.assertEqual(len(made), 2, "move_to: reopened and sent again")
 
+    def _busy_live(self, answers):
+        """A Live whose game answers come from `answers` (an exception is raised, anything else returned)."""
+        from longmove import config
+        from longmove.live import Live as LiveDeps
+        sent, slept, logged = [], [], []
+
+        class Busy:
+            def __init__(self, server):
+                pass
+
+            def call(self, tool, **a):
+                sent.append(tool)
+                a = answers.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+
+            def close(self, timeout=None):
+                pass
+
+        live = LiveDeps(dict(config.DEFAULTS), client_factory=Busy)
+        live.sleep, live.log = slept.append, logged.append
+        return live, sent, slept, logged
+
+    def test_a_busy_server_refusal_is_sent_again_after_a_pause(self):
+        """2026-12-07 12:50:02 UTC: one "move_to: ERR server busy" stopped a walk 116 yd short of Lakeshire."""
+        from collector import mcp
+        live, sent, slept, logged = self._busy_live([
+            mcp.ToolError("move_to: ERR server busy"),
+            mcp.ToolError("move_to: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"),
+            "OK"])
+        self.assertEqual(live.call("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.assertEqual((sent, slept), (["move_to"] * 3, [1.0, 2.0]))
+        self.assertEqual([(e["event"], e["tool"], e["try"]) for e in logged],
+                         [("call_busy", "move_to", 1), ("call_busy", "move_to", 2)])
+        # an "ERR server busy" text answer (not isError) and a dict answer count as well
+        live, sent, slept, _ = self._busy_live(["ERR server busy", {"ok": False, "error": "server busy"},
+                                                {"status": "complete"}])
+        self.assertEqual(live.call("Owentank", "path_plan", x=1, y=2, z=3), {"status": "complete"})
+        self.assertEqual(slept, [1.0, 2.0])
+
+    def test_a_server_still_busy_after_the_last_pause_fails_as_before(self):
+        from collector import mcp
+        from longmove.live import GameError
+        live, sent, slept, _ = self._busy_live([mcp.ToolError("move_to: ERR server busy")] * 4)
+        with self.assertRaises(GameError) as cm:
+            live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual(str(cm.exception), "move_to: ERR server busy")
+        self.assertEqual((len(sent), slept), (4, [1.0, 2.0, 3.0]))
+
+    def test_busy_is_not_retried_for_unsafe_tools_follow_or_other_errors(self):
+        """fly / board_transport may have been done; a failed follow is sent again by the walker's next tick; any
+        other refusal (out of range ...) is no reason to wait."""
+        from collector import mcp
+        from longmove.live import GameError
+        for tool, err in (("fly", "fly: ERR server busy"), ("board_transport", "board_transport: ERR server busy"),
+                          ("follow", "follow: ERR server busy"), ("move_to", "move_to: ERR target unreachable")):
+            live, sent, slept, logged = self._busy_live([mcp.ToolError(err), "OK"])
+            with self.assertRaises(GameError):
+                live.call("Owentank", tool)
+            self.assertEqual((sent, slept, logged), ([tool], [], []), tool)
+
 
 if __name__ == "__main__":
     unittest.main()
