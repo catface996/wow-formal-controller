@@ -15,7 +15,7 @@
 ### 1. 每轮准备（`prepare`，挂在树根上）
 
 1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记移动、跟随、读条到什么时候（`busy_until`，读条时间按施法用的那一级查技能文件）、公共冷却 1.5 秒、视线失败、服务器说死了的怪；喝药水被受理记 `potion_t`；Renew、Power Word: Shield 被受理记给谁、什么时候；Shadow Word: Pain 被受理记时间，并写 `dot` 标记（18 秒）。
-2. `drop_dead`；`fight_clock`：战斗开始或结束的那一轮，清掉安全点和作废点。
+2. `drop_dead`；`fight_clock`：战斗开始或结束的那一轮，清掉安全点和作废点；交水（`handoff.take_prepare`，2026-12-08）：Owenfrost 的文件里有给自己的新单子 → 记 `seen`，写一行；单子结束了 → `done`（法师说成交、自己已接受）或 `end`。
 3. `walk_state`：判断是不是真在走（发了移动后连续两轮位移 < 1 码就算没在走）。
 4. 安全点还没到：离点 ≤ 3 码、选点超过 12 秒、或这段路走不动，都算到了，记下到点时间。
 5. 看不到人的跟随（`los_follow`）：战斗结束 → 结束；服务器跟随已经不在（被拒，或被别的移动打断）→ 结束；还在跟 → 这一轮算"在走"，只放瞬发。
@@ -41,7 +41,9 @@ flowchart TD
     B1 -- 是 --> B1Y["不动"]
     B1 -- 否 --> B2{"heal_below_70：40 码内有人低于 70%（喝水时 40%）？"}
     B2 -- 是 --> B2Y["Lesser Heal（降级），回退 Renew"]
-    B2 -- 否 --> BB{"buffs：有人缺 Power Word: Fortitude，或自己缺 Inner Fire；蓝 ≥ 60%、没在喝水？"}
+    B2 -- 否 --> BW{"W_handoff：Owenfrost 的文件里有给我的水，还没结束？"}
+    BW -- 是 --> BWY["open 对法师 interact 回去（已开就不发）→ accept 法师放好了：核对后接受，对不上就取消 → wait 等"]
+    BW -- 否 --> BB{"buffs：有人缺 Power Word: Fortitude，或自己缺 Inner Fire；蓝 ≥ 60%、没在喝水？"}
     BB -- 是 --> BBY["Fortitude 给第一个缺的人（带他的 id），其余缺的作回退；Inner Fire 不带目标"]
     BB -- 否 --> B3["follow_main：跟随主力"]
     B -- 否 --> C0{"C0_casting：正在读条？"}
@@ -71,6 +73,7 @@ flowchart TD
 | 4 | `B_out_of_combat` | 不在战斗中 | | |
 | 4.1 | 　`casting` | 读条没完 | 不动 | |
 | 4.2 | 　`heal_below_70` | 40 码内有人 < 70%（喝水、吃东西时 < 40%）；公共冷却里选出施法就不动 | 血最低的那个：Lesser Heal（能补够缺血 85% 的最低级，走路时不放）→ Renew（15 秒内没上过） | 审查问题 17 |
+| 4.2a | 　`W_handoff` | Owenfrost 的文件里有给自己的单子（新、开始后 25 秒内、是水、1–4 瓶）还没结束 | 规则表 `handoff.RECEIVE`：`open`（法师 `opening`、自己刚看到 → `trade_open` 对法师，执行器先读窗口，已开就不发）→ `accept`（法师 `offered` → `trade_accept_if`：对方是 Owenfrost（按 id）、只有那种水、不超过数、自己这边没东西、没金币，对上才接受，对不上就取消）→ `wait`（不动：不补 buff、不跟随） | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a："收方核对规则照你写的" |
 | 4.3 | 　`buffs` | 蓝 ≥ 60%、没在喝水吃东西；有人缺 buff（身上没有才补，不按剩余时间刷新）；公共冷却里这条不动，往下跟随 | 按 Owentank、Owenheal、Owenlight、Owenfrost、Owenblade，第一个活着、读到过状态、30 码内、身上没有 Power Word: Fortitude 的人：对他的 id 放（给自己带自己的 id）；其余缺的人和 Inner Fire（给自己，射程 0 不带目标）作同一个施法的回退。等生效核对、没上身在退避中、10 秒内距离 / 视线失败过的人跳过 | Supervisor 替用户定（2026-12-08，审计 H1、H6） |
 | 4.4 | 　`follow_main` | 其他 | 跟随主力（`b_follow`） | 用户 2026-12-04："减少重复跟随" |
 | 5 | `C_fight` | 在战斗中 | | |
@@ -153,6 +156,7 @@ stateDiagram-v2
 - **写 `dot` 标记**（`data\marks\Owenheal.json`，18 秒）：法师不把上了暗言术：痛的怪变羊。
 - **读别人的标记**：被 `sheep`、`gouge`、`stun` 的怪不算打它的怪，选安全点时按没开打的怪留 15 码；暗言术：痛不打 `sheep`、`gouge` 的怪。
 - **别人怎么保护治疗**：坦克锁定的怪打治疗时，坦克嘲讽，锁定停着不过来时也不等；法师立刻打其他打治疗的怪（`C3_rescue`）；骑士救治疗（Lay on Hands、Blessing of Protection、Hammer of Justice）；盗贼直接打它。法师保命时走到离治疗 15–30 码的点。
+- **交水**（2026-12-08，默认关）：读 `data\trade\Owenfrost.json`（只认这个文件里给自己的单子），写 `data\trade\Owenheal.json`（自己到了哪一步、为什么没接受）；开关只在法师那边（`decide\config.json` 的 `Owenfrost.water_handoff`）。
 - **轨迹**：安全点用自己和队友的轨迹（模块 2 的 `party_trails`），走近点还可以用队友站的位置。
 
 ### 5. 日志行和控制台
@@ -160,6 +164,7 @@ stateDiagram-v2
 | 日志行 | 什么时候写 | 控制台显示 |
 |---|---|---|
 | `action` | 每个动作 | 「动作」，标签：补血、加 buff、跟随主力、跟过去看到人、极速治疗、法力药水、安全站位、停止跟随、常规治疗、负面状态、瞬发治疗；`C2_danger` 的动作进关键事件「濒危救治」 |
+| `trade` `seen` / `opened` / `accepted` / `declined` / `done` / `end` | 交水（2026-12-08）：看到法师的单子、开窗（`how`：服务器已开好 / interact 回去）、核对后接受、没接受（原因、是否取消了交易）、成交、法师那边结束了 | 「交水」；declined 进关键事件「交水」 |
 | `rotation` `buff_landed` / `buff_missed` | Fortitude（带 `target`）、Inner Fire 受理后的生效核对 | 「技能」：「Power Word: Fortitude → Owentank 上身了」「… 服务器接受了但没上身（连续第 1 次），10 秒内不再放」 |
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 施法中：本轮不动作」、「战斗 › 无事可做」 |
 | `spot`：`pick` / `none` / `void` / `resume` / `arrived` / `check` / `away` / `end` | 安全点（`C3_safe_spot`）和走近点（`C2_danger/approach`、`C4_heal/approach`） | 「站位」，规则名显示为治疗安全点、治疗走近濒危的人、治疗走近要加血的人；关键事件「安全站位」 |
@@ -179,7 +184,7 @@ stateDiagram-v2
 - 公共冷却 1.5 秒、脱战只治 40 码内、喝水时只治 < 40%：v2 没写。
 - 暗言术：痛收紧（2026-12-08，审计 H2）：蓝 ≥ 70%（v2 是 50%）、怪血 ≥ 50%（v2 是 25%），并且没有人低于 Renew 线；下面第一部分 5 节的表是 v2 原来的数。
 - 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"。暗言术：痛写 `data\marks` 的 `dot`，不是 `logs\dots.json`。
-- v2 之后加的：法力药水（2026-12-05）、大撤退和赶路不还手里只放瞬发（2026-12-06）、大撤退时只救急（2026-12-07）、脱战补 Power Word: Fortitude 和 Inner Fire（2026-12-08；赶路不还手时不补，那时队伍在战斗中）。
+- v2 之后加的：法力药水（2026-12-05）、大撤退和赶路不还手里只放瞬发（2026-12-06）、大撤退时只救急（2026-12-07）、脱战补 Power Word: Fortitude 和 Inner Fire（2026-12-08；赶路不还手时不补，那时队伍在战斗中）、收法师的水（2026-12-08，默认关）。
 
 ---
 

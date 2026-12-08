@@ -3,6 +3,8 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
+                     Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by default) ->
+                     W_handoff: interact back / accept after the check / wait (no buff, no follow meanwhile);
                      a missing Power Word: Fortitude on one of the five (Owentank, Owenheal, Owenlight, Owenfrost,
                      Owenblade), or Inner Fire on itself -> buff (mana >= 60 %, not drinking; 2026-12-08);
                      else follow the main
@@ -48,6 +50,7 @@ Fixes of 2026-12-04 (reviews/review-trees-20261204.md, issue numbers there):
   18 cast times by the entry's own rank (a downranked Lesser Heal is shorter)"""
 from decide.tree import HOLD, Group, Rule
 from . import breath
+from . import handoff as H
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -314,6 +317,7 @@ def prepare(c):
     if started or ended:
         m.pop("safe", None)
         m.pop("safe_void", None)
+    H.take_prepare(c)  # the water hand-off: Owenfrost's offer seen / over (2026-12-08)
     S.walk_state(c)  # walking: a move sent lately and not arrived (and the character really advances)
     s = m.get("safe")
     if s and not s["arrived"] and (dist(c.my["pos"], s["to"]) <= ARRIVE_YD or now - s["picked"] > WALK_MAX_S
@@ -353,6 +357,7 @@ def learn(c, last):
     cast bars, the global cooldown, sight failures; a dry run counts as accepted), plus the healer's own timers:
     Renew, the shield, its Shadow Word: Pain (also published as a dot mark, so the mage does not sheep that mob)."""
     do, ok, entry, tid, t, _r = S.learn_common(c, last, lambda e: cast_time(e, c))
+    H.take_learn(c, last)  # the water hand-off's trade actions (2026-12-08)
     if do == "use_item" and ok:
         c.memory["potion_t"] = t  # the potions' shared cooldown starts
         return
@@ -763,6 +768,8 @@ TREE = Group(
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("heal_below_70", lambda c: True, S.no_cast_in_gcd(b_heal)),
+          # Owenfrost hands it water (2026-12-08): the heal above first, then the trade takes the rounds
+          H.take_group(),
           # missing Fortitude / Inner Fire (2026-12-08); in the global cooldown: the follow below goes on
           Rule("buffs", lambda c: True, S.no_cast_in_gcd(b_buffs, hold=False)),
           Rule("follow_main", lambda c: True, b_follow),

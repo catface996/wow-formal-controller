@@ -8,6 +8,9 @@ Only these actions exist; anything else is refused without a call, so a tree can
   {"do": "move", "pos": [x, y, z]}
   {"do": "follow", "target": id}      {"do": "stop_follow"}
   {"do": "use_item", "item": name or id, "fallback": [{"item"}, ...]?}   (a potion on itself, 2026-12-05)
+  {"do": "trade_open", "target": member id}    {"do": "trade_offer", "partner": member id, "item": item id, "count"?}
+  {"do": "trade_accept_if", "expect": {"partner", "partner_name"?, "give": [...], "get": [...]}}
+  {"do": "trade_cancel", "partner": member id}      (the water hand-off, 2026-12-08: TRADE below)
 
 A cast that makes items (the mage's Conjure Water, 2026-12-08): "makes" names them; once the server accepts it, their
 "not in the bags" back-off below is over (the water is there after the cast bar), so the drink that follows is not
@@ -46,11 +49,27 @@ An accepted cast ("OK queued") only means the server took it; whether it landed 
 
 The guard reads the spellbook once at start (names -> ids; retried every 5 s while it is empty, e.g. out of the
 world), again at most once a minute when a tree names a spell it does not know (a new spell after a level), and
-every BOOK_FORCE_S (10 min) anyway, so a new rank of a known spell (Heal Rank 2) is used without a restart."""
+every BOOK_FORCE_S (10 min) anyway, so a new rank of a known spell (Heal Rank 2) is used without a restart.
+
+TRADE (the water hand-off, docs/design-water-handoff-20261208.md; Supervisor msg_91887208d47a "同意加开交易/放物品/核对后
+接受/取消四个动作，收方核对规则照你写的"): four actions, each reads the trade window first (one trade_status call inside the
+action, like a cast's fallback chain: never a poll of the guard's own) and touches only the trade it expects:
+  trade_open       a party member only (party_ids, from collector/config.json): in a trade with him already -> nothing
+                   sent (open "already"); in a trade with someone else -> nothing (why "busy"); else interact with him
+  trade_offer      the window is open with that partner, nothing on his side, nothing of ours in it yet ->
+                   trade_offer_item (count: the stack is split into a free slot first; none: the whole stack)
+  trade_accept_if  decide/trade.py check: our partner and exactly what was agreed -> trade_accept (not again when ours
+                   already shows accepted); our partner but not what was agreed -> trade_cancel (why "declined", the
+                   reasons); not in a trade (why "closed"), someone else's or unreadable (why "busy" / "status") ->
+                   nothing touched
+  trade_cancel     our partner -> trade_cancel; not in a trade -> nothing to do (ok); someone else's -> nothing
+A transport error on any call ends the action there (why "transport"). A dry run sends nothing, trade_status included."""
+import json
 import re
 import time
 
 from collector import mcp
+from . import trade as trade_mod
 
 COOLDOWN_MIN_S, COOLDOWN_MAX_S = 2.0, 15.0
 # "not ready" this soon after an accepted cast is the global cooldown. Measured on this server (fix-round review,
@@ -107,7 +126,8 @@ SIMPLE = {  # do -> (game tool, arguments from the action)
     "follow": ("follow", _target),
     "stop_follow": ("stop_follow", lambda a: {}),
 }
-ACTIONS = ("cast", "use_item") + tuple(SIMPLE)
+TRADE = ("trade_open", "trade_offer", "trade_accept_if", "trade_cancel")
+ACTIONS = ("cast", "use_item") + tuple(SIMPLE) + TRADE
 
 
 def classify(err):
@@ -142,8 +162,12 @@ def _short(v, n=160):
 
 
 class Executor:
-    def __init__(self, server, client_factory=None, clock=time.time, dry_run=False, mcp_config=mcp.DEFAULT_CONFIG):
+    def __init__(self, server, client_factory=None, clock=time.time, dry_run=False, mcp_config=mcp.DEFAULT_CONFIG,
+                 party_ids=()):
         self.server = server
+        # the party's member ids (collector/config.json members): the only players a trade action may involve; none
+        # given: every trade action is refused
+        self.party_ids = {trade_mod.gid(i) for i in party_ids or ()} - {None}
         self.client_factory = client_factory or (lambda s: mcp.Client(s, mcp_config))
         self.clock, self.dry_run = clock, dry_run
         self.client = None
@@ -250,6 +274,8 @@ class Executor:
                 res = self._cast(action)
             elif do == "use_item":
                 res = self._use_item(action)
+            elif do in TRADE:
+                res = getattr(self, "_" + do)(action)
             elif do in SIMPLE:
                 tool, build = SIMPLE[do]
                 args = build(action)
@@ -380,6 +406,157 @@ class Executor:
             self.unavailable[f"item:{item}"] = now + ITEM_MISSING_S
             tried.append({"item": item, "ok": False, "why": "other", "error": _short(reply, 120)})
         return {"ok": False, "tool": "use_item", "error": "no item was used", "tried": tried}
+
+    # ---- the water hand-off (TRADE in the module docstring) ---------------------------------------------------------
+    def _member(self, v, what):
+        pid = trade_mod.gid(v)
+        if not self.party_ids:
+            raise ValueError("no party ids: trade actions are refused")
+        if pid not in self.party_ids:
+            raise ValueError(f"{what} {v!r} is not a party member")
+        return pid
+
+    @staticmethod
+    def _want(lst, what):
+        """give / get of trade_accept_if: [] or [{"item": id, "name"?, "count": 1..MAX_COUNT}]."""
+        if lst is None:
+            return []
+        if not isinstance(lst, list) or len(lst) > 1:
+            raise ValueError(f"{what} must be [] or one item")
+        out = []
+        for w in lst:
+            item, n = (w or {}).get("item"), (w or {}).get("count")
+            if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+                raise ValueError(f"{what} item {item!r}")
+            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= trade_mod.MAX_COUNT:
+                raise ValueError(f"{what} count {n!r}")
+            name = w.get("name")
+            out.append({"item": item, "count": n, **({"name": name} if isinstance(name, str) else {})})
+        return out
+
+    def _trade_call(self, calls, tool, args=None):
+        """One game call of a trade action, kept in its result's "calls". -> (ok, reply, transport)"""
+        ok, reply, transport = self._call(tool, args)
+        text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False, default=str)
+        calls.append({"tool": tool, **({"args": args} if args else {}), "ok": ok,
+                      ("reply" if ok else "error"): _short(text, 400)})
+        return ok, reply, transport
+
+    def _trade_view(self, calls, res):
+        """trade_status -> its view (decide/trade.py), or None with res filled in (why "transport" / "status")."""
+        ok, reply, transport = self._trade_call(calls, "trade_status")
+        if transport:
+            res.update(ok=False, why="transport", error=f"transport: {_short(reply, 120)}")
+            return None
+        v = trade_mod.view(reply) if ok else None
+        if v is None:
+            res.update(ok=False, why="status", error=f"trade_status unreadable: {_short(reply, 120)}")
+            return None
+        res["status"] = trade_mod.summary(v)
+        return v
+
+    def _trade_done(self, res, ok, reply, transport, what):
+        """Fill in the result of the action's last call."""
+        if ok:
+            res.update(ok=True, reply=_short(reply))
+        elif transport:
+            res.update(ok=False, why="transport", error=f"transport: {_short(reply, 120)}")
+        else:
+            res.update(ok=False, why=what, error=_short(reply))
+        return res
+
+    def _trade_open(self, action):
+        target = self._member(action.get("target"), "target")
+        res = {"ok": False, "tool": "trade_open", "args": {"target": target}, "calls": []}
+        if self.dry_run:
+            return {**res, "ok": None, "dry_run": True}
+        v = self._trade_view(res["calls"], res)
+        if v is None:
+            return res
+        if v["trading"]:
+            if v["partner"]["id"] == target:
+                return {**res, "ok": True, "open": "already"}   # the server opened it for both: nothing more to send
+            return {**res, "why": "busy", "error": f"in a trade with {v['partner']['name'] or v['partner']['id']}"}
+        res["open"] = "interact"
+        return self._trade_done(res, *self._trade_call(res["calls"], "interact", {"target": target}), "interact")
+
+    def _trade_offer(self, action):
+        partner = self._member(action.get("partner"), "partner")
+        item, n = action.get("item"), action.get("count")
+        if not isinstance(item, int) or isinstance(item, bool) or item < 1:
+            raise ValueError(f"item {item!r}")
+        if n is not None and (not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= trade_mod.MAX_COUNT):
+            raise ValueError(f"count {n!r}")
+        args = {"item": item, **({"count": n} if n is not None else {})}
+        res = {"ok": False, "tool": "trade_offer", "args": args, "calls": []}
+        if self.dry_run:
+            return {**res, "ok": None, "dry_run": True}
+        v = self._trade_view(res["calls"], res)
+        if v is None:
+            return res
+        if not v["trading"]:
+            return {**res, "why": "not_open", "error": "the trade window is not open"}
+        if v["partner"]["id"] != partner:
+            return {**res, "why": "busy", "error": f"in a trade with {v['partner']['name'] or v['partner']['id']}"}
+        if v["theirs"]["items"] or v["theirs"]["gold"]:
+            return {**res, "why": "their_side", "error": "the partner offers something: not ours to fill in"}
+        mine = v["mine"]["items"]
+        if mine:
+            same = all(i["id"] == str(item) for i in mine) and (n is None or sum(i["count"] for i in mine) == n)
+            if same:
+                return {**res, "ok": True, "offered": "already"}
+            return {**res, "why": "my_side", "error": "something else of ours is in the window already"}
+        return self._trade_done(res, *self._trade_call(res["calls"], "trade_offer_item", args), "offer")
+
+    def _trade_accept_if(self, action):
+        e = action.get("expect")
+        if not isinstance(e, dict):
+            raise ValueError("needs expect")
+        expect = {"partner": self._member(e.get("partner"), "partner"), "give": self._want(e.get("give"), "give"),
+                  "get": self._want(e.get("get"), "get")}
+        if isinstance(e.get("partner_name"), str):
+            expect["partner_name"] = e["partner_name"]
+        res = {"ok": False, "tool": "trade_accept_if", "args": {"expect": expect}, "calls": []}
+        if self.dry_run:
+            return {**res, "ok": None, "dry_run": True}
+        v = self._trade_view(res["calls"], res)
+        if v is None:
+            return res
+        verdict, reasons = trade_mod.check(v, expect)
+        res["check"] = verdict
+        if reasons:
+            res["reasons"] = reasons
+        if verdict == "unreadable":
+            return {**res, "why": "status", "error": "; ".join(reasons)}
+        if verdict == "closed":
+            return {**res, "why": "closed", "error": "not in a trade"}
+        if verdict == "other":
+            return {**res, "why": "busy", "error": "; ".join(reasons)}
+        if verdict == "mismatch":   # ours, but not what was agreed: never accepted, closed instead
+            ok, reply, transport = self._trade_call(res["calls"], "trade_cancel")
+            res.update(why="declined", cancelled=bool(ok), error="declined: " + "; ".join(reasons))
+            if transport:
+                res["why"] = "transport"
+            return res
+        if v["mine"]["accepted"] is True:
+            return {**res, "ok": True, "accepted": "already"}
+        res["accepted"] = "now"
+        return self._trade_done(res, *self._trade_call(res["calls"], "trade_accept"), "accept")
+
+    def _trade_cancel(self, action):
+        partner = self._member(action.get("partner"), "partner")
+        res = {"ok": False, "tool": "trade_cancel", "args": {"partner": partner}, "calls": []}
+        if self.dry_run:
+            return {**res, "ok": None, "dry_run": True}
+        v = self._trade_view(res["calls"], res)
+        if v is None:
+            return res
+        if not v["trading"]:
+            return {**res, "ok": True, "cancelled": "not_trading"}
+        if v["partner"]["id"] != partner:
+            return {**res, "why": "busy", "error": f"in a trade with {v['partner']['name'] or v['partner']['id']}"}
+        res["cancelled"] = "now"
+        return self._trade_done(res, *self._trade_call(res["calls"], "trade_cancel"), "cancel")
 
     def stop_follow_now(self, timeout=STOP_FOLLOW_TIMEOUT_S):
         """When the guard exits: end the server-side follow (the server keeps it going after the guard is gone).

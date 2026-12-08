@@ -5,12 +5,13 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗',
+  trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
@@ -43,6 +44,8 @@ const NODE = {
   // the mage's mana (decide/trees/mage.py, 2026-12-08)
   rest: '回蓝', drinking: '喝水中', conjure_more: '多造水', drink: '喝水', conjure: '造水', regen: '站着回蓝', restock: '备水',
   C5_wand: '蓝不够：魔杖或等',
+  // the water hand-off (decide/trees/mage.py GIVE, decide/trees/handoff.py RECEIVE, 2026-12-08)
+  W_handoff: '交水', handoff: '给水', cancel: '取消交易', offer: '放水', accept: '核对后接受', confirm: '确认成交', wait: '等对方', open: '开交易',
 };
 const DANGER_NODES = ['C2_danger', 'C2_survive', 'save_healer', 'C1_survive', 'emergency_heal', 'heal_healer', 'self_save'];
 const allRows = []; // formatted rows {t, type, cls, label, text, parts, key, who, by, sig, daemon, member, seq, raw}
@@ -92,6 +95,16 @@ function actText(a) {
       const fb = (a.fallback || []).map((o) => o && o.item).filter(Boolean);
       return `使用 ${a.item}` + (fb.length ? `（备选 ${fb.join('、')}）` : '');
     }
+    // the water hand-off's trade actions (decide/execute.py TRADE, 2026-12-08)
+    case 'trade_open': return `开交易 → ${who(a.target, a.target_name)}`;
+    case 'trade_offer': return `放进交易窗口：物品 ${a.item}${a.count != null ? ` × ${a.count}（拆叠）` : '（整叠）'} → ${who(a.partner, a.partner_name)}`;
+    case 'trade_accept_if': {
+      const e = a.expect || {};
+      const got = (e.get || []).map((x) => `${x.name || x.item} ≤ ${x.count}`).join('、');
+      const give = (e.give || []).map((x) => `${x.name || x.item} ≤ ${x.count}`).join('、');
+      return `核对交易后接受（对方 ${e.partner_name || who(e.partner)}；收 ${got || '无'}；给 ${give || '无'}${a.step === 'confirm' ? '；确认成交' : ''}）`;
+    }
+    case 'trade_cancel': return `取消交易 → ${who(a.partner, a.partner_name)}`;
     default: return JSON.stringify(a);
   }
 }
@@ -478,8 +491,51 @@ function formatFlee(r, t, member) {
   return { t, type: 'event', cls, label: '逃跑', text: (r.dry_run ? '【演练】' : '') + fleeText(r), key: 'flee', who: member };
 }
 
+// ---------------------------------------------------------------- the water hand-off lines (decide/trees/mage.py,
+// decide/trees/handoff.py, 2026-12-08): the giver's (to) and the receiver's (from)
+const TRADE_STEP = { opening: '等对方开窗', offered: '等对方核对接受', accepted: '等成交', seen: '刚看到', opened: '窗口已开' };
+const TRADE_CANCEL = { switch_off: '开关关了', fight: '进入战斗', retreat: '大撤退', travel_hold: '赶路不还手', main_walking: '主力开始走',
+  receiver_gone: '收方死了或离开了', declined: '收方没接受', moved: '有人移动了 3 码以上', drinking: '有人在喝水', open_timeout: '10 秒没开窗',
+  accept_timeout: '10 秒没接受', timeout: '20 秒没成交', open_failed: '开不了交易', offer_failed: '放不进去', check_failed: '自己这边核对没过' };
+const TRADE_START = { after_gift: '刚给过他，等他下一次包裹读数', backoff: '刚失败过，退避中', main_walking: '主力在走', receiver_here: '他不在（死了或离开了）',
+  receiver_drinking: '他在喝水', moving: '有人在动（上一轮移动 ≥ 1 码）', distance: '距离超过 8 码', party_hp: '有人血量低于 70%（先补血）',
+  receiver_bags: '他包里没有空格', item: '没有可给的水（或包裹读数里没有它的物品 id）', spare: '自己的水不够（自留 4 瓶）', split: '要拆叠但自己包里没有空格' };
+const TRADE_DECLINE = { busy: '在和别人交易，没碰', closed: '交易窗口没开', status: '读不懂交易窗口（trade_status），没碰', declined: '核对没过，已取消',
+  interact: 'interact 被拒', accept: 'trade_accept 被拒', transport: '连接出错', error: '出错' };
+function tradeText(r) {
+  const n = (x) => x ?? '?';
+  const giver = r.to != null;
+  switch (r.trade) {
+    case 'start': return `开始给 ${r.to} 水：${n(r.count)} 瓶 ${r.name || '?'}（${r.split ? '拆叠' : '整叠'}；他有 ${n(r.his_water)} 瓶、${n(r.his_free)} 格空，我有 ${n(r.my_water)} 瓶、${n(r.my_free)} 格空，相距 ${n(r.yd)} 码）`;
+    case 'opened': return giver ? `${r.to} 开了交易窗口（${n(r.after_s)} 秒）`
+      : `交易窗口开了：${r.how === 'already' ? '服务器已经替双方开好，没再 interact' : r.how === 'interact' ? '对法师 interact 回去' : '演练，未发送'}（${n(r.after_s)} 秒）`;
+    case 'offered': return `放进 ${n(r.count)} 瓶 ${r.name || '?'}${r.whole ? '（整叠）' : ''}，等 ${r.to} 核对接受（${n(r.after_s)} 秒）`;
+    case 'seen': return `${r.from} 要给我 ${n(r.count)} 瓶 ${r.name || '?'}`;
+    case 'accepted': return `核对通过，已接受 ${r.from} 的水（${n(r.count)} 瓶${r.how === 'already' ? '，之前已接受' : ''}）`;
+    case 'done': return giver ? `成交：给了 ${r.to} ${n(r.count)} 瓶 ${r.name || '?'}（用时 ${n(r.after_s)} 秒）`
+      : `成交：收到 ${r.from} 的 ${n(r.count)} 瓶 ${r.name || '?'}（用时 ${n(r.after_s)} 秒）`;
+    case 'cancel': case 'timeout':
+      return `交水${r.trade === 'timeout' ? '超时' : '取消'}：${TRADE_CANCEL[r.why] || r.why || '?'}${r.detail ? `（${r.detail}）` : ''}，在「${TRADE_STEP[r.step] || r.step || '?'}」这一步；`
+        + `${n(r.retry_in_s)} 秒内不再给 ${r.to}（连续第 ${n(r.failures)} 次）`;
+    case 'skip': return `想给 ${r.to} 水但现在不给：${TRADE_START[r.rule] || r.rule || '?'}${r.detail ? `（${r.detail}）` : ''}`;
+    case 'declined': return `没接受 ${r.from} 的水：${TRADE_DECLINE[r.why] || r.why || '?'}${(r.reasons || []).length ? `（${r.reasons.join('；')}）` : ''}`
+      + `${r.step === 'open' ? '，开窗这一步' : ''}${r.cancelled ? '，交易已取消' : ''}${r.error && !(r.reasons || []).length ? `：${r.error}` : ''}`;
+    case 'end': return `交水结束（法师那边：${TRADE_CANCEL[r.why] || r.why || '?'}），我这边停在「${TRADE_STEP[r.was] || r.was || '?'}」`;
+    case 'file_error': return `交接文件读不了，当作没有交接：${String(r.file || '').split(/[\\/]/).pop()}（${r.error || '?'}）`;
+    default: return `交水：${r.trade}`;
+  }
+}
+function formatTrade(r, t, member) {
+  const bad = ['cancel', 'timeout', 'declined', 'end'].includes(r.trade);
+  const cls = r.trade === 'file_error' ? 'c-error' : bad ? 'c-incident' : r.trade === 'skip' ? 'c-tick' : 'c-event';
+  const key = ['start', 'done', 'cancel', 'timeout', 'declined'].includes(r.trade) ? 'trade' : r.trade === 'file_error' ? 'error' : null;
+  return { t, type: r.trade === 'skip' ? 'sys' : r.trade === 'file_error' ? 'fail' : 'event', cls, label: '交水',
+    text: (r.dry_run ? '【演练】' : '') + tradeText(r), key, who: member };
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
+  if (r.trade) return formatTrade(r, t, member);
   if (r.breath) return formatBreath(r, t, member);
   if (r.rotation) return formatRotation(r, t, member);
   if (r.flee) return formatFlee(r, t, member);

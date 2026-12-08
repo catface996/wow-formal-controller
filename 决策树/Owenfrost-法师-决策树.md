@@ -15,7 +15,7 @@
 ### 1. 每轮准备（`prepare`，挂在树根上）
 
 1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记读条到什么时候、公共冷却 1.5 秒、跟随、移动、视线失败、死怪。Polymorph 被受理：羊标记到期 = 受理时间 + 读条 + 持续时间（技能文件 `duration_s`，缺省 20 秒）。Frost Nova 被受理：记 `walk_off`，下一轮走开。Flamestrike 放了或被拒（距离、视线）：8 秒内不再放。Polymorph 被拒：续羊退回原来的到期时间，新羊撤掉标记；报免疫的记进免疫名单；视线被挡的 6 秒内不羊它。蓝（2026-12-08，`mana_learn`）：喝水被受理记 −1 瓶、等光环（`drink_t`），这次回蓝的造水到此为止；服务器回"包里没有"的那种水从此算 0（还没读到过包、试的几种都没有：所有能喝的都算 0）；Conjure Water 被受理记 +2 瓶（读条结束时，技能文件 `makes` / `count`），回蓝中就接着多造（`conjure_more`）；Shoot 被受理记下在射哪只（`wand`），别的施法、移动、跟随被受理就清掉；Shoot 被拒说没有远程武器 → 10 分钟不用魔杖（`no_wand_until`）。
-2. `drop_dead`、`fleeing`、`fight_clock`（战斗开始或结束时清掉 `walk_off`、正在查的冰环后撤 `walk_off_go`、保命点、作废点，审查问题 20；2026-12-08 起还有魔杖记录 `wand` 和 `mana_short` 日志的去重）、回蓝（`rest_update`，见下面"回蓝"）、`walk_state`。
+2. `drop_dead`、`fleeing`、`fight_clock`（战斗开始或结束时清掉 `walk_off`、正在查的冰环后撤 `walk_off_go`、保命点、作废点，审查问题 20；2026-12-08 起还有魔杖记录 `wand` 和 `mana_short` 日志的去重）、回蓝（`rest_update`，见下面"回蓝"）、交水（`give_prepare`：自己和 Owenheal、Owenlight 这一轮比上一轮移动了几码，收方第一次 `opened` 时写一行；2026-12-08，见下面"交水"）、`walk_state`。
 3. `sheep_update`：到期的羊去掉；看不见的保留到期（期间不羊第二只）；读条结束 0.5 秒后开始看，血量比落羊前低、在读条、或每秒移动 ≥ 4 码，算醒了，撤标记，6 秒内不再羊它。落羊前的血量每轮更新，读条中挨的打不算（修复审查第 4 条）。
 4. 记每只怪从什么时候开始打主力（Flamestrike 要等 3 秒）；30 秒没再看到的等仇恨记录忘掉。
 5. 在战斗中选目标（`pick_target`），结果放进 `flags["tgt"]` 和 `flags["tgt_hold"]`（打不了的原因）：
@@ -35,12 +35,14 @@ flowchart TD
     G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、战斗计时、走路状态、羊的状态、选目标"]
     P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
     A1 -- 是 --> A1Y["上浮 move"]
-    A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
+    A1 -- 否 --> W{"W_handoff：自己开始的交水还没结束？"}
+    W -- 是 --> WY["cancel 有取消条件就 trade_cancel → offer 收方开了窗就放水 → accept 收方接受了就核对后接受 → confirm 再核对，窗口关了算成交 → wait 等"]
+    W -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
     R -- 是 --> RY["stop_attack → frost_nova 冰住身边的怪 → walk 沿来路 → hold"]
     R -- 否 --> T{"T_travel：赶路不还手？"}
     T -- 是 --> TY["stop_attack → casting 读条中不动 → follow_main → hold，不施法"]
     T -- 否 --> B{"不在战斗中？"}
-    B -- 是 --> BY["casting 读条中不动；rest 回蓝（蓝 < 40% 或在喝水：停跟随 → 喝着就等 → 接着造水 → 喝水 → 造水 → 站着回，到满 / 开打 / 主力 40 码外且蓝 ≥ 70% 才停）；buffs 缺 Frost Armor / Arcane Intellect 就补（蓝 ≥ 70%、没喝水）；restock 蓝 ≥ 90%、水 < 12 瓶、主力站着就造一次水；否则 follow_main 跟随主力"]
+    B -- 是 --> BY["casting 读条中不动；rest 回蓝（蓝 < 40% 或在喝水：停跟随 → 喝着就等 → 接着造水 → 喝水 → 造水 → 站着回，到满 / 开打 / 主力 40 码外且蓝 ≥ 70% 才停）；buffs 缺 Frost Armor / Arcane Intellect 就补（蓝 ≥ 70%、没喝水）；restock 蓝 ≥ 90%、水 < 12 瓶、主力站着就造一次水；handoff Owenheal / Owenlight 的水 < 2 瓶、条件都满足就 trade_open 给他 4 瓶（默认关）；否则 follow_main 跟随主力"]
     B -- 否 --> C0{"C0_casting：正在读条？"}
     C0 -- 是 --> C0Y["不动"]
     C0 -- 否 --> C2{"C2_survive 保命：血量低于 50%（在路上 60%），离治疗超过 30 码或看不到它？"}
@@ -76,9 +78,10 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
+| 1a | `W_handoff` | 自己开始的交水还在进行（`opening` / `offered` / `accepted`） | 规则表 `GIVE`：`cancel`（`GIVE_CANCEL` 任一条：开关关了、开战、大撤退、赶路不还手、主力在走、收方不在、收方没接受、有人移动 ≥ 3 码、有人喝水、10 / 10 / 20 秒超时 → `trade_cancel`）→ `offer`（收方文件 `opened` → `trade_offer`）→ `accept`（收方 `accepted` → `trade_accept_if` 核对自己这边）→ `confirm`（自己已接受：再核对一次，窗口关了算成交）→ `wait`（不动） | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold` | 用户 2026-12-06 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |
-| 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`rest`：回蓝（蓝 < 40% 或在喝水，见下面"回蓝"）；`buffs`：蓝 ≥ 70%、没在喝水时补缺的 buff（身上没有才补，不刷新）：先 Frost Armor（给自己，射程 0 不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；活着、读到过状态、30 码内，带他的 id，给自己带自己的 id），一个施法，其余缺的作回退，公共冷却里这条不动；`restock`：不在回蓝、蓝 ≥ 90%、读到过包而且水 < 12 瓶、没在喝、离主力 5 码内而且主力站着、包里有地方 → 造一次水（跟随开着就先停）；`follow_main`：跟随主力（喝水由回蓝决定，跟随本身不再因喝水停下） | 跟随：用户 2026-12-04："减少重复跟随"；buff：Supervisor 替用户定（2026-12-08，审计 M1）；回蓝、备水：Supervisor 替用户定（2026-12-08，msg_d1a875f0464e、msg_91055706efa4） |
+| 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`rest`：回蓝（蓝 < 40% 或在喝水，见下面"回蓝"）；`buffs`：蓝 ≥ 70%、没在喝水时补缺的 buff（身上没有才补，不刷新）：先 Frost Armor（给自己，射程 0 不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；活着、读到过状态、30 码内，带他的 id，给自己带自己的 id），一个施法，其余缺的作回退，公共冷却里这条不动；`restock`：不在回蓝、蓝 ≥ 90%、读到过包而且水 < 12 瓶、没在喝、离主力 5 码内而且主力站着、包里有地方 → 造一次水（跟随开着就先停）；`handoff`：开关开着时交水（见下面"交水"，条件表 `GIVE_START`）；`follow_main`：跟随主力（喝水由回蓝决定，跟随本身不再因喝水停下） | 跟随：用户 2026-12-04："减少重复跟随"；buff：Supervisor 替用户定（2026-12-08，审计 M1）；回蓝、备水：Supervisor 替用户定（2026-12-08，msg_d1a875f0464e、msg_91055706efa4） |
 | 5 | `C_fight` | 在战斗中 | | |
 | 5.1 | 　`C0_casting` | 读条没完 | 不动 | |
 | 5.2 | 　`C2_survive` | 血量 < 50%（已在去保命点的路上：< 60% 才继续）。锚点：Owenheal 活着用它，否则主力 | 见下面"保命" | v2；用户 2026-12-04："后退只能用走过的，队友的也算"；审查问题 5 |
@@ -151,6 +154,13 @@ stateDiagram-v2
     Held --> NoSheep : 到期，或醒了（掉血、读条、跑动），6 秒内不再羊它
 ```
 
+**交水**（`handoff`、`W_handoff`，2026-12-08；Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a："2) 每次给 4 瓶、收方 <2 瓶触发、法师自留 4 瓶，可以；3) 先牧师后骑士，可以；4) 要演练……演练通过再开自动交接"；细节、文件、执行器动作见 `decide\README.md`"交水"一节）：
+
+1. 开关：`decide\config.json` 的 `{"Owenfrost": {"water_handoff": true}}`，默认 `false`，人工演练（`docs\trial-water-handoff.md`）通过后再开。
+2. 先 Owenheal 再 Owenlight，只看包裹读数里能喝的水 < 2 瓶的人。条件表 `GIVE_START`，按顺序，第一条不成立写一行 `skip`（每个人每个原因每分钟一行）再看下一个人：`after_gift`（给过他后等他的下一次包裹读数）、`backoff`（失败后 60 秒起翻倍到 10 分钟）、`main_walking`（主力站着）、`receiver_here`、`receiver_drinking`、`moving`（两人比上一轮都动 < 1 码）、`distance`（≤ 8 码）、`party_hp`（附近活着的都 ≥ 70%）、`receiver_bags`（他有空格）、`item`（有他能喝的水、自己的包裹读数里有它的物品 id）、`spare`（自留 4 瓶，给 min(4, 多出来的)）、`split`（拆叠要空格，没空格只整叠给一叠不超过要给的数的）。
+3. 都成立 → 文件 `data\trade\Owenfrost.json` 写 `opening`，`trade_open` 对他 interact；之后按上表 1a 的 `GIVE` 一步一步走，成交后自己的水减去给出的数。
+4. 收方那边（Owenheal、Owenlight）只回应这个文件里给自己的单子，核对后才接受，见它们各自的文档。
+
 ### 3. 关键数值
 
 | 名字 | 值 | 含义 |
@@ -180,6 +190,10 @@ stateDiagram-v2
 | `WATER_OWN` / `WATER_SHARE` / `WATER_GOAL` / `WATER_STACK` | 4 / 4（各给 Owenheal、Owenlight）/ 12 / 20 | 造多少水；一叠多少瓶（包满时只往没满的那叠里造） |
 | `RESTOCK_PCT` | 90% | 不在回蓝时，水不到 12 瓶、蓝到这么多就补造一次 |
 | `WAND_RESEND_S` / `NO_WAND_S` | 3 秒 / 600 秒 | 同一只怪多久再发一次 Shoot / Shoot 被拒说没有远程武器后多久不再用魔杖 |
+| `handoff.GIVE_MAX` / `KEEP` / `NEED_BELOW` | 4 / 4 / 2 瓶 | 交水：每次给几瓶 / 自留几瓶 / 收方少于几瓶才给（2026-12-08） |
+| `handoff.TRADE_YD` / `STILL_YD` / `MOVED_YD` / `HP_OK` | 8 码 / 1 码 / 3 码 / 70% | 交水：两人最远 / 上一轮移动少于这么多算站着 / 开始后移动这么多就取消 / 附近活着的人都要到这个血 |
+| `handoff.OPEN_S` / `ACCEPT_S` / `TOTAL_S` | 10 / 10 / 20 秒 | 交水超时：没开窗 / 没接受 / 整笔 |
+| `handoff.BACKOFF_S` / `BACKOFF_MAX_S` / `SKIP_LOG_S` | 60 秒 / 600 秒 / 60 秒 | 交水失败后对他的退避（翻倍）/ 最多 / 同一原因的 skip 行多久一次 |
 | 公共冷却 | 1.5 秒 | |
 
 ### 4. 和其他角色的联动
@@ -190,6 +204,7 @@ stateDiagram-v2
 - **治疗**：保命和冰环后撤以 Owenheal 为锚点（15–30 码，在它 40 码射程内，又不把追自己的怪带到它身上；冰环后撤"少退"时只要 ≤ 30 码）；打 Owenheal 的怪由法师立刻打（坦克锁定的那只除外）。
 - **等仇恨**：自己的写法（`pick_target`），从第一次看到它是坦克的目标起 2 秒，不要求怪在打坦克；不用 `shared.threat_wait`。
 - **逃跑的怪**：近战因为前方有怪不追的那只，法师先打。
+- **交水**（2026-12-08，默认关）：写 `data\trade\Owenfrost.json`（给谁、什么水、物品 id、几瓶、到了哪一步），读 `data\trade\Owenheal.json` / `Owenlight.json`（收方到了哪一步、为什么没接受）。只有法师读开关；收方只回应这个文件。
 
 ### 5. 日志行和控制台
 
@@ -197,6 +212,7 @@ stateDiagram-v2
 |---|---|---|
 | `rotation` `buff_landed` / `buff_missed` | Arcane Intellect（带 `target`）、Frost Armor 受理后的生效核对 | 「技能」：「Arcane Intellect → Owenheal 上身了」等 |
 | `rotation` `rest_start` / `rest_end` / `rest_regen` / `drink_missed` / `mana_short` / `no_wand` | 回蓝开始（为什么、蓝、包里几瓶水、离主力几码）、结束（喝满 / 开打 / 主力 40 码外且蓝 ≥ 70%，用时）、没水蓝又不够造只能站着回、喝了没生效、战斗中蓝不够（最便宜的技能和它的蓝耗、用魔杖还是站着等）、魔杖被拒（2026-12-08） | 「回蓝」 |
+| `trade` `start` / `opened` / `offered` / `done` / `cancel` / `timeout` / `skip` | 交水开始（给谁、几瓶、双方的水和空格、相距）、收方开窗、放进水、成交（用时）、取消 / 超时（原因、哪一步、多久不再给他）、想给但没给（哪一条不满足）（2026-12-08） | 「交水」；start、done、cancel、timeout 进关键事件「交水」 |
 | `action` | 每个动作 | 「动作」，标签：保命、冰环后撤点看不到就少退、离开近战、冰霜新星、续羊、解救治疗、变羊、烈焰风暴、停止跟随、打逃跑的怪、视线、输出、跟随主力、加 buff；`C2_survive` 进关键事件「濒危救治」，Polymorph 进「变羊」，`C4_flee` 进「逃跑的怪」 |
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 无事可做」、「战斗 › 输出：本轮不动作」 |
 | `spot` | `C2_survive`、`C3_walk_off`、`C4_los`、`C4_step_in`、`C3_rescue/step_in` 选点、找不到点、作废、到位、复查；冰环后撤点走完时看不到主力和要打的怪（或之后 4 秒里施法被视线挡、连续 2 轮 look 看不到、12 秒没走到也看不到、卡住）时一行 `void`（"那里看不到主力，也看不到目标""在那里施法被视线挡住""到位后复查：那里连续 2 轮看不到……""12 秒没走到……""走不过去"）加一行"少退"的 `pick` 或 `none`（`why`：`walk off less: no sight from there`，候选里有 `sight_hint`，淘汰原因多 `not_less`、`path_fight`、`anchor_out`、`anchor_near`；没有锚点时 `why` 是 `walk off less: no anchor`，没有候选）；赶路不还手接手时一行 `end`（`why`：`travel hold`） | 「站位」：法师保命后撤、法师冰环后撤、法师看不到目标，换位置、法师走近到射程内、法师走近去救治疗；关键事件「安全站位」 |
@@ -216,7 +232,7 @@ stateDiagram-v2
 - 保命点、冰环后撤点走不动也作废；Flamestrike 被拒也算放过，8 秒内不再放。
 - 冰环后撤点要看得到主力或目标（2026-12-08，Supervisor 替用户定："退开点必须能看见主力或目标，看不见就少退"）：走完时看不到（或之后 4 秒里施法被视线挡、连续 2 轮 look 看不到）就作废、比作废的点少退 5 码再看（直线走过去不穿过战斗），第一个点和"少退"都优先选靠近看得到的地方的点（见上面"冰环后撤"）。v2 只写了"放完冰霜新星走开"。
 - 回蓝和魔杖（2026-12-08，Supervisor 替用户定，msg_d1a875f0464e、msg_91055706efa4）：脱战蓝 < 40% 喝水 / 造水 / 站着回，喝到满才停，期间不施法不跟随，主力 40 码外且蓝 ≥ 70% 才放下水去跟；造水造到 12 瓶；战斗中按蓝耗施法，没东西可放时用魔杖或站着等（见上面"回蓝"和"战斗中按蓝耗施法"）。v2 只写了"蓝不够就跳过"，靠服务器拒绝来跳过，一轮试四个技能。
-- v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）、脱战补 Frost Armor 和 Arcane Intellect（2026-12-08）。
+- v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）、脱战补 Frost Armor 和 Arcane Intellect（2026-12-08）、交水给 Owenheal 和 Owenlight（2026-12-08，默认关，上线前人工演练）。
 - 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"；标记在 `data\marks`，不是 `sheep.json`、`tank_focus.json`、`dots.json`。
 
 ---

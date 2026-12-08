@@ -104,7 +104,7 @@
 - `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。`bags` 例外：它和这一轮读没读到无关，照样是上次看包裹的结果。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
-- 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
+- 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks, drink_stacks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
 
 ## 敌对 NPC 也是怪（2026-12-08）
@@ -149,8 +149,9 @@ Supervisor（替用户定）："敌对 NPC 进守护的怪物列表：做。每�
 - 快满了：空位 ≤ `bags_low_free`（默认 4 格）就是 `low`，否则 `ok`。记录和接口里的 `level` 按现在的阈值算，改了 `bags_low_free` 立刻变；日志里的等级变化要等这个人下次看包裹才记。
 - 哪里能看到：
   - 记录里每个队员的 `bags`（见上面"记录格式"）；
-  - `GET http://127.0.0.1:8771/api/bags`：`{ok, every_s, low_free, members: {角色: {free, total, level, age_s, drinks} 或 null}}`；
+  - `GET http://127.0.0.1:8771/api/bags`：`{ok, every_s, low_free, members: {角色: {free, total, level, age_s, drinks, drink_stacks} 或 null}}`；
   - 喝的东西有几瓶（2026-12-08，`collector/drinks.py`）：`drinks` 是那次读到的包里每种水（法师造的 Conjured … Water 各级、商人卖的 Refreshing Spring Water / Ice Cold Milk / Melon Juice / Sweet Nectar / Moonberry Juice / Morning Glory Dew）的瓶数，同名的几叠加起来，没有的不列；回复里没有物品列表时是 `null`。别的物品不记。法师守护用它决定喝哪种水、要不要造水（`decide/trees/mage.py`，Supervisor 2026-12-08 替用户定的"法师回蓝"）；
+  - 每种水的物品 id 和每一叠的瓶数（2026-12-08，交水用，`collector/drinks.py` 的 `stacks`）：`drink_stacks` 是 `{水的名字: {"id": 物品 id, "stacks": [每叠几瓶, ...]}}`，按包里的顺序；`id` 取回复里这一项的 `id`（同名的取第一个是正整数的，没有就是 `null`）；回复里没有物品列表时整个是 `null`。法师按这个 id 用 `trade_offer_item` 把水交给牧师、骑士（`decide/trees/mage.py`，默认关），按叠数决定拆叠还是整叠。这个 `id` 是物品模板 id（同名的每一叠一样），依据：2026-11-30 旧 teamfight 的 `inventory` 原文里 Hearthstone 是 6948、Wool Cloth 是 2592（模板 id），旧换装备代码按这个 id `trade_offer_item` 成交过 20 多次；城里人工演练（`docs/trial-water-handoff.md`）再确认一次。
   - `logs/collector.jsonl`：一个人的 `level` 变了才记一行 `{"member", "bags": "low" / "ok", "free", "total", "low_free"}`；第一次读到就是 `ok` 不记。控制台事件栏显示"包裹快满了：只剩 3/50 格"或"包裹又有空位了"，可以按"包裹"筛选。
   - 每分钟统计里的 `bags` 是这一分钟看了几次包裹，`bags_failed` 是其中几次没读到。控制台写成"看包裹 N 次（失败 M）"。
 

@@ -1,7 +1,9 @@
 """decide/config.json: settings of the decision trees, one section per character, e.g.
 {"Owenheal": {"second_action": true}}. Read now: second_action (the runner, decide/pairing.py: may this character send
-a second action in the same round; missing = no). Re-read when the file changes (no restart); unreadable: the last
-good values."""
+a second action in the same round; missing = no) and Owenfrost's water_handoff (decide/trees/handoff.py: may the mage
+hand water to Owenheal / Owenlight by trade; missing or anything but true = no; false in the file until the manual
+trial in town has passed, docs/trial-water-handoff.md; the receivers have no switch, they answer only the mage's
+offers). Re-read when the file changes (no restart); unreadable: the last good values."""
 import json
 from pathlib import Path
 

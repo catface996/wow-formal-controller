@@ -21,7 +21,9 @@ and the decision is no action, by "observe" (a stale round is skipped without a 
     still decides, and so does one a person or an agent plays (user 2026-12-04: the guards fill in, never yield).
 Data older than snapshot.is_stale allows is not acted on: the guard file's own ts and the collector round it came
 from (source.ts, the time the collector sent its reads) are both checked.
-A guard in dry run writes its marks to data/marks-dry, which the live guards do not read (decide/marks.py).
+A guard in dry run writes its marks to data/marks-dry, which the live guards do not read (decide/marks.py); its water
+hand-off file goes to data/trade-dry the same way (decide/trade.py: every guard reads every data/trade/<member>.json
+each pass, ctx.trades, and writes its own when the tree's memory["trade"] changed, before the action goes out).
 When the guard exits while its character follows somebody (server-side follow), it sends one stop_follow.
 The guard calls the game only to act, plus its spellbook; it never reads look / status itself.
 
@@ -30,7 +32,8 @@ after a long unreadable spell), rule errors, round errors (rate-limited, with th
 that cannot be read (once), new spells found in the spellbook, the stop_follow at exit, a summary a minute (passes,
 actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
-breath.py: 提示 / 重要 / 警告, surfacing, breathing again)."""
+breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water hand-off lines ({"trade": ...},
+decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once)."""
 import copy
 import json
 import os
@@ -42,6 +45,7 @@ from collector.runner import ParentWatch, others_running, stopping, utc, where
 from common.runner import guard_file
 from . import gate
 from . import marks as marks_mod
+from . import trade as trade_mod
 from . import pairing
 from . import settings
 from . import skills as skills_mod
@@ -69,7 +73,7 @@ def decision_file(name, out_dir=DECISIONS_DIR):
 class Guard:
     def __init__(self, name, tree, executor=None, in_path=None, out_path=None, log_dir=LOGS, clock=time.time,
                  sleep=time.sleep, out=print, skills=None, skills_error=None, marks_dir=None, legacy_files=None,
-                 cast_time=None):
+                 cast_time=None, trade_dir=None):
         self.name, self.tree = name, tree
         # (ctx, spellbook entry) -> cast seconds: which spells have a cast bar, for the second action of a round
         # (decide/pairing.py). The tree's own table (decide/trees CAST_TIME), else the skill file's cast_s
@@ -85,6 +89,13 @@ class Guard:
         self.marks_read = [live, self.marks_dir] if self.dry_run else [live]
         self.marks_written = None
         self.marks_problems = {}  # marks file -> why it cannot be read (logged when it first goes bad)
+        # the water hand-off files (decide/trade.py), kept like the marks: data/trade, a dry run writes <dir>-dry
+        tlive = (Path(trade_dir) if trade_dir is not None
+                 else (trade_mod.TRADE_DIR if in_path is None else Path(in_path).parent / "trade"))
+        self.trade_dir = trade_mod.dry_dir_for(tlive) if self.dry_run else tlive
+        self.trade_read = [tlive, self.trade_dir] if self.dry_run else [tlive]
+        self.trade_written = ()   # never a real part: the first publish writes (null clears a file left by a crash)
+        self.trade_problems = {}
         self.in_path = Path(in_path) if in_path else guard_file(name)
         self.out_path = Path(out_path) if out_path else decision_file(name)
         self.log_dir = Path(log_dir)
@@ -175,6 +186,7 @@ class Guard:
         self.memory.clear()
         self.last = None
         self.publish_marks(now)
+        self.publish_trade(now)   # a hand-off this guard ran is over: its file says so (null)
         return had
 
     def following(self):
@@ -234,12 +246,16 @@ class Guard:
             # the second pass of this round (decide/pairing.py) needs the data as it came: the first pass edits it
             # (shared.drop_dead takes the dead mobs out of info)
             clean = copy.deepcopy(info) if ex is not None and pairing.enabled(settings.of(self.name)) else None
+            tproblems = {}
             ctx = Context(info, self.memory, ex, last=self.last, now=now0,
                           settings=settings.of(self.name), skills=self.skills,
-                          marks=marks_mod.read_all(now0, self.marks_read, problems))
+                          marks=marks_mod.read_all(now0, self.marks_read, problems),
+                          trades=trade_mod.read_all(self.trade_read, tproblems))
             self.note_marks_problems(problems)
+            self.note_trade_problems(tproblems)
             res = decide(self.tree, ctx)
             self.publish_marks(now0)
+            self.publish_trade(now0)   # before the action: a receiver sees the hand-off's step from its next pass
             spot_lines = self._flag_lines(ctx)
         now = self.clock()
         src = info.get("source") or {}
@@ -303,10 +319,10 @@ class Guard:
     def _flag_lines(ctx):
         """The positioning log (decide/trees/spotlog.py), the under-water breath log (decide/trees/breath.py), the
         rotation log (shared.self_buff_check: did a buff on itself land), the fleeing-mob log (shared.fleeing) and the
-        retreat log of one pass."""
+        retreat log of one pass, and the water hand-off lines (decide/trees/handoff.py)."""
         f = ctx.flags
         return (f.get("spot_log") or []) + (f.get("breath_log") or []) + (f.get("rotation_log") or []) + \
-            (f.get("flee_log") or []) + (f.get("retreat_log") or [])
+            (f.get("flee_log") or []) + (f.get("retreat_log") or []) + (f.get("trade_log") or [])
 
     def second_pass(self, info, first, result, now):
         """The round's second action (decide/pairing.py, user 2026-12-06): the tree once more on the same data (a clean
@@ -323,7 +339,8 @@ class Guard:
         saved = copy.deepcopy(self.memory)
         try:
             ctx = Context(info, self.memory, ex, last=self.last, now=now, settings=settings.of(self.name),
-                          skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}))
+                          skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}),
+                          trades=trade_mod.read_all(self.trade_read, {}))
             res = decide(self.tree, ctx)
             ok, why = pairing.allowed(first, result, res["action"], ctx, book=ex.spell, cast_time=self.cast_time,
                                       gcd_s=shared_trees.gcd_s(ctx))
@@ -334,6 +351,7 @@ class Guard:
                 skip[why] = skip.get(why, 0) + 1
                 return None, errors
             self.publish_marks(now)   # before the call, as the first pass (the mage's pending sheep mark)
+            self.publish_trade(now)
             t2 = max(self.clock(), self.last["t"] + 0.001)   # later than the first's: a tree learns an action once
             r2 = ex.execute(res["action"])
         except Exception as e:  # noqa: BLE001  the first action stands; this pass leaves nothing behind
@@ -342,6 +360,7 @@ class Guard:
             skip["error"] = skip.get("error", 0) + 1
             try:
                 self.publish_marks(now)
+                self.publish_trade(now)
             except Exception:  # noqa: BLE001
                 pass
             return None, [{"node": "second_pass", "error": f"{type(e).__name__}: {str(e)[:160]}", "second": True}]
@@ -354,6 +373,22 @@ class Guard:
             if self.marks_problems.get(f) != why:
                 self.log({"marks_error": why, "file": f, "text": "这个标记文件读不了，跳过它，其他标记照常读"})
         self.marks_problems = problems
+
+    def note_trade_problems(self, problems):
+        """Log a water hand-off file that cannot be read once (again only when the reason changes or after it was fine)."""
+        for f, why in problems.items():
+            if self.trade_problems.get(f) != why:
+                self.log({"trade": "file_error", "error": why, "file": f,
+                          "text": "这个交接文件读不了，跳过它（当作没有交接）"})
+        self.trade_problems = problems
+
+    def publish_trade(self, now):
+        """The tree's water hand-off part (memory["trade"], decide/trees/handoff.py) to data/trade/<name>.json (a dry run:
+        data/trade-dry), when it changed; None (nothing going on) writes null."""
+        mine = trade_mod.clean(self.memory.get("trade"))
+        if mine != self.trade_written:
+            if trade_mod.write(self.name, mine, now, self.trade_dir):
+                self.trade_written = mine
 
     def publish_marks(self, now):
         """The tree's own marks (memory["marks"]) to data/marks/<name>.json (a dry run: data/marks-dry), when they

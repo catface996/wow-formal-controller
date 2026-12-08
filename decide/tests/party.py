@@ -114,7 +114,7 @@ class Party:
         for n in who:
             g = Game(BOOKS[n], lambda: self.now[0], gcd_s,
                      advance=(lambda: self.now.__setitem__(0, self.now[0] + self.call_dt)) if call_dt else None)
-            ex = Executor("x", client_factory=g.client, clock=lambda: self.now[0])
+            ex = Executor("x", client_factory=g.client, clock=lambda: self.now[0], party_ids=IDS.values())
             ex.load_spellbook()
             sk, err = skills.load(n)
             if not err:

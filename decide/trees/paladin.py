@@ -36,6 +36,9 @@
                                         is not stunned / controlled, the mana paying it -> Flash of Light when
                                         learnt, else Holy Light, on his id; in the global cooldown: hold
                     hold                nothing else happens while Owenheal is hit
+  W_handoff         out of combat, Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by
+                    default): interact back / accept after the check / wait (no buffs meanwhile); comes after the
+                    rescue and the emergency heal
   emergency_heal    (Supervisor for the user 2026-12-08, skills audit L1; v2's C3) someone in danger (shared.dangers:
                     below 20 % now or in 3 s at his hp loss; main -> self -> others) whom Owenheal cannot help (dead /
                     away / not readable, mana < 15 %, or he is more than 40 yd from Owenheal), within 40 yd of the
@@ -70,6 +73,7 @@ last one (the server's chase can stop, issue 15); a mob read with hp 0 or called
 rescue is only for Owenheal: "怪在打法师，血量不低的时候，不需要tank或者骑士救")."""
 from decide.tree import HOLD, Group, Rule
 from . import breath
+from . import handoff as H
 from . import shared as S
 from .shared import dist, top
 
@@ -233,6 +237,7 @@ def prepare(c):
     # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its
     # attack order (review-travel-hold-20261206 item 2; the docs sub-agent found the paladin never ran it)
     S.fight_clock(c)
+    H.take_prepare(c)  # the water hand-off: Owenfrost's offer seen / over (2026-12-08)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     check_stuns(c)
     verify_buffs(c)
@@ -267,6 +272,7 @@ def check_stuns(c):
 def learn(c, last):
     # cast_time: an accepted Holy Light / Flash of Light sets memory["busy_until"] (the emergency heal's casting rule)
     do, ok, entry, tid, t, r = S.learn_common(c, last, lambda e: cast_time(c, e))
+    H.take_learn(c, last)  # the water hand-off's trade actions (2026-12-08)
     if do != "cast":
         return
     m, a = c.memory, last.get("action") or {}
@@ -765,6 +771,8 @@ TREE = Group(
           Rule("casting", casting, lambda c: HOLD),
           Rule("heal", lambda c: True, S.no_cast_in_gcd(r_heal)),
           when=lambda c: casting(c) or c.flags.get("emergency") is not None),
+    # Owenfrost hands it water out of combat (2026-12-08): the trade takes the rounds, no buffs meanwhile
+    H.take_group(when=lambda c: not c.flags.get("fight")),
     Rule("buffs", lambda c: not gcd(c), r_buffs),
     Group("assist",
           Rule("idle", lambda c: c.flags.get("tgt") is None, lambda c: HOLD),

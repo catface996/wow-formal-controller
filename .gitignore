@@ -5,6 +5,8 @@ data/guards/
 data/decisions/
 data/marks/
 data/marks-dry/
+data/trade/
+data/trade-dry/
 data/route/
 data/longmove/
 data/observe/

@@ -522,6 +522,73 @@ for (const [node, txt] of [['B_out_of_combat/rest/drink', '回蓝 › 喝水'], 
 f = g({ action: { do: 'use_item', item: 'Conjured Purified Water', fallback: [{ item: 'Conjured Fresh Water' }], why: 'rest: mana 29% (500/1701): Conjured Purified Water' },
   by: 'Owenfrost/B_out_of_combat/rest/drink', result: { ok: true, tool: 'use_item', item: 'Conjured Purified Water', tried: [{ item: 'Conjured Purified Water', ok: true }] } }, 'frost', 'Owenfrost');
 check('mage drinks: the action line', f.label === '喝水' && f.text.includes('使用 Conjured Purified Water') && f.text.includes('回蓝 › 喝水'), f);
+// the water hand-off (decide/trees/mage.py GIVE / GIVE_START / GIVE_CANCEL, decide/trees/handoff.py RECEIVE, 2026-12-08)
+const W = 'Conjured Purified Water';
+f = g({ trade: 'start', id: 'Owenfrost-1', to: 'Owenheal', name: W, item: 2136, count: 4, split: true, whole: false, his_water: 0, his_free: 5,
+  my_water: 12, my_free: 3, yd: 4.2, why: 'Owenheal has 0 drinks (< 2), it has 12 (keeps 4)' }, 'frost', 'Owenfrost');
+check('trade start', f.key === 'trade' && f.label === '交水' && f.cls === 'c-event' && f.text.includes(`开始给 Owenheal 水：4 瓶 ${W}`)
+  && f.text.includes('拆叠') && f.text.includes('他有 0 瓶、5 格空') && f.text.includes('我有 12 瓶、3 格空') && f.text.includes('相距 4.2 码') && !/undefined/.test(f.text), f);
+f = g({ trade: 'opened', id: 'Owenfrost-1', to: 'Owenheal', after_s: 2.0 }, 'frost', 'Owenfrost');
+check('trade opened (giver)', f.text === 'Owenheal 开了交易窗口（2 秒）' && f.key === null, f);
+f = g({ trade: 'offered', id: 'Owenfrost-1', to: 'Owenheal', name: W, count: 4, whole: true, after_s: 3.0 }, 'frost', 'Owenfrost');
+check('trade offered', f.text.includes(`放进 4 瓶 ${W}（整叠）`) && f.text.includes('等 Owenheal 核对接受'), f);
+f = g({ trade: 'done', id: 'Owenfrost-1', to: 'Owenheal', name: W, count: 4, after_s: 6.0 }, 'frost', 'Owenfrost');
+check('trade done (giver)', f.key === 'trade' && f.text === `成交：给了 Owenheal 4 瓶 ${W}（用时 6 秒）`, f);
+for (const [kind, why, step, txt] of [['cancel', 'fight', 'offered', '交水取消：进入战斗'], ['timeout', 'open_timeout', 'opening', '交水超时：10 秒没开窗'],
+  ['cancel', 'check_failed', 'offered', '自己这边核对没过'], ['cancel', 'declined', 'offered', '收方没接受'], ['timeout', 'timeout', 'accepted', '20 秒没成交']]) {
+  f = g({ trade: kind, id: 'Owenfrost-1', to: 'Owenheal', name: W, count: 4, after_s: 5.0, why, detail: 'x', step, failures: 2, retry_in_s: 120 }, 'frost', 'Owenfrost');
+  check(`trade ${kind}: ${why}`, f.key === 'trade' && f.cls === 'c-incident' && f.text.includes(txt) && f.text.includes('120 秒内不再给 Owenheal（连续第 2 次）')
+    && !/undefined|open_timeout|check_failed|opening/.test(f.text), f);
+}
+for (const rule of ['after_gift', 'backoff', 'main_walking', 'receiver_here', 'receiver_drinking', 'moving', 'distance', 'party_hp', 'receiver_bags', 'item', 'spare', 'split']) {
+  f = g({ trade: 'skip', to: 'Owenheal', rule, detail: 'd' }, 'frost', 'Owenfrost');
+  check(`trade skip: ${rule}`, f.type === 'sys' && f.key === null && f.text.startsWith('想给 Owenheal 水但现在不给：') && !f.text.includes(rule) && !/undefined/.test(f.text), f);
+}
+f = g({ trade: 'seen', id: 'Owenfrost-1', from: 'Owenfrost', name: W, count: 4, step: 'opening', after_s: 0 });
+check('trade seen (receiver)', f.text === `Owenfrost 要给我 4 瓶 ${W}` && f.who === 'Owenheal', f);
+for (const [how, txt] of [['already', '服务器已经替双方开好'], ['interact', '对法师 interact 回去'], ['dry_run', '演练']]) {
+  f = g({ trade: 'opened', id: 'Owenfrost-1', from: 'Owenfrost', how, after_s: 1.0 });
+  check(`trade opened (receiver): ${how}`, f.text.includes(txt) && !/undefined/.test(f.text), f);
+}
+f = g({ trade: 'accepted', id: 'Owenfrost-1', from: 'Owenfrost', count: 4, how: 'now', after_s: 3.0 });
+check('trade accepted (receiver)', f.text === '核对通过，已接受 Owenfrost 的水（4 瓶）', f);
+f = g({ trade: 'declined', id: 'Owenfrost-1', from: 'Owenfrost', why: 'declined', step: 'accept', reasons: ['theirs_gold 1', 'theirs_count 5 > 4'], cancelled: true, error: 'declined: x', after_s: 3.0 });
+check('trade declined (receiver)', f.key === 'trade' && f.cls === 'c-incident' && f.text.includes('核对没过') && f.text.includes('theirs_gold 1；theirs_count 5 > 4')
+  && f.text.includes('交易已取消') && !f.text.includes('declined: x'), f);
+f = g({ trade: 'declined', id: 'Owenfrost-1', from: 'Owenfrost', why: 'busy', step: 'open', error: 'in a trade with Owenblade', after_s: 1.0 }, 'paladin', 'Owenlight');
+check('trade declined: someone else', f.text.includes('在和别人交易，没碰') && f.text.includes('开窗这一步') && f.text.includes('in a trade with Owenblade') && !f.text.includes('交易已取消'), f);
+f = g({ trade: 'done', id: 'Owenfrost-1', from: 'Owenfrost', name: W, count: 4, after_s: 7.0 });
+check('trade done (receiver)', f.text === `成交：收到 Owenfrost 的 4 瓶 ${W}（用时 7 秒）`, f);
+f = g({ trade: 'end', id: 'Owenfrost-1', from: 'Owenfrost', why: 'fight', was: 'opened', after_s: 2.0 });
+check('trade end (receiver)', f.text.includes('进入战斗') && f.text.includes('窗口已开') && f.key === null, f);
+f = g({ trade: 'file_error', error: 'ValueError: x', file: 'C:\\p\\data\\trade\\Owenfrost.json', text: '...' });
+check('trade file error', f.cls === 'c-error' && f.key === 'error' && f.text.includes('Owenfrost.json') && !f.text.includes('data'), f);
+f = g({ trade: 'start', dry_run: true, to: 'Owenheal', name: W, count: 4, split: true, his_water: 0, his_free: 5, my_water: 12, my_free: 3, yd: 4 }, 'frost', 'Owenfrost');
+check('trade dry run', f.text.startsWith('【演练】开始给'), f);
+for (const [by, member, txt] of [['Owenfrost/W_handoff/cancel', 'Owenfrost', '交水 › 取消交易'], ['Owenfrost/W_handoff/offer', 'Owenfrost', '交水 › 放水'],
+  ['Owenfrost/W_handoff/accept', 'Owenfrost', '交水 › 核对后接受'], ['Owenfrost/W_handoff/confirm', 'Owenfrost', '交水 › 确认成交'],
+  ['Owenfrost/W_handoff/wait', 'Owenfrost', '交水 › 等对方'], ['Owenfrost/B_out_of_combat/handoff', 'Owenfrost', '脱战 › 给水'],
+  ['Owenheal/B_out_of_combat/W_handoff/open', 'Owenheal', '脱战 › 交水 › 开交易'], ['Owenheal/B_out_of_combat/W_handoff/wait', 'Owenheal', '脱战 › 交水 › 等对方'],
+  ['Owenlight/W_handoff/accept', 'Owenlight', '交水 › 核对后接受']]) {
+  f = g({ hold: by }, 'frost', member);
+  check(`trade node ${by}`, f.text.includes(txt) && !/W_handoff|handoff|confirm/.test(f.text), f);
+}
+f = g({ action: { do: 'trade_offer', partner: '2137', item: 2136, count: 4, trade_id: 'Owenfrost-1', why: `water for Owenheal: 4 ${W}` }, by: 'Owenfrost/W_handoff/offer',
+  result: { ok: true, tool: 'trade_offer', args: { item: 2136, count: 4 }, calls: [{ tool: 'trade_status', ok: true, reply: '{}' }], reply: 'OK queued tradeitem 2136', ms: 160 } }, 'frost', 'Owenfrost');
+check('trade offer: the action line', f.label === '放水' && f.type === 'act' && f.text.includes('放进交易窗口：物品 2136 × 4（拆叠）') && f.text.includes('交水 › 放水')
+  && f.parts.every((p) => !/undefined/.test(p.s)), f);
+f = g({ action: { do: 'trade_accept_if', trade_id: 'x', expect: { partner: '2138', partner_name: 'Owenfrost', give: [], get: [{ item: 2136, name: W, count: 4 }] } },
+  by: 'Owenheal/B_out_of_combat/W_handoff/accept', result: { ok: false, tool: 'trade_accept_if', why: 'declined', check: 'mismatch', reasons: ['theirs_gold 1'],
+    cancelled: true, error: 'declined: theirs_gold 1', calls: [] } });
+check('trade accept_if: a refusal', f.type === 'fail' && f.key === 'failed' && f.text.includes(`核对交易后接受（对方 Owenfrost；收 ${W} ≤ 4；给 无）`)
+  && f.text.includes('declined: theirs_gold 1') && f.text.includes('脱战 › 交水 › 核对后接受'), f);
+f = g({ action: { do: 'trade_open', target: '2137', trade_id: 'x' }, by: 'Owenfrost/B_out_of_combat/handoff', result: { ok: null, dry_run: true, tool: 'trade_open' } }, 'frost', 'Owenfrost');
+check('trade open: dry run', f.text.includes('开交易 → #2137') && f.text.includes('演练，未发送'), f);
+f = g({ action: { do: 'trade_cancel', partner: '2137', trade_id: 'x', why: 'water hand-off: fight (fight)' }, by: 'Owenfrost/W_handoff/cancel', result: { ok: true, cancelled: 'now' } }, 'frost', 'Owenfrost');
+check('trade cancel: the action line', f.text.includes('取消交易 → #2137') && f.label === '取消交易', f);
+f = g({ action: { do: 'trade_accept_if', step: 'confirm', trade_id: 'x', expect: { partner: '2137', partner_name: 'Owenheal', get: [], give: [{ item: 2136, name: W, count: 4 }] } },
+  by: 'Owenfrost/W_handoff/confirm', result: { ok: false, why: 'closed', error: 'not in a trade' } }, 'frost', 'Owenfrost');
+check('trade confirm: closed', f.text.includes(`收 无；给 ${W} ≤ 4；确认成交`), f);
 // the under-water breath lines (decide/trees/breath.py)
 f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
 check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'

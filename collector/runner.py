@@ -24,6 +24,8 @@ nor after a round slower than half the deadline (one slow inventory must not mak
 slots_free / slots_total are kept: each member's "bags" in the record {free, total, age_s, level} (level "low" at
 bags_low_free free slots or fewer, else "ok", by the threshold now), GET /api/bags on the sightings port, a log line
 when a member's level changes at a read, and one when its bag reads start failing. Nothing in the bags is touched.
+Since 2026-12-08 also the drinks: "drinks" {name: count} (the mage drinks and conjures from them) and "drink_stacks"
+{name: {"id": item id, "stacks": [count, ...]}} (the mage hands water over by that id, collector/drinks.py stacks).
 
 Quest givers (Supervisor 2026-12-08: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟"), and the early
 warning for hostile NPCs (Supervisor 2026-12-08, after the 10:15 death: Tarren Mill Deathguards, level 55 hostile NPCs,
@@ -324,7 +326,9 @@ class Collector:
         was = (self.bags.get(name) or {}).get("level")
         # the drinks it carries (collector/drinks.py; 2026-12-08, the mage drinks and conjures from these: Supervisor
         # msg_d1a875f0464e "法师回蓝"); None when the reply lists no items
-        self.bags[name] = {"free": free, "total": total, "t": t0, "level": level, "drinks": drinks_mod.counts(reply)}
+        # and each drink's item id and stacks (the water hand-off, docs/design-water-handoff-20261208.md)
+        self.bags[name] = {"free": free, "total": total, "t": t0, "level": level, "drinks": drinks_mod.counts(reply),
+                           "drink_stacks": drinks_mod.stacks(reply)}
         if (level != was and (was is not None or level == "low")) or recovered:
             line = {"member": name, "bags": level, "free": free, "total": total, "low_free": self.tun["bags_low_free"]}
             if recovered:
@@ -333,11 +337,12 @@ class Collector:
 
     def bags_view(self, name, now):
         """A member's last bag read for the record and /api/bags; level by the threshold now (bags_low_free may
-        have changed since the read; the log line for that change comes at the next read); drinks {name: count} of
-        that read (collector/drinks.py), None when it listed no items."""
+        have changed since the read; the log line for that change comes at the next read); drinks {name: count} and
+        drink_stacks {name: {id, stacks}} of that read (collector/drinks.py), None when it listed no items."""
         b = self.bags.get(name)
         return None if b is None else {"free": b["free"], "total": b["total"], "level": self.bags_level(b["free"]),
-                                       "age_s": round(now - b["t"], 1), "drinks": b.get("drinks")}
+                                       "age_s": round(now - b["t"], 1), "drinks": b.get("drinks"),
+                                       "drink_stacks": b.get("drink_stacks")}
 
     def bags_state(self):
         """GET /api/bags: every member's last bag read."""

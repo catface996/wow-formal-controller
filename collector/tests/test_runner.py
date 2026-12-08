@@ -272,8 +272,9 @@ class Bags(Base):
         super().setUp()
         self.write_cfg(poll_s=2, status_s=2, bags_s=60)
         self.world["inventory"] = {"wow_owenzb": {"slots_free": 12, "slots_total": 80, "items": [
-                                       {"id": 1}, {"name": "Conjured Fresh Water", "count": 5},
-                                       {"name": "Linen Cloth", "count": 3}, {"name": "Conjured Fresh Water", "count": 2}]},
+                                       {"id": 1}, {"name": "Conjured Fresh Water", "count": 5, "id": 2288},
+                                       {"name": "Linen Cloth", "count": 3, "id": 2589},
+                                       {"name": "Conjured Fresh Water", "count": 2}]},
                                    "wow_owenzc": {"slots_free": 4, "slots_total": 64, "items": []}}
 
     def lines(self):
@@ -311,9 +312,12 @@ class Bags(Base):
         self.rounds(3)
         rec = self.c.round()
         self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 4.0,
-                                                              "drinks": {"Conjured Fresh Water": 7}})
+                                                              "drinks": {"Conjured Fresh Water": 7},
+                                                              "drink_stacks": {"Conjured Fresh Water": {
+                                                                  "id": 2288, "stacks": [5, 2]}}},
+                         "each drink's item id (the first one given) and its stacks: the water hand-off (2026-12-08)")
         self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 2.0,
-                                                              "drinks": {}},
+                                                              "drinks": {}, "drink_stacks": {}},
                          "4 free slots or fewer: low (bags_low_free 4)")
         api = self.c.bags_state()
         self.assertEqual((api["every_s"], api["low_free"], api["members"]["Owenheal"]["level"]), (60, 4, "low"))
@@ -324,7 +328,9 @@ class Bags(Base):
     def test_a_reply_without_an_item_list_knows_no_drinks(self):
         self.world["inventory"]["wow_owenzb"] = {"slots_free": 12, "slots_total": 80}
         self.rounds(3)
-        self.assertIsNone(self.c.round()["members"]["Owentank"]["bags"]["drinks"])
+        bags = self.c.round()["members"]["Owentank"]["bags"]
+        self.assertIsNone(bags["drinks"])
+        self.assertIsNone(bags["drink_stacks"], "no item list: no ids either")
 
     def test_a_level_change_is_logged_once(self):
         self.rounds(3)

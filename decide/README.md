@@ -100,7 +100,8 @@
 | `ctx.ranks("Heal")` | 这个技能的所有等级，从低到高（用于降级） |
 | `ctx.last` | 上一次发出的动作和执行结果 `{action, result, t}`，用来记账（读条到什么时候、给谁上过 Renew、视线失败） |
 | `ctx.now` | 当前时间 |
-| `ctx.setting("名字")` | 这个角色在 `decide/config.json` 里的设置（现在没有设置项） |
+| `ctx.setting("名字")` | 这个角色在 `decide/config.json` 里的设置（`second_action`；法师的 `water_handoff`，交水的开关，默认关） |
+| `ctx.trades` | 每个守护的交水文件（`data/trade/*.json`，`trade.py`）：`{角色名: {ts, trade}}` |
 | `ctx.skill("Heal")` | 这个技能在技能文件 `decide/skills/<角色名>.json` 里的条目 |
 | `ctx.skill_value("Heal", "heal")` | 技能文件里按等级的数值表（cast_s、damage、heal、duration_s、dot、radius_yd），取角色当前会的等级 |
 | `ctx.marked("sheep", "gouge")` | 被任何一个守护标记的怪（`data/marks/*.json`，种类 sheep、gouge、stun、dot、focus） |
@@ -121,6 +122,12 @@
 | `{"do": "stop_follow"}` | `stop_follow` |
 | `{"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]}`（2026-12-05，治疗的法力药水，对自己用） | `use_item` |
 | `{"do": "cast", "spell": 5506, "makes": ["Conjured Purified Water"]}`（2026-12-08，法师造水） | `cast`；服务器受理后，`makes` 里的物品"包里没有"的退避立即结束（水读条完就在包里，下一轮喝水不会被之前的拒绝挡住） |
+| `{"do": "trade_open", "target": 队员 id}`（2026-12-08，交水，下同） | 先 `trade_status`：已在和他交易 → 不再发（`open: "already"`）；在和别人交易 → 不碰（`why: "busy"`）；没在交易 → `interact` |
+| `{"do": "trade_offer", "partner": 队员 id, "item": 物品 id, "count": 4}` | 先 `trade_status`：窗口开着、对方是他、他那边什么都没放、自己这边还没放 → `trade_offer_item`（带 `count` 拆叠，不带放整叠）；没开窗 `not_open`，别人 `busy` |
+| `{"do": "trade_accept_if", "expect": {"partner", "partner_name", "give": [...], "get": [...]}}` | 先 `trade_status`，按 `trade.py` 的 `check` 核对：对上 → `trade_accept`（自己这边已接受就不再发）；对方是他但东西不对 → `trade_cancel`（`why: "declined"`，`reasons`）；没在交易 `closed`、别人的 `busy`、读不懂 `status`：什么都不碰 |
+| `{"do": "trade_cancel", "partner": 队员 id}` | 先 `trade_status`：在和他交易 → `trade_cancel`；没在交易 → 什么都不发（成功）；别人的 → 不碰 |
+
+**交易动作**（2026-12-08，交水，见下面"交水"一节）：只许对队员（`collector/config.json` 的 `members` 的 id，`Executor(party_ids=...)`；没给就全部拒绝）；每个动作里先读一次 `trade_status`（和施法的回退链一样，是这个动作的一部分，不是守护自己轮询），只碰它要的那一笔交易；任何一次调用连接出错，整个动作停在那里（`why: "transport"`）；演练模式什么都不发，`trade_status` 也不读。结果里 `calls` 是这个动作的每次调用和回复原文（最多 400 字），`status` 是读到的窗口（简写）。没有单独的 `trade_accept` 动作：接受只能经过核对。
 
 **使用物品**：按顺序试第一个物品和 fallback 里的物品，服务器接受一个就停。被"还在冷却 / not ready"拒绝（药水共用冷却）：这个物品 30 秒内不再试，这一轮也不试别的；连接出错：整个链停下；包里没有（服务器回 "you don't have that item in your bags"，2026-12-08 起）：这个物品 10 分钟内不再试（`ITEM_ABSENT_S`），连续这样被拒每次翻倍，最多 1 小时，用成功一次才清零，守护重启也清零，结果里这一项 `why: "absent"`、`retry_in_s`，控制台显示「包里没有」；其他拒绝（等级不够等）：这个物品 5 分钟内不再试；都接着试下一个。决策树用 `ctx.item_ready("名字")` 查。
 
@@ -159,9 +166,51 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - 决策树用了一个技能书里没有的技能时（比如升级后学了新技能），最多每分钟重读一次。
 - 每 10 分钟（`BOOK_FORCE_S`）强制重读一次，同名技能升级后的新等级（比如训练出 Heal Rank 2）不用重启就会用上；读失败时保留原来的技能书，1 分钟后再试。读到新的技能或等级时日志记一条 `spellbook`。
 
+## 交水（法师给牧师、骑士，`trees/handoff.py`、`trade.py`，2026-12-08）
+
+来源：Supervisor 替用户定（msg_d1a875f0464e）："法师造水时多造一些，给牧师和骑士也备一份。"设计 `docs/design-water-handoff-20261208.md`，Supervisor 批准（msg_91887208d47a）："1) 同意加开交易/放物品/核对后接受/取消四个动作，收方核对规则照你写的；2) 每次给 4 瓶、收方 <2 瓶触发、法师自留 4 瓶，可以；3) 先牧师后骑士，可以；4) 要演练：上线前在城里人工演练一次（我安排舵手在下次进城时配合），演练通过再开自动交接。"
+
+**开关，默认关**：`decide/config.json` 里 `{"Owenfrost": {"water_handoff": true}}` 才开（文件改了守护就重读，不用重启）。只有法师读这个开关；牧师、骑士没有自己的开关，只回应法师文件里给自己的单子，而法师只在开关开着时写单子。交接进行中关掉开关，法师下一轮就取消这一笔。现在是 `false`：先按 `docs/trial-water-handoff.md` 在城里人工演练一次，通过后再改成 `true`。
+
+**文件**：每个守护只写自己的 `data/trade/<角色名>.json`（同 `data/marks`，一个文件一个写的人），每轮读所有人的（`ctx.trades`）；内容变了才重写，在这一轮的动作发出之前写。演练模式写 `data/trade-dry/`，真实守护不读；演练守护两个目录都读。法师的：`{id, to, to_id, item（物品 id）, name, count, whole, state, t0, t, why}`，`state` 是 `opening` / `offered` / `accepted`（进行中）或 `done` / `cancel` / `timeout`（结束）；收方的：`{id（法师那一笔的）, from, state, t0, t, why}`，`state` 是 `seen` / `opened` / `accepted`（进行中）或 `declined` / `done` / `end`。读不了的文件只跳过它（日志 `{"trade": "file_error"}`，记一次）。守护因死亡清空记忆时，自己的文件写成 `null`。
+
+**步骤**（一轮一步、一个动作；每一步的结果下一轮才学到，一笔约 8 秒）：
+1. 法师：下面"什么时候开始"每一条都成立 → 文件写 `opening`，`trade_open` 对收方 interact。
+2. 收方：读到给自己的、新的、开始后 25 秒内（`OFFER_TTL_S`）、东西是水（`collector/drinks.py` 的表）、物品 id 是数、数量 1–4 的单子 → `seen`，`trade_open` 对法师（执行器先读交易窗口，已经开着就不再 interact）→ `opened`。
+3. 法师：收方文件 `opened` → `trade_offer` 放水（拆叠带 `count`，整叠不带）→ `offered`。
+4. 收方：法师 `offered` → `trade_accept_if`：执行器读一次 `trade_status` 核对：对方是 Owenfrost（按采集记录里法师的 id，不信文件）、对方只放了单子上那种水（物品 id、名字都对）、不超过单子上的数、至少 1 瓶、自己这边什么都没放、双方都没有金币；对上 `trade_accept` → `accepted`；对不上 `trade_cancel` → `declined`（带原因）；在和别人交易、读不懂窗口：什么都不碰 → `declined`。
+5. 法师：收方 `accepted` → `trade_accept_if` 核对自己这边（只有那种水、不超过数、对方什么都没放、没金币）后接受 → `accepted`；之后每轮再发一次同样的动作（`step: confirm`）：窗口关了就算成交（`done`：自己的水减去接受时窗口里自己那边的瓶数，记下成交时间），还开着就等。
+
+**什么时候开始**（`mage.py` 的 `GIVE_START`，先 Owenheal 再 Owenlight；只看包裹读数里他能喝的水 < 2 瓶的人，`NEED_BELOW`，包没读到过不算缺；第一条不成立的写一行 `skip`，同一个人同一原因每分钟一行，然后看下一个人）：
+
+| 行 | 条件 |
+|---|---|
+| `after_gift` | 给过他之后，等他下一次（晚于成交的）包裹读数 |
+| `backoff` | 对他失败过：60 秒内不再试，连续失败翻倍，最多 10 分钟（成交后清零） |
+| `main_walking` | 主力站着：模块 2 的 travel 是 `idle`，主力速度 < 1.5 码/秒（长途移动等休息时主力站着，可以） |
+| `receiver_here` | 他活着、在附近 |
+| `receiver_drinking` | 他没在喝水 |
+| `moving` | 法师和他比上一轮都移动 < 1 码 |
+| `distance` | 相距 ≤ 8 码（引擎的交易距离约 11 码，留余量；不为交易走位） |
+| `party_hp` | 附近活着的人都 ≥ 70%（治疗脱战先补血） |
+| `receiver_bags` | 他包里至少 1 个空格 |
+| `item` | 法师有他等级能喝的水，而且法师自己的包裹读数里有这种水的物品 id（`bags.drink_stacks`） |
+| `spare` | 法师自留 4 瓶（`KEEP`）：给 min(4, 多出来的, 这种水的瓶数) |
+| `split` | 拆叠时法师包里至少 1 个空格；没有空格时，只有一叠、整叠不超过要给的数才整叠给（这一叠正好是要给的数时也整叠给，不拆） |
+
+战斗中、大撤退、赶路不还手、回蓝、读条中、已有一笔在进行时都到不了这一条（树里的位置）。
+
+**取消**（`mage.py` 的 `GIVE_CANCEL`，进行中第一条成立就 `trade_cancel`，日志 `cancel` / `timeout`，算一次失败）：开关关了、进入战斗、大撤退、赶路不还手、主力在走、收方死了或离开、收方 `declined` / `end`、任何一方离开始的位置 ≥ 3 码、有人喝水（法师回蓝也算）、`opening` 10 秒没开窗、`offered` 10 秒没接受、整笔 20 秒。等待的几轮法师、收方都不动（不跟随、不补 buff、不施法）。
+
+**在树里的位置**：法师的 `W_handoff`（进行中的一笔：`cancel` → `offer` → `accept` → `confirm` → `wait`）是第二个节点，只在上浮之后；开始交接的 `handoff` 在脱战组的 `restock` 之后、`follow_main` 之前。牧师的 `W_handoff`（`open` → `accept` → `wait`）在脱战组 `heal_below_70` 之后、`buffs` 之前；骑士的在应急治疗之后、`buffs` 之前，只在脱战时。交易动作不和别的动作配对（`pairing.py` 里算 other）。
+
+**还不知道的**（人工演练要确认，`docs/trial-water-handoff.md`）：`trade_status` 开着窗口时的回复格式是按工具说明假设的（见 `trade.py` 的文档字符串），读不懂就一律不接受、也不取消；`interact` 要不要双方都发（2026-11-28 到 12-02 旧 teamfight 换装备时只由给的一方 interact 就成交了 20 多次，所以收方的 `trade_open` 先看窗口，已开就不发）；拆叠要空格时的报错；`inventory` 的 `id` 是物品模板 id（旧日志：Hearthstone 6948、Wool Cloth 2592，按这个 id `trade_offer_item` 成交过）。已知的小问题：采集记录看不到别人在读条，法师的取消条件里没有"收方在读条"（收方自己读条时不动，只会拖到超时）；窗口因为走远等原因自己关掉时，法师可能当成交（它接受在后），水的数目要到下一次包裹读数才对上。
+
 ## 治疗决策树（`trees/healer.py`）
 
 按 `决策树\Owenheal-治疗-决策树.md` 第一部分（v2）实现。
+
+**收水**（2026-12-08，规则 `B_out_of_combat/W_handoff`，排在 `heal_below_70` 之后、`buffs` 之前；见上面"交水"）：Owenfrost 的文件里有给它的单子时，对法师 interact 回去（已开就不发）、法师放好水后核对再接受、其余几轮站着等（不补 buff、不跟随）。脱战补血排在前面。
 
 **队伍 buff**（2026-12-08，Supervisor 替用户定的，审计 `reviews/skills-audit-20261208.md` 3.4 H1、H6；规则 `B_out_of_combat/buffs`，排在 `heal_below_70` 之后、`follow_main` 之前）：只在脱战时、只补缺失的（身上没有这个 buff 才补，不按剩余时间刷新）、蓝 ≥ 60%（`BUFF_MANA`）、没在喝水吃东西。按 Owentank、Owenheal、Owenlight、Owenfrost、Owenblade 的顺序，第一个活着、在附近、读到过状态、30 码内（`shared.PARTY_BUFF_RANGE_YD`）、身上没有 Power Word: Fortitude 的人：对他的 id 放（给自己也带自己的 id：技能书射程 > 0 的 buff 不带目标会"受理了但不生效"）；其余缺的人和 Inner Fire（射程 0，给自己，不带目标）放进同一个施法动作的 fallback。一轮一个施法；公共冷却里这条不动，下面的跟随照常。生效核对：Fortitude 受理后，在下一次读到那个人的状态时看他身上有没有（没有：10 秒内不再给他放，连续没上身每次翻倍，最多 60 秒；照骑士的 `verify_buffs`，代码在 `shared.party_buff_*`）；Inner Fire 用 `shared.self_buff_check`（1.5 秒后还没有：30 秒起翻倍，最多 240 秒）。距离、视线失败的人 10 秒内跳过。日志 `rotation` 行见下面"技能日志"。赶路不还手（`T_travel`）里不补：那时队伍在战斗中，规则只许脱战时补（审计建议也放进赶路组，没采用）。
 
@@ -216,6 +265,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
    - 包里有几瓶水：采集器每 `bags_s`（300 秒）读一次每个人的包（不在战斗中读），记下喝的东西的瓶数（`bags.drinks`，2026-12-08 起）；守护在这个读数上加减自己之后喝掉的（−1）和造出来的（读条结束时 +2）；服务器回"包里没有"的那种水从那时起算 0。还没读到过包时，先试 3 种（`DRINK_TRIES`）：先是它会的各级 Conjure Water 造的水（高的先），再是等级能喝的最好的（审查第 2 条：28 级时表里最好的 3 种它都没有）；都没有就认为一瓶都没有，去造水。部署时采集器要和守护一起重启：旧采集器的包裹记录没有 `drinks`。
    - 造多少（数字是这次定的，没能读包，用手头的事实）：1.12 的 Conjure Water 每次造 2 瓶（7 级 10 瓶），法师水叠 20 瓶，Owenfrost（28 级，蓝上限 1701）喝 2 瓶 Purified（每瓶 835）就满，那天包里只剩 1–5 格：自己 4 瓶（两次回满）+ Owenheal、Owenlight 各 4 瓶（第三部分交接一次的量）= 12 瓶，6 次施法，一叠，最多占一格。
    - 备水（`B_out_of_combat/restock`，在 buff 之后、跟随之前）：不在回蓝、蓝 ≥ 90%（`RESTOCK_PCT`）、读到过包而且水 < 12 瓶、没在喝、离主力 5 码内而且主力站着、包里有地方 → 造一次水（读条，跟随开着就先停跟随）；掉的 10% 蓝站着就回来了，给治疗和骑士的份慢慢攒起来。
+   - 交水（`B_out_of_combat/handoff`，在 `restock` 之后、跟随之前；进行中的一笔在树的第二个节点 `W_handoff`；默认关，`decide/config.json` 的 `water_handoff`；见上面"交水"）：Owenheal、Owenlight 的水少于 2 瓶时，按 `GIVE_START` 的条件交给他 4 瓶（自留 4 瓶）。
    - 缺 buff 先补（`buffs`，2026-12-08，Supervisor 替用户定的，审计 3.5 M1）：先 Frost Armor（给自己，射程 0，不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；带他的 id，给自己带自己的 id）；只补身上没有的、30 码内、活着、读到过状态的；蓝 ≥ 70%（`BUFF_MANA`）、没在喝水。一个施法动作，其余缺的放进 fallback；公共冷却里不动，跟随照常。生效核对同治疗的 Fortitude（Arcane Intellect：10 秒起翻倍到 60 秒；Frost Armor：`shared.self_buff_check`，30 秒起翻倍到 240 秒）。然后跟随主力（5 码内；喝水由上面的回蓝决定，跟随不再因为喝水停下：`shared.b_follow(drink_hold=False)`）。
 3. 战斗中：
    - C0 正在读条：不动。
@@ -261,6 +311,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 | 等坦克仇恨要求怪在打坦克（审查问题 19） | 不改，从第一次成为坦克目标起等 2 秒 | 用户说不需要 |
 | （没写）回蓝 | 脱战蓝 < 40%：喝水（有水）、造水再喝（没水，造到 12 瓶或蓝不够）、站着回（蓝不够造）；喝到满、进入战斗、或主力 ≥ 40 码且蓝 ≥ 70% 才停；期间不施法不跟随；蓝 ≥ 90% 时水不到 12 瓶补造一次 | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e、msg_91055706efa4） |
 | 跳过蓝不够的技能（v2 写了，但只靠服务器拒绝） | 先按技能书蓝耗判断，付不起的不发；输出没东西可放时用魔杖，没有魔杖就站着等 | 同上；影牙城堡 11:30–11:33 45 轮"蓝不够" |
+| （没写）给治疗、骑士水 | 脱战、站着、8 码内、他少于 2 瓶时交易给 4 瓶，自留 4 瓶；默认关 | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a；上线前人工演练 |
 
 ## 圣骑士决策树（`trees/paladin.py`）
 
@@ -273,6 +324,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 1b. 保命（`self_save`，2026-12-08 Supervisor 替用户定：Owenlight 在 09:17 的大撤退里只走路，掉到 12% 死了；条件按 msg_67d193f88234 细化），是骑士树的**第一个节点**（在上浮前面）：自己的血现在 < 20%，或按掉血速度 3 秒后 < 20%（和应急治疗同一条线，`shared.dangers`）；并且在被打（有攻击者在 10 码内，或最近 2 秒血在掉：远程怪在打它；30 码外只是盯着它的不算）或队伍在大撤退中；身上没有 Forbearance、离自己上一次 Divine Protection 也超过 60 秒 → Divine Protection（射程 0，不带目标），回退对自己放 Lay on Hands（自己的 id）。都是瞬发：大撤退的走路、上浮的移动在同一轮作为第二个动作照发（发不了就下一轮）。气只剩 10 秒以内时上浮优先，这一条不放。不在大撤退、赶路不还手、上浮（气 ≤ 20 秒）时，Owenheal 正需要保命技能就让给救治疗：救治疗那一个施法里先放他的 Lay on Hands / Blessing of Protection，被拒（视线、射程）就接着放骑士自己的 Divine Protection，再接 Hammer of Justice；骑士对自己的 Lay on Hands 不放进他的施法（那是他的）；Divine Protection 在冷却、他的保命技能只是被拒时，骑士就等着。上浮（气 ≤ 20 秒）时骑士只放 Divine Protection。在公共冷却里让给下面的规则。
 2. 救治疗：有怪在打 Owenheal（羊、Gouge 不算），Owenheal 活着，选离 Owenheal 最近的那只。顺序：保命技能（Owenheal < 15% 且 40 码内放 Lay on Hands；< 25%、30 码内、身上没有 Forbearance 放 Blessing of Protection；骑士自救该放时同一施法里接上它自己的 Divine Protection）> Hammer of Justice（10 码内，怪没被眩晕、没被 Gouge；有圣印时回退 Judgement）> 还没在打它就 attack（已在打它但它还在 5 码外、离上次 attack ≥ 4 秒就重发）> 给治疗读条加血（`heal_healer`，2026-12-08 Supervisor 替用户定：Owenheal < 50%，Lay on Hands 在冷却（受理或被拒为冷却后一小时内，或执行器标着不可用）或他身上有 Forbearance，他在 40 码内，骑士站着、自己没在读条，Owenheal 和打他的怪从上一轮起都没动 1 码（否则攻击命令会带骑士追过去、打断读条），没有没被控住的怪在近战打它、蓝够 → 学会后先 Flash of Light，否则 Holy Light）> 不动。给 Owenheal 的读条没完时，保命技能之后的规则都等它读完（`casting`）；给别人的读条（应急治疗）照旧被救治疗打断。救治疗时不做别的事。只救 Owenheal：怪在打法师等其他人时不救（用户 2026-12-04："怪在打法师，血量不低的时候，不需要tank或者骑士救"）。
 2a. 应急治疗（`emergency_heal`，2026-12-08，Supervisor 替用户定的，审计 3.3 L1，即 v2 的 C3）：有人濒危（血 < 20%，或按掉血速度 3 秒后 < 20%，和治疗 C2 同一条线：`shared.dangers`，从 `healer.py` 挪过去，治疗的行为不变；顺序主力 → 自己 → 队友），而且治疗顾不上（Owenheal 死了 / 不在附近 / 读不到、蓝 < 15%，或濒危的人离 Owenheal 超过 40 码），他在骑士 40 码内、8 秒内对他视线失败不到 2 次。骑士站着（0.5 秒内移动不到 1 码，攻击命令也没挂在近战外的怪上）时：学会了 Flash of Light 就先放它，Holy Light（最高级，读条 2.5 秒，技能文件 `cast_s`）作回退，没学会就只放 Holy Light；目标带他的 id，给自己也带自己的 id。在公共冷却里不动，等下一轮。读条中（`learn` 记的 `busy_until`）`casting` 不动，下面的补 buff、协助都不做（赶路不还手组里也先看 `casting`），救治疗、大撤退、上浮在它前面，照常会打断读条（只有给 Owenheal 本人的读条，救治疗的 `casting` 会等它读完，最多 2.5 秒，见上一条）。`decide/trees/__init__.py` 的 `CAST_TIME` 加了 `Owenlight`（第二个动作不跟在读条后面）。技能文件加了 Flash of Light（`cast_s` 1.5，还没学）。
+2b. 收水（`W_handoff`，2026-12-08，只在脱战时；见上面"交水"）：Owenfrost 的文件里有给它的单子时，对法师 interact 回去（已开就不发）、法师放好水后核对再接受、其余几轮不动（不补 buff）。
 3. 补 buff（战斗中和脱战都补）：顺序 Owentank、Owenheal、Owenlight（先 Devotion Aura，再 Blessing of Might）、Owenfrost、Owenblade；坦克、骑士、盗贼用 Blessing of Might，治疗、法师用 Blessing of Wisdom。已有且剩余 > 30 秒（或永久）的不补；死了、超过 30 码、从没读到过状态的人跳过；蓝 < 15% 不补。一个施法动作，其余要补的 buff 放进 fallback，每个带自己的目标。
 4. 协助主力：主力是坦克时打坦克的目标，要等这只怪在打坦克、并且当坦克目标满 2 秒（每只怪只等一次）；坦克死了、骑士自己是主力时自己挑（当前在打的 → 打 Owenheal 的 → 最近的在打队伍的），不用等。不打羊、Gouge 的怪，不打没在打队伍的怪，不打血量 0 或服务器说已经死了的怪。顺序：还没在打它就 attack（同上，5 码外 4 秒重发）> 身上没有 Seal of Righteousness 就上圣印 > 有圣印且 10 码内放 Judgement > 不动。
 
@@ -457,6 +509,12 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - 给队友上的 buff（2026-12-08，治疗的 Power Word: Fortitude、法师的 Arcane Intellect，`shared.party_buff_verify`）用同样两种行，另带 `target`（给谁上的，队员名）；在受理之后第一次读到那个人的状态（读取时间晚于施法 0.2 秒）时判断，没上身的 `retry_in_s` 从 10 秒起翻倍，最多 60 秒（和骑士的 buff 核对一样）。控制台显示为「Power Word: Fortitude → Owentank 上身了」。
 - 法师的蓝（2026-12-08，`trees/mage.py`，控制台标签「回蓝」）：`rest_start`（开始回蓝：`why` 是 `mana` 蓝低于 40% 或 `drinking` 在喝水，`mana`/`cur`/`max`，包里几瓶水 `water`，包读到过没有 `known`，离主力几码 `main_yd`）、`rest_end`（`why`：`full` 喝满、`combat` 进入战斗、`main_far` 主力离开 40 码以上而且蓝 ≥ 70%；`after_s`、`mana`、`water`）、`rest_regen`（没水可喝也不能造，站着回：原因 `why`（`mana` / `bags_full` / `not_ready` / `no_spell` / `held`）、`mana`、造水要的 `conjure_cost`；原因变了再记）、`drink_missed`（服务器受理了喝水但之后的状态里没有喝水光环：连续第几次 `misses`、`retry_in_s`）、`mana_short`（战斗中蓝不够：`mana`/`max`、最便宜的那个技能 `cheapest {spell, cost}`、目标、`wand`：`ok` 用魔杖、`none` 没有魔杖、`out_of_range` 够不着、`walking` 在走；做的事变了才再记）、`no_wand`（Shoot 被拒说没有远程武器：`error`，`retry_in_s` 600）。喝水、造水、魔杖本身是普通的动作行（`use_item`、`cast`），节点名在 `by` 里（`B_out_of_combat/rest/drink` 等）。
 
+**交水日志**（2026-12-08，`trees/mage.py`、`trees/handoff.py`，控制台标签「交水」，关键事件「交水」）：`{"trade": ...}` 行。
+- 法师：`start`（给谁 `to`、什么水 `name` / `item`、几瓶 `count`、拆叠 `split` / 整叠 `whole`、他的水 `his_water` 和空格 `his_free`、自己的 `my_water` / `my_free`、相距 `yd`、`why`）、`opened`（收方开了窗，`after_s`）、`offered`（放进去了）、`done`（成交，`count`、`after_s`）、`cancel` / `timeout`（原因 `why`：`GIVE_CANCEL` 的行名，或 `open_failed` / `offer_failed` / `check_failed` / `accept_<why>`；`detail`、在哪一步 `step`、连续第几次失败 `failures`、多少秒内不再给他 `retry_in_s`）、`skip`（想给但没给：`to`、`GIVE_START` 的行名 `rule`、`detail`；同一个人同一原因每分钟一行）。
+- 收方：`seen`（看到给自己的单子）、`opened`（`how`：`already` 服务器已开好没再发、`interact` 发了、`dry_run`）、`accepted`、`declined`（`why`：`declined` 核对没过 / `busy` 别人的交易 / `closed` 没开窗 / `status` 读不懂 / `interact` / `accept` / `transport`；`reasons`、`cancelled`、`step`、`error`）、`done`、`end`（法师那边结束了：`why`，自己停在哪一步 `was`）。
+- `file_error`：某个交水文件读不了（`file`、`error`），记一次。
+- 交易动作本身是普通的动作行，结果里有 `calls`（每次调用和回复原文）和 `status`。演练模式的行带 `dry_run: true`。
+
 复盘：`python scripts/spot_report.py [--since <UTC ISO>] [--who Owenheal] [--summary]`，按角色列出每次选点和之后的到位、复查、越走越远、放弃，再给汇总（按规则和来源的选点次数、走到的用时、到位时和 3 秒后还被打的次数、找不到点的原因和替代动作）。
 
 ## 文件
@@ -466,8 +524,9 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - `execute.py`：执行动作，包括动作白名单、施法换技能、技能书。
 - `trees/`：五个角色各自的决策树；`trees/shared.py` 是共用部分；`trees/breath.py` 是五棵树共用的第一个节点（水下快溺水时上浮，三段呼吸日志；骑士的 `self_save` 排在它前面）。
 - `skills/<角色名>.json` / `skills.py`：每个角色的技能文件（哪些技能可用、按等级的数值表），启动时加载；`python -m decide.skills_sync [--write] [--who Owenfrost]` 对照技能书，把升级后新学的技能加进去。
+- `trade.py`：交水的文件（每个守护写 `data/trade/<角色名>.json`，演练写 `data/trade-dry/`）和交易窗口的核对（`view` 读 `trade_status`、`check` 对照约定）；`trees/handoff.py`：交水的常数、收方的规则和日志（给的一方在 `trees/mage.py`）。
 - `marks.py`：怪的标记（羊、凿击、昏迷、DoT、坦克锁定），每个守护写 `data/marks/<角色名>.json`，读的时候合并。一个文件读不了（不是 JSON、结构不对）只跳过它，不影响其他文件。演练模式的守护写到 `data/marks-dry/`，真实执行的守护不读这个目录，演练守护两个目录都读。
-- `settings.py` / `config.json`：决策树的设置，每个角色一节，改动后立即生效。
+- `settings.py` / `config.json`：决策树的设置，每个角色一节，改动后立即生效：`second_action`（一轮第二个动作），`Owenfrost.water_handoff`（交水，默认 `false`）。
 - `gate.py`：免动作检查的责任链（数据过期、旧脚本、死亡、读不到、飞行、交通工具、没有位置），第一条成立就停。
 - `runner.py`：后台进程主循环，先过 `gate.py`，再决策、执行、写结果、记日志；按停下的原因处理记忆（清空或保留）、退出时停止跟随也在这里。
 - `tests/`：离线测试，用模拟的游戏服务器；在根目录运行 `python -m unittest discover -s decide/tests -t .`（`test_infra.py` 是 2026-12-04 基础设施审查的回归测试）

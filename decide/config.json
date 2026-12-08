@@ -2,6 +2,6 @@
   "Owentank": {"second_action": true},
   "Owenlight": {"second_action": true},
   "Owenheal": {"second_action": true},
-  "Owenfrost": {"second_action": true},
+  "Owenfrost": {"second_action": true, "water_handoff": false},
   "Owenblade": {"second_action": true}
 }

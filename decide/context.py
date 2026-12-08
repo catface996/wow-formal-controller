@@ -30,7 +30,8 @@ def _same_map(a, b):
 
 
 class Context:
-    def __init__(self, info, memory=None, book=None, last=None, now=None, settings=None, skills=None, marks=None):
+    def __init__(self, info, memory=None, book=None, last=None, now=None, settings=None, skills=None, marks=None,
+                 trades=None):
         self.info = info
         self.name = info["self"]
         self.memory = memory if memory is not None else {}  # kept by the guard between passes (timers, last target)
@@ -42,6 +43,7 @@ class Context:
         self._trail = None
         self.skills = skills or {}   # this character's decide/skills/<name>.json ({} when missing)
         self.marks = marks or {}     # every guard's mob marks still valid (decide/marks.py): {kind: {mob id: until}}
+        self.trades = trades or {}   # every guard's water hand-off file (decide/trade.py): {member: {"ts", "trade"}}
         self.away = set()            # members not here (AREA_YD, another map): see the module docstring
         self._members = None
         self._main = None

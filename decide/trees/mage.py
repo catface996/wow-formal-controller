@@ -12,8 +12,12 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
                                                     -> a missing Frost Armor on itself, or Arcane Intellect on
                                                        Owenheal / Owenlight / itself (mana >= 70 %, not drinking;
                                                        2026-12-08) -> buff; water below 12 at 90 % mana, the main
-                                                       standing near -> one Conjure Water; else follow the main
-                                                       (within 5 yd)
+                                                       standing near -> one Conjure Water; Owenheal / Owenlight
+                                                       below 2 drinks -> hand him 4 by trade (water hand-off, off by
+                                                       default: decide/config.json water_handoff; GIVE_START); else
+                                                       follow the main (within 5 yd)
+  [W] a hand-off it started (W_handoff, before everything but surfacing): cancel (GIVE_CANCEL) / offer the water /
+      accept after the check / confirm it closed / wait (handoff.py, docs/design-water-handoff-20261208.md)
   [C] in combat
       C0 casting (a cast bar is running)           -> nothing
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
@@ -76,6 +80,7 @@ import math
 from collector import drinks as drinks_mod
 from decide.tree import HOLD, Group, Rule
 from . import breath
+from . import handoff as H
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -138,7 +143,7 @@ DRINK_TRIES = 3                      # nothing known of its bags: try this many 
 # makes 2 a cast (ranks 1-6), a conjured water stacks to 20, Owenfrost (level 28, 1701 mana) refills with 2 Purified
 # Waters (835 each) and its bags had 1-5 free slots on 2026-12-08: its own 4 (two refills) + 4 each for Owenheal and
 # Owenlight (one trade each, part 3) = 12 = 6 casts, one stack, one bag slot at most
-WATER_OWN, WATER_SHARE, WATER_FOR = 4, 4, ("Owenheal", "Owenlight")
+WATER_OWN, WATER_SHARE, WATER_FOR = H.KEEP, H.GIVE_MAX, H.TO   # the water hand-off's numbers (handoff.py): 4, 4, both
 WATER_GOAL = WATER_OWN + WATER_SHARE * len(WATER_FOR)
 WATER_STACK = 20
 RESTOCK_PCT = 90                     # out of the rest: one more conjure while mana is this high (the regen pays it)
@@ -717,6 +722,7 @@ def prepare(c):
         for k in ("walk_off", "walk_off_go", "save", "save_void", "wand", "mana_short_log"):
             m.pop(k, None)  # issue 20: nothing of the last fight carries over (the wand, its mana line: 2026-12-08)
     rest_update(c)  # out of combat: the rest (drink / conjure / stand), its start and end lines (2026-12-08)
+    give_prepare(c)  # the water hand-off: where each stood the round before, the receiver's "opened" (2026-12-08)
     S.walk_state(c)
     walk_off_end(c)  # the walk-off is over once another walk / a follow / a travel hold or retreat takes over
     sheep_update(c)
@@ -743,6 +749,7 @@ def prepare(c):
 def learn(c, last):
     do, ok, entry, tid, t, r = S.learn_common(c, last, lambda e: cast_time(c, e))
     mana_learn(c, last, do, ok, entry, tid, t, r)  # drinks, conjures, the wand (2026-12-08)
+    give_learn(c, last)  # the water hand-off's trade actions (2026-12-08)
     m = c.memory
     if do != "cast":
         return
@@ -1616,6 +1623,346 @@ def mana_learn(c, last, do, ok, entry, tid, t, r):
     m["water_log"] = [e for e in log if c.now - e[0] <= WATER_LOG_S]
 
 
+# ---------- the water hand-off: the giver's side (2026-12-08, handoff.py; docs/design-water-handoff-20261208.md,
+# approved by the Supervisor for the user in msg_91887208d47a; off by default, decide/config.json water_handoff) -------
+def give_part(c):
+    """Its own hand-off (memory trade, published to data/trade/Owenfrost.json by the runner), or None."""
+    g = c.memory.get("trade")
+    return g if isinstance(g, dict) else None
+
+
+def give_active(c):
+    return (give_part(c) or {}).get("state") in H.GIVE_ACTIVE
+
+
+def give_state(c):
+    return (give_part(c) or {}).get("state")
+
+
+def give_reply(c):
+    """The receiver's state for this hand-off (his file, the same id), else None."""
+    g, r = give_part(c), None
+    if g:
+        r = H.part(c, g.get("to"))
+    return r.get("state") if r and g and r.get("id") == g.get("id") else None
+
+
+def give_prepare(c):
+    """prepare: where it and each receiver stood the pass before (flags give_moved: yards since; GIVE_START moving),
+    and the receiver's "opened" (one line)."""
+    m = c.memory
+    prev, now_pos, moved = m.get("give_pos") or {}, {}, {}
+    for n in (c.name,) + H.TO:
+        pos = (c.members.get(n) or {}).get("pos")
+        if pos:
+            now_pos[n] = list(pos)
+            if n in prev:
+                moved[n] = dist(prev[n], pos)
+    m["give_pos"] = now_pos
+    c.flags["give_moved"] = moved
+    g = give_part(c)
+    if g and g.get("state") == "opening" and give_reply(c) == "opened" and m.get("give_opened") != g["id"]:
+        m["give_opened"] = g["id"]
+        H.trade_log(c, {"trade": "opened", "id": g["id"], "to": g["to"], "after_s": round(c.now - g["t0"], 1)})
+
+
+def end_give(c, kind, why=None, detail=None):
+    """The hand-off is over: done (its water -count, no gift to him before his next bag read: GIVE_START after_gift) or
+    cancel / timeout (that receiver off BACKOFF_S, twice as long each failure in a row, at most BACKOFF_MAX_S)."""
+    m, g = c.memory, give_part(c)
+    was = g["state"]
+    g.update(state=kind, t=c.now, **({"why": why} if why else {}))
+    line = {"trade": kind, "id": g["id"], "to": g["to"], "name": g["name"], "count": g["count"],
+            "after_s": round(c.now - g["t0"], 1)}
+    if kind == "done":
+        n = g.get("given") or g["count"]   # what its side of the window held when it accepted (at most the count)
+        line["count"] = n
+        m.setdefault("give_done", {})[g["to"]] = c.now
+        m.setdefault("give_fail", {}).pop(g["to"], None)
+        m.setdefault("water_log", []).append([c.now, g["name"], -n])   # water(): its own count drops
+    else:
+        f = m.setdefault("give_fail", {}).setdefault(g["to"], {"n": 0, "until": 0.0})
+        f["n"] += 1
+        wait = min(H.BACKOFF_MAX_S, H.BACKOFF_S * 2 ** (f["n"] - 1))
+        f["until"] = c.now + wait
+        line.update(why=why, detail=detail, step=was, failures=f["n"], retry_in_s=wait)
+    H.trade_log(c, line)
+
+
+def give_learn(c, last):
+    """learn: what the server answered to its trade actions for the running hand-off (the same trade_id)."""
+    a, r = (last or {}).get("action") or {}, (last or {}).get("result") or {}
+    g = give_part(c)
+    if a.get("do") not in H.TRADE_DOS or not g or a.get("trade_id") != g.get("id") or g.get("state") not in H.GIVE_ACTIVE:
+        return
+    ok, why, err = H.ok_result(last), r.get("why"), r.get("error")
+    if a["do"] == "trade_open":
+        if not ok:
+            end_give(c, "cancel", "open_failed", err or why)
+    elif a["do"] == "trade_offer":
+        if ok:
+            g.update(state="offered", t=c.now)
+            H.trade_log(c, {"trade": "offered", "id": g["id"], "to": g["to"], "name": g["name"], "count": g["count"],
+                            "whole": g.get("whole"), "after_s": round(c.now - g["t0"], 1)})
+        elif why != "not_open":   # the window not open yet: again next round (OPEN_S)
+            end_give(c, "cancel", "offer_failed", err or why)
+    elif a["do"] == "trade_accept_if":
+        if a.get("step") == "confirm" and why == "closed":
+            end_give(c, "done")   # it had accepted after him, and the window is gone: traded
+        elif ok:
+            if g["state"] == "offered":
+                g.update(state="accepted", t=c.now)
+            mine = ((r.get("status") or {}).get("mine") or {}).get("items") or []
+            given = sum(i[2] for i in mine if isinstance(i, list) and len(i) == 3 and isinstance(i[2], int))
+            if given:
+                g["given"] = given   # the split may have given fewer than asked (the check allows at most the count)
+        else:
+            end_give(c, "cancel", "check_failed" if why == "declined" else f"accept_{why or 'failed'}",
+                     "; ".join(r.get("reasons") or []) or err)
+
+
+def give_plan(c, to):
+    """What a hand-off to `to` would be now, or None when he does not need water (his last bag read with items shows
+    NEED_BELOW or more drinks his level allows; none read: unknown, no hand-off). The water: the best his level allows
+    that it carries now (water) with an item id in its own bag read (bags.drink_stacks); count = GIVE_MAX at most, what
+    it has above KEEP at most. split: offered with count (the stack is split into a free slot: one free slot in its
+    last bag read); whole: no free slot, its only stack of that water (the read still current) is the count or less,
+    offered whole."""
+    have = H.usable_water(c, to)
+    if have is None or have >= H.NEED_BELOW:
+        return None
+    w, stacks = water(c), (c.me.get("bags") or {}).get("drink_stacks") or {}
+    lvl = (c.collected.get(to) or {}).get("level")
+    name = next((n for n, *_ in drinks_mod.usable(lvl) if (w.get(n) or 0) > 0), None)
+    st = stacks.get(name) if isinstance(stacks.get(name), dict) else {}
+    n_name, mine = (w.get(name) or 0) if name else 0, stock(c)
+    count = max(0, min(H.GIVE_MAX, mine - H.KEEP, n_name))
+    piles = [k for k in st.get("stacks") or [] if isinstance(k, int)]
+    current = bool(piles) and sum(piles) == n_name
+    free = H.free_slots(c, c.name)
+    whole = split = False
+    if count >= 1:
+        if current and len(piles) == 1 and piles[0] == count:
+            whole = True                       # exactly one stack of that size: offered whole, no split
+        elif free is not None and free > 0:
+            split = True
+        elif current and len(piles) == 1 and piles[0] < count:
+            whole, count = True, piles[0]      # no free slot: the whole (smaller) stack
+    return {"to": to, "to_id": (c.members.get(to) or {}).get("id"), "have": have, "free": H.free_slots(c, to),
+            "name": name, "item": st.get("id") if isinstance(st.get("id"), int) else None, "n_name": n_name,
+            "mine": mine, "count": count, "my_free": free, "split": split, "whole": whole, "stacks": piles}
+
+
+def _here(c, name):
+    i = c.members.get(name) or {}
+    return i.get("state") == "alive" and bool(i.get("pos")) and i.get("id") is not None
+
+
+def _hp_low(c):
+    """A living member here below HP_OK % (the healer heals out of combat first)."""
+    low = [n for n, i in c.members.items() if isinstance(i, dict) and i.get("state") == "alive"
+           and isinstance(i.get("hp_pct"), (int, float)) and i["hp_pct"] < H.HP_OK]
+    return ", ".join(sorted(low)) or None
+
+
+def _standing(c, p):
+    mv = c.flags.get("give_moved") or {}
+    bad = [f"{n} {mv[n]:.1f} yd" if n in mv else f"{n} not seen the round before" for n in (c.name, p["to"])
+           if mv.get(n) is None or mv[n] >= H.STILL_YD]
+    return ", ".join(bad) or None
+
+
+def _after_gift(c, p):
+    done, read = (c.memory.get("give_done") or {}).get(p["to"]), H.bag_read_t(c, p["to"])
+    if done is not None and (read is None or read <= done):
+        return f"gave him water {c.now - done:.0f} s ago, no bag read of his since"
+    return None
+
+
+def _backoff(c, p):
+    f = (c.memory.get("give_fail") or {}).get(p["to"])
+    return f"{f['n']} failures, again in {f['until'] - c.now:.0f} s" if f and c.now < f["until"] else None
+
+
+# When a hand-off starts (all rows hold; checked for Owenheal, then Owenlight, each only while he has fewer than
+# NEED_BELOW usable drinks by his last bag read; the first row that fails is logged as a skip, once a minute). The
+# fight, the retreat, the travel hold, the rest, a running cast bar and a running hand-off never reach here (the tree:
+# W_handoff, R_retreat, T_travel and B_out_of_combat's casting / rest come first). Whose rule: the design approved by
+# the Supervisor for the user, msg_91887208d47a ("每次给 4 瓶、收方 <2 瓶触发、法师自留 4 瓶").
+GIVE_START = (
+    # 成交后，在他下一次（晚于成交的）包读数出来之前，不再给他（包 300 秒读一次）
+    ("after_gift", _after_gift),
+    # 对他失败过：60 秒内不再试，连续失败翻倍，最多 10 分钟
+    ("backoff", _backoff),
+    # 主力站着：模块 2 的 travel 是 idle，主力也没在走（长途移动等休息时站着，可以）
+    ("main_walking", lambda c, p: None if S.travel(c).get("state") == "idle" and not main_walking(c)
+     else f"travel {S.travel(c).get('state')}, main {S.travel(c).get('main_speed_yd_s')} yd/s"),
+    # 收方活着、在附近（不是 away）
+    ("receiver_here", lambda c, p: None if _here(c, p["to"]) else f"{p['to']} {(c.members.get(p['to']) or {}).get('state')}"),
+    # 收方没在喝水
+    ("receiver_drinking", lambda c, p: f"{p['to']} drinks" if H.drinking(c, p["to"]) else None),
+    # 双方都站着：比上一轮移动 < 1 码
+    ("moving", _standing),
+    # 双方距离 <= 8 码（引擎的交易距离约 11 码，留余量；不为交易走位）
+    ("distance", lambda c, p: None if dist(c.my["pos"], c.members[p["to"]]["pos"]) <= H.TRADE_YD
+     else f"{dist(c.my['pos'], c.members[p['to']]['pos']):.1f} yd"),
+    # 没人掉血：附近活着的队友都 >= 70%（治疗脱战先补血）
+    ("party_hp", lambda c, p: _hp_low(c)),
+    # 收方包里至少 1 个空格
+    ("receiver_bags", lambda c, p: None if (p["free"] or 0) >= 1 else f"{p['to']} free slots {p['free']}"),
+    # 法师有这种水，它的包读数里有物品 id（trade_offer_item 按 id 放）
+    ("item", lambda c, p: None if p["name"] and p["item"] else
+     (f"no id for {p['name']} in its bag read" if p["name"] else "no water he can use")),
+    # 法师有余量：自留 4 瓶以上的才给，给 min(4, 多出来的)
+    ("spare", lambda c, p: None if p["count"] >= 1 else f"it has {p['mine']}, keeps {H.KEEP}"),
+    # 要拆叠时法师包里至少 1 个空格；没有空格就只在只有一叠、整叠不超过要给的数时整叠给
+    ("split", lambda c, p: None if p["split"] or p["whole"] else f"no free slot to split {p['stacks']}"),
+)
+
+
+def skip_log(c, to, rule, detail):
+    """One skip line per receiver and rule in SKIP_LOG_S."""
+    seen = c.memory.setdefault("give_skip", {})
+    key = f"{to}:{rule}"
+    if c.now - seen.get(key, -1e9) >= H.SKIP_LOG_S:
+        seen[key] = c.now
+        H.trade_log(c, {"trade": "skip", "to": to, "rule": rule, "detail": detail})
+    for k in [k for k, t in seen.items() if c.now - t > 10 * H.SKIP_LOG_S]:
+        del seen[k]
+
+
+def give_open(c, p):
+    """Start: its file "opening" (published before the action goes out) and interact with him."""
+    tid = f"{c.name}-{int(round(c.now * 1000))}"
+    c.memory["trade"] = {"id": tid, "to": p["to"], "to_id": p["to_id"], "item": p["item"], "name": p["name"],
+                         "count": p["count"], "whole": p["whole"], "state": "opening", "t0": c.now, "t": c.now}
+    c.memory["give_from"] = {c.name: list(c.my["pos"]), p["to"]: list(c.members[p["to"]]["pos"])}
+    H.trade_log(c, {"trade": "start", "id": tid, "to": p["to"], "name": p["name"], "item": p["item"],
+                    "count": p["count"], "split": p["split"], "whole": p["whole"], "his_water": p["have"],
+                    "his_free": p["free"], "my_water": p["mine"], "my_free": p["my_free"],
+                    "yd": round(dist(c.my["pos"], c.members[p["to"]]["pos"]), 1),
+                    "why": f"{p['to']} has {p['have']} drinks (< {H.NEED_BELOW}), it has {p['mine']} (keeps {H.KEEP})"})
+    return {"do": "trade_open", "target": p["to_id"], "trade_id": tid,
+            "why": f"water for {p['to']}: {p['count']} {p['name']}"}
+
+
+def give_start(c):
+    """[B] the water hand-off (switch on): the first receiver in TO order who needs water and for whom every GIVE_START
+    row holds -> trade_open; a failing row -> its skip line, the next receiver. None: nothing to give (follow on)."""
+    for to in H.TO:
+        p = give_plan(c, to)
+        if p is None:
+            continue
+        for rule, check in GIVE_START:
+            why = check(c, p)
+            if why:
+                skip_log(c, to, rule, why)
+                break
+        else:
+            return give_open(c, p)
+    return None
+
+
+def _moved(c):
+    g, frm = give_part(c), c.memory.get("give_from") or {}
+    out = []
+    for n in (c.name, g["to"]):
+        pos = (c.members.get(n) or {}).get("pos")
+        if n in frm and pos and dist(frm[n], pos) >= H.MOVED_YD:
+            out.append(f"{n} {dist(frm[n], pos):.1f} yd")
+    return ", ".join(out) or None
+
+
+def _drinks_now(c):
+    g = give_part(c)
+    if S.drinking(c) or rest_on(c):
+        return "it drinks / rests"
+    return f"{g['to']} drinks" if H.drinking(c, g["to"]) else None
+
+
+# A running hand-off is cancelled at once by the first row that holds (trade_cancel: the executor cancels only a trade
+# with that receiver). Whose rule: the design approved in msg_91887208d47a (section 4 "取消：进入战斗、任何一方移动 3 码以上、
+# 主力开始走、有人开始喝水 / 读条 → 立刻 trade_cancel"; "超时 ... 10 秒 ... 20 秒"); the switch: msg_91887208d47a item 4.
+GIVE_CANCEL = (
+    # 开关关了（演练前、出问题时）：停下这次交接
+    ("switch_off", lambda c: None if H.switch_on(c) else "water_handoff is off"),
+    # 进入战斗
+    ("fight", lambda c: "fight" if fight(c) else None),
+    # 大撤退、赶路不还手
+    ("retreat", lambda c: "retreat" if S.retreat_on(c) else None),
+    ("travel_hold", lambda c: "travel hold" if S.travel_hold(c) else None),
+    # 主力开始走
+    ("main_walking", lambda c: f"main {S.travel(c).get('main_speed_yd_s')} yd/s" if main_walking(c) else None),
+    # 收方死了、离开了
+    ("receiver_gone", lambda c: None if _here(c, give_part(c)["to"])
+     else f"{give_part(c)['to']} {(c.members.get(give_part(c)['to']) or {}).get('state')}"),
+    # 收方拒绝了（核对没过 / 开不了窗）或者结束了
+    ("declined", lambda c: f"{give_part(c)['to']}: {give_reply(c)}" if give_reply(c) in ("declined", "end") else None),
+    # 任何一方移动 3 码以上
+    ("moved", _moved),
+    # 有人开始喝水（法师自己回蓝也算）
+    ("drinking", _drinks_now),
+    # 发出 interact 后 10 秒对方没打开、放进去后 10 秒对方没接受、整笔 20 秒没成
+    ("open_timeout", lambda c: "no window" if give_state(c) == "opening" and c.now - give_part(c)["t"] >= H.OPEN_S
+     else None),
+    ("accept_timeout", lambda c: "not accepted" if give_state(c) == "offered" and c.now - give_part(c)["t"] >= H.ACCEPT_S
+     else None),
+    ("timeout", lambda c: f"{c.now - give_part(c)['t0']:.0f} s" if c.now - give_part(c)["t0"] >= H.TOTAL_S else None),
+)
+
+
+def give_cancel_why(c):
+    for rule, check in GIVE_CANCEL:
+        why = check(c)
+        if why:
+            c.flags["give_cancel"] = (rule, why)
+            return True
+    return False
+
+
+def give_cancel(c):
+    rule, why = c.flags["give_cancel"]
+    g = give_part(c)
+    end_give(c, "timeout" if rule.endswith("timeout") else "cancel", rule, why)
+    return {"do": "trade_cancel", "partner": g["to_id"], "trade_id": g["id"], "why": f"water hand-off: {rule} ({why})"}
+
+
+def give_offer(c):
+    g = give_part(c)
+    a = {"do": "trade_offer", "partner": g["to_id"], "item": g["item"], "trade_id": g["id"],
+         "why": f"water for {g['to']}: {g['count']} {g['name']}" + (" (whole stack)" if g.get("whole") else "")}
+    if not g.get("whole"):
+        a["count"] = g["count"]
+    return a
+
+
+def give_accept_if(c, step):
+    """The check of its own side before it accepts (and again after: step confirm): him by id, its side only that water,
+    at most the count, nothing on his side, no gold."""
+    g = give_part(c)
+    return {"do": "trade_accept_if", "trade_id": g["id"], "step": step,
+            "expect": {"partner": g["to_id"], "partner_name": g["to"], "get": [],
+                       "give": [{"item": g["item"], "name": g["name"], "count": g["count"]}]},
+            "why": f"water for {g['to']}: {g['count']} {g['name']}, " + ("he accepted" if step == "accept"
+                                                                       else "both accepted: has it closed")}
+
+
+# The running hand-off (W_handoff, when: give_active), first row that applies. Then-functions: trade_cancel, trade_offer,
+# trade_accept_if, HOLD. Whose rule: the design approved by the Supervisor for the user, msg_91887208d47a.
+GIVE = (
+    # 任何一条取消条件：立刻 trade_cancel
+    ("cancel", give_cancel_why, give_cancel),
+    # 收方开了窗（他的文件 opened）：放水（要拆叠带 count）
+    ("offer", lambda c: give_state(c) == "opening" and give_reply(c) == "opened", give_offer),
+    # 收方核对后接受了：自己也核对后接受（他接受在先）
+    ("accept", lambda c: give_state(c) == "offered" and give_reply(c) == "accepted", lambda c: give_accept_if(c, "accept")),
+    # 双方都接受了：再读一次窗口，关了就是成交
+    ("confirm", lambda c: give_state(c) == "accepted", lambda c: give_accept_if(c, "confirm")),
+    # 其余（等对方开窗、等对方核对）：站着等，不跟随、不施法
+    ("wait", lambda c: True, lambda c: HOLD),
+)
+
+
 def casts(rule, new_sheep=False):
     """A fight rule that casts: no cast inside the global cooldown (the round waits), a cast bar while the server
     follow is on becomes stop_follow; new_sheep: its Polymorph's pending mark goes out (outermost)."""
@@ -1626,6 +1973,8 @@ def casts(rule, new_sheep=False):
 TREE = Group(
     "Owenfrost",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
+    # the water hand-off it started (2026-12-08, off by default): cancel / offer / accept / confirm / wait
+    Group("W_handoff", *(Rule(n, w, t) for n, w, t in GIVE), when=give_active),
     # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back
     S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
@@ -1639,6 +1988,8 @@ TREE = Group(
           Rule("buffs", lambda c: True, S.no_cast_in_gcd(b_buffs, hold=False)),
           # water below 12 at 90 % mana, the main standing near: one more Conjure Water (2026-12-08)
           Rule("restock", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(restock, cast_time), hold=False)),
+          # Owenheal / Owenlight below 2 drinks: hand him 4 (2026-12-08; decide/config.json water_handoff, off by default)
+          Rule("handoff", H.switch_on, give_start),
           # the rest above decides about drinking (it lets a drink go when the main is 40 yd off at 70 % mana)
           Rule("follow_main", lambda c: True, lambda c: S.b_follow(c, drink_hold=False)),
           when=lambda c: not fight(c)),
