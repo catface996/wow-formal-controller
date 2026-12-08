@@ -204,8 +204,8 @@ class StuckTo(unittest.TestCase):
         """A retreat with the tank and the paladin not moving (their walks are found stuck after 2 rounds); second:
         the second action of a round on for every guard (as decide/config.json has it)."""
         b = Back()
-        if second:
-            b.p.settings = {n: {"second_action": True} for n in IDS}
+        b.p.settings = {n: {"second_action": True} for n in IDS} if second else {}
+        b.p.settings.setdefault("Owentank", {})["retreat_stuck_to"] = True   # decide/config.json switch (default off)
         b.p.walkers = {n: 7.0 for n in IDS}
         b.p.walkers["Owentank"] = b.p.walkers["Owenlight"] = 0.0
         b.place(Owentank={"combat": True, "attackers": ["m0"]})
@@ -219,6 +219,27 @@ class StuckTo(unittest.TestCase):
             if g.memory["retreat_walk"].get("to"):
                 return g
         raise AssertionError("no stuck_to")
+
+    def test_switch_off_the_tank_skips_the_point_as_before(self):
+        """Supervisor msg_1d63b9bd5104: retreat_stuck_to off (the default): the stuck leg is skipped, no stuck_to."""
+        b = self.stuck()
+        b.p.settings = {}
+        for _ in range(6):
+            b.round()
+        got = [x for x in b.lines("Owentank")]
+        self.assertIn("stuck_skip", [x["retreat"] for x in got])
+        self.assertNotIn("stuck_to", [x["retreat"] for x in got])
+        self.assertFalse([x for x in got if x.get("not_to")], "no member named while it is off")
+
+    def test_switch_turned_off_mid_walk_back_to_its_own_way(self):
+        b = self.stuck()
+        g = self.switched(b)
+        b.p.settings = {}
+        b.p.walkers["Owentank"] = 7.0
+        b.round()
+        self.assertIsNone(g.memory["retreat_walk"]["to"])
+        ends = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_end"]
+        self.assertEqual([x["why"] for x in ends], ["off"])
 
     def test_the_stuck_lines_say_why(self):
         """Review item 3: hp, attackers, debuffs, the last steps, how far the leg got in how long."""
@@ -282,10 +303,16 @@ class StuckTo(unittest.TestCase):
         arrived = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_arrived"]
         self.assertEqual(len(arrived), 1)
         self.assertEqual(arrived[0]["member"], "Owenheal")
+        hx, hy, _ = b.p.pos("Owenheal")                   # pushed 15 yd off, then it walks back: logged again
+        b.p.set("Owentank", pos=(hx + 15, hy, 0), combat=True, attackers=["m0"])
+        for _ in range(3):
+            b.round()
+        self.assertEqual(len([x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_arrived"]), 2)
 
     def test_a_split_party_owenheal_300_yd_off_is_not_walked_to(self):
         """Review item 2: never a walk toward a member farther than STUCK_TO_MAX_YD."""
         b = Back()
+        b.p.settings = {"Owentank": {"retreat_stuck_to": True}}
         b.p.walkers = {n: 7.0 for n in IDS}
         b.p.walkers["Owentank"] = b.p.walkers["Owenheal"] = 0.0
         b.place(Owentank={"combat": True, "attackers": ["m0"]})
@@ -341,6 +368,7 @@ class StuckTo(unittest.TestCase):
 
     def test_with_owenheal_dead_the_tank_skips_as_before(self):
         b = Back()
+        b.p.settings = {"Owentank": {"retreat_stuck_to": True}}
         b.p.walkers = {n: 7.0 for n in IDS}
         b.p.walkers["Owentank"] = 0.0
         b.place(Owentank={"combat": True, "attackers": ["m0"]}, Owenheal={"alive": False})
@@ -354,6 +382,7 @@ class StuckTo(unittest.TestCase):
     def test_owenheal_flying_aboard_or_on_another_map_the_tank_skips_as_before(self):
         for key, value in (("flying", True), ("transport", {"on": True}), ("map", 1)):
             b = Back()
+            b.p.settings = {"Owentank": {"retreat_stuck_to": True}}
             b.p.walkers = {n: 7.0 for n in IDS}
             b.p.walkers["Owentank"] = b.p.walkers["Owenheal"] = 0.0
             b.place(Owentank={"combat": True, "attackers": ["m0"]})

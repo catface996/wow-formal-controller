@@ -197,6 +197,9 @@ f = g({ hold: 'Owentank/C_fight/far_lock/other_wait' }, 'tank', 'Owentank');
 check('far lock case named', f.type === 'hold' && f.text.includes('先等 4 秒再上前'), f);
 f = g({ hold: 'Owentank/C_fight/far_lock/healer_far' }, 'tank', 'Owentank');
 check('far lock healer_far named', f.type === 'hold' && f.text.includes('离治疗太远原地等'), f);
+f = g({ action: { do: 'attack', target: '1', why: 'Mob B 3 yd on Owentank instead of far lock Mob A (Owenheal out of reach)' },
+  by: 'Owentank/C_fight/far_lock/near_mob', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
+check('far lock near_mob named', f.parts[f.parts.length - 1].s.includes('改打贴身的怪'), f.parts);
 f = g({ action: { do: 'attack', target: '17379390971558245315', why: 'step out to Shadowhide Warrior 14 yd (on Owenlight)' },
   by: 'Owentank/C_fight/far_lock/next_in_fight', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
 check('far lock go named', f.parts[f.parts.length - 1].s.includes('接着打下一只'), f.parts);
@@ -399,7 +402,7 @@ f = g({ retreat: 'stuck_skip', leg: 2, legs: 8, to: [1, 2, 3], at: [4, 5, 6], hp
   not_to: { member: 'Owenheal', why: 'dead' } }, 'tank', 'Owentank');
 check('retreat stuck_skip not_to', f.text === '第 2/8 个点走不过去（血量 60%，1 只怪在打它），跳过（不朝 Owenheal 走：它死了）', f);
 f = g({ retreat: 'stuck_to_arrived', member: 'Owenheal', after_s: 9.5, hp: 40, hit_by: 2 }, 'tank', 'Owentank');
-check('retreat stuck_to_arrived', f.text === '走到 Owenheal 身边了（9.5 秒，血量 40%，2 只怪在打它），原地等', f);
+check('retreat stuck_to_arrived', f.text === '走到 Owenheal 身边了（撤退第 9.5 秒，血量 40%，2 只怪在打它），原地等', f);
 f = g({ retreat: 'stuck_to_end', member: 'Owenheal', why: 'flying', at: [4, 5, 6], hp: 50, hit_by: 0 }, 'tank', 'Owentank');
 check('retreat stuck_to_end', f.text === '不再朝 Owenheal 走（它在飞行），回到自己的来路', f);
 f = g({ retreat: 'frost_nova', mobs: ['A', 'B'], hp: 60 }, 'frost', 'Owenfrost');

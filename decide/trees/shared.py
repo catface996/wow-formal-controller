@@ -615,6 +615,7 @@ def travel_group(*middle):
 RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
 STUCK_TO_MAX_YD = 200.0      # a stuck walk heads for a member at most this far off (a split party: never 11 km away)
 STUCK_TO_UNREAD_S = 3.0      # that member not read: keep heading for it this long, then back to its own way
+STUCK_TO_LEFT_YD = 10.0      # this far from the member again after an arrival: the next arrival is logged again
 # Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869: "撤退中身上有定身类 debuff（Frost Nova
 # 等 root/stun）时，不跳点、不换路，原地反击身边在打自己的怪，定身结束再接着撤；所有职业都适用（治疗定身时照常读条治疗）"). At
 # 17:42 that day Owentank died in a retreat in Hillsbrad: its walk was found stuck and the leg skipped (stuck_skip); a
@@ -707,6 +708,8 @@ def r_to_member(c, st, pos):
     this walk is never judged stuck then; it is judged stuck (and waits STUCK_SKIP_S) only while the member stands.
     None within RETREAT_ARRIVE_YD of it (one {"retreat": "stuck_to_arrived"} line the first time) and between re-sends."""
     name = st["to"]
+    if st.get("arrived") and dist(c.my["pos"], pos) > STUCK_TO_LEFT_YD:
+        st["arrived"] = False   # it walked off from the member: the next arrival is logged again
     if dist(c.my["pos"], pos) <= RETREAT_ARRIVE_YD:
         if not st.get("arrived"):
             st["arrived"] = True
@@ -735,7 +738,7 @@ def r_walk(c, stuck_to=None):
                                          "leg": None, "to": None}
     here, i = c.my["pos"], st["i"]
     if st.get("to"):
-        pos, why = stuck_target(c, st["to"])
+        pos, why = stuck_target(c, st["to"]) if st["to"] == stuck_to else (None, "off")  # the switch turned off
         if pos is not None:
             st.pop("unread_t", None)
             return r_to_member(c, st, pos)
@@ -787,11 +790,21 @@ def r_walk(c, stuck_to=None):
     return act
 
 
+STUCK_TO_SWITCH = "retreat_stuck_to"   # decide/config.json: the stuck_to walk on for this character (default off)
+
+
+def stuck_to_on(c, stuck_to):
+    """The member a stuck leg turns the walk toward: `stuck_to` while this character's switch retreat_stuck_to is
+    on (Supervisor msg_1d63b9bd5104: it changes the retreat, which the user said to leave as it is for now), else
+    None (a stuck leg is skipped, as before)."""
+    return stuck_to if stuck_to and c.setting(STUCK_TO_SWITCH, False) is True else None
+
+
 def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
     """Every tree's R_retreat group: held in place (rooted / stunned, `held`): the `rooted` group first (the tree's own
     rows, `rooted`; stunned: nothing), else stop an attack order, `before` (the mage's Frost Nova), the walk back (a
-    stuck leg: toward member `stuck_to` when given), `middle` (the healer's instants between the legs), else HOLD.
-    prepare: the end of a hold is logged (r_held_end)."""
+    stuck leg: toward member `stuck_to` when given and its switch is on, stuck_to_on), `middle` (the healer's instants
+    between the legs), else HOLD. prepare: the end of a hold is logged (r_held_end)."""
     return Group("R_retreat",
                  Group("rooted",
                        Rule("stunned", lambda c: held(c)[0] == "stun", lambda c: HOLD),
@@ -800,7 +813,7 @@ def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
                        when=lambda c: held(c) is not None, prepare=r_held),
                  Rule("stop_attack", lambda c: True, r_stop_attack),
                  *before,
-                 Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to)),
+                 Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to_on(c, stuck_to))),
                  *middle,
                  Rule("hold", lambda c: True, lambda c: HOLD),
                  when=retreat_on, prepare=r_held_end)
