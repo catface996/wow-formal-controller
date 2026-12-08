@@ -15,11 +15,14 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            line 1.8 and a retreat started on map 0; the Supervisor: "撤退跨地图混算 ... 只按同一张地图算"): a mob the
            record lists (somebody's look shows it) is on the maps of the members whose look sees it (its seen_by: a
            look lists only its own map's units, while the mob's target is only an id and may still name the main that
-           walked out); one only a status lists (no sighting, no position) is on the maps of the living members it
-           attacks. A member whose map is unknown is not on the main's map. With no main, or the main's map unknown
+           walked out); an attacker the record does not list is on the maps of the living members it attacks: one
+           only a status lists (no sighting, no position), and also one seen only from beyond the record's range_yd
+           (100 yd; it goes by its target, which may still name a member on another map: followup review item 1,
+           open). A member whose map is unknown is not on the main's map. With no main, or the main's map unknown
            (unreadable this round, its status not read yet), every mob counts as before. A member's map is its last
-           status's (collector/record.py): one that just changed maps counts on the old one until its status is read
-           again (status_s 1: the next round, unless that read fails).
+           status's (collector/record.py): with status_s up to poll_s (config.json: 1 and 1) the status is read right
+           after the look every round, so it changes with the look; with a longer status_s, or when that status read
+           fails (the look read), the member counts on its old map until its next good status read.
   strength the members alive near the main (same map, HERE_YD), each by its role weight (retreat_weights: the tank
            and the healer 1.5, the paladin 0.8, the mage and the rogue 0.6; full party 5.0): without its tank or its
            healer the party is much weaker (the user's words above).
@@ -34,7 +37,9 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            takes the main's. Fixed for the retreat: the guards walk them point by point (decide/trees/shared.py
            r_walk).
   end      out of combat (CALM_S without any sign: nobody near the main in combat or attacked, no mob on the main's
-           map fighting or coming: a member fighting on another map does not keep the retreat going), or the main at
+           map fighting or coming: a member fighting on another map does not keep the retreat going; the main's own
+           attacked flag is the record's, so a mob on another map whose target still names the main keeps it going:
+           followup review item 2, open), or the main at
            its route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
            STUCK_S), or no main. Then the party fights as before; no second retreat until that episode is over.
 
@@ -127,8 +132,9 @@ class Retreat:
 
     def threats(self, ind, rec, here, ts, window, on_map=None):
         """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first.
-        on_map: the members on the main's map; only the mobs one of them sees or that attack one of them count (see
-        the module docstring). None: every mob counts."""
+        on_map: the members on the main's map; a mob the record lists counts when one of them sees it (seen_by), an
+        attacker the record does not list when it attacks one of them (see the module docstring). None: every mob
+        counts."""
         members, raw = ind.get("members") or {}, rec.get("members") or {}
         now_pos = [members[n]["pos"] for n in here if members[n].get("pos")]
         lv = [raw[n].get("level") for n in here if isinstance((raw.get(n) or {}).get("level"), (int, float))]

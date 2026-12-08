@@ -268,8 +268,9 @@ class WalkedOut:
 
 
 class SameMap(unittest.TestCase):
-    """Only the mobs on the main's map count: a mob is on the maps of the members that see it and of the living
-    members it attacks (one only a status lists, with no position, on that member's map)."""
+    """Only the mobs on the main's map count: a mob the record lists is on the maps of the members that see it (its
+    seen_by), an attacker the record does not list (one only a status lists, with no position) on the maps of the
+    living members it attacks."""
 
     def test_the_main_out_of_the_instance_scores_nothing_from_the_fight_inside(self):
         w = WalkedOut()
