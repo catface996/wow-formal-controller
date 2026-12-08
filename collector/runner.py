@@ -2,8 +2,9 @@
 data/snapshot.json, that all five read (one poll for the whole party: nobody else polls the game).
 
 A round, per member:
-  - look (living creatures and players, at most 40, nearest first) -> vitals from look.self, the mobs, the party
-    members it sees (their targets, line of sight), the hostile ground areas it stands in;
+  - look (living creatures, NPCs and players, at most 40, nearest first) -> vitals from look.self, the mobs (creatures,
+    and the hostile NPCs: Supervisor 2026-12-08), the party members it sees (their targets, line of sight), the
+    hostile ground areas it stands in;
   - status (life, attacker_details, map, zone, auras) when it is due: every status_s seconds; at once when its last read
     failed, when it died or came back, or when it is attacked by a mob nobody can see (that list only comes from
     status). With the defaults (poll_s 1, status_s 2) every member's status is read every second round.
@@ -41,8 +42,14 @@ nobody is left, a due bag read goes first and that member's NPC-only look waits 
 round too, as the wide look is: its reply is the same size, and the warning must not stop when the server is slow.
 Only the sightings cache (and the atlas) gets it, the way it gets the wide look: every NPC with kind, reaction,
 position and last_seen (the hostile ones for longmove's danger check), and each member's quest marker of every quest
-giver in it (marker_hint), read by GET /api/quests/givers; the record and LOOK_ARGS are untouched. Budget with the
+giver in it (marker_hint), read by GET /api/quests/givers; the record is untouched by it. Budget with the
 defaults (5 members, poll_s 1, quest_look_s 2): two calls a round, about +1.9 calls a second (today ~11).
+
+Hostile NPCs in the record (Supervisor 2026-12-08, after Deathstalker Adamant, a hostile NPC, hit Owenheal for ~100 s
+in Shadowfang Keep while no guard attacked him: "敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile
+的"): the every-round look (LOOK_ARGS) asks for NPCs too, no extra call; record.py keeps the hostile ones as mobs
+(kind "npc", roles), so the guards treat one that hits or targets a member as any mob. Its NPCs of every reaction also
+reach the sightings cache every round, as the creatures do.
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, a summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
@@ -60,8 +67,12 @@ from . import atlas as atlas_mod
 from . import sightings as sightings_mod
 
 LOGS = snapshot.ROOT / "logs"
-# creatures for the mobs, players for the party (their targets, who sees whom): one look, friendly units included
-LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACTIONS), "alive": True, "limit": 40}
+# creatures and NPCs for the mobs, players for the party (their targets, who sees whom): one look, friendly units
+# included. The look's filters (kinds, reaction) are global, not per kind: the party's friendly players must come, so
+# friendly and neutral NPCs come too and record.py keeps an NPC as a mob only when it is hostile (Supervisor
+# 2026-12-08: "每轮 look 加上 npc，只收 reaction=hostile 的"). In a busy town they share the 40 nearest slots.
+LOOK_ARGS = {"kinds": ["creature", "player", "npc"], "reaction": list(record.LOOK_REACTIONS), "alive": True,
+             "limit": 40}
 # the sightings cache (collector/sightings.py): one member a round in turn also looks wider: objects (herbs, ore,
 # chests, quest objects), NPCs and corpses. Only the cache uses it; the record (mobs, party) comes from LOOK_ARGS alone.
 WIDE_LOOK_ARGS = {"kinds": ["object", "npc", "creature"], "limit": 40}

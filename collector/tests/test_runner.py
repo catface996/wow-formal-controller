@@ -457,8 +457,9 @@ class QuestLook(Base):
     Mill Deathguards, the hostile NPCs' early warning): every round the two members that waited the most rounds
     also look at the NPCs alone (QUEST_LOOK_ARGS, no reaction filter), so each member that does not fight gets one at
     least every third round, also right after others came back from a fight (under 5 s while three rounds take less);
-    never the round's wide-look member, the bag reader is another one (in a party of five); the record and LOOK_ARGS
-    stay as they were, the NPCs go into the cache like the wide look's."""
+    never the round's wide-look member, the bag reader is another one (in a party of five); the record stays as it was
+    (the NPC-only look never reaches it), the NPCs go into the cache like the wide look's. (The every-round look
+    asks for NPCs too since the hostile NPCs became mobs: EveryRoundNpcs below.)"""
 
     def setUp(self):
         super().setUp()
@@ -657,7 +658,11 @@ class QuestLook(Base):
                          "the fight is over in the last record: looked at again")
         self.assertNotIn("Owenfrost", {n for npc in got for n in npc})
 
-    def test_the_record_and_the_every_round_look_are_unchanged_the_npcs_go_to_the_cache(self):
+    def test_the_npc_look_leaves_the_record_as_it_is_the_npcs_go_to_the_cache(self):
+        """Written for the rule before 2026-12-08 ("the record and LOOK_ARGS unchanged"); since the hostile NPCs became
+        mobs LOOK_ARGS asks for NPCs (pinned here and in EveryRoundNpcs), and the NPC-only look still never changes
+        the record: the same records with it on or off, its hostile NPC, its quest giver and its boar in the cache
+        only."""
         boar = {"id": "17", "kind": "creature", "reaction": "hostile", "name": "Boar", "level": 30, "alive": True,
                 "pos": [1, 0, 0], "distance": 1.0, "target": {"id": "2137", "name": "Owenheal"}}
         for s in BY_SERVER:
@@ -680,9 +685,10 @@ class QuestLook(Base):
         on = records(2)
         self.assertEqual(self.c.stats["quest"], 8, "the NPC-only looks did happen")
         self.assertTrue(all(args == runner.LOOK_ARGS for _, t, args in self.world["calls"] if t == "look"))
-        self.assertEqual(runner.LOOK_ARGS, {"kinds": ["creature", "player"], "reaction": ["hostile", "neutral",
-                                                                                          "friendly"],
-                                            "alive": True, "limit": 40}, "the guards' look as it was")
+        self.assertEqual(runner.LOOK_ARGS, {"kinds": ["creature", "player", "npc"], "reaction": ["hostile", "neutral",
+                                                                                                 "friendly"],
+                                            "alive": True, "limit": 40},
+                         "the guards' look: creatures, players and (since 2026-12-08) NPCs, one call")
         dg = self.c.sightings.items[DEATHGUARD]
         self.assertEqual((dg["category"], dg["state"]["kind"], dg["state"]["reaction"], dg["state"]["level"],
                           dg["pos"], dg["map"], dg["zone"], dg["last_seen"]),
@@ -767,6 +773,55 @@ class QuestLook(Base):
         self.assertEqual((line["quest_look"], line["quest_look_s"]), (6, 2))
         calls = line["look"] + line["status"] + line["wide_look"] + line["bags"] + line["quest_look"]
         self.assertAlmostEqual(line["calls_per_s"], calls / 100.0, places=2, msg="calls_per_s counts the NPC-only look")
+
+
+class EveryRoundNpcs(Base):
+    """Supervisor 2026-12-08: "敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile 的". The
+    every-round look asks for NPCs too (no second call: its filters are global, the party's friendly players must
+    come, so friendly and neutral NPCs come along); the record keeps the hostile ones as mobs."""
+    ADAMANT = "17379391026601548469"
+
+    def setUp(self):
+        super().setUp()
+        self.c.close()
+        self.write_cfg(poll_s=1, status_s=1, sightings_port=8999, quest_look_s=0)   # the cache on, no NPC-only look
+        self.c = runner.Collector(self.cfg, self.tmp / "data" / "snapshot.json", self.tmp / "logs",
+                                  client_factory=lambda server: FakeClient(self.world, server), clock=self.clock,
+                                  sleep=lambda s: None, out=lambda s: None)
+
+    def test_one_look_a_member_brings_the_npcs_the_record_keeps_the_hostile_ones(self):
+        adamant = {"id": self.ADAMANT, "kind": "npc", "name": "Deathstalker Adamant", "level": 18, "reaction": "hostile",
+                   "alive": True, "pos": [4, 0, 0], "distance": 4.0, "hp": {"pct": 95}, "roles": ["gossip"],
+                   "target": {"id": "2137", "name": "Owenheal"}}
+        inn = {"id": "901", "kind": "npc", "name": "Innkeeper", "level": 30, "reaction": "friendly", "alive": True,
+               "pos": [2, 0, 0], "distance": 2.0, "roles": ["innkeeper"], "target": {"id": "2137", "name": "Owenheal"}}
+        vendor = {"id": "902", "kind": "npc", "name": "Goblin Vendor", "level": 30, "reaction": "neutral", "alive": True,
+                  "pos": [3, 0, 0], "distance": 3.0, "roles": ["vendor"], "target": {"id": "2137", "name": "Owenheal"}}
+        boar = {"id": "17", "kind": "creature", "reaction": "neutral", "name": "Boar", "pos": [6, 0, 0], "distance": 6.0}
+        heal = {"id": "2137", "kind": "player", "name": "Owenheal", "reaction": "friendly", "pos": [5, 0, 0]}
+        self.world["look"]["wow_owenzb"] = a_look([inn, vendor, adamant, heal, boar])
+        self.world["status"]["wow_owenzc"] = {"attacker_details": [{"id": self.ADAMANT, "name": "Deathstalker Adamant",
+                                                                     "level": 18, "pos": [4, 1, 0], "distance": 1.0}]}
+        rec = self.c.round()
+        looks = [(s, a) for s, t, a in self.world["calls"] if t == "look"]
+        self.assertEqual(sorted(s for s, a in looks if a == runner.LOOK_ARGS), ["wow_owenzb", "wow_owenzc"],
+                         "one every-round look a member")
+        self.assertEqual([a for _, a in looks if a != runner.LOOK_ARGS], [runner.WIDE_LOOK_ARGS],
+                         "no extra call: besides it only the round's wide look, as before")
+        self.assertIn("npc", runner.LOOK_ARGS["kinds"])
+        self.assertEqual(runner.LOOK_ARGS, {"kinds": ["creature", "player", "npc"],
+                                            "reaction": ["hostile", "neutral", "friendly"], "alive": True, "limit": 40})
+        self.assertEqual([(m["id"], m["kind"], m.get("roles")) for m in rec["mobs"]],
+                         [(self.ADAMANT, "npc", ["gossip"]), ("17", "creature", None)],
+                         "the hostile NPC and the creature; the friendly and the neutral NPC are no mobs")
+        self.assertEqual(rec["mobs"][0]["attacking"], "Owenheal")
+        self.assertEqual(rec["members"]["Owenheal"]["attackers"],
+                         [{"id": self.ADAMANT, "name": "Deathstalker Adamant", "level": 18, "pos": [4, 0, 0],
+                           "distance": 4.0, "seen": True}], "seen by the tank's look: a seen attacker, once")
+        self.assertEqual(rec["members"]["Owenheal"]["seen_by"], ["Owentank"], "the party as before")
+        cats = {k: v["category"] for k, v in self.c.sightings.items.items()}
+        self.assertEqual(cats, {self.ADAMANT: "npc", "901": "npc", "902": "npc", "17": "mob_neutral"},
+                         "every NPC of the every-round look reaches the cache, as its creatures do")
 
 
 if __name__ == "__main__":

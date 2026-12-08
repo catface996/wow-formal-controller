@@ -93,10 +93,10 @@ class Mobs(unittest.TestCase):
         r2 = build({TANK: look([0, 0, 0], [mob("x", [60, 0, 0], 60.0)]), HEAL: look([0, 0, 0])}, range_yd=50)
         self.assertEqual(r2["mobs"], [])
 
-    def test_friendly_npc_player_and_corpses_left_out(self):
+    def test_friendly_creature_player_and_corpses_left_out(self):
         r = build({TANK: look([0, 0, 0], [mob("f", [1, 0, 0], 1.0, reaction="friendly"),
-                                          mob("n", [2, 0, 0], 2.0, kind="npc"),
                                           mob("p", [3, 0, 0], 3.0, kind="player"),
+                                          mob("o", [3, 0, 0], 3.0, kind="object"),
                                           mob("dead", [4, 0, 0], 4.0, alive=False)]),
                    HEAL: look([0, 0, 0])})
         self.assertEqual(r["mobs"], [])
@@ -110,6 +110,122 @@ class Mobs(unittest.TestCase):
         del e["distance"]
         r = build({TANK: look([0, 0, 0], [e]), HEAL: look([500, 0, 0])})
         self.assertEqual(r["mobs"][0]["distance"], 5.0)
+
+
+ADAMANT = "17379391026601548469"   # Deathstalker Adamant, Shadowfang Keep (logs 2026-12-08 10:51-10:53 UTC)
+
+
+def npc(mid, pos, dist, name="Deathstalker Adamant", reaction="hostile", target=None, roles=("gossip",), alive=True,
+        level=18):
+    """A look NPC entity (kind npc): no rank (NPCs often carry none), its roles, a target when it has one."""
+    e = {"id": mid, "kind": "npc", "name": name, "level": level, "reaction": reaction, "pos": list(pos),
+         "distance": dist, "hp": {"pct": 90}, "alive": alive, "facing": 1.0, "can": ["attack", "talk"]}
+    if roles is not None:
+        e["roles"] = list(roles) if isinstance(roles, (list, tuple)) else roles
+    if target:
+        e["target"] = target
+    return e
+
+
+class HostileNpcs(unittest.TestCase):
+    """Supervisor 2026-12-08: "敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile 的；打队员或盯着队员
+    的敌对 NPC，按普通怪处理". Deathstalker Adamant (a hostile NPC with gossip) hit Owenheal for ~100 s and was never
+    a mob: only Owenheal's status knew him (seen: false, no look position)."""
+    FIELDS = {"id", "name", "level", "rank", "reaction", "pos", "hp_pct", "target", "attacking", "cast", "facing",
+              "distance", "nearest", "seen_by", "kind"}
+
+    def test_a_hostile_npc_is_a_mob_with_every_field_a_creature_has(self):
+        def one(kind):
+            e = npc(ADAMANT, [3, 0, 0], 3.0, target={"id": "2137", "name": HEAL})
+            e["kind"] = kind
+            e["cast"] = {"spell_id": 7, "name": "Shoot", "left_ms": 500, "interruptible": True,
+                         "target": {"id": "2137", "name": HEAL}}
+            e2 = dict(e, distance=6.5)
+            r = build({TANK: look([0, 0, 0], [e]), HEAL: look([9, 0, 0], [e2])})
+            (m,) = r["mobs"]
+            return m
+        c, n = one("creature"), one("npc")
+        self.assertEqual(set(c), self.FIELDS, "a creature: the fields as before, plus kind")
+        self.assertEqual(set(n), self.FIELDS | {"roles"}, "an NPC: the same fields, plus kind and roles")
+        self.assertEqual((c["kind"], n["kind"], n["roles"]), ("creature", "npc", ["gossip"]))
+        self.assertEqual({k: v for k, v in n.items() if k not in ("kind", "roles")},
+                         {k: v for k, v in c.items() if k != "kind"}, "everything else as a creature would have it")
+        self.assertEqual((n["id"], n["name"], n["level"], n["rank"], n["reaction"], n["pos"], n["hp_pct"],
+                          n["target"], n["attacking"], n["facing"], n["distance"], n["nearest"], n["seen_by"]),
+                         (ADAMANT, "Deathstalker Adamant", 18, None, "hostile", [3, 0, 0], 90,
+                          {"id": "2137", "name": HEAL}, HEAL, 1.0, 3.0, TANK, {TANK: 3.0, HEAL: 6.5}))
+        self.assertEqual(n["cast"]["name"], "Shoot")
+
+    def test_roles_empty_when_the_look_gives_none(self):
+        r = build({TANK: look([0, 0, 0], [npc("g1", [2, 0, 0], 2.0, name="Tarren Mill Deathguard", roles=None),
+                                          npc("g2", [3, 0, 0], 3.0, roles="gossip"),
+                                          npc("q", [4, 0, 0], 4.0, name="Samantha Swifthoof",
+                                              roles=("questgiver", "gossip"))]),
+                   HEAL: look([5, 5, 5])})
+        self.assertEqual({m["id"]: m["roles"] for m in r["mobs"]},
+                         {"g1": [], "g2": [], "q": ["questgiver", "gossip"]}, "the look's list as it is, [] when none")
+
+    def test_neutral_and_friendly_npcs_and_npc_corpses_never(self):
+        r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral", target={"id": "2137", "name": HEAL}),
+                                          npc("f", [2, 0, 0], 2.0, name="Southshore Guard", reaction="friendly"),
+                                          npc("d", [3, 0, 0], 3.0, alive=False),
+                                          npc("bad", [4, 0, 0], 4.0, roles=None) | {"kind": ["npc"]}]),
+                   HEAL: look([5, 5, 5])})
+        self.assertEqual(r["mobs"], [])
+        self.assertFalse(r["members"][HEAL]["attacked"], "a neutral NPC's target makes no attacker either")
+
+    def test_friendly_and_neutral_npcs_change_nothing_in_the_record(self):
+        """The every-round look brings the NPCs of every reaction (its filters are global): with only friendly and
+        neutral ones among them the record is the one without them, members, party sightings, attackers and all."""
+        st = {HEAL: {"attacker_details": [{"id": "W", "name": "Wall Mob", "level": 18, "pos": [5, 5, 0],
+                                            "distance": 7.1}]}}
+        aoe = [{"name": "Poison Cloud", "spell_id": 1, "hostile": True, "inside": True, "center": [1, 1, 0], "radius": 6}]
+        base_t = [mob("A", [3, 0, 0], 3.0, target={"id": "2136", "name": "you"}),
+                  player("2137", HEAL, [5, 0, 0], {"id": "A", "name": "Redridge Brute"})]
+        base_h = [player("2136", TANK, [0, 0, 0], {"id": "A", "name": "Redridge Brute"})]
+        npcs = [npc("n1", [1, 0, 0], 1.0, name="Innkeeper", reaction="friendly", roles=("innkeeper", "vendor")),
+                npc("n2", [2, 1, 0], 2.2, name="Goblin Vendor", reaction="neutral", roles=("vendor",),
+                    target={"id": "2137", "name": HEAL}),
+                npc("n3", [4, 4, 0], 5.0, name="Guard", reaction="friendly", roles=(),
+                    target={"id": "2136", "name": "you"})]
+
+        def rec(extra):
+            lt, lh = look([0, 0, 0], base_t + extra), look([5, 0, 0], extra + base_h)
+            lt["area_effects"] = aoe
+            return build({TANK: lt, HEAL: lh}, st, {HEAL: 1.0})
+        self.assertEqual(rec(npcs), rec([]))
+        self.assertEqual([m["id"] for m in rec(npcs)["mobs"]], ["A"])
+
+    def test_a_hostile_npc_on_owenheal_is_a_seen_attacker_the_rest_unchanged(self):
+        """10:51: Owenheal's status listed Deathstalker Adamant, nobody's look made him a mob (seen: false, his
+        position from the status). Now the tank's look makes him one: an attacker seen, at his look position, once."""
+        st = {HEAL: {"attacker_details": [{"id": ADAMANT, "name": "Deathstalker Adamant", "level": 18,
+                                            "pos": [11, 1, 0], "distance": 2.0}]}}
+        adamant = npc(ADAMANT, [11, 0, 0], 11.0, target={"id": "2137", "name": HEAL})
+
+        def rec(extra):
+            return build({TANK: look([0, 0, 0], [player("2137", HEAL, [12, 0, 0])] + extra),
+                          HEAL: look([12, 0, 0], [player("2136", TANK, [0, 0, 0])])}, st, {HEAL: 1.0})
+        old, new = rec([]), rec([adamant])
+        self.assertEqual(old["members"][HEAL]["attackers"],
+                         [{"id": ADAMANT, "name": "Deathstalker Adamant", "level": 18, "pos": [11, 1, 0],
+                           "distance": 2.0, "seen": False}], "before: only the status knew him")
+        self.assertEqual(new["members"][HEAL]["attackers"],
+                         [{"id": ADAMANT, "name": "Deathstalker Adamant", "level": 18, "pos": [11, 0, 0],
+                           "distance": 1.0, "seen": True}], "a mob now: seen, his look position, listed once")
+        self.assertEqual([(m["id"], m["attacking"], m["kind"]) for m in new["mobs"]], [(ADAMANT, HEAL, "npc")])
+        for n in (TANK, HEAL):
+            self.assertEqual({k: v for k, v in new["members"][n].items() if k != "attackers"},
+                             {k: v for k, v in old["members"][n].items() if k != "attackers"},
+                             f"{n}: seen_by, target, hostile_aoe, attacked ... as before")
+
+    def test_an_idle_hostile_npc_is_a_mob_that_attacks_nobody(self):
+        r = build({TANK: look([0, 0, 0], [npc("g", [20, 0, 0], 20.0, name="Tarren Mill Deathguard", level=55,
+                                              roles=())]),
+                   HEAL: look([5, 5, 5])})
+        (g,) = r["mobs"]
+        self.assertEqual((g["kind"], g["roles"], g["target"], g["attacking"]), ("npc", [], None, None))
+        self.assertFalse(any(m["attacked"] for m in r["members"].values()))
 
 
 class Attackers(unittest.TestCase):

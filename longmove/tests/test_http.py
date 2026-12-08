@@ -726,6 +726,22 @@ class Live(unittest.TestCase):
         self.assertEqual(v["mobs"], [{"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite",
                                       "reaction": "hostile", "pos": [4, 5, 6]}])
 
+    def test_the_view_passes_on_a_record_mobs_kind_and_roles(self):
+        """2026-12-08: the record's mobs carry kind (hostile NPCs are mobs now) and an NPC its roles: danger.py judges a
+        hostile NPC in view by the NPC line (kind npc). A record without them gives the view as before."""
+        from longmove.live import compose
+        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3], "level": 28}},
+               "mobs": [{"id": "7", "name": "Tarren Mill Deathguard", "level": 55, "rank": None, "reaction": "hostile",
+                         "pos": [4, 5, 6], "kind": "npc", "roles": ["gossip"], "seen_by": {"Owentank": 9.0}},
+                        {"id": "8", "name": "Boar", "level": 20, "rank": "normal", "reaction": "neutral",
+                         "pos": [7, 8, 9], "kind": "creature"}]}
+        v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "idle"},
+                          "retreat": {"on": False}}, 5.0)
+        self.assertEqual(v["mobs"], [{"id": "7", "name": "Tarren Mill Deathguard", "level": 55, "rank": None,
+                                      "reaction": "hostile", "pos": [4, 5, 6], "kind": "npc", "roles": ["gossip"]},
+                                     {"id": "8", "name": "Boar", "level": 20, "rank": "normal", "reaction": "neutral",
+                                      "pos": [7, 8, 9], "kind": "creature"}])
+
     def test_the_view_carries_module_2s_retreat_reason(self):
         """Field report 6: the stop after a retreat names it (module 2's /api/party retreat.why)."""
         from longmove.live import compose

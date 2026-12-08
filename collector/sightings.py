@@ -7,7 +7,8 @@ spawned creature, object or NPC: two boars are two entries, a corpse keeps the i
 of its last sighting. An entry not seen for KEEP_S (600 s) is dropped; at most MAX_ENTRIES are kept (the longest
 unseen go first). Players are left out (the party is in the record anyway).
 
-Sources (collector/runner.py): every member's every-round look (living creatures of every reaction) and, one member a
+Sources (collector/runner.py): every member's every-round look (living creatures of every reaction; since 2026-12-08
+NPCs of every reaction too, the record keeps the hostile ones as mobs) and, one member a
 round in turn, a wide look (objects, NPCs and corpses too: herbs, ore, chests, quest objects ...). The state is as
 last seen: an entry not seen for a while may have walked off, be behind a wall (looks are line-of-sight filtered),
 or be dead / gathered by now; age_s says how long ago.

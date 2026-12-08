@@ -273,6 +273,9 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
 
 SIGHTINGS_LIMIT = 5000   # danger_sightings: the cache cuts before the hostile filter here (528 NPCs on 2026-12-08)
 MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
+# since 2026-12-08 the record's mobs also carry kind ("creature" / "npc": hostile NPCs are mobs now) and an NPC its
+# roles: passed on when the record has them, so danger.py judges a hostile NPC in view by the NPC line
+MOB_KIND_KEYS = ("kind", "roles")
 
 
 def compose(rec, party, max_age_s):
@@ -285,7 +288,8 @@ def compose(rec, party, max_age_s):
         return None
     return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
             "members": {n: member_view(m) for n, m in (rec.get("members") or {}).items()},
-            "mobs": [{k: x.get(k) for k in MOB_KEYS} for x in rec.get("mobs") or [] if isinstance(x, dict)],
+            "mobs": [dict({k: x.get(k) for k in MOB_KEYS}, **{k: x[k] for k in MOB_KIND_KEYS if k in x})
+                     for x in rec.get("mobs") or [] if isinstance(x, dict)],
             "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
             "retreat": bool((party.get("retreat") or {}).get("on")),
             "retreat_why": (party.get("retreat") or {}).get("why")}

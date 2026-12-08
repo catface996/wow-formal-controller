@@ -4,9 +4,15 @@ Pure functions: no game calls, no files, so every rule here is testable offline.
 record (see collector/README.md for the format).
 
 Rules:
-  - mobs: every living hostile or neutral creature that ANY member's look shows, merged by id; a mob keeps the
-    sighting of its nearest viewer (most exact position) plus the distance from every viewer (seen_by). The record
-    lists the ones within range_yd of at least one member, nearest first.
+  - mobs: every living hostile or neutral creature, and every living hostile NPC, that ANY member's look shows, merged
+    by id; a mob keeps the sighting of its nearest viewer (most exact position) plus the distance from every viewer
+    (seen_by). The record lists the ones within range_yd of at least one member, nearest first. Each carries its look
+    kind ("creature" / "npc"); an NPC also its look roles ([] when none: a guard has none or gossip alone).
+  - hostile NPCs (Supervisor 2026-12-08, "敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile 的；
+    打队员或盯着队员的敌对 NPC，按普通怪处理"): Deathstalker Adamant (level 18, a hostile NPC with gossip in Shadowfang
+    Keep) hit Owenheal for ~100 s at 10:51-10:53 UTC and nobody attacked him: kind npc never reached the mobs, only
+    Owenheal's status attackers knew him. A neutral or friendly NPC (vendors, trainers, a town's guards of the
+    party's own side) is never a mob.
   - attackers of a member: mobs whose look target is that member (seen: true), plus mobs its own status lists
     that nobody's look shows (behind a wall: seen: false), while that status is at most keep_s old and the mob is
     not evading (running home). A mob somebody sees counts only for the member its look target names.
@@ -26,6 +32,8 @@ import math
 
 SCHEMA = 1
 REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
+NPC_REACTIONS = ("hostile",)             # NPCs kept as mobs: the hostile ones alone (Supervisor 2026-12-08)
+MOB_REACTIONS = {"creature": REACTIONS, "npc": NPC_REACTIONS}   # look kind -> the reactions that make it a mob
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
@@ -121,8 +129,23 @@ def _auras(status):
             for a in auras if isinstance(a, dict)]
 
 
+def is_mob(e):
+    """A look entity the record keeps as a mob: a living creature that is hostile or neutral, or a living NPC that is
+    hostile (MOB_REACTIONS). Players, objects, friendly creatures, neutral / friendly NPCs and corpses are not."""
+    kind = e.get("kind")
+    reactions = MOB_REACTIONS.get(kind, ()) if isinstance(kind, str) else ()
+    return e.get("reaction") in reactions and e.get("alive") is not False
+
+
+def roles_of(e):
+    """An NPC's look roles (gossip, questgiver, vendor, trainer ...) as a list of text; [] when the look gives none."""
+    r = e.get("roles")
+    return [str(x) for x in r] if isinstance(r, list) else []
+
+
 def merge_mobs(members, looks):
-    """-> {mob id: mob} of every living hostile or neutral creature any member sees (no range filter)."""
+    """-> {mob id: mob} of every living hostile or neutral creature and every living hostile NPC any member sees (no
+    range filter)."""
     member_of = {m["id"]: name for name, m in members.items()}
     mobs = {}
     for name, m in members.items():
@@ -133,7 +156,7 @@ def merge_mobs(members, looks):
         for e in lk["entities"]:
             if not isinstance(e, dict) or e.get("id") is None:
                 continue
-            if e.get("kind") != "creature" or e.get("reaction") not in REACTIONS or e.get("alive") is False:
+            if not is_mob(e):
                 continue
             eid = str(e["id"])  # opaque 64-bit ids: kept as text
             pos = xyz(e.get("pos"))
@@ -152,7 +175,9 @@ def merge_mobs(members, looks):
                              "target": target, "attacking": member_of.get(target["id"]) if target else None,
                              "cast": _cast(e.get("cast"), name, m["id"]),
                              "facing": e.get("facing"),  # radians: the rogue's Backstab needs its back
-                             "distance": d, "nearest": name}
+                             "distance": d, "nearest": name, "kind": e["kind"]}
+                if e["kind"] == "npc":
+                    mobs[eid]["roles"] = roles_of(e)   # longmove's danger check: a guard has none or gossip alone
             mobs[eid]["seen_by"] = seen_by
     return mobs
 
