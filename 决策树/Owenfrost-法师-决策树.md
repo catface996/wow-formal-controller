@@ -24,7 +24,8 @@
    - 主力不是坦克、它的目标不行 → 自己挑：上次挑的（还在打队伍）→ 打 Owenheal 的 → 最近的在打队伍的，羊和被 Gouge 的不挑；
    - 目标是羊或被 Gouge → `target_controlled`；
    - 主力是坦克、目标就是坦克的目标：从第一次看到它是坦克目标起不到 2 秒 → `wait_threat`。不要求怪在打坦克，每只怪只等一次。
-6. 最后写站位日志（`spotlog.track`）。
+6. buff 生效核对（2026-12-08）：受理过的 Arcane Intellect，在之后第一次读到那个人的状态时看他身上有没有（`shared.party_buff_verify`，没有就 10 秒内不再给他放，连续没上身每次翻倍，最多 60 秒）；Frost Armor 用 `shared.self_buff_check`（1.5 秒后还没有：30 秒起翻倍，最多 240 秒）。都写 `rotation` 日志行。
+7. 最后写站位日志（`spotlog.track`）。
 
 ### 2. 决策树
 
@@ -38,7 +39,7 @@ flowchart TD
     R -- 否 --> T{"T_travel：赶路不还手？"}
     T -- 是 --> TY["stop_attack → casting 读条中不动 → follow_main → hold，不施法"]
     T -- 否 --> B{"不在战斗中？"}
-    B -- 是 --> BY["casting 读条中不动，否则 follow_main 跟随主力"]
+    B -- 是 --> BY["casting 读条中不动；buffs 缺 Frost Armor / Arcane Intellect 就补（蓝 ≥ 70%、没喝水）；否则 follow_main 跟随主力"]
     B -- 否 --> C0{"C0_casting：正在读条？"}
     C0 -- 是 --> C0Y["不动"]
     C0 -- 否 --> C2{"C2_survive 保命：血量低于 50%（在路上 60%），离治疗超过 30 码或看不到它？"}
@@ -71,7 +72,7 @@ flowchart TD
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold` | 用户 2026-12-06 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |
-| 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`follow_main`：跟随主力 | 用户 2026-12-04："减少重复跟随" |
+| 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`buffs`：蓝 ≥ 70%、没在喝水时补缺的 buff（身上没有才补，不刷新）：先 Frost Armor（给自己，射程 0 不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；活着、读到过状态、30 码内，带他的 id，给自己带自己的 id），一个施法，其余缺的作回退，公共冷却里这条不动；`follow_main`：跟随主力 | 跟随：用户 2026-12-04："减少重复跟随"；buff：Supervisor 替用户定（2026-12-08，审计 M1） |
 | 5 | `C_fight` | 在战斗中 | | |
 | 5.1 | 　`C0_casting` | 读条没完 | 不动 | |
 | 5.2 | 　`C2_survive` | 血量 < 50%（已在去保命点的路上：< 60% 才继续）。锚点：Owenheal 活着用它，否则主力 | 见下面"保命" | v2；用户 2026-12-04："后退只能用走过的，队友的也算"；审查问题 5 |
@@ -143,6 +144,7 @@ stateDiagram-v2
 | `APPROACH_YD` / `APPROACH_MOB_GAP_YD` | 28 / 12 码 | 射程不够时走到离目标多近 / 离别的在打的怪 |
 | `LOS_FAILS` / `LOS_WINDOW_S` / `LOS_MIN_YD` / `LOS_MAX_YD` / `LOS_FIGHT_CLEAR_YD` | 2 次 / 8 秒 / 12 / 28 / 8 码 | 视线修正；走近点也不进目标 12 码内 |
 | `ASSIST_HOLD_S` / `THREAT_FORGET_S` | 2 秒 / 30 秒 | 等坦克仇恨 / 忘掉等仇恨记录 |
+| `BUFF_MANA` | 70% | 脱战补 Frost Armor、Arcane Intellect 的蓝量下限（距离、退避同治疗的 Fortitude：30 码，没上身 10 秒起翻倍到 60 秒） |
 | 公共冷却 | 1.5 秒 | |
 
 ### 4. 和其他角色的联动
@@ -158,7 +160,8 @@ stateDiagram-v2
 
 | 日志行 | 什么时候写 | 控制台显示 |
 |---|---|---|
-| `action` | 每个动作 | 「动作」，标签：保命、离开近战、冰霜新星、续羊、解救治疗、变羊、烈焰风暴、停止跟随、打逃跑的怪、视线、输出、跟随主力；`C2_survive` 进关键事件「濒危救治」，Polymorph 进「变羊」，`C4_flee` 进「逃跑的怪」 |
+| `rotation` `buff_landed` / `buff_missed` | Arcane Intellect（带 `target`）、Frost Armor 受理后的生效核对 | 「技能」：「Arcane Intellect → Owenheal 上身了」等 |
+| `action` | 每个动作 | 「动作」，标签：保命、离开近战、冰霜新星、续羊、解救治疗、变羊、烈焰风暴、停止跟随、打逃跑的怪、视线、输出、跟随主力、加 buff；`C2_survive` 进关键事件「濒危救治」，Polymorph 进「变羊」，`C4_flee` 进「逃跑的怪」 |
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 无事可做」、「战斗 › 输出：本轮不动作」 |
 | `spot` | `C2_survive`、`C3_walk_off`、`C4_los`、`C4_step_in`、`C3_rescue/step_in` 选点、找不到点、作废、到位、复查 | 「站位」：法师保命后撤、法师冰环后撤、法师看不到目标，换位置、法师走近到射程内、法师走近去救治疗；关键事件「安全站位」 |
 | `flee` | 法师的 `prepare` 跑 `fleeing` | 「逃跑」 |
@@ -175,7 +178,7 @@ stateDiagram-v2
 - Frost Nova 另要半径 + 2 码内没有没开打的怪；"被控"包括骑士的眩晕。
 - 羊的标记：选中当轮写待生效、续羊当轮延长、醒了就撤；读完时会读进续羊窗口的读条技能不放。v2 没有这些。
 - 保命点、冰环后撤点走不动也作废；Flamestrike 被拒也算放过，8 秒内不再放。
-- v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）。
+- v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）、脱战补 Frost Armor 和 Arcane Intellect（2026-12-08）。
 - 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"；标记在 `data\marks`，不是 `sheep.json`、`tank_focus.json`、`dots.json`。
 
 ---

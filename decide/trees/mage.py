@@ -3,7 +3,9 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
-  [B] out of combat                                -> follow the main (within 5 yd)
+  [B] out of combat                                -> a missing Frost Armor on itself, or Arcane Intellect on
+                                                       Owenheal / Owenlight / itself (mana >= 70 %, not drinking;
+                                                       2026-12-08) -> buff; else follow the main (within 5 yd)
   [C] in combat
       C0 casting (a cast bar is running)           -> nothing
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
@@ -60,6 +62,11 @@ from .shared import dist, go, top
 
 SELF, TANK, HEALER = "Owenfrost", "Owentank", "Owenheal"
 POLY, NOVA, BLAST, FLAMESTRIKE = "Polymorph", "Frost Nova", "Fire Blast", "Flamestrike"
+# buffs out of combat (Supervisor for the user 2026-12-08, audit M1): only missing ones, never a refresh
+ARCANE_INTELLECT, FROST_ARMOR = "Arcane Intellect", "Frost Armor"
+SELF_BUFFS = (FROST_ARMOR,)                              # range 0: on itself, no target (shared.self_buff_todo)
+PARTY_BUFFS = ((HEALER, ARCANE_INTELLECT), ("Owenlight", ARCANE_INTELLECT), (SELF, ARCANE_INTELLECT))  # the mana users
+BUFF_MANA = 70                                           # mana % at least (Arcane Intellect rank 2: 185 of ~1476)
 GCD_S = S.GCD_S
 ASSIST_HOLD_S = 2.0
 THREAT_FORGET_S = 30.0
@@ -485,6 +492,9 @@ def prepare(c):
     c.flags["tgt_hold"] = None
     tgt, hold = pick_target(c) if c.flags.get("fight") else (None, "idle")
     c.flags["tgt"], c.flags["tgt_hold"] = tgt, hold
+    S.party_buff_verify(c)  # did the Arcane Intellect it cast land (the member's next status read)
+    for sp in SELF_BUFFS:
+        S.self_buff_check(c, sp)
     spotlog.track(c, ended=ended)  # the positioning log, last: arrived / check / away / end (never raises)
 
 
@@ -494,6 +504,10 @@ def learn(c, last):
     if do != "cast":
         return
     name = entry.get("name")
+    # the buffs: their landing checks (shared.party_buff_learn / self_buff_cast)
+    S.party_buff_learn(c, ok, entry, tid, t, r, last.get("action"), {ARCANE_INTELLECT})
+    if ok and name in SELF_BUFFS:
+        S.self_buff_cast(c, name, t)
     if ok and name == POLY and tid:
         cs = cast_time(c, entry)
         i = sheep_info(c).setdefault(tid, {"t0": t, "hp0": None, "pos": None})
@@ -808,6 +822,19 @@ def fight(c):
     return c.flags.get("fight")
 
 
+def b_buffs(c):
+    """[B] out of combat (Supervisor for the user 2026-12-08, audit M1): Frost Armor on itself (range 0, no target),
+    then Arcane Intellect on Owenheal, Owenlight and itself (PARTY_BUFFS: alive, within 30 yd, status read; by id, its
+    own id on itself); only a missing buff, never a refresh; mana >= BUFF_MANA %, not drinking (a cast ends the
+    drink). One cast, the others needed as its fallbacks. An accepted buff that did not land waits (Arcane Intellect:
+    10 s doubling to 60 s; Frost Armor: shared.self_buff_check, 30 s doubling to 240 s)."""
+    pct, _cur = S.mana(c)
+    if pct is None or pct < BUFF_MANA or S.drinking(c):
+        return None
+    opts = S.self_buff_todo(c, SELF_BUFFS) + S.party_buff_todo(c, PARTY_BUFFS)
+    return S.buff_action(c, opts) if opts else None
+
+
 def casts(rule, new_sheep=False):
     """A fight rule that casts: no cast inside the global cooldown (the round waits), a cast bar while the server
     follow is on becomes stop_follow; new_sheep: its Polymorph's pending mark goes out (outermost)."""
@@ -825,6 +852,8 @@ TREE = Group(
                    Rule("follow_main", lambda c: True, S.b_follow)),
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
+          # missing Frost Armor / Arcane Intellect (2026-12-08); in the global cooldown: the follow below goes on
+          Rule("buffs", lambda c: True, S.no_cast_in_gcd(b_buffs, hold=False)),
           Rule("follow_main", lambda c: True, S.b_follow),
           when=lambda c: not fight(c)),
     Group("C_fight",

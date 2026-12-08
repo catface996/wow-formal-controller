@@ -427,6 +427,13 @@ f = g({ rotation: 'buff_landed', spell: 'Battle Shout', after_misses: 1 });
 check('rotation: landed after a miss', f.cls === 'c-event' && f.text.includes('Battle Shout 上身了') && f.text.includes('连续 1 次'), f);
 f = g({ rotation: 'buff_landed', spell: 'Slice and Dice' });
 check('rotation: landed', f.text === 'Slice and Dice 上身了', f);
+// a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
+f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
+check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);
+f = g({ rotation: 'buff_landed', spell: 'Arcane Intellect', target: 'Owenheal' }, 'frost', 'Owenfrost');
+check('rotation: a party buff landed', f.text === 'Arcane Intellect → Owenheal 上身了', f);
+f = g({ rotation: 'buff_landed', spell: 'Power Word: Fortitude', target: 'Owenheal' });
+check('rotation: a party buff on itself names nobody', f.text === 'Power Word: Fortitude 上身了', f);
 // the under-water breath lines (decide/trees/breath.py)
 f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
 check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'

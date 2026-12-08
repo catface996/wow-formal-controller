@@ -4,6 +4,8 @@
   what is around fighting_ids, mob_spots / mob_groups (fighting / idle positions), controlled, idle_near,
                  drop_dead, drinking, mana
   spells         top (highest rank, ready), rank_table (a skill-file table at an entry's own rank), gcd
+  buffs          self_buff_* (did a buff on itself land), party_buff_* / self_buff_todo / buff_action (missing
+                 buffs on the party out of combat: the healer's Fortitude, the mage's Arcane Intellect, 2026-12-08)
   moving         go: a move, re-sent only every MOVE_RESEND_S while walking to about the same place;
                  walk_state (walking, judged by position too), stop_here, spot_ok / clear_spot (where it may walk)
   fight clock    fight_clock: in a fight while anyone near fights; over after FIGHT_CALM_S of calm
@@ -262,6 +264,152 @@ def self_buff_check(c, spell):
     c.memory.setdefault("self_buff_off", {})[spell] = c.now + wait
     rotation_log(c, {"rotation": "buff_missed", "spell": spell, "misses": n, "retry_in_s": wait})
     return "missed", p
+
+
+def self_buff_todo(c, spells):
+    """[(this member, spellbook entry, target)] of the buffs in `spells` (on itself only: Inner Fire, Frost Armor) to
+    cast now: known and ready, its own status read and the buff not in it (missing; never a refresh), not waiting for
+    its landing check (self_buff_pending) or its back-off (self_buff_off). target: its own id when the spellbook range
+    is > 0 (without a target such a buff never lands, 2026-12-03 Blessing of Might), else None (range 0 takes none)."""
+    if status_read_t(c) is None:
+        return []
+    out = []
+    for sp in spells:
+        s = c.spell(sp)
+        if not s or not c.ready(sp) or has_aura(c, c.name, sp) or self_buff_pending(c, sp) or self_buff_off(c, sp):
+            continue
+        out.append((c.name, s, c.my["id"] if float(s.get("range") or 0) > 0 else None))
+    return out
+
+
+# ---------- missing buffs on the party, out of combat (Supervisor for the user, 2026-12-08) ----------
+# The healer's Power Word: Fortitude and the mage's Arcane Intellect, after the paladin's pattern (paladin.py
+# buff_needs / r_buffs / verify_buffs): only a MISSING buff (none of it on him: never a refresh), on a member alive and
+# here whose status was read, within PARTY_BUFF_RANGE_YD; one cast a round, the others needed as its fallbacks, each
+# with its own target. A spell with a spellbook range > 0 always carries the member's id, its own id on itself. The
+# cast the server accepted is not sent again on him before its landing check: the first status of that member read
+# after the cast; the buff not on him -> it did not land: not again for PARTY_BUFF_VERIFY_S, twice as long each miss
+# in a row, up to PARTY_BUFF_BACKOFF_MAX_S. A member a buff could not reach (sight, range) is skipped
+# PARTY_BUFF_SKIP_S. Lines {"rotation": "buff_landed" / "buff_missed", "spell", "target"} (flags["rotation_log"]).
+# The trees call party_buff_learn in learn and party_buff_verify in prepare; the rule's own conditions (out of combat,
+# its mana floor, not drinking) stay in the tree.
+PARTY_BUFF_RANGE_YD = 30.0
+PARTY_BUFF_VERIFY_S, PARTY_BUFF_BACKOFF_MAX_S = 10.0, 60.0
+PARTY_BUFF_SEEN_S = 0.2      # a status read this soon after the cast may not show it yet (the paladin's VERIFY_MARGIN_S)
+PARTY_BUFF_SKIP_S = 10.0
+
+
+def member_auras(c, name):
+    """A member's auras from its last status read, or None when its status was never read."""
+    col = c.collected.get(name) or {}
+    a = col.get("auras")
+    return a if col.get("ok") and isinstance(a, list) else None
+
+
+def has_aura(c, name, spell):
+    return any(a.get("name") == spell for a in member_auras(c, name) or [])
+
+
+def member_name(c, mid):
+    """The member whose unit id this is, or None."""
+    return next((n for n, i in c.members.items() if mid is not None and isinstance(i, dict) and i.get("id") == str(mid)),
+                None)
+
+
+def party_buff_todo(c, plan):
+    """plan: ((member, spell), ...) in priority order -> [(member, spellbook entry, target id or None)] of the buffs to
+    cast now: the spell known and ready; the member alive and here (c.members), its status read, the buff not on him;
+    within PARTY_BUFF_RANGE_YD (itself always); not waiting for a landing check or a back-off; not skipped after a
+    sight / range refusal. A range-0 spell only on itself (no target)."""
+    m, now = c.memory, c.now
+    wait, skip = m.get("party_buff_wait") or {}, m.get("party_buff_skip") or {}
+    out = []
+    for name, sp in plan:
+        s = c.spell(sp)
+        info = c.members.get(name) or {}
+        if not s or not c.ready(sp) or info.get("state") != "alive":
+            continue
+        if member_auras(c, name) is None or has_aura(c, name, sp):
+            continue  # never read, or on (missing only: no refresh)
+        rng = float(s.get("range") or 0)
+        if name != c.name and (rng <= 0 or dist(info.get("pos"), c.my["pos"]) > PARTY_BUFF_RANGE_YD):
+            continue
+        tid = (c.my["id"] if name == c.name else info.get("id")) if rng > 0 else None
+        if rng > 0 and tid is None:
+            continue
+        if wait.get(f"{name}|{sp}", 0.0) > now or (tid is not None and skip.get(str(tid), 0.0) > now):
+            continue
+        out.append((name, s, tid))
+    return out
+
+
+def buff_action(c, opts):
+    """opts: [(member, spellbook entry, target id or None)] -> one cast action: the first, the rest as its fallbacks
+    (each with its own target). Its why starts with "buff" (party_buff_learn finds the buff actions by it)."""
+    (name, s0, t0), rest = opts[0], opts[1:]
+    a = {"do": "cast", "spell": s0["id"]}
+    if t0 is not None:
+        a["target"] = str(t0)
+    fb = [{"spell": s["id"], **({"target": str(t)} if t is not None else {})} for _n, s, t in rest]
+    if fb:
+        a["fallback"] = fb
+    m = c.memory
+    miss = (m.get("party_buff_misses") or {}).get(f"{name}|{s0['name']}") or \
+        ((m.get("self_buff_misses") or {}).get(s0["name"]) if name == c.name else None)
+    text = f"buff {s0['name']} -> {name} (missing{f', did not land {miss}x before' if miss else ''})"
+    if rest:
+        nxt = ", ".join(f"{n}:{s['name']}" for n, s, _t in rest)
+        text += f"; then {nxt}"
+    a["why"] = text
+    return a
+
+
+def party_buff_learn(c, ok, entry, tid, t, result, action, spells):
+    """learn (after learn_common): an accepted cast of one of `spells` (the party buffs) -> its landing check is pending
+    on that member and it is not cast on him again before it; a sight / range refusal in a buff action (why "buff
+    ...") -> that member skipped PARTY_BUFF_SKIP_S."""
+    m = c.memory
+    if ok and entry.get("name") in spells:
+        who = member_name(c, tid) or c.name
+        k = f"{who}|{entry['name']}"
+        m.setdefault("party_buff_pending", {})[k] = t
+        wait = m.setdefault("party_buff_wait", {})
+        wait[k] = max(wait.get(k, 0.0), t + PARTY_BUFF_VERIFY_S)
+    if str((action or {}).get("why") or "").startswith("buff"):
+        for tr in (result or {}).get("tried") or []:
+            if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
+                m.setdefault("party_buff_skip", {})[str(tr["target"])] = t + PARTY_BUFF_SKIP_S
+
+
+def party_buff_verify(c):
+    """prepare: judge each pending party buff on the first status of that member read PARTY_BUFF_SEEN_S or more after
+    its cast: on him -> landed (misses and back-off cleared); not on him -> missed: not again for PARTY_BUFF_VERIFY_S x
+    2^(misses - 1), at most PARTY_BUFF_BACKOFF_MAX_S. A member never read again within PARTY_BUFF_BACKOFF_MAX_S: the
+    check is dropped. Expired waits and skips are forgotten."""
+    m, now = c.memory, c.now
+    pend, wait = m.setdefault("party_buff_pending", {}), m.setdefault("party_buff_wait", {})
+    misses = m.setdefault("party_buff_misses", {})
+    for k, cast_t in list(pend.items()):
+        who, spell = k.split("|", 1)
+        rt = status_read_t(c, who)
+        if rt is None or rt < cast_t + PARTY_BUFF_SEEN_S:
+            if now - cast_t > PARTY_BUFF_BACKOFF_MAX_S:
+                pend.pop(k)  # never read again (member gone): stop checking
+            continue
+        pend.pop(k)
+        if has_aura(c, who, spell):
+            n0 = misses.pop(k, 0)
+            wait.pop(k, None)
+            rotation_log(c, {"rotation": "buff_landed", "spell": spell, "target": who,
+                             **({"after_misses": n0} if n0 else {})})
+            continue
+        n = misses[k] = misses.get(k, 0) + 1
+        w = min(PARTY_BUFF_BACKOFF_MAX_S, PARTY_BUFF_VERIFY_S * 2 ** (n - 1))
+        wait[k] = now + w
+        rotation_log(c, {"rotation": "buff_missed", "spell": spell, "target": who, "misses": n, "retry_in_s": w})
+    for d in (wait, m.setdefault("party_buff_skip", {})):
+        for kk in [kk for kk, until in d.items() if until <= now]:
+            del d[kk]
 
 
 # ---------- fleeing mobs (user 2026-12-05) ----------

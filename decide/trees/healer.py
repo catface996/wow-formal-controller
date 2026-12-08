@@ -3,6 +3,8 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
+                     a missing Power Word: Fortitude on one of the five (Owentank, Owenheal, Owenlight, Owenfrost,
+                     Owenblade), or Inner Fire on itself -> buff (mana >= 60 %, not drinking; 2026-12-08);
                      else follow the main
   [C] in combat
       C0 casting (a cast bar is running)           -> nothing (moving would break it)
@@ -87,6 +89,12 @@ POTION_CD_S = 120.0          # the potions' shared cooldown after one was used
 HEAL_AMOUNT = {"Lesser Heal": {1: 52, 2: 84, 3: 154}, "Heal": {1: 318, 2: 460, 3: 604, 4: 758}}
 CAST_TIME_S = {"Lesser Heal": {1: 1.5, 2: 2.0, 3: 2.5}, "Heal": 3.0, "Greater Heal": 3.0, "Flash Heal": 1.5}
 PWS, RENEW, DP, FADE, SWP = "Power Word: Shield", "Renew", "Desperate Prayer", "Fade", "Shadow Word: Pain"
+# party buffs out of combat (Supervisor for the user 2026-12-08, audit H1 / H6): only missing ones, never a refresh
+FORTITUDE, INNER_FIRE = "Power Word: Fortitude", "Inner Fire"
+BUFF_ORDER = ("Owentank", "Owenheal", "Owenlight", "Owenfrost", "Owenblade")
+PARTY_BUFFS = tuple((n, FORTITUDE) for n in BUFF_ORDER)   # (member, spell), in this order (shared.party_buff_todo)
+SELF_BUFFS = (INNER_FIRE,)                               # range 0: on itself, no target (shared.self_buff_todo)
+BUFF_MANA = 60                                           # mana % at least (Fortitude rank 2: 155 of ~1444)
 
 
 # ---------- small helpers ----------
@@ -340,6 +348,9 @@ def prepare(c):
         on_main.setdefault(k, now)
     for tid in list(m.get("los", {})):
         m["los"][tid] = [t for t in m["los"][tid] if now - t <= LOS_WINDOW_S]
+    S.party_buff_verify(c)  # did the Fortitude it cast land (the member's next status read)
+    for sp in SELF_BUFFS:
+        S.self_buff_check(c, sp)
     spotlog.track(c, ended=ended)  # the positioning log, last: arrived / check / away / end (never raises)
 
 
@@ -351,6 +362,10 @@ def learn(c, last):
     if do == "use_item" and ok:
         c.memory["potion_t"] = t  # the potions' shared cooldown starts
         return
+    if do == "cast":  # the buffs: their landing checks (shared.party_buff_learn / self_buff_cast)
+        S.party_buff_learn(c, ok, entry, tid, t, _r, last.get("action"), {FORTITUDE})
+        if ok and entry.get("name") in SELF_BUFFS:
+            S.self_buff_cast(c, entry["name"], t)
     if do != "cast" or not ok:
         return
     m, name = c.memory, entry.get("name")
@@ -376,6 +391,19 @@ def b_heal(c):
     if not spells:
         return None
     return cast(spells[0], target_of(c, p), spells[1:], why=f"out of combat {p['name']} {p['hp']}%")
+
+
+def b_buffs(c):
+    """[B] out of combat, after the heal below 70 % (Supervisor for the user 2026-12-08, audit H1 / H6): Power Word:
+    Fortitude on whoever of the five lacks it (BUFF_ORDER: alive, within 30 yd, status read; by his id, its own id on
+    itself), then Inner Fire on itself (range 0, no target); only a missing buff, never a refresh; mana >= BUFF_MANA %,
+    not drinking (a cast ends the drink). One cast, the others needed as its fallbacks. An accepted buff that did not
+    land waits (party: 10 s doubling to 60 s; Inner Fire: shared.self_buff_check, 30 s doubling to 240 s)."""
+    pct, _cur = mana(c)
+    if pct is None or pct < BUFF_MANA or S.drinking(c):
+        return None
+    opts = S.party_buff_todo(c, PARTY_BUFFS) + S.self_buff_todo(c, SELF_BUFFS)
+    return S.buff_action(c, opts) if opts else None
 
 
 # ---------- [C] in combat ----------
@@ -744,6 +772,8 @@ TREE = Group(
     Group("B_out_of_combat",
           Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("heal_below_70", lambda c: True, S.no_cast_in_gcd(b_heal)),
+          # missing Fortitude / Inner Fire (2026-12-08); in the global cooldown: the follow below goes on
+          Rule("buffs", lambda c: True, S.no_cast_in_gcd(b_buffs, hold=False)),
           Rule("follow_main", lambda c: True, b_follow),
           when=lambda c: not fight(c)),
     Group("C_fight",

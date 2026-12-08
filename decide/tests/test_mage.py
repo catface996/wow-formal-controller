@@ -27,14 +27,25 @@ MAGE = {"spells": [
     {"id": 5019, "name": "Shoot", "rank": "", "cost": 0, "range": 30, "cooldown_ms": 0},
 ]}
 FB, FBALL, FBOLT, POLY, NOVA, FS = 2137, 3140, 837, 118, 122, 2120
+# the buffs it knows (2026-12-08 audit: Arcane Intellect rank 2, Frost Armor rank 2; ids, costs and ranges are the
+# classic 1.12 values: Arcane Intellect 30 yd, Frost Armor on itself = range 0). Only the buff tests use this book.
+AI, ARMOR = 1460, 7300
+MAGE_BUFFS = {"spells": MAGE["spells"] + [
+    {"id": 1459, "name": "Arcane Intellect", "rank": "Rank 1", "cost": 60, "range": 30, "cooldown_ms": 0},
+    {"id": 1460, "name": "Arcane Intellect", "rank": "Rank 2", "cost": 185, "range": 30, "cooldown_ms": 0},
+    {"id": 168, "name": "Frost Armor", "rank": "Rank 1", "cost": 60, "range": 0, "cooldown_ms": 0},
+    {"id": 7300, "name": "Frost Armor", "rank": "Rank 2", "cost": 110, "range": 0, "cooldown_ms": 0},
+]}
 
 
-def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True):
+def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True,
+        auras=(), mana=(800, 900)):
     m = {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
          "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp},
-         "power": {"type": "mana", "cur": 800, "max": 900, "pct": 89}, "alive": alive,
-         "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
-         "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers], "auras": [], "status_age_s": 0.2,
+         "power": {"type": "mana", "cur": mana[0], "max": mana[1], "pct": round(100 * mana[0] / mana[1])},
+         "alive": alive, "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
+         "attackers": [{"id": a, "name": "Mob", "seen": True} for a in attackers],
+         "auras": [{"name": a, "type": "buff"} for a in auras], "status_age_s": 0.2,
          "target": {"id": target, "name": "Mob " + target} if target else None,
          "seen_by": seen_by, "hostile_aoe": []}
     return m
@@ -48,7 +59,7 @@ def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
 
 
 class Sim:
-    def __init__(self, skill_file=True):
+    def __init__(self, skill_file=True, book=None):
         self.tmp = Path(tempfile.mkdtemp())
         self.now = [1000.0]
         self.seq = 0
@@ -56,7 +67,7 @@ class Sim:
         # also one that comes back near an older one; how module 2 spaces the points it records (10 yd, 5 yd up / down)
         # and drops an out-and-back is tested in common/tests/test_common.py
         self.pipe = Pipeline({**common_config.defaults(), "trail_same_yd": 2.0, "trail_return_yd": 0.0})
-        self.game = FakeGame(book=MAGE)
+        self.game = FakeGame(book=book or MAGE)
         self.ex = Executor("wow_owenzd", client_factory=self.game.client, clock=lambda: self.now[0])
         self.ex.load_spellbook()
         sk = skills.load("Owenfrost")[0] if skill_file else {}
@@ -71,7 +82,8 @@ class Sim:
         cur = self.party[name]
         base = {"hp": cur["hp"]["pct"], "pos": cur["pos"], "combat": cur["combat"],
                 "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
-                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"]}
+                "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"],
+                "auras": [a["name"] for a in cur["auras"]], "mana": (cur["power"]["cur"], cur["power"]["max"])}
         base.update(kw)
         self.party[name] = mem(name, **base)
 
@@ -520,6 +532,100 @@ class Rescue(unittest.TestCase):
         s.fight([mob("A", (1, 0, 0), "Owentank"), mob("W", (-9, 5, 0), "Owenheal")])
         got = [act(s.round()).get("spell") for _ in range(4)]
         self.assertEqual(got, [FB, None, FBALL, None], "a cast every other round: 1.5 s after any accepted cast")
+
+
+class Buffs(unittest.TestCase):
+    """Out of combat (Supervisor for the user 2026-12-08, audit M1): a missing Frost Armor on itself (no target), else
+    Arcane Intellect on Owenheal, Owenlight, itself (by id, its own id on itself); mana >= 70 %, not drinking; one cast
+    with the others needed as fallbacks; not landed -> back off."""
+
+    def sim(self, armor=True, ai_missing=()):
+        s = Sim(book=MAGE_BUFFS)
+        for n in IDS:
+            auras = [] if n in ai_missing else ["Arcane Intellect"]
+            if n == "Owenfrost" and armor:
+                auras.append("Frost Armor")
+            s.set(n, auras=auras)
+        return s
+
+    def rotation(self, s):
+        return [r for r in (json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines())
+                if r.get("rotation")]
+
+    def test_frost_armor_first_without_a_target_arcane_intellect_as_fallbacks(self):
+        s = self.sim(armor=False, ai_missing=tuple(IDS))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenfrost/B_out_of_combat/buffs", ARMOR))
+        self.assertNotIn("target", act(d))
+        self.assertEqual([(f["spell"], f.get("target")) for f in act(d)["fallback"]],
+                         [(AI, "2137"), (AI, "2135"), (AI, "2138")], "only the mana users, in this order")
+        self.assertEqual(s.sent, [("cast", {"spell": ARMOR})], "range 0: no target")
+
+    def test_arcane_intellect_by_id_and_its_own_id_on_itself(self):
+        s = self.sim(ai_missing=("Owenheal",))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (AI, "2137"))
+        s = self.sim(ai_missing=("Owenfrost",))
+        s.round()
+        self.assertEqual(s.sent, [("cast", {"spell": AI, "target": "2138"})], "range 30: never without a target")
+
+    def test_never_on_the_tank_or_the_rogue_the_follow_goes_on(self):
+        s = self.sim(ai_missing=("Owentank", "Owenblade"))
+        s.set("Owentank", pos=(10, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"], act(d)["target"]),
+                         ("Owenfrost/B_out_of_combat/follow_main", "follow", "2136"))
+
+    def test_mana_floor_70(self):
+        s = self.sim(ai_missing=("Owenheal",))
+        s.set("Owenfrost", mana=(621, 900))               # 69 %
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "cast")
+        s.set("Owenfrost", mana=(630, 900))               # 70 %
+        self.assertEqual(act(s.round()).get("spell"), AI)
+
+    def test_not_in_a_fight_or_while_drinking(self):
+        s = self.sim(armor=False, ai_missing=tuple(IDS))
+        s.fight([mob("A", (1, 0, 0), "Owentank")])
+        for _ in range(4):
+            self.assertNotIn(act(s.round()).get("spell"), (ARMOR, AI))
+        s = self.sim(armor=False, ai_missing=tuple(IDS))
+        s.set("Owenfrost", auras=["Drink"])
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "cast")
+
+    def test_out_of_30_yd_skipped(self):
+        s = self.sim(ai_missing=("Owenheal", "Owenlight"))
+        s.set("Owenheal", pos=(31, 0, 0))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], act(d).get("fallback")), (AI, "2135", None))
+
+    def test_not_landed_backs_off_and_landed_is_logged(self):
+        s = self.sim(ai_missing=("Owenheal",))
+        casts = []
+        for _ in range(12):
+            t = s.now[0]
+            if act(s.round()).get("spell") == AI:
+                casts.append(t - 1000.0)
+        self.assertEqual(casts, [0.0, 11.0], "a miss waits 10 s")
+        s.set("Owenheal", auras=["Arcane Intellect"])     # the second one lands (judged on the next status)
+        s.round()
+        kinds = [(r["rotation"], r["spell"], r["target"]) for r in self.rotation(s)]
+        self.assertEqual(kinds, [("buff_missed", "Arcane Intellect", "Owenheal"),
+                                 ("buff_landed", "Arcane Intellect", "Owenheal")])
+
+    def test_the_rule_sits_before_the_follow(self):
+        b = next(n for n in mage.TREE.children if n.name == "B_out_of_combat")
+        self.assertEqual([n.name for n in b.children], ["casting", "buffs", "follow_main"])
+
+    def test_frost_armor_not_landed_backs_off_30_s(self):
+        s = self.sim(armor=False)
+        casts = []
+        for _ in range(36):
+            t = s.now[0]
+            if act(s.round()).get("spell") == ARMOR:
+                casts.append(t - 1000.0)
+        self.assertEqual(casts, [0.0, 32.0])
 
 
 if __name__ == "__main__":

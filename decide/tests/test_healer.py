@@ -2,6 +2,7 @@
 Each round goes the real way: a collector-shaped record -> module 2's pipeline -> the guard -> its executor, whose
 game is a fake that answers OK (or a chosen error) and has the priest's real spellbook (read 2026-12-04).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
 import math
 import tempfile
 import unittest
@@ -31,6 +32,14 @@ PRIEST = {"spells": [
     {"id": 970, "name": "Shadow Word: Pain", "rank": "Rank 3", "cost": 95, "range": 30, "cooldown_ms": 0},
 ]}
 LH1, LH2, LH3, HEAL, RENEW, PWS, DP, FADE, SWP = 2050, 2052, 2053, 2054, 6074, 600, 19236, 586, 970
+# the buffs it knows (2026-12-08 audit: Power Word: Fortitude rank 2, Inner Fire rank 1; ids, costs and ranges are the
+# classic 1.12 values: Fortitude 30 yd, Inner Fire on itself = range 0). Only the buff tests use this book.
+FORT, INNER = 1244, 588
+PRIEST_BUFFS = {"spells": PRIEST["spells"] + [
+    {"id": 1243, "name": "Power Word: Fortitude", "rank": "Rank 1", "cost": 60, "range": 30, "cooldown_ms": 0},
+    {"id": 1244, "name": "Power Word: Fortitude", "rank": "Rank 2", "cost": 155, "range": 30, "cooldown_ms": 0},
+    {"id": 588, "name": "Inner Fire", "rank": "Rank 1", "cost": 20, "range": 0, "cooldown_ms": 0},
+]}
 
 
 def mem(name, hp=100, max_hp=500, pos=(0.0, 0.0, 0.0), mana=(900, 1000), combat=False, attackers=(), auras=(),
@@ -54,7 +63,7 @@ def mob(mid, pos, attacking=None, reaction="hostile", hp=100, cast_at=None):
 class Sim:
     """Rounds of one second: party layout -> one Owenheal decision, executed against the fake game."""
 
-    def __init__(self):
+    def __init__(self, book=None):
         tmp = Path(tempfile.mkdtemp())
         self.now = [1000.0]
         self.seq = 0
@@ -62,7 +71,7 @@ class Sim:
         # also one that comes back near an older one; how module 2 spaces the points it records (10 yd, 5 yd up / down)
         # and drops an out-and-back is tested in common/tests/test_common.py
         self.pipe = Pipeline({**common_config.defaults(), "trail_same_yd": 2.0, "trail_return_yd": 0.0})
-        self.game = FakeGame(book=PRIEST)
+        self.game = FakeGame(book=book or PRIEST)
         self.ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0])
         self.ex.load_spellbook()
         self.guard = runner.Guard("Owenheal", healer.TREE, self.ex, in_path=tmp / "in.json", out_path=tmp / "out.json",
@@ -861,6 +870,151 @@ class UnreachableDangerDoesNotFreeze(unittest.TestCase):
         with mock.patch.object(healer, "approach_spot", lambda c, p: None):
             d = s.round()
         self.assertEqual((act(d).get("spell"), act(d).get("target")), (RENEW, "2139"), (d["by"], d["action"]))
+
+
+class PartyBuffs(unittest.TestCase):
+    """Out of combat (Supervisor for the user 2026-12-08, audit H1 / H6): a missing Power Word: Fortitude on one of the
+    five (Owentank, Owenheal, Owenlight, Owenfrost, Owenblade; by id, its own id on itself), else Inner Fire on itself
+    (no target); mana >= 60 %, not drinking; one cast with the others needed as fallbacks; not landed -> back off."""
+
+    def sim(self, missing=(), inner=True):
+        s = Sim(book=PRIEST_BUFFS)
+        for n in IDS:
+            auras = [] if n in missing else ["Power Word: Fortitude"]
+            if n == "Owenheal" and inner:
+                auras.append("Inner Fire")
+            s.set(n, auras=auras)
+        return s
+
+    def rotation(self, s):
+        return [r for r in (json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines())
+                if r.get("rotation")]
+
+    def test_fortitude_in_order_by_id_the_others_as_fallbacks(self):
+        s = self.sim(missing=tuple(IDS))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenheal/B_out_of_combat/buffs", FORT, "2136"))
+        self.assertEqual([(f["spell"], f.get("target")) for f in act(d)["fallback"]],
+                         [(FORT, "2137"), (FORT, "2135"), (FORT, "2138"), (FORT, "2139")])
+        self.assertEqual(s.sent, [("cast", {"spell": FORT, "target": "2136"})], "one cast a round, the top rank")
+
+    def test_on_itself_with_its_own_id(self):
+        s = self.sim(missing=("Owenheal",))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (FORT, "2137"))
+        self.assertEqual(s.sent, [("cast", {"spell": FORT, "target": "2137"})], "range 30: never without a target")
+
+    def test_inner_fire_on_itself_without_a_target(self):
+        s = self.sim(inner=False)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenheal/B_out_of_combat/buffs", INNER))
+        self.assertNotIn("target", act(d))
+        self.assertEqual(s.sent, [("cast", {"spell": INNER})], "range 0: no target")
+
+    def test_fortitude_before_inner_fire(self):
+        s = self.sim(missing=("Owenblade",), inner=False)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], [f["spell"] for f in act(d)["fallback"]]),
+                         (FORT, "2139", [INNER]))
+
+    def test_nothing_missing_the_follow_goes_on(self):
+        s = self.sim()
+        s.set("Owentank", pos=(10, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), ("Owenheal/B_out_of_combat/follow_main", "follow", "2136"))
+
+    def test_in_the_global_cooldown_the_follow_goes_on(self):
+        s = self.sim(missing=tuple(IDS))
+        s.set("Owentank", pos=(10, 0, 0))
+        self.assertEqual(act(s.round())["spell"], FORT)
+        d = s.round()                                     # 1 s later: inside the 1.5 s global cooldown
+        self.assertEqual((d["by"], act(d)["do"]), ("Owenheal/B_out_of_combat/follow_main", "follow"))
+
+    def test_a_heal_below_70_comes_first(self):
+        s = self.sim(missing=tuple(IDS))
+        s.set("Owenfrost", hp=60, max_hp=200, pos=(10, 0, 0))
+        d = s.round()
+        self.assertEqual(d["by"], "Owenheal/B_out_of_combat/heal_below_70")
+
+    def test_not_in_a_fight(self):
+        s = self.sim(missing=tuple(IDS), inner=False)
+        s.set("Owentank", combat=True, pos=(10, 0, 0))
+        s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank")]
+        for _ in range(4):
+            d = s.round()
+            self.assertNotIn(act(d).get("spell"), (FORT, INNER), d["by"])
+            self.assertTrue(d["by"].startswith("Owenheal/C_fight"), d["by"])
+
+    def test_not_while_drinking(self):
+        s = self.sim(missing=tuple(IDS))
+        s.set("Owenheal", auras=["Drink"])
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "cast")
+
+    def test_mana_floor_60(self):
+        s = self.sim(missing=tuple(IDS))
+        s.set("Owenheal", mana=(590, 1000))
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "cast", "59 %: no buff")
+        s.set("Owenheal", mana=(600, 1000))
+        self.assertEqual(act(s.round()).get("spell"), FORT, "60 %")
+
+    def test_out_of_30_yd_or_dead_skipped(self):
+        s = self.sim(missing=("Owentank", "Owenlight", "Owenfrost"))
+        s.set("Owentank", pos=(31, 0, 0))                  # out of 30 yd
+        s.set("Owenlight", alive=False)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], act(d).get("fallback")), (FORT, "2138", None))
+
+    def test_not_landed_backs_off_10_s_doubling(self):
+        s = self.sim(missing=("Owentank",))
+        casts = []
+        for _ in range(45):
+            t = s.now[0]
+            d = s.round()
+            if act(d).get("spell") == FORT:
+                casts.append(t - 1000.0)
+        self.assertEqual(casts, [0.0, 11.0, 32.0], "a miss waits 10 s, the next 20 s (judged on the next status)")
+        missed = [r for r in self.rotation(s) if r["rotation"] == "buff_missed"]
+        self.assertEqual([(r["spell"], r["target"], r["misses"], r["retry_in_s"]) for r in missed][:2],
+                         [("Power Word: Fortitude", "Owentank", 1, 10.0), ("Power Word: Fortitude", "Owentank", 2, 20.0)])
+
+    def test_landed_logged_and_not_cast_again(self):
+        s = self.sim(missing=("Owentank",))
+        s.set("Owentank", pos=(10, 0, 0))
+        self.assertEqual(act(s.round()).get("spell"), FORT)
+        s.set("Owentank", auras=["Power Word: Fortitude"])  # on him in the next status read
+        for _ in range(5):
+            self.assertNotEqual(act(s.round()).get("spell"), FORT)
+        landed = [r for r in self.rotation(s) if r["rotation"] == "buff_landed"]
+        self.assertEqual([(r["spell"], r["target"]) for r in landed], [("Power Word: Fortitude", "Owentank")])
+
+    def test_a_member_out_of_sight_is_skipped_10_s(self):
+        s = self.sim(missing=("Owentank", "Owenlight"))
+        s.game.fail[("cast", FORT)] = "ERR no line of sight to target"
+        s.round()                                         # both refused for sight (the fallback too)
+        s.game.fail.clear()
+        for _ in range(8):
+            self.assertNotEqual(act(s.round()).get("spell"), FORT, "both skipped 10 s")
+        casts = [act(s.round()).get("target") for _ in range(4)]
+        self.assertIn("2136", casts)
+
+    def test_the_rule_sits_after_the_heal_and_before_the_follow(self):
+        b = next(n for n in healer.TREE.children if n.name == "B_out_of_combat")
+        self.assertEqual([n.name for n in b.children], ["casting", "heal_below_70", "buffs", "follow_main"])
+        t = next(n for n in healer.TREE.children if n.name == "T_travel")
+        self.assertNotIn("buffs", [n.name for n in t.children], "travelling, hold fire is a fight: no buffs")
+
+    def test_inner_fire_not_landed_backs_off_30_s(self):
+        s = self.sim(inner=False)
+        casts = []
+        for _ in range(40):
+            t = s.now[0]
+            if act(s.round()).get("spell") == INNER:
+                casts.append(t - 1000.0)
+        self.assertEqual(casts, [0.0, 32.0], "missed (judged 1.5 s after it): 30 s off (shared.self_buff_check)")
+        missed = [r for r in self.rotation(s) if r["rotation"] == "buff_missed"]
+        self.assertEqual((missed[0]["spell"], missed[0]["retry_in_s"]), ("Inner Fire", 30.0))
 
 
 if __name__ == "__main__":

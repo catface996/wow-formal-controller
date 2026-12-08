@@ -162,6 +162,8 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 
 按 `决策树\Owenheal-治疗-决策树.md` 第一部分（v2）实现。
 
+**队伍 buff**（2026-12-08，Supervisor 替用户定的，审计 `reviews/skills-audit-20261208.md` 3.4 H1、H6；规则 `B_out_of_combat/buffs`，排在 `heal_below_70` 之后、`follow_main` 之前）：只在脱战时、只补缺失的（身上没有这个 buff 才补，不按剩余时间刷新）、蓝 ≥ 60%（`BUFF_MANA`）、没在喝水吃东西。按 Owentank、Owenheal、Owenlight、Owenfrost、Owenblade 的顺序，第一个活着、在附近、读到过状态、30 码内（`shared.PARTY_BUFF_RANGE_YD`）、身上没有 Power Word: Fortitude 的人：对他的 id 放（给自己也带自己的 id：技能书射程 > 0 的 buff 不带目标会"受理了但不生效"）；其余缺的人和 Inner Fire（射程 0，给自己，不带目标）放进同一个施法动作的 fallback。一轮一个施法；公共冷却里这条不动，下面的跟随照常。生效核对：Fortitude 受理后，在下一次读到那个人的状态时看他身上有没有（没有：10 秒内不再给他放，连续没上身每次翻倍，最多 60 秒；照骑士的 `verify_buffs`，代码在 `shared.party_buff_*`）；Inner Fire 用 `shared.self_buff_check`（1.5 秒后还没有：30 秒起翻倍，最多 240 秒）。距离、视线失败的人 10 秒内跳过。日志 `rotation` 行见下面"技能日志"。赶路不还手（`T_travel`）里不补：那时队伍在战斗中，规则只许脱战时补（审计建议也放进赶路组，没采用）。
+
 **法力药水**（2026-12-05，用户："增加使用法力药水的逻辑"；规则 `C2_mana_potion`，排在 C2 濒危救治之后、C3 安全点之前）：战斗中蓝 ≤ 30%、离上次喝药水满 2 分钟（药水共用冷却）就喝一瓶。按等级能用的药水里（经典 1.12：Minor 5 级 140–180 蓝、Lesser 14 级 280–360、Mana Potion 22 级 455–585、Greater 31 级 700–900、Superior 41 级 900–1500、Major 49 级 1350–2250），先喝最少回蓝量不超过缺的蓝的最大一瓶（不浪费），然后是更小的，最后才是会溢出的大瓶；一个 `use_item` 动作，其余药水放进 fallback。包里没有的药水服务器会拒绝，执行器把它标为 5 分钟内不再试，接着试下一瓶；被"还在冷却"拒绝时 30 秒内不再试，这一轮也不试别的药水。有人濒危时先救人。脱战不喝药水。药水要自己买或做（守护不会买），包里没有时每 5 分钟只多试一次。
 
 **开打退后已去掉**（2026-12-04，用户："按照v2版本，法师，heal退后的功能就不需要了吧？""直接去掉"）：开打时不再沿来路退后，`retreat_yd` 设置和控制台的"退后码数"也一起删了。站位交给 C3（被打或被技能命中时去安全点）。开打时如果服务器跟随还开着：C2 选出的首选技能要读条（Heal、Lesser Heal）时，这一轮整个换成停止跟随，下一轮再读，fallback 里的瞬发这一轮也不放；首选是瞬发（盾、Renew、Desperate Prayer）时照放，只把 fallback 里要读条的去掉；C3 的移动本身就会结束跟随；C3 之后的 `stop_follow` 规则把剩下的情况停掉。服务器拒绝 stop_follow 时（比如其实已经不在跟随），回复里有 "not follow" 就立即当作不在跟随，否则连续被拒 2 次也当作不在跟随，免得每轮都去停跟随、大治疗永远放不出来。
@@ -201,7 +203,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 优先级（一轮一个动作）：
 
 1. 没有坐标：不动。
-2. 脱战：跟随主力（5 码内）。
+2. 脱战：缺 buff 先补（`buffs`，2026-12-08，Supervisor 替用户定的，审计 3.5 M1）：先 Frost Armor（给自己，射程 0，不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；带他的 id，给自己带自己的 id）；只补身上没有的、30 码内、活着、读到过状态的；蓝 ≥ 70%（`BUFF_MANA`）、没在喝水。一个施法动作，其余缺的放进 fallback；公共冷却里不动，跟随照常。生效核对同治疗的 Fortitude（Arcane Intellect：10 秒起翻倍到 60 秒；Frost Armor：`shared.self_buff_check`，30 秒起翻倍到 240 秒）。然后跟随主力（5 码内）。
 3. 战斗中：
    - C0 正在读条：不动。
    - （C1 开打退后已去掉。）服务器跟随还开着时，C2、C3 里首选技能要读条的施法（变羊、烈焰风暴、解救用的火球）这一轮换成停止跟随，下一轮再放；冰霜新星、火焰冲击和移动照常；C3 之后、输出之前有一条 `stop_follow`。
@@ -429,6 +431,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 **技能日志**（2026-12-05，`trees/shared.py` 的 `self_buff_check`）：盗贼的 Slice and Dice、坦克的 Battle Shout 这类给自己上的 buff，服务器受理后看之后的状态读数判断有没有上身，在自己的日志里写 `{"rotation": ...}` 行，控制台标签「技能」。
 - `buff_landed`：上身了（`spell`；之前连续没上身时带 `after_misses`）。
 - `buff_missed`：受理了但 1.5 秒后的状态里还没有（`spell`、连续第几次 `misses`、多少秒内不再放 `retry_in_s`：30 秒起，每次翻倍，最多 240 秒）。演练模式的行带 `dry_run: true`。
+- 给队友上的 buff（2026-12-08，治疗的 Power Word: Fortitude、法师的 Arcane Intellect，`shared.party_buff_verify`）用同样两种行，另带 `target`（给谁上的，队员名）；在受理之后第一次读到那个人的状态（读取时间晚于施法 0.2 秒）时判断，没上身的 `retry_in_s` 从 10 秒起翻倍，最多 60 秒（和骑士的 buff 核对一样）。控制台显示为「Power Word: Fortitude → Owentank 上身了」。
 
 复盘：`python scripts/spot_report.py [--since <UTC ISO>] [--who Owenheal] [--summary]`，按角色列出每次选点和之后的到位、复查、越走越远、放弃，再给汇总（按规则和来源的选点次数、走到的用时、到位时和 3 秒后还被打的次数、找不到点的原因和替代动作）。
 
