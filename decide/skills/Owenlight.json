@@ -1,33 +1,133 @@
 {
   "character": "Owenlight",
   "class": "paladin",
-  "updated": "2026-12-05",
+  "updated": "2026-12-08",
   "note": "圣骑士技能配置。守护启动时读一次；改了要重启守护。",
   "skills": {
-    "Blessing of Might": {"use": "buff", "target": "ally", "duration_s": 300},
-    "Blessing of Wisdom": {"use": "buff", "target": "ally", "duration_s": 300},
-    "Devotion Aura": {"use": "buff", "target": "self"},
-    "Retribution Aura": {"use": "buff", "target": "self"},
-    "Seal of Righteousness": {"use": "buff", "target": "self", "duration_s": 30},
-    "Seal of the Crusader": {"use": "buff", "target": "self", "duration_s": 30},
-    "Judgement": {"use": "nuke", "target": "enemy", "note": "消耗身上的圣印"},
-    "Hammer of Justice": {"use": "control", "target": "enemy", "duration_s": 3},
-    "Holy Light": {"use": "heal", "target": "ally", "cast_s": 2.5,
-                   "note": "应急治疗（2026-12-08）：有人濒危、治疗顾不上时，Flash of Light 没学会就用它（最高级）"},
-    "Flash of Light": {"use": "heal", "target": "ally", "cast_s": 1.5,
-                       "note": "还没学（20 级训练）；学会后应急治疗先用它，Holy Light 作回退"},
-    "Lay on Hands": {"use": "heal", "target": "ally", "note": "冷却 60 分钟"},
-    "Blessing of Protection": {"use": "defensive", "target": "ally"},
-    "Divine Protection": {"use": "defensive", "target": "self"},
-    "Blessing of Freedom": {"use": "utility", "target": "ally"},
-    "Purify": {"use": "utility", "target": "ally"},
-    "Righteous Fury": {"use": "threat", "target": "self", "note": "提高神圣伤害的仇恨；v2 当主力时用"},
-    "zzOLDHip Shot III": {"use": "utility", "target": "enemy", "enabled": false, "note": "服务器的废弃技能"},
-    "Perception": {"use": "utility", "target": "self", "enabled": false},
-    "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
-    "Honorless Target": {"use": "utility", "target": "self", "enabled": false},
-    "Consecration": {"use": "aoe", "target": "self", "cast_s": 0, "radius_yd": 8, "duration_s": {"1": 8},
-                     "damage": {"1": 64, "2": 120, "3": 192, "4": 280, "5": 384},
-                     "note": "天赋，2026-12-05 学会。以自己为中心 8 码的地面持续伤害，8 秒冷却；打破附近的羊和凿击、会拉到没开打的怪、仇恨算在骑士身上。还没有规则使用它"}
+    "Blessing of Might": {
+      "use": "buff",
+      "target": "ally",
+      "duration_s": 300
+    },
+    "Blessing of Wisdom": {
+      "use": "buff",
+      "target": "ally",
+      "duration_s": 300
+    },
+    "Devotion Aura": {
+      "use": "buff",
+      "target": "self"
+    },
+    "Retribution Aura": {
+      "use": "buff",
+      "target": "self"
+    },
+    "Seal of Righteousness": {
+      "use": "buff",
+      "target": "self",
+      "duration_s": 30
+    },
+    "Seal of the Crusader": {
+      "use": "buff",
+      "target": "self",
+      "duration_s": 30
+    },
+    "Judgement": {
+      "use": "nuke",
+      "target": "enemy",
+      "note": "消耗身上的圣印"
+    },
+    "Hammer of Justice": {
+      "use": "control",
+      "target": "enemy",
+      "duration_s": 3
+    },
+    "Holy Light": {
+      "use": "heal",
+      "target": "ally",
+      "cast_s": 2.5,
+      "note": "应急治疗（2026-12-08）：有人濒危、治疗顾不上时，Flash of Light 没学会就用它（最高级）"
+    },
+    "Flash of Light": {
+      "use": "heal",
+      "target": "ally",
+      "cast_s": 1.5,
+      "note": "还没学（20 级训练）；学会后应急治疗先用它，Holy Light 作回退"
+    },
+    "Lay on Hands": {
+      "use": "heal",
+      "target": "ally",
+      "note": "冷却 60 分钟"
+    },
+    "Blessing of Protection": {
+      "use": "defensive",
+      "target": "ally"
+    },
+    "Divine Protection": {
+      "use": "defensive",
+      "target": "self"
+    },
+    "Blessing of Freedom": {
+      "use": "utility",
+      "target": "ally"
+    },
+    "Purify": {
+      "use": "utility",
+      "target": "ally"
+    },
+    "Righteous Fury": {
+      "use": "threat",
+      "target": "self",
+      "note": "提高神圣伤害的仇恨；v2 当主力时用"
+    },
+    "zzOLDHip Shot III": {
+      "use": "utility",
+      "target": "enemy",
+      "enabled": false,
+      "note": "服务器的废弃技能"
+    },
+    "Perception": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Attack": {
+      "use": "utility",
+      "target": "enemy",
+      "enabled": false,
+      "note": "自动攻击走 attack 工具"
+    },
+    "Honorless Target": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Consecration": {
+      "use": "aoe",
+      "target": "self",
+      "cast_s": 0,
+      "radius_yd": 8,
+      "duration_s": {
+        "1": 8
+      },
+      "damage": {
+        "1": 64,
+        "2": 120,
+        "3": 192,
+        "4": 280,
+        "5": 384
+      },
+      "note": "天赋，2026-12-05 学会。以自己为中心 8 码的地面持续伤害，8 秒冷却；打破附近的羊和凿击、会拉到没开打的怪、仇恨算在骑士身上。还没有规则使用它"
+    },
+    "Exorcism": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Turn Undead": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    }
   }
 }

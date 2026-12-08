@@ -1,37 +1,170 @@
 {
   "character": "Owentank",
   "class": "warrior",
-  "updated": "2026-12-04",
+  "updated": "2026-12-08",
   "note": "坦克技能配置。守护启动时读一次；改了要重启守护。怒气消耗、冷却从技能书读。",
   "skills": {
-    "Taunt": {"use": "taunt", "target": "enemy"},
-    "Mocking Blow": {"use": "taunt", "target": "enemy"},
-    "Sunder Armor": {"use": "threat", "target": "enemy", "duration_s": 30, "note": "可叠 5 层"},
-    "Heroic Strike": {"use": "threat", "target": "enemy", "note": "下一次普攻加伤害和仇恨"},
-    "Revenge": {"use": "threat", "target": "enemy", "note": "格挡、躲闪、招架之后才能用；身上有 Defensive State 时第一个放（2026-12-05）"},
-    "Shield Bash": {"use": "interrupt", "target": "enemy", "note": "只用来打断锁定的怪的读条（2026-12-05）"},
-    "Thunder Clap": {"use": "aoe", "target": "self", "radius_yd": 8, "note": "会打破附近的羊和 Gouge"},
-    "Demoralizing Shout": {"use": "aoe", "target": "self", "duration_s": 30, "note": "放过后 duration_s 秒内不再放，除非半径内来了新的怪（2026-12-05）"},
-    "Battle Shout": {"use": "buff", "target": "self", "duration_s": 120},
-    "Rend": {"use": "debuff", "target": "enemy", "note": "流血持续伤害，会打醒羊和 Gouge"},
-    "Hamstring": {"use": "debuff", "target": "enemy"},
-    "Disarm": {"use": "control", "target": "enemy"},
-    "Shield Block": {"use": "defensive", "target": "self"},
-    "Bloodrage": {"use": "utility", "target": "self", "note": "用血换怒气"},
-    "Overpower": {"use": "nuke", "target": "enemy", "note": "战斗姿态，对方躲闪后可用"},
-    "Charge": {"use": "utility", "target": "enemy", "note": "冲锋会拉怪，守护不用"},
-    "Battle Stance": {"use": "utility", "target": "self"},
-    "Defensive Stance": {"use": "utility", "target": "self"},
-    "Elemental Fury": {"use": "utility", "target": "enemy", "enabled": false},
-    "Blacksmithing": {"use": "utility", "target": "self", "enabled": false},
-    "Rough Weightstone": {"use": "utility", "target": "self", "enabled": false},
-    "Rough Sharpening Stone": {"use": "utility", "target": "self", "enabled": false},
-    "Rough Copper Vest": {"use": "utility", "target": "self", "enabled": false},
-    "Copper Bracers": {"use": "utility", "target": "self", "enabled": false},
-    "First Aid": {"use": "utility", "target": "self", "enabled": false},
-    "Linen Bandage": {"use": "utility", "target": "self", "enabled": false},
-    "Perception": {"use": "utility", "target": "self", "enabled": false},
-    "Attack": {"use": "utility", "target": "enemy", "enabled": false, "note": "自动攻击走 attack 工具"},
-    "Honorless Target": {"use": "utility", "target": "self", "enabled": false}
+    "Taunt": {
+      "use": "taunt",
+      "target": "enemy"
+    },
+    "Mocking Blow": {
+      "use": "taunt",
+      "target": "enemy"
+    },
+    "Sunder Armor": {
+      "use": "threat",
+      "target": "enemy",
+      "duration_s": 30,
+      "note": "可叠 5 层"
+    },
+    "Heroic Strike": {
+      "use": "threat",
+      "target": "enemy",
+      "note": "下一次普攻加伤害和仇恨"
+    },
+    "Revenge": {
+      "use": "threat",
+      "target": "enemy",
+      "note": "格挡、躲闪、招架之后才能用；身上有 Defensive State 时第一个放（2026-12-05）"
+    },
+    "Shield Bash": {
+      "use": "interrupt",
+      "target": "enemy",
+      "note": "只用来打断锁定的怪的读条（2026-12-05）"
+    },
+    "Thunder Clap": {
+      "use": "aoe",
+      "target": "self",
+      "radius_yd": 8,
+      "note": "会打破附近的羊和 Gouge"
+    },
+    "Demoralizing Shout": {
+      "use": "aoe",
+      "target": "self",
+      "duration_s": 30,
+      "note": "放过后 duration_s 秒内不再放，除非半径内来了新的怪（2026-12-05）"
+    },
+    "Battle Shout": {
+      "use": "buff",
+      "target": "self",
+      "duration_s": 120
+    },
+    "Rend": {
+      "use": "debuff",
+      "target": "enemy",
+      "note": "流血持续伤害，会打醒羊和 Gouge"
+    },
+    "Hamstring": {
+      "use": "debuff",
+      "target": "enemy"
+    },
+    "Disarm": {
+      "use": "control",
+      "target": "enemy"
+    },
+    "Shield Block": {
+      "use": "defensive",
+      "target": "self"
+    },
+    "Bloodrage": {
+      "use": "utility",
+      "target": "self",
+      "note": "用血换怒气"
+    },
+    "Overpower": {
+      "use": "nuke",
+      "target": "enemy",
+      "note": "战斗姿态，对方躲闪后可用"
+    },
+    "Charge": {
+      "use": "utility",
+      "target": "enemy",
+      "note": "冲锋会拉怪，守护不用"
+    },
+    "Battle Stance": {
+      "use": "utility",
+      "target": "self"
+    },
+    "Defensive Stance": {
+      "use": "utility",
+      "target": "self"
+    },
+    "Elemental Fury": {
+      "use": "utility",
+      "target": "enemy",
+      "enabled": false
+    },
+    "Blacksmithing": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Rough Weightstone": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Rough Sharpening Stone": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Rough Copper Vest": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Copper Bracers": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "First Aid": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Linen Bandage": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Perception": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Attack": {
+      "use": "utility",
+      "target": "enemy",
+      "enabled": false,
+      "note": "自动攻击走 attack 工具"
+    },
+    "Honorless Target": {
+      "use": "utility",
+      "target": "self",
+      "enabled": false
+    },
+    "Challenging Shout": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Cleave": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Retaliation": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Shield Wall": {
+      "use": "unconfigured",
+      "enabled": true,
+      "note": "2026-12-08 新学会，还没配置用途"
+    }
   }
 }
