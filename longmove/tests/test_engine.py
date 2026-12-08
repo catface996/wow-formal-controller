@@ -1475,8 +1475,9 @@ class Riding(unittest.TestCase):
             wd.run(w, 900, each=early)
             self.assertEqual(w.phase, "arrived", (lag, w.why))
             self.assertEqual(seen["split"], [], lag)
-            if not lag:
-                self.assertEqual(sorted({c[1] for c in wd.sent("board_transport")}), ["Owenblade", "Owenlight"])
+            boards = [e for e in wd.events if e["event"] == "board"]
+            self.assertEqual(len({e["t"] for e in boards if e["t"] < 1100}), len(boards), "one ship, the first one")
+            self.assertEqual([e for e in wd.events if e["event"] == "off_deck"], [], "nobody taken off it")
 
     def test_everyone_on_deck_early_rides_even_just_before_it_sails(self):
         """Review 2026-12-08 1: all five on deck 9 s before it sails: ride, nobody is taken off it."""
@@ -1527,7 +1528,94 @@ class Riding(unittest.TestCase):
         self.assertIn("走上了船，船开了", w.why)
         self.assertIn("Owenlight", w.why)
         t_stop = [e for e in wd.events if e["event"] == "stop"][-1]["t"]
-        self.assertEqual([c for c in wd.sent("leave_transport") if c[0] > t_stop], [], "nothing after the stop")
+        self.assertEqual([c for c in wd.calls if c[0] > t_stop], [], "no call after the stop")
+        i_stop = max(i for i, e in enumerate(wd.events) if e["event"] == "stop")
+        self.assertEqual([e["event"] for e in wd.events[i_stop + 1:] if e["event"] in ("board", "wait")], [],
+                         "nothing decided after the stop")
+        self.assertIn("leave_transport", w.why, "it tells those aboard what to do on the far side")
+
+    def test_the_main_on_deck_just_before_it_sails_gets_off_at_once(self):
+        """Follow-up review 1: this ship cannot take all of us; the main walks on deck 5 s (or 4 s) before it
+        sails: its flag (a tick late) is enough for leave_transport, no settle first; its stale flag after the
+        leave is no "on board" when it sails."""
+        for before in (5.0, 4.0):
+            wd, deck, seen, end = self.deck_world(dock_s=18.0, walkers=())
+            w = walker(wd)
+            w.start("0:650,0,0")
+            st = {"t": None}
+
+            def late(x, w=w, st=st, deck=deck, before=before):
+                car = x.vehicle.view(x.now)
+                if st["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "docked" \
+                        and car["departs_in_sec"] <= before:
+                    st["t"] = x.now
+                    m = x.m["Owentank"]
+                    m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                deck(x)
+            wd.run(w, 900, each=late)
+            self.assertEqual(w.phase, "arrived", (before, w.why))
+            self.assertEqual(seen["split"], [], before)
+            off = [c[0] for c in wd.sent("leave_transport", "Owentank") if c[0] >= st["t"]]
+            self.assertTrue(off and off[0] - st["t"] <= 3.0, (before, st["t"], off))
+
+    def test_no_walk_up_without_the_time_for_the_farthest(self):
+        """Follow-up review 2: 17 s left, one 80 yd away: 47 yd to walk + settle + the boards do not fit; nobody
+        walks up, all take the next ship."""
+        wd, deck, seen, end = self.deck_world(dock_s=26.0, walkers=())
+        w = walker(wd)
+        w.start("0:650,0,0")
+        st = {"far": False}
+
+        def far(x):
+            if not st["far"] and (w.r or {}).get("stage") == "dock":
+                st["far"] = True
+                x.m["Owenlight"]["pos"], x.m["Owenlight"]["goal"], x.m["Owenlight"]["follow"] = [20.0, 0.0, 0.0], None, None
+            deck(x)
+        wd.run(w, 900, each=far)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(seen["split"], [])
+        ups = [e for e in wd.events if e["event"] == "wait" and "走近船" in (e.get("why") or "") and e["t"] < 1026]
+        self.assertEqual(ups, [], "no walk up on the first ship")
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(boards[-1]["members"], sorted(NAMES))
+
+    def test_walking_up_given_up_goes_back_to_the_wait_point(self):
+        """Follow-up review 2: one walks up but does not get there (stuck); once the time is gone it is sent back to
+        land (the wait point), not left walking onto the deck."""
+        wd, deck, seen, end = self.deck_world(dock_s=60.0, walkers=())
+        w = walker(wd)
+        w.start("0:650,0,0")
+        st = {"far": False}
+
+        def far(x):
+            if not st["far"] and (w.r or {}).get("stage") == "dock":
+                st["far"] = True
+                x.m["Owentank"]["pos"], x.m["Owentank"]["goal"], x.m["Owentank"]["follow"] = [40.0, 0.0, 0.0], None, None
+                x.m["Owentank"]["stuck"] = True                # the main itself: the others' gathering never moves it
+        wd.run(w, 70, each=far)
+        land = w.r["land"]
+        ups = [e["t"] for e in wd.events if e["event"] == "wait" and "走近船" in (e.get("why") or "")]
+        self.assertTrue(ups, "it walked up first")
+        back = [c for c in wd.sent("move_to", "Owentank") if c[0] > ups[0]
+                and d3([c[3]["x"], c[3]["y"], c[3]["z"]], land) < 1.0]
+        self.assertTrue(back, "then back to the wait point")
+
+    def test_all_aboard_without_the_ship_in_view_waits_no_longer_than_boat_wait_max_s(self):
+        """Follow-up review 9: the wait for a ship nobody sees ends at boat_wait_max_s."""
+        wd, deck, seen, end = self.deck_world(dock_s=18.0, walkers=())
+        wd.vehicle.seen_yd = 0.0                               # nobody's look lists it
+        w = walker(wd, boat_wait_max_s=60.0)
+        w.start("0:650,0,0")
+        st = {"on": False}
+
+        def on(x):
+            if not st["on"] and (w.r or {}).get("stage") == "dock":
+                st["on"] = True
+                for m in x.m.values():
+                    m["aboard"], m["transport"] = "s1", True
+        wd.run(w, 200, each=on)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("60 秒", w.why)
 
     def test_one_still_aboard_after_its_leave_is_asked_again_then_the_move_stops(self):
         """Review 2026-12-08 6: an OK from leave_transport is not enough, the flag must say off."""

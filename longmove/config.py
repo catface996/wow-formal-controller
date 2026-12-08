@@ -73,8 +73,9 @@ DEFAULTS_RANGED = {
     "min_board_ship_s": (10.0, 0.0, 120.0),
     "boat_wait_max_s": (900.0, 60.0, 3600.0),
     "ship_far_yd": (80.0, 10.0, 300.0),     # docked this close to the destination pier: get off
-    "ship_wait_yd": (35.0, 10.0, 60.0),     # on deck too early: back to land this far back along the walk from the
-    #                                         pier point (2026-12-08 Menethil: a deck step 32 yd from it)
+    "ship_wait_yd": (40.0, 10.0, 60.0),     # on deck too early: back to land this far back along the walk from the
+    #                                         pier point (2026-12-08 Menethil: a deck step 32 yd from it, the walk's
+    #                                         end on the jetty 40 yd)
     "events_kept": (60, 10, 1000),
     "notify_timeout_s": (10.0, 2.0, 60.0),   # one orca call (start notify) at most this long
     # the notify is kept in data/longmove/notify_outbox.json until it is sent (user 2026-12-07: "如果longmove过程中
