@@ -1,6 +1,7 @@
 """collector/config.json: the five members, the poll period and the mob range.
 
-poll_s / status_s / range_yd are re-read every round (a change applies without a restart); members, mcp_config,
+poll_s / status_s / range_yd / bags_s / bags_low_free / quest_look_s are re-read every round (a change applies without a
+restart); members, mcp_config,
 exclusive_with and sightings_port (the sightings view, collector/sightings_http.py; 0 = no wide looks, no cache, no
 page) are read once at start."""
 import json
@@ -16,6 +17,9 @@ TUNABLES = {  # name: (default, lowest, highest), whole numbers
     # seconds (0 = never), one member a round, not while it fights; bags_low_free free slots or fewer = low
     "bags_s": (300, 0, 3600),
     "bags_low_free": (4, 0, 100),
+    # quest givers (Supervisor 2026-12-08: "找任务 NPC 太费时间"): each member's NPC-only look every quest_look_s
+    # seconds (0 = never), one member a round, not while it fights: every member's quest marker of the NPCs near it
+    "quest_look_s": (5, 0, 600),
 }
 
 

@@ -198,6 +198,240 @@ class MarkerHint(unittest.TestCase):
         self.assertEqual(v["state"]["quest_status"], "completable", "the old field stays for the page")
 
 
+class QuestMarkers(unittest.TestCase):
+    """Supervisor 2026-12-08 ("把每个 questgiver 对每个成员的 quest_status 记进视野缓存，带时间戳"): every member's own
+    marker, in the cache and in the atlas, replaced when it changes, seen_t kept for its age."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.a = Atlas(self.tmp / "atlas.json")
+        self.s = Sightings(atlas=self.a)
+        self.places = {n: {"map": 0, "zone": "Duskwood"} for n in ("Owenheal", "Owenblade")}
+
+    def test_a_members_marker_is_replaced_when_it_changes(self):
+        self.s.add_round(100.0, [("Owenheal", look([sven(dist=10.0)])), ("Owenblade", look([sven(dist=30.0)]))],
+                         self.places)
+        self.assertTrue(self.a.save())
+        self.s.add_round(160.0, [("Owenheal", look([sven(status="accepted", dist=10.0)]))], self.places)
+        want = {"Owenheal": {"marker": "accepted", "seen_t": 160.0}, "Owenblade": {"marker": "available", "seen_t": 100.0}}
+        self.assertEqual(self.s.items[SVEN]["marker_hint"], want, "Owenheal took the quest: its marker is the new one")
+        (rec,) = self.a.records()
+        self.assertEqual(rec["marker_hint"], want, "the atlas the same")
+        self.assertTrue(self.a.dirty, "a changed marker is written to the file")
+        (it,) = self.s.quest_givers(now=170.0)["items"]
+        self.assertEqual((it["members"], it["markers"]), (["Owenblade"], {"Owenblade": {"marker": "available", "age_s": 70.0},
+                                                                          "Owenheal": {"marker": "accepted", "age_s": 10.0}}))
+        self.assertEqual(self.s.quest_givers(status=["accepted"], now=170.0)["items"][0]["members"], ["Owenheal"])
+        self.s.add_round(200.0, [("Owenblade", look([sven(status="none", dist=30.0)]))], self.places)
+        self.assertEqual(self.s.quest_givers(now=200.0)["items"], [], "turned in, nothing more: no longer listed")
+        self.assertEqual(self.a.records()[0]["marker_hint"]["Owenblade"], {"marker": "none", "seen_t": 200.0})
+
+    def test_a_farther_viewers_marker_reaches_the_atlas(self):
+        """Before 2026-12-08 only the nearest viewer of a round wrote to the atlas: a member that saw the quest
+        giver from farther in the same round had no marker there (or an old one)."""
+        near = ("Owenheal", look([sven(status="completable", dist=10.0)]))
+        far = ("Owenblade", look([sven(status="available", dist=30.0, pos=(-10331.0, 624.0, 27.2))]))
+        for order in ([near, far], [far, near]):
+            a = Atlas(Path(tempfile.mkdtemp()) / "atlas.json")
+            Sightings(atlas=a).add_round(100.0, order, self.places)
+            (rec,) = a.records()
+            self.assertEqual(rec["marker_hint"], {"Owenheal": {"marker": "completable", "seen_t": 100.0},
+                                                  "Owenblade": {"marker": "available", "seen_t": 100.0}},
+                             [n for n, _ in order])
+            self.assertEqual(rec["rounds"], 1, "one round, counted once")
+            if order[0] is near:
+                self.assertEqual(rec["pos"], [-10329.0, 623.1, 27.2], "the nearest viewer's position")
+
+    def test_a_quest_giver_counts_without_the_nearest_viewers_quest_status(self):
+        """The nearest viewer's sighting carries no quest_status (and no service role): the cache's state has none,
+        the atlas would not have kept it; a farther member's marker still makes it a quest giver for that member."""
+        self.s.add_round(100.0, [("Owenheal", look([sven(status=None, roles=("gossip",), dist=10.0)])),
+                                 ("Owenblade", look([sven(status="available", dist=40.0)]))], self.places)
+        self.assertNotIn("quest_status", self.s.items[SVEN]["state"])
+        (it,) = self.s.quest_givers(now=100.0)["items"]
+        self.assertEqual((it["name"], it["members"], it["source"]), ("Sven Yorgen", ["Owenblade"], "cache"))
+        (rec,) = self.a.records()
+        self.assertEqual(rec["marker_hint"], {"Owenblade": {"marker": "available", "seen_t": 100.0}})
+        self.s.add_round(800.0, [("Owenheal", look([ogre()]))])
+        (it,) = self.s.quest_givers(now=800.0)["items"]
+        self.assertEqual((it["source"], it["members"]), ("atlas", ["Owenblade"]), "and from the atlas later")
+
+
+def uid(entry, n):
+    """A unit id with this template entry (0xF130 << 48 | entry << 24 | spawn number)."""
+    return str((0xF130 << 48) | (entry << 24) | n)
+
+
+PHIN, TERENTHIS, REDPATH_OLD, REDPATH, DIBBS = uid(2711, 1), uid(3693, 2), uid(2263, 3), uid(2263, 4), uid(2277, 5)
+
+
+def npc(eid, name, pos, status, dist=20.0):
+    return sven(eid=eid, name=name, pos=pos, status=status, dist=dist)
+
+
+def southshore():
+    """A cache and atlas as the party leaves them: -> Sightings (with its atlas). Terenthis (Darkshore) seen long
+    ago, in the atlas only; Marshal Redpath seen long ago under another id (before a server restart) and now; Phin
+    Odelic now, available for Owenheal and accepted for Owentank; Loremaster Dibbs now, none."""
+    a = Atlas(Path(tempfile.mkdtemp()) / "atlas.json")
+    s = Sightings(atlas=a)
+    hb, ds = {"map": 0, "zone": "Hillsbrad Foothills"}, {"map": 1, "zone": "Darkshore"}
+    s.add_round(100.0, [("Owenfrost", look([npc(TERENTHIS, "Terenthis", (6341.4, 557.7, 20.0), "available")])),
+                        ("Owenblade", look([npc(REDPATH_OLD, "Marshal Redpath", (-853.0, -516.4, 7.0), "available")]))],
+                {"Owenfrost": ds, "Owenblade": hb})
+    s.add_round(1000.0, [("Owenheal", look([npc(PHIN, "Phin Odelic", (-859.6, -544.5, 7.0), "available", 10.0),
+                                            npc(REDPATH, "Marshal Redpath", (-853.5, -517.0, 7.0), "none", 15.0),
+                                            npc(DIBBS, "Loremaster Dibbs", (-817.9, -551.6, 7.0), "none")])),
+                         ("Owentank", look([npc(PHIN, "Phin Odelic", (-859.6, -544.5, 7.0), "accepted", 30.0)]))],
+                {"Owenheal": hb, "Owentank": hb})
+    # the atlas record of Redpath still carries the old id (as when the new spawn's sighting is not noted there)
+    (key,) = [k for k, r in a.items.items() if r["name"] == "Marshal Redpath"]
+    a.items[key]["id"] = REDPATH_OLD
+    a.items[key]["marker_hint"]["Owenheal"] = {"marker": "available", "seen_t": 101.0}   # older than its "none"
+    return s
+
+
+class QuestGivers(unittest.TestCase):
+    """GET /api/quests/givers (Sightings.quest_givers): the cache and the atlas together, one item per NPC, only those
+    whose marker for at least one member is asked for."""
+
+    def setUp(self):
+        self.s = southshore()
+
+    def names(self, **kw):
+        return [it["name"] for it in self.s.quest_givers(now=1000.0, **kw)["items"]]
+
+    def test_available_by_default_one_item_per_npc(self):
+        r = self.s.quest_givers(now=1000.0)
+        self.assertEqual((r["status"], r["total"], r["count"]), (["available"], 3, 3))
+        self.assertEqual([it["name"] for it in r["items"]], ["Marshal Redpath", "Phin Odelic", "Terenthis"],
+                         "newest first (then by name); Dibbs ('none' for everyone) is left out, Phin once though "
+                         "it is in the cache and the atlas")
+        red, phin, ter = r["items"]
+        self.assertEqual(phin, {"name": "Phin Odelic", "entry": 2711, "id": PHIN, "pos": [-859.6, -544.5, 7.0], "map": 0,
+                                "zone": "Hillsbrad Foothills", "roles": ["questgiver"], "source": "cache", "age_s": 0.0,
+                                "members": ["Owenheal"],
+                                "markers": {"Owenheal": {"marker": "available", "age_s": 0.0},
+                                            "Owentank": {"marker": "accepted", "age_s": 0.0}}})
+        self.assertEqual((ter["source"], ter["age_s"], ter["members"], ter["map"], ter["zone"]),
+                         ("atlas", 900.0, ["Owenfrost"], 1, "Darkshore"), "gone from the cache, kept in the atlas")
+
+    def test_the_cache_and_the_atlas_record_of_one_npc_are_merged(self):
+        (red,) = [it for it in self.s.quest_givers(now=1000.0)["items"] if it["name"] == "Marshal Redpath"]
+        self.assertEqual((red["id"], red["source"], red["pos"]), (REDPATH, "cache", [-853.5, -517.0, 7.0]),
+                         "the cache's fields (its new id), though the atlas record has the old one")
+        self.assertEqual(red["markers"], {"Owenblade": {"marker": "available", "age_s": 900.0},
+                                          "Owenheal": {"marker": "none", "age_s": 0.0}},
+                         "Owenblade's marker from the atlas; Owenheal's the newer of the two")
+        self.assertEqual(red["members"], ["Owenblade"])
+        self.assertEqual(self.s.query(name="redpath", atlas="also")["total"], 2, "query(atlas=also) matches by id only")
+
+    def test_status_and_member(self):
+        self.assertEqual([(it["name"], it["members"]) for it in self.s.quest_givers(status=["accepted"],
+                                                                                    now=1000.0)["items"]],
+                         [("Phin Odelic", ["Owentank"])])
+        (phin,) = [it for it in self.s.quest_givers(status=["available", "accepted"], now=1000.0)["items"]
+                   if it["name"] == "Phin Odelic"]
+        self.assertEqual(phin["members"], ["Owenheal", "Owentank"])
+        self.assertEqual(self.names(status=["none"]), ["Loremaster Dibbs", "Marshal Redpath"])
+        r = self.s.quest_givers(member="Owenheal", now=1000.0)
+        self.assertEqual([(it["name"], it["members"], list(it["markers"])) for it in r["items"]],
+                         [("Phin Odelic", ["Owenheal"], ["Owenheal"])], "only Owenheal's marker counts (Redpath: none)")
+        self.assertEqual(self.names(member="Owentank"), [])
+
+    def test_zone_and_map(self):
+        self.assertEqual(self.names(zone="HILLSBRAD FOOTHILLS"), ["Marshal Redpath", "Phin Odelic"], "any case")
+        self.assertEqual(self.names(zone="Hillsbrad"), [], "the whole name")
+        self.assertEqual(self.names(map_id=1), ["Terenthis"])
+        self.assertEqual(self.names(map_id=0), ["Marshal Redpath", "Phin Odelic"])
+
+    def test_near_and_radius(self):
+        r = self.s.quest_givers(near=[-850.0, -540.0], now=1000.0)
+        self.assertEqual([(it["name"], it["near_yd"]) for it in r["items"]],
+                         [("Phin Odelic", 10.6), ("Marshal Redpath", 23.3), ("Terenthis", 7274.7)],
+                         "nearest first, 2-D (Redpath from the cache's position; the atlas's would be 23.8)")
+        self.assertEqual(self.names(near=[-850.0, -540.0, 500.0], radius_yd=20), ["Phin Odelic"], "z does not count")
+        self.assertEqual(self.names(near=[-850.0, -540.0], radius_yd=30, map_id=0), ["Phin Odelic", "Marshal Redpath"])
+
+    def test_max_age_and_limit(self):
+        r = self.s.quest_givers(max_age_s=600, now=1000.0)
+        self.assertEqual([it["name"] for it in r["items"]], ["Phin Odelic"],
+                         "Terenthis's and Redpath's available markers are 900 s old")
+        self.assertEqual(self.s.quest_givers(max_age_s=900, now=1000.0)["total"], 3)
+        r = self.s.quest_givers(limit=1, now=1000.0)
+        self.assertEqual((r["total"], r["count"], len(r["items"])), (3, 1, 1))
+
+    def test_the_cache_alone(self):
+        s = Sightings()
+        s.add_round(100.0, [("Owenheal", look([sven()]))])
+        (it,) = s.quest_givers()["items"]
+        self.assertEqual((it["name"], it["source"], it["members"]), ("Sven Yorgen", "cache", ["Owenheal"]))
+
+
+class QuestGiversHttp(unittest.TestCase):
+    """GET /api/quests/givers: every parameter, and 400 {"error"} for a bad one."""
+
+    def setUp(self):
+        self.s = southshore()
+        self.srv = sightings_http.start(self.s, 0, where=lambda m: [-850.0, -540.0, 7.0] if m == "Owenheal" else None,
+                                        map_of=lambda m: 0 if m == "Owenheal" else None,
+                                        members=["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"])
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}/api/quests/givers"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def get(self, query=""):
+        with urllib.request.urlopen(self.base + query, timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def names(self, query=""):
+        return [it["name"] for it in self.get(query)["items"]]
+
+    def test_parameters(self):
+        r = self.get()
+        self.assertEqual((r["status"], r["total"]), (["available"], 3))
+        self.assertEqual(sorted(self.names()), ["Marshal Redpath", "Phin Odelic", "Terenthis"])
+        r = self.get("?status=accepted,available&member=owenheal")
+        self.assertEqual([(it["name"], it["members"], list(it["markers"])) for it in r["items"]],
+                         [("Phin Odelic", ["Owenheal"], ["Owenheal"])], "member in any case")
+        self.assertEqual(r["status"], ["accepted", "available"])
+        self.assertEqual(self.names("?status=completable"), [])
+        self.assertEqual(self.names("?zone=HILLSBRAD%20FOOTHILLS"), ["Marshal Redpath", "Phin Odelic"])
+        self.assertEqual(self.names("?zone=Hillsbrad+Foothills&status=none"), ["Loremaster Dibbs", "Marshal Redpath"])
+        self.assertEqual(self.names("?map=1"), ["Terenthis"])
+        r = self.get("?near=-850,-540,7&radius_yd=20")
+        self.assertEqual([(it["name"], it["near_yd"]) for it in r["items"]], [("Phin Odelic", 10.6)])
+        self.assertEqual(self.names("?near=-850,-540"), ["Phin Odelic", "Marshal Redpath", "Terenthis"])
+        self.assertEqual(self.names("?near=Owenheal"), ["Phin Odelic", "Marshal Redpath"], "a member: on its map")
+        self.assertEqual(self.names("?near=owenheal&map=1"), ["Terenthis"], "map= says another")
+        self.assertEqual(self.names("?max_age_s=600"), ["Phin Odelic"])
+        r = self.get("?limit=1")
+        self.assertEqual((r["total"], r["count"]), (3, 1))
+        self.assertEqual(self.get("?status=")["status"], ["available"], "empty: the default")
+
+    def test_bad_parameters_answer_400(self):
+        for bad in ("?status=yellow", "?status=available,done", "?status=,", "?member=Nobody", "?map=zero",
+                    "?near=1,2,3,4", "?near=a,b", "?near=1,nan", "?near=Nobody", "?near=Owenblade", "?radius_yd=20",
+                    "?near=1,2&radius_yd=-1", "?near=1,2&radius_yd=x", "?max_age_s=abc", "?max_age_s=-5",
+                    "?max_age_s=inf", "?limit=ten"):
+            with self.assertRaises(urllib.error.HTTPError, msg=bad) as e:
+                self.get(bad)
+            self.assertEqual(e.exception.code, 400, bad)
+            self.assertIn("error", json.loads(e.exception.read().decode("utf-8")), bad)
+
+    def test_the_old_answers_are_unchanged(self):
+        with urllib.request.urlopen(self.base.replace("/api/quests/givers", "/api/sightings?name=phin"), timeout=5) as r:
+            (v,) = json.loads(r.read().decode("utf-8"))["items"]
+        self.assertEqual(set(v), {"id", "entry", "first_seen", "rounds", "last_seen", "seen_by", "category", "pos",
+                                  "distance", "viewer", "map", "zone", "state", "age_s", "first_age_s", "label",
+                                  "source", "marker_hint"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(self.base.replace("givers", "nope"), timeout=5)
+        self.assertEqual(e.exception.code, 404)
+
+
 class AtlasNpcs(unittest.TestCase):
     """The fixed NPCs past the 10 minutes, in memory and in a file (user 2026-12-05: "可以保存到文件，也要在内存中，
     加速查询"). Live case: Sven Yorgen (Duskwood -10329, 623) was gone from the cache and a sub-agent nearly gave up."""
@@ -507,6 +741,32 @@ class InTheCollector(unittest.TestCase):
                 got = json.loads(r.read().decode("utf-8"))
             self.assertEqual((got["ok"], got["low_free"], got["members"]["Owentank"]["free"],
                               got["members"]["Owenheal"]), (True, 4, 3, None))
+        finally:
+            c.close()
+
+    def test_the_collector_serves_the_quest_givers(self):
+        """2026-12-08: start_sightings_http wires the party's names (member= is checked) and the members' places
+        (near=<member>, on its map) to /api/quests/givers."""
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        data = json.loads(self.cfg.read_text(encoding="utf-8"))
+        data["sightings_port"] = port
+        self.cfg.write_text(json.dumps(data), encoding="utf-8")
+        c = runner.Collector(self.cfg, self.tmp / "s4.json", self.tmp / "logs4", client_factory=lambda s: None)
+        base = f"http://127.0.0.1:{port}/api/quests/givers"
+        try:
+            c.sightings.add_round(100.0, [("Owenheal", look([sven()]))], {"Owenheal": {"map": 0, "zone": "Duskwood"}})
+            c.last_pos, c.last_place = {"Owenheal": [-10329.0, 633.1, 27.2]}, {"Owenheal": {"map": 0}}
+            self.assertIsNotNone(c.start_sightings_http())
+            with urllib.request.urlopen(base + "?near=owenheal&member=OWENHEAL", timeout=5) as r:
+                (it,) = json.loads(r.read().decode("utf-8"))["items"]
+            self.assertEqual((it["name"], it["members"], it["near_yd"]), ("Sven Yorgen", ["Owenheal"], 10.0))
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + "?member=Owenlight", timeout=5)
+            self.assertEqual(e.exception.code, 400, "not one of this collector's members")
+            self.assertIn("Owentank, Owenheal", json.loads(e.exception.read().decode("utf-8"))["error"])
         finally:
             c.close()
 

@@ -24,11 +24,12 @@
 | `range_yd` | 100 | 1–500 码 | 离五个人都超过这个距离的怪不记录 |
 | `bags_s` | 300 | 0–3600 整秒 | 同一个角色两次看包裹（`inventory`）之间的间隔；0 = 不看（见下面"包裹空位"） |
 | `bags_low_free` | 4 | 0–100 格 | 空位不多于这么多格就算"快满了"（用户 2026-12-07："剩4格子"） |
+| `quest_look_s` | 5 | 0–600 整秒 | 同一个角色两次"只看 NPC"的 `look` 之间的间隔，给任务 NPC 的标记用；0 = 不看（见下面"任务 NPC"） |
 | `members` | 五个角色 | | 角色名 → `{server: MCP 服务名, id: 角色 id}` |
 | `mcp_config` | `~/.kiro/settings/mcp.json` | | 从这里读 MCP 服务的地址和请求头（凭据不会写进日志） |
 | `exclusive_with` | 旧 teamfight 的 pid 文件和团队锁 | | `teamfight\logs\` 下的 party_poller / heal_guard / tank_guard / paladin_guard / frost_guard / rogue_guard `.pid`，以及 `teamfight\.lock`。这些文件里记的进程在跑时，采集和守护都拒绝启动；守护运行中发现时暂停（见 decide/README.md）。守护也从这里读这份清单，不另存一份 |
 
-`poll_s`、`status_s`、`range_yd`、`bags_s`、`bags_low_free` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
+`poll_s`、`status_s`、`range_yd`、`bags_s`、`bags_low_free`、`quest_look_s` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
 
 ## 截止时间和数据年龄
 
@@ -44,6 +45,7 @@
 - `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。
 - 宽视野 `look`（物件、NPC、尸体）：每轮轮到一个人，只给视野缓存用（见下面"视野缓存"）。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
 - `inventory`（包裹）：每人每 `bags_s` 秒一次，一轮最多一个人，排在他的 `look` 后面（见下面"包裹空位"）。每分钟统计的 `calls_per_s` 也算上它。
+- 只看 NPC 的 `look`（`QUEST_LOOK_ARGS`：`kinds ["npc"]`，最多 40 个）：每人每 `quest_look_s` 秒一次，一轮最多一个人，只给视野缓存和名录用，拿每个任务 NPC 对这个人的任务标记（见下面"任务 NPC"）。每分钟统计里是 `quest_look`，`calls_per_s` 也算上它。
 - 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
 
 ## 记录格式 `data/snapshot.json`
@@ -152,9 +154,49 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 - 找东西：`/api/sightings?name=sven&atlas=1&summary=1&near=Owenheal`
 - 按任务目标找：`/api/sightings?entry=1178,1621&summary=1&near=Owenheal`
 - 列出附近的任务 NPC：`/api/atlas?role=questgiver&summary=1&near=Owenheal`
+- 附近谁有任务可接、对哪几个人可接：`/api/quests/givers?near=Owenheal&max_age_s=900`（见下面"任务 NPC"）
 - 地图百分比换坐标：`/api/mapcoord?zone=Duskwood&x=45.2&y=67.8`
 
 2026-12-06 加的（只加不改）：`/api/party` 返回模块 2 最近写给守护的赶路不还手（`travel`）和大撤退（`retreat`，`routes` 只给每人剩几个点）状态，以及 `pause_moves`：为 true 时守护正在带五个人沿来路撤退，子 agent 不要再给他们发 `move_to`。读的是 `data/guards/` 里最新的那个文件（五个文件里这两项相同），`age_s` 是它的年龄；模块 2 没在跑时 `ok` 为 false。
+
+## 任务 NPC（2026-12-08）
+
+Supervisor（替用户定）："今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟，一个个去问 NPC。……请做：1）采集在每次 look 时，把每个 questgiver 对每个成员的 quest_status 记进视野缓存，带时间戳。2）新加 GET /api/quests/givers?zone=&near=&status=available 接口……只读，不改守护。"
+
+**为什么覆盖率低**（2026-12-08 在线的 8771 和 `data/atlas.json` 上数的）：
+
+- "664 个 NPC 里只有 13 个有 quest_status"数的是 `state.quest_status`：`/api/sightings?atlas=1&category=npc` 是缓存 43 + 名录 621 = 664 条，名录里的条目从来不带 `state.quest_status`（它只是离得最近那个人的标记，名录不存），精简和汇总输出也不放它。按 `marker_hint` 数：名录 454 个任务 NPC 全都有，缓存 13 个任务 NPC 也全都有。
+- 真正的缺口是"每个人"和"新不新"：名录里 454 个任务 NPC 只有 391 个五个人的标记都有，20 / 15 / 12 / 16 个只有 1 / 2 / 3 / 4 个人的；标记年龄中位数 5.1 小时，最老 52 小时。缓存里南海镇 13 个任务 NPC 有 9 个只有 Owenlight 一个人的标记（570–600 秒前）；名录里同一批 NPC 别人的标记是 40–70 分钟前的（Chef Jessen：三个人 3 分钟前，两个人 52 分钟前）。
+- 原因：NPC（`kind npc`）只有宽视野 `look` 会带回来，而宽视野一轮只轮到一个人（每人每 5 轮一次），40 个名额还要分给物件、怪和尸体；每轮的 `look` 只取 creature / player，没有 NPC（它也不能改，守护的记录靠它）。另外名录只记离得最近那个人的标记：同一轮有两个人看到同一个 NPC 时，远的那个人的标记只进了 10 分钟缓存，没进名录。
+- 也没有一个接口能直接问"哪里有对谁可接的任务"：要把 664 条的 `marker_hint` 一条条翻。
+
+**改了什么**：
+
+- 只看 NPC 的 `look`（`runner.py` 的 `QUEST_LOOK_ARGS = {"kinds": ["npc"], "limit": 40}`）：每个人每 `quest_look_s` 秒（默认 5 秒，0 = 不看）一次，一轮最多一个人，轮流来。40 个名额全给 NPC（商人、训练师、卫兵、任务 NPC……），所以这个人周围最近的 40 个 NPC 每 5 秒都有一份他自己的标记。跳过和看包裹一样：上一份记录里在打（`combat` / `attacked`）或没读到（`ok: false`）的人、采集刚启动还没写出第一份记录时的所有人、上一次读还没回来的人、这一轮做宽视野 `look` 或看包裹的人（不让一个人一轮连发四个调用）、上一轮比截止时间的一半还慢时（一次慢的 `look` 会让这个人整轮超时）。它排在这个人的 `look` 和 `status` 后面。
+- 只进视野缓存和名录：记录（`data/snapshot.json`）、`LOOK_ARGS`、守护看到的东西都不变。`sightings_port` 为 0 时也不看（没人读）。
+- 名录里每个人的标记都记：远的那个人的标记也写进名录，位置和状态仍用最近那个人看到的。
+- 标记的格式不变：`marker_hint: {角色: {"marker", "seen_t"}}`。一个人再看到时（接了任务、交了任务、标记变了）就用新的标记和时间替换他原来那条；`seen_t` 是他最后一次看到的时刻，接口里换算成 `age_s`。
+- 负载：默认 5 个人、1 秒一轮、`quest_look_s` 5 时，每轮最多多 1 次调用，每人每 5 秒一次，每秒多 1 次（今天是每秒约 11 次：5 次 `look` + 5 次 `status` + 1 次宽视野 + 包裹，变成约 12 次）；在打的人、宽视野和看包裹的人那一轮不算，实际会少一点。`quest_look_s` 小于"人数 × `poll_s`"时，一轮一个人就是上限（5 个人时每人最快 5 秒一次）。
+
+**接口** `GET http://127.0.0.1:8771/api/quests/givers`（只读，只加不改；不带它时其他接口的回答不变）：
+
+| 参数 | 说明 |
+|---|---|
+| `status` | 默认 `available`（黄色 !，现在能接）；可以写多个，逗号分开：`available,completable`。可选值 `available`、`completable`（黄色 ?，可以交）、`accepted`（灰色 ?，任务在身上）、`unavailable`（灰色 !，等级不够等）、`none` |
+| `member` | 只算这个人的标记（不分大小写；不是队员回 400） |
+| `zone` | 区域名，完整名称，不分大小写，例如 `Hillsbrad%20Foothills`（看到它的那个人当时 status 里的区域） |
+| `map` | 地图编号（0 东部王国，1 卡利姆多……） |
+| `near` | `x,y` 或 `x,y,z`（世界坐标），或者一个角色名（他现在的位置，没给 `map` 时只看他所在的地图）：按平面距离从近到远排，每条带 `near_yd`。给坐标时最好也给 `map`，否则别的大陆上的 NPC 也会按坐标算距离 |
+| `radius_yd` | 只要 `near` 这么多码以内的（要和 `near` 一起用） |
+| `max_age_s` | 比这更早的标记不算（例如 `900`：只信 15 分钟内看到的） |
+| `limit` | 默认 500，最多 5000 |
+
+- 来源是 10 分钟缓存和名录合在一起，一个 NPC 一条：缓存条目和名录记录按名录自己的规则算同一个 NPC（同一种类编号、同一张地图、30 码以内；同一个 id 也就是同一个种类编号），这时用缓存的字段（`source: "cache"`），每个人的标记取两边更新的那条；缓存里没有的名录记录单独一条（`source: "atlas"`）。离得最近那个人的 `state.quest_status` 有没有都不影响：每个人自己的标记都算。
+- 只列出至少一个人的标记符合 `status` 的 NPC。没有 `near` 时按最后看到的时间从新到旧排。
+- 每条：`name, entry, id, pos, map, zone, roles, source, age_s`（离任何人最后看到它多少秒）、`members`（标记符合的人，按名字排）、`markers: {角色: {marker, age_s}}`（所有算数的标记，符合不符合都列；`member` 和 `max_age_s` 去掉的不列）、有 `near` 时的 `near_yd`。回答 `{now, status, total, count, items}`。
+- 参数错（`status` 不在上面几种里、`map` / `limit` 不是整数、`near` 不是两三个数也不是队员、角色现在没有位置、`radius_yd` / `max_age_s` 不是非负数、只给 `radius_yd` 没给 `near`）回 400 和 `{"error"}`。
+- 标记仍然只是提示：`available` 是那个人当时看到的黄色 !，`age_s` 秒前；能不能接、接哪个，仍由子 agent 对具体角色 `interact` 判断。
+- 例：`/api/quests/givers?near=Owenheal&max_age_s=900`；`/api/quests/givers?zone=Hillsbrad%20Foothills&status=available,completable`；`/api/quests/givers?member=Owenfrost&near=-850,-540&map=0&radius_yd=150`。
 
 ## 读取（给其他模块）
 

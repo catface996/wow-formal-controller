@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -157,10 +158,12 @@ class Config(Base):
     def test_reload_and_clamp(self):
         self.write_cfg(poll_s=5, status_s=0, range_yd=80)
         self.c.reload_config()
-        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 1, "range_yd": 80, "bags_s": 0, "bags_low_free": 4})
+        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 1, "range_yd": 80, "bags_s": 0, "bags_low_free": 4,
+                                      "quest_look_s": 5})
         self.write_cfg(poll_s="fast", status_s=4, range_yd=80)
         self.c.reload_config()
-        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 4, "range_yd": 80, "bags_s": 0, "bags_low_free": 4},
+        self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 4, "range_yd": 80, "bags_s": 0, "bags_low_free": 4,
+                                      "quest_look_s": 5},
                          "a bad value keeps the old one")
         self.cfg.write_text("{not json", encoding="utf-8")
         self.c.reload_config()
@@ -169,7 +172,8 @@ class Config(Base):
     def test_defaults(self):
         self.cfg.write_text(json.dumps({"members": MEMBERS}), encoding="utf-8")
         self.assertEqual(config.tunables(json.loads(self.cfg.read_text())),
-                         {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 300, "bags_low_free": 4})
+                         {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 300, "bags_low_free": 4,
+                          "quest_look_s": 5})
 
     def test_bad_members_refused(self):
         for bad in ({}, {"members": {}}, {"members": {"A": {"server": "s"}}},
@@ -425,6 +429,207 @@ class Bags(Base):
         self.write_cfg(poll_s=2, status_s=2, bags_s=0)
         self.assertEqual(self.rounds(3), [[], [], []])
         self.assertIsNone(self.c.round()["members"]["Owentank"]["bags"])
+
+
+QUEST_MEMBERS = {"Owentank": {"server": "wow_owenzb", "id": "2136"}, "Owenheal": {"server": "wow_owenzc", "id": "2137"},
+                 "Owenfrost": {"server": "wow_owenzd", "id": "2138"}}
+BY_SERVER = {m["server"]: n for n, m in QUEST_MEMBERS.items()}
+GIVER = "17379390999402396617"     # Lieutenant Farren Orinelle, Southshore (entry 2228; live atlas 2026-12-08)
+
+
+def a_giver(status="available", dist=20.0):
+    return {"id": GIVER, "kind": "npc", "name": "Lieutenant Farren Orinelle", "level": 30, "reaction": "friendly",
+            "alive": True, "pos": [-845.6, -580.2, 11.7], "distance": dist, "roles": ["questgiver"],
+            "can": ["talk", "quest"], "quest_status": status}
+
+
+class QuestLook(Base):
+    """Supervisor 2026-12-08 ("今天交任务慢，一个大原因是找任务 NPC 太费时间"): one member a round, in turn, also looks at
+    the NPCs alone (QUEST_LOOK_ARGS) every quest_look_s, so every member's quest marker of the quest givers near it
+    reaches the sightings cache; never for a member that fights or may fight, nor the round's wide-look member or bag
+    reader; the record and LOOK_ARGS stay as they were."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.close()
+        self.world["npc"] = {}       # server -> the NPC-only look's reply (default: the quest giver, available)
+        self.c = self.collector(quest_look_s=3)
+
+    def collector(self, **tun):
+        tun = {"poll_s": 1, "status_s": 2, "sightings_port": 8999, "bags_s": 0, **tun}   # the cache on; round()
+        self.cfg.write_text(json.dumps({**tun, "members": QUEST_MEMBERS}), encoding="utf-8")   # opens no port
+        world = self.world
+
+        class Client(FakeClient):
+            def call(self, tool, **args):
+                if tool == "look" and args in (runner.QUEST_LOOK_ARGS, runner.WIDE_LOOK_ARGS):
+                    kind = "npc_look" if args == runner.QUEST_LOOK_ARGS else "wide_look"
+                    world["calls"].append((self.server, kind, args))
+                    if world["fail"].get((self.server, kind)):
+                        raise world["fail"][(self.server, kind)]
+                    return world["npc"].get(self.server, a_look([a_giver()])) if kind == "npc_look" else a_look()
+                return super().call(tool, **args)
+
+        return runner.Collector(self.cfg, self.tmp / "data" / "snapshot.json", self.tmp / "logs",
+                                client_factory=lambda server: Client(world, server), clock=self.clock,
+                                sleep=lambda s: None, out=lambda s: None)
+
+    def rounds(self, n):
+        """n rounds, 1 s apart; -> [(members given the NPC-only look, the wide-look member)] per round."""
+        got = []
+        for _ in range(n):
+            self.world["calls"] = []
+            self.c.round()
+            got.append(tuple([BY_SERVER[s] for s, t, _ in self.world["calls"] if t == kind]
+                             for kind in ("npc_look", "wide_look")))
+            self.clock.t += 1
+        return got
+
+    def npc_looks(self, n):
+        return [npc for npc, _ in self.rounds(n)]
+
+    def test_one_member_a_round_in_turn_then_every_quest_look_s(self):
+        got = self.rounds(7)
+        self.assertEqual([npc for npc, _ in got], [[], ["Owentank"], ["Owenheal"], ["Owenfrost"], ["Owentank"],
+                                                   ["Owenheal"], ["Owenfrost"]],
+                         "none before the first record (who fights is not known yet), then one a round in turn, "
+                         "each member again quest_look_s (3 s) later")
+        for npc, wide in got:
+            self.assertFalse(set(npc) & set(wide), "never the round's wide-look member")
+        self.c.close()
+        self.c = self.collector(quest_look_s=10)
+        self.clock.t = 1000.0
+        self.assertEqual(self.npc_looks(14), [[], ["Owentank"], ["Owenheal"], ["Owenfrost"]] + [[]] * 7
+                         + [["Owentank"], ["Owenheal"], ["Owenfrost"]], "not again before quest_look_s")
+
+    def test_the_wide_look_member_is_skipped_for_the_next_one(self):
+        self.rounds(1)
+        self.c.wide_turn, self.c.quest_turn = 1, 1      # Owenheal's turn for both
+        ((npc, wide),) = self.rounds(1)
+        self.assertEqual((npc, wide), (["Owenfrost"], ["Owenheal"]), "the wide-look member: the next one")
+        heal = [t for s, t, _ in self.world["calls"] if s == "wow_owenzc"]
+        self.assertEqual((heal[0], heal[-1]), ("look", "wide_look"))
+        self.assertNotIn("npc_look", heal, "no extra call for the wide-look member")
+        self.assertEqual(self.npc_looks(2), [["Owentank"], ["Owenheal"]], "its turn comes once it is not the wide one")
+
+    def test_not_for_the_bag_reader(self):
+        self.c.close()
+        self.c = self.collector(quest_look_s=3, bags_s=60)
+        self.world["inventory"] = {s: {"slots_free": 9, "slots_total": 64} for s in BY_SERVER}
+        for _ in range(6):
+            self.world["calls"] = []
+            self.c.round()
+            calls = {}
+            for s, t, _ in self.world["calls"]:
+                calls.setdefault(BY_SERVER[s], []).append(t)
+            bag = [n for n, ts in calls.items() if "inventory" in ts]
+            npc = [n for n, ts in calls.items() if "npc_look" in ts]
+            self.assertFalse(set(bag) & set(npc), f"the bag reader gets no NPC-only look too: {calls}")
+            self.assertTrue(all(len(ts) <= 3 for ts in calls.values()), calls)
+            self.clock.t += 1
+        self.assertEqual(self.c.stats["bags"], 3)
+        self.assertEqual(self.c.stats["quest"], 5)
+
+    def test_not_while_a_member_fights_or_is_unread(self):
+        self.world["look"]["wow_owenzb"] = dict(a_look(), self=dict(a_look()["self"], combat=True))   # Owentank
+        self.world["fail"][("wow_owenzd", "look")] = runner.mcp.ToolError("look: server busy")       # Owenfrost
+        got = self.npc_looks(9)
+        self.assertEqual(sorted({n for npc in got for n in npc}), ["Owenheal"], "in combat, unread: no NPC-only look")
+        self.assertEqual(sum(len(npc) for npc in got), 3, "Owenheal every 3 s meanwhile (not as the wide-look member)")
+        self.world["status"]["wow_owenzc"] = {"attacker_details": [{"id": "W", "name": "Wall Mob", "distance": 5.0}]}
+        self.clock.t += 3
+        self.npc_looks(1)          # the round that reads its status (and so learns it is attacked)
+        self.assertEqual(self.npc_looks(4), [[]] * 4, "attacked, not in combat yet: none either")
+        self.world["look"]["wow_owenzb"] = a_look()
+        self.world["status"]["wow_owenzc"] = {"life": {"state": "alive"}}
+        self.assertIn(["Owentank"], self.npc_looks(4), "the fight is over in the last record: looked at again")
+
+    def test_the_record_and_the_every_round_look_are_unchanged(self):
+        boar = {"id": "17", "kind": "creature", "reaction": "hostile", "name": "Boar", "level": 30, "alive": True,
+                "pos": [1, 0, 0], "distance": 1.0, "target": {"id": "2137", "name": "Owenheal"}}
+        bandit = dict(a_giver(), id="18", name="Bandit", reaction="hostile", roles=[], distance=2.0, quest_status=None)
+        for s in BY_SERVER:
+            self.world["npc"][s] = a_look([a_giver(), bandit, boar])
+
+        def records(quest_look_s):
+            self.c.close()
+            self.c = self.collector(quest_look_s=quest_look_s)
+            self.clock.t = 1000.0
+            self.world["calls"] = []
+            out = []
+            for _ in range(5):
+                rec = self.c.round()
+                out.append({k: v for k, v in rec.items() if k not in ("time", "ts", "written_ts", "round_ms", "pid")})
+                self.clock.t += 1
+            return out
+
+        on = records(3)
+        self.assertEqual(self.c.stats["quest"], 4, "the NPC-only looks did happen")
+        firsts = {}
+        for s, t, args in self.world["calls"]:
+            if t == "look":
+                firsts.setdefault(s, []).append(args)
+        self.assertTrue(all(a == runner.LOOK_ARGS for v in firsts.values() for a in v))
+        self.assertEqual(runner.LOOK_ARGS, {"kinds": ["creature", "player"], "reaction": ["hostile", "neutral",
+                                                                                          "friendly"],
+                                            "alive": True, "limit": 40}, "the guards' look as it was")
+        self.assertEqual(on, records(0), "the record is the same with the NPC-only look on or off")
+        self.assertEqual(on[-1]["mobs"], [], "the NPC-only look's mobs never reach the record")
+
+    def test_each_members_marker_reaches_the_cache_and_the_atlas(self):
+        self.world["npc"]["wow_owenzc"] = a_look([a_giver(status="completable")])
+        self.rounds(4)
+        hints = self.c.sightings.items[GIVER]["marker_hint"]
+        self.assertEqual(hints, {"Owentank": {"marker": "available", "seen_t": 1001.0},
+                                 "Owenheal": {"marker": "completable", "seen_t": 1002.0},
+                                 "Owenfrost": {"marker": "available", "seen_t": 1003.0}})
+        (rec,) = self.c.atlas.records()
+        self.assertEqual(rec["marker_hint"], hints)
+        (it,) = self.c.sightings.quest_givers(now=1004.0)["items"]
+        self.assertEqual((it["name"], it["members"]), ("Lieutenant Farren Orinelle", ["Owenfrost", "Owentank"]))
+
+    def test_a_failed_npc_look_is_no_failed_member(self):
+        self.world["fail"][("wow_owenzb", "npc_look")] = runner.mcp.ToolError("look: busy")
+        self.rounds(1)
+        rec = self.c.round()
+        self.assertEqual(rec["ok"], ["Owentank", "Owenheal", "Owenfrost"], "the record does not care")
+        self.assertEqual(self.c.quest_tried["Owentank"], 1001.0)
+        self.clock.t += 1
+        self.c.quest_turn = 0
+        self.assertEqual(self.npc_looks(2), [["Owenheal"], ["Owenfrost"]], "tried again quest_look_s later, not at once")
+        self.assertNotIn("Owentank", self.c.sightings.items[GIVER]["marker_hint"])
+
+    def test_off_with_0_without_the_cache_and_after_a_slow_round(self):
+        self.c.close()
+        self.c = self.collector(quest_look_s=0)
+        self.assertEqual(self.npc_looks(4), [[]] * 4, "quest_look_s 0: never")
+        self.cfg.write_text(json.dumps({"poll_s": 1, "status_s": 2, "range_yd": 100, "sightings_port": 8999,
+                                        "bags_s": 0, "quest_look_s": 3, "members": QUEST_MEMBERS}), encoding="utf-8")
+        self.assertEqual(self.npc_looks(2), [["Owentank"], ["Owenheal"]], "turned on at run time")
+        t = self.clock.t
+        self.c.quest_tried = dict.fromkeys(QUEST_MEMBERS)
+        self.c.quest_turn = 0
+        self.assertEqual(self.c.quest_due(t, busy={"Owentank"}), "Owenheal", "a read still running: the next one")
+        self.c.quest_turn = 0
+        self.assertEqual(self.c.quest_due(t, skip=("Owentank", None)), "Owenheal", "the wide-look member: the next")
+        self.c.quest_turn = 0
+        self.c.last_round_ms = self.c.deadline_s * 1000 / 2 + 1
+        self.assertIsNone(self.c.quest_due(t), "after a round slower than half the deadline: none")
+        self.c.last_round_ms = 0
+        self.assertEqual(self.c.quest_due(t), "Owentank")
+        self.c.close()
+        self.c = self.collector(quest_look_s=3, sightings_port=0)
+        self.assertEqual(self.npc_looks(4), [[]] * 4, "no cache (sightings_port 0): nobody would read it")
+
+    def test_the_minute_summary_counts_it(self):
+        self.rounds(4)
+        self.c.stats["t0"] = time.time() - 100.0      # as if the minute were 100 s
+        self.c.summary(force=True)
+        line = [json.loads(x) for x in (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
+                if '"summary"' in x][-1]["summary"]
+        self.assertEqual((line["quest_look"], line["quest_look_s"]), (3, 3))
+        calls = line["look"] + line["status"] + line["wide_look"] + line["bags"] + line["quest_look"]
+        self.assertAlmostEqual(line["calls_per_s"], calls / 100.0, places=2, msg="calls_per_s counts the NPC-only look")
 
 
 if __name__ == "__main__":

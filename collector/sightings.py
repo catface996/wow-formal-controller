@@ -34,7 +34,15 @@ frozen add-only):
     only: the server gives it for one character, and a marker does not mean there is something to hand in
     (Darkmoon Faire's ticket quests). Whether a quest can be handed in is the sub-agent's call, per character, by
     interact (quests_completable) or the quest's complete state in quest_log. The old state.quest_status (the last
-    viewer's) stays for the page; compact and summary leave it out."""
+    viewer's) stays for the page; compact and summary leave it out.
+
+Added 2026-12-08 (Supervisor: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟，一个个去问 NPC"):
+  - every member's marker reaches the atlas too, not only the nearest viewer's (a farther viewer's went to the cache
+    alone); each member's NPC-only look (collector/runner.py QUEST_LOOK_ARGS) brings the markers in;
+  - quest_givers(): the NPCs, cache and atlas together (one item per NPC), whose marker for at least one member is one
+    of the asked statuses (default available), with that member list and each member's marker and its age: GET
+    /api/quests/givers. A marker is still a hint (see above): "available" means the server's yellow ! for that member
+    when it looked, age_s ago."""
 import math
 import threading
 
@@ -50,6 +58,9 @@ CATEGORIES = (("mob_hostile", "敌对怪"), ("mob_neutral", "中立怪"), ("corp
 LABEL = dict(CATEGORIES)
 GUID_TYPES = {0xF130: "unit", 0xF110: "gameobject", 0xF140: "pet"}
 CHEST_GO_TYPE = 3
+# the quest_status values the look gives a quest giver (its icon for the member that looked): yellow !, yellow ?,
+# grey ?, grey !, nothing
+QUEST_MARKERS = ("available", "completable", "accepted", "unavailable", "none")
 
 
 def entry_of(eid):
@@ -97,6 +108,11 @@ def _xyz(pos):
 
 def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _yd2(a, b):
+    """2-D yards between two positions; inf when one is missing."""
+    return math.hypot(a[0] - b[0], a[1] - b[1]) if a and b else math.inf
 
 
 def state_of(e, viewer):
@@ -214,6 +230,12 @@ class Sightings:
             cur.setdefault("marker_hint", {})[viewer] = {"marker": qs, "seen_t": ts}
         # the nearest viewer of this round describes it (most exact position)
         if same_round and cur.get("distance") is not None and d is not None and d >= cur["distance"]:
+            # a farther viewer this round: its own marker still goes to the atlas (2026-12-08: the atlas kept the
+            # nearest viewer's marker alone, so a member that saw a quest giver from farther had none or an old one),
+            # with the nearest viewer's position and state
+            if self.atlas is not None and qs not in (None, "") and cur.get("category") == "npc" and cat == "npc":
+                self.atlas.note(ts, eid, cur["entry"], cur["pos"], cur["map"], cur["zone"],
+                                dict(cur["state"], quest_status=qs), viewer)
             return
         cur.update(category=cat, last_seen=ts, pos=_xyz(e.get("pos")), distance=d, viewer=viewer,
                    map=where.get("map"), zone=where.get("zone"), state=state_of(e, viewer))
@@ -300,6 +322,87 @@ class Sightings:
             if view == "compact" or fields:
                 out = [compact(it, fields) for it in out]
         return {"now": now, "total": len(hits), "count": len(out), "items": out}
+
+    def quest_givers(self, status=("available",), member=None, zone=None, map_id=None, near=None, radius_yd=None,
+                     max_age_s=None, limit=500, now=None):
+        """The quest givers whose quest marker (marker_hint) for at least one member is one of `status`
+        (QUEST_MARKERS; default available), the 10-minute cache and the atlas together: GET /api/quests/givers.
+
+        One item per NPC: a cache entry and an atlas record are the same NPC by the atlas's own rule (atlas.note: the
+        same template entry, or name without one, on the same map within atlas.SAME_YD; the same id is the same entry
+        there too). Such an item takes the cache's fields (source "cache") and, member by member, the newer of the
+        two markers; an atlas record the cache has nothing for is an item of its own (source "atlas"). Whether the
+        nearest viewer's state.quest_status is there does not matter: every member's own marker counts.
+
+        member: only that member's marker counts; max_age_s: a marker seen longer ago does not count; zone: the zone
+        where it was seen (the viewer's status zone; exact name, any case); map_id; near [x, y(, z)]: near_yd (2-D)
+        and nearest first, radius_yd: only that close (an item without a position is then left out).
+        Each item: {name, entry, id, pos, map, zone, roles, source, age_s (since anyone saw it), members (sorted: those
+        whose marker is one of status), markers {member: {marker, age_s}} (every marker that counts, matching or
+        not), near_yd}; newest first without near. -> {"now", "status", "total" (matching), "count" (returned),
+        "items"}."""
+        now = self._now(now)
+        want = set(status)
+        with self.lock:
+            cache = [{"id": v["id"], "entry": v.get("entry"), "name": v["state"].get("name"), "pos": v.get("pos"),
+                      "map": v.get("map"), "zone": v.get("zone"), "roles": list(v["state"].get("roles") or []),
+                      "last_seen": v["last_seen"], "source": "cache", "npc": v["category"] == "npc",
+                      "hints": {k: dict(m) for k, m in (v.get("marker_hint") or {}).items()}}
+                     for v in self.items.values() if v.get("marker_hint") or v["category"] == "npc"]
+        spare = {}   # (entry or name, map) -> the atlas records the cache has not taken yet
+        for r in (self.atlas.records() if self.atlas is not None else []):
+            spare.setdefault((r.get("entry") if r.get("entry") is not None else ("name", r.get("name")), r.get("map")),
+                             []).append(r)
+        for c in cache:
+            if not c["npc"] or not c["pos"]:
+                continue   # the atlas keeps NPCs only (an object's entry is another table's number)
+            group = spare.get((c["entry"] if c["entry"] is not None else ("name", c["name"]), c["map"])) or []
+            best = min(group, key=lambda r: _yd2(r.get("pos"), c["pos"]), default=None)
+            if best is None or _yd2(best.get("pos"), c["pos"]) > atlas_mod.SAME_YD:
+                continue
+            group.remove(best)
+            for m, h in (best.get("marker_hint") or {}).items():
+                if m not in c["hints"] or (_num(h.get("seen_t")) or 0.0) > (_num(c["hints"][m].get("seen_t")) or 0.0):
+                    c["hints"][m] = dict(h)
+        givers = cache + [{"id": r.get("id"), "entry": r.get("entry"), "name": r.get("name"), "pos": r.get("pos"),
+                           "map": r.get("map"), "zone": r.get("zone"), "roles": list(r.get("roles") or []),
+                           "last_seen": r.get("last_seen") or r.get("first_seen") or 0.0, "source": "atlas",
+                           "hints": r.get("marker_hint") or {}}
+                          for group in spare.values() for r in group]
+        zone = str(zone).lower() if zone is not None else None
+        out = []
+        for g in givers:
+            marks = {}
+            for m, h in sorted(g["hints"].items()):
+                if member is not None and m != member:
+                    continue
+                seen = _num(h.get("seen_t"))
+                age = round(now - seen, 1) if seen is not None else None
+                if max_age_s is not None and (age is None or age > max_age_s):
+                    continue
+                marks[m] = {"marker": h.get("marker"), "age_s": age}
+            members = [m for m, h in marks.items() if h["marker"] in want]
+            if not members:
+                continue
+            if zone is not None and str(g["zone"] or "").lower() != zone:
+                continue
+            if map_id is not None and g["map"] != map_id:
+                continue
+            item = {"name": g["name"], "entry": g["entry"], "id": g["id"], "pos": g["pos"], "map": g["map"],
+                    "zone": g["zone"], "roles": g["roles"], "source": g["source"],
+                    "age_s": round(now - g["last_seen"], 1), "members": members, "markers": marks}
+            if near is not None:
+                if g["pos"]:
+                    item["near_yd"] = round(math.dist(near[:2], g["pos"][:2]), 1)
+                if radius_yd is not None and item.get("near_yd", math.inf) > radius_yd:
+                    continue
+            out.append(item)
+        if near is not None:
+            out.sort(key=lambda it: (it.get("near_yd", math.inf), str(it["name"])))
+        else:
+            out.sort(key=lambda it: (it["age_s"], str(it["name"])))
+        return {"now": now, "status": sorted(want), "total": len(out), "count": len(out[:max(0, int(limit))]),
+                "items": out[:max(0, int(limit))]}
 
     def names(self, cat=None, now=None):
         """The names seen (for the second drop-down), one per name: [{"name", "count", "alive", "by_category":

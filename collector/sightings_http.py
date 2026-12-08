@@ -14,16 +14,27 @@
   GET /api/categories           the categories with counts (the category drop-down)
   GET /api/health               entries, rounds, the last round's time, keep_s (and the atlas's state)
   GET /api/bags                 each member's last bag read {free, total, level ok / low, age_s} (collector/runner.py)
+  GET /api/quests/givers        added 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): the quest givers, cache and atlas
+                                together, one item per NPC, whose quest marker for at least one member is asked for:
+                                &status=available (default; a comma list of available, completable, accepted,
+                                unavailable, none)&member=Owenheal (only that member's marker counts)
+                                &zone=Hillsbrad Foothills (exact, any case)&map=0
+                                &near=-850,-540[,7] or near=<member> (nearest first, near_yd; a member's own map unless
+                                map= is given)&radius_yd=80&max_age_s=600 (older markers do not count)&limit=500
+                                -> {now, status, total, count, items: [{name, entry, id, pos, map, zone, roles, source,
+                                age_s, members (whose marker matches), markers {member: {marker, age_s}}, near_yd}]}
 Agents can use the same API, e.g. curl "http://127.0.0.1:8771/api/sightings?name=briar&summary=1&near=Owenheal".
 A bad parameter answers 400 with {"error"}. The server runs in daemon threads; a failing request never touches the
 collector's round."""
 import json
+import math
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import mapcoord
+from .sightings import QUEST_MARKERS
 
 PAGE = Path(__file__).with_name("sightings.html")
 MAX_LIMIT = 5000
@@ -70,6 +81,71 @@ def query_args(q, where, atlas_default=None):
             "alive": alive, "sort": "first" if q.get("sort") == "first" else "last", "limit": limit, "near": near,
             "entries": _entries(q.get("entry")), "role": q.get("role") or None, "atlas": atlas, "view": view,
             "fields": fields}
+
+
+def _finite(q, k, lo=0.0):
+    """q[k] as a finite number not below lo, or None when it is not given. Raises ValueError."""
+    if not q.get(k):
+        return None
+    try:
+        v = float(q[k])
+    except ValueError:
+        v = math.nan
+    if not math.isfinite(v) or v < lo:
+        raise ValueError(f"{k} must be a number of at least {lo:g}, not {q[k]!r}")
+    return v
+
+
+def quest_args(q, where, map_of, members=None):
+    """The /api/quests/givers parameters -> Sightings.quest_givers keyword arguments. Raises ValueError (a 400) on
+    a bad one. members: the party's names (member= and near=<member> in any case; an unknown one is refused), None:
+    not checked."""
+    canon = {str(m).lower(): m for m in members or ()}
+
+    def who(text, k):
+        if not canon:
+            return text
+        if text.lower() not in canon:
+            raise ValueError(f"{k}: no such member {text!r} (one of {', '.join(canon.values())})")
+        return canon[text.lower()]
+
+    status = [p.strip().lower() for p in (q.get("status") or "available").split(",") if p.strip()]
+    if not status or any(p not in QUEST_MARKERS for p in status):
+        raise ValueError(f"status must be one or more of {','.join(QUEST_MARKERS)}, not {q.get('status')!r}")
+    member = who(q["member"], "member") if q.get("member") else None
+    map_id = None
+    if q.get("map"):
+        try:
+            map_id = int(q["map"])
+        except ValueError:
+            raise ValueError(f"map must be a whole number (0 Eastern Kingdoms, 1 Kalimdor ...), not {q['map']!r}") \
+                from None
+    near = None
+    if q.get("near"):
+        text = q["near"]
+        if "," in text:   # x,y or x,y,z
+            try:
+                near = [float(p) for p in text.split(",")]
+            except ValueError:
+                near = []
+            if len(near) not in (2, 3) or not all(math.isfinite(v) for v in near):
+                raise ValueError(f"near must be x,y or x,y,z (world coordinates) or a member, not {text!r}")
+        else:             # a member: where it is now, on its map unless map= says another
+            name = who(text, "near")
+            near = where(name)
+            if not near:
+                raise ValueError(f"no position for {text!r} now")
+            if map_id is None:
+                map_id = map_of(name)
+    radius = _finite(q, "radius_yd")
+    if radius is not None and near is None:
+        raise ValueError("radius_yd needs near")
+    try:
+        limit = max(1, min(MAX_LIMIT, int(q.get("limit") or 500)))
+    except ValueError:
+        raise ValueError(f"limit must be a whole number, not {q['limit']!r}") from None
+    return {"status": status, "member": member, "zone": q.get("zone") or None, "map_id": map_id, "near": near,
+            "radius_yd": radius, "max_age_s": _finite(q, "max_age_s"), "limit": limit}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -130,6 +206,10 @@ class _Handler(BaseHTTPRequestHandler):
             if u.path == "/api/bags":
                 # 2026-12-07 (user: "只检查包裹是不是快满了"): bag space only, read every bags_s per member
                 return self._json(self.server.bags())
+            if u.path == "/api/quests/givers":
+                # 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): who has a quest for whom, cache and atlas together
+                return self._json(s.quest_givers(**quest_args(q, self.server.where, self.server.map_of,
+                                                              self.server.members)))
             return self._json({"error": f"no such path: {u.path}"}, 404)
         except ValueError as e:  # a bad parameter
             try:
@@ -146,10 +226,11 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags):
+    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None):
         super().__init__(addr, _Handler)
         self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
         self.party, self.bags = party, bags
+        self.members = list(members) if members else None
 
     def page(self):
         try:
@@ -160,11 +241,12 @@ class _Server(ThreadingHTTPServer):
 
 def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
           zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"},
-          bags=lambda: {"ok": False, "error": "no bag reads here"}):
+          bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
     zone_of(member) -> its status zone now, or None (for /api/mappct?near=); party() -> the dict /api/party
-    answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers."""
-    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags)
+    answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers; members: the party's names
+    (/api/quests/givers checks member= and near=<member> against them; None: not checked)."""
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

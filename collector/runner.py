@@ -24,6 +24,17 @@ slots_free / slots_total are kept: each member's "bags" in the record {free, tot
 bags_low_free free slots or fewer, else "ok", by the threshold now), GET /api/bags on the sightings port, a log line
 when a member's level changes at a read, and one when its bag reads start failing. Nothing in the bags is touched.
 
+Quest givers (Supervisor 2026-12-08: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟"): every
+quest_look_s seconds (config, 0 = never) one member a round, in turn, also looks at the NPCs alone (QUEST_LOOK_ARGS:
+the 40 nearest NPCs), last after its look and status. The wide look's 40 are shared with objects, mobs and corpses and
+come to each member every fifth round only, so in a town many quest givers never reached it and most members' markers
+were missing or hours old. The same skips as the bag read: never for a member that fights or may fight (self.fighting;
+nobody before the first record), nor one whose read is still running, nor the round's wide-look member or bag reader (a
+fourth call in a row), nor after a round slower than half the deadline. Only the sightings cache (and the atlas) gets
+it: each member's quest marker of every quest giver in it (marker_hint), read by GET /api/quests/givers; the record
+and LOOK_ARGS are untouched. Budget with the defaults (5 members, poll_s 1, quest_look_s 5): at most one call a round,
+each member every 5 s, +1 call a second.
+
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, a summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
 import json
@@ -44,6 +55,10 @@ LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACT
 # the sightings cache (collector/sightings.py): one member a round in turn also looks wider: objects (herbs, ore,
 # chests, quest objects), NPCs and corpses. Only the cache uses it; the record (mobs, party) comes from LOOK_ARGS alone.
 WIDE_LOOK_ARGS = {"kinds": ["object", "npc", "creature"], "limit": 40}
+# the quest givers (see the module docstring): one member a round in turn, every quest_look_s per member, looks at the
+# NPCs alone, so the 40 are all NPCs (vendors, trainers, guards, quest givers ...) and every quest giver near the member
+# brings its marker for that member. Only the cache and the atlas use it.
+QUEST_LOOK_ARGS = {"kinds": ["npc"], "limit": 40}
 STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport", "swimming", "breath"]
 # flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator;
 # swimming: in water; breath: the underwater-breath bar {remaining_sec, max_sec, state draining / recovering}, null
@@ -107,6 +122,8 @@ class Collector:
         self.fighting = set(self.members)   # in combat, attacked or unread in the last record (all of them before
         # the first record: not known yet): no bag read for them
         self.bags_err = {}        # member -> why its bag reads fail, while they do (its first failure is logged)
+        self.quest_tried = {n: None for n in self.members}   # member -> when its NPC-only look was last asked for
+        self.quest_turn = 0       # whose turn the NPC-only look is when several are due
         self.last_round_ms = 0    # how long the last round took (a slow one: no bag read in the next)
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
@@ -135,6 +152,10 @@ class Collector:
     @property
     def bags_s(self):
         return self.tun["bags_s"]
+
+    @property
+    def quest_look_s(self):
+        return self.tun["quest_look_s"]
 
     # ---- config, log ------------------------------------------------------------------------------------------
     def _file_key(self):
@@ -172,6 +193,7 @@ class Collector:
     @staticmethod
     def _new_stats():
         return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "bags_failed": 0,
+                "quest": 0,
                 "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
 
     # ---- one round ----------------------------------------------------------------------------------------------
@@ -199,6 +221,27 @@ class Collector:
             if t is not None and now - t < self.bags_s - self.poll_s / 2:
                 continue
             self.bags_turn = (self.bags_turn + k + 1) % len(names)
+            return n
+        return None
+
+    def quest_due(self, now, busy=(), skip=()):
+        """The member whose NPC-only look (QUEST_LOOK_ARGS) this round sends, or None: quest_look_s since its last
+        try (or never tried), not fighting (self.fighting: in combat, attacked or unread in the last record), not busy
+        with a read still running, not in skip (the round's wide-look member and bag reader: a fourth call in a row);
+        several due: in turn, one a round (at most one extra call a round). None with quest_look_s 0, without the
+        sightings cache (sightings_port 0: nobody would read it), or after a round slower than half the deadline (as
+        bags_due: a slow extra call must not make the member's look miss the deadline)."""
+        if not self.quest_look_s or not self.sightings_port or self.last_round_ms > self.deadline_s * 500:
+            return None
+        names = list(self.members)
+        for k in range(len(names)):
+            n = names[(self.quest_turn + k) % len(names)]
+            t = self.quest_tried.get(n)
+            if n in self.fighting or n in busy or n in skip:
+                continue
+            if t is not None and now - t < self.quest_look_s - self.poll_s / 2:   # half a period early still counts
+                continue
+            self.quest_turn = (self.quest_turn + k + 1) % len(names)
             return n
         return None
 
@@ -243,11 +286,11 @@ class Collector:
         return {"ok": True, "every_s": self.bags_s, "low_free": self.tun["bags_low_free"],
                 "members": {n: self.bags_view(n, now) for n in self.members}}
 
-    def read_one(self, name, with_status, with_wide=False, with_bags=False):
-        """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "bags": the inventory or
-        None, "read_ts": when the look reply arrived}); a failed call gives {"_error": text}. Runs in a pool thread; a
-        dropped session is ended in the background (discard)."""
-        out = {"look": None, "status": None, "wide": None, "bags": None, "read_ts": None}
+    def read_one(self, name, with_status, with_wide=False, with_bags=False, with_quest=False):
+        """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "quest": the NPC-only
+        look or None, "bags": the inventory or None, "read_ts": when the look reply arrived}); a failed call gives
+        {"_error": text}. Runs in a pool thread; a dropped session is ended in the background (discard)."""
+        out = {"look": None, "status": None, "wide": None, "quest": None, "bags": None, "read_ts": None}
         client = self.clients.get(name)
         if client is None:
             try:
@@ -257,6 +300,7 @@ class Collector:
                 return name, {"look": err, "status": err if with_status else None, "wide": None, "read_ts": None}
         calls = ([("look", "look", LOOK_ARGS)] + ([("status", "status", {"fields": STATUS_FIELDS})] if with_status else [])
                  + ([("wide", "look", WIDE_LOOK_ARGS)] if with_wide else [])
+                 + ([("quest", "look", QUEST_LOOK_ARGS)] if with_quest else [])
                  + ([("bags", "inventory", {})] if with_bags else []))
         for key, tool, args in calls:
             try:
@@ -290,6 +334,7 @@ class Collector:
         self.wide_turn += 1
         running = {n for n, b in self.inflight.items() if not b[0].done()}
         bag = self.bags_due(t0, running, skip=(wide,))
+        quest = self.quest_due(t0, running, skip=(wide, bag))
         res, futs, waiting = {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
@@ -297,10 +342,13 @@ class Collector:
                 waiting[n] = busy[1]        # its last read is still running: no second call to that server
                 continue
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
-            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag)
+            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n == quest)
         if bag in futs:
             self.bags_tried[bag] = t0
             self.stats["bags"] += 1
+        if quest in futs:
+            self.quest_tried[quest] = t0
+            self.stats["quest"] += 1
         wait(list(futs.values()), timeout=deadline)
         for n, f in futs.items():
             if f.done():
@@ -308,12 +356,13 @@ class Collector:
                     res[n] = f.result()[1]
                 except Exception as e:  # noqa: BLE001  read_one catches its calls; this is a bug, not the game
                     err = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
-                    res[n] = {"look": err, "status": err, "wide": None, "bags": None, "read_ts": None}
+                    res[n] = {"look": err, "status": err, "wide": None, "quest": None, "bags": None, "read_ts": None}
             else:
                 self.inflight[n] = (f, t0)
                 waiting[n] = t0
         for n in waiting:
-            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "bags": None, "read_ts": None}
+            res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "quest": None, "bags": None,
+                      "read_ts": None}
         if bag in res:
             lk = res[bag].get("look")
             why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
@@ -368,8 +417,9 @@ class Collector:
             looks = []
             for n, r in res.items():
                 looks.append((n, r.get("look")))
-                if r.get("wide") is not None:
-                    looks.append((n, r["wide"]))
+                for key in ("wide", "quest"):   # the wide look; the NPC-only look (quest givers' markers)
+                    if r.get(key) is not None:
+                        looks.append((n, r[key]))
             places = {n: {"map": m.get("map"), "zone": m.get("zone")} for n, m in body["members"].items()}
             self.last_pos = {n: m.get("pos") for n, m in body["members"].items() if m.get("pos")}
             self.last_place = places   # map and status zone in the last record (/api/mappct?near=)
@@ -405,7 +455,7 @@ class Collector:
             self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
                                              zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
-                                             party=self.party_state, bags=self.bags_state)
+                                             party=self.party_state, bags=self.bags_state, members=list(self.members))
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
@@ -436,9 +486,10 @@ class Collector:
             return
         ms = st["ms"] or [0]
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
-                              "calls_per_s": round((st["look"] + st["status"] + st["wide"] + st["bags"])
+                              "calls_per_s": round((st["look"] + st["status"] + st["wide"] + st["bags"] + st["quest"])
                                                    / max(secs, 1), 2),
                               "look": st["look"], "status": st["status"], "wide_look": st["wide"], "bags": st["bags"],
+                              "quest_look": st["quest"],
                               "bags_failed": st["bags_failed"],
                               "sightings": len(self.sightings.items), "look_failed": st["look_failed"],
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
