@@ -46,7 +46,7 @@
                                         (its own id on itself); in the global cooldown: hold
   buffs             every member's paladin buff in BUFF_ORDER, in and out of combat; ONE cast whose fallbacks are
                     the other buffs needed (each with its own target). Skipped: on with > 30 s left (or permanent),
-                    member dead / out of 30 yd / its status never read, a member a buff could not reach the last 10 s,
+                    member dead / out of 30 yd / its status never read, a member a buff could not reach lately (10 s, doubling per refusal in a row up to 60 s),
                     a buff waiting for its landing check; mana < 15 %: no buffs
   assist            the main's target (the tank: once the mob targets the tank and has been its target 2 s, counted
                     once per mob; Owenlight itself is the main: its own pick, at once); never a sheep / gouged mob,
@@ -87,7 +87,8 @@ REFRESH_S, SEAL_FRESH_S = 30.0, 1.0
 BUFF_RANGE_YD = 30.0
 BUFF_VERIFY_S, BUFF_BACKOFF_MAX_S = 10.0, 60.0
 VERIFY_MARGIN_S = 0.2       # a status read this soon after the cast may not show it yet (v1)
-BUFF_LOS_SKIP_S = 10.0      # a member a buff could not reach (sight, range) is skipped this long
+BUFF_LOS_SKIP_S = 10.0      # a member a buff could not reach (sight, range) is skipped this long, twice as long each
+BUFF_LOS_MAX_S = 60.0       # refusal in a row, up to this (Supervisor 2026-12-08: "按人退避 ... 10 秒起，翻倍到 60 秒")
 BUFF_MIN_MANA_PCT = 15
 ASSIST_HOLD_S = 2.0
 HOJ_YD, JUDGE_YD = 10.0, 10.0
@@ -291,9 +292,14 @@ def learn(c, last):
         if tr.get("spell") == LOH and tr.get("ok") is False and tr.get("why") == "cooldown":
             m["loh_t"] = t  # its own cooldown runs (cast before a guard restart): count it from now, the safe side
     if str(a.get("why") or "").startswith("buff"):
+        refused = m.setdefault("buff_skip_n", {})   # target refusals in a row per member (kept past the skip)
         for tr in r.get("tried") or []:
             if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
-                m.setdefault("buff_skip", {})[str(tr["target"])] = t + BUFF_LOS_SKIP_S
+                k = str(tr["target"])
+                n = refused[k] = refused.get(k, 0) + 1
+                m.setdefault("buff_skip", {})[k] = t + min(BUFF_LOS_MAX_S, BUFF_LOS_SKIP_S * 2 ** (n - 1))
+        if ok and tid:
+            refused.pop(str(tid), None)             # it reached him: the next refusal waits BUFF_LOS_SKIP_S again
 
 
 def verify_buffs(c):

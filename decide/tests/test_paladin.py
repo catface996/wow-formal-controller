@@ -313,6 +313,32 @@ class Buffs(unittest.TestCase):
         s.game.fail[("cast", MIGHT)] = "target not in line of sight"
         self.assertEqual(self.might_rounds(s, 12), [0.0, 10.0])
 
+    def test_each_refusal_in_a_row_waits_twice_as_long_up_to_60_s(self):
+        """Supervisor 2026-12-08 (Blessing of Wisdom refused for sight 15 times in 20 min in Shadowfang Keep):
+        "按人退避，和 buff 没生效那条一样，10 秒起，翻倍到 60 秒"."""
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        self.assertEqual(self.might_rounds(s, 200), [0.0, 10.0, 30.0, 70.0, 130.0, 190.0])
+
+    def test_reaching_him_again_starts_the_wait_from_10_s_again(self):
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        self.assertEqual(self.might_rounds(s, 12), [0.0, 10.0])          # two in a row: the next one at 30
+        self.assertEqual(s.guard.memory["buff_skip_n"], {"2136": 2})
+        del s.game.fail[("cast", MIGHT)]
+        self.assertEqual(self.might_rounds(s, 20), [30.0], "accepted at 30")
+        self.assertNotIn("2136", s.guard.memory["buff_skip_n"])
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        for _ in range(60):                                               # did not land: tried again, refused
+            t = s.now[0]
+            if self.might_rounds(s, 1):
+                break
+        s.round()                                                         # the next round learns the refusal
+        self.assertEqual(s.guard.memory["buff_skip_n"], {"2136": 1})
+        self.assertEqual(s.guard.memory["buff_skip"]["2136"], t + 10.0, "10 s again, not 40")
+
     def test_the_other_members_still_get_theirs_while_one_waits(self):
         s = Sim(buffs=False)
         d = s.round()

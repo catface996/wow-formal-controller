@@ -116,7 +116,7 @@ flowchart TD
 | 4 | Owenfrost | Blessing of Wisdom |
 | 5 | Owenblade | Blessing of Might |
 
-不补的：没学会的；身上有、剩 > 30 秒或永久的；从没读到过状态的人、不在这里（死亡、离开 100 码）的人、30 码外的人（自己除外）；10 秒内因距离或视线失败过的人；在等生效核对或没生效后等待期里的；没就绪的。剩余时间 = 状态里的 `remaining_sec` 减去这份状态读到现在过了的秒数。
+不补的：没学会的；身上有、剩 > 30 秒或永久的；从没读到过状态的人、不在这里（死亡、离开 100 码）的人、30 码外的人（自己除外）；因距离或视线失败过、还在跳过期里的人（第一次 10 秒，连着失败翻倍，最多 60 秒；对他放成功一次就重新从 10 秒算；2026-12-08 Supervisor："按人退避 ... 10 秒起，翻倍到 60 秒"）；在等生效核对或没生效后等待期里的；没就绪的。剩余时间 = 状态里的 `remaining_sec` 减去这份状态读到现在过了的秒数。
 
 **协助目标**（`assist_target`）：
 
@@ -132,7 +132,7 @@ flowchart TD
 | `BUFF_RANGE_YD` | 30 码 | 补 buff 的距离 |
 | `BUFF_VERIFY_S` / `BUFF_BACKOFF_MAX_S` | 10 秒 / 60 秒 | 受理后不重放、没生效后的等待（翻倍，封顶） |
 | `VERIFY_MARGIN_S` | 0.2 秒 | 施法后这么快读到的状态不算 |
-| `BUFF_LOS_SKIP_S` | 10 秒 | 补 buff 因目标问题失败的人跳过多久 |
+| `BUFF_LOS_SKIP_S` / `BUFF_LOS_MAX_S` | 10 秒 / 60 秒 | 补 buff 因目标问题失败的人第一次跳过多久 / 连着失败翻倍到最多多久 |
 | `BUFF_MIN_MANA_PCT` | 15% | 蓝低于这个不补 buff |
 | `LOH_HP` / `LOH_YD` | 15% / 40 码 | Lay on Hands |
 | `BOP_HP` / `BOP_YD` | 25% / 30 码 | Blessing of Protection |
@@ -433,7 +433,7 @@ flowchart TD
     Q3 -- 是 --> QS2["记 skip_dead"]
     Q3 -- 否 --> Q4{"别人，且超过 30 码或没坐标？"}
     Q4 -- 是 --> QS3["记 skip_out_of_range"]
-    Q4 -- 否 --> Q5{"10 秒内对他视线失败过，或这个 buff 还在等生效？"}
+    Q4 -- 否 --> Q5{"对他视线失败后还在跳过期（10 秒起翻倍到 60 秒），或这个 buff 还在等生效？"}
     Q5 -- 是 --> QS4["本轮先不补"]
     Q5 -- 否 --> Q6["加入要补的列表（missing / expiring）"]
 ```
@@ -464,5 +464,5 @@ flowchart TD
 | BUFF_RANGE_YD | 30 码 | buff 距离 |
 | BUFF_MIN_MANA_PCT | 15% | 低于此不补 buff（救人照常） |
 | BUFF_VERIFY_S / BUFF_BACKOFF_MAX_S | 10 / 60 秒 | 等 buff 生效 / 最长退避 |
-| BUFF_LOS_SKIP_S | 10 秒 | 视线失败的队员跳过时间 |
+| BUFF_LOS_SKIP_S / BUFF_LOS_MAX_S | 10 秒 / 60 秒 | 视线失败的队员第一次跳过时间 / 连着失败翻倍的上限 |
 | ASSIST_HOLD_S | 2 秒 | 等坦克仇恨 |
