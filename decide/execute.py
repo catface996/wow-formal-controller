@@ -107,7 +107,7 @@ ACTIONS = ("cast", "use_item") + tuple(SIMPLE)
 
 
 def classify(err):
-    """-> (why, detail): why is cooldown / power / target / other."""
+    """-> (why, detail): why is gcd (the reply names the global cooldown) / cooldown / power / target / other."""
     txt = str(err).lower()
     if "global cooldown" in txt:      # the server names it: never the spell's own cooldown (2026-12-08 14:17)
         return "gcd", None
@@ -121,7 +121,8 @@ def classify(err):
         return "target", "range"
     if "facing" in txt:
         return "target", "facing"
-    if "invalid target" in txt or "no such target" in txt or "target is dead" in txt or "no target" in txt:
+    if "invalid target" in txt or "no such target" in txt or "target is dead" in txt or "no target" in txt \
+            or "already dead" in txt:   # "ERR target is already dead": the target, not the spell (was "other": 2 s)
         return "target", "invalid"
     return "other", None
 

@@ -11,7 +11,7 @@ from common.pipeline import Pipeline
 from common.tests.test_common import member, record
 from decide import runner, trees
 from decide.context import Context
-from decide.execute import GCD_WAIT_S, Executor
+from decide.execute import GCD_WAIT_S, Executor, classify
 from decide.tree import Group, Rule, decide
 
 NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
@@ -283,6 +283,21 @@ class Execute(unittest.TestCase):
         self.now[0] += 1.0
         del self.game.fail[("cast", 586)]
         self.assertTrue(self.ex.execute({"do": "cast", "spell": "Fade"})["ok"], "the next round it is cast")
+
+    def test_classify_the_server_texts_of_2026_12_08(self):
+        """Review executor-gcd-text 1: the refusal texts in the 2026-12-08 logs; only a reply naming the global cooldown
+        is the GCD, the newer real-cooldown text with its "ms left" stays a cooldown (Owentank's Bloodrage)."""
+        cases = {"cast: ERR on the global cooldown (598 ms left)": ("gcd", None),
+                 "cast: ERR on the global cooldown (1449 ms left)": ("gcd", None),
+                 "cast: ERR spell not ready (on cooldown) (22 ms left)": ("cooldown", None),
+                 "cast: ERR spell not ready (on cooldown)": ("cooldown", None),
+                 "cast: ERR not enough power (mana/rage/energy)": ("power", None),
+                 "cast: ERR no line of sight to target": ("target", "sight"),
+                 "cast: ERR out of range": ("target", "range"),
+                 "cast: ERR invalid target for that spell": ("target", "invalid"),
+                 "cast: ERR target is already dead": ("target", "invalid"),
+                 "use_item: {'error': \"you don't have that item in your bags\", 'ok': False}": ("other", None)}
+        self.assertEqual({t: classify(t) for t in cases}, cases)
 
     def test_failure_kinds(self):
         self.game.fail[("cast", 2054)] = "ERR not enough power (mana)"
