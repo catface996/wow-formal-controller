@@ -132,6 +132,11 @@ def counts(level, main_level, levels, rank=None, npc=False, guard=False):
             and isinstance(main_level, (int, float)) and level >= main_level + n)
 
 
+def any_level(levels, guard):
+    """This guard counts whatever its level (describe says so only then)."""
+    return bool(guard) and isinstance(levels, Levels) and levels.guards_all
+
+
 def ignored(name, ignore):
     n = str(name or "").strip().lower()
     return any(n == str(x).strip().lower() for x in ignore or ())
@@ -167,7 +172,7 @@ def describe(h, main, main_level):
         over = int(round(h["level"] - main_level))
         rel = (f"比主力 {main} 高 {over} 级" if over > 0 else f"比主力 {main} 低 {-over} 级" if over < 0
                else f"和主力 {main} 同级")
-    tail = "，守卫不论等级都算" if h.get("guard") else ""
+    tail = "，守卫不论等级都算" if h.get("any_level") else ""
     return f"{h['name']}（{h['level']:g} 级{rank}，{rel}{tail}）"
 
 
@@ -202,6 +207,10 @@ class Memory:
             npc = m.get("kind") == "npc" or bool(e and e.get("npc"))   # a known NPC stays one
             g = roles_guard(m)                     # its roles say; else a known guard stays one
             guard = g if g is not None else bool(m.get("guard") is True or (e and e.get("guard")))
+            if e is not None and g is not None and bool(e.get("guard")) != g:
+                e["guard"], changed = g, True      # its roles say so: also when it does not count now (follow-up
+                #                                    review: a quest NPC below the main once read without roles stayed
+                #                                    a guard, every later ["questgiver"] reading skipped before this)
             if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc, guard):
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
@@ -247,9 +256,10 @@ class Memory:
                                               e.get("guard")) or ignored(e["name"], ignore):
                 continue
             d_here = min(d2(q, here) for q in e["pts"]) if here is not None and e["pts"] else None
-            radius = base
-            if e.get("guard") and (npc_radius or 0.0) > base and (d_here is None or d_here > npc_radius):
-                radius = npc_radius           # a guard, the main still outside its npc_radius
+            wide = bool(e.get("guard")) and (npc_radius or 0.0) > base
+            radius = npc_radius if wide and (d_here is None or d_here > npc_radius) else base
+            # per place (follow-up review: one name holds the places of many guards): a place the main is still
+            # farther than npc_radius from is judged with npc_radius, a nearer one with the usual radius
             far = e["pts"]
             if d_here is not None:
                 if d_here <= radius:          # inside its range already: near here only going deeper counts
@@ -259,20 +269,21 @@ class Memory:
                     d_end = d2(q, pts[-1])
                     if d_end <= radius and d_end < d_here - APPROACH_YD:
                         out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                                    "guard": e.get("guard"), "at": [round(c, 1) for c in q[:3]], "yd": round(d_end),
-                                    "seen_t": q[3]})
+                                    "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
+                                    "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
                         continue
             best = None
             for q in far:
                 d = line_d2(q, pts)
-                if d is None or d > radius:
+                r = npc_radius if wide and (here is None or d2(q, here) > npc_radius) else radius
+                if d is None or d > r:
                     continue
                 if best is None or d < best[0]:
                     best = (d, q)
             if best:
                 out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                            "guard": e.get("guard"), "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]),
-                            "seen_t": best[1][3]})
+                            "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
+                            "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
         return sorted(out, key=lambda h: h["yd"])
 
     def recent(self, map_, since):
@@ -315,6 +326,6 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radiu
         r = npc_radius if guard and (npc_radius or 0.0) > path_yd and d_main > npc_radius else path_yd
         if d_path <= r and d_path < d_main - APPROACH_YD:
             out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": npc, "guard": guard,
-                        "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
+                        "any_level": any_level(levels, guard), "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
                         "in_view": True})
     return sorted(out, key=lambda h: h["yd"])

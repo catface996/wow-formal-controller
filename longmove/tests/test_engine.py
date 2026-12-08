@@ -1234,10 +1234,11 @@ class DangerNpc(unittest.TestCase):
         self.assertIn("规划的路线上有高等级怪：Tarren Mill Deathguard", w.why)
 
     def test_a_planned_route_70_yd_from_a_guard_in_view_stops(self):
-        """Review npc 4 (engine: the live part of the planned route): a guard in the record's view, not remembered."""
+        """Review npc 4 (engine: the live part of the planned route): a guard in the record's view; ignore_danger
+        skips the memory (the view learns it too), so only the view part can stop it (follow-up review 5)."""
         wd = World(LONG)
         w = walker(wd)
-        self.assertTrue(w.start("0:1,2,3")["ok"])
+        self.assertTrue(w.start("0:1,2,3", ignore_danger=["Tarren Mill Deathguard"])["ok"])
         wd.view_mobs = [dict(a_mob("Tarren Mill Deathguard", (200.0, 70.0, 0.0), level=55, rank="normal"),
                              kind="npc", roles=["gossip"])]
         wd.run(w, 3)
