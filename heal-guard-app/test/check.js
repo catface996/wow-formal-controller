@@ -524,10 +524,13 @@ check('stage error: travel, a minute later with the count', f.key === 'error'
   && f.text === '赶路不还手出错：本轮不还手关掉、照常打，其余照常写给五个守护；下一轮从头判断：TypeError: boom（连续第 8 轮、60 秒，每分钟记一条）', f);
 f = g({ stage_error: 'retreat', error: "KeyError: 'x'", at: ['retreat.py:300 step'], state: 'retreat', ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
 check('stage error: retreat', f.key === 'error' && f.text === "大撤退出错：本轮不撤退，其余照常写给五个守护；下一轮从头判断（出错时撤退中）：KeyError: 'x' @ retreat.py:300 step", f);
-f = g({ stage_error: 'trail', error: 'ValueError: bad point', at: [], members: ['Owenfrost'], ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+f = g({ stage_error: 'trail', error: 'ValueError: bad point', at: [], members: { Owenfrost: 'ValueError: bad point' }, ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
 check('stage error: trail, who', f.key === 'error' && f.who === 'Owenfrost' && f.text === '来路记录出错：本轮没记 Owenfrost 的点（原来的点留着），其余照常写给五个守护：ValueError: bad point', f);
+f = g({ stage_error: 'trail', error: "KeyError: 'heal'", at: ['pipeline.py:117 process'], members: { Owenheal: "KeyError: 'heal'", Owenfrost: 'ValueError: bad point' }, ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: trail, two members with their own errors', f.who === 'Owenheal'
+  && f.text === "来路记录出错：本轮没记 Owenheal、Owenfrost 的点（原来的点留着），其余照常写给五个守护：Owenheal KeyError: 'heal'；Owenfrost ValueError: bad point", f);
 f = g({ stage_ok: 'travel', count: 9, failing_s: 62, ts: 1067, seq: 15 }, 'common', null);
-check('stage ok', f.key === 'error' && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
+check('stage ok: in the full pane, not a key event (as the collector\'s 恢复读取)', f.key === null && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
   result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
 check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);

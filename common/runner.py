@@ -98,7 +98,12 @@ class Common:
         raises is switched off for the round and logged (pipeline.py); an error in stage 1 or 2, or in putting the
         outputs together, still raises: run() logs a round_error and that round writes no file."""
         self.reload_config()
-        res = self.pipe.process(rec, self.clock())
+        try:
+            res = self.pipe.process(rec, self.clock())
+        except Exception:
+            for line in self.pipe.stage_lines:   # stages that failed (or came back) before the round broke off
+                self.log(line)
+            raise
         if res["main_change"]:
             self.log(res["main_change"])
         for line in (res.get("stage_lines") or []) + (res.get("travel_changes") or []) + (res.get("trail_cuts") or []) \

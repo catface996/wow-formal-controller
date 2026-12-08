@@ -23,7 +23,8 @@ Now stages 3-5 are optional: one that raises is switched off for that round and 
   5 retreat  no retreat this round (retreat.off, state "error", no routes); it starts over (a new Retreat: the mobs'
              tracks, the retreat and its routes, the danger episode are dropped). While the danger is still there a new
              retreat can start from where the party stands, with a new since (the guards walk its new routes from the
-             first point and stop an attack order once more); the dropped one gets no end / assess line
+             first point and stop an attack order once more); the dropped one gets no end / assess line. A retreat
+             that had already ended ("done") stays done until the episode is over: no second retreat in one episode
 Stages 1 and 2 the files cannot do without, so an error there still skips the round (the runner's round_error): every
 guard's no-action gate and tree read the basic indicators (state, position, hp, attackers; a file without them would
 make every guard "unreadable" and forget its memory after 6 s, while a skipped round is "stale" and keeps it), and
@@ -56,6 +57,7 @@ class Pipeline:
         self.retreat = retreat.Retreat()
         self.seq = 0
         self.failing = {}       # optional stage -> its run of failed rounds: {"since", "count", "logged"}
+        self.stage_lines = []   # the stage_error / stage_ok lines of the last round (report())
 
     def hp_loss(self, name, ts, pct):
         """Hp % lost per second over the last hp_rate_window_s seconds, drops only (a heal does not offset a hit):
@@ -87,7 +89,9 @@ class Pipeline:
     def process(self, rec, now):
         """One collector record -> {"main_change": {...} or None, "travel_changes": [log lines of stage 4],
         "trail_cuts", "retreat_lines", "stage_lines": [stage_error / stage_ok lines], "outputs": {member: data for its
-        guard}}. An error in stage 1 or 2 (or in writing the outputs) raises: that round has no outputs."""
+        guard}}. An error in stage 1 or 2 (or in writing the outputs) raises: that round has no outputs; the stage lines
+        of a round that raises after stage 5 stay in self.stage_lines for the runner to log."""
+        self.stage_lines = []
         ts = float(rec.get("ts") or now)
         failed = {}     # optional stage -> failure() of this round
         # 1. basic indicators (plus the hp loss rate, which needs the last few seconds)
@@ -122,7 +126,7 @@ class Pipeline:
                                      "at": [round(v, 1) for v in (i["pos"] or []) if v is not None],
                                      "left": len(q.queue())})
             except Exception as e:  # noqa: BLE001  its queues stay as they were; the others record (docstring)
-                failed.setdefault("trail", failure(e, members=[]))["members"].append(name)
+                failed.setdefault("trail", failure(e, members={}))["members"][name] = failure(e)["error"]
         # 4. travelling, hold fire (the main's walk before the fight, the attacked members' hp, the mobs on the party);
         # raising: no hold this round, and it starts over (module docstring)
         was = self.travel.state
@@ -140,7 +144,14 @@ class Pipeline:
         except Exception as e:  # noqa: BLE001
             failed["retreat"] = failure(e, state=was)
             self.retreat = retreat.Retreat()
+            if was == "done":
+                # this danger episode had its retreat: still no second one until the episode is over (README ⑤;
+                # review-common-stage-errors-20261208 item 1: the new Retreat retreated again, stuck again)
+                r = self.retreat
+                r.state, r.sign_t, r.ep_start, r.retreated = "done", ts, ts, True
             ret, ret_lines = retreat.off(failed["retreat"]["error"]), []
+        # the stage lines now: a round that breaks off below still logs them (runner.step)
+        self.stage_lines = self.report(failed, now, ts, rec.get("seq"))
         # 6. one output per guard
         self.seq += 1
         mi = ind["members"].get(main) if main else None
@@ -164,14 +175,16 @@ class Pipeline:
                       if here in self.trails.get(n, none).queues else [] for n in ind["members"] if n != name}
             outputs[name] = for_guard(name, base, mine.queue(here), others)
         return {"main_change": change, "travel_changes": trav_changes, "trail_cuts": cuts, "retreat_lines": ret_lines,
-                "stage_lines": self.report(failed, now, ts, rec.get("seq")), "outputs": outputs}
+                "stage_lines": self.stage_lines, "outputs": outputs}
 
     def report(self, failed, now, ts, seq):
         """The optional stages' log lines of this round (failed: stage -> failure()): {"stage_error": stage, "error",
-        "at", "state" (travel, retreat: the state it was in, dropped) or "members" (trail), "ts", "seq" (the collector
-        record's), "count" (the rounds it failed in a row so far), "failing_s"} on the first failed round of a run, then
-        at most one every REPEAT_S; {"stage_ok": stage, "count", "failing_s", "ts", "seq"} on the first round it works
-        again. Called last, so a round that raises later (no outputs) counts nothing."""
+        "at", "state" (travel, retreat: the state it was in, dropped) or "members" (trail: {member: its error}; error
+        and at are the first one's), "ts", "seq" (the collector record's), "count" (the rounds it failed in a row so
+        far), "failing_s" (by the module's clock)} on the first failed round of a run, then at most one every REPEAT_S;
+        {"stage_ok": stage, "count", "failing_s", "ts", "seq"} on the first round it works again. Called right after
+        stage 5, before the outputs are put together: a round that breaks off there has run its stages, and its lines
+        are logged with its round_error (runner.step)."""
         lines = []
         for stage in STAGES:
             run = self.failing.get(stage)
