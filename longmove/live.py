@@ -341,7 +341,22 @@ class Live:
         self._write_json(self.fights_path, samples)
 
     def load_danger(self):
-        return self._read_json(self.danger_path, dict)
+        """danger.json; one that is there but not a JSON object is copied to danger.bad-<time>.json first and the
+        error raised (the walker logs it and starts empty; review 7: the seeded places were lost silently)."""
+        try:
+            text = self.danger_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        try:
+            d = json.loads(text)
+            if isinstance(d, dict):
+                return d
+            why = f"not a JSON object but {type(d).__name__}"
+        except ValueError as x:
+            why = f"not JSON: {x}"
+        bad = self.danger_path.with_name(f"danger.bad-{time.strftime('%Y%m%dT%H%M%S')}.json")
+        shutil.copyfile(self.danger_path, bad)
+        raise ValueError(f"{self.danger_path.name} {why}; copied to {bad.name}")
 
     def save_danger(self, d):
         self._write_json(self.danger_path, d)

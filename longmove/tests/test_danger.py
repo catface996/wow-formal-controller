@@ -37,12 +37,18 @@ class Memory(unittest.TestCase):
         self.assertEqual(m.hits(0, [[0, 0, 0], [200, 0, 0]], 40, 28, 5, ignore=["a"]), [], "ignored (any case)")
         self.assertEqual(m.hits(0, [[100, 25, 0], [300, 0, 0]], 40, 28, 5, here=[100, 25, 0]), [],
                          "the main stands next to it and walks off")
+        self.assertEqual(m.hits(0, [[100, 0, 0], [100, 28, 0]], 40, 28, 5, here=[100, 0, 0])[0]["yd"], 2,
+                         "... and walks deeper in")
+        self.assertEqual(m.hits(0, [[0, -100, 0], [0, 100, 0], [200, 100, 0]], 40, 28, 5, here=[0, -100, 0]), [],
+                         "a route passing 100 yd off")
 
     def test_a_bad_file_entry_costs_only_itself(self):
         m = danger.Memory({"entries": [{"name": "A", "map": 0, "level": 35, "pts": [[1, 2, 3, 4]]},
                                        {"name": "B"}, "x", {"name": "C", "map": "?", "level": 35}]})
         self.assertEqual(list(m.entries), ["0|A"])
         self.assertEqual(danger.Memory("junk").entries, {})
+        for raw in ({"entries": None}, {"entries": 3}, {"entries": "abc"}):
+            self.assertEqual(danger.Memory(raw).entries, {}, raw)
         back = danger.Memory(m.to_json())
         self.assertEqual(back.entries, m.entries)
 

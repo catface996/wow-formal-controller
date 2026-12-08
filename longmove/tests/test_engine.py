@@ -710,11 +710,25 @@ class Danger(unittest.TestCase):
         self.assertTrue([e for e in wd.events if e["event"] == "danger_refused"])
         self.assertEqual(w.state()["danger"]["where"], "start")
 
-    def test_a_walk_passing_one_is_refused(self):
-        wd, w, ans = self.refused([("Mor'Ladim", 35, (200.0, 30.0, 0.0))])
+    def test_a_later_walk_passing_one_is_refused(self):
+        """The second walk's straight line; the first one, from the main, is left to its path_plan route."""
+        wd = World([walk_seg(1, (0, 0, 0), (200.0, 0.0, 0.0)), walk_seg(2, (200.0, 0.0, 0.0), (400.0, 0.0, 0.0))])
+        wd.danger_in = remembered(("Mor'Ladim", 35, (300.0, 30.0, 0.0)))
+        ans = walker(wd).start("0:1,2,3")
         self.assertFalse(ans["ok"])
-        self.assertIn("第 1 段步行路线上", ans["error"])
+        self.assertIn("第 2 段步行路线上", ans["error"])
         self.assertEqual(ans["danger"][0]["yd"], 30)
+
+    def test_the_walk_from_the_main_is_judged_by_its_route(self):
+        """Review 3: its straight line passes within 30 yd, but the start is no refusal; the first path_plan route
+        (a straight line here too) stops it before any step goes out."""
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (200.0, 30.0, 0.0))])
+        self.assertTrue(ans["ok"], ans)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Mor'Ladim", w.why)
+        steps = [c for c in wd.sent("move_to", "Owentank") if d3([c[3]["x"], c[3]["y"], c[3]["z"]], [0, 0, 0]) > 1.0]
+        self.assertEqual(steps, [], "no step went out (only the halt where it stands)")
 
     def test_ignore_danger_lets_the_executor_go(self):
         wd, w, ans = self.refused([("Mor'Ladim", 35, (390.0, 20.0, 0.0))], ignore_danger=["mor'ladim"])
@@ -732,6 +746,81 @@ class Danger(unittest.TestCase):
         """The party stands next to Mor'Ladim (as after the wipe): walking off must work."""
         wd, w, ans = self.refused([("Mor'Ladim", 35, (0.0, 10.0, 0.0))])
         self.assertTrue(ans["ok"], ans)
+
+    def test_every_way_out_of_a_patrol_works_and_a_way_in_does_not(self):
+        """Review 1: Mor'Ladim left 8 places around the 00:31 fight; judged per place, all 16 ways out of it were
+        refused. Judged per mob: the main inside its range is held back only by an end deeper in."""
+        import math
+        ring = [(math.cos(k * math.pi / 4) * r, math.sin(k * math.pi / 4) * r, 0.0)
+                for k, r in zip(range(8), (30, 55, 40, 60, 35, 50, 45, 25))]
+        mem = {"entries": [{"name": "Mor'Ladim", "map": 0, "level": 35, "rank": "elite", "t": 900.0,
+                            "pts": [list(p) + [900.0] for p in ring]}]}
+        for k in range(16):
+            a = k * math.pi / 8
+            end = (300.0 * math.cos(a), 300.0 * math.sin(a), 0.0)
+            wd = World([walk_seg(1, (0, 0, 0), end)])
+            wd.danger_in = mem
+            w = walker(wd)
+            self.assertTrue(w.start("0:1,2,3")["ok"], f"way out {k}")
+            hits = w.danger.hits(0, [[0.0, 0.0, 0.0], list(end)], 40, 28, 5, (), [0.0, 0.0, 0.0])
+            self.assertEqual(hits, [], f"the route of way out {k}")
+        wd = World([walk_seg(1, (0, 0, 0), (40.0, 0.0, 0.0))])
+        wd.danger_in = mem
+        ans = walker(wd).start("0:1,2,3")
+        self.assertFalse(ans["ok"], "the end is nearer to one of its places than the main: deeper in")
+        wd = World([walk_seg(1, (0, 0, 0), (-60.0, 0.0, 0.0))])
+        wd.danger_in = mem
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "a short way out: the end 25 yd from a place, as far as now")
+        wd = World([walk_seg(1, (-300.0, 0, 0), (0.0, 0.0, 0.0))])
+        wd.m["Owentank"]["pos"] = [-300.0, 0.0, 0.0]
+        wd.danger_in = mem
+        self.assertFalse(walker(wd).start("0:1,2,3")["ok"], "walking into it from outside")
+
+    def test_the_end_where_it_stops_short(self):
+        """Review 5: stop_short_yd ends the move 80 yd before the end, 100 yd from the mob there: no refusal."""
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (420.0, 0.0, 0.0))], stop_short_yd=80.0)
+        self.assertTrue(ans["ok"], ans)
+        self.assertFalse(self.refused([("Mor'Ladim", 35, (420.0, 0.0, 0.0))])[2]["ok"])
+
+    def test_ignore_danger_does_not_hide_one_in_view_unless_asked(self):
+        """Review 2: ignore_danger is for the memory; the mob itself walking at the party still stops the move."""
+        for in_view, phase in ((False, "stopped"), (True, "moving")):
+            wd = World(LONG)
+            w = walker(wd)
+            self.assertTrue(w.start("0:1,2,3", ignore_danger=["Mor'Ladim"], ignore_danger_in_view=in_view)["ok"])
+            wd.run(w, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            wd.view_mobs = [a_mob("Mor'Ladim", (x + 60.0, 15.0, 0.0))]
+            wd.run(w, 2)
+            self.assertEqual(w.phase, phase, in_view)
+            if phase == "stopped":
+                self.assertIn("ignore_danger_in_view: true", w.why)
+                self.assertIn("离主力 62 码", w.why)
+
+    def test_one_learnt_on_the_way_refuses_the_next_start(self):
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [a_mob("Sky Shadow", (x - 30.0, 0.0, 0.0), level=56, rank="normal")]   # behind: no stop
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "moving")
+        w.request_stop()
+        wd.run(w, 2)
+        wd.view_mobs = []
+        wd.m["Owentank"]["pos"] = [x + 200.0, 0.0, 0.0]
+        back = World([walk_seg(1, (x + 200.0, 0, 0), (x - 20.0, 0.0, 0.0))])
+        back.m = wd.m
+        w.deps = back
+        ans = w.start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("Sky Shadow", ans["error"])
+
+    def test_a_file_that_is_not_the_memory_does_not_stop_the_service(self):
+        for raw in ({"entries": None}, {"entries": 3}, [1, 2], "x"):
+            wd = World(LONG)
+            wd.danger_in = raw
+            w = walker(wd)
+            self.assertEqual(w.danger.entries, {}, raw)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
 
     def test_the_check_off(self):
         wd = World(LONG)
@@ -770,6 +859,10 @@ class Danger(unittest.TestCase):
     def test_one_in_view_ahead_stops_the_walk_one_behind_does_not(self):
         wd, w = started(LONG, 5)
         self.assertEqual(w.phase, "moving")
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [a_mob("Mor'Ladim", (x + 150.0, 0.0, 0.0))]
+        wd.run(w, 1)
+        self.assertEqual(w.phase, "moving", "on the path but beyond danger_ahead_yd (100): not yet")
         x = wd.m["Owentank"]["pos"][0]
         wd.view_mobs = [a_mob("Mor'Ladim", (x - 30.0, 0.0, 0.0))]
         wd.run(w, 5)
@@ -2518,6 +2611,9 @@ class Service(unittest.TestCase):
 
             def abort(self, why):
                 order.append(("abort", why[:6]))
+
+            def flush_danger(self):
+                pass
 
             def flush_notify(self):
                 order.append("flush")

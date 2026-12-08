@@ -7,8 +7,9 @@ points_max places at least merge_yd apart, so a patrol leaves a trail of them; t
 compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
 on a slope still counts.
 
-Only a route that gets nearer to a mob than the main stands now counts (APPROACH_YD): a move that leads away from one
-is never held back by it (a party next to Mor'Ladim must be able to walk off).
+Only a route that gets nearer to a mob than the main stands now counts (APPROACH_YD), judged per mob: a main already
+within range of one of its places (inside Mor'Ladim's patrol, as after the wipe) is held back only by an end nearer to
+the mob than it stands, so every way out works (review 2026-12-08 1: judged per place, all 16 ways out were refused).
 
 path_plan cannot avoid an area, so "绕开" is left to the executor: the walker refuses or stops and names the mob."""
 import math
@@ -80,13 +81,14 @@ class Memory:
     def __init__(self, raw=None, merge_yd=25.0, points_max=20):
         self.merge_yd, self.points_max = float(merge_yd), int(points_max)
         self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t], ...]}
-        for e in (raw or {}).get("entries", []) if isinstance(raw, dict) else []:
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        for e in entries if isinstance(entries, list) else []:   # review 6: {"entries": null} must not crash
             try:
                 key = f"{int(e['map'])}|{str(e['name'])}"
                 pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("pts") or []]
                 self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
                                      "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts}
-            except (KeyError, TypeError, ValueError, IndexError):
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
 
     def to_json(self):
@@ -124,18 +126,28 @@ class Memory:
 
     def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None):
         """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
-        polyline pts and, when here (the main's position on this map) is given, APPROACH_YD nearer to it than
-        here. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
-        if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)):
+        polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
+        only pts' last point (the end) APPROACH_YD nearer to the mob than here counts: the main is inside its range
+        already and every way out works. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
+        if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
-        for e in self.entries.values():
+        for e in list(self.entries.values()):
             if e["map"] != map_ or not counts(e["level"], main_level, levels) or ignored(e["name"], ignore):
                 continue
+            if here is not None and e["pts"]:
+                d_here = min(d2(q, here) for q in e["pts"])
+                if d_here <= radius:          # inside its range already: only going deeper counts
+                    q = min(e["pts"], key=lambda q: d2(q, pts[-1]))
+                    d_end = d2(q, pts[-1])
+                    if d_end <= radius and d_end < d_here - APPROACH_YD:
+                        out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
+                                    "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
+                    continue
             best = None
             for q in e["pts"]:
                 d = line_d2(q, pts)
-                if d is None or d > radius or (here is not None and d >= d2(q, here) - APPROACH_YD):
+                if d is None or d > radius:
                     continue
                 if best is None or d < best[0]:
                     best = (d, q)
@@ -167,5 +179,6 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=()):
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
         if d_path <= path_yd and d_path < d_main - APPROACH_YD:
             out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"),
-                        "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main)})
+                        "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
+                        "in_view": True})
     return sorted(out, key=lambda h: h["yd"])

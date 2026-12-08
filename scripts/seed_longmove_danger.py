@@ -7,7 +7,9 @@ running service writes its own memory over the file); entries already in the fil
 import argparse
 import glob
 import json
+import os
 import sys
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -28,7 +30,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--levels", type=int, default=config.DEFAULTS["danger_levels"])
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true", help="write even though the long move service answers")
     a = ap.parse_args()
+    if not a.dry_run and not a.force:
+        try:   # review 8: a running service writes its own memory over the file
+            with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove/danger", timeout=2):
+                sys.exit("the long move service is running (8772): stop it first, or --force")
+        except OSError:
+            pass
     out = ROOT / "data" / "longmove" / "danger.json"
     try:
         raw = json.loads(out.read_text(encoding="utf-8"))
@@ -62,7 +71,9 @@ def main():
               f"last at {m['last_at']}")
     if not a.dry_run:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(mem.to_json(), ensure_ascii=False), encoding="utf-8")
+        tmp = out.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(mem.to_json(), ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, out)
         print("written", out)
 
 

@@ -280,6 +280,10 @@ class Api(unittest.TestCase):
         """Supervisor 2026-12-08: a start near a high-level mob is refused unless the executor names it."""
         self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger": [" Mor'Ladim "]})[0], 200)
         self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"ignore_danger": ["Mor'Ladim"]}))
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger": ["A"],
+                                                           "ignore_danger_in_view": True})[0], 200)
+        self.assertEqual(self.w.calls[-1][3], {"ignore_danger": ["A"], "ignore_danger_in_view": True})
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger_in_view": 1})[0], 400)
         for bad in ("Mor'Ladim", [1], [""], ["x"] * 11, {"a": 1}):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger": bad})[0], 400, bad)
 
@@ -650,6 +654,22 @@ class Live(unittest.TestCase):
         self.assertIsNone(compose(rec, dict(party, age_s=40.0), 5.0), "module 2 stopped: its travel state is frozen")
         self.assertIsNone(compose(rec, dict(party, age_s=None), 5.0))
         self.assertIsNone(compose(rec, {"ok": False}, 5.0))
+
+    def test_a_bad_danger_file_is_copied_aside_and_reported(self):
+        """Review 7: the seeded places must not vanish without a word."""
+        import tempfile
+        from pathlib import Path
+        from longmove.live import Live as LiveDeps
+        d = Path(tempfile.mkdtemp())
+        deps = LiveDeps.__new__(LiveDeps)
+        deps.danger_path = d / "danger.json"
+        self.assertIsNone(deps.load_danger(), "no file yet")
+        deps.danger_path.write_text("[1, 2]", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            deps.load_danger()
+        self.assertEqual(len(list(d.glob("danger.bad-*.json"))), 1)
+        deps.danger_path.write_text('{"entries": []}', encoding="utf-8")
+        self.assertEqual(deps.load_danger(), {"entries": []})
 
     def test_the_view_carries_the_records_mobs_and_the_members_level(self):
         """danger.py reads both (Supervisor 2026-12-08)."""
