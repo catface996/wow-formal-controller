@@ -1074,6 +1074,8 @@ class Walker:
                 self._loot_end(now, f"interrupted: {key}")
             self.post_stop, self.rested, self.loot_due = False, None, False
             self.rest_saved = None   # a fight ends that rest; the one after the fight starts afresh
+            self.mage_wait = False   # ... and judges the mage afresh (review-mage-mana-followup suggestion 1: a rest
+            #                          cut short or run out left the latch on, the next one waited for a mage at 50 %)
             if not self.wait or self.wait[0] != key:
                 self.log("pause", key=key, why=why[1])
                 main_hit = (mem.get(self.main) or {}).get("combat") or (mem.get(self.main) or {}).get("attacked")
@@ -1212,7 +1214,9 @@ class Walker:
         there until full (decide/trees/mage.py; Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等
         法师喝水"). Once a rest waits for it (mage_wait), it waits until rest_mage_full_pct: between two drinks there is
         always a round with no aura and the mana above 40 % (review-mage-mana-20261208 item 1: the move left then and the
-        mage drank alone 30 yd behind). -> the reasons, [] when it need not be waited for (mage_wait cleared)."""
+        mage drank alone 30 yd behind). The latch is cleared when a pause begins (fight, retreat, transport) and at each
+        start, so a rest cut short or run out does not carry it into the next (review-mage-mana-followup suggestion 1).
+        -> the reasons, [] when it need not be waited for (mage_wait cleared)."""
         c = self.cfg
         m = mem.get(c["mage"]) or {}
         pct = m.get("mana_pct")

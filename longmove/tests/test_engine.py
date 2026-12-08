@@ -825,6 +825,24 @@ class MageRest(unittest.TestCase):
             wd.step(w, 2)
             self.assertTrue(wd.sent("move_to", "Owentank", since=t0), where)
 
+    def test_a_rest_that_ran_out_does_not_carry_its_wait_into_the_next(self):
+        """Follow-up review suggestion 1: a rest that ended at rest_max_s, or that a fight cut short, with the mage at
+        50 % left the latch on; the next rest then waited 120 s for a mage at 50 % that does not even drink (its guard
+        rests below 40 % only)."""
+        for how in ("ran out", "a fight cut it short"):
+            wd, w = started(LONG, 10, rest_max_s=10.0 if how == "ran out" else 120.0)
+            wd.m["Owenfrost"]["drinking"] = True
+            self.fight_then_calm(wd, w)
+            self.assertEqual(w.wait[0], "rest", how)
+            wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 50, False
+            wd.step(w, 12 if how == "ran out" else 2)
+            if how == "ran out":
+                self.assertNotEqual((w.wait or ("",))[0], "rest", "rest_max_s 10: on")
+            else:
+                self.assertEqual(w.wait, ("rest", "休息：Owenfrost 喝水中（蓝 50%，等到 95%）"), how)
+            self.fight_then_calm(wd, w)                   # the next fight; the mage stays at 50 %, no drink
+            self.assertIsNone(w.wait, f"{how}: nobody to wait for")
+
     def test_one_unread_round_does_not_end_the_wait(self):
         """Review item 6: a look that times out for one member makes it an unread wait; afterwards the rest goes on."""
         wd = World(LONG)
