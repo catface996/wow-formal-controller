@@ -1,7 +1,8 @@
 """decide/config.json: settings of the decision trees, one section per character, e.g.
 {"Owenheal": {"second_action": true}}. Read now: second_action (the runner, decide/pairing.py: may this character send
-a second action in the same round; missing = no). Re-read when the file changes (no restart); unreadable: the last
-good values."""
+a second action in the same round; missing = no); Owenfrost water_handoff; Owentank heal_reach (the 30 yd heal
+reach, decide/trees/tank.py) and near_mob_over_far_lock (a mob in melee reach replaces a far lock the reach holds),
+both missing = off. Re-read when the file changes (no restart); unreadable: the last good values."""
 import json
 from pathlib import Path
 

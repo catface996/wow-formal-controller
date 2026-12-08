@@ -197,6 +197,9 @@ f = g({ hold: 'Owentank/C_fight/far_lock/other_wait' }, 'tank', 'Owentank');
 check('far lock case named', f.type === 'hold' && f.text.includes('先等 4 秒再上前'), f);
 f = g({ hold: 'Owentank/C_fight/far_lock/healer_far' }, 'tank', 'Owentank');
 check('far lock healer_far named', f.type === 'hold' && f.text.includes('离治疗太远原地等'), f);
+f = g({ action: { do: 'attack', target: '1', why: 'Mob B 3 yd on Owentank instead of far lock Mob A (Owenheal out of reach)' },
+  by: 'Owentank/C_fight/far_lock/near_mob', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
+check('far lock near_mob named', f.parts[f.parts.length - 1].s.includes('改打贴身的怪'), f.parts);
 f = g({ action: { do: 'attack', target: '17379390971558245315', why: 'step out to Shadowhide Warrior 14 yd (on Owenlight)' },
   by: 'Owentank/C_fight/far_lock/next_in_fight', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
 check('far lock go named', f.parts[f.parts.length - 1].s.includes('接着打下一只'), f.parts);

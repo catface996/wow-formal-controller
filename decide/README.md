@@ -330,10 +330,11 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
     2. `next_in_fight`：这场战斗已经杀掉过一个锁定（只算以 `dead` 结束的；"这场"按战斗计时，3 秒没有战斗迹象才结束），这只在打队员（坦克自己也算），走过去的路上不会更靠近还没开打的敌对怪（路线离它 15 码内、并且比它现在离坦克更近），它离 Owenheal 不超过 30 码（见第 5 条）→ 马上 attack 过去，它在走过来也迎上去（用户 2026-12-07："如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的目标"）；
     3. `coming`：它在走过来（2 秒内靠近 1.5 码以上，或刚开始看它不到 2 秒）→ 不动，等它过来；
     4. `on_healer`：它在打 Owenheal → 马上 attack 过去；
-    5. `healer_far`：它离 Owenheal 超过 30 码（`HEALER_REACH_YD`，治疗 40 码施法距离留 10 码余量；按锁定的怪站的地方量，走过去就停在那里）→ 原地等，这一轮不发命令（Supervisor 代用户 2026-12-08（msg_88a56faeb3e7，17:42 坦克在 Hillsbrad 离治疗约 100 码死亡之后，AgentIssue `wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z`）："大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等，这一轮不发命令。on_healer 行不受影响"）。副本里第 1 条先成立，用不到这一条。Owenheal 死了、是鬼魂、在别的地图、在飞行或船上、记录里没有它 → 不限制；它读不到位置 → 当作太远，等，最多 10 秒（`HEALER_UNREAD_S`，比如掉线），之后不限制。等的时候 4 秒照样计时，Owenheal 走近以后，锁定停够 4 秒就马上过去；
-    6. `other_wait`：其他 → 从它停下算起再等 4 秒，然后 attack 过去。
+    5. `near_mob`：开关 `near_mob_over_far_lock`（默认关，等用户答复）打开、下一条 `healer_far` 会挡住、而且坦克 6 码内有别的在打队伍的怪（先挑在打坦克的，不打被羊 / 凿击的）→ 远处的锁定作废（`near_mob`，不算击杀），改锁贴身的那只并 attack。开关关着时贴身的怪会被晾着，这是 30 码限制已知的问题（复审 2026-12-08 第 2 条）；
+    6. `healer_far`（开关 `heal_reach`（decide/config.json 的 Owentank，默认关：坦克照以前的打法；Supervisor msg_5b8a89fba339：用户答复第 1 条之前不上线））：它离 Owenheal 超过 30 码，而且走过去不会比坦克现在更靠近 Owenheal（Supervisor msg_88da2633cd91 第 3 条：坦克已经离得远、锁定在两人之间时照常上前）（`HEALER_REACH_YD`，治疗 40 码施法距离留 10 码余量；按锁定的怪站的地方量，走过去就停在那里）→ 原地等，这一轮不发命令（Supervisor 代用户 2026-12-08（msg_88a56faeb3e7，17:42 坦克在 Hillsbrad 离治疗约 100 码死亡之后，AgentIssue `wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z`）："大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等，这一轮不发命令。on_healer 行不受影响"）。副本里第 1 条先成立，用不到这一条。Owenheal 死了、是鬼魂、在别的地图、在飞行或船上、记录里没有它 → 不限制；它读不到位置 → 当作太远，等，最多 10 秒（`HEALER_UNREAD_S`，比如掉线），之后不限制。等的时候 4 秒照样计时，Owenheal 走近以后，锁定停够 4 秒就马上过去；
+    7. `other_wait`：其他 → 从它停下算起再等 4 秒，然后 attack 过去。
 
-    锁定以 `dead` 以外的原因结束（躲到柱子后面 `gone`、不打了、被羊）时，坦克的攻击命令如果还挂在它身上，就记为"旧命令"（`attack_stale`）：它再被锁定时不算"已经打着它"，远的话要经过上面这张表，近的话重新发一次 attack（审查 review-tank-healer-reach-20261208 第 4 条：以前它会经过追击那条每 4 秒重发的 attack，当轮就追过去，绕过 30 码限制和 4 秒等待）。
+    `heal_reach` 打开时：锁定以 `dead` 以外的原因结束（躲到柱子后面 `gone`、不打了、被羊）时，坦克的攻击命令如果还挂在它身上，就记为"旧命令"（`attack_stale`）：它再被锁定时不算"已经打着它"，远的话要经过上面这张表，近的话重新发一次 attack（审查 review-tank-healer-reach-20261208 第 4 条：以前它会经过追击那条每 4 秒重发的 attack，当轮就追过去，绕过 30 码限制和 4 秒等待）。
 
     attack 之后服务器会带坦克走过去，从不发 move。加一种情形就是在表里加一行（条件函数 + 做法），并在 `decide/tests/test_tank.py` 的 `FarLock` 里加一条测试。
 

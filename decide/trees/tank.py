@@ -42,11 +42,18 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         "go" = attack it, the server walks the tank there (no move_to is ever sent); the wait counts
                         from the round it stopped coming
 
-Heal reach (Supervisor for the user 2026-12-08, msg_88a56faeb3e7, after the tank died 17:42 in Hillsbrad about
+Heal reach, behind the switch heal_reach in decide/config.json (Owentank; default off: the tank fights as before;
+Supervisor msg_5b8a89fba339: not live until the user answers whether a mob hitting the tank may replace a far lock,
+the switch near_mob_over_far_lock, also default off) (Supervisor for the user 2026-12-08, msg_88a56faeb3e7, after the
+tank died 17:42 in Hillsbrad about
 100 yd from Owenheal, AgentIssue wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z): on a continent the
 tank steps out to a far lock (next_in_fight, other_wait) only when the lock, where the walk ends, stands within
 HEALER_REACH_YD of Owenheal (the healer's 40 yd spell range less 10 yd); farther, it stays and sends nothing that
-round (healer_far). The on_healer row is not limited: that mob is at the healer already. No Owenheal to stay near
+round (healer_far), unless the walk ends nearer Owenheal than the tank stands now (Supervisor msg_88da2633cd91 item
+3: the tank already 60 yd off, the lock between them). The on_healer row is not limited: that mob is at the healer
+already. With near_mob_over_far_lock on, a far lock that healer_far holds gives way to a mob fighting the party within
+melee reach of the tank (row near_mob: the far lock ends "near_mob", no kill; the near one is locked and attacked).
+No Owenheal to stay near
 (dead, a ghost, on another map, on a flight path or aboard, not in the record): no limit. Owenheal's position not
 read: the tank stays, for HEALER_UNREAD_S at most (then, e.g. disconnected: no limit). The 4 s count of other_wait
 runs on meanwhile (the lock has stopped coming), so once the healer is near enough the tank goes at once if the lock
@@ -159,6 +166,8 @@ TANK_WAIT_S = 4.0           # the far lock stopped coming and is not on Owenheal
 HEALER_REACH_YD = 30.0      # continents: step out only to a lock this close to Owenheal (Supervisor 2026-12-08:
                             # the healer's 40 yd spell range less 10 yd)
 HEALER_UNREAD_S = 10.0      # Owenheal's position not read this long (offline): the reach no longer holds the tank
+REACH_SWITCH = "heal_reach"                   # decide/config.json Owentank: the heal reach on (default off)
+NEAR_SWITCH = "near_mob_over_far_lock"        # ... a mob in melee reach replaces a far lock held by it (default off)
 HEALER_CHECK_GAP_S = 2.0    # ... counted over rounds this close together only (the gate may skip rounds: a flight)
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
@@ -287,7 +296,7 @@ def victim(x):
 # ---------- the lock ----------
 def end_lock(c, lk, why):
     c.memory.pop("lock", None)
-    if why != "dead" and c.memory.get("attacking") == lk["id"]:
+    if why != "dead" and reach_on(c) and c.memory.get("attacking") == lk["id"]:
         c.memory["attack_stale"] = lk["id"]  # a new attack must walk it in again if it is locked again (on_lock)
     ended = (c.memory.get("lock_ended") or [])[-(LOCK_ENDED_KEEP - 1):]
     c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
@@ -620,6 +629,7 @@ def interrupt(c):
 #         hold               stay where it stands this round
 #         hold_restart_wait  stay; the lock walks in, so the TANK_WAIT_S count starts again once it stops
 #         hold_count_wait    stay; the TANK_WAIT_S count runs on (the lock stands, the tank may not go there yet)
+#         take_near          the far lock gives way to a mob in melee reach: lock it and attack it
 #         go                 attack it: the server walks the tank there (no move_to is ever sent)
 #         wait_then_go       stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
@@ -639,12 +649,21 @@ def on_healer(c):
     return (lock(c).get("target") or {}).get("id") == healer
 
 
+def reach_on(c):
+    """The heal reach switch (decide/config.json Owentank heal_reach, re-read every round; default off)."""
+    return c.setting(REACH_SWITCH, False) is True
+
+
 def healer_far(c):
     """The lock, where a walk to it would end, stands more than HEALER_REACH_YD from Owenheal (Supervisor 2026-12-08:
     "大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等"). The rows before this one
     leave only continents. No Owenheal to stay near: never far (not in the record, dead, a ghost, on a flight path or
     aboard: it heals nobody here, decide/context.py; on another map); Owenheal's position not read (unreadable): far,
-    the tank stays until it is read again, at most HEALER_UNREAD_S (healer_unread_s), then no limit."""
+    the tank stays until it is read again, at most HEALER_UNREAD_S (healer_unread_s), then no limit. Never far when
+    the walk ends nearer Owenheal than the tank stands now (Supervisor msg_88da2633cd91 item 3), nor while the switch
+    heal_reach is off (reach_on)."""
+    if not reach_on(c):
+        return False
     h = c.members.get(HEALER)
     if not isinstance(h, dict) or h.get("state") in ("dead", "ghost"):
         return False
@@ -654,7 +673,33 @@ def healer_far(c):
         return False
     if not h.get("pos"):
         return healer_unread_s(c) < HEALER_UNREAD_S - S.TICK_SLACK_S
-    return dist(lock(c).get("pos"), h["pos"]) > HEALER_REACH_YD
+    d = dist(lock(c).get("pos"), h["pos"])
+    return d > HEALER_REACH_YD and d >= dist(c.my.get("pos"), h["pos"])
+
+
+def near_mob(c):
+    """With near_mob_over_far_lock on, a far lock that healer_far holds: the nearest mob fighting the party within
+    TAUNT_REACH_YD of the tank (one hitting the tank first), usable (not asleep), not the lock. -> that mob or None."""
+    if c.setting(NEAR_SWITCH, False) is not True or not healer_far(c):
+        return None
+    me, x, sleep = c.my["pos"], lock(c), asleep(c)
+    near = [y for y in c.mobs if victim(y) and y.get("pos") and y["id"] != x["id"] and usable(c, y, sleep)
+            and dist(y["pos"], me) <= TAUNT_REACH_YD]
+    return min(near, key=lambda y: (victim(y) != SELF, dist(y["pos"], me), y["id"])) if near else None
+
+
+def take_near(c):
+    """The far lock ends ("near_mob", not a kill) and the near mob is locked and attacked (its focus mark too)."""
+    old, x = lock(c), near_mob(c)
+    if x is None:
+        return HOLD
+    m = c.memory
+    end_lock(c, m.get("lock") or {"id": old["id"], "name": old.get("name")}, "near_mob")
+    d = dist(x["pos"], c.my["pos"])
+    m["lock"] = {"id": x["id"], "name": x.get("name"), "t0": c.now, "seen": c.now, "hp": x.get("hp_pct"), "yd": d}
+    m.setdefault("marks", {})["focus"] = {x["id"]: c.now + FOCUS_S}
+    return {"do": "attack", "target": x["id"],
+            "why": f"{x['name']} {d:.0f} yd on {victim(x)} instead of far lock {old['name']} (Owenheal out of reach)"}
 
 
 def healer_unread_s(c):
@@ -724,6 +769,8 @@ FAR_LOCK = (
                                                            # 过去，它在走过来也迎上去 (user 2026-12-07)
     ("coming",        is_coming,       hold_restart_wait), # 它在朝坦克走：等它走到近战距离 (2026-12-03)
     ("on_healer",     on_healer,       go),                # 它在打 Owenheal：马上过去 (2026-12-03)
+    ("near_mob",      near_mob,        take_near),         # 开关 near_mob_over_far_lock（默认关）：被 30 码限制挡住时，
+                                                           # 改打贴身在打队伍的怪 (Supervisor 2026-12-08，等用户)
     ("healer_far",    healer_far,      hold_count_wait),   # 大陆上：它离 Owenheal 超过 30 码，原地等，这一轮不发命令
                                                            # (Supervisor 2026-12-08)
     ("other_wait",    lambda c: True,  wait_then_go),      # 其他：先等 4 秒，不过来再过去 (2026-12-03)
