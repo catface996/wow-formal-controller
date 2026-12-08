@@ -801,6 +801,45 @@ class MageRest(unittest.TestCase):
         res = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "rest_start"][-1]
         self.assertEqual(res["still_low"], ["Owenfrost 在喝水"])
 
+    def test_between_two_drinks_it_keeps_waiting(self):
+        """Review-mage-mana-20261208 item 1: from 30 % the mage drinks twice; between the two there is a round with no
+        aura at 56 %. The wait goes on until rest_mage_full_pct 95 (before a start and after a fight)."""
+        for where in ("start", "fight"):
+            if where == "start":
+                wd = World(LONG)
+                w = walker(wd)
+                wd.m["Owenfrost"]["mana_pct"] = 30
+                self.assertTrue(w.start("0:1,2,3")["ok"])
+            else:
+                wd, w = started(LONG, 10)
+                wd.m["Owenfrost"]["mana_pct"] = 30
+                self.fight_then_calm(wd, w)
+            t0 = wd.now
+            for pct, drinking in ((45, True), (55, True), (56, False), (60, True), (80, True), (90, False)):
+                wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = pct, drinking
+                wd.step(w)
+                self.assertIsNotNone(w.wait, (where, pct))
+            self.assertIn("等到 95%", w.wait[1], where)
+            self.assertFalse(wd.sent("move_to", "Owentank", since=t0), where)
+            wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 96, False
+            wd.step(w, 2)
+            self.assertTrue(wd.sent("move_to", "Owentank", since=t0), where)
+
+    def test_one_unread_round_does_not_end_the_wait(self):
+        """Review item 6: a look that times out for one member makes it an unread wait; afterwards the rest goes on."""
+        wd = World(LONG)
+        w = walker(wd)
+        wd.m["Owenfrost"]["mana_pct"] = 25
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.step(w)
+        wd.m["Owenblade"]["life"] = "unreadable"
+        wd.step(w)
+        self.assertEqual(w.wait[0], "unread")
+        wd.m["Owenblade"]["life"] = "alive"
+        wd.step(w, 3)
+        self.assertEqual(w.wait[0], "rest_start")
+        self.assertFalse(wd.sent("move_to", "Owentank"))
+
     def test_the_mage_in_a_fight_or_above_40_is_not_waited_for(self):
         wd = World(LONG)
         w = walker(wd)

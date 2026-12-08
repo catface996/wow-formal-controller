@@ -495,6 +495,14 @@ f = g({ rotation: 'rest_regen', mana: 100, conjure_cost: 180, known: true, water
 check('mage rest: stands to regain', f.cls === 'c-incident' && f.text.includes('Conjure Water 要 180') && f.text.includes('站着回蓝'), f);
 f = g({ rotation: 'drink_missed', misses: 2, mana: 30, retry_in_s: 8 }, 'frost', 'Owenfrost');
 check('mage drink missed', f.text.includes('连续第 2 次') && f.text.includes('8 秒后再喝'), f);
+for (const [why, txt] of [['mana', 'Conjure Water 要 180'], ['bags_full', '包满了'], ['not_ready', '现在用不了'], ['no_spell', '不会 Conjure Water'], ['held', '现在喝不了']]) {
+  f = g({ rotation: 'rest_regen', why, mana: 100, conjure_cost: 180, water: 0 }, 'frost', 'Owenfrost');
+  check(`mage rest regen: ${why}`, f.text.includes(txt) && f.text.includes('站着回蓝') && !/undefined|bags_full|not_ready|no_spell/.test(f.text), f);
+}
+f = g({ spot: 'pick', rule: 'C5_wand/step_in', why: 'wand Mob A: out of range', trigger: { hit_by: [], hp: 90 }, from: [0, 0, 0], to: [5, 0, 0],
+  walk_yd: 5, source: 'trail', candidates: { looked: 7, ok: 3, dropped: { far_from_target: 4 }, picked: { source: 'trail', member: 'Owentank', n: 6 } },
+  target: { id: 'A', name: 'Mob A', yd_from_spot: 28 } }, 'frost', 'Owenfrost');
+check('mage wand step in: rule and why translated', f.text.includes('法师走近到魔杖射程') && f.text.includes('用魔杖打 Mob A，够不着') && !/wand|undefined/.test(f.text), f);
 for (const [wand, txt] of [['ok', '用魔杖射击'], ['none', '没有魔杖'], ['out_of_range', '魔杖够不着'], ['walking', '在走']]) {
   f = g({ rotation: 'mana_short', mana: 40, max: 1701, cheapest: { spell: 'Scorch', cost: 50 }, target: 'Commander Springvale', wand }, 'frost', 'Owenfrost');
   check(`mage mana short: ${wand}`, f.cls === 'c-incident' && f.text.includes('40/1701') && f.text.includes('Scorch 要 50') && f.text.includes(txt)

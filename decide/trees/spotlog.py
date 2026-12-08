@@ -29,8 +29,8 @@ Every safe-spot decision of every guard becomes one line of its log, logs/decide
 
 Which rules: the safe spots, Owenheal C3_safe_spot, Owenfrost C2_survive and C3_walk_off, Owenblade C4_threat (to the
 tank); and the other positioning walks that pick a point: Owenheal C2_danger/approach, C4_heal/approach (to reach the
-one it heals; to see him it follows him since 2026-12-05: follow / follow_end lines), Owenfrost C4_los, C4_step_in and C3_rescue/step_in (to see /
-reach its target). Owentank and Owenlight never pick a point (they only attack; the server walks them into melee).
+one it heals; to see him it follows him since 2026-12-05: follow / follow_end lines), Owenfrost C4_los, C4_step_in, C3_rescue/step_in and
+C5_wand/step_in (to see / reach its target; the last one into wand range with no mana for a spell, 2026-12-08). Owentank and Owenlight never pick a point (they only attack; the server walks them into melee).
 Every point is a real one (decide/trees/realspots.py): source "own" (its own trail), "trail" (another member's
 trail), "member" (where a member stands); candidates["picked"] names whose point, the n-th of that trail. The trees call pick / none / void in the rule and track() in prepare (after
 walk_state); the runner writes ctx.flags["spot_log"] after the pass (decide/runner.py)."""

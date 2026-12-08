@@ -40,8 +40,8 @@ MAGE_BUFFS = {"spells": MAGE["spells"] + [
 
 
 def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, seen_by=None, alive=True,
-        auras=(), mana=(800, 900), bags=None):
-    m = {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": 22, "map": 0, "zone": "Z",
+        auras=(), mana=(800, 900), bags=None, level=22):
+    m = {"server": "x", "id": IDS[name], "ok": True, "error": None, "level": level, "map": 0, "zone": "Z",
          "pos": [float(v) for v in pos], "hp": {"cur": hp * 4, "max": 400, "pct": hp},
          "power": {"type": "mana", "cur": mana[0], "max": mana[1], "pct": round(100 * mana[0] / mana[1])},
          "alive": alive, "life": "alive" if alive else "dead", "combat": combat, "attacked": bool(attackers),
@@ -88,7 +88,7 @@ class Sim:
                 "attackers": [a["id"] for a in cur["attackers"]], "alive": cur["alive"],
                 "target": (cur["target"] or {}).get("id"), "seen_by": cur["seen_by"],
                 "auras": [a["name"] for a in cur["auras"]], "mana": (cur["power"]["cur"], cur["power"]["max"]),
-                "bags": cur.get("bags")}
+                "bags": cur.get("bags"), "level": cur.get("level", 22)}
         base.update(kw)
         self.party[name] = mem(name, **base)
 
@@ -798,6 +798,32 @@ class WalkOffSight(unittest.TestCase):
             s.round()
             self.assertEqual(len(spot_lines(s, "void")), 1 if voided else 0, late)
 
+    def test_a_round_the_record_says_nothing_neither_counts_nor_resets(self):
+        """Blind, then a round without seen_by, then blind again: two blind looks, voided (the middle one is no sight)."""
+        s = self.setup()
+        self.watched(s)
+        self.blind(s)
+        s.round()
+        s.party["Owentank"]["seen_by"] = None
+        for x in s.mobs:
+            x["seen_by"] = None
+        s.round()
+        self.assertEqual(spot_lines(s, "void"), [])
+        self.blind(s)
+        s.round()
+        self.assertEqual([v["why"] for v in spot_lines(s, "void")], ["no sight to the main or its target there for 2 rounds"])
+
+    def test_a_refusal_on_another_mob_does_not_void_on_takeover(self):
+        """Review-mage-mana item 7: it sees A (its target) there; a cast on Z elsewhere was refused for sight; then
+        another walk takes over: the spot is not voided (only refusals on the mobs it fights there count)."""
+        s = self.setup()
+        t = self.watched(s)
+        s.guard.memory.setdefault("los", {})["Z"] = [t + 0.5]
+        s.guard.last = {"action": {"do": "move", "pos": [30.0, 30.0, 0.0]}, "result": {"ok": True}, "t": s.now[0] - 0.5}
+        s.round()
+        self.assertNotIn("walk_off_go", s.guard.memory)
+        self.assertEqual(spot_lines(s, "void"), [])
+
     def test_the_record_saying_nothing_during_the_watch_fights_on(self):
         s = self.setup()
         self.watched(s)
@@ -1198,8 +1224,8 @@ def casts_sent(s):
 
 class DryMana(unittest.TestCase):
     """In a fight (Supervisor 2026-12-08: "战斗中蓝不够放任何法术时，不要每轮把四个法术都试一遍：有魔杖就 Shoot，没有就站着
-    等，并且按法术消耗判断，不发明知会被拒的施法"). Live 11:16-11:36 UTC Shadowfang Keep: 30 rounds refused "not enough
-    power", each trying Fire Blast / Scorch / Fireball / Frostbolt (107 refused tries)."""
+    等，并且按法术消耗判断，不发明知会被拒的施法"). Live Shadowfang Keep 11:30:43-11:33:27 UTC: 45 rounds refused "not enough
+    power" (39 outright), each trying Fire Blast / Scorch / Fireball / Frostbolt (107 refused tries)."""
 
     def sim(self, mana=(40, 1701), book=MAGE_MANA):
         s = Sim(book=book)
@@ -1305,6 +1331,29 @@ class DryMana(unittest.TestCase):
         self.assertEqual((d["action"], d["by"]), (None, "Owenfrost/C_fight/C5_wand"))
         self.assertEqual([r["wand"] for r in rotations(s, "mana_short")], ["walking"])
 
+    def test_the_wand_steps_in_when_out_of_reach(self):
+        """Review item 4: 33 yd, 40 mana: before, it stood until it could pay a spell; now it walks into wand range."""
+        s = Sim(book=MAGE_MANA)
+        s.fight([mob("A", (33, 0, 0), "Owentank")], me=(0, 0, 0))
+        s.walked("Owentank", [(x, 0, 0) for x in range(0, 34, 5)])
+        s.set("Owenfrost", mana=(40, 1701))
+        s.hold_threat()
+        d = s.round()
+        self.assertEqual((act(d).get("do"), d["by"]), ("move", "Owenfrost/C_fight/C5_wand"))
+        self.assertLessEqual(math.dist(act(d)["pos"][:2], (33, 0)), mage.APPROACH_YD)
+        self.assertEqual([p["rule"] for p in spot_lines(s, "pick")], ["C5_wand/step_in"])
+        self.assertEqual([r["wand"] for r in rotations(s, "mana_short")], ["out_of_range"])
+
+    def test_a_follow_or_a_move_stops_the_wand_it_shoots_again(self):
+        s = self.sim()
+        s.round()
+        s.round()                                         # it shoots on (the Shoot is learnt)
+        self.assertEqual(casts_sent(s), [SHOOT])
+        self.assertEqual(s.guard.memory["wand"]["target"], "A")
+        s.guard.last = {"action": {"do": "stop_follow"}, "result": {"ok": True}, "t": s.now[0] - 0.5}
+        s.round()                                         # 2 s after the first Shoot: the wand stopped, again
+        self.assertEqual(casts_sent(s), [SHOOT, SHOOT])
+
     def test_a_wand_pairs_with_nothing(self):
         """decide/pairing.py: a move after Shoot stops the wand, Shoot after a move would be cut: no pair."""
         from decide import pairing
@@ -1329,7 +1378,7 @@ class Rest(unittest.TestCase):
         s = Sim(book=MAGE_MANA)
         s.set("Owentank", pos=(3, 0, 0))
         b = {"free": free, "total": 54, "level": "ok", "age_s": 10.0, "drinks": dict(drinks or {})} if bags else None
-        s.set("Owenfrost", pos=(0, 0, 0), mana=mana, bags=b)
+        s.set("Owenfrost", pos=(0, 0, 0), mana=mana, bags=b, level=28)   # level 28 as live (review item 2)
         real, t_read = s.round, s.now[0] - 10.0
 
         def aging(dt=1.0):                                # the collector's bag read gets older (bags_s 300)
@@ -1436,13 +1485,14 @@ class Rest(unittest.TestCase):
         s = self.sim(mana=(595, 1701), drinks={})          # 35 %, none in the bags
         s.ex.unavailable[f"item:{PURIFIED}"] = s.now[0] + 600   # refused "not in the bags" earlier
         got = self.conjures(s, 14)
-        self.assertEqual(got, [("cast", CONJ3)] * 3 + [("use_item", PURIFIED)],
-                         "595 -> 415 -> 235 -> 55 mana: three casts, the fourth it cannot pay; then it drinks")
+        self.assertEqual(got, [("cast", CONJ3)] * 2 + [("use_item", PURIFIED)],
+                         "595 -> 415 -> 235: the third would leave 55, less than Frost Nova + Frostbolt (105, review "
+                         "item 3); then it drinks")
         first = [a for a in s.game.acts() if a[0] == "cast"][0]
         self.assertEqual(first, ("cast", {"spell": CONJ3}))
         d = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines() if '"action"' in x]
         self.assertEqual([x["by"] for x in d if (x["action"] or {}).get("spell") == CONJ3],
-                         [self.REST + "conjure", self.REST + "conjure_more", self.REST + "conjure_more"])
+                         [self.REST + "conjure", self.REST + "conjure_more"])
         self.assertEqual(d[0]["action"]["makes"], [PURIFIED])
         self.assertTrue(s.ex.item_ready(PURIFIED), "the conjure ended the 'not in the bags' back-off")
 
@@ -1475,8 +1525,35 @@ class Rest(unittest.TestCase):
         s.game.fail["use_item"] = "ERR you don't have that item in your bags"
         d = s.round()
         self.assertEqual((act(d).get("item"), [f["item"] for f in act(d).get("fallback") or []]),
-                         ("Melon Juice", [PURIFIED, "Ice Cold Milk"]), "the 3 best its level 22 allows")
+                         (PURIFIED, [FRESH, "Sweet Nectar"]),
+                         "its own conjured water first (ranks 3, 2), then the best level 28 allows (review item 2)")
         self.assertEqual(act(s.round()).get("spell"), CONJ3, "none of them: it knows it has no water")
+
+    def test_bags_never_read_its_own_water_is_drunk(self):
+        s = self.sim(bags=False)
+        d = s.round()
+        self.assertEqual((d["by"], s.sent), (self.REST + "drink", [("use_item", {"item": PURIFIED})]))
+
+    def test_water_held_back_is_not_conjured_over(self):
+        """Review item 5: the server refuses the drink for another reason (swimming): it stands, it does not conjure."""
+        s = self.sim(mana=(595, 1701), drinks={PURIFIED: 4})
+        s.game.fail["use_item"] = "ERR you can't do that while swimming"
+        self.assertEqual(act(s.round()).get("do"), "use_item")
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["action"], d["by"]), (None, self.REST + "regen"))
+        self.assertEqual([r["why"] for r in rotations(s, "rest_regen")], ["held"])
+
+    def test_regen_says_why_and_again_when_it_changes(self):
+        """Review item 8: the reason (mana / bags full / not ready / held) is in the line, a new one when it changes."""
+        s = self.sim(mana=(100, 1701), drinks={}, free=0)  # bags full, too: mana first
+        s.round()
+        s.set("Owenfrost", mana=(595, 1701))              # it could pay now; the bags are full
+        s.round()
+        s.ex.unavailable["Conjure Water"] = s.now[0] + 30
+        s.round()
+        self.assertEqual([r["why"] for r in rotations(s, "rest_regen")], ["mana", "bags_full", "not_ready"])
+        self.assertEqual(s.game.acts(), [])
 
     def test_full_bags_no_conjure(self):
         s = self.sim(mana=(595, 1701), drinks={}, free=0)
@@ -1540,6 +1617,69 @@ class Rest(unittest.TestCase):
         s.set("Owenfrost", auras=[], mana=(1326, 1701))
         d = s.round()
         self.assertEqual((act(d).get("spell"), d["by"]), (CONJ3, self.REST + "conjure"))
+
+    def test_restock_only_within_the_5_yd_follow(self):
+        s = self.sim(mana=(1600, 1701), drinks={PURIFIED: 4})
+        s.set("Owentank", pos=(20, 0, 0))                 # standing 20 yd off: the follow first
+        d = s.round()
+        self.assertEqual((act(d).get("do"), d["by"]), ("follow", "Owenfrost/B_out_of_combat/follow_main"))
+
+    def test_the_main_s_speed_alone_counts_as_walking(self):
+        s = self.sim(mana=(1600, 1701), drinks={PURIFIED: 4})
+        real = s.pipe.process
+
+        def moving(rec, now):
+            out = real(rec, now)
+            out["outputs"]["Owenfrost"]["travel"] = {"hold": False, "state": "idle", "main_speed_yd_s": 2.0}
+            return out
+        s.pipe.process = moving
+        self.assertNotEqual(s.round()["by"], "Owenfrost/B_out_of_combat/restock")
+
+    def test_restock_into_a_stack_not_full_with_no_free_slot(self):
+        s = self.sim(mana=(1600, 1701), drinks={PURIFIED: 5}, free=0)
+        d = s.round()
+        self.assertEqual((act(d).get("spell"), d["by"]), (CONJ3, "Owenfrost/B_out_of_combat/restock"))
+
+    def test_a_new_drink_after_one_let_go_rests_again(self):
+        """rest_go lets one drink go (main 40 yd off, 70 %); once its aura is gone a later drink rests as usual."""
+        s = self.sim(drinks={PURIFIED: 3})
+        self.drink_then(s)
+        s.set("Owentank", pos=(45, 0, 0))
+        s.set("Owenfrost", mana=(1276, 1701))
+        s.round()                                         # let go: it follows
+        s.set("Owenfrost", auras=[])
+        s.round()                                         # the aura is gone
+        s.set("Owentank", pos=(3, 0, 0))
+        s.set("Owenfrost", auras=["Drink"], mana=(1300, 1701))   # an agent made it drink again, the main near
+        self.assertEqual(s.round()["by"], self.REST + "stop_follow", "it rests again: the follow it started stops")
+        self.assertEqual([r["why"] for r in rotations(s, "rest_start")], ["mana", "drinking"])
+
+    def test_a_late_aura_ends_the_wait_of_its_miss(self):
+        """The aura shows only after the drink was judged a miss: it did land; once it is gone below full the next
+        water is drunk at once, not after the miss's wait."""
+        s = self.sim(drinks={PURIFIED: 3})
+        t0 = s.now[0]
+        self.assertEqual(act(s.round()).get("do"), "use_item")
+        while s.now[0] < t0 + 5:                          # no aura: judged a miss at +4, wait until +8
+            s.round()
+        self.assertEqual(len(rotations(s, "drink_missed")), 1)
+        s.set("Owenfrost", auras=["Drink"], mana=(1000, 1701))
+        s.round()                                         # +5: the aura after all
+        s.set("Owenfrost", auras=[], mana=(1326, 1701))
+        d = s.round()                                     # +6: drunk, 78 %
+        self.assertEqual((act(d).get("item"), d["by"]), (PURIFIED, self.REST + "drink"))
+
+    def test_no_miss_before_a_status_read_shows_it(self):
+        """A drink is judged on a status read taken DRINK_SEEN_S after it: an old status (status_s slow) is no miss."""
+        s = self.sim(drinks={PURIFIED: 3})
+        self.assertEqual(act(s.round()).get("do"), "use_item")
+        s.party["Owenfrost"]["status_age_s"] = 9.0        # the status is 9 s old from now on
+        for _ in range(6):
+            self.assertEqual(s.round()["by"], self.REST + "drinking")
+        self.assertEqual(rotations(s, "drink_missed"), [])
+        s.party["Owenfrost"]["status_age_s"] = 0.2
+        s.round()
+        self.assertEqual(len(rotations(s, "drink_missed")), 1)
 
     def test_the_skill_file_enables_the_wand_and_conjure_water(self):
         """decide/skills/Owenfrost.json: Shoot on = it carries a wand (2026-12-04 equipment: Torchlight Wand);

@@ -34,6 +34,9 @@ DEFAULTS_RANGED = {
     # decide/trees/mage.py, Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等法师喝水"), after a
     # fight and before a start, within the same rest_max_s (0 = only while it drinks)
     "rest_mage_mana_pct": (40, 0, 100),
+    # ... and once a rest waits for the mage, until it has this much (between two drinks there is a round without the
+    # drink aura above 40 %: review-mage-mana-20261208 item 1)
+    "rest_mage_full_pct": (95, 0, 100),
     "near_fight_yd": (100.0, 0.0, 400.0),  # a fight this close to the move's end: stop once it is over (0 = off;
                                            # field report 5: the end was a camp's centre)
     "resume_after_retreat": (0, 0, 1),  # 0: a big retreat stops the move once over (field report 6); 1: walk on

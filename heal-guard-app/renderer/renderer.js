@@ -229,7 +229,7 @@ function travelText(r) {
 const SPOT_RULE = { C3_safe_spot: '治疗安全点', C2_survive: '法师保命后撤', C3_walk_off: '法师冰环后撤', C4_threat: '盗贼靠向坦克',
   'C2_danger/los': '治疗看不到濒危的人', 'C2_danger/approach': '治疗走近濒危的人', 'C4_heal/los': '治疗看不到要加血的人',
   'C4_heal/approach': '治疗走近要加血的人', C4_los: '法师看不到目标，换位置', C4_step_in: '法师走近到射程内',
-  'C3_rescue/step_in': '法师走近去救治疗' };
+  'C3_rescue/step_in': '法师走近去救治疗', 'C5_wand/step_in': '法师走近到魔杖射程' };
 const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位', timeout: '12 秒没走到，算到位' };
 const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
   ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
@@ -263,7 +263,8 @@ function spotWhy(w) {
   if (k) return `${k[1]} ${k[2]}% 要加血，${tail[k[3]]}`;
   k = /^no sight on (.+)$/.exec(s);
   if (k) return `看不到目标 ${k[1]}`;
-  k = /^(nuke|rescue Owenheal from|assist \S+:?) ?(.*): out of range$/.exec(s);
+  k = /^(nuke|wand|rescue Owenheal from|assist \S+:?) ?(.*): out of range$/.exec(s);
+  if (k && k[1] === 'wand') return `蓝不够，用魔杖打 ${k[2]}，够不着`;
   if (k) return `${k[1].startsWith('rescue') ? '救治疗要打' : '要打'} ${k[2]}，离得太远`;
   let m = /^hp (\d+)%, (\S+) (\d+) yd away(, out of its sight)?$/.exec(s);
   if (m) return `血量 ${m[1]}%，离 ${m[2]} ${m[3]} 码${m[4] ? '，看不到它' : ''}`;
@@ -408,12 +409,22 @@ function formatRotation(r, t, member) {
 }
 // the mage's mana lines (decide/trees/mage.py, Supervisor 2026-12-08): the rest out of combat, the wand in a fight
 const REST_END = { full: '喝满了', combat: '进入战斗', main_far: '主力离开 40 码以上、蓝已到 70%：停下不喝，去跟上' };
-const WAND_STATE = { ok: '用魔杖射击', none: '没有魔杖：站着等蓝', out_of_range: '魔杖够不着：站着等蓝', walking: '在走：停下才能用魔杖' };
+const WAND_STATE = { ok: '用魔杖射击', none: '没有魔杖：站着等蓝', out_of_range: '魔杖够不着：走近（没有合适的点就站着等）', walking: '在走：停下才能用魔杖' };
+// why it stands in the rest (decide/trees/mage.py regen_why, review-mage-mana-20261208 item 8)
+const REGEN_WHY = {
+  mana: (r) => `没有水，蓝 ${r.mana ?? '?'} 不够造水（Conjure Water 要 ${r.conjure_cost ?? '?'}）`,
+  bags_full: () => '没有水，包满了，造不了水',
+  not_ready: () => '没有水，Conjure Water 现在用不了（技能文件关了或刚被拒）',
+  no_spell: () => '没有水，也不会 Conjure Water',
+  held: () => '包里有水但现在喝不了（服务器刚拒绝过），不造水',
+  other: () => '没有水，现在不能造水',
+};
 const MANA_ROTATION = {
   rest_start: { cls: 'c-event', text: (r) => `回蓝开始（${r.why === 'drinking' ? '在喝水' : '脱战蓝低于 40%'}）：蓝 ${r.mana ?? '?'}%（${r.cur ?? '?'}/${r.max ?? '?'}），`
     + `包里水 ${r.water ?? '?'} 瓶${r.known ? '' : '（包裹还没读到）'}${r.main_yd != null ? `，离主力 ${r.main_yd} 码` : ''}；喝满、进入战斗、或主力离开 40 码且蓝到 70% 才停` },
   rest_end: { cls: 'c-event', text: (r) => `回蓝结束：${REST_END[r.why] || r.why}（用时 ${r.after_s ?? '?'} 秒，蓝 ${r.mana ?? '?'}%，水 ${r.water ?? '?'} 瓶）` },
-  rest_regen: { cls: 'c-incident', text: (r) => `没有水，${r.known ? `蓝 ${r.mana ?? '?'} 不够造水（Conjure Water 要 ${r.conjure_cost ?? '?'}）` : '不会 Conjure Water'}：站着回蓝，不施法、不跟随` },
+  rest_regen: { cls: 'c-incident', text: (r) => `${REGEN_WHY[r.why] ? REGEN_WHY[r.why](r) : r.known === false ? '没有水，也不会 Conjure Water'
+    : `没有水，蓝 ${r.mana ?? '?'} 不够造水（Conjure Water 要 ${r.conjure_cost ?? '?'}）`}：站着回蓝，不施法、不跟随` },
   drink_missed: { cls: 'c-incident', text: (r) => `喝水没生效（服务器接受了，状态里没有喝水光环，连续第 ${r.misses ?? '?'} 次）：${r.retry_in_s ?? '?'} 秒后再喝` },
   mana_short: { cls: 'c-incident', text: (r) => `战斗中蓝不够：${r.mana ?? '?'}/${r.max ?? '?'}，最便宜的 ${(r.cheapest || {}).spell || '?'} 要 ${(r.cheapest || {}).cost ?? '?'}；`
     + `${WAND_STATE[r.wand] || r.wand}${r.target ? `（目标 ${r.target}）` : ''}；不发明知会被拒的施法` },

@@ -126,7 +126,8 @@ LOS_FAILS, LOS_WINDOW_S, LOS_MIN_YD, LOS_MAX_YD, LOS_FIGHT_CLEAR_YD = 2, 8.0, 12
 # 没有就先用 Conjure Water 造水再喝，造水本身也要蓝，蓝太少时先坐下回）。喝水时等喝满或进入战斗再停。战斗中蓝不够放任何法术时，
 # 不要每轮把四个法术都试一遍：有魔杖就 Shoot，没有就站着等，并且按法术消耗判断，不发明知会被拒的施法。另外法师造水时多造一些，
 # 给牧师和骑士也备一份。"; msg_91055706efa4: "手动走的时候，法师留在原地喝。但主力离开 40 码以上、法师的蓝已经到 70% 以上时，
-# 就停下不喝了，去跟上". Why: Shadowfang Keep 11:16-11:36 UTC, 30 rounds of "ERR not enough power", each trying Fire
+# 就停下不喝了，去跟上". Why: Shadowfang Keep 11:30:43-11:33:27 UTC, 45 rounds with "ERR not enough power" (39 refused
+# outright), each trying Fire
 # Blast / Scorch / Fireball / Frostbolt in turn (107 refused tries).)
 CONJURE, SHOOT = "Conjure Water", "Shoot"
 DRINK_PCT, FULL_PCT = 40, 100        # out of combat below this: rest (drink, conjure, stand); until full
@@ -141,6 +142,7 @@ WATER_OWN, WATER_SHARE, WATER_FOR = 4, 4, ("Owenheal", "Owenlight")
 WATER_GOAL = WATER_OWN + WATER_SHARE * len(WATER_FOR)
 WATER_STACK = 20
 RESTOCK_PCT = 90                     # out of the rest: one more conjure while mana is this high (the regen pays it)
+CONJURE_RESERVE = 105.0              # conjuring more keeps this much (Frost Nova + a nuke) when the book has no costs
 WATER_LOG_S = 900.0                  # its own drinks / conjures kept this long for the count (bags_s is 300 s)
 WAND_RESEND_S, NO_WAND_S = 3.0, 600.0   # Shoot again on the same mob after this long; refused for no wand: this long
 NO_WAND_ERR = ("ranged weapon", "wand", "equip", "requires")
@@ -447,7 +449,8 @@ def walk_off_end(c):
     memory["move"] as it was, and 12 s later walk_state's timeout read as the end of the walk-off, 48 yd off): a
     travel hold takes the rounds (T_travel: its follow does not touch memory["move"]), another move heads elsewhere
     (survive, step in, C4_los, a stop, surfacing, R_retreat's walk), or, before it was judged, no move goes on and
-    walk_state did not end this one (refused). Taken over during the watch after a cast was refused for sight there
+    walk_state did not end this one (refused). Taken over during the watch after a cast on a mob it fought there
+    (watch_ids, review-mage-mana item 7) was refused for sight
     (C4_los walks off on the first such round, before the watch counts two; follow-up review item 3): the spot is
     voided first, unless its look shows the main. A travel hold ends the tracked spot's positioning log too (its
     follow leaves memory["move"] as it was: else "arrived (timeout)" 12 s later, 50 yd off; follow-up item 5d)."""
@@ -462,7 +465,7 @@ def walk_off_end(c):
     c.memory.pop("walk_off_go", None)
     since = wo.get("judged_t")
     if since is not None and not wo.get("voided") and sight_now(c) != "main" \
-            and any(refused_since(c, mid, since) for mid in (c.memory.get("los") or {})):
+            and any(refused_since(c, mid, since) for mid in wo.get("watch_ids") or ()):
         c.memory.setdefault("save_void", []).append(list(wo["to"]))
         spotlog.void(c, "C3_walk_off", wo["to"], "casts refused for sight there")
     if hold:
@@ -616,7 +619,7 @@ def hit(c, x, why, hold=True):
                      cands=c.flags["walk_cands"], target=spotlog.mob_ref(c, x, spot))
         return go(c, spot, f"{why}: step in") or nothing
     if any(k.endswith(":mana") for k in skipped):
-        return None  # 2026-12-08: no futile cast (11:16-11:36 SFK, 30 rounds refused for power); the wand rule below
+        return None  # 2026-12-08: no futile cast (SFK 11:30-11:33, 45 rounds refused for power); the wand rule below
     return nothing
 
 
@@ -902,6 +905,8 @@ def watch_there(c, wo):
                                         (follow-up review item 1: one round voided the spot "refused for sight" with no
                                         refusal at all). The record saying nothing (None) neither counts nor resets."""
     s = sight_now(c, since=wo["judged_t"])
+    ids = wo.setdefault("watch_ids", [])
+    ids += [x["id"] for x in fight_targets(c) if x["id"] not in ids]   # its targets during the watch (walk_off_end)
     if s == "refused":
         return "casts refused for sight there"
     if s is None:
@@ -955,6 +960,7 @@ def c3_walk_off_sight(c):
         wo["voided"] = True
     if sees_fight(c) is not False:
         wo["judged_t"] = c.now  # it sees the main or a mob it fights there (or the record does not say): fight on
+        wo["watch_ids"] = [x["id"] for x in fight_targets(c)]   # the mobs whose sight refusals count (review item 7)
         return None
     m.pop("walk_off_go", None)
     return walk_off_less(c, wo, "no line of sight to the main or its target from there" if how == "arrived"
@@ -1239,10 +1245,8 @@ def water(c):
         z = zero.get(name)
         if z is not None and (t0 is None or z >= t0):
             base, t0 = 0, z
-        if base is None and any(e[1] == name for e in log):
-            base, t0 = 0, -1e18      # never read, but it made / drank some: at least those
         if base is None:
-            out[name] = None
+            out[name] = None   # never read nor refused: unknown (its own drinks / conjures do not tell the rest)
             continue
         out[name] = max(0, base + sum(e[2] for e in log if e[1] == name and e[0] > t0))
     return out
@@ -1255,12 +1259,25 @@ def stock(c):
 
 def drink_choice(c):
     """The drinks to try, best first: the ones it carries (water > 0), then, only when its bags were never read, the
-    DRINK_TRIES best its level allows that no refusal ruled out; each not held back by a recent "not in the bags"
-    refusal (ctx.item_ready)."""
+    DRINK_TRIES first of the ones no refusal ruled out, its own conjured water first (the water each rank of Conjure
+    Water it knows makes, highest first; review-mage-mana-20261208 item 2: at level 28 the three best of the table are
+    vendor / higher waters it never has), then the best its level allows; each not held back by a recent refusal
+    (ctx.item_ready)."""
     w = water(c)
     have = [n for n, k in w.items() if k]
-    unknown = [n for n, k in w.items() if k is None][:DRINK_TRIES] if bag_read(c)[0] is None else []
+    unknown = []
+    if bag_read(c)[0] is None:
+        own = [conjure_makes(c, s)[0] for s in reversed(c.ranks(CONJURE))]
+        unknown = [n for n in dict.fromkeys(own + list(w)) if n in w and w[n] is None][:DRINK_TRIES]
     return [n for n in have + unknown if c.item_ready(n)]
+
+
+def water_held(c):
+    """It carries water (or may: bags never read and some not ruled out) that it cannot drink now: none to drink, but
+    no reason to conjure either (review item 5: a refusal for another reason held its water back 300 s and it conjured
+    540 mana of water)."""
+    w = water(c)
+    return any(w.values()) or (bag_read(c)[0] is None and any(v is None for v in w.values()))
 
 
 def conjure_spell(c):
@@ -1389,26 +1406,58 @@ def rest_drink(c):
 
 def rest_conjure_more(c):
     """The conjuring it started this rest goes on to WATER_GOAL (msg_d1a875f0464e "造水时多造一些，给牧师和骑士也备一份"),
-    while it can pay it, there is room, and the main stands (never while the main walks)."""
-    return bool(c.memory.get("conjure_more")) and stock(c) < WATER_GOAL and conjure_spell(c) is not None \
-        and not main_walking(c) and bag_room(c, conjure_makes(c, conjure_spell(c))[0])
+    while it can pay it and keep conjure_reserve after it (review-mage-mana-20261208 item 3: from 35 % it used to
+    conjure down to 3 % before its first drink), there is room, and the main stands (never while the main walks)."""
+    s = conjure_spell(c)
+    if not c.memory.get("conjure_more") or s is None or stock(c) >= WATER_GOAL or main_walking(c):
+        return False
+    _p, cur, _m = mana_now(c)
+    cost = s.get("cost")
+    if isinstance(cur, (int, float)) and isinstance(cost, (int, float)) and cur - cost < conjure_reserve(c):
+        return False
+    return bag_room(c, conjure_makes(c, s)[0])
+
+
+def conjure_reserve(c):
+    """Mana kept back while it conjures more than it needs: a Frost Nova and its cheapest nuke (spellbook costs; a
+    patrol during the rest), CONJURE_RESERVE when the book does not say."""
+    nova = (c.spell(NOVA) or {}).get("cost")
+    cheap = min((v for v in (x[2].get("cost") for x in nukes(c)) if isinstance(v, (int, float))), default=None)
+    parts = [v for v in (nova, cheap) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return float(sum(parts)) if parts else CONJURE_RESERVE
 
 
 def rest_can_conjure(c):
+    """No water at all (water_held: none it carries or may carry), Conjure Water ready and paid, room in the bags."""
     s = conjure_spell(c)
-    return s is not None and bag_room(c, conjure_makes(c, s)[0])
+    return s is not None and not water_held(c) and bag_room(c, conjure_makes(c, s)[0])
+
+
+def regen_why(c):
+    """Why it stands in the rest (review item 8): "held" (water it cannot drink now), "no_spell" (no Conjure Water),
+    "not_ready" (the skill file turns it off, or a refusal marked it), "mana" (it cannot pay it), "bags_full"."""
+    if water_held(c):
+        return "held"
+    s = c.spell(CONJURE)
+    if not s:
+        return "no_spell"
+    if not c.ready(CONJURE):
+        return "not_ready"
+    if not pays(c, s):
+        return "mana"
+    return "bags_full" if not bag_room(c, conjure_makes(c, s)[0]) else "other"
 
 
 def rest_regen(c):
-    """No water and too little mana to conjure: stand and regain (no tool sits it down; no cast, no follow). One line
-    when it starts standing (memory rest regen)."""
+    """Nothing to drink and no conjuring now: stand and regain (no tool sits it down; no cast, no follow). One line each
+    time the reason changes (memory rest regen)."""
     rest = c.memory.get("rest") or {}
-    if not rest.get("regen"):
-        rest["regen"] = True
-        s = S.top(c, CONJURE)
+    why = regen_why(c)
+    if rest.get("regen") != why:
+        rest["regen"] = why
         _p, cur, _m = mana_now(c)
-        S.rotation_log(c, {"rotation": "rest_regen", "mana": cur, "conjure_cost": (s or {}).get("cost"),
-                           "known": c.spell(CONJURE) is not None, "water": stock(c)})
+        S.rotation_log(c, {"rotation": "rest_regen", "why": why, "mana": cur,
+                           "conjure_cost": (c.spell(CONJURE) or {}).get("cost"), "water": stock(c)})
     return HOLD
 
 
@@ -1424,9 +1473,9 @@ REST = (
     ("conjure_more", rest_conjure_more, S.no_cast_in_gcd(lambda c: conjure_cast(c, "conjure more"))),
     # 包里有水：喝最好的（"包里有水就喝"）
     ("drink", lambda c: bool(drink_choice(c)), rest_drink),
-    # 没水、蓝够造水：先造（"没有就先用 Conjure Water 造水再喝"；主力在走也造，它留在原地喝）
+    # 确实没水（包里一瓶都没有，不是被挡住）、蓝够造水、包里有地方：先造（"没有就先用 Conjure Water 造水再喝"；主力在走也造，它留在原地喝）
     ("conjure", rest_can_conjure, S.no_cast_in_gcd(lambda c: conjure_cast(c, "no water: conjure"))),
-    # 没水、蓝不够造水：站着回蓝（"蓝太少时先坐下回"；没有坐下的工具，只站着，不施法）
+    # 没水可喝也不能造（蓝不够、包满、技能没就绪、水被挡住）：站着回蓝（"蓝太少时先坐下回"；没有坐下的工具，只站着，不施法）
     ("regen", lambda c: True, rest_regen),
 )
 
@@ -1474,12 +1523,26 @@ def wand_state(c):
     return "ok"
 
 
+def wand_step_in(c, x):
+    """[C5] the wand cannot reach x: walk to a real point LOS_MIN_YD-APPROACH_YD (28, inside the wand's 30) from it
+    (step_in_spot, like hit()), logged as C5_wand/step_in; none: HOLD (stand and wait)."""
+    spot = step_in_spot(c, x)
+    why = f"wand {x['name']}: out of range"
+    if spot is None:
+        spotlog.none(c, "C5_wand/step_in", c.flags.get("walk_cands"), "stay", why=why)
+        return HOLD
+    spotlog.pick(c, "C5_wand/step_in", spot, RS.source(c.flags["walk_cands"]), why=why, cands=c.flags["walk_cands"],
+                 target=spotlog.mob_ref(c, x, spot))
+    return go(c, spot, f"wand {x['name']}: step in") or HOLD
+
+
 def c5_wand(c):
     """[C5] in a fight, nothing to cast because of mana (Supervisor 2026-12-08: "战斗中蓝不够放任何法术时，不要每轮把四个法术
     都试一遍：有魔杖就 Shoot，没有就站着等"): Shoot (the wand; skill file Shoot enabled = it carries one) on wand_target
     within Shoot's range, once per WAND_RESEND_S on the same mob (a wand keeps shooting until a move or another cast;
-    unverified on this server whether one Shoot repeats); no wand, out of its range, or walking: HOLD (stand and wait
-    for mana). One line {"rotation": "mana_short"} each time what it does changes. None: not a mana problem."""
+    unverified on this server whether one Shoot repeats); out of its range: step in (wand_step_in); no wand or walking:
+    HOLD (stand and wait for mana). One line {"rotation": "mana_short"} each time what it does changes. None: not a
+    mana problem."""
     x = wand_target(c)
     if x is None:
         return None
@@ -1499,6 +1562,8 @@ def c5_wand(c):
         S.rotation_log(c, {"rotation": "mana_short", "mana": cur, "max": mx,
                            "cheapest": {"spell": dear["name"], "cost": dear.get("cost")},
                            "target": x.get("name"), "wand": state})
+    if state == "out_of_range":   # step in to a real point within reach (review item 4), none: stand
+        return wand_step_in(c, x)
     if state != "ok":
         return HOLD
     w = c.memory.get("wand") or {}
@@ -1596,7 +1661,7 @@ TREE = Group(
           Rule("C4_flee", lambda c: True, casts(c4_flee)),
           Rule("C4_line_of_sight", lambda c: True, c4_los),
           Rule("C4_nuke", lambda c: True, casts(c4_nuke)),
-          # nothing to cast for mana: the wand, else stand and wait (2026-12-08; 11:16-11:36 SFK, 30 refused rounds)
+          # nothing to cast for mana: the wand, else stand and wait (2026-12-08; SFK 11:30-11:33, 45 refused rounds)
           Rule("C5_wand", lambda c: True, casts(c5_wand)),
           Rule("C6_nothing", lambda c: True, lambda c: HOLD),
           when=fight),

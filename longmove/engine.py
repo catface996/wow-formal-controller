@@ -244,6 +244,8 @@ class Walker:
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
         self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
         self.rested = None           # the rest is over: loot, then the resume event (its fields) and the walk
+        self.mage_wait = False       # a rest waits for the mage: until rest_mage_full_pct (_mage_low)
+        self.rest_saved = None       # the rest a stale / unread wait interrupted: it goes on afterwards
         self.loot_due = False        # this fight's corpses are still to be looted (after the rest or before the stop)
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
@@ -939,6 +941,7 @@ class Walker:
                                           "ignore_danger_in_view": bool(ignore_danger_in_view)}, plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
+        self.mage_wait, self.rest_saved = False, None
         self.looted, self.looted_ids, self.bag_full = 0, set(), set()
         self.busy_retries = 0
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
@@ -1053,7 +1056,11 @@ class Walker:
             return self._wait("unread", f"{self.main} 的位置不知道")
         self.last_mp = mp
         if self.wait and self.wait[0] in ("stale", "unread"):
+            back = self.rest_saved
             self._resumed(now, replan=False)
+            if back:   # a rest it was in when the data broke goes on (review-mage-mana-20261208 item 6)
+                self.wait, self.rest_saved = back, None
+                self.log("wait", key=back[0], why=back[1])
         if seg.get("kind") == "fly" and self.f and self.f["stage"] == "air":
             return self._fly(v, mem, mp, seg, now)    # in the air nothing pauses it
         if riding and self.r["stage"] in ("board", "ride", "leave", "exit"):
@@ -1066,6 +1073,7 @@ class Walker:
             if self.lt is not None:
                 self._loot_end(now, f"interrupted: {key}")
             self.post_stop, self.rested, self.loot_due = False, None, False
+            self.rest_saved = None   # a fight ends that rest; the one after the fight starts afresh
             if not self.wait or self.wait[0] != key:
                 self.log("pause", key=key, why=why[1])
                 main_hit = (mem.get(self.main) or {}).get("combat") or (mem.get(self.main) or {}).get("attacked")
@@ -1202,18 +1210,23 @@ class Walker:
     def _mage_low(self, mem):
         """The mage drinks (its drink aura) or is below rest_mage_mana_pct out of combat: its guard drinks / conjures
         there until full (decide/trees/mage.py; Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等
-        法师喝水"). -> the reasons, [] when it need not be waited for."""
+        法师喝水"). Once a rest waits for it (mage_wait), it waits until rest_mage_full_pct: between two drinks there is
+        always a round with no aura and the mana above 40 % (review-mage-mana-20261208 item 1: the move left then and the
+        mage drank alone 30 yd behind). -> the reasons, [] when it need not be waited for (mage_wait cleared)."""
         c = self.cfg
         m = mem.get(c["mage"]) or {}
-        if m.get("life") != ALIVE:
-            return []
-        if m.get("drinking"):
-            return [f"{c['mage']} 在喝水"]
         pct = m.get("mana_pct")
-        if isinstance(pct, (int, float)) and pct < c["rest_mage_mana_pct"] and not m.get("combat") \
-                and not m.get("attacked"):
-            return [f"{c['mage']} 蓝 {pct}%"]
-        return []
+        why = None
+        if m.get("life") != ALIVE or m.get("combat") or m.get("attacked"):
+            why = None
+        elif m.get("drinking"):
+            why = f"{c['mage']} 在喝水"
+        elif isinstance(pct, (int, float)) and pct < c["rest_mage_mana_pct"]:
+            why = f"{c['mage']} 蓝 {pct}%"
+        elif self.mage_wait and isinstance(pct, (int, float)) and pct < c["rest_mage_full_pct"]:
+            why = f"{c['mage']} 喝水中（蓝 {pct}%，等到 {c['rest_mage_full_pct']}%）"
+        self.mage_wait = why is not None
+        return [why] if why else []
 
     # --- loot after a fight (user 2026-12-07 "注意，打完怪，要loot") -------------------------------------------------
     def _loot_begin(self, mem, mp, now):
@@ -1321,6 +1334,8 @@ class Walker:
             self.wait = None
 
     def _wait(self, key, text):
+        if key in ("stale", "unread") and self.wait and self.wait[0] in ("rest", "rest_start"):
+            self.rest_saved = self.wait    # one round without data does not end a rest (review-mage-mana item 6)
         if not self.wait or self.wait[0] != key:
             self.log("wait", key=key, why=text)
         self.wait = (key, text)
