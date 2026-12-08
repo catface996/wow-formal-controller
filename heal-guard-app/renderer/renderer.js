@@ -205,7 +205,7 @@ function retreatSkip(w) {
 const mobList = (ms) => (ms || []).slice(0, 4).map((m) => `${m.name}${m.how === 'coming' ? '（追来）' : ''}×${m.w}`).join('、');
 // why a stuck retreat walk does not (or no longer) head for a member (decide/trees/shared.py stuck_target)
 const STUCK_TO_WHY = { missing: '记录里没有它', dead: '它死了', ghost: '它是鬼魂', not_in_retreat: '它不在这次撤退里',
-  unread: '读不到它', flying: '它在飞行', transport: '它在船上', map: '它在别的地图', far: '它离得太远' };
+  unread: '读不到它', off: '开关关了', flying: '它在飞行', transport: '它在船上', map: '它在别的地图', far: '它离得太远' };
 // what a stuck_skip / stuck_to line says about the stuck leg (shared.stuck_facts): how far in how long, debuffs, hp
 function stuckFacts(r) {
   const parts = [];

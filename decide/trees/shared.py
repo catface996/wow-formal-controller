@@ -721,7 +721,7 @@ def r_walk(c, stuck_to=None):
                                          "leg": None, "to": None}
     here, i = c.my["pos"], st["i"]
     if st.get("to"):
-        pos, why = stuck_target(c, st["to"])
+        pos, why = stuck_target(c, st["to"]) if st["to"] == stuck_to else (None, "off")  # the switch turned off
         if pos is not None:
             st.pop("unread_t", None)
             return r_to_member(c, st, pos)
@@ -773,13 +773,24 @@ def r_walk(c, stuck_to=None):
     return act
 
 
+STUCK_TO_SWITCH = "retreat_stuck_to"   # decide/config.json: the stuck_to walk on for this character (default off)
+
+
+def stuck_to_on(c, stuck_to):
+    """The member a stuck leg turns the walk toward: `stuck_to` while this character's switch retreat_stuck_to is
+    on (Supervisor msg_1d63b9bd5104: it changes the retreat, which the user said to leave as it is for now), else
+    None (a stuck leg is skipped, as before)."""
+    return stuck_to if stuck_to and c.setting(STUCK_TO_SWITCH, False) is True else None
+
+
 def retreat_group(*middle, before=(), stuck_to=None):
     """Every tree's R_retreat group: stop an attack order, `before` (the mage's Frost Nova), the walk back (a stuck
-    leg: toward member `stuck_to` when given), `middle` (the healer's instants between the legs), else HOLD."""
+    leg: toward member `stuck_to` when given and its switch is on, stuck_to_on), `middle` (the healer's instants
+    between the legs), else HOLD."""
     return Group("R_retreat",
                  Rule("stop_attack", lambda c: True, r_stop_attack),
                  *before,
-                 Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to)),
+                 Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to_on(c, stuck_to))),
                  *middle,
                  Rule("hold", lambda c: True, lambda c: HOLD),
                  when=retreat_on)

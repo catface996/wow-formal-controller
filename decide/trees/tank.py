@@ -64,8 +64,8 @@ stopped fighting, a sheep) leaves that order "stale": locked again, it is not "a
 attack is accepted, so a far one goes through FAR_LOCK instead of the 4 s chase refresh (review-tank-healer-reach item
 4; heal_reach only). near_mob covers only a far lock the tank is not on yet: while it chases a lock it already
 attacks (the attack rule's 4 s refresh), a mob hitting it is still left alone. In a retreat a stuck leg of the tank's
-way back turns its walk toward Owenheal (shared.r_walk stuck_to; not behind a switch) instead of skipping to its next
-point.
+way back turns its walk toward Owenheal (shared.r_walk stuck_to; behind its own switch retreat_stuck_to, default off,
+Supervisor msg_1d63b9bd5104) instead of skipping to its next point.
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest

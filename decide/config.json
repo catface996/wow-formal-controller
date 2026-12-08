@@ -1,5 +1,5 @@
 {
-  "Owentank": {"second_action": true, "heal_reach": false, "near_mob_over_far_lock": false},
+  "Owentank": {"second_action": true, "heal_reach": false, "near_mob_over_far_lock": false, "retreat_stuck_to": false},
   "Owenlight": {"second_action": true},
   "Owenheal": {"second_action": true},
   "Owenfrost": {"second_action": true},
