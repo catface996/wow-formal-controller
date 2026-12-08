@@ -5,6 +5,7 @@ Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
 import math
 import re
+import types
 import unittest
 
 from decide.tests.party import IDS, SPELL, Party, act, dmg_targets, mob
@@ -199,14 +200,121 @@ class StuckTo(unittest.TestCase):
     """Supervisor 2026-12-08 after the 17:42 death in Hillsbrad ("撤退时坦克卡住就改为朝治疗方向走"): a stuck leg of the
     tank's way back turns its walk toward Owenheal for the rest of the retreat; the others still skip the point."""
 
-    def stuck(self):
-        """A retreat with the tank and the paladin not moving (their walks are found stuck after 2 rounds)."""
+    def stuck(self, second=False):
+        """A retreat with the tank and the paladin not moving (their walks are found stuck after 2 rounds); second:
+        the second action of a round on for every guard (as decide/config.json has it)."""
         b = Back()
+        if second:
+            b.p.settings = {n: {"second_action": True} for n in IDS}
         b.p.walkers = {n: 7.0 for n in IDS}
         b.p.walkers["Owentank"] = b.p.walkers["Owenlight"] = 0.0
         b.place(Owentank={"combat": True, "attackers": ["m0"]})
         retreating(b)
         return b
+
+    def switched(self, b):
+        g = b.p.guards["Owentank"]
+        for _ in range(6):
+            b.round()
+            if g.memory["retreat_walk"].get("to"):
+                return g
+        raise AssertionError("no stuck_to")
+
+    def test_the_stuck_lines_say_why(self):
+        """Review item 3: hp, attackers, debuffs, the last steps, how far the leg got in how long."""
+        b = self.stuck()
+        # a slow, not a root: a root (Frost Nova ...) holds the walk instead (shared.held, test_rooted.py)
+        b.p.party["Owentank"]["auras"].append({"name": "Dazed", "type": "debuff", "remaining_sec": 4})
+        self.switched(b)
+        to = next(x for x in b.lines("Owentank") if x["retreat"] == "stuck_to")
+        self.assertEqual((to["hp"], to["hit_by"], to["debuffs"]), (100, 1, ["Dazed"]))
+        self.assertTrue(to["steps"] and all(s < 1.0 for s in to["steps"]), to)
+        self.assertEqual(to["moved_yd"], 0.0)
+        self.assertGreaterEqual(to["leg_s"], 2.0)
+        skip = next(x for x in b.lines("Owenlight") if x["retreat"] == "stuck_skip")
+        self.assertIn("debuffs", skip)
+        self.assertNotIn("not_to", skip, "the paladin has no member to walk to")
+
+    def test_with_the_second_action_on_one_switch_one_line(self):
+        b = self.stuck(second=True)
+        for _ in range(6):
+            b.round()
+        self.assertEqual([x["retreat"] for x in b.lines("Owentank")].count("stuck_to"), 1)
+
+    def test_owenheal_not_read_for_a_round_the_walk_keeps_heading_for_it(self):
+        """Review item 1: one round unread is no reason to go back to the stuck way; 3 s unread is."""
+        b = self.stuck()
+        g = self.switched(b)
+        b.p.walkers["Owentank"] = 5.0                     # it follows Owenheal (7 yd a round): the retreat goes on
+        b.p.party["Owenheal"] = {**b.p.party["Owenheal"], "ok": False}
+        res = b.round()
+        self.assertEqual(g.memory["retreat_walk"]["to"], "Owenheal")
+        self.assertIsNone(res["Owentank"]["action"], "it waits")
+        res = b.round()                                   # read again
+        self.assertEqual(act(res["Owentank"]).get("why"), "retreat: stuck, to Owenheal")
+        self.assertNotIn("stuck_to_end", [x["retreat"] for x in b.lines("Owentank")])
+        for k in range(4):
+            b.p.party["Owenheal"] = {**b.p.party["Owenheal"], "ok": False}
+            b.round()
+            if k < 2:
+                self.assertEqual(g.memory["retreat_walk"]["to"], "Owenheal", "the count starts at this unread spell")
+        self.assertEqual(b.p.pipe.retreat.state, "retreat")
+        ends = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_end"]
+        self.assertEqual([x["why"] for x in ends], ["unread"])
+        self.assertIsNone(g.memory["retreat_walk"]["to"])
+
+    def test_a_new_retreat_starts_without_it(self):
+        b = self.stuck()
+        g = self.switched(b)
+        b.p.walkers["Owentank"] = 5.0
+        g.memory.pop("move_stuck", None)
+        g.memory["retreat_walk"]["since"] = -1.0          # as if this were an older retreat
+        res = b.round()
+        self.assertIsNone(g.memory["retreat_walk"]["to"])
+        self.assertRegex(act(res["Owentank"]).get("why") or "", r"^retreat \d+/\d+$")
+
+    def test_it_arrives_once(self):
+        b = self.stuck()
+        self.switched(b)
+        b.p.walkers["Owentank"], b.p.walkers["Owenheal"] = 30.0, 0.0
+        for _ in range(4):
+            b.round()
+        arrived = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_arrived"]
+        self.assertEqual(len(arrived), 1)
+        self.assertEqual(arrived[0]["member"], "Owenheal")
+
+    def test_a_split_party_owenheal_300_yd_off_is_not_walked_to(self):
+        """Review item 2: never a walk toward a member farther than STUCK_TO_MAX_YD."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.p.walkers["Owentank"] = b.p.walkers["Owenheal"] = 0.0
+        b.place(Owentank={"combat": True, "attackers": ["m0"]})
+        retreating(b)
+        b.p.set("Owenheal", pos=(b.x - 300, 0, 0))
+        for _ in range(5):
+            b.round()
+        skip = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_skip"]
+        self.assertTrue(skip)
+        self.assertEqual(skip[0]["not_to"], {"member": "Owenheal", "why": "far"})
+        self.assertNotIn("stuck_to", [x["retreat"] for x in b.lines("Owentank")])
+
+    def test_stuck_target_whys(self):
+        from decide.trees import shared as S
+        pos = [0.0, 0.0, 0.0]
+
+        def ctx(h, routes=("Owenheal",)):
+            return types.SimpleNamespace(members={} if h is None else {"Owenheal": h}, my={"pos": pos, "map": 0},
+                                         info={"retreat": {"routes": {n: [pos] for n in routes}}})
+        ok = {"state": "alive", "pos": [50.0, 0.0, 0.0], "map": 0}
+        cases = [(None, "missing"), ({**ok, "state": "dead"}, "dead"), ({**ok, "state": "ghost"}, "ghost"),
+                 ({**ok, "state": "unreadable", "pos": None}, "unread"), ({**ok, "flying": True}, "flying"),
+                 ({**ok, "transport": True}, "transport"), ({**ok, "map": 1}, "map"),
+                 ({**ok, "state": "away", "pos": [250.0, 0.0, 0.0]}, "far")]
+        for h, why in cases:
+            self.assertEqual(S.stuck_target(ctx(h), "Owenheal"), (None, why), why)
+        self.assertEqual(S.stuck_target(ctx(ok, routes=("Owentank",)), "Owenheal"), (None, "not_in_retreat"))
+        self.assertEqual(S.stuck_target(ctx({**ok, "state": "away", "pos": [150.0, 0.0, 0.0]}), "Owenheal"),
+                         ([150.0, 0.0, 0.0], None), "away by distance only: walked to")
 
     def test_a_stuck_tank_walks_toward_owenheal_the_paladin_skips_the_point(self):
         b = self.stuck()

@@ -218,6 +218,17 @@ function retreatSkip(w) {
   return s || '?';
 }
 const mobList = (ms) => (ms || []).slice(0, 4).map((m) => `${m.name}${m.how === 'coming' ? '（追来）' : ''}×${m.w}`).join('、');
+// why a stuck retreat walk does not (or no longer) head for a member (decide/trees/shared.py stuck_target)
+const STUCK_TO_WHY = { missing: '记录里没有它', dead: '它死了', ghost: '它是鬼魂', not_in_retreat: '它不在这次撤退里',
+  unread: '读不到它', flying: '它在飞行', transport: '它在船上', map: '它在别的地图', far: '它离得太远' };
+// what a stuck_skip / stuck_to line says about the stuck leg (shared.stuck_facts): how far in how long, debuffs, hp
+function stuckFacts(r) {
+  const parts = [];
+  if (r.leg_s != null) parts.push(`${r.leg_s} 秒走了 ${r.moved_yd} 码`);
+  if ((r.debuffs || []).length) parts.push('身上：' + r.debuffs.join('、'));
+  if (r.hp != null) parts.push(`血量 ${r.hp}%，${r.hit_by ?? 0} 只怪在打它`);
+  return parts.length ? `（${parts.join('，')}）` : '';
+}
 function retreatText(r) {
   switch (r.retreat) {
     case 'start': return `大撤退：威胁 ${r.score}，门槛 ${r.line}（队伍实力 ${r.strength}/${r.full}），${(r.mobs || []).length} 只怪：${mobList(r.mobs)}`;
@@ -227,9 +238,10 @@ function retreatText(r) {
     case 'assess': return `这一波威胁最高 ${r.peak}，门槛 ${r.line}（${r.ratio ?? '?'} 倍），${r.retreated ? '撤了' : '没撤'}${(r.mobs || []).length ? '：' + mobList(r.mobs) : ''}`;
     case 'leg': return `往回走第 ${r.leg}/${r.legs} 个点：${r.yd} 码（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'done': return `来路走完了（${r.legs} 个点，${r.after_s} 秒），原地等`;
-    case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去，跳过`;
-    case 'stuck_to': return `第 ${r.leg}/${r.legs} 个点走不过去，改朝 ${r.member} 走（${r.member_yd} 码）`;
-    case 'stuck_to_end': return `${r.member} 走不过去了（死了、换了地图或读不到），回到自己的来路`;
+    case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，跳过${r.not_to ? `（不朝 ${r.not_to.member} 走：${STUCK_TO_WHY[r.not_to.why] || r.not_to.why}）` : ''}`;
+    case 'stuck_to': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，改朝 ${r.member} 走（${r.member_yd} 码）`;
+    case 'stuck_to_arrived': return `走到 ${r.member} 身边了（${r.after_s} 秒，血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它），原地等`;
+    case 'stuck_to_end': return `不再朝 ${r.member} 走（${STUCK_TO_WHY[r.why] || r.why || '?'}），回到自己的来路`;
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
     case 'rooted': return `${r.kind === 'stun' ? '被昏迷' : '被定身'}（${r.aura}）：第 ${r.leg}/${r.legs} 个点不跳、不换路，${r.kind === 'stun' ? '原地不动' : '原地反击'}（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'rooted_end': return `${r.aura} 结束（${r.after_s} 秒），接着往回走`;

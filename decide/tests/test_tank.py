@@ -830,6 +830,79 @@ class FarLock(unittest.TestCase):
         s.map_ = 48
         self.assertEqual(self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenfrost")]), [("in_instance", None)] * 3)
 
+    def test_no_limit_for_a_ghost_a_missing_a_flying_or_an_aboard_owenheal(self):
+        """Review item 5 / 11: Owenheal heals nobody here (a ghost, on a flight path, aboard) or is not in the record:
+        the old wait applies."""
+        for how in ("ghost", "missing", "flying", "transport"):
+            s = self.sim(healer=(-15, 5, 0))
+            if how == "ghost":
+                s.set("Owenheal", alive=False)
+                s.party["Owenheal"]["life"] = "ghost"
+            elif how == "missing":
+                del s.party["Owenheal"]
+            elif how == "flying":
+                s.party["Owenheal"]["flying"] = True
+            else:
+                s.party["Owenheal"]["transport"] = {"on": True}
+            got = self.run_rounds(s, 7, [mob("A", (18, 0, 0), "Owenfrost")])
+            self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")],
+                             how)
+
+    def test_owenheal_beyond_100_yd_still_holds_the_tank(self):
+        """17:42: Owenheal about 100 yd off (an "away" member, its position kept): the tank stays."""
+        got = self.run_rounds(self.sim(healer=(-120, 0, 0)), 7, [mob("A", (18, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 5)
+
+    def test_owenheal_unread_10_s_no_longer_holds_the_tank(self):
+        """Review item 6: not read for HEALER_UNREAD_S (offline): the old wait goes on."""
+        s = self.sim()
+        got = []
+        for _ in range(14):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            d = s.round()
+            got.append((self.case(d), act(d).get("do")))
+        self.assertEqual(got[:10], [("coming", None)] * 2 + [("healer_far", None)] * 8)
+        self.assertIn(("other_wait", "attack"), got[10:], "10 s without it: it has stood 4 s, so it goes")
+
+    def test_a_lock_that_ended_gone_is_attacked_anew_through_the_table(self):
+        """Review item 4: A was attacked, went out of every view 12 yd away (gone) with the attack order still on it,
+        and comes back 40 yd off on Owenfrost (55 yd from Owenheal): no 4 s chase refresh, the table decides
+        (healer_far). Back in reach: a fresh attack."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.fight([mob("A", (3, 0, 0), "Owentank")])
+        self.assertEqual(act(s.round())["do"], "attack")
+        s.fight([mob("A", (12, 0, 0), "Owentank")])
+        s.round()
+        for _ in range(5):
+            s.fight([])
+            s.round()
+        self.assertEqual((s.ended()[-1], s.guard.memory.get("attacking")), ("gone", "A"))
+        got = self.run_rounds(s, 6, [mob("A", (40, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 4)
+        s.fight([mob("A", (3, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do")), ("Owentank/C_fight/attack", "attack"))
+        s.round()                                                       # learns the accepted attack
+        self.assertNotIn("attack_stale", s.guard.memory, "the new attack was accepted")
+
+    def test_a_lock_that_died_leaves_no_stale_order(self):
+        s = self.sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        s.fight([])
+        s.round()
+        self.assertEqual(s.ended()[-1], "dead")
+        self.assertNotIn("attack_stale", s.guard.memory)
+
+    def test_a_stale_order_ends_with_the_fight(self):
+        s = self.sim()
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.set("Owentank", combat=False)
+        for _ in range(5):                                              # the fight clock runs out (3 s calm)
+            s.round()
+        self.assertNotIn("attack_stale", s.guard.memory)
+
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],

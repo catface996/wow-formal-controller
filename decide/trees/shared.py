@@ -605,12 +605,16 @@ def travel_group(*middle):
 # (common/retreat.py: info["retreat"] {"on", "since", "why", "routes": {member: [points, newest first]}}); each tree's
 # R_retreat group then walks it point by point: no attack (an attack order is stopped once), the mage roots 2+ melee
 # mobs with Frost Nova first, the healer casts instants between the legs. Lines {"retreat": "leg" / "stuck_skip" /
-# "stuck_to" / "stuck_to_end" / "done" / "frost_nova" / "rooted" / "rooted_end"} go to flags["retreat_log"] (written by
-# the runner after the action). A tree may name a member to walk toward once a leg of its way back is stuck (retreat_group(stuck_to=...);
+# "stuck_to" / "stuck_to_arrived" / "stuck_to_end" / "done" / "frost_nova" / "rooted" / "rooted_end"} go to
+# flags["retreat_log"] (written by the runner after the action). A tree may name a member to walk toward once a leg of
+# its way back is stuck (retreat_group(stuck_to=...);
 # the tank: Owenheal, Supervisor 2026-12-08 "撤退时坦克卡住就改为朝治疗方向走"): from then on, for the rest of this
-# retreat, it walks to that member instead of its next point; that member no longer to be walked to (stuck_target):
-# back to its own way from where it stands.
+# retreat, it walks to that member instead of its next point; that member gone (stuck_target: dead, another map,
+# flying, no longer in this retreat, too far): back to its own way from where it stands; not read for a round: it waits
+# STUCK_TO_UNREAD_S first. Lines stuck_skip / stuck_to carry hp, attackers, debuffs and the last steps (stuck_facts).
 RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
+STUCK_TO_MAX_YD = 200.0      # a stuck walk heads for a member at most this far off (a split party: never 11 km away)
+STUCK_TO_UNREAD_S = 3.0      # that member not read: keep heading for it this long, then back to its own way
 # Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869: "撤退中身上有定身类 debuff（Frost Nova
 # 等 root/stun）时，不跳点、不换路，原地反击身边在打自己的怪，定身结束再接着撤；所有职业都适用（治疗定身时照常读条治疗）"). At
 # 17:42 that day Owentank died in a retreat in Hillsbrad: its walk was found stuck and the leg skipped (stuck_skip); a
@@ -654,23 +658,60 @@ def r_stop_attack(c):
 
 
 def stuck_target(c, name):
-    """Where member `name` stands when a stuck retreat walk may head there: alive (or away only by distance), on this
-    map, not on a flight path or aboard, its position read. -> pos or None."""
+    """Can a stuck retreat walk head for member `name`? -> (its position, None) when it can, else (None, why):
+    "missing" (not in the record), "dead", "ghost", "not_in_retreat" (module 2 gave it no way back in this retreat:
+    not near the party when the retreat began), "unread" (its status or position not read this round: the only case
+    the walk waits for, STUCK_TO_UNREAD_S), "flying", "transport", "map" (another map), "far" (farther than
+    STUCK_TO_MAX_YD: a split party)."""
     i = c.members.get(name) if name else None
-    if not isinstance(i, dict) or i.get("state") not in ("alive", "away") or not i.get("pos"):
-        return None
-    if i.get("flying") or i.get("transport"):
-        return None
+    if not isinstance(i, dict):
+        return None, "missing"
+    state = i.get("state")
+    if state in ("dead", "ghost"):
+        return None, state
+    if name not in (retreat(c).get("routes") or {}):
+        return None, "not_in_retreat"
+    if state not in ("alive", "away") or not i.get("pos"):
+        return None, "unread"
+    if i.get("flying"):
+        return None, "flying"
+    if i.get("transport"):
+        return None, "transport"
     if i.get("map") is not None and c.my.get("map") is not None and i["map"] != c.my["map"]:
-        return None
-    return i["pos"]
+        return None, "map"
+    if dist(c.my["pos"], i["pos"]) > STUCK_TO_MAX_YD:
+        return None, "far"
+    return i["pos"], None
 
 
-def r_to_member(c, name, pos):
-    """The walk toward `name` after a stuck leg (a member point: a real point). Re-sent every MOVE_RESEND_S, at once
-    when the member moved more than MOVE_SAME_YD (go); None within RETREAT_ARRIVE_YD of it, between re-sends, and
-    while this walk is found stuck too (tried again after STUCK_SKIP_S, or at once once the member moved on)."""
+def debuffs(c):
+    """The names of the debuffs on this member in its last status read (a root shows here: Frost Nova ...)."""
+    return [a.get("name") for a in c.me.get("auras") or [] if a.get("type") == "debuff" and a.get("name")]
+
+
+def stuck_facts(c, st):
+    """What a stuck_skip / stuck_to line carries so the cause can be read later (review-tank-healer-reach item 3):
+    hp, attackers, debuffs, the last rounds' steps (walk_track) and how far this leg got in how long."""
+    here, track = c.my["pos"], c.memory.get("walk_track") or []
+    out = {"hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or []), "debuffs": debuffs(c),
+           "steps": [round(dist(a[1], b[1]), 1) for a, b in zip(track, track[1:])]}
+    if st.get("leg_t") is not None:
+        out["leg_s"] = round(c.now - st["leg_t"], 1)
+        out["moved_yd"] = round(dist(st.get("leg_from"), here), 1)
+    return out
+
+
+def r_to_member(c, st, pos):
+    """The walk toward member st["to"] after a stuck leg (a member point: a real point). Re-sent every MOVE_RESEND_S,
+    and at once when the member moved more than MOVE_SAME_YD (go): while it walks on, that is about every round, so
+    this walk is never judged stuck then; it is judged stuck (and waits STUCK_SKIP_S) only while the member stands.
+    None within RETREAT_ARRIVE_YD of it (one {"retreat": "stuck_to_arrived"} line the first time) and between re-sends."""
+    name = st["to"]
     if dist(c.my["pos"], pos) <= RETREAT_ARRIVE_YD:
+        if not st.get("arrived"):
+            st["arrived"] = True
+            retreat_log(c, {"retreat": "stuck_to_arrived", "member": name, "after_s": round(c.now - st["t0"], 1),
+                            "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or [])})
         return None
     act = go(c, pos, f"retreat: stuck, to {name}")
     c.flags.pop("stuck", None)
@@ -681,8 +722,9 @@ def r_walk(c, stuck_to=None):
     """The next point of its way back: points it has reached (RETREAT_ARRIVE_YD) or already passed (it is nearer to
     the one after than that point is) are skipped; a point whose walk got stuck is skipped too, or, with stuck_to (a
     member's name) that can be walked to (stuck_target), the rest of this retreat walks toward that member
-    (r_to_member). The walk is re-sent every MOVE_RESEND_S (go); None in between (the round is free for an instant),
-    and None once every point is done (it waits there: the group's HOLD)."""
+    (r_to_member); that member not read: the walk waits up to STUCK_TO_UNREAD_S; gone otherwise: back to its own way
+    from where it stands. The walk is re-sent every MOVE_RESEND_S (go); None in between (the round is free for an
+    instant), and None once every point is done (it waits there: the group's HOLD)."""
     if not c.flags.get("walk_state_ran"):
         walk_state(c)  # the tank and the paladin never walk otherwise
     r = retreat(c)
@@ -693,12 +735,17 @@ def r_walk(c, stuck_to=None):
                                          "leg": None, "to": None}
     here, i = c.my["pos"], st["i"]
     if st.get("to"):
-        pos = stuck_target(c, st["to"])
+        pos, why = stuck_target(c, st["to"])
         if pos is not None:
-            return r_to_member(c, st["to"], pos)
-        retreat_log(c, {"retreat": "stuck_to_end", "member": st["to"],
-                        "at": [round(v, 1) for v in here if v is not None]})
-        st["to"] = None  # the member is gone (dead, another map, flying): back to its own way from here
+            st.pop("unread_t", None)
+            return r_to_member(c, st, pos)
+        if why == "unread" and c.now - st.setdefault("unread_t", c.now) < STUCK_TO_UNREAD_S - TICK_SLACK_S:
+            return None  # not read this round: keep heading for it (its last walk goes on)
+        retreat_log(c, {"retreat": "stuck_to_end", "member": st["to"], "why": why,
+                        "at": [round(v, 1) for v in here if v is not None], "hp": c.my.get("hp_pct"),
+                        "hit_by": len(c.me.get("attackers") or [])})
+        st["to"] = None  # the member is gone (dead, another map, flying ...): back to its own way from here
+        st.pop("unread_t", None)
     while i < len(route):
         if dist(here, route[i]) <= RETREAT_ARRIVE_YD or \
                 (i + 1 < len(route) and dist(here, route[i + 1]) < dist(route[i], route[i + 1])):
@@ -709,15 +756,17 @@ def r_walk(c, stuck_to=None):
     while i < len(route):
         act = go(c, route[i], f"retreat {i + 1}/{len(route)}")
         if act is None and c.flags.pop("stuck", None):
-            pos = stuck_target(c, stuck_to)
+            pos, why_not = stuck_target(c, stuck_to) if stuck_to else (None, None)
+            facts = stuck_facts(c, st)
             if pos is not None:
                 st["i"], st["to"] = i, stuck_to
                 retreat_log(c, {"retreat": "stuck_to", "leg": i + 1, "legs": len(route), "to": route[i],
                                 "member": stuck_to, "member_yd": round(dist(here, pos), 1),
-                                "at": [round(v, 1) for v in here if v is not None]})
-                return r_to_member(c, stuck_to, pos)
+                                "at": [round(v, 1) for v in here if v is not None], **facts})
+                return r_to_member(c, st, pos)
             retreat_log(c, {"retreat": "stuck_skip", "leg": i + 1, "legs": len(route), "to": route[i],
-                            "at": [round(v, 1) for v in here if v is not None]})
+                            "at": [round(v, 1) for v in here if v is not None], **facts,
+                            **({"not_to": {"member": stuck_to, "why": why_not}} if stuck_to else {})})
             i += 1
             continue
         break
@@ -730,7 +779,7 @@ def r_walk(c, stuck_to=None):
                             "hit_by": len(c.me.get("attackers") or [])})
         return None
     if act and st["leg"] != i:
-        st["leg"] = i
+        st["leg"], st["leg_t"], st["leg_from"] = i, c.now, list(here)
         retreat_log(c, {"retreat": "leg", "leg": i + 1, "legs": len(route), "from": [round(v, 1) for v in here if v is not None],
                         "to": [round(v, 1) for v in route[i] if v is not None], "yd": round(dist(here, route[i]), 1),
                         "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or []),

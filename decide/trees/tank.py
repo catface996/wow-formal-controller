@@ -47,13 +47,18 @@ Heal reach (Supervisor for the user 2026-12-08, msg_88a56faeb3e7, after the tank
 tank steps out to a far lock (next_in_fight, other_wait) only when the lock, where the walk ends, stands within
 HEALER_REACH_YD of Owenheal (the healer's 40 yd spell range less 10 yd); farther, it stays and sends nothing that
 round (healer_far). The on_healer row is not limited: that mob is at the healer already. No Owenheal to stay near
-(dead, a ghost, on another map, not in the record): no limit. Owenheal's position not read: the tank stays. The
-4 s count of other_wait runs on meanwhile (the lock has stopped coming), so once the healer is near enough the tank
-goes at once if the lock has stood that long. In a retreat a stuck leg of the tank's way back turns its walk toward
-Owenheal (shared.r_walk stuck_to) instead of skipping to its next point. Held in place in a retreat (Supervisor for
-the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun debuff by name): rooted, it auto-attacks the
-nearest mob attacking it within shared.HIT_BACK_YD (shared.r_hit_back; no Taunt, Shield Bash or other ability),
-stunned it sends nothing; the leg is walked again once the hold ends.
+(dead, a ghost, on another map, on a flight path or aboard, not in the record): no limit. Owenheal's position not
+read: the tank stays, for HEALER_UNREAD_S at most (then, e.g. disconnected: no limit). The 4 s count of other_wait
+runs on meanwhile (the lock has stopped coming), so once the healer is near enough the tank goes at once if the lock
+has stood that long. A lock that ended other than dead while the tank's attack order was on it (gone behind a pillar,
+stopped fighting, a sheep) leaves that order "stale": locked again, it is not "attacking" (on_lock) until a new
+attack is accepted, so a far one goes through FAR_LOCK instead of the 4 s chase refresh (review-tank-healer-reach item
+4). In a retreat a stuck leg of the tank's way back turns its walk toward Owenheal (shared.r_walk stuck_to) instead of
+skipping to its next point.
+Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun
+debuff by name): rooted, it auto-attacks the nearest mob attacking it within shared.HIT_BACK_YD
+(shared.r_hit_back; no Taunt, Shield Bash or other ability), stunned it sends nothing; the leg is walked again
+once the hold ends.
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
@@ -157,6 +162,7 @@ TAUNT_AFTER_ATTACK_S = 0.8  # user 2026-12-04: auto-attack first; taunt from the
 TANK_WAIT_S = 4.0           # the far lock stopped coming and is not on Owenheal: wait this long first
 HEALER_REACH_YD = 30.0      # continents: step out only to a lock this close to Owenheal (Supervisor 2026-12-08:
                             # the healer's 40 yd spell range less 10 yd)
+HEALER_UNREAD_S = 10.0      # Owenheal's position not read this long (offline): the reach no longer holds the tank
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
 PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
@@ -264,8 +270,9 @@ def in_reach(c):
 
 
 def on_lock(c):
-    """The tank's auto-attack is on the lock (the last attack the server accepted)."""
-    return bool(lock(c)) and c.memory.get("attacking") == lock(c)["id"]
+    """The tank's auto-attack is on the lock (the last attack the server accepted), and not a stale order left from
+    an earlier lock on the same mob (end_lock)."""
+    return bool(lock(c)) and c.memory.get("attacking") == lock(c)["id"] and c.memory.get("attack_stale") != lock(c)["id"]
 
 
 def engaged(c):
@@ -283,6 +290,8 @@ def victim(x):
 # ---------- the lock ----------
 def end_lock(c, lk, why):
     c.memory.pop("lock", None)
+    if why != "dead" and c.memory.get("attacking") == lk["id"]:
+        c.memory["attack_stale"] = lk["id"]  # a new attack must walk it in again if it is locked again (on_lock)
     ended = (c.memory.get("lock_ended") or [])[-(LOCK_ENDED_KEEP - 1):]
     c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
     if why == "dead":
@@ -400,6 +409,11 @@ def prepare(c):
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
+    h = c.members.get(HEALER)
+    if isinstance(h, dict) and h.get("state") not in ("dead", "ghost") and not h.get("pos"):
+        m.setdefault("healer_unread_t", c.now)   # healer_unread_s
+    else:
+        m.pop("healer_unread_t", None)
     on, _, _ = S.fight_clock(c)
     marks = m.setdefault("marks", {})
     c.flags.update(lock=None, lock_why=None, yd=math.inf)
@@ -407,6 +421,7 @@ def prepare(c):
         if m.get("lock"):
             end_lock(c, m["lock"], "fight_over")
         m.pop("kills", None)
+        m.pop("attack_stale", None)
         marks.pop("focus", None)
         return
     x, why = update_lock(c)
@@ -421,6 +436,8 @@ def learn(c, last):
     """The previous action: attack / stop_attack -> memory["attacking"], ["attack_t"] (shared bookkeeping); a taunt
     the server refused for range / sight -> memory["taunt_far"][mob] = t (no taunt on it for TAUNT_FAR_S, attack)."""
     do, ok, entry, _tid, t, r = S.learn_common(c, last)
+    if do in ("attack", "stop_attack") and ok:
+        c.memory.pop("attack_stale", None)   # a fresh order (or none): nothing stale left
     if do == "cast" and ok and entry.get("name") == BATTLE_SHOUT:
         S.self_buff_cast(c, BATTLE_SHOUT, t)  # judged on the next status reads (shared.self_buff_check)
     if do == "cast" and ok and entry.get("name") == DEMO_SHOUT:
@@ -459,7 +476,8 @@ def taunt(c):
     v = victim(x)
     if v is None or v == SELF:  # on the tank already, or no target at all (stunned, fleeing): no taunt
         return None
-    if m.get("attacking") != x["id"] or c.now - m.get("attack_t", c.now) < TAUNT_AFTER_ATTACK_S:
+    if m.get("attacking") != x["id"] or m.get("attack_stale") == x["id"] \
+            or c.now - m.get("attack_t", c.now) < TAUNT_AFTER_ATTACK_S:
         return None  # attack it first (the attack rule): the taunt comes once the tank is on it and close
     if taunt_far(c, x) is not None:
         return None
@@ -474,7 +492,7 @@ def taunt(c):
 
 def attack(c):
     x, m, d = lock(c), c.memory, c.flags["yd"]
-    if m.get("attacking") != x["id"]:
+    if m.get("attacking") != x["id"] or m.get("attack_stale") == x["id"]:
         pick = c.flags.get("lock_pick")
         return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {d:.0f} yd" + (f" ({pick})" if pick else "")}
     far = taunt_far(c, x)
@@ -621,16 +639,26 @@ def on_healer(c):
 def healer_far(c):
     """The lock, where a walk to it would end, stands more than HEALER_REACH_YD from Owenheal (Supervisor 2026-12-08:
     "大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等"). The rows before this one
-    leave only continents. No Owenheal to stay near: never far (not in the record, dead, a ghost, on another map);
-    Owenheal's position not read (unreadable): far, the tank stays until it is read again."""
+    leave only continents. No Owenheal to stay near: never far (not in the record, dead, a ghost, on a flight path or
+    aboard: it heals nobody here, decide/context.py; on another map); Owenheal's position not read (unreadable): far,
+    the tank stays until it is read again, at most HEALER_UNREAD_S (healer_unread_s), then no limit."""
     h = c.members.get(HEALER)
     if not isinstance(h, dict) or h.get("state") in ("dead", "ghost"):
+        return False
+    if h.get("flying") or h.get("transport"):
         return False
     if h.get("map") is not None and c.my.get("map") is not None and h["map"] != c.my["map"]:
         return False
     if not h.get("pos"):
-        return True
+        return healer_unread_s(c) < HEALER_UNREAD_S - S.TICK_SLACK_S
     return dist(lock(c).get("pos"), h["pos"]) > HEALER_REACH_YD
+
+
+def healer_unread_s(c):
+    """How long Owenheal's position has not been read (alive or unreadable, not dead): prepare keeps
+    memory["healer_unread_t"], the first round without it; 0 while it is read."""
+    t = c.memory.get("healer_unread_t")
+    return c.now - t if t is not None else 0.0
 
 
 def kills_this_fight(c):

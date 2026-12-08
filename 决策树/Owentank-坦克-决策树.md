@@ -84,7 +84,7 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有坦克自己的来路 | 被定住时先 `rooted`：昏迷什么都不发；定身 `hit_back`，普通攻击 6 码内最近的、在打自己的怪（已经在打就不换，不嘲讽、不放技能），没有就不动；这段路不判卡住、不改朝 Owenheal 走，定身结束先 `stop_attack` 一次再接着走。没被定住：`stop_attack`（每次撤退一次）→ `walk`（卡住改朝 Owenheal 走）→ `hold` | 用户 2026-12-06；定身：Supervisor 代用户 2026-12-08（msg_1f58903c6869） |
+| 2 | `R_retreat` | 模块 2 要撤退、有坦克自己的来路 | 被定住时先 `rooted`：昏迷什么都不发；定身 `hit_back`，普通攻击 6 码内最近的、在打自己的怪（已经在打就不换，不嘲讽、不放技能），没有就不动；这段路不判卡住、不改朝 Owenheal 走，定身结束先 `stop_attack` 一次再接着走。没被定住：`stop_attack`（每次撤退一次）→ `walk` → `hold`；某一段被判卡住时，这次撤退剩下的时间改朝 Owenheal 走（`stuck_to`） | 用户 2026-12-06；卡住改朝治疗走：Supervisor 2026-12-08；定身：Supervisor 代用户 2026-12-08（msg_1f58903c6869） |
 | 3 | `T_travel` | 模块 2 说赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `hold`：不锁定、不嘲讽、不攻击 | 用户 2026-12-06 |
 | 4 | `B_out_of_combat` | 战斗计时说不在战斗中 | 不动。坦克从不跟随、从不拉怪 | v1 |
 | 5 | `C_fight` | 在战斗中 | 下面的规则 | |
@@ -108,7 +108,7 @@ flowchart TD
 | 2 | `next_in_fight` | 这场战斗里坦克已经杀掉过一个锁定；这只在打某个队员（坦克自己也算，比如远处施法的怪）；坦克走过去的路上不会更靠近还没开打的敌对怪（路线离它 15 码以内、并且比它现在离坦克更近）；它离 Owenheal 不超过 30 码 | 马上过去；它在朝坦克走也迎上去 | 用户 2026-12-07："如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的目标"；实战 15:53:36–15:53:43 坦克站了 7 秒 |
 | 3 | `coming` | 它在朝坦克走：2 秒内靠近 ≥ 1.5 码，或第一次看到它不到 2 秒 | 不动，等它走到近战距离；它停下后才开始算下面的 4 秒 | v1，2026-12-03 |
 | 4 | `on_healer` | 它在打 Owenheal | 马上过去 | v1，2026-12-03 |
-| 5 | `healer_far` | 它离 Owenheal 超过 30 码（按怪站的地方量）；Owenheal 死了、是鬼魂、在别的地图、记录里没有它时不算；读不到它的位置时算 | 原地等，这一轮不发命令；4 秒照样计时 | Supervisor 代用户 2026-12-08（msg_88a56faeb3e7，17:42 坦克在 Hillsbrad 离治疗约 100 码死亡之后，AgentIssue `wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z`）："大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等，这一轮不发命令。on_healer 行不受影响" |
+| 5 | `healer_far` | 它离 Owenheal 超过 30 码（按怪站的地方量）；Owenheal 死了、是鬼魂、在别的地图、在飞行或船上、记录里没有它时不算；读不到它的位置时算，最多 10 秒（`HEALER_UNREAD_S`，比如掉线，之后不算） | 原地等，这一轮不发命令；4 秒照样计时 | Supervisor 代用户 2026-12-08（msg_88a56faeb3e7，17:42 坦克在 Hillsbrad 离治疗约 100 码死亡之后，AgentIssue `wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z`）："大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等，这一轮不发命令。on_healer 行不受影响" |
 | 6 | `other_wait` | 其他 | 从它停下算起先等 4 秒（约 3.5 秒），还没过来就过去 | v1，2026-12-03："跑过去容易拉怪" |
 
 "过去"是对锁定发 `attack`，服务器带坦克走过去，坦克从不发 move。"这场战斗"按战斗计时算：3 秒没有任何战斗迹象才算结束，所以紧接着拉的下一拨算同一场。只有锁定以 `dead` 结束才算杀掉；被变羊（`controlled`）、逃跑放弃（`fled`）、看不见超过 3 秒（`gone`）、脱战回家（`not_fighting`）都不算。一个边角：血量 ≤ 20% 的锁定跑出所有人的视野后按 `dead` 算。计数只在守护进程的内存里，守护重启或坦克死亡后从 0 开始。
@@ -170,7 +170,7 @@ flowchart TD
 | `hold` | 停住的节点变了才写一行 | 「等待」，如「战斗 › 远处的目标 › 等怪过来：本轮不动作」（锁定目标看不见、没有目标、在打、追目标、副本里等怪过来、等怪过来、离治疗太远原地等、先等 4 秒再上前） |
 | `rotation` `buff_landed` / `buff_missed` | Battle Shout 核对完 | 「技能」：「Battle Shout 上身了」/「服务器接受了但没上身（连续第 N 次），N 秒内不再放」 |
 | `flee` `start` / `chase` / `no_chase` / `end` | 坦克的 `prepare` 跑 `fleeing` | 「逃跑」，关键事件「逃跑的怪」；`stop_chase` 的停止攻击也归这一类 |
-| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」；`R_retreat` 里的停止攻击、反击、`done`、被定住和定身结束进关键事件 |
+| `retreat` `leg` / `stuck_skip` / `stuck_to` / `stuck_to_arrived` / `stuck_to_end` / `done` / `rooted` / `rooted_end` | 大撤退中；`stuck_skip`、`stuck_to` 带血量、几只怪在打、身上的 debuff、最近几轮每轮走了多少、这一段几秒走了几码；`stuck_skip` 的 `not_to` 说为什么没朝 Owenheal 走，`stuck_to_end` 的 `why` 说为什么不再朝它走；`rooted` / `rooted_end`：被定住 / 定身结束 | 「大撤退」；`R_retreat` 里的停止攻击、反击、`done`、被定住和定身结束进关键事件 |
 | `T_travel` 里的停止攻击 | 赶路不还手时 | 关键事件「赶路不还手」 |
 | `breath` | 水下 | 「呼吸」 |
 
