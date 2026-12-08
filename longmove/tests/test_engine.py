@@ -175,6 +175,8 @@ class World:
             return "OK"
         if tool == "board_transport":
             car = self.vehicle.view(self.now)
+            if getattr(self, "strict_board", False) and m["aboard"]:
+                raise RuntimeError("board_transport: ERR you are already aboard")
             if member in self.no_board or car["state"] != "docked" or a["id"] != car["id"] \
                     or m["map"] != self.vehicle.map or d3(m["pos"], car["pos"]) > self.vehicle.reach:
                 raise RuntimeError(f"board_transport: ERR {car['state']} / too far")
@@ -182,6 +184,8 @@ class World:
             return {"ok": True}
         if tool == "leave_transport":
             car = self.vehicle.view(self.now)
+            if member in getattr(self, "no_leave", ()):
+                raise RuntimeError("leave_transport: ERR something in the way")
             if not m["aboard"] or car["state"] != "docked":
                 raise RuntimeError("leave_transport: ERR still moving")
             m["aboard"], m["transport"] = None, False
@@ -1376,6 +1380,98 @@ class Riding(unittest.TestCase):
         car = wd.vehicle.view(boards[0][0])
         self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
         self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+
+    def deck_world(self, dock_s, rest_near=False):
+        """Menethil, 2026-12-08 04:15 (Supervisor): the walk ends where the docked ship's deck is; the main and the
+        two guards that follow it step on board by themselves, Owenlight and Owenblade stay on the jetty."""
+        pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+        segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                 "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                 "info": {"path": 293, "transport": "Serenity's Shore"}, "seconds": 120},
+                walk_seg(3, pier_b, end, "终点")]
+        wd = World(segs)
+        wd.vehicle = Shuttle("s1", "ship", (100.0, 2.0, 0.0), (600.0, 2.0, 0.0), 0, wd.now, dock_s=dock_s,
+                             move_s=60.0, reach=40.0, seen_yd=5000.0)
+        seen = {"split": [], "walked_on": False}
+
+        def deck(x):
+            """The first tick at the pier the main and its two followers are on deck (they walked on it)."""
+            car = x.vehicle.view(x.now)
+            if not seen["walked_on"] and (x.w_ref.r or {}).get("stage") == "dock" and car["state"] == "docked":
+                seen["walked_on"] = True
+                for n in ("Owentank",) + GUARD_FOLLOW:
+                    m = x.m[n]
+                    m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                if rest_near:                                  # the other two already by the ship
+                    for k, n in enumerate(("Owenlight", "Owenblade")):
+                        x.m[n]["pos"], x.m[n]["goal"], x.m[n]["follow"] = [90.0 - 3 * k, -8.0, 0.0], None, None
+            on = {n for n, m in x.m.items() if m["aboard"]}
+            if car["state"] == "moving" and on and on != set(NAMES):
+                seen["split"].append((round(x.now), sorted(on)))
+        return wd, deck, seen, end
+
+    def test_those_on_deck_too_early_get_off_and_all_take_the_next_ship(self):
+        wd, deck, seen, end = self.deck_world(dock_s=18.0)
+        w = walker(wd)
+        wd.w_ref = w
+        w.start("0:650,0,0")
+        wd.run(w, 900, each=deck)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(seen["split"], [], "the ship never sailed with only some of the party")
+        offs = [e for e in wd.events if e["event"] == "off_deck"]
+        self.assertTrue(offs and "Owentank" in offs[0]["members"], offs)
+        self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+        self.assertTrue(all(d3(wd.m[n]["pos"], end) < 25.0 for n in NAMES), {n: wd.m[n]["pos"] for n in NAMES})
+        self.assertFalse(any(m["aboard"] for m in wd.m.values()), "everyone got off at the far pier")
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(boards[-1]["members"], sorted(NAMES), "all five on the same ship")
+        t_board = boards[-1]["t"]
+        onto = [c for c in wd.sent("move_to") if c[1] in ("Owenlight", "Owenblade") and c[0] < t_board
+                and d3([c[3]["x"], c[3]["y"], c[3]["z"]], [100.0, 2.0, 0.0]) < 8.0]
+        self.assertEqual(onto, [], "nobody was sent onto the deck after the main while it waited")
+
+    def test_on_deck_early_with_time_left_the_rest_board_and_they_are_not_boarded_again(self):
+        """The server refuses board_transport to one already aboard: those count as boarded."""
+        wd, deck, seen, end = self.deck_world(dock_s=40.0, rest_near=True)
+        wd.strict_board = True
+        w = walker(wd)
+        wd.w_ref = w
+        w.start("0:650,0,0")
+        wd.run(w, 900, each=deck)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(sorted({c[1] for c in wd.sent("board_transport")}), ["Owenblade", "Owenlight"])
+        self.assertEqual(seen["split"], [])
+
+    def test_everyone_on_deck_early_rides(self):
+        wd, deck, seen, end = self.deck_world(dock_s=40.0)
+        done = {"on": False}
+
+        def all_on(x):
+            car = x.vehicle.view(x.now)
+            if not done["on"] and (w.r or {}).get("stage") == "dock" and car["state"] == "docked":
+                done["on"] = True
+                for m in x.m.values():
+                    m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+        w = walker(wd)
+        w.start("0:650,0,0")
+        wd.run(w, 900, each=all_on)
+        self.assertEqual(w.phase, "arrived", w.why)
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(boards[0].get("walked_on"), list(sorted(NAMES)), boards)
+        self.assertFalse(wd.sent("board_transport"), "nobody needed a board_transport")
+
+    def test_a_ship_sailing_with_some_on_deck_stops_the_move_as_split(self):
+        wd, deck, seen, end = self.deck_world(dock_s=18.0)
+        wd.no_leave = {"Owentank"}
+        w = walker(wd)
+        wd.w_ref = w
+        w.start("0:650,0,0")
+        wd.run(w, 300, each=deck)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        self.assertIn("走上了船，船开了", w.why)
+        self.assertIn("Owenlight", w.why)
 
     def test_the_walk_to_the_entrance_ends_outside_its_trigger(self):
         """review rides 2: the loading screen must fall in the ride (load_max_s), not in the walk (unread_max_s)."""

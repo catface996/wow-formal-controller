@@ -96,7 +96,8 @@ FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
 DANGER_RECENT_S = 30.0     # walking: memory places seen this recently count as in view (NPCs come only that way)
-START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
+START_AT_MAIN_YD = 15.0
+SHIP_CLEAR_YD = 12.0    # a member who went on deck too early is sent back to land this far from the ship  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
@@ -1733,7 +1734,9 @@ class Walker:
         elif seg.get("kind") == "boat":
             self.r = {"kind": "boat", "stage": "dock", "t0": self.deps.clock(), "sent": {}, "car": None,
                       "origin": None, "boarded": set(), "left": set(), "t_board": None, "off_since": None,
-                      "off_ticks": 0, "arrived_at": None}
+                      "off_ticks": 0, "arrived_at": None, "jetty": None, "early_left": {}}
+            if self.last_mp is not None and not self.aboard:
+                self.r["jetty"] = self.last_mp             # the main at the walk's end (on land, nobody aboard)
         if seg.get("kind") == "walk":
             chk = seg.get("check") or {}
             target = pt(chk.get("actual_end")) if chk.get("state") == "verified" else None
@@ -2146,6 +2149,65 @@ class Walker:
                  failed=failed or None, departs_in_sec=car.get("departs_in_sec"))
         return failed
 
+    def _early_aboard(self, alive, early, car, cars, mp, now):
+        """Dock stage, a ship: some are on deck before the party boarded (they walked on it: the healer's and the
+        mage's guards follow the main; 2026-12-08 04:15 Menethil, Supervisor: Owentank, Owenheal and Owenfrost rode to
+        Auberdine and back, Owenlight and Owenblade stayed on the jetty). -> an answer, or None: the ship is docked and
+        the normal boarding decides (all of them on this one, or the early ones off it)."""
+        r = self.r
+        rest = [n for n in alive if n not in early]
+        if car is not None and car.get("state") == "docked" and rest:
+            return None
+        if car is None:                                    # it left the pier: the ship the main stands on
+            ships = sorted(cars.values(), key=lambda t: d3(t["pos"], mp))
+            car = ships[0] if ships and d3(ships[0]["pos"], mp) <= self.cfg["ship_near_yd"] else None
+        if rest:                                           # it sails with only some of the party
+            return self._stop(f"{'、'.join(early)} 走上了船，船开了，{'、'.join(rest)} 还在码头：队伍分开了", split=True)
+        r["boarded"] |= set(alive)                          # everyone is on it: ride
+        r.update(car=str(car["id"]) if car else r.get("car"), origin=car["pos"] if car else None, t_board=now,
+                 stage="ride", t0=now, off_since=None)
+        self.log("board", car=r["car"], name=(car or {}).get("name"), at=r1(car["pos"]) if car else None,
+                 members=sorted(r["boarded"]), failed=None, departs_in_sec=(car or {}).get("departs_in_sec"),
+                 walked_on=sorted(early))
+        return self._wait("ride", "坐船（都已经在船上）")
+
+    def _land_point(self, car):
+        """Where the party waits on land at a pier: where the main last stood on land, pushed out to SHIP_CLEAR_YD
+        from the ship when that spot is (nearly) on its deck; without either, the last walk's start direction. None
+        when nothing is known."""
+        r = self.r or {}
+        land = r.get("jetty")
+        cp = pt((car or {}).get("pos"))
+        if cp is None:
+            return land
+        if land is None or d3(land, cp) < SHIP_CLEAR_YD:
+            frm = pt(((self.segments[self.seg_i - 1] if self.seg_i > 0 else {}).get("from") or {}).get("pos"))
+            ref = land if land is not None and d3(land, cp) > 1.0 else frm
+            if ref is not None and d3(ref, cp) > 1.0:
+                land = lerp(cp, ref, SHIP_CLEAR_YD / d3(ref, cp))
+        return land
+
+    def _off_deck(self, early, car, now):
+        """Those on deck too early leave it while it is docked, then walk back to land SHIP_CLEAR_YD off the ship
+        (where the main stood, pushed out when that spot is on the deck)."""
+        r = self.r
+        land = self._land_point(car)
+        sent = []
+        for n in early:
+            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1:
+                continue
+            r["early_left"][n] = now
+            try:
+                self._call(n, "leave_transport")
+            except Exception:  # noqa: BLE001  logged: again later
+                continue
+            sent.append(n)
+            if land is not None:
+                r["sent"].pop(n, None)
+                self._resend(n, land, now)
+        if sent:
+            self.log("off_deck", members=sent, car=str(car["id"]), to=r1(land) if land is not None else None)
+
     def _split_maps(self, mem, alive):
         maps = {mem[n].get("map") for n in alive}
         return len(maps) > 1
@@ -2182,12 +2244,23 @@ class Walker:
                     return self._stop(f"第 {seg.get('n')} 段坐船没有码头坐标")
                 near = [t for t in cars.values() if d3(t["pos"], pier) <= c["ship_near_yd"]]
                 anchor, reach, cap, min_left = pier, c["ship_board_yd"], 40.0, c["min_board_ship_s"]
-                for n in alive:      # stay together where the walk ended (on the jetty; the pier point is on the water)
-                    p = pt(mem[n].get("pos"))
-                    if n != self.main and p is not None and d3(p, mp) > 12.0:
-                        self._resend(n, mp, now)
             wait_max = c["station_max_s"] if tram else c["boat_wait_max_s"]
             car = min(near, key=lambda t: (t.get("state") != "docked", d3(t["pos"], anchor))) if near else None
+            if not tram:             # stay together where the walk ended (on the jetty; the pier point is on the water)
+                if not (mem.get(self.main) or {}).get("transport") and (
+                        car is None or d3(mp, car["pos"]) >= SHIP_CLEAR_YD):
+                    r["jetty"] = mp                    # where the main stands on land, off the deck
+                land = self._land_point(car)
+                for n in alive:      # never onto a deck after a main that went on board too early
+                    p = pt(mem[n].get("pos"))
+                    if land is not None and n != self.main and p is not None and not mem[n].get("transport") \
+                            and d3(p, land) > 12.0:
+                        self._resend(n, land, now)
+            early = [n for n in alive if mem[n].get("transport")] if not tram else []
+            if early:                                          # on deck before the party boarded
+                ans = self._early_aboard(alive, early, car, cars, mp, now)
+                if ans is not None:
+                    return ans
             if tram:
                 plat = min((pt(q) for q in c["tram_platforms"]), key=lambda q: d3(q, mp))
                 to = car["pos"] if car is not None and car.get("state") == "docked" else plat
@@ -2205,11 +2278,16 @@ class Walker:
             left = left - age if isinstance(left, (int, float)) else None   # the reading is `age` s old
             need = min_left + 0.2 * len(alive)                 # the boards go out one after the other
             if car.get("state") != "docked" or far or (left is not None and left < need):
+                if early:                                      # not everyone can board this one: off it, all wait
+                    self._off_deck(early, car, now)
+                    return self._wait("car", f"{'、'.join(early)} 先上了{what}，还有人没到或快开了：先下来，等下一班"
+                                             + (f"（{'、'.join(far)} 还没到旁边）" if far else ""))
                 if now - r["t0"] > wait_max:
                     return self._stop(f"等了 {wait_max:.0f} 秒没上{what}")
                 return self._wait("car", f"等{what}：{car.get('name') or car['id']} {car.get('state')}"
                                          + (f"，{'、'.join(far)} 还没到旁边" if far else "")
                                          + (f"，{left:.0f} 秒后开" if left is not None else ""))
+            r["boarded"] |= set(early)                         # on deck already: no board_transport for them
             self._board(alive, car, now)
             if not r["boarded"]:                               # nobody got on: wait for the next one
                 r.update(car=None, origin=None)
