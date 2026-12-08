@@ -93,7 +93,7 @@
 | `ctx.me` | 自己的采集数据，包括攻击者清单 |
 | `ctx.members` / `ctx.party` | 五个人的基础指标 / 全队指标。离自己超过 100 码或在别的地图的队员，`state` 读作 `away`（2026-12-04：队伍曾分成相距约 11000 码的两处，治疗朝远处的坦克走进了 Defias Worker 群）|
 | `ctx.main` | 主力 `{name, id, pos, since}`，没有主力时为 `None`。全队的主力不在这里（`away`）时，取主力链里第一个活着、在这里的人（自己也算），带 `"local": True` |
-| `ctx.mobs` | 周围的怪，只含离自己 100 码以内的（`context.AREA_YD`）。怪是采集记录的 `mobs`：活着的敌对、中立 creature，加上活着的敌对 NPC（2026-12-08 起，Supervisor："打队员或盯着队员的敌对 NPC，按普通怪处理"；中立、友好的 NPC 不算）。规则不看 `kind`：敌对 NPC 打人或盯着队员时就是普通的怪（坦克锁、骑士救治疗、盗贼保护治疗），不打人时是没开打的敌对怪（不拉，站位和群攻都躲开它），见 `collector/README.md` 的"敌对 NPC 也是怪"、测试 `tests/test_npc_mobs.py` |
+| `ctx.mobs` | 周围的怪，只含离自己 100 码以内的（`context.AREA_YD`）。怪是采集记录的 `mobs`：活着的敌对、中立 creature，加上活着的敌对 NPC（2026-12-08 起，Supervisor："打队员或盯着队员的敌对 NPC，按普通怪处理"；目标是正在战斗的队员的中立 NPC 也算，之后 10 秒内没目标也算；其他中立 NPC 和友好的 NPC 不算）。规则不看 `kind`：敌对 NPC 打人或盯着队员时就是普通的怪（坦克锁、骑士救治疗、盗贼保护治疗），不打人时是没开打的敌对怪（不拉，站位和群攻都躲开它），见 `collector/README.md` 的"敌对 NPC 也是怪"、测试 `tests/test_npc_mobs.py` |
 | `ctx.trail` | 自己的位置队列，提供 `nth(n)`、`back(坐标, 码数)` |
 | `ctx.spell("Heal")` | 这个技能的信息（最高等级）：id、消耗、射程、冷却 |
 | `ctx.ready("Heal")` | 会这个技能，并且最近没有因为冷却、能量不足而失败 |

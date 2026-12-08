@@ -168,8 +168,10 @@ class HostileNpcs(unittest.TestCase):
                          {"g1": [], "g2": [], "q": ["questgiver", "gossip"]}, "the look's list as it is, [] when none")
 
     def test_a_neutral_npc_on_a_party_member_is_a_mob(self):
-        """Supervisor 2026-12-08: "正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理；没在打人的中立 NPC 照旧不收"."""
-        r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral",
+        """Supervisor 2026-12-08: "正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理；没在打人的中立 NPC 照旧不收";
+        the member it targets must be in combat by its own look (review neutral 2, approved: a vendor facing a member
+        who talks to it is no mob)."""
+        r = build({TANK: look([0, 0, 0], combat=True, entities=[npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral",
                                               roles=("vendor",), target={"id": "2137", "name": HEAL}),
                                           npc("y", [2, 0, 0], 2.0, name="Booty Bay Bruiser", reaction="neutral",
                                               roles=(), target={"id": "x", "name": "you"}),
@@ -178,7 +180,7 @@ class HostileNpcs(unittest.TestCase):
                                           npc("i", [4, 0, 0], 4.0, name="Idle Goblin", reaction="neutral"),
                                           npc("f", [5, 0, 0], 5.0, name="Southshore Guard", reaction="friendly",
                                               target={"id": "2137", "name": HEAL})]),
-                   HEAL: look([5, 5, 5])})
+                   HEAL: look([5, 5, 5], combat=True)})
         by = {m["id"]: m for m in r["mobs"]}
         self.assertEqual(sorted(by), ["n", "y"], "on Owenheal, on the viewer (you); not on someone else, idle, friendly")
         self.assertEqual((by["n"]["kind"], by["n"]["reaction"], by["n"]["attacking"], by["n"]["roles"]),
@@ -187,8 +189,34 @@ class HostileNpcs(unittest.TestCase):
         self.assertTrue(r["members"][HEAL]["attacked"], "a seen attacker of Owenheal, as a creature would be")
         self.assertEqual([a["id"] for a in r["members"][HEAL]["attackers"]], ["n"])
         dead = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral", alive=False,
-                                                 target={"id": "2137", "name": HEAL})]), HEAL: look([5, 5, 5])})
+                                                 target={"id": "2137", "name": HEAL})]), HEAL: look([5, 5, 5], combat=True)})
         self.assertEqual(dead["mobs"], [], "a neutral NPC's corpse never")
+        self.assertEqual(record.neutral_on_party(r), {"n", "y"}, "the runner keeps these two")
+
+    def test_a_neutral_npc_facing_a_member_out_of_combat_is_no_mob(self):
+        """Review neutral 2: Owenheal talks to a vendor that faces him; nobody is in combat."""
+        e = npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral", roles=("vendor",),
+                target={"id": "2137", "name": HEAL})
+        r = build({TANK: look([0, 0, 0], combat=True, entities=[e]), HEAL: look([5, 5, 5])})
+        self.assertEqual(r["mobs"], [], "the tank's combat does not count: the one it targets must fight")
+        self.assertFalse(r["members"][HEAL]["attacked"])
+
+    def test_a_kept_neutral_npc_stays_a_mob_without_a_target(self):
+        """Review neutral 1: on Owenheal in combat, then fleeing / stunned (no target): kept by keep_npcs while it
+        lives; without keep_npcs it is gone."""
+        e = npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral", roles=("vendor",))
+        looks = {TANK: look([0, 0, 0], combat=True, entities=[e]), HEAL: look([5, 5, 5], combat=True)}
+        kept = record.build_record(MEMBERS, looks, {}, {}, 100, 5.0, keep_npcs={"n"})
+        self.assertEqual([(m["id"], m["attacking"]) for m in kept["mobs"]], [("n", None)])
+        self.assertEqual(record.neutral_on_party(kept), set(), "kept, not on a member: the runner does not renew it")
+        self.assertEqual(build(looks)["mobs"], [])
+        facing = {TANK: look([0, 0, 0], entities=[dict(e, target={"id": "2137", "name": HEAL})]), HEAL: look([5, 5, 5])}
+        talk = record.build_record(MEMBERS, facing, {}, {}, 100, 5.0, keep_npcs={"n"})
+        self.assertEqual([m["id"] for m in talk["mobs"]], ["n"], "still kept")
+        self.assertEqual(record.neutral_on_party(talk), set(),
+                         "on Owenheal out of combat (the fight is over, he talks to it): not renewed")
+        dead = {TANK: look([0, 0, 0], entities=[dict(e, alive=False)]), HEAL: look([5, 5, 5])}
+        self.assertEqual(record.build_record(MEMBERS, dead, {}, {}, 100, 5.0, keep_npcs={"n"})["mobs"], [], "dead")
 
     def test_neutral_and_friendly_npcs_and_npc_corpses_never(self):
         r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral"),

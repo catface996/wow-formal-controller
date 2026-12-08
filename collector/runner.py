@@ -444,8 +444,15 @@ class Collector:
         statuses = {n: s["st"] for n, s in self.slow.items()}
         ages = {n: (t0 - s["ok_t"]) if s["ok_t"] is not None else None for n, s in self.slow.items()}  # ts - age = read
         read_ts = {n: res[n]["read_ts"] for n in self.members}
+        kept = getattr(self, "neutral_kept", None)
+        if kept is None:
+            kept = self.neutral_kept = {}       # neutral NPC id -> the last round it was on a member in combat
+        for k in [k for k, t in kept.items() if t0 - t > record.NEUTRAL_KEEP_S]:
+            del kept[k]
         body = record.build_record(self.members, looks, statuses, ages, self.range_yd, keep_s=2 * self.poll_s + 1.0,
-                                   read_ts=read_ts)
+                                   read_ts=read_ts, keep_npcs=set(kept))
+        for k in record.neutral_on_party(body):
+            kept[k] = t0
         for n, m in body["members"].items():
             if m["alive"] is None:
                 continue

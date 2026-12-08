@@ -34,7 +34,10 @@ def via_record(kind, mid, pos, target=None, viewer="Owentank", viewer_pos=(0.0, 
     lk = {"self": {"level": 29, "pos": [float(v) for v in viewer_pos], "hp_pct": 100, "hp": {"cur": 900, "max": 900},
                    "power": {"type": "mana", "cur": 800, "max": 900, "pct": 89}, "combat": True},
           "entities": [e]}
-    return record.build_record(MEMBERS, {viewer: lk}, {}, {}, 100, 5.0)["mobs"]
+    looks = {viewer: lk}
+    if target and target != viewer:   # its victim fights (a neutral NPC counts only on a member in combat)
+        looks[target] = {"self": dict(lk["self"], pos=[float(v) for v in pos]), "entities": []}
+    return record.build_record(MEMBERS, looks, {}, {}, 100, 5.0)["mobs"]
 
 
 class TheRecord(unittest.TestCase):

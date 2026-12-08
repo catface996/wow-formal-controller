@@ -823,6 +823,32 @@ class EveryRoundNpcs(Base):
         self.assertEqual(cats, {self.ADAMANT: "npc", "901": "npc", "902": "npc", "17": "mob_neutral"},
                          "every NPC of the every-round look reaches the cache, as its creatures do")
 
+    def test_a_neutral_npc_on_a_member_in_combat_is_kept_10_s(self):
+        """Review neutral 1 / 2 (approved by the Supervisor): a neutral NPC on Owenheal in combat is a mob; with no
+        target (fleeing, stunned) it stays one NEUTRAL_KEEP_S after the last round it was on him, then goes; one
+        facing Owenheal out of combat never is."""
+        vendor = {"id": "902", "kind": "npc", "name": "Goblin Vendor", "level": 30, "reaction": "neutral",
+                  "alive": True, "pos": [3, 0, 0], "distance": 3.0, "roles": ["vendor"],
+                  "target": {"id": "2137", "name": "Owenheal"}}
+        fighting = dict(a_look(), self=dict(a_look()["self"], combat=True))
+        self.world["look"]["wow_owenzc"] = fighting
+        self.world["look"]["wow_owenzb"] = a_look([vendor])
+        ids = lambda rec: [m["id"] for m in rec["mobs"]]   # noqa: E731
+        self.assertEqual(ids(self.c.round()), ["902"])
+        self.world["look"]["wow_owenzb"] = a_look([{k: v for k, v in vendor.items() if k != "target"}])
+        kept = []
+        for _ in range(12):
+            self.clock.t += 1
+            kept.append(ids(self.c.round()) == ["902"])
+        self.assertEqual(kept, [True] * 10 + [False] * 2, "kept 10 s after the last round on him")
+        self.world["look"]["wow_owenzc"] = a_look()
+        self.world["look"]["wow_owenzb"] = a_look([vendor])
+        self.clock.t += 1
+        self.assertEqual(ids(self.c.round()), [], "facing Owenheal out of combat (talking): no mob, not kept")
+        self.clock.t += 1
+        self.world["look"]["wow_owenzb"] = a_look([{k: v for k, v in vendor.items() if k != "target"}])
+        self.assertEqual(ids(self.c.round()), [])
+
     def test_look_full_counts_the_looks_cut_at_40_and_their_npcs(self):
         """Review hostile-npc-mobs 2026-12-08 item 4: friendly NPCs share the 40 slots; the minute summary says how
         often a look came back full (per member) and the most NPCs that are no mobs in one of them."""
