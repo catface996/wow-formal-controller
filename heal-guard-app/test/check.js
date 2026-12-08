@@ -391,10 +391,17 @@ f = g({ retreat: 'leg', leg: 2, legs: 8, from: [1, 2, 3], to: [4, 5, 6], yd: 10.
 check('retreat leg', f.who === 'Owenblade' && f.key === null && f.text === '往回走第 2/8 个点：10.5 码（血量 80%，1 只怪在打它）', f);
 f = g({ retreat: 'done', legs: 8, after_s: 14, at: [1, 2, 3], hp: 70, hit_by: 0 }, 'rogue', 'Owenblade');
 check('retreat done', f.key === 'retreat' && f.text === '来路走完了（8 个点，14 秒），原地等', f);
-f = g({ retreat: 'stuck_to', leg: 2, legs: 33, to: [1, 2, 3], member: 'Owenheal', member_yd: 102.4, at: [4, 5, 6] }, 'tank', 'Owentank');
-check('retreat stuck_to', f.who === 'Owentank' && f.cls === 'c-incident' && f.text === '第 2/33 个点走不过去，改朝 Owenheal 走（102.4 码）', f);
-f = g({ retreat: 'stuck_to_end', member: 'Owenheal', at: [4, 5, 6] }, 'tank', 'Owentank');
-check('retreat stuck_to_end', f.text === 'Owenheal 走不过去了（死了、换了地图或读不到），回到自己的来路', f);
+f = g({ retreat: 'stuck_to', leg: 2, legs: 33, to: [1, 2, 3], member: 'Owenheal', member_yd: 102.4, at: [4, 5, 6], hp: 7, hit_by: 5,
+  debuffs: ['Frost Nova', 'Dazed'], steps: [0.4, 0.2], leg_s: 7.1, moved_yd: 9.9 }, 'tank', 'Owentank');
+check('retreat stuck_to', f.who === 'Owentank' && f.cls === 'c-incident'
+  && f.text === '第 2/33 个点走不过去（7.1 秒走了 9.9 码，身上：Frost Nova、Dazed，血量 7%，5 只怪在打它），改朝 Owenheal 走（102.4 码）', f);
+f = g({ retreat: 'stuck_skip', leg: 2, legs: 8, to: [1, 2, 3], at: [4, 5, 6], hp: 60, hit_by: 1, debuffs: [], steps: [0.1, 0.0],
+  not_to: { member: 'Owenheal', why: 'dead' } }, 'tank', 'Owentank');
+check('retreat stuck_skip not_to', f.text === '第 2/8 个点走不过去（血量 60%，1 只怪在打它），跳过（不朝 Owenheal 走：它死了）', f);
+f = g({ retreat: 'stuck_to_arrived', member: 'Owenheal', after_s: 9.5, hp: 40, hit_by: 2 }, 'tank', 'Owentank');
+check('retreat stuck_to_arrived', f.text === '走到 Owenheal 身边了（9.5 秒，血量 40%，2 只怪在打它），原地等', f);
+f = g({ retreat: 'stuck_to_end', member: 'Owenheal', why: 'flying', at: [4, 5, 6], hp: 50, hit_by: 0 }, 'tank', 'Owentank');
+check('retreat stuck_to_end', f.text === '不再朝 Owenheal 走（它在飞行），回到自己的来路', f);
 f = g({ retreat: 'frost_nova', mobs: ['A', 'B'], hp: 60 }, 'frost', 'Owenfrost');
 check('retreat frost nova', f.key === 'retreat' && f.text === '撤退前先放冰霜新星：A、B', f);
 f = g({ action: { do: 'move', pos: [1, 2, 3], why: 'retreat 2/8' }, by: 'Owentank/R_retreat/walk', result: { ok: true } }, 'tank', 'Owentank');
