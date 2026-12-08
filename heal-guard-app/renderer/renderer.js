@@ -231,7 +231,8 @@ const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位'
 const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
   ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
   anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
-  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比上一个点少退 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码' };
+  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比作废的点近 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码',
+  anchor_near: '离锚点不到 8 码（有怪在打法师，不把它带到治疗身上）', past_nova: '在放冰霜新星的地方另一边（要穿过战斗）' };
 const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
 const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
   'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
@@ -241,6 +242,8 @@ function spotWhy(w) {
     'in a hostile ground area': '站在敌方地面技能里', 'after Frost Nova': '放完冰霜新星', 'fight over': '战斗结束',
     'no line of sight to the main from there': '那里看不到主力', 'walk stuck': '走不过去',
     'no line of sight to the main or its target from there': '那里看不到主力，也看不到目标',
+    'not reached in 12 s, no sight to the main or its target': '12 秒没走到，停下的地方也看不到主力和目标',
+    'casts refused for sight there': '在那里施法被视线挡住',
     'walk off less: no sight from there': '那里看不到主力和目标，少退一点',
     'walking elsewhere': '改走别处了（别的规则的走位、停下读条）', 'not walking there any more': '不再往那走了（移动被拒或已停下）',
     'map changed': '换了地图（进出副本）', teleported: '被传送了', replaced: '换成接着走之前的点' };
