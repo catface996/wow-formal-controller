@@ -245,6 +245,25 @@ class Danger(unittest.TestCase):
         d = s.round()                                     # Weakened Soul now: Heal, top rank
         self.assertEqual((act(d)["spell"], act(d)["target"]), (HEAL, "2136"))
 
+    def test_a_reported_gcd_holds_the_round_and_takes_no_other_branch(self):
+        """Review-gcd-hold item 2 (Supervisor msg_4588656a789f): the shield refused "global cooldown (1800 ms left)": the
+        next round is inside that time, C2_danger holds the round (no walk to a safe spot instead, nothing sent); once
+        it ran out the heal goes."""
+        s = Sim()
+        self.fight(s)
+        s.set("Owentank", hp=15)
+        s.set("Owenheal", combat=True, attackers=["m1"])          # hit too: without the hold it would walk off
+        s.game.fail[("cast", PWS)] = "cast: ERR on the global cooldown (1800 ms left)"
+        d = s.round()
+        self.assertEqual((act(d).get("spell"), d["result"]["ok"]), (PWS, False))
+        calls = len(s.game.acts())
+        d = s.round()                                     # 1 s later: inside the 1.8 s the server named
+        self.assertEqual((d["action"], d["by"]), (None, "Owenheal/C_fight/C2_danger"))
+        self.assertEqual(len(s.game.acts()), calls, "nothing sent")
+        del s.game.fail[("cast", PWS)]
+        d = s.round()                                     # 2 s later: free
+        self.assertEqual(act(d).get("do"), "cast")
+
     def test_predicted_danger_from_the_loss_rate(self):
         s = Sim()
         self.fight(s)

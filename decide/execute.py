@@ -42,9 +42,12 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          (why "gcd_stuck"; Supervisor 2026-12-08 msg_42073a05bf80 after Owenheal's shield was refused
                          "1426 / 1429 / 1428 / 1423 ms left" 4 rounds in a row at 18:45:05-07 while it died).
                          A refusal naming the global cooldown WITH its "ms left" (not judged stuck) holds every spell
-                         of this guard that long (gcd_hold_until, at most GCD_HOLD_MAX_S; Supervisor 2026-12-08
-                         msg_3802a0a2cb2e: "回复带 'global cooldown (N ms left)' 时整轮等 N ms 再出手，不撞"): ready()
-                         is false for all of them meanwhile, so the trees pick no cast and the chain sends none.
+                         of this guard that long (at most GCD_HOLD_MAX_S; Supervisor 2026-12-08 msg_3802a0a2cb2e:
+                         "回复带 'global cooldown (N ms left)' 时整轮等 N ms 再出手，不撞"): the trees read it from the
+                         result (shared.learn_common sets memory gcd_until, so shared.gcd is true and the cast rules
+                         wait the whole round, msg_4588656a789f); the chain also skips every spell until
+                         gcd_hold_until as a backstop. ready() is not changed by it (a rule that reads "not ready"
+                         as "cooling, do something else" must not take another branch, review-gcd-hold item 2).
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
@@ -271,8 +274,7 @@ class Executor:
         """True when the character knows this spell, its skill file enables it and no failure marked it unavailable."""
         s = self.spell(name_or_id)
         now = self.clock() if now is None else now
-        return bool(s) and self.enabled(s["name"]) and self.unavailable.get(s["name"], 0.0) <= now \
-            and self.gcd_hold_until <= now
+        return bool(s) and self.enabled(s["name"]) and self.unavailable.get(s["name"], 0.0) <= now
 
     def enabled(self, name):
         return self.allowed is None or name in self.allowed
@@ -346,7 +348,7 @@ class Executor:
                 tried.append({"spell": name, "skip": "disabled"})  # enabled: false in the skill file
                 continue
             now = self.clock()
-            if not self.ready(name, now):
+            if not self.ready(name, now) or self.gcd_hold_until > now:  # the hold: a backstop, the trees wait
                 until = max(self.unavailable.get(name, 0.0), self.gcd_hold_until)
                 tried.append({"spell": name, "skip": "not_ready", "for_s": round(until - now, 1),
                               **({"hold": "gcd"} if self.gcd_hold_until > now else {})})

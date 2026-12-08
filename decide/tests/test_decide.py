@@ -399,7 +399,7 @@ class Execute(unittest.TestCase):
         self.ex.execute({"do": "cast", "spell": "Fade"})
         calls = len(self.game.acts())
         self.now[0] += 1.0
-        self.assertFalse(self.ex.ready("Renew"))
+        self.assertTrue(self.ex.ready("Renew"), "ready() is not the hold: the trees wait through shared.gcd")
         r = self.ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})
         self.assertEqual((r["ok"], r["tried"]), (False, [{"spell": "Renew", "skip": "not_ready", "for_s": 0.1, "hold": "gcd"}]))
         self.assertEqual(len(self.game.acts()), calls, "nothing sent meanwhile")
@@ -412,15 +412,46 @@ class Execute(unittest.TestCase):
         self.ex.execute({"do": "cast", "spell": "Fade"})
         self.assertEqual(self.ex.gcd_hold_until, self.now[0] + GCD_HOLD_MAX_S)
         self.now[0] += GCD_HOLD_MAX_S + 0.05
-        self.assertTrue(self.ex.ready("Renew"))
+        self.assertLessEqual(self.ex.gcd_hold_until, self.now[0])
         self.game.fail[("cast", 586)] = "cast: ERR on the global cooldown"
         self.ex.execute({"do": "cast", "spell": "Fade"})
-        self.assertTrue(self.ex.ready("Renew"), "no time left in the reply: no hold, only Fade's own 0.5 s")
+        self.assertLessEqual(self.ex.gcd_hold_until, self.now[0], "no time left in the reply: no hold")
         self.game.fail[("cast", 586)] = "ERR spell not ready (on cooldown)"
         self.now[0] += 1.0
         self.ex.cast_ok_t = self.now[0] - 0.5
         self.ex.execute({"do": "cast", "spell": "Fade"})
-        self.assertTrue(self.ex.ready("Renew"), "the old text read as the GCD: no hold either")
+        self.assertLessEqual(self.ex.gcd_hold_until, self.now[0], "the old text read as the GCD: no hold either")
+        from decide.trees import shared
+        self.assertEqual(shared.REPORTED_GCD_MAX_S, GCD_HOLD_MAX_S, "the trees cap it like the executor")
+
+    def test_at_one_round_a_second_a_sticky_reading_is_found_on_the_round_after_the_hold(self):
+        """Review-gcd-hold item 1 (Supervisor msg_4588656a789f chose: wait the hold): 1426 ms left at t; t + 1 s still
+        inside the hold (nothing sent); t + 2 s the same 1426: stuck, Renew goes in that round."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.gcd_rounds([1426], [1.0])
+        calls = len(self.game.acts())
+        r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
+        self.assertEqual((r["ok"], len(self.game.acts())), (False, calls), "inside the hold: no call")
+        self.now[0] += 1.0
+        r = self.gcd_rounds([1426], [])[0]
+        self.assertEqual([t.get("why", "ok") for t in r["tried"]], ["gcd_stuck", "ok"])
+
+    def test_learn_common_turns_the_reported_time_into_the_trees_gcd(self):
+        """Review-gcd-hold item 2: shared.gcd is true until the refusal's time ran out (so the cast rules hold the
+        whole round, as in any global cooldown); capped; a stuck refusal or one without the time left does not."""
+        import types
+        from decide.trees import shared
+
+        def learnt(err, why="gcd"):
+            c = types.SimpleNamespace(memory={}, now=100.0, name="Owenheal", my={"id": "2137"})
+            shared.learn_common(c, {"t": 100.0, "action": {"do": "cast", "spell": 3747},
+                                    "result": {"ok": False, "tried": [{"spell": "Power Word: Shield", "ok": False,
+                                                                       "why": why, "error": err}]}})
+            return c.memory.get("gcd_until")
+        self.assertAlmostEqual(learnt("cast: ERR on the global cooldown (1114 ms left)"), 101.114)
+        self.assertEqual(learnt("cast: ERR on the global cooldown (5000 ms left)"), 100.0 + GCD_HOLD_MAX_S)
+        self.assertIsNone(learnt("cast: ERR on the global cooldown (883 ms left)", why="gcd_stuck"))
+        self.assertIsNone(learnt("cast: ERR on the global cooldown"))
 
     def test_a_stuck_refusal_sets_no_hold(self):
         """The reading does not run down: it is not trusted, the next spell goes this round."""
