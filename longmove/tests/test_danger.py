@@ -81,5 +81,59 @@ class Memory(unittest.TestCase):
         self.assertIsNone(danger.line_d2([5, 5], []))
 
 
+class ByKind(unittest.TestCase):
+    """Supervisor 2026-12-08 16:12: "精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下（Mor'Ladim、Samantha、Brumn
+    这类）；普通怪要高 7 级以上才拦"."""
+    L = danger.Levels(7, 3)
+
+    def test_levels_of_each_kind(self):
+        for rank in ("elite", "rare", "rare_elite", "rareelite", "boss", "worldboss", "Elite"):
+            self.assertEqual(self.L.of(rank), 3, rank)
+        for rank in ("normal", None, "", "trivial"):
+            self.assertEqual(self.L.of(rank), 7, rank)
+        self.assertEqual(self.L.of("normal", npc=True), 3, "a hostile NPC")
+        self.assertTrue(danger.Levels(0, 3) and danger.Levels(7, 0))
+        self.assertFalse(danger.Levels(0, 0))
+
+    def test_counts(self):
+        self.assertFalse(danger.counts(35, 29, self.L, "normal"), "6 above")
+        self.assertTrue(danger.counts(36, 29, self.L, "normal"), "7 above")
+        self.assertFalse(danger.counts(31, 29, self.L, "elite"), "2 above")
+        self.assertTrue(danger.counts(32, 29, self.L, "elite"), "3 above")
+        self.assertTrue(danger.counts(32, 29, self.L, None, npc=True))
+        self.assertFalse(danger.counts(99, 29, danger.Levels(0, 3), "normal"), "normal mobs off")
+        self.assertTrue(danger.counts(34, 29, 5), "one number still works for every kind")
+
+    def test_learn_hits_and_state_by_kind(self):
+        m = danger.Memory()
+        m.learn([mob("Highland Thrasher", (0, 0, 0), level=34, rank="normal"),
+                 mob("Witherbark Berserker", (50, 0, 0), level=32, rank="elite"),
+                 mob("Rumbling Exile", (100, 0, 0), level=37, rank="normal")], 0, 29, self.L, 1.0)
+        self.assertEqual(sorted(e["name"] for e in m.entries.values()), ["Rumbling Exile", "Witherbark Berserker"])
+        m.learn([dict(mob("Samantha Swifthoof", (200, 0, 0), level=32, rank=None), kind="npc")], 0, 29, self.L, 2.0)
+        hits = m.hits(0, [[-10, 0, 0], [300, 0, 0]], 40, 29, self.L)
+        self.assertEqual(sorted(h["name"] for h in hits), ["Rumbling Exile", "Samantha Swifthoof", "Witherbark Berserker"])
+        npc = next(h for h in hits if h["name"] == "Samantha Swifthoof")
+        self.assertTrue(npc["npc"])
+        self.assertEqual(danger.describe(npc, "Owentank", 29), "Samantha Swifthoof（32 级 NPC，比主力 Owentank 高 3 级）")
+        self.assertEqual(sorted(h["name"] for h in m.hits(0, [[-10, 0, 0], [300, 0, 0]], 40, 30, self.L)),
+                         ["Rumbling Exile"], "main 30: the elite and the NPC are 2 above now")
+        st = {s["name"]: s["counts_now"] for s in m.state(30, self.L)}
+        self.assertEqual(st, {"Rumbling Exile": True, "Witherbark Berserker": False, "Samantha Swifthoof": False})
+
+    def test_a_known_npc_stays_one_and_its_recent_places_count_in_view(self):
+        m = danger.Memory()
+        m.learn([dict(mob("Samantha Swifthoof", (0, 0, 0), level=32, rank=None), kind="npc")], 0, 29, self.L, 10.0)
+        m.learn([mob("Samantha Swifthoof", (100, 0, 0), level=32, rank=None)], 0, 29, self.L, 20.0)  # the cache, no kind
+        self.assertEqual(len(m.entries["0|Samantha Swifthoof"]["pts"]), 2, "learnt as the NPC she is: 3 above counts")
+        seen = m.recent(0, 15.0)
+        self.assertEqual([s["kind"] for s in seen], ["npc"])
+        hits = danger.live_hits(seen, [0, 0, 0], [[200, 0, 0]], 40, 29, self.L)
+        self.assertEqual([h["name"] for h in hits], ["Samantha Swifthoof"])
+        self.assertTrue(hits[0]["npc"])
+        normal = [mob("Highland Thrasher", (100, 0, 0), level=34, rank="normal")]
+        self.assertEqual(danger.live_hits(normal, [0, 0, 0], [[200, 0, 0]], 40, 29, self.L), [], "a normal 5 above")
+
+
 if __name__ == "__main__":
     unittest.main()

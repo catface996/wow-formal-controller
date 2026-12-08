@@ -1,5 +1,9 @@
 """High-level mobs a long move must not walk into (Supervisor 2026-12-08, deciding for the user: "终点或路线经过的怪比
 队伍主力高 5 级以上，就拒绝或绕开", e.g. the level 56 Sky Shadow in Deadwind Pass, Mor'Ladim's graveyard in Duskwood).
+How many levels count depends on the kind (Supervisor 2026-12-08 16:12, after Highland Thrasher, a level 34 normal
+beast, stopped a move of a level 29 main in Arathi Highlands where 30-35 normal mobs are no trouble for the five:
+"精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下（Mor'Ladim、Samantha、Brumn 这类）；普通怪要高 7 级以上才拦"):
+Levels(normal, big), big = an elite / rare / boss rank (BIG_RANKS) or a hostile NPC.
 
 Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
 collector's record, and every 15 s the sightings cache and the saved fixed NPCs: a hostile NPC such as Samantha
@@ -72,10 +76,33 @@ def cut_short(path, short_yd):
     return out or path[:1]
 
 
-def counts(level, main_level, levels):
-    """A mob of this level is a danger for a main of main_level (levels 0: the check is off)."""
-    return (bool(levels) and isinstance(level, (int, float)) and not isinstance(level, bool)
-            and isinstance(main_level, (int, float)) and level >= main_level + levels)
+BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})
+
+
+class Levels:
+    """How many levels above the main a hostile mob must be to count, by kind: `big` for an elite / rare / boss rank
+    or a hostile NPC, `normal` for the rest; 0 turns that kind off, both 0 the whole check (Supervisor 2026-12-08:
+    3 and 7)."""
+
+    def __init__(self, normal, big):
+        self.normal, self.big = normal, big
+
+    def of(self, rank=None, npc=False):
+        return self.big if npc or str(rank or "").lower() in BIG_RANKS else self.normal
+
+    def __bool__(self):
+        return bool(self.normal or self.big)
+
+    def to_json(self):
+        return {"normal": self.normal, "elite_rare_npc": self.big}
+
+
+def counts(level, main_level, levels, rank=None, npc=False):
+    """A mob of this level (rank, NPC or not) is a danger for a main of main_level. levels: a Levels, or one number for
+    every kind (0: the check is off)."""
+    n = levels.of(rank, npc) if isinstance(levels, Levels) else levels
+    return (bool(n) and isinstance(level, (int, float)) and not isinstance(level, bool)
+            and isinstance(main_level, (int, float)) and level >= main_level + n)
 
 
 def ignored(name, ignore):
@@ -102,6 +129,8 @@ def describe(h, main, main_level):
     """One hit -> '<name>（<level> 级精英，比主力 <main> 高 <n> 级）'."""
     rank = {"elite": "精英", "rare_elite": "稀有精英", "rareelite": "稀有精英", "rare": "稀有", "boss": "首领",
             "worldboss": "首领"}.get(h.get("rank") or "", "")
+    if h.get("npc") and not rank:
+        rank = " NPC"
     over = int(round(h["level"] - main_level)) if isinstance(main_level, (int, float)) else "?"
     return f"{h['name']}（{h['level']:g} 级{rank}，比主力 {main} 高 {over} 级）"
 
@@ -132,12 +161,13 @@ class Memory:
             return False
         changed = False
         for m in hostile_mobs(mobs):
-            if not counts(m["level"], main_level, levels):
+            key = f"{int(map_)}|{m['name']}"
+            e = self.entries.get(key)
+            npc = m.get("kind") == "npc" or bool(e and e.get("npc"))   # a known NPC stays one
+            if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc):
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
             t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
-            key = f"{int(map_)}|{m['name']}"
-            e = self.entries.get(key)
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
                                          "rank": m.get("rank"), "t": t, "pts": [], "npc": False}
@@ -169,7 +199,8 @@ class Memory:
             return []
         out = []
         for e in list(self.entries.values()):
-            if e["map"] != map_ or not counts(e["level"], main_level, levels) or ignored(e["name"], ignore):
+            if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc")) \
+                    or ignored(e["name"], ignore):
                 continue
             far = e["pts"]
             if here is not None and e["pts"]:
@@ -180,7 +211,7 @@ class Memory:
                     q = min(near, key=lambda q: d2(q, pts[-1]))
                     d_end = d2(q, pts[-1])
                     if d_end <= radius and d_end < d_here - APPROACH_YD:
-                        out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
+                        out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
                                     "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
                         continue
             best = None
@@ -191,7 +222,7 @@ class Memory:
                 if best is None or d < best[0]:
                     best = (d, q)
             if best:
-                out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
+                out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
                             "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
         return sorted(out, key=lambda h: h["yd"])
 
@@ -201,14 +232,16 @@ class Memory:
         an NPC that came along the road). Creatures are left out: the record has them, and a killed one's last
         place must not stop the walk at its corpse."""
         return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
-                 "pos": q[:3], "recent": True}
+                 "pos": q[:3], "recent": True, "kind": "npc"}
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 
     def state(self, main_level, levels):
         """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""
         return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
-                 "counts_now": counts(e["level"], main_level, levels), "places": len(e["pts"]),
+                 "npc": e.get("npc"),
+                 "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc")),
+                 "places": len(e["pts"]),
                  "last_seen_t": round(e["t"]),
                  "last_at": [round(c, 1) for c in max(e["pts"], key=lambda q: q[3])[:3]] if e["pts"] else None}
                 for e in sorted(list(self.entries.values()), key=lambda e: -e["t"])]
@@ -222,12 +255,13 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=()):
         return []
     out = []
     for m in hostile_mobs(mobs):
-        if not counts(m["level"], main_level, levels) or ignored(m["name"], ignore):
+        if not counts(m["level"], main_level, levels, m.get("rank"), m.get("kind") == "npc") \
+                or ignored(m["name"], ignore):
             continue
         p = m["pos"]
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
         if d_path <= path_yd and d_path < d_main - APPROACH_YD:
-            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"),
+            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": m.get("kind") == "npc",
                         "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
                         "in_view": True})
     return sorted(out, key=lambda h: h["yd"])

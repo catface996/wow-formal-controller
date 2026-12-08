@@ -399,15 +399,20 @@ class Walker:
         lv = (((v or {}).get("members") or {}).get(name) or {}).get("level")
         return lv if isinstance(lv, (int, float)) and not isinstance(lv, bool) else None
 
+    def _danger_levels(self):
+        """danger.Levels from the config: normal mobs danger_levels, elites / rares / bosses / hostile NPCs
+        danger_levels_elite (Supervisor 2026-12-08: 7 and 3)."""
+        return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"])
+
     def _learn_danger(self, v, now):
-        """A view's hostile mobs danger_levels above the main into the memory (also while idle: a fight the party
+        """A view's hostile mobs at or above their kind's line above the main (_danger_levels) into the memory (also while idle: a fight the party
         had without a move counts too); written at most every DANGER_SAVE_S when it changed."""
-        if not v or not self.cfg["danger_levels"]:
+        if not v or not self._danger_levels():
             return
         main = v.get("main")
         try:
             mm = (v.get("members") or {}).get(main) or {}
-            if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self.cfg["danger_levels"], now):
+            if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self._danger_levels(), now):
                 self.danger_dirty = True
             self._learn_sightings(v, now)
             if self.danger_dirty and now - self.danger_saved_t >= DANGER_SAVE_S and hasattr(self.deps, "save_danger"):
@@ -431,7 +436,7 @@ class Walker:
             return
         try:
             for m, mobs in (self.deps.danger_sightings() or {}).items():
-                if self.danger.learn(mobs, m, lv, self.cfg["danger_levels"], now):
+                if self.danger.learn(mobs, m, lv, self._danger_levels(), now):
                     self.danger_dirty = True
             self.danger_sight_err = None
         except Exception as x:  # noqa: BLE001  the cache is a help, the record's mobs go on
@@ -480,7 +485,7 @@ class Walker:
         left to its path_plan route (_danger_path, before any step, with the mobs in view: review 3 / 4).
         danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now."""
         c, lv = self.cfg, self._level_of(v, main)
-        if not c["danger_levels"] or lv is None:
+        if not self._danger_levels() or lv is None:
             return None
         mm = ((v or {}).get("members") or {}).get(main) or {}
         here_map, here = mm.get("map"), pt(mm.get("pos"))
@@ -495,7 +500,7 @@ class Walker:
                 ep = short_end = lerp(ep, a, min(1.0, short_yd / d3(a, ep)))
         if ep is not None:
             near = here if em == here_map else None
-            hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, c["danger_levels"], ignore, near)
+            hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near)
             if hits:
                 found.append(("终点附近", hits))
         for i, s in enumerate(segs):
@@ -510,7 +515,7 @@ class Walker:
             if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD:
                 continue                          # the walk from the main: its path_plan route is checked
             near = here if m == here_map else None
-            hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, c["danger_levels"], ignore, near)
+            hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near)
             if hits:
                 found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
         if not found:
@@ -524,14 +529,14 @@ class Walker:
         view, coming nearer to it than the main is now -> the stop text, else None."""
         c, v = self.cfg, self.view_now
         lv = self._level_of(v, self.main)
-        if not c["danger_levels"] or lv is None or not path:
+        if not self._danger_levels() or lv is None or not path:
             return None
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         ign = (self.req or {}).get("ignore_danger") or []
         short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
-        hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, c["danger_levels"], ign, mp)
-        hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, c["danger_levels"],
+        hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp)
+        hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, self._danger_levels(),
                                      self._view_ignore())
         hits = self._one_per_name(hits)
         if not hits:
@@ -544,7 +549,7 @@ class Walker:
         the path, nearer to the path than to the main (the walk leads to it) -> the stop text, else None."""
         c, v = self.cfg, self.view_now
         lv = self._level_of(v, self.main)
-        if not c["danger_levels"] or lv is None or not w.get("path"):
+        if not self._danger_levels() or lv is None or not w.get("path"):
             return None
         ahead, left, pos = [], c["danger_ahead_yd"], mp
         for q in w["path"][w.get("i") or 0:]:
@@ -556,7 +561,7 @@ class Walker:
             left, pos = left - d, q
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         hits = self._one_per_name(danger_mod.live_hits(self._seen_now(v, m), mp, ahead, c["danger_path_yd"], lv,
-                                                       c["danger_levels"], self._view_ignore()))
+                                                       self._danger_levels(), self._view_ignore()))
         if not hits:
             return None
         self.danger_hit = {"where": "ahead", "hits": hits[:5]}
@@ -572,9 +577,9 @@ class Walker:
         """GET /api/longmove/danger: the remembered high-level mobs and whether each counts for the main now."""
         v = self.deps.view() or {}
         lv = self._level_of(v, v.get("main"))
-        return {"ok": True, "levels": self.cfg["danger_levels"], "main": v.get("main"), "main_level": lv,
+        return {"ok": True, "levels": self._danger_levels().to_json(), "main": v.get("main"), "main_level": lv,
                 "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
-                "mobs": self.danger.state(lv, self.cfg["danger_levels"])}
+                "mobs": self.danger.state(lv, self._danger_levels())}
 
     def _learn_fights(self, sample):
         self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]
@@ -957,7 +962,7 @@ class Walker:
             self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.phase != "moving":
             self.stop_req = None
-            if self.cfg["danger_levels"] and self.tick_t - (self.danger_seen_t or 0.0) >= 2.0:
+            if self._danger_levels() and self.tick_t - (self.danger_seen_t or 0.0) >= 2.0:
                 self.danger_seen_t = self.tick_t      # idle: the memory learns every 2 s (a view reads two sources)
                 self._learn_danger(self.deps.view(), self.tick_t)
             return

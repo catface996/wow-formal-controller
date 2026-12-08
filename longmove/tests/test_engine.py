@@ -727,7 +727,8 @@ def remembered(*mobs, map_=0):
 
 class Danger(unittest.TestCase):
     """Supervisor 2026-12-08 for the user: "终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开" (Mor'Ladim's graveyard
-    wiped the party twice at 00:31 and 00:43 UTC; the 56 Sky Shadow in Deadwind Pass at 18:31)."""
+    wiped the party twice at 00:31 and 00:43 UTC; the 56 Sky Shadow in Deadwind Pass at 18:31); by kind since 16:12:
+    elites, rares, hostile NPCs from 3 above, normal mobs from 7 (the mobs here are elites unless they say)."""
 
     def refused(self, mobs, *args, **kw):
         wd = World(LONG)
@@ -770,12 +771,33 @@ class Danger(unittest.TestCase):
         self.assertTrue(ans["ok"], ans)
         self.assertEqual(w.req["ignore_danger"], ["mor'ladim"])
 
-    def test_four_levels_above_or_an_outgrown_mob_do_not_count(self):
-        self.assertTrue(self.refused([("Defias Pillager", 32, (390.0, 20.0, 0.0))])[2]["ok"], "4 levels: not")
+    def test_below_its_kinds_line_or_an_outgrown_mob_do_not_count(self):
+        """Supervisor 2026-12-08 16:12: elites, rares, hostile NPCs from 3 above the main, normal mobs from 7."""
+        self.assertTrue(self.refused([("Defias Pillager", 30, (390.0, 20.0, 0.0))])[2]["ok"], "an elite 2 above: not")
+        self.assertFalse(self.refused([("Defias Pillager", 31, (390.0, 20.0, 0.0))])[2]["ok"], "an elite 3 above")
         wd = World(LONG)
         wd.danger_in = remembered(("Mor'Ladim", 35, (390.0, 20.0, 0.0)))
-        wd.m["Owentank"]["level"] = 31
-        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "the main is 31 now: 4 above, the memory says 35")
+        wd.m["Owentank"]["level"] = 33
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "the main is 33 now: 2 above, the memory says 35")
+
+    def test_a_normal_mob_counts_from_7_above(self):
+        """Highland Thrasher, a level 34 normal beast, stopped a level 29 main at 16:12 in Arathi Highlands."""
+        def start(level, rank="normal", npc=False):
+            wd = World(LONG)
+            raw = remembered(("Highland Thrasher", level, (390.0, 20.0, 0.0)))
+            raw["entries"][0].update(rank=rank, npc=npc)
+            wd.danger_in = raw
+            return walker(wd).start("0:1,2,3")
+        self.assertTrue(start(33)["ok"], "a normal mob 5 above (the 16:12 stop): not any more")
+        self.assertTrue(start(34)["ok"], "6 above: not")
+        ans = start(35)
+        self.assertFalse(ans["ok"], "7 above")
+        self.assertIn("Highland Thrasher（35 级，比主力 Owentank 高 7 级）", ans["error"])
+        self.assertFalse(start(31, rank="rare")["ok"], "a rare one 3 above")
+        ans = start(31, rank=None, npc=True)
+        self.assertFalse(ans["ok"], "a hostile NPC 3 above (Samantha Swifthoof's kind)")
+        self.assertIn("（31 级 NPC，比主力 Owentank 高 3 级）", ans["error"])
+        self.assertTrue(start(30, rank=None, npc=True)["ok"], "an NPC 2 above: not")
 
     def test_a_move_away_from_one_is_not_held_back(self):
         """The party stands next to Mor'Ladim (as after the wipe): walking off must work."""
@@ -949,22 +971,30 @@ class Danger(unittest.TestCase):
     def test_the_check_off(self):
         wd = World(LONG)
         wd.danger_in = remembered(("Mor'Ladim", 35, (390.0, 20.0, 0.0)))
-        self.assertTrue(walker(wd, danger_levels=0).start("0:1,2,3")["ok"])
+        self.assertTrue(walker(wd, danger_levels=0, danger_levels_elite=0).start("0:1,2,3")["ok"])
+        self.assertFalse(walker(wd, danger_levels=0).start("0:1,2,3")["ok"], "normal mobs off, the elite still counts")
+        self.assertTrue(walker(wd, danger_levels_elite=0).start("0:1,2,3")["ok"], "elites off: Mor'Ladim is one")
 
     def test_the_memory_learns_from_the_view_while_idle_and_writes_the_file(self):
         wd = World(LONG)
         wd.view_mobs = [a_mob("Sky Shadow", (50.0, 50.0, 0.0), level=56, rank="normal"),
-                        a_mob("Young Wolf", (20.0, 0.0, 0.0), level=32),
+                        a_mob("Highland Thrasher", (40.0, 0.0, 0.0), level=34, rank="normal"),
+                        a_mob("Young Wolf", (20.0, 0.0, 0.0), level=30),
+                        a_mob("Boulderfist Mauler", (60.0, 0.0, 0.0), level=31),
                         a_mob("Watcher", (30.0, 0.0, 0.0), level=40, reaction="neutral")]
         w = walker(wd)
         w.tick()
-        names = [e["name"] for e in (wd.saved_danger or {}).get("entries", [])]
-        self.assertEqual(names, ["Sky Shadow"], "hostile and 5 or more above only")
-        self.assertEqual([m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]], ["Sky Shadow"])
+        names = sorted(e["name"] for e in (wd.saved_danger or {}).get("entries", []))
+        self.assertEqual(names, ["Boulderfist Mauler", "Sky Shadow"],
+                         "hostile, normal 7 or more above (not the 6 above), elite 3 or more (not the 2 above)")
+        self.assertEqual(sorted(m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]),
+                         ["Boulderfist Mauler", "Sky Shadow"])
+        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3})
         again = walker(World(LONG))
         again.deps.danger_in = wd.saved_danger
         again.danger = again._load_danger()
-        self.assertEqual([m["name"] for m in again.danger_state()["mobs"]], ["Sky Shadow"], "read back after a restart")
+        self.assertEqual(sorted(m["name"] for m in again.danger_state()["mobs"]), ["Boulderfist Mauler", "Sky Shadow"],
+                         "read back after a restart")
 
     def test_a_planned_route_passing_one_stops_the_move(self):
         """The straight line is clear (60 yd off), path_plan's route bends within 10 yd of it."""

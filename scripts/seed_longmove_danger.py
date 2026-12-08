@@ -1,9 +1,10 @@
 """Seed longmove's high-level mob memory (data/longmove/danger.json, longmove/danger.py) from module 2's logs: every
-retreat start names its mobs with level and place, and the party's level then. A mob danger_levels (default 5) or
-more above the party then is learnt, at the time of that log line. Run it while the long move service is stopped (a
+retreat start names its mobs with level and place, and the party's level then. A mob at or above its kind's line
+above the party then (danger.Levels: normal danger_levels 7, elite / rare / boss / hostile NPC danger_levels_elite 3) is
+learnt, at the time of that log line. Run it while the long move service is stopped (a
 running service writes its own memory over the file); entries already in the file are kept.
 
-    python scripts/seed_longmove_danger.py [--levels 5] [--dry-run]"""
+    python scripts/seed_longmove_danger.py [--levels 7] [--levels-elite 3] [--dry-run]"""
 import argparse
 import glob
 import json
@@ -30,9 +31,11 @@ def ts(text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--levels", type=int, default=config.DEFAULTS["danger_levels"])
+    ap.add_argument("--levels-elite", type=int, default=config.DEFAULTS["danger_levels_elite"])
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="write even though the long move service answers")
     a = ap.parse_args()
+    levels = danger.Levels(a.levels, a.levels_elite)
     if not a.dry_run and not a.force:
         try:   # review 8: a running service writes its own memory over the file
             with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove/danger", timeout=5):   # a refusal
@@ -72,9 +75,9 @@ def main():
                     continue
                 mobs = [dict(m, reaction="hostile") for m in e.get("mobs") or [] if isinstance(m, dict)]
                 seen += 1
-                mem.learn(mobs, e["map"], lv, a.levels, t)
+                mem.learn(mobs, e["map"], lv, levels, t)
     print(f"{seen} retreat starts read from {len(files)} files")
-    for m in mem.state(None, a.levels):
+    for m in mem.state(None, levels):
         print(f"  map {m['map']} {m['name']} level {m['level']:g} {m['rank'] or ''}: {m['places']} places, "
               f"last at {m['last_at']}")
     if not a.dry_run:

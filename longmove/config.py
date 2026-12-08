@@ -94,8 +94,10 @@ DEFAULTS_RANGED = {
     "loot_corpse_s": (10.0, 3.0, 60.0),  # one corpse: walk there and loot within this long, else the next one
     "loot_max_s": (30.0, 5.0, 300.0),   # all corpses of one fight within this long, then walk on
     # high-level mobs (Supervisor 2026-12-08 for the user: "终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开";
-    # danger.py): hostile mobs danger_levels or more above the main, remembered in data/longmove/danger.json
-    "danger_levels": (5, 0, 30),        # this many levels above the main counts (0: the check is off)
+    # danger.py): hostile mobs this many levels or more above the main, remembered in data/longmove/danger.json; by
+    # kind since 2026-12-08 16:12 ("精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下；普通怪要高 7 级以上才拦")
+    "danger_levels": (7, 0, 30),        # a normal mob this many levels above the main counts (0: normal mobs never)
+    "danger_levels_elite": (3, 0, 30),  # an elite / rare / boss or a hostile NPC (0: never); both 0: the check is off
     "danger_end_yd": (60.0, 0.0, 300.0),   # a remembered one this close to the end: the start is refused
     "danger_path_yd": (40.0, 0.0, 200.0),  # ... this close to a walk (straight line at the start, the path_plan
     #                                        route when planned, the path ahead in view while walking): refused / stop
