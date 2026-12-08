@@ -360,12 +360,91 @@ class QuestGivers(unittest.TestCase):
         self.assertEqual(self.s.quest_givers(max_age_s=900, now=1000.0)["total"], 3)
         r = self.s.quest_givers(limit=1, now=1000.0)
         self.assertEqual((r["total"], r["count"], len(r["items"])), (3, 1, 1))
+        (key,) = [k for k, r in self.s.atlas.items.items() if r["name"] == "Terenthis"]
+        self.s.atlas.items[key]["marker_hint"]["Owenlight"] = {"marker": "available"}    # no time: age unknown
+        ter = [it for it in self.s.quest_givers(now=1000.0)["items"] if it["name"] == "Terenthis"]
+        self.assertEqual((ter[0]["members"], ter[0]["markers"]["Owenlight"]), (["Owenfrost", "Owenlight"],
+                                                                              {"marker": "available", "age_s": None}))
+        ter = [it for it in self.s.quest_givers(max_age_s=10 ** 6, now=1000.0)["items"] if it["name"] == "Terenthis"]
+        self.assertEqual(ter[0]["members"], ["Owenfrost"], "with max_age_s a marker of unknown age does not count")
 
     def test_the_cache_alone(self):
         s = Sightings()
         s.add_round(100.0, [("Owenheal", look([sven()]))])
         (it,) = s.quest_givers()["items"]
         self.assertEqual((it["name"], it["source"], it["members"]), ("Sven Yorgen", "cache", ["Owenheal"]))
+
+    def test_a_walking_npc_is_one_item_with_its_newest_markers(self):
+        """Review 2026-12-08 (item 1): an NPC that walks more than 30 yd between two sightings gets an atlas record
+        at each place, one id; the old record's 'available' must not stay listed after the member took the quest,
+        and a member that saw it only at the old place keeps its marker (follow-up item 2)."""
+        a = Atlas(Path(tempfile.mkdtemp()) / "atlas.json")
+        s = Sightings(atlas=a)
+        hb = {n: {"map": 0, "zone": "Hillsbrad Foothills"} for n in ("Owenheal", "Owenblade")}
+        lad = uid(2289, 9)
+        s.add_round(100.0, [("Owenheal", look([npc(lad, "Watcher Ladimore", (-10000.0, 0.0, 0.0), "available")])),
+                            ("Owenblade", look([npc(lad, "Watcher Ladimore", (-10000.0, 0.0, 0.0), "available", 40.0)]))],
+                    hb)
+        s.add_round(800.0, [("Owenheal", look([ogre()]))])            # out of the cache (and its markers with it)
+        s.add_round(1000.0, [("Owenheal", look([npc(lad, "Watcher Ladimore", (-10100.0, 0.0, 0.0), "available")]))], hb)
+        s.add_round(1010.0, [("Owenheal", look([npc(lad, "Watcher Ladimore", (-10100.0, 0.0, 0.0), "accepted")]))], hb)
+        self.assertEqual(len(a.items), 2, "the atlas keeps a record at each place (left as it is)")
+        want = {"Owenblade": {"marker": "available", "age_s": 910.0}, "Owenheal": {"marker": "accepted", "age_s": 0.0}}
+        (it,) = s.quest_givers(now=1010.0)["items"]
+        self.assertEqual((it["source"], it["pos"], it["members"], it["markers"]),
+                         ("cache", [-10100.0, 0.0, 0.0], ["Owenblade"], want),
+                         "one item: Owenheal took its quest (no longer available), Owenblade's marker from the old place")
+        s.add_round(1700.0, [("Owenheal", look([ogre()]))])           # gone from the 10-minute cache
+        (it,) = s.quest_givers(status=["available", "accepted"], now=1700.0)["items"]
+        self.assertEqual((it["source"], it["id"], it["pos"], it["age_s"], it["members"]),
+                         ("atlas", lad, [-10100.0, 0.0, 0.0], 690.0, ["Owenblade", "Owenheal"]),
+                         "the atlas alone: one item, the newest record's place, each member's newest marker")
+        self.assertEqual(it["markers"]["Owenheal"], {"marker": "accepted", "age_s": 690.0})
+        self.assertEqual(s.quest_givers(member="Owenheal", now=1700.0)["items"], [])
+
+    def test_one_atlas_record_joins_one_cache_entry_only(self):
+        """Two NPCs of one kind 10 yd apart are one atlas record (its rule: within 30 yd), with the last noted id;
+        the other cache entry, by the position rule, must not take that record's markers too (follow-up item 2)."""
+        a = Atlas(Path(tempfile.mkdtemp()) / "atlas.json")
+        s = Sightings(atlas=a)
+        hb = {n: {"map": 0, "zone": "Elwynn Forest"} for n in ("Owenheal", "Owenblade")}
+        x, y = uid(1650, 30), uid(1650, 31)
+        s.add_round(100.0, [("Owenheal", look([npc(x, "Terry Palin", (-9460.0, 30.0, 56.0), "available")]))], hb)
+        s.add_round(101.0, [("Owenblade", look([npc(y, "Terry Palin", (-9450.0, 30.0, 56.0), "accepted")]))], hb)
+        (rec,) = a.records()
+        self.assertEqual((rec["id"], sorted(rec["marker_hint"])), (y, ["Owenblade", "Owenheal"]))
+        items = {it["id"]: it for it in s.quest_givers(status=["available", "accepted"], now=101.0)["items"]}
+        self.assertEqual(sorted(items), sorted([x, y]), "two NPCs, two items")
+        self.assertEqual(items[x]["markers"], {"Owenheal": {"marker": "available", "age_s": 1.0}},
+                         "the record went to the entry of its id (y) only, not by position to x as well")
+        self.assertEqual(items[y]["markers"]["Owenblade"], {"marker": "accepted", "age_s": 0.0})
+
+    def test_two_npcs_of_one_kind_60_yd_apart_are_two(self):
+        """The position rule (for an NPC whose id changed) only joins within atlas.SAME_YD (30 yd)."""
+        a = Atlas(Path(tempfile.mkdtemp()) / "atlas.json")
+        s = Sightings(atlas=a)
+        hb = {n: {"map": 0, "zone": "Hillsbrad Foothills"} for n in ("Owenheal", "Owenblade")}
+        far, here = uid(2263, 20), uid(2263, 21)
+        s.add_round(100.0, [("Owenblade", look([npc(far, "Marshal Redpath", (-913.0, -516.4, 7.0), "available")]))], hb)
+        s.add_round(1000.0, [("Owenheal", look([npc(here, "Marshal Redpath", (-853.0, -516.4, 7.0), "available")]))], hb)
+        (key,) = [k for k, r in a.items.items() if r["id"] == here]
+        del a.items[key]                    # as if this one had not reached the atlas: only the position rule is left
+        r = s.quest_givers(now=1000.0)
+        self.assertEqual(sorted((it["source"], it["members"][0]) for it in r["items"]),
+                         [("atlas", "Owenblade"), ("cache", "Owenheal")], "60 yd apart: two NPCs, two items")
+
+    def test_the_same_id_is_the_same_npc_at_any_distance(self):
+        (key,) = [k for k, r in self.s.atlas.items.items() if r["id"] == PHIN]
+        self.s.atlas.items[key]["pos"] = [-959.6, -544.5, 7.0]     # 100 yd from the cache's Phin
+        self.assertEqual([it["name"] for it in self.s.quest_givers(now=1000.0)["items"]].count("Phin Odelic"), 1)
+
+    def test_a_newer_marker_in_the_atlas_wins(self):
+        (key,) = [k for k, r in self.s.atlas.items.items() if r["id"] == PHIN]
+        self.s.atlas.items[key]["marker_hint"]["Owenheal"] = {"marker": "accepted", "seen_t": 1005.0}
+        self.assertNotIn("Phin Odelic", [it["name"] for it in self.s.quest_givers(now=1006.0)["items"]],
+                         "the cache's 'available' (1000) is older than the atlas's 'accepted' (1005)")
+        (phin,) = self.s.quest_givers(status=["accepted"], member="Owenheal", now=1006.0)["items"]
+        self.assertEqual((phin["source"], phin["markers"]), ("cache", {"Owenheal": {"marker": "accepted", "age_s": 1.0}}))
 
 
 class QuestGiversHttp(unittest.TestCase):
@@ -410,6 +489,7 @@ class QuestGiversHttp(unittest.TestCase):
         r = self.get("?limit=1")
         self.assertEqual((r["total"], r["count"]), (3, 1))
         self.assertEqual(self.get("?status=")["status"], ["available"], "empty: the default")
+        self.assertEqual(self.get("?status=Available,COMPLETABLE")["status"], ["available", "completable"], "any case")
 
     def test_bad_parameters_answer_400(self):
         for bad in ("?status=yellow", "?status=available,done", "?status=,", "?member=Nobody", "?map=zero",

@@ -24,20 +24,30 @@ slots_free / slots_total are kept: each member's "bags" in the record {free, tot
 bags_low_free free slots or fewer, else "ok", by the threshold now), GET /api/bags on the sightings port, a log line
 when a member's level changes at a read, and one when its bag reads start failing. Nothing in the bags is touched.
 
-Quest givers (Supervisor 2026-12-08: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟"): every
-quest_look_s seconds (config, 0 = never) one member a round, in turn, also looks at the NPCs alone (QUEST_LOOK_ARGS:
-the 40 nearest NPCs), last after its look and status. The wide look's 40 are shared with objects, mobs and corpses and
+Quest givers (Supervisor 2026-12-08: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟"), and the early
+warning for hostile NPCs (Supervisor 2026-12-08, after the 10:15 death: Tarren Mill Deathguards, level 55 hostile NPCs,
+were first seen by the wide look after the party had walked into them): every round the QUEST_PER_ROUND members that
+waited the most rounds also look at the NPCs alone (QUEST_LOOK_ARGS: the 40 nearest NPCs of every reaction, hostile
+ones included), last after their look and status, each at most every quest_look_s (config, 0 = never; half a round
+early counts). With five members (one of them the round's wide-look member) each member that does not fight gets
+one at least every third round, also right after others came back from a fight (the wait counts from a member's
+last skip too, and next round's wide-look member goes first among equal waits): under 5 s while three rounds in a
+row take less than 5 s (1.67 s each; a timed-out round is 2.3 s), walking or not. The wide look's 40 are shared with objects, mobs and corpses and
 come to each member every fifth round only, so in a town many quest givers never reached it and most members' markers
-were missing or hours old. The same skips as the bag read: never for a member that fights or may fight (self.fighting;
-nobody before the first record), nor one whose read is still running, nor the round's wide-look member or bag reader (a
-fourth call in a row), nor after a round slower than half the deadline. Only the sightings cache (and the atlas) gets
-it: each member's quest marker of every quest giver in it (marker_hint), read by GET /api/quests/givers; the record
-and LOOK_ARGS are untouched. Budget with the defaults (5 members, poll_s 1, quest_look_s 5): at most one call a round,
-each member every 5 s, +1 call a second.
+were missing or hours old. Never for a member that fights or may fight (self.fighting: in combat, attacked or unread in
+the last record; nobody before the first record), nor one whose read is still running, nor the round's wide-look
+member (a fourth call in a row); the bag reader is picked among the others (in a party of two or three, where
+nobody is left, a due bag read goes first and that member's NPC-only look waits a round). Unlike the bag read it is sent after a slow
+round too, as the wide look is: its reply is the same size, and the warning must not stop when the server is slow.
+Only the sightings cache (and the atlas) gets it, the way it gets the wide look: every NPC with kind, reaction,
+position and last_seen (the hostile ones for longmove's danger check), and each member's quest marker of every quest
+giver in it (marker_hint), read by GET /api/quests/givers; the record and LOOK_ARGS are untouched. Budget with the
+defaults (5 members, poll_s 1, quest_look_s 2): two calls a round, about +1.9 calls a second (today ~11).
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, a summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
 import json
+import math
 import os
 import time
 import traceback
@@ -55,10 +65,12 @@ LOOK_ARGS = {"kinds": ["creature", "player"], "reaction": list(record.LOOK_REACT
 # the sightings cache (collector/sightings.py): one member a round in turn also looks wider: objects (herbs, ore,
 # chests, quest objects), NPCs and corpses. Only the cache uses it; the record (mobs, party) comes from LOOK_ARGS alone.
 WIDE_LOOK_ARGS = {"kinds": ["object", "npc", "creature"], "limit": 40}
-# the quest givers (see the module docstring): one member a round in turn, every quest_look_s per member, looks at the
-# NPCs alone, so the 40 are all NPCs (vendors, trainers, guards, quest givers ...) and every quest giver near the member
-# brings its marker for that member. Only the cache and the atlas use it.
+# the quest givers and the hostile NPCs (see the module docstring): every round the QUEST_PER_ROUND members that went
+# longest without one look at the NPCs alone, so the 40 are all NPCs (vendors, trainers, guards, quest givers, hostile
+# NPCs ...; no reaction filter) and every quest giver near the member brings its marker for that member. Only the cache
+# and the atlas use it.
 QUEST_LOOK_ARGS = {"kinds": ["npc"], "limit": 40}
+QUEST_PER_ROUND = 2   # with five members each one that does not fight gets an NPC-only look at least every third round
 STATUS_FIELDS = ["life", "attacker_details", "map", "zone", "auras", "flying", "transport", "swimming", "breath"]
 # flying: on a flight path (taxi); transport: {"on": bool, ...} aboard a ship, zeppelin, tram or elevator;
 # swimming: in water; breath: the underwater-breath bar {remaining_sec, max_sec, state draining / recovering}, null
@@ -123,7 +135,9 @@ class Collector:
         # the first record: not known yet): no bag read for them
         self.bags_err = {}        # member -> why its bag reads fail, while they do (its first failure is logged)
         self.quest_tried = {n: None for n in self.members}   # member -> when its NPC-only look was last asked for
-        self.quest_turn = 0       # whose turn the NPC-only look is when several are due
+        self.quest_round = {}     # member -> the round (self.seq then) of its last NPC-only look
+        self.quest_since = {}     # member -> the last round (self.seq) it was skipped for fighting (or unread): its
+        # wait counts from there (follow-up review 2026-12-08: one coming back must not push the others to 4-5 rounds)
         self.last_round_ms = 0    # how long the last round took (a slow one: no bag read in the next)
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
@@ -207,9 +221,10 @@ class Collector:
 
     def bags_due(self, now, busy=(), skip=()):
         """The member whose bags this round reads, or None: bags_s since its last try (or never tried), not
-        fighting (self.fighting), not busy with a read still running, not in skip (the round's wide-look member: a
-        fourth call in a row); several due: in turn. None after a round slower than half the deadline (review
-        2026-12-07: a slow inventory makes the member's whole read miss the deadline, look and all)."""
+        fighting (self.fighting), not busy with a read still running, not in skip (the round's wide-look member and
+        the members of its NPC-only looks: a fourth call in a row); several due: in turn. None after a round slower
+        than half the deadline (review 2026-12-07: a slow inventory makes the member's whole read miss the deadline,
+        look and all)."""
         if not self.bags_s or self.last_round_ms > self.deadline_s * 500:
             return None
         names = list(self.members)
@@ -224,26 +239,41 @@ class Collector:
             return n
         return None
 
-    def quest_due(self, now, busy=(), skip=()):
-        """The member whose NPC-only look (QUEST_LOOK_ARGS) this round sends, or None: quest_look_s since its last
-        try (or never tried), not fighting (self.fighting: in combat, attacked or unread in the last record), not busy
-        with a read still running, not in skip (the round's wide-look member and bag reader: a fourth call in a row);
-        several due: in turn, one a round (at most one extra call a round). None with quest_look_s 0, without the
-        sightings cache (sightings_port 0: nobody would read it), or after a round slower than half the deadline (as
-        bags_due: a slow extra call must not make the member's look miss the deadline)."""
-        if not self.quest_look_s or not self.sightings_port or self.last_round_ms > self.deadline_s * 500:
-            return None
-        names = list(self.members)
-        for k in range(len(names)):
-            n = names[(self.quest_turn + k) % len(names)]
+    def quest_due(self, now, busy=(), skip=(), next_wide=None):
+        """The members whose NPC-only look (QUEST_LOOK_ARGS) this round sends, at most QUEST_PER_ROUND, the ones that
+        waited the most rounds first: quest_look_s since their last try (half a period early still counts), not
+        fighting (self.fighting: in combat, attacked or unread in the last record), not busy with a read still running,
+        not in skip (the round's wide-look member: a fourth call in a row). A member's wait counts in rounds (a slow
+        round must not reorder them) from the later of its last NPC-only look (self.quest_round) and the last round it
+        was skipped for fighting (self.quest_since, kept here), so one that comes back from a fight does not take the
+        place of those that walked on (follow-up review 2026-12-08: they waited 4-5 rounds then); next round's
+        wide-look member (next_wide), which cannot have one then, goes before those that waited as long. Never asked
+        before all others; equal waits in member order. [] with quest_look_s 0 or without the sightings cache
+        (sightings_port 0: nobody would read it). No slow-round skip (the wide look has none either): it is the early
+        warning for hostile NPCs."""
+        if not self.quest_look_s or not self.sightings_port:
+            return []
+        due = []
+        for n in self.members:
             t = self.quest_tried.get(n)
-            if n in self.fighting or n in busy or n in skip:
+            if n in self.fighting:
+                if self.seq:           # before the first record nobody is known to fight
+                    self.quest_since[n] = self.seq
                 continue
-            if t is not None and now - t < self.quest_look_s - self.poll_s / 2:   # half a period early still counts
+            if n in busy or n in skip:
                 continue
-            self.quest_turn = (self.quest_turn + k + 1) % len(names)
-            return n
-        return None
+            if t is not None and now - t < self.quest_look_s - self.poll_s / 2:
+                continue
+            due.append(n)
+
+        def waited_since(n):
+            """The round n's wait began in; -inf: never asked (first). Next round's wide-look member goes before
+            the others that waited as long (half a round: never before one that waited longer)."""
+            since = max(self.quest_round.get(n, -math.inf), self.quest_since.get(n, -math.inf))
+            return since - 0.5 if n == next_wide else since
+
+        due.sort(key=waited_since)     # stable: equal waits in member order
+        return due[:QUEST_PER_ROUND]
 
     def bags_level(self, free):
         return "low" if free <= self.tun["bags_low_free"] else "ok"
@@ -332,9 +362,15 @@ class Collector:
         names = list(self.members)
         wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         self.wide_turn += 1
+        next_wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         running = {n for n, b in self.inflight.items() if not b[0].done()}
-        bag = self.bags_due(t0, running, skip=(wide,))
-        quest = self.quest_due(t0, running, skip=(wide, bag))
+        quest = self.quest_due(t0, running, skip=(wide,), next_wide=next_wide)
+        bag = self.bags_due(t0, running, skip=(wide, *quest))
+        if bag is None and quest and len(self.members) <= 1 + len(quest):
+            # the wide look and the NPC-only looks take everyone (a party of two or three): a bag read that is due
+            # goes first for one of them, its NPC-only look waits a round (with five members someone is always left)
+            bag = self.bags_due(t0, running, skip=(wide,))
+            quest = [n for n in quest if n != bag]
         res, futs, waiting = {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
@@ -342,13 +378,15 @@ class Collector:
                 waiting[n] = busy[1]        # its last read is still running: no second call to that server
                 continue
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
-            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n == quest)
+            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n in quest)
         if bag in futs:
             self.bags_tried[bag] = t0
             self.stats["bags"] += 1
-        if quest in futs:
-            self.quest_tried[quest] = t0
-            self.stats["quest"] += 1
+        for n in quest:
+            if n in futs:
+                self.quest_tried[n] = t0
+                self.quest_round[n] = self.seq
+                self.stats["quest"] += 1
         wait(list(futs.values()), timeout=deadline)
         for n, f in futs.items():
             if f.done():

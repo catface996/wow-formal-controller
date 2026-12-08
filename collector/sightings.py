@@ -38,7 +38,9 @@ frozen add-only):
 
 Added 2026-12-08 (Supervisor: "今天交任务慢，一个大原因是找任务 NPC 太费时间。南海镇花了 30 多分钟，一个个去问 NPC"):
   - every member's marker reaches the atlas too, not only the nearest viewer's (a farther viewer's went to the cache
-    alone); each member's NPC-only look (collector/runner.py QUEST_LOOK_ARGS) brings the markers in;
+    alone); each member's NPC-only look (collector/runner.py QUEST_LOOK_ARGS, at least every third round) brings
+    the markers in, and every NPC near the member of every reaction, the same way as the wide look (the hostile ones
+    are longmove's early warning, Supervisor 2026-12-08 after the Tarren Mill Deathguards);
   - quest_givers(): the NPCs, cache and atlas together (one item per NPC), whose marker for at least one member is one
     of the asked statuses (default available), with that member list and each member's marker and its age: GET
     /api/quests/givers. A marker is still a hint (see above): "available" means the server's yellow ! for that member
@@ -113,6 +115,40 @@ def _num(v):
 def _yd2(a, b):
     """2-D yards between two positions; inf when one is missing."""
     return math.hypot(a[0] - b[0], a[1] - b[1]) if a and b else math.inf
+
+
+def _npc_key(entry, name, map_id):
+    """The atlas's identity of an NPC kind on a map: its template entry, or its name without one."""
+    return (entry if entry is not None else ("name", name), map_id)
+
+
+def _seen(h):
+    return _num((h or {}).get("seen_t")) or 0.0
+
+
+def _take_newer(into, hints):
+    """Each member's marker of `hints` into `into` where it is newer (seen_t) than the one there. -> into."""
+    for m, h in (hints or {}).items():
+        if m not in into or _seen(h) > _seen(into[m]):
+            into[m] = dict(h)
+    return into
+
+
+def fold_atlas(records):
+    """Atlas records -> one per NPC: the records of one id on one map (an NPC that walked more than atlas.SAME_YD
+    between two sightings got a record at each place) are one, with the newest record's fields (last_seen) and each
+    member's newest marker; a record without an id stays as it is. The atlas itself (its file, /api/atlas) is left
+    as it is."""
+    out = {}
+    for r in records:
+        k = ("id", str(r["id"]), r.get("map")) if r.get("id") is not None else ("key", r.get("key"))
+        f = out.get(k)
+        if f is None:
+            out[k] = dict(r, marker_hint=dict(r.get("marker_hint") or {}))
+            continue
+        new, old = (r, f) if (r.get("last_seen") or 0.0) > (f.get("last_seen") or 0.0) else (f, r)
+        out[k] = dict(new, marker_hint=_take_newer(dict(old.get("marker_hint") or {}), new.get("marker_hint")))
+    return list(out.values())
 
 
 def state_of(e, viewer):
@@ -328,11 +364,14 @@ class Sightings:
         """The quest givers whose quest marker (marker_hint) for at least one member is one of `status`
         (QUEST_MARKERS; default available), the 10-minute cache and the atlas together: GET /api/quests/givers.
 
-        One item per NPC: a cache entry and an atlas record are the same NPC by the atlas's own rule (atlas.note: the
-        same template entry, or name without one, on the same map within atlas.SAME_YD; the same id is the same entry
-        there too). Such an item takes the cache's fields (source "cache") and, member by member, the newer of the
-        two markers; an atlas record the cache has nothing for is an item of its own (source "atlas"). Whether the
-        nearest viewer's state.quest_status is there does not matter: every member's own marker counts.
+        One item per NPC. The atlas records of one id on one map are one NPC (one that walked more than
+        atlas.SAME_YD between two sightings got a record at each place): fold_atlas makes them one, the newest
+        record's fields and each member's newest marker. A cache entry and an atlas record are the same NPC when they
+        have the same id, or else by the atlas's own rule (atlas.note: the same template entry, or name without one,
+        on the same map within atlas.SAME_YD: an NPC whose id changed, after a server restart). Such an item takes
+        the cache's fields (source "cache") and, member by member, the newer of the two markers; an atlas record the
+        cache has nothing for is an item of its own (source "atlas"). Whether the nearest viewer's state.quest_status
+        is there does not matter: every member's own marker counts.
 
         member: only that member's marker counts; max_age_s: a marker seen longer ago does not count; zone: the zone
         where it was seen (the viewer's status zone; exact name, any case); map_id; near [x, y(, z)]: near_yd (2-D)
@@ -349,26 +388,33 @@ class Sightings:
                       "last_seen": v["last_seen"], "source": "cache", "npc": v["category"] == "npc",
                       "hints": {k: dict(m) for k, m in (v.get("marker_hint") or {}).items()}}
                      for v in self.items.values() if v.get("marker_hint") or v["category"] == "npc"]
-        spare = {}   # (entry or name, map) -> the atlas records the cache has not taken yet
-        for r in (self.atlas.records() if self.atlas is not None else []):
-            spare.setdefault((r.get("entry") if r.get("entry") is not None else ("name", r.get("name")), r.get("map")),
-                             []).append(r)
-        for c in cache:
-            if not c["npc"] or not c["pos"]:
-                continue   # the atlas keeps NPCs only (an object's entry is another table's number)
-            group = spare.get((c["entry"] if c["entry"] is not None else ("name", c["name"]), c["map"])) or []
-            best = min(group, key=lambda r: _yd2(r.get("pos"), c["pos"]), default=None)
+        recs = fold_atlas(self.atlas.records()) if self.atlas is not None else []
+        by_id = {(str(r["id"]), r.get("map")): r for r in recs if r.get("id") is not None}
+        groups = {}   # (entry or name, map) -> the atlas records of such NPCs (for one whose id changed)
+        for r in recs:
+            groups.setdefault(_npc_key(r.get("entry"), r.get("name"), r.get("map")), []).append(r)
+        taken = set()   # id() of the atlas records a cache entry took
+        npcs = [c for c in cache if c["npc"]]   # the atlas keeps NPCs only (an object's entry is another table's number)
+        for c in npcs:                           # first by id, at any distance ...
+            best = by_id.get((str(c["id"]), c["map"]))
+            if best is not None and id(best) not in taken:
+                taken.add(id(best))
+                c["joined"] = True
+                _take_newer(c["hints"], best.get("marker_hint"))
+        for c in npcs:                           # ... then the position rule for those whose id the atlas lacks
+            if c.get("joined"):
+                continue
+            left = [r for r in groups.get(_npc_key(c["entry"], c["name"], c["map"])) or [] if id(r) not in taken]
+            best = min(left, key=lambda r: _yd2(r.get("pos"), c["pos"]), default=None)
             if best is None or _yd2(best.get("pos"), c["pos"]) > atlas_mod.SAME_YD:
                 continue
-            group.remove(best)
-            for m, h in (best.get("marker_hint") or {}).items():
-                if m not in c["hints"] or (_num(h.get("seen_t")) or 0.0) > (_num(c["hints"][m].get("seen_t")) or 0.0):
-                    c["hints"][m] = dict(h)
+            taken.add(id(best))
+            _take_newer(c["hints"], best.get("marker_hint"))
         givers = cache + [{"id": r.get("id"), "entry": r.get("entry"), "name": r.get("name"), "pos": r.get("pos"),
                            "map": r.get("map"), "zone": r.get("zone"), "roles": list(r.get("roles") or []),
                            "last_seen": r.get("last_seen") or r.get("first_seen") or 0.0, "source": "atlas",
                            "hints": r.get("marker_hint") or {}}
-                          for group in spare.values() for r in group]
+                          for r in recs if id(r) not in taken]
         zone = str(zone).lower() if zone is not None else None
         out = []
         for g in givers:
