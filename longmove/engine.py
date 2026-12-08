@@ -94,6 +94,7 @@ ALIVE = "alive"
 GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
+DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -249,6 +250,7 @@ class Walker:
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
         self.danger = self._load_danger()  # high-level hostile mobs seen (danger.py): a start is refused near them
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
+        self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
         self.view_now = None         # the tick's view (the danger checks read its mobs)
         self._reset_timers()
@@ -406,6 +408,7 @@ class Walker:
             mm = (v.get("members") or {}).get(main) or {}
             if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self.cfg["danger_levels"], now):
                 self.danger_dirty = True
+            self._learn_sightings(v, now)
             if self.danger_dirty and now - self.danger_saved_t >= DANGER_SAVE_S and hasattr(self.deps, "save_danger"):
                 self.danger_saved_t = now
                 self.deps.save_danger(self.danger.to_json())
@@ -413,6 +416,28 @@ class Walker:
         except Exception as x:  # noqa: BLE001  the memory never stops a move
             self.danger_saved_t = now
             self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
+
+    def _learn_sightings(self, v, now):
+        """Every DANGER_SIGHTINGS_S: the hostile creatures and NPCs that can attack in the sightings cache and the
+        atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
+        road in Stranglethorn Vale, killed Owentank once and Owenheal twice; NPCs never come in the record's mobs).
+        An error is logged once until a read works again."""
+        if now - self.danger_sight_t < DANGER_SIGHTINGS_S or not hasattr(self.deps, "danger_sightings"):
+            return
+        self.danger_sight_t = now
+        lv = self._level_of(v, v.get("main"))
+        if lv is None:
+            return
+        try:
+            for m, mobs in (self.deps.danger_sightings() or {}).items():
+                if self.danger.learn(mobs, m, lv, self.cfg["danger_levels"], now):
+                    self.danger_dirty = True
+            self.danger_sight_err = None
+        except Exception as x:  # noqa: BLE001  the cache is a help, the record's mobs go on
+            err = f"sightings: {type(x).__name__}: {str(x)[:160]}"
+            if self.danger_sight_err is None:
+                self.log("danger_error", error=err)
+            self.danger_sight_err = err
 
     def _danger_text(self, where, hits, main, lv):
         first = hits[0]

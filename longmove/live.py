@@ -18,6 +18,8 @@ servers, the route planner, the log file.
   load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
                     data/longmove/fights.json.
   load_danger() / save_danger(d) the high-level hostile mobs seen (longmove/danger.py), data/longmove/danger.json.
+  danger_sightings() GET /api/sightings: the hostile creatures (10-minute cache) and hostile NPCs (cache and atlas)
+                    that can attack, by map, for that memory.
   load_outbox() / save_outbox(e) the notify messages not sent yet (a running move's armed one, an ended move's
                     pending / failed one), data/longmove/notify_outbox.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
@@ -339,6 +341,27 @@ class Live:
 
     def save_fights(self, samples):
         self._write_json(self.fights_path, samples)
+
+    def danger_sightings(self):
+        """-> {map: [{name, level, rank, reaction, pos, t}]}: the hostile creatures in the sightings cache and the
+        hostile NPCs in the cache and the atlas (atlas=1) that can attack (state.can has attack when it says; the atlas
+        keeps no can: hostile is enough). A hostile NPC never comes in the record's mobs (Supervisor 2026-12-08:
+        Samantha Swifthoof). t: when it was seen last."""
+        out = {}
+        for q in ({"category": "mob_hostile", "alive": 1, "limit": 500},
+                  {"category": "npc", "alive": 1, "atlas": 1, "limit": 500}):
+            for x in self._get("/api/sightings", **q).get("items") or []:
+                st = x.get("state") if isinstance(x, dict) else None
+                if not isinstance(st, dict) or st.get("reaction") != "hostile" or st.get("alive") is False:
+                    continue
+                if isinstance(st.get("can"), list) and "attack" not in st["can"]:
+                    continue
+                m = x.get("map")
+                if not isinstance(m, int) or isinstance(m, bool):
+                    continue
+                out.setdefault(m, []).append({"name": st.get("name"), "level": st.get("level"), "rank": st.get("rank"),
+                                              "reaction": "hostile", "pos": x.get("pos"), "t": x.get("last_seen")})
+        return out
 
     def load_danger(self):
         """danger.json; one that is there but not a JSON object is copied to danger.bad-<time>.json first and the

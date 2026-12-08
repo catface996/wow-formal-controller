@@ -671,6 +671,32 @@ class Live(unittest.TestCase):
         deps.danger_path.write_text('{"entries": []}', encoding="utf-8")
         self.assertEqual(deps.load_danger(), {"entries": []})
 
+    def test_danger_sightings_keeps_hostile_ones_that_can_attack(self):
+        """Samantha Swifthoof (npc, hostile, can attack; the atlas copy has no can) is kept; a friendly NPC, a
+        hostile one that cannot attack, a dead one and one without a map are not."""
+        from longmove.live import Live as LiveDeps
+        deps = LiveDeps.__new__(LiveDeps)
+        items = {"mob_hostile": [{"map": 0, "pos": [1, 2, 3], "last_seen": 5.0,
+                                  "state": {"name": "Mor'Ladim", "level": 35, "rank": "elite", "reaction": "hostile"}}],
+                 "npc": [{"map": 0, "pos": [4, 5, 6], "last_seen": 6.0, "state": {"name": "Samantha Swifthoof", "level": 40,
+                                                                              "reaction": "hostile", "can": ["attack", "talk"]}},
+                         {"map": 0, "pos": [4, 5, 6], "state": {"name": "Atlas Samantha", "level": 40, "reaction": "hostile"}},
+                         {"map": 0, "pos": [1, 1, 1], "state": {"name": "Guard", "level": 55, "reaction": "friendly"}},
+                         {"map": 0, "pos": [1, 1, 1], "state": {"name": "Talker", "level": 55, "reaction": "hostile",
+                                                                "can": ["talk"]}},
+                         {"map": 0, "pos": [1, 1, 1], "state": {"name": "Dead", "level": 55, "reaction": "hostile",
+                                                                "alive": False}},
+                         {"map": None, "pos": [1, 1, 1], "state": {"name": "Nowhere", "level": 55, "reaction": "hostile"}}]}
+        asked = []
+
+        def get(path, **q):
+            asked.append((path, q))
+            return {"items": items[q["category"]]}
+        deps._get = get
+        got = deps.danger_sightings()
+        self.assertEqual(sorted(m["name"] for m in got[0]), ["Atlas Samantha", "Mor'Ladim", "Samantha Swifthoof"])
+        self.assertEqual([q.get("atlas") for _, q in asked], [None, 1], "the NPCs from the atlas too")
+
     def test_the_view_carries_the_records_mobs_and_the_members_level(self):
         """danger.py reads both (Supervisor 2026-12-08)."""
         from longmove.live import compose

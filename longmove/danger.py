@@ -2,7 +2,8 @@
 队伍主力高 5 级以上，就拒绝或绕开", e.g. the level 56 Sky Shadow in Deadwind Pass, Mor'Ladim's graveyard in Duskwood).
 
 Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
-collector's record), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
+collector's record, and every 15 s the sightings cache and the saved fixed NPCs: a hostile NPC such as Samantha
+Swifthoof, level 40 by the road in Stranglethorn Vale, never comes in the every-round look), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
 points_max places at least merge_yd apart, so a patrol leaves a trail of them; the oldest place goes first. A check
 compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
 on a slope still counts.
@@ -95,8 +96,9 @@ class Memory:
         return {"entries": [dict(e) for e in sorted(self.entries.values(), key=lambda e: -e["t"])]}
 
     def learn(self, mobs, map_, main_level, levels, now):
-        """The hostile mobs of one view (all on map_) that count for the main now -> the memory. -> True when a new
-        mob or a new place was added (worth saving soon)."""
+        """The hostile mobs of one view (all on map_) that count for the main now -> the memory; a mob's "t" (when it
+        was seen, e.g. a sightings entry's last_seen) is used instead of now. -> True when a new mob or a new place
+        was added (worth saving soon)."""
         if map_ is None or not levels or not isinstance(main_level, (int, float)):
             return False
         changed = False
@@ -104,18 +106,20 @@ class Memory:
             if not counts(m["level"], main_level, levels):
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
+            t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
             key = f"{int(map_)}|{m['name']}"
             e = self.entries.get(key)
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
-                                         "rank": m.get("rank"), "t": now, "pts": []}
+                                         "rank": m.get("rank"), "t": t, "pts": []}
                 changed = True
-            e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), now
+            e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), \
+                max(e["t"], t)
             near = min(e["pts"], key=lambda q: d2(p, q), default=None)
             if near is not None and d2(p, near) < self.merge_yd:
-                near[3] = now
+                near[3] = max(near[3], t)
                 continue
-            e["pts"].append(p + [now])
+            e["pts"].append(p + [t])
             if len(e["pts"]) > self.points_max:
                 e["pts"].remove(min(e["pts"], key=lambda q: q[3]))
             changed = True

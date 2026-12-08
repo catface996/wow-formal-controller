@@ -75,6 +75,7 @@ class World:
         self.look_error = None
         self.view_mobs = []        # the record's mobs (hostile ones a level above count for danger.py)
         self.danger_in, self.saved_danger = None, None
+        self.npc_danger, self.npc_reads = {}, 0   # danger_sightings: {map: [mob]} (the sightings cache and atlas)
 
     # deps
     def load_danger(self):
@@ -82,6 +83,12 @@ class World:
 
     def save_danger(self, d):
         self.saved_danger = d
+
+    def danger_sightings(self):
+        self.npc_reads += 1
+        if isinstance(self.npc_danger, Exception):
+            raise self.npc_danger
+        return self.npc_danger
 
     def clock(self):
         return self.now
@@ -813,6 +820,30 @@ class Danger(unittest.TestCase):
         ans = w.start("0:1,2,3")
         self.assertFalse(ans["ok"])
         self.assertIn("Sky Shadow", ans["error"])
+
+    def test_a_hostile_npc_from_the_sightings_cache_refuses_a_start(self):
+        """Supervisor 2026-12-08: Samantha Swifthoof (level 40 NPC by the road) is never in the record's mobs."""
+        wd = World(LONG)
+        wd.npc_danger = {0: [dict(a_mob("Samantha Swifthoof", (395.0, 25.0, 0.0), level=40, rank="normal"), t=950.0)]}
+        w = walker(wd)
+        w.tick()
+        ans = w.start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("Samantha Swifthoof（40 级，比主力 Owentank 高 12 级）", ans["error"])
+        self.assertEqual(w.danger.entries["0|Samantha Swifthoof"]["t"], 950.0, "last seen as the cache says")
+
+    def test_the_sightings_are_read_every_15_s_and_an_error_logged_once(self):
+        wd = World(LONG)
+        w = walker(wd)
+        for _ in range(10):
+            w.tick()
+            wd.advance(2.0)
+        self.assertEqual(wd.npc_reads, 2, "20 s idle: at 0 and 16 s")
+        wd.npc_danger = OSError("collector down")
+        for _ in range(20):
+            w.tick()
+            wd.advance(2.0)
+        self.assertEqual(len([e for e in wd.events if e["event"] == "danger_error"]), 1)
 
     def test_a_file_that_is_not_the_memory_does_not_stop_the_service(self):
         for raw in ({"entries": None}, {"entries": 3}, [1, 2], "x"):
