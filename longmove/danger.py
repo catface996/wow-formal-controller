@@ -116,7 +116,8 @@ class Memory:
                 key = f"{int(e['map'])}|{str(e['name'])}"
                 pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("pts") or []]
                 self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
-                                     "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts}
+                                     "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts,
+                                     "npc": bool(e.get("npc"))}
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
 
@@ -139,8 +140,10 @@ class Memory:
             e = self.entries.get(key)
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
-                                         "rank": m.get("rank"), "t": t, "pts": []}
+                                         "rank": m.get("rank"), "t": t, "pts": [], "npc": False}
                 changed = True
+            if m.get("kind") == "npc" and not e.get("npc"):
+                e["npc"], changed = True, True
             e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), \
                 max(e["t"], t)
             near = min(e["pts"], key=lambda q: d2(p, q), default=None)
@@ -172,8 +175,8 @@ class Memory:
             if here is not None and e["pts"]:
                 d_here = min(d2(q, here) for q in e["pts"])
                 if d_here <= radius:          # inside its range already: near here only going deeper counts
-                    near = [q for q in e["pts"] if d2(q, here) <= LOCAL_YD]
-                    far = [q for q in e["pts"] if d2(q, here) > LOCAL_YD]
+                    near = [q for q in e["pts"] if d2(q, here) <= max(LOCAL_YD, radius)]
+                    far = [q for q in e["pts"] if d2(q, here) > max(LOCAL_YD, radius)]
                     q = min(near, key=lambda q: d2(q, pts[-1]))
                     d_end = d2(q, pts[-1])
                     if d_end <= radius and d_end < d_here - APPROACH_YD:
@@ -193,12 +196,14 @@ class Memory:
         return sorted(out, key=lambda h: h["yd"])
 
     def recent(self, map_, since):
-        """The places on map_ seen at or after since, as view mobs (live_hits): a hostile NPC never comes in the
+        """The NPC places on map_ seen at or after since, as view mobs (live_hits): a hostile NPC never comes in the
         record's mobs, the sightings cache brings its place every 15 s (follow-up review: walking, nothing checked
-        an NPC that came along the road)."""
+        an NPC that came along the road). Creatures are left out: the record has them, and a killed one's last
+        place must not stop the walk at its corpse."""
         return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
                  "pos": q[:3], "recent": True}
-                for e in list(self.entries.values()) if e["map"] == map_ for q in e["pts"] if q[3] >= since]
+                for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
+                for q in e["pts"] if q[3] >= since]
 
     def state(self, main_level, levels):
         """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""

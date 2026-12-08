@@ -361,7 +361,8 @@ class Live:
                 if not isinstance(m, int) or isinstance(m, bool):
                     continue
                 out.setdefault(m, []).append({"name": st.get("name"), "level": st.get("level"), "rank": st.get("rank"),
-                                              "reaction": "hostile", "pos": x.get("pos"), "t": x.get("last_seen")})
+                                              "reaction": "hostile", "pos": x.get("pos"), "t": x.get("last_seen"),
+                                              "kind": "npc" if q["category"] == "npc" else "creature"})
         return out
 
     def load_danger(self):

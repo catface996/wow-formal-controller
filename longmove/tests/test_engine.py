@@ -862,14 +862,37 @@ class Danger(unittest.TestCase):
         """Follow-up review: an NPC never comes in the record's mobs; the cache's fresh place counts as in view."""
         wd, w = started(LONG, 5)
         x = wd.m["Owentank"]["pos"][0]
-        w.danger.learn([a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal")], 0, 28, 5,
-                       wd.now - 100.0)
+        sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc")
+        w.danger.learn([sam], 0, 28, 5, wd.now - 100.0)
         wd.run(w, 2)
         self.assertEqual(w.phase, "moving", "seen 100 s ago: left to the next path_plan check")
-        w.danger.learn([a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal")], 0, 28, 5, wd.now)
+        w.danger.learn([sam], 0, 28, 5, wd.now)
         wd.run(w, 2)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("前方有高等级怪：Samantha Swifthoof", w.why)
+        self.assertIn("ignore_danger_in_view: true", w.why)
+
+    def test_a_killed_creatures_last_place_does_not_stop_the_walk(self):
+        """Follow-up review 2 b: a creature is in the record while alive; its last place is no NPC place."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        w.danger.learn([a_mob("Mor'Ladim", (x + 60.0, 15.0, 0.0))], 0, 28, 5, wd.now)
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "moving")
+
+    def test_a_truncated_last_walk_is_not_cut(self):
+        """Follow-up review 2 c: a route that ends short of the target is all to be walked."""
+        far = [walk_seg(1, (0, 0, 0), (600.0, 0.0, 0.0))]
+        wd = World(far)
+        wd.danger_in = remembered(("Mor'Ladim", 35, (240.0, 20.0, 0.0)))
+        wd.path_plan = lambda member, target: {"status": "truncated", "checkpoints": line(wd.m[member]["pos"],
+                                                                                         [250.0, 0.0, 0.0]),
+                                               "actual_end": {"x": 250.0, "y": 0.0, "z": 0.0}}
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3", stop_short_yd=80.0)["ok"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上", w.why)
 
     def test_the_route_is_cut_where_it_stops_short(self):
         """Follow-up review 5: the start let it go, the first path_plan check must not stop it at the full end."""

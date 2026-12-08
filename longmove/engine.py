@@ -440,6 +440,14 @@ class Walker:
                 self.log("danger_error", error=err)
             self.danger_sight_err = err
 
+    def _seen_now(self, v, map_):
+        """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S (an NPC never
+        comes in the record's mobs), not for a name in view now."""
+        seen = list((v or {}).get("mobs") or [])
+        named = {x.get("name") for x in seen if isinstance(x, dict)}
+        return seen + [x for x in self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
+                       if x["name"] not in named]
+
     @staticmethod
     def _one_per_name(hits):
         """One hit per mob name: the one in view when there is one (follow-up review 10), else the nearest; nearest
@@ -480,10 +488,11 @@ class Walker:
         end = (segs[-1].get("to") if segs else None) or plan.get("to") or {}
         found = []
         ep, em = pt(end.get("pos")), end.get("map", here_map)   # a point without its own map: the main's
+        short_end = None
         if ep is not None and short_yd and segs and segs[-1].get("kind") == "walk":
             a = pt((segs[-1].get("from") or {}).get("pos"))
             if a is not None and d3(a, ep) > 0:
-                ep = lerp(ep, a, min(1.0, short_yd / d3(a, ep)))
+                ep = short_end = lerp(ep, a, min(1.0, short_yd / d3(a, ep)))
         if ep is not None:
             near = here if em == here_map else None
             hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, c["danger_levels"], ignore, near)
@@ -493,6 +502,8 @@ class Walker:
             if s.get("kind") != "walk":
                 continue
             a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))
+            if short_end is not None and i == len(segs) - 1:
+                b = short_end                     # the last walk ends where the move stops short
             m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
             if a is None or b is None:
                 continue
@@ -517,10 +528,10 @@ class Walker:
             return None
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         ign = (self.req or {}).get("ignore_danger") or []
-        short = self._short_yd() if seg is not None and self._last_walk(seg) else 0.0
+        short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
         hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, c["danger_levels"], ign, mp)
-        hits += danger_mod.live_hits((v or {}).get("mobs"), mp, path, c["danger_path_yd"], lv, c["danger_levels"],
+        hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, c["danger_levels"],
                                      self._view_ignore())
         hits = self._one_per_name(hits)
         if not hits:
@@ -544,11 +555,8 @@ class Walker:
             ahead.append(q)
             left, pos = left - d, q
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
-        seen = list((v or {}).get("mobs") or [])
-        named = {x.get("name") for x in seen if isinstance(x, dict)}   # in view now: its place there is the one
-        seen += [x for x in self.danger.recent(m, self.deps.clock() - DANGER_RECENT_S) if x["name"] not in named]
-        hits = self._one_per_name(danger_mod.live_hits(seen, mp, ahead, c["danger_path_yd"], lv, c["danger_levels"],
-                                                       self._view_ignore()))
+        hits = self._one_per_name(danger_mod.live_hits(self._seen_now(v, m), mp, ahead, c["danger_path_yd"], lv,
+                                                       c["danger_levels"], self._view_ignore()))
         if not hits:
             return None
         self.danger_hit = {"where": "ahead", "hits": hits[:5]}

@@ -35,7 +35,8 @@ def main():
     a = ap.parse_args()
     if not a.dry_run and not a.force:
         try:   # review 8: a running service writes its own memory over the file
-            with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove/danger", timeout=2):
+            with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove/danger", timeout=5):   # a refusal
+                #                                                     takes ~2 s on this machine
                 sys.exit("the long move service is running (8772): stop it first, or --force")
         except urllib.error.HTTPError as x:
             if x.code != 404:   # 404: a version without the memory runs, it never writes danger.json

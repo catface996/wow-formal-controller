@@ -67,10 +67,12 @@ class Memory(unittest.TestCase):
 
     def test_recent_places(self):
         m = danger.Memory()
-        m.learn([mob("A", (0, 0, 0))], 0, 28, 5, 10.0)
-        m.learn([mob("A", (100, 0, 0))], 0, 28, 5, 50.0)
-        self.assertEqual([r["pos"][0] for r in m.recent(0, 40.0)], [100.0])
+        m.learn([dict(mob("A", (0, 0, 0)), kind="npc")], 0, 28, 5, 10.0)
+        m.learn([dict(mob("A", (100, 0, 0)), kind="npc")], 0, 28, 5, 50.0)
+        m.learn([mob("B", (100, 0, 0))], 0, 28, 5, 50.0)
+        self.assertEqual([(r["name"], r["pos"][0]) for r in m.recent(0, 40.0)], [("A", 100.0)], "NPCs only")
         self.assertEqual(m.recent(1, 0.0), [])
+        self.assertTrue(danger.Memory(m.to_json()).entries["0|A"]["npc"], "kept in the file")
 
     def test_distances(self):
         self.assertAlmostEqual(danger.seg_d2([5, 5], [0, 0], [10, 0]), 5.0)
