@@ -831,6 +831,73 @@ class RescueHeal(unittest.TestCase):
                          ["save_healer", "casting", "hammer_of_justice", "attack", "heal_healer", "hold"])
 
 
+class SelfSave(unittest.TestCase):
+    """Supervisor for the user 2026-12-08 (Owenlight died in the 09:17 retreat at 12 % while it only walked): "撤退中
+    （或者任何时候被打），骑士血量低于 20%，先放 Divine Protection；没有或者冷却中，就对自己放 Lay on Hands（有 Forbearance
+    时不放）。都是瞬发，不耽误走路。”"""
+    DP = 5573
+
+    def sim(self, hp=15, hit=True, auras=None):
+        s = Sim()
+        s.mobs = [mob("M", (1, 0, 0), "Owenlight")]
+        s.set("Owenlight", hp=hp, combat=True, attackers=["M"] if hit else [],
+              auras=auras if auras is not None else full_buffs()["Owenlight"])
+        return s
+
+    def test_hit_below_20_divine_protection_then_lay_on_hands_on_itself(self):
+        s = self.sim()
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], fb(d)), ("Owenlight/self_save", self.DP, [(LOH, "2135")]))
+        self.assertNotIn("target", act(d), "Divine Protection: range 0, no target")
+        self.assertEqual(s.sent, [("cast", {"spell": self.DP})])
+
+    def test_divine_protection_cooling_lay_on_hands_on_its_own_id(self):
+        s = self.sim()
+        s.ex.unavailable["Divine Protection"] = s.now[0] + 300
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/self_save", LOH, "2135"))
+
+    def test_divine_protection_refused_falls_back_in_the_same_round(self):
+        s = self.sim()
+        s.game.fail[("cast", self.DP)] = "ERR spell not ready (on cooldown)"
+        s.round()
+        self.assertEqual([c[1]["spell"] for c in s.sent], [self.DP, LOH])
+
+    def test_never_under_forbearance(self):
+        s = self.sim(auras=full_buffs()["Owenlight"] + [aura("Forbearance", 50)])
+        for _ in range(2):
+            self.assertNotEqual(s.round()["by"], "Owenlight/self_save")
+
+    def test_only_below_20_and_only_when_hit(self):
+        s = self.sim(hp=20)
+        self.assertNotEqual(s.round()["by"], "Owenlight/self_save", "20 %: not yet")
+        s = self.sim(hp=19)
+        self.assertEqual(s.round()["by"], "Owenlight/self_save")
+        s = self.sim(hit=False)
+        s.mobs = []
+        s.set("Owenlight", combat=False)
+        self.assertNotEqual(s.round()["by"], "Owenlight/self_save", "15 % but nobody hits it, no retreat")
+
+    def test_before_the_rescue(self):
+        s = self.sim()
+        s.mobs.append(mob("W", (-11, 5, 0), "Owenheal"))
+        s.set("Owenheal", combat=True, attackers=["W"])
+        self.assertEqual(s.round()["by"], "Owenlight/self_save", "a dying rescuer saves nobody")
+
+    def test_in_the_global_cooldown_the_next_rule_acts(self):
+        s = self.sim()
+        s.guard.memory["gcd_until"] = s.now[0] + 1.0
+        d = s.round()
+        self.assertNotEqual(d["by"], "Owenlight/self_save")
+        self.assertEqual(act(s.round()).get("spell"), self.DP, "next round")
+
+    def test_tree_order(self):
+        names = [n.name for n in paladin.TREE.children]
+        self.assertEqual(names[names.index("stop_chase"):names.index("rescue") + 1], ["stop_chase", "self_save", "rescue"])
+        r = next(n for n in paladin.TREE.children if n.name == "R_retreat")
+        self.assertEqual([n.name for n in r.children][:3], ["stop_attack", "self_save", "walk"])
+
+
 class OneAction(unittest.TestCase):
     def test_one_action_a_round(self):
         s = Sim(buffs=False)

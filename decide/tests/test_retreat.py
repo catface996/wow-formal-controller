@@ -139,6 +139,27 @@ class Walk(unittest.TestCase):
         self.assertTrue(spells, "Desperate Prayer / Shield / Renew on itself")
         self.assertFalse(set(spells) & BARS, spells)
 
+    def test_the_paladin_in_danger_saves_itself_and_walks_on(self):
+        """Supervisor 2026-12-08: Owenlight died in the 09:17 retreat at 12 % while it only walked."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        retreating(b)
+        b.place(Owenlight={"hp": 14, "combat": True, "attackers": ["m0"]})
+        got = [(by(r, "Owenlight"), act(r["Owenlight"]).get("do"), act(r["Owenlight"]).get("spell"))
+               for r in (b.round() for _ in range(4))]
+        self.assertEqual(got[0], ("Owenlight/R_retreat/self_save", "cast", SPELL["Owenlight"]["Divine Protection"]))
+        self.assertIn("Owenlight/R_retreat/walk", [g[0] for g in got[1:]], "then the walk goes on")
+
+    def test_in_a_retreat_the_paladin_saves_itself_even_with_nothing_on_it_now(self):
+        """"撤退中（或者任何时候被打）": in the retreat its status need not show an attacker (a mob may have just turned)."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        retreating(b)
+        b.place(Owenlight={"hp": 14, "attackers": []})
+        res = b.round()
+        self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("spell")),
+                         ("Owenlight/R_retreat/self_save", SPELL["Owenlight"]["Divine Protection"]))
+
     def test_at_the_end_of_its_way_it_waits_and_says_so(self):
         """The rogue runs faster than the rest: it reaches its last point first and waits there."""
         b = Back()

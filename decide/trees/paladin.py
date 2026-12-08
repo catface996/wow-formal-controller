@@ -8,6 +8,12 @@
   stop_chase        its attack order is on a fleeing mob with a hostile mob that has not started within 20 yd of its
                     path ahead, out of melee -> stop_attack (shared.b_stop_chase, the same for all melee; user
                     2026-12-05 "追的前提是前方没有更多的怪"); nothing ahead: chased as before
+  self_save         (Supervisor for the user 2026-12-08, after Owenlight died in the 09:17 retreat at 12 % while it
+                    only walked) its own hp below SELF_SAVE_HP while hit, or in a retreat: Divine Protection, else
+                    Lay on Hands on itself (its own id), never under Forbearance; both instant, so in the retreat it
+                    comes before the walk (R_retreat/self_save) and the walk goes on next round; out of a retreat
+                    before the rescue (a member hit below 50 % ends the travel hold, so T_travel needs none); in
+                    the global cooldown it lets the next rule act
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
                     save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
@@ -68,6 +74,7 @@ BLESSING_FOR = {"Owentank": "Blessing of Might", "Owenheal": "Blessing of Wisdom
                 "Owenfrost": "Blessing of Wisdom", "Owenblade": "Blessing of Might"}
 AURA, SEAL, JUDGE = "Devotion Aura", "Seal of Righteousness", "Judgement"
 HOJ, LOH, BOP, FORBEARANCE = "Hammer of Justice", "Lay on Hands", "Blessing of Protection", "Forbearance"
+DIVINE_PROTECTION = "Divine Protection"
 HOLY_LIGHT, FLASH_OF_LIGHT = "Holy Light", "Flash of Light"
 TRACKED = frozenset(BLESSING_FOR.values()) | {AURA, SEAL}   # casts whose effect shows in the member's auras
 
@@ -83,6 +90,7 @@ JUDGE_MARGIN_S = 0.5        # Judgement again only its cooldown + this after the
                             # little longer (live 2026-12-06: refused 10.0-10.05 s after, cast 1-4 s later; user "可以加")
 LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
 LOH_COOLDOWN_DEFAULT_S = 3600.0   # Lay on Hands' cooldown when the spellbook gives none
+SELF_SAVE_HP = 20           # its own hp below this, hit or retreating: Divine Protection / Lay on Hands on itself
 RESCUE_HEAL_HP = 50         # Owenheal hit below this, Lay on Hands cooling or Forbearance on him: heal him (2026-12-08)
 STUN_DEFAULT_S = 3.0
 STUN_MARGIN_S = 0.5         # the stun mark ends this much before the stun itself (short rather than long)
@@ -441,6 +449,27 @@ def r_heal_healer(c):
                 f"({'Lay on Hands cooling' if cooling else 'Forbearance on him'})")
 
 
+# ---------- its own save (Supervisor for the user 2026-12-08) ----------
+def r_self_save(c):
+    """[self_save] Supervisor 2026-12-08: "撤退中（或者任何时候被打），骑士血量低于 20%，先放 Divine Protection；没有或者
+    冷却中，就对自己放 Lay on Hands（有 Forbearance 时不放）。都是瞬发，不耽误走路。" Its hp below SELF_SAVE_HP and it is
+    hit (attacked / attackers in its status) or the party retreats; no Forbearance on itself -> Divine Protection (range
+    0, no target) with Lay on Hands on its own id as the fallback, only the ones known and ready. Else None."""
+    hp = c.my.get("hp_pct")
+    if hp is None or hp >= SELF_SAVE_HP:
+        return None
+    me = c.me or {}
+    if not (S.retreat_on(c) or me.get("attacked") or me.get("attackers")):
+        return None
+    if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []):
+        return None
+    opts = [(s, t) for s, t in ((top(c, DIVINE_PROTECTION), None), (top(c, LOH), c.my["id"])) if s]
+    return cast(opts, f"save itself at {hp}%") if opts else None
+
+
+SELF_SAVE = Rule("self_save", lambda c: True, S.no_cast_in_gcd(r_self_save, hold=False))
+
+
 # ---------- emergency heal (Supervisor for the user 2026-12-08, skills audit L1) ----------
 def casting(c):
     """Its own cast bar runs (learn: an accepted Holy Light / Flash of Light, shared.learn_common's busy_until)."""
@@ -610,7 +639,8 @@ def a_judgement(c):
 TREE = Group(
     "Owenlight",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
+    S.retreat_group(before=(SELF_SAVE,)),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back,
+    #                                        no attack; its own save first (2026-12-08: instant, the walk goes on)
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on; a running
     # emergency heal's cast bar is not broken by a buff (2026-12-08)
     S.travel_group(Rule("casting", casting, lambda c: HOLD),
@@ -618,6 +648,7 @@ TREE = Group(
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
+    SELF_SAVE,  # hit and below 20 %: its own save before the rescue (2026-12-08)
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
           Rule("casting", healer_bar, lambda c: HOLD),   # its heal bar on Owenheal: only the saves above break it

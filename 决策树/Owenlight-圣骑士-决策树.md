@@ -80,7 +80,7 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；骑士没加自己的规则 | 用户 2026-12-06 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `self_save`（自己 < 20%、没有 Forbearance：Divine Protection，回退对自己 Lay on Hands，2026-12-08）→ `walk` → `hold` | 用户 2026-12-06；保命：Supervisor 替用户 2026-12-08 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `casting`（应急治疗的读条没完：不动，2026-12-08）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
 | 4 | `drop_controlled` | 自动攻击挂在羊或被 Gouge 的怪上 | `stop_attack` | v1 |
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |

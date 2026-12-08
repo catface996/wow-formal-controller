@@ -442,6 +442,10 @@ f = g({ action: { do: 'cast', spell: 647, target: '2137', why: 'heal Owenheal 40
 check('paladin rescue heal: node names and the danger key', f.label === '给治疗加血' && f.text.includes('解围治疗 › 给治疗加血') && f.key === 'danger' && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenlight/rescue/casting' }, 'paladin', 'Owenlight');
 check('paladin rescue heal: holding for its cast bar', f.text.includes('解围治疗 › 施法中'), f);
+// the paladin's own save (decide/trees/paladin.py self_save, 2026-12-08): a danger key event, in a retreat too
+f = g({ action: { do: 'cast', spell: 5573, fallback: [{ spell: 633, target: '2135' }], why: 'save itself at 14%' }, by: 'Owenlight/R_retreat/self_save',
+  result: { ok: true, tool: 'cast', spell: 'Divine Protection', spell_id: 5573, tried: [{ spell: 'Divine Protection', id: 5573, ok: true }] } }, 'paladin', 'Owenlight');
+check('paladin self save: node names and the danger key', f.label === '自救' && f.text.includes('大撤退 › 自救') && f.key === 'danger' && !/undefined/.test(f.text), f);
 // a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
 f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
 check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);
