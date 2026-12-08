@@ -33,6 +33,7 @@ Fixes of 2026-12-04 (reviews/review-trees-20261204.md):
   - issue 6: idle_near: an AoE must not reach a mob that has not started (radius + AOE_IDLE_MARGIN_YD).
   - dead mobs: a mob read with hp 0, or one the server called dead, is left out of the pass (drop_dead)."""
 import math
+import re
 
 from decide import skills as skills_mod
 from decide.tree import HOLD, Group, Rule
@@ -196,8 +197,14 @@ def rank_table(c, entry, table, default=None):
     return skills_mod.rank_value(e[table], skills_mod.rank_num(entry), default)
 
 
+REPORTED_GCD_MAX_S = 2.0   # a refusal's "global cooldown (N ms left)" holds the casts at most this long (=
+                           # decide.execute.GCD_HOLD_MAX_S, test_decide checks it)
+_REPORTED_GCD = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
+
+
 def gcd(c):
-    """Inside the global cooldown of the last accepted cast (learn_common sets memory["gcd_until"])."""
+    """Inside the global cooldown of the last accepted cast, or of the time a refusal reported (learn_common sets
+    memory["gcd_until"])."""
     return c.now < c.memory.get("gcd_until", 0.0)
 
 
@@ -1137,6 +1144,11 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
                 m.setdefault("los", {}).setdefault(str(tr["target"]), []).append(t)
             if tr.get("ok") is False and _says_dead(tr.get("error")) and tr.get("target"):
                 m.setdefault("dead", {})[str(tr["target"])] = t
+            if tr.get("why") == "gcd":   # the server says how long (not "gcd_stuck": that reading is not trusted)
+                left = _REPORTED_GCD.search(str(tr.get("error") or ""))
+                if left:  # the cast rules wait the whole round until then (Supervisor msg_4588656a789f)
+                    m["gcd_until"] = max(m.get("gcd_until", 0.0), t + min(int(left.group(1)) / 1000.0,
+                                                                          REPORTED_GCD_MAX_S))
         if not r.get("ok") and r.get("why") == "transport":
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # the server may have taken it
     elif do == "move":

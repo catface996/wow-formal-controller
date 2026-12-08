@@ -41,6 +41,13 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          up to GCD_STUCK_CAP_S, 1 s): the time is not running down, so that spell waits GCD_STUCK_S and the NEXT spell is tried in the same round
                          (why "gcd_stuck"; Supervisor 2026-12-08 msg_42073a05bf80 after Owenheal's shield was refused
                          "1426 / 1429 / 1428 / 1423 ms left" 4 rounds in a row at 18:45:05-07 while it died).
+                         A refusal naming the global cooldown WITH its "ms left" (not judged stuck) holds every spell
+                         of this guard that long (at most GCD_HOLD_MAX_S; Supervisor 2026-12-08 msg_3802a0a2cb2e:
+                         "回复带 'global cooldown (N ms left)' 时整轮等 N ms 再出手，不撞"): the trees read it from the
+                         result (shared.learn_common sets memory gcd_until, so shared.gcd is true and the cast rules
+                         wait the whole round, msg_4588656a789f); the chain also skips every spell until
+                         gcd_hold_until as a backstop. ready() is not changed by it (a rule that reads "not ready"
+                         as "cooling, do something else" must not take another branch, review-gcd-hold item 2).
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
@@ -96,6 +103,7 @@ GCD_STUCK_WINDOW_S = 3.0
 GCD_STUCK_CAP_S = 1.0  # the time between two refusals counts up to this much (half of it: the "not running down" line)
 GCD_STUCK_S = 1.5      # review-gcd-stuck item 1: 3 s hid the shield the server took again 17:49:06.96 (Owenheal at
                        # 9 %); shorter than the window, so the next refusal while it still sticks counts as stuck again
+GCD_HOLD_MAX_S = 2.0   # a reported "ms left" holds every spell at most this long (a bad reading never stalls longer)
 _GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
@@ -197,6 +205,7 @@ class Executor:
         self.cast_ok_t = None   # when the server last accepted a cast of this guard (the global cooldown runs from it)
         self.cast_at = {}       # spell name -> when this guard's cast of it was accepted (its own cooldown runs)
         self.gcd_seen = {}      # spell name -> (when, ms left) of its last refusal naming the global cooldown
+        self.gcd_hold_until = 0.0   # the server said "global cooldown (N ms left)": no spell before this (ready)
         self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
 
     # ---- game calls --------------------------------------------------------------------------------------------
@@ -339,8 +348,10 @@ class Executor:
                 tried.append({"spell": name, "skip": "disabled"})  # enabled: false in the skill file
                 continue
             now = self.clock()
-            if not self.ready(name, now):
-                tried.append({"spell": name, "skip": "not_ready", "for_s": round(self.unavailable[name] - now, 1)})
+            if not self.ready(name, now) or self.gcd_hold_until > now:  # the hold: a backstop, the trees wait
+                until = max(self.unavailable.get(name, 0.0), self.gcd_hold_until)
+                tried.append({"spell": name, "skip": "not_ready", "for_s": round(until - now, 1),
+                              **({"hold": "gcd"} if self.gcd_hold_until > now else {})})
                 continue
             args = {"spell": s["id"]}
             if opt.get("target_pos") is not None:
@@ -382,6 +393,9 @@ class Executor:
                                                                       and now - self.cast_ok_t < GCD_S))):
                 # the global cooldown: every other spell fails the same way now
                 self.unavailable[name] = now + GCD_WAIT_S
+                m = _GCD_LEFT.search(str(reply)) if why == "gcd" else None
+                if m:  # the server says how long: every spell waits that long (msg_3802a0a2cb2e)
+                    self.gcd_hold_until = max(self.gcd_hold_until, now + min(int(m.group(1)) / 1000.0, GCD_HOLD_MAX_S))
                 tried.append({"spell": name, "ok": False, "why": "gcd", "error": _short(reply, 120)})
                 break
             if why == "cooldown":
