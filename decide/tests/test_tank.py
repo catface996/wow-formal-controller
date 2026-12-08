@@ -288,6 +288,7 @@ class Outrank(unittest.TestCase):
         s.round()
         self.assertEqual(s.lock(), lk["id"])
         s.fight([lk, other, *extra])
+        s.round()                              # beyond melee reach a mob first seen this round is too new to judge
         s.round()
         return s.lock() == other["id"]
 
@@ -408,6 +409,8 @@ class Outrank(unittest.TestCase):
             s.fight([lk])
             s.round()
             s.fight([lk, b])
+            s.round()
+            self.assertEqual(s.lock(), "A", "B first seen: too new to tell whether it runs in")
             d = s.round()
             self.assertEqual((s.lock(), s.ended()[-1]), ("B", "outranked"), (map_, victim_))
             self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "far_lock/outranked", "attack", "B"),
@@ -415,9 +418,11 @@ class Outrank(unittest.TestCase):
             self.assertTrue(act(d)["why"].startswith("step out to Mob B 10 yd (outranks Mob A: elite 29"), act(d)["why"])
             self.assertIn("elite 29 over elite 25, on " + victim_, act(d)["why"])
 
-    def test_the_outranked_row_needs_the_walk_still_clear_and_a_g1_lock(self):
-        """An idle mob comes near the G1 lock after the hand-over: the row no longer holds and the usual rows decide
-        (in an instance in_instance waits). A lock rule 1 picks later is no G1 lock: no outranked row for it."""
+    def test_a_g1_lock_whose_walk_would_pull_a_mob_is_given_back(self):
+        """Review-tank-g1-15yd item 4: the attack on the G1 lock was refused, then an idle mob comes near it: the old
+        rows would hold the tank in in_instance with B as the focus mark (the mage neither rescues nor sheeps it).
+        Row outranked_blocked ends it (no kill), drops the focus mark, and rule 1 picks again (A next to the tank);
+        G1 does not take B back while its walk pulls Z. A lock rule 1 picks is no G1 lock: no outranked rows."""
         s = Sim()
         s.map_ = 34
         lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
@@ -425,13 +430,19 @@ class Outrank(unittest.TestCase):
         s.fight([lk])
         s.round()
         s.fight([lk, b])
+        s.round()
         s.game.fail["attack"] = "ERR can't reach"                      # the attack did not take: far_lock again
         s.round()
         self.assertTrue(s.guard.memory["lock"].get("outrank"))
         s.game.fail.pop("attack")
         s.fight([lk, b, mob("Z", (20, 5, 0))])
         d = s.round()
-        self.assertEqual((d["by"], act(d)), (P + "far_lock/in_instance", {}), "the walk would pull Z now")
+        self.assertEqual((d["by"], act(d), s.lock(), s.ended()[-1]),
+                         (P + "far_lock/outranked_blocked", {}, None, "outrank_blocked"), "the walk would pull Z now")
+        self.assertNotIn("focus", s.guard.memory.get("marks") or {})
+        for _ in range(3):
+            s.round()
+            self.assertEqual(s.lock(), "A", "rule 1 again; G1 leaves B while Z is near it")
         s = Sim()
         s.map_ = 34
         s.fight([self.ranked("C", (10, 0, 0), "Owenheal", 29, "elite")])
@@ -439,6 +450,115 @@ class Outrank(unittest.TestCase):
         self.assertEqual(s.lock(), "C")
         self.assertFalse(s.guard.memory["lock"].get("outrank"), "rule 1's pick")
         self.assertEqual(d["by"], P + "far_lock/in_instance")
+
+    def test_a_mob_running_in_is_left_to_come(self):
+        """Review-tank-g1-15yd item 1: during a pull B (elite 29, its look target Owenheal) runs in from 20 yd at 3 yd/s;
+        the tank keeps A next to it and takes B only once it is within melee reach (no walk to meet it)."""
+        s = Sim()
+        s.map_ = 34
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        s.fight([lk])
+        s.round()
+        got = []
+        for i in range(6):
+            s.fight([lk, self.ranked("B", (20 - 3 * i, 2, 0), "Owenheal", 29, "elite")])
+            s.round()
+            got.append((20 - 3 * i, s.lock()))
+        self.assertEqual(got, [(20, "A"), (17, "A"), (14, "A"), (11, "A"), (8, "A"), (5, "B")], got)
+        self.assertEqual(s.sent.count(("attack", {"target": "B"})), 1, "one attack on B, when it is next to the tank")
+
+    def test_the_outrank_mark_ends_with_an_accepted_attack_and_the_row_rechecks_g1(self):
+        """Review-tank-g1-15yd item 2: once an attack on the G1 lock is accepted it is a normal lock (no outrank mark);
+        while it is not, the row needs G1's own conditions: B turned to the paladin at full hp -> not outranked."""
+        s = Sim()
+        s.map_ = 34
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        b = self.ranked("B", (10, 0, 0), "Owenheal", 29, "elite")
+        s.fight([lk])
+        s.round()
+        s.fight([lk, b])
+        s.round()
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["target"]), (P + "far_lock/outranked", "B"))
+        s.round()
+        self.assertFalse(s.guard.memory["lock"].get("outrank"), "the attack was accepted")
+        s = Sim()
+        s.map_ = 34
+        s.fight([lk])
+        s.round()
+        s.fight([lk, b])
+        s.round()
+        s.game.fail["attack"] = "ERR can't reach"
+        s.round()
+        s.game.fail.pop("attack")
+        self.assertTrue(s.guard.memory["lock"].get("outrank"))
+        s.fight([lk, dict(b, attacking="Owenlight", target={"id": IDS["Owenlight"], "name": "Owenlight"})])
+        d = s.round()
+        self.assertNotIn(d["by"], (P + "far_lock/outranked", P + "far_lock/outranked_blocked"), d["by"])
+        s.fight([lk, dict(b, pos=[18.0, 0.0, 0.0])])                  # back on the healer, but 18 yd off now
+        d = s.round()
+        self.assertTrue(s.guard.memory["lock"].get("outrank"))
+        self.assertNotIn(d["by"], (P + "far_lock/outranked", P + "far_lock/outranked_blocked"), "beyond OUTRANK_YD")
+
+    def test_several_one_without_a_walk_first(self):
+        """Review-tank-g1-15yd item 3: C (elite 27, 3 yd, on the healer) and D (elite 29, 14 yd, on the mage at 40 %)
+        both outrank A: the tank takes C, which needs no walk, not D."""
+        s = Sim()
+        s.set("Owenfrost", hp=40)
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        c_ = self.ranked("C", (3, 0, 0), "Owenheal", 27, "elite")
+        d_ = self.ranked("D", (14, 0, 0), "Owenfrost", 29, "elite")
+        s.fight([lk])
+        s.round()
+        s.fight([lk, c_, d_])
+        for _ in range(4):
+            s.round()
+            self.assertEqual(s.lock(), "C", "C at once (no walk); D never takes it from C in melee reach on the healer")
+
+    def test_two_at_once_the_one_without_a_walk(self):
+        """Review-tank-g1-15yd item 3: D (elite 29, 14 yd, in view all along) starts on the mage at 40 % in the round C
+        (elite 27, 3 yd) hits the healer: both may take A's lock; the one the tank reaches without walking goes first."""
+        s = Sim()
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        d_ = self.ranked("D", (14, 0, 0), "Owenfrost", 29, "elite")
+        s.fight([lk, d_])
+        s.round()
+        s.round()
+        self.assertEqual(s.lock(), "A", "Owenfrost at full hp: D endangers nobody")
+        s.set("Owenfrost", hp=40)
+        s.fight([lk, d_, self.ranked("C", (3, 0, 0), "Owenheal", 27, "elite")])
+        s.round()
+        self.assertEqual(s.lock(), "C")
+
+    def test_the_boundaries(self):
+        """Review-tank-g1-15yd item 8: 15 yd is within OUTRANK_YD; 6 yd is melee reach (no walk check: an idle mob near
+        it does not matter); a member at 50 % is not below OUTRANK_HP."""
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        self.assertTrue(self.takes(lk, self.ranked("B", (15, 0, 0), "Owenheal", 29, "elite")), "15 yd")
+        self.assertTrue(self.takes(lk, self.ranked("B", (6, 0, 0), "Owenheal", 29, "elite"), extra=[mob("Z", (16, 5, 0))]),
+                        "6 yd: no walk, no walk check")
+        self.assertFalse(self.takes(lk, self.ranked("B", (3, 2, 0), "Owenfrost", 29, "elite"), member_hp=("Owenfrost", 50)),
+                         "50 %: not below 50")
+        self.assertTrue(self.takes(lk, self.ranked("B", (3, 2, 0), "Owenfrost", 29, "elite"), member_hp=("Owenfrost", 49)),
+                        "49 %")
+
+    def test_with_heal_reach_on_the_30_yd_hold_applies_to_a_far_g1_lock(self):
+        """Review-tank-g1-15yd item 5 (switch heal_reach, off live): B on the mage at 40 % stands 35 yd from Owenheal
+        and the walk would end farther from it: healer_far holds, not outranked."""
+        s = Sim()
+        s.settings = {"heal_reach": True}
+        s.set("Owenheal", pos=(-25, 0, 0))
+        s.set("Owenfrost", hp=40)
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        b = self.ranked("B", (10, 0, 0), "Owenfrost", 29, "elite")
+        s.fight([lk])
+        s.round()
+        s.fight([lk, b])
+        s.round()
+        got = [s.round()["by"] for _ in range(3)]
+        self.assertEqual(s.lock(), "B")
+        self.assertNotIn(P + "far_lock/outranked", got, got)
+        self.assertEqual(got[-1], P + "far_lock/healer_far", got)
 
     def test_a_new_lock_is_checked_too(self):
         """The lock died: rule 1 would take the quickest kill (C, 40 %), but an elite 2+ levels above it is on the
@@ -1442,13 +1562,13 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["outranked", "instance_on_member", "in_instance", "next_in_fight", "coming", "on_healer",
-                          "near_mob", "healer_far", "other_wait"])
+                         ["outranked", "outranked_blocked", "instance_on_member", "in_instance", "next_in_fight",
+                          "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
                              {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
-                              tank.take_near, tank.go_outranked},
+                              tank.take_near, tank.go_outranked, tank.release_outranked},
                              "every then gives HOLD or an action, never None (a None would fall through)")
 
 

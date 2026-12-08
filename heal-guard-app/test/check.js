@@ -209,6 +209,8 @@ check('far lock in an instance named (G2)', f.parts[f.parts.length - 1].s.includ
 f = g({ action: { do: 'attack', target: '17379390990801679767', why: 'step out to Bazil Thredd 10 yd (outranks Defias Insurgent: elite 29 over elite 25, on Owenheal)' },
   by: 'Owentank/C_fight/far_lock/outranked', result: { ok: true, tool: 'attack', ms: 30 } }, 'tank', 'Owentank');
 check('far lock G1 hand-over named', f.parts[f.parts.length - 1].s.includes('换打更危险的怪：上前'), f.parts);
+f = g({ hold: 'Owentank/C_fight/far_lock/outranked_blocked', src: 12 }, 'tank', 'Owentank');
+check('far lock G1 given back named', JSON.stringify(f).includes('换来的怪走不过去：放掉'), f);
 f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);
 check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
 f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);

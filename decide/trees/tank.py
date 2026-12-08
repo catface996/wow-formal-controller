@@ -28,8 +28,11 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
       far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
-                        outranked     a G1 lock (memory lock "outrank") and the walk there still pulls nobody new
-                                      (walk_clear)                        -> go now (G1, the user's scorecard 2026-12-08)
+                        outranked     a G1 lock (memory lock "outrank", until an attack on it is accepted) still
+                                      on an endangered member within OUTRANK_YD, the walk there still pulls nobody
+                                      new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
+                        outranked_blocked  a G1 lock whose walk would now pull a mob -> end it (outrank_blocked, no
+                                      kill), drop its focus mark, hold; rule 1 picks again next round
                         instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
                                       less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
                                       within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
@@ -92,6 +95,7 @@ taunt can follow: taunt_ready, and beyond TAUNT_REACH_YD only when walking there
 far-lock row outranked then walks to it at once).
 The lock ends when the mob
   outranked  G1 above (no kill)
+  outrank_blocked  a far G1 lock whose walk would now pull a mob is given back (FAR_LOCK row outranked_blocked)
   dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
@@ -236,6 +240,8 @@ OUTRANK_HP = 50
 OUTRANK_YD = 15.0           # was TAUNT_REACH_YD 6 yd on the branch; the scorecard: "距离条件由 6 码放宽到 15 码"
                             # (Gnomeregan 2026-12-08 21:21: the mob on the healer stood 21 yd off)
 OUTRANK_KEEP_HP = 20        # G1: a lock at this hp % or less is finished first (a second or two), not handed over
+WALK_IN_SEEN_S = 1.0        # G1 beyond melee reach: a candidate whose track (S.fleeing) has no point this old is too
+                            # new to tell whether it runs in: not taken yet (review-tank-g1-15yd item 1)
 # the single-target rotation (2026-12-05), rage in the spellbook's units (x10)
 HS_DUMP_RAGE = 450          # Heroic Strike only from 45 rage (before Sunder Armor): rage that would go to waste
 BATTLE_SHOUT_RAGE = 250     # Battle Shout (10) only with Sunder Armor (15) still paid after it
@@ -484,12 +490,32 @@ def outranking(c, x):
     mob ahead) and outranks x; several:
     the highest rank, then level, then the nearest. -> that mob or None. Any other mob never takes the lock (rule 1)."""
     me, sleep, ahead = c.my["pos"], asleep(c), S.no_chase(c)
+    # the lock is in melee reach and itself on Owenheal / a member below OUTRANK_HP: no walk away from it (review-tank-
+    # g1-15yd item 3: off a 3 yd elite 27 on the healer to a 14 yd elite 29 on the mage, one round after taking it)
+    held = bool(x.get("pos")) and dist(x["pos"], me) <= TAUNT_REACH_YD and endangered(c, victim(x))
     ys = [y for y in c.mobs if y["id"] != x["id"] and y.get("pos") and endangered(c, victim(y))
           and usable(c, y, sleep) and y["id"] not in ahead and dist(y["pos"], me) <= OUTRANK_YD and outranks(y, x)
-          and (dist(y["pos"], me) <= TAUNT_REACH_YD or walk_clear(c, y))]   # beyond melee reach: pull nobody new
-    if not ys:
+          and (dist(y["pos"], me) <= TAUNT_REACH_YD or (walk_clear(c, y) and not walking_in(c, y) and not held))]
+    if not ys:   # beyond melee reach: pull nobody new, and a mob running in comes to the tank (user 2026-12-06)
         return None
-    return min(ys, key=lambda y: (-rank_tier(y), -(level_of(y) or 0), dist(y["pos"], me), y["id"]))
+    # one the tank reaches without walking first (review-tank-g1-15yd item 3: not off a 3 yd elite 27 on the healer
+    # to a 14 yd elite 29 on the mage), then the highest rank, level, the nearest
+    return min(ys, key=lambda y: (dist(y["pos"], me) > TAUNT_REACH_YD, -rank_tier(y), -(level_of(y) or 0),
+                                  dist(y["pos"], me), y["id"]))
+
+
+def walking_in(c, y):
+    """G1 beyond melee reach (review-tank-g1-15yd item 1: during a pull a mob running at the healer from 20 yd was
+    taken at 14 yd and the tank stepped out to meet it): y got COMING_MIN_YD or more closer to the tank since its
+    oldest point WALK_IN_SEEN_S to COMING_WINDOW_S + 0.5 s ago (its track: memory["flee"]["track"], kept every pass
+    by S.fleeing, which prepare runs before the lock), or it has no such point yet (too new to tell). Such a mob is
+    left to come into melee reach, as the user's 2026-12-06 "等怪自己过来" says; there G1 takes it without a walk."""
+    pts = ((c.memory.get("flee") or {}).get("track") or {}).get(y["id"]) or []
+    old = [p for t, p in pts if WALK_IN_SEEN_S <= c.now - t <= COMING_WINDOW_S + 0.5]
+    if not old:
+        return True
+    me = c.my["pos"][:2]
+    return dist(old[0][:2], me) - dist(y["pos"][:2], me) >= COMING_MIN_YD
 
 
 def outrank(c, x, why):
@@ -598,6 +624,9 @@ def learn(c, last):
     do, ok, entry, _tid, t, r = S.learn_common(c, last)
     if do in ("attack", "stop_attack") and ok:
         c.memory.pop("attack_stale", None)   # a fresh order (or none): nothing stale left
+    lk = c.memory.get("lock")
+    if do == "attack" and ok and lk and str(lk["id"]) == str((last.get("action") or {}).get("target")):
+        lk.pop("outrank", None)   # the walk to the G1 lock is on: a normal lock from now (review-tank-g1-15yd item 2)
     if do == "cast" and ok and entry.get("name") == BATTLE_SHOUT:
         S.self_buff_cast(c, BATTLE_SHOUT, t)  # judged on the next status reads (shared.self_buff_check)
     if do == "cast" and ok and entry.get("name") == DEMO_SHOUT:
@@ -897,12 +926,27 @@ def walk_clear(c, x):
     return idle_near_lock(c, x) is None and stirs_on_the_way(c, x) is None
 
 
+def g1_far(c):
+    """The lock is a G1 hand-over (memory lock "outrank", set by outrank(), cleared once an attack on it is accepted)."""
+    return bool((c.memory.get("lock") or {}).get("outrank"))
+
+
 def outranked_far(c):
-    """G1 (live, Supervisor msg_55b3a13596e0 item 2: "距离条件由 6 码放宽到 15 码"): the lock was handed over by G1
-    (outrank: it hits Owenheal or a member below OUTRANK_HP % and outranks the old lock) and stands beyond melee reach,
-    and walking there still pulls nobody new (walk_clear, as when G1 took it). The tank goes at once: no watch for it
-    to come (in_instance, coming) and no TANK_WAIT_S wait (other_wait), since the hand-over is for the member it hits."""
-    return bool((c.memory.get("lock") or {}).get("outrank")) and walk_clear(c, lock(c))
+    """G1 (live, Supervisor msg_55b3a13596e0 item 2: "距离条件由 6 码放宽到 15 码"; msg_3e4ed61c363e: "换过来的锁定当轮
+    attack 过去，不走等怪的那几条"): a G1 lock beyond melee reach that still is one (it hits Owenheal or a member below
+    OUTRANK_HP %, within OUTRANK_YD: review-tank-g1-15yd item 2), the walk there still pulls nobody new (walk_clear),
+    and (switch heal_reach) not too far from Owenheal (healer_far, item 5). The tank goes at once: no watch for it to
+    come (in_instance, coming) and no TANK_WAIT_S wait (other_wait), since the hand-over is for the member it hits."""
+    x = lock(c)
+    return (g1_far(c) and endangered(c, victim(x)) and c.flags["yd"] <= OUTRANK_YD and walk_clear(c, x)
+            and not healer_far(c))
+
+
+def outranked_blocked(c):
+    """A G1 lock beyond melee reach whose walk would now pull a mob (walk_clear false; msg_3e4ed61c363e: "惊怪时照原来
+    各条" is for the hand-over, and the old rows would leave the tank standing in in_instance while the focus mark
+    keeps the mage off that mob: review-tank-g1-15yd item 4): G1 gives it back."""
+    return g1_far(c) and not walk_clear(c, lock(c))
 
 
 def instance_on_member(c):
@@ -946,6 +990,14 @@ def go_outranked(c):
             "why": f"step out to {x['name']} {c.flags['yd']:.0f} yd ({c.flags.get('lock_pick') or 'G1 lock'})"}
 
 
+def release_outranked(c):
+    """End the G1 lock ("outrank_blocked", no kill) and its focus mark: next round rule 1 picks again (G1 does not take
+    it back while its walk is not clear). HOLD this round."""
+    end_lock(c, c.memory["lock"], "outrank_blocked")
+    c.memory.setdefault("marks", {}).pop("focus", None)
+    return HOLD
+
+
 def wait_then_go(c):
     waited = c.now - c.memory.setdefault("stall", {}).setdefault(lock(c)["id"], c.now)
     return HOLD if waited < TANK_WAIT_S - S.TICK_SLACK_S else go(c)
@@ -953,7 +1005,8 @@ def wait_then_go(c):
 
 FAR_LOCK = (
     # case            condition        then                # why, and whose rule
-    ("outranked",     outranked_far,   go_outranked),                # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
+    ("outranked",     outranked_far,   go_outranked),
+    ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选                # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
                                                            # 6-15 码外、走过去不惊动没开打的怪：马上过去 (用户 2026-12-08 按评分表定)
     ("instance_on_member", instance_on_member, go),        # 副本里它在打队员、2 秒没过来、它 15 码内和路上都没有
                                                            # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)
