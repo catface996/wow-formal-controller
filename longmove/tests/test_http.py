@@ -42,6 +42,9 @@ class FakeWalker:
         self.calls.append(("teach", discovered, undiscovered))
         return {"ok": True}
 
+    def danger_state(self):
+        return {"ok": True, "levels": 5, "mobs": [{"name": "Mor'Ladim", "counts_now": True}]}
+
 
 class Api(unittest.TestCase):
     def setUp(self):
@@ -272,6 +275,17 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "notify": good})[0], 200,
                          "None (could not tell) does not block a start")
         self.assertEqual(seen[-2:], [good["to"], "term_other-0002"], "both handles checked")
+
+    def test_ignore_danger_reaches_the_walker_and_bad_values_are_refused(self):
+        """Supervisor 2026-12-08: a start near a high-level mob is refused unless the executor names it."""
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger": [" Mor'Ladim "]})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"ignore_danger": ["Mor'Ladim"]}))
+        for bad in ("Mor'Ladim", [1], [""], ["x"] * 11, {"a": 1}):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "ignore_danger": bad})[0], 400, bad)
+
+    def test_the_danger_memory_is_served(self):
+        code, body = self.get("/api/longmove/danger")
+        self.assertEqual((code, body["mobs"][0]["name"]), (200, "Mor'Ladim"))
 
     def test_loot_false_reaches_the_walker_and_bad_values_are_refused(self):
         """User 2026-12-07 "注意，打完怪，要loot": on by default (config loot 1), a start can turn it off."""
@@ -636,6 +650,18 @@ class Live(unittest.TestCase):
         self.assertIsNone(compose(rec, dict(party, age_s=40.0), 5.0), "module 2 stopped: its travel state is frozen")
         self.assertIsNone(compose(rec, dict(party, age_s=None), 5.0))
         self.assertIsNone(compose(rec, {"ok": False}, 5.0))
+
+    def test_the_view_carries_the_records_mobs_and_the_members_level(self):
+        """danger.py reads both (Supervisor 2026-12-08)."""
+        from longmove.live import compose
+        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3], "level": 28}},
+               "mobs": [{"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite", "reaction": "hostile",
+                         "pos": [4, 5, 6], "cast": {"x": 1}}]}
+        v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "idle"},
+                          "retreat": {"on": False}}, 5.0)
+        self.assertEqual(v["members"]["Owentank"]["level"], 28)
+        self.assertEqual(v["mobs"], [{"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite",
+                                      "reaction": "hostile", "pos": [4, 5, 6]}])
 
     def test_the_view_carries_module_2s_retreat_reason(self):
         """Field report 6: the stop after a retreat names it (module 2's /api/party retreat.why)."""

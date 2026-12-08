@@ -88,9 +88,12 @@ import math
 import threading
 import time
 
+from longmove import danger as danger_mod
+
 ALIVE = "alive"
 GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
+DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
@@ -243,6 +246,10 @@ class Walker:
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
+        self.danger = self._load_danger()  # high-level hostile mobs seen (danger.py): a start is refused near them
+        self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
+        self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
+        self.view_now = None         # the tick's view (the danger checks read its mobs)
         self._reset_timers()
         self.t0 = None
 
@@ -360,6 +367,129 @@ class Walker:
                                            for k in ("yd", "paused_s")) and s["yd"] > 0 and s["paused_s"] >= 0:
                 ok.append(s)
         return ok[-FIGHTS_KEPT:]
+
+    # --- high-level mobs (danger.py) -----------------------------------------------------------------------------
+    def _load_danger(self):
+        c = self.cfg
+        try:
+            raw = self.deps.load_danger() if hasattr(self.deps, "load_danger") else None
+        except Exception:  # noqa: BLE001  a bad file costs the memory, never the service
+            raw = None
+        return danger_mod.Memory(raw, merge_yd=c["danger_merge_yd"], points_max=c["danger_points_max"])
+
+    @staticmethod
+    def _level_of(v, name):
+        lv = (((v or {}).get("members") or {}).get(name) or {}).get("level")
+        return lv if isinstance(lv, (int, float)) and not isinstance(lv, bool) else None
+
+    def _learn_danger(self, v, now):
+        """A view's hostile mobs danger_levels above the main into the memory (also while idle: a fight the party
+        had without a move counts too); written at most every DANGER_SAVE_S when it changed."""
+        if not v or not self.cfg["danger_levels"]:
+            return
+        main = v.get("main")
+        try:
+            mm = (v.get("members") or {}).get(main) or {}
+            if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self.cfg["danger_levels"], now):
+                self.danger_dirty = True
+            if self.danger_dirty and now - self.danger_saved_t >= DANGER_SAVE_S and hasattr(self.deps, "save_danger"):
+                self.danger_saved_t = now
+                self.deps.save_danger(self.danger.to_json())
+                self.danger_dirty = False
+        except Exception as x:  # noqa: BLE001  the memory never stops a move
+            self.danger_saved_t = now
+            self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
+
+    def _danger_text(self, where, hits, main, lv):
+        h = hits[0]
+        more = f"（另有 {'、'.join(x['name'] for x in hits[1:3])}）" if len(hits) > 1 else ""
+        return (f"{where}有高等级怪：{danger_mod.describe(h, main, lv)}，在 {h['at']} 附近，离路线 {h['yd']} 码{more}；"
+                f"交回给执行者：换路线或目标，确实要去就带 ignore_danger: [\"{h['name']}\"] 重新出发")
+
+    def _danger_start(self, plan, v, main, ignore):
+        """-> an error answer when the plan's end lies within danger_end_yd of a remembered high-level mob, or a
+        walk segment's straight line within danger_path_yd of one (a remembered one or one in view), else None.
+        Only places the route comes nearer to than the main stands now count (danger.APPROACH_YD)."""
+        c, lv = self.cfg, self._level_of(v, main)
+        if not c["danger_levels"] or lv is None:
+            return None
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        here_map, here = mm.get("map"), pt(mm.get("pos"))
+        segs = list(plan.get("segments") or [])
+        end = (segs[-1].get("to") if segs else None) or plan.get("to") or {}
+        found = []
+        ep, em = pt(end.get("pos")), end.get("map", here_map)   # a point without its own map: the main's
+        if ep is not None:
+            near = here if em == here_map else None
+            hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, c["danger_levels"], ignore, near)
+            if hits:
+                found.append(("终点附近", hits))
+        for i, s in enumerate(segs):
+            if s.get("kind") != "walk":
+                continue
+            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))
+            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
+            if a is None or b is None:
+                continue
+            near = here if m == here_map else None
+            hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, c["danger_levels"], ignore, near)
+            if m == here_map and here is not None:
+                hits += danger_mod.live_hits((v or {}).get("mobs"), here, [a, b], c["danger_path_yd"], lv,
+                                             c["danger_levels"], ignore)
+            if hits:
+                found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
+        if not found:
+            return None
+        where, hits = found[0]
+        why = self._danger_text(where, hits, main, lv)
+        return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
+
+    def _danger_path(self, mp, path):
+        """A planned walk (path_plan's route from mp) within danger_path_yd of a remembered high-level mob or one in
+        view, coming nearer to it than the main is now -> the stop text, else None."""
+        c, v = self.cfg, self.view_now
+        lv = self._level_of(v, self.main)
+        if not c["danger_levels"] or lv is None or not path:
+            return None
+        m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
+        ign = (self.req or {}).get("ignore_danger") or []
+        hits = self.danger.hits(m, [mp] + list(path), c["danger_path_yd"], lv, c["danger_levels"], ign, mp)
+        hits += danger_mod.live_hits((v or {}).get("mobs"), mp, path, c["danger_path_yd"], lv, c["danger_levels"], ign)
+        if not hits:
+            return None
+        hits.sort(key=lambda h: h["yd"])
+        self.danger_hit = {"where": "path", "hits": hits[:5]}
+        return self._danger_text("规划的路线上", hits, self.main, lv)
+
+    def _danger_ahead(self, mp, w):
+        """Walking: a mob in view danger_levels above the main within danger_path_yd of the next danger_ahead_yd of
+        the path, nearer to the path than to the main (the walk leads to it) -> the stop text, else None."""
+        c, v = self.cfg, self.view_now
+        lv = self._level_of(v, self.main)
+        if not c["danger_levels"] or lv is None or not w.get("path"):
+            return None
+        ahead, left, pos = [], c["danger_ahead_yd"], mp
+        for q in w["path"][w.get("i") or 0:]:
+            d = d3(pos, q)
+            if d >= left:
+                ahead.append(lerp(pos, q, left / d) if d > 0 else q)
+                break
+            ahead.append(q)
+            left, pos = left - d, q
+        ign = (self.req or {}).get("ignore_danger") or []
+        hits = danger_mod.live_hits((v or {}).get("mobs"), mp, ahead, c["danger_path_yd"], lv, c["danger_levels"], ign)
+        if not hits:
+            return None
+        self.danger_hit = {"where": "ahead", "hits": hits[:5]}
+        return self._danger_text("前方", hits, self.main, lv)
+
+    def danger_state(self):
+        """GET /api/longmove/danger: the remembered high-level mobs and whether each counts for the main now."""
+        v = self.deps.view() or {}
+        lv = self._level_of(v, v.get("main"))
+        return {"ok": True, "levels": self.cfg["danger_levels"], "main": v.get("main"), "main_level": lv,
+                "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
+                "mobs": self.danger.state(lv, self.cfg["danger_levels"])}
 
     def _learn_fights(self, sample):
         self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]
@@ -503,6 +633,7 @@ class Walker:
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
+                **({"danger": self.danger_hit} if self.danger_hit else {}),
                     **({"outbox_error": self.outbox_error} if self.outbox_error else {}),
                     "looted": self.looted, "bag_full": sorted(self.bag_full),
                     "busy_retries": self.busy_retries,
@@ -656,11 +787,12 @@ class Walker:
         return None
 
     def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None, notify=None,
-              loot=None):
+              loot=None, ignore_danger=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
         walk_only: one walk (make_plan). notify: {to, reply_to?, subject_prefix?, cc?} (checked by the HTTP side):
-        an Orca message when the move ends (_notify). loot: False = no loot after fights this move (None: config)."""
+        an Orca message when the move ends (_notify). loot: False = no loot after fights this move (None: config).
+        ignore_danger: mob names this move does not refuse or stop for (danger.py; the executor knows the risk)."""
         bad = self.check_start()
         if bad:
             return bad
@@ -668,12 +800,19 @@ class Walker:
         plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only, allow=allow)
         if not plan.get("ok"):
             return plan
+        ignore = [str(x) for x in ignore_danger or []]
+        refused = self._danger_start(plan, self.deps.view(), main, ignore)
+        if refused:
+            self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
+            self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])
+            return refused
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
                                           "allow": list(allow or []),
                                           "stop_short_yd": float(stop_short_yd or 0.0),
                                           "notify": dict(notify) if notify else None,
-                                          "loot": bool(self.cfg["loot"]) if loot is None else bool(loot)}, plan, main
+                                          "loot": bool(self.cfg["loot"]) if loot is None else bool(loot),
+                                          "ignore_danger": ignore}, plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
         self.looted, self.looted_ids, self.bag_full = 0, set(), set()
@@ -685,6 +824,7 @@ class Walker:
         self.replans, self.t0 = 0, t0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
+        self.danger_hit = None
         self.retreat_seen = self.retreated = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
@@ -730,6 +870,9 @@ class Walker:
             self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.phase != "moving":
             self.stop_req = None
+            if self.cfg["danger_levels"] and self.tick_t - (self.danger_seen_t or 0.0) >= 2.0:
+                self.danger_seen_t = self.tick_t      # idle: the memory learns every 2 s (a view reads two sources)
+                self._learn_danger(self.deps.view(), self.tick_t)
             return
         try:
             self._outbox_beat(self.tick_t)
@@ -747,6 +890,8 @@ class Walker:
                 return self._stop(f"采集或共享信息的数据断了 {c['stale_max_s']:.0f} 秒（模块没在运行？）")
             return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
         self.stale_since = None
+        self.view_now = v
+        self._learn_danger(v, now)
         mem = v.get("members") or {}
         gone = [n for n, m in mem.items() if m.get("life") in GONE]
         if gone:
@@ -1076,7 +1221,8 @@ class Walker:
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
                  plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s,
                  **({"near_target": self.near_target} if self.near_target else {}),
-                 **({"retreated": self.retreated} if self.retreated else {}))
+                 **({"retreated": self.retreated} if self.retreated else {}),
+                 **({"danger": self.danger_hit} if self.danger_hit and phase == "stopped" else {}))
         self._notify(phase)
 
     # --- notify (a start's Orca message when the move ends) ---------------------------------------------------------
@@ -1634,6 +1780,9 @@ class Walker:
             if w.pop("rebase", False) and w.get("strike_left") is not None:
                 w["strike_left"] = self._route_left(mp)   # after a fight: the low from before it is gone
             return out
+        ahead = self._danger_ahead(mp, w)
+        if ahead:
+            return self._stop(ahead)
         fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
         if fresh:
@@ -1745,6 +1894,9 @@ class Walker:
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[])
+        bad = self._danger_path(mp, path)
+        if bad:
+            return self._stop(bad)
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
         return self._send_step(mp, carrot)
 

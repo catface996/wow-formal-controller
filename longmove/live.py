@@ -17,6 +17,7 @@ servers, the route planner, the log file.
   load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
   load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
                     data/longmove/fights.json.
+  load_danger() / save_danger(d) the high-level hostile mobs seen (longmove/danger.py), data/longmove/danger.json.
   load_outbox() / save_outbox(e) the notify messages not sent yet (a running move's armed one, an ended move's
                     pending / failed one), data/longmove/notify_outbox.json.
   flight_masters(m) GET /api/sightings?role=flightmaster&near=m (what the five have seen in the last 10 minutes).
@@ -195,7 +196,8 @@ def member_view(m):
     return {"id": m.get("id"), "pos": m.get("pos"), "map": m.get("map"), "zone": m.get("zone"), "life": m.get("life"),
             "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
-            "swimming": bool(m.get("swimming")), "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
+            "swimming": bool(m.get("swimming")), "level": m.get("level"),
+            "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None,
             "drinking": any(isinstance(a, dict) and a.get("name") in DRINK_AURAS for a in m.get("auras") or []),
             "transports": [t for t in m.get("transports") or [] if isinstance(t, dict)]}
@@ -267,6 +269,9 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
     return sorted(known), note
 
 
+MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
+
+
 def compose(rec, party, max_age_s):
     """The walker's view from a fresh snapshot record and /api/party, or None when module 2's output is missing or
     older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen)."""
@@ -277,6 +282,7 @@ def compose(rec, party, max_age_s):
         return None
     return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
             "members": {n: member_view(m) for n, m in (rec.get("members") or {}).items()},
+            "mobs": [{k: x.get(k) for k in MOB_KEYS} for x in rec.get("mobs") or [] if isinstance(x, dict)],
             "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
             "retreat": bool((party.get("retreat") or {}).get("on")),
             "retreat_why": (party.get("retreat") or {}).get("why")}
@@ -297,6 +303,7 @@ class Live:
         self.route_lock = threading.Lock()
         self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
+        self.danger_path = ROOT / "data" / "longmove" / "danger.json"
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
         self.sleep = time.sleep
 
@@ -332,6 +339,12 @@ class Live:
 
     def save_fights(self, samples):
         self._write_json(self.fights_path, samples)
+
+    def load_danger(self):
+        return self._read_json(self.danger_path, dict)
+
+    def save_danger(self, d):
+        self._write_json(self.danger_path, d)
 
     def load_outbox(self):
         """[] when there is no file; an unreadable one is kept as notify_outbox.bad-<time>.json and raises (the

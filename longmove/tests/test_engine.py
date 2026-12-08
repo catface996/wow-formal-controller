@@ -44,7 +44,8 @@ class World:
         self.m = {n: {"id": IDS[n], "pos": [start[0] - 2.0 * i, start[1], start[2]], "map": 0, "life": "alive",
                       "zone": "Elwynn Forest",
                       "combat": False, "attacked": False, "flying": False, "transport": False, "swimming": False,
-                      "hp_pct": 100, "mana_pct": 100, "goal": None, "follow": None, "stuck": False, "land": None,
+                      "hp_pct": 100, "mana_pct": 100, "level": 28, "goal": None, "follow": None, "stuck": False,
+                      "land": None,
                       "aboard": None, "transports": []}
                   for i, n in enumerate(NAMES)}
         self.vehicle = None        # a Tram / Ship below
@@ -72,8 +73,16 @@ class World:
         self.corpses, self.hostiles = [], []   # look entities (dead / living creatures)
         self.loot_answers, self.loots = {}, []
         self.look_error = None
+        self.view_mobs = []        # the record's mobs (hostile ones a level above count for danger.py)
+        self.danger_in, self.saved_danger = None, None
 
     # deps
+    def load_danger(self):
+        return self.danger_in
+
+    def save_danger(self, d):
+        self.saved_danger = d
+
     def clock(self):
         return self.now
 
@@ -84,7 +93,8 @@ class World:
                "retreat": self.retreat, "retreat_why": self.retreat_why,
                "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
                                if k not in ("goal", "follow", "stuck", "land", "aboard", "transport_seen")}
-                           for n, m in self.m.items()}}
+                           for n, m in self.m.items()},
+               "mobs": [dict(x) for x in self.view_mobs]}
         if self.lag:
             for n, m in self.m.items():
                 out["members"][n]["transport"] = m.get("transport_seen", False)
@@ -668,6 +678,110 @@ class Pauses(unittest.TestCase):
         self.assertEqual(w.phase, "moving", w.why)
         wd.run(w, 120)
         self.assertEqual(w.phase, "arrived", w.why)
+
+
+def a_mob(name, pos, level=35, rank="elite", reaction="hostile"):
+    return {"id": name, "name": name, "level": level, "rank": rank, "reaction": reaction, "pos": list(pos)}
+
+
+def remembered(*mobs, map_=0):
+    """data/longmove/danger.json as the memory writes it; mobs: (name, level, [x, y, z])."""
+    return {"entries": [{"name": n, "map": map_, "level": lv, "rank": "elite", "t": 900.0, "pts": [list(p) + [900.0]]}
+                        for n, lv, p in mobs]}
+
+
+class Danger(unittest.TestCase):
+    """Supervisor 2026-12-08 for the user: "终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开" (Mor'Ladim's graveyard
+    wiped the party twice at 00:31 and 00:43 UTC; the 56 Sky Shadow in Deadwind Pass at 18:31)."""
+
+    def refused(self, mobs, *args, **kw):
+        wd = World(LONG)
+        wd.danger_in = remembered(*mobs)
+        w = walker(wd)
+        return wd, w, w.start("0:1,2,3", *args, **kw)
+
+    def test_a_start_near_a_remembered_high_level_mob_is_refused(self):
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (390.0, 20.0, 0.0))])
+        self.assertFalse(ans["ok"])
+        self.assertIn("终点附近", ans["error"])
+        self.assertIn("Mor'Ladim（35 级精英，比主力 Owentank 高 7 级）", ans["error"])
+        self.assertIn('ignore_danger: ["Mor\'Ladim"]', ans["error"])
+        self.assertEqual((w.phase, wd.sent("move_to"), wd.sent("path_plan")), ("idle", [], []), "nothing moved")
+        self.assertTrue([e for e in wd.events if e["event"] == "danger_refused"])
+        self.assertEqual(w.state()["danger"]["where"], "start")
+
+    def test_a_walk_passing_one_is_refused(self):
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (200.0, 30.0, 0.0))])
+        self.assertFalse(ans["ok"])
+        self.assertIn("第 1 段步行路线上", ans["error"])
+        self.assertEqual(ans["danger"][0]["yd"], 30)
+
+    def test_ignore_danger_lets_the_executor_go(self):
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (390.0, 20.0, 0.0))], ignore_danger=["mor'ladim"])
+        self.assertTrue(ans["ok"], ans)
+        self.assertEqual(w.req["ignore_danger"], ["mor'ladim"])
+
+    def test_four_levels_above_or_an_outgrown_mob_do_not_count(self):
+        self.assertTrue(self.refused([("Defias Pillager", 32, (390.0, 20.0, 0.0))])[2]["ok"], "4 levels: not")
+        wd = World(LONG)
+        wd.danger_in = remembered(("Mor'Ladim", 35, (390.0, 20.0, 0.0)))
+        wd.m["Owentank"]["level"] = 31
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "the main is 31 now: 4 above, the memory says 35")
+
+    def test_a_move_away_from_one_is_not_held_back(self):
+        """The party stands next to Mor'Ladim (as after the wipe): walking off must work."""
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (0.0, 10.0, 0.0))])
+        self.assertTrue(ans["ok"], ans)
+
+    def test_the_check_off(self):
+        wd = World(LONG)
+        wd.danger_in = remembered(("Mor'Ladim", 35, (390.0, 20.0, 0.0)))
+        self.assertTrue(walker(wd, danger_levels=0).start("0:1,2,3")["ok"])
+
+    def test_the_memory_learns_from_the_view_while_idle_and_writes_the_file(self):
+        wd = World(LONG)
+        wd.view_mobs = [a_mob("Sky Shadow", (50.0, 50.0, 0.0), level=56, rank="normal"),
+                        a_mob("Young Wolf", (20.0, 0.0, 0.0), level=32),
+                        a_mob("Watcher", (30.0, 0.0, 0.0), level=40, reaction="neutral")]
+        w = walker(wd)
+        w.tick()
+        names = [e["name"] for e in (wd.saved_danger or {}).get("entries", [])]
+        self.assertEqual(names, ["Sky Shadow"], "hostile and 5 or more above only")
+        self.assertEqual([m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]], ["Sky Shadow"])
+        again = walker(World(LONG))
+        again.deps.danger_in = wd.saved_danger
+        again.danger = again._load_danger()
+        self.assertEqual([m["name"] for m in again.danger_state()["mobs"]], ["Sky Shadow"], "read back after a restart")
+
+    def test_a_planned_route_passing_one_stops_the_move(self):
+        """The straight line is clear (60 yd off), path_plan's route bends within 10 yd of it."""
+        wd = World(LONG)
+        wd.danger_in = remembered(("Mor'Ladim", 35, (200.0, 60.0, 0.0)))
+        bend = [{"x": 0, "y": 0, "z": 0}, {"x": 200, "y": 50, "z": 0}, {"x": 400, "y": 0, "z": 0}]
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": bend,
+                                               "actual_end": dict(zip("xyz", target))}
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Mor'Ladim", w.why)
+        self.assertEqual(w.state()["danger"]["hits"][0]["yd"], 10)
+
+    def test_one_in_view_ahead_stops_the_walk_one_behind_does_not(self):
+        wd, w = started(LONG, 5)
+        self.assertEqual(w.phase, "moving")
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [a_mob("Mor'Ladim", (x - 30.0, 0.0, 0.0))]
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "moving", "behind the main: the walk leads away from it")
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [a_mob("Mor'Ladim", (x + 60.0, 15.0, 0.0))]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Mor'Ladim", w.why)
+        self.assertLess(d3(wd.m["Owentank"]["pos"], [x, 0.0, 0.0]), 8.0, "it stopped where it was")
+        stop = [e for e in wd.events if e["event"] == "stop"][-1]
+        self.assertEqual(stop["danger"]["where"], "ahead")
 
 
 class Stops(unittest.TestCase):

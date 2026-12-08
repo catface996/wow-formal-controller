@@ -5,6 +5,8 @@
                                 per segment eta_s, the current one's started_at / expected_done_at / left_s, the
                                 move's remaining_eta_s / expected_arrival_at (epoch s, like now) and next_check_in_s;
                                 ?brief=1: ~400 bytes instead of ~5.8 KB (engine.brief_of, Supervisor 2026-12-07)
+  GET  /api/longmove/danger     the remembered high-level hostile mobs (danger.py: danger_levels above the main when
+                                seen), each with counts_now (for the main's level now), places kept, last place / time
   GET  /api/longmove/wait       ?since=<seq>&timeout=<1-300 s>: answers when the move ends / stops / plans again, a
                                 segment is done or a fight / retreat pause begins (after event seq `since`), else
                                 at the timeout; the answer is the state plus woke and event (user 2026-12-07: fewer
@@ -23,7 +25,9 @@
                                 subject_prefix?, cc?: true | term_...}: an Orca handoff (or a reply to reply_to)
                                 when the move ends (engine._notify; user 2026-12-07 "原有的能力不变，是做扩展");
                                 loot: false = no loot after this move's fights (default config loot 1, user
-                                2026-12-07 "注意，打完怪，要loot")
+                                2026-12-07 "注意，打完怪，要loot"); ignore_danger: [mob names] this move does not
+                                refuse or stop for (a start near a high-level mob is refused: danger.py, Supervisor
+                                2026-12-08)
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
@@ -51,6 +55,7 @@ HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
 MAX_TO = 200
 MAX_AVOID = 30
+MAX_IGNORE = 10        # ignore_danger: mob names a start may pass
 MAX_SHORT_YD = 200
 MAX_WAIT_S = 300.0
 WAIT_POLL_S = 0.5
@@ -182,7 +187,9 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 return self._send(200, {"ok": True, **walker.state(), "service": dict(info or {})})
             if path.rstrip("/") == "/api/longmove/wait":
                 return self._wait()
-            self._send(404, {"ok": False, "error": "GET /, /api/longmove or /api/longmove/wait"})
+            if path.rstrip("/") == "/api/longmove/danger":
+                return self._send(200, walker.danger_state())
+            self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait or /api/longmove/danger"})
 
         def _answer(self, woke, event, brief, **extra):
             """The wait answer: woke, the waking event and the state (brief: brief_of, the event without lists)."""
@@ -272,6 +279,11 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
             allow, err = avoid_of(req, "allow")
             if err:
                 return self._send(400, {"ok": False, "error": err})
+            ignore = req.get("ignore_danger") if path.endswith("/start") else None
+            if ignore is not None and not (isinstance(ignore, list) and len(ignore) <= MAX_IGNORE and all(
+                    isinstance(x, str) and 0 < len(x.strip()) <= MAX_TO for x in ignore)):
+                return self._send(400, {"ok": False, "error": f"'ignore_danger' must be a list of up to {MAX_IGNORE} "
+                                                              f"mob names"})
             wo = dict({"walk_only": True} if walk_only else {}, **({"allow": allow} if allow else {}))
             if path.endswith("/plan"):
                 frm = req.get("from")
@@ -293,7 +305,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None):
                 ans = walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
                                    **({"stop_short_yd": float(short)} if short else {}),
                                    **({"notify": notify} if notify else {}),
-                                   **({"loot": loot} if loot is not None else {}))
+                                   **({"loot": loot} if loot is not None else {}),
+                                   **({"ignore_danger": [x.strip() for x in ignore]} if ignore else {}))
             started = brief_start(ans) if brief else ans
             if not wait_s or not (ans or {}).get("ok"):
                 return self._send(200, started)

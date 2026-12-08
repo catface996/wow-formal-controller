@@ -1,0 +1,171 @@
+"""High-level mobs a long move must not walk into (Supervisor 2026-12-08, deciding for the user: "终点或路线经过的怪比
+队伍主力高 5 级以上，就拒绝或绕开", e.g. the level 56 Sky Shadow in Deadwind Pass, Mor'Ladim's graveyard in Duskwood).
+
+Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
+collector's record), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
+points_max places at least merge_yd apart, so a patrol leaves a trail of them; the oldest place goes first. A check
+compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
+on a slope still counts.
+
+Only a route that gets nearer to a mob than the main stands now counts (APPROACH_YD): a move that leads away from one
+is never held back by it (a party next to Mor'Ladim must be able to walk off).
+
+path_plan cannot avoid an area, so "绕开" is left to the executor: the walker refuses or stops and names the mob."""
+import math
+
+KEEP_NAMES = 500   # entries kept at most (the ones seen longest ago go first)
+APPROACH_YD = 5.0  # the route must come this much nearer to a mob than the main is now to count
+
+
+def d2(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def seg_d2(p, a, b):
+    """2-D distance from p to the segment a-b."""
+    ax, ay, bx, by = a[0], a[1], b[0], b[1]
+    dx, dy = bx - ax, by - ay
+    ll = dx * dx + dy * dy
+    if ll <= 1e-9:
+        return d2(p, a)
+    t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / ll))
+    return math.hypot(p[0] - (ax + t * dx), p[1] - (ay + t * dy))
+
+
+def line_d2(p, pts):
+    """2-D distance from p to the polyline pts (one point: to that point). None without points."""
+    pts = [q for q in pts or [] if q is not None]
+    if not pts:
+        return None
+    if len(pts) == 1:
+        return d2(p, pts[0])
+    return min(seg_d2(p, pts[k], pts[k + 1]) for k in range(len(pts) - 1))
+
+
+def counts(level, main_level, levels):
+    """A mob of this level is a danger for a main of main_level (levels 0: the check is off)."""
+    return (bool(levels) and isinstance(level, (int, float)) and not isinstance(level, bool)
+            and isinstance(main_level, (int, float)) and level >= main_level + levels)
+
+
+def ignored(name, ignore):
+    n = str(name or "").strip().lower()
+    return any(n == str(x).strip().lower() for x in ignore or ())
+
+
+def hostile_mobs(mobs):
+    """The view's mobs that may attack: hostile, alive, with a name, a level and a position."""
+    out = []
+    for m in mobs or []:
+        if not isinstance(m, dict) or m.get("reaction") != "hostile" or m.get("alive") is False:
+            continue
+        p, lv = m.get("pos"), m.get("level")
+        if not isinstance(m.get("name"), str) or not isinstance(lv, (int, float)) or isinstance(lv, bool):
+            continue
+        if not (isinstance(p, (list, tuple)) and len(p) >= 2 and all(isinstance(c, (int, float)) for c in p[:3])):
+            continue
+        out.append(m)
+    return out
+
+
+def describe(h, main, main_level):
+    """One hit -> '<name>（<level> 级精英，比主力 <main> 高 <n> 级）'."""
+    rank = {"elite": "精英", "rare_elite": "稀有精英", "rareelite": "稀有精英", "rare": "稀有", "boss": "首领",
+            "worldboss": "首领"}.get(h.get("rank") or "", "")
+    over = int(round(h["level"] - main_level)) if isinstance(main_level, (int, float)) else "?"
+    return f"{h['name']}（{h['level']:g} 级{rank}，比主力 {main} 高 {over} 级）"
+
+
+class Memory:
+    def __init__(self, raw=None, merge_yd=25.0, points_max=20):
+        self.merge_yd, self.points_max = float(merge_yd), int(points_max)
+        self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t], ...]}
+        for e in (raw or {}).get("entries", []) if isinstance(raw, dict) else []:
+            try:
+                key = f"{int(e['map'])}|{str(e['name'])}"
+                pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("pts") or []]
+                self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
+                                     "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts}
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue                    # one bad entry does not cost the rest
+
+    def to_json(self):
+        return {"entries": [dict(e) for e in sorted(self.entries.values(), key=lambda e: -e["t"])]}
+
+    def learn(self, mobs, map_, main_level, levels, now):
+        """The hostile mobs of one view (all on map_) that count for the main now -> the memory. -> True when a new
+        mob or a new place was added (worth saving soon)."""
+        if map_ is None or not levels or not isinstance(main_level, (int, float)):
+            return False
+        changed = False
+        for m in hostile_mobs(mobs):
+            if not counts(m["level"], main_level, levels):
+                continue
+            p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
+            key = f"{int(map_)}|{m['name']}"
+            e = self.entries.get(key)
+            if e is None:
+                e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
+                                         "rank": m.get("rank"), "t": now, "pts": []}
+                changed = True
+            e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), now
+            near = min(e["pts"], key=lambda q: d2(p, q), default=None)
+            if near is not None and d2(p, near) < self.merge_yd:
+                near[3] = now
+                continue
+            e["pts"].append(p + [now])
+            if len(e["pts"]) > self.points_max:
+                e["pts"].remove(min(e["pts"], key=lambda q: q[3]))
+            changed = True
+        if len(self.entries) > KEEP_NAMES:
+            for k in sorted(self.entries, key=lambda k: self.entries[k]["t"])[:len(self.entries) - KEEP_NAMES]:
+                del self.entries[k]
+        return changed
+
+    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None):
+        """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
+        polyline pts and, when here (the main's position on this map) is given, APPROACH_YD nearer to it than
+        here. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
+        if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)):
+            return []
+        out = []
+        for e in self.entries.values():
+            if e["map"] != map_ or not counts(e["level"], main_level, levels) or ignored(e["name"], ignore):
+                continue
+            best = None
+            for q in e["pts"]:
+                d = line_d2(q, pts)
+                if d is None or d > radius or (here is not None and d >= d2(q, here) - APPROACH_YD):
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, q)
+            if best:
+                out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
+                            "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
+        return sorted(out, key=lambda h: h["yd"])
+
+    def state(self, main_level, levels):
+        """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""
+        return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
+                 "counts_now": counts(e["level"], main_level, levels), "places": len(e["pts"]),
+                 "last_seen_t": round(e["t"]),
+                 "last_at": [round(c, 1) for c in max(e["pts"], key=lambda q: q[3])[:3]] if e["pts"] else None}
+                for e in sorted(list(self.entries.values()), key=lambda e: -e["t"])]
+
+
+def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=()):
+    """Mobs of the view now that count for the main and lie within path_yd of the path ahead (polyline from mp),
+    APPROACH_YD nearer to it than to the main now. -> [{name, level, rank, at, yd (to the path), from_main_yd}]
+    nearest to the path first."""
+    if not levels or not isinstance(main_level, (int, float)) or mp is None or not ahead:
+        return []
+    out = []
+    for m in hostile_mobs(mobs):
+        if not counts(m["level"], main_level, levels) or ignored(m["name"], ignore):
+            continue
+        p = m["pos"]
+        d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
+        if d_path <= path_yd and d_path < d_main - APPROACH_YD:
+            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"),
+                        "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main)})
+    return sorted(out, key=lambda h: h["yd"])

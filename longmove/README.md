@@ -61,6 +61,21 @@
 - 关掉：`longmove/config.json` 的 `loot` 设 0；或者 start 带 `"loot": false`，只对这一趟有效。
 - 没做：需要掷骰（need / greed）的物品不在 loot 的回答里，长途移动看不到、不记、也不替任何人选；队长分配（master loot）的物品不分配，只记在 `loot` 事件的 `master_loot` 里；自由拾取时任务物品不会优先给最需要的人（拾取前不知道尸体里有什么），收集任务仍由执行者按任务名单拾取。
 
+### 高等级怪：拒绝出发、路上停下（2026-12-08，`longmove/danger.py`）
+
+Supervisor 2026-12-08（用户说以后由 Supervisor 来定）："终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开，比如 Deadwind Pass 的 56 级 Sky Shadow、Mor'Ladim 墓地"。起因：2026-12-07 18:31 Sky Shadow 打死坦克和治疗；2026-12-08 00:31 和 00:43 暮色森林墓地的 Mor'Ladim（35 级精英，队伍 28 级）两次团灭，撤退时身后只有 30–36 码轨迹，甩不掉。
+
+- **记住**：每份采集记录里的敌对怪（`mobs`），比主力高 `danger_levels`（5）级以上的，按地图和名字记进 `data/longmove/danger.json`，没在移动时也记（每 2 秒看一次）。每只最多记 `danger_points_max`（20）个位置，相距至少 `danger_merge_yd`（25）码，巡逻的怪会留下一串位置；超出时丢掉最久没见的位置。重启不丢，文件最多每 30 秒写一次。判断时按主力**现在**的等级比：队伍升级以后，不再高 5 级的怪就不算了。
+- **出发时**（`start`）：终点 `danger_end_yd`（60）码内、或者某段步行（起点到终点的直线）`danger_path_yd`（40）码内有记住的这种怪，或者现在视野里就有一只在第一段的直线附近，就不出发，回答 `{"ok": false, "error": "没有出发：终点附近有高等级怪：Mor'Ladim（35 级精英，比主力 Owentank 高 7 级），在 [...] 附近，离路线 22 码；…", "danger": [...]}`，记一条 `danger_refused` 事件。
+- **规划后**：每次 path_plan 给出路线，路线 `danger_path_yd` 码内有记住的或视野里的这种怪，就停下交回（stop 原因"规划的路线上有高等级怪：…"）。
+- **走的时候**：每一轮看视野里的这种怪，前方 `danger_ahead_yd`（100）码路线的 `danger_path_yd` 码内有一只，就让主力停在原地、交回（"前方有高等级怪：…"）。
+- **只算往它那边走的**：路线离它要比主力现在离它近 5 码以上才算（`danger.APPROACH_YD`）。站在 Mor'Ladim 旁边往外走不会被拦住；身后的怪不算。距离都按平面 (x, y) 算。
+- **执行者确定要去**：start 带 `"ignore_danger": ["Mor'Ladim"]`（名字，不分大小写，最多 10 个），这一趟不为这些怪拒绝或停下。
+- **查看**：`GET /api/longmove/danger` 列出记住的怪：地图、名字、等级、`counts_now`（对主力现在的等级算不算）、记了几个位置、最后在哪、什么时候看到。状态和 stop 事件里的 `danger {where: start / path / ahead, hits}` 说明这次为什么拒绝或停下。
+- **初始数据**：`python scripts/seed_longmove_danger.py` 从 module 2 的日志（每次撤退开始都记着怪的等级和位置）补进记忆，要在长途移动服务停着的时候跑（运行中的服务会用自己的记忆覆盖文件）。2026-12-08 补进了 Mor'Ladim（8 个位置）、Sky Shadow、Plains Creeper（33）、Highland Strider（31）、Ursol'lok（31，稀有）。
+- **做不到的**："绕开"。path_plan 不能避开一片区域，所以只能拒绝或停下，由执行者换路线或换目标。视野外、从没见过的怪也拦不住。
+- 关掉：`longmove/config.json` 的 `danger_levels` 设 0。
+
 `walk_only`：不管 route 怎么规划，都从主力现在的位置直接走过去（一次 path_plan 验证；没走到终点就走到 path_plan 停下的地方停下）。另外，从主力出发的规划里，如果 route 选了坐车 / 飞、而步行加起来超过直线距离的 `detour_ratio`（1.5）倍，长途移动会从主力直接 path_plan 一次终点：complete 而且比 route 的步行短，就改成直接步行；partial 但停在离终点不到直线 `direct_partial_left`（35%）的地方（服务器单次寻路走不完长路），就改成两段：先走到它停下的地方，再从那里规划剩下的（回答里 `direct.used`，warnings 说明）；否则保留 route 的路线，warnings 里写“绕路可疑”和 path_plan 停在哪。实地报告 7（2026-12-07 00:57）：从 Abercrombie 去暗月镇，route 给了“步行 4,421 码到 Nethergarde Keep 再飞”，原因是 route 把一次没走到终点的 path_plan（partial，差 230 码）记成了不可达，而且这条结论在 `data/route/verify_cache.json` 里会挡住整片区域；直接步行约 1,600 码。
 
 只飞五个人都开过的飞行点（`known_nodes_only` 1，实地报告 8）：规划只用 `nodes.json` 里五个人都记着开过的航点（在飞行管理员旁边 flight_map 学到的，或用 `POST /api/longmove/nodes` 告诉它的），再加出发点 `depart_new_yd`（600）码内的飞行管理员（到了用 flight_map 就开了），减去 `avoid`；`plan` / `start` 的 `allow: [...]` 只对这一次加上几个航点。没记过的航点一律当作没开过（默认拒绝）：2026-12-07 02:58 从暗月镇去 Astranaar，旧做法规划了飞藏宝海湾、坐船到棘齿城、再飞 Talrendis Point，这三个五个人都没开过。状态里 `known_nodes` 是现在能飞的航点。
@@ -163,19 +178,20 @@ flowchart TD
 | `orca_exe` / `orca_from` / `orca_cc` / `notify_timeout_s` | Orca 自带的 orca.exe / 蜥蜴脑的终端 / Supervisor 的终端 / 10 | start 的 `notify`：Orca CLI 的路径（文件不在时用 PATH 里的 orca）、发送人、`cc: true` 抄送给谁、一次调用最多几秒 |
 | `notify_retry_s` / `notify_tries` / `notify_outbox_max_s` / `outbox_beat_s` / `tick_stall_s` | 60 / 6 / 7200 / 15 / 120 | 通知的 outbox：失败后多久重发（之后加倍，最多 15 分钟）、一共发几次、多旧的记录不再发、移动中多久写一次最后状态、一轮多久没完成就发卡住通知 |
 | `loot` / `loot_yd` / `loot_enemy_yd` / `loot_enemy_retreat_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 40 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去（大撤退后的距离）、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
+| `danger_levels` / `danger_end_yd` / `danger_path_yd` / `danger_ahead_yd` / `danger_merge_yd` / `danger_points_max` | 5 / 60 / 40 / 100 / 25 / 20 | 高等级怪（见上）：比主力高几级算（0 = 关）、终点多近有就不出发、路线多近有就不出发或停下、走的时候看前方多远的路线、记忆里同一只怪的两个位置至少隔多远、每只最多记几个位置 |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ danger_refused（高等级怪，没有出发）/ danger_error / call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 
 - 不走电梯和传送门、不用炉石；不能从副本里出发（地铁地图 369 也算副本）。
 - 地铁和船的流程只在模拟里测过：站台点、上车距离、停靠时间、车在 look 里能看多远，都要实地测试确认。
 - 一开始不知道每个人开过哪些航点：只能靠 `avoid` 和在飞行管理员旁边学到的（见上），第一次走某条航线时可能要到飞行管理员旁边才发现飞不了，然后重新规划。
-- 看不到的怪躲不了：视野外没有数据，路上靠赶路不还手和守护。
+- 看不到的怪躲不了：视野外没有数据，路上靠赶路不还手和守护。高等级怪只认见过的（`danger.json`）和视野里的，而且不会绕路，只会拒绝或停下（见上面"高等级怪"）。
 - 没有吃喝：休息只是等自然恢复，最多 2 分钟。
 - path_plan 能走的路，实际不一定能走（水里、陡坡）：卡住 3 次就停下交回。
 

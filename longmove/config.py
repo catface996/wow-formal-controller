@@ -90,6 +90,15 @@ DEFAULTS_RANGED = {
     "loot_reach_yd": (4.0, 1.0, 5.0),   # the looter this close to the corpse: loot (the server wants it next to it)
     "loot_corpse_s": (10.0, 3.0, 60.0),  # one corpse: walk there and loot within this long, else the next one
     "loot_max_s": (30.0, 5.0, 300.0),   # all corpses of one fight within this long, then walk on
+    # high-level mobs (Supervisor 2026-12-08 for the user: "终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开";
+    # danger.py): hostile mobs danger_levels or more above the main, remembered in data/longmove/danger.json
+    "danger_levels": (5, 0, 30),        # this many levels above the main counts (0: the check is off)
+    "danger_end_yd": (60.0, 0.0, 300.0),   # a remembered one this close to the end: the start is refused
+    "danger_path_yd": (40.0, 0.0, 200.0),  # ... this close to a walk (straight line at the start, the path_plan
+    #                                        route when planned, the path ahead in view while walking): refused / stop
+    "danger_ahead_yd": (100.0, 20.0, 500.0),  # walking: the mobs in view are checked along this much path ahead
+    "danger_merge_yd": (25.0, 5.0, 100.0),    # memory: a sighting this close to a kept place of that mob updates it
+    "danger_points_max": (20, 1, 100),        # memory: places kept per mob (a patrol's trail), oldest dropped
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS["healer"] = "Owenheal"

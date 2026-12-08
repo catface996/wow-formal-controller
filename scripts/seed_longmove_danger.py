@@ -1,0 +1,70 @@
+"""Seed longmove's high-level mob memory (data/longmove/danger.json, longmove/danger.py) from module 2's logs: every
+retreat start names its mobs with level and place, and the party's level then. A mob danger_levels (default 5) or
+more above the party then is learnt, at the time of that log line. Run it while the long move service is stopped (a
+running service writes its own memory over the file); entries already in the file are kept.
+
+    python scripts/seed_longmove_danger.py [--levels 5] [--dry-run]"""
+import argparse
+import glob
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from longmove import config, danger  # noqa: E402
+
+
+def ts(text):
+    try:
+        return datetime.strptime(str(text)[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+    except ValueError:
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--levels", type=int, default=config.DEFAULTS["danger_levels"])
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    out = ROOT / "data" / "longmove" / "danger.json"
+    try:
+        raw = json.loads(out.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    mem = danger.Memory(raw, merge_yd=config.DEFAULTS["danger_merge_yd"], points_max=config.DEFAULTS["danger_points_max"])
+    files = sorted(glob.glob(str(ROOT / "logs" / "archive" / "common-*.jsonl"))) + [str(ROOT / "logs" / "common.jsonl")]
+    seen = 0
+    for f in files:
+        try:
+            lines = open(f, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with lines:
+            for line in lines:
+                if '"retreat": "start"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                t, lv = ts(e.get("t")), e.get("party_level")
+                if t is None or not isinstance(lv, (int, float)) or e.get("map") is None:
+                    continue
+                mobs = [dict(m, reaction="hostile") for m in e.get("mobs") or [] if isinstance(m, dict)]
+                seen += 1
+                mem.learn(mobs, e["map"], lv, a.levels, t)
+    print(f"{seen} retreat starts read from {len(files)} files")
+    for m in mem.state(None, a.levels):
+        print(f"  map {m['map']} {m['name']} level {m['level']:g} {m['rank'] or ''}: {m['places']} places, "
+              f"last at {m['last_at']}")
+    if not a.dry_run:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(mem.to_json(), ensure_ascii=False), encoding="utf-8")
+        print("written", out)
+
+
+if __name__ == "__main__":
+    main()
