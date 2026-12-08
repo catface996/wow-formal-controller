@@ -41,7 +41,9 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            attacked flag is the record's, so a mob on another map whose target still names the main keeps it going:
            followup review item 2, open), or the main at
            its route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
-           STUCK_S), or no main. Then the party fights as before; no second retreat until that episode is over.
+           STUCK_S, judged only on a round that read its position: an unreadable main raised a TypeError there and
+           no guard file was written that round, Supervisor msg_7bcc777453c9), or no main. Then the party fights as
+           before; no second retreat until that episode is over.
 
 Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (threat, line, strength, every mob with
 its weight, how it counts, distance, closing speed; route lengths), skip (why), tick (every TICK_S while it runs:
@@ -284,9 +286,11 @@ class Retreat:
                     how = "no more points"
                 elif not route:
                     how = "no more points"
-                elif len(self.main_seen) > 1 and ts - self.since >= STUCK_S and \
+                elif mpos and len(self.main_seen) > 1 and ts - self.since >= STUCK_S and \
                         ts - self.main_seen[0][0] >= STUCK_S - poll and \
                         max(_d3(p, mpos) for _t, p in self.main_seen) < STUCK_YD:
+                    # only on a round that read its position (Supervisor msg_7bcc777453c9: with the main unreadable
+                    # this raised a TypeError, and none of the five guard files was written that round)
                     how = "stuck"
             if how:
                 logs.append(self._end(ts, how, mpos, members, score))

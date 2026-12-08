@@ -7,12 +7,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from common import config, runner
+from collector import snapshot
+from common import config, retreat, runner
 from common.pipeline import Pipeline
 from common.tests.test_common import IDS, NAMES
 
 
 def mem(name, pos, hp=100, attackers=(), state="alive", map_=0, level=24):
+    """state "unreadable": its read failed."""
+    if state == "unreadable":
+        return {"server": "wow_x", "id": IDS[name], "ok": False, "error": "timeout", "pos": None, "map": None,
+                "level": None, "hp": None, "power": None, "alive": None, "life": None, "combat": None,
+                "attacked": None, "attackers": []}
     att = [{"id": a, "name": "Mob " + a, "level": level, "seen": True} for a in attackers]
     alive = state == "alive"
     return {"server": "wow_x", "id": IDS[name], "ok": True, "error": None, "pos": [float(v) for v in pos],
@@ -39,7 +45,8 @@ class Party:
         self.mobs = []          # [mob dict, (vx, vy)]
         self.log, self.out = [], None
 
-    def round(self, step=0.0, main_step=None):
+    def record(self, step=0.0, main_step=None):
+        """The next record (the party moved `step`), not processed yet."""
         self.x += step
         self.seq += 1
         members = {n: mem(n, (self.x + (main_step or 0) if n == "Owentank" else self.x, 0, 0), self.hp.get(n, 100),
@@ -47,14 +54,20 @@ class Party:
         if getattr(self, "carried", None):
             for m in members.values():
                 m[self.carried] = True
-        rec = {"schema": 1, "seq": self.seq, "ts": self.ts, "pid": 1, "poll_s": 1, "members": members,
-               "mobs": [dict(m) for m, _v in self.mobs]}
-        res = self.pipe.process(rec, self.ts)
+        return {"schema": 1, "seq": self.seq, "ts": self.ts, "pid": 1, "poll_s": 1, "members": members,
+                "mobs": [dict(m) for m, _v in self.mobs]}
+
+    def processed(self, res):
+        """After the record of this round went through the pipeline (res: its result): the mobs move on."""
         self.ts += 1.0
         for m, (vx, vy) in self.mobs:
             m["pos"] = [m["pos"][0] + vx, m["pos"][1] + vy, 0.0]
         self.log += res["retreat_lines"]
         self.out = res["outputs"]
+
+    def round(self, step=0.0, main_step=None):
+        rec = self.record(step, main_step)
+        self.processed(self.pipe.process(rec, self.ts))
         return self.out["Owentank"]["retreat"]
 
     def walk_in(self, rounds=8, step=11.0):
@@ -387,6 +400,68 @@ class End(unittest.TestCase):
         ticks = [x for x in p.log if x["retreat"] == "tick"]
         self.assertEqual(len(ticks), 1)
         self.assertIn("main_left", ticks[0])
+
+
+class MainUnreadable(unittest.TestCase):
+    """Supervisor msg_7bcc777453c9 item 3 ("读不到主力时，走不动检查会抛异常，导致五个守护整轮不写文件，这会让守护停摆"): in a
+    retreat older than STUCK_S (6 s) the stuck check measured the main's last positions against its position of this
+    round, None while it is unreadable: TypeError. runner.Common.run caught it, but none of the five guard files was
+    written that round, so every guard saw a stale round."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "config.json").write_text(json.dumps({}), encoding="utf-8")
+        self.now = [0.0]
+        self.c = runner.Common(self.tmp / "config.json", self.tmp / "snapshot.json", self.tmp / "guards",
+                               self.tmp / "logs", clock=lambda: self.now[0], sleep=lambda s: None, out=lambda s: None)
+        self.p = p = Party()
+        p.pipe = self.c.pipe
+        p.walk_in()
+        p.coming(6)
+        p.round()
+        self.assertTrue(p.round()["on"])
+        p.mobs = []
+        p.att["Owenblade"] = ("a",)                  # only its status lists it: the fight goes on
+        for _ in range(7):
+            self.assertTrue(p.round(-7.0)["on"], "walking back, 7 yd a second")
+        self.assertGreaterEqual(p.ts - p.pipe.retreat.since, retreat.STUCK_S)
+
+    def run_round(self, rec):
+        """One record through the module's own loop (snapshot file -> step -> the five guard files)."""
+        snapshot.write(rec, self.tmp / "snapshot.json")
+        self.now[0] = rec["ts"]
+        self.c.run(rounds=1, quiet=True)
+        self.p.ts += 1.0
+        return {n: snapshot.read(runner.guard_file(n, self.tmp / "guards")) for n in NAMES}
+
+    def test_a_round_without_the_main_writes_all_five_files(self):
+        p = self.p
+        for k in range(2):                            # two rounds in a row, the second one with nothing new either
+            p.state["Owentank"] = "unreadable"
+            rec = p.record(-7.0)
+            guards = self.run_round(rec)
+            for n, g in guards.items():
+                self.assertIsNotNone(g, n)
+                self.assertEqual((g["self"], g["source"]["seq"], g["main"]["name"]), (n, rec["seq"], "Owentank"), n)
+                self.assertEqual(g["indicators"]["members"]["Owentank"]["state"], "unreadable")
+                self.assertTrue(g["retreat"]["on"], (k, n))
+                self.assertEqual(set(g["retreat"]["routes"]), set(NAMES))
+                self.assertIn("travel", g)
+        log = [json.loads(x) for x in (self.tmp / "logs" / "common.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x for x in log if "round_error" in x], [])
+        self.assertEqual([x["errors"] for x in log if x.get("stopped")], [0, 0])
+
+    def test_read_again_and_standing_it_is_stuck(self):
+        p = self.p
+        p.state["Owentank"] = "unreadable"
+        self.run_round(p.record(-7.0))
+        p.state = {}
+        rounds = 0
+        while p.round()["on"]:
+            rounds += 1
+            self.assertLess(rounds, 10)
+        self.assertEqual([x["how"] for x in p.log if x["retreat"] == "end"], ["stuck"])
+        self.assertEqual(rounds, 5, "it moved last in the unread round: 5 s (STUCK_S less a poll) from its next position")
 
 
 class Logged(unittest.TestCase):
