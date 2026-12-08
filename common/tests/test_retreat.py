@@ -13,13 +13,14 @@ from common.pipeline import Pipeline
 from common.tests.test_common import IDS, NAMES
 
 
-def mem(name, pos, hp=100, attackers=(), state="alive", map_=0, level=24):
-    """state "unreadable": its read failed."""
+def mem(name, pos, hp=100, attackers=(), state="alive", map_=0, level=24, seen=()):
+    """attackers: the mob ids on it; seen: the ones somebody's look shows (seen: true), the others only its own status
+    lists (seen: false), as collector/record.py attackers_of writes them. state "unreadable": its read failed."""
     if state == "unreadable":
         return {"server": "wow_x", "id": IDS[name], "ok": False, "error": "timeout", "pos": None, "map": None,
                 "level": None, "hp": None, "power": None, "alive": None, "life": None, "combat": None,
                 "attacked": None, "attackers": []}
-    att = [{"id": a, "name": "Mob " + a, "level": level, "seen": True} for a in attackers]
+    att = [{"id": a, "name": "Mob " + a, "level": level, "seen": a in seen} for a in attackers]
     alive = state == "alive"
     return {"server": "wow_x", "id": IDS[name], "ok": True, "error": None, "pos": [float(v) for v in pos],
             "map": map_, "level": level, "hp": {"cur": hp, "max": 100, "pct": hp},
@@ -36,12 +37,13 @@ def mob(mid, pos, rank="normal", level=24, reaction="hostile", seen_by=NAMES):
 
 class Party:
     """The five stand together at x (they walked along +x before: their trails go back west); mobs move by their own
-    speed each record (one a second). maps: member -> its map, where it is not on self.map."""
+    speed each record (one a second). maps: member -> its map, where it is not on self.map; combat: member -> its
+    combat flag, where it is not bool(attackers). An attacker in self.mobs is seen: true, any other one seen: false."""
 
     def __init__(self, **cfg):
         self.pipe = Pipeline({**config.defaults(), **cfg})
         self.ts, self.seq, self.x, self.map = 1000.0, 0, 0.0, 0
-        self.hp, self.att, self.state, self.maps = {}, {}, {}, {}
+        self.hp, self.att, self.state, self.maps, self.combat = {}, {}, {}, {}, {}
         self.mobs = []          # [mob dict, (vx, vy)]
         self.log, self.out = [], None
 
@@ -49,8 +51,13 @@ class Party:
         """The next record (the party moved `step`), not processed yet."""
         self.x += step
         self.seq += 1
+        seen = {m["id"] for m, _v in self.mobs}
         members = {n: mem(n, (self.x + (main_step or 0) if n == "Owentank" else self.x, 0, 0), self.hp.get(n, 100),
-                          self.att.get(n, ()), self.state.get(n, "alive"), self.maps.get(n, self.map)) for n in NAMES}
+                          self.att.get(n, ()), self.state.get(n, "alive"), self.maps.get(n, self.map), seen=seen)
+                   for n in NAMES}
+        for n, c in self.combat.items():
+            if members[n]["ok"]:
+                members[n]["combat"] = c
         if getattr(self, "carried", None):
             for m in members.values():
                 m[self.carried] = True
@@ -157,8 +164,8 @@ class Start(unittest.TestCase):
     def test_mobs_fighting_the_party_count_also_ones_nobody_sees(self):
         p = Party()
         p.walk_in()
-        p.att["Owentank"] = ("a", "b", "c")
-        p.att["Owenheal"] = ("d", "e", "f")           # status only: not in any look, weight 1 each
+        p.att["Owentank"] = ("a", "b", "c")           # nobody's look shows them (seen: false): only a status lists
+        p.att["Owenheal"] = ("d", "e", "f")           # them, no rank: weight 1 each
         r = p.round()
         self.assertEqual((r["score"], r["on"]), (6.0, True))
 
@@ -237,11 +244,13 @@ GROUP = (("w1", "Bleak Worg", 18, (-253.9, 2132.0, 82.0)), ("w2", "Bleak Worg", 
          ("r", "Rethilgore", 20, (-250.6, 2139.3, 86.2)), ("s", "Shadowfang Whitescalp", 18, (-227.6, 2145.9, 90.6)))
 
 
-def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=(), on_tank=()):
+def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=(), on_tank=(), far=(), far_level=None):
     """The four inside fight the group (one mob on each, all four see them) and Deathstalker Adamant, whom only
     Owenheal's status lists (no position); the tank stands at tank_pos on map 0 with tank_att on it and tank_mobs in
     its own look. on_tank: the group's mobs whose look target still names the tank (it walked out with them on it):
-    the record's attackers_of lists them on the tank, though only the four inside see them."""
+    the record's attackers_of lists them on the tank, though only the four inside see them. far: the group's mobs the
+    four see from beyond range_yd (100 yd): not in the record's mobs, still seen: true in the attackers (far_level:
+    their level there, else the logged one)."""
     members = {n: mem(n, tank_pos if n == "Owentank" else (-245.0, 2137.0, 87.0), map_=0 if n == "Owentank" else 33,
                       level=29) for n in NAMES}
     members["Owentank"]["attackers"] = list(tank_att)
@@ -250,9 +259,10 @@ def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=(), on_tank=()):
         who = "Owentank" if mid in on_tank else n
         x = {**mob(mid, pos, rank="elite", level=level, seen_by=INSIDE), "name": name,
              "target": {"id": IDS[who], "name": who}, "attacking": who}
-        mobs.append(x)
-        members[who]["attackers"].append({"id": mid, "name": name, "level": level, "pos": x["pos"], "distance": 3.0,
-                                          "seen": True})
+        if mid not in far:
+            mobs.append(x)
+        members[who]["attackers"].append({"id": mid, "name": name, "level": far_level if mid in far and far_level
+                                          else level, "pos": x["pos"], "distance": 3.0, "seen": True})
     members["Owenheal"]["attackers"].append({"id": "adamant", "name": "Deathstalker Adamant", "level": 18, "pos": None,
                                              "distance": None, "seen": False})
     for m in members.values():
@@ -281,9 +291,10 @@ class WalkedOut:
 
 
 class SameMap(unittest.TestCase):
-    """Only the mobs on the main's map count: a mob the record lists is on the maps of the members that see it (its
-    seen_by), an attacker the record does not list (one only a status lists, with no position) on the maps of the
-    living members it attacks."""
+    """Only the mobs on the main's map count (common/samemap.py): a mob the record lists is on the maps of the members
+    that see it (its seen_by), an attacker only a status lists (seen: false, no sighting) on the map of the member
+    whose status lists it, and one seen only from beyond range_yd (seen: true, not in the record's mobs) on no known
+    map."""
 
     def test_the_main_out_of_the_instance_scores_nothing_from_the_fight_inside(self):
         w = WalkedOut()
@@ -300,6 +311,51 @@ class SameMap(unittest.TestCase):
         self.assertFalse(any(r["on"] for r in w.outs), w.log)
         self.assertEqual([x["retreat"] for x in w.log if x["retreat"] in ("start", "skip")], [], w.log)
         self.assertEqual({r["score"] for r in w.outs}, {0.0}, "seen only on map 33: there")
+
+    def test_an_attacker_seen_only_from_beyond_range_yd_does_not_go_by_its_target(self):
+        """Follow-up review review-retreat-same-map-followup-20261208 item 1 (Supervisor msg_7bcc777453c9: "离所有人 100
+        码外的攻击者，按它的目标定地图" -> the same rule): Rethilgore and a worg, seen by the four inside from beyond
+        range_yd (so not in the record's mobs), still name the tank that walked out. Their viewers, so their map, are
+        unknown: they do not count. By their target they scored 0.3 each at the logged levels (no rank: normal) and
+        1.0 each at the tank's level, a start on map 0 (2.0 / 1.8, the review's probe)."""
+        rec = sfk_record(1, 1000.0, TANK_OUT, on_tank=("w1", "r"), far=("w1", "r"))
+        self.assertEqual([(a["id"], a["seen"]) for a in rec["members"]["Owentank"]["attackers"]],
+                         [("w1", True), ("r", True)], "seen: true, as attackers_of writes them")
+        self.assertFalse({"w1", "r"} & {x["id"] for x in rec["mobs"]}, "not in the record's mobs")
+        for level in (None, 29):
+            w = WalkedOut(on_tank=("w1", "r"), far=("w1", "r"), far_level=level)
+            self.assertFalse(any(r["on"] for r in w.outs), (level, w.log))
+            self.assertEqual([x["retreat"] for x in w.log if x["retreat"] in ("start", "skip")], [], (level, w.log))
+            self.assertEqual({r["score"] for r in w.outs}, {0.0}, level)
+
+    def test_a_mob_on_another_map_naming_the_main_does_not_keep_the_retreat_going(self):
+        """Follow-up review item 2 (Supervisor: "撤退结束判断也按地图过滤被攻击标记"): during a retreat on map 0 a mob that
+        only Owenheal sees, on map 33, still names the main: the record marks the main attacked (not in combat)."""
+        p, _r = started()
+        p.mobs = [(mob("z", (p.x, 5.0, 0), seen_by=("Owenheal",)), (-7.0, 0.0))]
+        p.maps = {"Owenheal": 33}
+        p.att["Owentank"] = ("z",)
+        p.combat = {"Owentank": False}
+        rounds = []
+        for _ in range(4):
+            rec = p.record(-7.0)
+            self.assertTrue(rec["members"]["Owentank"]["attacked"] and rec["members"]["Owentank"]["attackers"][0]["seen"])
+            p.processed(p.pipe.process(rec, p.ts))
+            rounds.append(p.out["Owentank"]["retreat"])
+        self.assertEqual([r["on"] for r in rounds], [True, True, False, False], p.log)
+        self.assertEqual({r["score"] for r in rounds}, {0.0})
+        self.assertEqual([x["how"] for x in p.log if x["retreat"] == "end"], ["out of combat"])
+
+    def test_a_mob_on_the_mains_map_naming_the_main_keeps_it_going(self):
+        """The same mob seen by the main on its map: fighting, the retreat goes on."""
+        p, _r = started()
+        p.mobs = [(mob("z", (p.x, 5.0, 0), seen_by=("Owentank",)), (-7.0, 0.0))]
+        p.maps = {"Owenheal": 33}
+        p.att["Owentank"] = ("z",)
+        p.combat = {"Owentank": False}
+        for _ in range(4):
+            r = p.round(-7.0)
+        self.assertEqual((r["on"], r["score"]), (True, 1.0), p.log)
 
     def test_a_member_whose_map_is_unknown_is_not_on_the_mains_map(self):
         p = Party()
