@@ -11,9 +11,10 @@
   self_save         (Supervisor for the user 2026-12-08, after Owenlight died in the 09:17 retreat at 12 % while it
                     only walked) its own hp below SELF_SAVE_HP while hit, or in a retreat: Divine Protection, else
                     Lay on Hands on itself (its own id), never under Forbearance; both instant, so in the retreat it
-                    comes before the walk (R_retreat/self_save) and the walk goes on next round; out of a retreat
-                    before the rescue (a member hit below 50 % ends the travel hold, so T_travel needs none); in
-                    the global cooldown it lets the next rule act
+                    comes before the walk (R_retreat/self_save) and the walk goes on next round; first in T_travel;
+                    out of a retreat before the rescue unless Owenheal needs one of its saves (they go first: the
+                    user's rescue-first rule; its own comes once they are spent); no Lay on Hands on itself FORBEARANCE_S after its
+                    Divine Protection; in the global cooldown it lets the next rule act
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
                     save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
@@ -90,6 +91,7 @@ JUDGE_MARGIN_S = 0.5        # Judgement again only its cooldown + this after the
                             # little longer (live 2026-12-06: refused 10.0-10.05 s after, cast 1-4 s later; user "可以加")
 LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
 LOH_COOLDOWN_DEFAULT_S = 3600.0   # Lay on Hands' cooldown when the spellbook gives none
+FORBEARANCE_S = 60.0        # Divine Protection's Forbearance (1.12)
 SELF_SAVE_HP = 20           # its own hp below this, hit or retreating: Divine Protection / Lay on Hands on itself
 RESCUE_HEAL_HP = 50         # Owenheal hit below this, Lay on Hands cooling or Forbearance on him: heal him (2026-12-08)
 STUN_DEFAULT_S = 3.0
@@ -271,6 +273,8 @@ def learn(c, last):
             m.setdefault("stun_pos", {}).pop(str(tid), None)
         if name == JUDGE:
             m["judged_t"] = t
+        if name == DIVINE_PROTECTION:  # its Forbearance lasts 60 s: no Lay on Hands on itself meanwhile, even before
+            m["forbearance_until"] = t + FORBEARANCE_S   # its own status shows the aura (review 2026-12-08 3)
         if name == LOH:  # its hour-long cooldown starts: the rescue's Holy Light may heal Owenheal meanwhile
             m["loh_t"] = t
         if name in (HOLY_LIGHT, FLASH_OF_LIGHT):  # whose heal the cast bar is (the rescue holds only for Owenheal's)
@@ -461,13 +465,20 @@ def r_self_save(c):
     me = c.me or {}
     if not (S.retreat_on(c) or me.get("attacked") or me.get("attackers")):
         return None
-    if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []):
+    if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []) \
+            or c.now < c.memory.get("forbearance_until", 0.0):
         return None
     opts = [(s, t) for s, t in ((top(c, DIVINE_PROTECTION), None), (top(c, LOH), c.my["id"])) if s]
     return cast(opts, f"save itself at {hp}%") if opts else None
 
 
 SELF_SAVE = Rule("self_save", lambda c: True, S.no_cast_in_gcd(r_self_save, hold=False))
+# before the rescue only while Owenheal needs none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes
+# to Owenheal first, the user's rescue-first rule). Once Owenheal's saves are spent or cooling, healer_saves is empty
+# and this rule acts the next free round (a second self_save inside the rescue group could never act: save_healer acts
+# whenever healer_saves has a spell)
+SELF_SAVE_FIRST = Rule("self_save", lambda c: not (c.flags.get("rescue") is not None and healer_saves(c)),
+                       S.no_cast_in_gcd(r_self_save, hold=False))
 
 
 # ---------- emergency heal (Supervisor for the user 2026-12-08, skills audit L1) ----------
@@ -643,12 +654,13 @@ TREE = Group(
     #                                        no attack; its own save first (2026-12-08: instant, the walk goes on)
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on; a running
     # emergency heal's cast bar is not broken by a buff (2026-12-08)
-    S.travel_group(Rule("casting", casting, lambda c: HOLD),
+    S.travel_group(SELF_SAVE,   # travel_hold_hp_pct may be set below 20 (review 2026-12-08 4)
+                   Rule("casting", casting, lambda c: HOLD),
                    Rule("buffs", lambda c: not gcd(c), r_buffs)),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
-    SELF_SAVE,  # hit and below 20 %: its own save before the rescue (2026-12-08)
+    SELF_SAVE_FIRST,  # hit and below 20 %: its own save before the rescue, unless Owenheal needs a save (2026-12-08)
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
           Rule("casting", healer_bar, lambda c: HOLD),   # its heal bar on Owenheal: only the saves above break it

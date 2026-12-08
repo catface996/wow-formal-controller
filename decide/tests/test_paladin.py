@@ -586,7 +586,7 @@ class EmergencyHeal(unittest.TestCase):
         g = next(n for n in paladin.TREE.children if n.name == "emergency_heal")
         self.assertEqual([n.name for n in g.children], ["casting", "heal"])
         t = next(n for n in paladin.TREE.children if n.name == "T_travel")
-        self.assertEqual([n.name for n in t.children], ["stop_attack", "casting", "buffs", "hold"])
+        self.assertEqual([n.name for n in t.children], ["stop_attack", "self_save", "casting", "buffs", "hold"])
 
     def test_cast_time_for_the_second_action(self):
         from decide.trees import CAST_TIME
@@ -891,11 +891,38 @@ class SelfSave(unittest.TestCase):
         self.assertNotEqual(d["by"], "Owenlight/self_save")
         self.assertEqual(act(s.round()).get("spell"), self.DP, "next round")
 
+    def test_both_in_danger_owenheal_gets_lay_on_hands_first(self):
+        """Review 2026-12-08 1: the paladin at 15 % and Owenheal at 10 %, both hit: the user's rescue-first rule."""
+        s = self.sim()
+        s.mobs.append(mob("W", (-11, 5, 0), "Owenheal"))
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"])
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/rescue/save_healer", LOH, "2137"))
+        s.set("Owenheal", hp=60)                          # healed
+        got = [s.round() for _ in range(2)]
+        self.assertIn(self.DP, [act(x).get("spell") for x in got], "then its own Divine Protection")
+
+    def test_no_lay_on_hands_on_itself_right_after_divine_protection(self):
+        """Review 2026-12-08 3: its status may lag; the Forbearance of its own Divine Protection is remembered."""
+        s = self.sim()
+        self.assertEqual(act(s.round())["spell"], self.DP)
+        sent = []
+        for _ in range(5):
+            s.round()
+            sent += [c[1].get("spell") for c in s.sent if c[0] == "cast"]
+        self.assertNotIn(LOH, sent, "no Lay on Hands while its Forbearance runs")
+        s.now[0] += 60
+        s.ex.unavailable.pop("Divine Protection", None)
+        s.ex.unavailable["Divine Protection"] = s.now[0] + 200     # still cooling
+        self.assertEqual(act(s.round()).get("spell"), LOH, "after 60 s: Lay on Hands on itself")
+
     def test_tree_order(self):
         names = [n.name for n in paladin.TREE.children]
         self.assertEqual(names[names.index("stop_chase"):names.index("rescue") + 1], ["stop_chase", "self_save", "rescue"])
         r = next(n for n in paladin.TREE.children if n.name == "R_retreat")
         self.assertEqual([n.name for n in r.children][:3], ["stop_attack", "self_save", "walk"])
+        t = next(n for n in paladin.TREE.children if n.name == "T_travel")
+        self.assertEqual([n.name for n in t.children][:2], ["stop_attack", "self_save"])
 
 
 class OneAction(unittest.TestCase):
