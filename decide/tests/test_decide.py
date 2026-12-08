@@ -11,7 +11,7 @@ from common.pipeline import Pipeline
 from common.tests.test_common import member, record
 from decide import runner, trees
 from decide.context import Context
-from decide.execute import GCD_WAIT_S, Executor, classify
+from decide.execute import GCD_STUCK_S, GCD_STUCK_WINDOW_S, GCD_WAIT_S, Executor, classify
 from decide.tree import Group, Rule, decide
 
 NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
@@ -283,6 +283,55 @@ class Execute(unittest.TestCase):
         self.now[0] += 1.0
         del self.game.fail[("cast", 586)]
         self.assertTrue(self.ex.execute({"do": "cast", "spell": "Fade"})["ok"], "the next round it is cast")
+
+    # ---- the global cooldown that does not run down (Supervisor 2026-12-08 msg_42073a05bf80) ----
+    def gcd_rounds(self, lefts, dts):
+        """Fade (with Renew as its fallback) refused "on the global cooldown (<left> ms left)" each round; dts: the
+        seconds before each next round. -> the results."""
+        out = []
+        for k, left in enumerate(lefts):
+            self.game.fail[("cast", 586)] = f"cast: ERR on the global cooldown ({left} ms left)"
+            out.append(self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]}))
+            if k < len(dts):
+                self.now[0] += dts[k]
+        return out
+
+    def test_a_global_cooldown_that_does_not_run_down_tries_the_next_spell(self):
+        """18:45:05-07 Owenheal's shield: 1426, 1429, 1428, 1423 ms left a round apart while it died."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        r1, r2 = self.gcd_rounds([1426, 1429], [1.0])
+        self.assertEqual([t["why"] for t in r1["tried"]], ["gcd"], "the first time: wait as before")
+        self.assertEqual((r2["ok"], [t.get("why") or "ok" for t in r2["tried"]]), (True, ["gcd_stuck", "ok"]))
+        self.assertEqual(r2["args"], {"spell": 139, "target": "2137"}, "Renew this round")
+        self.assertEqual(self.ex.unavailable["Fade"], self.now[0] + GCD_STUCK_S)
+        self.ex.gcd_seen.clear()
+        self.ex.unavailable.clear()
+        self.now[0] += 10.0
+        _r1, r2 = self.gcd_rounds([1429, 1423], [1.0])
+        self.assertEqual([t.get("why", "ok") for t in r2["tried"]], ["gcd_stuck", "ok"], "6 ms less in 1 s: stuck too")
+
+    def test_a_global_cooldown_that_runs_down_still_ends_the_round(self):
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        _r1, r2 = self.gcd_rounds([1426, 426], [1.0])
+        self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd"]))
+
+    def test_not_stuck_after_an_accepted_cast_a_long_gap_or_without_the_time_left(self):
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.gcd_rounds([1426], [1.0])
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})["ok"])
+        _r, r2 = self.gcd_rounds([1426, 1426], [1.0])
+        self.assertEqual([t["why"] for t in _r["tried"]], ["gcd"], "a cast went through between: counted afresh")
+        self.assertEqual([t.get("why", "ok") for t in r2["tried"]], ["gcd_stuck", "ok"], "then the second in a row")
+        self.ex.gcd_seen.clear()
+        self.now[0] += 10.0
+        _r, r2 = self.gcd_rounds([1426, 1426], [GCD_STUCK_WINDOW_S + 0.5])
+        self.assertEqual([t["why"] for t in r2["tried"]], ["gcd"], "too far apart")
+        self.now[0] += 10.0
+        self.game.fail[("cast", 586)] = "cast: ERR on the global cooldown"
+        for _ in range(2):
+            r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
+            self.now[0] += 1.0
+        self.assertEqual([t["why"] for t in r["tried"]], ["gcd"], "no time left in the reply: nothing to compare")
 
     def test_classify_the_server_texts_of_2026_12_08(self):
         """Review executor-gcd-text 1: the refusal texts in the 2026-12-08 logs; only a reply naming the global cooldown

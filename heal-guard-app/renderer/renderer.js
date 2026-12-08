@@ -109,7 +109,7 @@ function actText(a) {
   }
 }
 
-const WHY = { cooldown: '冷却', gcd: '公共冷却', power: '缺蓝/怒/能量', target: '目标问题', transport: '连接出错，后面的不再试', other: '失败', absent: '包里没有' };
+const WHY = { cooldown: '冷却', gcd: '公共冷却', gcd_stuck: '公共冷却不走，换下一个', power: '缺蓝/怒/能量', target: '目标问题', transport: '连接出错，后面的不再试', other: '失败', absent: '包里没有' };
 const DETAIL = { sight: '视线被挡', range: '距离不够', facing: '没面对目标', invalid: '目标无效' };
 const SKIP = { not_ready: '未就绪', unknown: '未学会', disabled: '技能文件里禁用' };
 // the spells (or bag items) the executor tried, in order: [{c, s}] (c = c-ok / c-bad / c-skip / c-dry)

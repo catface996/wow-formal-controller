@@ -36,6 +36,11 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          Hands) was refused so with no accepted cast of the guard for 11 s (another hand had cast), both
                          were locked 15 s as their own cooldowns and it died at 14:17:09; the paladin's loh_t took the
                          refusal for Lay on Hands' hour too.
+                         The same spell refused so twice in a row (within GCD_STUCK_WINDOW_S, no accepted cast
+                         between) with its "ms left" down by less than half the time that passed: the time is not
+                         running down, so that spell waits GCD_STUCK_S and the NEXT spell is tried in the same round
+                         (why "gcd_stuck"; Supervisor 2026-12-08 msg_42073a05bf80 after Owenheal's shield was refused
+                         "1426 / 1429 / 1428 / 1423 ms left" 4 rounds in a row at 18:45:05-07 while it died).
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
@@ -84,6 +89,12 @@ GCD_S = 2.6
 # 1.0 s the round-to-round jitter (0.9-1.1 s) hid the spell for that round in half the healer's and paladin's
 # refusals (Renew on Owentank 87 % refused 11:35:24, skipped 11:35:25, cast 11:35:26).
 GCD_WAIT_S = 0.5
+# the same spell refused for the global cooldown twice in a row within GCD_STUCK_WINDOW_S, its "ms left" down by less
+# than half the time between (not running down): that spell off GCD_STUCK_S and the next spell tried in the same round
+# (Supervisor 2026-12-08 msg_42073a05bf80, for every caster)
+GCD_STUCK_WINDOW_S = 3.0
+GCD_STUCK_S = 3.0
+_GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
@@ -183,6 +194,7 @@ class Executor:
         self.book_news = []     # spells (name rank) a later read found that the one before did not: logged by the guard
         self.cast_ok_t = None   # when the server last accepted a cast of this guard (the global cooldown runs from it)
         self.cast_at = {}       # spell name -> when this guard's cast of it was accepted (its own cooldown runs)
+        self.gcd_seen = {}      # spell name -> (when, ms left) of its last refusal naming the global cooldown
         self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
 
     # ---- game calls --------------------------------------------------------------------------------------------
@@ -295,6 +307,18 @@ class Executor:
         res["ms"] = round((time.perf_counter() - t0) * 1000)
         return res
 
+    def _gcd_stuck(self, name, reply, now):
+        """A refusal of `name` naming the global cooldown: is it the second in a row (GCD_STUCK_WINDOW_S, no accepted
+        cast between) whose ms left went down by less than half the time that passed? Keeps gcd_seen. A reply
+        without the ms left is never stuck (nothing to compare)."""
+        m = _GCD_LEFT.search(str(reply))
+        left = int(m.group(1)) if m else None
+        prev = self.gcd_seen.get(name)
+        self.gcd_seen[name] = (now, left)
+        if left is None or prev is None or prev[1] is None or now - prev[0] > GCD_STUCK_WINDOW_S:
+            return False
+        return prev[1] - left < (now - prev[0]) * 1000.0 / 2
+
     def _cast(self, action):
         options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
         tried = []
@@ -326,6 +350,7 @@ class Executor:
             if ok:
                 self.cast_ok_t = self.clock()
                 self.cast_at[name] = now
+                self.gcd_seen.clear()     # a cast went through: the global cooldown moves again
                 if own_cd > GCD_SPELL_S:  # cast: its own cooldown runs now (Desperate Prayer 10 min, the shield 4 s)
                     self.unavailable[name] = now + own_cd
                 for item in opt.get("makes") or ():  # a conjure (Conjure Water): those items are in the bags again
@@ -340,6 +365,13 @@ class Executor:
                 return {"ok": False, "tool": "cast", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
             why, detail = classify(reply)
+            if why == "gcd" and self._gcd_stuck(name, reply, now):
+                # the same spell refused for the global cooldown again and its time left did not go down
+                # (Supervisor 2026-12-08 msg_42073a05bf80: 18:45:05-07 Owenheal's shield 4 times "1426 / 1429 / 1428 /
+                # 1423 ms left" while it died): this spell waits GCD_STUCK_S, the next spell is tried this round
+                self.unavailable[name] = now + GCD_STUCK_S
+                tried.append({"spell": name, "ok": False, "why": "gcd_stuck", "error": _short(reply, 120)})
+                continue
             if why == "gcd" or (why == "cooldown" and (own_cd == 0 or (self.cast_ok_t is not None
                                                                       and now - self.cast_ok_t < GCD_S))):
                 # the global cooldown: every other spell fails the same way now
