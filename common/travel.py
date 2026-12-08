@@ -72,6 +72,15 @@ def _poll(rec):
     return float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0 else 1.0
 
 
+def off(main, cfg, error):
+    """The output of a round whose judgement raised (common/pipeline.py, Supervisor msg_9e5b77e04755: "某一步出错只关掉
+    那一步"): no hold, so the five guards fight as they would without this stage; state "error" and the error for
+    whoever reads it (/api/party, longmove: not a hold)."""
+    return {"hold": False, "state": "error", "since": None, "why": None, "main": main, "main_speed_yd_s": None,
+            "attackers": None, "hp_pct": cfg.get("travel_hold_hp_pct"), "max_attackers": cfg.get("travel_max_attackers"),
+            "error": error}
+
+
 class Travel:
     def __init__(self):
         self.seen = []          # [(ts, pos, map)] of the main over the last speed window

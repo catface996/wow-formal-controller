@@ -95,6 +95,14 @@ def _pos(p):
     return [round(float(v), 1) for v in p[:3] if v is not None] if p else None
 
 
+def off(error):
+    """The output of a round whose judgement raised (common/pipeline.py, Supervisor msg_9e5b77e04755: "某一步出错只关掉
+    那一步"): no retreat and no routes, so the five guards fight as they would without this stage; state "error" and
+    the error for whoever reads it (/api/party: pause_moves false)."""
+    return {"on": False, "state": "error", "since": None, "why": None, "score": None, "line": None, "strength": None,
+            "threats": None, "routes": {}, "error": error}
+
+
 def level_factor(mob_level, party_level):
     if not isinstance(mob_level, (int, float)) or not isinstance(party_level, (int, float)):
         return 1.0

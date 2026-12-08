@@ -364,7 +364,9 @@ class SameMap(unittest.TestCase):
             t = p.round(RUN)
             self.assertEqual((t["hold"], t["state"], t["why"]), (False, "released", f"Owenheal fights on {shown}"),
                              (where, combat))
-            self.assertEqual([(x["travel"], x["attackers"], x["held_s"]) for x in p.log], [("release", 1, 0.0)])
+            self.assertEqual([(x["travel"], x["attackers"], x["held_s"], x["why"]) for x in p.log],
+                             [("release", 1, 0.0, f"Owenheal fights on {shown}")],
+                             "the log line says who and on which map (Supervisor msg_9e5b77e04755)")
             self.assertIn("attacked while travelling", p.log[0]["hold_why"])
 
     def test_a_member_pulled_into_a_fight_on_another_map_during_the_hold(self):

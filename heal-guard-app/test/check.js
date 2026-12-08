@@ -515,6 +515,19 @@ f = g({ spellbook: 'updated', new: ['Heal Rank 2'], spells: 32 });
 check('spellbook update', f.text.includes('Heal Rank 2') && f.text.includes('32'), f);
 f = g({ round_error: 'KeyError: x', count: 1, at: ['runner.py:200 run', 'healer.py:12 pick'] });
 check('round error frames', f.text.includes('runner.py:200 run → healer.py:12 pick'), f);
+// a stage of module 2 that raised (common/pipeline.py, Supervisor msg_9e5b77e04755): off for that round, the files written
+f = g({ stage_error: 'travel', error: 'TypeError: boom', at: ['pipeline.py:120 process', 'travel.py:150 step'], state: 'hold', ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: travel, first line', f.key === 'error' && f.type === 'fail' && f.label === '错误' && f.who === null
+  && f.text === '赶路不还手出错：本轮不还手关掉、照常打，其余照常写给五个守护；下一轮从头判断（出错时不还手中）：TypeError: boom @ pipeline.py:120 process → travel.py:150 step', f);
+f = g({ stage_error: 'travel', error: 'TypeError: boom', at: [], state: 'idle', ts: 1065, seq: 13, count: 8, failing_s: 60 }, 'common', null);
+check('stage error: travel, a minute later with the count', f.key === 'error'
+  && f.text === '赶路不还手出错：本轮不还手关掉、照常打，其余照常写给五个守护；下一轮从头判断：TypeError: boom（连续第 8 轮、60 秒，每分钟记一条）', f);
+f = g({ stage_error: 'retreat', error: "KeyError: 'x'", at: ['retreat.py:300 step'], state: 'retreat', ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: retreat', f.key === 'error' && f.text === "大撤退出错：本轮不撤退，其余照常写给五个守护；下一轮从头判断（出错时撤退中）：KeyError: 'x' @ retreat.py:300 step", f);
+f = g({ stage_error: 'trail', error: 'ValueError: bad point', at: [], members: ['Owenfrost'], ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: trail, who', f.key === 'error' && f.who === 'Owenfrost' && f.text === '来路记录出错：本轮没记 Owenfrost 的点（原来的点留着），其余照常写给五个守护：ValueError: bad point', f);
+f = g({ stage_ok: 'travel', count: 9, failing_s: 62, ts: 1067, seq: 15 }, 'common', null);
+check('stage ok', f.key === 'error' && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
   result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
 check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);

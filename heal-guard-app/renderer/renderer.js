@@ -11,7 +11,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗',
-  failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
+  failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件）和恢复' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
 const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
@@ -158,12 +158,34 @@ function formatCommon(r, t) {
   if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.stage_error || r.stage_ok) return stageText(r, t);
   if (r.retreat) return formatRetreat(r, t, null);
   if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
   if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
 }
 
+// a stage of module 2 that raised (common/pipeline.py, Supervisor msg_9e5b77e04755 "某一步出错只关掉那一步 ... 让我们能看到"):
+// switched off for that round, the five guard files written all the same; the first line of a run of failures, then one
+// a minute with the count, and stage_ok when it works again
+const STAGE_ZH = { trail: '来路记录', travel: '赶路不还手', retreat: '大撤退' };
+const STAGE_STATE = { travel: { idle: '没在赶路', travelling: '赶路中', hold: '不还手中', released: '已恢复开打', fight: '在打' },
+  retreat: { idle: '没在撤', retreat: '撤退中', done: '这一波撤完了' } };
+function stageText(r, t) {
+  if (r.stage_ok) return { t, type: 'event', cls: 'c-event', label: '恢复', key: 'error',
+    text: `${STAGE_ZH[r.stage_ok] || r.stage_ok}恢复正常（之前连续 ${r.count ?? '?'} 轮出错、${r.failing_s ?? '?'} 秒）` };
+  const s = r.stage_error;
+  const who = Array.isArray(r.members) ? r.members : [];
+  const off = s === 'trail' ? `本轮没记 ${who.join('、') || '?'} 的点（原来的点留着）`
+    : s === 'travel' ? '本轮不还手关掉、照常打' : s === 'retreat' ? '本轮不撤退' : '本轮关掉这一步';
+  // state: what the stage was doing when it failed (on later lines of the run: the new start it made, not shown)
+  const was = r.count > 1 || !r.state ? '' : `（出错时${(STAGE_STATE[s] || {})[r.state] || r.state}）`;
+  const again = s === 'travel' || s === 'retreat' ? `；下一轮从头判断${was}` : '';
+  const at = Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : '';
+  const n = r.count > 1 ? `（连续第 ${r.count} 轮、${r.failing_s} 秒，每分钟记一条）` : '';
+  return { t, type: 'fail', cls: 'c-error', label: '错误', key: 'error', who: who[0] || null,
+    text: `${STAGE_ZH[s] || s}出错：${off}，其余照常写给五个守护${again}：${r.error || '?'}${at}${n}` };
+}
 // the whole party retreats (common/retreat.py, decide/trees/shared.py r_walk): module 2's lines and the guards' legs
 const RETREAT_END = { 'out of combat': '脱离战斗了', 'no more points': '来路的点用完了，原地开打', stuck: '主力走不动了，原地开打', 'no main': '没有主力' };
 function retreatSkip(w) {
