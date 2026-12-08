@@ -381,11 +381,14 @@ def emergency_target(c):
 
 def moving(c):
     """Moving, so a cast bar would break: it moved shared.FOLLOW_STILL_YD or more within the last STILL_S (sampled in
-    prepare every pass), or its attack order is on a mob out of melee (the server walks it there)."""
+    prepare every pass), or its attack order, sent less than ATTACK_RESEND_S ago, is on a mob out of melee (the
+    server walks it there; later its own position tells: a chase that stopped is no walk, review 2026-12-08)."""
+    m = c.memory
     if c.now - S.still_since(c) < STILL_S:
         return True
-    x = S.mob(c, c.memory.get("attacking"))
-    return bool(x and x.get("pos") and dist(c.my["pos"], x["pos"]) > MELEE_YD)
+    x = S.mob(c, m.get("attacking"))
+    return bool(x and x.get("pos") and dist(c.my["pos"], x["pos"]) > MELEE_YD
+                and c.now - m.get("attack_t", -1e9) < ATTACK_RESEND_S)
 
 
 def r_heal(c):

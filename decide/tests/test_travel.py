@@ -130,6 +130,20 @@ class Held(unittest.TestCase):
         self.assertEqual((a.get("do"), by(res, "Owenlight")), ("cast", "Owenlight/T_travel/buffs"))
         self.assertEqual(a.get("target"), IDS["Owentank"])
 
+    def test_the_paladins_cast_bar_is_not_broken_by_a_buff(self):
+        """Review item 4: a Holy Light running (busy_until) when the hold begins: T_travel/casting holds, the missing
+        Blessing waits for the bar's end."""
+        w = Walk()
+        w.p.set("Owentank", auras=[])
+        w.p.guards["Owenlight"].memory["busy_until"] = w.p.now[0] + 1.5
+        res = w.chased()
+        self.assertEqual((by(res, "Owenlight"), res["Owenlight"]["action"]), ("Owenlight/T_travel/casting", None))
+        res = w.chased()                                   # 1 s later: still casting
+        self.assertEqual(by(res, "Owenlight"), "Owenlight/T_travel/casting")
+        res = w.chased()                                   # the bar is over: the buff
+        self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("target")),
+                         ("Owenlight/T_travel/buffs", IDS["Owentank"]))
+
 
 class Released(unittest.TestCase):
     def test_the_tank_below_50_the_party_fights(self):

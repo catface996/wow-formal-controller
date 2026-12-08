@@ -321,10 +321,12 @@ def member_name(c, mid):
 def party_buff_todo(c, plan):
     """plan: ((member, spell), ...) in priority order -> [(member, spellbook entry, target id or None)] of the buffs to
     cast now: the spell known and ready; the member alive and here (c.members), its status read, the buff not on him;
-    within PARTY_BUFF_RANGE_YD (itself always); not waiting for a landing check or a back-off; not skipped after a
-    sight / range refusal. A range-0 spell only on itself (no target)."""
+    within PARTY_BUFF_RANGE_YD (itself always); not waiting for a landing check (pending until his next status, at
+    most PARTY_BUFF_BACKOFF_MAX_S) or a back-off; not skipped after a sight / range refusal. A range-0 spell only
+    on itself (no target)."""
     m, now = c.memory, c.now
     wait, skip = m.get("party_buff_wait") or {}, m.get("party_buff_skip") or {}
+    pend = m.get("party_buff_pending") or {}
     out = []
     for name, sp in plan:
         s = c.spell(sp)
@@ -339,6 +341,8 @@ def party_buff_todo(c, plan):
         tid = (c.my["id"] if name == c.name else info.get("id")) if rng > 0 else None
         if rng > 0 and tid is None:
             continue
+        if f"{name}|{sp}" in pend:
+            continue  # its landing check is not done (his status not read since): no second cast meanwhile
         if wait.get(f"{name}|{sp}", 0.0) > now or (tid is not None and skip.get(str(tid), 0.0) > now):
             continue
         out.append((name, s, tid))

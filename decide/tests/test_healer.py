@@ -1086,6 +1086,20 @@ class PartyBuffs(unittest.TestCase):
         casts = [act(s.round()).get("target") for _ in range(4)]
         self.assertIn("2136", casts)
 
+    def test_a_member_whose_status_is_not_read_again_gets_no_recast(self):
+        """Review item 1: the cast waits for its landing check (the first status of him after it); a status that is not
+        read again (status_age_s keeps growing) leaves it pending until it is dropped after PARTY_BUFF_BACKOFF_MAX_S,
+        not a new Fortitude every PARTY_BUFF_VERIFY_S."""
+        s = self.sim(missing=("Owentank",))
+        read_t = s.now[0] - 0.2                           # its last status read, never again
+        casts = []
+        for _ in range(70):
+            s.party["Owentank"]["status_age_s"] = round(s.now[0] - read_t, 3)
+            t = s.now[0]
+            if act(s.round()).get("spell") == FORT:
+                casts.append(t - 1000.0)
+        self.assertEqual(casts, [0.0, 61.0], "pending 60 s, then once more")
+
     def test_the_rule_sits_after_the_heal_and_before_the_follow(self):
         b = next(n for n in healer.TREE.children if n.name == "B_out_of_combat")
         self.assertEqual([n.name for n in b.children], ["casting", "heal_below_70", "buffs", "follow_main"])

@@ -554,6 +554,16 @@ class EmergencyHeal(unittest.TestCase):
         s.set("Owenblade", hp=15, pos=(5, 0, 0))
         self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
 
+    def test_an_old_attack_order_on_a_far_mob_does_not_stop_the_heal(self):
+        """Review item 3: the attack order sent ATTACK_RESEND_S or more ago on a mob 8 yd off that does not move, the
+        paladin standing: it is not walking (the server's chase stopped), the heal goes out."""
+        s = self.sim(alive=False)
+        s.mobs = [mob("A", (10, 0, 0), "Owentank")]       # 8 yd from the paladin at (2, 0, 0)
+        s.guard.memory.update(attacking="A", attack_t=s.now[0] - paladin.ATTACK_RESEND_S)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("spell")), ("Owenlight/emergency_heal/heal", HOLY_LIGHT))
+
     def test_in_the_global_cooldown_it_holds(self):
         s = self.sim(alive=False)
         s.set("Owenblade", hp=15, pos=(5, 0, 0))
