@@ -337,13 +337,27 @@ class Execute(unittest.TestCase):
         self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd_stuck", "gcd"]))
         self.assertEqual(len([c for c in self.game.acts() if c[0] == "cast"]), 3, "one call more than before")
         del self.game.fail[("cast", 139)]
-        self.now[0] += 0.6
+        t2 = self.now[0]
+        self.now[0] = t2 + GCD_STUCK_S - 0.1
         self.assertFalse(self.ex.ready("Fade"), "Fade still off")
-        self.now[0] += GCD_STUCK_S - 0.6
+        self.now[0] = t2 + GCD_STUCK_S + 0.5                            # half a round after the lock ran out
         self.assertTrue(self.ex.ready("Fade"))
         r4 = self.gcd_rounds([1431], [])[0]
         self.assertEqual([t.get("why", "ok") for t in r4["tried"]], ["gcd_stuck", "ok"],
                          "the lock ran out inside the window: the next refusal is stuck again, Renew goes")
+
+    def test_after_a_stuck_lock_a_running_gcd_is_not_stuck_again(self):
+        """Follow-up review item 1 (a variant of 17:49): stuck at 1323 ms, the shield off 1.5 s, tried again 1.91 s
+        later with 772 ms left (the GCD runs again): a GCD, not stuck, so it is free again half a second later."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.game.fail[("cast", 139)] = "cast: ERR on the global cooldown (1300 ms left)"   # no cast goes through
+        self.gcd_rounds([1125, 1323], [1.0])
+        self.assertEqual(self.ex.unavailable["Fade"], self.now[0] + GCD_STUCK_S, "the second refusal: stuck")
+        t = self.now[0]
+        self.now[0] = t + 1.91
+        r = self.gcd_rounds([772], [])[0]
+        self.assertEqual([x["why"] for x in r["tried"]], ["gcd"])
+        self.assertEqual(self.ex.unavailable["Fade"], self.now[0] + GCD_WAIT_S)
 
     def test_a_transport_error_between_forgets_the_last_refusal(self):
         """Review item 3: the server may have taken the cast whose call failed: a new global cooldown runs."""

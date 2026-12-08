@@ -93,6 +93,7 @@ GCD_WAIT_S = 0.5
 # than half the time between (not running down): that spell off GCD_STUCK_S and the next spell tried in the same round
 # (Supervisor 2026-12-08 msg_42073a05bf80, for every caster)
 GCD_STUCK_WINDOW_S = 3.0
+GCD_STUCK_CAP_S = 1.0  # the time between two refusals counts up to this much (half of it: the "not running down" line)
 GCD_STUCK_S = 1.5      # review-gcd-stuck item 1: 3 s hid the shield the server took again 17:49:06.96 (Owenheal at
                        # 9 %); shorter than the window, so the next refusal while it still sticks counts as stuck again
 _GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
@@ -318,7 +319,9 @@ class Executor:
         self.gcd_seen[name] = (now, left)
         if left is None or prev is None or prev[1] is None or now - prev[0] > GCD_STUCK_WINDOW_S:
             return False
-        return prev[1] - left < (now - prev[0]) * 1000.0 / 2
+        # half the time between, counted up to GCD_STUCK_CAP_S: after a stuck lock the next try comes ~2 s later and
+        # a GCD that just started running again (1323 -> 772 ms in 1.91 s) would read as stuck (follow-up item 1)
+        return prev[1] - left < min(now - prev[0], GCD_STUCK_CAP_S) * 1000.0 / 2
 
     def _cast(self, action):
         options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
