@@ -15,9 +15,11 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
                                                        none (the circle around Owenheal is gone): Frost Nova / Fire Blast
                                                        where it stands; Fire Blast while walking
       C3 后撤点视线 at the end of the walk-off (arrived and standing, 12 s, stuck) its own look shows neither the main
-         nor a mob it fights, or casts on that mob are refused for sight there in the next 4 s (Supervisor for the
+         nor a mob it fights, or in the next 4 s casts on that mob are refused for sight there in 2 rounds or 2 looks in
+         a row show neither (Supervisor for the
          user 2026-12-08: "退开点必须能看见主力或目标，看不见就少退"): the spot is voided and it walks off less, to a
-         walked point 5+ yd nearer where it cast Frost Nova than that spot, never past it (no 15 yd minimum from
+         walked point 5+ yd nearer where it cast Frost Nova than that spot, by a straight walk 12+ yd clear of the mobs
+         fighting there (no 15 yd minimum from
          Owenheal, 8 yd while a mob is on the mage); none: fight on from there
       C3 group mode: 2+ enemies (its own sheep counts)
          群控  2+ mobs within 10 yd of it, none on the main, no idle mob within 12 yd -> Frost Nova, then walk off
@@ -94,9 +96,13 @@ SAVE_VOID_YD = 4.0
 # WALK_OFF_SEEN_YD of a place known to see (where it saw on this walk-off, where a teammate who sees stands) ranks first;
 # the last WALK_OFF_SEEN_MAX places it saw from are kept. Judged where it stands: within WALK_OFF_THERE_YD of the spot
 # or still, at most WALK_OFF_SETTLE_S after walk_state's "arrived"; seen there, it is watched WALK_OFF_WATCH_S more:
-# casts on its target refused for sight in LOS_FAILS rounds count as not seen (review-mage-walkoff-sight items 3, 4)
+# casts on its target refused for sight in LOS_FAILS rounds count as not seen (review-mage-walkoff-sight items 3, 4),
+# and so do WALK_OFF_BLIND_ROUNDS rounds in a row whose look shows neither the main nor a mob it fights at that
+# moment (the tank's new target after a switch; one such round is a flicker: follow-up review item 1, 5 of 23
+# arrivals that day switched target within 4.5 s). The walk off less never crosses the fight: its straight walk keeps
+# SAVE_FIGHT_CLEAR_YD from every mob fighting the party that it stands that far from (follow-up review item 2)
 WALK_OFF_LESS_YD, WALK_OFF_SEEN_YD, WALK_OFF_SEEN_MAX, WALK_OFF_LESS_MIN_YD = 5.0, 3.0, 20, 8.0
-WALK_OFF_THERE_YD, WALK_OFF_SETTLE_S, WALK_OFF_WATCH_S = 1.0, 2.0, 4.0
+WALK_OFF_THERE_YD, WALK_OFF_SETTLE_S, WALK_OFF_WATCH_S, WALK_OFF_BLIND_ROUNDS = 1.0, 2.0, 4.0, 2
 NOVA_YD, NOVA_CC_CLEAR_YD = 10.0, 12.0
 GROUP_MIN = 2
 PACK_FROM_MAIN_YD, PACK_RADIUS_YD, PACK_CLEAR_YD, PACK_SHEEP_LIMIT = 10.0, 8.0, 11.0, 4
@@ -307,26 +313,37 @@ def refused_since(c, mid, since):
     return len({t for t in (c.memory.get("los") or {}).get(mid, []) if t >= since})
 
 
-def sees_fight(c, since=None):
-    """Does it see the main or a mob it fights (fight_targets) from where it stands? Its own look: the collector's
-    seen_by (look is line-of-sight filtered; no tool tells sight from a point it does not stand on). since: a mob whose
-    casts were refused for sight in LOS_FAILS rounds since then counts as not seen (the server's answer from this
-    spot; review item 4). True / False; None when the record says nothing about any of them."""
-    known = False
+def sight_now(c, since=None):
+    """What its own look shows from where it stands (the collector's seen_by; look is line-of-sight filtered, no tool
+    tells sight from a point it does not stand on): "main" (the main), "target" (a mob it fights now, fight_targets:
+    after a target switch the new one), "refused" (only mobs whose casts were refused for sight in LOS_FAILS rounds
+    since `since`: the server's answer from this spot, review item 4; the main in view wins over refusals), "blind"
+    (neither), None (the record says nothing about any of them)."""
+    known, refused = False, False
     main = c.main
     if main and main["name"] != c.name:
         sb = (c.collected.get(main["name"]) or {}).get("seen_by")
         if sb is not None:
             if c.name in sb:
-                return True
+                return "main"
             known = True
     for x in fight_targets(c):
         if x.get("seen_by") is None:
             continue
         known = True
-        if c.name in x["seen_by"] and not (since is not None and refused_since(c, x["id"], since) >= LOS_FAILS):
-            return True
-    return False if known else None
+        if c.name in x["seen_by"]:
+            if since is not None and refused_since(c, x["id"], since) >= LOS_FAILS:
+                refused = True
+                continue
+            return "target"
+    return "refused" if refused else "blind" if known else None
+
+
+def sees_fight(c, since=None):
+    """Does it see the main or a mob it fights (fight_targets) from where it stands (sight_now)? True / False; None
+    when the record says nothing about any of them."""
+    s = sight_now(c, since)
+    return None if s is None else s in ("main", "target")
 
 
 def sight_hints(c, seen=()):
@@ -365,14 +382,26 @@ def walk_off_end(c):
     memory["move"] as it was, and 12 s later walk_state's timeout read as the end of the walk-off, 48 yd off): a
     travel hold takes the rounds (T_travel: its follow does not touch memory["move"]), another move heads elsewhere
     (survive, step in, C4_los, a stop, surfacing, R_retreat's walk), or, before it was judged, no move goes on and
-    walk_state did not end this one (refused)."""
+    walk_state did not end this one (refused). Taken over during the watch after a cast was refused for sight there
+    (C4_los walks off on the first such round, before the watch counts two; follow-up review item 3): the spot is
+    voided first, unless its look shows the main. A travel hold ends the tracked spot's positioning log too (its
+    follow leaves memory["move"] as it was: else "arrived (timeout)" 12 s later, 50 yd off; follow-up item 5d)."""
     wo = c.memory.get("walk_off_go")
     if not wo:
         return
     mv = c.memory.get("move")
-    if (S.travel_hold(c) or (mv is not None and dist(mv["to"], wo["to"]) > S.MOVE_SAME_YD)
+    hold = S.travel_hold(c)
+    if not (hold or (mv is not None and dist(mv["to"], wo["to"]) > S.MOVE_SAME_YD)
             or (mv is None and wo.get("judged_t") is None and walk_end(c, wo["to"], wo["t0"]) is None)):
-        c.memory.pop("walk_off_go", None)
+        return
+    c.memory.pop("walk_off_go", None)
+    since = wo.get("judged_t")
+    if since is not None and not wo.get("voided") and sight_now(c) != "main" \
+            and any(refused_since(c, mid, since) for mid in (c.memory.get("los") or {})):
+        c.memory.setdefault("save_void", []).append(list(wo["to"]))
+        spotlog.void(c, "C3_walk_off", wo["to"], "casts refused for sight there")
+    if hold:
+        spotlog.end(c, "C3_walk_off", wo["to"], "travel hold")
 
 
 def save_point(c, anchor, less=None, hints=None):
@@ -381,14 +410,17 @@ def save_point(c, anchor, less=None, hints=None):
     another floor; the shortest walk -> (point, "own" / "trail"); none -> (None, None): no walk (no computed fallback:
     the circle around Owenheal is gone). flags["save_cands"]: the candidate counts for the positioning log.
     The walk-off (C3) only: less = {"from": where it cast Frost Nova, "yd", "lo"}: only points at most yd from there
-    ("not_less") and not past it (no farther to walk to than that spot: "past_nova", the way through the frozen mobs),
-    lo-SAVE_MAX_YD from the anchor ("anchor_near" / "anchor_out"; no 15 yd minimum: Owenheal often stands at the Frost
-    Nova spot and would leave nothing to walk off less to); hints = places known to see the main / its targets
-    (sight_hints): a point within WALK_OFF_SEEN_YD of one ranks first, then the shortest walk (cands["sight_hint"]: how
-    many qualified)."""
+    ("not_less") and reached by a straight walk that keeps SAVE_FIGHT_CLEAR_YD from every mob fighting the party it
+    stands that far from now ("path_fight": the way through the fight; the ones already near it do not count, it is
+    next to them anyway; follow-up review item 2: the old "no farther to walk to than the Frost Nova spot" dropped
+    ~60 % of a ring, both sides included), lo-SAVE_MAX_YD from the anchor ("anchor_near" / "anchor_out"; no 15 yd
+    minimum: Owenheal often stands at the Frost Nova spot and would leave nothing to walk off less to); hints = places
+    known to see the main / its targets (sight_hints): a point within WALK_OFF_SEEN_YD of one ranks first, then the
+    shortest walk (cands["sight_hint"]: how many qualified)."""
     spots, here = S.mob_spots(c), c.my["pos"]
     void = c.memory.get("save_void") or []
     hinted = [0]
+    far_fight = [p for _k, p in spots[0] if dist(p, here) >= SAVE_FIGHT_CLEAR_YD] if less is not None else []
 
     def near_hint(pos):
         return any(dist(pos, h) <= WALK_OFF_SEEN_YD for h in hints or ())
@@ -405,8 +437,8 @@ def save_point(c, anchor, less=None, hints=None):
                 return "anchor_near"
             if dist(pos, less["from"]) > less["yd"]:
                 return "not_less"
-            if dist(pos, here) > dist(less["from"], here):
-                return "past_nova"
+            if any(S.seg_dist(p, here, pos) < SAVE_FIGHT_CLEAR_YD for p in far_fight):
+                return "path_fight"
         if any(dist(pos, v) < SAVE_VOID_YD for v in void):
             return "void"
         if RS.other_level(pos, here, anchor):
@@ -778,6 +810,33 @@ def settled(c, to):
     return len(tr) >= 2 and dist(tr[-2][1], tr[-1][1]) < S.WALK_STILL_YD
 
 
+def watch_there(c, wo):
+    """The WALK_OFF_WATCH_S after it was judged to see from the walk-off spot, each round judged by what it should
+    see at that moment (sight_now since the judgement: the main, or a mob it fights now, the tank's new target after a
+    switch included) -> the void reason, or None (fine so far):
+      "casts refused for sight there"   its look shows only mobs whose casts were refused for sight in LOS_FAILS
+                                        rounds since (the main in view wins);
+      "no sight to the main or its target there for 2 rounds"   WALK_OFF_BLIND_ROUNDS rounds in a row (wo["blind"]:
+                                        their times, one per round, a second pass adds none) whose look shows
+                                        neither; one such round is a flicker or a target switch and is judged again
+                                        (follow-up review item 1: one round voided the spot "refused for sight" with no
+                                        refusal at all). The record saying nothing (None) neither counts nor resets."""
+    s = sight_now(c, since=wo["judged_t"])
+    if s == "refused":
+        return "casts refused for sight there"
+    if s is None:
+        return None
+    if s != "blind":
+        wo["blind"] = []
+        return None
+    blind = wo.setdefault("blind", [])
+    if not blind or blind[-1] < c.now:
+        blind.append(c.now)
+    if len(blind) < WALK_OFF_BLIND_ROUNDS:
+        return None
+    return f"no sight to the main or its target there for {len(blind)} rounds"
+
+
 def c3_walk_off_sight(c):
     """[C3] The walk-off spot must see the main or its target (Supervisor for the user 2026-12-08: "退开点必须能看见主力
     或目标，看不见就少退"). Live 2026-12-08 10:42 (Shadowfang Keep): Frost Nova, a walk-off 24.7 yd onto a tank trail
@@ -785,8 +844,9 @@ def c3_walk_off_sight(c):
     ended 15 s later, C4_los found no seer out of melee. Sight is known only where it stands (look), so it is judged at
     the end of the walk, like the healer's safe spot: arrived (once it stands: settled, at most WALK_OFF_SETTLE_S),
     12 s timeout, or stuck (the spot is voided "walk stuck" either way). Its own look shows the main or a mob it fights
-    (or the record does not say) -> watched WALK_OFF_WATCH_S: casts on that mob refused for sight in LOS_FAILS rounds
-    count as not seen. Not seen -> the spot (and its 4 yd neighbours) is voided (save_void: the survive spots and the
+    (or the record does not say) -> watched WALK_OFF_WATCH_S (watch_there): casts on that mob refused for sight in
+    LOS_FAILS rounds, or WALK_OFF_BLIND_ROUNDS rounds in a row whose look shows neither the main nor a mob it fights
+    then, count as not seen. Not seen -> the spot (and its 4 yd neighbours) is voided (save_void: the survive spots and the
     next walk-off of this fight skip it too) and it walks off less (walk_off_less). On the way: the rules below as
     before (prepare's walk_off_end forgets it when another walk, a follow, a travel hold or a retreat takes over)."""
     m = c.memory
@@ -794,14 +854,15 @@ def c3_walk_off_sight(c):
     if not wo:
         return None
     to = wo["to"]
-    if wo.get("judged_t") is not None:  # it saw from there: casts refused for sight still count (review item 4)
+    if wo.get("judged_t") is not None:  # it saw from there: watched WALK_OFF_WATCH_S (review item 4, follow-up item 1)
         if c.now - wo["judged_t"] > WALK_OFF_WATCH_S:
             m.pop("walk_off_go", None)
             return None
-        if sees_fight(c, since=wo["judged_t"]) is not False:
+        why = watch_there(c, wo)
+        if why is None:
             return None
         m.pop("walk_off_go", None)
-        return walk_off_less(c, wo, "casts refused for sight there")
+        return walk_off_less(c, wo, why)
     end = walk_end(c, to, wo["t0"])
     if end is None:
         return None  # still on the way: the rules below as before
@@ -823,7 +884,8 @@ def c3_walk_off_sight(c):
 def walk_off_less(c, wo, void_why):
     """No sight at the end of the walk-off: void its spot (unless voided already) and walk off less: a walked point
     (save_point less=) at least WALK_OFF_LESS_YD nearer where it cast Frost Nova than the voided spot and than where
-    it stands (review item 2: a detour or a timeout leaves it farther off than the spot), not past that spot, at most
+    it stands (review item 2: a detour or a timeout leaves it farther off than the spot), by a straight walk clear of
+    the fight there (path_fight), at most
     30 yd from the anchor (at least WALK_OFF_LESS_MIN_YD while a mob is on the mage: it would bring it onto Owenheal,
     review item 7), clear of mobs, places known to see first (sight_hints with this walk-off's seen places). Tracked
     again (walk_off_go), so the next spot is judged the same way and each step is shorter; none: fight on from here
@@ -834,8 +896,8 @@ def walk_off_less(c, wo, void_why):
         spotlog.void(c, "C3_walk_off", to, void_why)
     why = "walk off less: no sight from there"
     name, anchor, _ = heal_anchor(c)
-    if not anchor:
-        spotlog.none(c, "C3_walk_off", None, "fight on from here", why=why)
+    if not anchor:  # Owenheal gone and the main is itself (follow-up review item 5c): no walk point is looked for
+        spotlog.none(c, "C3_walk_off", None, "fight on from here", why="walk off less: no anchor")
         return None
     frm = wo["from"]
     back = min(dist(c.my["pos"], frm), dist(to, frm)) - WALK_OFF_LESS_YD

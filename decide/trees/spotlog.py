@@ -16,7 +16,8 @@ Every safe-spot decision of every guard becomes one line of its log, logs/decide
            west, 25 yd past the tank, toward the nearest reachable point); once per spot. Another map or a jump of
            more than JUMP_YD in one round ends the spot instead (why "map changed" / "teleported").
   end      the tracked spot is over without arriving: the fight ended, or the character now walks elsewhere / not at
-           all (another rule's walk, a stop to cast, a refused move); why says which.
+           all (another rule's walk, a stop to cast, a refused move), or a travel hold took over (the mage's walk-off,
+           end()); why says which.
   resume   a rule walks on to a spot it chose before (the healer's safe spot after a line-of-sight walk): tracked
            again, no new pick line.
   follow   no walk point: the healer follows the person it cannot see (user 2026-12-05 "看不到人，就跟随"; rules
@@ -202,6 +203,19 @@ def resume(c, rule, to, anchor=None):
     emit(c, "resume", rule=rule, to=_p(to), at=_p(here), gap_yd=_r(dist(here, to)))
     c.memory[TRACK] = {"rule": rule, "to": list(to), "t0": c.now, "anchor": anchor, "arrived_t": None, "done": False,
                        "best": dist(here, to), "away": False, "map": c.my.get("map"), "last": list(here)}
+
+
+@_guarded
+def end(c, rule, to, why):
+    """`rule` gave up its tracked spot before reaching it in a way track() cannot see (the mage's walk-off taken over
+    by a travel hold, whose follow leaves memory["move"] as it was): one "end" line, the tracking is over."""
+    tr = c.memory.get(TRACK)
+    if not tr or tr["done"] or tr["rule"] != rule or tr["arrived_t"] is not None or dist(tr["to"], to) > MOVE_SAME_YD:
+        return
+    tr["done"] = True
+    here = c.my.get("pos")
+    emit(c, "end", rule=rule, to=_p(tr["to"]), after_s=_r(c.now - tr["t0"]), arrived=False, why=why, at=_p(here),
+         gap_yd=_r(dist(here, tr["to"])))
 
 
 @_guarded

@@ -315,7 +315,7 @@ check('walk-off spot voided without sight', f.cls === 'c-error' && f.text.includ
 f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [], hp: 91 }, from: [-224.6, 2121.2, 81], to: [-212, 2118, 80.9],
   walk_yd: 13, source: 'own', anchor: { name: 'Owenheal', yd_from_spot: 11.6, yd_now: 24.6 },
   candidates: { looked: 26, ok: 3, dropped: { not_less: 15, fight_mob: 4, anchor_out: 2, void: 2 }, sources: { own: 5, trail: 21 }, picked: { source: 'own', member: 'Owenfrost', n: 3 }, sight_hint: 1 } }, 'frost', 'Owenfrost');
-check('walk off less: why, new drop reasons and the sight hint translated', f.text.includes('那里看不到主力和目标，少退一点') && f.text.includes('没比作废的点近 5 码')
+check('walk off less: why, new drop reasons and the sight hint translated', f.text.includes('那里看不到主力和目标，少退一点') && f.text.includes('没比作废的点（或现在站的地方，取近的）近 5 码')
   && f.text.includes('离锚点超过 30 码') && f.text.includes('合格的里 1 个靠近看得到主力或目标的地方') && !/undefined|not_less|anchor_out/.test(f.text), f);
 f = g({ spot: 'none', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [{ id: 'X', name: 'Bleak Worg' }], hp: 80 }, at: [-224.6, 2121.2, 81],
   candidates: { looked: 20, ok: 0, dropped: { anchor_near: 3, past_nova: 2, not_less: 15 }, sources: { own: 4, trail: 16 }, sight_hint: 0 }, fallback: 'fight on from here', anchor: 'Owenheal' }, 'frost', 'Owenfrost');
@@ -325,6 +325,16 @@ f = g({ spot: 'void', rule: 'C3_walk_off', to: [-15, 0, 0], why: 'casts refused 
 check('walk-off spot voided: casts refused for sight', f.text.includes('在那里施法被视线挡住') && !/casts refused/.test(f.text), f);
 f = g({ spot: 'void', rule: 'C3_walk_off', to: [-15, 0, 0], why: 'not reached in 12 s, no sight to the main or its target', at: [-25, -10, 0] }, 'frost', 'Owenfrost');
 check('walk-off spot voided: not reached, blind', f.text.includes('12 秒没走到，停下的地方也看不到主力和目标') && !/not reached/.test(f.text), f);
+// the walk-off follow-up review (2026-12-08): the watch's own reason, the walk clear of the fight, no anchor, a travel hold
+f = g({ spot: 'void', rule: 'C3_walk_off', to: [-15, 0, 0], why: 'no sight to the main or its target there for 2 rounds', at: [-15, 0, 0] }, 'frost', 'Owenfrost');
+check('walk-off spot voided in the watch: two blind looks', f.text.includes('到位后复查：那里连续 2 轮看不到主力，也看不到要打的怪') && !/no sight|rounds/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [], hp: 91 }, from: [-25, 0, 0], to: [-20, 0, 0],
+  walk_yd: 5, source: 'trail', anchor: { name: 'Owenheal', yd_from_spot: 20 }, candidates: { looked: 9, ok: 2, dropped: { path_fight: 1, not_less: 4 }, sight_hint: 0 } }, 'frost', 'Owenfrost');
+check('walk off less: the walk through the fight dropped', f.text.includes('直线走过去离在打的怪不到 12 码（要穿过战斗）') && !/path_fight/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C3_walk_off', why: 'walk off less: no anchor', trigger: { hit_by: [], hp: 70 }, at: [-15, 0, 0], fallback: 'fight on from here' }, 'frost', 'Owenfrost');
+check('walk off less without an anchor: no empty candidates part', f.text.includes('没有锚点') && f.text.includes('改为：原地继续打') && !/；；|候选|undefined/.test(f.text), f);
+f = g({ spot: 'end', rule: 'C3_walk_off', to: [-15, 0, 0], after_s: 1, arrived: false, why: 'travel hold', at: [-3, 4, 0], gap_yd: 12.6 }, 'frost', 'Owenfrost');
+check('walk-off spot ended by a travel hold', f.text.includes('赶路不还手接手了') && f.text.includes('离点 12.6 码') && !/travel hold/.test(f.text), f);
 f = g({ action: { do: 'move', pos: [-212, 2118, 80.9], why: 'walk off less: no sight from there (own)' }, by: 'Owenfrost/C_fight/C3_walk_off_sight', result: { ok: true, tool: 'move_to', ms: 50 } }, 'frost', 'Owenfrost');
 check('walk off less node translated', f.text.includes('冰环后撤点看不到就少退') && !/C3_walk_off_sight/.test(f.parts.map((p) => p.s).join('|')), f);
 f = g({ observe: 'transport' });

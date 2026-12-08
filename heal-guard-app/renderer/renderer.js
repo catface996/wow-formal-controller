@@ -231,8 +231,9 @@ const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位'
 const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
   ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
   anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
-  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比作废的点近 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码',
-  anchor_near: '离锚点不到 8 码（有怪在打法师，不把它带到治疗身上）', past_nova: '在放冰霜新星的地方另一边（要穿过战斗）' };
+  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比作废的点（或现在站的地方，取近的）近 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码',
+  anchor_near: '离锚点不到 8 码（有怪在打法师，不把它带到治疗身上）', past_nova: '在放冰霜新星的地方另一边（要穿过战斗）',
+  path_fight: '直线走过去离在打的怪不到 12 码（要穿过战斗）' };
 const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
 const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
   'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
@@ -245,11 +246,15 @@ function spotWhy(w) {
     'not reached in 12 s, no sight to the main or its target': '12 秒没走到，停下的地方也看不到主力和目标',
     'casts refused for sight there': '在那里施法被视线挡住',
     'walk off less: no sight from there': '那里看不到主力和目标，少退一点',
+    'walk off less: no anchor': '要少退，但没有锚点（Owenheal 不在、主力是自己），不找点',
+    'travel hold': '赶路不还手接手了（跟着主力走），不再去这个点',
     'walking elsewhere': '改走别处了（别的规则的走位、停下读条）', 'not walking there any more': '不再往那走了（移动被拒或已停下）',
     'map changed': '换了地图（进出副本）', teleported: '被传送了', replaced: '换成接着走之前的点' };
   if (fixed[s]) return fixed[s];
   const tail = { 'no line of sight': '看不到他', 'out of range': '离得太远' };
-  let k = /^danger (\S+) (\d+)% \(3 s: (-?\d+)%\): (no line of sight|out of range)$/.exec(s);
+  let k = /^no sight to the main or its target there for (\d+) rounds$/.exec(s);
+  if (k) return `到位后复查：那里连续 ${k[1]} 轮看不到主力，也看不到要打的怪`;
+  k = /^danger (\S+) (\d+)% \(3 s: (-?\d+)%\): (no line of sight|out of range)$/.exec(s);
   if (k) return `${k[1]} 濒危 ${k[2]}%（3 秒后约 ${k[3]}%），${tail[k[4]]}`;
   k = /^(\S+) (\d+)%: (no line of sight|out of range)$/.exec(s);
   if (k) return `${k[1]} ${k[2]}% 要加血，${tail[k[3]]}`;
@@ -326,6 +331,7 @@ function spotText(r) {
         + `${r.candidates ? '；' + spotCands(r.candidates) : ''}${r.replaces ? `；换掉 ${r.replaces.after_s} 秒前选的 ${xyz(r.replaces.to)}（${r.replaces.arrived ? '已到位' : '没到位'}）` : ''}`;
     case 'none':
       if (r.follow) return `${rule}：${spotWhy(r.why)}，刚跟随失败或超时，暂不再跟（${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
+      if (!r.candidates) return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
       return `${rule}：没有合格的真实点位（${spotWhy(r.why)}；${spotTrigger(r.trigger)}），在 ${xyz(r.at)}；${spotCands(r.candidates)}；改为：${SPOT_FALLBACK[r.fallback] || r.fallback || '无'}`;
     case 'arrived':
       return `${rule}：${SPOT_HOW[r.how] || r.how}，用时 ${r.after_s} 秒，离点 ${r.gap_yd} 码；${spotState(r)}`;

@@ -621,6 +621,10 @@ class WalkOffSight(unittest.TestCase):
             s.set("Owenfrost", pos=(-3, 4.0 * (i + 1), 0))
             self.assertTrue(s.round()["by"].startswith("Owenfrost/T_travel"))
         self.assertNotIn("walk_off_go", s.guard.memory)
+        ends = [e for e in spot_lines(s, "end") if e["rule"] == "C3_walk_off"]
+        self.assertEqual([e["why"] for e in ends], ["travel hold"], "follow-up item 5d: its own end line")
+        self.assertEqual([a for a in spot_lines(s, "arrived") if a["rule"] == "C3_walk_off"], [],
+                         "no 'arrived (timeout)' 50 yd off")
         s.pipe.process = real                             # released, 13 s after the pick
         self.blind(s)
         for _ in range(3):
@@ -698,18 +702,185 @@ class WalkOffSight(unittest.TestCase):
         (n,) = [n for n in spot_lines(s, "none") if n["rule"] == "C3_walk_off"]
         self.assertIn("anchor_near", n["candidates"]["dropped"])
 
-    def test_never_past_the_frost_nova_spot(self):
-        """A point on the other side of the Frost Nova spot is no 'less' (the way goes through the fight)."""
-        s = self.setup()
-        s.guard.memory["walk_off_go"]["seen"] = []
-        s.mobs = [mob("A", (13, 0, 0), "Owentank")]       # X and Y died
+    def first_25(self, extra=None):
+        """The first walk-off spot is (-25, 0): Owenlight stands there and sees the tank (a hint), as in the follow-up
+        review's sketch; then Owenlight walks off. extra(s) runs before the Frost Nova round too."""
+        def before(s):
+            s.set("Owenlight", pos=(-25, 0, 0))
+            s.party["Owentank"]["seen_by"] = ["Owenlight"]
+            if extra:
+                extra(s)
+        s = self.setup(first=(-25.0, 0.0, 0.0), before=before)
+        s.set("Owenlight", pos=(-60, -60, 0))
+        return s
+
+    def test_a_point_beside_the_frost_nova_spot_is_less_when_its_walk_keeps_clear(self):
+        """Follow-up review item 2: P (0, 15) is 15 yd from the Frost Nova spot F, 13.2 / 16.3 yd from the frozen X / Y
+        and its straight walk from (-25, 0) keeps 12.2 yd from X: walking there crosses no fight. The old "no farther
+        than F" test dropped it (29.2 > 25 yd) with ~60 % of the ring."""
+        s = self.first_25()
+        s.walked("Owenblade", [(0, 25, 0), (0, 20, 0), (0, 15, 0)])
+        s.set("Owenblade", pos=(0, 15, 0))
         self.blind(s)
-        s.set("Owenblade", pos=(0, 9, 0))                 # beyond the spot, and it sees the tank
+        s.party["Owentank"]["seen_by"] = ["Owenblade"]   # Owenblade sees the tank from P
+        s.set("Owenfrost", pos=(-25, 0, 0))
+        d = s.round()
+        self.assertEqual((act(d).get("pos"), d["by"]), ([0.0, 15.0, 0.0], self.SIGHT))
+        cands = spot_lines(s, "pick")[-1]["candidates"]
+        self.assertNotIn("past_nova", cands["dropped"])
+        self.assertGreaterEqual(cands["sight_hint"], 1)
+
+    def test_a_point_whose_walk_crosses_the_frozen_mobs_is_not(self):
+        """(6, 14) is clear of every mob and 15.2 yd from F, but the straight walk from (-25, 0) passes 9.3 yd from X:
+        through the fight ("path_fight"), even though a teammate who sees the tank stands there."""
+        s = self.first_25()
+        s.walked("Owenblade", [(6, 24, 0), (6, 19, 0), (6, 14, 0)])
+        s.set("Owenblade", pos=(6, 14, 0))
+        self.blind(s)
         s.party["Owentank"]["seen_by"] = ["Owenblade"]
+        s.set("Owenfrost", pos=(-25, 0, 0))
+        d = s.round()
+        self.assertEqual(d["by"], self.SIGHT)
+        self.assertNotEqual(act(d).get("pos"), [6.0, 14.0, 0.0])
+        self.assertIn("path_fight", spot_lines(s, "pick")[-1]["candidates"]["dropped"])
+
+    def watched(self, s):
+        """At (-15, 0) it sees A (the default look): judged, the watch begins. Casts held by the global cooldown (a cast
+        bar would hold the rule). -> the judgement time."""
+        s.guard.memory["gcd_until"] = s.now[0] + 30
+        s.set("Owenfrost", pos=(-15, 0, 0))
+        t = s.now[0]
+        s.round()
+        self.assertEqual(s.guard.memory["walk_off_go"].get("judged_t"), t)
+        return t
+
+    def test_one_look_without_them_after_a_target_switch_is_judged_again(self):
+        """Follow-up review item 1: the tank switched to Z, which its look does not show, for one round; then it sees
+        Z: the spot stands (one round was voided "refused for sight" before, with no refusal at all)."""
+        s = self.setup()
+        self.watched(s)
+        self.blind(s)
+        z = mob("Z", (14, 5, 0), "Owentank")
+        z["seen_by"] = {"Owentank": 2.0}
+        s.mobs.append(z)
+        s.set("Owentank", target="Z")
+        self.assertNotEqual(s.round()["by"], self.SIGHT)
+        z["seen_by"] = {"Owentank": 2.0, "Owenfrost": 29.0}
+        for _ in range(4):
+            s.round()
+        self.assertEqual(spot_lines(s, "void"), [])
+
+    def test_two_looks_in_a_row_without_them_void_it_with_that_reason(self):
+        s = self.setup()
+        self.watched(s)
+        self.blind(s)
+        z = mob("Z", (14, 5, 0), "Owentank")
+        z["seen_by"] = {"Owentank": 2.0}
+        s.mobs.append(z)
+        s.set("Owentank", target="Z")
+        got = [s.round()["by"] for _ in range(2)]
+        self.assertEqual(got[1], self.SIGHT, got)
+        (v,) = spot_lines(s, "void")
+        self.assertEqual((v["to"], v["why"]), ([-15.0, 0.0, 0.0], "no sight to the main or its target there for 2 rounds"))
+        self.assertEqual(s.guard.memory.get("los") or {}, {}, "no cast was refused")
+
+    def test_the_watch_lasts_4_s(self):
+        for late, voided in ((3, True), (5, False)):
+            s = self.setup()
+            t = self.watched(s)
+            while s.now[0] < t + late:                    # it sees A until then
+                s.round()
+            self.blind(s)
+            s.round()
+            s.round()
+            self.assertEqual(len(spot_lines(s, "void")), 1 if voided else 0, late)
+
+    def test_the_record_saying_nothing_during_the_watch_fights_on(self):
+        s = self.setup()
+        self.watched(s)
+        s.party["Owentank"]["seen_by"] = None
+        for x in s.mobs:
+            x["seen_by"] = None
+        for _ in range(5):
+            self.assertNotEqual(s.round()["by"], self.SIGHT)
+        self.assertEqual(spot_lines(s, "void"), [])
+
+    def test_a_mob_already_on_it_does_not_block_every_walk(self):
+        """path_fight counts only the mobs it stands 12+ yd from: X chased it to the spot (5.8 yd); every walk starts
+        next to X, so X cannot count, or no point would ever qualify. Back to the Frost Nova spot (seen there)."""
+        s = self.setup()
+        s.mobs = [mob("A", (13, 0, 0), "Owentank"), mob("X", (-20, -3, 0), "Owenfrost")]
+        self.blind(s)
+        s.set("Owenheal", pos=(0, 10, 0))
         s.set("Owenfrost", pos=(-15, 0, 0))
         d = s.round()
-        self.assertEqual((act(d).get("pos"), d["by"]), ([-10.0, 0.0, 0.0], self.SIGHT))
-        self.assertIn("past_nova", spot_lines(s, "pick")[-1]["candidates"]["dropped"])
+        self.assertEqual((act(d).get("pos"), d["by"]), ([0.0, 0.0, 0.0], self.SIGHT))
+
+    def test_line_of_sight_walk_during_the_watch_after_a_refusal_voids_the_spot(self):
+        """Follow-up review item 3: one round of casts refused for sight there (with fallbacks: two refusals, one round)
+        and C4_los walks to Owenlight, who sees A, before the watch counts two: the blind spot is voided anyway; not
+        when its look shows the main there (then refusals never count)."""
+        for main_seen in (False, True):
+            s = self.setup()
+            s.mobs = [dict(mob("A", (13, 0, 0), "Owentank"), seen_by={"Owentank": 1.0, "Owenfrost": 28.0,
+                                                                      "Owenlight": 23.6})]   # X, Y died
+            if main_seen:
+                s.party["Owentank"]["seen_by"] = ["Owenfrost"]
+            s.set("Owenlight", pos=(-6, -14, 0))
+            for sp in (FB, FBALL, FBOLT):
+                s.game.fail[("cast", sp)] = "ERR no line of sight to target"
+            s.set("Owenfrost", pos=(-15, 0, 0))
+            got = [s.round()["by"] for _ in range(3)]
+            self.assertEqual(got[1], "Owenfrost/C_fight/C4_line_of_sight", got)
+            if main_seen:
+                self.assertEqual(spot_lines(s, "void"), [])
+                continue
+            (v,) = spot_lines(s, "void")
+            self.assertEqual((v["to"], v["why"]), ([-15.0, 0.0, 0.0], "casts refused for sight there"))
+            self.assertIn([-15.0, 0.0, 0.0], s.guard.memory["save_void"])
+
+    def test_no_anchor_for_the_walk_off_less_logs_none_without_candidates(self):
+        """Follow-up review item 5c: Owenheal gone and the main itself: no point is looked for, the line says so."""
+        s = self.setup()
+        self.blind(s)
+        s.set("Owenfrost", pos=(-15, 0, 0))
+        with mock.patch.object(mage, "heal_anchor", return_value=(None, None, None)):
+            self.assertNotEqual(act(s.round()).get("do"), "move")
+        n = [n for n in spot_lines(s, "none") if n["rule"] == "C3_walk_off"][-1]
+        self.assertEqual((n["why"], n.get("candidates"), n["fallback"]),
+                         ("walk off less: no anchor", None, "fight on from here"))
+
+    def test_a_second_pass_in_the_same_round_counts_the_blind_look_once(self):
+        """With the second action on, the tree runs twice in a round (an instant first): one blind look is one round."""
+        s = self.setup()
+        s.settings = {"Owenfrost": {"second_action": True}}
+        for sp in (FBALL, FBOLT, POLY, FS):
+            s.game.fail[("cast", sp)] = "ERR out of range"   # nothing lands at the arrival round (A 28 yd off)
+        s.set("Owenfrost", pos=(-15, 0, 0))
+        s.round()
+        self.assertIsNotNone(s.guard.memory["walk_off_go"].get("judged_t"))
+        s.game.fail.clear()
+        for name in ("Polymorph", "Flamestrike"):
+            s.ex.unavailable[name] = s.now[0] + 30         # the nukes only
+        self.blind(s)
+        z = mob("Z", (3, 5, 0), "Owentank")               # the tank's new target, 18.7 yd: Fire Blast reaches it
+        z["seen_by"] = {"Owentank": 2.0}
+        s.mobs.append(z)
+        s.set("Owentank", target="Z")
+        s.guard.memory.setdefault("threat_held", {})["Z"] = (s.now[0] - 5, s.now[0] - 5)
+        d = s.round()
+        self.assertEqual(act(d).get("spell"), FB, "an instant first: the second pass runs")
+        self.assertEqual(spot_lines(s, "void"), [])
+
+    def test_first_pick_near_a_teammate_who_sees_the_mob_on_owenheal(self):
+        """Follow-up review item 4 (M1): the mob beating Owenheal is a mob it fights (rescue), its seer is a hint."""
+        def owenlight_back(s):
+            s.set("Owenlight", pos=(-25, 0, 0))
+            w = mob("W", (-2, 3, 0), "Owenheal")
+            w["seen_by"] = {"Owenheal": 2.0, "Owenlight": 23.2}
+            s.mobs.append(w)
+        s = self.setup(first=(-25.0, 0.0, 0.0), before=owenlight_back)
+        self.assertGreaterEqual(spot_lines(s, "pick")[0]["candidates"]["sight_hint"], 1)
 
     def test_a_voided_spot_is_not_picked_again_in_the_same_fight(self):
         """Live 10:51:04 the same blind point (-224.6, 2121.3) was the walk-off spot again (the next fight then)."""
