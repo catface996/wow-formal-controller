@@ -51,10 +51,10 @@ from . import breath
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
-from .shared import (dist, rank_no, same_map, mana, go, top, b_follow, los_fails)
+from .shared import (dist, rank_no, mana, go, top, b_follow, los_fails)
 
 # ---------- numbers (md part one, section 2) ----------
-DANGER_HP, DANGER_AHEAD_S = 20, 3
+DANGER_HP, DANGER_AHEAD_S = S.DANGER_HP, S.DANGER_AHEAD_S   # in shared.py since 2026-12-08 (the paladin uses them too)
 HEAL_LINE = {"main": 75, "self": 70, "mate": 65}
 RENEW_LINE = {"main": 90, "self": 85, "mate": 80}
 RENEW_EVERY_S = 15.0
@@ -125,22 +125,11 @@ def heal_amounts(c, name):
 
 
 # ---------- what the rules look at (computed once a pass, in ctx.flags) ----------
-def people(c):
-    """Every living member on Owenheal's map with a position: name, id, role (main / self / mate), hp, loss,
-    predicted hp, distance, max hp."""
-    me = c.my
-    out = []
-    for name, i in c.members.items():
-        if i["state"] != "alive" or not i["pos"] or not same_map(i["map"], me["map"]):
-            continue
-        role = "self" if name == c.name else ("main" if c.main and name == c.main["name"] else "mate")
-        loss = i.get("hp_loss_per_s") or 0.0
-        hp = i["hp_pct"] if i["hp_pct"] is not None else 100
-        mx = ((c.collected.get(name) or {}).get("hp") or {}).get("max")
-        out.append({"name": name, "id": i["id"], "role": role, "hp": hp, "loss": loss,
-                    "ahead": hp - loss * DANGER_AHEAD_S, "pos": i["pos"], "dist": dist(me["pos"], i["pos"]),
-                    "max_hp": mx})
-    return out
+# people(c): every living member on Owenheal's map with a position (name, id, role main / self / mate, hp, loss,
+# predicted hp, distance, max hp); dangers(c): those below DANGER_HP now or in DANGER_AHEAD_S, main -> self -> others.
+# Moved to shared.py on 2026-12-08 (unchanged) for the paladin's emergency heal.
+people = S.people
+dangers = S.dangers
 
 
 def attackers(c):
@@ -411,14 +400,6 @@ def b_buffs(c):
 
 
 # ---------- [C] in combat ----------
-def dangers(c):
-    if "dangers" not in c.flags:
-        d = [p for p in people(c) if p["hp"] < DANGER_HP or p["ahead"] < DANGER_HP]
-        order = {"main": 0, "self": 1, "mate": 2}
-        c.flags["dangers"] = sorted(d, key=lambda p: (order[p["role"]], p["ahead"], p["name"]))
-    return c.flags["dangers"]
-
-
 def c2_danger(c):
     """Emergency heal on ONE person: the main in danger, else Owenheal, else the teammate whose hp in 3 s is lowest.
     One cast action whose fallbacks follow the md's order, so a spell that fails hands over in the same round:

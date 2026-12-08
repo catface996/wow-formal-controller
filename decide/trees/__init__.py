@@ -14,4 +14,5 @@ TREES = {
 CAST_TIME = {
     "Owenheal": lambda c, e: healer.cast_time(e, c),
     "Owenfrost": lambda c, e: mage.cast_time(c, e),
+    "Owenlight": lambda c, e: paladin.cast_time(c, e),   # Holy Light / Flash of Light (emergency heal, 2026-12-08)
 }

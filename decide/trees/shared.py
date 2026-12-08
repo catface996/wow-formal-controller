@@ -9,6 +9,8 @@
   moving         go: a move, re-sent only every MOVE_RESEND_S while walking to about the same place;
                  walk_state (walking, judged by position too), stop_here, spot_ok / clear_spot (where it may walk)
   fight clock    fight_clock: in a fight while anyone near fights; over after FIGHT_CALM_S of calm
+  danger         people / dangers: who is below DANGER_HP now or in DANGER_AHEAD_S (moved from healer.py on
+                 2026-12-08 for the paladin's emergency heal, unchanged)
   travelling     travel / travel_hold / t_stop_attack / travel_group: module 2's "hold fire while travelling"
                  (common/travel.py, user 2026-12-06), one T_travel group per tree
   bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
@@ -921,6 +923,39 @@ def own_pick(c, skip=()):
 
 def los_fails(c, tid, window_s=8.0):
     return len([t for t in c.memory.get("los", {}).get(tid, []) if c.now - t <= window_s])
+
+
+# ---------- who is in danger (moved from healer.py on 2026-12-08, unchanged: the healer's C2 line, which the
+# paladin's emergency heal uses too) ----------
+DANGER_HP, DANGER_AHEAD_S = 20, 3
+
+
+def people(c):
+    """Every living member on this character's map with a position: name, id, role (main / self / mate), hp, loss,
+    predicted hp, distance, max hp."""
+    me = c.my
+    out = []
+    for name, i in c.members.items():
+        if i["state"] != "alive" or not i["pos"] or not same_map(i["map"], me["map"]):
+            continue
+        role = "self" if name == c.name else ("main" if c.main and name == c.main["name"] else "mate")
+        loss = i.get("hp_loss_per_s") or 0.0
+        hp = i["hp_pct"] if i["hp_pct"] is not None else 100
+        mx = ((c.collected.get(name) or {}).get("hp") or {}).get("max")
+        out.append({"name": name, "id": i["id"], "role": role, "hp": hp, "loss": loss,
+                    "ahead": hp - loss * DANGER_AHEAD_S, "pos": i["pos"], "dist": dist(me["pos"], i["pos"]),
+                    "max_hp": mx})
+    return out
+
+
+def dangers(c):
+    """The people below DANGER_HP now or in DANGER_AHEAD_S at their hp loss, main -> self -> mates, then the lowest in
+    3 s, then the name; once a pass (flags["dangers"])."""
+    if "dangers" not in c.flags:
+        d = [p for p in people(c) if p["hp"] < DANGER_HP or p["ahead"] < DANGER_HP]
+        order = {"main": 0, "self": 1, "mate": 2}
+        c.flags["dangers"] = sorted(d, key=lambda p: (order[p["role"]], p["ahead"], p["name"]))
+    return c.flags["dangers"]
 
 
 # ---------- rules ----------

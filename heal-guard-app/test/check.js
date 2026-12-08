@@ -427,6 +427,12 @@ f = g({ rotation: 'buff_landed', spell: 'Battle Shout', after_misses: 1 });
 check('rotation: landed after a miss', f.cls === 'c-event' && f.text.includes('Battle Shout 上身了') && f.text.includes('连续 1 次'), f);
 f = g({ rotation: 'buff_landed', spell: 'Slice and Dice' });
 check('rotation: landed', f.text === 'Slice and Dice 上身了', f);
+// the paladin's emergency heal (decide/trees/paladin.py emergency_heal, 2026-12-08): a danger key event
+f = g({ action: { do: 'cast', spell: 647, target: '2139', why: 'emergency heal Owenblade 15% (3 s: 15%): Owenheal dead' }, by: 'Owenlight/emergency_heal/heal',
+  result: { ok: true, tool: 'cast', spell: 'Holy Light', spell_id: 647, tried: [{ spell: 'Holy Light', id: 647, ok: true }] } }, 'paladin', 'Owenlight');
+check('paladin emergency heal: node names and the danger key', f.label === '加血' && f.text.includes('应急治疗 › 加血') && f.key === 'danger' && !/undefined/.test(f.text), f);
+f = g({ hold: 'Owenlight/emergency_heal/casting' }, 'paladin', 'Owenlight');
+check('paladin emergency heal: holding for its cast bar', f.text.includes('应急治疗 › 施法中'), f);
 // a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
 f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
 check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);

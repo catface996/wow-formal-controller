@@ -18,6 +18,9 @@ from decide.trees import paladin
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
 LOH, BOP, HOJ, JUDGE = 633, 1022, 853, 20271
 MIGHT, WISDOM, DEVOTION, SEAL = 19834, 19742, 10290, 20288
+HOLY_LIGHT, FLASH = 647, 19750   # Holy Light rank 3 (the book's top); Flash of Light rank 1 is not learnt yet (classic id)
+WITH_FLASH = {"spells": PALADIN["spells"] + [
+    {"id": 19750, "name": "Flash of Light", "rank": "Rank 1", "cost": 35, "range": 40, "cooldown_ms": 0}]}
 
 
 def aura(name, sec=300.0):
@@ -52,7 +55,7 @@ def mob(mid, pos, attacking=None, hp=100, reaction="hostile"):
 
 
 class Sim:
-    def __init__(self, buffs=True):
+    def __init__(self, buffs=True, book=None):
         self.tmp = Path(tempfile.mkdtemp())
         self.now = [1000.0]
         self.seq = 0
@@ -60,7 +63,7 @@ class Sim:
         # also one that comes back near an older one; how module 2 spaces the points it records (10 yd, 5 yd up / down)
         # and drops an out-and-back is tested in common/tests/test_common.py
         self.pipe = Pipeline({**common_config.defaults(), "trail_same_yd": 2.0, "trail_return_yd": 0.0})
-        self.game = FakeGame(book=PALADIN)
+        self.game = FakeGame(book=book or PALADIN)
         self.ex = Executor("wow_owenza", client_factory=self.game.client, clock=lambda: self.now[0])
         self.ex.load_spellbook()
         self.guard = runner.Guard("Owenlight", paladin.TREE, self.ex, in_path=self.tmp / "in.json",
@@ -435,6 +438,152 @@ class Assist(unittest.TestCase):
         for _ in range(3):
             d = s.round()
             self.assertEqual((d["by"], d["action"]), ("Owenlight/assist/idle", None))
+
+
+class EmergencyHeal(unittest.TestCase):
+    """Supervisor for the user 2026-12-08 (skills audit L1): someone in danger whom Owenheal cannot help (dead / away,
+    mana < 15 %, or he is > 40 yd from Owenheal), within 40 yd, the paladin standing -> Flash of Light if learnt, else
+    Holy Light, on his id; HOLD while its cast bar runs."""
+
+    def sim(self, book=None, **healer):
+        s = Sim(book=book)
+        s.round()                                         # it has stood one round (not moving)
+        if healer:
+            s.set("Owenheal", **healer)
+        return s
+
+    def test_holy_light_on_him_when_the_healer_is_dead(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"], fb(d)),
+                         ("Owenlight/emergency_heal/heal", HOLY_LIGHT, "2139", []), "no Flash of Light learnt")
+        self.assertEqual(s.sent, [("cast", {"spell": HOLY_LIGHT, "target": "2139"})])
+        self.assertIn("Owenheal dead", act(d)["why"])
+
+    def test_holds_while_the_cast_bar_runs_then_goes_on(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        s.set("Owenfrost", auras=[])                      # a buff missing: it must wait for the cast bar
+        t = s.now[0]
+        self.assertEqual(act(s.round())["spell"], HOLY_LIGHT)
+        s.set("Owenblade", hp=100)                         # healed: still nothing until the bar is over
+        for _ in range(2):
+            d = s.round()
+            self.assertEqual((d["by"], d["action"]), ("Owenlight/emergency_heal/casting", None))
+        self.assertAlmostEqual(s.guard.memory["busy_until"] - t, 2.5, places=2, msg="the skill file's cast_s")
+        d = s.round()                                     # 3 s after: the bar is over, the buffs go on
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/buffs", WISDOM, "2138"))
+
+    def test_healer_fine_no_heal(self):
+        s = self.sim()
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))          # 16 yd from Owenheal, its mana 89 %
+        for _ in range(3):
+            d = s.round()
+            self.assertNotIn("emergency_heal", d["by"])
+            self.assertNotEqual(act(d).get("spell"), HOLY_LIGHT)
+
+    def test_healer_away(self):
+        s = self.sim(pos=(-150, 5, 0))                    # more than 100 yd off: "away" for this guard (context.AREA_YD)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/emergency_heal/heal", HOLY_LIGHT, "2139"))
+        self.assertIn("Owenheal away", act(d)["why"])
+
+    def test_healer_out_of_mana(self):
+        s = self.sim(mana=15)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        self.assertNotIn("emergency_heal", s.round()["by"], "15 %: the healer can still help")
+        s.set("Owenheal", mana=14)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (HOLY_LIGHT, "2139"))
+        self.assertIn("Owenheal mana 14%", act(d)["why"])
+
+    def test_he_is_too_far_from_the_healer(self):
+        s = self.sim()
+        s.set("Owenblade", hp=15, pos=(35, 0, 0))         # 45 yd from Owenheal, 35 yd from the paladin
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/emergency_heal/heal", HOLY_LIGHT, "2139"))
+
+    def test_out_of_the_paladins_range_no_heal(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", hp=15, pos=(41, 0, 0))
+        for _ in range(2):
+            self.assertNotIn("emergency_heal", s.round()["by"])
+
+    def test_projected_below_20_in_3_s(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", pos=(5, 0, 0))
+        for _ in range(4):                                # full hp over module 2's 4 s loss window
+            s.round()
+        for hp in (90, 80, 70, 60, 50):                   # 10 % a second: at 50 %, 20 % in 3 s (not below)
+            s.set("Owenblade", hp=hp)
+            self.assertNotIn("emergency_heal", s.round()["by"], hp)
+        s.set("Owenblade", hp=40)                         # 40 % now, 10 % in 3 s
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenlight/emergency_heal/heal", HOLY_LIGHT, "2139"))
+
+    def test_on_itself_by_its_own_id(self):
+        s = self.sim(alive=False)
+        s.set("Owenlight", hp=15)
+        s.round()
+        self.assertEqual(s.sent, [("cast", {"spell": HOLY_LIGHT, "target": "2135"})])
+
+    def test_flash_of_light_first_once_learnt(self):
+        s = self.sim(book=WITH_FLASH, alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (FLASH, "2139", [(HOLY_LIGHT, "2139")]))
+        t = s.now[0] - 1
+        s.round()                                         # learnt on the next pass
+        self.assertAlmostEqual(s.guard.memory["busy_until"] - t, 1.5, places=2, msg="Flash of Light: 1.5 s")
+
+    def test_not_while_moving(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        s.set("Owenlight", pos=(2, 0, 0))                 # moved 2 yd since the last round
+        s.round()
+        self.assertNotIn(HOLY_LIGHT, [c[1].get("spell") for c in s.sent], "moving: no cast bar")
+        d = s.round()                                     # stood a round
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/emergency_heal/heal", HOLY_LIGHT))
+
+    def test_not_while_its_attack_walks_it_to_a_mob(self):
+        s = self.sim(alive=False)
+        s.mobs = [mob("A", (12, 0, 0), "Owentank")]
+        s.guard.memory.update(attacking="A", attack_t=s.now[0] - 0.5)   # its attack order, the mob 12 yd off
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_in_the_global_cooldown_it_holds(self):
+        s = self.sim(alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        s.guard.memory["gcd_until"] = s.now[0] + 1.0
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/emergency_heal/heal", None))
+        self.assertEqual(act(s.round())["spell"], HOLY_LIGHT)
+
+    def test_the_healers_rescue_comes_first(self):
+        s = self.sim(mana=10)                             # Owenheal out of mana: it cannot help
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]
+        s.set("Owenheal", combat=True, attackers=["W"])
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        d = s.round()
+        self.assertTrue(d["by"].startswith("Owenlight/rescue/"), d["by"])
+
+    def test_tree_order(self):
+        names = [n.name for n in paladin.TREE.children]
+        self.assertEqual(names[names.index("rescue"):], ["rescue", "emergency_heal", "buffs", "assist"])
+        g = next(n for n in paladin.TREE.children if n.name == "emergency_heal")
+        self.assertEqual([n.name for n in g.children], ["casting", "heal"])
+        t = next(n for n in paladin.TREE.children if n.name == "T_travel")
+        self.assertEqual([n.name for n in t.children], ["stop_attack", "casting", "buffs", "hold"])
+
+    def test_cast_time_for_the_second_action(self):
+        from decide.trees import CAST_TIME
+        ctx = mock.Mock(skill=lambda name: {})            # no skill file: the built-in times
+        self.assertEqual(CAST_TIME["Owenlight"](ctx, {"name": "Holy Light", "rank": "Rank 3"}), 2.5)
+        self.assertEqual(CAST_TIME["Owenlight"](ctx, {"name": "Flash of Light", "rank": "Rank 1"}), 1.5)
+        self.assertEqual(CAST_TIME["Owenlight"](ctx, {"name": "Blessing of Might", "rank": "Rank 2"}), 0.0)
 
 
 class OneAction(unittest.TestCase):

@@ -18,11 +18,12 @@
 
 树根的 `prepare`：
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令、公共冷却 1.5 秒、死怪等。buff、Devotion Aura、圣印被受理：记下待核对（`buff_pending`），同一人同一 buff 10 秒内不再放（`buff_wait`）。Hammer of Justice 被受理：写眩晕标记，到期 = 受理时间 + 持续时间（技能文件 `duration_s`，缺省 3 秒）− 0.5 秒。Judgement 被受理：记 `judged_t`（它用掉圣印）。补 buff 的动作因目标问题（距离、视线）失败：这个人 10 秒内跳过（`buff_skip`）。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令、公共冷却 1.5 秒、死怪、读条到什么时候（`busy_until`：Holy Light / Flash of Light 被受理时，读条时间取技能文件的 `cast_s`，缺了用 2.5 / 1.5 秒；2026-12-08）等。buff、Devotion Aura、圣印被受理：记下待核对（`buff_pending`），同一人同一 buff 10 秒内不再放（`buff_wait`）。Hammer of Justice 被受理：写眩晕标记，到期 = 受理时间 + 持续时间（技能文件 `duration_s`，缺省 3 秒）− 0.5 秒。Judgement 被受理：记 `judged_t`（它用掉圣印）。补 buff 的动作因目标问题（距离、视线）失败：这个人 10 秒内跳过（`buff_skip`）。
 2. `drop_dead`、`fleeing`（每轮都跑，怪的轨迹才连续）。
 3. `check_stuns`：自己的眩晕标记到期就去掉；被晕的怪在读条，或离被晕时的位置超过 3 码，提前撤（宁短勿长，审查问题 1）。
 4. `verify_buffs`：施法之后第一次读到那个人的状态（读到的时间晚于施法 0.2 秒以上）还没有这个 buff，或剩 ≤ 30 秒（圣印 ≤ 1 秒），算没生效：等 10 秒再试，连续没生效每次翻倍，最多 60 秒；记进 `memory["buff_not_landed"]`（最近 20 条）。60 秒都没读到那个人的状态就不再核对。
 5. 清掉到期的 `buff_wait`、`buff_skip`；找打治疗的怪，放进 `flags["rescue"]`（见下）。
+6. 记站着不动从什么时候起（`shared.still_since`）；找要应急治疗的人，放进 `flags["emergency"]`（见下，2026-12-08）。
 
 `assist` 组自己的 `prepare`（`assist_target`）选协助目标，放进 `flags["tgt"]` 和 `flags["tgt_hold"]`。
 
@@ -36,7 +37,7 @@ flowchart TD
     A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
     R -- 是 --> RY["stop_attack（一次） → walk 沿来路 → hold"]
     R -- 否 --> T{"T_travel：赶路不还手？"}
-    T -- 是 --> TY["stop_attack（一次） → buffs 只补 buff → hold"]
+    T -- 是 --> TY["stop_attack（一次） → casting 读条中不动 → buffs 只补 buff → hold"]
     T -- 否 --> D1{"drop_controlled：自动攻击挂在羊或被 Gouge 的怪上？"}
     D1 -- 是 --> D1Y["stop_attack"]
     D1 -- 否 --> D2{"stop_chase：攻击的怪在逃、前方有怪、已在 5 码外？"}
@@ -49,7 +50,13 @@ flowchart TD
     RS2 -- 否 --> RS3{"attack：还没打它，或在 5 码外、4 秒没重发？"}
     RS3 -- 是 --> RS3Y["attack 这只怪"]
     RS3 -- 否 --> RS4["hold：不做别的"]
-    RS -- 否 --> BF{"buffs：有人缺 buff 或只剩 30 秒，蓝够，不在公共冷却？"}
+    RS -- 否 --> EH{"emergency_heal：在读应急治疗，或有人濒危而治疗顾不上？"}
+    EH -- 是 --> EH1{"casting：读条中？"}
+    EH1 -- 是 --> EH1Y["不动"]
+    EH1 -- 否 --> EH2{"heal：骑士站着，有治疗法术？"}
+    EH2 -- 是 --> EH2Y["Flash of Light（学会了才有）→ Holy Light，目标是他；公共冷却里不动"]
+    EH2 -- 否 --> BF
+    EH -- 否 --> BF{"buffs：有人缺 buff 或只剩 30 秒，蓝够，不在公共冷却？"}
     BF -- 是 --> BFY["补 buff：一个施法，其余要补的作回退"]
     BF -- 否 --> AS{"assist：有可以打的目标？"}
     AS -- 否 --> ASN["idle：不动"]
@@ -70,7 +77,7 @@ flowchart TD
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；骑士没加自己的规则 | 用户 2026-12-06 |
-| 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
+| 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `casting`（应急治疗的读条没完：不动，2026-12-08）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
 | 4 | `drop_controlled` | 自动攻击挂在羊或被 Gouge 的怪上 | `stop_attack` | v1 |
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 6 | `rescue` | Owenheal 活着；有怪的目标是 Owenheal 或在打 Owenheal，不是羊或被 Gouge（被眩晕的也算） | 只管离 Owenheal 最近的那只；这一组里总会做出决定，不往下看 | 用户 2026-12-04："骑士照旧救治疗"；只救 Owenheal："怪在打法师，血量不低的时候，不需要tank或者骑士救" |
@@ -78,6 +85,9 @@ flowchart TD
 | 6.2 | 　`hammer_of_justice` | 不在公共冷却里；那只怪在 10 码内，没有羊、Gouge、眩晕标记 | Hammer of Justice；有圣印、10 码内时 Judgement 作回退 | v1 |
 | 6.3 | 　`attack` | 还没在打它；或在打它、它在 5 码外、离上次 attack ≥ 4 秒 | attack，服务器带骑士走进近战 | 审查问题 15 |
 | 6.4 | 　`hold` | 其他 | 不动：救治疗时不做别的 | v1 |
+| 6a | `emergency_heal` | 应急治疗的读条没完；或有人濒危（血 < 20%，或血量 − 每秒掉血 × 3 < 20%，`shared.dangers`，和治疗的 C2 一样；主力 → 自己 → 队友），治疗顾不上（Owenheal 死了 / 不在附近 / 读不到、蓝 < 15%，或他离 Owenheal > 40 码），他在骑士 40 码内，8 秒内对他视线失败不到 2 次 | | Supervisor 替用户定（2026-12-08，审计 L1；v2 的 C3） |
+| 6a.1 | 　`casting` | 读条没完（`busy_until`） | 不动：下面的补 buff、圣印、攻击都会打断读条 | |
+| 6a.2 | 　`heal` | 骑士站着（0.5 秒内移动不到 1 码，攻击命令没挂在 5 码外的怪上）；在动就往下看 | 一个施法：Flash of Light（学会了才有，1.5 秒）→ Holy Light（最高级，2.5 秒），目标是他的 id（给自己也带自己的 id）；公共冷却里不动 | |
 | 7 | `buffs` | 不在公共冷却里；蓝 ≥ 15% | 按下面的顺序列出要补的，一个施法动作，其余放进回退，每个带自己的目标 | v1；2026-12-03 Blessing of Might 没上身 |
 | 8 | `assist` | 总是看（`prepare` 先选目标） | | |
 | 8.1 | 　`idle` | 没有目标 | 不动 | |
@@ -122,6 +132,9 @@ flowchart TD
 | `ASSIST_HOLD_S` | 2 秒 | 等坦克仇恨 |
 | `MELEE_YD` / `ATTACK_RESEND_S` | 5 码 / 4 秒（按轮约 3.5 秒） | 超出近战多久重发 attack |
 | `NOTES_KEEP` | 20 | 没生效记录保留条数 |
+| `EMERGENCY_YD` / `HEALER_REACH_YD` / `HEALER_OOM_PCT` | 40 码 / 40 码 / 15% | 应急治疗：他离骑士 / 他离 Owenheal 超过就算治疗够不着 / Owenheal 的蓝低于就算顾不上 |
+| `STILL_S` / `EMERGENCY_LOS_FAILS` | 0.5 秒 / 2 次 | 站着多久才读条 / 8 秒内视线失败几次就不给他读 |
+| `CAST_S` | Holy Light 2.5 秒、Flash of Light 1.5 秒 | 技能文件没有 `cast_s` 时的读条时间 |
 | 公共冷却 | 1.5 秒 | |
 
 ### 4. 和其他角色的联动
@@ -137,7 +150,7 @@ flowchart TD
 
 | 日志行 | 什么时候写 | 控制台显示 |
 |---|---|---|
-| `action` | 每个动作 | 「动作」，标签：不打被控的怪、不追逃跑的怪、保治疗、制裁之锤、攻击、加 buff、圣印、审判、停止攻击；`save_healer` 进关键事件「濒危救治」 |
+| `action` | 每个动作 | 「动作」，标签：不打被控的怪、不追逃跑的怪、保治疗、制裁之锤、攻击、加血（应急治疗）、加 buff、圣印、审判、停止攻击；`save_healer`、`emergency_heal` 进关键事件「濒危救治」 |
 | `hold` | 停住的节点变了 | 「等待」，如「解围治疗 › 保持：本轮不动作」、「协助主力 › 待命」、「协助主力 › 等坦克仇恨」 |
 | `flee` | 骑士的 `prepare` 跑 `fleeing` | 「逃跑」；`stop_chase` 的停止攻击进关键事件「逃跑的怪」 |
 | `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」 |
@@ -145,13 +158,14 @@ flowchart TD
 
 buff 没生效不单独写日志，只记在 `memory["buff_not_landed"]`，下次再补这个 buff 时写进动作的 `why`。骑士不选点，没有 `spot` 行；也没有 `rotation` 行。
 
-动作的 `why`：`target 怪id is a sheep / gouged`、`save Owenheal (N %) from 怪`、`stun 怪 on Owenheal`、`rescue Owenheal from 怪`、`buff Blessing of Might -> Owentank (missing)`（或 `expiring`，没生效过时加 `, did not land Nx before`；还有要补的加 `; then 队员:buff, ...`）、`assist Owentank: 怪`、`seal up`、`judgement 怪`。
+动作的 `why`：`emergency heal 名字 N% (3 s: N%): Owenheal dead / Owenheal mana N% / Owenheal N yd from him`、`target 怪id is a sheep / gouged`、`save Owenheal (N %) from 怪`、`stun 怪 on Owenheal`、`rescue Owenheal from 怪`、`buff Blessing of Might -> Owentank (missing)`（或 `expiring`，没生效过时加 `, did not land Nx before`；还有要补的加 `; then 队员:buff, ...`）、`assist Owentank: 怪`、`seal up`、`judgement 怪`。
 
 ### 6. 和原来设计（第一部分 v2 建议版）的不同
 
 第一部分没有确认，代码是旧守护（第二部分）的移植，所以 v2 里新增的几项都没有：
 
-- 没有保命（Divine Protection）、应急治疗（Holy Light）、当主力时开 Righteous Fury。
+- 没有保命（Divine Protection）、当主力时开 Righteous Fury。
+- 应急治疗（v2 的 C3）2026-12-08 做了（Supervisor 替用户定，审计 L1），条件按 v2：有人濒危、治疗顾不上、40 码内、骑士没在走；排在救治疗之后（v2 是"救治疗 > 应急治疗"），不看骑士自己的蓝（Holy Light 蓝不够时服务器拒绝，3 秒内不再试）；学会 Flash of Light 后它优先。
 - buff：战斗中和脱战都是剩 30 秒以内就补、五个人都补；v2 建议的"脱战 60 秒、战斗中只补主力、Owenheal 和自己的光环"没做。
 - 等仇恨：仍要求怪在打坦克；v2 建议的"目标在打骑士自己时不用等"没做。
 - 不单独移动到怪前 2 码，靠 attack 让服务器走过去，5 码外 4 秒重发。

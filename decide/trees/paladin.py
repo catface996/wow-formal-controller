@@ -15,6 +15,14 @@
                                         seal is on)
                     attack              when it is not attacking that mob yet (the server's attack walks into melee)
                     hold                nothing else happens while Owenheal is hit
+  emergency_heal    (Supervisor for the user 2026-12-08, skills audit L1; v2's C3) someone in danger (shared.dangers:
+                    below 20 % now or in 3 s at his hp loss; main -> self -> others) whom Owenheal cannot help (dead /
+                    away / not readable, mana < 15 %, or he is more than 40 yd from Owenheal), within 40 yd of the
+                    paladin and not out of its sight lately
+                    casting             its Holy Light's cast bar runs (busy_until) -> hold (also first in T_travel)
+                    heal                the paladin stands (not moved 1 yd within 0.5 s, not chasing a mob out of
+                                        melee) -> Flash of Light when learnt, else Holy Light (top rank), on his id
+                                        (its own id on itself); in the global cooldown: hold
   buffs             every member's paladin buff in BUFF_ORDER, in and out of combat; ONE cast whose fallbacks are
                     the other buffs needed (each with its own target). Skipped: on with > 30 s left (or permanent),
                     member dead / out of 30 yd / its status never read, a member a buff could not reach the last 10 s,
@@ -50,6 +58,7 @@ BLESSING_FOR = {"Owentank": "Blessing of Might", "Owenheal": "Blessing of Wisdom
                 "Owenfrost": "Blessing of Wisdom", "Owenblade": "Blessing of Might"}
 AURA, SEAL, JUDGE = "Devotion Aura", "Seal of Righteousness", "Judgement"
 HOJ, LOH, BOP, FORBEARANCE = "Hammer of Justice", "Lay on Hands", "Blessing of Protection", "Forbearance"
+HOLY_LIGHT, FLASH_OF_LIGHT = "Holy Light", "Flash of Light"
 TRACKED = frozenset(BLESSING_FOR.values()) | {AURA, SEAL}   # casts whose effect shows in the member's auras
 
 REFRESH_S, SEAL_FRESH_S = 30.0, 1.0
@@ -66,6 +75,13 @@ LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
 STUN_DEFAULT_S = 3.0
 STUN_MARGIN_S = 0.5         # the stun mark ends this much before the stun itself (short rather than long)
 STUN_MOVED_YD = 3.0         # a "stunned" mob this far from where it was: the stun did not hold, mark withdrawn
+# emergency heal (Supervisor for the user 2026-12-08, skills audit L1)
+EMERGENCY_YD = 40.0         # the member in danger within this of the paladin (Holy Light's range)
+HEALER_OOM_PCT = 15         # Owenheal's mana below this: it cannot help
+HEALER_REACH_YD = 40.0      # the member in danger farther than this from Owenheal: it cannot help
+STILL_S = 0.5               # stood (moved < shared.FOLLOW_STILL_YD) at least this long: not moving, a cast bar holds
+EMERGENCY_LOS_FAILS = 2     # sight failures on him within 8 s: not him (no casts into a wall)
+CAST_S = {HOLY_LIGHT: 2.5, FLASH_OF_LIGHT: 1.5}   # built in, when decide/skills/Owenlight.json lacks cast_s
 GCD_S = S.GCD_S
 MELEE_YD = 5.0
 ATTACK_RESEND_S = 4.0       # attacking but still out of melee this long after the last attack: attack again
@@ -121,6 +137,15 @@ def gcd(c):
 def asleep(c):
     """Sheep and gouged mobs: damage would wake them."""
     return S.asleep(c)
+
+
+def cast_time(c, entry):
+    """Cast seconds of a spellbook entry: the skill file's cast_s at its rank, else CAST_S, else 0 (instant). Also
+    decide/trees CAST_TIME["Owenlight"] (the second action, decide/pairing.py)."""
+    v = S.rank_table(c, entry, "cast_s")
+    if v is not None:
+        return float(v)
+    return CAST_S.get((entry or {}).get("name"), 0.0)
 
 
 def stun_secs(c):
@@ -185,6 +210,8 @@ def prepare(c):
         for kk in [kk for kk, t in d.items() if t <= c.now]:
             del d[kk]
     c.flags["rescue"] = rescue_target(c)
+    S.still_since(c)  # where it stands since when, sampled every pass (the emergency heal waits until it stands)
+    c.flags["emergency"] = emergency_target(c)
 
 
 def check_stuns(c):
@@ -205,7 +232,8 @@ def check_stuns(c):
 
 
 def learn(c, last):
-    do, ok, entry, tid, t, r = S.learn_common(c, last)
+    # cast_time: an accepted Holy Light / Flash of Light sets memory["busy_until"] (the emergency heal's casting rule)
+    do, ok, entry, tid, t, r = S.learn_common(c, last, lambda e: cast_time(c, e))
     if do != "cast":
         return
     m, a = c.memory, last.get("action") or {}
@@ -315,6 +343,62 @@ def r_stun(c):
 def r_attack(c):
     x = c.flags["rescue"]
     return attack(x, f"rescue {HEALER} from") if attack_due(c, x) else None
+
+
+# ---------- emergency heal (Supervisor for the user 2026-12-08, skills audit L1) ----------
+def casting(c):
+    """Its own cast bar runs (learn: an accepted Holy Light / Flash of Light, shared.learn_common's busy_until)."""
+    return c.now < c.memory.get("busy_until", 0.0)
+
+
+def healer_cannot_help(c, p):
+    """Why Owenheal cannot heal p, or None: not alive here (dead, ghost, away, unreadable), mana below HEALER_OOM_PCT,
+    or p farther than HEALER_REACH_YD from it."""
+    h = c.members.get(HEALER) or {}
+    if h.get("state") != "alive":
+        return f"{HEALER} {h.get('state') or 'missing'}"
+    mp = h.get("power_pct")
+    if h.get("power_type") == "mana" and isinstance(mp, (int, float)) and not isinstance(mp, bool) and mp < HEALER_OOM_PCT:
+        return f"{HEALER} mana {mp}%"
+    d = dist(h.get("pos"), p["pos"])
+    if d > HEALER_REACH_YD:
+        return f"{HEALER} {d:.0f} yd from him"
+    return None
+
+
+def emergency_target(c):
+    """prepare: whom to heal, or None. The first of shared.dangers (below 20 % now or in 3 s; main -> self -> others)
+    within EMERGENCY_YD of the paladin, without EMERGENCY_LOS_FAILS sight failures on him in 8 s, whom Owenheal cannot
+    help (healer_cannot_help) -> that person's dict plus "why"."""
+    for p in S.dangers(c):
+        if p["dist"] > EMERGENCY_YD or (p["role"] != "self" and S.los_fails(c, p["id"]) >= EMERGENCY_LOS_FAILS):
+            continue
+        why = healer_cannot_help(c, p)
+        if why:
+            return dict(p, why=why)
+    return None
+
+
+def moving(c):
+    """Moving, so a cast bar would break: it moved shared.FOLLOW_STILL_YD or more within the last STILL_S (sampled in
+    prepare every pass), or its attack order is on a mob out of melee (the server walks it there)."""
+    if c.now - S.still_since(c) < STILL_S:
+        return True
+    x = S.mob(c, c.memory.get("attacking"))
+    return bool(x and x.get("pos") and dist(c.my["pos"], x["pos"]) > MELEE_YD)
+
+
+def r_heal(c):
+    """The emergency heal: Flash of Light when learnt (1.5 s), else Holy Light (top rank, 2.5 s), the other as its
+    fallback, on his id (its own id on itself: range 40). Moving: None (the rules below go on)."""
+    p = c.flags.get("emergency")
+    if not p or moving(c):
+        return None
+    spells = [s for s in (top(c, FLASH_OF_LIGHT), top(c, HOLY_LIGHT)) if s]
+    if not spells:
+        return None
+    return cast([(s, p["id"]) for s in spells],
+                f"emergency heal {p['name']} {p['hp']}% (3 s: {p['ahead']:.0f}%): {p['why']}")
 
 
 # ---------- buffs ----------
@@ -428,8 +512,10 @@ TREE = Group(
     "Owenlight",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
-    # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on
-    S.travel_group(Rule("buffs", lambda c: not gcd(c), r_buffs)),
+    # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on; a running
+    # emergency heal's cast bar is not broken by a buff (2026-12-08)
+    S.travel_group(Rule("casting", casting, lambda c: HOLD),
+                   Rule("buffs", lambda c: not gcd(c), r_buffs)),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
@@ -439,6 +525,12 @@ TREE = Group(
           Rule("attack", lambda c: True, r_attack),
           Rule("hold", lambda c: True, lambda c: HOLD),
           when=lambda c: c.flags.get("rescue") is not None),
+    # someone in danger whom Owenheal cannot help (Supervisor for the user 2026-12-08, skills audit L1): heal him;
+    # while the cast bar runs nothing below may act (a buff, a seal or an attack's walk would break it)
+    Group("emergency_heal",
+          Rule("casting", casting, lambda c: HOLD),
+          Rule("heal", lambda c: True, S.no_cast_in_gcd(r_heal)),
+          when=lambda c: casting(c) or c.flags.get("emergency") is not None),
     Rule("buffs", lambda c: not gcd(c), r_buffs),
     Group("assist",
           Rule("idle", lambda c: c.flags.get("tgt") is None, lambda c: HOLD),
