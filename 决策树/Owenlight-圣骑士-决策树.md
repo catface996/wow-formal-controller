@@ -86,10 +86,10 @@ flowchart TD
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 6 | `rescue` | Owenheal 活着；有怪的目标是 Owenheal 或在打 Owenheal，不是羊或被 Gouge（被眩晕的也算） | 只管离 Owenheal 最近的那只；这一组里总会做出决定，不往下看 | 用户 2026-12-04："骑士照旧救治疗"；只救 Owenheal："怪在打法师，血量不低的时候，不需要tank或者骑士救" |
 | 6.1 | 　`save_healer` | 不在公共冷却里；Owenheal < 15% 且 40 码内（Lay on Hands），或 < 25%、30 码内、身上没有 Forbearance（Blessing of Protection） | 一个施法：保命技能，Hammer of Justice、Judgement 作回退 | v1 |
-| 6.1a | 　`casting` | 自己的 Holy Light / Flash of Light 读条没完（`busy_until`） | 不动：Hammer of Justice、attack 的走动会打断读条；上面的保命技能仍可打断 | 2026-12-08 |
+| 6.1a | 　`casting` | 自己给 Owenheal 的 Holy Light / Flash of Light 读条没完（`busy_until`，读条目标 `bar_on`） | 不动：Hammer of Justice、attack 的走动会打断读条；上面的保命技能仍可打断；给别人的读条（应急治疗）不在这里等，照旧被救治疗打断 | 2026-12-08，审查 review-paladin-rescue-heal 第 1 条 |
 | 6.2 | 　`hammer_of_justice` | 不在公共冷却里；那只怪在 10 码内，没有羊、Gouge、眩晕标记 | Hammer of Justice；有圣印、10 码内时 Judgement 作回退 | v1 |
 | 6.3 | 　`attack` | 还没在打它；或在打它、它在 5 码外、离上次 attack ≥ 4 秒 | attack，服务器带骑士走进近战 | 审查问题 15 |
-| 6.4 | 　`heal_healer` | Owenheal < 50%；Lay on Hands 在冷却（没学会、被拒为冷却、受理后 60 分钟内）或 Owenheal 身上有 Forbearance；他在 40 码内，8 秒内对他视线失败不到 2 次；骑士站着（0.5 秒内没动 1 码，攻击命令没在带它走）；没有没被眩晕 / 羊 / Gouge 控住的怪在近战打骑士；蓝付得起；不在公共冷却里（在就等） | 学会 Flash of Light 先放它，否则 Holy Light（最高级），目标是 Owenheal 的 id | Supervisor 替用户定（2026-12-08，审查第 5 条）："Lay on Hands 冷却中或有 Forbearance 时，如果治疗血量低于 50%，骑士蓝够、站得住（不在被打断的近战里或已经 Hammer of Justice 控住），就给治疗读 Holy Light（训练后有 Flash of Light 就优先用 Flash of Light）" |
+| 6.4 | 　`heal_healer` | Owenheal < 50%；Lay on Hands 在冷却（没学会、执行器标着不可用、受理或被拒为冷却后 60 分钟内）或 Owenheal 身上有 Forbearance；他在 40 码内，8 秒内对他视线失败不到 2 次；骑士站着（0.5 秒内没动 1 码，攻击命令没在带它走），自己没在读条；Owenheal 和打他的怪从上一轮起都没动 1 码；没有没被眩晕 / 羊 / Gouge 控住的怪在近战打骑士；蓝付得起；不在公共冷却里（在就等） | 学会 Flash of Light 先放它，否则 Holy Light（最高级），目标是 Owenheal 的 id | Supervisor 替用户定（2026-12-08，审查第 5 条）："Lay on Hands 冷却中或有 Forbearance 时，如果治疗血量低于 50%，骑士蓝够、站得住（不在被打断的近战里或已经 Hammer of Justice 控住），就给治疗读 Holy Light（训练后有 Flash of Light 就优先用 Flash of Light）" |
 | 6.5 | 　`hold` | 其他 | 不动：救治疗时不做别的 | v1 |
 | 6a | `emergency_heal` | 应急治疗的读条没完；或有人濒危（血 < 20%，或血量 − 每秒掉血 × 3 < 20%，`shared.dangers`，和治疗的 C2 一样；主力 → 自己 → 队友），治疗顾不上（Owenheal 死了 / 不在附近 / 读不到、蓝 < 15%，或他离 Owenheal > 40 码），他在骑士 40 码内，8 秒内对他视线失败不到 2 次 | | Supervisor 替用户定（2026-12-08，审计 L1；v2 的 C3） |
 | 6a.1 | 　`casting` | 读条没完（`busy_until`） | 不动：下面的补 buff、圣印、攻击都会打断读条 | |

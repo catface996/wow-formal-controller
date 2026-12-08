@@ -13,13 +13,16 @@
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
                     hammer_of_justice   within 10 yd, the mob not stunned / gouged (Judgement as fallback when the
                                         seal is on)
-                    casting             its own Holy Light / Flash of Light bar runs -> hold (the saves above may
-                                        still break it; a stun or an attack's walk would)
+                    casting             its own Holy Light / Flash of Light bar ON OWENHEAL runs -> hold (the saves
+                                        above may still break it; a stun or an attack's walk would); a bar on
+                                        someone else (the emergency heal) is broken by the rescue as before
                     attack              when it is not attacking that mob yet (the server's attack walks into melee)
                     heal_healer         (Supervisor for the user 2026-12-08, review item 5) Owenheal below
                                         RESCUE_HEAL_HP, Lay on Hands cooling or Forbearance on him, within 40 yd and
-                                        not out of sight lately; the paladin standing, nothing hitting it in melee
-                                        that is not stunned / controlled, the mana paying it -> Flash of Light when
+                                        not out of sight lately; the paladin standing and no bar of its own running,
+                                        Owenheal and his attacker both standing since the last round (an attack
+                                        order would walk the paladin after them), nothing hitting it in melee that
+                                        is not stunned / controlled, the mana paying it -> Flash of Light when
                                         learnt, else Holy Light, on his id; in the global cooldown: hold
                     hold                nothing else happens while Owenheal is hit
   emergency_heal    (Supervisor for the user 2026-12-08, skills audit L1; v2's C3) someone in danger (shared.dangers:
@@ -219,6 +222,7 @@ def prepare(c):
         for kk in [kk for kk, t in d.items() if t <= c.now]:
             del d[kk]
     c.flags["rescue"] = rescue_target(c)
+    track_rescue(c)
     S.still_since(c)  # where it stands since when, sampled every pass (the emergency heal waits until it stands)
     c.flags["emergency"] = emergency_target(c)
 
@@ -261,6 +265,11 @@ def learn(c, last):
             m["judged_t"] = t
         if name == LOH:  # its hour-long cooldown starts: the rescue's Holy Light may heal Owenheal meanwhile
             m["loh_t"] = t
+        if name in (HOLY_LIGHT, FLASH_OF_LIGHT):  # whose heal the cast bar is (the rescue holds only for Owenheal's)
+            m["bar_on"] = str(tid) if tid else None
+    for tr in r.get("tried") or []:
+        if tr.get("spell") == LOH and tr.get("ok") is False and tr.get("why") == "cooldown":
+            m["loh_t"] = t  # its own cooldown runs (cast before a guard restart): count it from now, the safe side
     if str(a.get("why") or "").startswith("buff"):
         for tr in r.get("tried") or []:
             if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
@@ -357,8 +366,9 @@ def r_attack(c):
 
 
 def loh_cooling(c):
-    """Lay on Hands cannot be cast now: not learnt, marked unavailable by a refusal, or accepted less than its
-    spellbook cooldown ago (memory["loh_t"], learn; memory only: after a guard restart its first refusal tells)."""
+    """Lay on Hands cannot be cast now: not learnt, marked unavailable by a refusal, or accepted (or refused for its
+    own cooldown) less than its spellbook cooldown ago (memory["loh_t"], learn; memory only: after a guard restart
+    the first refusal starts it again, review 2026-12-08 item 2)."""
     s = c.spell(LOH)
     if not s or not c.ready(LOH):
         return True
@@ -376,12 +386,38 @@ def melee_on_me(c):
             and dist(c.my["pos"], x["pos"]) <= MELEE_YD and x["id"] not in held]
 
 
+def healer_bar(c):
+    """Its own heal bar runs and it is on Owenheal (memory["bar_on"], learn)."""
+    h = c.members.get(HEALER) or {}
+    return casting(c) and h.get("id") is not None and c.memory.get("bar_on") == str(h["id"])
+
+
+def track_rescue(c):
+    """prepare: flags["rescue_still"] = Owenheal and the mob on him (flags["rescue"]) each moved less than
+    shared.FOLLOW_STILL_YD since the sample of an earlier round (a second pass at the same time compares with that
+    same earlier sample). A heal bar then holds: a walking Owenheal, the mob after him and the paladin's attack order
+    after the mob would break it (review 2026-12-08 item 3)."""
+    m, x, h = c.memory, c.flags.get("rescue"), c.members.get(HEALER) or {}
+    cur = ({"t": c.now, "mob": x["id"], "mob_pos": x["pos"], "healer_pos": h["pos"]}
+           if x and x.get("pos") and h.get("pos") else None)
+    seen = m.get("rescue_seen")
+    if seen and seen.get("t") == c.now:
+        prev = m.get("rescue_prev")
+    else:
+        prev = m["rescue_prev"] = seen
+    m["rescue_seen"] = cur
+    c.flags["rescue_still"] = bool(cur and prev and prev["mob"] == cur["mob"]
+                                  and dist(prev["mob_pos"], cur["mob_pos"]) < S.FOLLOW_STILL_YD
+                                  and dist(prev["healer_pos"], cur["healer_pos"]) < S.FOLLOW_STILL_YD)
+
+
 def r_heal_healer(c):
     """[heal_healer] (Supervisor for the user 2026-12-08: "Lay on Hands 冷却中或有 Forbearance 时，如果治疗血量低于
     50%，骑士蓝够、站得住（不在被打断的近战里或已经 Hammer of Justice 控住），就给治疗读 Holy Light（训练后有 Flash of
     Light 就优先用 Flash of Light）"; the rescue's run-in and Hammer of Justice stay before it): Owenheal below
     RESCUE_HEAL_HP, Lay on Hands cooling (loh_cooling) or Forbearance on him, within EMERGENCY_YD and without
-    EMERGENCY_LOS_FAILS sight failures on him; the paladin not moving and nothing hitting it in melee (melee_on_me);
+    EMERGENCY_LOS_FAILS sight failures on him; the paladin not moving and no bar of its own running, Owenheal and
+    his attacker standing since the last round (track_rescue), nothing hitting it in melee (melee_on_me);
     the mana paying the spell -> Flash of Light when learnt, else Holy Light (top rank), on his id. Else None."""
     h = c.members.get(HEALER) or {}
     hp = h.get("hp_pct")
@@ -392,8 +428,8 @@ def r_heal_healer(c):
         return None  # Lay on Hands is there for the last 15 %
     if dist(c.my["pos"], h["pos"]) > EMERGENCY_YD or S.los_fails(c, h["id"]) >= EMERGENCY_LOS_FAILS:
         return None
-    if moving(c) or melee_on_me(c):
-        return None
+    if moving(c) or casting(c) or not c.flags.get("rescue_still") or melee_on_me(c):
+        return None  # walking, a bar running, Owenheal or his attacker on the move, or hit in melee itself
     _pct, cur = S.mana(c)
     spells = [s for s in (top(c, FLASH_OF_LIGHT), top(c, HOLY_LIGHT))
               if s and (cur is None or float(s.get("cost") or 0) <= float(cur))]
@@ -584,7 +620,7 @@ TREE = Group(
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
-          Rule("casting", casting, lambda c: HOLD),   # its heal bar runs: only the saves above may break it
+          Rule("casting", healer_bar, lambda c: HOLD),   # its heal bar on Owenheal: only the saves above break it
           Rule("hammer_of_justice", lambda c: not gcd(c), r_stun),
           Rule("attack", lambda c: True, r_attack),
           Rule("heal_healer", lambda c: True, S.no_cast_in_gcd(r_heal_healer)),   # 2026-12-08, review item 5

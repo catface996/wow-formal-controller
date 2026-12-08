@@ -600,18 +600,23 @@ class RescueHeal(unittest.TestCase):
     """Supervisor for the user 2026-12-08 (review-guards-skills-20261208 item 5): in the rescue, Lay on Hands cooling or
     Forbearance on Owenheal, Owenheal below 50 %, the paladin's mana enough and standing (nothing hitting it in melee
     unless a stun holds it) -> Holy Light on Owenheal (Flash of Light first once learnt); the saves, Hammer of Justice
-    and the run-in stay before it."""
+    and the run-in stay before it. Review fixes (review-paladin-rescue-heal-20261208): the rescue holds only for its bar
+    on Owenheal; Owenheal and his attacker must have stood since the last round; a Lay on Hands refused for its cooldown
+    starts the cooldown count."""
 
-    def sim(self, hp=40, forbearance=True, book=None, me=(-8, 4, 0), hoj=False):
+    def sim(self, hp=40, forbearance=True, book=None, me=(-8, 4, 0), hoj=False, warm=True, mob_at=(-11, 5, 0)):
         s = Sim(book=book)
         s.set("Owenlight", pos=me)
         s.round()                                         # it has stood a round
-        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]      # 3.2 yd from the paladin, on Owenheal
+        s.mobs = [mob("W", mob_at, "Owenheal")]           # on Owenheal (3.2 yd from the paladin by default)
         auras = [aura("Blessing of Wisdom")] + ([aura("Forbearance", 50)] if forbearance else [])
         s.set("Owenheal", hp=hp, combat=True, attackers=["W"], auras=auras)
         s.guard.memory.update(attacking="W", attack_t=s.now[0] - 1)   # on it, in melee: no attack due
         if not hoj:
             s.ex.unavailable["Hammer of Justice"] = s.now[0] + 60      # cooling: nothing before the heal
+        if warm:                                          # W and Owenheal seen standing once: the next round may heal
+            d = s.round()
+            self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/hold", None), "the first round only looks")
         return s
 
     def test_forbearance_holy_light_on_the_healer(self):
@@ -635,14 +640,20 @@ class RescueHeal(unittest.TestCase):
         self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/heal_healer", HOLY_LIGHT))
         self.assertIn("Lay on Hands cooling", act(d)["why"])
         s = self.sim(forbearance=False)
-        s.ex.unavailable["Lay on Hands"] = s.now[0] + 15  # refused "not ready" (after a guard restart)
+        s.ex.unavailable["Lay on Hands"] = s.now[0] + 15  # refused "not ready" a moment ago
         self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
         s = self.sim(forbearance=False)
         s.guard.memory["loh_t"] = s.now[0] - 3601          # its cooldown is over
         self.assertIsNone(s.round()["action"])
 
+    def test_without_a_cooldown_in_the_spellbook_an_hour_is_assumed(self):
+        book = {"spells": [dict(x, cooldown_ms=0) if x["name"] == "Lay on Hands" else x for x in PALADIN["spells"]]}
+        s = self.sim(forbearance=False, book=book)
+        s.guard.memory["loh_t"] = s.now[0] - 600
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "LOH_COOLDOWN_DEFAULT_S: 10 min ago is cooling")
+
     def test_an_accepted_lay_on_hands_starts_its_cooldown(self):
-        s = self.sim(hp=10, forbearance=False)
+        s = self.sim(hp=10, forbearance=False, warm=False)
         d = s.round()
         self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/save_healer", LOH))
         s.set("Owenheal", hp=40)
@@ -650,6 +661,21 @@ class RescueHeal(unittest.TestCase):
         self.assertAlmostEqual(s.guard.memory["loh_t"], s.now[0] - 2, places=1)
         got = [s.round() for _ in range(2)]
         self.assertIn(("Owenlight/rescue/heal_healer", HOLY_LIGHT), [(x["by"], act(x).get("spell")) for x in got])
+
+    def test_lay_on_hands_refused_for_its_cooldown_after_a_restart_starts_the_count(self):
+        """Review item 2: cast before a guard restart, nothing in memory; the refusal marks it only 15 s in the
+        executor, but loh_t counts its hour from the refusal."""
+        s = self.sim(hp=10, forbearance=False, warm=False)
+        s.game.fail[("cast", LOH)] = "ERR spell not ready (on cooldown)"
+        t = s.now[0]
+        s.round()                                         # Lay on Hands refused, Blessing of Protection taken instead
+        s.set("Owenheal", hp=40)
+        s.round()                                         # learnt
+        self.assertAlmostEqual(s.guard.memory["loh_t"], t, places=1)
+        s.now[0] += 60                                    # the executor's mark is long gone
+        s.ex.unavailable.pop("Lay on Hands", None)
+        got = [act(s.round()).get("spell") for _ in range(3)]
+        self.assertIn(HOLY_LIGHT, got, "still cooling by loh_t")
 
     def test_below_50_only(self):
         s = self.sim(hp=50)
@@ -664,12 +690,33 @@ class RescueHeal(unittest.TestCase):
         self.assertNotEqual(act(d).get("spell"), HOLY_LIGHT)
         self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "stood a round")
 
+    def test_not_while_owenheal_or_his_attacker_walks(self):
+        """Review item 3: Owenheal walking to a safe spot, the mob after him: the paladin's attack order would walk
+        it after them and break the bar."""
+        s = self.sim()
+        s.set("Owenheal", pos=(-12, 5, 0))                # moved 2 yd
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "both stood a round")
+        s = self.sim()
+        s.mobs = [mob("W", (-9.5, 5, 0), "Owenheal")]     # the mob moved 1.5 yd
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
     def test_not_while_a_mob_hits_it_in_melee_unless_stunned(self):
         s = self.sim()
         s.mobs.append(mob("M", (-8, 5, 0), "Owenlight"))   # 1 yd off, on the paladin
         self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT, "its hits would push the bar back")
         marks.write("Owenblade", {"stun": {"M": 9e9}}, s.now[0], s.guard.marks_dir)   # someone stunned it
         self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_its_own_fresh_stun_holds_the_mob_on_it(self):
+        """Its own stun mark in memory (learnt this round, not published yet) counts as holding the mob."""
+        s = self.sim()
+        s.mobs.append(mob("M", (-8, 5, 0), "Owenlight"))
+        s.guard.memory.setdefault("marks", {}).setdefault("stun", {})["M"] = s.now[0] + 4
+        s.guard.memory.setdefault("stun_pos", {})["M"] = [-8.0, 5.0, 0.0]
+        d = s.round()
+        self.assertEqual(act(d).get("spell"), HOLY_LIGHT, (d["by"], act(d)))
 
     def test_mana_and_flash_of_light_first(self):
         s = self.sim()
@@ -683,27 +730,64 @@ class RescueHeal(unittest.TestCase):
         d = s.round()
         self.assertEqual((act(d)["spell"], fb(d)), (FLASH, [(HOLY_LIGHT, "2137")]), "Flash of Light first")
 
-    def test_out_of_range_or_sight_no_heal(self):
+    def test_out_of_sight_no_heal(self):
         s = self.sim()
         s.guard.memory["los"] = {"2137": [s.now[0] - 1, s.now[0] - 2]}   # 2 sight failures on him in 8 s
         self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
 
+    def test_owenheal_beyond_40_yd_no_heal(self):
+        """A caster mob next to the paladin hits Owenheal 41 yd away: nothing else stops the heal but the range."""
+        s = self.sim(mob_at=(-8, 5, 0), warm=False)
+        s.set("Owenheal", pos=(-8, 45, 0))                # 41 yd from the paladin
+        s.round()
+        for _ in range(2):
+            self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+        s = self.sim(mob_at=(-8, 5, 0), warm=False)
+        s.set("Owenheal", pos=(-8, 43, 0))                # 39 yd
+        s.round()
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
     def test_hammer_of_justice_and_the_run_in_first(self):
-        s = self.sim(hoj=True)
+        s = self.sim(hoj=True, warm=False)
         self.assertEqual(s.round()["by"], "Owenlight/rescue/hammer_of_justice")
         s = self.sim()
         s.guard.memory.update(attacking=None)              # not on W yet: the run-in
         self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
 
-    def test_its_bar_holds_the_stun_but_not_the_saves(self):
+    def test_its_bar_on_owenheal_holds_the_stun_but_not_the_saves(self):
         s = self.sim()
         self.assertEqual(act(s.round())["spell"], HOLY_LIGHT)
         s.ex.unavailable.pop("Hammer of Justice")        # the stun is ready again
-        d = s.round()
+        s.round()                                         # t+1: the global cooldown holds it anyway
+        d = s.round()                                     # t+2: out of the global cooldown, the bar still runs
         self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/casting", None), "no stun into its own bar")
-        s.set("Owenheal", hp=10)                          # but Lay on Hands at 15 % breaks it
+        s.set("Owenheal", hp=10, auras=[aura("Blessing of Wisdom")])    # Lay on Hands at 15 % breaks it
         d = s.round()
         self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/save_healer", LOH))
+
+    def test_an_emergency_bar_on_someone_else_does_not_hold_the_rescue(self):
+        """Review item 1: a Holy Light on Owenblade (the emergency heal: Owenheal at 10 % mana) when a mob starts on
+        Owenheal: the rescue goes on at once as before (attack, then the stun), it does not wait for that bar."""
+        s = Sim()
+        s.set("Owenlight", pos=(-8, 4, 0))
+        s.round()
+        s.set("Owenheal", mana=10)
+        s.set("Owenblade", hp=15, pos=(-5, 0, 0))
+        self.assertEqual(act(s.round())["spell"], HOLY_LIGHT)          # the emergency heal on Owenblade
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]
+        s.set("Owenheal", combat=True, attackers=["W"])
+        got = [s.round()["by"] for _ in range(2)]
+        self.assertEqual(got, ["Owenlight/rescue/attack", "Owenlight/rescue/hammer_of_justice"], got)
+
+    def test_no_heal_on_owenheal_into_a_bar_on_someone_else(self):
+        """Its emergency Holy Light on Owenblade still runs: heal_healer starts no second bar (it would be refused or
+        cancel the first); once that bar is over it heals Owenheal."""
+        s = self.sim()
+        s.guard.memory.update(busy_until=s.now[0] + 2.0, bar_on="2139")   # a bar on Owenblade, 2 s left
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/hold", None), "no Holy Light into its own bar")
+        s.round()
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "the bar is over")
 
     def test_tree_order(self):
         g = next(n for n in paladin.TREE.children if n.name == "rescue")
