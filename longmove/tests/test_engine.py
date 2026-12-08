@@ -4,7 +4,7 @@ import math
 import sys
 import unittest
 
-from longmove import config
+from longmove import config, danger
 from longmove.engine import Walker, node_ids
 
 NAMES = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
@@ -782,10 +782,10 @@ class Danger(unittest.TestCase):
 
     def test_a_normal_mob_counts_from_7_above(self):
         """Highland Thrasher, a level 34 normal beast, stopped a level 29 main at 16:12 in Arathi Highlands."""
-        def start(level, rank="normal", npc=False):
+        def start(level, rank="normal", npc=False, guard=False):
             wd = World(LONG)
             raw = remembered(("Highland Thrasher", level, (390.0, 20.0, 0.0)))
-            raw["entries"][0].update(rank=rank, npc=npc)
+            raw["entries"][0].update(rank=rank, npc=npc, guard=guard)
             wd.danger_in = raw
             return walker(wd).start("0:1,2,3")
         self.assertTrue(start(33)["ok"], "a normal mob 5 above (the 16:12 stop): not any more")
@@ -797,7 +797,8 @@ class Danger(unittest.TestCase):
         ans = start(31, rank=None, npc=True)
         self.assertFalse(ans["ok"], "a hostile NPC 3 above (Samantha Swifthoof's kind)")
         self.assertIn("（31 级 NPC，比主力 Owentank 高 3 级）", ans["error"])
-        self.assertFalse(start(30, rank=None, npc=True)["ok"], "an NPC 2 above: every hostile NPC counts (10:15)")
+        self.assertTrue(start(30, rank=None, npc=True)["ok"], "an NPC 2 above that is no guard: the 3-level line")
+        self.assertFalse(start(30, rank=None, npc=True, guard=True)["ok"], "a guard 2 above: every guard counts")
 
     def test_a_move_away_from_one_is_not_held_back(self):
         """The party stands next to Mor'Ladim (as after the wipe): walking off must work."""
@@ -989,7 +990,8 @@ class Danger(unittest.TestCase):
                          "hostile, normal 7 or more above (not the 6 above), elite 3 or more (not the 2 above)")
         self.assertEqual(sorted(m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]),
                          ["Boulderfist Mauler", "Sky Shadow"])
-        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_npc": True})
+        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True})
+        self.assertEqual(w.danger_state()["npc_yd"], 80.0)
         again = walker(World(LONG))
         again.deps.danger_in = wd.saved_danger
         again.danger = again._load_danger()
@@ -1144,33 +1146,85 @@ class DangerByKind(unittest.TestCase):
 
 
 class DangerNpc(unittest.TestCase):
-    """Supervisor 2026-12-08 after the Tarren Mill Deathguards (level 55 hostile NPCs on the road) killed Owentank and
-    Owenheal at 10:15 UTC: "敌对阵营城镇（Tarren Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）". They were
-    first seen 16 s before by the wide look; the sightings cache was read every 15 s."""
+    """Supervisor 2026-12-08 after the Tarren Mill Deathguards (level 55 hostile NPCs on the road, roles gossip alone)
+    killed Owentank and Owenheal at 10:15 UTC: "敌对阵营城镇（Tarren Mill 这类）的守卫一律算危险，用更大的范围（例如 80
+    码）"; after the review: "危险 NPC 只算守卫类，也就是敌对、而且除了 gossip 没有任何服务角色的。另外，其他敌对 NPC 照旧按
+    比主力高 3 级算。80 码只在主力还在 80 码外时用". The cache first had them at 10:14:58.6; the walker, reading it every
+    15 s, took them at about 10:15:13; the big retreat paused the move at 10:15:07 (longmove.jsonl: steps until
+    10:15:03)."""
 
-    def npc_mem(self, level, at, npc=True):
-        raw = remembered(("Tarren Mill Deathguard", level, at))
-        raw["entries"][0].update(rank="normal", npc=npc)
+    def npc_mem(self, level, at, npc=True, guard=True, name="Tarren Mill Deathguard"):
+        raw = remembered((name, level, at))
+        raw["entries"][0].update(rank="normal", npc=npc, guard=guard)
         return raw
 
-    def test_every_hostile_npc_counts_whatever_its_level(self):
+    def test_every_guard_counts_whatever_its_level(self):
         wd = World(LONG)
         wd.danger_in = self.npc_mem(20, (390.0, 20.0, 0.0))     # 8 below the main
-        self.assertFalse(walker(wd).start("0:1,2,3")["ok"])
-        self.assertTrue(walker(wd, danger_npc_all=0).start("0:1,2,3")["ok"], "off: the elite line (3 above)")
+        ans = walker(wd).start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("Tarren Mill Deathguard（20 级 NPC 守卫，比主力 Owentank 低 8 级，守卫不论等级都算）", ans["error"])
+        self.assertTrue(walker(wd, danger_guards_all=0).start("0:1,2,3")["ok"], "off: the elite line (3 above)")
 
-    def test_an_npc_counts_within_80_yd_of_the_end_a_creature_within_60(self):
+    def test_a_quest_npc_below_the_main_is_not_held_back(self):
+        """Review npc 1: Deathstalker Lesh (25, questgiver) by the road to Shadowfang Keep, a level 29 main."""
+        wd = World(LONG)
+        wd.danger_in = self.npc_mem(25, (390.0, 20.0, 0.0), guard=False, name="Deathstalker Lesh")
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"])
+        wd.danger_in = self.npc_mem(31, (390.0, 20.0, 0.0), guard=False, name="Deathstalker Lesh")
+        self.assertFalse(walker(wd).start("0:1,2,3")["ok"], "3 above: the line for NPCs")
+
+    def test_a_guard_far_above_a_high_main_still_counts(self):
+        wd = World(LONG)
+        wd.m["Owentank"]["level"] = 58
+        wd.danger_in = self.npc_mem(55, (390.0, 20.0, 0.0))
+        self.assertFalse(walker(wd).start("0:1,2,3")["ok"], "a guard 3 below a level 58 main")
+
+    def test_the_cache_roles_make_the_guard(self):
+        """danger_sightings gives kind and roles: gossip alone is a guard, a questgiver is not (end to end)."""
+        for roles, ok in ((["gossip"], False), ([], False), (["questgiver"], True), (["gossip", "vendor"], True)):
+            wd = World(LONG)
+            wd.npc_danger = {0: [dict(a_mob("Tarren Mill Deathguard", (395.0, 25.0, 0.0), level=20, rank="normal"),
+                                      t=950.0, kind="npc", roles=roles)]}
+            self.assertEqual(walker(wd).start("0:1,2,3")["ok"], ok, roles)
+
+    def test_the_start_reads_the_cache_first(self):
+        """Review npc 7: idle, the cache is read every 15 s; a guard it took 5 s ago refuses the start at once."""
+        wd = World(LONG)
+        w = walker(wd)
+        w.tick()                      # read at 0
+        wd.advance(5.0)
+        wd.npc_danger = {0: [dict(a_mob("Tarren Mill Deathguard", (395.0, 25.0, 0.0), level=55, rank="normal"),
+                                  t=wd.now, kind="npc", roles=["gossip"])]}
+        n0 = wd.npc_reads
+        self.assertFalse(w.start("0:1,2,3")["ok"])
+        self.assertEqual(wd.npc_reads, n0 + 1)
+
+    def test_a_guard_counts_within_80_yd_of_the_end_a_creature_within_60(self):
         wd = World(LONG)
         wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0))     # 70 yd from the end (400, 0)
         ans = walker(wd).start("0:1,2,3")
         self.assertFalse(ans["ok"])
         self.assertIn("Tarren Mill Deathguard", ans["error"])
-        wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0), npc=False)
+        wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0), npc=False, guard=False)
         self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "a creature 70 yd off: the 60 yd end radius")
+        wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0), guard=False)
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "an NPC that is no guard 70 yd off: the 60 yd end radius")
         wd.danger_in = self.npc_mem(55, (400.0, 85.0, 0.0))
-        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "an NPC 85 yd off: beyond 80")
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "a guard 85 yd off: beyond 80")
 
-    def test_a_planned_route_70_yd_from_an_npc_stops(self):
+    def test_a_later_walk_70_yd_from_a_guard_is_refused(self):
+        """Review npc 4 (engine: the later walks): a walk not from the main passes a guard 70 yd off."""
+        segs = [walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0)), walk_seg(2, (100.0, 0.0, 0.0), (400.0, 0.0, 0.0))]
+        wd = World(segs)
+        wd.danger_in = self.npc_mem(55, (250.0, 70.0, 0.0))
+        ans = walker(wd).start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("第 2 段步行路线上", ans["error"])
+        wd.danger_in = self.npc_mem(55, (250.0, 70.0, 0.0), guard=False)
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "an NPC that is no guard: the 40 yd path radius")
+
+    def test_a_planned_route_70_yd_from_a_guard_stops(self):
         wd = World(LONG)
         wd.danger_in = self.npc_mem(55, (200.0, 70.0, 0.0))     # 70 yd off the straight route
         w = walker(wd)
@@ -1179,14 +1233,72 @@ class DangerNpc(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("规划的路线上有高等级怪：Tarren Mill Deathguard", w.why)
 
-    def test_walking_an_npc_seen_lately_70_yd_beside_the_path_ahead_stops(self):
+    def test_a_planned_route_70_yd_from_a_guard_in_view_stops(self):
+        """Review npc 4 (engine: the live part of the planned route): a guard in the record's view, not remembered."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.view_mobs = [dict(a_mob("Tarren Mill Deathguard", (200.0, 70.0, 0.0), level=55, rank="normal"),
+                             kind="npc", roles=["gossip"])]
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_guard_seen_lately_70_yd_beside_the_path_ahead_stops(self):
         wd, w = started(LONG, 5)
         x = wd.m["Owentank"]["pos"][0]
-        guard = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 70.0, 0.0), level=55, rank="normal"), kind="npc")
+        guard = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 70.0, 0.0), level=55, rank="normal"), kind="npc",
+                     roles=["gossip"])
         w.danger.learn([guard], 0, 28, w._danger_levels(), wd.now)
         wd.run(w, 2)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_a_view_mob_the_memory_knows_as_a_guard_is_one(self):
+        """The record's view gives no roles (or no kind): the memory's guard flag makes it a guard, so one 8 below the
+        main ahead stops the walk; its own roles in the view win."""
+        for roles, stops in ((None, True), (["questgiver"], False)):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            g = a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=20, rank="normal")
+            w.danger.learn([dict(g, kind="npc", roles=["gossip"])], 0, 28, w._danger_levels(), wd.now - 100.0)
+            wd.view_mobs = [g if roles is None else dict(g, kind="npc", roles=roles)]
+            wd.run(w, 2)
+            self.assertEqual(w.phase == "stopped", stops, roles)
+
+    def test_inside_80_yd_of_a_guard_a_route_through_it_still_stops(self):
+        """Review npc 2: the main 60 yd from a guard with one place, the route through it to the far side: refused
+        (judged with the usual 40 yd once within 80); walking away from it is not."""
+        here = [0.0, 0.0, 0.0]
+        m = danger.Memory()
+        m.learn([dict(a_mob("Tarren Mill Deathguard", (60.0, 0.0, 0.0), level=55, rank="normal"), kind="npc",
+                      roles=["gossip"])], 0, 29, danger.Levels(7, 3, guards_all=True), 1.0)
+        L = danger.Levels(7, 3, guards_all=True)
+        through = m.hits(0, [here, [60.0, 0.0, 0.0], [260.0, 0.0, 0.0]], 40, 29, L, here=here, npc_radius=80)
+        self.assertEqual([h["name"] for h in through], ["Tarren Mill Deathguard"])
+        away = m.hits(0, [here, [-200.0, 0.0, 0.0]], 40, 29, L, here=here, npc_radius=80)
+        self.assertEqual(away, [])
+        near = [25.0, 0.0, 0.0]     # 35 yd from it: inside its usual range, only going deeper counts
+        self.assertEqual(m.hits(0, [near, [-200.0, 0.0, 0.0]], 40, 29, L, here=near, npc_radius=80), [])
+        self.assertEqual([h["name"] for h in m.hits(0, [near, [55.0, 0.0, 0.0]], 40, 29, L, here=near,
+                                                    npc_radius=80)], ["Tarren Mill Deathguard"])
+
+    def test_leaving_a_town_between_two_guards_is_not_stopped(self):
+        """Review npc 3: guards in a ring 60 yd round the main, seen just now; north between the two at (+-42, 42)
+        goes on, east through (60, 0) and south-west past (-60, 0) stop."""
+        ring = [(-42.0, 42.0), (42.0, 42.0), (-60.0, 0.0), (60.0, 0.0), (0.0, -60.0)]
+        seen = [dict(a_mob(f"Deathguard {i}", (x, y, 0.0), level=55, rank="normal"), kind="npc", roles=["gossip"])
+                for i, (x, y) in enumerate(ring)]
+        L = danger.Levels(7, 3, guards_all=True)
+        mp = [0.0, 0.0, 0.0]
+        def hit(to):
+            return [h["name"] for h in danger.live_hits(seen, mp, [list(to)], 40, 29, L, npc_radius=80)]
+        self.assertEqual(hit((0.0, 300.0, 0.0)), [], "north between the two")
+        self.assertIn("Deathguard 3", hit((300.0, 0.0, 0.0)), "east through one")
+        self.assertIn("Deathguard 2", hit((-200.0, -60.0, 0.0)), "south-west past one")
+        far = [dict(seen[0], pos=[150.0, 60.0, 0.0])]     # 162 yd from the main, 60 yd beside the path ahead
+        self.assertEqual([h["name"] for h in danger.live_hits(far, mp, [[300.0, 0.0, 0.0]], 40, 29, L,
+                                                              npc_radius=80)], ["Deathguard 0"])
 
     def test_the_sightings_are_read_every_3_s_while_moving(self):
         wd, w = started(LONG, 0)

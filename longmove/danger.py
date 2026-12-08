@@ -5,12 +5,17 @@ beast, stopped a move of a level 29 main in Arathi Highlands where 30-35 normal 
 "精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下（Mor'Ladim、Samantha、Brumn 这类）；普通怪要高 7 级以上才拦"):
 Levels(normal, big), big = an elite / rare / boss rank (BIG_RANKS) or a hostile NPC. Since 2026-12-08 10:15 (the Tarren
 Mill Deathguards, level 55 hostile NPCs patrolling the road, killed Owentank and Owenheal; Supervisor: "敌对阵营城镇（Tarren
-Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）"): with npc_all every hostile NPC counts whatever its level, and
-hits / live_hits take npc_radius for NPCs (the larger of it and the usual radius).
+Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）"; then, after the review: "危险 NPC 只算守卫类，也就是敌对、而且除了
+gossip 没有任何服务角色的。另外，其他敌对 NPC 照旧按比主力高 3 级算。80 码只在主力还在 80 码外时用"): a guard (is_guard: a
+hostile NPC whose roles are gossip alone or none, the Tarren Mill Deathguard [gossip], the Southshore Guard []) counts
+whatever its level with guards_all; every other hostile NPC keeps the 3-level line; hits / live_hits judge a guard with
+npc_radius (80 yd) while the main is still farther than npc_radius from it, with the usual radius once it is within
+(so a main inside a town gets out as before: review 2026-12-08 npc 2 / 3).
 
 Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
-collector's record, and every 15 s the sightings cache and the saved fixed NPCs: a hostile NPC such as Samantha
-Swifthoof, level 40 by the road in Stranglethorn Vale, never comes in the every-round look), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
+collector's record, and the sightings cache and the saved fixed NPCs every 15 s, every 3 s while a move runs: a
+hostile NPC such as Samantha Swifthoof, level 40 by the road in Stranglethorn Vale, never comes in the every-round
+look), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
 points_max places at least merge_yd apart, so a patrol leaves a trail of them; the oldest place goes first. A check
 compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
 on a slope still counts.
@@ -80,32 +85,49 @@ def cut_short(path, short_yd):
 
 
 BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})
+GUARD_ROLES = frozenset({"gossip"})   # a hostile NPC with no other role: a guard (quest givers, vendors, trainers have one)
+
+
+def roles_guard(m):
+    """True / False when m (a view mob or sighting) says its roles as an NPC: a guard has gossip alone or no role;
+    None when it does not say (no kind npc, or no roles list)."""
+    r = m.get("roles") if isinstance(m, dict) else None
+    if not isinstance(m, dict) or m.get("kind") != "npc" or not isinstance(r, list):
+        return None
+    return {str(x) for x in r} <= GUARD_ROLES
+
+
+def is_guard(m):
+    """A hostile NPC that is a guard (Supervisor 2026-12-08: "敌对、而且除了 gossip 没有任何服务角色的"): its own roles
+    when it has them, else a guard flag it carries (a memory place, a view mob the memory knows as one)."""
+    g = roles_guard(m)
+    return g if g is not None else bool(isinstance(m, dict) and m.get("guard") is True)
 
 
 class Levels:
     """How many levels above the main a hostile mob must be to count, by kind: `big` for an elite / rare / boss rank
-    or a hostile NPC, `normal` for the rest; 0 turns that kind off, both 0 the whole check (Supervisor 2026-12-08:
-    3 and 7)."""
+    or a hostile NPC, `normal` for the rest; 0 turns that kind off (Supervisor 2026-12-08: 3 and 7). guards_all: a
+    hostile NPC guard (is_guard) counts whatever its level. All three off: the whole check is off."""
 
-    def __init__(self, normal, big, npc_all=False):
-        self.normal, self.big, self.npc_all = normal, big, bool(npc_all)
+    def __init__(self, normal, big, guards_all=False):
+        self.normal, self.big, self.guards_all = normal, big, bool(guards_all)
 
     def of(self, rank=None, npc=False):
         return self.big if npc or str(rank or "").lower() in BIG_RANKS else self.normal
 
     def __bool__(self):
-        return bool(self.normal or self.big or self.npc_all)
+        return bool(self.normal or self.big or self.guards_all)
 
     def to_json(self):
-        return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_npc": self.npc_all}
+        return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_guard": self.guards_all}
 
 
-def counts(level, main_level, levels, rank=None, npc=False):
-    """A mob of this level (rank, NPC or not) is a danger for a main of main_level. levels: a Levels, or one number for
-    every kind (0: the check is off)."""
-    if npc and isinstance(levels, Levels) and levels.npc_all:
-        return isinstance(main_level, (int, float))      # every hostile NPC (a town guard), whatever its level
-    n = levels.of(rank, npc) if isinstance(levels, Levels) else levels
+def counts(level, main_level, levels, rank=None, npc=False, guard=False):
+    """A mob of this level (rank, NPC or not, guard or not) is a danger for a main of main_level. levels: a Levels, or
+    one number for every kind (0: the check is off)."""
+    if guard and isinstance(levels, Levels) and levels.guards_all:
+        return isinstance(main_level, (int, float))      # a hostile NPC guard (a town's), whatever its level
+    n = levels.of(rank, npc or guard) if isinstance(levels, Levels) else levels
     return (bool(n) and isinstance(level, (int, float)) and not isinstance(level, bool)
             and isinstance(main_level, (int, float)) and level >= main_level + n)
 
@@ -131,13 +153,22 @@ def hostile_mobs(mobs):
 
 
 def describe(h, main, main_level):
-    """One hit -> '<name>（<level> 级精英，比主力 <main> 高 <n> 级）'."""
+    """One hit -> '<name>（<level> 级精英，比主力 <main> 高 <n> 级）'; a guard: '... NPC 守卫，比主力 <main> 低 <n> 级，
+    守卫不论等级都算）'."""
     rank = {"elite": "精英", "rare_elite": "稀有精英", "rareelite": "稀有精英", "rare": "稀有", "boss": "首领",
             "worldboss": "首领"}.get(h.get("rank") or "", "")
-    if h.get("npc") and not rank:
+    if h.get("guard") and not rank:
+        rank = " NPC 守卫"
+    elif h.get("npc") and not rank:
         rank = " NPC"
-    over = int(round(h["level"] - main_level)) if isinstance(main_level, (int, float)) else "?"
-    return f"{h['name']}（{h['level']:g} 级{rank}，比主力 {main} 高 {over} 级）"
+    if not isinstance(main_level, (int, float)):
+        rel = f"比主力 {main} 高 ? 级"
+    else:
+        over = int(round(h["level"] - main_level))
+        rel = (f"比主力 {main} 高 {over} 级" if over > 0 else f"比主力 {main} 低 {-over} 级" if over < 0
+               else f"和主力 {main} 同级")
+    tail = "，守卫不论等级都算" if h.get("guard") else ""
+    return f"{h['name']}（{h['level']:g} 级{rank}，{rel}{tail}）"
 
 
 class Memory:
@@ -151,7 +182,7 @@ class Memory:
                 pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("pts") or []]
                 self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
                                      "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts,
-                                     "npc": bool(e.get("npc"))}
+                                     "npc": bool(e.get("npc")), "guard": bool(e.get("guard"))}
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
 
@@ -169,16 +200,20 @@ class Memory:
             key = f"{int(map_)}|{m['name']}"
             e = self.entries.get(key)
             npc = m.get("kind") == "npc" or bool(e and e.get("npc"))   # a known NPC stays one
-            if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc):
+            g = roles_guard(m)                     # its roles say; else a known guard stays one
+            guard = g if g is not None else bool(m.get("guard") is True or (e and e.get("guard")))
+            if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc, guard):
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
             t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
-                                         "rank": m.get("rank"), "t": t, "pts": [], "npc": False}
+                                         "rank": m.get("rank"), "t": t, "pts": [], "npc": False, "guard": False}
                 changed = True
             if m.get("kind") == "npc" and not e.get("npc"):
                 e["npc"], changed = True, True
+            if bool(e.get("guard")) != guard:
+                e["guard"], changed = guard, True
             e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), \
                 max(e["t"], t)
             near = min(e["pts"], key=lambda q: d2(p, q), default=None)
@@ -199,20 +234,24 @@ class Memory:
         polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
         the main is inside its range already: of its places within LOCAL_YD of here only pts' last point (the end)
         APPROACH_YD nearer than here counts (every way out works), its places farther away are judged by the route
-        as usual. An NPC is judged with the larger of radius and npc_radius. -> [{name, level, rank, at, yd, seen_t}]
-        nearest first."""
+        as usual. A guard is judged with npc_radius (when larger) while here is farther than npc_radius from all its
+        places (or unknown), with radius once here is within it (Supervisor 2026-12-08: "80 码只在主力还在 80 码外时用";
+        review npc 2: a main 41-80 yd from one was "inside" and a route through it passed). -> [{name, level, rank,
+        npc, guard, at, yd, seen_t}] nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
         base = radius
         for e in list(self.entries.values()):
-            if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc")) \
-                    or ignored(e["name"], ignore):
+            if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"),
+                                              e.get("guard")) or ignored(e["name"], ignore):
                 continue
-            radius = max(base, npc_radius or 0.0) if e.get("npc") else base
+            d_here = min(d2(q, here) for q in e["pts"]) if here is not None and e["pts"] else None
+            radius = base
+            if e.get("guard") and (npc_radius or 0.0) > base and (d_here is None or d_here > npc_radius):
+                radius = npc_radius           # a guard, the main still outside its npc_radius
             far = e["pts"]
-            if here is not None and e["pts"]:
-                d_here = min(d2(q, here) for q in e["pts"])
+            if d_here is not None:
                 if d_here <= radius:          # inside its range already: near here only going deeper counts
                     near = [q for q in e["pts"] if d2(q, here) <= max(LOCAL_YD, radius)]
                     far = [q for q in e["pts"] if d2(q, here) > max(LOCAL_YD, radius)]
@@ -220,7 +259,8 @@ class Memory:
                     d_end = d2(q, pts[-1])
                     if d_end <= radius and d_end < d_here - APPROACH_YD:
                         out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                                    "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
+                                    "guard": e.get("guard"), "at": [round(c, 1) for c in q[:3]], "yd": round(d_end),
+                                    "seen_t": q[3]})
                         continue
             best = None
             for q in far:
@@ -231,24 +271,26 @@ class Memory:
                     best = (d, q)
             if best:
                 out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                            "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
+                            "guard": e.get("guard"), "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]),
+                            "seen_t": best[1][3]})
         return sorted(out, key=lambda h: h["yd"])
 
     def recent(self, map_, since):
         """The NPC places on map_ seen at or after since, as view mobs (live_hits): a hostile NPC never comes in the
-        record's mobs, the sightings cache brings its place every 15 s (follow-up review: walking, nothing checked
+        record's mobs, the sightings cache brings its place every 15 s, every 3 s while a move runs (follow-up review:
+        walking, nothing checked
         an NPC that came along the road). Creatures are left out: the record has them, and a killed one's last
         place must not stop the walk at its corpse."""
         return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
-                 "pos": q[:3], "recent": True, "kind": "npc"}
+                 "pos": q[:3], "recent": True, "kind": "npc", "guard": bool(e.get("guard"))}
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 
     def state(self, main_level, levels):
         """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""
         return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
-                 "npc": e.get("npc"),
-                 "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc")),
+                 "npc": e.get("npc"), "guard": e.get("guard"),
+                 "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard")),
                  "places": len(e["pts"]),
                  "last_seen_t": round(e["t"]),
                  "last_at": [round(c, 1) for c in max(e["pts"], key=lambda q: q[3])[:3]] if e["pts"] else None}
@@ -257,20 +299,22 @@ class Memory:
 
 def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radius=None):
     """Mobs of the view now that count for the main and lie within path_yd of the path ahead (polyline from mp),
-    APPROACH_YD nearer to it than to the main now. -> [{name, level, rank, at, yd (to the path), from_main_yd}]
-    nearest to the path first."""
+    APPROACH_YD nearer to it than to the main now; a guard (is_guard) within npc_radius (when larger) while the main
+    is still farther than npc_radius from it (review npc 3: leaving a town between two guards 42 yd off each was
+    stopped). -> [{name, level, rank, npc, guard, at, yd (to the path), from_main_yd}] nearest to the path first."""
     if not levels or not isinstance(main_level, (int, float)) or mp is None or not ahead:
         return []
     out = []
     for m in hostile_mobs(mobs):
-        if not counts(m["level"], main_level, levels, m.get("rank"), m.get("kind") == "npc") \
-                or ignored(m["name"], ignore):
+        guard = is_guard(m)
+        npc = m.get("kind") == "npc" or guard
+        if not counts(m["level"], main_level, levels, m.get("rank"), npc, guard) or ignored(m["name"], ignore):
             continue
         p = m["pos"]
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
-        r = max(path_yd, npc_radius or 0.0) if m.get("kind") == "npc" else path_yd
+        r = npc_radius if guard and (npc_radius or 0.0) > path_yd and d_main > npc_radius else path_yd
         if d_path <= r and d_path < d_main - APPROACH_YD:
-            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": m.get("kind") == "npc",
+            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": npc, "guard": guard,
                         "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
                         "in_view": True})
     return sorted(out, key=lambda h: h["yd"])

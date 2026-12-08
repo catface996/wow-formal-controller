@@ -401,8 +401,9 @@ class Walker:
 
     def _danger_levels(self):
         """danger.Levels from the config: normal mobs danger_levels, elites / rares / bosses / hostile NPCs
-        danger_levels_elite (Supervisor 2026-12-08: 7 and 3)."""
-        return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"], self.cfg["danger_npc_all"])
+        danger_levels_elite (Supervisor 2026-12-08: 7 and 3), hostile NPC guards at any level with danger_guards_all."""
+        return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"],
+                                 self.cfg["danger_guards_all"])
 
     def _learn_danger(self, v, now):
         """A view's hostile mobs at or above their kind's line above the main (_danger_levels) into the memory (also while idle: a fight the party
@@ -424,8 +425,8 @@ class Walker:
             self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
 
     def _learn_sightings(self, v, now):
-        """Every DANGER_SIGHTINGS_S: the hostile creatures and NPCs that can attack in the sightings cache and the
-        atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
+        """Every DANGER_SIGHTINGS_S (danger_sightings_moving_s while a move runs; start() reads at once): the hostile
+        creatures and NPCs that can attack in the sightings cache and the atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
         road in Stranglethorn Vale, killed Owentank once and Owenheal twice; NPCs never come in the record's mobs).
         An error is logged once until a read works again."""
         every = self.cfg["danger_sightings_moving_s"] if self.phase == "moving" else DANGER_SIGHTINGS_S
@@ -450,14 +451,20 @@ class Walker:
         """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S (an NPC never
         comes in the record's mobs), not for a name in view now. A view mob the memory knows as an NPC on this map is
         judged as one (kind npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports
-        as a creature was held to the normal line)."""
+        as a creature was held to the normal line), and one it knows as a guard as a guard unless its own roles say."""
         seen = []
         for x in (v or {}).get("mobs") or []:
             e = None
             if isinstance(x, dict) and isinstance(map_, int) and not isinstance(map_, bool):
                 e = self.danger.entries.get(f"{map_}|{x.get('name')}")
-            if e and e.get("npc") and x.get("kind") != "npc":
-                x = dict(x, kind="npc", rank=x.get("rank") or e.get("rank"))
+            if e and e.get("npc"):
+                extra = {}
+                if x.get("kind") != "npc":
+                    extra.update(kind="npc", rank=x.get("rank") or e.get("rank"))
+                if e.get("guard") and danger_mod.roles_guard(dict(x, **extra)) is None:
+                    extra["guard"] = True
+                if extra:
+                    x = dict(x, **extra)
             seen.append(x)
         named = {x.get("name") for x in seen if isinstance(x, dict)}
         return seen + [x for x in self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
@@ -593,6 +600,7 @@ class Walker:
         lv = self._level_of(v, v.get("main"))
         return {"ok": True, "levels": self._danger_levels().to_json(), "main": v.get("main"), "main_level": lv,
                 "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
+                "npc_yd": self.cfg["danger_npc_yd"],
                 "mobs": self.danger.state(lv, self._danger_levels())}
 
     def _learn_fights(self, sample):
@@ -906,7 +914,14 @@ class Walker:
         if not plan.get("ok"):
             return plan
         ignore = [str(x) for x in ignore_danger or []]
-        refused = self._danger_start(plan, self.deps.view(), main, ignore, float(stop_short_yd or 0.0))
+        v0 = self.deps.view()
+        if self._danger_levels():         # review npc 7: the start judges the end and later walks by the memory, which
+            self.danger_sight_t = 0.0     # idle reads the cache only every 15 s: read it now (two GETs, ~36 ms)
+            try:
+                self._learn_sightings(v0 or {}, self.deps.clock())
+            except Exception as x:  # noqa: BLE001  the memory never stops a move
+                self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
+        refused = self._danger_start(plan, v0, main, ignore, float(stop_short_yd or 0.0))
         if refused:
             self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
             self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])

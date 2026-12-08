@@ -148,28 +148,101 @@ class ByKind(unittest.TestCase):
         self.assertEqual(danger.live_hits(normal, [0, 0, 0], [[200, 0, 0]], 40, 29, self.L), [], "a normal 5 above")
 
 
-class Npcs(unittest.TestCase):
-    """Every hostile NPC counts (npc_all), and NPCs are judged with npc_radius (Supervisor 2026-12-08, Tarren Mill)."""
-    L = danger.Levels(7, 3, npc_all=True)
+class Guards(unittest.TestCase):
+    """A hostile NPC guard (roles gossip alone or none) counts at any level (guards_all), other hostile NPCs keep the
+    3-level line; a guard is judged with npc_radius while the main is farther than it (Supervisor 2026-12-08)."""
+    L = danger.Levels(7, 3, guards_all=True)
+
+    def npc(self, name, pos, level, roles):
+        return dict(mob(name, pos, level=level, rank="normal"), kind="npc", roles=roles)
+
+    def test_is_guard(self):
+        self.assertTrue(danger.is_guard(self.npc("Tarren Mill Deathguard", (0, 0, 0), 55, ["gossip"])))
+        self.assertTrue(danger.is_guard(self.npc("Southshore Guard", (0, 0, 0), 55, [])))
+        self.assertFalse(danger.is_guard(self.npc("Deathstalker Lesh", (0, 0, 0), 25, ["questgiver"])))
+        self.assertFalse(danger.is_guard(self.npc("Brumn Winterhoof", (0, 0, 0), 50, ["gossip", "trainer"])))
+        self.assertFalse(danger.is_guard(dict(mob("Gray Bear", (0, 0, 0)), roles=[])), "a creature")
+        self.assertFalse(danger.is_guard(dict(mob("Deathguard", (0, 0, 0)), kind="npc")), "roles unknown")
+        self.assertTrue(danger.is_guard(dict(mob("Deathguard", (0, 0, 0)), kind="npc", guard=True)), "flag")
+        self.assertFalse(danger.is_guard(dict(self.npc("X", (0, 0, 0), 5, ["vendor"]), guard=True)),
+                         "its own roles win over a flag")
 
     def test_counts(self):
-        self.assertTrue(danger.counts(1, 29, self.L, None, npc=True), "a level 1 NPC")
-        self.assertFalse(danger.counts(1, 29, danger.Levels(7, 3), None, npc=True), "npc_all off: the elite line")
-        self.assertTrue(danger.counts(32, 29, danger.Levels(7, 3), None, npc=True))
+        self.assertTrue(danger.counts(1, 29, self.L, None, npc=True, guard=True), "a level 1 guard")
+        self.assertFalse(danger.counts(25, 29, self.L, None, npc=True), "a quest NPC below the main (Lesh)")
+        self.assertTrue(danger.counts(32, 29, self.L, None, npc=True), "a quest NPC 3 above (Samantha's line)")
+        self.assertFalse(danger.counts(1, 29, danger.Levels(7, 3), None, npc=True, guard=True),
+                         "guards_all off: the elite line")
+        self.assertTrue(danger.counts(32, 29, danger.Levels(7, 3), None, npc=True, guard=True))
         self.assertFalse(danger.counts(35, 29, self.L, "normal"), "creatures keep their lines")
-        self.assertTrue(danger.Levels(0, 0, npc_all=True), "on while NPCs count")
+        self.assertTrue(danger.Levels(0, 0, guards_all=True), "on while guards count")
+        self.assertFalse(danger.Levels(0, 0), "all three off")
+        self.assertTrue(danger.counts(32, 29, danger.Levels(7, 3), "normal", guard=True), "a guard is an NPC: 3 above")
 
-    def test_npc_radius(self):
+    def test_a_guard_flag_without_kind_is_an_npc_in_view(self):
+        seen = [dict(mob("Tarren Mill Deathguard", (100, 10, 0), level=33, rank="normal"), guard=True)]
+        hits = danger.live_hits(seen, [0, 0, 0], [[300, 0, 0]], 40, 29, danger.Levels(7, 3))
+        self.assertEqual([h["name"] for h in hits], ["Tarren Mill Deathguard"], "4 above: the NPC line, not 7")
+        self.assertTrue(hits[0]["npc"])
+
+    def test_learn_keeps_the_guard_flag(self):
         m = danger.Memory()
-        m.learn([dict(mob("Tarren Mill Deathguard", (100, 70, 0), level=55, rank="normal"), kind="npc"),
-                 mob("Witherbark Berserker", (200, 70, 0), level=40, rank="elite")], 0, 29, self.L, 1.0)
-        line = [[0, 0, 0], [300, 0, 0]]
-        self.assertEqual([h["name"] for h in m.hits(0, line, 40, 29, self.L, npc_radius=80)], ["Tarren Mill Deathguard"])
-        self.assertEqual(m.hits(0, line, 40, 29, self.L), [], "without npc_radius: 40 for both")
-        seen = [dict(mob("Tarren Mill Deathguard", (100, 70, 0), level=55, rank="normal"), kind="npc"),
+        m.learn([self.npc("Tarren Mill Deathguard", (0, 0, 0), 20, ["gossip"])], 0, 29, self.L, 1.0)
+        self.assertTrue(m.entries["0|Tarren Mill Deathguard"]["guard"])
+        m.learn([dict(mob("Tarren Mill Deathguard", (100, 0, 0), level=20, rank="normal"))], 0, 29, self.L, 2.0)
+        self.assertTrue(m.entries["0|Tarren Mill Deathguard"]["guard"], "a sighting without roles keeps it")
+        self.assertEqual(len(m.entries["0|Tarren Mill Deathguard"]["pts"]), 2)
+        self.assertTrue(danger.Memory(m.to_json()).entries["0|Tarren Mill Deathguard"]["guard"], "saved")
+        self.assertEqual([x["guard"] for x in m.recent(0, 0.0)], [True, True])
+        m.learn([self.npc("Deathstalker Lesh", (0, 0, 0), 25, ["questgiver"])], 0, 29, self.L, 1.0)
+        self.assertNotIn("0|Deathstalker Lesh", m.entries, "a quest NPC below the main is not learnt")
+        self.assertEqual([x["name"] for x in m.state(29, self.L) if x["counts_now"]], ["Tarren Mill Deathguard"])
+
+    def test_npc_radius_for_guards_only(self):
+        m = danger.Memory()
+        m.learn([self.npc("Tarren Mill Deathguard", (100, 70, 0), 55, ["gossip"]),
+                 self.npc("Samantha Swifthoof", (200, 70, 0), 40, ["questgiver"]),
+                 mob("Witherbark Berserker", (300, 70, 0), level=40, rank="elite")], 0, 29, self.L, 1.0)
+        line = [[0, 0, 0], [400, 0, 0]]
+        self.assertEqual([h["name"] for h in m.hits(0, line, 40, 29, self.L, npc_radius=80)],
+                         ["Tarren Mill Deathguard"])
+        self.assertEqual(m.hits(0, line, 40, 29, self.L), [], "without npc_radius: 40 for all")
+        seen = [self.npc("Tarren Mill Deathguard", (100, 70, 0), 55, ["gossip"]),
+                self.npc("Samantha Swifthoof", (200, 70, 0), 40, ["questgiver"]),
                 mob("Witherbark Berserker", (100, -70, 0), level=40, rank="elite")]
-        self.assertEqual([h["name"] for h in danger.live_hits(seen, [0, 0, 0], [[300, 0, 0]], 40, 29, self.L,
-                                                             npc_radius=80)], ["Tarren Mill Deathguard"])
+        hits = danger.live_hits(seen, [0, 0, 0], [[400, 0, 0]], 40, 29, self.L, npc_radius=80)
+        self.assertEqual([h["name"] for h in hits], ["Tarren Mill Deathguard"])
+        self.assertTrue(hits[0]["guard"] and hits[0]["npc"])
+
+    def test_within_npc_radius_the_usual_radius(self):
+        """Review npc 2 / 3: once the main is within 80 yd of a guard, it is judged with the usual radius."""
+        m = danger.Memory()
+        m.learn([self.npc("Tarren Mill Deathguard", (0, 0, 0), 55, ["gossip"])], 0, 29, self.L, 1.0)
+        here = [-70.0, 0.0, 0.0]
+        self.assertEqual([h["name"] for h in m.hits(0, [here, [0, 0, 0], [200, 0, 0]], 40, 29, self.L, here=here,
+                                                     npc_radius=80)], ["Tarren Mill Deathguard"],
+                         "70 yd off, the route through it: refused (it was 'inside' with 80)")
+        beside = [here, [0.0, 50.0, 0.0], [200.0, 50.0, 0.0]]     # 50 yd beside it
+        self.assertEqual(m.hits(0, beside, 40, 29, self.L, here=here, npc_radius=80), [],
+                         "within 80 of it: the usual 40 yd")
+        far = [-100.0, 0.0, 0.0]
+        self.assertEqual([h["name"] for h in m.hits(0, [far, [0.0, 50.0, 0.0], [200.0, 50.0, 0.0]], 40, 29, self.L,
+                                                     here=far, npc_radius=80)], ["Tarren Mill Deathguard"],
+                         "from 100 yd: 80 yd")
+        seen = [self.npc("Tarren Mill Deathguard", (0, 0, 0), 55, ["gossip"])]
+        self.assertEqual(danger.live_hits(seen, here, [[0.0, 50.0, 0.0], [200.0, 50.0, 0.0]], 40, 29, self.L,
+                                          npc_radius=80), [], "in view, within 80 of it: the usual 40 yd")
+        self.assertEqual(len(danger.live_hits(seen, far, [[0.0, 50.0, 0.0], [200.0, 50.0, 0.0]], 40, 29, self.L,
+                                              npc_radius=80)), 1, "in view from 100 yd: 80 yd")
+
+    def test_describe(self):
+        g = {"name": "Tarren Mill Deathguard", "level": 20, "rank": "normal", "npc": True, "guard": True}
+        self.assertEqual(danger.describe(dict(g, rank=None), "Owentank", 28),
+                         "Tarren Mill Deathguard（20 级 NPC 守卫，比主力 Owentank 低 8 级，守卫不论等级都算）")
+        self.assertEqual(danger.describe({"name": "X", "level": 28, "npc": True}, "Owentank", 28),
+                         "X（28 级 NPC，和主力 Owentank 同级）")
+        self.assertEqual(danger.describe({"name": "X", "level": 31, "npc": True}, "Owentank", 28),
+                         "X（31 级 NPC，比主力 Owentank 高 3 级）")
 
 
 if __name__ == "__main__":

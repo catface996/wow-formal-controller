@@ -680,8 +680,15 @@ class Live(unittest.TestCase):
         items = {"mob_hostile": [{"map": 0, "pos": [1, 2, 3], "last_seen": 5.0,
                                   "state": {"name": "Mor'Ladim", "level": 35, "rank": "elite", "reaction": "hostile"}}],
                  "npc": [{"map": 0, "pos": [4, 5, 6], "last_seen": 6.0, "state": {"name": "Samantha Swifthoof", "level": 40,
-                                                                              "reaction": "hostile", "can": ["attack", "talk"]}},
-                         {"map": 0, "pos": [4, 5, 6], "state": {"name": "Atlas Samantha", "level": 40, "reaction": "hostile"}},
+                                                                              "reaction": "hostile", "can": ["attack", "talk"],
+                                                                              "roles": ["questgiver"]}},
+                         {"map": 0, "pos": [4, 5, 6], "state": {"name": "Atlas Samantha", "level": 40, "reaction": "hostile",
+                                                                "roles": ["questgiver"]}},
+                         {"map": 0, "pos": [7, 8, 9], "state": {"name": "Tarren Mill Deathguard", "level": 55,
+                                                                "reaction": "hostile", "can": ["attack"],
+                                                                "roles": ["gossip"]}},
+                         {"map": 0, "pos": [7, 8, 9], "state": {"name": "Southshore Guard", "level": 55,
+                                                                "reaction": "hostile", "can": ["attack"]}},
                          {"map": 0, "pos": [1, 1, 1], "state": {"name": "Guard", "level": 55, "reaction": "friendly"}},
                          {"map": 0, "pos": [1, 1, 1], "state": {"name": "Talker", "level": 55, "reaction": "hostile",
                                                                 "can": ["talk"]}},
@@ -695,10 +702,16 @@ class Live(unittest.TestCase):
             return {"items": items[q["category"]]}
         deps._get = get
         got = deps.danger_sightings()
-        self.assertEqual(sorted(m["name"] for m in got[0]), ["Atlas Samantha", "Mor'Ladim", "Samantha Swifthoof"])
+        self.assertEqual(sorted(m["name"] for m in got[0]), ["Atlas Samantha", "Mor'Ladim", "Samantha Swifthoof",
+                                                             "Southshore Guard", "Tarren Mill Deathguard"])
         self.assertEqual({m["name"]: m["kind"] for m in got[0]},
-                         {"Atlas Samantha": "npc", "Mor'Ladim": "creature", "Samantha Swifthoof": "npc"},
+                         {"Atlas Samantha": "npc", "Mor'Ladim": "creature", "Samantha Swifthoof": "npc",
+                          "Southshore Guard": "npc", "Tarren Mill Deathguard": "npc"},
                          "the NPC line goes by this kind (danger.Levels)")
+        self.assertEqual({m["name"]: m["roles"] for m in got[0] if m["kind"] == "npc"},
+                         {"Atlas Samantha": ["questgiver"], "Samantha Swifthoof": ["questgiver"],
+                          "Southshore Guard": [], "Tarren Mill Deathguard": ["gossip"]},
+                         "the roles make a guard (danger.is_guard); none given (the cache leaves an empty list out): []")
         self.assertEqual([q.get("atlas") for _, q in asked], [None, 1], "the NPCs from the atlas too")
 
     def test_the_view_carries_the_records_mobs_and_the_members_level(self):

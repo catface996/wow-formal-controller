@@ -344,7 +344,7 @@ class Live:
         self._write_json(self.fights_path, samples)
 
     def danger_sightings(self):
-        """-> {map: [{name, level, rank, reaction, pos, t}]}: the hostile creatures in the sightings cache and the
+        """-> {map: [{name, level, rank, reaction, pos, t, kind, roles}]}: the hostile creatures in the sightings cache and the
         hostile NPCs in the cache and the atlas (atlas=1) that can attack (state.can has attack when it says; the atlas
         keeps no can: hostile is enough). A hostile NPC never comes in the record's mobs (Supervisor 2026-12-08:
         Samantha Swifthoof). t: when it was seen last."""
@@ -362,7 +362,8 @@ class Live:
                     continue
                 out.setdefault(m, []).append({"name": st.get("name"), "level": st.get("level"), "rank": st.get("rank"),
                                               "reaction": "hostile", "pos": x.get("pos"), "t": x.get("last_seen"),
-                                              "kind": "npc" if q["category"] == "npc" else "creature"})
+                                              "kind": "npc" if q["category"] == "npc" else "creature",
+                                              "roles": st.get("roles") if isinstance(st.get("roles"), list) else []})
         return out
 
     def load_danger(self):
