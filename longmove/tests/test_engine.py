@@ -1311,6 +1311,141 @@ class DangerNpc(unittest.TestCase):
         self.assertLessEqual(wd.npc_reads - n0, 4)
 
 
+SW_FP, IF_FP = (-8840.56, 489.7, 109.61), (-4821.78, -1155.44, 502.21)   # the Stormwind / Ironforge flight points
+SEWER_BEAST = (-8783.6, 487.4, 85.9)    # in the canal, 57 yd from SW_FP (the sightings cache, 2026-12-08)
+
+
+class DangerCapital(unittest.TestCase):
+    """Supervisor 2026-12-08 (msg_1c5743da3e30): "longmove 去 node:Stormwind 一直被拒，原因是 Sewer Beast（50 级稀有，运河
+    水里的鳄鱼），离航点 57 码。它只在运河水里游，不上岸，挡住整座主城不合理 ... 在友方主城（Stormwind、Ironforge、
+    Darnassus）范围内，稀有怪的半径缩小": a rare / elite creature seen in a friendly capital counts within
+    danger_capital_yd (15) at the end, the later walks, the planned route and the path ahead."""
+
+    def beast_mem(self, at=SEWER_BEAST, zone="Stormwind City", rank="rare", **entry):
+        raw = remembered(("Sewer Beast", 50, at))
+        raw["entries"][0].update(rank=rank, **entry)
+        if zone is not None:
+            raw["entries"][0]["pts"][0].append(zone)
+        return raw
+
+    def to_stormwind(self, mem, **over):
+        """The 2026-12-08 13:06 plan: 3 yd to the Ironforge flight master, fly to Stormwind."""
+        wd = World([walk_seg(1, IF_FP, (IF_FP[0], IF_FP[1] + 3.0, IF_FP[2]), "Ironforge, Dun Morogh"),
+                    {"n": 2, "kind": "fly", "from": {"name": "Ironforge, Dun Morogh", "pos": list(IF_FP), "map": 0},
+                     "to": {"name": "Stormwind, Elwynn", "pos": list(SW_FP), "map": 0}, "yd": 6307, "seconds": 225,
+                     "info": {"node": 2}}], start=IF_FP)
+        wd.m["Owentank"]["zone"] = "Ironforge"
+        wd.danger_in = mem
+        w = walker(wd, **over)
+        return wd, w, w.start("0:-8840.56,489.7,109.61")
+
+    def test_the_stormwind_flight_point_is_not_refused(self):
+        wd, w, ans = self.to_stormwind(self.beast_mem())
+        self.assertTrue(ans["ok"], ans)
+        for over, why in (({"danger_capital_yd": 0}, "capital radius 0: off"), ({"danger_capitals": []}, "none")):
+            ans = self.to_stormwind(self.beast_mem(), **over)[2]
+            self.assertFalse(ans["ok"], why)
+            self.assertIn("终点附近有高等级怪：Sewer Beast（50 级稀有，比主力 Owentank 高 22 级）", ans["error"])
+            self.assertEqual(ans["danger"][0]["yd"], 57)
+        self.assertFalse(self.to_stormwind(self.beast_mem(zone=None))[2]["ok"], "a place without its zone: as before")
+        self.assertFalse(self.to_stormwind(self.beast_mem(zone="Elwynn Forest"))[2]["ok"], "outside a capital")
+
+    def test_an_end_right_by_it_is_still_refused(self):
+        wd, w, ans = self.to_stormwind(self.beast_mem(at=(SW_FP[0] + 10.0, SW_FP[1], 85.9)))
+        self.assertFalse(ans["ok"])
+        self.assertIn("Sewer Beast（50 级稀有，比主力 Owentank 高 22 级，主城 Stormwind City 里只算 15 码内）",
+                      ans["error"])
+        self.assertEqual((ans["danger"][0]["yd"], ans["danger"][0]["capital_yd"]), (10, 15.0))
+
+    def test_guards_and_npcs_in_a_capital_keep_their_rules(self):
+        guard = self.beast_mem(at=(SEWER_BEAST[0] + 15.0, SEWER_BEAST[1] + 20.0, 85.9), rank="normal", npc=True,
+                               guard=True)                                     # 74 yd from SW_FP: the 80 yd rule
+        self.assertFalse(self.to_stormwind(guard)[2]["ok"], "a guard")
+        npc = self.beast_mem(rank="elite", npc=True)
+        self.assertFalse(self.to_stormwind(npc)[2]["ok"], "an elite NPC 57 yd off: the usual 60 yd")
+        normal = self.beast_mem(rank="normal")
+        self.assertFalse(self.to_stormwind(normal)[2]["ok"], "a normal creature 22 above: the usual 60 yd")
+
+    def test_a_later_walk_by_it(self):
+        def start(dy, **over):
+            segs = [walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0)), walk_seg(2, (100.0, 0.0, 0.0), (400.0, 0.0, 0.0))]
+            wd = World(segs)
+            wd.danger_in = self.beast_mem(at=(250.0, dy, 0.0))
+            return walker(wd, **over).start("0:1,2,3")
+        self.assertTrue(start(25.0)["ok"], "25 yd beside the second walk in Stormwind")
+        ans = start(10.0)
+        self.assertFalse(ans["ok"])
+        self.assertIn("第 2 段步行路线上", ans["error"])
+        self.assertFalse(start(25.0, danger_capital_yd=0)["ok"], "the usual 40 yd")
+
+    def test_a_planned_route_by_it(self):
+        """The memory part of the route check (path_plan's straight line here)."""
+        def run(dy, **over):
+            wd = World(LONG)
+            wd.danger_in = self.beast_mem(at=(200.0, dy, 0.0))
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            wd.run(w, 3)
+            return w
+        self.assertEqual(run(25.0).phase, "moving")
+        w = run(10.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Sewer Beast（50 级稀有，比主力 Owentank 高 22 级，主城 Stormwind City "
+                      "里只算 15 码内）", w.why)
+        self.assertEqual(run(25.0, danger_capital_yd=0).phase, "stopped", "the usual 40 yd")
+
+    def test_a_planned_route_by_one_in_view(self):
+        """The view part of the route check: ignore_danger skips the memory (the view learns it too)."""
+        def run(dy, zone):
+            wd = World(LONG)
+            w = walker(wd)
+            self.assertTrue(w.start("0:1,2,3", ignore_danger=["Sewer Beast"])["ok"])
+            wd.view_mobs = [dict(a_mob("Sewer Beast", (200.0, dy, 0.0), level=50, rank="rare"), zone=zone)]
+            wd.run(w, 3)
+            return w
+        self.assertEqual(run(25.0, "Stormwind City").phase, "moving")
+        w = run(10.0, "Stormwind City")
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Sewer Beast", w.why)
+        w = run(25.0, None)
+        self.assertEqual(w.phase, "stopped", "its nearest viewer's zone unknown: the usual 40 yd")
+        self.assertIn("规划的路线上", w.why)
+
+    def test_walking_ahead_by_one_in_view(self):
+        def run(dy, zone="Stormwind City", rank="rare"):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            wd.view_mobs = [dict(a_mob("Sewer Beast", (x + 60.0, dy, 0.0), level=50, rank=rank), zone=zone)]
+            wd.run(w, 2)
+            return w
+        self.assertEqual(run(25.0).phase, "moving", "25 yd beside the path ahead in Stormwind")
+        w = run(10.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Sewer Beast", w.why)
+        self.assertIn("只算 15 码内", w.why)
+        self.assertEqual(run(25.0, zone="Elwynn Forest").phase, "stopped")
+        self.assertEqual(run(25.0, rank="normal").phase, "stopped", "a normal creature: the usual 40 yd")
+
+    def test_the_zone_comes_from_the_sightings_is_saved_and_served(self):
+        """danger.json's Sewer Beast has no zone today: the cache's (its nearest viewer's) fills it in, it is
+        written, GET /api/longmove/danger shows it and the capital setting, and the start goes."""
+        wd = World(LONG)
+        wd.danger_in = self.beast_mem(zone=None)
+        wd.npc_danger = {0: [dict(a_mob("Sewer Beast", SEWER_BEAST, level=50, rank="rare"), t=950.0,
+                                  kind="creature", roles=[], zone="Stormwind City")]}
+        w = walker(wd)
+        self.assertEqual(w.danger.entries["0|Sewer Beast"]["pts"][0][4], None)
+        w.tick()
+        saved = {e["name"]: e for e in wd.saved_danger["entries"]}
+        self.assertEqual(saved["Sewer Beast"]["pts"], [list(SEWER_BEAST) + [950.0, "Stormwind City"]])
+        st = w.danger_state()
+        self.assertEqual(st["capital"], {"yd": 15.0, "zones": ["Stormwind City", "Ironforge", "Darnassus"]})
+        mob = next(m for m in st["mobs"] if m["name"] == "Sewer Beast")
+        self.assertEqual((mob["zone"], mob["capital_places"]), ("Stormwind City", 1))
+        again = self.to_stormwind(wd.saved_danger)[2]
+        self.assertTrue(again["ok"], "read back after a restart: the flight point is no longer refused")
+
+
 class Stops(unittest.TestCase):
     def test_the_main_stops_at_once_for_a_straggler_then_the_move_stops(self):
         wd, w = started(LONG, 0, straggle_max_s=10.0)

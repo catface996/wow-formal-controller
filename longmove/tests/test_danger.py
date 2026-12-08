@@ -269,5 +269,180 @@ class Guards(unittest.TestCase):
                          "X（31 级 NPC，比主力 Owentank 高 3 级）")
 
 
+SW_FP = [-8840.56, 489.7, 109.61]          # the Stormwind flight point (node:Stormwind's end, longmove.jsonl 13:06:48)
+IF_FP = [-4821.78, -1155.44, 502.21]       # the Ironforge one, where those moves started
+BEAST = (-8783.6, 487.4, 85.9)             # Sewer Beast in the canal, 57 yd from SW_FP (2-D), 24 yd below it
+
+
+class Capitals(unittest.TestCase):
+    """Supervisor 2026-12-08 (msg_1c5743da3e30): Sewer Beast, a level 50 rare crocolisk that swims in Stormwind's
+    canals, refused every move to node:Stormwind (the flight point 57 yd from it): in a friendly capital a rare /
+    elite creature counts only within the capital radius (15); hostile NPCs and guards keep their rules."""
+    L = danger.Levels(7, 3, guards_all=True)
+    CAP = danger.Capitals(danger.CAPITALS, 15.0)
+
+    def beast(self, zone="Stormwind City", pos=BEAST, **kw):
+        return dict(mob("Sewer Beast", pos, level=50, rank="rare"), zone=zone, **kw)
+
+    def mem(self, *mobs):
+        m = danger.Memory()
+        self.assertTrue(m.learn(list(mobs), 0, 29, self.L, 1.0))
+        return m
+
+    def test_capitals(self):
+        cap = self.CAP
+        for z in ("Stormwind City", " stormwind city", "Ironforge", "DARNASSUS"):
+            self.assertTrue(cap.has(z), z)
+        for z in ("Elwynn Forest", "Stormwind", "", None, 3):
+            self.assertFalse(cap.has(z), z)
+        self.assertFalse(danger.Capitals(danger.CAPITALS, 0).has("Ironforge"), "yd 0: off")
+        self.assertFalse(danger.Capitals([], 15).has("Ironforge"), "no capitals: off")
+        self.assertFalse(danger.Capitals([" "], 15), "blank names are no capitals")
+        for rank in ("rare", "elite", "rare_elite", "rareelite", "boss", "worldboss", "Rare"):
+            self.assertTrue(cap.kind(rank), rank)
+        self.assertFalse(cap.kind("normal"), "a normal creature: the usual radius")
+        self.assertFalse(cap.kind(None))
+        self.assertFalse(cap.kind("rare", npc=True), "a hostile NPC keeps its rules")
+        self.assertFalse(cap.kind("elite", guard=True), "a guard keeps its rules")
+        self.assertEqual(cap.radius(60, "Stormwind City", "rare"), 15)
+        self.assertEqual(cap.radius(10, "Stormwind City", "rare"), 10, "the smaller one")
+        self.assertEqual(cap.radius(60, "Elwynn Forest", "rare"), 60)
+        self.assertEqual(cap.radius(60, "Stormwind City", "rare", npc=True), 60)
+        self.assertEqual(cap.to_json(), {"yd": 15.0, "zones": ["Stormwind City", "Ironforge", "Darnassus"]})
+
+    def test_the_stormwind_flight_point_is_not_refused(self):
+        m = self.mem(self.beast())
+        self.assertEqual(m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80, capitals=self.CAP), [])
+        old = m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80)
+        self.assertEqual([(h["name"], h["yd"], h.get("capital_yd")) for h in old], [("Sewer Beast", 57, None)],
+                         "without the capital rule: refused as on 2026-12-08")
+        self.assertEqual(m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80,
+                                capitals=danger.Capitals((), 15)), old, "no capitals: the usual radius")
+
+    def test_a_route_right_by_it_still_counts(self):
+        """A canal bridge 10 yd beside it: refused / stopped; 20 yd beside it: not (the usual 40 would stop it)."""
+        m = self.mem(self.beast())
+        bridge = [SW_FP, [-8783.6, 477.4, 95.0], [-8700.0, 477.4, 95.0]]
+        hits = m.hits(0, bridge, 40, 29, self.L, here=SW_FP, npc_radius=80, capitals=self.CAP)
+        self.assertEqual([(h["name"], h["yd"], h["capital_yd"], h["zone"]) for h in hits],
+                         [("Sewer Beast", 10, 15.0, "Stormwind City")])
+        self.assertEqual(danger.describe(hits[0], "Owentank", 29),
+                         "Sewer Beast（50 级稀有，比主力 Owentank 高 21 级，主城 Stormwind City 里只算 15 码内）")
+        wide = [SW_FP, [-8783.6, 467.4, 95.0], [-8700.0, 467.4, 95.0]]
+        self.assertEqual(m.hits(0, wide, 40, 29, self.L, here=SW_FP, npc_radius=80, capitals=self.CAP), [])
+        self.assertEqual(len(m.hits(0, wide, 40, 29, self.L, here=SW_FP, npc_radius=80)), 1, "the usual 40 yd")
+        end = m.hits(0, [[-8783.6, 477.4, 95.0]], 60, 29, self.L, here=IF_FP, capitals=self.CAP)
+        self.assertEqual([(h["yd"], h["capital_yd"]) for h in end], [(10, 15.0)], "an end 10 yd from it")
+
+    def test_inside_its_small_range(self):
+        """The main 30 yd from it is outside the 15 yd: a route past it at 10 yd counts (with 40 the main was
+        'inside' and only the end counted); 10 yd from it, only going deeper counts."""
+        m = self.mem(self.beast())
+        here = [BEAST[0] - 30.0, BEAST[1], 95.0]
+        past = [here, [BEAST[0], BEAST[1] + 10.0, 95.0], [BEAST[0] + 200.0, BEAST[1] + 10.0, 95.0]]
+        self.assertEqual(len(m.hits(0, past, 40, 29, self.L, here=here, capitals=self.CAP)), 1)
+        self.assertEqual(m.hits(0, past, 40, 29, self.L, here=here), [], "the usual radius: inside, the end is far")
+        close = [BEAST[0] - 10.0, BEAST[1], 95.0]
+        self.assertEqual(m.hits(0, [close, [BEAST[0] - 200.0, BEAST[1], 95.0]], 40, 29, self.L, here=close,
+                                capitals=self.CAP), [], "walking away")
+        deeper = m.hits(0, [close, [BEAST[0] - 2.0, BEAST[1], 95.0]], 40, 29, self.L, here=close, capitals=self.CAP)
+        self.assertEqual([(h["yd"], h["capital_yd"]) for h in deeper], [(2, 15.0)], "going deeper")
+
+    def test_outside_a_capital_or_unknown_nothing_changes(self):
+        for zone in ("Elwynn Forest", None):
+            m = self.mem(self.beast(zone=zone))
+            hits = m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80, capitals=self.CAP)
+            self.assertEqual([(h["yd"], h.get("capital_yd"), h["zone"]) for h in hits], [(57, None, zone)], zone)
+            near = m.hits(0, [[BEAST[0], BEAST[1] - 10.0, 95.0]], 60, 29, self.L, here=IF_FP, capitals=self.CAP)
+            self.assertEqual([(h["yd"], h.get("capital_yd")) for h in near], [(10, None)], zone)
+            here = [BEAST[0] - 30.0, BEAST[1], 95.0]
+            past = [here, [BEAST[0], BEAST[1] + 10.0, 95.0], [BEAST[0] + 200.0, BEAST[1] + 10.0, 95.0]]
+            self.assertEqual(m.hits(0, past, 40, 29, self.L, here=here, capitals=self.CAP), [],
+                             f"{zone}: inside its usual range, the end far off: as before")
+        normal = self.mem(dict(mob("Canal Croc", BEAST, level=40, rank="normal"), zone="Stormwind City"))
+        self.assertEqual(len(normal.hits(0, [SW_FP], 60, 29, self.L, capitals=self.CAP)), 1,
+                         "a normal creature 11 above in a capital: the usual radius")
+
+    def test_guards_and_npcs_in_a_capital_keep_their_rules(self):
+        g = dict(mob("Defias Guard", (BEAST[0], BEAST[1] + 20.0, BEAST[2]), level=55, rank="normal"), kind="npc",
+                 roles=["gossip"], zone="Stormwind City")          # 60 yd from SW_FP
+        hits = self.mem(g).hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80, capitals=self.CAP)
+        self.assertEqual([(h["name"], h["guard"], h.get("capital_yd")) for h in hits], [("Defias Guard", True, None)])
+        far = dict(g, pos=[BEAST[0] + 15.0, BEAST[1] + 20.0, BEAST[2]])   # 75 yd: the 80 yd guard radius
+        self.assertEqual(len(self.mem(far).hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80,
+                                                capitals=self.CAP)), 1)
+        flag = danger.Memory({"entries": [{"name": "Defias Guard", "map": 0, "level": 55, "rank": "elite", "t": 1.0,
+                                           "npc": False, "guard": True,
+                                           "pts": [far["pos"] + [1.0, "Stormwind City"]]}]})
+        self.assertEqual(len(flag.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80, capitals=self.CAP)), 1,
+                         "a guard by its flag alone (learnt from a view mob without kind), elite: still a guard")
+        by = flag.hits(0, [SW_FP, [BEAST[0] + 15.0, BEAST[1] - 10.0, 95.0]], 40, 29, self.L, here=SW_FP,
+                       npc_radius=80, capitals=self.CAP)
+        self.assertEqual([(h["yd"], h.get("capital_yd")) for h in by], [(30, None)],
+                         "the main within 80 yd of it: the usual 40, not the capital 15")
+        npc = dict(mob("Agent Smith", BEAST, level=40, rank="elite"), kind="npc", roles=["questgiver"],
+                   zone="Stormwind City")
+        self.assertEqual(len(self.mem(npc).hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, npc_radius=80,
+                                                capitals=self.CAP)), 1, "an elite NPC: the usual 60 yd")
+        seen = [g, npc]
+        self.assertEqual(sorted(h["name"] for h in danger.live_hits(seen, IF_FP, [SW_FP], 60, 29, self.L,
+                                                                    npc_radius=80, capitals=self.CAP)),
+                         ["Agent Smith", "Defias Guard"], "in view too")
+
+    def test_each_place_by_its_own_zone(self):
+        """One name, a place in the city (57 yd from the end) and one outside (50 yd from another end)."""
+        m = self.mem(self.beast(), self.beast(zone="Elwynn Forest", pos=(-9000.0, 487.4, 60.0)))
+        self.assertEqual(m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP, capitals=self.CAP), [])
+        out = m.hits(0, [[-9050.0, 487.4, 60.0]], 60, 29, self.L, here=IF_FP, capitals=self.CAP)
+        self.assertEqual([(h["yd"], h["zone"], h.get("capital_yd")) for h in out], [(50, "Elwynn Forest", None)])
+        both = m.hits(0, [[-8783.6, 477.4, 95.0], [-9000.0, 450.0, 60.0]], 40, 29, self.L, capitals=self.CAP)
+        self.assertEqual([(h["yd"], h["zone"]) for h in both], [(10, "Stormwind City")], "one hit per mob: the nearest")
+
+    def test_the_zone_is_kept_with_the_place_and_saved(self):
+        """A place learnt before zones were kept (danger.json today) gets its zone from the next sighting."""
+        raw = {"entries": [{"name": "Sewer Beast", "map": 0, "level": 50, "rank": "rare", "t": 1.0,
+                            "pts": [list(BEAST) + [1.0]]}]}
+        m = danger.Memory(raw)
+        self.assertEqual(len(m.hits(0, [SW_FP], 60, 29, self.L, capitals=self.CAP)), 1, "no zone yet: refused")
+        self.assertTrue(m.learn([self.beast(pos=(BEAST[0] + 3.0, BEAST[1], BEAST[2]))], 0, 29, self.L, 2.0),
+                        "its zone came: worth saving")
+        pts = m.entries["0|Sewer Beast"]["pts"]
+        self.assertEqual([(len(pts), q[0], q[3], q[4]) for q in pts], [(1, BEAST[0], 2.0, "Stormwind City")])
+        self.assertFalse(m.learn([self.beast()], 0, 29, self.L, 3.0), "the same zone again: nothing new")
+        self.assertFalse(m.learn([self.beast(zone=None)], 0, 29, self.L, 4.0), "a sighting without one keeps it")
+        self.assertEqual(m.entries["0|Sewer Beast"]["pts"][0][4], "Stormwind City")
+        back = danger.Memory(m.to_json())
+        self.assertEqual(back.entries, m.entries, "saved and read back")
+        self.assertEqual(back.hits(0, [SW_FP], 60, 29, self.L, capitals=self.CAP), [])
+        m.learn([self.beast(pos=(-8700.0, 487.4, 85.9))], 0, 29, self.L, 5.0)
+        self.assertEqual([q[4] for q in m.entries["0|Sewer Beast"]["pts"]], ["Stormwind City", "Stormwind City"],
+                         "a new place keeps its own zone")
+        self.assertEqual(danger.Memory({"entries": [dict(raw["entries"][0], pts=[[1, 2, 3, 4, 7]])]})
+                         .entries["0|Sewer Beast"]["pts"], [[1.0, 2.0, 3.0, 4.0, None]], "a zone that is no text")
+
+    def test_in_view(self):
+        def ahead(dy, zone="Stormwind City", capitals=self.CAP, **kw):
+            mp = [BEAST[0] - 100.0, BEAST[1] + dy, 95.0]
+            path = [[BEAST[0], BEAST[1] + dy, 95.0], [BEAST[0] + 100.0, BEAST[1] + dy, 95.0]]
+            return [(h["yd"], h.get("capital_yd"), h["zone"]) for h in
+                    danger.live_hits([self.beast(zone=zone, **kw)], mp, path, 40, 29, self.L, npc_radius=80,
+                                     capitals=capitals)]
+        self.assertEqual(ahead(20), [], "20 yd beside the path ahead in Stormwind")
+        self.assertEqual(ahead(10), [(10, 15.0, "Stormwind City")], "10 yd: stops")
+        self.assertEqual(ahead(20, zone="Elwynn Forest"), [(20, None, "Elwynn Forest")])
+        self.assertEqual(ahead(20, zone=None), [(20, None, None)])
+        self.assertEqual(ahead(20, kind="npc"), [(20, None, "Stormwind City")], "an NPC: the usual radius")
+        self.assertEqual(ahead(20, capitals=None), [(20, None, "Stormwind City")], "without the capital rule")
+
+    def test_state(self):
+        m = self.mem(self.beast(), dict(mob("Agent Smith", BEAST, level=40, rank="elite"), kind="npc",
+                                        zone="Stormwind City"), mob("Mor'Ladim", (0, 0, 0)))
+        st = {s["name"]: (s["zone"], s["capital_places"]) for s in m.state(29, self.L, self.CAP)}
+        self.assertEqual(st, {"Sewer Beast": ("Stormwind City", 1), "Agent Smith": ("Stormwind City", 0),
+                              "Mor'Ladim": (None, 0)})
+        self.assertEqual({s["name"]: s["capital_places"] for s in m.state(29, self.L)},
+                         {"Sewer Beast": 0, "Agent Smith": 0, "Mor'Ladim": 0}, "without capitals")
+
+
 if __name__ == "__main__":
     unittest.main()

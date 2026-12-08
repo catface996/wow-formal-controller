@@ -7,7 +7,8 @@
                                 ?brief=1: ~400 bytes instead of ~5.8 KB (engine.brief_of, Supervisor 2026-12-07)
   GET  /api/longmove/danger     the remembered high-level hostile mobs (danger.py: at or above their kind's line above
                                 the main when seen: normal danger_levels, elite / rare / boss / NPC danger_levels_elite), each with
-                                counts_now (for the main's level now), places kept, last place / time
+                                counts_now (for the main's level now), places kept, last place / time, zone (where its
+                                last place was seen from) and capital_places; capital: {yd, zones} (danger_capital_yd)
   GET  /api/longmove/wait       ?since=<seq>&timeout=<1-300 s>: answers when the move ends / stops / plans again, a
                                 segment is done or a fight / retreat pause begins (after event seq `since`), else
                                 at the timeout; the answer is the state plus woke and event (user 2026-12-07: fewer
