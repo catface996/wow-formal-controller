@@ -31,13 +31,26 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         in_instance   not map 0 / 1                       -> stay (user 2026-12-06 "在副本中，拉怪的时候，
                                                                              等怪自己过来，tank不要走上去")
                         next_in_fight a lock died in this fight, it fights a member, the way there passes no
-                                      not-started hostile (PICK_IDLE_YD)  -> go now, also to meet it (user 2026-12-07)
+                                      not-started hostile (PICK_IDLE_YD), it is not healer_far
+                                                                          -> go now, also to meet it (user 2026-12-07)
                         coming        COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S ago
                                                                           -> stay until it is in reach
                         on_healer     it hits Owenheal                    -> go now
+                        healer_far    it stands more than HEALER_REACH_YD from Owenheal
+                                                                          -> stay, no order (Supervisor 2026-12-08)
                         other_wait                                        -> wait TANK_WAIT_S, then go
                         "go" = attack it, the server walks the tank there (no move_to is ever sent); the wait counts
                         from the round it stopped coming
+
+Heal reach (Supervisor for the user 2026-12-08, msg_88a56faeb3e7, after the tank died 17:42 in Hillsbrad about
+100 yd from Owenheal, AgentIssue wow:issue:tank-far-from-healer-retreat-stuck:20261208T1742Z): on a continent the
+tank steps out to a far lock (next_in_fight, other_wait) only when the lock, where the walk ends, stands within
+HEALER_REACH_YD of Owenheal (the healer's 40 yd spell range less 10 yd); farther, it stays and sends nothing that
+round (healer_far). The on_healer row is not limited: that mob is at the healer already. No Owenheal to stay near
+(dead, a ghost, on another map, not in the record): no limit. Owenheal's position not read: the tank stays. The
+4 s count of other_wait runs on meanwhile (the lock has stopped coming), so once the healer is near enough the tank
+goes at once if the lock has stood that long. In a retreat a stuck leg of the tank's way back turns its walk toward
+Owenheal (shared.r_walk stuck_to) instead of skipping to its next point.
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
@@ -139,6 +152,8 @@ TAUNT_RETRY_S = 2.5          # after a taunt: the next one no sooner (the mob's 
                              # mob the Taunt had already taken)
 TAUNT_AFTER_ATTACK_S = 0.8  # user 2026-12-04: auto-attack first; taunt from the round after the attack was accepted
 TANK_WAIT_S = 4.0           # the far lock stopped coming and is not on Owenheal: wait this long first
+HEALER_REACH_YD = 30.0      # continents: step out only to a lock this close to Owenheal (Supervisor 2026-12-08:
+                            # the healer's 40 yd spell range less 10 yd)
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
 PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
@@ -580,6 +595,7 @@ def interrupt(c):
 #   then (always HOLD or an action, never None: a None would fall through to the next row)
 #         hold               stay where it stands this round
 #         hold_restart_wait  stay; the lock walks in, so the TANK_WAIT_S count starts again once it stops
+#         hold_count_wait    stay; the TANK_WAIT_S count runs on (the lock stands, the tank may not go there yet)
 #         go                 attack it: the server walks the tank there (no move_to is ever sent)
 #         wait_then_go       stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
@@ -597,6 +613,21 @@ def on_healer(c):
     """The lock hits Owenheal."""
     healer = (c.members.get(HEALER) or {}).get("id")
     return (lock(c).get("target") or {}).get("id") == healer
+
+
+def healer_far(c):
+    """The lock, where a walk to it would end, stands more than HEALER_REACH_YD from Owenheal (Supervisor 2026-12-08:
+    "大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时才 attack 走过去；超过就原地等"). The rows before this one
+    leave only continents. No Owenheal to stay near: never far (not in the record, dead, a ghost, on another map);
+    Owenheal's position not read (unreadable): far, the tank stays until it is read again."""
+    h = c.members.get(HEALER)
+    if not isinstance(h, dict) or h.get("state") in ("dead", "ghost"):
+        return False
+    if h.get("map") is not None and c.my.get("map") is not None and h["map"] != c.my["map"]:
+        return False
+    if not h.get("pos"):
+        return True
+    return dist(lock(c).get("pos"), h["pos"]) > HEALER_REACH_YD
 
 
 def kills_this_fight(c):
@@ -621,9 +652,10 @@ def stirs_on_the_way(c, x):
 def next_in_fight(c):
     """A group fight goes on (user 2026-12-07: "如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个已经在战斗的
     目标"): a lock died in this fight already (kills_this_fight), this one fights a member (anyone, the tank too: a
-    caster at range), and the way there passes no hostile mob that has not started (stirs_on_the_way)."""
+    caster at range), the way there passes no hostile mob that has not started (stirs_on_the_way), and it stands
+    within reach of Owenheal (healer_far, Supervisor 2026-12-08)."""
     x = lock(c)
-    return kills_this_fight(c) > 0 and victim(x) is not None and stirs_on_the_way(c, x) is None
+    return kills_this_fight(c) > 0 and victim(x) is not None and stirs_on_the_way(c, x) is None and not healer_far(c)
 
 
 def hold(c):
@@ -632,6 +664,11 @@ def hold(c):
 
 def hold_restart_wait(c):
     c.memory.setdefault("stall", {}).pop(lock(c)["id"], None)
+    return HOLD
+
+
+def hold_count_wait(c):
+    c.memory.setdefault("stall", {}).setdefault(lock(c)["id"], c.now)
     return HOLD
 
 
@@ -653,6 +690,8 @@ FAR_LOCK = (
                                                            # 过去，它在走过来也迎上去 (user 2026-12-07)
     ("coming",        is_coming,       hold_restart_wait), # 它在朝坦克走：等它走到近战距离 (2026-12-03)
     ("on_healer",     on_healer,       go),                # 它在打 Owenheal：马上过去 (2026-12-03)
+    ("healer_far",    healer_far,      hold_count_wait),   # 大陆上：它离 Owenheal 超过 30 码，原地等，这一轮不发命令
+                                                           # (Supervisor 2026-12-08)
     ("other_wait",    lambda c: True,  wait_then_go),      # 其他：先等 4 秒，不过来再过去 (2026-12-03)
 )
 
@@ -660,7 +699,8 @@ FAR_LOCK = (
 TREE = Group(
     "Owentank",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
+    S.retreat_group(stuck_to=HEALER),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back,
+                                       # no attack; a stuck leg: on toward Owenheal (Supervisor 2026-12-08)
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no lock, taunt or attack
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",

@@ -605,7 +605,11 @@ def travel_group(*middle):
 # (common/retreat.py: info["retreat"] {"on", "since", "why", "routes": {member: [points, newest first]}}); each tree's
 # R_retreat group then walks it point by point: no attack (an attack order is stopped once), the mage roots 2+ melee
 # mobs with Frost Nova first, the healer casts instants between the legs. Lines {"retreat": "leg" / "stuck_skip" /
-# "done" / "frost_nova"} go to flags["retreat_log"] (written by the runner after the action).
+# "stuck_to" / "stuck_to_end" / "done" / "frost_nova"} go to flags["retreat_log"] (written by the runner after the
+# action). A tree may name a member to walk toward once a leg of its way back is stuck (retreat_group(stuck_to=...);
+# the tank: Owenheal, Supervisor 2026-12-08 "撤退时坦克卡住就改为朝治疗方向走"): from then on, for the rest of this
+# retreat, it walks to that member instead of its next point; that member no longer to be walked to (stuck_target):
+# back to its own way from where it stands.
 RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
 
 
@@ -632,11 +636,36 @@ def r_stop_attack(c):
     return {"do": "stop_attack", "why": f"retreat: {retreat(c).get('why') or ''}".rstrip(": ")}
 
 
-def r_walk(c):
+def stuck_target(c, name):
+    """Where member `name` stands when a stuck retreat walk may head there: alive (or away only by distance), on this
+    map, not on a flight path or aboard, its position read. -> pos or None."""
+    i = c.members.get(name) if name else None
+    if not isinstance(i, dict) or i.get("state") not in ("alive", "away") or not i.get("pos"):
+        return None
+    if i.get("flying") or i.get("transport"):
+        return None
+    if i.get("map") is not None and c.my.get("map") is not None and i["map"] != c.my["map"]:
+        return None
+    return i["pos"]
+
+
+def r_to_member(c, name, pos):
+    """The walk toward `name` after a stuck leg (a member point: a real point). Re-sent every MOVE_RESEND_S, at once
+    when the member moved more than MOVE_SAME_YD (go); None within RETREAT_ARRIVE_YD of it, between re-sends, and
+    while this walk is found stuck too (tried again after STUCK_SKIP_S, or at once once the member moved on)."""
+    if dist(c.my["pos"], pos) <= RETREAT_ARRIVE_YD:
+        return None
+    act = go(c, pos, f"retreat: stuck, to {name}")
+    c.flags.pop("stuck", None)
+    return act
+
+
+def r_walk(c, stuck_to=None):
     """The next point of its way back: points it has reached (RETREAT_ARRIVE_YD) or already passed (it is nearer to
-    the one after than that point is) are skipped; a point whose walk got stuck is skipped too. The walk is re-sent
-    every MOVE_RESEND_S (go); None in between (the round is free for an instant), and None once every point is done
-    (it waits there: the group's HOLD)."""
+    the one after than that point is) are skipped; a point whose walk got stuck is skipped too, or, with stuck_to (a
+    member's name) that can be walked to (stuck_target), the rest of this retreat walks toward that member
+    (r_to_member). The walk is re-sent every MOVE_RESEND_S (go); None in between (the round is free for an instant),
+    and None once every point is done (it waits there: the group's HOLD)."""
     if not c.flags.get("walk_state_ran"):
         walk_state(c)  # the tank and the paladin never walk otherwise
     r = retreat(c)
@@ -644,8 +673,15 @@ def r_walk(c):
     st = c.memory.get("retreat_walk")
     if not st or st.get("since") != since:
         st = c.memory["retreat_walk"] = {"since": since, "i": 0, "n": len(route), "t0": c.now, "done": False,
-                                         "leg": None}
+                                         "leg": None, "to": None}
     here, i = c.my["pos"], st["i"]
+    if st.get("to"):
+        pos = stuck_target(c, st["to"])
+        if pos is not None:
+            return r_to_member(c, st["to"], pos)
+        retreat_log(c, {"retreat": "stuck_to_end", "member": st["to"],
+                        "at": [round(v, 1) for v in here if v is not None]})
+        st["to"] = None  # the member is gone (dead, another map, flying): back to its own way from here
     while i < len(route):
         if dist(here, route[i]) <= RETREAT_ARRIVE_YD or \
                 (i + 1 < len(route) and dist(here, route[i + 1]) < dist(route[i], route[i + 1])):
@@ -656,6 +692,13 @@ def r_walk(c):
     while i < len(route):
         act = go(c, route[i], f"retreat {i + 1}/{len(route)}")
         if act is None and c.flags.pop("stuck", None):
+            pos = stuck_target(c, stuck_to)
+            if pos is not None:
+                st["i"], st["to"] = i, stuck_to
+                retreat_log(c, {"retreat": "stuck_to", "leg": i + 1, "legs": len(route), "to": route[i],
+                                "member": stuck_to, "member_yd": round(dist(here, pos), 1),
+                                "at": [round(v, 1) for v in here if v is not None]})
+                return r_to_member(c, stuck_to, pos)
             retreat_log(c, {"retreat": "stuck_skip", "leg": i + 1, "legs": len(route), "to": route[i],
                             "at": [round(v, 1) for v in here if v is not None]})
             i += 1
@@ -678,13 +721,13 @@ def r_walk(c):
     return act
 
 
-def retreat_group(*middle, before=()):
-    """Every tree's R_retreat group: stop an attack order, `before` (the mage's Frost Nova), the walk back, `middle`
-    (the healer's instants between the legs), else HOLD."""
+def retreat_group(*middle, before=(), stuck_to=None):
+    """Every tree's R_retreat group: stop an attack order, `before` (the mage's Frost Nova), the walk back (a stuck
+    leg: toward member `stuck_to` when given), `middle` (the healer's instants between the legs), else HOLD."""
     return Group("R_retreat",
                  Rule("stop_attack", lambda c: True, r_stop_attack),
                  *before,
-                 Rule("walk", lambda c: True, r_walk),
+                 Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to)),
                  *middle,
                  Rule("hold", lambda c: True, lambda c: HOLD),
                  when=retreat_on)
