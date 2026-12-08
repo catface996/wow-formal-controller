@@ -29,7 +29,8 @@ REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
-               "flying", "transport", "swimming", "breath", "transports")
+               "flying", "transport", "swimming", "breath", "transports",
+               "bags")   # bags: filled in by runner.py (the last bag read, kept when this round's read failed)
 BREATH_STATES = ("draining", "recovering")
 
 

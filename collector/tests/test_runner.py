@@ -26,6 +26,9 @@ class FakeClient:
         fail = self.world["fail"].get((self.server, tool))
         if fail:
             raise fail
+        block = self.world.get("block", {}).get((self.server, tool))
+        if block is not None:
+            block.wait(5)               # a slow reply: the round's deadline passes first
         return self.world.get(tool, {}).get(self.server, a_look() if tool == "look" else {"life": {"state": "alive"}})
 
 
@@ -270,62 +273,157 @@ class Bags(Base):
         p = self.tmp / "logs" / "collector.jsonl"
         return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
-    def test_one_member_a_round_in_turn_then_every_bags_s(self):
+    def rounds(self, n):
+        """n rounds, 2 s apart; -> the members whose bags each one read."""
         got = []
-        for _ in range(4):
+        for _ in range(n):
             self.c.round()
             got.append(self.calls("inventory"))
             self.clock.t += 2
-        self.assertEqual(got, [["wow_owenzb"], ["wow_owenzc"], [], []], "one a round, then not before bags_s")
-        self.clock.t = 1000.0 + 60
+        return got
+
+    def test_one_member_a_round_in_turn_then_every_bags_s(self):
+        self.assertEqual(self.rounds(5), [[], ["wow_owenzb"], ["wow_owenzc"], [], []],
+                         "none before the first record (who fights is not known yet), then one a round, then not "
+                         "before bags_s")
+        self.clock.t = 1002.0 + 59      # less than half a round early: due (else it slips a whole round)
         self.c.round()
         self.assertEqual(self.calls("inventory"), ["wow_owenzb"])
 
-    def test_the_record_and_the_api_carry_only_the_counts(self):
+    def test_the_inventory_comes_after_the_look(self):
+        self.rounds(1)
+        self.world["calls"] = []
         self.c.round()
-        self.clock.t += 2
+        mine = [t for s, t, _ in self.world["calls"] if s == "wow_owenzb"]
+        self.assertEqual(mine[0], "look")
+        self.assertEqual(mine[-1], "inventory", "last: the look and status the guards need go first")
+
+    def test_the_record_and_the_api_carry_only_the_counts(self):
+        self.rounds(3)
         rec = self.c.round()
-        self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 2.0})
-        self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 0.0},
+        self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 4.0})
+        self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 2.0},
                          "4 free slots or fewer: low (bags_low_free 4)")
         api = self.c.bags_state()
         self.assertEqual((api["every_s"], api["low_free"], api["members"]["Owenheal"]["level"]), (60, 4, "low"))
         self.assertNotIn("items", json.dumps(rec), "no item list kept")
 
     def test_a_level_change_is_logged_once(self):
-        for _ in range(2):
-            self.c.round()
-            self.clock.t += 2
+        self.rounds(3)
         low = [x for x in self.lines() if x.get("bags")]
         self.assertEqual(low, [dict(low[0], member="Owenheal", bags="low", free=4, total=64, low_free=4)],
                          "a first ok reading is not logged, a first low one is")
         self.world["inventory"]["wow_owenzc"] = {"slots_free": 9, "slots_total": 64}
-        self.clock.t = 1000.0 + 62
-        for _ in range(2):
-            self.c.round()
-            self.clock.t += 2
+        self.clock.t = 1004.0 + 60
+        self.rounds(2)
         self.assertEqual([(x["member"], x["bags"], x["free"]) for x in self.lines() if x.get("bags")],
                          [("Owenheal", "low", 4), ("Owenheal", "ok", 9)])
 
-    def test_nobody_fighting_is_read_and_a_failed_read_keeps_the_last_one(self):
+    def test_a_member_in_combat_waits_and_the_next_one_is_read(self):
+        """Review 2026-12-07: Owentank is due and its turn comes first, but it fights: Owenheal is read."""
         self.world["look"]["wow_owenzb"] = dict(a_look(), self=dict(a_look()["self"], combat=True))
-        self.c.round()                                                  # learns Owentank fights
+        self.assertEqual(self.rounds(3), [[], ["wow_owenzc"], []], "in combat: its bags wait")
+        self.world["look"]["wow_owenzb"] = a_look()
+        self.assertEqual(self.rounds(2), [[], ["wow_owenzb"]], "the fight is over in the last record: read")
+
+    def test_a_member_only_attacked_waits_too(self):
+        self.world["status"]["wow_owenzb"] = {"attacker_details": [{"id": "W", "name": "Wall Mob", "distance": 5.0}]}
+        self.assertEqual(self.rounds(3), [[], ["wow_owenzc"], []], "attacked, not in combat yet: its bags wait")
+
+    def test_an_unread_member_waits(self):
+        """Review 2026-12-07: a member whose look failed may be fighting: no bag read for it."""
+        self.world["fail"][("wow_owenzb", "look")] = runner.mcp.ToolError("look: server busy")
+        self.assertEqual(self.rounds(3), [[], ["wow_owenzc"], []])
+
+    def test_busy_wide_and_slow_rounds_are_skipped(self):
+        self.rounds(1)                                      # the first record: nobody fights
+        t = self.clock.t
+        self.assertEqual(self.c.bags_due(t, busy={"Owentank"}), "Owenheal", "a read still running: the next one")
+        self.c.bags_turn = 0
+        self.assertEqual(self.c.bags_due(t, skip=("Owentank",)), "Owenheal", "the wide-look member: the next one")
+        self.c.bags_turn = 0
+        self.c.last_round_ms = self.c.deadline_s * 1000 / 2 + 1
+        self.assertIsNone(self.c.bags_due(t), "after a round slower than half the deadline: none")
+        self.c.last_round_ms = 0
+        self.assertEqual(self.c.bags_due(t), "Owentank")
+
+    def test_a_slow_round_puts_the_read_off(self):
+        self.rounds(1)
+        self.c.last_round_ms = 10_000
+        self.c.round()
+        self.assertEqual(self.calls("inventory"), [], "a slow round: no bag read in the next")
+        self.clock.t += 2
+        self.c.round()
+        self.assertEqual(self.calls("inventory"), ["wow_owenzb"], "the round was fast again")
+
+    def test_a_failed_read_keeps_the_last_one_and_is_logged_once(self):
+        self.rounds(3)
+        self.world["fail"][("wow_owenzc", "inventory")] = runner.mcp.ToolError("inventory: not in world")
+        self.clock.t = 1004.0 + 60
+        self.rounds(2)
+        self.clock.t += 60
+        self.assertEqual(self.rounds(2), [["wow_owenzb"], ["wow_owenzc"]], "tried again bags_s later")
+        rec = self.c.round()
+        self.calls("inventory")
+        self.assertEqual(rec["members"]["Owenheal"]["bags"]["free"], 4, "the last reading stays")
+        self.assertEqual(rec["members"]["Owenheal"]["ok"], True, "a failed bag read is no failed member")
+        self.assertEqual(self.c.stats["bags_failed"], 2)
+        errs = [x for x in self.lines() if x.get("bags_error")]
+        self.assertEqual([(x["member"], x["bags_error"], x["again_s"]) for x in errs],
+                         [("Owenheal", "inventory: not in world", 60)], "the first of a run of failures")
+        del self.world["fail"][("wow_owenzc", "inventory")]
+        self.world["inventory"]["wow_owenzc"] = {"slots_free": 4, "slots_total": 64}
+        self.clock.t += 62
+        self.rounds(2)
+        back = [x for x in self.lines() if x.get("recovered")]
+        self.assertEqual([(x["member"], x["bags"], x["free"]) for x in back], [("Owenheal", "low", 4)],
+                         "the next good read is logged, though the level did not change")
+
+    def test_a_reply_without_counts_is_a_failed_read(self):
+        self.world["inventory"]["wow_owenzb"] = {"items": []}
+        self.rounds(2)
+        self.assertEqual(self.c.stats["bags_failed"], 1)
+        self.assertIn("no slots_free", [x for x in self.lines() if x.get("bags_error")][0]["bags_error"])
+
+    def test_a_bag_read_that_misses_the_deadline(self):
+        """Review 2026-12-07: the member is late this round (as with any slow call); its bags are tried again
+        bags_s later, the reading stays as it was."""
+        import threading
+        self.rounds(1)
+        gate = threading.Event()
+        self.world["block"] = {("wow_owenzb", "inventory"): gate}
+        self.c.deadline_min_s, self.c.deadline_rounds = 0.3, 0.0
+        t0 = self.clock.t
+        rec = self.c.round()
+        gate.set()
+        self.assertEqual(rec["members"]["Owentank"]["ok"], False)
+        self.assertEqual(self.c.bags_tried["Owentank"], t0)
+        self.assertIsNone(self.c.bags.get("Owentank"))
+        self.assertEqual(self.c.stats["bags_failed"], 1)
+        self.assertIn("timeout", [x for x in self.lines() if x.get("bags_error")][0]["bags_error"])
+        self.c.inflight["Owentank"][0].result(timeout=5)
+        self.clock.t += 2
+        self.c.round()
         self.calls("inventory")
         self.clock.t += 2
         self.c.round()
-        self.assertNotIn("wow_owenzb", self.calls("inventory"), "in combat: its bags wait")
-        self.world["fail"][("wow_owenzc", "inventory")] = runner.mcp.ToolError("inventory: not in world")
-        self.clock.t = 1000.0 + 70
+        self.assertNotIn("wow_owenzb", self.calls("inventory"), "not again before bags_s")
+
+    def test_settings_change_at_run_time(self):
+        self.rounds(3)
+        self.write_cfg(poll_s=2, status_s=2, bags_s=60, bags_low_free=12)
         rec = self.c.round()
-        self.assertEqual(rec["members"]["Owenheal"]["bags"]["free"], 4, "the last reading stays")
-        self.assertEqual(rec["members"]["Owenheal"]["ok"], True, "a failed bag read is no failed member")
+        self.assertEqual(rec["members"]["Owentank"]["bags"]["level"], "low", "the new threshold at once")
+        self.assertEqual(self.c.bags_state()["low_free"], 12)
+        self.write_cfg(poll_s=2, status_s=2, bags_s=0)
+        self.clock.t += 120
+        self.assertEqual(self.rounds(3), [[], [], []], "bags_s 0: no more reads")
+        self.write_cfg(poll_s=2, status_s=2, bags_s=60)
+        self.assertEqual(self.rounds(2), [["wow_owenzb"], ["wow_owenzc"]], "back on: the due ones again")
 
     def test_bags_s_0_reads_nothing(self):
         self.write_cfg(poll_s=2, status_s=2, bags_s=0)
-        for _ in range(3):
-            self.c.round()
-            self.clock.t += 2
-        self.assertEqual(self.calls("inventory"), [])
+        self.assertEqual(self.rounds(3), [[], [], []])
         self.assertIsNone(self.c.round()["members"]["Owentank"]["bags"])
 
 

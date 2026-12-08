@@ -17,10 +17,12 @@ of the age of every member's data, whatever a slow member did. Each member also 
 reply arrived.
 
 Bag space (user 2026-12-07: "只检查包裹是不是快满了", "剩4格子"): every bags_s seconds (config, 0 = never) one
-member a round, in turn, also reads its inventory, last after its look (never while it fights: in combat or attacked
-in the last record). Only slots_free / slots_total are kept: each member's "bags" in the record {free, total, age_s,
-level} (level "low" at bags_low_free free slots or fewer, else "ok"), GET /api/bags on the sightings port, and a log
-line when a member's level changes. Nothing in the bags is touched.
+member a round, in turn, also reads its inventory, last after its look. Never for a member that fights or may fight
+(in combat, attacked or unread in the last record; nobody before the first record), nor the round's wide-look member,
+nor after a round slower than half the deadline (one slow inventory must not make the member's look miss it). Only
+slots_free / slots_total are kept: each member's "bags" in the record {free, total, age_s, level} (level "low" at
+bags_low_free free slots or fewer, else "ok", by the threshold now), GET /api/bags on the sightings port, a log line
+when a member's level changes at a read, and one when its bag reads start failing. Nothing in the bags is touched.
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, a summary a minute, round errors (rate-limited, with the last three frames). No line per round."""
@@ -102,7 +104,10 @@ class Collector:
         self.bags = {}            # member -> {"free", "total", "t", "level"}: its last bag read (inventory)
         self.bags_tried = {n: None for n in self.members}   # member -> when its bags were last asked for
         self.bags_turn = 0        # whose turn the bag read is when several are due
-        self.fighting = set()     # members in combat or attacked in the last record: no bag read for them
+        self.fighting = set(self.members)   # in combat, attacked or unread in the last record (all of them before
+        # the first record: not known yet): no bag read for them
+        self.bags_err = {}        # member -> why its bag reads fail, while they do (its first failure is logged)
+        self.last_round_ms = 0    # how long the last round took (a slow one: no bag read in the next)
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
@@ -166,8 +171,8 @@ class Collector:
 
     @staticmethod
     def _new_stats():
-        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "look_failed": {},
-                "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
+        return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "bags_failed": 0,
+                "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
 
     # ---- one round ----------------------------------------------------------------------------------------------
     def status_due(self, now):
@@ -178,39 +183,58 @@ class Collector:
                 due.append(n)
         return due
 
-    def bags_due(self, now, busy=()):
+    def bags_due(self, now, busy=(), skip=()):
         """The member whose bags this round reads, or None: bags_s since its last try (or never tried), not
-        fighting, not busy with a read still running; several due: in turn."""
-        if not self.bags_s:
+        fighting (self.fighting), not busy with a read still running, not in skip (the round's wide-look member: a
+        fourth call in a row); several due: in turn. None after a round slower than half the deadline (review
+        2026-12-07: a slow inventory makes the member's whole read miss the deadline, look and all)."""
+        if not self.bags_s or self.last_round_ms > self.deadline_s * 500:
             return None
         names = list(self.members)
         for k in range(len(names)):
             n = names[(self.bags_turn + k) % len(names)]
             t = self.bags_tried.get(n)
-            if n in self.fighting or n in busy or (t is not None and now - t < self.bags_s - self.poll_s / 2):
+            if n in self.fighting or n in busy or n in skip:
+                continue
+            if t is not None and now - t < self.bags_s - self.poll_s / 2:
                 continue
             self.bags_turn = (self.bags_turn + k + 1) % len(names)
             return n
         return None
 
-    def learn_bags(self, name, reply, t0):
-        """An inventory reply -> self.bags[name]; a level change is logged. A reply without slot counts (an error,
-        not in the world) keeps the last reading."""
-        if not isinstance(reply, dict) or "_error" in reply:
-            return
-        free, total = reply.get("slots_free"), reply.get("slots_total")
+    def bags_level(self, free):
+        return "low" if free <= self.tun["bags_low_free"] else "ok"
+
+    def learn_bags(self, name, reply, t0, why=None):
+        """An inventory reply -> self.bags[name]; a level change is logged. A read without slot counts (an error,
+        no reply in time: why, not in the world) keeps the last reading, counts in bags_failed, and the first of a
+        run of them is logged; the next good read is logged too (recovered)."""
+        free, total = (reply.get("slots_free"), reply.get("slots_total")) if isinstance(reply, dict) else (None, None)
         if not all(isinstance(v, int) and not isinstance(v, bool) for v in (free, total)):
+            self.stats["bags_failed"] += 1
+            if isinstance(reply, dict) and reply.get("_error"):
+                text = reply["_error"]
+            else:
+                text = (why or "no reply") if reply is None else "no slots_free / slots_total in the reply"
+            if name not in self.bags_err:
+                self.log({"member": name, "bags_error": str(text)[:200], "again_s": self.bags_s})
+            self.bags_err[name] = text
             return
-        level = "low" if free <= self.tun["bags_low_free"] else "ok"
+        recovered = self.bags_err.pop(name, None) is not None
+        level = self.bags_level(free)
         was = (self.bags.get(name) or {}).get("level")
         self.bags[name] = {"free": free, "total": total, "t": t0, "level": level}
-        if level != was and (was is not None or level == "low"):
-            self.log({"member": name, "bags": level, "free": free, "total": total,
-                      "low_free": self.tun["bags_low_free"]})
+        if (level != was and (was is not None or level == "low")) or recovered:
+            line = {"member": name, "bags": level, "free": free, "total": total, "low_free": self.tun["bags_low_free"]}
+            if recovered:
+                line["recovered"] = True
+            self.log(line)
 
     def bags_view(self, name, now):
+        """A member's last bag read for the record and /api/bags; level by the threshold now (bags_low_free may
+        have changed since the read; the log line for that change comes at the next read)."""
         b = self.bags.get(name)
-        return None if b is None else {"free": b["free"], "total": b["total"], "level": b["level"],
+        return None if b is None else {"free": b["free"], "total": b["total"], "level": self.bags_level(b["free"]),
                                        "age_s": round(now - b["t"], 1)}
 
     def bags_state(self):
@@ -265,7 +289,7 @@ class Collector:
         wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         self.wide_turn += 1
         running = {n for n, b in self.inflight.items() if not b[0].done()}
-        bag = self.bags_due(t0, running)
+        bag = self.bags_due(t0, running, skip=(wide,))
         res, futs, waiting = {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
@@ -291,7 +315,9 @@ class Collector:
         for n in waiting:
             res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "bags": None, "read_ts": None}
         if bag in res:
-            self.learn_bags(bag, res[bag].get("bags"), t0)
+            lk = res[bag].get("look")
+            why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
+            self.learn_bags(bag, res[bag].get("bags"), t0, why=why)
         now = self.clock()
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
@@ -316,7 +342,8 @@ class Collector:
                 self.log({"member": n, "life": "revived" if m["alive"] else "died"})
             self.alive[n] = m["alive"]
         self.hidden = {n for n, m in body["members"].items() if any(not a["seen"] for a in m["attackers"])}
-        self.fighting = {n for n, m in body["members"].items() if m.get("combat") or m.get("attacked")}
+        self.fighting = {n for n, m in body["members"].items()
+                         if not m.get("ok") or m.get("combat") or m.get("attacked")}   # unread: may be fighting
         for n, m in body["members"].items():
             m["bags"] = self.bags_view(n, t0)
         self.seq += 1
@@ -324,6 +351,7 @@ class Collector:
                "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": self.status_s, "range_yd": self.range_yd,
                "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
                "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, **body}
+        self.last_round_ms = rec["round_ms"]
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
         self._count(rec, len(futs), len(asked), len(waiting))
@@ -408,8 +436,10 @@ class Collector:
             return
         ms = st["ms"] or [0]
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
-                              "calls_per_s": round((st["look"] + st["status"] + st["wide"]) / max(secs, 1), 2),
+                              "calls_per_s": round((st["look"] + st["status"] + st["wide"] + st["bags"])
+                                                   / max(secs, 1), 2),
                               "look": st["look"], "status": st["status"], "wide_look": st["wide"], "bags": st["bags"],
+                              "bags_failed": st["bags_failed"],
                               "sightings": len(self.sightings.items), "look_failed": st["look_failed"],
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],

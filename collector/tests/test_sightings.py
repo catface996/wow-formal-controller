@@ -490,6 +490,26 @@ class InTheCollector(unittest.TestCase):
         self.assertEqual((p["ok"], p["main"], p["pause_moves"], p["retreat"]["routes"]), (True, "Owentank", True,
                                                                                           {"Owentank": 2}))
 
+    def test_the_collector_serves_its_bag_reads(self):
+        """Review 2026-12-07: start_sightings_http wires bags_state to /api/bags."""
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        data = json.loads(self.cfg.read_text(encoding="utf-8"))
+        data["sightings_port"] = port
+        self.cfg.write_text(json.dumps(data), encoding="utf-8")
+        c = runner.Collector(self.cfg, self.tmp / "s3.json", self.tmp / "logs3", client_factory=lambda s: None)
+        try:
+            c.bags["Owentank"] = {"free": 3, "total": 50, "t": c.clock(), "level": "low"}
+            self.assertIsNotNone(c.start_sightings_http())
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/bags", timeout=5) as r:
+                got = json.loads(r.read().decode("utf-8"))
+            self.assertEqual((got["ok"], got["low_free"], got["members"]["Owentank"]["free"],
+                              got["members"]["Owenheal"]), (True, 4, 3, None))
+        finally:
+            c.close()
+
     def test_port_0_turns_it_off(self):
         data = json.loads(self.cfg.read_text(encoding="utf-8"))
         data["sightings_port"] = 0

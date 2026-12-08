@@ -124,14 +124,14 @@ function actionSig(a, by, r) {
 }
 
 function formatCollector(r, t) {
-  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : ''}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
   if (r.summary) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
-      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? '，包裹 ' + s.bags : ''}` };
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}` };
   }
-  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s != null ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒（原来 ${r.was?.bags_s} 秒、${r.was?.bags_low_free} 格）` : ''}` };
+  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
   if (r.sightings_http_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存网页开不了（端口 ${r.port}，可能被占用）：${r.sightings_http_error}；采集照常`, key: 'error' };
@@ -139,8 +139,11 @@ function formatCollector(r, t) {
   if (r.member && r.bags) {
     const low = r.bags === 'low';
     return { t, type: 'event', cls: low ? 'c-incident' : 'c-event', label: '包裹', key: 'bags', who: r.member,
-      text: low ? `${r.member} 包裹快满了：只剩 ${r.free}/${r.total} 格（≤ ${r.low_free} 格就提醒）` : `${r.member} 包裹又有空位了：剩 ${r.free}/${r.total} 格` };
+      text: low ? `${r.member} 包裹快满了：只剩 ${r.free}/${r.total} 格（≤ ${r.low_free} 格就提醒）`
+        : r.recovered ? `${r.member} 包裹又能看了：剩 ${r.free}/${r.total} 格` : `${r.member} 包裹又有空位了：剩 ${r.free}/${r.total} 格` };
   }
+  if (r.member && r.bags_error) return { t, type: 'fail', cls: 'c-error', label: '包裹', key: 'bags', who: r.member,
+    text: `${r.member} 看不了包裹：${r.bags_error}（${r.again_s ?? '?'} 秒后再试，沿用上次的读数）` };
   if (r.member) {
     const ok = r.state === 'ok';
     return { t, type: ok ? 'event' : 'fail', cls: ok ? 'c-event' : 'c-error', label: '成员', text: ok ? `${r.member} 恢复读取` : `${r.member} 读取失败：${r.state}`, key: ok ? null : 'error', who: r.member };
