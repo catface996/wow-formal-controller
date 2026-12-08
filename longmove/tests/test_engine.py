@@ -873,7 +873,8 @@ class Danger(unittest.TestCase):
         self.assertIn("Sky Shadow", ans["error"])
 
     def test_a_hostile_npc_from_the_sightings_cache_refuses_a_start(self):
-        """Supervisor 2026-12-08: Samantha Swifthoof (level 40 NPC by the road) is never in the record's mobs."""
+        """Supervisor 2026-12-08: Samantha Swifthoof (level 40 NPC by the road) was never in the record's mobs then (the
+        record has the hostile NPCs in sight only since the evening of 2026-12-08): the sightings cache brings her."""
         wd = World(LONG)
         wd.npc_danger = {0: [dict(a_mob("Samantha Swifthoof", (395.0, 25.0, 0.0), level=40, rank="normal"), t=950.0)]}
         w = walker(wd)
@@ -910,7 +911,8 @@ class Danger(unittest.TestCase):
                          "the near one does not hold a way out back")
 
     def test_an_npc_seen_lately_on_the_way_stops_the_walk(self):
-        """Follow-up review: an NPC never comes in the record's mobs; the cache's fresh place counts as in view."""
+        """Follow-up review: an NPC out of every every-round look (behind a wall; before 2026-12-08 every NPC) is in
+        no record's mobs; the cache's fresh place counts as in view."""
         wd, w = started(LONG, 5)
         x = wd.m["Owentank"]["pos"][0]
         sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc")
@@ -1269,35 +1271,48 @@ class DangerNpc(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
 
-    def test_walking_the_npc_in_view_is_not_counted_again_at_its_old_place(self):
-        """Samantha seen 10 s ago 15 yd beside the path ahead, now in view 45 yd beside it (she walked 30 yd off):
-        her old place is her own (in reach of where she is now), the view has her; the walk goes on."""
-        wd, w = started(LONG, 5)
-        x = wd.m["Owentank"]["pos"][0]
-        sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
-                   roles=["questgiver"])
-        w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now - 10.0)
-        wd.view_mobs = [dict(sam, pos=[x + 60.0, 45.0, 0.0])]
-        wd.run(w, 2)
-        self.assertEqual(w.phase, "moving", w.why)
-        wd2, w2 = started(LONG, 5)
-        x2 = wd2.m["Owentank"]["pos"][0]
-        w2.danger.learn([dict(sam, pos=[x2 + 60.0, 15.0, 0.0])], 0, 28, w2._danger_levels(), wd2.now - 10.0)
-        wd2.view_mobs = [dict(sam, pos=[x2 - 120.0, 45.0, 0.0])]      # one of that name far off (185 yd): not her
-        wd2.run(w2, 2)
-        self.assertEqual(w2.phase, "stopped")
+    def test_walking_a_guard_50_yd_from_another_ones_place_hides_it_at_no_age(self):
+        """Follow-up review item 1 / 2: guard A in sight 55 yd beside the way (no hit itself), guard B's place 15 yd
+        beside the path ahead, 50 yd from A, behind a house for 2 s / 9 s / 25 s: B's place stops the walk every time
+        (a reach from A, 25 + 3 yd a second of the age, let it go after 9 s)."""
+        for age in (2.0, 9.0, 25.0):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                     roles=["gossip"])
+            w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - age)
+            wd.view_mobs = [dict(b, pos=[x + 30.0, 55.0, 0.0])]       # A
+            wd.run(w, 2)
+            self.assertEqual(w.phase, "stopped", f"B's place {age} s old")
+            self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
 
-    def test_walking_the_npc_in_view_and_its_place_just_now_are_one(self):
-        """The memory merges places within danger_merge_yd (25): Samantha in view 24 yd from her place, which her own
-        sighting keeps fresh, is that place; only her position in view (44 yd beside the path) counts."""
+    def test_walking_a_creature_next_to_a_guards_place_does_not_hide_it(self):
+        """Follow-up review item 2: a level 20 creature of another name 10 yd from B's place, no NPC of B's name in
+        view: B's place stops the walk."""
         wd, w = started(LONG, 5)
         x = wd.m["Owentank"]["pos"][0]
-        sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 20.0, 0.0), level=40, rank="normal"), kind="npc",
-                   roles=["questgiver"])
-        w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now)
-        wd.view_mobs = [dict(sam, pos=[x + 60.0, 44.0, 0.0])]
+        b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                 roles=["gossip"])
+        w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - 2.0)
+        wd.view_mobs = [dict(a_mob("Hillsbrad Peasant", (x + 60.0, 25.0, 0.0), level=20, rank="normal"),
+                             kind="creature")]
         wd.run(w, 2)
-        self.assertEqual(w.phase, "moving", w.why)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_place_of_the_npc_in_view_counts_for_30_s_as_before(self):
+        """The cost of not leaving a place out for a name in view, the same as before 2026-12-08 (no NPC in the view
+        then): Samantha seen 10 s ago 15 yd beside the path ahead, now in view 45 yd beside it, still stops the walk;
+        her place 40 s old (past DANGER_RECENT_S) does not."""
+        for age, phase in ((10.0, "stopped"), (40.0, "moving")):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
+                       roles=["questgiver"])
+            w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now - age)
+            wd.view_mobs = [dict(sam, pos=[x + 60.0, 45.0, 0.0])]
+            wd.run(w, 2)
+            self.assertEqual(w.phase, phase, (age, w.why))
 
     def test_a_view_mob_the_memory_knows_as_a_guard_is_one(self):
         """The record's view gives no roles (or no kind): the memory's guard flag makes it a guard, so one 8 below the

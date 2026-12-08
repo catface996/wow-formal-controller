@@ -288,14 +288,13 @@ class Memory:
         return sorted(out, key=lambda h: h["yd"])
 
     def recent(self, map_, since):
-        """The NPC places on map_ seen at or after since, as view mobs (live_hits), each with seen_t (when it was seen
-        there): an NPC nobody's every-round look sees now (behind a wall: the record's mobs have the hostile NPCs in
-        sight since 2026-12-08) is still checked walking, the sightings cache brings its place every 15 s, every 3 s
-        while a move runs (follow-up review: walking, nothing checked an NPC that came along the road). The walker
-        leaves out a place an NPC of that name in view could have walked to (engine._seen_now). Creatures are left
-        out: the record has them, and a killed one's last place must not stop the walk at its corpse."""
+        """The NPC places on map_ seen at or after since, as view mobs (live_hits): an NPC nobody's every-round look
+        sees now (behind a wall: the record's mobs have the hostile NPCs in sight since 2026-12-08) is still checked
+        walking, the sightings cache brings its place every 15 s, every 3 s while a move runs (follow-up review:
+        walking, nothing checked an NPC that came along the road). Creatures are left out: the record has them, and a
+        killed one's last place must not stop the walk at its corpse."""
         return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
-                 "pos": q[:3], "recent": True, "kind": "npc", "guard": bool(e.get("guard")), "seen_t": q[3]}
+                 "pos": q[:3], "recent": True, "kind": "npc", "guard": bool(e.get("guard"))}
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 

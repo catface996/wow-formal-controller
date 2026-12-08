@@ -831,7 +831,8 @@ class EveryRoundNpcs(Base):
                     "pos": [k, 0, 0], "distance": float(k)}
         town = ([unit(k, "npc", "friendly") for k in range(25)] + [unit(25 + k, "npc", "neutral") for k in range(3)]
                 + [unit(30 + k, "npc", "hostile") for k in range(2)] + [unit(40 + k, "creature", "neutral")
-                                                                        for k in range(10)])
+                                                                        for k in range(8)]
+                + [unit(48, "creature", "friendly"), unit(49, "player", "friendly")])
         self.assertEqual(len(town), runner.LOOK_ARGS["limit"])
         self.world["look"]["wow_owenzb"] = a_look(town)
         self.world["look"]["wow_owenzc"] = a_look(town[:39])                 # one short of the limit: not full
@@ -845,7 +846,8 @@ class EveryRoundNpcs(Base):
         line = [json.loads(x) for x in (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
                 if '"summary"' in x][-1]["summary"]
         self.assertEqual((line["look_full"], line["look_full_npcs_max"]), ({"Owentank": 3}, 28),
-                         "3 full looks of Owentank's; 28 friendly / neutral NPCs (the 2 hostile ones are mobs)")
+                         "3 full looks of Owentank's; 28 friendly / neutral NPCs (the 2 hostile ones are mobs, the "
+                         "friendly creature and the player are no NPCs)")
         self.assertEqual((self.c.stats["look_full"], self.c.stats["look_full_npcs_max"]), ({}, 0),
                          "a new minute starts from nothing")
 
