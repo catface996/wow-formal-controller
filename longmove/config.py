@@ -98,6 +98,10 @@ DEFAULTS_RANGED = {
     # kind since 2026-12-08 16:12 ("精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下；普通怪要高 7 级以上才拦")
     "danger_levels": (7, 0, 30),        # a normal mob this many levels above the main counts (0: normal mobs never)
     "danger_levels_elite": (3, 0, 30),  # an elite / rare / boss or a hostile NPC (0: never); both 0: the check is off
+    # hostile NPCs (Supervisor 2026-12-08 after the Tarren Mill Deathguards: "敌对阵营城镇的守卫一律算危险，用更大的范围")
+    "danger_npc_all": (1, 0, 1),          # 1: every hostile NPC counts whatever its level; 0: the elite line above
+    "danger_npc_yd": (80.0, 0.0, 300.0),  # an NPC this close to the end / a walk / the path ahead counts (or the usual)
+    "danger_sightings_moving_s": (3.0, 1.0, 60.0),  # while a move runs the sightings cache is read this often (15 s idle)
     "danger_end_yd": (60.0, 0.0, 300.0),   # a remembered one this close to the end: the start is refused
     "danger_path_yd": (40.0, 0.0, 200.0),  # ... this close to a walk (straight line at the start, the path_plan
     #                                        route when planned, the path ahead in view while walking): refused / stop

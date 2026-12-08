@@ -797,7 +797,7 @@ class Danger(unittest.TestCase):
         ans = start(31, rank=None, npc=True)
         self.assertFalse(ans["ok"], "a hostile NPC 3 above (Samantha Swifthoof's kind)")
         self.assertIn("（31 级 NPC，比主力 Owentank 高 3 级）", ans["error"])
-        self.assertTrue(start(30, rank=None, npc=True)["ok"], "an NPC 2 above: not")
+        self.assertFalse(start(30, rank=None, npc=True)["ok"], "an NPC 2 above: every hostile NPC counts (10:15)")
 
     def test_a_move_away_from_one_is_not_held_back(self):
         """The party stands next to Mor'Ladim (as after the wipe): walking off must work."""
@@ -989,7 +989,7 @@ class Danger(unittest.TestCase):
                          "hostile, normal 7 or more above (not the 6 above), elite 3 or more (not the 2 above)")
         self.assertEqual(sorted(m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]),
                          ["Boulderfist Mauler", "Sky Shadow"])
-        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3})
+        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_npc": True})
         again = walker(World(LONG))
         again.deps.danger_in = wd.saved_danger
         again.danger = again._load_danger()
@@ -1141,6 +1141,61 @@ class DangerByKind(unittest.TestCase):
         wd.run(w, 2)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("Samantha Swifthoof", w.why)
+
+
+class DangerNpc(unittest.TestCase):
+    """Supervisor 2026-12-08 after the Tarren Mill Deathguards (level 55 hostile NPCs on the road) killed Owentank and
+    Owenheal at 10:15 UTC: "敌对阵营城镇（Tarren Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）". They were
+    first seen 16 s before by the wide look; the sightings cache was read every 15 s."""
+
+    def npc_mem(self, level, at, npc=True):
+        raw = remembered(("Tarren Mill Deathguard", level, at))
+        raw["entries"][0].update(rank="normal", npc=npc)
+        return raw
+
+    def test_every_hostile_npc_counts_whatever_its_level(self):
+        wd = World(LONG)
+        wd.danger_in = self.npc_mem(20, (390.0, 20.0, 0.0))     # 8 below the main
+        self.assertFalse(walker(wd).start("0:1,2,3")["ok"])
+        self.assertTrue(walker(wd, danger_npc_all=0).start("0:1,2,3")["ok"], "off: the elite line (3 above)")
+
+    def test_an_npc_counts_within_80_yd_of_the_end_a_creature_within_60(self):
+        wd = World(LONG)
+        wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0))     # 70 yd from the end (400, 0)
+        ans = walker(wd).start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("Tarren Mill Deathguard", ans["error"])
+        wd.danger_in = self.npc_mem(55, (400.0, 70.0, 0.0), npc=False)
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "a creature 70 yd off: the 60 yd end radius")
+        wd.danger_in = self.npc_mem(55, (400.0, 85.0, 0.0))
+        self.assertTrue(walker(wd).start("0:1,2,3")["ok"], "an NPC 85 yd off: beyond 80")
+
+    def test_a_planned_route_70_yd_from_an_npc_stops(self):
+        wd = World(LONG)
+        wd.danger_in = self.npc_mem(55, (200.0, 70.0, 0.0))     # 70 yd off the straight route
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_walking_an_npc_seen_lately_70_yd_beside_the_path_ahead_stops(self):
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        guard = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 70.0, 0.0), level=55, rank="normal"), kind="npc")
+        w.danger.learn([guard], 0, 28, w._danger_levels(), wd.now)
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_the_sightings_are_read_every_3_s_while_moving(self):
+        wd, w = started(LONG, 0)
+        n0 = wd.npc_reads
+        for _ in range(10):
+            w.tick()
+            wd.advance(1.0)
+        self.assertGreaterEqual(wd.npc_reads - n0, 3, "10 s of a move: every 3 s")
+        self.assertLessEqual(wd.npc_reads - n0, 4)
 
 
 class Stops(unittest.TestCase):

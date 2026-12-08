@@ -3,7 +3,10 @@
 How many levels count depends on the kind (Supervisor 2026-12-08 16:12, after Highland Thrasher, a level 34 normal
 beast, stopped a move of a level 29 main in Arathi Highlands where 30-35 normal mobs are no trouble for the five:
 "精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下（Mor'Ladim、Samantha、Brumn 这类）；普通怪要高 7 级以上才拦"):
-Levels(normal, big), big = an elite / rare / boss rank (BIG_RANKS) or a hostile NPC.
+Levels(normal, big), big = an elite / rare / boss rank (BIG_RANKS) or a hostile NPC. Since 2026-12-08 10:15 (the Tarren
+Mill Deathguards, level 55 hostile NPCs patrolling the road, killed Owentank and Owenheal; Supervisor: "敌对阵营城镇（Tarren
+Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）"): with npc_all every hostile NPC counts whatever its level, and
+hits / live_hits take npc_radius for NPCs (the larger of it and the usual radius).
 
 Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
 collector's record, and every 15 s the sightings cache and the saved fixed NPCs: a hostile NPC such as Samantha
@@ -84,22 +87,24 @@ class Levels:
     or a hostile NPC, `normal` for the rest; 0 turns that kind off, both 0 the whole check (Supervisor 2026-12-08:
     3 and 7)."""
 
-    def __init__(self, normal, big):
-        self.normal, self.big = normal, big
+    def __init__(self, normal, big, npc_all=False):
+        self.normal, self.big, self.npc_all = normal, big, bool(npc_all)
 
     def of(self, rank=None, npc=False):
         return self.big if npc or str(rank or "").lower() in BIG_RANKS else self.normal
 
     def __bool__(self):
-        return bool(self.normal or self.big)
+        return bool(self.normal or self.big or self.npc_all)
 
     def to_json(self):
-        return {"normal": self.normal, "elite_rare_npc": self.big}
+        return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_npc": self.npc_all}
 
 
 def counts(level, main_level, levels, rank=None, npc=False):
     """A mob of this level (rank, NPC or not) is a danger for a main of main_level. levels: a Levels, or one number for
     every kind (0: the check is off)."""
+    if npc and isinstance(levels, Levels) and levels.npc_all:
+        return isinstance(main_level, (int, float))      # every hostile NPC (a town guard), whatever its level
     n = levels.of(rank, npc) if isinstance(levels, Levels) else levels
     return (bool(n) and isinstance(level, (int, float)) and not isinstance(level, bool)
             and isinstance(main_level, (int, float)) and level >= main_level + n)
@@ -189,19 +194,22 @@ class Memory:
                 del self.entries[k]
         return changed
 
-    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None):
+    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None, npc_radius=None):
         """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
         polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
         the main is inside its range already: of its places within LOCAL_YD of here only pts' last point (the end)
         APPROACH_YD nearer than here counts (every way out works), its places farther away are judged by the route
-        as usual. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
+        as usual. An NPC is judged with the larger of radius and npc_radius. -> [{name, level, rank, at, yd, seen_t}]
+        nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
+        base = radius
         for e in list(self.entries.values()):
             if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc")) \
                     or ignored(e["name"], ignore):
                 continue
+            radius = max(base, npc_radius or 0.0) if e.get("npc") else base
             far = e["pts"]
             if here is not None and e["pts"]:
                 d_here = min(d2(q, here) for q in e["pts"])
@@ -247,7 +255,7 @@ class Memory:
                 for e in sorted(list(self.entries.values()), key=lambda e: -e["t"])]
 
 
-def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=()):
+def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radius=None):
     """Mobs of the view now that count for the main and lie within path_yd of the path ahead (polyline from mp),
     APPROACH_YD nearer to it than to the main now. -> [{name, level, rank, at, yd (to the path), from_main_yd}]
     nearest to the path first."""
@@ -260,7 +268,8 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=()):
             continue
         p = m["pos"]
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
-        if d_path <= path_yd and d_path < d_main - APPROACH_YD:
+        r = max(path_yd, npc_radius or 0.0) if m.get("kind") == "npc" else path_yd
+        if d_path <= r and d_path < d_main - APPROACH_YD:
             out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": m.get("kind") == "npc",
                         "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
                         "in_view": True})

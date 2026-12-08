@@ -148,5 +148,29 @@ class ByKind(unittest.TestCase):
         self.assertEqual(danger.live_hits(normal, [0, 0, 0], [[200, 0, 0]], 40, 29, self.L), [], "a normal 5 above")
 
 
+class Npcs(unittest.TestCase):
+    """Every hostile NPC counts (npc_all), and NPCs are judged with npc_radius (Supervisor 2026-12-08, Tarren Mill)."""
+    L = danger.Levels(7, 3, npc_all=True)
+
+    def test_counts(self):
+        self.assertTrue(danger.counts(1, 29, self.L, None, npc=True), "a level 1 NPC")
+        self.assertFalse(danger.counts(1, 29, danger.Levels(7, 3), None, npc=True), "npc_all off: the elite line")
+        self.assertTrue(danger.counts(32, 29, danger.Levels(7, 3), None, npc=True))
+        self.assertFalse(danger.counts(35, 29, self.L, "normal"), "creatures keep their lines")
+        self.assertTrue(danger.Levels(0, 0, npc_all=True), "on while NPCs count")
+
+    def test_npc_radius(self):
+        m = danger.Memory()
+        m.learn([dict(mob("Tarren Mill Deathguard", (100, 70, 0), level=55, rank="normal"), kind="npc"),
+                 mob("Witherbark Berserker", (200, 70, 0), level=40, rank="elite")], 0, 29, self.L, 1.0)
+        line = [[0, 0, 0], [300, 0, 0]]
+        self.assertEqual([h["name"] for h in m.hits(0, line, 40, 29, self.L, npc_radius=80)], ["Tarren Mill Deathguard"])
+        self.assertEqual(m.hits(0, line, 40, 29, self.L), [], "without npc_radius: 40 for both")
+        seen = [dict(mob("Tarren Mill Deathguard", (100, 70, 0), level=55, rank="normal"), kind="npc"),
+                mob("Witherbark Berserker", (100, -70, 0), level=40, rank="elite")]
+        self.assertEqual([h["name"] for h in danger.live_hits(seen, [0, 0, 0], [[300, 0, 0]], 40, 29, self.L,
+                                                             npc_radius=80)], ["Tarren Mill Deathguard"])
+
+
 if __name__ == "__main__":
     unittest.main()

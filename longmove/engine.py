@@ -402,7 +402,7 @@ class Walker:
     def _danger_levels(self):
         """danger.Levels from the config: normal mobs danger_levels, elites / rares / bosses / hostile NPCs
         danger_levels_elite (Supervisor 2026-12-08: 7 and 3)."""
-        return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"])
+        return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"], self.cfg["danger_npc_all"])
 
     def _learn_danger(self, v, now):
         """A view's hostile mobs at or above their kind's line above the main (_danger_levels) into the memory (also while idle: a fight the party
@@ -428,7 +428,8 @@ class Walker:
         atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
         road in Stranglethorn Vale, killed Owentank once and Owenheal twice; NPCs never come in the record's mobs).
         An error is logged once until a read works again."""
-        if now - self.danger_sight_t < DANGER_SIGHTINGS_S or not hasattr(self.deps, "danger_sightings"):
+        every = self.cfg["danger_sightings_moving_s"] if self.phase == "moving" else DANGER_SIGHTINGS_S
+        if now - self.danger_sight_t < every or not hasattr(self.deps, "danger_sightings"):
             return
         self.danger_sight_t = now
         lv = self._level_of(v, v.get("main"))
@@ -509,7 +510,8 @@ class Walker:
                 ep = short_end = lerp(ep, a, min(1.0, short_yd / d3(a, ep)))
         if ep is not None:
             near = here if em == here_map else None
-            hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near)
+            hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near,
+                                    c["danger_npc_yd"])
             if hits:
                 found.append(("终点附近", hits))
         for i, s in enumerate(segs):
@@ -524,7 +526,8 @@ class Walker:
             if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD:
                 continue                          # the walk from the main: its path_plan route is checked
             near = here if m == here_map else None
-            hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near)
+            hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near,
+                                    c["danger_npc_yd"])
             if hits:
                 found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
         if not found:
@@ -544,9 +547,10 @@ class Walker:
         ign = (self.req or {}).get("ignore_danger") or []
         short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
-        hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp)
+        hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp,
+                                c["danger_npc_yd"])
         hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, self._danger_levels(),
-                                     self._view_ignore())
+                                     self._view_ignore(), c["danger_npc_yd"])
         hits = self._one_per_name(hits)
         if not hits:
             return None
@@ -570,7 +574,8 @@ class Walker:
             left, pos = left - d, q
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         hits = self._one_per_name(danger_mod.live_hits(self._seen_now(v, m), mp, ahead, c["danger_path_yd"], lv,
-                                                       self._danger_levels(), self._view_ignore()))
+                                                       self._danger_levels(), self._view_ignore(),
+                                                       c["danger_npc_yd"]))
         if not hits:
             return None
         self.danger_hit = {"where": "ahead", "hits": hits[:5]}

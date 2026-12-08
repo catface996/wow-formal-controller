@@ -65,6 +65,8 @@
 
 Supervisor 2026-12-08（用户说以后由 Supervisor 来定）："终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开，比如 Deadwind Pass 的 56 级 Sky Shadow、Mor'Ladim 墓地"。起因：2026-12-07 18:31 Sky Shadow 打死坦克和治疗；2026-12-08 00:31 和 00:43 暮色森林墓地的 Mor'Ladim（35 级精英，队伍 28 级）两次团灭，撤退时身后只有 30–36 码轨迹，甩不掉。
 
+**敌对 NPC 一律算、范围 80 码**（Supervisor 2026-12-08，北京 18:15 / UTC 10:15：Hillsbrad 去 (268,-784) 的路上，Tarren Mill 的 55 级 Tarren Mill Deathguard——敌对阵营城镇的巡逻守卫，kind npc——打死 Owentank 和 Owenheal："敌对阵营城镇（Tarren Mill 这类）的守卫一律算危险，用更大的范围（例如 80 码）"）。复盘：10:11:06 出发时记忆里没有它们（以前从没见过，名录里也没有），所以出发和规划路线都没拒；NPC 不在每轮的 look 里，只有宽视野（每轮轮到一个成员、只看最近 40 个实体）会把它们放进视野缓存，长途移动每 15 秒读一次缓存——10:14:58 第一次看到时队伍已经在打了。改法：`danger_npc_all`（1）时每个敌对 NPC 不论等级都算；NPC 的终点 / 路线 / 前方判断用 `danger_npc_yd`（80 码，和平常的 60 / 40 码取大的）；移动中每 `danger_sightings_moving_s`（3）秒读一次视野缓存（空闲时仍 15 秒）。采集另加的只看 NPC 的 look（任务 NPC 那项）会让敌对 NPC 更早进缓存。第一次去一个从没见过的敌对城镇，看到之前仍然不知道；看到以后会记住，下次出发就拒绝。
+
 **按种类分两条线**（Supervisor 2026-12-08 16:12）："精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下（Mor'Ladim、Samantha、Brumn 这类）；普通怪要高 7 级以上才拦"。起因：阿拉希高地遍地 30–35 级普通怪，五人组打它们没问题，34 级普通野兽 Highland Thrasher（主力 29 级，高 5 级）却让行程停了一次。精英、稀有、稀有精英、首领（look 的 `rank`）和敌对 NPC（视野缓存 / 固定 NPC 名录的 npc，记忆里记成 `npc`）用 `danger_levels_elite`（3），其余普通怪用 `danger_levels`（7）（`danger.Levels`）。
 
 - **记住**：每份采集记录里的敌对怪（`mobs`，五个人看到的合集），以及每 15 秒从视野缓存和固定 NPC 名录（`/api/sightings`，`atlas=1`）读到的、能攻击的敌对怪和敌对 NPC（Supervisor 2026-12-08：荆棘谷路边的 Samantha Swifthoof，40 级部落 NPC，北京 11:30–11:45 打死 Owentank 一次、Owenheal 两次；NPC 不在每轮的 look 里，记录的 `mobs` 没有她），比主力高到它那一类的线（普通怪 `danger_levels` 7 级，精英 / 稀有 / 首领 / 敌对 NPC `danger_levels_elite` 3 级）的，按地图和名字记进 `data/longmove/danger.json`，没在移动时也记（每 2 秒看一次）。每只最多记 `danger_points_max`（20）个位置，相距至少 `danger_merge_yd`（25）码，巡逻的怪会留下一串位置；超出时丢掉最久没见的位置。重启不丢：文件最多每 30 秒写一次，服务退出时再写一次。判断时按主力**现在**的等级比：队伍升级以后，低于那条线的怪就不算了。文件读不懂时先复制成 `danger.bad-<时间>.json`、记一条 `danger_error`，再从空记忆开始，服务照常启动。
@@ -190,6 +192,7 @@ flowchart TD
 | `orca_exe` / `orca_from` / `orca_cc` / `notify_timeout_s` | Orca 自带的 orca.exe / 蜥蜴脑的终端 / Supervisor 的终端 / 10 | start 的 `notify`：Orca CLI 的路径（文件不在时用 PATH 里的 orca）、发送人、`cc: true` 抄送给谁、一次调用最多几秒 |
 | `notify_retry_s` / `notify_tries` / `notify_outbox_max_s` / `outbox_beat_s` / `tick_stall_s` | 60 / 6 / 7200 / 15 / 120 | 通知的 outbox：失败后多久重发（之后加倍，最多 15 分钟）、一共发几次、多旧的记录不再发、移动中多久写一次最后状态、一轮多久没完成就发卡住通知 |
 | `loot` / `loot_yd` / `loot_enemy_yd` / `loot_enemy_retreat_yd` / `loot_reach_yd` / `loot_corpse_s` / `loot_max_s` | 1 / 30 / 20 / 40 / 4 / 10 / 30 | 战后拾取（见上）：开关、离主力多远的尸体、尸体多近有敌人就不去（大撤退后的距离）、离尸体多近才 loot、每具最多几秒、一场战斗一共最多几秒 |
+| `danger_npc_all` / `danger_npc_yd` / `danger_sightings_moving_s` | 1 / 80 / 3 | 敌对 NPC（见上）：1 = 不论等级都算、NPC 用的范围（和平常的取大）、移动中多久读一次视野缓存 |
 | `danger_levels` / `danger_levels_elite` / `danger_end_yd` / `danger_path_yd` / `danger_ahead_yd` / `danger_merge_yd` / `danger_points_max` | 7 / 3 / 60 / 40 / 100 / 25 / 20 | 高等级怪（见上）：普通怪比主力高几级算、精英 / 稀有 / 首领 / 敌对 NPC 高几级算（各自 0 = 这一类不算，都 0 = 关）、终点多近有就不出发、路线多近有就不出发或停下、走的时候看前方多远的路线、记忆里同一只怪的两个位置至少隔多远、每只最多记几个位置 |
 
 每个数字都有范围（见 `longmove/config.py`），超出范围或类型不对就用默认值，并在启动时报出来。
