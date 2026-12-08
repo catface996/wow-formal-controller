@@ -14,12 +14,14 @@
                     HP_FALL_S) or in a retreat: Divine Protection, else Lay on Hands on itself (its own id), never
                     under Forbearance nor within FORBEARANCE_S of its own Divine Protection; both instant, so the
                     walk / surface move goes out in the same round as the second action (or the next); not while
-                    surfacing is urgent (SELF_SAVE_BREATH_S of breath); out of a retreat not while Owenheal needs
-                    one of its saves (they go first: the user's rescue-first rule); in the global cooldown the
-                    next rule acts
+                    surfacing is urgent (SELF_SAVE_BREATH_S of breath); outside a retreat, a travel hold and
+                    surfacing (WARN_S) not while Owenheal needs one of its saves (they go first: the user's
+                    rescue-first rule; save_healer's cast then carries its Divine Protection after his saves, never
+                    its own Lay on Hands); in the global cooldown the next rule acts
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
                     save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
-                                        no Forbearance); Hammer of Justice / Judgement as the last fallbacks
+                                        no Forbearance); its own Divine Protection when its self_save is due;
+                                        Hammer of Justice / Judgement as the last fallbacks
                     hammer_of_justice   within 10 yd, the mob not stunned / gouged (Judgement as fallback when the
                                         seal is on)
                     casting             its own Holy Light / Flash of Light bar ON OWENHEAL runs -> hold (the saves
@@ -364,14 +366,16 @@ def stun_opts(c, x):
 
 
 def r_save(c):
-    """Owenheal's saves, then its own save when due (self_save_opts: refused for sight / range his would otherwise keep
-    it waiting, review 2026-12-08), then the stun."""
+    """Owenheal's saves, then its own Divine Protection when its save is due (self_save_opts: his refused for sight /
+    range would otherwise keep it waiting, review 2026-12-08; its Lay on Hands never: that is his), then the stun."""
     saves = healer_saves(c)
     if not saves:
         return None
     x = c.flags["rescue"]
     hp = c.members[HEALER]["hp_pct"]
-    own = self_save_opts(c)
+    # only its Divine Protection rides along (it spends nothing Owenheal needs); Lay on Hands on itself stays out of
+    # his cast: one refusal for sight must not hand his Lay on Hands to the paladin (follow-up review 2 item 1)
+    own = [(s, t) for s, t in self_save_opts(c) if s.get("name") == DIVINE_PROTECTION]
     return cast(saves + own + stun_opts(c, x),
                 f"save {HEALER} ({hp} %) from {x.get('name')}" + (" (then itself)" if own else ""))
 
@@ -471,6 +475,12 @@ def breath_urgent(c):
                 r["left_s"] <= SELF_SAVE_BREATH_S)
 
 
+def breath_acting(c):
+    """Under water with breath.WARN_S or less left: A_breath (the next node) decides this round, not the rescue."""
+    r = breath.reading(c)
+    return bool(r and r.get("draining") and isinstance(r.get("left_s"), (int, float)) and r["left_s"] <= breath.WARN_S)
+
+
 def hp_falling(c):
     """Its own hp fell within the last HP_FALL_S (a ranged mob hits it): memory["hp_seen"] (track_hp, prepare)."""
     hp = c.my.get("hp_pct")
@@ -540,8 +550,10 @@ def self_save_now(c):
     Owenheal first, the user's rescue-first rule; once his saves are spent or cooling, healer_saves is empty)."""
     if breath_urgent(c):
         return False
-    # in a retreat or a travel hold the rescue group never runs: nothing to yield to (follow-up review 2)
-    return S.retreat_on(c) or S.travel_hold(c) or not (c.flags.get("rescue") is not None and healer_saves(c))
+    # in a retreat, a travel hold or while A_breath surfaces (WARN_S of breath or less) the rescue group never runs:
+    # nothing to yield to (follow-up reviews 2 / 2-2)
+    return S.retreat_on(c) or S.travel_hold(c) or breath_acting(c) or \
+        not (c.flags.get("rescue") is not None and healer_saves(c))
 
 
 SELF_SAVE = Rule("self_save", self_save_now, S.no_cast_in_gcd(r_self_save, hold=False))

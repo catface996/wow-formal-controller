@@ -32,7 +32,7 @@
 ```mermaid
 flowchart TD
     G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、眩晕标记核对、buff 生效核对、找打治疗的怪"]
-    P --> SS{"self_save：自己现在或 3 秒后 < 20%、被打（10 码内有攻击者或 2 秒内掉血）或在撤退、没有 Forbearance、气不是只剩 10 秒以内、不在撤退时 Owenheal 不需要保命技能？"}
+    P --> SS{"self_save：自己现在或 3 秒后 < 20%、被打（10 码内有攻击者或 2 秒内掉血）或在撤退、没有 Forbearance、气不是只剩 10 秒以内；不在撤退、赶路不还手、上浮时 Owenheal 不需要保命技能？"}
     SS -- 是 --> SSY["Divine Protection，回退对自己 Lay on Hands（瞬发，走路 / 上浮的移动同一轮照发）"]
     SS -- 否 --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
     A1 -- 是 --> A1Y["上浮 move"]
@@ -81,14 +81,14 @@ flowchart TD
 
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
-| 0a | `self_save` | 不在公共冷却里；自己现在 < 20% 或按掉血速度 3 秒后 < 20%；被打（10 码内有攻击者，或 2 秒内掉血）或队伍在大撤退；自己身上没有 Forbearance、也不在自己 Divine Protection 后的 60 秒里；气不是只剩 10 秒以内；不在大撤退时 Owenheal 正需要保命技能就让给救治疗 | Divine Protection，回退对自己 Lay on Hands（自己的 id）；瞬发，走路 / 上浮的移动同一轮作为第二个动作照发 | Supervisor 替用户 2026-12-08（09:17 撤退中骑士掉到 12% 死了；条件 msg_67d193f88234）；审查 review-paladin-self-save-20261208 |
+| 0a | `self_save` | 不在公共冷却里；自己现在 < 20% 或按掉血速度 3 秒后 < 20%；被打（10 码内有攻击者，或 2 秒内掉血）或队伍在大撤退；自己身上没有 Forbearance、也不在自己 Divine Protection 后的 60 秒里；气不是只剩 10 秒以内；不在大撤退、赶路不还手、上浮（气 ≤ 20 秒）时 Owenheal 正需要保命技能就让给救治疗（救治疗的施法里在他的保命技能后面带上自己的 Divine Protection） | Divine Protection，回退对自己 Lay on Hands（自己的 id）；瞬发，走路 / 上浮的移动同一轮作为第二个动作照发 | Supervisor 替用户 2026-12-08（09:17 撤退中骑士掉到 12% 死了；条件 msg_67d193f88234）；审查 review-paladin-self-save-20261208 |
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用；骑士的保命排在它前面，气只剩 10 秒以内时上浮优先） | 用户 2026-12-05 |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`（保命在树的第一个节点 `self_save`，见 0a） | 用户 2026-12-06 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `casting`（应急治疗的读条没完：不动，2026-12-08）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
 | 4 | `drop_controlled` | 自动攻击挂在羊或被 Gouge 的怪上 | `stop_attack` | v1 |
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 6 | `rescue` | Owenheal 活着；有怪的目标是 Owenheal 或在打 Owenheal，不是羊或被 Gouge（被眩晕的也算） | 只管离 Owenheal 最近的那只；这一组里总会做出决定，不往下看 | 用户 2026-12-04："骑士照旧救治疗"；只救 Owenheal："怪在打法师，血量不低的时候，不需要tank或者骑士救" |
-| 6.1 | 　`save_healer` | 不在公共冷却里；Owenheal < 15% 且 40 码内（Lay on Hands），或 < 25%、30 码内、身上没有 Forbearance（Blessing of Protection） | 一个施法：保命技能，Hammer of Justice、Judgement 作回退 | v1 |
+| 6.1 | 　`save_healer` | 不在公共冷却里；Owenheal < 15% 且 40 码内（Lay on Hands），或 < 25%、30 码内、身上没有 Forbearance（Blessing of Protection） | 一个施法：保命技能；骑士自救该放时接上自己的 Divine Protection（不带自己的 Lay on Hands，2026-12-08）；Hammer of Justice、Judgement 作回退 | v1 |
 | 6.1a | 　`casting` | 自己给 Owenheal 的 Holy Light / Flash of Light 读条没完（`busy_until`，读条目标 `bar_on`） | 不动：Hammer of Justice、attack 的走动会打断读条；上面的保命技能仍可打断；给别人的读条（应急治疗）不在这里等，照旧被救治疗打断 | 2026-12-08，审查 review-paladin-rescue-heal 第 1 条 |
 | 6.2 | 　`hammer_of_justice` | 不在公共冷却里；那只怪在 10 码内，没有羊、Gouge、眩晕标记 | Hammer of Justice；有圣印、10 码内时 Judgement 作回退 | v1 |
 | 6.3 | 　`attack` | 还没在打它；或在打它、它在 5 码外、离上次 attack ≥ 4 秒 | attack，服务器带骑士走进近战 | 审查问题 15 |

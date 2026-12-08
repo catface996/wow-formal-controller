@@ -952,6 +952,34 @@ class SelfSave(unittest.TestCase):
             s.guard.memory["hp_seen"] = [[s.now[0] - ago, 30]]
             self.assertEqual(s.round()["by"] == "Owenlight/self_save", hit, ago)
 
+    def test_its_divine_protection_rides_before_the_stun_its_lay_on_hands_never(self):
+        """Follow-up review 2 items 1 / 3: in save_healer's cast its Divine Protection comes after Owenheal's saves and
+        before Hammer of Justice; with Divine Protection cooling no Lay on Hands on itself rides along."""
+        s = self.sim()
+        s.mobs.append(mob("W", (-4, 0, 0), "Owenheal"))   # within 10 yd: Hammer of Justice is in the cast
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-6, 0, 0))
+        d = s.round()
+        chain = [(act(d)["spell"], act(d).get("target"))] + fb(d)
+        self.assertEqual(d["by"], "Owenlight/rescue/save_healer")
+        self.assertLess(chain.index((self.DP, None)), chain.index((HOJ, "W")), chain)
+        self.assertNotIn((LOH, "2135"), chain)
+        s = self.sim()
+        s.ex.unavailable["Divine Protection"] = s.now[0] + 300
+        s.mobs.append(mob("W", (-4, 0, 0), "Owenheal"))
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-6, 0, 0))
+        d = s.round()
+        chain = [(act(d)["spell"], act(d).get("target"))] + fb(d)
+        self.assertNotIn((LOH, "2135"), chain, "his Lay on Hands is not handed to the paladin")
+
+    def test_surfacing_it_does_not_yield_to_a_rescue_that_cannot_run(self):
+        """Follow-up review 2 item 2: 15 s of breath (A_breath acts, the rescue cannot), both in danger: its own save."""
+        s = self.sim()
+        s.mobs = [mob("M", (1, 0, -10), "Owenlight"), mob("W", (-11, 5, -10), "Owenheal")]
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-10, 5, -10))
+        s.set("Owenlight", pos=(0, 0, -10))
+        s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": 15, "max_sec": 60, "state": "draining"})
+        self.assertEqual(s.round()["by"], "Owenlight/self_save")
+
     def test_tree_order(self):
         """Supervisor 2026-12-08 (msg_67d193f88234): its own save is the tree's first node, before A_breath."""
         names = [n.name for n in paladin.TREE.children]
