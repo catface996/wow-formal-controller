@@ -14,8 +14,13 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
                                                        walk to a trail point 15-30 yd from Owenheal, clear of mobs,
                                                        none (the circle around Owenheal is gone): Frost Nova / Fire Blast
                                                        where it stands; Fire Blast while walking
+      C3 后撤点视线 at the walk-off spot (or stuck / 12 s) and its own look shows neither the main nor its target
+         (Supervisor for the user 2026-12-08: "退开点必须能看见主力或目标，看不见就少退"): the spot is voided and it
+         walks off less, to a walked point 5+ yd nearer where it cast Frost Nova (no 15 yd minimum from Owenheal);
+         none: fight on from there
       C3 group mode: 2+ enemies (its own sheep counts)
          群控  2+ mobs within 10 yd of it, none on the main, no idle mob within 12 yd -> Frost Nova, then walk off
+               (a walked point 15-30 yd from Owenheal; near a place with sight to the main / its target first)
          续羊  its sheep in its last 3 s -> Polymorph it again (the mark is extended the same round)
       C3 解救 a mob hits Owenheal and it is not the tank's lock (focus mark): nuke it at once (no threat wait, no
          sheep; sheep / gouged ones left out, stunned ones hit). User 2026-12-04: "打治疗的怪，如果是tank主抗的，tank
@@ -49,7 +54,8 @@ Sheep marks (2026-12-04, reviews/review-trees-20261204.md issues 1, 10, 11):
   - a cast bar that would end inside the refresh window is not started (instants only)
 Other fixes that day: no cast in the global cooldown (issue 4, shared.no_cast_in_gcd); step-in, survive and walk-off
 spots from shared.clear_spot / spot_ok, no spot -> no walk (issue 5); no Frost Nova with an idle mob within its
-radius + 2 yd (issue 6); walk_off / save / save_void forgotten when a fight starts or ends (issue 20); no Polymorph or
+radius + 2 yd (issue 6); walk_off / save / save_void (since 2026-12-08 walk_off_go too) forgotten when a fight starts or
+ends (issue 20); no Polymorph or
 Flamestrike while walking, a due refresh stops the walk first."""
 import math
 
@@ -80,6 +86,12 @@ SHEEP_AWAKE_YD_S = 4.0       # a sheep wanders; a mob running this fast is awake
 SURVIVE_HP, SURVIVE_EXIT_HP = 50, 60
 SAVE_MIN_YD, SAVE_MAX_YD, SAVE_FIGHT_CLEAR_YD, SAVE_IDLE_CLEAR_YD = 15.0, 30.0, 12.0, 15.0
 SAVE_VOID_YD = 4.0
+# the walk-off spot must see the main or its target (Supervisor for the user 2026-12-08: "退开点必须能看见主力或目标，看不见就
+# 少退"; live 10:42:37 Shadowfang Keep: arrived 24.7 yd off, saw nothing, 13 casts refused for sight in 15 s): reached
+# without sight -> voided, the next one at least WALK_OFF_LESS_YD nearer where it cast Frost Nova; a walked point within
+# WALK_OFF_SEEN_YD of a place known to see (where it saw on this walk-off, where a teammate who sees stands) ranks first;
+# the last WALK_OFF_SEEN_MAX places it saw from are kept
+WALK_OFF_LESS_YD, WALK_OFF_SEEN_YD, WALK_OFF_SEEN_MAX = 5.0, 3.0, 20
 NOVA_YD, NOVA_CC_CLEAR_YD = 10.0, 12.0
 GROUP_MIN = 2
 PACK_FROM_MAIN_YD, PACK_RADIUS_YD, PACK_CLEAR_YD, PACK_SHEEP_LIMIT = 10.0, 8.0, 11.0, 4
@@ -275,27 +287,92 @@ def heal_anchor(c):
     return name, pos, (None if sb is None else SELF in sb)
 
 
-def save_point(c, anchor):
+def sees_fight(c):
+    """Does its own look show the main or its target (flags["tgt"], set in prepare)? The collector's seen_by: look is
+    line-of-sight filtered, there is no tool that tells sight from a point it does not stand on. True / False; None
+    when the record says nothing about either (no main, no target, no seen_by)."""
+    known = False
+    main, x = c.main, c.flags.get("tgt")
+    if main and main["name"] != c.name:
+        sb = (c.collected.get(main["name"]) or {}).get("seen_by")
+        if sb is not None:
+            if c.name in sb:
+                return True
+            known = True
+    if x is not None and x.get("seen_by") is not None:
+        if c.name in x["seen_by"]:
+            return True
+        known = True
+    return False if known else None
+
+
+def sight_hints(c, seen=()):
+    """Places known to see the main or its target, for ranking the walk-off spots (a hint, not proof: 2026-12-04 a cast
+    failed for sight on a mob its look showed): `seen` (where it stood on this walk-off while its own look showed one
+    of them: the Frost Nova spot and the way, walk_off_track), and where a living teammate stands whose look shows the
+    main or the target now. Only a rank: the spots themselves stay walked points."""
+    out = [list(p) for p in seen]
+    main, x = c.main, c.flags.get("tgt")
+    msb = set((c.collected.get(main["name"]) or {}).get("seen_by") or []) if main else set()
+    tsb = set((x or {}).get("seen_by") or {})
+    for n, i in c.members.items():
+        if n != c.name and isinstance(i, dict) and i.get("state") == "alive" and i.get("pos") and (n in msb or n in tsb):
+            out.append(list(i["pos"]))
+    return out
+
+
+def walk_off_track(c):
+    """prepare, after pick_target: on a walk-off (memory walk_off_go) the place where it stands joins
+    walk_off_go["seen"] when its own look shows the main or its target (the walk off less ranks points near it first)."""
+    wo = c.memory.get("walk_off_go")
+    if not wo or sees_fight(c) is not True:
+        return
+    seen, here = wo.setdefault("seen", []), list(c.my["pos"])
+    if not seen or dist(seen[-1], here) > 1.0:
+        seen.append(here)
+        del seen[:-WALK_OFF_SEEN_MAX]
+
+
+def save_point(c, anchor, less=None, hints=None):
     """A WALKED point, its own trail or a teammate's (realspots.RETREAT; user 2026-12-04 "后退只能用走过的，队友的也算"),
     SAVE_MIN_YD-SAVE_MAX_YD from the anchor, not voided, clear of mobs, reached by a clear walk (shared.spot_ok), not on
     another floor; the shortest walk -> (point, "own" / "trail"); none -> (None, None): no walk (no computed fallback:
-    the circle around Owenheal is gone). flags["save_cands"]: the candidate counts for the positioning log."""
+    the circle around Owenheal is gone). flags["save_cands"]: the candidate counts for the positioning log.
+    The walk-off (C3) only: less = (where it cast Frost Nova, yd): only points at most yd from there ("not_less"), and no
+    SAVE_MIN_YD from the anchor (at most SAVE_MAX_YD: "anchor_out"; Owenheal often stands at the Frost Nova spot, the
+    15 yd would forbid walking off less); hints = places known to see the main / its target (sight_hints): a point
+    within WALK_OFF_SEEN_YD of one ranks first, then the shortest walk (cands["sight_hint"]: how many qualified)."""
     spots, here = S.mob_spots(c), c.my["pos"]
     void = c.memory.get("save_void") or []
+    hinted = [0]
+
+    def near_hint(pos):
+        return any(dist(pos, h) <= WALK_OFF_SEEN_YD for h in hints or ())
 
     def test(pt):
         pos = pt["pos"]
-        if not SAVE_MIN_YD <= dist(pos, anchor) <= SAVE_MAX_YD:
+        d = dist(pos, anchor)
+        if less is None and not SAVE_MIN_YD <= d <= SAVE_MAX_YD:
             return "anchor_range"
+        if less is not None and d > SAVE_MAX_YD:
+            return "anchor_out"
+        if less is not None and dist(pos, less[0]) > less[1]:
+            return "not_less"
         if any(dist(pos, v) < SAVE_VOID_YD for v in void):
             return "void"
         if RS.other_level(pos, here, anchor):
             return "other_level"
-        return S.spot_ok(c, pos, spots=spots, fight_yd=SAVE_FIGHT_CLEAR_YD, idle_yd=SAVE_IDLE_CLEAR_YD)
+        bad = S.spot_ok(c, pos, spots=spots, fight_yd=SAVE_FIGHT_CLEAR_YD, idle_yd=SAVE_IDLE_CLEAR_YD)
+        if bad is None and near_hint(pos):
+            hinted[0] += 1
+        return bad
 
-    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test)
+    rank = (lambda p: 0 if near_hint(p["pos"]) else 1) if hints else None
+    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test, rank=rank)
     if best and best["source"] == "own":
         cands["trail_n"] = best["n"]
+    if hints is not None:
+        cands["sight_hint"] = hinted[0]
     c.flags["save_cands"] = cands
     return (best["pos"], best["source"]) if best else (None, None)
 
@@ -475,7 +552,7 @@ def prepare(c):
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     _f, started, ended = S.fight_clock(c)
     if started or ended:
-        for k in ("walk_off", "save", "save_void"):  # issue 20: nothing of the last fight carries over
+        for k in ("walk_off", "walk_off_go", "save", "save_void"):  # issue 20: nothing of the last fight carries over
             m.pop(k, None)
     S.walk_state(c)
     sheep_update(c)
@@ -492,6 +569,7 @@ def prepare(c):
     c.flags["tgt_hold"] = None
     tgt, hold = pick_target(c) if c.flags.get("fight") else (None, "idle")
     c.flags["tgt"], c.flags["tgt_hold"] = tgt, hold
+    walk_off_track(c)  # on a walk-off: the places it saw the main / its target from (after the target is known)
     S.party_buff_verify(c)  # did the Arcane Intellect it cast land (the member's next status read)
     for sp in SELF_BUFFS:
         S.self_buff_check(c, sp)
@@ -611,19 +689,71 @@ def group_mode(c):
 
 
 def c3_walk_off(c):
-    """The round after a group Frost Nova: walk off (toward Owenheal, on the trail; no clear spot: stay)."""
+    """The round after a group Frost Nova: walk off (toward Owenheal, on the trail; a point near a place known to see
+    the main or its target first; no clear spot: stay). memory walk_off_go: the walk-off C3_walk_off_sight checks."""
     if not c.memory.get("walk_off"):
         return None
     c.memory.pop("walk_off", None)
     name, anchor, _ = heal_anchor(c)
     if not anchor:
         return None
-    to, how = save_point(c, anchor)
+    to, how = save_point(c, anchor, hints=sight_hints(c))
     if to is None:
         spotlog.none(c, "C3_walk_off", c.flags.get("save_cands"), "stay", why="after Frost Nova", anchor=name)
         return None
+    here = list(c.my["pos"])
+    c.memory["walk_off_go"] = {"to": list(to), "t0": c.now, "from": here, "seen": [here] if sees_fight(c) else []}
     spotlog.pick(c, "C3_walk_off", to, how, anchor=name, why="after Frost Nova", cands=c.flags.get("save_cands"))
     return go(c, to, f"walk off after Frost Nova ({how})")
+
+
+def walk_over(c, to, t0):
+    """The walk to `to` (picked at t0) is over: walk_state judged it arrived (ARRIVE_YD) or timed out (WALK_MAX_S)
+    after t0 (memory move_done), or found it stuck (shared.stuck_on)."""
+    done = c.memory.get("move_done") or {}
+    return S.stuck_on(c, to) or (done.get("t", -1e9) > t0 and done.get("to") is not None
+                                 and dist(done["to"], to) <= S.MOVE_SAME_YD)
+
+
+def c3_walk_off_sight(c):
+    """[C3] The walk-off spot must see the main or its target (Supervisor for the user 2026-12-08: "退开点必须能看见主力
+    或目标，看不见就少退"). Live 2026-12-08 10:42 (Shadowfang Keep): Frost Nova, a walk-off 24.7 yd onto a tank trail
+    point, there its look showed neither Owenheal nor the mobs: 13 casts refused "no line of sight" until the fight
+    ended 15 s later, C4_los found no seer out of melee. Sight is known only where it stands (look), so it is checked
+    on arrival (also stuck / 12 s), like the healer's safe spot: its own look shows the main or its target (or the
+    record does not say) -> done, fight on. Neither -> the spot (and its 4 yd neighbours) is voided (save_void, the
+    survive spots skip it too) and it walks off less: a walked point at least WALK_OFF_LESS_YD nearer where it cast
+    Frost Nova than where it stands, at most 30 yd from Owenheal, clear of mobs (save_point less=; places it saw from
+    on the way, and teammates who see, rank first); none: fight on from here (C4_los and the rest). Checked again at
+    the next spot, so each step is shorter. On the way: the rules below as before; another walk (survive, step in, a
+    stop) ends it."""
+    m = c.memory
+    wo = m.get("walk_off_go")
+    if not wo:
+        return None
+    to = wo["to"]
+    if not walk_over(c, to, wo["t0"]):
+        mv = m.get("move")
+        if mv is None or dist(mv["to"], to) > S.MOVE_SAME_YD:
+            m.pop("walk_off_go", None)  # refused, stopped, or another walk took over (survive, step in): over
+        return None
+    m.pop("walk_off_go", None)
+    if sees_fight(c) is not False:
+        return None  # it sees the main or its target there (or the record does not say): fight on
+    m.setdefault("save_void", []).append(list(to))
+    spotlog.void(c, "C3_walk_off", to, "no line of sight to the main or its target from there")
+    name, anchor, _ = heal_anchor(c)
+    if not anchor:
+        return None
+    why = "walk off less: no sight from there"
+    back = dist(c.my["pos"], wo["from"]) - WALK_OFF_LESS_YD
+    nxt, how = save_point(c, anchor, less=(wo["from"], back), hints=sight_hints(c, wo.get("seen") or ()))
+    if nxt is None:
+        spotlog.none(c, "C3_walk_off", c.flags.get("save_cands"), "fight on from here", why=why, anchor=name)
+        return None
+    m["walk_off_go"] = {"to": list(nxt), "t0": c.now, "from": wo["from"], "seen": wo.get("seen") or []}
+    spotlog.pick(c, "C3_walk_off", nxt, how, anchor=name, why=why, cands=c.flags.get("save_cands"))
+    return go(c, nxt, f"{why} ({how})")
 
 
 def c3_nova(c):
@@ -859,6 +989,8 @@ TREE = Group(
     Group("C_fight",
           Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("C2_survive", lambda c: True, casts(c2_survive)),
+          # at the walk-off spot without sight to the main or its target: void it, walk off less (2026-12-08)
+          Rule("C3_walk_off_sight", lambda c: True, c3_walk_off_sight),
           Group("C3_group",
                 Rule("walk_off", lambda c: True, c3_walk_off),
                 Rule("frost_nova", lambda c: True, casts(c3_nova)),

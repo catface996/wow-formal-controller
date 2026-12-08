@@ -309,6 +309,16 @@ f = g({ spot: 'end', rule: 'C3_safe_spot', to: [1, 2, 3], after_s: 2, arrived: f
 check('spot end on a map change', f.text.includes('换了地图'), f);
 f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: false, why: 'fight over' }, 'frost', 'Owenfrost');
 check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
+// the walk-off spot must see the main or its target (Supervisor 2026-12-08: "退开点必须能看见主力或目标，看不见就少退")
+f = g({ spot: 'void', rule: 'C3_walk_off', to: [-224.6, 2121.3, 80.4], why: 'no line of sight to the main or its target from there', at: [-224.6, 2121.2, 81] }, 'frost', 'Owenfrost');
+check('walk-off spot voided without sight', f.cls === 'c-error' && f.text.includes('法师冰环后撤') && f.text.includes('那里看不到主力，也看不到目标') && !/undefined/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [], hp: 91 }, from: [-224.6, 2121.2, 81], to: [-212, 2118, 80.9],
+  walk_yd: 13, source: 'own', anchor: { name: 'Owenheal', yd_from_spot: 11.6, yd_now: 24.6 },
+  candidates: { looked: 26, ok: 3, dropped: { not_less: 15, fight_mob: 4, anchor_out: 2, void: 2 }, sources: { own: 5, trail: 21 }, picked: { source: 'own', member: 'Owenfrost', n: 3 }, sight_hint: 1 } }, 'frost', 'Owenfrost');
+check('walk off less: why, new drop reasons and the sight hint translated', f.text.includes('那里看不到主力和目标，少退一点') && f.text.includes('没比上一个点少退 5 码')
+  && f.text.includes('离锚点超过 30 码') && f.text.includes('合格的里 1 个靠近看得到主力或目标的地方') && !/undefined|not_less|anchor_out/.test(f.text), f);
+f = g({ action: { do: 'move', pos: [-212, 2118, 80.9], why: 'walk off less: no sight from there (own)' }, by: 'Owenfrost/C_fight/C3_walk_off_sight', result: { ok: true, tool: 'move_to', ms: 50 } }, 'frost', 'Owenfrost');
+check('walk off less node translated', f.text.includes('冰环后撤点看不到就少退') && !/C3_walk_off_sight/.test(f.parts.map((p) => p.s).join('|')), f);
 f = g({ observe: 'transport' });
 check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
 // the sightings cache lines of the collector (collector/sightings.py)

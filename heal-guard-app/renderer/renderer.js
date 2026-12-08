@@ -24,6 +24,7 @@ const NODE = {
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C2_mana_potion: '法力药水', C3_safe_spot: '安全站位',
   stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
+  C3_walk_off_sight: '冰环后撤点看不到就少退',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
   interrupt: '打断', R_retreat: '大撤退', walk: '往回走', T_travel: '赶路不还手', stop_attack: '停止攻击', instant_heal: '瞬发治疗',
@@ -230,7 +231,7 @@ const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位'
 const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
   ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
   anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
-  other_level: '不在同一层（高度差超过 6 码）' };
+  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比上一个点少退 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码' };
 const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
 const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
   'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
@@ -239,6 +240,8 @@ function spotWhy(w) {
   const fixed = { attacked: '被怪打', 'still attacked 6 s after the last pick': '上次选点 6 秒后还在被打，换点', 'a mob casts at it': '被怪的读条瞄准',
     'in a hostile ground area': '站在敌方地面技能里', 'after Frost Nova': '放完冰霜新星', 'fight over': '战斗结束',
     'no line of sight to the main from there': '那里看不到主力', 'walk stuck': '走不过去',
+    'no line of sight to the main or its target from there': '那里看不到主力，也看不到目标',
+    'walk off less: no sight from there': '那里看不到主力和目标，少退一点',
     'walking elsewhere': '改走别处了（别的规则的走位、停下读条）', 'not walking there any more': '不再往那走了（移动被拒或已停下）',
     'map changed': '换了地图（进出副本）', teleported: '被传送了', replaced: '换成接着走之前的点' };
   if (fixed[s]) return fixed[s];
@@ -265,6 +268,7 @@ function spotCands(c) {
   const drop = (d) => Object.entries(d || {}).map(([k, n]) => `${SPOT_DROP[k] || k} ${n}`).join('、');
   const src = Object.entries(c.sources || {}).map(([k, n]) => `${SPOT_SRC[k] || k} ${n}`).join('、');
   let s = `候选 ${c.looked} 个${src ? '（' + src + '）' : ''}、合格 ${c.ok} 个${Object.keys(c.dropped || {}).length ? '，淘汰：' + drop(c.dropped) : ''}`;
+  if (c.sight_hint != null) s += `；合格的里 ${c.sight_hint} 个靠近看得到主力或目标的地方（优先选）`;
   if (c.near_anchor) s += `；锚点周围 ${c.near_anchor.radius_yd} 码的圈上 ${c.near_anchor.looked} 个点、合格 ${c.near_anchor.ok} 个${Object.keys(c.near_anchor.dropped || {}).length ? '，淘汰：' + drop(c.near_anchor.dropped) : ''}`;
   return s;
 }
