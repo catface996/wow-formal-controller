@@ -364,12 +364,16 @@ def stun_opts(c, x):
 
 
 def r_save(c):
+    """Owenheal's saves, then its own save when due (self_save_opts: refused for sight / range his would otherwise keep
+    it waiting, review 2026-12-08), then the stun."""
     saves = healer_saves(c)
     if not saves:
         return None
     x = c.flags["rescue"]
     hp = c.members[HEALER]["hp_pct"]
-    return cast(saves + stun_opts(c, x), f"save {HEALER} ({hp} %) from {x.get('name')}")
+    own = self_save_opts(c)
+    return cast(saves + own + stun_opts(c, x),
+                f"save {HEALER} ({hp} %) from {x.get('name')}" + (" (then itself)" if own else ""))
 
 
 def r_stun(c):
@@ -486,6 +490,10 @@ def being_hit(c):
     a mob that targets it or is in its status attackers within HIT_YD, or its hp falling (hp_falling)."""
     me = c.me or {}
     ids = {str(a.get("id")) for a in me.get("attackers") or [] if isinstance(a, dict) and a.get("id") is not None}
+    for a in me.get("attackers") or []:   # the record gives each one's distance (one nobody's look sees too)
+        d = a.get("distance") if isinstance(a, dict) else None
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d <= HIT_YD:
+            return True
     for x in c.mobs:
         on = (x.get("target") or {}).get("id") == c.my["id"] or str(x.get("id")) in ids
         if on and x.get("pos") and dist(c.my["pos"], x["pos"]) <= HIT_YD:
@@ -506,16 +514,23 @@ def r_self_save(c):
     (being_hit) or the party retreats; no Forbearance on itself and not within FORBEARANCE_S of its own Divine
     Protection -> Divine Protection (range 0, no target) with Lay on Hands on its own id as the fallback, only the ones
     known and ready. Else None."""
-    if not in_danger(c):
-        return None
-    if not (S.retreat_on(c) or being_hit(c)):
-        return None
-    if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []) \
-            or c.now < c.memory.get("forbearance_until", 0.0):
-        return None
-    opts = [(s, t) for s, t in ((top(c, DIVINE_PROTECTION), None), (top(c, LOH), c.my["id"])) if s]
+    opts = self_save_opts(c)
     hp = c.my.get("hp_pct")
     return cast(opts, f"save itself at {hp}%") if opts else None
+
+
+def self_save_opts(c):
+    """[(spell, target)] of its own save now (r_self_save's conditions), else []: Divine Protection, then Lay on Hands
+    on its own id. Also the tail of save_healer's cast (review 2026-12-08 follow-up 1: Owenheal's saves refused for
+    sight or range every round must not keep its own save waiting)."""
+    if not in_danger(c):
+        return []
+    if not (S.retreat_on(c) or being_hit(c)):
+        return []
+    if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []) \
+            or c.now < c.memory.get("forbearance_until", 0.0):
+        return []
+    return [(s, t) for s, t in ((top(c, DIVINE_PROTECTION), None), (top(c, LOH), c.my["id"])) if s]
 
 
 def self_save_now(c):
@@ -525,7 +540,8 @@ def self_save_now(c):
     Owenheal first, the user's rescue-first rule; once his saves are spent or cooling, healer_saves is empty)."""
     if breath_urgent(c):
         return False
-    return S.retreat_on(c) or not (c.flags.get("rescue") is not None and healer_saves(c))
+    # in a retreat or a travel hold the rescue group never runs: nothing to yield to (follow-up review 2)
+    return S.retreat_on(c) or S.travel_hold(c) or not (c.flags.get("rescue") is not None and healer_saves(c))
 
 
 SELF_SAVE = Rule("self_save", self_save_now, S.no_cast_in_gcd(r_self_save, hold=False))

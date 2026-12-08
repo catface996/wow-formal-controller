@@ -8,7 +8,8 @@ i.e. it breathes). While the bar drains, the seconds left are counted down by th
 plus the time since its collector round): a status read 2 s ago with 25 s left counts 23 s. A status older than
 STALE_S (or never read) is not used at all: no stage change, no surfacing, no "ok"; the episode is kept.
 
-The rule A_breath is the first node of every tree. It decides only at stage 3:
+The rule A_breath is the first node of every tree (the paladin's self_save goes before it, never with 10 s of breath
+or less: Supervisor 2026-12-08). It decides only at stage 3:
   stage 1  notice     提示  the bar drains: under water, no air, more than IMPORTANT_S left   -> nothing
   stage 2  important  重要  IMPORTANT_S (30 s) or less left                                    -> nothing
   stage 3  warning    警告  WARN_S (20 s) or less left: about to drown                         -> surface
@@ -214,4 +215,4 @@ def _send(c, ep, pos, r, how, why, keep=False, **kw):
     return {"do": "move", "pos": to, "why": f"breath {r['left_s']:.0f} s left: surface ({how})"}
 
 
-RULE = Rule("A_breath", lambda c: True, rule)   # first node of every tree
+RULE = Rule("A_breath", lambda c: True, rule)   # first node of every tree (the paladin: after its self_save)

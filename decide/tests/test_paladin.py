@@ -917,6 +917,41 @@ class SelfSave(unittest.TestCase):
         s.ex.unavailable["Divine Protection"] = s.now[0] + 200     # still cooling
         self.assertEqual(act(s.round()).get("spell"), LOH, "after 60 s: Lay on Hands on itself")
 
+    def test_owenheal_s_saves_refused_for_sight_its_own_follows_in_the_same_cast(self):
+        """Follow-up review 1: Owenheal at 10 % behind a pillar; his saves refused for sight every round must not keep
+        its own Divine Protection waiting: it is the tail of the same cast."""
+        s = self.sim()
+        s.mobs.append(mob("W", (-11, 5, 0), "Owenheal"))
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"])
+        s.game.fail[("cast", LOH)] = "ERR no line of sight to target"
+        s.game.fail[("cast", BOP)] = "ERR no line of sight to target"
+        d = s.round()
+        self.assertEqual(d["by"], "Owenlight/rescue/save_healer")
+        self.assertEqual([(c[1]["spell"], c[1].get("target")) for c in s.sent][:3],
+                         [(LOH, "2137"), (BOP, "2137"), (self.DP, None)])
+
+    def test_status_attacker_within_10_yd_by_its_own_distance(self):
+        """Follow-up review 3: an attacker only in its status (nobody's look sees it) counts by its distance."""
+        s = Sim()
+        s.set("Owenlight", hp=15, combat=True)
+        s.now[0] += 3
+        s.party["Owenlight"]["attackers"] = [{"id": "X", "name": "Mob X", "seen": False, "distance": 4.0}]
+        self.assertEqual(s.round()["by"], "Owenlight/self_save")
+        s = Sim()
+        s.set("Owenlight", hp=15, combat=True)
+        s.now[0] += 3
+        s.party["Owenlight"]["attackers"] = [{"id": "X", "name": "Mob X", "seen": False, "distance": 25.0}]
+        self.assertNotEqual(s.round()["by"], "Owenlight/self_save", "25 yd")
+
+    def test_the_fall_window_is_2_s(self):
+        """Follow-up review 5: a fall 1.5 s ago counts as hit, 2.5 s ago does not (no attacker near)."""
+        for ago, hit in ((1.5, True), (2.5, False)):
+            s = Sim()
+            s.round()
+            s.set("Owenlight", hp=15, combat=True)
+            s.guard.memory["hp_seen"] = [[s.now[0] - ago, 30]]
+            self.assertEqual(s.round()["by"] == "Owenlight/self_save", hit, ago)
+
     def test_tree_order(self):
         """Supervisor 2026-12-08 (msg_67d193f88234): its own save is the tree's first node, before A_breath."""
         names = [n.name for n in paladin.TREE.children]

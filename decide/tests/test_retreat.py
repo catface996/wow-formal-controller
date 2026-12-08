@@ -161,6 +161,19 @@ class Walk(unittest.TestCase):
         self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("spell")),
                          ("Owenlight/self_save", SPELL["Owenlight"]["Divine Protection"]))
 
+    def test_in_a_retreat_it_does_not_yield_to_the_healer_s_saves(self):
+        """Follow-up review 4: in a retreat the rescue group never runs: its own save goes out even with Owenheal low."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        retreating(b)
+        b.place(Owenlight={"hp": 14, "combat": True, "attackers": ["m0"]},
+                Owenheal={"hp": 10, "combat": True, "attackers": ["m1"]})
+        m1 = next(m for m in b.p.mobs if m["id"] == "m1")
+        m1.update(target={"id": IDS["Owenheal"], "name": "Owenheal"}, attacking="Owenheal")   # the rescue flag is on
+        res = b.round()
+        self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("spell")),
+                         ("Owenlight/self_save", SPELL["Owenlight"]["Divine Protection"]))
+
     def test_at_the_end_of_its_way_it_waits_and_says_so(self):
         """The rogue runs faster than the rest: it reaches its last point first and waits there."""
         b = Back()

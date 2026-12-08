@@ -144,6 +144,20 @@ class Held(unittest.TestCase):
         self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("target")),
                          ("Owenlight/T_travel/buffs", IDS["Owentank"]))
 
+    def test_the_paladin_saves_itself_in_a_travel_hold_even_with_owenheal_low(self):
+        """Follow-up review 2: travel_hold_hp_pct set to 10, all three hit, Owenheal 12 %, the paladin 15 %: the hold
+        stays and the rescue never runs there, so its own save must not wait for it."""
+        w = Walk()
+        w.p.pipe.cfg["travel_hold_hp_pct"] = 10.0
+        got = []
+        for _ in range(3):
+            w.p.mobs = [mob("A", (w.x - 1.5, 0, 0), "Owentank"), mob("B", (w.x - 1.5, 0, 0), "Owenheal")]
+            res = w.step(Owentank={"combat": True, "attackers": ["A"]},   # 2 mobs: no "3 mobs" release
+                         Owenheal={"hp": 12, "combat": True, "attackers": ["B"]},
+                         Owenlight={"hp": 15, "combat": True, "attackers": ["A"]})
+            got.append(by(res, "Owenlight"))
+        self.assertTrue(any(g.startswith("Owenlight/T_travel") for g in got), got)
+        self.assertIn("Owenlight/self_save", got)
 
 class Released(unittest.TestCase):
     def test_the_tank_below_50_the_party_fights(self):
