@@ -41,6 +41,12 @@ def via_record(kind, mid, pos, target=None, viewer="Owentank", viewer_pos=(0.0, 
 
 
 class TheRecord(unittest.TestCase):
+    def test_the_neutral_keep_is_the_flee_window(self):
+        """Review neutral follow-up 3: a kept neutral NPC must outlive the trees' flee window (shared.FLEE_FOUGHT_S) or
+        a fleeing one leaves the mobs while the melee guards still chase it."""
+        from decide.trees import shared
+        self.assertGreaterEqual(record.NEUTRAL_KEEP_S, shared.FLEE_FOUGHT_S)
+
     def test_the_npc_is_a_mob_the_creature_fields_plus_kind_and_roles(self):
         (n,), (c,) = via_record("npc", ADAMANT, (3, 0, 0), "Owenheal"), via_record("creature", ADAMANT, (3, 0, 0),
                                                                                   "Owenheal")

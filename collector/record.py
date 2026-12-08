@@ -4,7 +4,8 @@ Pure functions: no game calls, no files, so every rule here is testable offline.
 record (see collector/README.md for the format).
 
 Rules:
-  - mobs: every living hostile or neutral creature, and every living hostile NPC, that ANY member's look shows, merged
+  - mobs: every living hostile or neutral creature, every living hostile NPC, and every living neutral NPC on a member
+    in combat (then kept NEUTRAL_KEEP_S whatever its target: keep_npcs), that ANY member's look shows, merged
     by id; a mob keeps the sighting of its nearest viewer (most exact position) plus the distance from every viewer
     (seen_by). The record lists the ones within range_yd of at least one member, nearest first. Each carries its look
     kind ("creature" / "npc"); an NPC also its look roles ([] when none: a guard has none or gossip alone).

@@ -201,6 +201,15 @@ class HostileNpcs(unittest.TestCase):
         self.assertEqual(r["mobs"], [], "the tank's combat does not count: the one it targets must fight")
         self.assertFalse(r["members"][HEAL]["attacked"])
 
+    def test_a_neutral_npc_facing_the_viewer_out_of_combat_is_no_mob(self):
+        """Review neutral follow-up 2: the member who talks to it sees its target as "you"; out of combat: no mob."""
+        e = npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral", roles=("vendor",),
+                target={"id": "x", "name": "you"})
+        self.assertEqual(build({TANK: look([0, 0, 0], entities=[e]), HEAL: look([5, 5, 5], combat=True)})["mobs"], [],
+                         "the tank talks to it: Owenheal's combat does not count")
+        self.assertEqual([m["id"] for m in build({TANK: look([0, 0, 0], combat=True, entities=[e]),
+                                                  HEAL: look([5, 5, 5])})["mobs"]], ["n"], "the tank fights it")
+
     def test_a_kept_neutral_npc_stays_a_mob_without_a_target(self):
         """Review neutral 1: on Owenheal in combat, then fleeing / stunned (no target): kept by keep_npcs while it
         lives; without keep_npcs it is gone."""
