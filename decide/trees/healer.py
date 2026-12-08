@@ -91,7 +91,8 @@ POTION_CD_S = 120.0          # the potions' shared cooldown after one was used
 
 # average heal per rank (classic 1.12; the spellbook has ranks and costs but no amounts) and cast times
 HEAL_AMOUNT = {"Lesser Heal": {1: 52, 2: 84, 3: 154}, "Heal": {1: 318, 2: 460, 3: 604, 4: 758}}
-CAST_TIME_S = {"Lesser Heal": {1: 1.5, 2: 2.0, 3: 2.5}, "Heal": 3.0, "Greater Heal": 3.0, "Flash Heal": 1.5}
+# Heal 2.5 s: Divine Fury 5/5 takes 0.5 s off (2026-12-08, skills audit H3: the guard waited 3.0 s after every Heal)
+CAST_TIME_S = {"Lesser Heal": {1: 1.5, 2: 2.0, 3: 2.5}, "Heal": 2.5, "Greater Heal": 3.0, "Flash Heal": 1.5}
 PWS, RENEW, DP, FADE, SWP = "Power Word: Shield", "Renew", "Desperate Prayer", "Fade", "Shadow Word: Pain"
 # party buffs out of combat (Supervisor for the user 2026-12-08, audit H1 / H6): only missing ones, never a refresh
 FORTITUDE, INNER_FIRE = "Power Word: Fortitude", "Inner Fire"

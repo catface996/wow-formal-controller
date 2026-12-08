@@ -35,6 +35,7 @@ LH1, LH2, LH3, HEAL, RENEW, PWS, DP, FADE, SWP = 2050, 2052, 2053, 2054, 6074, 6
 # the buffs it knows (2026-12-08 audit: Power Word: Fortitude rank 2, Inner Fire rank 1; ids, costs and ranges are the
 # classic 1.12 values: Fortitude 30 yd, Inner Fire on itself = range 0). Only the buff tests use this book.
 FORT, INNER = 1244, 588
+ABSENT = "use_item: {'error': \"you don't have that item in your bags\", 'ok': False}"
 PRIEST_BUFFS = {"spells": PRIEST["spells"] + [
     {"id": 1243, "name": "Power Word: Fortitude", "rank": "Rank 1", "cost": 60, "range": 30, "cooldown_ms": 0},
     {"id": 1244, "name": "Power Word: Fortitude", "rank": "Rank 2", "cost": 155, "range": 30, "cooldown_ms": 0},
@@ -546,6 +547,32 @@ class ShadowWordPain(unittest.TestCase):
             self.assertIsNone(s.round()["action"])
 
 
+class HealCastTime(unittest.TestCase):
+    """2026-12-08 (skills audit H3): Heal reads 2.5 s (Divine Fury 5/5 takes 0.5 s off), in the skill file and the
+    built-in table; the guard waits that long after a Heal, not 3 s."""
+
+    def heal(self, skill_file):
+        s = Sim()
+        if skill_file:
+            from decide import skills
+            s.guard.skills = skills.load("Owenheal")[0]
+        s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank")]
+        s.set("Owentank", combat=True, pos=(10, 0, 0))
+        s.set("Owenfrost", hp=50, max_hp=372)
+        t = s.now[0]
+        self.assertEqual(act(s.round())["spell"], HEAL)
+        d = s.round()
+        self.assertEqual(d["by"], "Owenheal/C_fight/C0_casting")
+        return s.guard.memory["busy_until"] - t
+
+    def test_built_in(self):
+        self.assertEqual(healer.CAST_TIME_S["Heal"], 2.5)
+        self.assertAlmostEqual(self.heal(skill_file=False), 2.5)
+
+    def test_skill_file(self):
+        self.assertAlmostEqual(self.heal(skill_file=True), 2.5)
+
+
 class ShadowWordPainTightened(unittest.TestCase):
     """2026-12-08 (Supervisor for the user, skills audit H2): mana >= 70 %, the mob >= 50 %, nobody below the Renew line."""
 
@@ -634,7 +661,25 @@ class ManaPotion(unittest.TestCase):
         s.now[0] += 120
         d = s.round()
         self.assertEqual((act(d)["item"], [f["item"] for f in act(d)["fallback"]]),
-                         ("Lesser Mana Potion", ["Minor Mana Potion"]), "the Mana Potion is left out 5 min")
+                         ("Lesser Mana Potion", ["Minor Mana Potion"]), "the Mana Potion is left out 10 min")
+
+    def test_no_potion_in_the_bags_the_rule_stops_trying_for_10_min_then_20(self):
+        s = self.fight((250, 1000))
+        s.game.fail["use_item"] = ABSENT                  # the server's real answer (2026-12-05..08, 100 times)
+        d = s.round()
+        self.assertEqual(([c[1]["item"] for c in s.sent], d["result"]["ok"]),
+                         (["Mana Potion", "Lesser Mana Potion", "Minor Mana Potion"], False))
+        for _ in range(3):
+            self.assertNotEqual(act(s.round()).get("do"), "use_item", "none left to try")
+        s.now[0] = 1000.0 + 595
+        self.assertNotEqual(act(s.round()).get("do"), "use_item", "still off just before 10 min")
+        s.now[0] = 1000.0 + 601
+        t = s.now[0]
+        self.assertEqual(act(s.round()).get("do"), "use_item", "10 min later: tried again")
+        s.now[0] = t + 1195
+        self.assertNotEqual(act(s.round()).get("do"), "use_item", "the second miss: 20 min")
+        s.now[0] = t + 1201
+        self.assertEqual(act(s.round()).get("do"), "use_item")
 
     def test_refused_for_its_cooldown_no_other_potion_that_round(self):
         s = self.fight((250, 1000))

@@ -11,8 +11,10 @@ Only these actions exist; anything else is refused without a call, so a tree can
 
 Use an item with fallback (the mana potion, user 2026-12-05 "增加使用法力药水的逻辑"): the guard tries the first item,
 then each fallback, until the server takes one. Refused as not ready (the potions' shared cooldown) -> that item off
-ITEM_COOLDOWN_S and no other item this round; a transport error ends the chain; any other refusal (not in the bags,
-level too low) -> that item off ITEM_MISSING_S, the next one is tried. ctx.item_ready() tells the tree.
+ITEM_COOLDOWN_S and no other item this round; a transport error ends the chain; not in the bags ("you don't have that
+item in your bags") -> that item off ITEM_ABSENT_S, twice as long each such refusal in a row, at most
+ITEM_ABSENT_MAX_S, until it is used once (2026-12-08); any other refusal (level too low) -> that item off
+ITEM_MISSING_S; the next one is tried. ctx.item_ready() tells the tree.
 
 Cast with fallback (user rule 2026-12-03): one cast action carries its spells in priority order; the guard tries
 the first, then each fallback, until the server accepts one. A failure marks that spell unavailable for a while,
@@ -56,7 +58,13 @@ GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
 OTHER_WAIT_S = 2.0
-ITEM_MISSING_S = 300.0   # an item the server would not use (none in the bags, level too low): not tried again so soon
+ITEM_MISSING_S = 300.0   # an item the server would not use for another reason (level too low): not tried again so soon
+# an item the server says is not in the bags: off this long, twice as long each such refusal in a row, at most the max;
+# an accepted use resets it, a guard restart forgets it. 2026-12-08 (skills audit H7): the healer has no mana potion,
+# 100 of its 108 use_item tries in 4.5 days were "you don't have that item in your bags", one lost round each time
+# (every fight at <= 30 % mana once the 5 min ITEM_MISSING_S had run out)
+ITEM_ABSENT_S, ITEM_ABSENT_MAX_S = 600.0, 3600.0
+_ITEM_ABSENT = re.compile(r"don'?t have|do not have|not in (?:your )?bags?|no such item", re.IGNORECASE)
 ITEM_COOLDOWN_S = 30.0   # an item refused as not ready (potions share a 2 min cooldown): look again this much later
 BOOK_RETRY_S = 5.0       # spellbook empty or unread: try again after this long
 BOOK_REFRESH_S = 60.0    # a spell name the book does not know: read the book again, at most this often
@@ -137,6 +145,7 @@ class Executor:
         self.book_news = []     # spells (name rank) a later read found that the one before did not: logged by the guard
         self.cast_ok_t = None   # when the server last accepted a cast of this guard (the global cooldown runs from it)
         self.cast_at = {}       # spell name -> when this guard's cast of it was accepted (its own cooldown runs)
+        self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
 
     # ---- game calls --------------------------------------------------------------------------------------------
     def _call(self, tool, args=None, timeout=None):
@@ -329,6 +338,7 @@ class Executor:
                 return {"ok": None, "dry_run": True, "tool": "use_item", "args": args, "tried": tried}
             ok, reply, transport = self._call("use_item", args)
             if ok:
+                self.item_absent.pop(item, None)
                 tried.append({"item": item, "ok": True})
                 return {"ok": True, "tool": "use_item", "args": args, "item": item, "reply": _short(reply),
                         "tried": tried}
@@ -341,6 +351,12 @@ class Executor:
                 self.unavailable[f"item:{item}"] = now + ITEM_COOLDOWN_S
                 tried.append({"item": item, "ok": False, "why": "cooldown", "error": _short(reply, 120)})
                 break
+            if _ITEM_ABSENT.search(str(reply)):  # none in the bags: a long back-off, the next item is tried
+                n = self.item_absent[item] = self.item_absent.get(item, 0) + 1
+                wait = min(ITEM_ABSENT_MAX_S, ITEM_ABSENT_S * 2 ** (n - 1))
+                self.unavailable[f"item:{item}"] = now + wait
+                tried.append({"item": item, "ok": False, "why": "absent", "retry_in_s": wait, "error": _short(reply, 120)})
+                continue
             self.unavailable[f"item:{item}"] = now + ITEM_MISSING_S
             tried.append({"item": item, "ok": False, "why": "other", "error": _short(reply, 120)})
         return {"ok": False, "tool": "use_item", "error": "no item was used", "tried": tried}

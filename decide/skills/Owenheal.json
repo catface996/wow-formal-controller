@@ -6,8 +6,9 @@
   "skills": {
     "Lesser Heal": {"use": "heal", "target": "ally", "cast_s": {"1": 1.5, "2": 2.0, "3": 2.5},
                     "heal": {"1": 52, "2": 84, "3": 154}},
-    "Heal": {"use": "heal", "target": "ally", "cast_s": 3.0,
-             "heal": {"1": 318, "2": 460, "3": 604, "4": 758}},
+    "Heal": {"use": "heal", "target": "ally", "cast_s": 2.5,
+             "heal": {"1": 318, "2": 460, "3": 604, "4": 758},
+             "note": "读条 2.5 秒：天赋 Divine Fury 5/5 减 0.5 秒（2026-12-08 起，原来 3.0）"},
     "Renew": {"use": "heal", "target": "ally", "cast_s": 0, "duration_s": 15, "note": "持续治疗"},
     "Power Word: Shield": {"use": "defensive", "target": "ally", "cast_s": 0, "duration_s": 30,
                            "note": "上过之后同一个人 15 秒内不能再上（虚弱灵魂）"},

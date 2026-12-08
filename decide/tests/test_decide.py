@@ -327,5 +327,50 @@ class Execute(unittest.TestCase):
         self.assertEqual(len(self.game.acts()), n)
 
 
+class ItemNotInTheBags(unittest.TestCase):
+    """2026-12-08 (skills audit H7): an item the server says is not in the bags is off 10 min, doubling to 1 h, until
+    it is used once; other refusals keep the 5 min."""
+    ABSENT = "use_item: {'error': \"you don't have that item in your bags\", 'ok': False}"
+
+    def setUp(self):
+        self.now = [100.0]
+        self.game = FakeGame()
+        self.ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0])
+
+    def use(self):
+        return self.ex.execute({"do": "use_item", "item": "Mana Potion"})
+
+    def test_10_min_doubling_to_1_h_reset_by_a_use(self):
+        self.game.fail["use_item"] = self.ABSENT
+        waits = []
+        for _ in range(5):
+            r = self.use()
+            self.assertEqual((r["ok"], r["tried"][0]["why"]), (False, "absent"))
+            waits.append(r["tried"][0]["retry_in_s"])
+            self.now[0] += waits[-1] - 1
+            self.assertFalse(self.ex.item_ready("Mana Potion"), "still off 1 s before its end")
+            self.now[0] += 1
+            self.assertTrue(self.ex.item_ready("Mana Potion"))
+        self.assertEqual(waits, [600.0, 1200.0, 2400.0, 3600.0, 3600.0])
+        self.game.fail.clear()
+        self.assertTrue(self.use()["ok"], "bought some: used")
+        self.game.fail["use_item"] = self.ABSENT
+        self.assertEqual(self.use()["tried"][0]["retry_in_s"], 600.0, "a use resets the doubling")
+
+    def test_the_next_item_is_still_tried(self):
+        self.game.fail[("use_item", "Mana Potion")] = self.ABSENT
+        r = self.ex.execute({"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]})
+        self.assertEqual([(t["item"], t["ok"]) for t in r["tried"]], [("Mana Potion", False), ("Lesser Mana Potion", True)])
+
+    def test_another_refusal_keeps_5_min(self):
+        self.game.fail["use_item"] = "ERR you are not high enough level"
+        r = self.use()
+        self.assertEqual(r["tried"][0]["why"], "other")
+        self.now[0] += 299
+        self.assertFalse(self.ex.item_ready("Mana Potion"))
+        self.now[0] += 1
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
+
+
 if __name__ == "__main__":
     unittest.main()

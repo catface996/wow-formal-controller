@@ -337,6 +337,9 @@ check('sight follow node translated', f.text.includes('跟过去看到人'), f);
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });
 check('mana potion: item and fallback, tried items', f.text.includes('使用 Mana Potion（备选 Lesser Mana Potion）') && f.text.includes('Lesser Mana Potion✓') && f.text.includes('法力药水') && !/undefined/.test(f.text), f);
+f = g({ action: { do: 'use_item', item: 'Mana Potion', why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
+  result: { ok: false, tool: 'use_item', error: 'no item was used', tried: [{ item: 'Mana Potion', ok: false, why: 'absent', retry_in_s: 600, error: "use_item: you don't have that item in your bags" }] } });
+check('mana potion not in the bags (2026-12-08): shown as such', f.text.includes('Mana Potion(包里没有)') && !/undefined/.test(f.text), f);
 // the trail drops an out-and-back (common/trail.py, user 2026-12-06 "往返跑的不能计入")
 f = g({ trail_cut: 'Owenheal', map: 0, dropped: 2, back_to: [0.4, 1.6, 2], at: [5, 0, 0], left: 7 }, 'common', null);
 check('trail cut', f.label === '来路' && f.type === 'sys' && f.who === 'Owenheal' && f.text === 'Owenheal 走了回头路：来路去掉 2 个点，回到 (0, 2, 2)，还剩 7 个点', f);
