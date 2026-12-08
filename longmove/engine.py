@@ -457,7 +457,9 @@ class Walker:
         hostile-npc-mobs 2026-12-08 item 1) nor a walking reach from the one in view (follow-up review item 1: a guard
         50 yd from another's place 9 s old hid it) tells the one in view from another one. The cost is the one before
         2026-12-08, when the view had no NPC at all: a place of the one in view still counts for DANGER_RECENT_S (a stop
-        rather than a walk into a guard). A view mob the memory knows as an NPC on this map is judged as one (kind
+        rather than a walk into a guard). One difference from before (second follow-up review 2): a view mob the record
+        reports as a creature that the memory knows as an NPC used to hide its name's places; they count now too (a stop
+        more, never a walk less). A view mob the memory knows as an NPC on this map is judged as one (kind
         npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports as a creature was held
         to the normal line), and one it knows as a guard as a guard unless its own roles say."""
         seen = []

@@ -796,7 +796,7 @@ class EveryRoundNpcs(Base):
         inn = {"id": "901", "kind": "npc", "name": "Innkeeper", "level": 30, "reaction": "friendly", "alive": True,
                "pos": [2, 0, 0], "distance": 2.0, "roles": ["innkeeper"], "target": {"id": "2137", "name": "Owenheal"}}
         vendor = {"id": "902", "kind": "npc", "name": "Goblin Vendor", "level": 30, "reaction": "neutral", "alive": True,
-                  "pos": [3, 0, 0], "distance": 3.0, "roles": ["vendor"], "target": {"id": "2137", "name": "Owenheal"}}
+                  "pos": [3, 0, 0], "distance": 3.0, "roles": ["vendor"], "target": {"id": "999", "name": "Someone"}}
         boar = {"id": "17", "kind": "creature", "reaction": "neutral", "name": "Boar", "pos": [6, 0, 0], "distance": 6.0}
         heal = {"id": "2137", "kind": "player", "name": "Owenheal", "reaction": "friendly", "pos": [5, 0, 0]}
         self.world["look"]["wow_owenzb"] = a_look([inn, vendor, adamant, heal, boar])

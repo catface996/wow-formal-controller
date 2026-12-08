@@ -11,8 +11,9 @@ Rules:
   - hostile NPCs (Supervisor 2026-12-08, "敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile 的；
     打队员或盯着队员的敌对 NPC，按普通怪处理"): Deathstalker Adamant (level 18, a hostile NPC with gossip in Shadowfang
     Keep) hit Owenheal for ~100 s at 10:51-10:53 UTC and nobody attacked him: kind npc never reached the mobs, only
-    Owenheal's status attackers knew him. A neutral or friendly NPC (vendors, trainers, a town's guards of the
-    party's own side) is never a mob.
+    Owenheal's status attackers knew him. A neutral NPC is a mob only while its look target is a party member
+    (Supervisor 2026-12-08: "正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理；没在打人的中立 NPC 照旧不收");
+    a friendly NPC (vendors, trainers, a town's guards of the party's own side) never.
   - attackers of a member: mobs whose look target is that member (seen: true), plus mobs its own status lists
     that nobody's look shows (behind a wall: seen: false), while that status is at most keep_s old and the mob is
     not evading (running home). A mob somebody sees counts only for the member its look target names.
@@ -32,7 +33,8 @@ import math
 
 SCHEMA = 1
 REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
-NPC_REACTIONS = ("hostile",)             # NPCs kept as mobs: the hostile ones alone (Supervisor 2026-12-08)
+NPC_REACTIONS = ("hostile",)             # NPCs kept as mobs: the hostile ones (Supervisor 2026-12-08) ...
+NPC_ON_PARTY_REACTIONS = ("neutral",)    # ... and these while their look target is a party member (same day, later)
 MOB_REACTIONS = {"creature": REACTIONS, "npc": NPC_REACTIONS}   # look kind -> the reactions that make it a mob
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
@@ -129,12 +131,20 @@ def _auras(status):
             for a in auras if isinstance(a, dict)]
 
 
-def is_mob(e):
-    """A look entity the record keeps as a mob: a living creature that is hostile or neutral, or a living NPC that is
-    hostile (MOB_REACTIONS). Players, objects, friendly creatures, neutral / friendly NPCs and corpses are not."""
+def is_mob(e, party_ids=(), viewer_id=None):
+    """A look entity the record keeps as a mob: a living creature that is hostile or neutral, a living NPC that is
+    hostile (MOB_REACTIONS), or a living neutral NPC whose look target is a party member (party_ids; the viewer's own
+    "you" is viewer_id). Players, objects, friendly creatures, friendly NPCs, neutral NPCs on nobody of the party and
+    corpses are not."""
     kind = e.get("kind")
-    reactions = MOB_REACTIONS.get(kind, ()) if isinstance(kind, str) else ()
-    return e.get("reaction") in reactions and e.get("alive") is not False
+    if e.get("alive") is False or not isinstance(kind, str):
+        return False
+    if e.get("reaction") in MOB_REACTIONS.get(kind, ()):
+        return True
+    if kind == "npc" and e.get("reaction") in NPC_ON_PARTY_REACTIONS:
+        t = _target(e.get("target"), None, viewer_id)
+        return bool(t) and t["id"] in party_ids
+    return False
 
 
 def roles_of(e):
@@ -144,8 +154,8 @@ def roles_of(e):
 
 
 def merge_mobs(members, looks):
-    """-> {mob id: mob} of every living hostile or neutral creature and every living hostile NPC any member sees (no
-    range filter)."""
+    """-> {mob id: mob} of every living hostile or neutral creature, every living hostile NPC and every living neutral
+    NPC on a party member that any member sees (no range filter; is_mob)."""
     member_of = {m["id"]: name for name, m in members.items()}
     mobs = {}
     for name, m in members.items():
@@ -156,7 +166,7 @@ def merge_mobs(members, looks):
         for e in lk["entities"]:
             if not isinstance(e, dict) or e.get("id") is None:
                 continue
-            if not is_mob(e):
+            if not is_mob(e, member_of, m["id"]):
                 continue
             eid = str(e["id"])  # opaque 64-bit ids: kept as text
             pos = xyz(e.get("pos"))

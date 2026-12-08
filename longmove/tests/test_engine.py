@@ -1300,6 +1300,19 @@ class DangerNpc(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("Tarren Mill Deathguard", w.why)
 
+    def test_walking_a_guard_20_yd_from_the_one_in_view_still_stops(self):
+        """Second follow-up review 1: A in view 50 yd beside the path ahead, a place of the same name 20 yd from it
+        (30 yd beside the path) seen 2 s ago: that place stops the walk (no dedupe within 25 yd either)."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 30.0, 0.0), level=55, rank="normal"), kind="npc",
+                 roles=["gossip"])
+        w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - 2.0)
+        wd.view_mobs = [dict(b, pos=[x + 60.0, 50.0, 0.0])]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Tarren Mill Deathguard", w.why)
+
     def test_walking_a_place_of_the_npc_in_view_counts_for_30_s_as_before(self):
         """The cost of not leaving a place out for a name in view, the same as before 2026-12-08 (no NPC in the view
         then): Samantha seen 10 s ago 15 yd beside the path ahead, now in view 45 yd beside it, still stops the walk;

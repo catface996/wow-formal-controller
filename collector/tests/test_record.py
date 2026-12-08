@@ -167,14 +167,37 @@ class HostileNpcs(unittest.TestCase):
         self.assertEqual({m["id"]: m["roles"] for m in r["mobs"]},
                          {"g1": [], "g2": [], "q": ["questgiver", "gossip"]}, "the look's list as it is, [] when none")
 
+    def test_a_neutral_npc_on_a_party_member_is_a_mob(self):
+        """Supervisor 2026-12-08: "正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理；没在打人的中立 NPC 照旧不收"."""
+        r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, name="Goblin Vendor", reaction="neutral",
+                                              roles=("vendor",), target={"id": "2137", "name": HEAL}),
+                                          npc("y", [2, 0, 0], 2.0, name="Booty Bay Bruiser", reaction="neutral",
+                                              roles=(), target={"id": "x", "name": "you"}),
+                                          npc("o", [3, 0, 0], 3.0, name="Bartender", reaction="neutral",
+                                              target={"id": "999", "name": "Someone Else"}),
+                                          npc("i", [4, 0, 0], 4.0, name="Idle Goblin", reaction="neutral"),
+                                          npc("f", [5, 0, 0], 5.0, name="Southshore Guard", reaction="friendly",
+                                              target={"id": "2137", "name": HEAL})]),
+                   HEAL: look([5, 5, 5])})
+        by = {m["id"]: m for m in r["mobs"]}
+        self.assertEqual(sorted(by), ["n", "y"], "on Owenheal, on the viewer (you); not on someone else, idle, friendly")
+        self.assertEqual((by["n"]["kind"], by["n"]["reaction"], by["n"]["attacking"], by["n"]["roles"]),
+                         ("npc", "neutral", HEAL, ["vendor"]))
+        self.assertEqual(by["y"]["attacking"], TANK)
+        self.assertTrue(r["members"][HEAL]["attacked"], "a seen attacker of Owenheal, as a creature would be")
+        self.assertEqual([a["id"] for a in r["members"][HEAL]["attackers"]], ["n"])
+        dead = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral", alive=False,
+                                                 target={"id": "2137", "name": HEAL})]), HEAL: look([5, 5, 5])})
+        self.assertEqual(dead["mobs"], [], "a neutral NPC's corpse never")
+
     def test_neutral_and_friendly_npcs_and_npc_corpses_never(self):
-        r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral", target={"id": "2137", "name": HEAL}),
+        r = build({TANK: look([0, 0, 0], [npc("n", [1, 0, 0], 1.0, reaction="neutral"),
                                           npc("f", [2, 0, 0], 2.0, name="Southshore Guard", reaction="friendly"),
                                           npc("d", [3, 0, 0], 3.0, alive=False),
                                           npc("bad", [4, 0, 0], 4.0, roles=None) | {"kind": ["npc"]}]),
                    HEAL: look([5, 5, 5])})
         self.assertEqual(r["mobs"], [])
-        self.assertFalse(r["members"][HEAL]["attacked"], "a neutral NPC's target makes no attacker either")
+        self.assertFalse(r["members"][HEAL]["attacked"], "nobody's target: no attacker either")
 
     def test_friendly_and_neutral_npcs_change_nothing_in_the_record(self):
         """The every-round look brings the NPCs of every reaction (its filters are global): with only friendly and
@@ -187,7 +210,7 @@ class HostileNpcs(unittest.TestCase):
         base_h = [player("2136", TANK, [0, 0, 0], {"id": "A", "name": "Redridge Brute"})]
         npcs = [npc("n1", [1, 0, 0], 1.0, name="Innkeeper", reaction="friendly", roles=("innkeeper", "vendor")),
                 npc("n2", [2, 1, 0], 2.2, name="Goblin Vendor", reaction="neutral", roles=("vendor",),
-                    target={"id": "2137", "name": HEAL}),
+                    target={"id": "999", "name": "Someone Else"}),
                 npc("n3", [4, 4, 0], 5.0, name="Guard", reaction="friendly", roles=(),
                     target={"id": "2136", "name": "you"})]
 

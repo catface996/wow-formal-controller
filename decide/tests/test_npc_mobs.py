@@ -46,8 +46,11 @@ class TheRecord(unittest.TestCase):
                          {k: v for k, v in c.items() if k != "kind"})
 
     def test_neutral_and_friendly_npcs_are_no_mobs(self):
+        self.assertEqual(via_record("npc", ADAMANT, (3, 0, 0), "Owenheal", reaction="friendly"), [], "friendly")
         for reaction in ("neutral", "friendly"):
-            self.assertEqual(via_record("npc", ADAMANT, (3, 0, 0), "Owenheal", reaction=reaction), [], reaction)
+            self.assertEqual(via_record("npc", ADAMANT, (3, 0, 0), None, reaction=reaction), [], reaction)
+        self.assertEqual(len(via_record("npc", ADAMANT, (3, 0, 0), "Owenheal", reaction="neutral")), 1,
+                         "a neutral NPC on a party member is one (Supervisor 2026-12-08, later the same day)")
         self.assertEqual(len(via_record("creature", ADAMANT, (3, 0, 0), "Owenheal", reaction="neutral")), 1,
                          "a neutral creature stays a mob, as before")
 
@@ -76,18 +79,22 @@ def targets(s, d):
 class Paladin(unittest.TestCase):
     """Rule 2 of the paladin (wow-paladin-guard-rules): a mob on Owenheal is rescued first (paladin.rescue_target)."""
 
-    def rescue(self, kind):
+    def rescue(self, kind, reaction="hostile"):
         s = TP.Sim()
         s.set("Owenheal", hp=80, combat=True, attackers=[ADAMANT])
         s.set("Owenlight", pos=(-8, 4, 0))
         return decisions(s, 3, via_record(kind, ADAMANT, (-11, 5, 0), "Owenheal", viewer="Owenlight",
-                                          viewer_pos=(-8, 4, 0)), step)
+                                          viewer_pos=(-8, 4, 0), reaction=reaction), step)
 
     def test_a_hostile_npc_hitting_owenheal_is_the_rescue_target(self):
         got = self.rescue("npc")
         self.assertEqual(got[:2], [("Owenlight/rescue/hammer_of_justice", "cast", TP.HOJ, ADAMANT),
                                    ("Owenlight/rescue/attack", "attack", None, ADAMANT)])
         self.assertEqual(got, self.rescue("creature"), "the same as for a creature")
+
+    def test_a_neutral_npc_hitting_owenheal_is_the_rescue_target_too(self):
+        """Supervisor 2026-12-08: "正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理"."""
+        self.assertEqual(self.rescue("npc", reaction="neutral"), self.rescue("creature"))
 
     def test_a_hostile_npc_that_fights_nobody_is_neither_rescued_nor_attacked(self):
         """The tank fights A; the NPC stands next to Owenheal and fights nobody: the paladin assists on A only."""
