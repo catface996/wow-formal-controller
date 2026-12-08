@@ -262,6 +262,171 @@ class NextLock(unittest.TestCase):
         self.assertEqual((act(d)["target"], act(d)["why"]), ("C", "lock Mob C 6 yd (quickest kill of 2: 30 % normal)"))
 
 
+class Outrank(unittest.TestCase):
+    """G1 (prepared 2026-12-08 on a branch, NOT decided by the user): a mob more dangerous than the lock (a higher rank,
+    or the same rank and 2+ levels above) that hits Owenheal, or another member below 50 %, within melee reach of the
+    tank takes the lock; it is attacked first and then taunted like any lock. Otherwise rule 1 stays: one lock until
+    it dies."""
+
+    @staticmethod
+    def ranked(mid, pos, attacking=None, level=22, rank="normal", name=None, hp=100):
+        x = mob(mid, pos, attacking, hp=hp)
+        x.update(level=level, rank=rank)
+        if name:
+            x["name"] = name
+        return x
+
+    def takes(self, lk, other, member_hp=None):
+        """The lock lk is kept a round; then `other` joins: -> True when it took the lock."""
+        s = Sim()
+        if member_hp:
+            s.set(member_hp[0], hp=member_hp[1])
+        s.fight([lk])
+        s.round()
+        self.assertEqual(s.lock(), lk["id"])
+        s.fight([lk, other])
+        s.round()
+        return s.lock() == other["id"]
+
+    def test_stockade_20261207_bazil_on_the_healer_takes_the_lock_and_is_taunted(self):
+        """09:53:11-28: Bazil Thredd (look rank elite, level 29) hit Owenheal 2 yd from the tank's lock, a Defias
+        Insurgent (elite 25); the tank kept the Insurgent by rule 1 and the healer died 09:53:31."""
+        ins = self.ranked("I", (2, 0, 0), "Owentank", 25, "elite", "Defias Insurgent")
+        bazil = self.ranked("B", (3, 2, 0), "Owenheal", 29, "elite", "Bazil Thredd")
+        for g1 in (True, False):
+            s = Sim()
+            s.map_ = 34
+            s.fight([ins])
+            self.assertEqual(act(s.round())["target"], "I")
+            s.round()
+            s.fight([ins, bazil])
+            with mock.patch.object(tank, "outranking", tank.outranking if g1 else (lambda c, x: None)):
+                d = s.round()
+                if not g1:
+                    self.assertEqual(s.lock(), "I", "main a3e1ea6: the Insurgent is kept, Bazil left on the healer")
+                    continue
+                self.assertEqual((s.lock(), s.ended()[-1], s.guard.memory.get("kills")), ("B", "outranked", None),
+                                 "no kill")
+                self.assertEqual((d["by"], act(d)), (P + "attack", {
+                    "do": "attack", "target": "B",
+                    "why": "lock Bazil Thredd 4 yd (outranks Defias Insurgent: elite 29 over elite 25, on Owenheal)"}),
+                    "attack first")
+                d = s.round()
+                self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), (P + "taunt", TAUNT, "B"))
+                s.fight([dict(ins, attacking="Owenheal", target={"id": IDS["Owenheal"], "name": "Owenheal"}),
+                         dict(bazil, attacking="Owentank", target={"id": IDS["Owentank"], "name": "Owentank"})])
+                for _ in range(4):
+                    s.round()
+                    self.assertEqual(s.lock(), "B", "rule 1 again: the Insurgent on the healer does not take it back")
+
+    def test_the_13_58_case_one_level_above_and_the_same_rank_is_no_reason(self):
+        """2026-12-08 13:58: Kam Deepfury (elite 27) on the healer, the lock a Defias Insurgent (elite 26)."""
+        self.assertFalse(self.takes(self.ranked("I", (2, 0, 0), "Owentank", 26, "elite"),
+                                    self.ranked("K", (3, 2, 0), "Owenheal", 27, "elite")))
+
+    def test_a_higher_rank_takes_it_a_lower_rank_never(self):
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 22, "normal")
+        self.assertTrue(self.takes(lk, self.ranked("E", (3, 2, 0), "Owenheal", 20, "elite")), "elite over normal")
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        self.assertTrue(self.takes(lk, self.ranked("X", (3, 2, 0), "Owenheal", 25, "boss")), "boss over elite")
+        self.assertFalse(self.takes(lk, self.ranked("N", (3, 2, 0), "Owenheal", 30, "normal")),
+                         "a normal mob 5 levels above an elite: a lower rank never takes it")
+        self.assertTrue(self.takes(lk, self.ranked("E", (3, 2, 0), "Owenheal", 27, "elite")), "the same rank, +2")
+
+    def test_outranks_is_never_both_ways(self):
+        mobs = [self.ranked(str(i), (0, 0, 0), None, lv, rk) for i, (lv, rk) in enumerate(
+            [(20, "normal"), (22, "normal"), (30, "normal"), (20, "elite"), (25, "elite"), (27, "elite"), (25, "rare"),
+             (25, "boss"), (None, "elite"), (25, None)])]
+        for a in mobs:
+            for b in mobs:
+                self.assertFalse(tank.outranks(a, b) and tank.outranks(b, a), (a["level"], a["rank"], b["level"],
+                                                                                b["rank"]))
+        self.assertFalse(tank.outranks(mobs[8], mobs[4]), "no level read: only the rank counts")
+
+    def test_several_the_highest_rank_then_the_level(self):
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 22, "normal")
+        for others, want in (([self.ranked("E", (3, 2, 0), "Owenheal", 27, "elite"),
+                               self.ranked("X", (4, 2, 0), "Owenheal", 25, "boss")], "X"),
+                             ([self.ranked("E", (3, 2, 0), "Owenheal", 27, "elite"),
+                               self.ranked("F", (4, 2, 0), "Owenheal", 29, "elite")], "F")):
+            s = Sim()
+            s.fight([lk])
+            s.round()
+            s.fight([lk] + others)
+            s.round()
+            self.assertEqual(s.lock(), want)
+
+    def test_on_a_member_below_50_not_above_and_not_on_the_tank(self):
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        big = lambda who: self.ranked("B", (3, 2, 0), who, 29, "elite")                     # noqa: E731
+        self.assertTrue(self.takes(lk, big("Owenfrost"), ("Owenfrost", 40)))
+        self.assertFalse(self.takes(lk, big("Owenfrost"), ("Owenfrost", 60)), "the mage at 60 %: rule 1")
+        self.assertFalse(self.takes(lk, big("Owentank"), ("Owentank", 30)), "on the tank already: nothing to take")
+
+    def test_only_within_melee_reach_and_not_asleep(self):
+        lk = self.ranked("A", (2, 0, 0), "Owentank", 25, "elite")
+        self.assertFalse(self.takes(lk, self.ranked("B", (8, 0, 0), "Owenheal", 29, "elite")),
+                         "8 yd: G1 only takes a mob the tank reaches without walking")
+        s = Sim()
+        s.fight([lk])
+        s.round()
+        s.mark("Owenfrost", "sheep", "B", 20)
+        s.fight([lk, self.ranked("B", (3, 2, 0), "Owenheal", 29, "elite")])
+        s.round()
+        self.assertEqual(s.lock(), "A", "a sheep")
+
+    def test_a_new_lock_is_checked_too(self):
+        """The lock died: rule 1 would take the quickest kill (C, 40 %), but an elite 2+ levels above it is on the
+        healer within reach: it is the lock at once (the old lock's end stays "dead", one kill)."""
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank", hp=50), mob("C", (4, 0, 0), "Owenlight", hp=60),
+                 self.ranked("E", (3, 2, 0), "Owenheal", 24, "elite")])
+        s.round()
+        self.assertEqual(s.lock(), "E", "the first lock too: E outranks A")
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank", hp=10), mob("C", (4, 0, 0), "Owenlight", hp=40)])
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.fight([mob("C", (4, 0, 0), "Owenlight", hp=40), self.ranked("E", (3, 2, 0), "Owenheal", 24, "elite")])
+        d = s.round()                                                   # A died next to the tank
+        self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills")), ("E", ["dead"], 1))
+        self.assertEqual(act(d)["why"], "lock Mob E 4 yd (outranks Mob C: elite 24 over normal 22, on Owenheal)")
+
+    def test_a_lock_nearly_dead_is_finished_first(self):
+        """Review item 7: a lock at 20 % or less is not handed over (the party finishes it in a second or two)."""
+        bazil = self.ranked("B", (3, 2, 0), "Owenheal", 29, "elite")
+        self.assertFalse(self.takes(self.ranked("I", (2, 0, 0), "Owentank", 25, "elite", hp=15), bazil))
+        self.assertFalse(self.takes(self.ranked("I", (2, 0, 0), "Owentank", 25, "elite", hp=20), bazil), "20 %: kept")
+        self.assertTrue(self.takes(self.ranked("I", (2, 0, 0), "Owentank", 25, "elite", hp=25), bazil))
+
+    def test_only_when_a_taunt_can_follow(self):
+        """Review item 3: the focus mark moves to the new lock at once (the mage stops its rescue, the paladin waits for
+        the tank's threat), so G1 hands over only when Taunt is off its 10 s cooldown (Defensive Stance: no Mocking
+        Blow) and no failure marked it."""
+        ins = self.ranked("I", (2, 0, 0), "Owenfrost", 25, "elite")
+        bazil = self.ranked("B", (3, 2, 0), "Owenheal", 29, "elite")
+        s = Sim(auras=DEFENSIVE)
+        s.fight([ins])
+        s.round()                                                       # attack I
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), (P + "taunt", TAUNT), "I taunted off the mage at 1001")
+        ins = dict(ins, attacking="Owentank", target={"id": IDS["Owentank"], "name": "Owentank"})
+        locks = []
+        for _ in range(11):                                             # 1002 .. 1012
+            s.fight([ins, bazil])
+            s.round()
+            locks.append(s.lock())
+        self.assertEqual(locks, ["I"] * 9 + ["B"] * 2, "Taunt ready again 10 s after 1001: B from 1011")
+        s = Sim()
+        s.ex.unavailable[TAUNT] = s.now[0] + 60                          # refused "not ready" lately
+        s.ex.unavailable[MOCK] = s.now[0] + 60
+        s.fight([ins])
+        s.round()
+        s.fight([ins, bazil])
+        s.round()
+        self.assertEqual(s.lock(), "I", "no taunt to follow: rule 1")
+
+
 class Taunt(unittest.TestCase):
     def test_taunt_the_lock_on_the_healer_then_mocking_blow_then_attack(self):
         s = Sim(auras=BATTLE)                                           # Mocking Blow: Battle Stance

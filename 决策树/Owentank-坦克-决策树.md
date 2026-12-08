@@ -33,6 +33,7 @@ stateDiagram-v2
     Away --> Locked : 3 秒内又看见
     Away --> NoLock : 超过 3 秒，gone
     Locked --> NoLock : dead、controlled、fled、not_fighting、fight_over
+    Locked --> Locked : outranked（G1，分支上准备，未定）：更危险的怪接过锁定
 ```
 
 旧锁定结束的那一轮就从候选里选下一只；没有候选才是"无锁定"。
@@ -44,9 +45,12 @@ stateDiagram-v2
 | 被羊或被 Gouge（羊剩 ≤ 2 秒时又算可打，Gouge 一直不算） | 结束：`controlled` |
 | 在逃跑，前方 20 码内有没开打的敌对怪（`shared.no_chase`） | 结束：`fled`（用户 2026-12-05："追的前提是前方没有更多的怪"） |
 | 6 秒没打队员，而且离坦克超过 15 码 | 结束：`not_fighting`（脱战回家；离得近的可能是被晕或在逃，保留） |
+| 一只比它更危险的怪在打 Owenheal（或打血量 < 50% 的其他队员），在坦克 6 码内（**G1，2026-12-08 在分支 `tank-g1-g2` 上准备好，等用户答复，没有合并、没有上线**） | 结束：`outranked`，不算击杀；那只怪接过锁定 |
 | 开关 `near_mob_over_far_lock` 打开（默认关）：远处目标决策表的 `near_mob` 让贴身的怪顶替它 | 结束：`near_mob`（不算击杀） |
 
 选新锁定（`pick_lock`，用户 2026-12-05："按这个改，目标就是尽快干死一个，但是不能招惹更多"）：候选是在打队伍、可用的怪。这场还没有锁定、坦克已经在打其中一只时，先锁它；但（开关 `heal_reach` 打开时，默认关）如果那是上一个锁定留下的旧攻击命令（它以 `dead` 以外的原因结束时命令还挂着，`attack_stale`），只在它离坦克 6 码内时才先锁它，否则照下面的规则选（复审 2026-12-08：否则贴身打坦克的怪会被晾着，或者坦克改锁 6–10 码外的怪、6 秒不动手）。旧命令的怪再被锁定时也不算"已经在打"，远的要经过远处目标决策表，近的重新发一次 attack；战斗中关掉开关，旧命令下一轮就清掉。否则在坦克 10 码内、不会惊动别的怪的候选里，选"血量 % × 品级系数"最小的（普通 1，精英、稀有、稀有精英 3，首领 10），一样就选近的。惊动 = 候选 15 码内有没开打的敌对怪，而那只怪离坦克现在超过 15 码。一只都不合格就选最近的。锁定结束的原因只记在 `memory["lock_ended"]`（最近 5 条），不写日志。
+
+**G1：更危险的怪打治疗时接过锁定**（`outrank` / `outranking`，在 `update_lock` 之后跑；**2026-12-08 在分支 `tank-g1-g2` 上准备好，等用户答复，没有合并、没有上线**）：每轮定下锁定以后（保留的、或这一轮新选的），看有没有一只怪同时满足：在打 Owenheal（不论血量）或在打血量低于 50% 的其他队员（不算坦克自己）；在坦克 6 码内；可以打（不是羊、Gouge，不是前方有怪的逃跑怪）；比锁定更危险：品级更高（普通 < 精英、稀有、稀有精英 < 首领，同选锁定的品级系数），或品级一样、等级高 2 级以上。有就把锁定交给它（几只时品级高的、再等级高的、再近的）；原来保留的锁定以 `outranked` 结束、不算击杀，这一轮刚选的直接换掉。品级低的不论等级多高都不抢，两只怪不会来回抢。新锁定照常先 attack、再嘲讽。只在嘲讽跟得上时换（Taunt 从服务器上次受理算起的 10 秒冷却已过、没被失败标记；防御姿态下没有 Mocking Blow 可补），锁定只剩 20% 以下时不换（先打死它；它在逃、坦克在追时也一样，留给用户定；演练时执行器不记 Taunt 冷却，演练日志里换锁会更早更多）。换锁那一轮 `focus` 标记就转到新怪：法师不再解救治疗打它，骑士等它在坦克身上满 2 秒才协助。只看 6 码内是为了不用走过去：在副本里不会换成一个只能干等的远处目标（G1 单独上线也安全）。起因：2026-12-07 监狱，Bazil Thredd（精英 29）在坦克身边打治疗约 20 秒，坦克一直打锁定的 Defias Insurgent（精英 25），治疗死亡。2026-12-08 13:58 那次的 Kam Deepfury（精英 27）只比锁定（精英 26）高 1 级，不算。要问用户的（实现者自定）：50% 这条线、6 码、稀有算精英一档；look 里从没出现过 `boss`（监狱首领也是 `elite`），副本里实际只看等级差，监狱杂兵精英 23–26 级之间也会互抢。
 
 ### 2. 决策树
 
@@ -149,6 +153,7 @@ flowchart TD
 | `LOCK_IDLE_S` / `LOCK_EVADE_YD` | 6 秒 / 15 码 | 判定锁定脱战回家 |
 | `DEAD_HP` / `DEAD_NEAR_YD` | 20% / 8 码 | 消失的锁定按死了算 |
 | `EASY_PICK_YD` / `PICK_IDLE_YD` / `RANK_COST` | 10 码 / 15 码 / 1、3、10 | 选新锁定 |
+| `OUTRANK_LEVELS` / `OUTRANK_HP` / `OUTRANK_YD` / `OUTRANK_KEEP_HP` | 2 级 / 50% / 6 码 / 20% | G1（分支上准备，等用户答复）：品级一样时高几级算更危险 / 低于多少血的队员也护 / 只看坦克多远以内 / 锁定剩这么多血以下就先打死不换 |
 | `TANK_WAIT_S` | 4 秒（约 3.5 秒） | 远处目标决策表 `other_wait`：锁定停下不过来时先等多久 |
 | `HEALER_REACH_YD` | 30 码 | 远处目标决策表 `healer_far`（开关 `heal_reach` 打开时，默认关）：大陆上只走到离 Owenheal 这么近的锁定（治疗 40 码施法距离留 10 码） |
 | `HEALER_UNREAD_S` / `HEALER_CHECK_GAP_S` | 10 秒 / 4 秒 | Owenheal 读不到位置多久以后不再限制 / 只按相隔不到这么久的轮次累计 |
@@ -179,12 +184,12 @@ flowchart TD
 | `T_travel` 里的停止攻击 | 赶路不还手时 | 关键事件「赶路不还手」 |
 | `breath` | 水下 | 「呼吸」 |
 
-动作的 `why`：`lock 怪 N yd`（换锁定时带 `quickest kill of N: 30 % normal` 或 `nearest: none within 10 yd that stirs nobody`）、`taunt 怪 off 队员 (N yd)`、`taunt out of range on 怪 N yd: attack, walk in`、`chase 怪 N yd: attack again`、`close in on 怪 N yd for the taunt off 队员`、`interrupt 怪 法术 N ms`、`threat on 怪`（群体时加 `, N mobs within 8 yd`）、`step out to 怪 N yd (on 队员)`、`怪id is asleep (sheep / gouge) N s more`。
+动作的 `why`：`lock 怪 N yd`（换锁定时带 `quickest kill of N: 30 % normal` 或 `nearest: none within 10 yd that stirs nobody`；G1 换的带 `outranks 旧锁定: elite 29 over elite 25, on Owenheal`）、`taunt 怪 off 队员 (N yd)`、`taunt out of range on 怪 N yd: attack, walk in`、`chase 怪 N yd: attack again`、`close in on 怪 N yd for the taunt off 队员`、`interrupt 怪 法术 N ms`、`threat on 怪`（群体时加 `, N mobs within 8 yd`）、`step out to 怪 N yd (on 队员)`、`怪id is asleep (sheep / gouge) N s more`。
 
 ### 6. 和原来设计（第一部分草案）的不同
 
 - boss 没有单独认：只在选新锁定时按 `rank` 给首领系数 10；"高输出的敌方"排序没做，换成"最快能杀死、不招惹别的怪"。
-- 锁定不中途换，只在旧锁定结束时挑下一只（第 5 节问题 3 的第一种）。
+- 锁定不中途换，只在旧锁定结束时挑下一只（第 5 节问题 3 的第一种）。G1（分支上准备，等用户答复）是第二种的窄版：只在更危险的怪打治疗或低血队员、而且在近战距离内时换。
 - 嘲讽：只嘲讽锁定的怪，它打任何队员都嘲讽，不看血量。第 5 节问题 4 括号里"只在它打 Owenheal 或打血量 < 50% 的队员时"已经不对。
 - 技能：Revenge、Battle Shout、Bloodrage 用上了；Heroic Strike 门槛 45 怒气（草案 40）；Shield Bash 只用来打断；Sunder Armor 不数层数（看不到怪身上的层数）；Bloodrage 不是"开打第一轮"，而是怒气 < 15 且血量 ≥ 50% 时；Rend、Hamstring、Disarm、Shield Block 没用。
 - 第二部分末尾表里的 `TAUNT_RETRY_S` 1 秒，现在是 2.5 秒；嘲讽前要先平A，一轮只发一个动作。

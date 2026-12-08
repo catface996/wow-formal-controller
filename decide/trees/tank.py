@@ -82,7 +82,12 @@ never one whose spot has a hostile mob that has not started within PICK_IDLE_YD 
 PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the nearest, as before. The first lock
 of a fight is the mob the tank already attacks, if it fights (with heal_reach on: not a stale order's mob unless it
 stands within TAUNT_REACH_YD). A mob
-hitting Owenheal (or anyone) never makes the tank switch. The lock ends when the mob
+hitting Owenheal (or anyone) never makes the tank switch, except under G1 (prepared 2026-12-08 on a branch, NOT
+decided by the user; outrank / outranking): a mob within OUTRANK_YD of the tank that hits Owenheal, or another member
+below OUTRANK_HP %, and outranks the lock (a higher rank by RANK_COST, or the same rank and OUTRANK_LEVELS levels
+above) takes the lock (not from a lock at OUTRANK_KEEP_HP % or less, and only when a taunt can follow: taunt_ready).
+The lock ends when the mob
+  outranked  G1 above (no kill)
   dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
@@ -217,6 +222,14 @@ CONTINENTS = (0, 1)         # Eastern Kingdoms, Kalimdor; any other map is an in
 EASY_PICK_YD = 10.0
 PICK_IDLE_YD = 15.0
 RANK_COST = {"normal": 1.0, "elite": 3.0, "rare": 3.0, "rare_elite": 3.0, "boss": 10.0}
+# G1 (prepared 2026-12-08 on a branch, NOT decided by the user): a mob more dangerous than the lock (outranks: a
+# higher rank by RANK_COST, or the same rank and OUTRANK_LEVELS above it) takes the lock when it hits Owenheal (any hp)
+# or another member below OUTRANK_HP %, and stands within OUTRANK_YD of the tank (melee reach: the tank attacks it
+# this round and taunts it as any lock, no walk, so in an instance it never becomes a far lock the tank only waits for)
+OUTRANK_LEVELS = 2
+OUTRANK_HP = 50
+OUTRANK_YD = TAUNT_REACH_YD
+OUTRANK_KEEP_HP = 20        # G1: a lock at this hp % or less is finished first (a second or two), not handed over
 # the single-target rotation (2026-12-05), rage in the spellbook's units (x10)
 HS_DUMP_RAGE = 450          # Heroic Strike only from 45 rage (before Sunder Armor): rage that would go to waste
 BATTLE_SHOUT_RAGE = 250     # Battle Shout (10) only with Sunder Armor (15) still paid after it
@@ -404,10 +417,96 @@ def update_lock(c):
     pick_why = ""
     if x is None:
         x, pick_why = pick_lock(c, cands)
-    c.flags["lock_pick"] = pick_why
-    m["lock"] = {"id": x["id"], "name": x.get("name"), "t0": now, "seen": now, "hp": x.get("hp_pct"),
-                 "yd": dist(x["pos"], me)}
+    take_lock(c, x, pick_why)
     return x, ended or "first"
+
+
+def take_lock(c, x, pick_why):
+    """x is the lock from this round (memory["lock"]); pick_why (how it was chosen) goes into the attack's why."""
+    c.flags["lock_pick"] = pick_why
+    c.memory["lock"] = {"id": x["id"], "name": x.get("name"), "t0": c.now, "seen": c.now, "hp": x.get("hp_pct"),
+                        "yd": dist(x["pos"], c.my["pos"])}
+
+
+# ---------- G1: a more dangerous mob on the healer takes the lock (prepared 2026-12-08, NOT decided) ----------
+def rank_tier(x):
+    """How high a mob's rank is: its RANK_COST (normal 1 < elite / rare / rare elite 3 < boss 10; unknown: normal)."""
+    return RANK_COST.get(x.get("rank") or "normal", 1.0)
+
+
+def level_of(x):
+    lv = x.get("level")
+    return lv if isinstance(lv, int) and not isinstance(lv, bool) else None
+
+
+def outranks(y, x):
+    """y is more dangerous than x: a higher rank (rank_tier), or the same rank and OUTRANK_LEVELS or more levels above
+    it. A lower rank never outranks, whatever its level: two mobs can never take the lock from each other in turn."""
+    ty, tx = rank_tier(y), rank_tier(x)
+    if ty != tx:
+        return ty > tx
+    ly, lx = level_of(y), level_of(x)
+    return ly is not None and lx is not None and ly >= lx + OUTRANK_LEVELS
+
+
+def endangered(c, who):
+    """G1 looks after this member: Owenheal at any hp, another member (not the tank) below OUTRANK_HP %."""
+    if who == HEALER:
+        return True
+    hp = (c.members.get(who) or {}).get("hp_pct") if who not in (None, SELF) else None
+    return isinstance(hp, (int, float)) and not isinstance(hp, bool) and hp < OUTRANK_HP
+
+
+def nearly_dead(x):
+    """The lock has OUTRANK_KEEP_HP % or less left: G1 lets the party finish it (review-tank-g1-g2 item 7)."""
+    hp = x.get("hp_pct")
+    return isinstance(hp, (int, float)) and not isinstance(hp, bool) and hp <= OUTRANK_KEEP_HP
+
+
+def taunt_ready(c):
+    """A taunt can follow a G1 hand-over (review-tank-g1-g2 item 3: Taunt cools 10 s, and in Defensive Stance there is
+    no Mocking Blow to fall back on): castable() allows one (known, the stance, the rage, not marked: the executor marks
+    a taunt the server took unavailable for its spellbook cooldown, and one refused for a while)."""
+    return bool(castable(c, TAUNTS))
+
+
+def outranking(c, x):
+    """G1, prepared 2026-12-08 on a branch, NOT decided by the user (the Stockade 2026-12-07 09:53:11-28: Bazil
+    Thredd, elite 29, hit Owenheal 2 yd from the tank for ~20 s while it kept its Defias Insurgent lock, elite 25, by
+    rule 1; the healer died 09:53:31). The mob that takes the lock from x: it hits a member G1 looks after (endangered),
+    stands within OUTRANK_YD of the tank, may be hit (usable, not fleeing with a mob ahead) and outranks x; several:
+    the highest rank, then level, then the nearest. -> that mob or None. Any other mob never takes the lock (rule 1)."""
+    me, sleep, ahead = c.my["pos"], asleep(c), S.no_chase(c)
+    ys = [y for y in c.mobs if y["id"] != x["id"] and y.get("pos") and endangered(c, victim(y))
+          and usable(c, y, sleep) and y["id"] not in ahead and dist(y["pos"], me) <= OUTRANK_YD and outranks(y, x)]
+    if not ys:
+        return None
+    return min(ys, key=lambda y: (-rank_tier(y), -(level_of(y) or 0), dist(y["pos"], me), y["id"]))
+
+
+def outrank(c, x, why):
+    """G1 after rule 1 (update_lock -> (x, why)): a mob that outranks the lock x takes it (outranking), unless x is
+    nearly dead (OUTRANK_KEEP_HP: finished first) or no taunt could follow (taunt_ready). A lock kept from an earlier
+    round ends "outranked" (no kill); one rule 1 took this round is replaced (the old lock's end is already recorded).
+    The new lock is attacked and taunted like any lock (attack first, TAUNT_AFTER_ATTACK_S, the taunt's range,
+    TAUNT_RETRY_S); the focus mark moves to it at once, so the mage no longer rescues the healer from it and the
+    paladin waits for the tank's threat on it. -> (lock, why)."""
+    y = outranking(c, x) if x is not None and not nearly_dead(x) and taunt_ready(c) else None
+    if y is None:
+        return x, why
+    if why == "kept":
+        end_lock(c, c.memory["lock"], "outranked")
+        why = "outranked"
+    take_lock(c, y, outrank_why(c, y, x))
+    return y, why
+
+
+def outrank_why(c, y, x):
+    """The attack's why: "outranks Defias Insurgent: elite 29 over elite 25, on Owenheal" (a low member: its hp %)."""
+    v = victim(y)
+    hp = "" if v == HEALER else f" {(c.members.get(v) or {}).get('hp_pct')} %"
+    return (f"outranks {x.get('name')}: {y.get('rank') or 'normal'} {level_of(y)} over "
+            f"{x.get('rank') or 'normal'} {level_of(x)}, on {v}{hp}")
 
 
 def coming(c):
@@ -476,7 +575,7 @@ def prepare(c):
         m.pop("attack_stale", None)
         marks.pop("focus", None)
         return
-    x, why = update_lock(c)
+    x, why = outrank(c, *update_lock(c))  # rule 1 keeps or picks the lock, then G1 (prepared, not decided)
     c.flags.update(lock=x, lock_why=why, yd=dist(x.get("pos"), c.my["pos"]) if x else math.inf)
     if x:
         marks["focus"] = {x["id"]: c.now + FOCUS_S}  # the locked mob: Owenfrost does not sheep it
