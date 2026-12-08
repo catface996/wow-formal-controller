@@ -823,6 +823,32 @@ class EveryRoundNpcs(Base):
         self.assertEqual(cats, {self.ADAMANT: "npc", "901": "npc", "902": "npc", "17": "mob_neutral"},
                          "every NPC of the every-round look reaches the cache, as its creatures do")
 
+    def test_look_full_counts_the_looks_cut_at_40_and_their_npcs(self):
+        """Review hostile-npc-mobs 2026-12-08 item 4: friendly NPCs share the 40 slots; the minute summary says how
+        often a look came back full (per member) and the most NPCs that are no mobs in one of them."""
+        def unit(k, kind, reaction):
+            return {"id": str(5000 + k), "kind": kind, "name": f"U{k}", "reaction": reaction, "alive": True,
+                    "pos": [k, 0, 0], "distance": float(k)}
+        town = ([unit(k, "npc", "friendly") for k in range(25)] + [unit(25 + k, "npc", "neutral") for k in range(3)]
+                + [unit(30 + k, "npc", "hostile") for k in range(2)] + [unit(40 + k, "creature", "neutral")
+                                                                        for k in range(10)])
+        self.assertEqual(len(town), runner.LOOK_ARGS["limit"])
+        self.world["look"]["wow_owenzb"] = a_look(town)
+        self.world["look"]["wow_owenzc"] = a_look(town[:39])                 # one short of the limit: not full
+        for _ in range(3):
+            self.c.round()
+            self.clock.t += 1
+        self.world["fail"][("wow_owenzb", "look")] = runner.mcp.ToolError("look: busy")
+        self.c.round()                                                       # a failed look counts nothing
+        self.c.stats["t0"] = time.time() - 60.0
+        self.c.summary(force=True)
+        line = [json.loads(x) for x in (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
+                if '"summary"' in x][-1]["summary"]
+        self.assertEqual((line["look_full"], line["look_full_npcs_max"]), ({"Owentank": 3}, 28),
+                         "3 full looks of Owentank's; 28 friendly / neutral NPCs (the 2 hostile ones are mobs)")
+        self.assertEqual((self.c.stats["look_full"], self.c.stats["look_full_npcs_max"]), ({}, 0),
+                         "a new minute starts from nothing")
+
 
 if __name__ == "__main__":
     unittest.main()

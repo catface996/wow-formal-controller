@@ -218,8 +218,22 @@ class Collector:
     @staticmethod
     def _new_stats():
         return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "bags_failed": 0,
-                "quest": 0,
+                "quest": 0, "look_full": {}, "look_full_npcs_max": 0,
                 "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
+
+    def count_full(self, looks):
+        """The every-round looks that came back with LOOK_ARGS' limit of units (40: farther ones were cut, a party
+        member among them would miss from seen_by): per member this minute (look_full), and the most NPCs that are no
+        mobs (friendly / neutral: they take slots since the look asks for NPCs, 2026-12-08) in one of them
+        (look_full_npcs_max). Only counts: a reply that is no look is skipped."""
+        st, limit = self.stats, LOOK_ARGS["limit"]
+        for n, lk in looks.items():
+            ents = lk.get("entities") if isinstance(lk, dict) else None   # a failed call: {"_error"}, no entities
+            if not isinstance(ents, list) or len(ents) < limit:
+                continue
+            st["look_full"][n] = st["look_full"].get(n, 0) + 1
+            npcs = sum(1 for e in ents if isinstance(e, dict) and e.get("kind") == "npc" and not record.is_mob(e))
+            st["look_full_npcs_max"] = max(st["look_full_npcs_max"], npcs)
 
     # ---- one round ----------------------------------------------------------------------------------------------
     def status_due(self, now):
@@ -453,6 +467,7 @@ class Collector:
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
         self._count(rec, len(futs), len(asked), len(waiting))
+        self.count_full(looks)
         self.stats["wide"] += sum(1 for n in futs if n == wide)
         self.feed_sightings(t0, res, body)
         return rec
@@ -539,6 +554,7 @@ class Collector:
                                                    / max(secs, 1), 2),
                               "look": st["look"], "status": st["status"], "wide_look": st["wide"], "bags": st["bags"],
                               "quest_look": st["quest"],
+                              "look_full": st["look_full"], "look_full_npcs_max": st["look_full_npcs_max"],
                               "bags_failed": st["bags_failed"],
                               "sightings": len(self.sightings.items), "look_failed": st["look_failed"],
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],

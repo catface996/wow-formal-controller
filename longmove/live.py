@@ -274,7 +274,8 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
 SIGHTINGS_LIMIT = 5000   # danger_sightings: the cache cuts before the hostile filter here (528 NPCs on 2026-12-08)
 MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
 # since 2026-12-08 the record's mobs also carry kind ("creature" / "npc": hostile NPCs are mobs now) and an NPC its
-# roles: passed on when the record has them, so danger.py judges a hostile NPC in view by the NPC line
+# roles: passed on when the record has them, so danger.py judges a hostile NPC in view by the NPC line and a guard by
+# its roles (danger.roles_guard: gossip alone or none)
 MOB_KIND_KEYS = ("kind", "roles")
 
 
@@ -350,8 +351,9 @@ class Live:
     def danger_sightings(self):
         """-> {map: [{name, level, rank, reaction, pos, t, kind, roles}]}: the hostile creatures in the sightings cache and the
         hostile NPCs in the cache and the atlas (atlas=1) that can attack (state.can has attack when it says; the atlas
-        keeps no can: hostile is enough). A hostile NPC never comes in the record's mobs (Supervisor 2026-12-08:
-        Samantha Swifthoof). t: when it was seen last."""
+        keeps no can: hostile is enough). Before 2026-12-08 a hostile NPC never came in the record's mobs (Supervisor:
+        Samantha Swifthoof); now the ones in sight do, the cache and the atlas still bring the rest. t: when it was seen
+        last."""
         out = {}
         for q in ({"category": "mob_hostile", "alive": 1, "limit": SIGHTINGS_LIMIT},
                   {"category": "npc", "alive": 1, "atlas": 1, "limit": SIGHTINGS_LIMIT}):   # the limit applies first

@@ -95,7 +95,10 @@ GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
-DANGER_RECENT_S = 30.0     # walking: memory places seen this recently count as in view (NPCs come only that way)
+DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count as in view (an NPC behind a wall,
+#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position)
+DANGER_SAME_NPC_YD_S = 3.0  # ... unless an NPC of that name in view could have walked there since: merge_yd + this
+#                            many yards a second of the place's age (a patrol walks ~2.5 yd/s)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -427,7 +430,8 @@ class Walker:
     def _learn_sightings(self, v, now):
         """Every DANGER_SIGHTINGS_S (danger_sightings_moving_s while a move runs; start() reads at once): the hostile
         creatures and NPCs that can attack in the sightings cache and the atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
-        road in Stranglethorn Vale, killed Owentank once and Owenheal twice; NPCs never come in the record's mobs).
+        road in Stranglethorn Vale, killed Owentank once and Owenheal twice; then NPCs never came in the record's mobs,
+        since 2026-12-08 the hostile ones in sight do: the cache still brings those no every-round look shows).
         An error is logged once until a read works again."""
         every = self.cfg["danger_sightings_moving_s"] if self.phase == "moving" else DANGER_SIGHTINGS_S
         if now - self.danger_sight_t < every or not hasattr(self.deps, "danger_sightings"):
@@ -448,10 +452,15 @@ class Walker:
             self.danger_sight_err = err
 
     def _seen_now(self, v, map_):
-        """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S (an NPC never
-        comes in the record's mobs), not for a name in view now. A view mob the memory knows as an NPC on this map is
-        judged as one (kind npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports
-        as a creature was held to the normal line), and one it knows as a guard as a guard unless its own roles say."""
+        """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S. Since
+        2026-12-08 the record's mobs have the hostile NPCs its every-round looks see; the memory's places still bring
+        the ones nobody's every-round look sees now (behind a wall, seen by an NPC-only or wide look). A place is left
+        out only when an NPC of that name in view could have walked there since (DANGER_SAME_NPC_YD_S: it is that NPC,
+        the view has it where it is now); guards come in groups of one name, so a name in view no longer hides the
+        others' places (review hostile-npc-mobs 2026-12-08, item 1). A view mob the memory knows as an NPC on this
+        map is judged as one (kind npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record
+        reports as a creature was held to the normal line), and one it knows as a guard as a guard unless its own
+        roles say."""
         seen = []
         for x in (v or {}).get("mobs") or []:
             e = None
@@ -466,9 +475,18 @@ class Walker:
                 if extra:
                     x = dict(x, **extra)
             seen.append(x)
-        named = {x.get("name") for x in seen if isinstance(x, dict)}
-        return seen + [x for x in self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
-                       if x["name"] not in named]
+        now = self.deps.clock()
+        in_view = {}
+        for x in seen:
+            p = x.get("pos") if isinstance(x, dict) else None
+            if isinstance(p, (list, tuple)) and len(p) >= 2 and all(isinstance(c, (int, float)) for c in p[:2]):
+                in_view.setdefault(x.get("name"), []).append(p)
+
+        def same_one(r):
+            reach = self.danger.merge_yd + DANGER_SAME_NPC_YD_S * max(0.0, now - r["seen_t"])
+            return any(danger_mod.d2(p, r["pos"]) <= reach for p in in_view.get(r["name"], ()))
+
+        return seen + [r for r in self.danger.recent(map_, now - DANGER_RECENT_S) if not same_one(r)]
 
     @staticmethod
     def _one_per_name(hits):

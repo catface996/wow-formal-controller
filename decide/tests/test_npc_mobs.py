@@ -24,9 +24,10 @@ ADAMANT = "17379391026601548469"   # Deathstalker Adamant's id in the 10:51 logs
 def via_record(kind, mid, pos, target=None, viewer="Owentank", viewer_pos=(0.0, 0.0, 0.0), hp=95, reaction="hostile",
                facing=0.0):
     """The record's mobs from one look entity seen by `viewer` (kind npc: Deathstalker Adamant as the look shows an
-    NPC, no rank, roles [gossip]; kind creature: the same entity as a creature). [] when the record keeps no mob."""
-    e = {"id": mid, "kind": kind, "name": "Deathstalker Adamant", "level": 18, "reaction": reaction, "alive": True,
-         "pos": [float(v) for v in pos], "hp": {"pct": hp}, "facing": facing, "roles": ["gossip"],
+    NPC, the creature's fields and roles [gossip]; kind creature: the same entity as a creature). [] when the record
+    keeps no mob."""
+    e = {"id": mid, "kind": kind, "name": "Deathstalker Adamant", "level": 18, "rank": "normal", "reaction": reaction,
+         "alive": True, "pos": [float(v) for v in pos], "hp": {"pct": hp}, "facing": facing, "roles": ["gossip"],
          "can": ["attack", "talk"]}
     if target:
         e["target"] = {"id": IDS[target], "name": target}

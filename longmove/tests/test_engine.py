@@ -1255,6 +1255,50 @@ class DangerNpc(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
 
+    def test_walking_a_guard_in_view_does_not_hide_another_ones_place_ahead(self):
+        """Review hostile-npc-mobs 2026-12-08 item 1: since the record's mobs have the hostile NPCs in sight, one
+        Deathguard in view (behind the main, off the way) dropped every remembered place of that name, so another
+        Deathguard ahead, seen a moment ago and now behind a house, no longer stopped the walk."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        ahead = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                     roles=["gossip"])
+        w.danger.learn([ahead], 0, 28, w._danger_levels(), wd.now)
+        wd.view_mobs = [dict(ahead, pos=[x - 30.0, 90.0, 0.0])]       # the other one, in sight
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_walking_the_npc_in_view_is_not_counted_again_at_its_old_place(self):
+        """Samantha seen 10 s ago 15 yd beside the path ahead, now in view 45 yd beside it (she walked 30 yd off):
+        her old place is her own (in reach of where she is now), the view has her; the walk goes on."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
+                   roles=["questgiver"])
+        w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now - 10.0)
+        wd.view_mobs = [dict(sam, pos=[x + 60.0, 45.0, 0.0])]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "moving", w.why)
+        wd2, w2 = started(LONG, 5)
+        x2 = wd2.m["Owentank"]["pos"][0]
+        w2.danger.learn([dict(sam, pos=[x2 + 60.0, 15.0, 0.0])], 0, 28, w2._danger_levels(), wd2.now - 10.0)
+        wd2.view_mobs = [dict(sam, pos=[x2 - 120.0, 45.0, 0.0])]      # one of that name far off (185 yd): not her
+        wd2.run(w2, 2)
+        self.assertEqual(w2.phase, "stopped")
+
+    def test_walking_the_npc_in_view_and_its_place_just_now_are_one(self):
+        """The memory merges places within danger_merge_yd (25): Samantha in view 24 yd from her place, which her own
+        sighting keeps fresh, is that place; only her position in view (44 yd beside the path) counts."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 20.0, 0.0), level=40, rank="normal"), kind="npc",
+                   roles=["questgiver"])
+        w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now)
+        wd.view_mobs = [dict(sam, pos=[x + 60.0, 44.0, 0.0])]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "moving", w.why)
+
     def test_a_view_mob_the_memory_knows_as_a_guard_is_one(self):
         """The record's view gives no roles (or no kind): the memory's guard flag makes it a guard, so one 8 below the
         main ahead stops the walk; its own roles in the view win."""

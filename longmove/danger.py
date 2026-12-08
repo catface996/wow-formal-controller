@@ -14,8 +14,9 @@ npc_radius (80 yd) while the main is still farther than npc_radius from it, with
 
 Memory: hostile mobs seen at least `levels` above the main at the time (the five's every-round look, from the
 collector's record, and the sightings cache and the saved fixed NPCs every 15 s, every 3 s while a move runs: a
-hostile NPC such as Samantha Swifthoof, level 40 by the road in Stranglethorn Vale, never comes in the every-round
-look), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
+hostile NPC such as Samantha Swifthoof, level 40 by the road in Stranglethorn Vale, came in the every-round look only
+since 2026-12-08, when the hostile NPCs became the record's mobs with kind npc and roles; the cache still brings the
+ones no every-round look shows), kept in data/longmove/danger.json across moves and restarts. Per map and name it keeps up to
 points_max places at least merge_yd apart, so a patrol leaves a trail of them; the oldest place goes first. A check
 compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
 on a slope still counts.
@@ -287,13 +288,14 @@ class Memory:
         return sorted(out, key=lambda h: h["yd"])
 
     def recent(self, map_, since):
-        """The NPC places on map_ seen at or after since, as view mobs (live_hits): a hostile NPC never comes in the
-        record's mobs, the sightings cache brings its place every 15 s, every 3 s while a move runs (follow-up review:
-        walking, nothing checked
-        an NPC that came along the road). Creatures are left out: the record has them, and a killed one's last
-        place must not stop the walk at its corpse."""
+        """The NPC places on map_ seen at or after since, as view mobs (live_hits), each with seen_t (when it was seen
+        there): an NPC nobody's every-round look sees now (behind a wall: the record's mobs have the hostile NPCs in
+        sight since 2026-12-08) is still checked walking, the sightings cache brings its place every 15 s, every 3 s
+        while a move runs (follow-up review: walking, nothing checked an NPC that came along the road). The walker
+        leaves out a place an NPC of that name in view could have walked to (engine._seen_now). Creatures are left
+        out: the record has them, and a killed one's last place must not stop the walk at its corpse."""
         return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
-                 "pos": q[:3], "recent": True, "kind": "npc", "guard": bool(e.get("guard"))}
+                 "pos": q[:3], "recent": True, "kind": "npc", "guard": bool(e.get("guard")), "seen_t": q[3]}
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 

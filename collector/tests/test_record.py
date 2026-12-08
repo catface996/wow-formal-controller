@@ -117,9 +117,11 @@ ADAMANT = "17379391026601548469"   # Deathstalker Adamant, Shadowfang Keep (logs
 
 def npc(mid, pos, dist, name="Deathstalker Adamant", reaction="hostile", target=None, roles=("gossip",), alive=True,
         level=18):
-    """A look NPC entity (kind npc): no rank (NPCs often carry none), its roles, a target when it has one."""
-    e = {"id": mid, "kind": "npc", "name": name, "level": level, "reaction": reaction, "pos": list(pos),
-         "distance": dist, "hp": {"pct": 90}, "alive": alive, "facing": 1.0, "can": ["attack", "talk"]}
+    """A look NPC entity (kind npc) with the fields the look gives NPCs (the same as a creature's: rank, hp, facing
+    ...), its roles, a target when it has one."""
+    e = {"id": mid, "kind": "npc", "name": name, "level": level, "rank": "normal", "reaction": reaction,
+         "pos": list(pos), "distance": dist, "hp": {"pct": 90}, "alive": alive, "facing": 1.0, "aggressive": True,
+         "difficulty": "even", "can": ["attack", "talk"]}
     if roles is not None:
         e["roles"] = list(roles) if isinstance(roles, (list, tuple)) else roles
     if target:
@@ -152,7 +154,7 @@ class HostileNpcs(unittest.TestCase):
                          {k: v for k, v in c.items() if k != "kind"}, "everything else as a creature would have it")
         self.assertEqual((n["id"], n["name"], n["level"], n["rank"], n["reaction"], n["pos"], n["hp_pct"],
                           n["target"], n["attacking"], n["facing"], n["distance"], n["nearest"], n["seen_by"]),
-                         (ADAMANT, "Deathstalker Adamant", 18, None, "hostile", [3, 0, 0], 90,
+                         (ADAMANT, "Deathstalker Adamant", 18, "normal", "hostile", [3, 0, 0], 90,
                           {"id": "2137", "name": HEAL}, HEAL, 1.0, 3.0, TANK, {TANK: 3.0, HEAL: 6.5}))
         self.assertEqual(n["cast"]["name"], "Shoot")
 
