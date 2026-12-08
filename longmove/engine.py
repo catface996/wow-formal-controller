@@ -98,7 +98,8 @@ GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
-DANGER_RECENT_S = 30.0     # walking: memory places seen this recently count as in view (NPCs come only that way)
+DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count as in view (an NPC behind a wall,
+#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -410,6 +411,11 @@ class Walker:
         return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"],
                                  self.cfg["danger_guards_all"])
 
+    def _danger_capitals(self):
+        """danger.Capitals from the config: a rare / elite creature seen in danger_capitals counts only within
+        danger_capital_yd (Supervisor 2026-12-08, msg_1c5743da3e30: Sewer Beast in Stormwind's canals)."""
+        return danger_mod.Capitals(self.cfg["danger_capitals"], self.cfg["danger_capital_yd"])
+
     def _learn_danger(self, v, now):
         """A view's hostile mobs at or above their kind's line above the main (_danger_levels) into the memory (also while idle: a fight the party
         had without a move counts too); written at most every DANGER_SAVE_S when it changed."""
@@ -432,7 +438,9 @@ class Walker:
     def _learn_sightings(self, v, now):
         """Every DANGER_SIGHTINGS_S (danger_sightings_moving_s while a move runs; start() reads at once): the hostile
         creatures and NPCs that can attack in the sightings cache and the atlas (deps.danger_sightings) into the memory (Supervisor 2026-12-08: Samantha Swifthoof, a level 40 NPC by the
-        road in Stranglethorn Vale, killed Owentank once and Owenheal twice; NPCs never come in the record's mobs).
+        road in Stranglethorn Vale, killed Owentank once and Owenheal twice; then NPCs never came in the record's mobs,
+        since 2026-12-08 the hostile ones in sight do: the cache still brings those no every-round look shows).
+        Each comes with its zone (the cache's nearest viewer's), kept with its place (the capital radius).
         An error is logged once until a read works again."""
         every = self.cfg["danger_sightings_moving_s"] if self.phase == "moving" else DANGER_SIGHTINGS_S
         if now - self.danger_sight_t < every or not hasattr(self.deps, "danger_sightings"):
@@ -453,10 +461,18 @@ class Walker:
             self.danger_sight_err = err
 
     def _seen_now(self, v, map_):
-        """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S (an NPC never
-        comes in the record's mobs), not for a name in view now. A view mob the memory knows as an NPC on this map is
-        judged as one (kind npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports
-        as a creature was held to the normal line), and one it knows as a guard as a guard unless its own roles say."""
+        """The view's mobs plus every NPC place the sightings cache brought in the last DANGER_RECENT_S. Since
+        2026-12-08 the record's mobs have the hostile NPCs its every-round looks see; the memory's places still bring
+        the ones nobody's every-round look sees now (behind a wall, seen by an NPC-only or wide look). No place is left
+        out for an NPC of its name in view: guards come in groups of one name, and neither the name (review
+        hostile-npc-mobs 2026-12-08 item 1) nor a walking reach from the one in view (follow-up review item 1: a guard
+        50 yd from another's place 9 s old hid it) tells the one in view from another one. The cost is the one before
+        2026-12-08, when the view had no NPC at all: a place of the one in view still counts for DANGER_RECENT_S (a stop
+        rather than a walk into a guard). One difference from before (second follow-up review 2): a view mob the record
+        reports as a creature that the memory knows as an NPC used to hide its name's places; they count now too (a stop
+        more, never a walk less). A view mob the memory knows as an NPC on this map is judged as one (kind
+        npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports as a creature was held
+        to the normal line), and one it knows as a guard as a guard unless its own roles say."""
         seen = []
         for x in (v or {}).get("mobs") or []:
             e = None
@@ -471,9 +487,7 @@ class Walker:
                 if extra:
                     x = dict(x, **extra)
             seen.append(x)
-        named = {x.get("name") for x in seen if isinstance(x, dict)}
-        return seen + [x for x in self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
-                       if x["name"] not in named]
+        return seen + self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
 
     @staticmethod
     def _one_per_name(hits):
@@ -505,7 +519,8 @@ class Walker:
         really stops, review 5) lies within danger_end_yd of a remembered high-level mob, or the straight line of a
         walk that does not start at the main within danger_path_yd of one, else None. The walk from the main is
         left to its path_plan route (_danger_path, before any step, with the mobs in view: review 3 / 4).
-        danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now."""
+        danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now; a rare / elite
+        creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast)."""
         c, lv = self.cfg, self._level_of(v, main)
         if not self._danger_levels() or lv is None:
             return None
@@ -523,7 +538,7 @@ class Walker:
         if ep is not None:
             near = here if em == here_map else None
             hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"])
+                                    c["danger_npc_yd"], self._danger_capitals())
             if hits:
                 found.append(("终点附近", hits))
         for i, s in enumerate(segs):
@@ -539,7 +554,7 @@ class Walker:
                 continue                          # the walk from the main: its path_plan route is checked
             near = here if m == here_map else None
             hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"])
+                                    c["danger_npc_yd"], self._danger_capitals())
             if hits:
                 found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
         if not found:
@@ -550,7 +565,8 @@ class Walker:
 
     def _danger_path(self, mp, path, seg=None):
         """A planned walk (path_plan's route from mp) within danger_path_yd of a remembered high-level mob or one in
-        view, coming nearer to it than the main is now -> the stop text, else None."""
+        view, coming nearer to it than the main is now -> the stop text, else None (a rare / elite creature seen in a
+        friendly capital: within danger_capital_yd)."""
         c, v = self.cfg, self.view_now
         lv = self._level_of(v, self.main)
         if not self._danger_levels() or lv is None or not path:
@@ -560,9 +576,9 @@ class Walker:
         short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
         hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp,
-                                c["danger_npc_yd"])
+                                c["danger_npc_yd"], self._danger_capitals())
         hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, self._danger_levels(),
-                                     self._view_ignore(), c["danger_npc_yd"])
+                                     self._view_ignore(), c["danger_npc_yd"], self._danger_capitals())
         hits = self._one_per_name(hits)
         if not hits:
             return None
@@ -571,7 +587,8 @@ class Walker:
 
     def _danger_ahead(self, mp, w):
         """Walking: a mob in view danger_levels above the main within danger_path_yd of the next danger_ahead_yd of
-        the path, nearer to the path than to the main (the walk leads to it) -> the stop text, else None."""
+        the path, nearer to the path than to the main (the walk leads to it) -> the stop text, else None (a rare /
+        elite creature in a friendly capital, by its nearest viewer's zone: within danger_capital_yd)."""
         c, v = self.cfg, self.view_now
         lv = self._level_of(v, self.main)
         if not self._danger_levels() or lv is None or not w.get("path"):
@@ -587,7 +604,7 @@ class Walker:
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         hits = self._one_per_name(danger_mod.live_hits(self._seen_now(v, m), mp, ahead, c["danger_path_yd"], lv,
                                                        self._danger_levels(), self._view_ignore(),
-                                                       c["danger_npc_yd"]))
+                                                       c["danger_npc_yd"], self._danger_capitals()))
         if not hits:
             return None
         self.danger_hit = {"where": "ahead", "hits": hits[:5]}
@@ -600,13 +617,14 @@ class Walker:
         return (r.get("ignore_danger") or []) if r.get("ignore_danger_in_view") else []
 
     def danger_state(self):
-        """GET /api/longmove/danger: the remembered high-level mobs and whether each counts for the main now."""
+        """GET /api/longmove/danger: the remembered high-level mobs and whether each counts for the main now, each
+        with its zone (capital: the capital radius and the friendly capitals)."""
         v = self.deps.view() or {}
         lv = self._level_of(v, v.get("main"))
         return {"ok": True, "levels": self._danger_levels().to_json(), "main": v.get("main"), "main_level": lv,
                 "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
-                "npc_yd": self.cfg["danger_npc_yd"],
-                "mobs": self.danger.state(lv, self._danger_levels())}
+                "npc_yd": self.cfg["danger_npc_yd"], "capital": self._danger_capitals().to_json(),
+                "mobs": self.danger.state(lv, self._danger_levels(), self._danger_capitals())}
 
     def _learn_fights(self, sample):
         self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]

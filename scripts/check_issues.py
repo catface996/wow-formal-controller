@@ -116,11 +116,11 @@ def main():
             print(f"        x{n} {k}")
 
     # F: errors
-    print("\n[F] rule errors / round errors / exits")
+    print("\n[F] rule errors / round errors / stage errors / exits")
     n = 0
     for m, rs in list(logs.items()) + [("collector", col), ("common", read("common", a.since))]:
         for r in rs:
-            if r.get("rule_errors") or r.get("round_error") or r.get("exit"):
+            if r.get("rule_errors") or r.get("round_error") or r.get("stage_error") or r.get("exit"):
                 n += 1
                 print(f"    {r['t'][11:19]} {m}: {json.dumps({k: v for k, v in r.items() if k != 't'}, ensure_ascii=False)[:200]}")
     if not n:

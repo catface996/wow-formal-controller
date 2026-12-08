@@ -273,19 +273,43 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
 
 SIGHTINGS_LIMIT = 5000   # danger_sightings: the cache cuts before the hostile filter here (528 NPCs on 2026-12-08)
 MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
+ZONE_MAX_AGE_S = 10.0    # mob_zone: a viewer's status older than this gives no zone (read every 2 s: 4 misses or more)
+
+
+def mob_zone(x, members, max_age_s=ZONE_MAX_AGE_S):
+    """A record mob's zone: the status zone of its nearest viewer (the record's "nearest"), as the sightings cache
+    keeps one (danger.Capitals: Sewer Beast in Stormwind's canals); None when not known or when that status (the
+    member's last good one, status_age_s) is older than max_age_s: it may have left the city since
+    (review-longmove-capital-rares 4; None judges with the usual radius)."""
+    m = members.get(x.get("nearest")) if isinstance(members, dict) and isinstance(x.get("nearest"), str) else None
+    z = m.get("zone") if isinstance(m, dict) else None
+    age = m.get("status_age_s") if isinstance(m, dict) else None
+    if isinstance(age, (int, float)) and not isinstance(age, bool) and age > max_age_s:
+        return None
+    return z if isinstance(z, str) and z else None
+
+
+# since 2026-12-08 the record's mobs also carry kind ("creature" / "npc": hostile NPCs are mobs now) and an NPC its
+# roles: passed on when the record has them, so danger.py judges a hostile NPC in view by the NPC line and a guard by
+# its roles (danger.roles_guard: gossip alone or none)
+MOB_KIND_KEYS = ("kind", "roles")
 
 
 def compose(rec, party, max_age_s):
     """The walker's view from a fresh snapshot record and /api/party, or None when module 2's output is missing or
-    older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen)."""
+    older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen). Each mob carries MOB_KEYS
+    and its zone (mob_zone)."""
     if not isinstance(party, dict) or not party.get("ok"):
         return None
     age = party.get("age_s")
     if not isinstance(age, (int, float)) or age > max_age_s:
         return None
+    members = rec.get("members") or {}
     return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
-            "members": {n: member_view(m) for n, m in (rec.get("members") or {}).items()},
-            "mobs": [{k: x.get(k) for k in MOB_KEYS} for x in rec.get("mobs") or [] if isinstance(x, dict)],
+            "members": {n: member_view(m) for n, m in members.items()},
+            "mobs": [dict({k: x.get(k) for k in MOB_KEYS}, zone=mob_zone(x, members),
+                          **{k: x[k] for k in MOB_KIND_KEYS if k in x})
+                     for x in rec.get("mobs") or [] if isinstance(x, dict)],
             "main": party.get("main"), "travel": (party.get("travel") or {}).get("state"),
             "retreat": bool((party.get("retreat") or {}).get("on")),
             "retreat_why": (party.get("retreat") or {}).get("why")}
@@ -344,10 +368,11 @@ class Live:
         self._write_json(self.fights_path, samples)
 
     def danger_sightings(self):
-        """-> {map: [{name, level, rank, reaction, pos, t, kind, roles}]}: the hostile creatures in the sightings cache and the
+        """-> {map: [{name, level, rank, reaction, pos, t, kind, roles, zone}]}: the hostile creatures in the sightings cache and the
         hostile NPCs in the cache and the atlas (atlas=1) that can attack (state.can has attack when it says; the atlas
-        keeps no can: hostile is enough). A hostile NPC never comes in the record's mobs (Supervisor 2026-12-08:
-        Samantha Swifthoof). t: when it was seen last."""
+        keeps no can: hostile is enough). Before 2026-12-08 a hostile NPC never came in the record's mobs (Supervisor:
+        Samantha Swifthoof); now the ones in sight do, the cache and the atlas still bring the rest. t: when it was seen
+        last; zone: its nearest viewer's status zone (danger.Capitals)."""
         out = {}
         for q in ({"category": "mob_hostile", "alive": 1, "limit": SIGHTINGS_LIMIT},
                   {"category": "npc", "alive": 1, "atlas": 1, "limit": SIGHTINGS_LIMIT}):   # the limit applies first
@@ -363,7 +388,8 @@ class Live:
                 out.setdefault(m, []).append({"name": st.get("name"), "level": st.get("level"), "rank": st.get("rank"),
                                               "reaction": "hostile", "pos": x.get("pos"), "t": x.get("last_seen"),
                                               "kind": "npc" if q["category"] == "npc" else "creature",
-                                              "roles": st.get("roles") if isinstance(st.get("roles"), list) else []})
+                                              "roles": st.get("roles") if isinstance(st.get("roles"), list) else [],
+                                              "zone": x.get("zone") if isinstance(x.get("zone"), str) else None})
         return out
 
     def load_danger(self):

@@ -41,7 +41,7 @@
 
 ## 每轮读什么
 
-- `look`：每个角色每轮一次，取活着的怪和玩家（敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`（友好的不要）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
+- `look`：每个角色每轮一次，取活着的怪、NPC 和玩家（`LOOK_ARGS`：`kinds ["creature", "player", "npc"]`，敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`：creature 要敌对和中立的，NPC 要敌对的、和目标是正在战斗的队员的中立 NPC（2026-12-08 起，见下面"敌对 NPC 也是怪"）；看到的队员用来算每个队员的 `target`（他当前的目标）和 `seen_by`（谁的 look 里有他，即谁能看到他）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
 - `status`：只取 `life`、`attacker_details`、`map`、`zone`、`auras`、`flying`、`transport`、`swimming`、`breath` 九个字段。
 - 宽视野 `look`（物件、NPC、尸体）：每轮轮到一个人，只给视野缓存用（见下面"视野缓存"）。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
 - `inventory`（包裹）：每人每 `bags_s` 秒一次，一轮最多一个人，排在他的 `look` 后面（见下面"包裹空位"）。每分钟统计的 `calls_per_s` 也算上它。
@@ -83,7 +83,11 @@
      "reaction": "hostile", "pos": [-9420.1, -2248.3, 69.0], "facing": 2.36, "hp_pct": 80,
      "target": {"id": "2137", "name": "Owenheal"}, "attacking": "Owenheal",
      "cast": {"spell_id": 686, "name": "Shadow Bolt", "target": {"id": "2137", "name": "Owenheal"}, "target_pos": null, "left_ms": 1200, "channel": false, "interruptible": true},
-     "distance": 5.9, "nearest": "Owenheal", "seen_by": {"Owenheal": 5.9, "Owentank": 8.2}}
+     "distance": 5.9, "nearest": "Owenheal", "kind": "creature", "seen_by": {"Owenheal": 5.9, "Owentank": 8.2}},
+    {"id": "17379391026601548469", "name": "Deathstalker Adamant", "level": 18, "rank": "normal",
+     "reaction": "hostile", "pos": [-215.1, 2149.0, 90.6], "facing": 0.8, "hp_pct": 100,
+     "target": {"id": "2137", "name": "Owenheal"}, "attacking": "Owenheal", "cast": null,
+     "distance": 3.1, "nearest": "Owenheal", "kind": "npc", "roles": ["gossip"], "seen_by": {"Owenheal": 3.1}}
   ]
 }
 ```
@@ -95,14 +99,41 @@
   - `seen: true`：有人看得见这个怪，而且它的目标就是这个角色。
   - `seen: false`：谁都看不见它（比如在墙后），只有这个角色自己的 `status` 列出了它。正在逃回出生点（evading）的怪不算。
   - 有人看得见的怪，只算它当前目标的攻击者。
-- `mobs` 是五个人看到的怪的合集，按 id 合并，包括敌对怪和中立怪，只保留离至少一个人在 `range_yd` 以内的，近的在前。坐标取离它最近的那个人看到的；seen_by 记录每个看见它的人到它的距离；acing 是它面朝的方向（弧度，盗贼背刺要站它背后）。
-- 队员的 	arget 是他当前的目标（别的队员的 look 里看到的），没人看到他或他没有目标时是 
-ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他自己站在里面的敌方地面效果 [{name, spell_id, center, radius, left_ms}]。
+- `mobs` 是五个人看到的怪的合集，按 id 合并：活着的敌对、中立 creature，加上活着的敌对 NPC 和目标是正在战斗的队员的中立 NPC（之后 10 秒内不管目标是什么都算；2026-12-08 起，见下面"敌对 NPC 也是怪"；其他中立 NPC、友好的 NPC 和尸体都不算），只保留离至少一个人在 `range_yd` 以内的，近的在前。坐标取离它最近的那个人看到的；`seen_by` 记录每个看见它的人到它的距离；`facing` 是它面朝的方向（弧度，盗贼背刺要站它背后）；`kind` 是 look 的种类（`creature` 或 `npc`）；NPC 另有 `roles`（look 的服务角色，比如 `gossip`、`questgiver`、`vendor`，没有时是 `[]`：守卫只有 `gossip` 或者什么都没有），creature 没有这一项。
+- 队员的 `target` 是他当前的目标（别的队员的 look 里看到的），没人看到他或他没有目标时是 `null`；`seen_by` 是 look 里能看到他的队员（视线）；`hostile_aoe` 是他自己站在里面的敌方地面效果 `[{name, spell_id, center, radius, left_ms}]`。
 - `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。`bags` 例外：它和这一轮读没读到无关，照样是上次看包裹的结果。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
+
+## 敌对 NPC 也是怪（2026-12-08）
+
+Supervisor（替用户定）："敌对 NPC 进守护的怪物列表：做。每轮 look 加上 npc，只收 reaction=hostile 的；打队员或盯着队员的敌对 NPC，按普通怪处理（坦克锁、骑士救治疗、盗贼保护）。"
+
+**为什么**：2026-12-08 10:51:30–10:53:11 UTC，影牙城堡（地图 33），Deathstalker Adamant（18 级敌对 NPC，有 gossip）追着 Owenheal 打了约 100 秒（血量 76–96 %，约 25 次换安全站位，5 次治疗），没有一个守护打他：Owenlight 一直 assist / idle，Owenblade 没有保护治疗（坦克那时在地图 0，不在副本里）。原因：记录的 `mobs` 只来自每轮的 `look`（当时 `kinds ["creature", "player"]`），`merge_mobs` 也只收 `kind == "creature"`，NPC（`kind npc`）进不了守护的怪物列表，只有 Owenheal 自己的 `status` 攻击者清单里有他（`seen: false`，没有 look 位置；module 2 的撤退日志里他的 `pos` 是 null）。骑士的 `rescue_target`、坦克的锁、盗贼的保护治疗都只看 `ctx.mobs`。Tarren Mill Deathguard（敌对 NPC 守卫，roles [gossip]）也是这样看不见的。
+
+**改了什么**：
+
+- 每轮的 `look`（`LOOK_ARGS`）加上 `npc`：`kinds ["creature", "player", "npc"]`，其他参数不变，不多发调用。look 的过滤（`kinds`、`reaction`）对所有种类一起生效，不能按种类分开，而每轮的 look 必须带回友好的玩家（队员），所以友好、中立的 NPC 也会一起回来。
+- 记录（`record.py` 的 `is_mob`）：creature 照旧收敌对和中立的；NPC 收 `reaction` 是 `hostile` 的，以及 look 里 `target` 是队员（包括看的人自己 "you"）、而且这个队员自己的 look 显示在战斗中的中立 NPC；这样的中立 NPC 之后 `NEUTRAL_KEEP_S`（10 秒）内即使没目标（残血逃跑、被晕）也照样算，由 runner 记着（`neutral_kept`、`record.neutral_on_party`，只有真在打战斗中的队员时才续期；审查 neutral 第 1、2 条，Supervisor 同意「被盯的队员要在战斗中才算」，说话时 NPC 面朝玩家不算）（Supervisor 2026-12-08 稍后："正在打队员或者盯着队员的中立 NPC 也收进怪物列表，按普通怪处理；没在打人的中立 NPC 照旧不收"）；友好的 NPC 永远不是怪；尸体（`alive: false`）照旧不收。敌对 NPC 的字段和 creature 一样（`id, name, level, rank, reaction, pos, hp_pct, target, attacking, cast, facing, distance, nearest, seen_by`），另加 `kind: "npc"` 和 `roles`（look 的 roles，没有时是 `[]`；长途移动的危险检查用它分辨守卫和任务 NPC）；creature 也加上 `kind: "creature"`。look 给 NPC 的字段和 creature 一样：桌面上 wow-ev2、wow-ev3、wow-ds、wow\teamfight、wow-archive 里存下的 look 回复中 139 个 NPC 实体（64 个不同的 NPC，全是友好的：存下的回复里没有敌对 NPC，也没有在施法的 NPC）都带 `aggressive, alive, can, difficulty, distance, facing, hp, id, kind, level, name, pos, rank, reaction, roles`，其中正在打 Forest Lurker 的 Mountaineer Stenn（teamfight 的 `team_fight-20261130T155650Z.debug.jsonl`）带着 `target`，和 creature 一样只在有目标时才有；2026-12-08 12:1x UTC 视野缓存里的 48 个 NPC 也都有 `rank`（Deathstalker Lesh `normal`、Moonrage Tailor `elite`）。敌对 NPC 打人时带 `target`、读条时带 `cast` 是由此推断的（服务器对所有单位用同一套字段），没有亲眼见过：重启采集后第一次和敌对 NPC 打，看记录里 `kind: "npc"` 的怪有没有 `attacking` 和 `cast`。没有 `rank` 的 NPC 只来自固定 NPC 名录（名录不存 rank），记录里的不会。中立 NPC 被打还手时也不是怪：它只在被打的人自己的 `status` 攻击者里（`seen: false`，没有 look 位置），守护的锁、救治疗、保护治疗都看不到它，和改之前的敌对 NPC 一样；这一条后来改了（审查 2026-12-08 第 7 条，Supervisor 定）：目标是正在战斗的队员的中立 NPC 也是怪，之后 10 秒内不管目标是什么也算，见上。
+- 攻击者清单的规则不变：有人看得见、目标是这个队员的怪算攻击者（`seen: true`，位置取 look 的）。所以有人看得见的敌对 NPC 现在是 `seen: true` 的攻击者，`status` 里的同一条不再单独列出；以前它是 `seen: false`，位置来自 `status`。谁都看不见时和以前一样只有 `status` 里那条。这样的 NPC 不再是"谁都看不见的攻击者"，采集也就不会为它每轮都读这个人的 `status`（`runner.py` 的 `hidden`）。
+- `party_sightings`（队员的 `seen_by`、`target`）、`hostile_aoe`、`status` 各字段、只看 NPC 的 `look` 和宽视野都不变；只有友好 NPC 和不在打战斗中队员的中立 NPC 时，look 生成的记录和没有它们时完全一样（测试 `test_record.HostileNpcs`）。
+- 视野缓存：每轮的 look 带回的 NPC（各种 reaction）每轮都进缓存和名录，和它带回的 creature 一样。
+
+**下游怎么看它**（逐个查过读记录 `mobs` 的地方）：
+
+- 守护（`decide/`）：规则只读 `ctx.mobs` 的 `target`、`attacking`、`reaction`、`pos`、`hp_pct`、`rank` 等，没有一处看 `kind`。打队员或盯着队员（`target` 是队员）的敌对 NPC 就是普通的怪：坦克锁、骑士救治疗、盗贼保护治疗，法师的变羊和群攻、治疗的 Shadow Word: Pain 也一样。不打人的敌对 NPC 是"没开打的敌对怪"：不会去拉，站位离它 15 码，群攻不放在它旁边，坦克选下一个锁时不选会把它带过来的那只。测试：`decide/tests/test_npc_mobs.py`（同一个实体当 NPC 和当 creature，决策一样）。
+- module 2（`common/`）：`indicators` 的 `mobs_hostile` 计数包括它；大撤退按 creature 的方式打分（look 的 rank、等级），朝队伍走过来的也算 `coming`（比如 55 级的 Deathguard 对 29 级的队伍权重约 1.2^26 ≈ 114，在大陆上一只就过线，没仇恨的巡逻守卫走近也会触发撤退，和同级的 creature 一样）。赶路不还手（`travel.py`）：以前打队伍的敌对 NPC 不在 `mobs` 里，算"没人看见、rank 不知道"，不还手马上放开；现在有人看得见时它有 look 的 rank，按普通怪处理，照常不还手，直到有人低于 50 %、怪到 3 只或者有精英；谁都看不见时和以前一样马上放开。
+- 长途移动（`longmove/`）：视野里的怪多带 `kind`、`roles`（记录有就带，`live.py`），`danger.py` 按 `kind == "npc"` 用 NPC 那条线（3 级），按 `roles` 认守卫（只有 gossip 或者没有）。走路时记忆里最近 30 秒的 NPC 位置照样全都算，视野里有同名的也一样（按名字或按"视野里那只走得到"去掉，都会把成群同名守卫里被挡住的那只当成视野里那只：审查第 1 条和复审第 1 条），见 `longmove/README.md`。
+- 控制台：页头"怪 N 只"包括它，日志里的 id 也能换成它的名字。没有新的日志行。
+
+**代价**（2026-12-08 11:27:45–46 UTC 量的，不重启任何东西）：
+
+- 调用：每人每轮仍是一次 `look`，不多。
+- 一次只读 `look`：影牙城堡院子里（队伍没在打，视野里没有 NPC），Owentank 旧参数和新参数各两次：都是 10 个实体（4 个队员、5 个敌对和 1 个中立 creature），回复都是 3673 字符，耗时 29 / 50 / 50 / 48 ms（旧、新、旧、新）。视野里没有 NPC 时什么都不变。
+- 城里：友好 NPC 和怪、玩家分最近的 40 个名额。名录里只有带服务角色的固定 NPC（守卫、普通居民不在里面，所以偏少），队伍到过的地方 30 码内最多 12 个、50 码内最多 13 个（铁炉堡）；加上守卫和居民的真实数字现在量不到。一个队员只有在比他更近的单位满 40 个时才会从别人的 look 里掉出去，队员平时站得很近；掉出去时 `seen_by` 少了他，治疗的 `main_seen`（安全站位作废）和法师的后撤点视线（`C3_walk_off_sight`，作废后少退）都按看不见处理。每分钟统计里的 `look_full`（每个人这一分钟有几次每轮 `look` 正好回来 40 个，后面的被截掉了）和 `look_full_npcs_max`（这样的 look 里不是怪的 NPC 最多几个）说明名额是不是被 NPC 占满；重启后在城里看这两项和 `round_ms`（控制台不显示这两项，看 `logs/collector.jsonl`）。
+- 采集自己的计算：5 个人各 40 个单位时，`build_record` 加 `sightings.add_round` 一轮不到 1 ms（30 个 NPC 时 0.2 + 1.0 ms，没有 NPC 时 0.3 + 0.9 ms）。
 
 ## 包裹空位（2026-12-07）
 
@@ -128,7 +159,7 @@ ull；seen_by 是 look 里能看到他的队员（视线）；hostile_aoe 是他
 用户 2026-12-05："每秒扫描一次，把看到的所有怪物，矿石，宝箱等等，记录到一个缓存中，保留最近10分钟看到的，可以通过名称来检索，返回结果带坐标，以及状态"；"直接放在内存中，不放json，不放Redis，但是，要做一个展示界面，能查看，那时间先后倒序查看，要把物品种类聚合成下拉，可以根据下拉选择查看"。
 
 - 10 分钟缓存只在采集进程的内存里，不写文件，也不用 Redis；采集重启就清空。超过 10 分钟没再看到的条目自动删掉，最多保留 20000 条。固定 NPC 另外记一份名录，内存和文件都有（2026-12-05 起，见下面"2026-12-05 加的"）。
-- 来源：每个人每轮的 look（活着的怪，敌对、中立、友好都算），加上每轮轮到一个人的宽视野 look（`WIDE_LOOK_ARGS`：物件、NPC、尸体，即草药、矿、宝箱、任务物品等）。5 个人轮流，每人每 5 秒一次，每秒多 1 次调用。宽视野只进缓存，记录里的 `mobs` 和队员数据不受影响，守护看到的东西不变。
+- 来源：每个人每轮的 look（活着的怪，敌对、中立、友好都算；2026-12-08 起也有 NPC，敌对、中立、友好都进缓存，记录只把敌对的、和目标是正在战斗的队员的中立 NPC 当怪），加上每轮轮到一个人的宽视野 look（`WIDE_LOOK_ARGS`：物件、NPC、尸体，即草药、矿、宝箱、任务物品等）。5 个人轮流，每人每 5 秒一次，每秒多 1 次调用。宽视野只进缓存，记录里的 `mobs` 和队员数据不受影响，守护看到的东西不变。
 - 按 id 合并：每只刷出来的怪、每个物件一条，尸体和活着时是同一个 id。同一轮几个人都看到时，用离得最近的人看到的位置和状态；记下首次和最后看到的时间、谁看到的、离他几码。状态是最后一次看到时的样子：没再看到可能是走开了、被墙挡了，也可能已经被打死或采走。
 - 类别（页面第一个下拉）：敌对怪、中立怪、尸体、任务物品（闪光）、草药、矿、宝箱 / 可开启（`go_type` 3 或能拾取）、其他物件、NPC / 友好。名称（第二个下拉）按名字聚合，带个数。同名的不合并：每个个体一行，页面的「个体编号」列是 id 末尾的刷新序号（低 24 位），用来区分同名的不同个体（例如奥伯丁的 9 个 Auberdine Sentinel，种类编号都是 6086）；用户 2026-12-05 选的"不合并，加编号区别"。
 - 种类编号 `entry` 从 id 里解出（高 16 位 `F130` 是怪、`F110` 是物件，接下来 24 位就是编号；2026-12-05 用 Mo'grosh Ogre 1178、Raging Reef Crawler 2236、Briarthorn 1621、Terenthis 3693 核对过）。工具说明把 id 写成不透明的，服务器改了就可能解不出来，那时是 `null`。
@@ -168,14 +199,14 @@ Supervisor（替用户定）："今天交任务慢，一个大原因是找任务
 
 - "664 个 NPC 里只有 13 个有 quest_status"数的是 `state.quest_status`：`/api/sightings?atlas=1&category=npc` 是缓存 43 + 名录 621 = 664 条，名录里的条目从来不带 `state.quest_status`（它只是离得最近那个人的标记，名录不存），精简和汇总输出也不放它。按 `marker_hint` 数：名录 454 个任务 NPC 全都有，缓存 13 个任务 NPC 也全都有。
 - 真正的缺口是"每个人"和"新不新"：名录里 454 个任务 NPC 只有 391 个五个人的标记都有，20 / 15 / 12 / 16 个只有 1 / 2 / 3 / 4 个人的；标记年龄中位数 5.1 小时，最老 52 小时。缓存里南海镇 13 个任务 NPC 有 9 个只有 Owenlight 一个人的标记（570–600 秒前）；名录里同一批 NPC 别人的标记是 40–70 分钟前的（Chef Jessen：三个人 3 分钟前，两个人 52 分钟前）。
-- 原因：NPC（`kind npc`）只有宽视野 `look` 会带回来，而宽视野一轮只轮到一个人（每人每 5 轮一次），40 个名额还要分给物件、怪和尸体；每轮的 `look` 只取 creature / player，没有 NPC（它也不能改，守护的记录靠它）。另外名录只记离得最近那个人的标记：同一轮有两个人看到同一个 NPC 时，远的那个人的标记只进了 10 分钟缓存，没进名录。
+- 原因：NPC（`kind npc`）只有宽视野 `look` 会带回来，而宽视野一轮只轮到一个人（每人每 5 轮一次），40 个名额还要分给物件、怪和尸体；每轮的 `look` 只取 creature / player，没有 NPC（它也不能改，守护的记录靠它；同一天后来还是加上了 NPC，见上面"敌对 NPC 也是怪"）。另外名录只记离得最近那个人的标记：同一轮有两个人看到同一个 NPC 时，远的那个人的标记只进了 10 分钟缓存，没进名录。
 - 也没有一个接口能直接问"哪里有对谁可接的任务"：要把 664 条的 `marker_hint` 一条条翻。
 
 **改了什么**：
 
 - 只看 NPC 的 `look`（`runner.py` 的 `QUEST_LOOK_ARGS = {"kinds": ["npc"], "limit": 40}`，不限 reaction，敌对 NPC 也在里面）：每轮给两个人（`QUEST_PER_ROUND`），等的轮数最多的先来：从这个人上一次只看 NPC 的 `look` 算起，他之后因为在打或没读到被跳过的话，从最后一次被跳过算起（2026-12-08 复审：不然刚打完回来的人排最前，一直在走路的人要等 4–5 轮）；等得一样久时，下一轮要做宽视野的人先来（他下一轮发不了），再按队伍顺序；从没看过的排最前。按轮数排，不按秒数排：一轮慢不会打乱顺序。每人两次之间至少隔 `quest_look_s` 秒（默认 2 秒，0 = 不看；提前半个 `poll_s` 也算，所以实际最短 1.5 秒）。5 个人时，不在打的人每人最多隔 3 轮一次（平时 2 或 3 轮），别人刚打完回来时也一样，走路时也一样。40 个名额全给 NPC（商人、训练师、卫兵、任务 NPC、敌对 NPC……），所以这个人周围最近的 40 个 NPC 每两三秒都有一份他自己的标记。
 - 跳过：上一份记录里在打（`combat` / `attacked`）或没读到（`ok: false`）的人、采集刚启动还没写出第一份记录时的所有人、上一次读还没回来的人、这一轮做宽视野 `look` 的人（不让一个人一轮连发四个调用）。看包裹的人从其余的人里挑；只有两三个人时没有“其余的人”，包裹到期的那个人这一轮先看包裹，他的只看 NPC 的 `look` 推到下一轮。上一轮很慢时照样发（和宽视野一样；包裹那样慢轮次后不发，预警就会断）。它排在这个人的 `look` 和 `status` 后面：它出错丢掉会话时，这一轮的 `status` 已经读到了。
-- 只进视野缓存和名录，和宽视野带回来的一样：每个 NPC 一条，带 `kind`、`reaction`、位置、`last_seen`。记录（`data/snapshot.json`）、`LOOK_ARGS`、守护看到的东西都不变。`sightings_port` 为 0 时也不看（没人读）。
+- 只进视野缓存和名录，和宽视野带回来的一样：每个 NPC 一条，带 `kind`、`reaction`、位置、`last_seen`。记录（`data/snapshot.json`）、`LOOK_ARGS`、守护看到的东西都不变（这次改动本身；敌对 NPC 后来经每轮的 `look` 进了记录，见"敌对 NPC 也是怪"）。`sightings_port` 为 0 时也不看（没人读）。
 - **敌对 NPC 的预警**（Supervisor 2026-12-08，10:15 Tarren Mill Deathguard（55 级敌对 NPC）在长途移动的路上打死了坦克和治疗：宽视野 10:14:58 才第一次看到它们，那时队伍已经走进去了；每轮的记录 `look` 里没有 NPC）：这个只看 NPC 的 `look` 也是敌对 NPC 的预警。不在打的人每人至少每 5 秒一次：间隔最多 3 轮，连着三轮加起来不超过 5 秒（平均 1.67 秒一轮）就在 5 秒以内；连着三轮的 `round_ms` 都在 1.37 秒以上，或者一轮超时（2 秒截止加 0.3 秒间隔）再加两轮 1.35 秒以上，才会超过。今天 1 秒以上的轮次很少（每分钟最慢一轮的 p99 是 1.18 秒）。用 `quest_due` 本身模拟 2 万轮（成员随机没读到 0–40%，慢轮次 0–10%）：最长间隔都是 3 轮，最长 3.8 秒（没有慢轮次）、4.5 秒（3%）、5.0 秒（10%）。敌对 NPC 进缓存的 `npc` 类，longmove 的危险检查（`/api/sightings?category=npc&alive=1&atlas=1`）就能读到。
 - 名录里每个人的标记都记：远的那个人的标记也写进名录，位置和状态仍用最近那个人看到的。
 - 标记的格式不变：`marker_hint: {角色: {"marker", "seen_t"}}`。一个人再看到时（接了任务、交了任务、标记变了）就用新的标记和时间替换他原来那条；`seen_t` 是他最后一次看到的时刻，接口里换算成 `age_s`。会走动的 NPC 两次被看到隔了 30 码以上时，名录里会有两条同 id 的记录（名录本身不改），接口把它们当一个 NPC，每个人取最新的那条标记（见下面）。

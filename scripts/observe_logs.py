@@ -57,7 +57,7 @@ def main():
     for r in com:
         if "main" in r and "was" in r:
             print(f"    {r['t'][11:19]} main {r.get('was')} -> {r.get('main')} ({r.get('why')})")
-        elif r.get("round_error") or r.get("exit"):
+        elif r.get("round_error") or r.get("stage_error") or r.get("stage_ok") or r.get("exit"):
             print("   ", r["t"][11:19], json.dumps(r, ensure_ascii=False)[:160])
 
     for m in MEMBERS:

@@ -2,7 +2,8 @@
 file per guard, data/guards/<member>.json. It never calls the game; with no fresh record it waits and writes
 nothing.
 
-Log: logs/common.jsonl: start / stop, config changes, every change of main, round errors. No line per round."""
+Log: logs/common.jsonl: start / stop, config changes, every change of main, round errors, a failed stage (stage_error,
+stage_ok: pipeline.py). No line per round."""
 import json
 import os
 import time
@@ -93,12 +94,20 @@ class Common:
         return rec
 
     def step(self, rec):
-        """Run the pipeline on one record and write the five guard files. -> {member: what its guard got}."""
+        """Run the pipeline on one record and write the five guard files. -> {member: what its guard got}. A stage that
+        raises is switched off for the round and logged (pipeline.py); an error in stage 1 or 2, or in putting the
+        outputs together, still raises: run() logs a round_error and that round writes no file."""
         self.reload_config()
-        res = self.pipe.process(rec, self.clock())
+        try:
+            res = self.pipe.process(rec, self.clock())
+        except Exception:
+            for line in self.pipe.stage_lines:   # stages that failed (or came back) before the round broke off
+                self.log(line)
+            raise
         if res["main_change"]:
             self.log(res["main_change"])
-        for line in (res.get("travel_changes") or []) + (res.get("trail_cuts") or []) + (res.get("retreat_lines") or []):
+        for line in (res.get("stage_lines") or []) + (res.get("travel_changes") or []) + (res.get("trail_cuts") or []) \
+                + (res.get("retreat_lines") or []):
             self.log(line)
         for name, data in res["outputs"].items():
             if not snapshot.write(data, guard_file(name, self.out_dir)):

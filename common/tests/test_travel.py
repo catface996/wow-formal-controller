@@ -15,12 +15,14 @@ from common.tests.test_common import IDS, NAMES
 RUN = 7.0   # yd a second: a run
 
 
-def mem(name, pos, hp=100, attackers=(), target=None, state="alive", map_=0, flying=False):
+def mem(name, pos, hp=100, attackers=(), target=None, state="alive", map_=0, flying=False, seen=()):
+    """attackers: the mob ids on it; seen: the ones somebody's look shows (seen: true), the others only its own status
+    lists (seen: false), as collector/record.py attackers_of writes them."""
     if state == "unreadable":
         return {"server": "wow_x", "id": IDS[name], "ok": False, "error": "timeout", "pos": None, "hp": None,
                 "power": None, "alive": None, "life": None, "combat": None, "attacked": None, "attackers": [],
                 "map": None}
-    att = [{"id": a, "name": "Mob " + a, "seen": True} for a in attackers]
+    att = [{"id": a, "name": "Mob " + a, "seen": a in seen} for a in attackers]
     alive = state == "alive"
     return {"server": "wow_x", "id": IDS[name], "ok": True, "error": None,
             "pos": [float(v) for v in pos] if pos is not None else None, "map": map_,
@@ -32,22 +34,30 @@ def mem(name, pos, hp=100, attackers=(), target=None, state="alive", map_=0, fly
 
 class Party:
     """Records `poll` seconds apart through a real module-2 pipeline; everybody stands at x (the party walks along +x).
-    Per member: hp, attackers, target, state (alive / dead / unreadable); the main's position can be withheld."""
+    Per member: hp, attackers, target, state (alive / dead / unreadable), map (where it is not on self.map), combat
+    (where it is not bool(attackers)); the main's position can be withheld. An attacker in self.mobs is seen: true,
+    any other one seen: false; far: attackers seen only from beyond range_yd (seen: true, not in the record's mobs)."""
 
     def __init__(self, poll=1.0, **cfg):
         self.pipe = Pipeline({**config.defaults(), **cfg})
         self.poll = poll
         self.ts, self.seq, self.x, self.map = 1000.0, 0, 0.0, 0
         self.hp, self.att, self.target, self.state, self.mobs = {}, {}, {}, {}, []
-        self.no_pos, self.flying = set(), set()
+        self.maps, self.combat = {}, {}
+        self.no_pos, self.flying, self.far = set(), set(), set()
         self.log = []
 
     def round(self, step=0.0):
         """`step` yd a second (so poll * step a record)."""
         self.x += step * self.poll
         self.seq += 1
+        seen = {m["id"] for m in self.mobs} | self.far
         members = {n: mem(n, None if n in self.no_pos else (self.x, 0, 0), self.hp.get(n, 100), self.att.get(n, ()),
-                          self.target.get(n), self.state.get(n, "alive"), self.map, n in self.flying) for n in NAMES}
+                          self.target.get(n), self.state.get(n, "alive"), self.maps.get(n, self.map), n in self.flying,
+                          seen=seen) for n in NAMES}
+        for n, c in self.combat.items():
+            if members[n]["ok"]:
+                members[n]["combat"] = c
         rec = {"schema": 1, "seq": self.seq, "ts": self.ts, "pid": 1, "poll_s": self.poll, "members": members,
                "mobs": list(self.mobs)}
         res = self.pipe.process(rec, self.ts)
@@ -63,10 +73,15 @@ class Party:
             t = self.round(step)
         return t
 
-    def attacked(self, name, *mobs, rank="normal", seen=True):
+    def attacked(self, name, *mobs, rank="normal", seen=True, seen_by=NAMES):
+        """mobs on `name`, the only ones in the record (seen_by: the members whose look shows them; seen False:
+        nobody's, only its status lists them)."""
         self.att[name] = mobs
-        self.mobs = [{"id": m, "name": "Mob " + m, "rank": rank, "reaction": "hostile", "pos": [self.x, 1.0, 0.0]}
-                     for m in mobs] if seen else []
+        self.mobs = [self.mob(m, rank, seen_by) for m in mobs] if seen else []
+
+    def mob(self, mid, rank="normal", seen_by=NAMES):
+        return {"id": mid, "name": "Mob " + mid, "rank": rank, "reaction": "hostile", "pos": [self.x, 1.0, 0.0],
+                "seen_by": {n: 1.0 for n in seen_by}}
 
     def calm(self):
         self.att, self.mobs = {}, []
@@ -310,6 +325,131 @@ class Release(unittest.TestCase):
         self.assertEqual(p.pipe.travel.state, "released")
 
 
+class SameMap(unittest.TestCase):
+    """Supervisor msg_7bcc777453c9 item 4 ("赶路不还手也只按同一张地图算 ... 规则要统一"): the hold counts what is on the
+    main's map by the retreat's rule (common/samemap.py). The tank (the main) and the paladin walk on map 0; the
+    other three are on map 33 (Shadowfang Keep: 2026-12-08 10:51 the helmsman walked the tank out while they fought
+    inside)."""
+    INSIDE = ("Owenheal", "Owenfrost", "Owenblade")
+
+    def party(self):
+        p = Party()
+        p.maps = {n: 33 for n in self.INSIDE}
+        t = p.walk(4)
+        self.assertEqual(t["state"], "travelling")
+        return p
+
+    def test_a_fight_on_another_map_is_no_fight_of_this_walk(self):
+        """Before: the three inside in combat made a fight of the tank's walk on map 0 (a hold, released at once by
+        their 3 mobs; with 1 or 2 normal ones the three would have held fire inside)."""
+        p = self.party()
+        p.att = {n: (f"w{k}",) for k, n in enumerate(self.INSIDE)}
+        p.mobs = [p.mob(f"w{k}", seen_by=self.INSIDE) for k in range(3)]
+        for _ in range(3):
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["attackers"]), (False, "travelling", 0))
+        self.assertEqual(p.log, [])
+
+    def test_a_member_fighting_on_another_map_releases_the_hold(self):
+        """The hold makes all five hold fire: the tank hit on map 0 must not leave Owenheal defenceless inside (before:
+        one mob each, 2 < 3, held). The same with his map unknown (not on the main's map), and attacked there before his
+        own combat flag shows it."""
+        for where, shown, combat in ((33, "map 33", None), (None, "map unknown", None), (33, "map 33", False)):
+            p = self.party()
+            p.maps["Owenheal"] = where
+            if combat is not None:
+                p.combat = {"Owenheal": combat}
+            p.att = {"Owentank": ("m1",), "Owenheal": ("x1",)}
+            p.mobs = [p.mob("m1", seen_by=("Owentank",)), p.mob("x1", seen_by=("Owenheal",))]
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["why"]), (False, "released", f"Owenheal fights on {shown}"),
+                             (where, combat))
+            self.assertEqual([(x["travel"], x["attackers"], x["held_s"], x["why"]) for x in p.log],
+                             [("release", 1, 0.0, f"Owenheal fights on {shown}")],
+                             "the log line says who and on which map (Supervisor msg_9e5b77e04755)")
+            self.assertIn("attacked while travelling", p.log[0]["hold_why"])
+
+    def test_a_member_pulled_into_a_fight_on_another_map_during_the_hold(self):
+        """Review review-common-same-map-20261208 item 1: the likelier order, the hold already running on map 0 when
+        Owenheal is pulled into a fight inside: attacked there, or in combat with no attacker in the record yet."""
+        for shape in ("attacked", "combat"):
+            p = self.party()
+            p.att = {"Owentank": ("m1",)}
+            p.mobs = [p.mob("m1", seen_by=("Owentank",))]
+            for _ in range(2):
+                self.assertTrue(p.round(RUN)["hold"], shape)
+            if shape == "attacked":
+                p.att["Owenheal"] = ("x1",)
+                p.mobs.append(p.mob("x1", seen_by=("Owenheal",)))
+                p.combat = {"Owenheal": False}
+            else:
+                p.combat = {"Owenheal": True}
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["why"]), (False, "released", "Owenheal fights on map 33"), shape)
+            self.assertEqual([x["travel"] for x in p.log], ["hold", "release"], shape)
+
+    def test_on_the_mains_map_combat_alone_or_an_attacker_alone_is_a_fight(self):
+        """The fight's signs on the main's map, each one alone: the paladin in combat with no attacker in the record,
+        or the tank attacked before its own combat flag shows it. Either one makes a fight of the walk (a hold)."""
+        for sign in ("combat", "attacker"):
+            p = self.party()
+            if sign == "combat":
+                p.combat = {"Owenlight": True}
+            else:
+                p.att = {"Owentank": ("m1",)}
+                p.mobs = [p.mob("m1", seen_by=("Owentank",))]
+                p.combat = {"Owentank": False}
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["attackers"]), (True, "hold", 0 if sign == "combat" else 1),
+                             sign)
+
+    def test_mobs_inside_still_naming_the_tank_do_not_count(self):
+        """The tank walked out with mobs on it; the three inside still see them target it (not in combat themselves):
+        the record lists them on the tank. Before: 3 mobs, or an elite -> released."""
+        for rank, more in (("normal", ("w1", "w2")), ("elite", ("e1",))):
+            p = self.party()
+            p.att = {"Owentank": ("m1",) + more}
+            p.mobs = [p.mob("m1", seen_by=("Owentank",))] + [p.mob(m, rank, seen_by=self.INSIDE) for m in more]
+            for _ in range(3):
+                t = p.round(RUN)
+                self.assertEqual((t["hold"], t["attackers"]), (True, 1), (rank, t))
+            self.assertEqual([(x["travel"], x["attackers"], x["mobs"]) for x in p.log], [("hold", 1, ["Mob m1"])])
+
+    def test_a_low_member_hit_only_from_another_map_is_not_attacked(self):
+        """The paladin at 40 % next to the tank; its only attacker is a mob inside, still naming it (seen by the three
+        there): no attacked member below 50 % on map 0. Before: released."""
+        p = self.party()
+        p.att = {"Owentank": ("m1",), "Owenlight": ("z",)}
+        p.mobs = [p.mob("m1", seen_by=("Owentank",)), p.mob("z", seen_by=self.INSIDE)]
+        p.combat = {"Owenlight": False}
+        p.hp["Owenlight"] = 40
+        for _ in range(3):
+            self.assertTrue(p.round(RUN)["hold"], p.log)
+        p.mobs[1]["seen_by"] = {"Owenlight": 1.0}     # the same mob on map 0: he is attacked, below 50 %
+        t = p.round(RUN)
+        self.assertEqual((t["hold"], t["why"]), (False, "Owenlight below 50 %"))
+
+    def test_an_attacker_seen_only_from_beyond_range_yd_does_not_count(self):
+        """Follow-up review item 1: seen: true but not in the record's mobs (beyond range_yd, 100 yd, of everyone who
+        sees it): its viewers and map unknown. Before: "not seen, rank unknown" -> released. Seen: false (only a
+        status lists it) on a member on the main's map still releases it (Release.test_an_attacker_nobody_sees)."""
+        p = self.party()
+        p.att = {"Owentank": ("m1", "f1")}
+        p.mobs, p.far = [p.mob("m1", seen_by=("Owentank",))], {"f1"}
+        for _ in range(3):
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["attackers"]), (True, 1), t)
+
+    def test_the_mains_map_unknown_everything_counts(self):
+        """Its status lost in the hold: no filter, as in the retreat (the hold only starts on a known continent)."""
+        p, _t = held()
+        p.maps = {"Owentank": None, "Owenheal": 33}
+        p.att = {"Owentank": ("m1", "w1", "w2")}
+        p.mobs = [p.mob("m1"), p.mob("w1", seen_by=("Owenheal",)), p.mob("w2", seen_by=("Owenheal",))]
+        t = p.round(RUN)
+        self.assertEqual((t["hold"], t["why"]), (False, "3 mobs on the party (fight at 3)"))
+
+
 class End(unittest.TestCase):
     def test_outran_them_then_the_next_fight_on_the_way_holds_again(self):
         p, _t = held()
@@ -342,8 +482,10 @@ class Logged(unittest.TestCase):
         c = runner.Common(tmp / "config.json", tmp / "snapshot.json", tmp / "guards", tmp / "logs",
                           clock=lambda: 0.0, sleep=lambda s: None, out=lambda s: None)
         for i in range(6):
-            ms = {n: mem(n, (i * RUN, 0, 0), attackers=("m1",) if i == 5 and n == "Owentank" else ()) for n in NAMES}
-            mobs = [{"id": "m1", "name": "Mob m1", "rank": "normal", "reaction": "hostile", "pos": [35.0, 1.0, 0.0]}]
+            ms = {n: mem(n, (i * RUN, 0, 0), attackers=("m1",) if i == 5 and n == "Owentank" else (), seen=("m1",))
+                  for n in NAMES}
+            mobs = [{"id": "m1", "name": "Mob m1", "rank": "normal", "reaction": "hostile", "pos": [35.0, 1.0, 0.0],
+                     "seen_by": {"Owentank": 1.0}}]
             c.step({"schema": 1, "seq": i, "ts": 1000.0 + i, "pid": 1, "poll_s": 1, "members": ms, "mobs": mobs})
         lines = [json.loads(x) for x in (tmp / "logs" / "common.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([x["travel"] for x in lines if "travel" in x], ["hold"])

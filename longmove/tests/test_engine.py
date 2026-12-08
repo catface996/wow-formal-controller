@@ -1018,7 +1018,8 @@ class Danger(unittest.TestCase):
         self.assertIn("Sky Shadow", ans["error"])
 
     def test_a_hostile_npc_from_the_sightings_cache_refuses_a_start(self):
-        """Supervisor 2026-12-08: Samantha Swifthoof (level 40 NPC by the road) is never in the record's mobs."""
+        """Supervisor 2026-12-08: Samantha Swifthoof (level 40 NPC by the road) was never in the record's mobs then (the
+        record has the hostile NPCs in sight only since the evening of 2026-12-08): the sightings cache brings her."""
         wd = World(LONG)
         wd.npc_danger = {0: [dict(a_mob("Samantha Swifthoof", (395.0, 25.0, 0.0), level=40, rank="normal"), t=950.0)]}
         w = walker(wd)
@@ -1055,7 +1056,8 @@ class Danger(unittest.TestCase):
                          "the near one does not hold a way out back")
 
     def test_an_npc_seen_lately_on_the_way_stops_the_walk(self):
-        """Follow-up review: an NPC never comes in the record's mobs; the cache's fresh place counts as in view."""
+        """Follow-up review: an NPC out of every every-round look (behind a wall; before 2026-12-08 every NPC) is in
+        no record's mobs; the cache's fresh place counts as in view."""
         wd, w = started(LONG, 5)
         x = wd.m["Owentank"]["pos"][0]
         sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc")
@@ -1400,6 +1402,76 @@ class DangerNpc(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
 
+    def test_walking_a_guard_in_view_does_not_hide_another_ones_place_ahead(self):
+        """Review hostile-npc-mobs 2026-12-08 item 1: since the record's mobs have the hostile NPCs in sight, one
+        Deathguard in view (behind the main, off the way) dropped every remembered place of that name, so another
+        Deathguard ahead, seen a moment ago and now behind a house, no longer stopped the walk."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        ahead = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                     roles=["gossip"])
+        w.danger.learn([ahead], 0, 28, w._danger_levels(), wd.now)
+        wd.view_mobs = [dict(ahead, pos=[x - 30.0, 90.0, 0.0])]       # the other one, in sight
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_guard_50_yd_from_another_ones_place_hides_it_at_no_age(self):
+        """Follow-up review item 1 / 2: guard A in sight 55 yd beside the way (no hit itself), guard B's place 15 yd
+        beside the path ahead, 50 yd from A, behind a house for 2 s / 9 s / 25 s: B's place stops the walk every time
+        (a reach from A, 25 + 3 yd a second of the age, let it go after 9 s)."""
+        for age in (2.0, 9.0, 25.0):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                     roles=["gossip"])
+            w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - age)
+            wd.view_mobs = [dict(b, pos=[x + 30.0, 55.0, 0.0])]       # A
+            wd.run(w, 2)
+            self.assertEqual(w.phase, "stopped", f"B's place {age} s old")
+            self.assertIn("前方有高等级怪：Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_creature_next_to_a_guards_place_does_not_hide_it(self):
+        """Follow-up review item 2: a level 20 creature of another name 10 yd from B's place, no NPC of B's name in
+        view: B's place stops the walk."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 15.0, 0.0), level=55, rank="normal"), kind="npc",
+                 roles=["gossip"])
+        w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - 2.0)
+        wd.view_mobs = [dict(a_mob("Hillsbrad Peasant", (x + 60.0, 25.0, 0.0), level=20, rank="normal"),
+                             kind="creature")]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_guard_20_yd_from_the_one_in_view_still_stops(self):
+        """Second follow-up review 1: A in view 50 yd beside the path ahead, a place of the same name 20 yd from it
+        (30 yd beside the path) seen 2 s ago: that place stops the walk (no dedupe within 25 yd either)."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        b = dict(a_mob("Tarren Mill Deathguard", (x + 60.0, 30.0, 0.0), level=55, rank="normal"), kind="npc",
+                 roles=["gossip"])
+        w.danger.learn([b], 0, 28, w._danger_levels(), wd.now - 2.0)
+        wd.view_mobs = [dict(b, pos=[x + 60.0, 50.0, 0.0])]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Tarren Mill Deathguard", w.why)
+
+    def test_walking_a_place_of_the_npc_in_view_counts_for_30_s_as_before(self):
+        """The cost of not leaving a place out for a name in view, the same as before 2026-12-08 (no NPC in the view
+        then): Samantha seen 10 s ago 15 yd beside the path ahead, now in view 45 yd beside it, still stops the walk;
+        her place 40 s old (past DANGER_RECENT_S) does not."""
+        for age, phase in ((10.0, "stopped"), (40.0, "moving")):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
+                       roles=["questgiver"])
+            w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now - age)
+            wd.view_mobs = [dict(sam, pos=[x + 60.0, 45.0, 0.0])]
+            wd.run(w, 2)
+            self.assertEqual(w.phase, phase, (age, w.why))
+
     def test_a_view_mob_the_memory_knows_as_a_guard_is_one(self):
         """The record's view gives no roles (or no kind): the memory's guard flag makes it a guard, so one 8 below the
         main ahead stops the walk; its own roles in the view win."""
@@ -1454,6 +1526,141 @@ class DangerNpc(unittest.TestCase):
             wd.advance(1.0)
         self.assertGreaterEqual(wd.npc_reads - n0, 3, "10 s of a move: every 3 s")
         self.assertLessEqual(wd.npc_reads - n0, 4)
+
+
+SW_FP, IF_FP = (-8840.56, 489.7, 109.61), (-4821.78, -1155.44, 502.21)   # the Stormwind / Ironforge flight points
+SEWER_BEAST = (-8783.6, 487.4, 85.9)    # in the canal, 57 yd from SW_FP (the sightings cache, 2026-12-08)
+
+
+class DangerCapital(unittest.TestCase):
+    """Supervisor 2026-12-08 (msg_1c5743da3e30): "longmove 去 node:Stormwind 一直被拒，原因是 Sewer Beast（50 级稀有，运河
+    水里的鳄鱼），离航点 57 码。它只在运河水里游，不上岸，挡住整座主城不合理 ... 在友方主城（Stormwind、Ironforge、
+    Darnassus）范围内，稀有怪的半径缩小": a rare / elite creature seen in a friendly capital counts within
+    danger_capital_yd (15) at the end, the later walks, the planned route and the path ahead."""
+
+    def beast_mem(self, at=SEWER_BEAST, zone="Stormwind City", rank="rare", **entry):
+        raw = remembered(("Sewer Beast", 50, at))
+        raw["entries"][0].update(rank=rank, **entry)
+        if zone is not None:
+            raw["entries"][0]["pts"][0].append(zone)
+        return raw
+
+    def to_stormwind(self, mem, **over):
+        """The 2026-12-08 13:06 plan: 3 yd to the Ironforge flight master, fly to Stormwind."""
+        wd = World([walk_seg(1, IF_FP, (IF_FP[0], IF_FP[1] + 3.0, IF_FP[2]), "Ironforge, Dun Morogh"),
+                    {"n": 2, "kind": "fly", "from": {"name": "Ironforge, Dun Morogh", "pos": list(IF_FP), "map": 0},
+                     "to": {"name": "Stormwind, Elwynn", "pos": list(SW_FP), "map": 0}, "yd": 6307, "seconds": 225,
+                     "info": {"node": 2}}], start=IF_FP)
+        wd.m["Owentank"]["zone"] = "Ironforge"
+        wd.danger_in = mem
+        w = walker(wd, **over)
+        return wd, w, w.start("0:-8840.56,489.7,109.61")
+
+    def test_the_stormwind_flight_point_is_not_refused(self):
+        wd, w, ans = self.to_stormwind(self.beast_mem())
+        self.assertTrue(ans["ok"], ans)
+        for over, why in (({"danger_capital_yd": 0}, "capital radius 0: off"), ({"danger_capitals": []}, "none")):
+            ans = self.to_stormwind(self.beast_mem(), **over)[2]
+            self.assertFalse(ans["ok"], why)
+            self.assertIn("终点附近有高等级怪：Sewer Beast（50 级稀有，比主力 Owentank 高 22 级）", ans["error"])
+            self.assertEqual(ans["danger"][0]["yd"], 57)
+        self.assertFalse(self.to_stormwind(self.beast_mem(zone=None))[2]["ok"], "a place without its zone: as before")
+        self.assertFalse(self.to_stormwind(self.beast_mem(zone="Elwynn Forest"))[2]["ok"], "outside a capital")
+
+    def test_an_end_right_by_it_is_still_refused(self):
+        wd, w, ans = self.to_stormwind(self.beast_mem(at=(SW_FP[0] + 10.0, SW_FP[1], 85.9)))
+        self.assertFalse(ans["ok"])
+        self.assertIn("Sewer Beast（50 级稀有，比主力 Owentank 高 22 级，主城 Stormwind City 里只算 15 码内）",
+                      ans["error"])
+        self.assertEqual((ans["danger"][0]["yd"], ans["danger"][0]["capital_yd"]), (10, 15.0))
+
+    def test_guards_and_npcs_in_a_capital_keep_their_rules(self):
+        guard = self.beast_mem(at=(SEWER_BEAST[0] + 15.0, SEWER_BEAST[1] + 20.0, 85.9), rank="normal", npc=True,
+                               guard=True)                                     # 74 yd from SW_FP: the 80 yd rule
+        self.assertFalse(self.to_stormwind(guard)[2]["ok"], "a guard")
+        npc = self.beast_mem(rank="elite", npc=True)
+        self.assertFalse(self.to_stormwind(npc)[2]["ok"], "an elite NPC 57 yd off: the usual 60 yd")
+        normal = self.beast_mem(rank="normal")
+        self.assertFalse(self.to_stormwind(normal)[2]["ok"], "a normal creature 22 above: the usual 60 yd")
+
+    def test_a_later_walk_by_it(self):
+        def start(dy, **over):
+            segs = [walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0)), walk_seg(2, (100.0, 0.0, 0.0), (400.0, 0.0, 0.0))]
+            wd = World(segs)
+            wd.danger_in = self.beast_mem(at=(250.0, dy, 0.0))
+            return walker(wd, **over).start("0:1,2,3")
+        self.assertTrue(start(25.0)["ok"], "25 yd beside the second walk in Stormwind")
+        ans = start(10.0)
+        self.assertFalse(ans["ok"])
+        self.assertIn("第 2 段步行路线上", ans["error"])
+        self.assertFalse(start(25.0, danger_capital_yd=0)["ok"], "the usual 40 yd")
+
+    def test_a_planned_route_by_it(self):
+        """The memory part of the route check (path_plan's straight line here)."""
+        def run(dy, **over):
+            wd = World(LONG)
+            wd.danger_in = self.beast_mem(at=(200.0, dy, 0.0))
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            wd.run(w, 3)
+            return w
+        self.assertEqual(run(25.0).phase, "moving")
+        w = run(10.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Sewer Beast（50 级稀有，比主力 Owentank 高 22 级，主城 Stormwind City "
+                      "里只算 15 码内）", w.why)
+        self.assertEqual(run(25.0, danger_capital_yd=0).phase, "stopped", "the usual 40 yd")
+
+    def test_a_planned_route_by_one_in_view(self):
+        """The view part of the route check: ignore_danger skips the memory (the view learns it too)."""
+        def run(dy, zone):
+            wd = World(LONG)
+            w = walker(wd)
+            self.assertTrue(w.start("0:1,2,3", ignore_danger=["Sewer Beast"])["ok"])
+            wd.view_mobs = [dict(a_mob("Sewer Beast", (200.0, dy, 0.0), level=50, rank="rare"), zone=zone)]
+            wd.run(w, 3)
+            return w
+        self.assertEqual(run(25.0, "Stormwind City").phase, "moving")
+        w = run(10.0, "Stormwind City")
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Sewer Beast", w.why)
+        w = run(25.0, None)
+        self.assertEqual(w.phase, "stopped", "its nearest viewer's zone unknown: the usual 40 yd")
+        self.assertIn("规划的路线上", w.why)
+
+    def test_walking_ahead_by_one_in_view(self):
+        def run(dy, zone="Stormwind City", rank="rare"):
+            wd, w = started(LONG, 5)
+            x = wd.m["Owentank"]["pos"][0]
+            wd.view_mobs = [dict(a_mob("Sewer Beast", (x + 60.0, dy, 0.0), level=50, rank=rank), zone=zone)]
+            wd.run(w, 2)
+            return w
+        self.assertEqual(run(25.0).phase, "moving", "25 yd beside the path ahead in Stormwind")
+        w = run(10.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Sewer Beast", w.why)
+        self.assertIn("只算 15 码内", w.why)
+        self.assertEqual(run(25.0, zone="Elwynn Forest").phase, "stopped")
+        self.assertEqual(run(25.0, rank="normal").phase, "stopped", "a normal creature: the usual 40 yd")
+
+    def test_the_zone_comes_from_the_sightings_is_saved_and_served(self):
+        """danger.json's Sewer Beast has no zone today: the cache's (its nearest viewer's) fills it in, it is
+        written, GET /api/longmove/danger shows it and the capital setting, and the start goes."""
+        wd = World(LONG)
+        wd.danger_in = self.beast_mem(zone=None)
+        wd.npc_danger = {0: [dict(a_mob("Sewer Beast", SEWER_BEAST, level=50, rank="rare"), t=950.0,
+                                  kind="creature", roles=[], zone="Stormwind City")]}
+        w = walker(wd)
+        self.assertEqual(w.danger.entries["0|Sewer Beast"]["pts"][0][4], None)
+        w.tick()
+        saved = {e["name"]: e for e in wd.saved_danger["entries"]}
+        self.assertEqual(saved["Sewer Beast"]["pts"], [list(SEWER_BEAST) + [950.0, "Stormwind City"]])
+        st = w.danger_state()
+        self.assertEqual(st["capital"], {"yd": 15.0, "zones": ["Stormwind City", "Ironforge", "Darnassus"]})
+        mob = next(m for m in st["mobs"] if m["name"] == "Sewer Beast")
+        self.assertEqual((mob["zone"], mob["capital_places"]), ("Stormwind City", 1))
+        again = self.to_stormwind(wd.saved_danger)[2]
+        self.assertTrue(again["ok"], "read back after a restart: the flight point is no longer refused")
 
 
 class Stops(unittest.TestCase):

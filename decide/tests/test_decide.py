@@ -11,7 +11,7 @@ from common.pipeline import Pipeline
 from common.tests.test_common import member, record
 from decide import runner, trees
 from decide.context import Context
-from decide.execute import GCD_WAIT_S, Executor
+from decide.execute import GCD_WAIT_S, Executor, classify
 from decide.tree import Group, Rule, decide
 
 NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
@@ -270,6 +270,35 @@ class Execute(unittest.TestCase):
         self.assertEqual((r["ok"], r["tried"][-1]["why"], len(self.game.acts())), (False, "gcd", 1))
         self.assertEqual(self.ex.unavailable["Heal"], 100.0 + GCD_WAIT_S)
 
+    def test_a_reply_naming_the_global_cooldown_is_the_gcd_whenever_it_comes(self):
+        """2026-12-08 14:17:04: Owenlight's Divine Protection, then Lay on Hands, refused "ERR on the global cooldown
+        (598 ms left)" 11 s after the guard's last accepted cast: both were locked 15 s as their own cooldowns and it
+        died 5 s later. Fade has its own 30 s cooldown here; no cast was accepted for 60 s."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.game.fail[("cast", 586)] = "cast: ERR on the global cooldown (598 ms left)"
+        r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
+        self.assertEqual((r["ok"], [t["why"] for t in r["tried"]], len(self.game.acts())), (False, ["gcd"], 1),
+                         "the round ends: the fallback would fail the same way")
+        self.assertEqual(self.ex.unavailable["Fade"], 100.0 + GCD_WAIT_S, "free again next round, not 15 s")
+        self.now[0] += 1.0
+        del self.game.fail[("cast", 586)]
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Fade"})["ok"], "the next round it is cast")
+
+    def test_classify_the_server_texts_of_2026_12_08(self):
+        """Review executor-gcd-text 1: the refusal texts in the 2026-12-08 logs; only a reply naming the global cooldown
+        is the GCD, the newer real-cooldown text with its "ms left" stays a cooldown (Owentank's Bloodrage)."""
+        cases = {"cast: ERR on the global cooldown (598 ms left)": ("gcd", None),
+                 "cast: ERR on the global cooldown (1449 ms left)": ("gcd", None),
+                 "cast: ERR spell not ready (on cooldown) (22 ms left)": ("cooldown", None),
+                 "cast: ERR spell not ready (on cooldown)": ("cooldown", None),
+                 "cast: ERR not enough power (mana/rage/energy)": ("power", None),
+                 "cast: ERR no line of sight to target": ("target", "sight"),
+                 "cast: ERR out of range": ("target", "range"),
+                 "cast: ERR invalid target for that spell": ("target", "invalid"),
+                 "cast: ERR target is already dead": ("target", "invalid"),
+                 "use_item: {'error': \"you don't have that item in your bags\", 'ok': False}": ("other", None)}
+        self.assertEqual({t: classify(t) for t in cases}, cases)
+
     def test_failure_kinds(self):
         self.game.fail[("cast", 2054)] = "ERR not enough power (mana)"
         self.game.fail[("cast", 2052)] = "ERR out of range"
@@ -361,6 +390,14 @@ class ItemNotInTheBags(unittest.TestCase):
         self.game.fail[("use_item", "Mana Potion")] = self.ABSENT
         r = self.ex.execute({"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]})
         self.assertEqual([(t["item"], t["ok"]) for t in r["tried"]], [("Mana Potion", False), ("Lesser Mana Potion", True)])
+
+    def test_an_item_on_the_global_cooldown_is_tried_again_next_round(self):
+        """2026-12-08: a reply naming the global cooldown is never the potions' 30 s cooldown."""
+        self.game.fail["use_item"] = "use_item: ERR on the global cooldown (420 ms left)"
+        r = self.ex.execute({"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]})
+        self.assertEqual([(t["item"], t["why"]) for t in r["tried"]], [("Mana Potion", "gcd")], "no other item now")
+        self.now[0] += 1.0
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
 
     def test_another_refusal_keeps_5_min(self):
         self.game.fail["use_item"] = "ERR you are not high enough level"

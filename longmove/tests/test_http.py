@@ -677,7 +677,7 @@ class Live(unittest.TestCase):
         hostile one that cannot attack, a dead one and one without a map are not."""
         from longmove.live import Live as LiveDeps
         deps = LiveDeps.__new__(LiveDeps)
-        items = {"mob_hostile": [{"map": 0, "pos": [1, 2, 3], "last_seen": 5.0,
+        items = {"mob_hostile": [{"map": 0, "pos": [1, 2, 3], "last_seen": 5.0, "zone": "Stormwind City",
                                   "state": {"name": "Mor'Ladim", "level": 35, "rank": "elite", "reaction": "hostile"}}],
                  "npc": [{"map": 0, "pos": [4, 5, 6], "last_seen": 6.0, "state": {"name": "Samantha Swifthoof", "level": 40,
                                                                               "reaction": "hostile", "can": ["attack", "talk"],
@@ -713,18 +713,64 @@ class Live(unittest.TestCase):
                           "Southshore Guard": [], "Tarren Mill Deathguard": ["gossip"]},
                          "the roles make a guard (danger.is_guard); none given (the cache leaves an empty list out): []")
         self.assertEqual([q.get("atlas") for _, q in asked], [None, 1], "the NPCs from the atlas too")
+        self.assertEqual({m["name"]: m["zone"] for m in got[0] if m["name"] in ("Mor'Ladim", "Samantha Swifthoof")},
+                         {"Mor'Ladim": "Stormwind City", "Samantha Swifthoof": None},
+                         "the cache's zone (its nearest viewer's) goes along (danger.Capitals); none: None")
 
     def test_the_view_carries_the_records_mobs_and_the_members_level(self):
-        """danger.py reads both (Supervisor 2026-12-08)."""
+        """danger.py reads both (Supervisor 2026-12-08); a mob's zone is its nearest viewer's (danger.Capitals,
+        Supervisor 2026-12-08 msg_1c5743da3e30: Sewer Beast in Stormwind's canals)."""
         from longmove.live import compose
-        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3], "level": 28}},
+        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3], "level": 28,
+                                                   "zone": "Elwynn Forest"},
+                                      "Owenheal": {"id": "2137", "life": "alive", "pos": [1, 2, 3],
+                                                   "zone": "Stormwind City"}},
                "mobs": [{"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite", "reaction": "hostile",
-                         "pos": [4, 5, 6], "cast": {"x": 1}}]}
+                         "pos": [4, 5, 6], "cast": {"x": 1}},
+                        {"id": "10", "name": "Sewer Beast", "level": 50, "rank": "rare", "reaction": "hostile",
+                         "pos": [7, 8, 9], "nearest": "Owenheal", "seen_by": {"Owenheal": 20.0, "Owentank": 25.0}},
+                        {"id": "11", "name": "X", "level": 50, "rank": "rare", "reaction": "hostile",
+                         "pos": [7, 8, 9], "nearest": "Nobody"}]}
         v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "idle"},
                           "retreat": {"on": False}}, 5.0)
         self.assertEqual(v["members"]["Owentank"]["level"], 28)
-        self.assertEqual(v["mobs"], [{"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite",
-                                      "reaction": "hostile", "pos": [4, 5, 6]}])
+        self.assertEqual(v["mobs"][0], {"id": "9", "name": "Mor'Ladim", "level": 35, "rank": "elite",
+                                        "reaction": "hostile", "pos": [4, 5, 6], "zone": None})
+        self.assertEqual([m["zone"] for m in v["mobs"]], [None, "Stormwind City", None],
+                         "the nearest viewer's zone (not the main's), none without a known nearest viewer")
+
+    def test_a_stale_viewer_status_gives_a_mob_no_zone(self):
+        """Review-longmove-capital-rares 4: the record keeps a member's last good status; one older than
+        ZONE_MAX_AGE_S (10 s) may say a city it has left, so the mob gets no zone (the usual radius)."""
+        from longmove.live import ZONE_MAX_AGE_S, compose
+        def zone(age):
+            rec = {"ts": 1.0, "members": {"Owenheal": {"id": "2137", "life": "alive", "pos": [1, 2, 3],
+                                                       "zone": "Stormwind City", "status_age_s": age}},
+                   "mobs": [{"id": "10", "name": "Sewer Beast", "level": 50, "rank": "rare", "reaction": "hostile",
+                             "pos": [7, 8, 9], "nearest": "Owenheal"}]}
+            return compose(rec, {"ok": True, "age_s": 0.1, "main": "Owenheal", "travel": {"state": "idle"},
+                                 "retreat": {"on": False}}, 5.0)["mobs"][0]["zone"]
+        self.assertEqual(ZONE_MAX_AGE_S, 10.0)
+        self.assertEqual([zone(a) for a in (None, 1.5, 10.0, 10.5, 60.0)],
+                         ["Stormwind City", "Stormwind City", "Stormwind City", None, None])
+
+    def test_the_view_passes_on_a_record_mobs_kind_and_roles(self):
+        """2026-12-08: the record's mobs carry kind (hostile NPCs are mobs now) and an NPC its roles: danger.py judges a
+        hostile NPC in view by the NPC line (kind npc). A record without them gives the view as before."""
+        from longmove.live import compose
+        rec = {"ts": 1.0, "members": {"Owentank": {"id": "2136", "life": "alive", "pos": [1, 2, 3], "level": 28}},
+               "mobs": [{"id": "7", "name": "Tarren Mill Deathguard", "level": 55, "rank": None, "reaction": "hostile",
+                         "pos": [4, 5, 6], "kind": "npc", "roles": ["gossip"], "seen_by": {"Owentank": 9.0}},
+                        {"id": "8", "name": "Boar", "level": 20, "rank": "normal", "reaction": "neutral",
+                         "pos": [7, 8, 9], "kind": "creature"}]}
+        v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "idle"},
+                          "retreat": {"on": False}}, 5.0)
+        self.assertEqual(v["mobs"], [{"id": "7", "name": "Tarren Mill Deathguard", "level": 55, "rank": None,
+                                      "reaction": "hostile", "pos": [4, 5, 6], "zone": None, "kind": "npc",
+                                      "roles": ["gossip"]},
+                                     {"id": "8", "name": "Boar", "level": 20, "rank": "normal", "reaction": "neutral",
+                                      "pos": [7, 8, 9], "zone": None, "kind": "creature"}],
+                         "kind / roles beside the capital rule's zone (no nearest viewer here: None)")
 
     def test_the_view_carries_module_2s_retreat_reason(self):
         """Field report 6: the stop after a retreat names it (module 2's /api/party retreat.why)."""
