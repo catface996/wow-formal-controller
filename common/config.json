@@ -12,5 +12,6 @@
   "travel_hold_in_instances": 0,
   "retreat_threat": 6,
   "retreat_in_instances": 0,
+  "retreat_chase_s": 20,
   "retreat_weights": {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
 }

@@ -438,6 +438,29 @@ f = g({ action: { do: 'cast', spell: 2054, target: '2135', why: 'Owenlight 50%' 
 check('a rooted heal: node names', f.label === '常规治疗' && f.text.includes('大撤退 › 被定身 › 常规治疗'), f);
 f = g({ action: { do: 'cast', spell: 600, target: '2135', why: 'danger Owenlight 15% (3 s: 15%)' }, by: 'Owenheal/R_retreat/rooted/C2_danger', result: { ok: true } }, 'heal', 'Owenheal');
 check('a rooted danger heal is a danger key event', f.key === 'danger' && f.text.includes('被定身 › 极速治疗'), f);
+// 撤退 a (common/retreat.py "chased", Supervisor msg_55b3a13596e0, scorecard 2026-12-08 #3): the same mob still on the same member
+f = g({ retreat: 'end', how: 'chased', after_s: 20, score: 3, main_moved_yd: 140.9, hp: {}, dead: [], member: 'Owenheal', chase_s: 20,
+  mobs: [{ id: '17379390979689163118', name: 'Dark Iron Tunneler', for_s: 20 }, { id: 'b', name: 'Dark Iron Saboteur', for_s: 21 }] }, 'common', null);
+check('retreat end chased', f.key === 'retreat' && f.text === '大撤退结束：撤了 20 秒还没甩掉：Dark Iron Tunneler、Dark Iron Saboteur 一直在打 Owenheal，回头开打（20 秒，主力退了 140.9 码）', f);
+f = g({ retreat: 'tick', main: 'Owentank', after_s: 15, score: 6, chasers: 2, coming: 0, main_left: 40, hp: {}, chased: 'Owenheal', chased_s: 14 }, 'common', null);
+check('retreat tick: who the same mob has had the longest', f.text === '撤退中 15 秒：威胁 6，在打 2 只、追来 0 只，主力还剩 40 个点，同一只怪追着 Owenheal 打了 14 秒', f);
+f = g({ retreat: 'tick', main: 'Owentank', after_s: 5, score: 6, chasers: 0, coming: 3, main_left: 4, hp: {}, chased: null, chased_s: null }, 'common', null);
+check('retreat tick: nobody chased', f.text === '撤退中 5 秒：威胁 6，在打 0 只、追来 3 只，主力还剩 4 个点', f);
+// 撤退 b (decide/trees/healer.py MOBBED, scorecard #4): someone mobbed, the healer heals as in a fight
+f = g({ retreat: 'mobbed', member: 'Owenfrost', hp: 39, mobs: 5, yd: 2.3, after_s: 29.1 }, 'heal', 'Owenheal');
+check('retreat mobbed', f.key === 'retreat' && f.cls === 'c-incident' && f.who === 'Owenheal'
+  && f.text === '撤退中 Owenfrost 被 5 只怪围着打、血量 39%（2.3 码）：治疗停下照常加血，可以读条', f);
+f = g({ retreat: 'mobbed_end', member: 'Owenfrost', why: 'hp', after_s: 6.2, hp: 72 }, 'heal', 'Owenheal');
+check('retreat mobbed_end', f.key === 'retreat' && f.cls === 'c-event' && f.text === '不再停下加血（血量回到 50% 以上，6.2 秒），接着往回走', f);
+f = g({ retreat: 'mobbed_end', member: 'Owenfrost', why: 'retreat_over', after_s: 3, hp: 40 }, 'heal', 'Owenheal');
+check('retreat mobbed_end: the retreat over', f.text === '照常加血时撤退结束了（3 秒）', f);
+f = g({ action: { do: 'cast', spell: 2054, target: '2138', why: 'Owenfrost 39%' }, by: 'Owenheal/R_retreat/mobbed_heal/C4_heal', result: { ok: true } }, 'heal', 'Owenheal');
+check('a mobbed heal: node names, a retreat key event', f.label === '常规治疗' && f.key === 'retreat'
+  && f.text.includes('大撤退 › 有人被围：照常加血 › 常规治疗') && !/mobbed_heal/.test(f.text), f);
+f = g({ action: { do: 'move', pos: [1, 2, 3], why: 'Owenfrost 39%: stop walking for Heal' }, by: 'Owenheal/R_retreat/mobbed_heal/C4_heal', result: { ok: true } }, 'heal', 'Owenheal');
+check('a mobbed stop is no key event', f.key === null && f.text.includes('有人被围：照常加血'), f);
+f = g({ hold: 'Owenheal/R_retreat/mobbed_heal/casting' }, 'heal', 'Owenheal');
+check('mobbed casting hold node', f.type === 'hold' && f.text.includes('大撤退 › 有人被围：照常加血 › 施法中'), f);
 
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);

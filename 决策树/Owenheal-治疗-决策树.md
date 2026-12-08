@@ -33,7 +33,7 @@ flowchart TD
     P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？"}
     A1 -- 是 --> A1Y["上浮 move"]
     A1 -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
-    R -- 是 --> RY["stop_attack → walk 沿来路 → instant_heal 瞬发治疗 → hold"]
+    R -- 是 --> RY["stop_attack → mobbed_heal 有人被 3 只以上打、血 < 50%：照常加血（可读条）→ walk 沿来路 → instant_heal 瞬发治疗 → hold"]
     R -- 否 --> T{"T_travel：赶路不还手？"}
     T -- 是 --> TY["stop_attack → casting 读条中不动 → instant_heal → follow_main → hold"]
     T -- 否 --> B{"不在战斗中？"}
@@ -68,7 +68,8 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869）："治疗定身时照常读条治疗"）：昏迷什么都不发；定身按 `ROOTED` 表：`casting`（读条中不动）→ `C2_danger` → `C4_heal`，和战斗中一样照常读条，谁都不走过去、不跟随（`no_walk`：够不着或看不见的跳过，治下一个够得着的，例如坦克 45 码外照样给 10 码外的骑士读条）→ 不动；这段路不判卡住、不跳点，定身结束接着走。没被定住：`stop_attack` → `walk` → `instant_heal`（两次移动之间，只救急：有人在 C2 的危险线下（血低于 20%，或 3 秒内会低于 20%），按主力 → 自己 → 队友，只放瞬发：自己 绝望祷言 → 真言术：盾 → 恢复，别人 盾 → 恢复；没人危险就不加血；公共冷却里跳过）→ `hold` | 用户 2026-12-06；只救急：用户 2026-12-07 “撤退时，除非救急，否则不加血”（2026-12-06 20:54、2026-12-07 00:33 两次撤退时给坦克上恢复 / 盾，追兵转打治疗，两次都死了） |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869）："治疗定身时照常读条治疗"）：昏迷什么都不发；定身按 `ROOTED` 表：`casting`（读条中不动）→ `C2_danger` → `C4_heal`，和战斗中一样照常读条，谁都不走过去、不跟随（`no_walk`：够不着或看不见的跳过，治下一个够得着的，例如坦克 45 码外照样给 10 码外的骑士读条）→ 不动；这段路不判卡住、不跳点，定身结束接着走。没被定住：`stop_attack` → `mobbed_heal`（撤退 b，见下）→ `walk` → `instant_heal`（两次移动之间，只救急：有人在 C2 的危险线下（血低于 20%，或 3 秒内会低于 20%），按主力 → 自己 → 队友，只放瞬发：自己 绝望祷言 → 真言术：盾 → 恢复，别人 盾 → 恢复；没人危险就不加血；公共冷却里跳过）→ `hold` | 用户 2026-12-06；只救急：用户 2026-12-07 “撤退时，除非救急，否则不加血”（2026-12-06 20:54、2026-12-07 00:33 两次撤退时给坦克上恢复 / 盾，追兵转打治疗，两次都死了） |
+| 2a | `R_retreat/mobbed_heal`（`MOBBED` 表，在 `walk` 前面） | 撤退中，40 码内（`CAST_RANGE_YD`）有人身上 ≥ 3 只怪（`MOBBED_MOBS`：他的攻击者加上目标是他的怪，被控、已死的不算）、血 < 50%（`MOBBED_HP`）；条件没了、它开始的读条还没读完时也算（`mobbed_track`，每轮在 prepare 里判断） | `casting`（读条中不动）→ `C2_danger` → `C4_heal`，和战斗中一样，可以读条，治谁按战斗里的顺序；谁都不走过去、不跟随看不见的人（`no_walk`，同定身）；还在走来路时，要读条先停下（`move` 到自己站的地方，下一轮读），瞬发照放（备选里去掉要读条的）；没东西可放（蓝 < 15%、都在冷却、够不着、看不见）就往下走 `walk`，不会站着不动。日志 `mobbed` / `mobbed_end` | 撤退 b：Supervisor msg_55b3a13596e0 代用户按评分表（`orca/scorecard-guard-changes-20261208.md` 第 4 条）定："撤退中有人被 ≥3 只追打且血 <50% → 治疗照常加血（不只救急）"，推翻了用户先前的"暂时不需要优化撤退方案"；2026-12-08 18:44:56 治疗自己 42%、3 只在打，19:11:17 Owenfrost 39%、5 只在打，都只放了瞬发，都死了 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting`（读条中不动）→ `instant_heal`（`t_heal`：低于 Renew 线、40 码内、看得到的人，按 C4 的顺序；被打且低于 Heal 线、没有虚弱灵魂 → Power Word: Shield，否则 Renew 过期就补；公共冷却里跳过）→ `follow_main` → `hold` | 用户 2026-12-06："治疗只用瞬发" |
 | 4 | `B_out_of_combat` | 不在战斗中 | | |
 | 4.1 | 　`casting` | 读条没完 | 不动 | |
@@ -169,7 +170,7 @@ stateDiagram-v2
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 施法中：本轮不动作」、「战斗 › 无事可做」 |
 | `spot`：`pick` / `none` / `void` / `resume` / `arrived` / `check` / `away` / `end` | 安全点（`C3_safe_spot`）和走近点（`C2_danger/approach`、`C4_heal/approach`） | 「站位」，规则名显示为治疗安全点、治疗走近濒危的人、治疗走近要加血的人；关键事件「安全站位」 |
 | `spot`：`follow` / `follow_end` | 看不到人的跟随（`C2_danger/los`、`C4_heal/los`） | 「站位」：治疗看不到濒危的人 / 要加血的人 → 跟随 / 停止跟随（看到他了、到 5 码内、跟了 10 秒还看不到……） |
-| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」 |
+| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` / `mobbed` / `mobbed_end` | 大撤退中（`mobbed`：有人被围、开始照常加血；`mobbed_end`：`why` 血回到 50% 以上 / 怪少于 3 只 / 人不在了 / 离开 40 码 / 撤退结束了） | 「大撤退」 |
 | `breath` | 水下 | 「呼吸」 |
 
 动作的 `why`：`danger 名字 N% (3 s: N%)`（后面可能跟 ` (walking)`、`: out of range`、`: no line of sight, follow him`、`: stop walking for Heal`）、`名字 N%`（C4，可能跟 ` (walking)`、` (walking in)`、` (no walk)`）、`out of combat 名字 N%`、`mana N% (现有/上限): 药水名`、`safe spot`、`attacked, no safe spot, main near`（Fade）、`怪 on 主力`（暗言术：痛）、`followed 名字 out of sight: sees him / close / timeout / gone`、`travelling, hold fire (原因): 名字 N%`、`retreat: 名字 N%`、`before the cast bar of Heal on 目标 (next round)`（先停跟随）。
@@ -184,7 +185,7 @@ stateDiagram-v2
 - 公共冷却 1.5 秒、脱战只治 40 码内、喝水时只治 < 40%：v2 没写。
 - 暗言术：痛收紧（2026-12-08，审计 H2）：蓝 ≥ 70%（v2 是 50%）、怪血 ≥ 50%（v2 是 25%），并且没有人低于 Renew 线；下面第一部分 5 节的表是 v2 原来的数。
 - 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"。暗言术：痛写 `data\marks` 的 `dot`，不是 `logs\dots.json`。
-- v2 之后加的：法力药水（2026-12-05）、大撤退和赶路不还手里只放瞬发（2026-12-06）、大撤退时只救急（2026-12-07）、脱战补 Power Word: Fortitude 和 Inner Fire（2026-12-08；赶路不还手时不补，那时队伍在战斗中）、收法师的水（2026-12-08，默认关）。
+- v2 之后加的：法力药水（2026-12-05）、大撤退和赶路不还手里只放瞬发（2026-12-06）、大撤退时只救急（2026-12-07）、大撤退中有人被 3 只以上打且血 < 50% 时照常加血（2026-12-08，撤退 b）、脱战补 Power Word: Fortitude 和 Inner Fire（2026-12-08；赶路不还手时不补，那时队伍在战斗中）、收法师的水（2026-12-08，默认关）。
 
 ---
 

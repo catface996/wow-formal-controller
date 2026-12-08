@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from . import trail
+from . import retreat, trail
 
 CONFIG = Path(__file__).with_name("config.json")
 LEAD_ORDER = ["Owentank", "Owenlight", "Owenblade"]
@@ -23,6 +23,9 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     # the party retreats (retreat.py, user 2026-12-06) when the threat reaches this x strength / full strength
     "retreat_threat": (6.0, 0.5, 100.0, False),
     "retreat_in_instances": (0, 0, 1, True),   # 1: inside instances too (0: open world only)
+    # 撤退 a (retreat.py "chased", Supervisor msg_55b3a13596e0 for the user, scorecard 2026-12-08 #3): the same mob on the
+    # same member this many seconds in a retreat ends it, the party fights
+    "retreat_chase_s": (retreat.CHASE_S, 5.0, 600.0, False),
 }
 # each member's part of the party's strength (retreat.py; user 2026-12-06 "队伍没了tank，没人抗，不容打赢，没了治疗，也不容易
 # 打赢"): name -> weight, 0-10; a member not listed weighs 1

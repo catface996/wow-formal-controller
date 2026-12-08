@@ -328,6 +328,7 @@ class Config(unittest.TestCase):
                              "trail_climb_yd": 5.0, "trail_return_yd": 5.0, "trail_max_points": 100,
                              "trail_jump_yd": 60.0, "travel_hold_hp_pct": 50.0, "travel_max_attackers": 3,
                              "travel_hold_in_instances": 0, "retreat_threat": 6.0, "retreat_in_instances": 0,
+                             "retreat_chase_s": 20.0,
                              "retreat_weights": {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6,
                                                  "Owenblade": 0.6}})
         self.assertEqual(config.parse({"retreat_weights": {"Owentank": 3, "Owenheal": "x"}}, c)["retreat_weights"],

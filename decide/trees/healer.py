@@ -3,7 +3,11 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, instants between the legs only for someone in danger
-      (r_heal); held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.holding: a root / stun
+      (r_heal); someone within 40 yd with 3 or more mobs on him below 50 % (撤退 b, Supervisor msg_55b3a13596e0 for
+      the user, scorecard 2026-12-08 #4; mobbed_track, MOBBED) -> before the walk: casting hold, C2_danger, C4_heal as
+      in a fight, cast bars included (a stop first while it walks), walking to nobody; the walk goes on once the case
+      is over (its bar first) or whenever nothing can be cast; held in place (Supervisor for the user 2026-12-08,
+      msg_1f58903c6869, shared.holding: a root / stun
       debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: casting hold, C2_danger, C4_heal as
       in a fight, cast bars included, walking
       and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing
@@ -108,6 +112,10 @@ BUFF_ORDER = ("Owentank", "Owenheal", "Owenlight", "Owenfrost", "Owenblade")
 PARTY_BUFFS = tuple((n, FORTITUDE) for n in BUFF_ORDER)   # (member, spell), in this order (shared.party_buff_todo)
 SELF_BUFFS = (INNER_FIRE,)                               # range 0: on itself, no target (shared.self_buff_todo)
 BUFF_MANA = 60                                           # mana % at least (Fortitude rank 2: 155 of ~1444)
+# 撤退 b (Supervisor msg_55b3a13596e0 for the user, scorecard orca/scorecard-guard-changes-20261208.md #4): in a retreat,
+# someone within CAST_RANGE_YD with this many mobs on him and below this hp % -> heal as in a fight (MOBBED rows)
+MOBBED_MOBS = 3
+MOBBED_HP = 50
 
 
 # ---------- small helpers ----------
@@ -355,6 +363,7 @@ def prepare(c):
     S.party_buff_verify(c)  # did the Fortitude it cast land (the member's next status read)
     for sp in SELF_BUFFS:
         S.self_buff_check(c, sp)
+    mobbed_track(c)  # 撤退 b: someone mobbed in a retreat (flags["mobbed_on"], its mobbed / mobbed_end lines)
     spotlog.track(c, ended=ended)  # the positioning log, last: arrived / check / away / end (never raises)
 
 
@@ -641,7 +650,8 @@ def r_heal(c):
     below DANGER_HP now or in DANGER_AHEAD_S, the dangers() order main -> self -> others) gets a heal, and only an
     instant (a cast bar would stop the run): himself Desperate Prayer -> Power Word: Shield -> Renew, the others the
     shield -> Renew. Any other heal draws the chasers: 2026-12-06 20:54 and 2026-12-07 00:33 it renewed / shielded the
-    tank (85 %, 73 %) while running, the mobs turned on it and it died both times."""
+    tank (85 %, 73 %) while running, the mobs turned on it and it died both times. (Someone mobbed: the MOBBED rows
+    before the walk heal as in a fight, 撤退 b.)"""
     pct, _cur = mana(c)
     if pct is not None and pct < OOM:
         return None
@@ -799,12 +809,144 @@ ROOTED = (
 )
 
 
+# ---------- 撤退 b: someone mobbed in a retreat ----------
+# Supervisor msg_55b3a13596e0 for the user, who decided by the scorecard orca/scorecard-guard-changes-20261208.md #4
+# ("撤退中有人被 ≥3 只追打且血 <50% → 治疗照常加血（不只救急）"; it overrides his earlier "暂时不需要优化撤退方案" and, for
+# this case, his "撤退时，除非救急，否则不加血" of 2026-12-07). 2026-12-08 18:44:56 Owenheal itself was at 42 % with 3 mobs
+# on it (5 at 27 %), 19:11:17 Owenfrost at 39 % with 5 on him 2-12 yd away; between the legs it cast only instants
+# (Desperate Prayer, Shield, Renew) and both died. While someone within CAST_RANGE_YD has MOBBED_MOBS or more mobs on
+# him and is below MOBBED_HP %, R_retreat's mobbed_heal group (before the walk) heals as C_fight does, cast bars
+# included: it stops its walk for a bar (stood) and walks to nobody. The case is judged once a pass in prepare
+# (mobbed_track); its bar runs out before the walk goes on. Nothing to cast (out of mana, out of range or sight,
+# cooling): the rows give None and the walk goes on that round, so it never stands there doing nothing.
+def attacker_ids(c, p):
+    """Ids of the mobs attacking member p (an entry of people()): for Owenheal itself attackers(); for a teammate his
+    record's attackers and any mob whose target he is, crowd-controlled and dead ones left out (as attackers())."""
+    if p["role"] == "self":
+        return attackers(c)
+    rec = c.collected.get(p["name"]) or {}
+    ids = {str(a.get("id")) for a in rec.get("attackers") or [] if a.get("id") is not None}
+    ids |= {x["id"] for x in c.mobs if (x.get("target") or {}).get("id") == p["id"]}
+    return ids - S.controlled(c) - set(c.flags.get("dead") or ())
+
+
+def mobbed(c):
+    """The people within CAST_RANGE_YD with MOBBED_MOBS or more mobs on them (attacker_ids) and below MOBBED_HP %,
+    lowest hp first (then the name): [(p, mobs)]; once a pass (flags["mobbed"])."""
+    if "mobbed" not in c.flags:
+        out = []
+        for p in people(c):
+            if p["dist"] <= CAST_RANGE_YD and p["hp"] < MOBBED_HP:
+                k = len(attacker_ids(c, p))
+                if k >= MOBBED_MOBS:
+                    out.append((p, k))
+        c.flags["mobbed"] = sorted(out, key=lambda x: (x[0]["hp"], x[0]["name"]))
+    return c.flags["mobbed"]
+
+
+def mobbed_why(c, name):
+    """Why the case is over for member `name`: "gone" (dead, away, not read), "far" (out of CAST_RANGE_YD), "hp" (at
+    MOBBED_HP % or more), "mobs" (fewer than MOBBED_MOBS on him)."""
+    p = next((x for x in people(c) if x["name"] == name), None)
+    if p is None:
+        return "gone"
+    if p["dist"] > CAST_RANGE_YD:
+        return "far"
+    return "hp" if p["hp"] >= MOBBED_HP else "mobs"
+
+
+def mobbed_track(c):
+    """Every pass (prepare): is the 撤退 b case on? flags["mobbed_on"] while in a retreat someone is mobbed (mobbed()),
+    and after that while the cast bar it started runs out (busy: the walk would break it). memory["mobbed"] = {"since"
+    (the retreat's), "t0", "member" (the lowest one now)}; one line {"retreat": "mobbed", "member", "hp", "mobs", "yd",
+    "after_s" (into the retreat)} when it begins, one {"retreat": "mobbed_end", "member", "why" (mobbed_why, or
+    "retreat_over": the retreat ended or another began), "after_s", "hp"} when it ends; a free end lets the next move
+    log its leg again (as the rooted hold's end). The second pass of the round finds it in memory: no second line."""
+    m = c.memory
+    st = m.get("mobbed")
+    since = S.retreat(c).get("since") if S.retreat_on(c) else None
+    if st and st["since"] != since:
+        m.pop("mobbed")
+        p = next((x for x in people(c) if x["name"] == st["member"]), None)
+        S.retreat_log(c, {"retreat": "mobbed_end", "member": st["member"], "why": "retreat_over",
+                          "after_s": round(c.now - st["t0"], 1), "hp": p["hp"] if p else None})
+        st = None
+    cur = mobbed(c) if since is not None else []
+    if cur:
+        p, k = cur[0]
+        if not st:
+            st = m["mobbed"] = {"since": since, "t0": c.now, "member": p["name"]}
+            S.retreat_log(c, {"retreat": "mobbed", "member": p["name"], "hp": p["hp"], "mobs": k,
+                              "yd": round(p["dist"], 1),
+                              "after_s": round(c.now - since, 1) if isinstance(since, (int, float)) else None})
+        st["member"] = p["name"]
+        c.flags["mobbed_on"] = True
+    elif st:
+        if busy(c):
+            c.flags["mobbed_on"] = True  # its bar runs out first
+            return
+        m.pop("mobbed")
+        p = next((x for x in people(c) if x["name"] == st["member"]), None)
+        S.retreat_log(c, {"retreat": "mobbed_end", "member": st["member"], "why": mobbed_why(c, st["member"]),
+                          "after_s": round(c.now - st["t0"], 1), "hp": p["hp"] if p else None})
+        w = m.get("retreat_walk") or {}
+        if w.get("since") == since:
+            w["leg"] = None
+
+
+def stood(rule):
+    """The MOBBED rows: `rule` (a C_fight heal rule) judged as if Owenheal stood and walked to nobody: flags
+    ["walking"] False (cast bars allowed) and flags["no_walk"] (no approach walk, no sight follow: the next one it can
+    heal from where it stands, as when rooted), both put back after. Still walking its retreat leg: a cast with a cast
+    bar becomes a stop here first (one action, the bar next round, as C2_danger does in a fight; a bar would stop the
+    walk half way anyway); an instant goes out at once, the bars taken out of its fallbacks."""
+    def wrapped(c):
+        f = c.flags
+        walking, no_walk = f.get("walking"), f.get("no_walk")
+        f["walking"], f["no_walk"] = False, True
+        try:
+            act = rule(c)
+        finally:
+            f["walking"], f["no_walk"] = walking, no_walk
+        if not (walking and isinstance(act, dict) and act.get("do") == "cast"):
+            return act
+
+        def bar(o):
+            return cast_time(c.spell(o.get("spell")) or {}, c) > 0
+
+        if bar(act):
+            name = (c.spell(act.get("spell")) or {}).get("name") or act.get("spell")
+            return S.stop_here(c, f"{act.get('why') or 'heal'}: stop walking for {name}")
+        fb = [o for o in act.get("fallback") or [] if not bar(o)]
+        out = {k: v for k, v in act.items() if k != "fallback"}
+        if fb:
+            out["fallback"] = fb
+        return out
+    wrapped.__name__ = getattr(rule, "__name__", "rule")
+    return wrapped
+
+
+# The case table of R_retreat/mobbed_heal (before the walk; when: flags["mobbed_on"], mobbed_track). The first row
+# that decides wins; none decides (nothing to cast): the walk below goes on. Then-functions: HOLD (wait), the C_fight
+# heal rules wrapped as there (no cast in the global cooldown: HOLD; a cast bar while the server follow is on:
+# stop_follow first) and judged standing (stood: a bar while it walks its leg: stop here first).
+MOBBED = (
+    # row          condition        then
+    ("casting",    busy,            lambda c: HOLD),                                            # 读条中不打断，读完再走
+    ("C2_danger",  lambda c: True,  S.no_cast_in_gcd(S.unfollow_first(stood(c2_danger), bar_s))),  # 濒危救治同战斗（评分表）
+    ("C4_heal",    lambda c: True,  S.no_cast_in_gcd(S.unfollow_first(stood(c4_heal), bar_s))),    # 常规治疗停下读条（评分表）
+)
+
+
 TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs; held in
-    # place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869)
+    # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs; someone
+    # mobbed (撤退 b, MOBBED): heal as in a fight first; held in place: the ROOTED rows (a stun: nothing; Supervisor
+    # 2026-12-08, msg_1f58903c6869)
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
+                    before=(Group("mobbed_heal", *(Rule(n, w, t) for n, w, t in MOBBED),
+                                  when=lambda c: bool(c.flags.get("mobbed_on"))),),
                     rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),

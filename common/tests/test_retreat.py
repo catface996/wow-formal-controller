@@ -458,6 +458,198 @@ class End(unittest.TestCase):
         self.assertIn("main_left", ticks[0])
 
 
+class Chased(unittest.TestCase):
+    """撤退 a (Supervisor msg_55b3a13596e0 for the user, scorecard orca/scorecard-guard-changes-20261208.md #3:
+    "撤退超过 20 秒、追兵仍在打同一个人 → 结束撤退，回到正常战斗"; 2026-12-08: 8 retreats of 45 s or more, 6 with deaths):
+    a member here attacked now by a mob that was already attacking him in a round retreat_chase_s (20) or more earlier
+    in this retreat ends it ("chased"); the party then fights, no second retreat in the episode."""
+
+    def retreat(self, on=("Owenheal", "x"), **cfg):
+        """A retreat on a long way back (20 points, 11 yd apart), walked 3 yd a round; mob `on[1]` already attacks
+        `on[0]` in the start round (only his status lists it), the six that came are gone after the start."""
+        p = Party(**cfg)
+        p.walk_in(rounds=20)
+        p.coming(6)
+        if on:
+            p.att[on[0]] = (on[1],)
+        for _ in range(2):
+            r = p.round()
+        self.assertTrue(r["on"], p.log)
+        p.mobs = []
+        return p
+
+    def until_off(self, p, rounds=40, each=None):
+        """Rounds (walking back 3 yd each) until the retreat is off; each(k) before round k (1 = the first after
+        the start). -> the after_s of the last round it was on."""
+        since = p.pipe.retreat.since
+        for k in range(1, rounds + 1):
+            if each:
+                each(k)
+            ts = p.ts
+            if not p.round(-3.0)["on"]:
+                return ts - since
+        raise AssertionError(f"still on after {rounds} rounds: {p.log}")
+
+    def ends(self, p):
+        return [x for x in p.log if x["retreat"] == "end"]
+
+    def test_the_same_chaser_on_the_same_member_for_20_s_ends_it(self):
+        p = self.retreat()
+        since = p.pipe.retreat.since
+        on = []
+        for _ in range(25):
+            r = p.round(-3.0)
+            on.append((round(p.ts - 1.0 - since), r["on"]))
+            if not r["on"]:
+                break
+        self.assertEqual(on[-1], (20, False), on)
+        self.assertTrue(all(o for _s, o in on[:-1]), "on every round before 20 s")
+        end = self.ends(p)
+        self.assertEqual(len(end), 1, p.log)
+        self.assertEqual((end[0]["how"], end[0]["after_s"], end[0]["member"], end[0]["chase_s"]),
+                         ("chased", 20.0, "Owenheal", 20.0))
+        self.assertEqual(end[0]["mobs"], [{"id": "x", "name": "Mob x", "for_s": 20.0}])
+        self.assertNotIn("started", end[0], "formatCommon reads r.started as the module start line")
+        self.assertEqual((r["state"], r["routes"]), ("done", {}))
+        for _ in range(4):
+            self.assertFalse(p.round(-3.0)["on"], "the party fights: no second retreat in this episode")
+        self.assertEqual(len(self.ends(p)), 1)
+
+    def test_less_than_20_s_does_not_end_it(self):
+        """The chaser drops off after 15 s: the retreat ends out of combat, 3 s later, not chased."""
+        p = self.retreat()
+        p.att["Owentank"] = ("y",)             # a second one keeps the fight going until 15 s too
+
+        def each(k):
+            if k == 15:
+                p.att = {}
+        self.until_off(p, each=each)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["out of combat"])
+
+    def test_a_chaser_that_changed_targets_does_not_end_it(self):
+        """x on Owenheal for 12 s, then on Owentank for 12 s: 24 s on the party, never 20 s on one member."""
+        p = self.retreat()
+
+        def each(k):
+            if k == 12:
+                p.att = {"Owentank": ("x",)}
+            if k == 25:
+                p.att = {}
+        self.until_off(p, each=each)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["out of combat"])
+
+    def test_chasers_that_stopped_and_new_ones_on_others_do_not_end_it(self):
+        """x stops after 10 s (evaded, died); y on Owenblade from 10 s, z on Owenfrost from 15 s: 29 s of chasers, none
+        20 s on its member yet."""
+        p = self.retreat()
+
+        def each(k):
+            if k == 10:
+                p.att = {"Owenblade": ("y",)}
+            if k == 15:
+                p.att["Owenfrost"] = ("z",)
+            if k == 29:
+                p.att = {}
+        self.until_off(p, each=each)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["out of combat"])
+
+    def test_a_new_chaser_counts_from_its_own_first_round(self):
+        """y on Owenblade from 10 s: it ends the retreat at 30 s, by y (x stopped at 10 s)."""
+        p = self.retreat()
+
+        def each(k):
+            if k == 10:
+                p.att = {"Owenblade": ("y",)}
+        self.assertEqual(round(self.until_off(p, each=each)), 30)
+        end = self.ends(p)[0]
+        self.assertEqual((end["how"], end["member"], [m["id"] for m in end["mobs"]]), ("chased", "Owenblade", ["y"]))
+
+    def test_one_that_comes_back_to_the_same_member_counts_from_its_first_round(self):
+        """x on Owenheal 0-12 s, on Owentank 12-22 s, back on Owenheal at 22 s: it has had him since the start
+        round, so the retreat ends that round (the pair need not show every round in between)."""
+        p = self.retreat()
+
+        def each(k):
+            if k == 12:
+                p.att = {"Owentank": ("x",)}
+            if k == 22:
+                p.att = {"Owenheal": ("x",)}
+        self.assertEqual(round(self.until_off(p, each=each)), 22)
+        end = self.ends(p)[0]
+        self.assertEqual((end["how"], end["member"], end["mobs"][0]["for_s"]), ("chased", "Owenheal", 22.0))
+
+    def test_the_mobs_on_him_that_long_are_named_the_longest_member_first(self):
+        p = self.retreat()
+        p.att = {"Owenheal": ("x", "w"), "Owentank": ("v",)}   # w, v from the first round after the start
+        self.assertEqual(round(self.until_off(p)), 20)
+        end = self.ends(p)[0]
+        self.assertEqual((end["member"], end["mobs"]), ("Owenheal", [{"id": "x", "name": "Mob x", "for_s": 20.0}]))
+
+    def test_a_dead_member_s_chaser_does_not_count(self):
+        """"有人" is a living member here: Owenheal dies at 15 s (its status still lists x), Owentank fights on."""
+        p = self.retreat()
+        p.att["Owentank"] = ("y",)
+
+        def each(k):
+            if k == 15:
+                p.state["Owenheal"] = "dead"
+                p.att["Owentank"] = ("z",)
+            if k == 30:
+                p.att = {"Owenheal": ("x",)}
+        self.until_off(p, each=each)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["out of combat"])
+
+    def test_a_chaser_on_another_map_does_not_count(self):
+        """Owenheal ports to map 33 at 5 s with x still on it there (common/samemap.py: not on the main's map);
+        Owentank fights y from 5 s, and stops at 22 s."""
+        p = self.retreat()
+
+        def each(k):
+            if k == 5:
+                p.maps = {"Owenheal": 33}
+                p.att["Owentank"] = ("y",)
+            if k == 22:
+                p.att = {"Owenheal": ("x",)}
+        self.until_off(p, each=each)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["out of combat"])
+
+    def test_the_limit_comes_from_the_config(self):
+        p = self.retreat(retreat_chase_s=10)
+        self.assertEqual(round(self.until_off(p)), 10)
+        self.assertEqual((self.ends(p)[0]["how"], self.ends(p)[0]["chase_s"]), ("chased", 10.0))
+        self.assertEqual(config.parse({"retreat_chase_s": 1})["retreat_chase_s"], 5.0, "at least 5 s")
+        self.assertEqual(config.defaults()["retreat_chase_s"], 20.0)
+
+    def test_the_ticks_say_who_the_same_mob_has_had_the_longest(self):
+        p = self.retreat()
+        for _ in range(11):
+            p.round(-3.0)
+        ticks = [x for x in p.log if x["retreat"] == "tick"]
+        self.assertEqual([(x["after_s"], x["chased"], x["chased_s"]) for x in ticks],
+                         [(5.0, "Owenheal", 5.0), (10.0, "Owenheal", 10.0)])
+        p = self.retreat(on=None)
+        p.att = {"Owentank": ("y",)}
+        for _ in range(6):
+            p.round(-3.0)
+        p.att = {}
+        tick = [x for x in p.log if x["retreat"] == "tick"][0]
+        self.assertEqual((tick["chased"], tick["chased_s"]), ("Owentank", 4.0))
+
+    def test_the_other_ends_come_first(self):
+        """The main at its last point in the very round x has had Owenheal 20 s: "no more points" (checked first)."""
+        p = Party()
+        p.walk_in()                              # 8 rounds of 11 yd: its way back from 88 ends at 11
+        p.coming(6)
+        p.att["Owenheal"] = ("x",)
+        for _ in range(2):
+            p.round()
+        p.mobs = []
+        for _ in range(30):
+            if not p.round(-3.7)["on"]:          # within 4 yd of 11 at the 20th round (14.0), not at the 19th (17.7)
+                break
+        self.assertEqual([(x["how"], x["after_s"]) for x in self.ends(p)], [("no more points", 20.0)])
+
+
 class MainUnreadable(unittest.TestCase):
     """Supervisor msg_7bcc777453c9 item 3 ("读不到主力时，走不动检查会抛异常，导致五个守护整轮不写文件，这会让守护停摆"): in a
     retreat older than STUCK_S (6 s) the stuck check measured the main's last positions against its position of this

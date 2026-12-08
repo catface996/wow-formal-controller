@@ -44,14 +44,26 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            attacked flag counts: followup review item 2, Supervisor msg_7bcc777453c9), or the main at
            its route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
            STUCK_S, judged only on a round that read its position: an unreadable main raised a TypeError there and
-           no guard file was written that round, Supervisor msg_7bcc777453c9), or no main. Then the party fights as
-           before; no second retreat until that episode is over.
+           no guard file was written that round, Supervisor msg_7bcc777453c9), or no main, or "chased" (below). Then
+           the party fights as before; no second retreat until that episode is over.
+  chased   (撤退 a; Supervisor msg_55b3a13596e0 for the user, who decided by the scorecard
+           orca/scorecard-guard-changes-20261208.md #3: "撤退超过 20 秒、追兵仍在打同一个人 → 结束撤退，回到正常战斗";
+           this overrides his earlier "暂时不需要优化撤退方案"; 2026-12-08 had 8 retreats of 45 s or more, 6 with deaths)
+           running has not shed the chasers: some member here (alive, near the main on its map) is attacked now by
+           a mob that was already attacking that same member in a round at least retreat_chase_s (20) earlier in this
+           retreat, counted from its start round. "Attacking" = in that member's attackers on the main's map
+           (samemap.attackers_on: the mobs whose look target is him plus the ones only his status lists), the list
+           the threat counts as "fighting". The pair need not show every round in between (a look that missed it, a
+           mob a few yards behind for a while): only that the same mob still has the same member after 20 s. A mob
+           that turned to someone else starts again on him from then; one that stopped (evaded home, died) is no
+           pair. The end line names the member and those mobs.
 
 Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (threat, line, strength, every mob with
 its weight, how it counts, distance, closing speed; route lengths), skip (why), tick (every TICK_S while it runs:
-threat, chasers, the main's points left, hp), end (how, after how long, how far the main got), and one assess line
-per danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold
-can be checked against real fights."""
+threat, chasers, the main's points left, hp, the member the same mob has attacked the longest and for how long),
+end (how, after how long, how far the main got; chased: the member, the mobs, the limit), and one assess line per
+danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold can
+be checked against real fights."""
 import math
 
 from . import samemap
@@ -65,6 +77,7 @@ ROUTE_SKIP_YD = 4.0
 ARRIVE_YD = 4.0
 STUCK_YD, STUCK_S = 2.0, 6.0
 CALM_S = 3.0
+CHASE_S = 20.0    # 撤退 a: the same mob on the same member this long in a retreat ends it (config retreat_chase_s)
 TICK_S = 5.0
 CONTINENTS = (0, 1)
 DEFAULT_WEIGHTS = {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
@@ -143,6 +156,7 @@ class Retreat:
         self.main_seen = []   # [(ts, pos)] of the main while retreating (stuck check)
         self.tick_t = None
         self.retreated = False
+        self.chase = {}       # (member, mob id) -> the first round of this retreat that mob was attacking that member
 
     def threats(self, ind, rec, here, ts, window, on_map=None):
         """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first.
@@ -275,12 +289,15 @@ class Retreat:
                 self.state, self.since, self.retreated = "retreat", ts, True
                 self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"
                 self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
+                self.chase = {}
+                self._chase_note(ts, here, on_att)
                 logs.append({"retreat": "start", "why": self.why, "main": main, "map": mmap, "score": score,
                              "line": round(line, 2), "strength": round(strength, 2), "full": round(full, 2),
                              "here": here, "party_level": _r(party_level), "mobs": threats[:12],
                              "routes": {n: len(r) for n, r in self.routes.items()}})
         elif self.state == "retreat":
-            how = None
+            how, chased = None, None
+            self._chase_note(ts, here, on_att)
             if mi is None or main not in self.routes:
                 how = "no main"
             else:
@@ -297,16 +314,25 @@ class Retreat:
                     # only on a round that read its position (Supervisor msg_7bcc777453c9: with the main unreadable
                     # this raised a TypeError, and none of the five guard files was written that round)
                     how = "stuck"
+            if how is None:
+                # 撤退 a: the same mob still on the same member after retreat_chase_s (module docstring, "chased")
+                chased = self._chased(ts, here, on_att, cfg.get("retreat_chase_s") or CHASE_S)
+                if chased:
+                    how = "chased"
             if how:
-                logs.append(self._end(ts, how, mpos, members, score))
+                logs.append(self._end(ts, how, mpos, members, score, **(chased or {})))
                 self.state = "done"
             elif ts - (self.tick_t or ts) >= TICK_S:
                 self.tick_t = ts
+                held = self._held(ts, here, on_att)
                 logs.append({"retreat": "tick", "main": main, "after_s": round(ts - self.since, 1), "score": score,
                              "chasers": sum(1 for m in threats if m["how"] == "fighting"),
                              "coming": sum(1 for m in threats if m["how"] == "coming"),
                              "main_left": self._left(self.routes.get(main) or [], mpos),
-                             "hp": {n: members[n].get("hp_pct") for n in here}})
+                             "hp": {n: members[n].get("hp_pct") for n in here},
+                             # the member the same mob has attacked the longest in this retreat (撤退 a's measure)
+                             "chased": held[0][1] if held else None,
+                             "chased_s": round(held[0][0], 1) if held else None})
         out = {"on": self.state == "retreat", "state": self.state, "since": self.since if self.state != "idle" else None,
                "why": self.why if self.state != "idle" else None, "score": score, "line": round(line, 2),
                "strength": round(strength, 2), "threats": len(threats),
@@ -320,10 +346,42 @@ class Retreat:
         i = min(range(len(route)), key=lambda k: _d3(route[k], pos))
         return len(route) - i
 
-    def _end(self, ts, how, mpos, members, score):
+    def _chase_note(self, ts, here, on_att):
+        """Every round of a retreat (its start round too): each (member here, mob in his attackers on the main's
+        map) pair gets the round it was first seen in this retreat (self.chase; a new retreat starts it empty)."""
+        for n in here:
+            for a in on_att.get(n) or []:
+                self.chase.setdefault((n, str(a["id"])), ts)
+
+    def _held(self, ts, here, on_att):
+        """[(seconds, member, attackers entry)] of the pairs on this round: how long that mob has been on that member
+        in this retreat (since its first round, self.chase), longest first (then the member's place in `here`)."""
+        out = []
+        for k, n in enumerate(here):
+            for a in on_att.get(n) or []:
+                first = self.chase.get((n, str(a["id"])))
+                if first is not None:
+                    out.append((ts - first, k, n, a))
+        out.sort(key=lambda x: (-x[0], x[1], str(x[3]["id"])))
+        return [(s, n, a) for s, _k, n, a in out]
+
+    def _chased(self, ts, here, on_att, chase_s):
+        """撤退 a (module docstring, "chased"): the member here whose same mob has attacked him the longest, once
+        that is chase_s or more -> {"member", "mobs": [{"id", "name", "for_s"}] (his mobs on him that long),
+        "chase_s"}; else None."""
+        held = [h for h in self._held(ts, here, on_att) if h[0] >= chase_s]
+        if not held:
+            return None
+        who = held[0][1]
+        return {"member": who, "chase_s": chase_s,
+                "mobs": [{"id": str(a["id"]), "name": a.get("name"), "for_s": round(s, 1)} for s, n, a in held
+                         if n == who]}
+
+    def _end(self, ts, how, mpos, members, score, **extra):
         line = {"retreat": "end", "how": how, "after_s": round(ts - (self.since or ts), 1), "score": score,
                 "main_moved_yd": _r(_d3(self.start_pos, mpos)) if self.start_pos and mpos else None,
                 "hp": {n: i.get("hp_pct") for n, i in members.items() if isinstance(i, dict)},
-                "dead": [n for n, i in members.items() if isinstance(i, dict) and i.get("state") in ("dead", "ghost")]}
+                "dead": [n for n, i in members.items() if isinstance(i, dict) and i.get("state") in ("dead", "ghost")],
+                **extra}
         self.routes = {}
         return line
