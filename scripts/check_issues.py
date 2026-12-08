@@ -77,6 +77,11 @@ def main():
         acts = [r for r in rs if "action" in r]
         gcd = [r for r in acts if any(t.get("why") == "gcd" for t in (r.get("result") or {}).get("tried") or [])]
         casts = [r for r in acts if (r["action"] or {}).get("do") == "cast"]
+        stuck = [r for r in acts if any(t.get("why") == "gcd_stuck" for t in (r.get("result") or {}).get("tried") or [])]
+        if stuck:  # executor: the same spell's global cooldown did not run down, the next spell was tried
+            took = [r for r in stuck if (r.get("result") or {}).get("ok")]
+            print(f"    {m}: {len(stuck)} not running down (gcd_stuck), the next spell cast in {len(took)}; e.g. "
+                  f"{stuck[0]['t'][11:19]} {tried(stuck[0]['result'])}")
         if gcd:
             ex = gcd[0]
             prev = next((p for p in reversed(acts[:acts.index(ex)]) if (p.get("result") or {}).get("ok")), None)

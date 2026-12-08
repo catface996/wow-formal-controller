@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from collector import mcp, snapshot
@@ -314,6 +315,46 @@ class Execute(unittest.TestCase):
         self.ex.cast_ok_t = self.now[0] - 60.0
         _r1, r2 = self.gcd_rounds([1426, 426], [1.0])
         self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd"]))
+
+    def test_the_half_of_the_time_that_passed_is_the_line(self):
+        """Review item 5: 1 s apart, 400 ms less is stuck (< 500), 600 ms less is a running GCD."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        _r, r2 = self.gcd_rounds([1426, 1026], [1.0])
+        self.assertEqual([t.get("why", "ok") for t in r2["tried"]], ["gcd_stuck", "ok"])
+        self.ex.gcd_seen.clear()
+        self.ex.unavailable.clear()
+        self.now[0] += 10.0
+        _r, r2 = self.gcd_rounds([1426, 826], [1.0])
+        self.assertEqual([t["why"] for t in r2["tried"]], ["gcd"])
+
+    def test_the_next_spell_refused_too_ends_the_round_and_the_lock_runs_out(self):
+        """Review item 5: the fallback refused for the global cooldown as well: its first refusal, the round ends; once
+        GCD_STUCK_S has run out the stuck spell is tried again (still stuck: the next spell again)."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.gcd_rounds([1426], [1.0])
+        self.game.fail[("cast", 139)] = "cast: ERR on the global cooldown (1300 ms left)"
+        r2 = self.gcd_rounds([1429], [])[0]
+        self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd_stuck", "gcd"]))
+        self.assertEqual(len([c for c in self.game.acts() if c[0] == "cast"]), 3, "one call more than before")
+        del self.game.fail[("cast", 139)]
+        self.now[0] += 0.6
+        self.assertFalse(self.ex.ready("Fade"), "Fade still off")
+        self.now[0] += GCD_STUCK_S - 0.6
+        self.assertTrue(self.ex.ready("Fade"))
+        r4 = self.gcd_rounds([1431], [])[0]
+        self.assertEqual([t.get("why", "ok") for t in r4["tried"]], ["gcd_stuck", "ok"],
+                         "the lock ran out inside the window: the next refusal is stuck again, Renew goes")
+
+    def test_a_transport_error_between_forgets_the_last_refusal(self):
+        """Review item 3: the server may have taken the cast whose call failed: a new global cooldown runs."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.gcd_rounds([1426], [1.0])
+        self.game.fail[("cast", 586)] = "transport: timeout"
+        with mock.patch.object(self.ex, "_call", return_value=(False, "timeout", True)):
+            self.ex.execute({"do": "cast", "spell": "Fade"})
+        self.now[0] += 0.5
+        r = self.gcd_rounds([1429], [])[0]
+        self.assertEqual([t["why"] for t in r["tried"]], ["gcd"])
 
     def test_not_stuck_after_an_accepted_cast_a_long_gap_or_without_the_time_left(self):
         self.ex.cast_ok_t = self.now[0] - 60.0

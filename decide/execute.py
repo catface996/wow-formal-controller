@@ -93,7 +93,8 @@ GCD_WAIT_S = 0.5
 # than half the time between (not running down): that spell off GCD_STUCK_S and the next spell tried in the same round
 # (Supervisor 2026-12-08 msg_42073a05bf80, for every caster)
 GCD_STUCK_WINDOW_S = 3.0
-GCD_STUCK_S = 3.0
+GCD_STUCK_S = 1.5      # review-gcd-stuck item 1: 3 s hid the shield the server took again 17:49:06.96 (Owenheal at
+                       # 9 %); shorter than the window, so the next refusal while it still sticks counts as stuck again
 _GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
@@ -361,6 +362,7 @@ class Executor:
                         "reply": _short(reply), "tried": tried}
             if transport:  # the server may have taken it: no next spell on a new session, nothing marked
                 self.cast_ok_t = self.clock()  # ... but its global cooldown may be running: "not ready" next is the GCD
+                self.gcd_seen.clear()          # ... and a fresh one would not be "stuck" (review-gcd-stuck item 3)
                 tried.append({"spell": name, "ok": False, "why": "transport", "error": _short(reply, 120)})
                 return {"ok": False, "tool": "cast", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
