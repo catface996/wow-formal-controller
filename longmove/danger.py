@@ -17,6 +17,8 @@ import math
 
 KEEP_NAMES = 500   # entries kept at most (the ones seen longest ago go first)
 APPROACH_YD = 5.0  # the route must come this much nearer to a mob than the main is now to count
+LOCAL_YD = 120.0   # "inside its range": only a mob's places this close to the main (follow-up review 1: Samantha's
+#                    5 places span 464 yd; one 40 yd away made a route pass the other four unchecked)
 
 
 def d2(a, b):
@@ -42,6 +44,32 @@ def line_d2(p, pts):
     if len(pts) == 1:
         return d2(p, pts[0])
     return min(seg_d2(p, pts[k], pts[k + 1]) for k in range(len(pts) - 1))
+
+
+def cut_short(path, short_yd):
+    """The polyline up to the point short_yd (straight line) before its last point: where a move with
+    stop_short_yd ends (follow-up review 5)."""
+    if not path or short_yd <= 0:
+        return path
+    end = path[-1]
+    out = []
+    for k, q in enumerate(path):
+        if d2(q, end) > short_yd:
+            out.append(q)
+            continue
+        if out:                       # the boundary on the segment from the last kept point
+            a = out[-1]
+            lo, hi = 0.0, 1.0
+            for _ in range(30):
+                mid = (lo + hi) / 2
+                p = [a[i] + (q[i] - a[i]) * mid for i in range(len(a))]
+                if d2(p, end) > short_yd:
+                    lo = mid
+                else:
+                    hi = mid
+            out.append([a[i] + (q[i] - a[i]) * lo for i in range(len(a))])
+        break
+    return out or path[:1]
 
 
 def counts(level, main_level, levels):
@@ -131,25 +159,29 @@ class Memory:
     def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None):
         """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
         polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
-        only pts' last point (the end) APPROACH_YD nearer to the mob than here counts: the main is inside its range
-        already and every way out works. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
+        the main is inside its range already: of its places within LOCAL_YD of here only pts' last point (the end)
+        APPROACH_YD nearer than here counts (every way out works), its places farther away are judged by the route
+        as usual. -> [{name, level, rank, at, yd, seen_t}] nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
         for e in list(self.entries.values()):
             if e["map"] != map_ or not counts(e["level"], main_level, levels) or ignored(e["name"], ignore):
                 continue
+            far = e["pts"]
             if here is not None and e["pts"]:
                 d_here = min(d2(q, here) for q in e["pts"])
-                if d_here <= radius:          # inside its range already: only going deeper counts
-                    q = min(e["pts"], key=lambda q: d2(q, pts[-1]))
+                if d_here <= radius:          # inside its range already: near here only going deeper counts
+                    near = [q for q in e["pts"] if d2(q, here) <= LOCAL_YD]
+                    far = [q for q in e["pts"] if d2(q, here) > LOCAL_YD]
+                    q = min(near, key=lambda q: d2(q, pts[-1]))
                     d_end = d2(q, pts[-1])
                     if d_end <= radius and d_end < d_here - APPROACH_YD:
                         out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
                                     "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
-                    continue
+                        continue
             best = None
-            for q in e["pts"]:
+            for q in far:
                 d = line_d2(q, pts)
                 if d is None or d > radius:
                     continue
@@ -159,6 +191,14 @@ class Memory:
                 out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"),
                             "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
         return sorted(out, key=lambda h: h["yd"])
+
+    def recent(self, map_, since):
+        """The places on map_ seen at or after since, as view mobs (live_hits): a hostile NPC never comes in the
+        record's mobs, the sightings cache brings its place every 15 s (follow-up review: walking, nothing checked
+        an NPC that came along the road)."""
+        return [{"name": e["name"], "level": e["level"], "rank": e.get("rank"), "reaction": "hostile",
+                 "pos": q[:3], "recent": True}
+                for e in list(self.entries.values()) if e["map"] == map_ for q in e["pts"] if q[3] >= since]
 
     def state(self, main_level, levels):
         """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""

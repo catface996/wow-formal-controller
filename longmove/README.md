@@ -73,7 +73,8 @@ Supervisor 2026-12-08（用户说以后由 Supervisor 来定）："终点或路�
 - **执行者确定要去**：start 带 `"ignore_danger": ["Mor'Ladim"]`（名字，不分大小写，最多 10 个），这一趟不为记住的这些怪拒绝或停下；它出现在视野里、在前方路线上时照样停下，除非同时带 `"ignore_danger_in_view": true`（审查第 2 条：一个名字不该把正朝队伍走来的那只也放过去）。
 - **查看**：`GET /api/longmove/danger` 列出记住的怪：地图、名字、等级、`counts_now`（对主力现在的等级算不算）、记了几个位置、最后在哪、什么时候看到。状态和 stop 事件里的 `danger {where: start / path / ahead, hits}` 说明这次为什么拒绝或停下。
 - **初始数据**：`python scripts/seed_longmove_danger.py` 从 module 2 的日志（每次撤退开始都记着怪的等级和位置）补进记忆，已有的记录保留。要在主目录、长途移动服务停着的时候跑：8772 有回答时脚本拒绝写（`--force` 强写），写文件用临时文件再替换。上线顺序：停 longmove → 跑种子 → 启 longmove。2026-12-08 的日志里有 Mor'Ladim（8 个位置）、Sky Shadow（56）、Plains Creeper（33）、Highland Strider（31）、Ursol'lok（31，稀有）。
-- **做不到的**："绕开"。path_plan 不能避开一片区域，所以只能拒绝或停下，由执行者换路线或换目标。视野外、从没见过的怪也拦不住。
+- **做不到的**："绕开"。path_plan 不能避开一片区域，所以只能拒绝或停下，由执行者换路线或换目标。视野外、从没见过的怪也拦不住。主力已经在一只怪的范围里时，它附近（`danger.LOCAL_YD` 120 码内）的那几个位置只看终点：路线从这里穿过它的巡逻区走到另一头，记忆不拦，只靠走的时候的视野检查（复审 2026-12-08 写明的代价）。
+- **走的时候也看 NPC**：敌对 NPC 不在记录的 `mobs` 里，走的时候把记忆里最近 30 秒内见过的位置（视野缓存每 15 秒带来）当成视野里的怪一起看。
 - 关掉：`longmove/config.json` 的 `danger_levels` 设 0。
 
 `walk_only`：不管 route 怎么规划，都从主力现在的位置直接走过去（一次 path_plan 验证；没走到终点就走到 path_plan 停下的地方停下）。另外，从主力出发的规划里，如果 route 选了坐车 / 飞、而步行加起来超过直线距离的 `detour_ratio`（1.5）倍，长途移动会从主力直接 path_plan 一次终点：complete 而且比 route 的步行短，就改成直接步行；partial 但停在离终点不到直线 `direct_partial_left`（35%）的地方（服务器单次寻路走不完长路），就改成两段：先走到它停下的地方，再从那里规划剩下的（回答里 `direct.used`，warnings 说明）；否则保留 route 的路线，warnings 里写“绕路可疑”和 path_plan 停在哪。实地报告 7（2026-12-07 00:57）：从 Abercrombie 去暗月镇，route 给了“步行 4,421 码到 Nethergarde Keep 再飞”，原因是 route 把一次没走到终点的 path_plan（partial，差 230 码）记成了不可达，而且这条结论在 `data/route/verify_cache.json` 里会挡住整片区域；直接步行约 1,600 码。

@@ -845,6 +845,48 @@ class Danger(unittest.TestCase):
             wd.advance(2.0)
         self.assertEqual(len([e for e in wd.events if e["event"] == "danger_error"]), 1)
 
+    def test_inside_counts_only_for_the_places_near_the_main(self):
+        """Follow-up review 1: Samantha's places span 464 yd; standing 30 yd from one must not let a route pass the
+        others unchecked."""
+        mem = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40, "rank": "normal", "t": 900.0,
+                            "pts": [[0.0, 30.0, 0.0, 900.0], [300.0, 20.0, 0.0, 900.0]]}]}
+        wd = World(LONG)
+        wd.danger_in = mem
+        w = walker(wd)
+        hits = w.danger.hits(0, [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], 40, 28, 5, (), [0.0, 0.0, 0.0])
+        self.assertEqual([(h["at"][0], h["yd"]) for h in hits], [(300.0, 20)], "the far place is judged by the route")
+        self.assertEqual(w.danger.hits(0, [[0.0, 0.0, 0.0], [-200.0, 0.0, 0.0]], 40, 28, 5, (), [0.0, 0.0, 0.0]), [],
+                         "the near one does not hold a way out back")
+
+    def test_an_npc_seen_lately_on_the_way_stops_the_walk(self):
+        """Follow-up review: an NPC never comes in the record's mobs; the cache's fresh place counts as in view."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        w.danger.learn([a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal")], 0, 28, 5,
+                       wd.now - 100.0)
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "moving", "seen 100 s ago: left to the next path_plan check")
+        w.danger.learn([a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal")], 0, 28, 5, wd.now)
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Samantha Swifthoof", w.why)
+
+    def test_the_route_is_cut_where_it_stops_short(self):
+        """Follow-up review 5: the start let it go, the first path_plan check must not stop it at the full end."""
+        wd, w, ans = self.refused([("Mor'Ladim", 35, (420.0, 0.0, 0.0))], stop_short_yd=80.0)
+        self.assertTrue(ans["ok"], ans)
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "moving", w.why)
+
+    def test_one_line_per_mob_in_view_and_remembered(self):
+        """Follow-up review 10: the in-view hit names ignore_danger_in_view and the distance to the main."""
+        hits = [{"name": "A", "yd": 10, "at": [0, 0, 0], "level": 35}, {"name": "A", "yd": 20, "at": [0, 0, 0],
+                                                                         "level": 35, "in_view": True,
+                                                                         "from_main_yd": 50},
+                {"name": "B", "yd": 5, "at": [0, 0, 0], "level": 35}]
+        one = Walker._one_per_name(hits)
+        self.assertEqual([(h["name"], h.get("in_view")) for h in one], [("B", None), ("A", True)])
+
     def test_a_file_that_is_not_the_memory_does_not_stop_the_service(self):
         for raw in ({"entries": None}, {"entries": 3}, [1, 2], "x"):
             wd = World(LONG)

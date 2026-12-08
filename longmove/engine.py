@@ -95,6 +95,7 @@ GONE = ("dead", "ghost")
 FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
+DANGER_RECENT_S = 30.0     # walking: memory places seen this recently count as in view (NPCs come only that way)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -439,6 +440,18 @@ class Walker:
                 self.log("danger_error", error=err)
             self.danger_sight_err = err
 
+    @staticmethod
+    def _one_per_name(hits):
+        """One hit per mob name: the one in view when there is one (follow-up review 10), else the nearest; nearest
+        first."""
+        best = {}
+        for hit in hits:
+            b = best.get(hit["name"])
+            if b is None or (hit.get("in_view") and not b.get("in_view")) or \
+                    (bool(hit.get("in_view")) == bool(b.get("in_view")) and hit["yd"] < b["yd"]):
+                best[hit["name"]] = hit
+        return sorted(best.values(), key=lambda x: x["yd"])
+
     def _danger_text(self, where, hits, main, lv):
         first = hits[0]
         others = []
@@ -495,7 +508,7 @@ class Walker:
         why = self._danger_text(where, hits, main, lv)
         return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
 
-    def _danger_path(self, mp, path):
+    def _danger_path(self, mp, path, seg=None):
         """A planned walk (path_plan's route from mp) within danger_path_yd of a remembered high-level mob or one in
         view, coming nearer to it than the main is now -> the stop text, else None."""
         c, v = self.cfg, self.view_now
@@ -504,12 +517,14 @@ class Walker:
             return None
         m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
         ign = (self.req or {}).get("ignore_danger") or []
-        hits = self.danger.hits(m, [mp] + list(path), c["danger_path_yd"], lv, c["danger_levels"], ign, mp)
+        short = self._short_yd() if seg is not None and self._last_walk(seg) else 0.0
+        path = danger_mod.cut_short(list(path), short) if short else list(path)
+        hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, c["danger_levels"], ign, mp)
         hits += danger_mod.live_hits((v or {}).get("mobs"), mp, path, c["danger_path_yd"], lv, c["danger_levels"],
                                      self._view_ignore())
+        hits = self._one_per_name(hits)
         if not hits:
             return None
-        hits.sort(key=lambda h: h["yd"])
         self.danger_hit = {"where": "path", "hits": hits[:5]}
         return self._danger_text("规划的路线上", hits, self.main, lv)
 
@@ -528,8 +543,12 @@ class Walker:
                 break
             ahead.append(q)
             left, pos = left - d, q
-        hits = danger_mod.live_hits((v or {}).get("mobs"), mp, ahead, c["danger_path_yd"], lv, c["danger_levels"],
-                                    self._view_ignore())
+        m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
+        seen = list((v or {}).get("mobs") or [])
+        named = {x.get("name") for x in seen if isinstance(x, dict)}   # in view now: its place there is the one
+        seen += [x for x in self.danger.recent(m, self.deps.clock() - DANGER_RECENT_S) if x["name"] not in named]
+        hits = self._one_per_name(danger_mod.live_hits(seen, mp, ahead, c["danger_path_yd"], lv, c["danger_levels"],
+                                                       self._view_ignore()))
         if not hits:
             return None
         self.danger_hit = {"where": "ahead", "hits": hits[:5]}
@@ -1954,7 +1973,7 @@ class Walker:
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[])
-        bad = self._danger_path(mp, path)
+        bad = self._danger_path(mp, path, seg)
         if bad:
             return self._stop(bad)
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick

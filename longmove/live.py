@@ -271,6 +271,7 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
     return sorted(known), note
 
 
+SIGHTINGS_LIMIT = 5000   # danger_sightings: the cache cuts before the hostile filter here (528 NPCs on 2026-12-08)
 MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
 
 
@@ -348,8 +349,8 @@ class Live:
         keeps no can: hostile is enough). A hostile NPC never comes in the record's mobs (Supervisor 2026-12-08:
         Samantha Swifthoof). t: when it was seen last."""
         out = {}
-        for q in ({"category": "mob_hostile", "alive": 1, "limit": 500},
-                  {"category": "npc", "alive": 1, "atlas": 1, "limit": 500}):
+        for q in ({"category": "mob_hostile", "alive": 1, "limit": SIGHTINGS_LIMIT},
+                  {"category": "npc", "alive": 1, "atlas": 1, "limit": SIGHTINGS_LIMIT}):   # the limit applies first
             for x in self._get("/api/sightings", **q).get("items") or []:
                 st = x.get("state") if isinstance(x, dict) else None
                 if not isinstance(st, dict) or st.get("reaction") != "hostile" or st.get("alive") is False:

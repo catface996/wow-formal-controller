@@ -58,6 +58,20 @@ class Memory(unittest.TestCase):
         self.assertEqual([(h["name"], h["yd"]) for h in hits], [("A", 10)], "B is behind, C not 5 above")
         self.assertEqual(danger.live_hits(mobs, [0, 0, 0], [], 40, 28, 5), [], "no path ahead")
 
+    def test_cut_short(self):
+        cut = danger.cut_short([[0, 0, 0], [100, 0, 0]], 30)
+        self.assertEqual(len(cut), 2)
+        self.assertAlmostEqual(cut[-1][0], 70.0, places=3)
+        self.assertEqual(danger.cut_short([[0, 0, 0], [100, 0, 0]], 0), [[0, 0, 0], [100, 0, 0]])
+        self.assertEqual(danger.cut_short([[90, 0, 0], [100, 0, 0]], 30), [[90, 0, 0]], "already within: the start")
+
+    def test_recent_places(self):
+        m = danger.Memory()
+        m.learn([mob("A", (0, 0, 0))], 0, 28, 5, 10.0)
+        m.learn([mob("A", (100, 0, 0))], 0, 28, 5, 50.0)
+        self.assertEqual([r["pos"][0] for r in m.recent(0, 40.0)], [100.0])
+        self.assertEqual(m.recent(1, 0.0), [])
+
     def test_distances(self):
         self.assertAlmostEqual(danger.seg_d2([5, 5], [0, 0], [10, 0]), 5.0)
         self.assertAlmostEqual(danger.seg_d2([-3, 4], [0, 0], [10, 0]), 5.0)

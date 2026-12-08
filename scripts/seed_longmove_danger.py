@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -36,8 +37,14 @@ def main():
         try:   # review 8: a running service writes its own memory over the file
             with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove/danger", timeout=2):
                 sys.exit("the long move service is running (8772): stop it first, or --force")
-        except OSError:
-            pass
+        except urllib.error.HTTPError as x:
+            if x.code != 404:   # 404: a version without the memory runs, it never writes danger.json
+                sys.exit(f"the long move service answers {x.code}: stop it first, or --force")
+        except urllib.error.URLError as x:
+            if not isinstance(getattr(x, "reason", None), ConnectionRefusedError):
+                sys.exit(f"cannot tell whether the long move service runs ({x}): --force to write anyway")
+        except OSError as x:   # a timeout: something listens there
+            sys.exit(f"cannot tell whether the long move service runs ({x}): --force to write anyway")
     out = ROOT / "data" / "longmove" / "danger.json"
     try:
         raw = json.loads(out.read_text(encoding="utf-8"))

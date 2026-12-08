@@ -200,9 +200,9 @@ def main(argv=None):
         walker.closing = True         # a start that planned and waits for the lock is refused
         with lock:
             stop_or_abort(walker, f"长途移动程序退出（{why}）")
+            walker.flush_danger()     # what the high-level mob memory learnt since its last write (first: quick)
             walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s);
                                       # what is not sent stays in the outbox for the next start
-            walker.flush_danger()     # what the high-level mob memory learnt since its last write
         srv.shutdown()
         srv.server_close()            # free the port at once (the console starts the next one there)
         live.log({"event": "exit", "why": why})
