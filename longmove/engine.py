@@ -447,8 +447,17 @@ class Walker:
 
     def _seen_now(self, v, map_):
         """The view's mobs plus the NPC places the sightings cache brought in the last DANGER_RECENT_S (an NPC never
-        comes in the record's mobs), not for a name in view now."""
-        seen = list((v or {}).get("mobs") or [])
+        comes in the record's mobs), not for a name in view now. A view mob the memory knows as an NPC on this map is
+        judged as one (kind npc, its rank when the view has none; review 2026-12-08 kind 1: an NPC the record reports
+        as a creature was held to the normal line)."""
+        seen = []
+        for x in (v or {}).get("mobs") or []:
+            e = None
+            if isinstance(x, dict) and isinstance(map_, int) and not isinstance(map_, bool):
+                e = self.danger.entries.get(f"{map_}|{x.get('name')}")
+            if e and e.get("npc") and x.get("kind") != "npc":
+                x = dict(x, kind="npc", rank=x.get("rank") or e.get("rank"))
+            seen.append(x)
         named = {x.get("name") for x in seen if isinstance(x, dict)}
         return seen + [x for x in self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
                        if x["name"] not in named]

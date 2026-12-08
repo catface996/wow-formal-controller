@@ -121,6 +121,19 @@ class ByKind(unittest.TestCase):
         st = {s["name"]: s["counts_now"] for s in m.state(30, self.L)}
         self.assertEqual(st, {"Rumbling Exile": True, "Witherbark Berserker": False, "Samantha Swifthoof": False})
 
+    def test_a_known_rank_holds_when_a_sighting_has_none(self):
+        """Review item 5: an elite in memory seen again without a rank 3 above is still learnt (its new place)."""
+        m = danger.Memory()
+        m.learn([mob("Boulderfist Mauler", (0, 0, 0), level=32, rank="elite")], 0, 29, self.L, 1.0)
+        self.assertTrue(m.learn([mob("Boulderfist Mauler", (200, 0, 0), level=32, rank=None)], 0, 29, self.L, 2.0))
+        self.assertEqual(len(m.entries["0|Boulderfist Mauler"]["pts"]), 2)
+
+    def test_state_counts_an_npc_by_its_line(self):
+        m = danger.Memory()
+        m.learn([dict(mob("Samantha Swifthoof", (0, 0, 0), level=32, rank=None), kind="npc")], 0, 28, self.L, 1.0)
+        self.assertEqual([(s["name"], s["npc"], s["counts_now"]) for s in m.state(28, self.L)],
+                         [("Samantha Swifthoof", True, True)], "4 above: counts as an NPC")
+
     def test_a_known_npc_stays_one_and_its_recent_places_count_in_view(self):
         m = danger.Memory()
         m.learn([dict(mob("Samantha Swifthoof", (0, 0, 0), level=32, rank=None), kind="npc")], 0, 29, self.L, 10.0)

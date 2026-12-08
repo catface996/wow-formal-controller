@@ -43,7 +43,8 @@ class FakeWalker:
         return {"ok": True}
 
     def danger_state(self):
-        return {"ok": True, "levels": 5, "mobs": [{"name": "Mor'Ladim", "counts_now": True}]}
+        return {"ok": True, "levels": {"normal": 7, "elite_rare_npc": 3},
+                "mobs": [{"name": "Mor'Ladim", "npc": False, "counts_now": True}]}
 
 
 class Api(unittest.TestCase):
@@ -695,6 +696,9 @@ class Live(unittest.TestCase):
         deps._get = get
         got = deps.danger_sightings()
         self.assertEqual(sorted(m["name"] for m in got[0]), ["Atlas Samantha", "Mor'Ladim", "Samantha Swifthoof"])
+        self.assertEqual({m["name"]: m["kind"] for m in got[0]},
+                         {"Atlas Samantha": "npc", "Mor'Ladim": "creature", "Samantha Swifthoof": "npc"},
+                         "the NPC line goes by this kind (danger.Levels)")
         self.assertEqual([q.get("atlas") for _, q in asked], [None, 1], "the NPCs from the atlas too")
 
     def test_the_view_carries_the_records_mobs_and_the_members_level(self):

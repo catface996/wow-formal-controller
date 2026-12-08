@@ -1031,6 +1031,118 @@ class Danger(unittest.TestCase):
         self.assertEqual(stop["danger"]["where"], "ahead")
 
 
+class DangerByKind(unittest.TestCase):
+    """Supervisor 2026-12-08 16:12: elites, rares, hostile NPCs from 3 above the main (28 here), normal mobs from 7;
+    every check point (review-longmove-danger-kind-20261208 items 1-4)."""
+
+    def ahead(self, mob, **over):
+        wd, w = started(LONG, 5, **over)
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [dict(mob, pos=[x + 60.0, 15.0, 0.0])]
+        wd.run(w, 2)
+        return w
+
+    def test_walking_ahead(self):
+        self.assertEqual(self.ahead(a_mob("Boulderfist Mauler", (0, 0, 0), level=31)).phase, "stopped", "elite +3")
+        self.assertEqual(self.ahead(a_mob("Boulderfist Mauler", (0, 0, 0), level=30)).phase, "moving", "elite +2")
+        self.assertEqual(self.ahead(a_mob("Highland Thrasher", (0, 0, 0), level=34, rank="normal")).phase, "moving",
+                         "normal +6")
+        self.assertEqual(self.ahead(a_mob("Highland Thrasher", (0, 0, 0), level=35, rank="normal")).phase, "stopped",
+                         "normal +7")
+
+    def test_a_planned_route(self):
+        bend = [{"x": 0, "y": 0, "z": 0}, {"x": 200, "y": 50, "z": 0}, {"x": 400, "y": 0, "z": 0}]
+
+        def run(level, rank):
+            wd = World(LONG)
+            raw = remembered(("Highland Thrasher", level, (200.0, 60.0, 0.0)))
+            raw["entries"][0]["rank"] = rank
+            wd.danger_in = raw
+            wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": bend,
+                                                   "actual_end": dict(zip("xyz", target))}
+            w = walker(wd)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            wd.run(w, 5)
+            return w.phase
+        self.assertEqual(run(31, "elite"), "stopped")
+        self.assertEqual(run(34, "normal"), "moving")
+        self.assertEqual(run(35, "normal"), "stopped")
+
+    def test_a_later_walk(self):
+        def start(level, rank):
+            wd = World([walk_seg(1, (0, 0, 0), (200.0, 0.0, 0.0)), walk_seg(2, (200.0, 0.0, 0.0), (400.0, 0.0, 0.0))])
+            raw = remembered(("Highland Thrasher", level, (300.0, 30.0, 0.0)))
+            raw["entries"][0]["rank"] = rank
+            wd.danger_in = raw
+            return walker(wd).start("0:1,2,3")["ok"]
+        self.assertFalse(start(31, "rare"))
+        self.assertTrue(start(34, "normal"))
+
+    def test_the_sightings_cache_npc_line(self):
+        """An NPC (kind npc) 3 above refuses the start; the same as a creature does not."""
+        for kind, ok in (("npc", False), ("creature", True)):
+            wd = World(LONG)
+            wd.npc_danger = {0: [dict(a_mob("Samantha Swifthoof", (395.0, 25.0, 0.0), level=31, rank="normal"),
+                                      t=950.0, kind=kind)]}
+            w = walker(wd)
+            w.tick()
+            self.assertEqual(w.start("0:1,2,3")["ok"], ok, kind)
+
+    def test_normal_mobs_off_keeps_the_elite_checks(self):
+        """danger_levels 0 turns off normal mobs only: the view still learns an elite 3 above while idle, and one
+        ahead still stops the walk."""
+        wd = World(LONG)
+        wd.view_mobs = [a_mob("Boulderfist Mauler", (60.0, 0.0, 0.0), level=31),
+                        a_mob("Sky Shadow", (50.0, 50.0, 0.0), level=56, rank="normal")]
+        w = walker(wd, danger_levels=0)
+        w.tick()
+        self.assertEqual(sorted(e["name"] for e in w.danger.entries.values()), ["Boulderfist Mauler"])
+        self.assertEqual(self.ahead(a_mob("Boulderfist Mauler", (0, 0, 0), level=31), danger_levels=0).phase,
+                         "stopped")
+
+    def test_an_elite_in_view_on_the_planned_route(self):
+        """The planned-route check takes the mobs in view too (live_hits): an elite 3 above on the route stops the
+        move at the first plan, before any step (the walking check would only name it later as "前方")."""
+        for over in ({}, {"danger_levels": 0}):
+            wd = World(LONG)
+            wd.view_mobs = [a_mob("Boulderfist Mauler", (200.0, 15.0, 0.0), level=31)]
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            wd.run(w, 3)
+            self.assertEqual(w.phase, "stopped", over)
+            self.assertIn("规划的路线上有高等级怪：Boulderfist Mauler", w.why)
+        wd = World(LONG)                 # ignore_danger skips the memory: the mob in view still counts, by its kind
+        wd.view_mobs = [a_mob("Boulderfist Mauler", (200.0, 15.0, 0.0), level=31)]
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3", ignore_danger=["Boulderfist Mauler"])["ok"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Boulderfist Mauler", w.why)
+
+    def test_normal_mobs_off_keeps_the_planned_route_check(self):
+        bend = [{"x": 0, "y": 0, "z": 0}, {"x": 200, "y": 50, "z": 0}, {"x": 400, "y": 0, "z": 0}]
+        wd = World(LONG)
+        wd.danger_in = remembered(("Boulderfist Mauler", 31, (200.0, 60.0, 0.0)))
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": bend,
+                                               "actual_end": dict(zip("xyz", target))}
+        w = walker(wd, danger_levels=0)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Boulderfist Mauler", w.why)
+
+    def test_an_npc_the_record_reports_without_kind_is_judged_as_the_npc(self):
+        """Review item 1: Samantha in memory as an NPC, and in the record's view (no kind) 4 above, ahead."""
+        wd, w = started(LONG, 5)
+        x = wd.m["Owentank"]["pos"][0]
+        sam = a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=32, rank="normal")
+        w.danger.learn([dict(sam, kind="npc")], 0, 28, w._danger_levels(), wd.now - 100.0)
+        wd.view_mobs = [sam]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Samantha Swifthoof", w.why)
+
+
 class Stops(unittest.TestCase):
     def test_the_main_stops_at_once_for_a_straggler_then_the_move_stops(self):
         wd, w = started(LONG, 0, straggle_max_s=10.0)
