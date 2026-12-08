@@ -309,6 +309,24 @@ f = g({ spot: 'end', rule: 'C3_safe_spot', to: [1, 2, 3], after_s: 2, arrived: f
 check('spot end on a map change', f.text.includes('换了地图'), f);
 f = g({ spot: 'end', rule: 'C3_walk_off', to: [1, 2, 3], after_s: 4, arrived: false, why: 'fight over' }, 'frost', 'Owenfrost');
 check('spot end', f.text.includes('法师冰环后撤') && f.text.includes('没到位'), f);
+// the walk-off spot must see the main or its target (Supervisor 2026-12-08: "退开点必须能看见主力或目标，看不见就少退")
+f = g({ spot: 'void', rule: 'C3_walk_off', to: [-224.6, 2121.3, 80.4], why: 'no line of sight to the main or its target from there', at: [-224.6, 2121.2, 81] }, 'frost', 'Owenfrost');
+check('walk-off spot voided without sight', f.cls === 'c-error' && f.text.includes('法师冰环后撤') && f.text.includes('那里看不到主力，也看不到目标') && !/undefined/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [], hp: 91 }, from: [-224.6, 2121.2, 81], to: [-212, 2118, 80.9],
+  walk_yd: 13, source: 'own', anchor: { name: 'Owenheal', yd_from_spot: 11.6, yd_now: 24.6 },
+  candidates: { looked: 26, ok: 3, dropped: { not_less: 15, fight_mob: 4, anchor_out: 2, void: 2 }, sources: { own: 5, trail: 21 }, picked: { source: 'own', member: 'Owenfrost', n: 3 }, sight_hint: 1 } }, 'frost', 'Owenfrost');
+check('walk off less: why, new drop reasons and the sight hint translated', f.text.includes('那里看不到主力和目标，少退一点') && f.text.includes('没比作废的点近 5 码')
+  && f.text.includes('离锚点超过 30 码') && f.text.includes('合格的里 1 个靠近看得到主力或目标的地方') && !/undefined|not_less|anchor_out/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C3_walk_off', why: 'walk off less: no sight from there', trigger: { hit_by: [{ id: 'X', name: 'Bleak Worg' }], hp: 80 }, at: [-224.6, 2121.2, 81],
+  candidates: { looked: 20, ok: 0, dropped: { anchor_near: 3, past_nova: 2, not_less: 15 }, sources: { own: 4, trail: 16 }, sight_hint: 0 }, fallback: 'fight on from here', anchor: 'Owenheal' }, 'frost', 'Owenfrost');
+check('walk off less, no point: reasons and fallback', f.cls === 'c-error' && f.text.includes('离锚点不到 8 码') && f.text.includes('在放冰霜新星的地方另一边')
+  && f.text.includes('改为：原地继续打') && f.text.includes('合格的里 0 个') && !/undefined|anchor_near|past_nova/.test(f.text), f);
+f = g({ spot: 'void', rule: 'C3_walk_off', to: [-15, 0, 0], why: 'casts refused for sight there', at: [-15, 0, 0] }, 'frost', 'Owenfrost');
+check('walk-off spot voided: casts refused for sight', f.text.includes('在那里施法被视线挡住') && !/casts refused/.test(f.text), f);
+f = g({ spot: 'void', rule: 'C3_walk_off', to: [-15, 0, 0], why: 'not reached in 12 s, no sight to the main or its target', at: [-25, -10, 0] }, 'frost', 'Owenfrost');
+check('walk-off spot voided: not reached, blind', f.text.includes('12 秒没走到，停下的地方也看不到主力和目标') && !/not reached/.test(f.text), f);
+f = g({ action: { do: 'move', pos: [-212, 2118, 80.9], why: 'walk off less: no sight from there (own)' }, by: 'Owenfrost/C_fight/C3_walk_off_sight', result: { ok: true, tool: 'move_to', ms: 50 } }, 'frost', 'Owenfrost');
+check('walk off less node translated', f.text.includes('冰环后撤点看不到就少退') && !/C3_walk_off_sight/.test(f.parts.map((p) => p.s).join('|')), f);
 f = g({ observe: 'transport' });
 check('aboard a transport: watch only, not a key event', f.key === null && f.text.includes('电梯') && f.text.includes('只观察'), f);
 // the sightings cache lines of the collector (collector/sightings.py)
@@ -385,7 +403,10 @@ f = g({ travel: 'release', why: 'elite: Mob e1 (elite)', main: 'Owentank', held_
 check('travel release in its first round', f.text === '赶路中被怪打，当场就开打：有精英：Mob e1 (elite)' && f.who === 'Owentank', f);
 for (const [why, want] of [['Owentank hp unknown', '被打的 Owentank 血量读不到'], ['not seen, rank unknown: Mob x9', '有怪没人看得见、不知道是不是精英：Mob x9'],
   ['Owentank attacks Mob m1', '主力 Owentank 自己在打 Mob m1'], ["Owentank's position unknown 7 s", '主力 Owentank 的位置 7 秒读不到'],
-  ['Owenblade dead', '有人倒下或读不到：Owenblade 死亡'], ['Owenfrost unreadable', '有人倒下或读不到：Owenfrost 读不到']]) {
+  ['Owenblade dead', '有人倒下或读不到：Owenblade 死亡'], ['Owenfrost unreadable', '有人倒下或读不到：Owenfrost 读不到'],
+  // same map (review-common-same-map-20261208 item 2): a member fighting on another map releases the hold
+  ['Owenheal fights on map 33', '有人在别的地图上打仗：Owenheal（地图 33）'],
+  ['Owenheal fights on map 33, Owenfrost fights on map unknown', '有人在别的地图上打仗：Owenheal（地图 33）、Owenfrost（地图读不到）']]) {
   f = g({ travel: 'release', why, main: 'Owentank', held_s: 4, attackers: 1, mobs: ['Mob m1'], low: {} }, 'common', null);
   check(`travel release: ${why}`, f.text === `恢复开打：${want}（不还手了 4 秒）`, f);
 }
@@ -494,6 +515,22 @@ f = g({ spellbook: 'updated', new: ['Heal Rank 2'], spells: 32 });
 check('spellbook update', f.text.includes('Heal Rank 2') && f.text.includes('32'), f);
 f = g({ round_error: 'KeyError: x', count: 1, at: ['runner.py:200 run', 'healer.py:12 pick'] });
 check('round error frames', f.text.includes('runner.py:200 run → healer.py:12 pick'), f);
+// a stage of module 2 that raised (common/pipeline.py, Supervisor msg_9e5b77e04755): off for that round, the files written
+f = g({ stage_error: 'travel', error: 'TypeError: boom', at: ['pipeline.py:120 process', 'travel.py:150 step'], state: 'hold', ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: travel, first line', f.key === 'error' && f.type === 'fail' && f.label === '错误' && f.who === null
+  && f.text === '赶路不还手出错：本轮不还手关掉、照常打，其余照常写给五个守护；下一轮从头判断（出错时不还手中）：TypeError: boom @ pipeline.py:120 process → travel.py:150 step', f);
+f = g({ stage_error: 'travel', error: 'TypeError: boom', at: [], state: 'idle', ts: 1065, seq: 13, count: 8, failing_s: 60 }, 'common', null);
+check('stage error: travel, a minute later with the count', f.key === 'error'
+  && f.text === '赶路不还手出错：本轮不还手关掉、照常打，其余照常写给五个守护；下一轮从头判断：TypeError: boom（连续第 8 轮、60 秒，每分钟记一条）', f);
+f = g({ stage_error: 'retreat', error: "KeyError: 'x'", at: ['retreat.py:300 step'], state: 'retreat', ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: retreat', f.key === 'error' && f.text === "大撤退出错：本轮不撤退，其余照常写给五个守护；下一轮从头判断（出错时撤退中）：KeyError: 'x' @ retreat.py:300 step", f);
+f = g({ stage_error: 'trail', error: 'ValueError: bad point', at: [], members: { Owenfrost: 'ValueError: bad point' }, ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: trail, who', f.key === 'error' && f.who === 'Owenfrost' && f.text === '来路记录出错：本轮没记 Owenfrost 的点（原来的点留着），其余照常写给五个守护：ValueError: bad point', f);
+f = g({ stage_error: 'trail', error: "KeyError: 'heal'", at: ['pipeline.py:117 process'], members: { Owenheal: "KeyError: 'heal'", Owenfrost: 'ValueError: bad point' }, ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: trail, two members with their own errors', f.who === 'Owenheal'
+  && f.text === "来路记录出错：本轮没记 Owenheal、Owenfrost 的点（原来的点留着），其余照常写给五个守护：Owenheal KeyError: 'heal'；Owenfrost ValueError: bad point", f);
+f = g({ stage_ok: 'travel', count: 9, failing_s: 62, ts: 1067, seq: 15 }, 'common', null);
+check('stage ok: in the full pane, not a key event (as the collector\'s 恢复读取)', f.key === null && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
   result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
 check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);

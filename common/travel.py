@@ -14,6 +14,13 @@ then agreed to the refinements ("可以，按照这个来优化"):
   - travel_max_attackers (default 3) different mobs on the party, or an elite / rare elite / boss among them, or one
     nobody's look shows (its rank is unknown) -> fight now (classic Dazed lets chasers keep up: a train dragged to the
     destination is worse);
+  - only what is on the main's map counts (Supervisor msg_7bcc777453c9: "赶路不还手也只按同一张地图算 ... 规则要统一"), by
+    the retreat's rule (common/samemap.py): the mobs on the party, the attacked members (an attacker on another map
+    whose target still names one does not make him attacked) and the fight itself (a member's fight on another map
+    is no fight of this walk). An attacker seen only from beyond the record's range_yd (seen: true, not in the
+    record's mobs) is on no known map and does not count either; one only a status lists (seen: false) is on the
+    map of the member it attacks. The hold makes all five hold fire, so a living member in combat or attacked on
+    another map (or with its map unknown) releases it: the main's walk sheds nothing there;
   - the main stands still longer than the stop time (TRAVEL_STOP_S, longer with a slow poll) -> arrived (or the
     agent stopped): fight;
   - once released, the party fights until that fight is over (no flip-flop between holding and fighting);
@@ -28,14 +35,16 @@ The speed window follows the collector's poll period (2 s, at least two periods)
 
 States: idle (no fight, the main stands) / travelling (no fight, the main walks) / hold (a fight that began while
 travelling, every condition still holds: the guards do not fight back) / released (that fight, fought normally) /
-fight (a fight that began otherwise: normal). A fight is over after CALM_S without a sign of one (a member in combat
-or attacked, a mob on a member).
+fight (a fight that began otherwise: normal). A fight is over after CALM_S without a sign of one (on the main's map: a
+member in combat, a mob on a member).
 
 Pure apart from its own short memory (the main's positions of the last seconds, the state): no game calls, no files.
 The pipeline hands the output to every guard (data/guards/<member>.json "travel") and logs the changes
 (common.jsonl {"travel": "hold" / "release" / "end" / "fight", "main", ...}; a hold released in its first round is one
 release line with held_s 0; "fight" is a fight that began while travelling and was not held, with its why)."""
 import math
+
+from . import samemap
 
 TRAVEL_WINDOW_S = 2.0      # the main's speed: straight-line yards over the readings of the last 2 s (2 poll periods)
 TRAVEL_START_YD_S = 3.0    # out of combat at this speed or more: travelling (a run is ~7 yd/s)
@@ -61,6 +70,15 @@ def _names(att):
 def _poll(rec):
     p = rec.get("poll_s")
     return float(p) if isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0 else 1.0
+
+
+def off(main, cfg, error):
+    """The output of a round whose judgement raised (common/pipeline.py, Supervisor msg_9e5b77e04755: "某一步出错只关掉
+    那一步"): no hold, so the five guards fight as they would without this stage; state "error" and the error for
+    whoever reads it (/api/party, longmove: not a hold)."""
+    return {"hold": False, "state": "error", "since": None, "why": None, "main": main, "main_speed_yd_s": None,
+            "attackers": None, "hp_pct": cfg.get("travel_hold_hp_pct"), "max_attackers": cfg.get("travel_max_attackers"),
+            "error": error}
 
 
 class Travel:
@@ -119,13 +137,18 @@ class Travel:
             self.pos_t = ts
         alive = [n for n, i in members.items() if isinstance(i, dict) and i.get("state") == "alive"]
         ranks = {str(x.get("id")): x.get("rank") for x in rec.get("mobs") or [] if isinstance(x, dict)}
-        att = {}   # mob id -> name, every mob on a living member (its look target is him, or his status lists it)
+        # only what is on the main's map counts, by the retreat's rule (common/samemap.py; Supervisor msg_7bcc777453c9:
+        # "赶路不还手也只按同一张地图算 ... 规则要统一")
+        on = samemap.members_on(members, main)
+        on_att = samemap.attackers_on(rec, on)
+        att = {}   # mob id -> name, every mob on a living member, on the main's map
         for n in alive:
-            for a in (raw.get(n) or {}).get("attackers") or []:
-                if isinstance(a, dict) and a.get("id") is not None:
-                    att.setdefault(str(a["id"]), a.get("name"))
-        attacked = [n for n in alive if members[n].get("attacked")]
-        if att or any(members[n].get("combat") or members[n].get("attacked") for n in alive):
+            for a in on_att.get(n) or []:
+                att.setdefault(str(a["id"]), a.get("name"))
+        attacked = [n for n in alive if on_att.get(n)]     # by a mob on the main's map
+        away = [n for n in alive if on is not None and n not in on]   # not on the main's map (or its map unknown)
+        # a fight's sign, on the main's map (an attacked member's attackers are in att)
+        if att or any(members[n].get("combat") for n in alive if n not in away):
             self.fight_t = ts
         in_fight = self.fight_t is not None and ts - self.fight_t < CALM_S
         hp_line, most = cfg["travel_hold_hp_pct"], cfg["travel_max_attackers"]
@@ -176,6 +199,11 @@ class Travel:
                 gone = [f"{n} {members.get(n, {}).get('state', 'missing')}" for n, t in self.crew.items()
                         if (members.get(n) or {}).get("state") in ("dead", "ghost", "missing", None)
                         or ts - t > UNREAD_S]
+                # the hold makes all five hold fire: never while one of them fights on another map, where the walk
+                # sheds nothing (its mobs do not count here)
+                elsewhere = [f"{n} fights on " + (f"map {members[n]['map']}" if members[n].get("map") is not None
+                                                  else "map unknown")
+                             for n in away if members[n].get("combat") or members[n].get("attacked")]
                 unknown = [n for n in attacked if not isinstance(members[n].get("hp_pct"), (int, float))]
                 low = [n for n in attacked if n not in unknown and members[n]["hp_pct"] < hp_line]
                 elites = [f"{att[k] or k} ({ranks[k]})" for k in att if ranks.get(k) in ELITE_RANKS]
@@ -185,6 +213,8 @@ class Travel:
                     why = "no main"
                 elif gone:
                     why = f"{', '.join(gone)}"
+                elif elsewhere:
+                    why = ", ".join(elsewhere)
                 elif unknown:
                     why = f"{', '.join(unknown)} hp unknown"
                 elif low:

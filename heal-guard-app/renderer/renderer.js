@@ -11,7 +11,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗',
-  failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出' };
+  failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
 // row types of the full pane (format() sets f.type)
 const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
@@ -24,6 +24,7 @@ const NODE = {
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C2_mana_potion: '法力药水', C3_safe_spot: '安全站位',
   stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',
+  C3_walk_off_sight: '冰环后撤点看不到就少退',
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
   interrupt: '打断', R_retreat: '大撤退', walk: '往回走', T_travel: '赶路不还手', stop_attack: '停止攻击', instant_heal: '瞬发治疗',
@@ -157,12 +158,37 @@ function formatCommon(r, t) {
   if ('main' in r && 'was' in r) return { t, type: 'event', cls: 'c-incident', label: '主力', text: `主力 ${r.was || '无'} → ${r.main || '无'}${r.why ? '（' + r.why + '）' : ''}`, key: 'main', who: r.main || r.was };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `common/config.json 改了：${JSON.stringify(r.config)}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
+  if (r.stage_error || r.stage_ok) return stageText(r, t);
   if (r.retreat) return formatRetreat(r, t, null);
   if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
   if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
 }
 
+// a stage of module 2 that raised (common/pipeline.py, Supervisor msg_9e5b77e04755 "某一步出错只关掉那一步 ... 让我们能看到"):
+// switched off for that round, the five guard files written all the same; the first line of a run of failures, then one
+// a minute with the count (key events "错误"), and stage_ok when it works again (the full pane only, as the collector's
+// "恢复读取")
+const STAGE_ZH = { trail: '来路记录', travel: '赶路不还手', retreat: '大撤退' };
+const STAGE_STATE = { travel: { idle: '没在赶路', travelling: '赶路中', hold: '不还手中', released: '已恢复开打', fight: '在打' },
+  retreat: { idle: '没在撤', retreat: '撤退中', done: '这一波撤完了' } };
+function stageText(r, t) {
+  if (r.stage_ok) return { t, type: 'event', cls: 'c-event', label: '恢复', key: null,
+    text: `${STAGE_ZH[r.stage_ok] || r.stage_ok}恢复正常（之前连续 ${r.count ?? '?'} 轮出错、${r.failing_s ?? '?'} 秒）` };
+  const s = r.stage_error;
+  const errs = r.members && typeof r.members === 'object' ? r.members : {};   // trail: member -> its error
+  const who = Object.keys(errs);
+  const off = s === 'trail' ? `本轮没记 ${who.join('、') || '?'} 的点（原来的点留着）`
+    : s === 'travel' ? '本轮不还手关掉、照常打' : s === 'retreat' ? '本轮不撤退' : '本轮关掉这一步';
+  // state: what the stage was doing when it failed (on later lines of the run: the new start it made, not shown)
+  const was = r.count > 1 || !r.state ? '' : `（出错时${(STAGE_STATE[s] || {})[r.state] || r.state}）`;
+  const again = s === 'travel' || s === 'retreat' ? `；下一轮从头判断${was}` : '';
+  const at = Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : '';
+  const n = r.count > 1 ? `（连续第 ${r.count} 轮、${r.failing_s} 秒，每分钟记一条）` : '';
+  const error = who.length > 1 ? who.map((m) => `${m} ${errs[m]}`).join('；') : `${r.error || '?'}${at}`;
+  return { t, type: 'fail', cls: 'c-error', label: '错误', key: 'error', who: who[0] || null,
+    text: `${STAGE_ZH[s] || s}出错：${off}，其余照常写给五个守护${again}：${error}${n}` };
+}
 // the whole party retreats (common/retreat.py, decide/trees/shared.py r_walk): module 2's lines and the guards' legs
 const RETREAT_END = { 'out of combat': '脱离战斗了', 'no more points': '来路的点用完了，原地开打', stuck: '主力走不动了，原地开打', 'no main': '没有主力' };
 function retreatSkip(w) {
@@ -204,6 +230,8 @@ function travelWhy(w) {
   if ((m = s.match(/^(\S+) attacks (.+)$/))) return `主力 ${m[1]} 自己在打 ${m[2]}`;
   if ((m = s.match(/^(\S+)'s position unknown (\d+) s$/))) return `主力 ${m[1]} 的位置 ${m[2]} 秒读不到`;
   if ((m = s.match(/^((?:\S+ (?:dead|ghost|unreadable|missing)(?:, )?)+)$/))) return `有人倒下或读不到：${m[1].replace(/ dead/g, ' 死亡').replace(/ ghost/g, ' 灵魂').replace(/ unreadable/g, ' 读不到').replace(/ missing/g, ' 不在')}`;
+  // common/travel.py: a living member in combat or attacked on another map (or with its map unknown)
+  if ((m = s.match(/^((?:\S+ fights on map (?:\d+|unknown)(?:, )?)+)$/))) return `有人在别的地图上打仗：${m[1].replace(/ fights on map unknown/g, '（地图读不到）').replace(/ fights on map (\d+)/g, '（地图 $1）').replace(/, /g, '、')}`;
   if ((m = s.match(/^(\d+) mobs on the party \(fight at (\d+)\)$/))) return `${m[1]} 只怪在打队伍（${m[2]} 只就开打）`;
   if ((m = s.match(/^elite: (.+)$/))) return `有精英：${m[1]}`;
   if ((m = s.match(/^(\S+) stopped \((\d+) s without walking\)$/))) return `主力 ${m[1]} 停下了（${m[2]} 秒没走）`;
@@ -230,7 +258,8 @@ const SPOT_HOW = { arrived: '到位', stuck: '走不动（卡住），算到位'
 const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 码', anchor_range: '离治疗不在 15–30 码', void: '靠近作废的点',
   ground_aoe: '在地面技能里', fight_mob: '离在打的怪太近', idle_mob: '离没开打/被控的怪太近', idle_path: '路线经过没开打的怪', here: '就在脚下',
   anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
-  other_level: '不在同一层（高度差超过 6 码）' };
+  other_level: '不在同一层（高度差超过 6 码）', not_less: '没比作废的点近 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码',
+  anchor_near: '离锚点不到 8 码（有怪在打法师，不把它带到治疗身上）', past_nova: '在放冰霜新星的地方另一边（要穿过战斗）' };
 const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
 const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
   'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
@@ -239,6 +268,10 @@ function spotWhy(w) {
   const fixed = { attacked: '被怪打', 'still attacked 6 s after the last pick': '上次选点 6 秒后还在被打，换点', 'a mob casts at it': '被怪的读条瞄准',
     'in a hostile ground area': '站在敌方地面技能里', 'after Frost Nova': '放完冰霜新星', 'fight over': '战斗结束',
     'no line of sight to the main from there': '那里看不到主力', 'walk stuck': '走不过去',
+    'no line of sight to the main or its target from there': '那里看不到主力，也看不到目标',
+    'not reached in 12 s, no sight to the main or its target': '12 秒没走到，停下的地方也看不到主力和目标',
+    'casts refused for sight there': '在那里施法被视线挡住',
+    'walk off less: no sight from there': '那里看不到主力和目标，少退一点',
     'walking elsewhere': '改走别处了（别的规则的走位、停下读条）', 'not walking there any more': '不再往那走了（移动被拒或已停下）',
     'map changed': '换了地图（进出副本）', teleported: '被传送了', replaced: '换成接着走之前的点' };
   if (fixed[s]) return fixed[s];
@@ -265,6 +298,7 @@ function spotCands(c) {
   const drop = (d) => Object.entries(d || {}).map(([k, n]) => `${SPOT_DROP[k] || k} ${n}`).join('、');
   const src = Object.entries(c.sources || {}).map(([k, n]) => `${SPOT_SRC[k] || k} ${n}`).join('、');
   let s = `候选 ${c.looked} 个${src ? '（' + src + '）' : ''}、合格 ${c.ok} 个${Object.keys(c.dropped || {}).length ? '，淘汰：' + drop(c.dropped) : ''}`;
+  if (c.sight_hint != null) s += `；合格的里 ${c.sight_hint} 个靠近看得到主力或目标的地方（优先选）`;
   if (c.near_anchor) s += `；锚点周围 ${c.near_anchor.radius_yd} 码的圈上 ${c.near_anchor.looked} 个点、合格 ${c.near_anchor.ok} 个${Object.keys(c.near_anchor.dropped || {}).length ? '，淘汰：' + drop(c.near_anchor.dropped) : ''}`;
   return s;
 }

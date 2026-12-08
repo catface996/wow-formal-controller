@@ -25,6 +25,15 @@ Only a route that gets nearer to a mob than the main stands now counts (APPROACH
 within range of one of its places (inside Mor'Ladim's patrol, as after the wipe) is held back only by an end nearer to
 the mob than it stands, so every way out works (review 2026-12-08 1: judged per place, all 16 ways out were refused).
 
+Friendly capitals (Capitals; Supervisor 2026-12-08, msg_1c5743da3e30: Sewer Beast, a level 50 rare crocolisk that
+swims in Stormwind's canals and never comes ashore, refused every move to node:Stormwind, the flight point 57 yd from
+it: "游泳类、只在水里的怪 ... 只在路线本身经过水的时候才算危险；或者在友方主城（Stormwind、Ironforge、Darnassus）范围内，
+稀有怪的半径缩小。你看哪种好就用哪种"): neither the look, the record nor the sightings cache says a mob swims, and a route
+does not say where it crosses water, so the second way: a rare / elite / boss creature's place seen in a friendly
+capital (the zone of its nearest viewer, as the sightings cache keeps it, stored with the place) is judged with
+Capitals.yd (15) when that is smaller than the usual radius, inside-its-range included; hostile NPCs and guards keep
+their rules. The place alone decides, not where the main or the route point is: a move to Stormwind starts outside it.
+
 path_plan cannot avoid an area, so "绕开" is left to the executor: the walker refuses or stops and names the mob."""
 import math
 
@@ -138,6 +147,43 @@ def any_level(levels, guard):
     return bool(guard) and isinstance(levels, Levels) and levels.guards_all
 
 
+CAPITALS = ("Stormwind City", "Ironforge", "Darnassus")   # the Alliance party's friendly capitals (status zone names)
+
+
+def place_zone(q):
+    """A memory place [x, y, z, t, zone] -> its zone (where it was seen from), None when not known."""
+    return q[4] if len(q) > 4 and isinstance(q[4], str) and q[4] else None
+
+
+class Capitals:
+    """Friendly capitals (zone names, any case) where a rare / elite / boss creature counts only within yd (Supervisor
+    2026-12-08: Sewer Beast in Stormwind's canals). Off (falsy) without zones or with yd 0."""
+
+    def __init__(self, zones=CAPITALS, yd=15.0):
+        self.names = [str(z).strip() for z in zones or () if str(z).strip()]
+        self.zones = frozenset(n.lower() for n in self.names)
+        self.yd = float(yd or 0.0)
+
+    def __bool__(self):
+        return bool(self.zones) and self.yd > 0
+
+    def has(self, zone):
+        return bool(self) and isinstance(zone, str) and zone.strip().lower() in self.zones
+
+    @staticmethod
+    def kind(rank, npc=False, guard=False):
+        """The kinds the capital radius is for: a creature of an elite / rare / boss rank. A hostile NPC or a guard
+        keeps its rules, a normal creature (the 7-level line) the usual radius."""
+        return not npc and not guard and str(rank or "").lower() in BIG_RANKS
+
+    def radius(self, r, zone, rank, npc=False, guard=False):
+        """-> the radius for a mob / place of this kind seen in zone (r: the usual one): the smaller one in a capital."""
+        return min(r, self.yd) if self.kind(rank, npc, guard) and self.has(zone) else r
+
+    def to_json(self):
+        return {"yd": self.yd, "zones": list(self.names)}
+
+
 def ignored(name, ignore):
     n = str(name or "").strip().lower()
     return any(n == str(x).strip().lower() for x in ignore or ())
@@ -160,7 +206,7 @@ def hostile_mobs(mobs):
 
 def describe(h, main, main_level):
     """One hit -> '<name>（<level> 级精英，比主力 <main> 高 <n> 级）'; a guard: '... NPC 守卫，比主力 <main> 低 <n> 级，
-    守卫不论等级都算）'."""
+    守卫不论等级都算）'; one judged with the capital radius: '...，主城 <zone> 里只算 <yd> 码内）'."""
     rank = {"elite": "精英", "rare_elite": "稀有精英", "rareelite": "稀有精英", "rare": "稀有", "boss": "首领",
             "worldboss": "首领"}.get(h.get("rank") or "", "")
     if h.get("guard") and not rank:
@@ -174,18 +220,20 @@ def describe(h, main, main_level):
         rel = (f"比主力 {main} 高 {over} 级" if over > 0 else f"比主力 {main} 低 {-over} 级" if over < 0
                else f"和主力 {main} 同级")
     tail = "，守卫不论等级都算" if h.get("any_level") else ""
+    if h.get("capital_yd") is not None:
+        tail += f"，主城 {h.get('zone')} 里只算 {h['capital_yd']:g} 码内"
     return f"{h['name']}（{h['level']:g} 级{rank}，{rel}{tail}）"
 
 
 class Memory:
     def __init__(self, raw=None, merge_yd=25.0, points_max=20):
         self.merge_yd, self.points_max = float(merge_yd), int(points_max)
-        self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t], ...]}
+        self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t, zone], ...]}
         entries = raw.get("entries") if isinstance(raw, dict) else None
         for e in entries if isinstance(entries, list) else []:   # review 6: {"entries": null} must not crash
             try:
                 key = f"{int(e['map'])}|{str(e['name'])}"
-                pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("pts") or []]
+                pts = [[float(q[0]), float(q[1]), float(q[2]), float(q[3]), place_zone(q)] for q in e.get("pts") or []]
                 self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
                                      "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts,
                                      "npc": bool(e.get("npc")), "guard": bool(e.get("guard"))}
@@ -197,8 +245,9 @@ class Memory:
 
     def learn(self, mobs, map_, main_level, levels, now):
         """The hostile mobs of one view (all on map_) that count for the main now -> the memory; a mob's "t" (when it
-        was seen, e.g. a sightings entry's last_seen) is used instead of now. -> True when a new mob or a new place
-        was added (worth saving soon)."""
+        was seen, e.g. a sightings entry's last_seen) is used instead of now, its "zone" (where it was seen from: the
+        nearest viewer's status zone) is kept with the place, a later sighting's zone replaces it. -> True when a new
+        mob, a new place or a place's new zone was added (worth saving soon)."""
         if map_ is None or not levels or not isinstance(main_level, (int, float)):
             return False
         changed = False
@@ -216,6 +265,7 @@ class Memory:
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
             t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
+            zone = m.get("zone") if isinstance(m.get("zone"), str) and m.get("zone") else None
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
                                          "rank": m.get("rank"), "t": t, "pts": [], "npc": False, "guard": False}
@@ -229,8 +279,11 @@ class Memory:
             near = min(e["pts"], key=lambda q: d2(p, q), default=None)
             if near is not None and d2(p, near) < self.merge_yd:
                 near[3] = max(near[3], t)
+                if zone and place_zone(near) != zone:   # e.g. a place learnt before zones were kept (Sewer Beast)
+                    near[4:] = [zone]
+                    changed = True
                 continue
-            e["pts"].append(p + [t])
+            e["pts"].append(p + [t, zone])
             if len(e["pts"]) > self.points_max:
                 e["pts"].remove(min(e["pts"], key=lambda q: q[3]))
             changed = True
@@ -239,53 +292,72 @@ class Memory:
                 del self.entries[k]
         return changed
 
-    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None, npc_radius=None):
+    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None, npc_radius=None, capitals=None):
         """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
         polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
         the main is inside its range already: of its places within LOCAL_YD of here only pts' last point (the end)
         APPROACH_YD nearer than here counts (every way out works), its places farther away are judged by the route
         as usual. A guard is judged with npc_radius (when larger) while here is farther than npc_radius from all its
         places (or unknown), with radius once here is within it (Supervisor 2026-12-08: "80 码只在主力还在 80 码外时用";
-        review npc 2: a main 41-80 yd from one was "inside" and a route through it passed). -> [{name, level, rank,
-        npc, guard, at, yd, seen_t}] nearest first."""
+        review npc 2: a main 41-80 yd from one was "inside" and a route through it passed). capitals (a Capitals): a
+        rare / elite creature's places seen in a friendly capital are judged apart, all of the above with
+        capitals.yd when it is smaller (Supervisor 2026-12-08: Sewer Beast, 57 yd from the Stormwind flight point);
+        its other places as usual, as a group of their own: "inside its range" is per group, so a main beside a
+        capital place is not inside for a place of the other group beyond radius (stricter than one group,
+        review-longmove-capital-rares 2). -> [{name, level, rank, npc, guard, at, yd, seen_t, zone, capital_yd (the
+        capital radius used, else absent)}] one per mob, nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
-        base = radius
         for e in list(self.entries.values()):
             if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"),
                                               e.get("guard")) or ignored(e["name"], ignore):
                 continue
-            d_here = min(d2(q, here) for q in e["pts"]) if here is not None and e["pts"] else None
-            wide = bool(e.get("guard")) and (npc_radius or 0.0) > base
-            radius = npc_radius if wide and (d_here is None or d_here > npc_radius) else base
-            # per place (follow-up review: one name holds the places of many guards): a place the main is still
-            # farther than npc_radius from is judged with npc_radius, a nearer one with the usual radius
-            far = e["pts"]
-            if d_here is not None:
-                if d_here <= radius:          # inside its range already: near here only going deeper counts
-                    near = [q for q in e["pts"] if d2(q, here) <= max(LOCAL_YD, radius)]
-                    far = [q for q in e["pts"] if d2(q, here) > max(LOCAL_YD, radius)]
-                    q = min(near, key=lambda q: d2(q, pts[-1]))
-                    d_end = d2(q, pts[-1])
-                    if d_end <= radius and d_end < d_here - APPROACH_YD:
-                        out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                                    "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
-                                    "at": [round(c, 1) for c in q[:3]], "yd": round(d_end), "seen_t": q[3]})
-                        continue
-            best = None
-            for q in far:
-                d = line_d2(q, pts)
-                r = npc_radius if wide and (here is None or d2(q, here) > npc_radius) else radius
-                if d is None or d > r:
-                    continue
-                if best is None or d < best[0]:
-                    best = (d, q)
-            if best:
-                out.append({"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
-                            "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
-                            "at": [round(c, 1) for c in best[1][:3]], "yd": round(best[0]), "seen_t": best[1][3]})
+            groups = [(e["pts"], radius)]
+            if capitals and capitals.kind(e.get("rank"), e.get("npc"), e.get("guard")):
+                inside = [q for q in e["pts"] if capitals.has(place_zone(q))]
+                rest = [q for q in e["pts"] if not capitals.has(place_zone(q))]
+                groups = [(g, r) for g, r in ((inside, min(radius, capitals.yd)), (rest, radius)) if g]
+            found = [h for g, r in groups for h in [self._hit(e, g, r, radius, pts, levels, here, npc_radius)] if h]
+            if found:
+                out.append(min(found, key=lambda h: h["yd"]))
         return sorted(out, key=lambda h: h["yd"])
+
+    @staticmethod
+    def _hit(e, places, base, usual, pts, levels, here, npc_radius):
+        """hits for one mob's places judged with radius base (usual: the radius asked for; a smaller base is the
+        capital radius) -> its hit or None."""
+        d_here = min(d2(q, here) for q in places) if here is not None and places else None
+        wide = bool(e.get("guard")) and (npc_radius or 0.0) > base
+        radius = npc_radius if wide and (d_here is None or d_here > npc_radius) else base
+
+        def hit(q, d):
+            h = {"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
+                 "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
+                 "at": [round(c, 1) for c in q[:3]], "yd": round(d), "seen_t": q[3], "zone": place_zone(q)}
+            if base < usual:
+                h["capital_yd"] = base
+            return h
+        # per place (follow-up review: one name holds the places of many guards): a place the main is still
+        # farther than npc_radius from is judged with npc_radius, a nearer one with the usual radius
+        far = places
+        if d_here is not None:
+            if d_here <= radius:          # inside its range already: near here only going deeper counts
+                near = [q for q in places if d2(q, here) <= max(LOCAL_YD, radius)]
+                far = [q for q in places if d2(q, here) > max(LOCAL_YD, radius)]
+                q = min(near, key=lambda q: d2(q, pts[-1]))
+                d_end = d2(q, pts[-1])
+                if d_end <= radius and d_end < d_here - APPROACH_YD:
+                    return hit(q, d_end)
+        best = None
+        for q in far:
+            d = line_d2(q, pts)
+            r = npc_radius if wide and (here is None or d2(q, here) > npc_radius) else radius
+            if d is None or d > r:
+                continue
+            if best is None or d < best[0]:
+                best = (d, q)
+        return hit(best[1], best[0]) if best else None
 
     def recent(self, map_, since):
         """The NPC places on map_ seen at or after since, as view mobs (live_hits): an NPC nobody's every-round look
@@ -298,22 +370,30 @@ class Memory:
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 
-    def state(self, main_level, levels):
-        """GET /api/longmove/danger: what is remembered, and whether it counts for the main now."""
+    def state(self, main_level, levels, capitals=None):
+        """GET /api/longmove/danger: what is remembered, and whether it counts for the main now; zone: where its
+        latest place was seen from; capital_places: how many of its places are judged with the capital radius."""
+        def last(e):
+            return max(e["pts"], key=lambda q: q[3]) if e["pts"] else None
         return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
                  "npc": e.get("npc"), "guard": e.get("guard"),
                  "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard")),
                  "places": len(e["pts"]),
+                 "zone": place_zone(last(e)) if e["pts"] else None,
+                 "capital_places": sum(1 for q in e["pts"] if capitals and capitals.has(place_zone(q))
+                                       and capitals.kind(e.get("rank"), e.get("npc"), e.get("guard"))),
                  "last_seen_t": round(e["t"]),
-                 "last_at": [round(c, 1) for c in max(e["pts"], key=lambda q: q[3])[:3]] if e["pts"] else None}
+                 "last_at": [round(c, 1) for c in last(e)[:3]] if e["pts"] else None}
                 for e in sorted(list(self.entries.values()), key=lambda e: -e["t"])]
 
 
-def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radius=None):
+def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radius=None, capitals=None):
     """Mobs of the view now that count for the main and lie within path_yd of the path ahead (polyline from mp),
     APPROACH_YD nearer to it than to the main now; a guard (is_guard) within npc_radius (when larger) while the main
     is still farther than npc_radius from it (review npc 3: leaving a town between two guards 42 yd off each was
-    stopped). -> [{name, level, rank, npc, guard, at, yd (to the path), from_main_yd}] nearest to the path first."""
+    stopped); a rare / elite creature seen in a friendly capital (its "zone": the nearest viewer's, live.compose)
+    within capitals.yd when smaller (Capitals). -> [{name, level, rank, npc, guard, at, yd (to the path),
+    from_main_yd, zone, capital_yd (when used)}] nearest to the path first."""
     if not levels or not isinstance(main_level, (int, float)) or mp is None or not ahead:
         return []
     out = []
@@ -325,8 +405,13 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radiu
         p = m["pos"]
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
         r = npc_radius if guard and (npc_radius or 0.0) > path_yd and d_main > npc_radius else path_yd
-        if d_path <= r and d_path < d_main - APPROACH_YD:
-            out.append({"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": npc, "guard": guard,
-                        "any_level": any_level(levels, guard), "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path), "from_main_yd": round(d_main),
-                        "in_view": True})
+        zone = m.get("zone") if isinstance(m.get("zone"), str) else None
+        small = capitals.radius(r, zone, m.get("rank"), npc, guard) if capitals else r
+        if d_path <= small and d_path < d_main - APPROACH_YD:
+            h = {"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": npc, "guard": guard,
+                 "any_level": any_level(levels, guard), "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path),
+                 "from_main_yd": round(d_main), "in_view": True, "zone": zone}
+            if small < r:
+                h["capital_yd"] = small
+            out.append(h)
     return sorted(out, key=lambda h: h["yd"])

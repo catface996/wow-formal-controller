@@ -3,6 +3,8 @@ to its default and is reported."""
 import json
 from pathlib import Path
 
+from longmove.danger import CAPITALS
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = Path(__file__).resolve().parent / "config.json"
 
@@ -111,6 +113,11 @@ DEFAULTS_RANGED = {
     "danger_ahead_yd": (100.0, 20.0, 500.0),  # walking: the mobs in view are checked along this much path ahead
     "danger_merge_yd": (25.0, 5.0, 100.0),    # memory: a sighting this close to a kept place of that mob updates it
     "danger_points_max": (20, 1, 100),        # memory: places kept per mob (a patrol's trail), oldest dropped
+    # friendly capitals (Supervisor 2026-12-08, msg_1c5743da3e30: Sewer Beast, a level 50 rare in Stormwind's canals,
+    # 57 yd from the flight point, refused every move to node:Stormwind; "在友方主城范围内，稀有怪的半径缩小")
+    "danger_capital_yd": (15.0, 0.0, 300.0),  # a rare / elite / boss creature seen in one of danger_capitals counts only
+    #                                           this close (the end, the walks, the route, the path ahead; the smaller
+    #                                           of this and the usual radius); hostile NPCs and guards keep theirs; 0: off
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS["healer"] = "Owenheal"
@@ -120,6 +127,8 @@ DEFAULTS["orca_exe"] = r"C:\Users\Administrator\AppData\Local\Programs\orca\reso
 DEFAULTS["orca_from"] = "term_8bf39824-9bdd-4c8a-8d75-1af899780300"
 DEFAULTS["orca_cc"] = "term_0a4d5663-b194-42d0-8963-a2a310fb77c7"
 DEFAULTS["follow_skip"] = ["Owenheal", "Owenfrost"]   # their guards follow the main out of combat themselves
+# danger_capital_yd's friendly capitals: the status zone names (the sightings cache keeps its nearest viewer's); []: off
+DEFAULTS["danger_capitals"] = list(CAPITALS)
 # the Deeprun Tram's exits in its map (client AreaTrigger.dbc 2166 Ironforge side, 2171 Stormwind side)
 DEFAULTS["tram_exits"] = [[76.03, 10.5, -4.3], [80.16, 2490.88, -1.86]]
 # where the cars stop (points of the executor's trail on the platforms, 2026-12-06 18:31 / 18:40 UTC)

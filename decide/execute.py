@@ -23,7 +23,12 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          on a spell without a cooldown of its own: GCD_WAIT_S (0.5 s: free again on the next round),
                          and no other spell this round (every other spell fails the same way now). The server
                          answers the global cooldown with the same text as a real cooldown (infra review item 3):
-                         Taunt, Kick, Hammer of Justice are no longer locked for 5-15 s by it.
+                         Taunt, Kick, Hammer of Justice are no longer locked for 5-15 s by it. A reply that names it
+                         ("ERR on the global cooldown (598 ms left)", the server's newer text) is the global cooldown
+                         whatever the timing: 2026-12-08 14:17:04 Owenlight's self save (Divine Protection, then Lay on
+                         Hands) was refused so with no accepted cast of the guard for 11 s (another hand had cast), both
+                         were locked 15 s as their own cooldowns and it died at 14:17:09; the paladin's loh_t took the
+                         refusal for Lay on Hands' hour too.
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
@@ -102,8 +107,10 @@ ACTIONS = ("cast", "use_item") + tuple(SIMPLE)
 
 
 def classify(err):
-    """-> (why, detail): why is cooldown / power / target / other."""
+    """-> (why, detail): why is gcd (the reply names the global cooldown) / cooldown / power / target / other."""
     txt = str(err).lower()
+    if "global cooldown" in txt:      # the server names it: never the spell's own cooldown (2026-12-08 14:17)
+        return "gcd", None
     if "cooldown" in txt or "not ready" in txt:
         return "cooldown", None
     if "power" in txt or "mana" in txt or "rage" in txt or "energy" in txt:
@@ -114,7 +121,8 @@ def classify(err):
         return "target", "range"
     if "facing" in txt:
         return "target", "facing"
-    if "invalid target" in txt or "no such target" in txt or "target is dead" in txt or "no target" in txt:
+    if "invalid target" in txt or "no such target" in txt or "target is dead" in txt or "no target" in txt \
+            or "already dead" in txt:   # "ERR target is already dead": the target, not the spell (was "other": 2 s)
         return "target", "invalid"
     return "other", None
 
@@ -297,7 +305,8 @@ class Executor:
                 return {"ok": False, "tool": "cast", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
             why, detail = classify(reply)
-            if why == "cooldown" and (own_cd == 0 or (self.cast_ok_t is not None and now - self.cast_ok_t < GCD_S)):
+            if why == "gcd" or (why == "cooldown" and (own_cd == 0 or (self.cast_ok_t is not None
+                                                                      and now - self.cast_ok_t < GCD_S))):
                 # the global cooldown: every other spell fails the same way now
                 self.unavailable[name] = now + GCD_WAIT_S
                 tried.append({"spell": name, "ok": False, "why": "gcd", "error": _short(reply, 120)})
@@ -347,6 +356,10 @@ class Executor:
                 return {"ok": False, "tool": "use_item", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
             why, _detail = classify(reply)
+            if why == "gcd":  # an item on the global cooldown: free again next round, no other item now
+                self.unavailable[f"item:{item}"] = now + GCD_WAIT_S
+                tried.append({"item": item, "ok": False, "why": "gcd", "error": _short(reply, 120)})
+                break
             if why == "cooldown":  # the potions' shared cooldown: every other one fails the same way now
                 self.unavailable[f"item:{item}"] = now + ITEM_COOLDOWN_S
                 tried.append({"item": item, "ok": False, "why": "cooldown", "error": _short(reply, 120)})
