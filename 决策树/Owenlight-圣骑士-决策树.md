@@ -46,7 +46,7 @@ flowchart TD
     D2 -- 是 --> D2Y["stop_attack"]
     D2 -- 否 --> RS{"rescue：有怪在打 Owenheal，Owenheal 活着？"}
     RS -- 是 --> RS1{"save_healer：Owenheal 低于 15% 或 25%，保命技能可放？"}
-    RS1 -- 是 --> RS1Y["Lay on Hands 或 Blessing of Protection，回退 Hammer of Justice、Judgement"]
+    RS1 -- 是 --> RS1Y["Lay on Hands 或 Blessing of Protection，回退骑士自己的 Divine Protection（自救该放时）、Hammer of Justice、Judgement"]
     RS1 -- 否 --> RSC{"casting：自己的治疗读条中？"}
     RSC -- 是 --> RSCY["hold：等读条完（保命技能仍可打断）"]
     RSC -- 否 --> RS2{"hammer_of_justice：10 码内，怪没被控？"}
@@ -81,7 +81,7 @@ flowchart TD
 
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
-| 0a | `self_save` | 不在公共冷却里；自己现在 < 20% 或按掉血速度 3 秒后 < 20%；被打（10 码内有攻击者，或 2 秒内掉血）或队伍在大撤退；自己身上没有 Forbearance、也不在自己 Divine Protection 后的 60 秒里；气不是只剩 10 秒以内；不在大撤退、赶路不还手、上浮（气 ≤ 20 秒）时 Owenheal 正需要保命技能就让给救治疗（救治疗的施法里在他的保命技能后面带上自己的 Divine Protection） | Divine Protection，回退对自己 Lay on Hands（自己的 id）；瞬发，走路 / 上浮的移动同一轮作为第二个动作照发 | Supervisor 替用户 2026-12-08（09:17 撤退中骑士掉到 12% 死了；条件 msg_67d193f88234）；审查 review-paladin-self-save-20261208 |
+| 0a | `self_save` | 不在公共冷却里；自己现在 < 20% 或按掉血速度 3 秒后 < 20%；被打（10 码内有攻击者，或 2 秒内掉血）或队伍在大撤退；自己身上没有 Forbearance、也不在自己 Divine Protection 后的 60 秒里；气不是只剩 10 秒以内；不在大撤退、赶路不还手、上浮（气 ≤ 20 秒）时 Owenheal 正需要保命技能就让给救治疗（救治疗的施法里在他的保命技能后面带上自己的 Divine Protection；Divine Protection 冷却时等，自己的 Lay on Hands 留给他）；上浮时只放 Divine Protection | Divine Protection，回退对自己 Lay on Hands（自己的 id）；瞬发，走路 / 上浮的移动同一轮作为第二个动作照发 | Supervisor 替用户 2026-12-08（09:17 撤退中骑士掉到 12% 死了；条件 msg_67d193f88234）；审查 review-paladin-self-save-20261208 |
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用；骑士的保命排在它前面，气只剩 10 秒以内时上浮优先） | 用户 2026-12-05 |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`（保命在树的第一个节点 `self_save`，见 0a） | 用户 2026-12-06 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `casting`（应急治疗的读条没完：不动，2026-12-08）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |

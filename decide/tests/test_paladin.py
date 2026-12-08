@@ -980,6 +980,36 @@ class SelfSave(unittest.TestCase):
         s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": 15, "max_sec": 60, "state": "draining"})
         self.assertEqual(s.round()["by"], "Owenlight/self_save")
 
+    def test_breath_above_20_s_or_recovering_it_yields_to_the_rescue(self):
+        """Follow-up review 3 item 3: A_breath does not act at 25 s draining or 15 s recovering: the rescue runs and
+        Owenheal gets his Lay on Hands first (both in danger; its own Divine Protection only rides behind)."""
+        for left, state in ((25, "draining"), (15, "recovering")):
+            s = self.sim()
+            s.mobs = [mob("M", (1, 0, -10), "Owenlight"), mob("W", (-11, 5, -10), "Owenheal")]
+            s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-10, 5, -10))
+            s.set("Owenlight", pos=(0, 0, -10))
+            s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": left, "max_sec": 60, "state": state})
+            d = s.round()
+            self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]),
+                             ("Owenlight/rescue/save_healer", LOH, "2137"), (left, state))
+
+    def test_surfacing_its_own_save_is_divine_protection_only_while_owenheal_needs_his(self):
+        """Follow-up review 3 item 1: 15 s of breath, both in danger: Divine Protection, never its Lay on Hands."""
+        s = self.sim()
+        s.mobs = [mob("M", (1, 0, -10), "Owenlight"), mob("W", (-11, 5, -10), "Owenheal")]
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-10, 5, -10))
+        s.set("Owenlight", pos=(0, 0, -10))
+        s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": 15, "max_sec": 60, "state": "draining"})
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], fb(d)), ("Owenlight/self_save", self.DP, []))
+        s = self.sim()
+        s.ex.unavailable["Divine Protection"] = s.now[0] + 300
+        s.mobs = [mob("M", (1, 0, -10), "Owenlight"), mob("W", (-11, 5, -10), "Owenheal")]
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-10, 5, -10))
+        s.set("Owenlight", pos=(0, 0, -10))
+        s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": 15, "max_sec": 60, "state": "draining"})
+        self.assertNotEqual(act(s.round()).get("target"), "2135", "no Lay on Hands on itself")
+
     def test_tree_order(self):
         """Supervisor 2026-12-08 (msg_67d193f88234): its own save is the tree's first node, before A_breath."""
         names = [n.name for n in paladin.TREE.children]

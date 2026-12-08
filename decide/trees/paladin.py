@@ -525,6 +525,10 @@ def r_self_save(c):
     Protection -> Divine Protection (range 0, no target) with Lay on Hands on its own id as the fallback, only the ones
     known and ready. Else None."""
     opts = self_save_opts(c)
+    if breath_acting(c) and c.flags.get("rescue") is not None and healer_saves(c):
+        # surfacing, Owenheal needs his saves too: only its Divine Protection; his Lay on Hands waits for the rescue
+        # once it is up (follow-up review 3 item 1, the same reason as save_healer's cast)
+        opts = [(s, t) for s, t in opts if s.get("name") == DIVINE_PROTECTION]
     hp = c.my.get("hp_pct")
     return cast(opts, f"save itself at {hp}%") if opts else None
 
@@ -545,9 +549,12 @@ def self_save_opts(c):
 
 def self_save_now(c):
     """The self_save rule's condition (it is the tree's first node): not while surfacing is urgent (breath_urgent;
-    above that the surface move goes out in the same round as the second action, or the next one); in a retreat always;
-    otherwise only while Owenheal needs none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes to
-    Owenheal first, the user's rescue-first rule; once his saves are spent or cooling, healer_saves is empty)."""
+    above that the surface move goes out in the same round as the second action, or the next one); in a retreat, a
+    travel hold or while A_breath surfaces always (the rescue cannot run there); otherwise only while Owenheal needs
+    none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes to Owenheal first, the user's rescue-first
+    rule; once his saves are spent or cooling, healer_saves is empty). While his saves are only refused (sight, range)
+    its own Divine Protection rides in save_healer's cast; with Divine Protection cooling it waits (its own Lay on Hands
+    is his), as long as healer_saves offers him one."""
     if breath_urgent(c):
         return False
     # in a retreat, a travel hold or while A_breath surfaces (WARN_S of breath or less) the rescue group never runs:
