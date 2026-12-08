@@ -721,10 +721,10 @@ class Stops(unittest.TestCase):
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
 
-    def slope(self, per_order_yd):
+    def slope(self, per_order_yd, segments=LONG):
         """A steep slope (2026-12-07 21:11 UTC, Wetlands): every move_to takes the main per_order_yd further, then
         it stands until the next one (a re-plan's)."""
-        wd, w = started(LONG, 0)
+        wd, w = started(segments, 0)
         st = {"orders": 0, "from": list(wd.m["Owentank"]["pos"])}
 
         def climb(x):
@@ -782,6 +782,78 @@ class Stops(unittest.TestCase):
         self.assertEqual(w.phase, "stopped", w.why)
         self.assertIn("卡住", w.why)
         self.assertEqual([e["strike"] for e in wd.events if e["event"] == "stuck"], [1, 2, 3])
+
+    def walled(self, plan, segments=LONG):
+        """A wall the plans do not know at x 100.5; plan(member, target, pos) gives the checkpoints."""
+        wd = World(segments)
+        wd.path_plan = lambda member, target: {
+            "status": "complete", "checkpoints": [dict(zip("xyz", q)) for q in plan(wd.m[member]["pos"], target)],
+            "actual_end": dict(zip("xyz", target))}
+        advance = wd.advance
+
+        def walled(dt=1.0):
+            advance(dt)
+            for m in wd.m.values():
+                m["pos"][0] = min(m["pos"][0], 100.5)
+        wd.advance = walled
+        return wd
+
+    def test_re_plans_round_the_same_wall_of_unequal_length_still_stop(self):
+        """Follow-up review 2026-12-07: from A the plan goes round further (A -> B -> up to y 60) than from B:
+        compared with this strike's route alone, the long plan's low would be forgotten and the count would
+        start again for ever; the least of every strike stops the move on the third."""
+        def plan(p, target):
+            if p[1] < 6.0:
+                return [list(p), [100.0, 12.0, 0.0], [130.0, 12.0, 0.0], [130.0, 60.0, 0.0], list(target)]
+            return [list(p), [100.0, 0.0, 0.0], [130.0, 0.0, 0.0], list(target)]
+        wd = self.walled(plan)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 600)
+        self.assertEqual(w.phase, "stopped", w.why)
+        strikes = [e["strike"] for e in wd.events if e["event"] == "stuck"]
+        self.assertEqual(strikes[-1], 3, strikes)
+        self.assertLessEqual(len(strikes), 5, "the short plan's sideways leg may start the count once, not again")
+
+    def test_a_slow_climb_on_truncated_plans_still_arrives(self):
+        """Follow-up review 2026-12-07: a long walk that path_plan answers in 250 yd pieces (truncated): the rest
+        to the target counts as well, so the pieces compare and the climb gets there."""
+        far = [walk_seg(1, (0, 0, 0), (600.0, 0.0, 0.0))]
+        wd, w, climb = self.slope(12.0, far)
+
+        def plan(member, target):
+            p = wd.m[member]["pos"]
+            if d3(p, target) > 300.0:
+                mid = [p[0] + 250.0, 0.0, 0.0]
+                return {"status": "truncated", "checkpoints": line(p, mid), "actual_end": dict(zip("xyz", mid))}
+            return {"status": "complete", "checkpoints": line(p, target), "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = plan
+        wd.run(w, 2000, each=climb)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue([e for e in wd.events if e["event"] == "path" and e["status"] == "truncated"])
+
+    def test_a_fight_that_carries_the_main_back_down_the_slope_does_not_stop_the_climb(self):
+        """Follow-up review 2026-12-07: the re-plan after a fight is the strikes' new base; the low from before
+        the fight (40 yd further up) would have stopped the move."""
+        far = [walk_seg(1, (0, 0, 0), (600.0, 0.0, 0.0))]
+        wd, w, climb = self.slope(12.0, far)
+        st = {"t": None}
+
+        def each(x):
+            m = x.m["Owentank"]
+            if st["t"] is None and len([e for e in x.events if e["event"] == "stuck"]) >= 3:
+                st["t"] = x.now
+                m["combat"], m["pos"], m["goal"], m["stuck"] = True, [m["pos"][0] - 40.0, 0.0, 0.0], None, False
+                return
+            if st["t"] is not None and x.now - st["t"] < 6:
+                m["stuck"] = False
+                return
+            m["combat"] = False
+            climb(x)
+        wd.run(w, 2000, each=each)
+        self.assertIsNotNone(st["t"], "the fight came")
+        self.assertTrue([e for e in wd.events if e["event"] == "pause"], "the move paused for it")
+        self.assertEqual(w.phase, "arrived", w.why)
 
     def test_strikes_far_apart_do_not_add_up(self):
         wd, w = started(LONG, 0)

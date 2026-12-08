@@ -902,6 +902,7 @@ class Walker:
             self.w["hist"] = []
             if replan:
                 self.w["path"] = None          # it moved during the fight: plan the walk again from here
+                self.w["rebase"] = True        # ... and that plan is what the next strike compares with
 
     def _low(self, mem):
         c = self.cfg
@@ -1629,7 +1630,10 @@ class Walker:
             self.log("resume", key="group")
             self.wait = None
         if w["path"] is None:
-            return self._plan_walk(mem, mp, seg)
+            out = self._plan_walk(mem, mp, seg)
+            if w.pop("rebase", False) and w.get("strike_left") is not None:
+                w["strike_left"] = self._route_left(mp)   # after a fight: the low from before it is gone
+            return out
         fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
         if fresh:
@@ -1670,7 +1674,8 @@ class Walker:
         Wetlands: on a steep slope each re-plan took the main 11-13 yd further up before it stood again; three
         such strikes stopped a move that was getting there). The least, not the last: a re-plan that first goes
         sideways and then into the same wall must not count its sideways yards as gained (review 2026-12-07:
-        between two blocked points the count stayed at 1 for ever)."""
+        between two blocked points the count stayed at 1 for ever). The re-plan after a fight starts the least
+        again (_resumed: the fight may have carried the main back)."""
         w, c = self.w, self.cfg
         left = self._route_left(mp)
         prev = w.get("strike_left")
@@ -1689,14 +1694,16 @@ class Walker:
         return out
 
     def _route_left(self, mp):
-        """Yards still to walk along the current path from mp: to its next point, then point to point. None
-        without a path."""
+        """Yards still to walk along the current path from mp: to its next point, then point to point; a path
+        that does not reach the target (truncated / partial) adds the straight line from its end to the target, so
+        the pieces of one long walk compare (follow-up review 2026-12-07). None without a path."""
         w = self.w or {}
         path = w.get("path")
         if not path:
             return None
         i = min(int(w.get("i") or 0), len(path) - 1)
-        return d3(mp, path[i]) + sum(d3(path[k], path[k + 1]) for k in range(i, len(path) - 1))
+        rest = 0.0 if w.get("final") or w.get("target") is None else d3(path[-1], w["target"])
+        return d3(mp, path[i]) + sum(d3(path[k], path[k + 1]) for k in range(i, len(path) - 1)) + rest
 
     def _send_step(self, mp, carrot, again=False):
         w = self.w
