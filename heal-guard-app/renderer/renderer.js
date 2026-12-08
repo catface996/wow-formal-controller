@@ -32,7 +32,7 @@ const NODE = {
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
   far_lock: '远处的目标', in_instance: '副本里等怪过来', next_in_fight: '接着打下一只', coming: '等怪过来',
-  on_healer: '去救治疗', other_wait: '先等 4 秒再上前',
+  on_healer: '去救治疗', healer_far: '离治疗太远原地等', other_wait: '先等 4 秒再上前',
   // paladin
   drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
   buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',
@@ -213,6 +213,8 @@ function retreatText(r) {
     case 'leg': return `往回走第 ${r.leg}/${r.legs} 个点：${r.yd} 码（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'done': return `来路走完了（${r.legs} 个点，${r.after_s} 秒），原地等`;
     case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去，跳过`;
+    case 'stuck_to': return `第 ${r.leg}/${r.legs} 个点走不过去，改朝 ${r.member} 走（${r.member_yd} 码）`;
+    case 'stuck_to_end': return `${r.member} 走不过去了（死了、换了地图或读不到），回到自己的来路`;
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
     default: return `大撤退：${r.retreat}`;
   }
@@ -220,7 +222,7 @@ function retreatText(r) {
 function formatRetreat(r, t, who) {
   const key = ['start', 'skip', 'end', 'done', 'frost_nova'].includes(r.retreat) ? 'retreat' : null;
   const type = ['leg', 'tick', 'assess'].includes(r.retreat) ? 'sys' : 'event';
-  const cls = r.retreat === 'start' || r.retreat === 'stuck_skip' ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
+  const cls = ['start', 'stuck_skip', 'stuck_to'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
   return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null };
 }
 // travelling, hold fire (common/travel.py): hold / release / end / fight lines in common.jsonl

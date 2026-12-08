@@ -3,6 +3,8 @@
 (each tree's R_retreat group), all on one record (decide/tests/party.py).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
+import math
+import re
 import unittest
 
 from decide.tests.party import IDS, SPELL, Party, act, dmg_targets, mob
@@ -191,6 +193,100 @@ class Walk(unittest.TestCase):
         done = [x for x in b.lines("Owenblade") if x["retreat"] == "done"]
         self.assertEqual(len(done), 1)
         self.assertEqual(b.p.pipe.retreat.state, "retreat", "the others still run")
+
+
+class StuckTo(unittest.TestCase):
+    """Supervisor 2026-12-08 after the 17:42 death in Hillsbrad ("撤退时坦克卡住就改为朝治疗方向走"): a stuck leg of the
+    tank's way back turns its walk toward Owenheal for the rest of the retreat; the others still skip the point."""
+
+    def stuck(self):
+        """A retreat with the tank and the paladin not moving (their walks are found stuck after 2 rounds)."""
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.p.walkers["Owentank"] = b.p.walkers["Owenlight"] = 0.0
+        b.place(Owentank={"combat": True, "attackers": ["m0"]})
+        retreating(b)
+        return b
+
+    def test_a_stuck_tank_walks_toward_owenheal_the_paladin_skips_the_point(self):
+        b = self.stuck()
+        moves = []
+        for _ in range(6):
+            healer = list(b.p.pos("Owenheal"))   # where this round's record has it
+            res = b.round()
+            a = act(res["Owentank"])
+            if a.get("do") == "move":
+                moves.append((a["why"], a["pos"], healer))
+        lines = b.lines("Owentank")
+        to = [x for x in lines if x["retreat"] == "stuck_to"]
+        self.assertEqual(len(to), 1, lines)
+        self.assertEqual((to[0]["member"], to[0]["leg"]), ("Owenheal", 1))
+        self.assertFalse([x for x in lines if x["retreat"] == "stuck_skip"], "the tank never skips")
+        walks = [(p, h) for why, p, h in moves if why == "retreat: stuck, to Owenheal"]
+        self.assertTrue(walks, moves)
+        for p, h in walks:
+            self.assertLess(math.dist(p[:2], h[:2]), 0.1, "to where Owenheal stands")
+        self.assertGreaterEqual(len({tuple(p) for p, _ in walks}), 2, "re-sent as Owenheal walks on")
+        light = [x["retreat"] for x in b.lines("Owenlight")]
+        self.assertIn("stuck_skip", light)
+        self.assertNotIn("stuck_to", light)
+
+    def test_with_owenheal_dead_the_tank_skips_as_before(self):
+        b = Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.p.walkers["Owentank"] = 0.0
+        b.place(Owentank={"combat": True, "attackers": ["m0"]}, Owenheal={"alive": False})
+        retreating(b)
+        for _ in range(5):
+            b.round()
+        got = [x["retreat"] for x in b.lines("Owentank")]
+        self.assertIn("stuck_skip", got)
+        self.assertNotIn("stuck_to", got)
+
+    def test_owenheal_flying_aboard_or_on_another_map_the_tank_skips_as_before(self):
+        for key, value in (("flying", True), ("transport", {"on": True}), ("map", 1)):
+            b = Back()
+            b.p.walkers = {n: 7.0 for n in IDS}
+            b.p.walkers["Owentank"] = b.p.walkers["Owenheal"] = 0.0
+            b.place(Owentank={"combat": True, "attackers": ["m0"]})
+            b.p.party["Owenheal"][key] = value
+            retreating(b)
+            for _ in range(5):
+                b.p.party["Owenheal"][key] = value
+                b.round()
+            got = [x["retreat"] for x in b.lines("Owentank")]
+            self.assertIn("stuck_skip", got, key)
+            self.assertNotIn("stuck_to", got, key)
+
+    def test_owenheal_dies_meanwhile_back_to_its_own_way(self):
+        b = self.stuck()
+        g = b.p.guards["Owentank"]
+        for _ in range(6):
+            b.round()
+            if g.memory["retreat_walk"].get("to"):
+                break
+        self.assertEqual(g.memory["retreat_walk"]["to"], "Owenheal")
+        b.p.walkers["Owentank"] = 7.0
+        b.p.set("Owenheal", alive=False)
+        whys = [act(b.round()["Owentank"]).get("why") or "" for _ in range(3)]
+        self.assertIsNone(g.memory["retreat_walk"]["to"])
+        ends = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_end"]
+        self.assertEqual([x["member"] for x in ends], ["Owenheal"])
+        self.assertTrue([w for w in whys if re.fullmatch(r"retreat \d+/\d+", w)], ("its own way again", whys))
+        self.assertNotIn("retreat: stuck, to Owenheal", whys)
+
+    def test_next_to_owenheal_it_stays(self):
+        b = self.stuck()
+        g = b.p.guards["Owentank"]
+        for _ in range(6):
+            b.round()
+            if g.memory["retreat_walk"].get("to"):
+                break
+        hx, hy, _ = b.p.pos("Owenheal")
+        b.p.set("Owentank", pos=(hx + 2, hy, 0), combat=True, attackers=["m0"])
+        b.p.walkers["Owenheal"] = 0.0
+        res = b.round()
+        self.assertEqual((res["Owentank"]["action"], by(res, "Owentank")), (None, "Owentank/R_retreat/hold"))
 
 
 if __name__ == "__main__":
