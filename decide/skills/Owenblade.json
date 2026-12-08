@@ -5,7 +5,8 @@
   "note": "盗贼技能配置。守护启动时读一次；改了要重启守护。能量消耗、冷却从技能书读。",
   "skills": {
     "Sinister Strike": {"use": "builder", "target": "enemy"},
-    "Backstab": {"use": "builder", "target": "enemy", "note": "要在怪背后，要匕首"},
+    "Backstab": {"use": "builder", "target": "enemy", "enabled": false,
+                 "note": "要在怪背后，要主手匕首。2026-12-08 主手是锤（Skeletal Club），放不出来，关掉（服务器回 OK queued 但不生效）；主手换成匕首后改回 true 并重启守护"},
     "Eviscerate": {"use": "finisher", "target": "enemy"},
     "Slice and Dice": {"use": "finisher", "target": "self", "note": "1 级：1 个连击点 9 秒，每多 1 点加 3 秒。不带目标、填自己的 id，服务器都回 OK 但不生效，现在填怪的 id；只对精英 / 稀有 / 首领、2–3 连击点放（2026-12-05）"},
     "Kick": {"use": "interrupt", "target": "enemy"},

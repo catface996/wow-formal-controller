@@ -456,6 +456,40 @@ class Hitting(unittest.TestCase):
         self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/hit"))
 
 
+class BackstabOff(unittest.TestCase):
+    """Supervisor for the user 2026-12-08 (skills audit B1): the main hand is a mace (Skeletal Club, equipment read
+    2026-12-08) and Backstab needs a dagger there, so the server's "OK queued" did nothing; decide/skills/Owenblade.json
+    turns Backstab off ("enabled": false) and the executor gets the file's enabled set, as python -m decide does. The
+    other tests keep it on (a dagger in the main hand) to test that path."""
+
+    def setup(self):
+        s = Sim()
+        s.ex.allowed = set(skills.enabled(skills.load("Owenblade")[0]))
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], me=(-2, 0, 0), tank_target="A")
+        s.set("Owentank", pos=(1.5, 0, 0))
+        s.skip_threat_wait("A")
+        return s
+
+    def test_the_skill_file_has_backstab_off(self):
+        e = skills.load("Owenblade")[0]["skills"]["Backstab"]
+        self.assertIs(e.get("enabled"), False, "set it back to true (and restart the guard) once it wields a dagger")
+        self.assertIn("Sinister Strike", skills.enabled(skills.load("Owenblade")[0]))
+
+    def test_behind_the_mob_it_is_sinister_strike_alone_and_its_points_count(self):
+        s = self.setup()
+        self.assertEqual(act(s.round())["do"], "attack")
+        got = []
+        for _ in range(12):
+            d = s.round()
+            if act(d).get("do") == "cast":
+                got.append((act(d)["spell"], fb(d)))
+        self.assertTrue(got, "it casts")
+        self.assertNotIn(BACKSTAB, [sp for x in got for sp in [x[0]] + x[1]], "never Backstab, not even as fallback")
+        self.assertEqual(got[:4], [(SS, [])] * 4)
+        self.assertEqual(got[4], (EVIS, [SS]), "4 Sinister Strikes, 4 cp: Eviscerate")
+        self.assertFalse([a for a in s.game.acts() if a[0] == "cast" and a[1].get("spell") == BACKSTAB])
+
+
 class ComboPoints(unittest.TestCase):
     def setup(self, hp=100, rank="normal"):
         s = Sim()

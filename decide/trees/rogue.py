@@ -24,8 +24,9 @@
          the tank and 2.5 s, once per mob. Never past 30 yd from the main
   [hit] (C3 and C5): attack it when not engaged on it (the server walks into melee; still out of melee 4 s later:
         attack again) > one combo cast: Slice and Dice at 2-3 cp on an elite / rare / boss mob without its aura,
-        Eviscerate at 4 cp (2+ cp on a mob < 25 %), Backstab when it happens to stand behind, Sinister Strike, as ONE
-        cast with that fallback order, only the spells the energy pays > nothing. It no longer walks behind the mob
+        Eviscerate at 4 cp (2+ cp on a mob < 25 %), Backstab when it happens to stand behind (only while its skill
+        file enables it: off since 2026-12-08, the main hand is a mace and Backstab needs a dagger), Sinister
+        Strike, as ONE cast with that fallback order, only the spells the energy pays > nothing. It no longer walks behind the mob
         (user 2026-12-04 "盗贼不再绕背": that point was computed, and walk destinations are real points only).
 
 One action a round (user rule): v1 sent a move, an attack and a cast together. Here the hit sends attack first,

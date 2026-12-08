@@ -14,13 +14,14 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
       taunt             the lock on another member (any hp: user 2026-12-04 "先普通攻击，再嘲讽"), the tank's own auto-attack on it
                         accepted at least TAUNT_AFTER_ATTACK_S ago (user: "先进行平A一次…必须判断距离够，才能用嘲讽"),
                         within a taunt's spellbook range (less TAUNT_MARGIN_YD), not refused for range on it within
-                        TAUNT_FAR_S, out of the global cooldown: Taunt -> Mocking Blow, every TAUNT_RETRY_S
+                        TAUNT_FAR_S, out of the global cooldown: Taunt -> Mocking Blow (Battle Stance only,
+                        STANCE_OF), every TAUNT_RETRY_S
       attack            the lock within reach or already attacked: attack it when the tank is not on it yet; out of
                         reach (the server chases it): again every ATTACK_REFRESH_S; a taunt refused for range: again
       interrupt         the lock casting something interruptible within Shield Bash's range less TAUNT_MARGIN_YD, out
                         of the global cooldown: Shield Bash (2026-12-05: only here, no threat filler any more)
-      threat            the lock within reach, every THREAT_EVERY_S, out of the global cooldown: [Thunder Clap,
-                        Demoralizing Shout when 2+ mobs fight within THUNDER_YD, no sheep / gouge within SHEEP_NEAR_YD
+      threat            the lock within reach, every THREAT_EVERY_S, out of the global cooldown: [Thunder Clap
+                        (Battle Stance only, STANCE_OF), Demoralizing Shout when 2+ mobs fight within THUNDER_YD, no sheep / gouge within SHEEP_NEAR_YD
                         and no idle hostile within the spell's radius + 2 yd; Demoralizing Shout not again within its
                         30 s unless a new mob fights within its radius] Revenge (Defensive State on) -> Battle
                         Shout (not on the tank, the lock on the tank, 25+ rage) -> Heroic Strike (45+ rage) -> Sunder
@@ -99,7 +100,18 @@ stays between 1 and 20, and Defensive State, the block / dodge / parry aura that
     twice as long each miss in a row).
   - Demoralizing Shout not again within its duration (30 s, skill file duration_s) unless a mob fighting within its
     radius was not among the ones the last one reached (demo_on; live 13:39:42 / 13:39:44 and 13:39:55 / 13:39:57: cast
-    twice 2 s apart, 10 rage each, while Thunder Clap was cooling). The mobs' debuffs cannot be read."""
+    twice 2 s apart, 10 rage each, while Thunder Clap was cooling). The mobs' debuffs cannot be read.
+
+Stance (Supervisor for the user 2026-12-08, skills audit T1, reviews/skills-audit-20261208.md): Thunder Clap and
+Mocking Blow are cast only while the tank's own auras show Battle Stance (STANCE_OF, castable, taunt_reach_any).
+The server is cmangos with the 1.12 rules (Tactical Mastery sits in the warrior's Arms tree, Taunt reaches 5 yd),
+where both need Battle Stance; the tank stays in Defensive Stance (this guard never changes stance), and the
+server still answered "OK queued" to both (199 / 185 accepted since 12-04): the casts did nothing. In a 30-min
+probe (snapshot rage around each accepted cast) the one Mocking Blow was followed by a 14 rage fall in 2.5 s, one
+Sunder Armor's worth, not Sunder + Mocking Blow. Now, Defensive Stance on: a Taunt cooling leaves no taunt this
+round (taunt_t is not stamped by a cast that does nothing; the round goes to the attack / threat), and the AoE
+part of the threat cast is Demoralizing Shout alone. The target lock, the taunt's conditions and timing are the
+user's rules and are unchanged."""
 import math
 
 from decide.tree import HOLD, Group, Rule
@@ -114,6 +126,9 @@ SUNDER, HEROIC_STRIKE, SHIELD_BASH = "Sunder Armor", "Heroic Strike", "Shield Ba
 REVENGE, BLOODRAGE, BATTLE_SHOUT = "Revenge", "Bloodrage", "Battle Shout"
 DEFENSIVE_STATE = "Defensive State"   # the aura a block / dodge / parry gives for 5 s: Revenge is usable meanwhile
 TAUNTS = (TAUNT, MOCKING_BLOW)
+BATTLE_STANCE = "Battle Stance"
+STANCE_OF = {THUNDER_CLAP: BATTLE_STANCE, MOCKING_BLOW: BATTLE_STANCE}  # 1.12: only in that stance (2026-12-08);
+                                                                       # cast only while the tank's auras show it
 
 TAUNT_REACH_YD = 6.0        # melee reach (Taunt / Mocking Blow / melee range 5 + 1): attack, threat casts
 TAUNT_MARGIN_YD = 0.5       # a taunt is tried only within its spellbook range less this (Taunt 5 yd: 4.5 yd)
@@ -187,18 +202,25 @@ def rage(c):
 
 
 def castable(c, names, yd=None):
-    """The spells of `names` (in order) the tank knows, that no recent failure marked, and whose cost the rage pays;
-    yd given: only those whose spellbook range (less TAUNT_MARGIN_YD) reaches that far (the taunts)."""
+    """The spells of `names` (in order) the tank knows, that no recent failure marked, whose stance (STANCE_OF) is on
+    and whose cost the rage pays; yd given: only those whose spellbook range (less TAUNT_MARGIN_YD) reaches that far
+    (the taunts)."""
     r = rage(c)
     out = []
     for n in names:
         s = c.spell(n)
-        if not s or not c.ready(n) or (r is not None and float(s.get("cost") or 0) > r):
+        if not s or not c.ready(n) or not stance_ok(c, n) or (r is not None and float(s.get("cost") or 0) > r):
             continue
         if yd is not None and yd > taunt_reach(s):
             continue
         out.append(n)
     return out
+
+
+def stance_ok(c, name):
+    """The stance the spell needs (STANCE_OF) shows in the tank's auras, or it needs none. Auras not read: not on."""
+    need = STANCE_OF.get(name)
+    return need is None or my_aura(c, need) is not None
 
 
 def taunt_reach(s):
@@ -451,8 +473,8 @@ def attack(c):
 
 
 def taunt_reach_any(c):
-    """The farthest a known taunt reaches (its spellbook range less TAUNT_MARGIN_YD)."""
-    reach = [taunt_reach(s) for s in (c.spell(n) for n in TAUNTS) if s]
+    """The farthest a known taunt the stance allows reaches (its spellbook range less TAUNT_MARGIN_YD)."""
+    reach = [taunt_reach(s) for s in (c.spell(n) for n in TAUNTS if stance_ok(c, n)) if s]
     return max(reach) if reach else TAUNT_RANGE_DEFAULT_YD - TAUNT_MARGIN_YD
 
 

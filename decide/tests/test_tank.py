@@ -53,6 +53,8 @@ def casting(at, left_ms=1500, interruptible=True):
 
 
 BS_ON = (("Battle Shout", 100),)   # the tank has its Battle Shout: the threat tests below are about the rest
+BATTLE = (("Battle Stance", None),)        # Thunder Clap and Mocking Blow are cast only in it (2026-12-08)
+DEFENSIVE = (("Defensive Stance", None),)  # the tank's stance in the game
 
 
 class Sim:
@@ -259,7 +261,7 @@ class NextLock(unittest.TestCase):
 
 class Taunt(unittest.TestCase):
     def test_taunt_the_lock_on_the_healer_then_mocking_blow_then_attack(self):
-        s = Sim()
+        s = Sim(auras=BATTLE)                                           # Mocking Blow: Battle Stance
         s.fight([mob("A", (3, 0, 0), "Owenheal")])
         d = s.round()                                                   # user: auto-attack it first
         self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "attack", "attack", "A"))
@@ -297,7 +299,7 @@ class Taunt(unittest.TestCase):
         self.assertIn((P + "attack", "attack"), sent, "the attack again: the chase brings the tank in")
 
     def test_no_mocking_blow_without_rage(self):
-        s = Sim(rage=50)
+        s = Sim(rage=50, auras=BATTLE)
         s.fight([mob("A", (3, 0, 0), "Owenheal")])
         self.assertEqual(act(s.round())["do"], "attack")
         self.assertEqual(spells(act(s.round())), [TAUNT], "Mocking Blow costs 10 rage")
@@ -340,7 +342,7 @@ class Taunt(unittest.TestCase):
         self.assertEqual((d["by"], act(d)["spell"]), (P + "taunt", TAUNT))
 
     def test_a_taunt_refused_for_range_falls_through_to_attack_for_3_s(self):
-        s = Sim()
+        s = Sim(auras=BATTLE)
         s.guard.memory.update(attacking="A", attack_t=990.0)          # already swinging at it
         s.game.fail["cast"] = "ERR out of range"
         s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
@@ -392,7 +394,7 @@ class Threat(unittest.TestCase):
         self.assertEqual(spells(act(s.round())), [SUNDER], "Heroic Strike marked for 3 s")
 
     def aoe_first(self, mobs, sheep=None):
-        s = Sim(auras=BS_ON)
+        s = Sim(auras=BS_ON + BATTLE)                                   # Thunder Clap: Battle Stance
         s.fight(mobs)
         if sheep:
             s.mark("Owenfrost", "sheep", sheep, 15)
@@ -420,7 +422,7 @@ class Threat(unittest.TestCase):
                          "a neutral mob does not join")
 
     def test_thunder_clap_goes_out_without_a_target(self):
-        s = Sim()
+        s = Sim(auras=BATTLE)
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")])
         s.round()
         s.round()
@@ -513,7 +515,7 @@ class Rotation(unittest.TestCase):
 
     def demo_fight(self):
         """Two mobs on the tank within 8 yd, Thunder Clap cooling: the AoE part is Demoralizing Shout alone."""
-        s = Sim(auras=BS_ON)
+        s = Sim(auras=BS_ON + BATTLE)
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owentank")])
         s.ex.unavailable[TC] = s.now[0] + 1000
         s.round()
@@ -544,6 +546,56 @@ class Rotation(unittest.TestCase):
         self.assertEqual(sorted(s.guard.memory["demo_shout"]["ids"]), ["A", "C"])
         s.round()
         self.assertEqual(sorted(s.guard.memory["demo_shout"]["ids"]), ["A", "C", "N"])
+
+
+class Stance(unittest.TestCase):
+    """Supervisor for the user 2026-12-08 (skills audit T1): Thunder Clap and Mocking Blow need Battle Stance (1.12);
+    the tank stays in Defensive Stance and the server answered "OK queued" to casts that did nothing. Only while the
+    tank's auras show Battle Stance are they cast; the taunt's conditions and timing are unchanged."""
+
+    def test_defensive_stance_taunt_cooling_is_no_mocking_blow(self):
+        s = Sim(auras=DEFENSIVE)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT], "A"),
+                         "Taunt alone: no Mocking Blow to fall back on")
+        stamped = s.guard.memory["taunt_t"]
+        got = [s.round() for _ in range(5)]                             # still on Owenheal, Taunt cooling (10 s)
+        self.assertNotIn(P + "taunt", [x["by"] for x in got], "nothing to taunt with")
+        self.assertEqual(s.guard.memory["taunt_t"], stamped, "no cast that does nothing stamps the taunt")
+        self.assertIn(P + "threat", [x["by"] for x in got], "the rounds go to the threat casts")
+        self.assertFalse([c for c in s.game.acts() if c[0] == "cast" and c[1].get("spell") == SPELL_ID[MOCK]])
+
+    def test_battle_stance_keeps_mocking_blow_behind_taunt(self):
+        s = Sim(auras=BATTLE)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        s.round()
+        self.assertEqual(spells(act(s.round())), [TAUNT, MOCK])
+
+    def aoe(self, auras):
+        s = Sim(auras=BS_ON + auras)
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (0, 3, 0), "Owenlight")])
+        s.round()
+        d = s.round()
+        self.assertEqual(d["by"], P + "threat")
+        return spells(act(d))
+
+    def test_thunder_clap_only_in_battle_stance(self):
+        self.assertEqual(self.aoe(DEFENSIVE), [DEMO, SUNDER], "Defensive Stance: Demoralizing Shout alone")
+        self.assertEqual(self.aoe(()), [DEMO, SUNDER], "no stance read: as if not in Battle Stance")
+        self.assertEqual(self.aoe(BATTLE), [TC, DEMO, SUNDER])
+
+    def test_a_mocking_blow_that_cannot_be_cast_gives_no_reach(self):
+        """attack()'s close-in compares with the farthest taunt the stance allows: a longer Mocking Blow (8 yd here)
+        does not count in Defensive Stance, so a lock 5.5 yd away is still attacked again to close in."""
+        for auras, again in ((DEFENSIVE, True), (BATTLE, False)):
+            s = Sim(auras=auras)
+            s.ex.spells[MOCK] = dict(s.ex.spells[MOCK], range=8)
+            s.fight([mob("A", (5.5, 0, 0), "Owenfrost")])
+            s.round()                                                   # the attack
+            got = [(d["by"], act(d).get("do")) for d in (s.round() for _ in range(4))]
+            self.assertEqual((P + "attack", "attack") in got, again, (auras, got))
 
 
 class FarLock(unittest.TestCase):
