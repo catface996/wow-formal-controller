@@ -420,6 +420,43 @@ class Capitals(unittest.TestCase):
         self.assertEqual(danger.Memory({"entries": [dict(raw["entries"][0], pts=[[1, 2, 3, 4, 7]])]})
                          .entries["0|Sewer Beast"]["pts"], [[1.0, 2.0, 3.0, 4.0, None]], "a zone that is no text")
 
+    def test_a_later_zone_replaces_an_earlier_one(self):
+        """Review-longmove-capital-rares 3: the latest sighting's zone is the place's (both directions)."""
+        m = self.mem(self.beast())
+        self.assertTrue(m.learn([self.beast(zone="Elwynn Forest")], 0, 29, self.L, 2.0))
+        self.assertEqual(m.entries["0|Sewer Beast"]["pts"][0][4], "Elwynn Forest")
+        self.assertEqual([h["yd"] for h in m.hits(0, [SW_FP], 60, 29, self.L, capitals=self.CAP)], [57])
+        self.assertTrue(m.learn([self.beast()], 0, 29, self.L, 3.0))
+        self.assertEqual(m.hits(0, [SW_FP], 60, 29, self.L, capitals=self.CAP), [])
+
+    def test_a_capital_radius_above_the_usual_one_keeps_the_usual_one(self):
+        """Review-longmove-capital-rares 3: the smaller of the two, also in view."""
+        big = danger.Capitals(danger.CAPITALS, 100.0)
+        m = self.mem(self.beast())
+        self.assertEqual([(h["yd"], h.get("capital_yd")) for h in m.hits(0, [SW_FP], 60, 29, self.L, here=IF_FP,
+                                                                        capitals=big)], [(57, None)])
+        beside = [[BEAST[0] - 100.0, BEAST[1] + 50.0, 95.0], [BEAST[0] + 100.0, BEAST[1] + 50.0, 95.0]]
+        self.assertEqual(m.hits(0, beside, 40, 29, self.L, capitals=big), [], "50 yd beside a walk: the usual 40")
+        mp = [BEAST[0] - 100.0, BEAST[1] + 45.0, 95.0]
+        self.assertEqual(danger.live_hits([self.beast()], mp, [[BEAST[0] + 100.0, BEAST[1] + 45.0, 95.0]], 40, 29,
+                                          self.L, capitals=big), [], "45 yd beside the path ahead: the usual 40")
+
+    def test_mixed_places_are_judged_per_group(self):
+        """Review-longmove-capital-rares 2: a mob with a place in the city (Q1) and one without a zone (Q0, a place
+        from before zones were kept). The main 5 yd from Q1 is inside its 15 yd but 55 yd from Q0: a way out passing
+        23 yd from Q0 is refused (Q0 is judged on its own, by the route), stricter than judging the whole mob, where
+        the main stands inside its range and only the end counts; walking away from both goes."""
+        raw = {"entries": [{"name": "Sewer Beast", "map": 0, "level": 50, "rank": "rare", "t": 1.0,
+                            "pts": [[0.0, 0.0, 0.0, 1.0, "Stormwind City"], [50.0, 0.0, 0.0, 1.0]]}]}
+        m = danger.Memory(raw)
+        here = [-5.0, 0.0, 0.0]
+        out = [here, [60.0, 30.0, 0.0]]
+        self.assertEqual([(h["at"][0], h["yd"], h.get("capital_yd")) for h in m.hits(0, out, 40, 29, self.L,
+                                                                                      here=here, capitals=self.CAP)],
+                         [(50.0, 23, None)])
+        self.assertEqual(m.hits(0, out, 40, 29, self.L, here=here), [], "the capital rule off: inside, the end far")
+        self.assertEqual(m.hits(0, [here, [-200.0, 0.0, 0.0]], 40, 29, self.L, here=here, capitals=self.CAP), [])
+
     def test_in_view(self):
         def ahead(dy, zone="Stormwind City", capitals=self.CAP, **kw):
             mp = [BEAST[0] - 100.0, BEAST[1] + dy, 95.0]
@@ -442,6 +479,12 @@ class Capitals(unittest.TestCase):
                               "Mor'Ladim": (None, 0)})
         self.assertEqual({s["name"]: s["capital_places"] for s in m.state(29, self.L)},
                          {"Sewer Beast": 0, "Agent Smith": 0, "Mor'Ladim": 0}, "without capitals")
+        two = danger.Memory()
+        two.learn([self.beast(zone="Elwynn Forest", pos=(-9000.0, 487.4, 60.0))], 0, 29, self.L, 1.0)
+        two.learn([self.beast()], 0, 29, self.L, 3.0)
+        two.learn([self.beast(zone="Elwynn Forest", pos=(-9100.0, 487.4, 60.0))], 0, 29, self.L, 2.0)
+        self.assertEqual([(s["zone"], s["places"], s["capital_places"]) for s in two.state(29, self.L, self.CAP)],
+                         [("Stormwind City", 3, 1)], "the zone of the place seen last (not the first or last kept)")
 
 
 if __name__ == "__main__":

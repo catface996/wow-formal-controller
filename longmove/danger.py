@@ -301,8 +301,10 @@ class Memory:
         review npc 2: a main 41-80 yd from one was "inside" and a route through it passed). capitals (a Capitals): a
         rare / elite creature's places seen in a friendly capital are judged apart, all of the above with
         capitals.yd when it is smaller (Supervisor 2026-12-08: Sewer Beast, 57 yd from the Stormwind flight point);
-        its other places as usual. -> [{name, level, rank, npc, guard, at, yd, seen_t, zone, capital_yd (the capital
-        radius used, else absent)}] one per mob, nearest first."""
+        its other places as usual, as a group of their own: "inside its range" is per group, so a main beside a
+        capital place is not inside for a place of the other group beyond radius (stricter than one group,
+        review-longmove-capital-rares 2). -> [{name, level, rank, npc, guard, at, yd, seen_t, zone, capital_yd (the
+        capital radius used, else absent)}] one per mob, nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []

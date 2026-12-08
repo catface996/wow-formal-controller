@@ -273,13 +273,19 @@ def known_only(nodes, faction, discovered, allow, avoid, start, depart_yd):
 
 SIGHTINGS_LIMIT = 5000   # danger_sightings: the cache cuts before the hostile filter here (528 NPCs on 2026-12-08)
 MOB_KEYS = ("id", "name", "level", "rank", "reaction", "pos")   # the record's mobs the walker reads (danger.py)
+ZONE_MAX_AGE_S = 10.0    # mob_zone: a viewer's status older than this gives no zone (read every 2 s: 4 misses or more)
 
 
-def mob_zone(x, members):
+def mob_zone(x, members, max_age_s=ZONE_MAX_AGE_S):
     """A record mob's zone: the status zone of its nearest viewer (the record's "nearest"), as the sightings cache
-    keeps one (danger.Capitals: Sewer Beast in Stormwind's canals); None when not known."""
+    keeps one (danger.Capitals: Sewer Beast in Stormwind's canals); None when not known or when that status (the
+    member's last good one, status_age_s) is older than max_age_s: it may have left the city since
+    (review-longmove-capital-rares 4; None judges with the usual radius)."""
     m = members.get(x.get("nearest")) if isinstance(members, dict) and isinstance(x.get("nearest"), str) else None
     z = m.get("zone") if isinstance(m, dict) else None
+    age = m.get("status_age_s") if isinstance(m, dict) else None
+    if isinstance(age, (int, float)) and not isinstance(age, bool) and age > max_age_s:
+        return None
     return z if isinstance(z, str) and z else None
 
 

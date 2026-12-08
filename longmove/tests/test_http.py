@@ -739,6 +739,21 @@ class Live(unittest.TestCase):
         self.assertEqual([m["zone"] for m in v["mobs"]], [None, "Stormwind City", None],
                          "the nearest viewer's zone (not the main's), none without a known nearest viewer")
 
+    def test_a_stale_viewer_status_gives_a_mob_no_zone(self):
+        """Review-longmove-capital-rares 4: the record keeps a member's last good status; one older than
+        ZONE_MAX_AGE_S (10 s) may say a city it has left, so the mob gets no zone (the usual radius)."""
+        from longmove.live import ZONE_MAX_AGE_S, compose
+        def zone(age):
+            rec = {"ts": 1.0, "members": {"Owenheal": {"id": "2137", "life": "alive", "pos": [1, 2, 3],
+                                                       "zone": "Stormwind City", "status_age_s": age}},
+                   "mobs": [{"id": "10", "name": "Sewer Beast", "level": 50, "rank": "rare", "reaction": "hostile",
+                             "pos": [7, 8, 9], "nearest": "Owenheal"}]}
+            return compose(rec, {"ok": True, "age_s": 0.1, "main": "Owenheal", "travel": {"state": "idle"},
+                                 "retreat": {"on": False}}, 5.0)["mobs"][0]["zone"]
+        self.assertEqual(ZONE_MAX_AGE_S, 10.0)
+        self.assertEqual([zone(a) for a in (None, 1.5, 10.0, 10.5, 60.0)],
+                         ["Stormwind City", "Stormwind City", "Stormwind City", None, None])
+
     def test_the_view_carries_module_2s_retreat_reason(self):
         """Field report 6: the stop after a retreat names it (module 2's /api/party retreat.why)."""
         from longmove.live import compose
