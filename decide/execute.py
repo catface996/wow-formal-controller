@@ -37,8 +37,8 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          were locked 15 s as their own cooldowns and it died at 14:17:09; the paladin's loh_t took the
                          refusal for Lay on Hands' hour too.
                          The same spell refused so twice in a row (within GCD_STUCK_WINDOW_S, no accepted cast
-                         between) with its "ms left" down by less than half the time that passed: the time is not
-                         running down, so that spell waits GCD_STUCK_S and the NEXT spell is tried in the same round
+                         between) with its "ms left" down by less than half the time that passed (that time counted
+                         up to GCD_STUCK_CAP_S, 1 s): the time is not running down, so that spell waits GCD_STUCK_S and the NEXT spell is tried in the same round
                          (why "gcd_stuck"; Supervisor 2026-12-08 msg_42073a05bf80 after Owenheal's shield was refused
                          "1426 / 1429 / 1428 / 1423 ms left" 4 rounds in a row at 18:45:05-07 while it died).
   cooldown            -> "not ready" later than that on a spell with its own cooldown: if this guard cast it and its
@@ -90,7 +90,7 @@ GCD_S = 2.6
 # refusals (Renew on Owentank 87 % refused 11:35:24, skipped 11:35:25, cast 11:35:26).
 GCD_WAIT_S = 0.5
 # the same spell refused for the global cooldown twice in a row within GCD_STUCK_WINDOW_S, its "ms left" down by less
-# than half the time between (not running down): that spell off GCD_STUCK_S and the next spell tried in the same round
+# than half the time between, counted up to GCD_STUCK_CAP_S (not running down): that spell off GCD_STUCK_S and the next spell tried in the same round
 # (Supervisor 2026-12-08 msg_42073a05bf80, for every caster)
 GCD_STUCK_WINDOW_S = 3.0
 GCD_STUCK_CAP_S = 1.0  # the time between two refusals counts up to this much (half of it: the "not running down" line)
@@ -311,7 +311,8 @@ class Executor:
 
     def _gcd_stuck(self, name, reply, now):
         """A refusal of `name` naming the global cooldown: is it the second in a row (GCD_STUCK_WINDOW_S, no accepted
-        cast between) whose ms left went down by less than half the time that passed? Keeps gcd_seen. A reply
+        cast between) whose ms left went down by less than half the time that passed (counted up to GCD_STUCK_CAP_S)?
+        Keeps gcd_seen. A reply
         without the ms left is never stuck (nothing to compare)."""
         m = _GCD_LEFT.search(str(reply))
         left = int(m.group(1)) if m else None

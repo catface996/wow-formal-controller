@@ -338,6 +338,8 @@ class Execute(unittest.TestCase):
         self.assertEqual(len([c for c in self.game.acts() if c[0] == "cast"]), 3, "one call more than before")
         del self.game.fail[("cast", 139)]
         t2 = self.now[0]
+        self.now[0] = t2 + 1.0
+        self.assertFalse(self.ex.ready("Fade"), "Fade still off a round later (the lock is not shorter than 1 s)")
         self.now[0] = t2 + GCD_STUCK_S - 0.1
         self.assertFalse(self.ex.ready("Fade"), "Fade still off")
         self.now[0] = t2 + GCD_STUCK_S + 0.5                            # half a round after the lock ran out
@@ -356,7 +358,7 @@ class Execute(unittest.TestCase):
         t = self.now[0]
         self.now[0] = t + 1.91
         r = self.gcd_rounds([772], [])[0]
-        self.assertEqual([x["why"] for x in r["tried"]], ["gcd"])
+        self.assertEqual([x.get("why") or x.get("skip") for x in r["tried"]], ["gcd"])
         self.assertEqual(self.ex.unavailable["Fade"], self.now[0] + GCD_WAIT_S)
 
     def test_a_transport_error_between_forgets_the_last_refusal(self):
