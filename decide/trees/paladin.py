@@ -89,6 +89,7 @@ BUFF_VERIFY_S, BUFF_BACKOFF_MAX_S = 10.0, 60.0
 VERIFY_MARGIN_S = 0.2       # a status read this soon after the cast may not show it yet (v1)
 BUFF_LOS_SKIP_S = 10.0      # a member a buff could not reach (sight, range) is skipped this long, twice as long each
 BUFF_LOS_MAX_S = 60.0       # refusal in a row, up to this (Supervisor 2026-12-08: "按人退避 ... 10 秒起，翻倍到 60 秒")
+BUFF_LOS_N_MAX = 8          # the count stops here (2^7 * 10 s is far past the 60 s cap; no overflow, review 2)
 BUFF_MIN_MANA_PCT = 15
 ASSIST_HOLD_S = 2.0
 HOJ_YD, JUDGE_YD = 10.0, 10.0
@@ -296,7 +297,7 @@ def learn(c, last):
         for tr in r.get("tried") or []:
             if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
                 k = str(tr["target"])
-                n = refused[k] = refused.get(k, 0) + 1
+                n = refused[k] = min(BUFF_LOS_N_MAX, refused.get(k, 0) + 1)
                 m.setdefault("buff_skip", {})[k] = t + min(BUFF_LOS_MAX_S, BUFF_LOS_SKIP_S * 2 ** (n - 1))
         if ok and tid:
             refused.pop(str(tid), None)             # it reached him: the next refusal waits BUFF_LOS_SKIP_S again

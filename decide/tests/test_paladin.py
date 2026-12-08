@@ -339,6 +339,36 @@ class Buffs(unittest.TestCase):
         self.assertEqual(s.guard.memory["buff_skip_n"], {"2136": 1})
         self.assertEqual(s.guard.memory["buff_skip"]["2136"], t + 10.0, "10 s again, not 40")
 
+    def test_a_fallback_accepted_on_another_member_clears_only_his_count(self):
+        """Review 1: Might on the tank refused for sight, the next option (Wisdom on Owenheal) accepted in the same
+        cast: the tank's count goes up, Owenheal's is cleared, Owenfrost's stays."""
+        s = Sim(buffs=False)
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        s.guard.memory["buff_skip_n"] = {"2137": 3, "2138": 2}
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"]), (MIGHT, "2136"))
+        self.assertEqual(d["result"]["args"], {"spell": WISDOM, "target": "2137"}, "the fallback was accepted")
+        s.round()
+        self.assertEqual(s.guard.memory["buff_skip_n"], {"2136": 1, "2138": 2})
+
+    def test_a_range_refusal_waits_twice_as_long_too(self):
+        """Review 4: any refusal for the target (sight, range, facing, invalid) is the target's problem."""
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.game.fail[("cast", MIGHT)] = "out of range"
+        self.assertEqual(self.might_rounds(s, 40), [0.0, 10.0, 30.0])
+
+    def test_the_count_stops_at_its_cap(self):
+        """Review 2: a member out of sight for hours: 2 ** n must not overflow."""
+        s = Sim()
+        s.set("Owentank", auras=[])
+        s.game.fail[("cast", MIGHT)] = "target not in line of sight"
+        s.guard.memory["buff_skip_n"] = {"2136": 5000}
+        s.round()
+        s.round()
+        self.assertEqual(s.guard.memory["buff_skip_n"]["2136"], paladin.BUFF_LOS_N_MAX)
+        self.assertEqual(s.guard.memory["buff_skip"]["2136"], 1000.0 + 60.0)
+
     def test_the_other_members_still_get_theirs_while_one_waits(self):
         s = Sim(buffs=False)
         d = s.round()
@@ -411,6 +441,20 @@ class Assist(unittest.TestCase):
         s.set("Owenlight", auras=full_buffs()["Owenlight"])   # Judgement used the seal up
         d = s.round()
         self.assertEqual(act(d).get("spell"), SEAL)
+
+    def test_a_judgement_refused_for_sight_is_no_buff_refusal(self):
+        """Review 6: only a buff action counts a refusal for the member backoff."""
+        s = Sim()
+        self.fight(s)
+        s.guard.memory["threat_held"] = {"A": (900.0, 999.0)}
+        s.game.fail[("cast", JUDGE)] = "target not in line of sight"
+        s.round()                                         # attack
+        s.round()                                         # the seal
+        s.set("Owenlight", auras=full_buffs()["Owenlight"] + [aura("Seal of Righteousness", 29)])
+        bys = [s.round()["by"] for _ in range(4)]         # the global cooldown, Judgement refused, then learnt
+        self.assertIn("Owenlight/assist/judgement", bys)
+        self.assertEqual(s.guard.memory.get("buff_skip_n") or {}, {})
+        self.assertEqual(s.guard.memory.get("buff_skip") or {}, {})
 
     def test_no_seal_again_while_it_waits_for_its_status(self):
         s = Sim()
