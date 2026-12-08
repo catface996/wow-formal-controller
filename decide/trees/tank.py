@@ -28,6 +28,10 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
       far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
+                        instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
+                                      less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
+                                      within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
+                                      by the scorecard, Supervisor msg_55b3a13596e0: three wipes, 2026-12-06 / 07 / 08)
                         in_instance   not map 0 / 1                       -> stay (user 2026-12-06 "在副本中，拉怪的时候，
                                                                              等怪自己过来，tank不要走上去")
                         next_in_fight a lock died in this fight, it fights a member, the way there passes no
@@ -184,6 +188,10 @@ HEALER_CHECK_GAP_S = 4.0    # ... counted over rounds this close together only (
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
 PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
+WATCH_GAP_S = 4.0           # not watched this long (an earlier fight, another lock meanwhile): watch it afresh. Not
+                            # COMING_WINDOW_S: a read that times out stretches a collector round to ~2.8 s, and a
+                            # 2 s gap restarted the watch every such round (coming forever: G2 merged with
+                            # test_owenheal_reads_timing_out_still_reach_the_10_s)
 THREAT_EVERY_S = 1.2
 THUNDER_YD = 8.0            # Thunder Clap radius: 2+ mobs fighting within it
 DEMO_YD = 10.0              # Demoralizing Shout radius (skill file radius_yd first)
@@ -201,6 +209,7 @@ ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out
 FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
 LOCK_ENDED_KEEP = 5
 CONTINENTS = (0, 1)         # Eastern Kingdoms, Kalimdor; any other map is an instance: a far lock is not walked to
+                            # (G2: unless instance_on_member)
 # a new lock (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多"): the quickest kill within EASY_PICK_YD
 # of the tank, by hp % x RANK_COST (look gives hp % only; an elite has about 3x a normal mob's hp), never one whose
 # spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than PICK_IDLE_YD from the
@@ -413,10 +422,17 @@ def coming(c):
         for k in [k for k in d if k not in keep]:
             del d[k]
     here = list(x["pos"][:2])
+    seen = track.get(x["id"])
+    if not seen or now - seen[-1][0] > WATCH_GAP_S:
+        # not watched lately (an earlier fight, or another lock meanwhile): watch it afresh, the PULL_WATCH_S first
+        # watch and the TANK_WAIT_S count included (review-tank-g1-g2 item 1: a pull of the same mob in the next
+        # fight was judged "not coming" in its first round)
+        first[x["id"]] = now
+        stall.pop(x["id"], None)
     hist = [(t, p) for t, p in track.get(x["id"], []) if now - t <= COMING_WINDOW_S] + [(now, here)]
     track[x["id"]] = hist
     gain = dist(hist[0][1], me[:2]) - dist(here, me[:2])
-    fresh = now - first.setdefault(x["id"], now) < PULL_WATCH_S
+    fresh = now - first[x["id"]] < PULL_WATCH_S
     c.flags["coming"] = (fresh or gain >= COMING_MIN_YD, gain)
     return c.flags["coming"]
 
@@ -753,6 +769,31 @@ def next_in_fight(c):
     return kills_this_fight(c) > 0 and victim(x) is not None and stirs_on_the_way(c, x) is None and not healer_far(c)
 
 
+def idle_near_lock(c, x):
+    """A hostile mob that has not started (idle_hostiles) within PICK_IDLE_YD of the lock, or None."""
+    return next((z for z in idle_hostiles(c) if dist(z["pos"], x["pos"]) <= PICK_IDLE_YD), None)
+
+
+def walk_clear(c, x):
+    """G2: walking to x pulls nobody new: no not-started hostile within PICK_IDLE_YD of it (idle_near_lock, counted as
+    it is, also one the tank already stands near) and none the straight way there passes (stirs_on_the_way; the
+    server may walk around a wall, that way is not checked)."""
+    return idle_near_lock(c, x) is None and stirs_on_the_way(c, x) is None
+
+
+def instance_on_member(c):
+    """G2, live by the user's scorecard decision 2026-12-08 (Supervisor msg_55b3a13596e0; three wipes: Blackfathom Deeps 2026-12-06, the
+    tank held 46 s while casters at range beat the others; the Stockade 2026-12-07, far Bazil held 22 s; the Stockade
+    2026-12-08 13:58:38-14:00:15, the next lock on the healer held 97 s while the healer, paladin, mage and rogue
+    died; user 2026-12-07: "治疗死后，tank空站着一段时间，没有发起攻击，其他角色在攻击"). In an instance the tank
+    still waits for the pull to come (in_instance below), except for a lock that fights a member (anyone, the tank
+    too: a caster at range) and has not come (is_coming false: watched PULL_WATCH_S and less than COMING_MIN_YD closer
+    over the last COMING_WINDOW_S), with no not-started hostile within PICK_IDLE_YD of it (idle_near_lock) and none
+    the way there passes (stirs_on_the_way): walking there pulls nobody new (walk_clear)."""
+    x = lock(c)
+    return in_instance(c) and victim(x) is not None and not is_coming(c) and walk_clear(c, x)
+
+
 def hold(c):
     return HOLD
 
@@ -780,6 +821,8 @@ def wait_then_go(c):
 
 FAR_LOCK = (
     # case            condition        then                # why, and whose rule
+    ("instance_on_member", instance_on_member, go),        # 副本里它在打队员、2 秒没过来、它 15 码内和路上都没有
+                                                           # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)
     ("in_instance",   in_instance,     hold),              # 副本里等怪自己过来，坦克不走上去 (user 2026-12-06)
     ("next_in_fight", next_in_fight,   go),                # 群殴中已杀掉一只，它在打队友，路上没有没开打的怪：马上
                                                            # 过去，它在走过来也迎上去 (user 2026-12-07)

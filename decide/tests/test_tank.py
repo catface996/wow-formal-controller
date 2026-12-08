@@ -650,20 +650,118 @@ class FarLock(unittest.TestCase):
                          "2 s first watch, then at once")
 
     def test_in_instance_the_tank_waits_for_the_pull_to_come(self):
-        """User 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去". The pulled mob comes from 30 yd and stops at
-        18 yd (a caster): in an instance the tank keeps waiting, also for a mob on the healer and after a kill; once
-        the mob comes into reach it is attacked as usual."""
+        """User 2026-12-06: "在副本中，拉怪的时候，等怪自己过来，tank不要走上去". The pulled mob walks in from 45 yd: in an
+        instance the tank waits, also for a mob on the healer; once the mob comes into reach it is attacked as usual.
+        A lock that stopped with a not-started hostile near it, or one that fights nobody, is waited for for good
+        (instance_on_member, G2, needs neither)."""
         for target in ("Owenfrost", "Owenheal"):
             s = self.sim()
             s.map_ = 48                                                 # Blackfathom Deeps
-            got = self.run_rounds(s, 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), target)])
-            self.assertEqual(got, [("in_instance", None)] * 15, target)
+            got = self.run_rounds(s, 12, lambda i: [mob("A", (45 - 3 * i, 0, 0), target)])
+            self.assertEqual(got, [("in_instance", None)] * 12, target)
             s.fight([mob("A", (3, 0, 0), target)])                     # it comes in: attacked
             self.assertEqual(act(s.round())["do"], "attack", target)
         s = self.sim()
         s.map_ = 48
+        idle = mob("Z", (28, 0, 0))                                     # 10 yd past where it stops
+        got = self.run_rounds(s, 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), "Owenheal"), idle])
+        self.assertEqual(got, [("in_instance", None)] * 15, "stopped at 18 yd, a not-started mob near it")
+        s = Sim()
+        s.map_ = 48
+        got = self.run_rounds(s, 8, lambda i: [mob("B", (14, 0, 0), "Owenlight" if i < 2 else None)])
+        self.assertEqual(got, [("in_instance", None)] * 8, "it fights nobody (stunned) from the third round")
+
+    def test_instance_on_member_goes_once_it_has_not_come_for_2_s(self):
+        """G2 (the user decided 2026-12-08 by the scorecard): in an instance a lock that fights a member and has not
+        come for 2 s, with nothing not started near it or on the way, is walked to (attack, the server walks)."""
+        s = Sim()
+        s.map_ = 34                                                     # the Stockade
+        got = self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenheal")])
+        self.assertEqual(got, [("in_instance", None), ("in_instance", None), ("instance_on_member", "attack")],
+                         "2 s first watch (no trend yet), then at once")
+        self.assertEqual(s.sent, [("attack", {"target": "A"})], "attack: the server walks the tank there")
+        s = Sim()
+        s.map_ = 48
+        got = self.run_rounds(s, 12, lambda i: [mob("A", (max(18, 45 - 3 * i), 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("in_instance", None)] * 11 + [("instance_on_member", "attack")],
+                         "walked in to 18 yd at 1009, stopped: 2 s later it goes")
+
+    def test_instance_on_member_a_caster_on_the_tank_counts_too(self):
+        """Blackfathom Deeps 2026-12-06: casters at range never came; the tank stood 46 s."""
+        s = Sim()
+        s.map_ = 48
+        self.assertEqual(self.run_rounds(s, 3, [mob("C", (30, 0, 0), "Owentank", cast=casting("Owentank"))])[-1],
+                         ("instance_on_member", "attack"))
+
+    def test_instance_on_member_not_with_a_not_started_mob_near_it_or_on_the_way(self):
+        """Walking there would pull more (the user's reason for waiting in instances): a not-started hostile within
+        15 yd of the lock (even one already that close to the tank), or one the way passes within 15 yd and closer than
+        it stands now. One behind the tank, or a sheep near the lock, is no reason."""
+        a = mob("A", (30, 0, 0), "Owenheal")
+        for lk, z, why in ((a, mob("Z", (40, 5, 0)), "11 yd past the lock"),
+                           (mob("A", (8, 0, 0), "Owenheal"), mob("Z", (-5, 0, 0)),
+                            "13 yd from the lock, 5 yd behind the tank: the 15 yd around the lock count as they are"),
+                           (a, mob("Z", (15, 9, 0)), "the way passes 9 yd from it, 17.5 yd from the tank and the lock")):
+            s = Sim()
+            s.map_ = 34
+            self.assertEqual(self.run_rounds(s, 4, [lk, z])[-1], ("in_instance", None), why)
+        s = Sim()
+        s.map_ = 34
+        self.assertEqual(self.run_rounds(s, 3, [a, mob("Z", (-12, 0, 0))])[-1], ("instance_on_member", "attack"),
+                         "behind the tank")
+        s = Sim()
+        s.map_ = 34
+        s.mark("Owenfrost", "sheep", "Z", 20)
+        self.assertEqual(self.run_rounds(s, 3, [a, mob("Z", (40, 5, 0))])[-1], ("instance_on_member", "attack"),
+                         "a sheep is pulled by nobody")
+
+    def test_instance_on_member_after_a_kill_the_next_lock_on_a_member(self):
+        """The group fight goes on in an instance: the next lock fights Owenlight 14 yd away; G2 goes 2 s after it was
+        locked (next_in_fight itself is a continent case, below in_instance)."""
+        s = Sim()
+        s.map_ = 48
         self.kill_one(s, [mob("B", (14, 0, 0), "Owenlight")])
-        self.assertEqual(self.run_rounds(s, 5, [mob("B", (14, 0, 0), "Owenlight")]), [("in_instance", None)] * 5)
+        self.assertEqual(self.run_rounds(s, 3, [mob("B", (14, 0, 0), "Owenlight")]),
+                         [("in_instance", None), ("in_instance", None), ("instance_on_member", "attack")])
+
+    def test_instance_on_member_needs_the_lock_on_someone_and_not_coming(self):
+        """A lock without a target (stunned, fleeing; a member's status may still list it) is no lock "on a member",
+        as for next_in_fight; one walking in is waited for (in_instance)."""
+        c = types.SimpleNamespace(memory={}, flags={"lock": mob("B", (14, 0, 0), None), "coming": (False, 0.0),
+                                                    "fleeing": {}},
+                                  mobs=[], my={"pos": [0.0, 0.0, 0.0], "map": 34}, collected={},
+                                  marked=lambda *kinds: set())
+        self.assertFalse(tank.instance_on_member(c))
+        c.flags["lock"] = mob("B", (14, 0, 0), "Owenlight")
+        self.assertTrue(tank.instance_on_member(c))
+        c.flags["coming"] = (True, 2.0)
+        self.assertFalse(tank.instance_on_member(c))
+        c.flags["coming"], c.my["map"] = (False, 0.0), 0
+        self.assertFalse(tank.instance_on_member(c), "a continent: the rows below decide")
+
+    def test_the_same_mob_pulled_in_the_next_fight_is_watched_afresh(self):
+        """Review item 1 (review-tank-g1-g2-20261208): coming() kept the first watch and the track of a mob across
+        fights; the same mob pulled again was "not coming" in its first round and G2 walked up to it."""
+        s = Sim()
+        s.map_ = 34
+        self.assertEqual(self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenheal")])[-1], ("instance_on_member", "attack"))
+        s.mobs = []
+        s.set("Owentank", combat=False)
+        for _ in range(5):                                              # the fight clock runs out (3 s calm)
+            d = s.round()
+        self.assertEqual(d["by"], "Owentank/B_out_of_combat")
+        got = self.run_rounds(s, 5, lambda i: [mob("A", (40 - 4 * i, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("in_instance", None)] * 5, "pulled again, walking in: waited for as in a new guard")
+
+    def test_in_an_instance_a_mob_next_to_the_tank_stays_the_lock(self):
+        """Follow-up review item 1 (review-tank-g1-g2-followup-20261208): a fallback "in an instance the nearest the
+        tank may walk to" took B 20 yd away instead of X 3 yd away on the healer (a not-started mob 14 yd behind X); it
+        was taken out. X is the lock, attacked and taunted, as on main."""
+        mobs = [mob("X", (3, 0, 0), "Owenheal"), mob("Z", (17, 0, 0)), mob("B", (0, 20, 0), "Owenfrost")]
+        s = Sim()
+        s.map_ = 34
+        got = self.run_rounds(s, 2, mobs)
+        self.assertEqual((s.lock(), got), ("X", [("attack", "attack"), ("taunt", "cast")]))
 
     def test_next_in_fight_goes_at_once_after_a_kill(self):
         """Live 2026-12-07 15:53:36-15:53:43: the lock died, the next one fought Owenlight 14 yd away; the tank stood
@@ -833,7 +931,9 @@ class FarLock(unittest.TestCase):
     def test_healer_far_is_not_used_in_an_instance(self):
         s = self.sim(healer=(-15, 5, 0))
         s.map_ = 48
-        self.assertEqual(self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenfrost")]), [("in_instance", None)] * 3)
+        got = self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("in_instance", None)] * 2 + [("instance_on_member", "attack")],
+                         "the instance rows decide (G2 after 2 s), never healer_far")
 
     def test_no_limit_for_a_ghost_a_missing_a_flying_or_an_aboard_owenheal(self):
         """Review item 5 / 11: Owenheal heals nobody here (a ghost, on a flight path, aboard) or is not in the record:
@@ -1066,14 +1166,84 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["in_instance", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far",
-                          "other_wait"])
+                         ["instance_on_member", "in_instance", "next_in_fight", "coming", "on_healer",
+                          "near_mob", "healer_far", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
                              {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
                               tank.take_near},
                              "every then gives HOLD or an action, never None (a None would fall through)")
+
+
+class Stockade20261208(unittest.TestCase):
+    """The wipe in the Stockade (map 34) on 2026-12-08, rebuilt from logs/decide_Owentank.jsonl, decide_Owenheal.jsonl
+    (spot lines: the healer's place and its distance from the tank), common.jsonl (ranks, levels). The mob list of
+    those rounds was not kept: whether a not-started mob stood near is not known (the tank's AoE casts at 13:58:12 /
+    14:00:17 and the healer's spot picks suggest none near); this scene has none. The tank stood at
+    about (137.5, -70.0). 13:58:36 its lock, a Defias Insurgent 1 yd away, died (the cast on it answered "invalid
+    target"); the other Insurgent (elite 26) and Kam Deepfury (elite 27) were on Owenheal 15-21 yd away, the healer
+    walking to a safe spot every 2-4 s, the Defias Convict (elite 25) on Owenfrost. The next lock was the nearest (none
+    within 10 yd), out of reach: Owentank/C_fight/far_lock/in_instance from 13:58:38.6 to 14:00:15.8, 97 s without an
+    order, while the healer (13:59:36), the paladin, the mage and the rogue died. G2 (live, the user's scorecard
+    decision) sends the attack on it 2 s after it became the lock."""
+
+    TANK = (137.5, -70.0)
+    # Owenheal from 13:58:36, a round a second (the spot lines: 13:58:36 at (121.7, -65.2) walking to (116.9, -76.7),
+    # 13:58:40 at (117.4, -75.4) walking to (127.4, -51.7), 13:58:52 at (126.3, -54.3))
+    HEALER = [(121.7, -65.2), (120.1, -69.0), (118.5, -72.9), (117.4, -75.4), (117.4, -75.4), (118.9, -71.8),
+              (120.4, -68.2), (121.9, -64.6), (123.4, -61.0), (124.9, -57.4), (126.3, -54.3), (126.3, -54.3),
+              (126.3, -54.3), (126.3, -54.3), (126.3, -54.3), (126.3, -54.3), (126.8, -51.0), (127.4, -48.0),
+              (128.0, -45.5), (128.7, -43.3)]
+
+    def rel(self, p, dx=0.0, dy=0.0):
+        return (round(p[0] - self.TANK[0] + dx, 1), round(p[1] - self.TANK[1] + dy, 1), 0.0)
+
+    @staticmethod
+    def elite(mid, name, level, pos, attacking, hp=100):
+        x = mob(mid, pos, attacking, hp=hp)
+        x.update(name=name, level=level, rank="elite")
+        return x
+
+    def mobs(self, i):
+        """Round i: the mobs on the healer chase it a round behind; the Convict stays on the mage."""
+        h = self.HEALER[max(0, i - 1)]
+        out = [self.elite("766", "Defias Insurgent", 26, self.rel(h, 1.5, 1.0), "Owenheal"),
+               self.elite("922", "Kam Deepfury", 27, self.rel(h), "Owenheal"),
+               self.elite("906", "Defias Convict", 25, self.rel((118.0, -80.0)), "Owenfrost")]
+        if i == 0:   # the lock, 1 yd from the tank, low: gone from the record the next round (dead)
+            out.append(self.elite("761", "Defias Insurgent", 26, self.rel((138.6, -69.9)), "Owentank", hp=5))
+        return out
+
+    def replay(self, rounds=20):
+        s = Sim()
+        s.map_ = 34
+        s.set("Owenfrost", pos=self.rel((117.0, -81.0)), combat=True)
+        s.guard.memory.update(attacking="761", attack_t=s.now[0] - 10)   # swinging at it for a while
+        got = []
+        for i in range(rounds):
+            s.set("Owenheal", pos=self.rel(self.HEALER[i]), combat=True)
+            s.fight(self.mobs(i))
+            d = s.round()
+            got.append((d["by"].split("/", 2)[-1], act(d).get("do"), act(d).get("target")))
+            self.assertFalse([c for c in s.sent if c[0] == "move_to"], "never a move_to")
+            if i == 1:
+                self.assertEqual((s.ended()[-1], s.guard.memory.get("kills"), s.lock()), ("dead", 1, "766"),
+                                 "the Insurgent died next to the tank; the next lock is the nearest, on the healer")
+        return got
+
+    def test_with_g2_the_lock_on_the_healer_is_attacked_within_2_s(self):
+        got = self.replay()
+        self.assertEqual(got[1:4], [("far_lock/in_instance", None, None), ("far_lock/in_instance", None, None),
+                                    ("far_lock/instance_on_member", "attack", "766")],
+                         "locked 13:58:37, first watched 2 s, not coming (the healer walks away): attack at 13:58:39")
+        self.assertFalse([g for g in got[4:] if g[0].startswith("far_lock")], "on it: the server walks the tank")
+
+    def test_without_g2_it_holds_as_it_did_live(self):
+        far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
+        with mock.patch.object(far, "children", [r for r in far.children if r.name != "instance_on_member"]):
+            got = self.replay()
+        self.assertEqual(got[1:], [("far_lock/in_instance", None, None)] * 19, "main a3e1ea6: 97 s without an order")
 
 
 class Marks(unittest.TestCase):

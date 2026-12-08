@@ -203,6 +203,9 @@ check('far lock near_mob named', f.parts[f.parts.length - 1].s.includes('改打�
 f = g({ action: { do: 'attack', target: '17379390971558245315', why: 'step out to Shadowhide Warrior 14 yd (on Owenlight)' },
   by: 'Owentank/C_fight/far_lock/next_in_fight', result: { ok: true, tool: 'attack', ms: 90 } }, 'tank', 'Owentank');
 check('far lock go named', f.parts[f.parts.length - 1].s.includes('接着打下一只'), f.parts);
+f = g({ action: { do: 'attack', target: '17379390990801679766', why: 'step out to Defias Insurgent 16 yd (on Owenheal)' },
+  by: 'Owentank/C_fight/far_lock/instance_on_member', result: { ok: true, tool: 'attack', ms: 30 } }, 'tank', 'Owentank');
+check('far lock in an instance named (G2)', f.parts[f.parts.length - 1].s.includes('副本里怪不过来：上前'), f.parts);
 f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);
 check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
 f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);
