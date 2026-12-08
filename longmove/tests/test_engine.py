@@ -1600,6 +1600,38 @@ class Riding(unittest.TestCase):
                 and d3([c[3]["x"], c[3]["y"], c[3]["z"]], land) < 1.0]
         self.assertTrue(back, "then back to the wait point")
 
+    def test_a_walk_up_given_up_then_boarded_at_the_same_docking_counts_nobody_by_a_stale_flag(self):
+        """Follow-up review 2 (probe 5): a walk-up is given up (one stuck 47 yd off), the three on deck are taken off;
+        the stuck one shows within reach the next tick while the same ship still has time: the same docking is
+        boarded at once, and the three just told to leave (flags still on, a tick late) get board_transport, they
+        are not counted aboard by their stale flags."""
+        for left0, bx in ((18, 53.0), (20, 55.0), (22, 58.0)):
+            wd, deck, seen, end = self.deck_world(dock_s=60.0, walkers=())
+            w = walker(wd)
+            st = {}
+
+            def hook(x, w=w, st=st, left0=left0, bx=bx):
+                r = w.r or {}
+                if "t" not in st and r.get("stage") == "dock":
+                    st["t"] = x.now
+                    x.vehicle.t0 = x.now + 1.0 - (60.0 - left0)
+                    for k, n in enumerate(NAMES):
+                        x.m[n]["pos"], x.m[n]["goal"], x.m[n]["follow"] = [66.0 - k, -4.0, 0.0], None, None
+                    for n in ("Owentank",) + GUARD_FOLLOW:     # on deck at once
+                        m = x.m[n]
+                        m["aboard"], m["transport"] = "s1", True
+                    b = x.m["Owenblade"]
+                    b["pos"], b["goal"], b["follow"], b["stuck"] = [bx, 0.0, 0.0], None, None, True
+                if "t" in st and not st.get("off") and [e for e in x.events if e["event"] == "off_deck"]:
+                    st["off"] = x.now                          # given up: Blade shows within reach the next tick
+                    b = x.m["Owenblade"]
+                    b["pos"], b["stuck"], b["goal"] = [64.0, 0.0, 0.0], False, None
+                deck(x)
+            w.start("0:650,0,0")
+            wd.run(w, 600, each=hook)
+            self.assertEqual(w.phase, "arrived", (left0, bx, w.why))
+            self.assertEqual(seen["split"], [], (left0, bx))
+
     def test_all_aboard_without_the_ship_in_view_waits_no_longer_than_boat_wait_max_s(self):
         """Follow-up review 9: the wait for a ship nobody sees ends at boat_wait_max_s."""
         wd, deck, seen, end = self.deck_world(dock_s=18.0, walkers=())
