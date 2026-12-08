@@ -157,8 +157,8 @@ stateDiagram-v2
 **交水**（`handoff`、`W_handoff`，2026-12-08；Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a："2) 每次给 4 瓶、收方 <2 瓶触发、法师自留 4 瓶，可以；3) 先牧师后骑士，可以；4) 要演练……演练通过再开自动交接"；细节、文件、执行器动作见 `decide\README.md`"交水"一节）：
 
 1. 开关：`decide\config.json` 的 `{"Owenfrost": {"water_handoff": true}}`，默认 `false`，人工演练（`docs\trial-water-handoff.md`）通过后再开。
-2. 先 Owenheal 再 Owenlight，只看包裹读数里能喝的水 < 2 瓶的人。条件表 `GIVE_START`，按顺序，第一条不成立写一行 `skip`（每个人每个原因每分钟一行）再看下一个人：`after_gift`（给过他后等他的下一次包裹读数）、`backoff`（失败后 60 秒起翻倍到 10 分钟）、`main_walking`（主力站着）、`receiver_here`、`receiver_drinking`、`moving`（两人比上一轮都动 < 1 码）、`distance`（≤ 8 码）、`party_hp`（附近活着的都 ≥ 70%）、`receiver_bags`（他有空格）、`item`（有他能喝的水、自己的包裹读数里有它的物品 id）、`spare`（自留 4 瓶，给 min(4, 多出来的)）、`split`（拆叠要空格，没空格只整叠给一叠不超过要给的数的）。
-3. 都成立 → 文件 `data\trade\Owenfrost.json` 写 `opening`，`trade_open` 对他 interact；之后按上表 1a 的 `GIVE` 一步一步走，成交后自己的水减去给出的数。
+2. 先 Owenheal 再 Owenlight，只看包裹读数里能喝的水 < 2 瓶的人。条件表 `GIVE_START`，按顺序，第一条不成立写一行 `skip`（每个人每个原因每分钟一行）再看下一个人：`after_gift`（给过他后等他的下一次包裹读数）、`after_reset`（记忆清空过：等他和自己的包裹读数都比清空新）、`backoff`（失败后 60 秒起翻倍到 10 分钟）、`main_walking`（主力站着）、`receiver_here`、`receiver_drinking`、`moving`（两人比上一轮都动 < 1 码）、`distance`（≤ 8 码）、`party_hp`（附近活着的都 ≥ 70%）、`receiver_bags`（他有空格）、`item`（有他能喝的水、自己的包裹读数里有它的物品 id）、`spare`（自留 4 瓶，给 min(4, 多出来的)）、`split`（只有一叠、正好是要给的数就整叠给，否则拆叠，要空格）、`receiver_live`（他的守护在真实运行：决策文件 5 秒内、不是演练）。
+3. 都成立 → 文件 `data\trade\Owenfrost.json` 写 `opening`，`trade_open` 对他 interact（窗口已经和他开着就是别人开的，不碰）；之后按上表 1a 的 `GIVE` 一步一步走，成交后自己的水减去给出的数。自己接受之后不管怎么结束（取消、超时、确认时读不了窗口）都按已给记账（日志 `given: "unsure"`），不算失败。守护退出时有一笔在进行就先取消。
 4. 收方那边（Owenheal、Owenlight）只回应这个文件里给自己的单子，核对后才接受，见它们各自的文档。
 
 ### 3. 关键数值

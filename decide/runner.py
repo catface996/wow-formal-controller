@@ -24,7 +24,8 @@ from (source.ts, the time the collector sent its reads) are both checked.
 A guard in dry run writes its marks to data/marks-dry, which the live guards do not read (decide/marks.py); its water
 hand-off file goes to data/trade-dry the same way (decide/trade.py: every guard reads every data/trade/<member>.json
 each pass, ctx.trades, and writes its own when the tree's memory["trade"] changed, before the action goes out).
-When the guard exits while its character follows somebody (server-side follow), it sends one stop_follow.
+When the guard exits while its character follows somebody (server-side follow), it sends one stop_follow; while it
+takes part in a water hand-off, one trade_cancel (only that partner's trade) and its trade file says null.
 The guard calls the game only to act, plus its spellbook; it never reads look / status itself.
 
 Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (and forgetting
@@ -250,7 +251,7 @@ class Guard:
             ctx = Context(info, self.memory, ex, last=self.last, now=now0,
                           settings=settings.of(self.name), skills=self.skills,
                           marks=marks_mod.read_all(now0, self.marks_read, problems),
-                          trades=trade_mod.read_all(self.trade_read, tproblems))
+                          trades=trade_mod.read_all(self.trade_read, tproblems), peer=self.peer)
             self.note_marks_problems(problems)
             self.note_trade_problems(tproblems)
             res = decide(self.tree, ctx)
@@ -273,7 +274,8 @@ class Guard:
                                             "snapshot_ts": src.get("ts")},
                "state": state, "observe": watch, "action": res["action"], "by": res["by"], "result": result,
                "second": ({k: second[k] for k in ("action", "by", "result")} if second else None),
-               "errors": res["errors"] + errors2, "decide_ms": res["ms"], "latency_ms": latency}
+               "errors": res["errors"] + errors2, "decide_ms": res["ms"], "latency_ms": latency,
+               "dry_run": self.dry_run}   # read by the other guards (the mage hands water only to a live guard)
         if self.dry_run:
             rec["marks"] = self.marks_written or {}   # what a live guard would have published
         snapshot.write(rec, self.out_path)
@@ -340,7 +342,7 @@ class Guard:
         try:
             ctx = Context(info, self.memory, ex, last=self.last, now=now, settings=settings.of(self.name),
                           skills=self.skills, marks=marks_mod.read_all(now, self.marks_read, {}),
-                          trades=trade_mod.read_all(self.trade_read, {}))
+                          trades=trade_mod.read_all(self.trade_read, {}), peer=self.peer)
             res = decide(self.tree, ctx)
             ok, why = pairing.allowed(first, result, res["action"], ctx, book=ex.spell, cast_time=self.cast_time,
                                       gcd_s=shared_trees.gcd_s(ctx))
@@ -381,6 +383,33 @@ class Guard:
                 self.log({"trade": "file_error", "error": why, "file": f,
                           "text": "这个交接文件读不了，跳过它（当作没有交接）"})
         self.trade_problems = problems
+
+    def peer(self, name):
+        """Another guard's last decision record (data/decisions/<name>.json next to this guard's own), or None."""
+        rec = snapshot.read(self.out_path.parent / f"{name}.json")
+        return rec if isinstance(rec, dict) else None
+
+    def end_trade(self):
+        """At exit: a hand-off this guard takes part in (memory trade, giver or receiver, still running) is cancelled
+        once (trade_cancel reads the window first: only that partner's trade) and its file says null, so nobody waits
+        for it and no window stays open (review-water-handoff-20261208 item 7). Not sent in a dry run. -> the result."""
+        t = self.memory.get("trade") if isinstance(self.memory.get("trade"), dict) else {}
+        if t.get("state") not in trade_mod.GIVE_ACTIVE + trade_mod.TAKE_ACTIVE:
+            return None
+        pid, res = t.get("to_id") or t.get("from_id"), None
+        if self.executor is not None and not self.dry_run and pid:
+            try:
+                res = self.executor.execute({"do": "trade_cancel", "partner": pid})
+            except Exception as e:  # noqa: BLE001  exiting anyway
+                res = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}"}
+        self.log({"trade": "stopped", "id": t.get("id"), "step": t.get("state"),
+                  "with": t.get("to") or t.get("from"), "result": res})
+        self.memory.pop("trade", None)
+        try:
+            self.publish_trade(self.clock())
+        except Exception:  # noqa: BLE001
+            pass
+        return res
 
     def publish_trade(self, now):
         """The tree's water hand-off part (memory["trade"], decide/trees/handoff.py) to data/trade/<name>.json (a dry run:
@@ -465,6 +494,7 @@ class Guard:
             self.log({"interrupted": True})
         finally:
             self.summary(force=True)
+            self.end_trade()
             if ex is not None:
                 self.end_follow()
                 ex.close()

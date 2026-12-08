@@ -31,7 +31,7 @@ def _same_map(a, b):
 
 class Context:
     def __init__(self, info, memory=None, book=None, last=None, now=None, settings=None, skills=None, marks=None,
-                 trades=None):
+                 trades=None, peer=None):
         self.info = info
         self.name = info["self"]
         self.memory = memory if memory is not None else {}  # kept by the guard between passes (timers, last target)
@@ -44,6 +44,7 @@ class Context:
         self.skills = skills or {}   # this character's decide/skills/<name>.json ({} when missing)
         self.marks = marks or {}     # every guard's mob marks still valid (decide/marks.py): {kind: {mob id: until}}
         self.trades = trades or {}   # every guard's water hand-off file (decide/trade.py): {member: {"ts", "trade"}}
+        self._peer = peer            # name -> that guard's last decision record (data/decisions/<name>.json) or None
         self.away = set()            # members not here (AREA_YD, another map): see the module docstring
         self._members = None
         self._main = None
@@ -67,6 +68,13 @@ class Context:
             keep = [x for x in mobs if not x.get("pos") or _dist(x["pos"], here) <= AREA_YD]
             if len(keep) != len(mobs):
                 col["mobs"] = keep  # this round's own copy of the guard file
+
+    def peer(self, name):
+        """Another guard's last decision record (its ts, dry_run ...), read when asked; None when there is none."""
+        try:
+            return self._peer(name) if self._peer is not None else None
+        except Exception:  # noqa: BLE001  a file being replaced: not known this round
+            return None
 
     def skill(self, name):
         """This skill's entry in the character's skill file ({} when it is not listed)."""

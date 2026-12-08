@@ -496,8 +496,13 @@ function formatFlee(r, t, member) {
 const TRADE_STEP = { opening: '等对方开窗', offered: '等对方核对接受', accepted: '等成交', seen: '刚看到', opened: '窗口已开' };
 const TRADE_CANCEL = { switch_off: '开关关了', fight: '进入战斗', retreat: '大撤退', travel_hold: '赶路不还手', main_walking: '主力开始走',
   receiver_gone: '收方死了或离开了', declined: '收方没接受', moved: '有人移动了 3 码以上', drinking: '有人在喝水', open_timeout: '10 秒没开窗',
-  accept_timeout: '10 秒没接受', timeout: '20 秒没成交', open_failed: '开不了交易', offer_failed: '放不进去', check_failed: '自己这边核对没过' };
-const TRADE_START = { after_gift: '刚给过他，等他下一次包裹读数', backoff: '刚失败过，退避中', main_walking: '主力在走', receiver_here: '他不在（死了或离开了）',
+  accept_timeout: '10 秒没接受', timeout: '20 秒没成交', open_failed: '开不了交易', offer_failed: '放不进去', check_failed: '自己这边核对没过',
+  accept_closed: '接受前窗口关了', accept_transport: '接受或确认时连接出错', accept_status: '接受或确认时读不懂交易窗口', accept_busy: '接受或确认时发现是别人的交易',
+  accept_accept: '服务器拒绝了接受', accept_failed: '接受失败', accept_error: '接受出错' };
+// a receiver's "end": what the mage's file said about that hand-off (its why, else its state; gone: no word of it)
+const TRADE_END = { gone: '法师那边的单子没了', done: '法师说成交了（我这边没接受过）', opening: '法师还在等开窗', offered: '法师放好了水', accepted: '法师已接受', cancel: '取消了', timeout: '超时了' };
+const TRADE_START = { after_gift: '刚给过他，等他下一次包裹读数', after_reset: '记忆清空过（死亡、读不到、重启），等他和法师的下一次包裹读数', backoff: '刚失败过，退避中',
+  receiver_live: '他的守护没在真实运行（停着或演练），不开交易窗口', main_walking: '主力在走', receiver_here: '他不在（死了或离开了）',
   receiver_drinking: '他在喝水', moving: '有人在动（上一轮移动 ≥ 1 码）', distance: '距离超过 8 码', party_hp: '有人血量低于 70%（先补血）',
   receiver_bags: '他包里没有空格', item: '没有可给的水（或包裹读数里没有它的物品 id）', spare: '自己的水不够（自留 4 瓶）', split: '要拆叠但自己包里没有空格' };
 const TRADE_DECLINE = { busy: '在和别人交易，没碰', closed: '交易窗口没开', status: '读不懂交易窗口（trade_status），没碰', declined: '核对没过，已取消',
@@ -516,19 +521,24 @@ function tradeText(r) {
       : `成交：收到 ${r.from} 的 ${n(r.count)} 瓶 ${r.name || '?'}（用时 ${n(r.after_s)} 秒）`;
     case 'cancel': case 'timeout':
       return `交水${r.trade === 'timeout' ? '超时' : '取消'}：${TRADE_CANCEL[r.why] || r.why || '?'}${r.detail ? `（${r.detail}）` : ''}，在「${TRADE_STEP[r.step] || r.step || '?'}」这一步；`
-        + `${n(r.retry_in_s)} 秒内不再给 ${r.to}（连续第 ${n(r.failures)} 次）`;
+        + (r.given === 'unsure' ? `自己已经接受过，可能已经成交：按给了 ${n(r.count)} 瓶记账，等 ${r.to} 下一次包裹读数再说`
+          : `${n(r.retry_in_s)} 秒内不再给 ${r.to}（连续第 ${n(r.failures)} 次）`);
     case 'skip': return `想给 ${r.to} 水但现在不给：${TRADE_START[r.rule] || r.rule || '?'}${r.detail ? `（${r.detail}）` : ''}`;
     case 'declined': return `没接受 ${r.from} 的水：${TRADE_DECLINE[r.why] || r.why || '?'}${(r.reasons || []).length ? `（${r.reasons.join('；')}）` : ''}`
       + `${r.step === 'open' ? '，开窗这一步' : ''}${r.cancelled ? '，交易已取消' : ''}${r.error && !(r.reasons || []).length ? `：${r.error}` : ''}`;
-    case 'end': return `交水结束（法师那边：${TRADE_CANCEL[r.why] || r.why || '?'}），我这边停在「${TRADE_STEP[r.was] || r.was || '?'}」`;
+    case 'end': return `交水结束（法师那边：${TRADE_CANCEL[r.why] || TRADE_END[r.why] || r.why || '?'}${r.unsure ? '，可能已经成交' : ''}），我这边停在「${TRADE_STEP[r.was] || r.was || '?'}」`;
+    case 'stopped': {
+      const res = r.result;
+      return `守护退出时有交水在进行（和 ${r.with || '?'}，在「${TRADE_STEP[r.step] || r.step || '?'}」这一步）：${res ? (res.ok ? '已取消交易' : `取消失败（${res.error || '?'}）`) : '演练，未发送'}`;
+    }
     case 'file_error': return `交接文件读不了，当作没有交接：${String(r.file || '').split(/[\\/]/).pop()}（${r.error || '?'}）`;
     default: return `交水：${r.trade}`;
   }
 }
 function formatTrade(r, t, member) {
-  const bad = ['cancel', 'timeout', 'declined', 'end'].includes(r.trade);
+  const bad = ['cancel', 'timeout', 'declined', 'end', 'stopped'].includes(r.trade);
   const cls = r.trade === 'file_error' ? 'c-error' : bad ? 'c-incident' : r.trade === 'skip' ? 'c-tick' : 'c-event';
-  const key = ['start', 'done', 'cancel', 'timeout', 'declined'].includes(r.trade) ? 'trade' : r.trade === 'file_error' ? 'error' : null;
+  const key = ['start', 'done', 'cancel', 'timeout', 'declined', 'stopped'].includes(r.trade) ? 'trade' : r.trade === 'file_error' ? 'error' : null;
   return { t, type: r.trade === 'skip' ? 'sys' : r.trade === 'file_error' ? 'fail' : 'event', cls, label: '交水',
     text: (r.dry_run ? '【演练】' : '') + tradeText(r), key, who: member };
 }

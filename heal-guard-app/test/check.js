@@ -540,7 +540,8 @@ for (const [kind, why, step, txt] of [['cancel', 'fight', 'offered', '交水取�
   check(`trade ${kind}: ${why}`, f.key === 'trade' && f.cls === 'c-incident' && f.text.includes(txt) && f.text.includes('120 秒内不再给 Owenheal（连续第 2 次）')
     && !/undefined|open_timeout|check_failed|opening/.test(f.text), f);
 }
-for (const rule of ['after_gift', 'backoff', 'main_walking', 'receiver_here', 'receiver_drinking', 'moving', 'distance', 'party_hp', 'receiver_bags', 'item', 'spare', 'split']) {
+for (const rule of ['after_gift', 'after_reset', 'backoff', 'main_walking', 'receiver_here', 'receiver_drinking', 'moving', 'distance', 'party_hp',
+  'receiver_bags', 'item', 'spare', 'split', 'receiver_live']) {
   f = g({ trade: 'skip', to: 'Owenheal', rule, detail: 'd' }, 'frost', 'Owenfrost');
   check(`trade skip: ${rule}`, f.type === 'sys' && f.key === null && f.text.startsWith('想给 Owenheal 水但现在不给：') && !f.text.includes(rule) && !/undefined/.test(f.text), f);
 }
@@ -561,6 +562,21 @@ f = g({ trade: 'done', id: 'Owenfrost-1', from: 'Owenfrost', name: W, count: 4, 
 check('trade done (receiver)', f.text === `成交：收到 Owenfrost 的 4 瓶 ${W}（用时 7 秒）`, f);
 f = g({ trade: 'end', id: 'Owenfrost-1', from: 'Owenfrost', why: 'fight', was: 'opened', after_s: 2.0 });
 check('trade end (receiver)', f.text.includes('进入战斗') && f.text.includes('窗口已开') && f.key === null, f);
+for (const [why, txt] of [['gone', '法师那边的单子没了'], ['done', '法师说成交了'], ['accept_transport', '连接出错'], ['timeout', '20 秒没成交']]) {
+  f = g({ trade: 'end', id: 'Owenfrost-1', from: 'Owenfrost', why, was: 'accepted', unsure: why === 'accept_transport', after_s: 9.0 });
+  check(`trade end (receiver): ${why}`, f.text.includes(txt) && f.text.includes('等成交') && !/gone|accept_transport|undefined/.test(f.text)
+    && (why !== 'accept_transport' || f.text.includes('可能已经成交')), f);
+}
+for (const why of ['accept_closed', 'accept_transport', 'accept_status', 'accept_busy', 'accept_accept', 'accept_failed']) {
+  f = g({ trade: 'cancel', id: 'Owenfrost-1', to: 'Owenheal', name: W, count: 4, after_s: 5.0, why, step: 'offered', failures: 1, retry_in_s: 60 }, 'frost', 'Owenfrost');
+  check(`trade cancel: ${why}`, !f.text.includes(why) && f.text.includes('60 秒内不再给 Owenheal'), f);
+}
+f = g({ trade: 'cancel', id: 'Owenfrost-1', to: 'Owenheal', name: W, count: 4, after_s: 9.0, why: 'main_walking', detail: 'main 3 yd/s', step: 'accepted', given: 'unsure' }, 'frost', 'Owenfrost');
+check('trade cancel after its accept: booked as given', f.text.includes('主力开始走') && f.text.includes('可能已经成交：按给了 4 瓶记账') && !/retry|undefined|连续第/.test(f.text), f);
+for (const [res, txt] of [[{ ok: true, cancelled: 'now' }, '已取消交易'], [{ ok: false, error: 'transport: timeout' }, '取消失败（transport: timeout）'], [null, '演练']]) {
+  f = g({ trade: 'stopped', id: 'Owenfrost-1', step: 'offered', with: 'Owenheal', result: res }, 'frost', 'Owenfrost');
+  check(`trade stopped: ${txt}`, f.key === 'trade' && f.text.includes('守护退出时有交水在进行（和 Owenheal') && f.text.includes(txt), f);
+}
 f = g({ trade: 'file_error', error: 'ValueError: x', file: 'C:\\p\\data\\trade\\Owenfrost.json', text: '...' });
 check('trade file error', f.cls === 'c-error' && f.key === 'error' && f.text.includes('Owenfrost.json') && !f.text.includes('data'), f);
 f = g({ trade: 'start', dry_run: true, to: 'Owenheal', name: W, count: 4, split: true, his_water: 0, his_free: 5, my_water: 12, my_free: 3, yd: 4 }, 'frost', 'Owenfrost');

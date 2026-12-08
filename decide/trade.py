@@ -7,9 +7,13 @@ FILES. Each guard writes only its own data/trade/<member>.json (one writer per f
 
     {"schema": 1, "self": "Owenfrost", "ts": 1796364240.8, "trade": {...} or null}
 
-  the giver (Owenfrost):   {"id", "to", "to_id", "item" (item id), "name", "count", "state", "t0", "t", "why"?}
-                           state opening / offered / accepted while it runs; done / cancel / timeout after
-  a receiver (Owenheal, Owenlight): {"id" (the giver's), "from", "state", "t0", "t", "why"?}
+  the giver (Owenfrost):   {"id", "to", "to_id", "item" (item id), "name", "count", "whole", "state", "t0", "t",
+                            "why"?, "unsure"?, "last"?}
+                           state opening / offered / accepted while it runs; done / cancel / timeout after (unsure:
+                           ended after its own accept, counted as given); last: the previous hand-off's end ({id, to,
+                           state, count, name, why?, unsure?}), so a receiver still learns how its one ended when the
+                           mage starts the next one in the same round (review-water-handoff-20261208 item 6)
+  a receiver (Owenheal, Owenlight): {"id" (the giver's), "from", "from_id", "state", "t0", "t", "why"?}
                            state seen / opened / accepted while it runs; declined / done / end after
 A guard in dry run (--dry-run) writes data/trade-dry instead and reads both directories: the live guards never act on
 what a dry run only decided. A file that cannot be used (not JSON, wrong shape, "self" not its file name) is skipped on
@@ -26,10 +30,14 @@ goes on:
      "them": {"items": [], "gold": 0, "accepted": false}}
 
   partner: under PARTNER_KEYS, a dict with "id" / "guid" and "name" (or a bare id / name); sides under MINE_KEYS /
-  THEIRS_KEYS with "items" (each "id" / "item" / "entry", "name", "count" (default 1)), "gold" / "money" / "copper"
-  (missing = 0) and "accepted"; an item in the "not_traded" slot counts as an item of that side. Anything else that
-  cannot be read makes view() None, and None never lets a trade through: check() answers "unreadable" and the
-  executor neither accepts nor cancels (it cannot tell whose trade that is)."""
+  THEIRS_KEYS, each with a list "items" (each item "id" / "item" / "entry", "name" and a whole "count" >= 1), a gold
+  key ("gold" / "money" / "copper", a number) and "accepted"; an item in a side's "not_traded" slot counts as an item
+  of that side. A key that is missing is NOT given a default (review-water-handoff-20261208 item 3: a count named
+  "quantity" read as 1 bottle let 20 through): no "items" list, an item without "count", a side without a gold key,
+  a window-level "not_traded", anything else that cannot be read makes view() None, and None never lets a trade
+  through: check() answers "unreadable" and the executor neither accepts nor cancels (it cannot tell whose trade that
+  is). So a real reply whose shape differs makes every hand-off fail (and the reply text is in the action's log line,
+  result "calls"); it never hands over something unchecked."""
 import json
 import time
 from pathlib import Path
@@ -45,6 +53,8 @@ THEIRS_KEYS = ("them", "theirs", "other", "partner_offer")
 GOLD_KEYS = ("gold", "money", "copper")
 ITEM_ID_KEYS = ("id", "item", "entry")
 MAX_COUNT = 20     # a water stack; an expected count above this is a bad action
+GIVE_ACTIVE = ("opening", "offered", "accepted")   # the giver's part while a hand-off runs
+TAKE_ACTIVE = ("seen", "opened", "accepted")       # a receiver's
 
 
 # ---------- the files ----------
@@ -133,9 +143,8 @@ def _count(v):
 
 
 def _items(raw):
-    """A side's item list -> [{"id", "name", "count"}], None when it cannot be read."""
-    if raw is None:
-        return []
+    """A side's item list -> [{"id", "name", "count"}], None when it cannot be read (an item without a whole count
+    included: no default)."""
     if isinstance(raw, dict):
         raw = [raw]
     if not isinstance(raw, list):
@@ -145,7 +154,7 @@ def _items(raw):
         if not isinstance(it, dict):
             return None
         iid = next((it[k] for k in ITEM_ID_KEYS if it.get(k) is not None), None)
-        n = it.get("count", 1)
+        n = it.get("count")
         if _count(n) is None or n < 1:
             return None
         name = it.get("name")
@@ -156,11 +165,11 @@ def _items(raw):
 def _side(d):
     if not isinstance(d, dict):
         return None
-    items = _items(d.get("items"))
+    items = _items(d.get("items")) if "items" in d else None
     extra = _items(d.get("not_traded")) if d.get("not_traded") not in (None, False, [], {}) else []
     if items is None or extra is None:
         return None
-    gold = next((d[k] for k in GOLD_KEYS if d.get(k) is not None), 0)
+    gold = next((d[k] for k in GOLD_KEYS if d.get(k) is not None), None)   # no gold key: unreadable, not 0
     if not isinstance(gold, (int, float)) or isinstance(gold, bool):
         return None
     acc = d.get("accepted")
@@ -181,6 +190,8 @@ def view(reply):
         return {"trading": False}
     if reply.get("trading") is not True:
         return None
+    if reply.get("not_traded") not in (None, False, [], {}):
+        return None   # a window-level "will not be traded" slot: whose it is cannot be told
     p = next((reply[k] for k in PARTNER_KEYS if reply.get(k) not in (None, "")), None)
     if isinstance(p, dict):
         pid, pname = gid(p.get("id", p.get("guid"))), p.get("name")

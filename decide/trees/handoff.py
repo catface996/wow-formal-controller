@@ -33,6 +33,7 @@ a trade the mage did not offer them in its file; the executor never touches a tr
 Lines {"trade": ...} go to flags["trade_log"] (written by the runner after the action): the giver's start / opened /
 offered / done / cancel / timeout / skip, the receiver's seen / opened / accepted / declined / done / end."""
 from collector import drinks as drinks_mod
+from decide import trade as trade_mod
 from decide.tree import HOLD, Group, Rule
 
 GIVER = "Owenfrost"
@@ -49,8 +50,8 @@ OPEN_S, ACCEPT_S, TOTAL_S = 10.0, 10.0, 20.0   # no window / no acceptance this 
 OFFER_TTL_S = TOTAL_S + 5.0      # an offer older than this is from a mage that is gone (guard stopped): ignored
 BACKOFF_S, BACKOFF_MAX_S = 60.0, 600.0
 SKIP_LOG_S = 60.0                # one skip line a receiver and reason in this long
-GIVE_ACTIVE = ("opening", "offered", "accepted")
-TAKE_ACTIVE = ("seen", "opened", "accepted")
+GIVE_ACTIVE, TAKE_ACTIVE = trade_mod.GIVE_ACTIVE, trade_mod.TAKE_ACTIVE
+PEER_FRESH_S = 5.0               # a receiver's decision file this fresh and not a dry run: its guard runs live
 TRADE_DOS = ("trade_open", "trade_offer", "trade_accept_if", "trade_cancel")
 
 
@@ -101,6 +102,16 @@ def free_slots(c, name):
 def drinking(c, name):
     auras = (c.collected.get(name) or {}).get("auras") or []
     return any((a.get("name") or "") in ("Drink", "Food", "Refreshment") for a in auras if isinstance(a, dict))
+
+
+def peer_live(c, name):
+    """The member's guard runs live now: its decision file (data/decisions/<name>.json, ctx.peer) is at most
+    PEER_FRESH_S old and not a dry run (review-water-handoff-20261208 item 8: a dry-run receiver never answers, and
+    the mage would open real trade windows on a character someone may be playing by hand)."""
+    rec = c.peer(name) if hasattr(c, "peer") else None
+    ts = (rec or {}).get("ts")
+    return bool(isinstance(rec, dict) and rec.get("self") == name and rec.get("dry_run") is False
+                and isinstance(ts, (int, float)) and not isinstance(ts, bool) and 0 <= c.now - ts <= PEER_FRESH_S)
 
 
 def ok_result(last):
@@ -176,21 +187,33 @@ def take_learn(c, last):
                                       "cancelled": r.get("cancelled"), "error": r.get("error")}, why=why)
 
 
+def giver_end(c, tid):
+    """The giver's word on hand-off `tid`: its part when that is the one, else its "last" (the previous one's end, kept
+    when it started the next one in the same round), else {}."""
+    g = part(c, GIVER) or {}
+    if g.get("id") == tid:
+        return g
+    last = g.get("last")
+    return last if isinstance(last, dict) and last.get("id") == tid else {}
+
+
 def take_prepare(c):
     """prepare, after learn: a new offer to this guard -> its part "seen" (line seen); its offer over -> "done" (the
     giver says done and it had accepted) or "end" (cancelled, timed out, gone, replaced)."""
     t, o = take(c), offer(c)
     if t and t.get("state") in TAKE_ACTIVE and not (o and o.get("id") == t.get("id")):
-        g = part(c, GIVER) or {}
-        same = g.get("id") == t.get("id")
+        g = giver_end(c, t.get("id"))
+        same = bool(g)
         if same and g.get("state") == "done" and t["state"] == "accepted":
             _take_set(c, "done", {"count": g.get("count"), "name": g.get("name")})
         else:
             why = (g.get("why") or g.get("state")) if same else "gone"
-            _take_set(c, "end", {"why": why, "was": t["state"]}, why=why)
+            _take_set(c, "end", {"why": why, "was": t["state"], **({"unsure": True} if g.get("unsure") else {})},
+                      why=why)
         t = take(c)
     if o and (not t or t.get("id") != o["id"]):
-        c.memory["trade"] = {"id": o["id"], "from": GIVER, "state": "seen", "t0": c.now, "t": c.now}
+        c.memory["trade"] = {"id": o["id"], "from": GIVER, "from_id": giver_id(c), "state": "seen", "t0": c.now,
+                             "t": c.now}
         trade_log(c, {"trade": "seen", "id": o["id"], "from": GIVER, "name": o.get("name"), "count": o.get("count"),
                       "step": o.get("state")})
 
@@ -203,7 +226,7 @@ def take_open(c):
     """Interact with the mage back (the tool says the window opens once both interact; the executor reads the window
     first and sends nothing when it is open already)."""
     o = offer(c)
-    return {"do": "trade_open", "target": giver_id(c), "trade_id": o["id"],
+    return {"do": "trade_open", "target": giver_id(c), "trade_id": o["id"], "join": True,
             "why": f"water from {GIVER}: {o['count']} {o['name']}"}
 
 

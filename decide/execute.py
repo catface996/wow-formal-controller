@@ -54,8 +54,10 @@ every BOOK_FORCE_S (10 min) anyway, so a new rank of a known spell (Heal Rank 2)
 TRADE (the water hand-off, docs/design-water-handoff-20261208.md; Supervisor msg_91887208d47a "同意加开交易/放物品/核对后
 接受/取消四个动作，收方核对规则照你写的"): four actions, each reads the trade window first (one trade_status call inside the
 action, like a cast's fallback chain: never a poll of the guard's own) and touches only the trade it expects:
-  trade_open       a party member only (party_ids, from collector/config.json): in a trade with him already -> nothing
-                   sent (open "already"); in a trade with someone else -> nothing (why "busy"); else interact with him
+  trade_open       a party member only (party_ids, from collector/config.json): in a trade with him already -> with
+                   "join" (the receiver: the mage's interact opened it for both) nothing sent (open "already"),
+                   without (the giver starting: someone else opened it, review-water-handoff-20261208 item 4) not
+                   ours (why "busy"); in a trade with someone else -> nothing (why "busy"); else interact with him
   trade_offer      the window is open with that partner, nothing on his side, nothing of ours in it yet ->
                    trade_offer_item (count: the stack is split into a free slot first; none: the whole stack)
   trade_accept_if  decide/trade.py check: our partner and exactly what was agreed -> trade_accept (not again when ours
@@ -474,8 +476,10 @@ class Executor:
         if v is None:
             return res
         if v["trading"]:
-            if v["partner"]["id"] == target:
+            if v["partner"]["id"] == target and action.get("join") is True:
                 return {**res, "ok": True, "open": "already"}   # the server opened it for both: nothing more to send
+            if v["partner"]["id"] == target:   # the giver starts, yet a window is open: another hand's, not ours
+                return {**res, "why": "busy", "error": "a trade with him is open already (not opened by this guard)"}
             return {**res, "why": "busy", "error": f"in a trade with {v['partner']['name'] or v['partner']['id']}"}
         res["open"] = "interact"
         return self._trade_done(res, *self._trade_call(res["calls"], "interact", {"target": target}), "interact")

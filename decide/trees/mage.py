@@ -1648,9 +1648,11 @@ def give_reply(c):
 
 
 def give_prepare(c):
-    """prepare: where it and each receiver stood the pass before (flags give_moved: yards since; GIVE_START moving),
-    and the receiver's "opened" (one line)."""
+    """prepare: since when this memory exists (give_since: a death, 6 s unreadable or a restart wiped what it gave and
+    when, GIVE_START after_reset), where it and each receiver stood the pass before (flags give_moved: yards since;
+    GIVE_START moving), and the receiver's "opened" (one line)."""
     m = c.memory
+    m.setdefault("give_since", c.now)
     prev, now_pos, moved = m.get("give_pos") or {}, {}, {}
     for n in (c.name,) + H.TO:
         pos = (c.members.get(n) or {}).get("pos")
@@ -1668,13 +1670,20 @@ def give_prepare(c):
 
 def end_give(c, kind, why=None, detail=None):
     """The hand-off is over: done (its water -count, no gift to him before his next bag read: GIVE_START after_gift) or
-    cancel / timeout (that receiver off BACKOFF_S, twice as long each failure in a row, at most BACKOFF_MAX_S)."""
+    cancel / timeout (that receiver off BACKOFF_S, twice as long each failure in a row, at most BACKOFF_MAX_S). A
+    cancel / timeout after its own accept went out (accept_sent: the server took it, or the call failed in transport
+    and the server may have taken it) is booked like done, marked unsure (review-water-handoff-20261208 item 1: the trade had
+    completed, a cancel row that round booked it as nothing given, and 60 s later it gave him 4 more; erring this way
+    costs him one bag read's wait and it a conjure)."""
     m, g = c.memory, give_part(c)
     was = g["state"]
-    g.update(state=kind, t=c.now, **({"why": why} if why else {}))
+    unsure = kind != "done" and bool(g.get("accept_sent"))
+    g.update(state=kind, t=c.now, **({"why": why} if why else {}), **({"unsure": True} if unsure else {}))
     line = {"trade": kind, "id": g["id"], "to": g["to"], "name": g["name"], "count": g["count"],
             "after_s": round(c.now - g["t0"], 1)}
-    if kind == "done":
+    if unsure:
+        line.update(why=why, detail=detail, step=was, given="unsure")
+    if kind == "done" or unsure:
         n = g.get("given") or g["count"]   # what its side of the window held when it accepted (at most the count)
         line["count"] = n
         m.setdefault("give_done", {})[g["to"]] = c.now
@@ -1707,6 +1716,8 @@ def give_learn(c, last):
         elif why != "not_open":   # the window not open yet: again next round (OPEN_S)
             end_give(c, "cancel", "offer_failed", err or why)
     elif a["do"] == "trade_accept_if":
+        if a.get("step") == "accept" and (ok or why == "transport"):
+            g["accept_sent"] = True   # from here on the server may have traded: any end is booked as given
         if a.get("step") == "confirm" and why == "closed":
             end_give(c, "done")   # it had accepted after him, and the window is gone: traded
         elif ok:
@@ -1725,9 +1736,9 @@ def give_plan(c, to):
     """What a hand-off to `to` would be now, or None when he does not need water (his last bag read with items shows
     NEED_BELOW or more drinks his level allows; none read: unknown, no hand-off). The water: the best his level allows
     that it carries now (water) with an item id in its own bag read (bags.drink_stacks); count = GIVE_MAX at most, what
-    it has above KEEP at most. split: offered with count (the stack is split into a free slot: one free slot in its
-    last bag read); whole: no free slot, its only stack of that water (the read still current) is the count or less,
-    offered whole."""
+    it has above KEEP at most. whole: its only stack of that water (the read still current) is exactly the count:
+    offered whole, no split; split: else offered with count (the stack is split into a free slot: one free slot in its
+    last bag read needed); neither: nothing to offer (GIVE_START split)."""
     have = H.usable_water(c, to)
     if have is None or have >= H.NEED_BELOW:
         return None
@@ -1746,8 +1757,9 @@ def give_plan(c, to):
             whole = True                       # exactly one stack of that size: offered whole, no split
         elif free is not None and free > 0:
             split = True
-        elif current and len(piles) == 1 and piles[0] < count:
-            whole, count = True, piles[0]      # no free slot: the whole (smaller) stack
+        # else: no free slot and no single stack of exactly that size: nothing (trade_offer_item takes an item by its
+        # template id, so which of several stacks goes whole cannot be chosen; a single smaller stack cannot occur:
+        # count is at most what it has of that water, review-water-handoff-20261208 item 9)
     return {"to": to, "to_id": (c.members.get(to) or {}).get("id"), "have": have, "free": H.free_slots(c, to),
             "name": name, "item": st.get("id") if isinstance(st.get("id"), int) else None, "n_name": n_name,
             "mine": mine, "count": count, "my_free": free, "split": split, "whole": whole, "stacks": piles}
@@ -1779,6 +1791,14 @@ def _after_gift(c, p):
     return None
 
 
+def _after_reset(c, p):
+    """Its memory is newer than his or its own last bag read (a death, 6 s unreadable or a restart wiped the gifts and
+    water it booked, review-water-handoff-20261208 item 2): wait for both to be read again (every bags_s, 300 s)."""
+    since = c.memory.get("give_since")
+    late = [n for n in (p["to"], c.name) if since is None or (H.bag_read_t(c, n) or -1e18) <= since]
+    return f"its memory is from {c.now - since:.0f} s ago; no bag read since of {', '.join(late)}" if late else None
+
+
 def _backoff(c, p):
     f = (c.memory.get("give_fail") or {}).get(p["to"])
     return f"{f['n']} failures, again in {f['until'] - c.now:.0f} s" if f and c.now < f["until"] else None
@@ -1792,6 +1812,8 @@ def _backoff(c, p):
 GIVE_START = (
     # 成交后，在他下一次（晚于成交的）包读数出来之前，不再给他（包 300 秒读一次）
     ("after_gift", _after_gift),
+    # 记忆清空（死亡、连续 6 秒读不到、守护重启）后，等他和法师自己的包读数都比清空的时候新（之前给过的账没了）
+    ("after_reset", _after_reset),
     # 对他失败过：60 秒内不再试，连续失败翻倍，最多 10 分钟
     ("backoff", _backoff),
     # 主力站着：模块 2 的 travel 是 idle，主力也没在走（长途移动等休息时站着，可以）
@@ -1815,8 +1837,10 @@ GIVE_START = (
      (f"no id for {p['name']} in its bag read" if p["name"] else "no water he can use")),
     # 法师有余量：自留 4 瓶以上的才给，给 min(4, 多出来的)
     ("spare", lambda c, p: None if p["count"] >= 1 else f"it has {p['mine']}, keeps {H.KEEP}"),
-    # 要拆叠时法师包里至少 1 个空格；没有空格就只在只有一叠、整叠不超过要给的数时整叠给
+    # 要拆叠时法师包里至少 1 个空格；没有空格就只在只有一叠、而且正好是要给的数时整叠给
     ("split", lambda c, p: None if p["split"] or p["whole"] else f"no free slot to split {p['stacks']}"),
+    # 他的守护在真实运行（决策文件 5 秒内、不是演练）：演练或停着的守护不会回应，不对他开交易窗口
+    ("receiver_live", lambda c, p: None if H.peer_live(c, p["to"]) else f"{p['to']}'s guard is not running live"),
 )
 
 
@@ -1834,8 +1858,13 @@ def skip_log(c, to, rule, detail):
 def give_open(c, p):
     """Start: its file "opening" (published before the action goes out) and interact with him."""
     tid = f"{c.name}-{int(round(c.now * 1000))}"
+    prev = give_part(c)
     c.memory["trade"] = {"id": tid, "to": p["to"], "to_id": p["to_id"], "item": p["item"], "name": p["name"],
                          "count": p["count"], "whole": p["whole"], "state": "opening", "t0": c.now, "t": c.now}
+    if prev and prev.get("state") not in H.GIVE_ACTIVE and prev.get("id"):
+        # how the previous one ended stays in the file: its receiver may not have read it yet (review item 6)
+        c.memory["trade"]["last"] = {k: prev[k] for k in ("id", "to", "state", "count", "name", "why", "unsure")
+                                     if k in prev}
     c.memory["give_from"] = {c.name: list(c.my["pos"]), p["to"]: list(c.members[p["to"]]["pos"])}
     H.trade_log(c, {"trade": "start", "id": tid, "to": p["to"], "name": p["name"], "item": p["item"],
                     "count": p["count"], "split": p["split"], "whole": p["whole"], "his_water": p["have"],

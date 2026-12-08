@@ -88,9 +88,17 @@ class Open(unittest.TestCase):
     def test_open_with_him_already_sends_nothing_more(self):
         w = world()
         w.open("Owenfrost", "Owenheal")
-        r = ex_for(w, "Owenheal").execute({"do": "trade_open", "target": "2138"})
+        r = ex_for(w, "Owenheal").execute({"do": "trade_open", "target": "2138", "join": True})
         self.assertTrue(r["ok"])
         self.assertEqual((r["open"], w.tools()), ("already", [("Owenheal", "trade_status")]))
+
+    def test_the_giver_does_not_take_over_an_open_window(self):
+        """review-water-handoff-20261208 item 4: a window with him that this guard did not open is another hand's."""
+        w = world()
+        w.open("Owenfrost", "Owenheal")
+        r = ex_for(w, "Owenfrost").execute({"do": "trade_open", "target": "2137"})
+        self.assertEqual((r["ok"], r["why"], w.tools()), (False, "busy", [("Owenfrost", "trade_status")]))
+        self.assertIsNotNone(w.win, "left as it was")
 
     def test_someone_elses_trade_is_not_touched(self):
         w = world()
@@ -230,8 +238,8 @@ class AcceptIf(unittest.TestCase):
         self.mismatch("theirs_item")
 
     def test_an_item_with_neither_id_nor_name_is_no_water(self):
-        v = T.view({"trading": True, "partner": {"id": "2138", "name": "Owenfrost"}, "you": {},
-                    "them": {"items": [{"count": 4}]}})
+        v = T.view({"trading": True, "partner": {"id": "2138", "name": "Owenfrost"}, "you": {"items": [], "gold": 0},
+                    "them": {"items": [{"count": 4}], "gold": 0}})
         verdict, reasons = T.check(v, expect_get()["expect"])
         self.assertEqual(verdict, "mismatch")
         self.assertTrue(any(r.startswith("theirs_item") for r in reasons), reasons)
@@ -279,13 +287,13 @@ class AcceptIf(unittest.TestCase):
         self.assertEqual((r["ok"], r["why"], self.w.tools()), (False, "closed", [("Owenheal", "trade_status")]))
 
     def test_unreadable_touches_nothing(self):
-        for reply in ({"trading": True, "partner": {"id": "2138"}, "you": {"items": "x"}, "them": {}},
-                      {"trading": True, "you": {}, "them": {}}, {"trading": "yes"}, "garbage",
-                      {"trading": "yes", "partner": {"id": "2138", "name": "Owenfrost"}, "you": {},
-                       "them": {"items": [{"id": WATER, "name": NAME, "count": 4}]}},
-                      {"partner": {"id": "2138", "name": "Owenfrost"}, "you": {},
-                       "them": {"items": [{"id": WATER, "name": NAME, "count": 4}]}},
-                      {"trading": True, "partner": {"name": "Owenfrost"}, "you": {}, "them": {}}):
+        empty = {"items": [], "gold": 0}
+        water = {"items": [{"id": WATER, "name": NAME, "count": 4}], "gold": 0}
+        for reply in ({"trading": True, "partner": {"id": "2138"}, "you": {"items": "x", "gold": 0}, "them": water},
+                      {"trading": True, "you": empty, "them": water}, {"trading": "yes"}, "garbage",
+                      {"trading": "yes", "partner": {"id": "2138", "name": "Owenfrost"}, "you": empty, "them": water},
+                      {"partner": {"id": "2138", "name": "Owenfrost"}, "you": empty, "them": water},
+                      {"trading": True, "partner": {"name": "Owenfrost"}, "you": empty, "them": water}):
             self.w.calls = []
             self.w.status = lambda n, reply=reply: reply
             r = self.run_check()
@@ -326,17 +334,34 @@ class View(unittest.TestCase):
     def test_the_assumed_shape_and_its_aliases(self):
         v = T.view({"trading": True, "with": {"guid": 2137, "name": "Owenheal"},
                     "mine": {"items": [{"item": 2136, "name": NAME, "count": 4}], "money": 0, "accepted": True},
-                    "theirs": {"items": None}})
+                    "theirs": {"items": [], "copper": 0}})
         self.assertEqual(v, {"trading": True, "partner": {"id": "2137", "name": "Owenheal"},
                              "mine": {"items": [{"id": "2136", "name": NAME, "count": 4}], "gold": 0, "accepted": True},
                              "theirs": {"items": [], "gold": 0, "accepted": None}})
         self.assertEqual(T.view(json.dumps({"trading": False})), {"trading": False})
-        self.assertEqual(T.view({"trading": True, "partner": "2137", "you": {}, "them": {}})["partner"],
+        empty = {"items": [], "gold": 0}
+        self.assertEqual(T.view({"trading": True, "partner": "2137", "you": empty, "them": empty})["partner"],
                          {"id": "2137", "name": None})
 
+    def test_a_missing_key_is_unreadable_not_a_default(self):
+        """review-water-handoff-20261208 item 3: a count named "quantity" was read as 1 bottle, a gold key named
+        "coins" as no gold."""
+        empty = {"items": [], "gold": 0}
+        water = {"items": [{"id": WATER, "name": NAME, "count": 4}], "gold": 0}
+        base = {"trading": True, "partner": {"id": "2138", "name": "Owenfrost"}, "you": empty, "them": water}
+        self.assertIsNotNone(T.view(base))
+        for bad in ({"them": {"items": [{"id": WATER, "name": NAME, "quantity": 20}], "gold": 0}},
+                    {"them": {"items": [{"id": WATER, "name": NAME, "count": 4}]}},
+                    {"you": {"items": [], "coins": 5000}},
+                    {"you": {"gold": 0}},
+                    {"them": {"items": None, "gold": 0}},
+                    {"not_traded": {"id": 1, "name": "Gloves", "count": 1}}):
+            self.assertIsNone(T.view({**base, **bad}), bad)
+
     def test_the_not_traded_slot_counts_as_an_item(self):
-        v = T.view({"trading": True, "partner": {"id": 2138}, "you": {},
-                    "them": {"items": [{"id": 2136, "count": 4}], "not_traded": {"id": 1, "name": "Gloves"}}})
+        v = T.view({"trading": True, "partner": {"id": 2138}, "you": {"items": [], "gold": 0},
+                    "them": {"items": [{"id": 2136, "count": 4}], "gold": 0,
+                             "not_traded": {"id": 1, "name": "Gloves", "count": 1}}})
         self.assertEqual([i["name"] for i in v["theirs"]["items"]], [None, "Gloves"])
         verdict, reasons = T.check(v, expect_get()["expect"])
         self.assertEqual(verdict, "mismatch")

@@ -172,20 +172,21 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 
 **开关，默认关**：`decide/config.json` 里 `{"Owenfrost": {"water_handoff": true}}` 才开（文件改了守护就重读，不用重启）。只有法师读这个开关；牧师、骑士没有自己的开关，只回应法师文件里给自己的单子，而法师只在开关开着时写单子。交接进行中关掉开关，法师下一轮就取消这一笔。现在是 `false`：先按 `docs/trial-water-handoff.md` 在城里人工演练一次，通过后再改成 `true`。
 
-**文件**：每个守护只写自己的 `data/trade/<角色名>.json`（同 `data/marks`，一个文件一个写的人），每轮读所有人的（`ctx.trades`）；内容变了才重写，在这一轮的动作发出之前写。演练模式写 `data/trade-dry/`，真实守护不读；演练守护两个目录都读。法师的：`{id, to, to_id, item（物品 id）, name, count, whole, state, t0, t, why}`，`state` 是 `opening` / `offered` / `accepted`（进行中）或 `done` / `cancel` / `timeout`（结束）；收方的：`{id（法师那一笔的）, from, state, t0, t, why}`，`state` 是 `seen` / `opened` / `accepted`（进行中）或 `declined` / `done` / `end`。读不了的文件只跳过它（日志 `{"trade": "file_error"}`，记一次）。守护因死亡清空记忆时，自己的文件写成 `null`。
+**文件**：每个守护只写自己的 `data/trade/<角色名>.json`（同 `data/marks`，一个文件一个写的人），每轮读所有人的（`ctx.trades`）；内容变了才重写，在这一轮的动作发出之前写。演练模式写 `data/trade-dry/`，真实守护不读；演练守护两个目录都读。法师的：`{id, to, to_id, item（物品 id）, name, count, whole, state, t0, t, why, unsure, last}`，`state` 是 `opening` / `offered` / `accepted`（进行中）或 `done` / `cancel` / `timeout`（结束；`unsure`：自己接受之后才结束，按已给记账），`last` 是上一笔怎么结束的（法师同一轮就开始下一笔时，上一笔的收方还能从这里知道成交了；审查第 6 条）；收方的：`{id（法师那一笔的）, from, from_id, state, t0, t, why}`，`state` 是 `seen` / `opened` / `accepted`（进行中）或 `declined` / `done` / `end`。读不了的文件只跳过它（日志 `{"trade": "file_error"}`，记一次）。守护因死亡清空记忆时，自己的文件写成 `null`；守护退出时有一笔在进行，先发一次 `trade_cancel`（只取消和那个队友的交易），再写 `null`（日志 `{"trade": "stopped"}`，审查第 7 条）。
 
 **步骤**（一轮一步、一个动作；每一步的结果下一轮才学到，一笔约 8 秒）：
 1. 法师：下面"什么时候开始"每一条都成立 → 文件写 `opening`，`trade_open` 对收方 interact。
-2. 收方：读到给自己的、新的、开始后 25 秒内（`OFFER_TTL_S`）、东西是水（`collector/drinks.py` 的表）、物品 id 是数、数量 1–4 的单子 → `seen`，`trade_open` 对法师（执行器先读交易窗口，已经开着就不再 interact）→ `opened`。
+2. 收方：读到给自己的、新的、开始后 25 秒内（`OFFER_TTL_S`）、东西是水（`collector/drinks.py` 的表）、物品 id 是数、数量 1–4 的单子 → `seen`，`trade_open` 对法师（带 `join`：执行器先读交易窗口，已经和法师开着就不再 interact）→ `opened`。法师自己的 `trade_open` 不带 `join`：开始时窗口已经和他开着，那是别人开的，不碰（`busy`，审查第 4 条）。
 3. 法师：收方文件 `opened` → `trade_offer` 放水（拆叠带 `count`，整叠不带）→ `offered`。
 4. 收方：法师 `offered` → `trade_accept_if`：执行器读一次 `trade_status` 核对：对方是 Owenfrost（按采集记录里法师的 id，不信文件）、对方只放了单子上那种水（物品 id、名字都对）、不超过单子上的数、至少 1 瓶、自己这边什么都没放、双方都没有金币；对上 `trade_accept` → `accepted`；对不上 `trade_cancel` → `declined`（带原因）；在和别人交易、读不懂窗口：什么都不碰 → `declined`。
-5. 法师：收方 `accepted` → `trade_accept_if` 核对自己这边（只有那种水、不超过数、对方什么都没放、没金币）后接受 → `accepted`；之后每轮再发一次同样的动作（`step: confirm`）：窗口关了就算成交（`done`：自己的水减去接受时窗口里自己那边的瓶数，记下成交时间），还开着就等。
+5. 法师：收方 `accepted` → `trade_accept_if` 核对自己这边（只有那种水、不超过数、对方什么都没放、没金币）后接受 → `accepted`；之后每轮再发一次同样的动作（`step: confirm`）：窗口关了就算成交（`done`：自己的水减去接受时窗口里自己那边的瓶数，记下成交时间），还开着就等。自己的接受发出之后（服务器受理，或者连接出错：服务器可能已经收下），不管怎么结束（取消条件、超时、确认时读不了窗口）都按已给记账（`unsure`）：记成交时间、扣自己的水、不算失败（审查第 1 条：交易已经完成，那一轮主力一走就记成"没给"，60 秒后又给一次）。错的代价是他多等一次包裹读数、法师多造一次水。
 
 **什么时候开始**（`mage.py` 的 `GIVE_START`，先 Owenheal 再 Owenlight；只看包裹读数里他能喝的水 < 2 瓶的人，`NEED_BELOW`，包没读到过不算缺；第一条不成立的写一行 `skip`，同一个人同一原因每分钟一行，然后看下一个人）：
 
 | 行 | 条件 |
 |---|---|
 | `after_gift` | 给过他之后，等他下一次（晚于成交的）包裹读数 |
+| `after_reset` | 法师的记忆清空过（死亡、连续 6 秒读不到、守护重启）：等他和法师自己的包裹读数都比清空的时候新（之前给过的账没了；审查第 2 条） |
 | `backoff` | 对他失败过：60 秒内不再试，连续失败翻倍，最多 10 分钟（成交后清零） |
 | `main_walking` | 主力站着：模块 2 的 travel 是 `idle`，主力速度 < 1.5 码/秒（长途移动等休息时主力站着，可以） |
 | `receiver_here` | 他活着、在附近 |
@@ -196,7 +197,8 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 | `receiver_bags` | 他包里至少 1 个空格 |
 | `item` | 法师有他等级能喝的水，而且法师自己的包裹读数里有这种水的物品 id（`bags.drink_stacks`） |
 | `spare` | 法师自留 4 瓶（`KEEP`）：给 min(4, 多出来的, 这种水的瓶数) |
-| `split` | 拆叠时法师包里至少 1 个空格；没有空格时，只有一叠、整叠不超过要给的数才整叠给（这一叠正好是要给的数时也整叠给，不拆） |
+| `split` | 只有一叠、正好是要给的数：整叠给，不拆；否则拆叠，要法师包里至少 1 个空格（没有就不给：`trade_offer_item` 按模板 id 放，几叠里放哪一叠选不了） |
+| `receiver_live` | 他的守护在真实运行：他的决策文件 5 秒内写过、`dry_run` 是 `false`（停着或演练的守护不会回应，不对他开交易窗口；审查第 8 条） |
 
 战斗中、大撤退、赶路不还手、回蓝、读条中、已有一笔在进行时都到不了这一条（树里的位置）。
 
@@ -204,7 +206,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 
 **在树里的位置**：法师的 `W_handoff`（进行中的一笔：`cancel` → `offer` → `accept` → `confirm` → `wait`）是第二个节点，只在上浮之后；开始交接的 `handoff` 在脱战组的 `restock` 之后、`follow_main` 之前。牧师的 `W_handoff`（`open` → `accept` → `wait`）在脱战组 `heal_below_70` 之后、`buffs` 之前；骑士的在应急治疗之后、`buffs` 之前，只在脱战时。交易动作不和别的动作配对（`pairing.py` 里算 other）。
 
-**还不知道的**（人工演练要确认，`docs/trial-water-handoff.md`）：`trade_status` 开着窗口时的回复格式是按工具说明假设的（见 `trade.py` 的文档字符串），读不懂就一律不接受、也不取消；`interact` 要不要双方都发（2026-11-28 到 12-02 旧 teamfight 换装备时只由给的一方 interact 就成交了 20 多次，所以收方的 `trade_open` 先看窗口，已开就不发）；拆叠要空格时的报错；`inventory` 的 `id` 是物品模板 id（旧日志：Hearthstone 6948、Wool Cloth 2592，按这个 id `trade_offer_item` 成交过）。已知的小问题：采集记录看不到别人在读条，法师的取消条件里没有"收方在读条"（收方自己读条时不动，只会拖到超时）；窗口因为走远等原因自己关掉时，法师可能当成交（它接受在后），水的数目要到下一次包裹读数才对上。
+**还不知道的**（人工演练要确认，`docs/trial-water-handoff.md`）：`trade_status` 开着窗口时的回复格式是按工具说明假设的（见 `trade.py` 的文档字符串），读不懂就一律不接受、也不取消；缺键不给默认值：物品没有 `count`、一边没有 `items` 列表或金币键，都算读不懂（审查第 3 条），所以真实格式不同时交水只会全部失败，不会给错；`interact` 要不要双方都发（2026-11-28 到 12-02 旧 teamfight 换装备时只由给的一方 interact 就成交了 20 多次，所以收方的 `trade_open` 先看窗口，已开就不发）；拆叠要空格时的报错；`inventory` 的 `id` 是物品模板 id（旧日志：Hearthstone 6948、Wool Cloth 2592，按这个 id `trade_offer_item` 成交过）。已知的小问题：采集记录看不到别人在读条，法师的取消条件里没有"收方在读条"（收方自己读条时不动，只会拖到超时）；法师接受之后窗口因为走远等原因自己关掉、或者被取消，法师都按已给记账，水的数目要到下一次包裹读数才对上，收方也要等那次读数才会再拿到水；失败的退避对开战、主力走动这类不是收方原因的取消也计数（设计第 4 节这样定的）；拆叠后被取消的一笔，拆出来的几瓶留成单独一叠、占掉那个空格，下一次包裹读数之前再拆叠可能被拒（退避后自己恢复）。
 
 ## 治疗决策树（`trees/healer.py`）
 
@@ -472,6 +474,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - `latency_ms` 是从采集模块发出这一轮读取请求（`source.ts`，见 collector/README.md 的"截止时间和数据年龄"），到做出这次决策的毫秒数。
 - `observe` 是免动作检查停下这一轮的原因（`dead`、`ghost`、`unreadable`、`paused_legacy`、`flying`、`transport`、`no_position`），在决策时为 `null`。
 - 演练模式的决策文件多一项 `marks`：它要是真实执行会发布的标记。
+- `dry_run`（2026-12-08）：这个守护是不是演练模式。法师交水前看收方的决策文件：5 秒内写过、`dry_run` 是 `false` 才给（`handoff.peer_live`）。
 - 过期的数据不决策：模块 2 的文件本身（`ts`）和它依据的采集轮次（`source.ts`）都要在 `snapshot.is_stale` 允许的范围内（默认 3 秒，比现在晚 1 秒以上也不行）。跳过的次数记在每分钟汇总的 `stale` 里。
 
 ## 速度
@@ -510,8 +513,9 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - 法师的蓝（2026-12-08，`trees/mage.py`，控制台标签「回蓝」）：`rest_start`（开始回蓝：`why` 是 `mana` 蓝低于 40% 或 `drinking` 在喝水，`mana`/`cur`/`max`，包里几瓶水 `water`，包读到过没有 `known`，离主力几码 `main_yd`）、`rest_end`（`why`：`full` 喝满、`combat` 进入战斗、`main_far` 主力离开 40 码以上而且蓝 ≥ 70%；`after_s`、`mana`、`water`）、`rest_regen`（没水可喝也不能造，站着回：原因 `why`（`mana` / `bags_full` / `not_ready` / `no_spell` / `held`）、`mana`、造水要的 `conjure_cost`；原因变了再记）、`drink_missed`（服务器受理了喝水但之后的状态里没有喝水光环：连续第几次 `misses`、`retry_in_s`）、`mana_short`（战斗中蓝不够：`mana`/`max`、最便宜的那个技能 `cheapest {spell, cost}`、目标、`wand`：`ok` 用魔杖、`none` 没有魔杖、`out_of_range` 够不着、`walking` 在走；做的事变了才再记）、`no_wand`（Shoot 被拒说没有远程武器：`error`，`retry_in_s` 600）。喝水、造水、魔杖本身是普通的动作行（`use_item`、`cast`），节点名在 `by` 里（`B_out_of_combat/rest/drink` 等）。
 
 **交水日志**（2026-12-08，`trees/mage.py`、`trees/handoff.py`，控制台标签「交水」，关键事件「交水」）：`{"trade": ...}` 行。
-- 法师：`start`（给谁 `to`、什么水 `name` / `item`、几瓶 `count`、拆叠 `split` / 整叠 `whole`、他的水 `his_water` 和空格 `his_free`、自己的 `my_water` / `my_free`、相距 `yd`、`why`）、`opened`（收方开了窗，`after_s`）、`offered`（放进去了）、`done`（成交，`count`、`after_s`）、`cancel` / `timeout`（原因 `why`：`GIVE_CANCEL` 的行名，或 `open_failed` / `offer_failed` / `check_failed` / `accept_<why>`；`detail`、在哪一步 `step`、连续第几次失败 `failures`、多少秒内不再给他 `retry_in_s`）、`skip`（想给但没给：`to`、`GIVE_START` 的行名 `rule`、`detail`；同一个人同一原因每分钟一行）。
-- 收方：`seen`（看到给自己的单子）、`opened`（`how`：`already` 服务器已开好没再发、`interact` 发了、`dry_run`）、`accepted`、`declined`（`why`：`declined` 核对没过 / `busy` 别人的交易 / `closed` 没开窗 / `status` 读不懂 / `interact` / `accept` / `transport`；`reasons`、`cancelled`、`step`、`error`）、`done`、`end`（法师那边结束了：`why`，自己停在哪一步 `was`）。
+- 法师：`start`（给谁 `to`、什么水 `name` / `item`、几瓶 `count`、拆叠 `split` / 整叠 `whole`、他的水 `his_water` 和空格 `his_free`、自己的 `my_water` / `my_free`、相距 `yd`、`why`）、`opened`（收方开了窗，`after_s`）、`offered`（放进去了）、`done`（成交，`count`、`after_s`）、`cancel` / `timeout`（原因 `why`：`GIVE_CANCEL` 的行名，或 `open_failed` / `offer_failed` / `check_failed` / `accept_<why>`；`detail`、在哪一步 `step`、连续第几次失败 `failures`、多少秒内不再给他 `retry_in_s`；自己接受之后才结束的带 `given: "unsure"` 和 `count`，不算失败）、`skip`（想给但没给：`to`、`GIVE_START` 的行名 `rule`、`detail`；同一个人同一原因每分钟一行）。
+- 收方：`seen`（看到给自己的单子）、`opened`（`how`：`already` 服务器已开好没再发、`interact` 发了、`dry_run`）、`accepted`、`declined`（`why`：`declined` 核对没过 / `busy` 别人的交易 / `closed` 没开窗 / `status` 读不懂 / `interact` / `accept` / `transport`；`reasons`、`cancelled`、`step`、`error`）、`done`、`end`（法师那边结束了：`why`（法师的原因或状态；`gone` 单子没了），自己停在哪一步 `was`，`unsure` 法师接受之后才结束）。
+- `stopped`：守护退出时有一笔在进行（`id`、`step`、和谁 `with`、取消的结果 `result`；演练模式 `result` 为 `null`）。
 - `file_error`：某个交水文件读不了（`file`、`error`），记一次。
 - 交易动作本身是普通的动作行，结果里有 `calls`（每次调用和回复原文）和 `status`。演练模式的行带 `dry_run: true`。
 
