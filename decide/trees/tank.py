@@ -423,13 +423,21 @@ def coming(c):
             del d[k]
     here = list(x["pos"][:2])
     seen = track.get(x["id"])
-    if not seen or now - seen[-1][0] > WATCH_GAP_S:
-        # not watched lately (an earlier fight, or another lock meanwhile): watch it afresh, the PULL_WATCH_S first
-        # watch and the TANK_WAIT_S count included (review-tank-g1-g2 item 1: a pull of the same mob in the next
-        # fight was judged "not coming" in its first round)
+    lock_t0 = (m.get("lock") or {}).get("t0", -math.inf)
+    if not seen or now - seen[-1][0] > WATCH_GAP_S or first.get(x["id"], -math.inf) < lock_t0:
+        # not watched lately (an earlier fight), or watched before this lock began (another lock meanwhile: A, then
+        # B, then A again; review-tank-g2-merge item 2): watch it afresh, the PULL_WATCH_S first watch and the
+        # TANK_WAIT_S count included (review-tank-g1-g2 item 1: a pull of the same mob in the next fight was judged
+        # "not coming" in its first round)
         first[x["id"]] = now
         stall.pop(x["id"], None)
-    hist = [(t, p) for t, p in track.get(x["id"], []) if now - t <= COMING_WINDOW_S] + [(now, here)]
+    old = [(t, p) for t, p in track.get(x["id"], []) if now - t <= COMING_WINDOW_S]
+    if not old and seen and now - seen[-1][0] <= WATCH_GAP_S:
+        # a stretched round (a read timing out: ~2.75 s) or a short pillar left no point within COMING_WINDOW_S: its
+        # walk since the last point counts (review-tank-g2-merge item 1: one point gave a gain of 0, "not coming",
+        # and G2 walked up to a mob running in)
+        old = [seen[-1]]
+    hist = old + [(now, here)]
     track[x["id"]] = hist
     gain = dist(hist[0][1], me[:2]) - dist(here, me[:2])
     fresh = now - first[x["id"]] < PULL_WATCH_S

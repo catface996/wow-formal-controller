@@ -753,6 +753,52 @@ class FarLock(unittest.TestCase):
         got = self.run_rounds(s, 5, lambda i: [mob("A", (40 - 4 * i, 0, 0), "Owenfrost")])
         self.assertEqual(got, [("in_instance", None)] * 5, "pulled again, walking in: waited for as in a new guard")
 
+    def test_a_stretched_round_measures_from_the_last_point(self):
+        """Merge review item 1 (review-tank-g2-merge-20261208): a read that times out stretches collector rounds to
+        2.75 / 0.55 s; no point of the lock is left within COMING_WINDOW_S after a long one, and one point gave a gain
+        of 0 ("not coming"): G2 walked up to a mob running in. The gain now counts from the last point (within
+        WATCH_GAP_S): the lock running in from 45 yd at 4 yd/s is waited for."""
+        s = Sim()
+        s.map_ = 34
+        t, got = 0.0, []
+        for k in range(8):
+            x = 45 - 4 * t
+            if x <= 8:
+                break
+            s.fight([mob("A", (x, 0, 0), "Owenfrost")])
+            dt = 2.75 if k % 2 == 0 else 0.55
+            got.append(self.case(s.round(dt=dt)))
+            t += dt
+        self.assertGreaterEqual(len(got), 5)
+        self.assertEqual(set(got), {"in_instance"}, got)
+
+    def test_a_lock_behind_a_pillar_for_two_rounds_still_walking_in_is_waited_for(self):
+        """Merge review item 1: out of everyone's view 2 rounds (kept, LOCK_GONE_S), back at 20 yd still walking in at
+        2.5 yd/s: coming, the instance waits; standing still after the same pillar it is walked to."""
+        for speed, want in ((2.5, ("in_instance", None)), (0.0, ("instance_on_member", "attack"))):
+            s = Sim()
+            s.map_ = 34
+            seen = [True, True, False, False, True]
+            got = self.run_rounds(s, 5, lambda i: [mob("A", (30 - speed * i, 0, 0), "Owenfrost")] if seen[i] else [])
+            self.assertEqual(got[-1], want, (speed, got))
+
+    def test_a_lock_taken_again_is_watched_afresh(self):
+        """Merge review item 2: A (30 yd, on Owenfrost) is the lock and watched, then sheeped; B next to the tank is
+        locked and dies; A wakes and is the lock again 3 s after its last watch (within WATCH_GAP_S). Its watch began
+        before this lock's t0, so it starts again: not walked to in its first round, after 2 s it is."""
+        s = Sim()
+        s.map_ = 34
+        a = mob("A", (30, 0, 0), "Owenfrost")
+        self.assertEqual(self.run_rounds(s, 1, [a]), [("in_instance", None)])
+        self.assertEqual(s.lock(), "A")
+        s.mark("Owenfrost", "sheep", "A", 3.5)
+        self.run_rounds(s, 1, [a, mob("B", (2, 0, 0), "Owentank", hp=10)])
+        self.assertEqual(s.lock(), "B", "A sheeped: B next to the tank")
+        self.run_rounds(s, 1, [a])                                     # B gone at 10 %: dead; A still asleep
+        got = self.run_rounds(s, 3, [a])
+        self.assertEqual(s.lock(), "A")
+        self.assertEqual(got, [("in_instance", None), ("in_instance", None), ("instance_on_member", "attack")], got)
+
     def test_in_an_instance_a_mob_next_to_the_tank_stays_the_lock(self):
         """Follow-up review item 1 (review-tank-g1-g2-followup-20261208): a fallback "in an instance the nearest the
         tank may walk to" took B 20 yd away instead of X 3 yd away on the healer (a not-started mob 14 yd behind X); it
