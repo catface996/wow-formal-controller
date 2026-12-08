@@ -84,7 +84,7 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有坦克自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；坦克没加自己的规则 | 用户 2026-12-06 |
+| 2 | `R_retreat` | 模块 2 要撤退、有坦克自己的来路 | 被定住时先 `rooted`：昏迷什么都不发；定身 `hit_back`，普通攻击 6 码内最近的、在打自己的怪（已经在打就不换，不嘲讽、不放技能），没有就不动；这段路不判卡住、不改朝 Owenheal 走，定身结束先 `stop_attack` 一次再接着走。没被定住：`stop_attack`（每次撤退一次）→ `walk`（卡住改朝 Owenheal 走）→ `hold` | 用户 2026-12-06；定身：Supervisor 代用户 2026-12-08（msg_1f58903c6869） |
 | 3 | `T_travel` | 模块 2 说赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `hold`：不锁定、不嘲讽、不攻击 | 用户 2026-12-06 |
 | 4 | `B_out_of_combat` | 战斗计时说不在战斗中 | 不动。坦克从不跟随、从不拉怪 | v1 |
 | 5 | `C_fight` | 在战斗中 | 下面的规则 | |
@@ -170,7 +170,7 @@ flowchart TD
 | `hold` | 停住的节点变了才写一行 | 「等待」，如「战斗 › 远处的目标 › 等怪过来：本轮不动作」（锁定目标看不见、没有目标、在打、追目标、副本里等怪过来、等怪过来、离治疗太远原地等、先等 4 秒再上前） |
 | `rotation` `buff_landed` / `buff_missed` | Battle Shout 核对完 | 「技能」：「Battle Shout 上身了」/「服务器接受了但没上身（连续第 N 次），N 秒内不再放」 |
 | `flee` `start` / `chase` / `no_chase` / `end` | 坦克的 `prepare` 跑 `fleeing` | 「逃跑」，关键事件「逃跑的怪」；`stop_chase` 的停止攻击也归这一类 |
-| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」；`R_retreat` 里的停止攻击和 `done` 进关键事件 |
+| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」；`R_retreat` 里的停止攻击、反击、`done`、被定住和定身结束进关键事件 |
 | `T_travel` 里的停止攻击 | 赶路不还手时 | 关键事件「赶路不还手」 |
 | `breath` | 水下 | 「呼吸」 |
 

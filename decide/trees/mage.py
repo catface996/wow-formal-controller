@@ -1026,6 +1026,29 @@ def r_nova(c):
     return cast(top(c, NOVA), why=f"retreat: Frost Nova on {', '.join(str(x.get('name')) for x in near)}")
 
 
+ROOTED_NUKES = (BLAST, "Frostbolt", "Fireball")   # instant first (as FLEE_NUKES); the bars are fine, it cannot move
+
+
+def r_rooted_nuke(c):
+    """Rooted in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869 "原地反击身边在打自己的怪"): the nearest
+    mob attacking it (shared.my_attackers: its status' attackers, mobs whose target it is; no sheep / gouged one), shot
+    from where it stands: Fire Blast > Frostbolt > Fireball, those ready that it can pay (top) and that reach it, one
+    cast with the rest as fallback. None (the group's hold): nothing on it, or nothing that reaches it."""
+    near = S.my_attackers(c)
+    if not near:
+        return None
+    d, x = near[0]
+    opts = [s for s in (top(c, n) for n in ROOTED_NUKES) if s and d <= float(s.get("range") or 30)]
+    if not opts:
+        return None
+    return cast(opts[0], x["id"], opts[1:], why=f"rooted ({S.held(c)[1]}): hit back {x.get('name')} {d:.0f} yd")
+
+
+def rooted_casting(c):
+    """Its cast bar runs (memory busy_until, as C0_casting)."""
+    return c.now < c.memory.get("busy_until", 0)
+
+
 def c3_refresh(c):
     """Its held sheep in the last RESHEEP_LEFT_S (real end): extend the mark now, even if this round waits (GCD); walking:
     stop first (a cast bar); else Polymorph it again."""
@@ -1999,13 +2022,27 @@ def casts(rule, new_sheep=False):
     return sheep_pick(r) if new_sheep else r
 
 
+# Held in place in a retreat, rooted (shared.retreat_group(rooted=...); a stun sends nothing, before these rows;
+# Supervisor for the user 2026-12-08, msg_1f58903c6869): the first row that decides wins, else the group's hold.
+# Then-functions: HOLD (wait), r_nova (an instant; logs frost_nova; None in the global cooldown), casts(...) (no cast
+# in the global cooldown: HOLD; a cast bar while the server follow is on: stop_follow first).
+ROOTED = (
+    # row           condition         then
+    ("casting",     rooted_casting,   lambda c: HOLD),         # 读条中：不打断（同 C0_casting）
+    ("frost_nova",  lambda c: True,   r_nova),                 # 10 码内 2 只以上在打队伍的怪：先冰霜新星（r_nova 的条件）
+    ("nuke",        lambda c: True,   casts(r_rooted_nuke)),   # 最近的在打它的怪：火焰冲击 > 寒冰箭 > 火球，原地读条也行
+)
+
+
 TREE = Group(
     "Owenfrost",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     # the water hand-off it started (2026-12-08, off by default): cancel / offer / accept / confirm / wait
     Group("W_handoff", *(Rule(n, w, t) for n, w, t in GIVE), when=give_active),
-    # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back
-    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),)),
+    # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back;
+    # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869)
+    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),),
+                    rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("follow_main", lambda c: True, S.b_follow)),

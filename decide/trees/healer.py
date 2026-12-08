@@ -2,6 +2,10 @@
 
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
+  [R] the party retreats (shared.retreat_group): its way back, instants between the legs only for someone in danger
+      (r_heal); held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun
+      debuff by name): rooted -> ROOTED: casting hold, C2_danger, C4_heal as in a fight, cast bars included, walking
+      and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by default) ->
                      W_handoff: interact back / accept after the check / wait (no buff, no follow meanwhile);
@@ -412,11 +416,24 @@ def c2_danger(c):
     self: Desperate Prayer -> Power Word: Shield (no Weakened Soul) -> Heal -> Lesser Heal -> Renew (top ranks);
     others: Power Word: Shield (no Weakened Soul) -> Heal -> Lesser Heal -> Renew.
     Walking to the safe spot: instants only. Walking for anything else (issue 3): an instant when one is ready, else
-    stop here (one action) so the next round casts the bar."""
+    stop here (one action) so the next round casts the bar.
+    Held in place in a retreat (flags["no_walk"], shared.r_held; Supervisor 2026-12-08, msg_1f58903c6869 "治疗定身时照常
+    读条治疗"): no walk and no follow to anybody; the first in danger (same order) it can heal from where it stands."""
     ds = dangers(c)
     if not ds:
         return None
-    p = ds[0]
+    if not c.flags.get("no_walk"):
+        return danger_heal(c, ds[0])
+    for p in ds:
+        act = danger_heal(c, p)
+        if act is not None:
+            return act
+    return None
+
+
+def danger_heal(c, p):
+    """c2_danger's heal on p (an entry of dangers()): an action, HOLD, or None (the rules below / the next one)."""
+    no_walk = bool(c.flags.get("no_walk"))
     why = f"danger {p['name']} {p['hp']}% (3 s: {p['ahead']:.0f}%)"
     tgt = target_of(c, p)
     shield = top(c, PWS) if not weakened(c, p["id"]) else None
@@ -424,6 +441,8 @@ def c2_danger(c):
     bars = [s for s in (top(c, "Heal"), top(c, "Lesser Heal")) if s]
     if p["role"] != "self":
         if los_fails(c, p["id"]) >= LOS_FAILS and p["dist"] > LOS_STAND_YD + 2:
+            if no_walk:
+                return None  # held: no follow; no casts into the wall either
             act = sight_follow(c, "C2_danger/los", p, why)
             if act is not None:
                 return act
@@ -431,11 +450,11 @@ def c2_danger(c):
                          anchor=p["name"], follow="refused or timed out lately")
             return None  # no follow now: no casts into the wall, the rules below go on (fix review 2)
         if p["dist"] > APPROACH_OVER_YD:
-            spot = approach_spot(c, p)
+            spot = None if no_walk else approach_spot(c, p)
             if spot:
                 spotlog.pick(c, "C2_danger/approach", spot, RS.source(c.flags["walk_cands"]), anchor=p["name"],
                              why=f"{why}: out of range", cands=c.flags["walk_cands"])
-            else:
+            elif not no_walk:
                 spotlog.none(c, "C2_danger/approach", c.flags.get("walk_cands"), "no walk", why=f"{why}: out of range",
                              anchor=p["name"])
             act = go(c, spot, f"{why}: out of range") if spot else None
@@ -445,7 +464,8 @@ def c2_danger(c):
                 inst = [s for s in (shield, renew) if s]  # 36-40 yd: the shield, else Renew (fix review 2)
                 if inst:
                     return cast(inst[0], p["id"], inst[1:],
-                                why=why + (" (walking in)" if spot else " (no clear spot to walk to)"))
+                                why=why + (" (walking in)" if spot else " (held, no walk)" if no_walk
+                                           else " (no clear spot to walk to)"))
             # walking in: keep walking (the round is the walk's); no clear spot: the rules below go on (fix review 2:
             # a HOLD here left the tank 5 yd away unhealed and the healer standing in melee for rounds)
             return HOLD if spot else None
@@ -563,8 +583,9 @@ def c4_heal(c):
     instant = bool(mode or c.flags.get("walking"))
     if mode == "safe":
         order = order[:1]  # walking to the safe spot: Renew on the first only
-    # issue 3 / 9: no walking to anybody while someone is in danger, Owenheal is attacked or it just settled
-    stay = bool(dangers(c)) or bool(attackers(c)) or settling(c)
+    # issue 3 / 9: no walking to anybody while someone is in danger, Owenheal is attacked or it just settled; held in
+    # place in a retreat either (flags["no_walk"], Supervisor 2026-12-08 msg_1f58903c6869: the next one in reach)
+    stay = bool(dangers(c)) or bool(attackers(c)) or settling(c) or bool(c.flags.get("no_walk"))
     for p in order:
         tid, why = target_of(c, p), f"{p['name']} {p['hp']}%"
         renew = top(c, RENEW) if not renewed(c, p["id"]) else None
@@ -756,11 +777,33 @@ def bar_s(c, e):
     return cast_time(e, c)
 
 
+def busy(c):
+    """Its cast bar runs (memory busy_until, as C0_casting)."""
+    return c.now < c.memory.get("busy_until", 0)
+
+
+# Held in place in a retreat, rooted (shared.retreat_group(rooted=...); a stun sends nothing, before these rows;
+# Supervisor for the user 2026-12-08, msg_1f58903c6869 "治疗定身时照常读条治疗"): its fight heals with cast bars, as in
+# C_fight, walking to nobody (flags["no_walk"]: c2_danger / c4_heal go on to the next one in reach). The retreat's
+# "除非救急，否则不加血" (user 2026-12-07) is for the run: while rooted it cannot run. The first row that decides wins,
+# else the group's hold. Then-functions: HOLD (wait), the C_fight rules wrapped as there (no cast in the global
+# cooldown: HOLD; a cast bar while the server follow is on: stop_follow first).
+ROOTED = (
+    # row          condition        then
+    ("casting",    busy,            lambda c: HOLD),                                           # 读条中：不打断
+    ("C2_danger",  lambda c: True,  S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),     # 濒危救治（含自己的
+                                                                                               # 绝望祷言、盾）
+    ("C4_heal",    lambda c: True,  S.no_cast_in_gcd(S.unfollow_first(c4_heal, bar_s))),       # 常规治疗，照常读条
+)
+
+
 TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs
-    S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False))),
+    # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs; held in
+    # place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869)
+    S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
+                    rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal, hold=False)),  # in the GCD: follow

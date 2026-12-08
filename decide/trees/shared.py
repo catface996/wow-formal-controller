@@ -605,12 +605,29 @@ def travel_group(*middle):
 # (common/retreat.py: info["retreat"] {"on", "since", "why", "routes": {member: [points, newest first]}}); each tree's
 # R_retreat group then walks it point by point: no attack (an attack order is stopped once), the mage roots 2+ melee
 # mobs with Frost Nova first, the healer casts instants between the legs. Lines {"retreat": "leg" / "stuck_skip" /
-# "stuck_to" / "stuck_to_end" / "done" / "frost_nova"} go to flags["retreat_log"] (written by the runner after the
-# action). A tree may name a member to walk toward once a leg of its way back is stuck (retreat_group(stuck_to=...);
+# "stuck_to" / "stuck_to_end" / "done" / "frost_nova" / "rooted" / "rooted_end"} go to flags["retreat_log"] (written by
+# the runner after the action). A tree may name a member to walk toward once a leg of its way back is stuck (retreat_group(stuck_to=...);
 # the tank: Owenheal, Supervisor 2026-12-08 "撤退时坦克卡住就改为朝治疗方向走"): from then on, for the rest of this
 # retreat, it walks to that member instead of its next point; that member no longer to be walked to (stuck_target):
 # back to its own way from where it stands.
 RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
+# Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869: "撤退中身上有定身类 debuff（Frost Nova
+# 等 root/stun）时，不跳点、不换路，原地反击身边在打自己的怪，定身结束再接着撤；所有职业都适用（治疗定身时照常读条治疗）"). At
+# 17:42 that day Owentank died in a retreat in Hillsbrad: its walk was found stuck and the leg skipped (stuck_skip); a
+# passive aura recording afterwards showed Torn Fin Tidehunters' Frost Nova (8 s) on four members at once. While held,
+# R_retreat's first child, the rooted group (retreat_group(rooted=...)), takes the round: stunned -> nothing; rooted ->
+# the tree's own rows (melee: hit back, HIT_BACK; the mage: Frost Nova, a nuke; the healer: its fight heals, no walk),
+# else HOLD; the leg is neither judged stuck nor skipped and is walked again once the hold ends. The status gives
+# each aura's name / type / remaining_sec only, no rooted / stunned flag: a hold is judged by the debuff's NAME. The
+# lists are seeds, matched by the server's English names; they grow from the logs (stuck_skip / stuck_to lines carry
+# the member's debuff names). "Dazed" (a 4 s slow) is no root: it still walks.
+ROOT_AURAS = frozenset({"Frost Nova", "Frostbite", "Entangling Roots", "Encasing Webs", "Web", "Web Spray", "Net",
+                        "Improved Hamstring", "Entrapment"})           # rooted: it can still attack / cast, not move
+STUN_AURAS = frozenset({"Hammer of Justice", "Bash", "Kidney Shot", "Cheap Shot", "Charge Stun", "Intercept Stun",
+                        "War Stomp", "Concussion Blow", "Knockdown", "Stun", "Gouge", "Sap", "Sleep",
+                        "Polymorph"})                                  # stunned: it can do nothing
+HELD_FRESH_S = 3.0           # a status older than this (its age in the record + the round's age) says nothing of a hold
+HIT_BACK_YD = 6.0            # rooted melee hit back a mob on it this close (melee 5 yd + 1, the tank's TAUNT_REACH_YD)
 
 
 def retreat(c):
@@ -721,16 +738,131 @@ def r_walk(c, stuck_to=None):
     return act
 
 
-def retreat_group(*middle, before=(), stuck_to=None):
-    """Every tree's R_retreat group: stop an attack order, `before` (the mage's Frost Nova), the walk back (a stuck
-    leg: toward member `stuck_to` when given), `middle` (the healer's instants between the legs), else HOLD."""
+def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
+    """Every tree's R_retreat group: held in place (rooted / stunned, `held`): the `rooted` group first (the tree's own
+    rows, `rooted`; stunned: nothing), else stop an attack order, `before` (the mage's Frost Nova), the walk back (a
+    stuck leg: toward member `stuck_to` when given), `middle` (the healer's instants between the legs), else HOLD.
+    prepare: the end of a hold is logged (r_held_end)."""
     return Group("R_retreat",
+                 Group("rooted",
+                       Rule("stunned", lambda c: held(c)[0] == "stun", lambda c: HOLD),
+                       *rooted,
+                       Rule("hold", lambda c: True, lambda c: HOLD),
+                       when=lambda c: held(c) is not None, prepare=r_held),
                  Rule("stop_attack", lambda c: True, r_stop_attack),
                  *before,
                  Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to)),
                  *middle,
                  Rule("hold", lambda c: True, lambda c: HOLD),
-                 when=retreat_on)
+                 when=retreat_on, prepare=r_held_end)
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def held(c):
+    """Is this character held in place? ("stun", aura name): a debuff of STUN_AURAS (it can do nothing); ("root", aura
+    name): one of ROOT_AURAS (it can still attack and cast, not walk); None. Only a debuff with time left (its
+    remaining_sec counted down by the status' age, or none given) from a status at most HELD_FRESH_S old (the age in
+    the record plus the round's own age, as breath.py counts it); a stun wins over a root. Once a pass (flags)."""
+    if "held" in c.flags:
+        return c.flags["held"]
+    c.flags["held"] = None
+    me = c.me
+    age, auras = me.get("status_age_s"), me.get("auras")
+    if not _num(age) or not isinstance(auras, list):
+        return None
+    src = (c.info.get("source") or {}).get("ts")
+    age_s = float(age) + (max(0.0, c.now - float(src)) if _num(src) else 0.0)
+    if age_s > HELD_FRESH_S:
+        return None
+    root = stun = None
+    for a in auras:
+        if not isinstance(a, dict) or a.get("type") != "debuff":
+            continue
+        left = a.get("remaining_sec")
+        if left is not None and (not _num(left) or float(left) - age_s <= 0):
+            continue
+        name = a.get("name")
+        if name in STUN_AURAS:
+            stun = stun or name
+        elif name in ROOT_AURAS:
+            root = root or name
+    c.flags["held"] = ("stun", stun) if stun else ("root", root) if root else None
+    return c.flags["held"]
+
+
+def r_held(c):
+    """The rooted group's prepare, every pass while held in a retreat: the walk of the current leg is not judged
+    (memory["move"] / ["move_stuck"] cleared: no stuck_skip, no stuck_to because of the hold; once it ends r_walk sends
+    the same leg again), it does not walk (flags["walking"] False: cast bars are fine; flags["no_walk"]: the healer's
+    rules walk to nobody) and an attack order of the hold is stopped once more afterwards (memory["retreat_stopped"]
+    cleared: the server would walk it after the mob). memory["rooted"] = {"since", "kind", "aura", "t0"}; the line
+    {"retreat": "rooted"} once, when a hold begins (a second pass of the round finds it in memory: no second line; a
+    hold of an earlier retreat was dropped by r_held_end, R_retreat's prepare, before)."""
+    m, (kind, aura) = c.memory, held(c)
+    since = retreat(c).get("since")
+    if not m.get("rooted"):
+        m["rooted"] = {"since": since, "kind": kind, "aura": aura, "t0": c.now}
+        w, legs = m.get("retreat_walk") or {}, len((retreat(c).get("routes") or {}).get(c.name) or [])
+        retreat_log(c, {"retreat": "rooted", "kind": kind, "aura": aura,
+                        "leg": (w["i"] + 1) if w.get("since") == since else 1, "legs": legs,
+                        "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or [])})
+    m.pop("move", None)
+    m.pop("move_stuck", None)
+    m.pop("retreat_stopped", None)
+    c.flags["walking"] = False
+    c.flags["no_walk"] = True
+
+
+def r_held_end(c):
+    """R_retreat's prepare: the first retreat pass without a hold after one logs {"retreat": "rooted_end"} once
+    (memory["rooted"] goes). A hold kept from an earlier retreat (that retreat ended while it was held) is dropped
+    without a line."""
+    st = c.memory.get("rooted")
+    if not st:
+        return
+    if st.get("since") != retreat(c).get("since"):
+        c.memory.pop("rooted")
+        return
+    if held(c) is None:
+        c.memory.pop("rooted")
+        retreat_log(c, {"retreat": "rooted_end", "aura": st.get("aura"), "after_s": round(c.now - st["t0"], 1)})
+
+
+def my_attackers(c, reach=None):
+    """[(yd, mob)] of the mobs attacking this character, nearest first: the ids its status lists as attackers (at
+    their positions in the looks) and the mobs whose target it is; sheeped / gouged ones (marks) left out; reach given:
+    only those within that many yards."""
+    ids = {str(a.get("id")) for a in c.me.get("attackers") or [] if a.get("id") is not None}
+    me_id, here, sleep = str(c.my.get("id")), c.my["pos"], asleep(c)
+    out = []
+    for x in c.mobs:
+        if not x.get("pos") or x["id"] in sleep:
+            continue
+        if x["id"] in ids or str((x.get("target") or {}).get("id")) == me_id:
+            d = dist(here, x["pos"])
+            if reach is None or d <= reach:
+                out.append((d, x))
+    out.sort(key=lambda t: (t[0], t[1]["id"]))
+    return out
+
+
+def r_hit_back(c):
+    """Rooted in a retreat, the melee (tank, paladin, rogue; auto-attack only, no class abilities): the nearest mob
+    attacking it within HIT_BACK_YD gets its attack order; the order already on a mob that still hits it in reach:
+    HOLD (the swings go on, no switch between two of them). None in reach: None (the group's hold)."""
+    near = my_attackers(c, HIT_BACK_YD)
+    if not near:
+        return None
+    if any(x["id"] == c.memory.get("attacking") for _d, x in near):
+        return HOLD
+    d, x = near[0]
+    return {"do": "attack", "target": x["id"], "why": f"rooted ({held(c)[1]}): hit back {x.get('name')} {d:.1f} yd"}
+
+
+HIT_BACK = Rule("hit_back", lambda c: True, r_hit_back)   # the melee trees' rooted row
 
 
 # ---------- moving ----------

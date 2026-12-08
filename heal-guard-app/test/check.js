@@ -401,6 +401,27 @@ f = g({ action: { do: 'move', pos: [1, 2, 3], why: 'retreat 2/8' }, by: 'Owentan
 check('a retreat move is no key event', f.key === null && f.text.includes('大撤退 › 往回走'), f);
 f = g({ action: { do: 'stop_attack', why: 'retreat: threat 6 >= 6.0' }, by: 'Owentank/R_retreat/stop_attack', result: { ok: true } }, 'tank', 'Owentank');
 check('a retreat stop_attack is a key event', f.key === 'retreat', f);
+// held in place in a retreat (decide/trees/shared.py retreat_group rooted, Supervisor 2026-12-08 msg_1f58903c6869)
+f = g({ retreat: 'rooted', kind: 'root', aura: 'Frost Nova', leg: 3, legs: 12, hp: 64, hit_by: 2 }, 'tank', 'Owentank');
+check('retreat rooted', f.key === 'retreat' && f.cls === 'c-incident' && f.who === 'Owentank'
+  && f.text === '被定身（Frost Nova）：第 3/12 个点不跳、不换路，原地反击（血量 64%，2 只怪在打它）', f);
+f = g({ retreat: 'rooted', kind: 'stun', aura: 'War Stomp', leg: 1, legs: 5, hp: 80, hit_by: 0 }, 'heal', 'Owenheal');
+check('retreat stunned', f.key === 'retreat' && f.text === '被昏迷（War Stomp）：第 1/5 个点不跳、不换路，原地不动（血量 80%，0 只怪在打它）', f);
+f = g({ retreat: 'rooted_end', aura: 'Frost Nova', after_s: 7.9 }, 'tank', 'Owentank');
+check('retreat rooted_end', f.key === 'retreat' && f.cls === 'c-event' && f.text === 'Frost Nova 结束（7.9 秒），接着往回走', f);
+f = g({ action: { do: 'attack', target: 'm1', why: 'rooted (Frost Nova): hit back Mob 2.0 yd' }, by: 'Owentank/R_retreat/rooted/hit_back', result: { ok: true } }, 'tank', 'Owentank');
+check('a rooted hit back: node names, a retreat key event', f.label === '原地反击' && f.text.includes('大撤退 › 被定身 › 原地反击') && f.key === 'retreat'
+  && !/R_retreat|hit_back/.test(JSON.stringify(f.parts || [])), f);
+f = g({ hold: 'Owenblade/R_retreat/rooted/stunned' }, 'rogue', 'Owenblade');
+check('rooted stunned hold node', f.type === 'hold' && f.text.includes('大撤退 › 被定身 › 昏迷中不动'), f);
+f = g({ hold: 'Owenlight/R_retreat/rooted/hold' }, 'paladin', 'Owenlight');
+check('rooted hold node', f.text.includes('大撤退 › 被定身 › 保持'), f);
+f = g({ action: { do: 'cast', spell: 2137, target: 'm1', why: 'rooted (Frost Nova): hit back Mob 15 yd' }, by: 'Owenfrost/R_retreat/rooted/nuke', result: { ok: true } }, 'frost', 'Owenfrost');
+check('a rooted nuke: node names', f.label === '原地输出' && f.text.includes('大撤退 › 被定身 › 原地输出') && f.key === 'retreat', f);
+f = g({ action: { do: 'cast', spell: 2054, target: '2135', why: 'Owenlight 50%' }, by: 'Owenheal/R_retreat/rooted/C4_heal', result: { ok: true } }, 'heal', 'Owenheal');
+check('a rooted heal: node names', f.label === '常规治疗' && f.text.includes('大撤退 › 被定身 › 常规治疗'), f);
+f = g({ action: { do: 'cast', spell: 600, target: '2135', why: 'danger Owenlight 15% (3 s: 15%)' }, by: 'Owenheal/R_retreat/rooted/C2_danger', result: { ok: true } }, 'heal', 'Owenheal');
+check('a rooted danger heal is a danger key event', f.key === 'danger' && f.text.includes('被定身 › 极速治疗'), f);
 
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);

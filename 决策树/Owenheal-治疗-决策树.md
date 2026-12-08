@@ -68,7 +68,7 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack` → `walk` → `instant_heal`（两次移动之间，只救急：有人在 C2 的危险线下（血低于 20%，或 3 秒内会低于 20%），按主力 → 自己 → 队友，只放瞬发：自己 绝望祷言 → 真言术：盾 → 恢复，别人 盾 → 恢复；没人危险就不加血；公共冷却里跳过）→ `hold` | 用户 2026-12-06；只救急：用户 2026-12-07 “撤退时，除非救急，否则不加血”（2026-12-06 20:54、2026-12-07 00:33 两次撤退时给坦克上恢复 / 盾，追兵转打治疗，两次都死了） |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（Supervisor 代用户 2026-12-08（msg_1f58903c6869）："治疗定身时照常读条治疗"）：昏迷什么都不发；定身按 `ROOTED` 表：`casting`（读条中不动）→ `C2_danger` → `C4_heal`，和战斗中一样照常读条，谁都不走过去、不跟随（`no_walk`：够不着或看不见的跳过，治下一个够得着的，例如坦克 45 码外照样给 10 码外的骑士读条）→ 不动；这段路不判卡住、不跳点，定身结束接着走。没被定住：`stop_attack` → `walk` → `instant_heal`（两次移动之间，只救急：有人在 C2 的危险线下（血低于 20%，或 3 秒内会低于 20%），按主力 → 自己 → 队友，只放瞬发：自己 绝望祷言 → 真言术：盾 → 恢复，别人 盾 → 恢复；没人危险就不加血；公共冷却里跳过）→ `hold` | 用户 2026-12-06；只救急：用户 2026-12-07 “撤退时，除非救急，否则不加血”（2026-12-06 20:54、2026-12-07 00:33 两次撤退时给坦克上恢复 / 盾，追兵转打治疗，两次都死了） |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting`（读条中不动）→ `instant_heal`（`t_heal`：低于 Renew 线、40 码内、看得到的人，按 C4 的顺序；被打且低于 Heal 线、没有虚弱灵魂 → Power Word: Shield，否则 Renew 过期就补；公共冷却里跳过）→ `follow_main` → `hold` | 用户 2026-12-06："治疗只用瞬发" |
 | 4 | `B_out_of_combat` | 不在战斗中 | | |
 | 4.1 | 　`casting` | 读条没完 | 不动 | |
@@ -169,7 +169,7 @@ stateDiagram-v2
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 施法中：本轮不动作」、「战斗 › 无事可做」 |
 | `spot`：`pick` / `none` / `void` / `resume` / `arrived` / `check` / `away` / `end` | 安全点（`C3_safe_spot`）和走近点（`C2_danger/approach`、`C4_heal/approach`） | 「站位」，规则名显示为治疗安全点、治疗走近濒危的人、治疗走近要加血的人；关键事件「安全站位」 |
 | `spot`：`follow` / `follow_end` | 看不到人的跟随（`C2_danger/los`、`C4_heal/los`） | 「站位」：治疗看不到濒危的人 / 要加血的人 → 跟随 / 停止跟随（看到他了、到 5 码内、跟了 10 秒还看不到……） |
-| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」 |
+| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」 |
 | `breath` | 水下 | 「呼吸」 |
 
 动作的 `why`：`danger 名字 N% (3 s: N%)`（后面可能跟 ` (walking)`、`: out of range`、`: no line of sight, follow him`、`: stop walking for Heal`）、`名字 N%`（C4，可能跟 ` (walking)`、` (walking in)`、` (no walk)`）、`out of combat 名字 N%`、`mana N% (现有/上限): 药水名`、`safe spot`、`attacked, no safe spot, main near`（Fade）、`怪 on 主力`（暗言术：痛）、`followed 名字 out of sight: sees him / close / timeout / gone`、`travelling, hold fire (原因): 名字 N%`、`retreat: 名字 N%`、`before the cast bar of Heal on 目标 (next round)`（先停跟随）。

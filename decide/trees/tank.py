@@ -50,7 +50,10 @@ round (healer_far). The on_healer row is not limited: that mob is at the healer 
 (dead, a ghost, on another map, not in the record): no limit. Owenheal's position not read: the tank stays. The
 4 s count of other_wait runs on meanwhile (the lock has stopped coming), so once the healer is near enough the tank
 goes at once if the lock has stood that long. In a retreat a stuck leg of the tank's way back turns its walk toward
-Owenheal (shared.r_walk stuck_to) instead of skipping to its next point.
+Owenheal (shared.r_walk stuck_to) instead of skipping to its next point. Held in place in a retreat (Supervisor for
+the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun debuff by name): rooted, it auto-attacks the
+nearest mob attacking it within shared.HIT_BACK_YD (shared.r_hit_back; no Taunt, Shield Bash or other ability),
+stunned it sends nothing; the leg is walked again once the hold ends.
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
@@ -699,8 +702,10 @@ FAR_LOCK = (
 TREE = Group(
     "Owentank",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    S.retreat_group(stuck_to=HEALER),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back,
-                                       # no attack; a stuck leg: on toward Owenheal (Supervisor 2026-12-08)
+    S.retreat_group(stuck_to=HEALER, rooted=(S.HIT_BACK,)),  # the party retreats (module 2 decides, user 2026-12-06):
+                                       # walk the way back, no attack; a stuck leg: on toward Owenheal (Supervisor
+                                       # 2026-12-08); rooted: hit back the nearest mob on it, a stun: nothing
+                                       # (Supervisor 2026-12-08, msg_1f58903c6869)
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no lock, taunt or attack
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",
