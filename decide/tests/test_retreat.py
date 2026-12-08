@@ -281,6 +281,11 @@ class StuckTo(unittest.TestCase):
         arrived = [x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_arrived"]
         self.assertEqual(len(arrived), 1)
         self.assertEqual(arrived[0]["member"], "Owenheal")
+        hx, hy, _ = b.p.pos("Owenheal")                   # pushed 15 yd off, then it walks back: logged again
+        b.p.set("Owentank", pos=(hx + 15, hy, 0), combat=True, attackers=["m0"])
+        for _ in range(3):
+            b.round()
+        self.assertEqual(len([x for x in b.lines("Owentank") if x["retreat"] == "stuck_to_arrived"]), 2)
 
     def test_a_split_party_owenheal_300_yd_off_is_not_walked_to(self):
         """Review item 2: never a walk toward a member farther than STUCK_TO_MAX_YD."""

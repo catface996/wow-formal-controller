@@ -615,6 +615,7 @@ def travel_group(*middle):
 RETREAT_ARRIVE_YD = 4.0      # this near a route point: on to the next one (the walk never stops at a point)
 STUCK_TO_MAX_YD = 200.0      # a stuck walk heads for a member at most this far off (a split party: never 11 km away)
 STUCK_TO_UNREAD_S = 3.0      # that member not read: keep heading for it this long, then back to its own way
+STUCK_TO_LEFT_YD = 10.0      # this far from the member again after an arrival: the next arrival is logged again
 
 
 def retreat(c):
@@ -690,6 +691,8 @@ def r_to_member(c, st, pos):
     this walk is never judged stuck then; it is judged stuck (and waits STUCK_SKIP_S) only while the member stands.
     None within RETREAT_ARRIVE_YD of it (one {"retreat": "stuck_to_arrived"} line the first time) and between re-sends."""
     name = st["to"]
+    if st.get("arrived") and dist(c.my["pos"], pos) > STUCK_TO_LEFT_YD:
+        st["arrived"] = False   # it walked off from the member: the next arrival is logged again
     if dist(c.my["pos"], pos) <= RETREAT_ARRIVE_YD:
         if not st.get("arrived"):
             st["arrived"] = True

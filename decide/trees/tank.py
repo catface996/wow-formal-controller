@@ -36,8 +36,10 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         coming        COMING_MIN_YD closer over COMING_WINDOW_S, or first watched < PULL_WATCH_S ago
                                                                           -> stay until it is in reach
                         on_healer     it hits Owenheal                    -> go now
-                        healer_far    it stands more than HEALER_REACH_YD from Owenheal
-                                                                          -> stay, no order (Supervisor 2026-12-08)
+                        near_mob      switch near_mob_over_far_lock (off), healer_far holds, a mob fighting the
+                                      party within TAUNT_REACH_YD         -> lock that one, attack it
+                        healer_far    switch heal_reach (off): it stands more than HEALER_REACH_YD from Owenheal
+                                      and no nearer it than the tank      -> stay, no order (Supervisor 2026-12-08)
                         other_wait                                        -> wait TANK_WAIT_S, then go
                         "go" = attack it, the server walks the tank there (no move_to is ever sent); the wait counts
                         from the round it stopped coming
@@ -60,21 +62,25 @@ runs on meanwhile (the lock has stopped coming), so once the healer is near enou
 has stood that long. A lock that ended other than dead while the tank's attack order was on it (gone behind a pillar,
 stopped fighting, a sheep) leaves that order "stale": locked again, it is not "attacking" (on_lock) until a new
 attack is accepted, so a far one goes through FAR_LOCK instead of the 4 s chase refresh (review-tank-healer-reach item
-4). In a retreat a stuck leg of the tank's way back turns its walk toward Owenheal (shared.r_walk stuck_to) instead of
-skipping to its next point.
+4; heal_reach only). near_mob covers only a far lock the tank is not on yet: while it chases a lock it already
+attacks (the attack rule's 4 s refresh), a mob hitting it is still left alone. In a retreat a stuck leg of the tank's
+way back turns its walk toward Owenheal (shared.r_walk stuck_to; not behind a switch) instead of skipping to its next
+point.
 
 The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标死亡，再更换最近的目标"): one mob until it dies, then the
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
 kill within EASY_PICK_YD of the tank: least hp % x RANK_COST (normal 1, elite / rare 3, boss 10), then the nearest;
 never one whose spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than
 PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the nearest, as before. The first lock
-of a fight is the mob the tank already attacks, if it fights. A mob
+of a fight is the mob the tank already attacks, if it fights (with heal_reach on: not a stale order's mob unless it
+stands within TAUNT_REACH_YD). A mob
 hitting Owenheal (or anyone) never makes the tank switch. The lock ends when the mob
   dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
   sleeps     a sheep / gouge mark (decide/marks.py), unless a sheep in its last SHEEP_REENGAGE_S (a gouge: never)
   fight over the fight clock says the fight is over
+  near_mob   (switch near_mob_over_far_lock) the heal reach holds it and a mob in melee reach takes its place: no kill
   flees      it flees (shared.fleeing: <= 30 % hp, no target, running from the party) with a hostile mob that has not
              started within 20 yd of its path ahead: no chase (user 2026-12-05 "追的前提是前方没有更多的怪"); with
              nothing ahead it is kept and chased as before
@@ -168,7 +174,9 @@ HEALER_REACH_YD = 30.0      # continents: step out only to a lock this close to 
 HEALER_UNREAD_S = 10.0      # Owenheal's position not read this long (offline): the reach no longer holds the tank
 REACH_SWITCH = "heal_reach"                   # decide/config.json Owentank: the heal reach on (default off)
 NEAR_SWITCH = "near_mob_over_far_lock"        # ... a mob in melee reach replaces a far lock held by it (default off)
-HEALER_CHECK_GAP_S = 2.0    # ... counted over rounds this close together only (the gate may skip rounds: a flight)
+HEALER_CHECK_GAP_S = 4.0    # ... counted over rounds this close together only (the gate skips rounds: a flight); a
+                            # read that times out stretches a collector round to about 2.8 s (deadline 2 s + 1 s
+                            # poll), so 4 s keeps those counting (review-tank-healer-reach-final item 1)
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
 PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
@@ -378,7 +386,8 @@ def update_lock(c):
     cur = m.get("attacking")
     # the mob the tank already attacks is the first lock, unless that order is stale (end_lock): then pick_lock
     # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1)
-    x = next((y for y in cands if y["id"] == cur and not lk and m.get("attack_stale") != cur), None)
+    x = next((y for y in cands if y["id"] == cur and not lk
+              and (m.get("attack_stale") != cur or dist(y["pos"], me) <= TAUNT_REACH_YD)), None)
     pick_why = ""
     if x is None:
         x, pick_why = pick_lock(c, cands)
@@ -417,6 +426,8 @@ def prepare(c):
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
+    if not reach_on(c):
+        m.pop("attack_stale", None)   # the switch turned off mid-fight: nothing stale (review-tank-switches item 1)
     h, last = c.members.get(HEALER), m.get("healer_check_t")
     m["healer_check_t"] = c.now
     if isinstance(h, dict) and h.get("state") not in ("dead", "ghost") and not h.get("pos"):

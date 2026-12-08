@@ -998,6 +998,56 @@ class FarLock(unittest.TestCase):
         s.fight([a, b])
         self.assertNotEqual(self.case(s.round()), "near_mob", "B in reach now: the usual rules")
 
+    def test_near_mob_picks_the_one_hitting_the_tank_and_works_with_the_second_action(self):
+        """Review-tank-switches item 6: C 2 yd off on Owenlight, B 4 yd off on the tank: B; the second action on (as
+        decide/config.json has it): still one switch, one attack."""
+        s, a = self.near_scene(True)
+        s.settings["second_action"] = True
+        d = None
+        s.fight([a, mob("C", (2, 0, 0), "Owenlight"), mob("B", (4, 0, 0), "Owentank")])
+        d = s.round()
+        self.assertEqual((self.case(d), act(d).get("target"), s.lock()), ("near_mob", "B", "B"))
+        self.assertEqual(s.ended().count("near_mob"), 1)
+
+    def test_near_mob_alone_without_heal_reach_does_nothing(self):
+        s = self.sim(healer=(-15, 5, 0), reach=False)
+        s.settings["near_mob_over_far_lock"] = True
+        a = mob("A", (40, 0, 0), "Owenfrost")
+        self.run_rounds(s, 2, [a])
+        got = self.run_rounds(s, 5, [a, mob("B", (3, 0, 0), "Owentank")])
+        self.assertNotIn("near_mob", [g[0] for g in got])
+        self.assertNotIn("healer_far", [g[0] for g in got])
+
+    def test_heal_reach_turned_off_mid_fight_leaves_no_stale_order(self):
+        """Review-tank-switches item 1."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.settings = {}
+        s.fight([mob("A", (40, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertNotIn("attack_stale", s.guard.memory)
+        self.assertEqual((d["by"], act(d).get("do")), ("Owentank/C_fight/attack", "attack"), "the old chase at once")
+
+    def test_a_stale_order_s_mob_in_melee_reach_keeps_the_first_lock(self):
+        """Review-tank-healer-reach-final item 2: A (stale order) hits the tank 3 yd off, B 9 yd off on Owenfrost has
+        less hp: A stays the first lock and is attacked at once."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.fight([mob("A", (3, 0, 0), "Owentank"), mob("B", (9, 0, 0), "Owenfrost", hp=20)])
+        d = s.round()
+        self.assertEqual((s.lock(), act(d).get("do"), act(d).get("target")), ("A", "attack", "A"))
+
+    def test_owenheal_reads_timing_out_still_reach_the_10_s(self):
+        """Review-tank-healer-reach-final item 1: a read that times out makes the collector rounds 2.75 / 0.55 s apart:
+        the unread count runs on and the tank goes after about 10 s."""
+        s = self.sim()
+        got = []
+        for k in range(14):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            got.append(self.case(s.round(dt=2.75 if k % 2 == 0 else 0.55)))
+        self.assertIn("other_wait", got[6:], got)
+
     def test_near_mob_on_not_a_sheep_nor_without_the_reach_hold(self):
         s, a = self.near_scene(True)
         b = mob("B", (3, 0, 0), "Owentank")
