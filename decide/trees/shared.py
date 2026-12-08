@@ -14,7 +14,8 @@
   travelling     travel / travel_hold / t_stop_attack / travel_group: module 2's "hold fire while travelling"
                  (common/travel.py, user 2026-12-06), one T_travel group per tree
   bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
-                 failures, mobs the server called dead)
+                 failures, mobs the server called dead); undo_failed_cast: an accepted cast the server reported failed
+                 (events, decide/castwatch.py) gives its waits back
   rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
                  unfollow_first, no_cast_in_gcd (rule wrappers)
 The fight-start back-off along the trail (retreat_yd) was dropped on 2026-12-04 (user: v2 needs no back-off; the
@@ -1136,9 +1137,14 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
         if r.get("ok"):
             entry = c.spell(r.get("spell_id")) or {}
             tid = (r.get("args") or {}).get("target") or c.my["id"]
+            bar = cast_time(entry)
+            # what this cast's waits replace, so a failure the server reports later (events, undo_failed_cast) can
+            # give them back
+            m["cast_wait"] = {"t": t, "spell": entry.get("name"), "gcd_before": m.get("gcd_until", 0.0),
+                              "busy_before": m.get("busy_until"), "busy": t + bar if bar else None}
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # instants too (issue 4)
-            if cast_time(entry):
-                m["busy_until"] = t + cast_time(entry)
+            if bar:
+                m["busy_until"] = t + bar
         for tr in r.get("tried") or []:
             if tr.get("why") == "target" and tr.get("detail") == "sight" and tr.get("target"):
                 m.setdefault("los", {}).setdefault(str(tr["target"]), []).append(t)
@@ -1147,10 +1153,12 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             if tr.get("why") == "gcd":   # the server says how long (not "gcd_stuck": that reading is not trusted)
                 left = _REPORTED_GCD.search(str(tr.get("error") or ""))
                 if left:  # the cast rules wait the whole round until then (Supervisor msg_4588656a789f)
-                    m["gcd_until"] = max(m.get("gcd_until", 0.0), t + min(int(left.group(1)) / 1000.0,
-                                                                          REPORTED_GCD_MAX_S))
+                    hold = t + min(int(left.group(1)) / 1000.0, REPORTED_GCD_MAX_S)
+                    m["gcd_until"] = max(m.get("gcd_until", 0.0), hold)
+                    m["gcd_kept"] = max(m.get("gcd_kept", 0.0), hold)   # no failed cast takes this one back
         if not r.get("ok") and r.get("why") == "transport":
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # the server may have taken it
+            m["gcd_kept"] = max(m.get("gcd_kept", 0.0), t + gcd_s(c))
     elif do == "move":
         if r.get("ok"):
             to = a["pos"]
@@ -1182,6 +1190,37 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
     elif do == "stop_attack" and r.get("ok"):
         m["attacking"] = None
     return do, bool(r.get("ok")), entry, tid, t, r
+
+
+def undo_failed_cast(c):
+    """prepare, every tree, right after its learn: this round's events read found that an accepted cast failed after
+    all (ctx.cast_failed, decide/castwatch.py; Supervisor msg_93b5c09eaa35): its waits end, the next rule may cast at
+    once. The global cooldown goes back to what it was before this cast (a hold a refusal reported, or one after a
+    transport error, stays: memory["gcd_kept"]), its cast bar (busy_until) back to the one before. Only the cast
+    learn_common recorded at that time (memory["cast_wait"]); nothing else is touched: whatever a tree keeps for "he has
+    it" (Renew / shield timers, buff landing checks) stays as the acceptance set it, so a buff that bounced (a more
+    powerful one is on him) is not cast again at once. -> names of the waits that were still running ("gcd",
+    "cast_bar"), also in flags["cast_undone"]."""
+    f, m = getattr(c, "cast_failed", None), c.memory
+    w = m.get("cast_wait")
+    if not f or not isinstance(w, dict) or w.get("t") != f.get("t"):
+        return []
+    m.pop("cast_wait")
+    out = []
+    gcd0 = max(float(w.get("gcd_before") or 0.0), float(m.get("gcd_kept") or 0.0))
+    if m.get("gcd_until", 0.0) > gcd0:
+        if c.now < m["gcd_until"]:
+            out.append("gcd")
+        m["gcd_until"] = gcd0
+    if w.get("busy") is not None and m.get("busy_until") == w["busy"]:
+        if c.now < w["busy"]:
+            out.append("cast_bar")
+        if w.get("busy_before") is None:
+            m.pop("busy_until", None)
+        else:
+            m["busy_until"] = w["busy_before"]
+    c.flags["cast_undone"] = out
+    return out
 
 
 def _says_dead(err):

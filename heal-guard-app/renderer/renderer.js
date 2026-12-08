@@ -562,6 +562,27 @@ function formatTrade(r, t, member) {
     text: (r.dry_run ? '【演练】' : '') + tradeText(r), key, who: member };
 }
 
+// ---------------------------------------------------------------- events reads after its own casts (decide/castwatch.py,
+// Supervisor msg_93b5c09eaa35): a cast the server accepted, then reported failed
+const CAST_FAIL_KIND = { bounced: '目标身上已有更强的效果（按 buff 已在处理，不立即重放）', interrupted: '读条被打断', other: '服务器报失败' };
+const CAST_CANCEL = { gcd: '公共冷却等待', cast_bar: '读条等待', gcd_backstop: '执行器的公共冷却兜底', own_cooldown: '技能冷却标记' };
+const CAST_IGNORED = { not_pending: '不是在等结果的那个技能', ambiguous: '同名技能上一次的读条也可能报这一行，不算', repeat: '同一次读到的第二行' };
+function formatCastFailed(r, t, member) {
+  const read = r.read === 'mid' ? '（读条中途读到）' : '';
+  if (r.ignored) {
+    return { t, type: 'sys', cls: 'c-tick', label: 'events', text: `events 里的施法失败没算：${r.cast_failed}（${r.reason || '?'}）：${CAST_IGNORED[r.ignored] || r.ignored}${r.pending ? `；在等 ${r.pending} 的结果` : ''}${read}`, who: member };
+  }
+  const cancelled = (r.cancelled || []).map((k) => CAST_CANCEL[k] || k).join('、') || '没有还在跑的等待';
+  return { t, type: 'event', cls: 'c-incident', label: '施法失败',
+    text: `${r.cast_failed} 服务器接受后又报失败：${CAST_FAIL_KIND[r.kind] || r.kind || '?'}（${r.reason || '?'}），施法后 ${r.after_s ?? '?'} 秒${read}；取消 ${cancelled}`,
+    key: 'failed', who: member };
+}
+function eventsSummary(e) {
+  if (!e) return '';
+  const m = Object.entries(e.matched || {}).map(([k, v]) => `${k} ${v}`).join('、');
+  return `；读 events ${e.calls ?? 0} 次${e.errors ? `（失败 ${e.errors}）` : ''}${m ? `，施法失败 ${m}` : ''}${e.ignored ? `，没算的失败行 ${e.ignored}` : ''}${e.expired ? `，没来得及读 ${e.expired}` : ''}`;
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
   if (r.trade) return formatTrade(r, t, member);
@@ -569,6 +590,10 @@ function formatGuard(r, t, member) {
   if (r.rotation) return formatRotation(r, t, member);
   if (r.flee) return formatFlee(r, t, member);
   if (r.retreat) return formatRetreat(r, t, member);
+  if (r.cast_failed) return formatCastFailed(r, t, member);
+  if (r.events === 'read_error') {
+    return { t, type: 'fail', cls: 'c-error', label: 'events', text: `读 events 失败（第 ${r.count ?? '?'} 次）：${r.error || '?'}；${r.pending ? r.pending + ' 的' : '这次施法的'}等待照旧`, who: member };
+  }
   if (r.action) {
     const res = r.result;
     const failed = res && res.ok === false;
@@ -613,7 +638,7 @@ function formatGuard(r, t, member) {
   if (r.summary) {
     const s = r.summary;
     const q = (v) => v ?? '?';
-    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}${s.second_skip && Object.keys(s.second_skip).length ? `（没发出的第二次决策：${Object.entries(s.second_skip).map(([k, v]) => `${SECOND_SKIP[k] || k} ${v}`).join('、')}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms` };
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}${s.second_skip && Object.keys(s.second_skip).length ? `（没发出的第二次决策：${Object.entries(s.second_skip).map(([k, v]) => `${SECOND_SKIP[k] || k} ${v}`).join('、')}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms${eventsSummary(s.events)}` };
   }
   return null;
 }

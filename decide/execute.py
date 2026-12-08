@@ -57,7 +57,9 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          have run it, so the whole chain ends here: no spell marked, no next spell on a new session,
                          result why "transport"; the tree decides again on the next round's data.
   anything else       -> 2 s
-An accepted cast ("OK queued") only means the server took it; whether it landed shows in the next rounds' data.
+An accepted cast ("OK queued") only means the server took it; whether it landed shows in the next rounds' data. A failure
+the server reports later in `events` ("cast failed: <spell> (<reason>)", read by the guard after its own accepted casts:
+decide/castwatch.py) takes back the marks the acceptance set (cancel_cast: cast_ok_t, the own-cooldown mark).
 
 The guard reads the spellbook once at start (names -> ids; retried every 5 s while it is empty, e.g. out of the
 world), again at most once a minute when a tree names a spell it does not know (a new spell after a level), and
@@ -121,6 +123,7 @@ BOOK_RETRY_S = 5.0       # spellbook empty or unread: try again after this long
 BOOK_REFRESH_S = 60.0    # a spell name the book does not know: read the book again, at most this often
 BOOK_FORCE_S = 600.0     # read the book again this often anyway (new ranks after a level)
 STOP_FOLLOW_TIMEOUT_S = 1.5   # the stop_follow a guard sends when it exits
+EVENTS_TIMEOUT_S = 1.0        # an events read (decide/castwatch.py; = castwatch.EVENTS_TIMEOUT_S)
 
 
 def _target(a):
@@ -207,6 +210,7 @@ class Executor:
         self.gcd_seen = {}      # spell name -> (when, ms left) of its last refusal naming the global cooldown
         self.gcd_hold_until = 0.0   # the server said "global cooldown (N ms left)": no spell before this (ready)
         self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
+        self.last_accept = None  # the last accepted cast: what it set and what was there before (cancel_cast)
 
     # ---- game calls --------------------------------------------------------------------------------------------
     def _call(self, tool, args=None, timeout=None):
@@ -364,11 +368,16 @@ class Executor:
             ok, reply, transport = self._call("cast", args)
             own_cd = float(s.get("cooldown_ms") or 0) / 1000.0
             if ok:
+                before = {"ok_before": self.cast_ok_t, "at_before": self.cast_at.get(name),
+                          "cd_before": self.unavailable.get(name)}
                 self.cast_ok_t = self.clock()
                 self.cast_at[name] = now
                 self.gcd_seen.clear()     # a cast went through: the global cooldown moves again
+                cd_until = None
                 if own_cd > GCD_SPELL_S:  # cast: its own cooldown runs now (Desperate Prayer 10 min, the shield 4 s)
-                    self.unavailable[name] = now + own_cd
+                    cd_until = self.unavailable[name] = now + own_cd
+                # what this acceptance set, so a failure the server reports later (events) can take it back
+                self.last_accept = {"spell": name, "ok_t": self.cast_ok_t, "at": now, "cd_until": cd_until, **before}
                 for item in opt.get("makes") or ():  # a conjure (Conjure Water): those items are in the bags again
                     self.unavailable.pop(f"item:{item}", None)
                     self.item_absent.pop(item, None)
@@ -613,6 +622,49 @@ class Executor:
             return {**res, "why": "busy", "error": f"in a trade with {v['partner']['name'] or v['partner']['id']}"}
         res["cancelled"] = "now"
         return self._trade_done(res, *self._trade_call(res["calls"], "trade_cancel"), "cancel")
+
+    # ---- did an accepted cast fail after all (decide/castwatch.py) ---------------------------------------------------
+    def read_events(self, timeout=EVENTS_TIMEOUT_S):
+        """One `events` call (the messages the character received since the last call: this guard is its only
+        reader), short timeout. -> (True, [line, ...]) or (False, error text); None in a dry run (nothing is sent).
+        A failed call is only reported: nothing is marked."""
+        if self.dry_run:
+            return None
+        ok, reply, transport = self._call("events", {}, timeout=timeout)
+        if not ok:
+            return False, ("transport: " if transport else "") + _short(reply, 120)
+        lines = reply.get("events") if isinstance(reply, dict) else None
+        if not isinstance(lines, list):
+            return False, f"unreadable reply: {_short(reply, 120)}"
+        return True, [x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str) for x in lines]
+
+    def cancel_cast(self, accept, now=None):
+        """The server reported that an accepted cast failed (decide/castwatch.py): take back what its acceptance set
+        (accept: last_accept as it was then), where nothing newer replaced it: the backstop cast_ok_t, the own-cooldown
+        mark and the time it was cast at (the global cooldown and the cooldown did not start). -> names of what was
+        still running: "gcd_backstop" (cast_ok_t within GCD_S), "own_cooldown"."""
+        if not isinstance(accept, dict) or not accept.get("spell"):
+            return []
+        now = self.clock() if now is None else now
+        name, out = accept["spell"], []
+        if self.cast_ok_t is not None and self.cast_ok_t == accept.get("ok_t"):
+            if now - self.cast_ok_t < GCD_S:
+                out.append("gcd_backstop")
+            self.cast_ok_t = accept.get("ok_before")
+        cd = accept.get("cd_until")
+        if cd is not None and self.unavailable.get(name) == cd:
+            if cd > now:
+                out.append("own_cooldown")
+            if accept.get("cd_before") is None:
+                self.unavailable.pop(name, None)
+            else:
+                self.unavailable[name] = accept["cd_before"]
+        if self.cast_at.get(name) == accept.get("at"):
+            if accept.get("at_before") is None:
+                self.cast_at.pop(name, None)
+            else:
+                self.cast_at[name] = accept["at_before"]
+        return out
 
     def stop_follow_now(self, timeout=STOP_FOLLOW_TIMEOUT_S):
         """When the guard exits: end the server-side follow (the server keeps it going after the guard is gone).

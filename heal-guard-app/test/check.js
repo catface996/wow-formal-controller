@@ -485,6 +485,25 @@ f = g({ action: { do: 'cast', spell: 'Taunt', target: 'A', why: 'threat on Mob A
 check('first action not marked', !f.text.includes('同一轮第二个动作') && !f.sig.endsWith('|second'), f);
 f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300, second: 3, second_skip: { nothing: 5 } } }, 'tank', 'Owentank');
 check('summary counts second actions', f.text.includes('动作 9（失败 0），其中同一轮第二个动作 3（没发出的第二次决策：没有动作 5），'), f);
+check('summary without events reads says nothing of them', !f.text.includes('events'), f);
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
+  events: { calls: 7, errors: 1, matched: { aura_bounced: 2, interrupted: 1 }, ignored: 3, expired: 0 } } });
+check('summary counts the events reads (decide/castwatch.py)', f.text.endsWith('；读 events 7 次（失败 1），施法失败 aura_bounced 2、interrupted 1，没算的失败行 3') && !/undefined/.test(f.text), f);
+
+// a cast the server accepted, then reported failed in events (decide/castwatch.py, Supervisor msg_93b5c09eaa35)
+f = g({ cast_failed: 'Renew', reason: 'code 7 SPELL_FAILED_AURA_BOUNCED — A more powerful spell is already active', kind: 'bounced', key: 'aura_bounced', after_s: 1.02, read: 'first', cancelled: ['gcd_backstop', 'gcd'], src: 9 });
+check('cast failed: bounced', f.key === 'failed' && f.label === '施法失败' && f.type === 'event' && f.text.includes('Renew 服务器接受后又报失败') && f.text.includes('按 buff 已在处理')
+  && f.text.includes('施法后 1.02 秒') && f.text.includes('取消 执行器的公共冷却兜底、公共冷却等待') && !/undefined/.test(f.text), f);
+f = g({ cast_failed: 'Heal', reason: 'interrupted', kind: 'interrupted', key: 'interrupted', after_s: 2.0, read: 'mid', cancelled: ['cast_bar'] });
+check('cast failed: an interrupted bar, read in its middle', f.text.includes('读条被打断（interrupted）') && f.text.includes('读条中途读到') && f.text.includes('取消 读条等待'), f);
+f = g({ cast_failed: 'Fireball', reason: 'out_of_range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: [] }, 'frost', 'Owenfrost');
+check('cast failed: nothing left to cancel', f.text.includes('没有还在跑的等待') && f.who === 'Owenfrost', f);
+f = g({ cast_failed: 'Heal', reason: 'interrupted', ignored: 'not_pending', pending: 'Renew', read: 'first' });
+check('cast failed: another spell is ignored', f.type === 'sys' && f.key == null && f.text.includes('不是在等结果的那个技能') && f.text.includes('在等 Renew 的结果'), f);
+f = g({ cast_failed: 'Heal', reason: 'out_of_range', ignored: 'ambiguous', pending: 'Heal', read: 'first' });
+check('cast failed: an ambiguous line is ignored', f.text.includes('同名技能上一次的读条也可能报这一行'), f);
+f = g({ events: 'read_error', error: 'transport: TimeoutError', count: 10, read: 'first', pending: 'Heal', text: '读 events 失败：这次施法的等待照旧' });
+check('events read error', f.type === 'fail' && f.label === 'events' && f.text.includes('第 10 次') && f.text.includes('Heal 的等待照旧'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

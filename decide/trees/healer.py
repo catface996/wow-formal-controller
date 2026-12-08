@@ -316,6 +316,7 @@ def prepare(c):
     if last and last.get("t") != m.get("last_t"):
         m["last_t"] = last.get("t")
         learn(c, last)
+    S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)

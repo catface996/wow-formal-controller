@@ -26,7 +26,11 @@ hand-off file goes to data/trade-dry the same way (decide/trade.py: every guard 
 each pass, ctx.trades, and writes its own when the tree's memory["trade"] changed, before the action goes out).
 When the guard exits while its character follows somebody (server-side follow), it sends one stop_follow; while it
 takes part in a water hand-off, one trade_cancel (only that partner's trade) and its trade file says null.
-The guard calls the game only to act, plus its spellbook; it never reads look / status itself.
+The guard calls the game only to act, plus its spellbook and, after its own accepted casts, its character's `events`
+(decide/castwatch.py, Supervisor msg_93b5c09eaa35 / msg_061f33073075: once in the next round, once more in the middle of a
+cast bar of 1.5 s or more; never in a dry run or a round the gate stops; the guard is the queue's only reader): a cast
+the server reports failed ("cast failed: <spell> (<reason>)") gives its waits back, in the executor here and in the
+tree's prepare (ctx.cast_failed). It never reads look / status itself.
 
 Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (and forgetting
 after a long unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
@@ -34,7 +38,9 @@ that cannot be read (once), new spells found in the spellbook, the stop_follow a
 actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
 breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water hand-off lines ({"trade": ...},
-decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once)."""
+decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once), and the events
+reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or an ignored one; {"events": "read_error"}
+rate-limited; their counts in the summary's "events", decide/castwatch.py)."""
 import copy
 import json
 import os
@@ -44,6 +50,7 @@ from pathlib import Path
 from collector import logfile, snapshot
 from collector.runner import ParentWatch, others_running, stopping, utc, where
 from common.runner import guard_file
+from . import castwatch
 from . import gate
 from . import marks as marks_mod
 from . import trade as trade_mod
@@ -121,6 +128,8 @@ class Guard:
         self.round_errors = 0
         self.stats = self._new_stats()
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
+        # its own accepted casts: when to read events, which reported failure is whose (decide/castwatch.py)
+        self.watch = castwatch.CastWatch(self.log, clock)
 
     def log(self, rec):
         try:   # archived at a day change or past 20 MB, archives kept 30 days (collector/logfile.py)
@@ -186,6 +195,7 @@ class Guard:
         had = any(v for k, v in self.memory.items()) or self.last is not None
         self.memory.clear()
         self.last = None
+        self.watch.drop()         # no more events reads for a cast of before
         self.publish_marks(now)
         self.publish_trade(now)   # a hand-off this guard ran is over: its file says so (null)
         return had
@@ -230,6 +240,7 @@ class Guard:
         watch = stop.why if stop is not None else None
         spot_lines = []
         clean = None
+        ctx = None
         if stop is not None:
             res = {"action": None, "by": "observe", "errors": [], "ms": 0.0}
             self.observe(stop, now0)
@@ -243,6 +254,13 @@ class Guard:
                 if getattr(ex, "book_news", None):
                     self.log({"spellbook": "updated", "new": ex.book_news, "spells": len(ex.spells)})
                     ex.book_news = []
+            # did its last accepted cast fail after all? one events read when one is due (decide/castwatch.py): a
+            # failure found gives the executor's marks back now, the tree's waits in its prepare (ctx.cast_failed)
+            try:
+                failed = self.watch.check(ex, now0) if ex is not None and not self.dry_run else None
+            except Exception as e:  # noqa: BLE001  the round goes on as without the read
+                failed = None
+                self.log({"events": "read_error", "error": f"{type(e).__name__}: {str(e)[:160]}", "at": where(e)})
             problems = {}
             # the second pass of this round (decide/pairing.py) needs the data as it came: the first pass edits it
             # (shared.drop_dead takes the dead mobs out of info)
@@ -251,10 +269,15 @@ class Guard:
             ctx = Context(info, self.memory, ex, last=self.last, now=now0,
                           settings=settings.of(self.name), skills=self.skills,
                           marks=marks_mod.read_all(now0, self.marks_read, problems),
-                          trades=trade_mod.read_all(self.trade_read, tproblems), peer=self.peer)
+                          trades=trade_mod.read_all(self.trade_read, tproblems), peer=self.peer, cast_failed=failed)
             self.note_marks_problems(problems)
             self.note_trade_problems(tproblems)
             res = decide(self.tree, ctx)
+            if failed:   # one line per matched failure: what the executor and the tree's prepare cancelled
+                self.log({"cast_failed": failed["spell"], "reason": failed["reason"], "kind": failed["kind"],
+                          "key": failed["key"], "after_s": failed["after_s"], "read": failed["read"],
+                          "cancelled": failed["cancelled"] + list(ctx.flags.get("cast_undone") or []),
+                          "src": (info.get("source") or {}).get("seq")})
             self.publish_marks(now0)
             self.publish_trade(now0)   # before the action: a receiver sees the hand-off's step from its next pass
             spot_lines = self._flag_lines(ctx)
@@ -266,6 +289,7 @@ class Guard:
         if res["action"] and self.executor is not None:
             result = self.executor.execute(res["action"])  # the round's first action
             self.last = {"action": res["action"], "result": result, "t": now}
+            self.note_cast(result, now, ctx)
             if stop is None and clean is not None:   # a second one when the role and the spells allow it
                 second, errors2 = self.second_pass(clean, res["action"], result, now0)
         self.seq += 1
@@ -367,7 +391,25 @@ class Guard:
                 pass
             return None, [{"node": "second_pass", "error": f"{type(e).__name__}: {str(e)[:160]}", "second": True}]
         self.last = {"action": res["action"], "result": r2, "t": t2}
+        self.note_cast(r2, t2, ctx)   # a cast in the second slot is watched like a first one
         return {"action": res["action"], "by": res["by"], "result": r2, "lines": self._flag_lines(ctx)}, errors
+
+    def note_cast(self, result, t, ctx):
+        """After an executed action (first or second, sent at t): a cast the server accepted is watched for a failure
+        it reports later in events (decide/castwatch.py); a cast lost in transport only joins the casts whose line may
+        still come. Its cast bar from the tree's cast-time table (self.cast_time, as decide/pairing.py)."""
+        ex, r = self.executor, result or {}
+        if ex is None or self.dry_run or r.get("tool") != "cast" or r.get("ok") is None:
+            return
+        name = r.get("spell") or next((x.get("spell") for x in reversed(r.get("tried") or [])
+                                       if x.get("why") == "transport"), None)
+        entry = ex.spell(r.get("spell_id")) or (ex.spell(name) if name else None) or {}
+        try:
+            bar = float(self.cast_time(ctx, entry) or 0.0) if entry and ctx is not None else 0.0
+        except Exception:  # noqa: BLE001  a table that cannot answer: an instant (one read)
+            bar = 0.0
+        acc = ex.last_accept if r.get("ok") is True else None
+        self.watch.note(r, t, bar, accept=acc if (acc or {}).get("spell") == name else None)
 
     def note_marks_problems(self, problems):
         """Log a marks file that cannot be read once (again only when the reason changes or after it was fine)."""
@@ -444,12 +486,14 @@ class Guard:
         if not st["passes"] or (not force and secs < SUMMARY_S):
             return
         lat = st["latency"] or [0]
+        ev = self.watch.take_stats()   # the events reads (decide/castwatch.py): calls, failed calls, failures found
         self.log({"summary": {"seconds": round(secs), "passes": st["passes"], "actions": st["actions"],
                               "failed": st["failed"], "observe": st["observe"], "stale": st["stale"],
                               "decide_ms_max": max(st["ms"]), "exec_ms_max": max(st["exec_ms"] or [0]),
                               "latency_ms_avg": round(sum(lat) / len(lat)), "latency_ms_max": max(lat),
                               **({"second": st["second"], "second_skip": st["second_skip"]}
-                                 if st["second"] or st["second_skip"] else {})}})
+                                 if st["second"] or st["second_skip"] else {}),
+                              **({"events": ev} if ev else {})}})
         self.stats = self._new_stats()
 
     def run(self, rounds=0, quiet=False):

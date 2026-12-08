@@ -27,11 +27,13 @@ SPELL = {n: {s["name"]: s["id"] for s in b["spells"]} for n, b in BOOKS.items()}
 
 class Game:
     """Fake MCP server. gcd_s > 0: a cast within gcd_s of the last accepted one fails like the real server ("spell
-    not ready (on cooldown)"). fail: {(tool, spell id) or tool: error}."""
+    not ready (on cooldown)"). fail: {(tool, spell id) or tool: error}. lines: what the next `events` call answers
+    (then empty, the queue is consumed)."""
 
     def __init__(self, book, clock, gcd_s=0.0, advance=None):
         self.book, self.clock, self.gcd_s = book, clock, gcd_s
         self.calls, self.fail, self.last_cast = [], {}, -1e9
+        self.lines = []
         self.advance = advance   # called after every game call: the clock moves on as a real call takes ~90 ms
 
     def client(self, server):
@@ -52,6 +54,9 @@ class Game:
                 err = game.fail.get((tool, args.get("spell"))) or game.fail.get(tool)
                 if err:
                     raise mcp.ToolError(f"{tool}: {err}")
+                if tool == "events":
+                    out, game.lines = list(game.lines), []
+                    return {"events": out}
                 if tool == "cast" and game.gcd_s and game.clock() - game.last_cast < game.gcd_s:
                     raise mcp.ToolError("cast: ERR spell not ready (on cooldown)")
                 if tool == "cast":
@@ -63,7 +68,12 @@ class Game:
         return C()
 
     def acts(self):
-        return [c for c in self.calls if c[1] != "spellbook"]
+        """The calls that act (not the spellbook or events reads)."""
+        return [c for c in self.calls if c[1] not in ("spellbook", "events")]
+
+    def reads(self):
+        """How many events calls were made."""
+        return sum(1 for c in self.calls if c[1] == "events")
 
 
 def mem(name, hp=100, pos=(0.0, 0.0, 0.0), combat=False, attackers=(), target=None, alive=True, ok=True,
@@ -163,7 +173,8 @@ class Party:
             before = len(self.games[n].calls)
             with mock.patch("decide.runner.settings.of", lambda name: self.settings.get(name, {})):  # never the live file
                 d = g.step(outs[n])
-            d["sent"] = [c for c in self.games[n].calls[before:] if c[1] != "spellbook"]
+            d["sent"] = [c for c in self.games[n].calls[before:] if c[1] not in ("spellbook", "events")]
+            d["reads"] = sum(1 for c in self.games[n].calls[before:] if c[1] == "events")   # events reads this round
             res[n] = d
             for a in (d["action"] or {}, (d.get("second") or {}).get("action") or {}):
                 r = d["result"] if a is d["action"] else (d.get("second") or {}).get("result")
