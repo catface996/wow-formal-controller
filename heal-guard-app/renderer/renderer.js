@@ -225,7 +225,7 @@ function retreatText(r) {
     case 'done': return `来路走完了（${r.legs} 个点，${r.after_s} 秒），原地等`;
     case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，跳过${r.not_to ? `（不朝 ${r.not_to.member} 走：${STUCK_TO_WHY[r.not_to.why] || r.not_to.why}）` : ''}`;
     case 'stuck_to': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，改朝 ${r.member} 走（${r.member_yd} 码）`;
-    case 'stuck_to_arrived': return `走到 ${r.member} 身边了（${r.after_s} 秒，血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它），原地等`;
+    case 'stuck_to_arrived': return `走到 ${r.member} 身边了（撤退第 ${r.after_s} 秒，血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它），原地等`;
     case 'stuck_to_end': return `不再朝 ${r.member} 走（${STUCK_TO_WHY[r.why] || r.why || '?'}），回到自己的来路`;
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
     default: return `大撤退：${r.retreat}`;

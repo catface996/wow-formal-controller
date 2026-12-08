@@ -159,6 +159,7 @@ TANK_WAIT_S = 4.0           # the far lock stopped coming and is not on Owenheal
 HEALER_REACH_YD = 30.0      # continents: step out only to a lock this close to Owenheal (Supervisor 2026-12-08:
                             # the healer's 40 yd spell range less 10 yd)
 HEALER_UNREAD_S = 10.0      # Owenheal's position not read this long (offline): the reach no longer holds the tank
+HEALER_CHECK_GAP_S = 2.0    # ... counted over rounds this close together only (the gate may skip rounds: a flight)
 COMING_WINDOW_S = 2.0       # "coming": it got COMING_MIN_YD closer to the tank over the last COMING_WINDOW_S
 COMING_MIN_YD = 1.5
 PULL_WATCH_S = 2.0          # a far lock counts as coming this long after it is first watched (no trend yet)
@@ -366,7 +367,9 @@ def update_lock(c):
     if not cands:
         return None, ended
     cur = m.get("attacking")
-    x = next((y for y in cands if y["id"] == cur and not lk), None)
+    # the mob the tank already attacks is the first lock, unless that order is stale (end_lock): then pick_lock
+    # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1)
+    x = next((y for y in cands if y["id"] == cur and not lk and m.get("attack_stale") != cur), None)
     pick_why = ""
     if x is None:
         x, pick_why = pick_lock(c, cands)
@@ -405,9 +408,13 @@ def prepare(c):
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
-    h = c.members.get(HEALER)
+    h, last = c.members.get(HEALER), m.get("healer_check_t")
+    m["healer_check_t"] = c.now
     if isinstance(h, dict) and h.get("state") not in ("dead", "ghost") and not h.get("pos"):
-        m.setdefault("healer_unread_t", c.now)   # healer_unread_s
+        if last is None or c.now - last > HEALER_CHECK_GAP_S:
+            m["healer_unread_t"] = c.now   # rounds the gate skipped (flying, stale data): count afresh (healer_unread_s)
+        else:
+            m.setdefault("healer_unread_t", c.now)
     else:
         m.pop("healer_unread_t", None)
     on, _, _ = S.fight_clock(c)

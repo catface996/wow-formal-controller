@@ -895,6 +895,40 @@ class FarLock(unittest.TestCase):
         self.assertEqual(s.ended()[-1], "dead")
         self.assertNotIn("attack_stale", s.guard.memory)
 
+    def test_a_stale_order_does_not_take_the_first_lock(self):
+        """Follow-up review item 1: A ended gone with the order on it and comes back 40 yd off on Owenfrost while B
+        hits the tank at 3 yd: B is the lock and is attacked (before: A was locked, B hit the tank unanswered)."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.fight([mob("A", (3, 0, 0), "Owentank")])
+        s.round()
+        s.fight([mob("A", (12, 0, 0), "Owentank")])
+        s.round()
+        for _ in range(5):
+            s.fight([])
+            s.round()
+        self.assertEqual(s.guard.memory.get("attack_stale"), "A")
+        s.fight([mob("A", (40, 0, 0), "Owenfrost"), mob("B", (3, 0, 0), "Owentank")])
+        d = s.round()
+        self.assertEqual((s.lock(), act(d).get("do"), act(d).get("target")), ("B", "attack", "B"))
+
+    def test_owenheal_unread_counts_only_over_rounds_close_together(self):
+        """Follow-up review item 3: unread one round, then 30 s the gate skipped (a flight), unread again: counted
+        afresh, so the tank still stays."""
+        s = self.sim()
+        s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+        s.party["Owenheal"]["ok"] = False
+        s.round()
+        self.assertIn("healer_unread_t", s.guard.memory)
+        s.now[0] += 30.0
+        s.guard.memory["healer_check_t"] = s.now[0] - 30.0              # no round ran meanwhile
+        got = []
+        for _ in range(4):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            got.append(self.case(s.round()))
+        self.assertEqual(got[-1], "healer_far", got)
+        self.assertLess(tank.healer_unread_s(types.SimpleNamespace(memory=s.guard.memory, now=s.now[0])), 6.0)
+
     def test_a_stale_order_ends_with_the_fight(self):
         s = self.sim()
         s.guard.memory.update(attacking="A", attack_stale="A")
