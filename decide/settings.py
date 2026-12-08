@@ -1,9 +1,14 @@
 """decide/config.json: settings of the decision trees, one section per character, e.g.
 {"Owenheal": {"second_action": true}}. Read now: second_action (the runner, decide/pairing.py: may this character send
-a second action in the same round; missing = no) and Owenfrost's water_handoff (decide/trees/handoff.py: may the mage
+a second action in the same round; missing = no); Owenfrost's water_handoff (decide/trees/handoff.py: may the mage
 hand water to Owenheal / Owenlight by trade; missing or anything but true = no; false in the file until the manual
 trial in town has passed, docs/trial-water-handoff.md; the receivers have no switch, they answer only the mage's
-offers). Re-read when the file changes (no restart); unreadable: the last good values."""
+offers); Owentank heal_reach (the 30 yd heal reach, decide/trees/tank.py) and near_mob_over_far_lock (a mob in melee
+reach replaces a far lock the reach holds), both missing = off; Owentank retreat_stuck_to (decide/trees/shared.py
+stuck_to_on), missing = off; retreat_rooted, all five (decide/trees/shared.py rooted_on: held in place in a retreat
+by a root / stun debuff, no skip, hit back, heal as usual; Supervisor msg_1f58903c6869, off until the user answers,
+msg_1d63b9bd5104), missing or anything but true = off. Re-read when the file changes (no restart); unreadable: the
+last good values."""
 import json
 from pathlib import Path
 

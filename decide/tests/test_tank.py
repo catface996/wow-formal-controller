@@ -81,6 +81,8 @@ class Sim:
         self.mobs = []
         self.sent = []
         self.map_ = 0   # every member's map (0 / 1 continents, anything else an instance)
+        self.maps = {}  # {member: its own map} where it differs from map_
+        self.settings = {}  # the tank's part of decide/config.json for the rounds (never the live file)
 
     def set(self, name, **kw):
         cur = self.party[name]
@@ -96,10 +98,11 @@ class Sim:
     def round(self, dt=1.0):
         self.seq += 1
         rec = {"schema": 1, "seq": self.seq, "ts": self.now[0], "pid": 1, "poll_s": 1,
-               "members": {n: dict(m, map=self.map_) for n, m in self.party.items()}, "mobs": list(self.mobs)}
+               "members": {n: dict(m, map=self.maps.get(n, self.map_)) for n, m in self.party.items()},
+               "mobs": list(self.mobs)}
         info = self.pipe.process(rec, self.now[0])["outputs"]["Owentank"]
         before = len(self.game.acts())
-        with mock.patch("decide.runner.settings.of", lambda name: {}):
+        with mock.patch("decide.runner.settings.of", lambda name: dict(self.settings)):
             d = self.guard.step(info)
         self.sent = self.game.acts()[before:]
         self.now[0] += dt
@@ -602,9 +605,20 @@ class FarLock(unittest.TestCase):
     """The FAR_LOCK table (tank.py): the lock out of reach, the tank not on it yet; the first case that holds decides,
     the node is Owentank/C_fight/far_lock/<case>. One test per case, then the order between them."""
 
+    NEAR = (12, 4, 0)   # Owenheal here: every far lock of the tests below (14-35 yd east) is within 30 yd of it
+
     @staticmethod
     def case(d):
         return d["by"].split("/")[-1]
+
+    def sim(self, healer=NEAR, reach=True):
+        """A Sim with Owenheal at `healer` (the cases other than healer_far need it within HEALER_REACH_YD) and the
+        heal_reach switch on (reach) as decide/config.json would have it once the user agrees."""
+        s = Sim()
+        s.set("Owenheal", pos=healer)
+        if reach:
+            s.settings = {"heal_reach": True}
+        return s
 
     def run_rounds(self, s, n, mobs):
         """n rounds with `mobs` (a list, or a function of the round number giving one) -> [(case, action do)]."""
@@ -625,13 +639,13 @@ class FarLock(unittest.TestCase):
 
     # ---- each case ----
     def test_other_wait_4_s_after_it_stopped_coming_then_goes(self):
-        got = self.run_rounds(Sim(), 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), "Owenfrost")])
+        got = self.run_rounds(self.sim(), 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), "Owenfrost")])
         self.assertEqual(got, [("coming", None)] * 6 + [("other_wait", None)] * 4 + [("other_wait", "attack")]
                          + [("chase", None)] * 3 + [("attack", "attack")],
                          "stopped at t = 1006: 4 s; attacking it out of reach: attack again every 4 s")
 
     def test_on_healer_goes_once_it_stops_coming(self):
-        got = self.run_rounds(Sim(), 3, [mob("A", (20, 0, 0), "Owenheal")])
+        got = self.run_rounds(self.sim(), 3, [mob("A", (20, 0, 0), "Owenheal")])
         self.assertEqual(got, [("coming", None), ("coming", None), ("on_healer", "attack")],
                          "2 s first watch, then at once")
 
@@ -640,13 +654,13 @@ class FarLock(unittest.TestCase):
         18 yd (a caster): in an instance the tank keeps waiting, also for a mob on the healer and after a kill; once
         the mob comes into reach it is attacked as usual."""
         for target in ("Owenfrost", "Owenheal"):
-            s = Sim()
+            s = self.sim()
             s.map_ = 48                                                 # Blackfathom Deeps
             got = self.run_rounds(s, 15, lambda i: [mob("A", (max(18, 30 - 3 * i), 0, 0), target)])
             self.assertEqual(got, [("in_instance", None)] * 15, target)
             s.fight([mob("A", (3, 0, 0), target)])                     # it comes in: attacked
             self.assertEqual(act(s.round())["do"], "attack", target)
-        s = Sim()
+        s = self.sim()
         s.map_ = 48
         self.kill_one(s, [mob("B", (14, 0, 0), "Owenlight")])
         self.assertEqual(self.run_rounds(s, 5, [mob("B", (14, 0, 0), "Owenlight")]), [("in_instance", None)] * 5)
@@ -656,26 +670,26 @@ class FarLock(unittest.TestCase):
         1 s (first watch) + 4 s before it went. User: "如果是已经开始群殴，tank攻击的目标已经死亡，要不要快速去攻击下一个
         已经在战斗的目标"."""
         b = mob("B", (14, 0, 0), "Owenlight")
-        s = self.kill_one(Sim(), [b])
+        s = self.kill_one(self.sim(), [b])
         d = s.round()                                                   # sees A dead, locks B
         self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("dead", 1))
         self.assertEqual((self.case(d), act(d)), ("next_in_fight", {
             "do": "attack", "target": "B", "why": "step out to Mob B 14 yd (on Owenlight)"}))
 
     def test_next_in_fight_a_caster_on_the_tank_counts_too(self):
-        s = self.kill_one(Sim(), [mob("B", (35, 0, 0), "Owentank")])
+        s = self.kill_one(self.sim(), [mob("B", (35, 0, 0), "Owentank")])
         self.assertEqual(self.case(s.round()), "next_in_fight")
 
     def test_next_in_fight_also_when_it_walks_in(self):
         """In a group fight the tank meets the next mob instead of waiting for it (no not-started mob near it)."""
-        s = self.kill_one(Sim(), [mob("B", (20, 0, 0), "Owenlight")])
+        s = self.kill_one(self.sim(), [mob("B", (20, 0, 0), "Owenlight")])
         got = self.run_rounds(s, 1, [mob("B", (17, 0, 0), "Owenlight")])
         self.assertEqual(got, [("next_in_fight", "attack")])
 
     # ---- what next_in_fight needs ----
     def test_before_any_kill_the_old_rules_apply(self):
         """No kill yet in this fight (the opening of a pull): the next lock waits as before."""
-        got = self.run_rounds(Sim(), 7, [mob("B", (14, 0, 0), "Owenlight")])
+        got = self.run_rounds(self.sim(), 7, [mob("B", (14, 0, 0), "Owenlight")])
         self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")])
 
     def test_a_mob_fighting_nobody_is_not_next_in_fight(self):
@@ -684,7 +698,9 @@ class FarLock(unittest.TestCase):
         c = types.SimpleNamespace(memory={"kills": 1}, flags={"lock": mob("B", (14, 0, 0), None)})
         self.assertFalse(tank.next_in_fight(c))
         c.flags["lock"] = mob("B", (14, 0, 0), "Owenlight")
-        c.mobs, c.my, c.collected = [], {"pos": [0.0, 0.0, 0.0]}, {}
+        c.mobs, c.my, c.collected = [], {"pos": [0.0, 0.0, 0.0], "map": 0}, {}
+        c.members = {"Owenheal": {"state": "alive", "pos": [12.0, 4.0, 0.0], "map": 0}}
+        c.setting = lambda key, default=None: {"heal_reach": True}.get(key, default)
         c.flags["fleeing"], c.marked = {}, lambda *kinds: set()
         self.assertTrue(tank.next_in_fight(c))
         c.memory["kills"] = 0
@@ -694,12 +710,12 @@ class FarLock(unittest.TestCase):
         """Walking there would stir it (stirs(): within 15 yd of the lock, farther than 15 yd from the tank)."""
         idle = mob("Z", (24, 0, 0))                                     # 10 yd past B, 24 yd from the tank
         b = mob("B", (14, 0, 0), "Owenlight")
-        s = self.kill_one(Sim(), [b, idle])
+        s = self.kill_one(self.sim(), [b, idle])
         got = self.run_rounds(s, 7, [b, idle])
         self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")])
 
     def test_the_kill_count_is_for_this_fight_only(self):
-        s = self.kill_one(Sim(), [])
+        s = self.kill_one(self.sim(), [])
         s.round()                                                       # sees A dead
         self.assertEqual(s.guard.memory.get("kills"), 1)
         s.set("Owentank", combat=False)
@@ -710,7 +726,7 @@ class FarLock(unittest.TestCase):
         self.assertEqual([g[0] for g in got], ["coming", "coming", "other_wait"], "a new fight: no kill in it yet")
 
     def test_a_sheeped_lock_is_no_kill(self):
-        s = Sim()
+        s = self.sim()
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (14, 0, 0), "Owenlight")])
         s.round()
         s.mark("Owenfrost", "sheep", "A", 20)
@@ -719,11 +735,11 @@ class FarLock(unittest.TestCase):
         self.assertIsNone(s.guard.memory.get("kills"))
 
     def test_a_lock_gone_out_of_view_or_no_longer_fighting_is_no_kill(self):
-        s = Sim()
+        s = self.sim()
         self.run_rounds(s, 2, [mob("B", (14, 0, 0), "Owenlight")])
         self.run_rounds(s, 5, [])                                       # out of every view 14 yd away: gone
         self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("gone", None))
-        s = Sim()
+        s = self.sim()
         self.run_rounds(s, 2, [mob("B", (20, 0, 0), "Owenlight")])
         self.run_rounds(s, 8, [mob("B", (20, 0, 0), None)])           # no target 6 s, 20 yd away: it evaded
         self.assertEqual((s.ended()[-1], s.guard.memory.get("kills")), ("not_fighting", None))
@@ -731,34 +747,332 @@ class FarLock(unittest.TestCase):
     def test_the_4_s_count_starts_again_when_it_walks_in_again(self):
         """It stops, comes on again, stops again: the 4 s count from the second stop."""
         xs = [30, 27, 24, 21, 18, 18, 18, 18, 15, 12, 12, 12, 12, 12, 12, 12]
-        got = self.run_rounds(Sim(), len(xs), lambda i: [mob("A", (xs[i], 0, 0), "Owenfrost")])
+        got = self.run_rounds(self.sim(), len(xs), lambda i: [mob("A", (xs[i], 0, 0), "Owenfrost")])
         self.assertEqual(got, [("coming", None)] * 6 + [("other_wait", None)] * 2 + [("coming", None)] * 3
                          + [("other_wait", None)] * 4 + [("other_wait", "attack")])
 
     def test_a_sheep_near_the_next_lock_does_not_hold_it_back(self):
         """idle_hostiles leaves out mobs under crowd control: walking near a sheep pulls nothing."""
         b, z = mob("B", (14, 0, 0), "Owenlight"), mob("Z", (24, 0, 0))
-        s = self.kill_one(Sim(), [b, z])
+        s = self.kill_one(self.sim(), [b, z])
         s.mark("Owenfrost", "sheep", "Z", 20)
         self.assertEqual(self.run_rounds(s, 1, [b, z]), [("next_in_fight", "attack")])
 
     def test_a_not_started_mob_on_the_way_keeps_the_wait_one_behind_the_tank_does_not(self):
         b = mob("B", (30, 0, 0), "Owenlight")
         on_the_way = mob("Z", (15, 8, 0))                               # the path passes 8 yd from it, now 17 yd away
-        s = self.kill_one(Sim(), [b, on_the_way])
+        s = self.kill_one(self.sim(), [b, on_the_way])
         self.assertEqual([g[0] for g in self.run_rounds(s, 3, [b, on_the_way])], ["coming", "coming", "other_wait"])
         behind = mob("Z", (-12, 0, 0))                                  # the tank walks away from it
-        s = self.kill_one(Sim(), [b, behind])
+        s = self.kill_one(self.sim(), [b, behind])
         self.assertEqual(self.run_rounds(s, 1, [b, behind]), [("next_in_fight", "attack")])
+
+    # ---- heal reach (Supervisor 2026-12-08 after the 17:42 death: "大陆上，坦克只在上前后的位置离 Owenheal 不超过 30 码时
+    # 才 attack 走过去；超过就原地等，这一轮不发命令。on_healer 行不受影响") ----
+    def test_healer_far_stays_without_an_order_then_goes_once_the_healer_is_near(self):
+        """The lock stops 18 yd east on Owenfrost, 33 yd from Owenheal (-15, 5): the tank stays and sends nothing, the
+        4 s count runs on; Owenheal walks up (the lock now 8 yd from it): the tank goes at once."""
+        s = self.sim(healer=(-15, 5, 0))
+        got = []
+        for i in range(10):
+            s.fight([mob("A", (max(18, 30 - 3 * i), 0, 0), "Owenfrost")])
+            d = s.round()
+            got.append((self.case(d), act(d).get("do")))
+            self.assertEqual(s.sent, [], "no order at all")
+        self.assertEqual(got, [("coming", None)] * 6 + [("healer_far", None)] * 4)
+        s.set("Owenheal", pos=(12, 4, 0))
+        s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((self.case(d), act(d)), ("other_wait", {
+            "do": "attack", "target": "A", "why": "step out to Mob A 18 yd (on Owenfrost)"}),
+            "it has stood 4 s already")
+
+    def test_healer_far_also_after_a_kill(self):
+        """next_in_fight goes at once only to a lock within reach of Owenheal; farther it stays (healer_far)."""
+        b = mob("B", (20, 0, 0), "Owenlight")                           # 35 yd from Owenheal
+        s = self.kill_one(self.sim(healer=(-15, 5, 0)), [b])
+        got = self.run_rounds(s, 6, [b])
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 4)
+        s = self.kill_one(self.sim(healer=(-5, 5, 0)), [b])            # 25.5 yd from Owenheal
+        self.assertEqual(self.run_rounds(s, 1, [b]), [("next_in_fight", "attack")])
+
+    def test_on_healer_is_not_limited(self):
+        """A caster on Owenheal 40 yd from it: the tank still goes (that mob is at the healer's fight)."""
+        got = self.run_rounds(self.sim(healer=(-15, 5, 0)), 3, [mob("A", (25, 0, 0), "Owenheal")])
+        self.assertEqual(got, [("coming", None), ("coming", None), ("on_healer", "attack")])
+
+    def test_the_reach_is_measured_from_the_lock(self):
+        """30 yd from Owenheal is still near enough, 31 is not (HEALER_REACH_YD, the lock's position)."""
+        for x, case in ((15, "other_wait"), (16, "healer_far")):
+            s = self.sim(healer=(-15, 0, 0))
+            got = self.run_rounds(s, 7, [mob("A", (x, 0, 0), "Owenfrost")])
+            self.assertEqual(got[-1][0], case, x)
+            self.assertEqual(got[-1][1], "attack" if case == "other_wait" else None, x)
+
+    def test_no_limit_without_an_owenheal_here_and_a_stay_while_it_is_not_read(self):
+        """Owenheal dead, or on another map: the old wait applies (nobody to stay near). Its position not read: stay."""
+        for how in ("dead", "map"):
+            s = self.sim(healer=(-15, 5, 0))
+            if how == "dead":
+                s.set("Owenheal", alive=False)
+            else:
+                s.maps["Owenheal"] = 48
+            got = self.run_rounds(s, 7, [mob("A", (18, 0, 0), "Owenfrost")])
+            self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")],
+                             how)
+        s = self.sim()
+        s.party["Owenheal"]["ok"] = False                               # its status failed: state unreadable
+        got = []
+        for _ in range(7):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            d = s.round()
+            got.append((self.case(d), act(d).get("do")))
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 5)
+
+    def test_healer_far_is_not_used_in_an_instance(self):
+        s = self.sim(healer=(-15, 5, 0))
+        s.map_ = 48
+        self.assertEqual(self.run_rounds(s, 3, [mob("A", (18, 0, 0), "Owenfrost")]), [("in_instance", None)] * 3)
+
+    def test_no_limit_for_a_ghost_a_missing_a_flying_or_an_aboard_owenheal(self):
+        """Review item 5 / 11: Owenheal heals nobody here (a ghost, on a flight path, aboard) or is not in the record:
+        the old wait applies."""
+        for how in ("ghost", "missing", "flying", "transport"):
+            s = self.sim(healer=(-15, 5, 0))
+            if how == "ghost":
+                s.set("Owenheal", alive=False)
+                s.party["Owenheal"]["life"] = "ghost"
+            elif how == "missing":
+                del s.party["Owenheal"]
+            elif how == "flying":
+                s.party["Owenheal"]["flying"] = True
+            else:
+                s.party["Owenheal"]["transport"] = {"on": True}
+            got = self.run_rounds(s, 7, [mob("A", (18, 0, 0), "Owenfrost")])
+            self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")],
+                             how)
+
+    def test_owenheal_beyond_100_yd_still_holds_the_tank(self):
+        """17:42: Owenheal about 100 yd off (an "away" member, its position kept): the tank stays."""
+        got = self.run_rounds(self.sim(healer=(-120, 0, 0)), 7, [mob("A", (18, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 5)
+
+    def test_owenheal_unread_10_s_no_longer_holds_the_tank(self):
+        """Review item 6: not read for HEALER_UNREAD_S (offline): the old wait goes on."""
+        s = self.sim()
+        got = []
+        for _ in range(14):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            d = s.round()
+            got.append((self.case(d), act(d).get("do")))
+        self.assertEqual(got[:10], [("coming", None)] * 2 + [("healer_far", None)] * 8)
+        self.assertIn(("other_wait", "attack"), got[10:], "10 s without it: it has stood 4 s, so it goes")
+
+    def test_a_lock_that_ended_gone_is_attacked_anew_through_the_table(self):
+        """Review item 4: A was attacked, went out of every view 12 yd away (gone) with the attack order still on it,
+        and comes back 40 yd off on Owenfrost (55 yd from Owenheal): no 4 s chase refresh, the table decides
+        (healer_far). Back in reach: a fresh attack."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.fight([mob("A", (3, 0, 0), "Owentank")])
+        self.assertEqual(act(s.round())["do"], "attack")
+        s.fight([mob("A", (12, 0, 0), "Owentank")])
+        s.round()
+        for _ in range(5):
+            s.fight([])
+            s.round()
+        self.assertEqual((s.ended()[-1], s.guard.memory.get("attacking")), ("gone", "A"))
+        got = self.run_rounds(s, 6, [mob("A", (40, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("healer_far", None)] * 4)
+        s.fight([mob("A", (3, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do")), ("Owentank/C_fight/attack", "attack"))
+        s.round()                                                       # learns the accepted attack
+        self.assertNotIn("attack_stale", s.guard.memory, "the new attack was accepted")
+
+    def test_a_lock_that_died_leaves_no_stale_order(self):
+        s = self.sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        s.fight([])
+        s.round()
+        self.assertEqual(s.ended()[-1], "dead")
+        self.assertNotIn("attack_stale", s.guard.memory)
+
+    def test_a_stale_order_does_not_take_the_first_lock(self):
+        """Follow-up review item 1: A ended gone with the order on it and comes back 40 yd off on Owenfrost while B
+        hits the tank at 3 yd: B is the lock and is attacked (before: A was locked, B hit the tank unanswered)."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.fight([mob("A", (3, 0, 0), "Owentank")])
+        s.round()
+        s.fight([mob("A", (12, 0, 0), "Owentank")])
+        s.round()
+        for _ in range(5):
+            s.fight([])
+            s.round()
+        self.assertEqual(s.guard.memory.get("attack_stale"), "A")
+        s.fight([mob("A", (40, 0, 0), "Owenfrost"), mob("B", (3, 0, 0), "Owentank")])
+        d = s.round()
+        self.assertEqual((s.lock(), act(d).get("do"), act(d).get("target")), ("B", "attack", "B"))
+
+    def test_owenheal_unread_counts_only_over_rounds_close_together(self):
+        """Follow-up review item 3: unread one round, then 30 s the gate skipped (a flight), unread again: counted
+        afresh, so the tank still stays."""
+        s = self.sim()
+        s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+        s.party["Owenheal"]["ok"] = False
+        s.round()
+        self.assertIn("healer_unread_t", s.guard.memory)
+        s.now[0] += 30.0
+        s.guard.memory["healer_check_t"] = s.now[0] - 30.0              # no round ran meanwhile
+        got = []
+        for _ in range(4):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            got.append(self.case(s.round()))
+        self.assertEqual(got[-1], "healer_far", got)
+        self.assertLess(tank.healer_unread_s(types.SimpleNamespace(memory=s.guard.memory, now=s.now[0])), 6.0)
+
+    def test_a_stale_order_ends_with_the_fight(self):
+        s = self.sim()
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.set("Owentank", combat=False)
+        for _ in range(5):                                              # the fight clock runs out (3 s calm)
+            s.round()
+        self.assertNotIn("attack_stale", s.guard.memory)
+
+    # ---- the switches (Supervisor msg_5b8a89fba339 / msg_88da2633cd91) ----
+    def test_with_heal_reach_off_the_tank_fights_as_before(self):
+        """decide/config.json without heal_reach (the default): no healer_far, no stale order, the old waits."""
+        s = self.sim(healer=(-15, 5, 0), reach=False)
+        got = self.run_rounds(s, 7, [mob("A", (18, 0, 0), "Owenfrost")])
+        self.assertEqual(got, [("coming", None)] * 2 + [("other_wait", None)] * 4 + [("other_wait", "attack")])
+        s = self.sim(healer=(-15, 5, 0), reach=False)
+        s.fight([mob("A", (3, 0, 0), "Owentank")])
+        s.round()
+        s.fight([mob("A", (12, 0, 0), "Owentank")])
+        s.round()
+        for _ in range(5):
+            s.fight([])
+            s.round()
+        self.assertNotIn("attack_stale", s.guard.memory)
+        s.fight([mob("A", (40, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do")), ("Owentank/C_fight/attack", "attack"), "the old chase")
+
+    def test_a_step_in_that_ends_nearer_owenheal_than_the_tank_goes(self):
+        """Supervisor msg_88da2633cd91 item 3: Owenheal 60 yd behind... the lock 40 yd from it but between them: go;
+        the lock on the far side (80 yd from it): stay."""
+        got = self.run_rounds(self.sim(healer=(60, 0, 0)), 7, [mob("A", (20, 0, 0), "Owenfrost")])
+        self.assertEqual(got[-1], ("other_wait", "attack"))
+        got = self.run_rounds(self.sim(healer=(60, 0, 0)), 7, [mob("A", (-20, 0, 0), "Owenfrost")])
+        self.assertEqual(got[-1], ("healer_far", None))
+
+    def near_scene(self, near_on):
+        """A locked 40 yd off on Owenfrost (55 yd from Owenheal), held by healer_far; then B hits the tank at 3 yd."""
+        s = self.sim(healer=(-15, 5, 0))
+        if near_on:
+            s.settings["near_mob_over_far_lock"] = True
+        a = mob("A", (40, 0, 0), "Owenfrost")
+        self.run_rounds(s, 4, [a])
+        self.assertEqual(s.lock(), "A")
+        return s, a
+
+    def test_near_mob_off_a_mob_hitting_the_tank_waits_behind_the_far_lock(self):
+        """The known flaw of the heal reach (follow-up review item 2) while the switch is off."""
+        s, a = self.near_scene(False)
+        got = self.run_rounds(s, 3, [a, mob("B", (3, 0, 0), "Owentank")])
+        self.assertEqual(got, [("healer_far", None)] * 3)
+        self.assertEqual(s.lock(), "A")
+
+    def test_near_mob_on_the_mob_hitting_the_tank_becomes_the_lock(self):
+        s, a = self.near_scene(True)
+        b = mob("B", (3, 0, 0), "Owentank")
+        s.fight([a, b])
+        d = s.round()
+        self.assertEqual((self.case(d), act(d).get("do"), act(d).get("target")), ("near_mob", "attack", "B"))
+        self.assertEqual((s.lock(), s.ended()[-1], s.guard.memory.get("kills")), ("B", "near_mob", None),
+                         "no kill: next_in_fight stays off")
+        self.assertEqual(s.marks().get("focus"), {"B": s.now[0] - 1.0 + tank.FOCUS_S})
+        s.fight([a, b])
+        self.assertNotEqual(self.case(s.round()), "near_mob", "B in reach now: the usual rules")
+
+    def test_near_mob_picks_the_one_hitting_the_tank_and_works_with_the_second_action(self):
+        """Review-tank-switches item 6: C 2 yd off on Owenlight, B 4 yd off on the tank: B; the second action on (as
+        decide/config.json has it): still one switch, one attack."""
+        s, a = self.near_scene(True)
+        s.settings["second_action"] = True
+        d = None
+        s.fight([a, mob("C", (2, 0, 0), "Owenlight"), mob("B", (4, 0, 0), "Owentank")])
+        d = s.round()
+        self.assertEqual((self.case(d), act(d).get("target"), s.lock()), ("near_mob", "B", "B"))
+        self.assertEqual(s.ended().count("near_mob"), 1)
+
+    def test_near_mob_alone_without_heal_reach_does_nothing(self):
+        s = self.sim(healer=(-15, 5, 0), reach=False)
+        s.settings["near_mob_over_far_lock"] = True
+        a = mob("A", (40, 0, 0), "Owenfrost")
+        self.run_rounds(s, 2, [a])
+        got = self.run_rounds(s, 5, [a, mob("B", (3, 0, 0), "Owentank")])
+        self.assertNotIn("near_mob", [g[0] for g in got])
+        self.assertNotIn("healer_far", [g[0] for g in got])
+
+    def test_heal_reach_turned_off_mid_fight_leaves_no_stale_order(self):
+        """Review-tank-switches item 1."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.settings = {}
+        s.fight([mob("A", (40, 0, 0), "Owenfrost")])
+        d = s.round()
+        self.assertNotIn("attack_stale", s.guard.memory)
+        self.assertEqual((d["by"], act(d).get("do")), ("Owentank/C_fight/attack", "attack"), "the old chase at once")
+
+    def test_a_stale_order_s_mob_in_melee_reach_keeps_the_first_lock(self):
+        """Review-tank-healer-reach-final item 2: A (stale order) hits the tank 3 yd off, B 9 yd off on Owenfrost has
+        less hp: A stays the first lock and is attacked at once."""
+        s = self.sim(healer=(-15, 5, 0))
+        s.guard.memory.update(attacking="A", attack_stale="A")
+        s.fight([mob("A", (3, 0, 0), "Owentank"), mob("B", (9, 0, 0), "Owenfrost", hp=20)])
+        d = s.round()
+        self.assertEqual((s.lock(), act(d).get("do"), act(d).get("target")), ("A", "attack", "A"))
+
+    def test_owenheal_reads_timing_out_still_reach_the_10_s(self):
+        """Review-tank-healer-reach-final item 1: a read that times out makes the collector rounds 2.75 / 0.55 s apart:
+        the unread count runs on and the tank goes after about 10 s."""
+        s = self.sim()
+        got = []
+        for k in range(14):
+            s.fight([mob("A", (18, 0, 0), "Owenfrost")])
+            s.party["Owenheal"]["ok"] = False
+            got.append(self.case(s.round(dt=2.75 if k % 2 == 0 else 0.55)))
+        self.assertIn("other_wait", got[6:], got)
+
+    def test_near_mob_on_not_a_sheep_nor_without_the_reach_hold(self):
+        s, a = self.near_scene(True)
+        b = mob("B", (3, 0, 0), "Owentank")
+        s.mark("Owenfrost", "sheep", "B", 20)
+        self.assertEqual(self.run_rounds(s, 2, [a, b]), [("healer_far", None)] * 2)
+        s, a = self.near_scene(True)
+        self.assertEqual(self.run_rounds(s, 2, [a, mob("B", (9, 0, 0), "Owentank")]), [("healer_far", None)] * 2,
+                         "9 yd off: out of melee reach, no swap")
+        s = self.sim(healer=(30, 0, 0))                                 # A 10 yd from Owenheal: no hold, no swap
+        s.settings["near_mob_over_far_lock"] = True
+        a = mob("A", (40, 0, 0), "Owenfrost")
+        self.run_rounds(s, 4, [a])
+        got = self.run_rounds(s, 1, [a, mob("B", (3, 0, 0), "Owentank")])
+        self.assertNotEqual(got[0][0], "near_mob")
 
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["in_instance", "next_in_fight", "coming", "on_healer", "other_wait"])
+                         ["in_instance", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far",
+                          "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
-                             {tank.hold, tank.hold_restart_wait, tank.go, tank.wait_then_go},
+                             {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
+                              tank.take_near},
                              "every then gives HOLD or an action, never None (a None would fall through)")
 
 

@@ -85,7 +85,7 @@ flowchart TD
 |---|---|---|---|---|
 | 0a | `self_save` | 不在公共冷却里；自己现在 < 20% 或按掉血速度 3 秒后 < 20%；被打（10 码内有攻击者，或 2 秒内掉血）或队伍在大撤退；自己身上没有 Forbearance、也不在自己 Divine Protection 后的 60 秒里；气不是只剩 10 秒以内；不在大撤退、赶路不还手、上浮（气 ≤ 20 秒）时 Owenheal 正需要保命技能就让给救治疗（救治疗的施法里在他的保命技能后面带上自己的 Divine Protection；Divine Protection 冷却时等，自己的 Lay on Hands 留给他）；上浮时只放 Divine Protection | Divine Protection，回退对自己 Lay on Hands（自己的 id）；瞬发，走路 / 上浮的移动同一轮作为第二个动作照发 | Supervisor 替用户 2026-12-08（09:17 撤退中骑士掉到 12% 死了；条件 msg_67d193f88234）；审查 review-paladin-self-save-20261208 |
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用；骑士的保命排在它前面，气只剩 10 秒以内时上浮优先） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`（保命在树的第一个节点 `self_save`，见 0a） | 用户 2026-12-06 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）：昏迷什么都不发；定身 `hit_back`，普通攻击 6 码内最近的、在打自己的怪（已经在打就不换，不放圣印、审判、制裁之锤），没有就不动；这段路不判卡住、不跳点，定身结束先 `stop_attack` 一次再接着走。没被定住：`stop_attack`（每次撤退一次）→ `walk` → `hold`（保命在树的第一个节点 `self_save`，见 0a，定住时照样放；开关打开时撤退中昏迷不放，昏迷一结束当轮就放） | 用户 2026-12-06；定身：Supervisor 代用户 2026-12-08（msg_1f58903c6869） |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `casting`（应急治疗的读条没完：不动，2026-12-08）→ `buffs`（同第 7 行，瞬发，跑着也能放）→ `hold`：不攻击 | 用户 2026-12-06 |
 | 4 | `drop_controlled` | 自动攻击挂在羊或被 Gouge 的怪上 | `stop_attack` | v1 |
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
@@ -167,7 +167,7 @@ flowchart TD
 | `trade` `seen` / `opened` / `accepted` / `declined` / `done` / `end` | 交水（2026-12-08），同治疗 | 「交水」 |
 | `hold` | 停住的节点变了 | 「等待」，如「解围治疗 › 保持：本轮不动作」、「协助主力 › 待命」、「协助主力 › 等坦克仇恨」 |
 | `flee` | 骑士的 `prepare` 跑 `fleeing` | 「逃跑」；`stop_chase` 的停止攻击进关键事件「逃跑的怪」 |
-| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」 |
+| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」 |
 | `breath` | 水下 | 「呼吸」 |
 
 buff 没生效不单独写日志，只记在 `memory["buff_not_landed"]`，下次再补这个 buff 时写进动作的 `why`。骑士不选点，没有 `spot` 行；也没有 `rotation` 行。

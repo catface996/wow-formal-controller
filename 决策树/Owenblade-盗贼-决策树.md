@@ -76,7 +76,7 @@ flowchart TD
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack`（每次撤退一次）→ `walk` → `hold`；盗贼没加自己的规则 | 用户 2026-12-06 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）：昏迷什么都不发；定身 `hit_back`，普通攻击 6 码内最近的、在打自己的怪（已经在打就不换，不放脚踢、凿击、连击技能），没有就不动；这段路不判卡住、不跳点，定身结束先 `stop_attack` 一次再接着走。没被定住：`stop_attack`（每次撤退一次）→ `walk` → `hold` | 用户 2026-12-06；定身：Supervisor 代用户 2026-12-08（msg_1f58903c6869） |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack`（攻击命令挂在不在打队伍的怪上，一次）→ `hold`：不攻击 | 用户 2026-12-06 |
 | 4 | `B_out_of_combat` | 不在战斗中 | 不动：不跟随、不退后 | v1 |
 | 5 | `C_fight` | 在战斗中 | | |
@@ -151,7 +151,7 @@ flowchart TD
 | `rotation` `buff_landed` / `buff_missed` | Slice and Dice 核对完 | 「技能」：「Slice and Dice 上身了」/「服务器接受了但没上身（连续第 N 次），N 秒内不再放」 |
 | `spot` | `C4_threat` 选坦克身边的点，以及到位、复查、结束 | 「站位」：盗贼靠向坦克；关键事件「安全站位」 |
 | `flee` | 盗贼的 `prepare` 跑 `fleeing` | 「逃跑」 |
-| `retreat` `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」 |
+| `retreat` `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」 |
 | `breath` | 水下 | 「呼吸」 |
 
 动作的 `why`：`auto-attack on 怪id: asleep (sheep / gouge)`、`survive: hp N%`、`interrupt 怪 法术 N ms`（转身时加 `: a cast was refused, face it`）、`to interrupt 怪 法术 N ms`、`protect Owenheal: 怪 N yd`、`assist: 怪 N yd`（转身时加 ` (a cast was refused: face it)`）、`combo N cp on 怪`、`threat: Feint 怪`、`threat: to the tank (怪 on me)`。

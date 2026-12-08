@@ -29,11 +29,14 @@ const NODE = {
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
   interrupt: '打断', R_retreat: '大撤退', walk: '往回走', T_travel: '赶路不还手', stop_attack: '停止攻击', instant_heal: '瞬发治疗',
+  // held in place in a retreat (decide/trees/shared.py retreat_group rooted, Supervisor 2026-12-08 msg_1f58903c6869;
+  // behind the switch retreat_rooted in decide/config.json, off by default)
+  rooted: '被定身', stunned: '昏迷中不动', unread: '读不到状态，等定身时间到', hit_back: '原地反击', nuke: '原地输出',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
   far_lock: '远处的目标', in_instance: '副本里等怪过来', next_in_fight: '接着打下一只', coming: '等怪过来',
-  on_healer: '去救治疗', other_wait: '先等 4 秒再上前',
+  on_healer: '去救治疗', near_mob: '改打贴身的怪', healer_far: '离治疗太远原地等', other_wait: '先等 4 秒再上前',
   // paladin
   drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
   buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',
@@ -216,6 +219,17 @@ function retreatSkip(w) {
   return s || '?';
 }
 const mobList = (ms) => (ms || []).slice(0, 4).map((m) => `${m.name}${m.how === 'coming' ? '（追来）' : ''}×${m.w}`).join('、');
+// why a stuck retreat walk does not (or no longer) head for a member (decide/trees/shared.py stuck_target)
+const STUCK_TO_WHY = { missing: '记录里没有它', dead: '它死了', ghost: '它是鬼魂', not_in_retreat: '它不在这次撤退里',
+  unread: '读不到它', off: '开关关了', flying: '它在飞行', transport: '它在船上', map: '它在别的地图', far: '它离得太远' };
+// what a stuck_skip / stuck_to line says about the stuck leg (shared.stuck_facts): how far in how long, debuffs, hp
+function stuckFacts(r) {
+  const parts = [];
+  if (r.leg_s != null) parts.push(`${r.leg_s} 秒走了 ${r.moved_yd} 码`);
+  if ((r.debuffs || []).length) parts.push('身上：' + r.debuffs.join('、'));
+  if (r.hp != null) parts.push(`血量 ${r.hp}%，${r.hit_by ?? 0} 只怪在打它`);
+  return parts.length ? `（${parts.join('，')}）` : '';
+}
 function retreatText(r) {
   switch (r.retreat) {
     case 'start': return `大撤退：威胁 ${r.score}，门槛 ${r.line}（队伍实力 ${r.strength}/${r.full}），${(r.mobs || []).length} 只怪：${mobList(r.mobs)}`;
@@ -225,15 +239,20 @@ function retreatText(r) {
     case 'assess': return `这一波威胁最高 ${r.peak}，门槛 ${r.line}（${r.ratio ?? '?'} 倍），${r.retreated ? '撤了' : '没撤'}${(r.mobs || []).length ? '：' + mobList(r.mobs) : ''}`;
     case 'leg': return `往回走第 ${r.leg}/${r.legs} 个点：${r.yd} 码（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'done': return `来路走完了（${r.legs} 个点，${r.after_s} 秒），原地等`;
-    case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去，跳过`;
+    case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，跳过${r.not_to ? `（不朝 ${r.not_to.member} 走：${STUCK_TO_WHY[r.not_to.why] || r.not_to.why}）` : ''}`;
+    case 'stuck_to': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，改朝 ${r.member} 走（${r.member_yd} 码）`;
+    case 'stuck_to_arrived': return `走到 ${r.member} 身边了（撤退第 ${r.after_s} 秒，血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它），原地等`;
+    case 'stuck_to_end': return `不再朝 ${r.member} 走（${STUCK_TO_WHY[r.why] || r.why || '?'}），回到自己的来路`;
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
+    case 'rooted': return `${r.kind === 'stun' ? '被昏迷' : '被定身'}（${r.aura}）：${r.to ? `朝 ${r.to} 走的路` : `第 ${r.leg}/${r.legs} 个点`}不跳、不换路，${r.kind === 'stun' ? '原地不动' : '原地打身边的怪或治疗'}（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
+    case 'rooted_end': return r.why === 'retreat_over' ? `撤退在 ${r.aura} 结束前就停了（定住 ${r.after_s} 秒）` : `${r.aura} 结束（${r.after_s} 秒），接着往回走`;
     default: return `大撤退：${r.retreat}`;
   }
 }
 function formatRetreat(r, t, who) {
-  const key = ['start', 'skip', 'end', 'done', 'frost_nova'].includes(r.retreat) ? 'retreat' : null;
+  const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end'].includes(r.retreat) ? 'retreat' : null;
   const type = ['leg', 'tick', 'assess'].includes(r.retreat) ? 'sys' : 'event';
-  const cls = r.retreat === 'start' || r.retreat === 'stuck_skip' ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
+  const cls = ['start', 'stuck_skip', 'stuck_to', 'rooted'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
   return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null };
 }
 // travelling, hold fire (common/travel.py): hold / release / end / fight lines in common.jsonl

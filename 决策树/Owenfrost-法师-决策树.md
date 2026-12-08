@@ -79,7 +79,7 @@ flowchart TD
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
 | 1a | `W_handoff` | 自己开始的交水还在进行（`opening` / `offered` / `accepted`） | 规则表 `GIVE`：`cancel`（`GIVE_CANCEL` 任一条：开关关了、开战、大撤退、赶路不还手、主力在走、收方不在、收方没接受、有人移动 ≥ 3 码、有人喝水、10 / 10 / 20 秒超时 → `trade_cancel`）→ `offer`（收方文件 `opened` → `trade_offer`）→ `accept`（收方 `accepted` → `trade_accept_if` 核对自己这边）→ `confirm`（自己已接受：再核对一次，窗口关了算成交）→ `wait`（不动） | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | `stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold` | 用户 2026-12-06 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869））：昏迷什么都不发；定身按 `ROOTED` 表：`casting`（读条中不动）→ `frost_nova`（同下面的条件）→ `nuke`（离自己最近的在打自己的怪：火焰冲击 → 寒冰箭 → 火球，就绪、蓝够、射程够的，一个施法带后备，可以读条；公共冷却里等，跟随开着先 `stop_follow`）→ 不动；这段路不判卡住、不跳点，定身结束接着走。没被定住：`stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold` | 用户 2026-12-06 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |
 | 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`rest`：回蓝（蓝 < 40% 或在喝水，见下面"回蓝"）；`buffs`：蓝 ≥ 70%、没在喝水时补缺的 buff（身上没有才补，不刷新）：先 Frost Armor（给自己，射程 0 不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；活着、读到过状态、30 码内，带他的 id，给自己带自己的 id），一个施法，其余缺的作回退，公共冷却里这条不动；`restock`：不在回蓝、蓝 ≥ 90%、读到过包而且水 < 12 瓶、没在喝、离主力 5 码内而且主力站着、包里有地方 → 造一次水（跟随开着就先停）；`handoff`：开关开着时交水（见下面"交水"，条件表 `GIVE_START`）；`follow_main`：跟随主力（喝水由回蓝决定，跟随本身不再因喝水停下） | 跟随：用户 2026-12-04："减少重复跟随"；buff：Supervisor 替用户定（2026-12-08，审计 M1）；回蓝、备水：Supervisor 替用户定（2026-12-08，msg_d1a875f0464e、msg_91055706efa4） |
 | 5 | `C_fight` | 在战斗中 | | |
@@ -217,7 +217,7 @@ stateDiagram-v2
 | `hold` | 停住的节点变了 | 「等待」，如「战斗 › 无事可做」、「战斗 › 输出：本轮不动作」 |
 | `spot` | `C2_survive`、`C3_walk_off`、`C4_los`、`C4_step_in`、`C3_rescue/step_in` 选点、找不到点、作废、到位、复查；冰环后撤点走完时看不到主力和要打的怪（或之后 4 秒里施法被视线挡、连续 2 轮 look 看不到、12 秒没走到也看不到、卡住）时一行 `void`（"那里看不到主力，也看不到目标""在那里施法被视线挡住""到位后复查：那里连续 2 轮看不到……""12 秒没走到……""走不过去"）加一行"少退"的 `pick` 或 `none`（`why`：`walk off less: no sight from there`，候选里有 `sight_hint`，淘汰原因多 `not_less`、`path_fight`、`anchor_out`、`anchor_near`；没有锚点时 `why` 是 `walk off less: no anchor`，没有候选）；赶路不还手接手时一行 `end`（`why`：`travel hold`） | 「站位」：法师保命后撤、法师冰环后撤、法师看不到目标，换位置、法师走近到射程内、法师走近去救治疗；关键事件「安全站位」 |
 | `flee` | 法师的 `prepare` 跑 `fleeing` | 「逃跑」 |
-| `retreat` `frost_nova` / `leg` / `stuck_skip` / `done` | 大撤退中 | 「大撤退」：「撤退前先放冰霜新星：怪名」等 |
+| `retreat` `frost_nova` / `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」：「撤退前先放冰霜新星：怪名」「被定身（Frost Nova）：第 3/12 个点不跳、不换路，原地反击……」等 |
 | `breath` | 水下 | 「呼吸」 |
 
 动作的 `why`：`survive: to 名字 (own/trail)`、`survive: freeze the mob on me`、`survive: no clear spot, freeze the mob on me`、`walking: Fire Blast 怪`、`walk off after Frost Nova (own/trail)`、`walk off less: no sight from there (own/trail)`、`群控 怪, 怪`、`stop for 补羊 怪`、`补羊 怪`、`rescue Owenheal from 怪`、`变羊 怪`、`群攻 N mobs`、`fleeing 怪 (N %, N yd)`（前方有怪时加 `: a mob ahead, ranged only`）、`no sight on 怪: to where 队员 sees it`、`nuke 怪`、`nuke: step in`、`retreat: Frost Nova on 怪, 怪`。
