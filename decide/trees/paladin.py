@@ -13,7 +13,14 @@
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
                     hammer_of_justice   within 10 yd, the mob not stunned / gouged (Judgement as fallback when the
                                         seal is on)
+                    casting             its own Holy Light / Flash of Light bar runs -> hold (the saves above may
+                                        still break it; a stun or an attack's walk would)
                     attack              when it is not attacking that mob yet (the server's attack walks into melee)
+                    heal_healer         (Supervisor for the user 2026-12-08, review item 5) Owenheal below
+                                        RESCUE_HEAL_HP, Lay on Hands cooling or Forbearance on him, within 40 yd and
+                                        not out of sight lately; the paladin standing, nothing hitting it in melee
+                                        that is not stunned / controlled, the mana paying it -> Flash of Light when
+                                        learnt, else Holy Light, on his id; in the global cooldown: hold
                     hold                nothing else happens while Owenheal is hit
   emergency_heal    (Supervisor for the user 2026-12-08, skills audit L1; v2's C3) someone in danger (shared.dangers:
                     below 20 % now or in 3 s at his hp loss; main -> self -> others) whom Owenheal cannot help (dead /
@@ -72,6 +79,8 @@ HOJ_YD, JUDGE_YD = 10.0, 10.0
 JUDGE_MARGIN_S = 0.5        # Judgement again only its cooldown + this after the last one: the server's cooldown runs a
                             # little longer (live 2026-12-06: refused 10.0-10.05 s after, cast 1-4 s later; user "可以加")
 LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
+LOH_COOLDOWN_DEFAULT_S = 3600.0   # Lay on Hands' cooldown when the spellbook gives none
+RESCUE_HEAL_HP = 50         # Owenheal hit below this, Lay on Hands cooling or Forbearance on him: heal him (2026-12-08)
 STUN_DEFAULT_S = 3.0
 STUN_MARGIN_S = 0.5         # the stun mark ends this much before the stun itself (short rather than long)
 STUN_MOVED_YD = 3.0         # a "stunned" mob this far from where it was: the stun did not hold, mark withdrawn
@@ -250,6 +259,8 @@ def learn(c, last):
             m.setdefault("stun_pos", {}).pop(str(tid), None)
         if name == JUDGE:
             m["judged_t"] = t
+        if name == LOH:  # its hour-long cooldown starts: the rescue's Holy Light may heal Owenheal meanwhile
+            m["loh_t"] = t
     if str(a.get("why") or "").startswith("buff"):
         for tr in r.get("tried") or []:
             if tr.get("ok") is False and tr.get("why") == "target" and tr.get("target"):
@@ -343,6 +354,55 @@ def r_stun(c):
 def r_attack(c):
     x = c.flags["rescue"]
     return attack(x, f"rescue {HEALER} from") if attack_due(c, x) else None
+
+
+def loh_cooling(c):
+    """Lay on Hands cannot be cast now: not learnt, marked unavailable by a refusal, or accepted less than its
+    spellbook cooldown ago (memory["loh_t"], learn; memory only: after a guard restart its first refusal tells)."""
+    s = c.spell(LOH)
+    if not s or not c.ready(LOH):
+        return True
+    cd = float(s.get("cooldown_ms") or 0) / 1000.0 or LOH_COOLDOWN_DEFAULT_S
+    return c.now - c.memory.get("loh_t", -1e9) < cd
+
+
+def melee_on_me(c):
+    """Mobs hitting the paladin in melee (its id their target, within MELEE_YD) that no stun / sheep / gouge holds:
+    their hits would push a cast bar back."""
+    held = c.marked("stun", "sheep", "gouge") | {k for k, until in ((c.memory.get("marks") or {}).get("stun") or {}).items()
+                                                  if until > c.now}
+    me = c.my["id"]
+    return [x for x in c.mobs if x.get("pos") and (x.get("target") or {}).get("id") == me
+            and dist(c.my["pos"], x["pos"]) <= MELEE_YD and x["id"] not in held]
+
+
+def r_heal_healer(c):
+    """[heal_healer] (Supervisor for the user 2026-12-08: "Lay on Hands 冷却中或有 Forbearance 时，如果治疗血量低于
+    50%，骑士蓝够、站得住（不在被打断的近战里或已经 Hammer of Justice 控住），就给治疗读 Holy Light（训练后有 Flash of
+    Light 就优先用 Flash of Light）"; the rescue's run-in and Hammer of Justice stay before it): Owenheal below
+    RESCUE_HEAL_HP, Lay on Hands cooling (loh_cooling) or Forbearance on him, within EMERGENCY_YD and without
+    EMERGENCY_LOS_FAILS sight failures on him; the paladin not moving and nothing hitting it in melee (melee_on_me);
+    the mana paying the spell -> Flash of Light when learnt, else Holy Light (top rank), on his id. Else None."""
+    h = c.members.get(HEALER) or {}
+    hp = h.get("hp_pct")
+    if hp is None or hp >= RESCUE_HEAL_HP or not h.get("id"):
+        return None
+    cooling = loh_cooling(c)
+    if not cooling and not any(a.get("name") == FORBEARANCE for a in auras_of(c, HEALER) or []):
+        return None  # Lay on Hands is there for the last 15 %
+    if dist(c.my["pos"], h["pos"]) > EMERGENCY_YD or S.los_fails(c, h["id"]) >= EMERGENCY_LOS_FAILS:
+        return None
+    if moving(c) or melee_on_me(c):
+        return None
+    _pct, cur = S.mana(c)
+    spells = [s for s in (top(c, FLASH_OF_LIGHT), top(c, HOLY_LIGHT))
+              if s and (cur is None or float(s.get("cost") or 0) <= float(cur))]
+    if not spells:
+        return None
+    x = c.flags.get("rescue") or {}
+    return cast([(s, h["id"]) for s in spells],
+                f"heal {HEALER} {hp}% under {x.get('name')} "
+                f"({'Lay on Hands cooling' if cooling else 'Forbearance on him'})")
 
 
 # ---------- emergency heal (Supervisor for the user 2026-12-08, skills audit L1) ----------
@@ -524,8 +584,10 @@ TREE = Group(
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
+          Rule("casting", casting, lambda c: HOLD),   # its heal bar runs: only the saves above may break it
           Rule("hammer_of_justice", lambda c: not gcd(c), r_stun),
           Rule("attack", lambda c: True, r_attack),
+          Rule("heal_healer", lambda c: True, S.no_cast_in_gcd(r_heal_healer)),   # 2026-12-08, review item 5
           Rule("hold", lambda c: True, lambda c: HOLD),
           when=lambda c: c.flags.get("rescue") is not None),
     # someone in danger whom Owenheal cannot help (Supervisor for the user 2026-12-08, skills audit L1): heal him;

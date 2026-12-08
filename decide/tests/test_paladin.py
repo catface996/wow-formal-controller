@@ -596,6 +596,121 @@ class EmergencyHeal(unittest.TestCase):
         self.assertEqual(CAST_TIME["Owenlight"](ctx, {"name": "Blessing of Might", "rank": "Rank 2"}), 0.0)
 
 
+class RescueHeal(unittest.TestCase):
+    """Supervisor for the user 2026-12-08 (review-guards-skills-20261208 item 5): in the rescue, Lay on Hands cooling or
+    Forbearance on Owenheal, Owenheal below 50 %, the paladin's mana enough and standing (nothing hitting it in melee
+    unless a stun holds it) -> Holy Light on Owenheal (Flash of Light first once learnt); the saves, Hammer of Justice
+    and the run-in stay before it."""
+
+    def sim(self, hp=40, forbearance=True, book=None, me=(-8, 4, 0), hoj=False):
+        s = Sim(book=book)
+        s.set("Owenlight", pos=me)
+        s.round()                                         # it has stood a round
+        s.mobs = [mob("W", (-11, 5, 0), "Owenheal")]      # 3.2 yd from the paladin, on Owenheal
+        auras = [aura("Blessing of Wisdom")] + ([aura("Forbearance", 50)] if forbearance else [])
+        s.set("Owenheal", hp=hp, combat=True, attackers=["W"], auras=auras)
+        s.guard.memory.update(attacking="W", attack_t=s.now[0] - 1)   # on it, in melee: no attack due
+        if not hoj:
+            s.ex.unavailable["Hammer of Justice"] = s.now[0] + 60      # cooling: nothing before the heal
+        return s
+
+    def test_forbearance_holy_light_on_the_healer(self):
+        s = self.sim()
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"], fb(d)),
+                         ("Owenlight/rescue/heal_healer", HOLY_LIGHT, "2137", []))
+        self.assertEqual(s.sent, [("cast", {"spell": HOLY_LIGHT, "target": "2137"})])
+        self.assertIn("Forbearance on him", act(d)["why"])
+
+    def test_lay_on_hands_ready_and_no_forbearance_no_heal(self):
+        s = self.sim(forbearance=False)
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/hold", None), "Lay on Hands is kept for 15 %")
+
+    def test_lay_on_hands_cooling(self):
+        s = self.sim(forbearance=False)
+        s.guard.memory["loh_t"] = s.now[0] - 600          # cast 10 min ago: its hour-long cooldown runs
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/heal_healer", HOLY_LIGHT))
+        self.assertIn("Lay on Hands cooling", act(d)["why"])
+        s = self.sim(forbearance=False)
+        s.ex.unavailable["Lay on Hands"] = s.now[0] + 15  # refused "not ready" (after a guard restart)
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+        s = self.sim(forbearance=False)
+        s.guard.memory["loh_t"] = s.now[0] - 3601          # its cooldown is over
+        self.assertIsNone(s.round()["action"])
+
+    def test_an_accepted_lay_on_hands_starts_its_cooldown(self):
+        s = self.sim(hp=10, forbearance=False)
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/save_healer", LOH))
+        s.set("Owenheal", hp=40)
+        s.round()                                         # learnt (global cooldown)
+        self.assertAlmostEqual(s.guard.memory["loh_t"], s.now[0] - 2, places=1)
+        got = [s.round() for _ in range(2)]
+        self.assertIn(("Owenlight/rescue/heal_healer", HOLY_LIGHT), [(x["by"], act(x).get("spell")) for x in got])
+
+    def test_below_50_only(self):
+        s = self.sim(hp=50)
+        self.assertIsNone(s.round()["action"], "50 %: no heal")
+        s = self.sim(hp=49)
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_not_while_moving(self):
+        s = self.sim()
+        s.set("Owenlight", pos=(-7, 4, 0))                # moved 1 yd since the last round
+        d = s.round()
+        self.assertNotEqual(act(d).get("spell"), HOLY_LIGHT)
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "stood a round")
+
+    def test_not_while_a_mob_hits_it_in_melee_unless_stunned(self):
+        s = self.sim()
+        s.mobs.append(mob("M", (-8, 5, 0), "Owenlight"))   # 1 yd off, on the paladin
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT, "its hits would push the bar back")
+        marks.write("Owenblade", {"stun": {"M": 9e9}}, s.now[0], s.guard.marks_dir)   # someone stunned it
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_mana_and_flash_of_light_first(self):
+        s = self.sim()
+        s.set("Owenlight", mana=10)                       # 90 mana: Holy Light (110) not paid
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+        s = self.sim(book=WITH_FLASH)
+        s.set("Owenlight", mana=10)                       # Flash of Light 35: paid
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (FLASH, "2137", []))
+        s = self.sim(book=WITH_FLASH)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (FLASH, [(HOLY_LIGHT, "2137")]), "Flash of Light first")
+
+    def test_out_of_range_or_sight_no_heal(self):
+        s = self.sim()
+        s.guard.memory["los"] = {"2137": [s.now[0] - 1, s.now[0] - 2]}   # 2 sight failures on him in 8 s
+        self.assertNotEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_hammer_of_justice_and_the_run_in_first(self):
+        s = self.sim(hoj=True)
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/hammer_of_justice")
+        s = self.sim()
+        s.guard.memory.update(attacking=None)              # not on W yet: the run-in
+        self.assertEqual(s.round()["by"], "Owenlight/rescue/attack")
+
+    def test_its_bar_holds_the_stun_but_not_the_saves(self):
+        s = self.sim()
+        self.assertEqual(act(s.round())["spell"], HOLY_LIGHT)
+        s.ex.unavailable.pop("Hammer of Justice")        # the stun is ready again
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/casting", None), "no stun into its own bar")
+        s.set("Owenheal", hp=10)                          # but Lay on Hands at 15 % breaks it
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/save_healer", LOH))
+
+    def test_tree_order(self):
+        g = next(n for n in paladin.TREE.children if n.name == "rescue")
+        self.assertEqual([n.name for n in g.children],
+                         ["save_healer", "casting", "hammer_of_justice", "attack", "heal_healer", "hold"])
+
+
 class OneAction(unittest.TestCase):
     def test_one_action_a_round(self):
         s = Sim(buffs=False)

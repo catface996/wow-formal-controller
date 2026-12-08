@@ -436,6 +436,12 @@ f = g({ action: { do: 'cast', spell: 647, target: '2139', why: 'emergency heal O
 check('paladin emergency heal: node names and the danger key', f.label === '加血' && f.text.includes('应急治疗 › 加血') && f.key === 'danger' && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenlight/emergency_heal/casting' }, 'paladin', 'Owenlight');
 check('paladin emergency heal: holding for its cast bar', f.text.includes('应急治疗 › 施法中'), f);
+// the rescue's Holy Light on Owenheal (decide/trees/paladin.py heal_healer, 2026-12-08): a danger key event
+f = g({ action: { do: 'cast', spell: 647, target: '2137', why: 'heal Owenheal 40% under Mob W (Forbearance on him)' }, by: 'Owenlight/rescue/heal_healer',
+  result: { ok: true, tool: 'cast', spell: 'Holy Light', spell_id: 647, tried: [{ spell: 'Holy Light', id: 647, ok: true }] } }, 'paladin', 'Owenlight');
+check('paladin rescue heal: node names and the danger key', f.label === '给治疗加血' && f.text.includes('解围治疗 › 给治疗加血') && f.key === 'danger' && !/undefined/.test(f.text), f);
+f = g({ hold: 'Owenlight/rescue/casting' }, 'paladin', 'Owenlight');
+check('paladin rescue heal: holding for its cast bar', f.text.includes('解围治疗 › 施法中'), f);
 // a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
 f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
 check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);

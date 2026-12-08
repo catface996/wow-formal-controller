@@ -45,11 +45,15 @@ flowchart TD
     D2 -- 否 --> RS{"rescue：有怪在打 Owenheal，Owenheal 活着？"}
     RS -- 是 --> RS1{"save_healer：Owenheal 低于 15% 或 25%，保命技能可放？"}
     RS1 -- 是 --> RS1Y["Lay on Hands 或 Blessing of Protection，回退 Hammer of Justice、Judgement"]
-    RS1 -- 否 --> RS2{"hammer_of_justice：10 码内，怪没被控？"}
+    RS1 -- 否 --> RSC{"casting：自己的治疗读条中？"}
+    RSC -- 是 --> RSCY["hold：等读条完（保命技能仍可打断）"]
+    RSC -- 否 --> RS2{"hammer_of_justice：10 码内，怪没被控？"}
     RS2 -- 是 --> RS2Y["Hammer of Justice，回退 Judgement"]
     RS2 -- 否 --> RS3{"attack：还没打它，或在 5 码外、4 秒没重发？"}
     RS3 -- 是 --> RS3Y["attack 这只怪"]
-    RS3 -- 否 --> RS4["hold：不做别的"]
+    RS3 -- 否 --> RSH{"heal_healer：Owenheal < 50%，Lay on Hands 冷却或有 Forbearance，骑士站得住、蓝够？"}
+    RSH -- 是 --> RSHY["Flash of Light（学会后）/ Holy Light：Owenheal"]
+    RSH -- 否 --> RS4["hold：不做别的"]
     RS -- 否 --> EH{"emergency_heal：在读应急治疗，或有人濒危而治疗顾不上？"}
     EH -- 是 --> EH1{"casting：读条中？"}
     EH1 -- 是 --> EH1Y["不动"]
@@ -82,9 +86,11 @@ flowchart TD
 | 5 | `stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 6 | `rescue` | Owenheal 活着；有怪的目标是 Owenheal 或在打 Owenheal，不是羊或被 Gouge（被眩晕的也算） | 只管离 Owenheal 最近的那只；这一组里总会做出决定，不往下看 | 用户 2026-12-04："骑士照旧救治疗"；只救 Owenheal："怪在打法师，血量不低的时候，不需要tank或者骑士救" |
 | 6.1 | 　`save_healer` | 不在公共冷却里；Owenheal < 15% 且 40 码内（Lay on Hands），或 < 25%、30 码内、身上没有 Forbearance（Blessing of Protection） | 一个施法：保命技能，Hammer of Justice、Judgement 作回退 | v1 |
+| 6.1a | 　`casting` | 自己的 Holy Light / Flash of Light 读条没完（`busy_until`） | 不动：Hammer of Justice、attack 的走动会打断读条；上面的保命技能仍可打断 | 2026-12-08 |
 | 6.2 | 　`hammer_of_justice` | 不在公共冷却里；那只怪在 10 码内，没有羊、Gouge、眩晕标记 | Hammer of Justice；有圣印、10 码内时 Judgement 作回退 | v1 |
 | 6.3 | 　`attack` | 还没在打它；或在打它、它在 5 码外、离上次 attack ≥ 4 秒 | attack，服务器带骑士走进近战 | 审查问题 15 |
-| 6.4 | 　`hold` | 其他 | 不动：救治疗时不做别的 | v1 |
+| 6.4 | 　`heal_healer` | Owenheal < 50%；Lay on Hands 在冷却（没学会、被拒为冷却、受理后 60 分钟内）或 Owenheal 身上有 Forbearance；他在 40 码内，8 秒内对他视线失败不到 2 次；骑士站着（0.5 秒内没动 1 码，攻击命令没在带它走）；没有没被眩晕 / 羊 / Gouge 控住的怪在近战打骑士；蓝付得起；不在公共冷却里（在就等） | 学会 Flash of Light 先放它，否则 Holy Light（最高级），目标是 Owenheal 的 id | Supervisor 替用户定（2026-12-08，审查第 5 条）："Lay on Hands 冷却中或有 Forbearance 时，如果治疗血量低于 50%，骑士蓝够、站得住（不在被打断的近战里或已经 Hammer of Justice 控住），就给治疗读 Holy Light（训练后有 Flash of Light 就优先用 Flash of Light）" |
+| 6.5 | 　`hold` | 其他 | 不动：救治疗时不做别的 | v1 |
 | 6a | `emergency_heal` | 应急治疗的读条没完；或有人濒危（血 < 20%，或血量 − 每秒掉血 × 3 < 20%，`shared.dangers`，和治疗的 C2 一样；主力 → 自己 → 队友），治疗顾不上（Owenheal 死了 / 不在附近 / 读不到、蓝 < 15%，或他离 Owenheal > 40 码），他在骑士 40 码内，8 秒内对他视线失败不到 2 次 | | Supervisor 替用户定（2026-12-08，审计 L1；v2 的 C3） |
 | 6a.1 | 　`casting` | 读条没完（`busy_until`） | 不动：下面的补 buff、圣印、攻击都会打断读条 | |
 | 6a.2 | 　`heal` | 骑士站着（0.5 秒内移动不到 1 码，攻击命令没挂在 5 码外的怪上）；在动就往下看 | 一个施法：Flash of Light（学会了才有，1.5 秒）→ Holy Light（最高级，2.5 秒），目标是他的 id（给自己也带自己的 id）；公共冷却里不动 | |
