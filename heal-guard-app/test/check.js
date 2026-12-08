@@ -481,6 +481,36 @@ f = g({ rotation: 'buff_landed', spell: 'Arcane Intellect', target: 'Owenheal' }
 check('rotation: a party buff landed', f.text === 'Arcane Intellect → Owenheal 上身了', f);
 f = g({ rotation: 'buff_landed', spell: 'Power Word: Fortitude', target: 'Owenheal' });
 check('rotation: a party buff on itself names nobody', f.text === 'Power Word: Fortitude 上身了', f);
+// the mage's mana (decide/trees/mage.py, Supervisor 2026-12-08 msg_d1a875f0464e / msg_91055706efa4)
+f = g({ rotation: 'rest_start', why: 'mana', mana: 29, cur: 500, max: 1701, water: 4, known: true, main_yd: 3.0 }, 'frost', 'Owenfrost');
+check('mage rest start', f.label === '回蓝' && f.text.includes('脱战蓝低于 40%') && f.text.includes('500/1701') && f.text.includes('包里水 4 瓶')
+  && !/包裹还没读到|undefined/.test(f.text), f);
+f = g({ rotation: 'rest_start', why: 'drinking', mana: 60, cur: 1020, max: 1701, water: 0, known: false, main_yd: null }, 'frost', 'Owenfrost');
+check('mage rest start while drinking, bags unread', f.text.includes('在喝水') && f.text.includes('包裹还没读到') && !/离主力|undefined/.test(f.text), f);
+for (const [why, txt] of [['full', '喝满了'], ['combat', '进入战斗'], ['main_far', '主力离开 40 码以上']]) {
+  f = g({ rotation: 'rest_end', why, after_s: 30.5, mana: 100, water: 3 }, 'frost', 'Owenfrost');
+  check(`mage rest end: ${why}`, f.text.includes(txt) && f.text.includes('用时 30.5 秒') && !/undefined|main_far/.test(f.text), f);
+}
+f = g({ rotation: 'rest_regen', mana: 100, conjure_cost: 180, known: true, water: 0 }, 'frost', 'Owenfrost');
+check('mage rest: stands to regain', f.cls === 'c-incident' && f.text.includes('Conjure Water 要 180') && f.text.includes('站着回蓝'), f);
+f = g({ rotation: 'drink_missed', misses: 2, mana: 30, retry_in_s: 8 }, 'frost', 'Owenfrost');
+check('mage drink missed', f.text.includes('连续第 2 次') && f.text.includes('8 秒后再喝'), f);
+for (const [wand, txt] of [['ok', '用魔杖射击'], ['none', '没有魔杖'], ['out_of_range', '魔杖够不着'], ['walking', '在走']]) {
+  f = g({ rotation: 'mana_short', mana: 40, max: 1701, cheapest: { spell: 'Scorch', cost: 50 }, target: 'Commander Springvale', wand }, 'frost', 'Owenfrost');
+  check(`mage mana short: ${wand}`, f.cls === 'c-incident' && f.text.includes('40/1701') && f.text.includes('Scorch 要 50') && f.text.includes(txt)
+    && f.text.includes('Commander Springvale') && !/undefined|out_of_range/.test(f.text), f);
+}
+f = g({ rotation: 'no_wand', error: 'cast: ERR requires a ranged weapon', retry_in_s: 600 }, 'frost', 'Owenfrost');
+check('mage no wand', f.cls === 'c-error' && f.text.includes('600 秒内不再用魔杖'), f);
+for (const [node, txt] of [['B_out_of_combat/rest/drink', '回蓝 › 喝水'], ['B_out_of_combat/rest/drinking', '回蓝 › 喝水中'],
+  ['B_out_of_combat/rest/conjure', '回蓝 › 造水'], ['B_out_of_combat/rest/conjure_more', '回蓝 › 多造水'], ['B_out_of_combat/rest/regen', '回蓝 › 站着回蓝'],
+  ['B_out_of_combat/restock', '脱战 › 备水'], ['C_fight/C5_wand', '战斗 › 蓝不够：魔杖或等']]) {
+  f = g({ hold: `Owenfrost/${node}` }, 'frost', 'Owenfrost');
+  check(`mage mana node ${node}`, f.text.includes(txt), f);
+}
+f = g({ action: { do: 'use_item', item: 'Conjured Purified Water', fallback: [{ item: 'Conjured Fresh Water' }], why: 'rest: mana 29% (500/1701): Conjured Purified Water' },
+  by: 'Owenfrost/B_out_of_combat/rest/drink', result: { ok: true, tool: 'use_item', item: 'Conjured Purified Water', tried: [{ item: 'Conjured Purified Water', ok: true }] } }, 'frost', 'Owenfrost');
+check('mage drinks: the action line', f.label === '喝水' && f.text.includes('使用 Conjured Purified Water') && f.text.includes('回蓝 › 喝水'), f);
 // the under-water breath lines (decide/trees/breath.py)
 f = g({ breath: 'notice', level: '提示', stage: 1, left_s: 57.8, max_s: 60, age_s: 0.2, swimming: true, no_air_s: 0, at: [1.2, 2, -12] });
 check('breath notice: key event, stage 1 text', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-event' && f.who === 'Owenheal'

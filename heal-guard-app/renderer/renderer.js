@@ -40,6 +40,9 @@ const NODE = {
   // rogue
   C0_drop_controlled: '不打被控的怪', C1_survive: '保命', C2_interrupt: '打断', C3_protect_healer: '保护治疗', gouge: '凿击',
   walk_to_mob: '走向怪', C4_threat: '降仇恨', C5_assist: '协助主力', target_asleep: '目标被控', leash: '太远不追',
+  // the mage's mana (decide/trees/mage.py, 2026-12-08)
+  rest: '回蓝', drinking: '喝水中', conjure_more: '多造水', drink: '喝水', conjure: '造水', regen: '站着回蓝', restock: '备水',
+  C5_wand: '蓝不够：魔杖或等',
 };
 const DANGER_NODES = ['C2_danger', 'C2_survive', 'save_healer', 'C1_survive', 'emergency_heal', 'heal_healer', 'self_save'];
 const allRows = []; // formatted rows {t, type, cls, label, text, parts, key, who, by, sig, daemon, member, seq, raw}
@@ -399,8 +402,23 @@ function formatRotation(r, t, member) {
   if (r.rotation === 'buff_missed') {
     return { t, type: 'event', cls: 'c-incident', label: '技能', text: `${dry}${r.spell}${on} 服务器接受了但没上身（连续第 ${r.misses ?? '?'} 次），${r.retry_in_s ?? '?'} 秒内不再放`, who: member };
   }
+  const mana = MANA_ROTATION[r.rotation];
+  if (mana) return { t, type: 'event', cls: mana.cls, label: '回蓝', text: dry + mana.text(r), who: member };
   return { t, type: 'event', cls: 'c-event', label: '技能', text: `${dry}技能：${r.rotation} ${r.spell || ''}`.trim(), who: member };
 }
+// the mage's mana lines (decide/trees/mage.py, Supervisor 2026-12-08): the rest out of combat, the wand in a fight
+const REST_END = { full: '喝满了', combat: '进入战斗', main_far: '主力离开 40 码以上、蓝已到 70%：停下不喝，去跟上' };
+const WAND_STATE = { ok: '用魔杖射击', none: '没有魔杖：站着等蓝', out_of_range: '魔杖够不着：站着等蓝', walking: '在走：停下才能用魔杖' };
+const MANA_ROTATION = {
+  rest_start: { cls: 'c-event', text: (r) => `回蓝开始（${r.why === 'drinking' ? '在喝水' : '脱战蓝低于 40%'}）：蓝 ${r.mana ?? '?'}%（${r.cur ?? '?'}/${r.max ?? '?'}），`
+    + `包里水 ${r.water ?? '?'} 瓶${r.known ? '' : '（包裹还没读到）'}${r.main_yd != null ? `，离主力 ${r.main_yd} 码` : ''}；喝满、进入战斗、或主力离开 40 码且蓝到 70% 才停` },
+  rest_end: { cls: 'c-event', text: (r) => `回蓝结束：${REST_END[r.why] || r.why}（用时 ${r.after_s ?? '?'} 秒，蓝 ${r.mana ?? '?'}%，水 ${r.water ?? '?'} 瓶）` },
+  rest_regen: { cls: 'c-incident', text: (r) => `没有水，${r.known ? `蓝 ${r.mana ?? '?'} 不够造水（Conjure Water 要 ${r.conjure_cost ?? '?'}）` : '不会 Conjure Water'}：站着回蓝，不施法、不跟随` },
+  drink_missed: { cls: 'c-incident', text: (r) => `喝水没生效（服务器接受了，状态里没有喝水光环，连续第 ${r.misses ?? '?'} 次）：${r.retry_in_s ?? '?'} 秒后再喝` },
+  mana_short: { cls: 'c-incident', text: (r) => `战斗中蓝不够：${r.mana ?? '?'}/${r.max ?? '?'}，最便宜的 ${(r.cheapest || {}).spell || '?'} 要 ${(r.cheapest || {}).cost ?? '?'}；`
+    + `${WAND_STATE[r.wand] || r.wand}${r.target ? `（目标 ${r.target}）` : ''}；不发明知会被拒的施法` },
+  no_wand: { cls: 'c-error', text: (r) => `魔杖射击被拒（${r.error || '?'}）：${r.retry_in_s ?? '?'} 秒内不再用魔杖` },
+};
 
 // ---------------------------------------------------------------- fleeing-mob lines (decide/trees/shared.py fleeing)
 const FLEE_END = { gone: '死了或看不见了', target: '又有目标了，按正常的怪打', controlled: '被控住了', hp: '血量回到 30% 以上', fought_long_ago: '10 秒没打队员，不再算这场战斗的怪' };

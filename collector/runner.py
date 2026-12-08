@@ -57,6 +57,7 @@ from pathlib import Path
 
 from . import config, logfile, mcp, record, sightings_http, snapshot
 from . import atlas as atlas_mod
+from . import drinks as drinks_mod
 from . import sightings as sightings_mod
 
 LOGS = snapshot.ROOT / "logs"
@@ -296,7 +297,9 @@ class Collector:
         recovered = self.bags_err.pop(name, None) is not None
         level = self.bags_level(free)
         was = (self.bags.get(name) or {}).get("level")
-        self.bags[name] = {"free": free, "total": total, "t": t0, "level": level}
+        # the drinks it carries (collector/drinks.py; 2026-12-08, the mage drinks and conjures from these: Supervisor
+        # msg_d1a875f0464e "法师回蓝"); None when the reply lists no items
+        self.bags[name] = {"free": free, "total": total, "t": t0, "level": level, "drinks": drinks_mod.counts(reply)}
         if (level != was and (was is not None or level == "low")) or recovered:
             line = {"member": name, "bags": level, "free": free, "total": total, "low_free": self.tun["bags_low_free"]}
             if recovered:
@@ -305,10 +308,11 @@ class Collector:
 
     def bags_view(self, name, now):
         """A member's last bag read for the record and /api/bags; level by the threshold now (bags_low_free may
-        have changed since the read; the log line for that change comes at the next read)."""
+        have changed since the read; the log line for that change comes at the next read); drinks {name: count} of
+        that read (collector/drinks.py), None when it listed no items."""
         b = self.bags.get(name)
         return None if b is None else {"free": b["free"], "total": b["total"], "level": self.bags_level(b["free"]),
-                                       "age_s": round(now - b["t"], 1)}
+                                       "age_s": round(now - b["t"], 1), "drinks": b.get("drinks")}
 
     def bags_state(self):
         """GET /api/bags: every member's last bag read."""

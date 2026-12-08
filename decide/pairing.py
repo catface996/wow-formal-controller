@@ -32,7 +32,8 @@ LONG_GCD_S = 1.5   # a role with a global cooldown this long or longer (shared.g
 # spells with a cast bar (or a channel) on these characters, for the trees without a cast-time table of their own
 BAR_NAMES = {"Heal", "Lesser Heal", "Greater Heal", "Flash Heal", "Smite", "Mind Blast", "Mind Flay", "Holy Light",
              "Flash of Light", "Fireball", "Frostbolt", "Polymorph", "Flamestrike", "Arcane Missiles", "Scorch",
-             "Pyroblast", "Blizzard", "Evocation", "Hearthstone", "Drink", "Food", "Resurrection", "Redemption"}
+             "Pyroblast", "Blizzard", "Evocation", "Hearthstone", "Drink", "Food", "Resurrection", "Redemption",
+             "Conjure Water", "Shoot"}   # Shoot: a wand keeps shooting until a move stops it (the mage, 2026-12-08)
 
 
 def enabled(settings):

@@ -3,11 +3,15 @@
 
 Only these actions exist; anything else is refused without a call, so a tree can never reach another game tool:
   {"do": "cast", "spell": name or id, "target": id?, "target_pos": [x, y, z]?,
-   "fallback": [{"spell", "target"?, "target_pos"?}, ...]?}
+   "fallback": [{"spell", "target"?, "target_pos"?}, ...]?, "makes": [item name, ...]?}
   {"do": "attack", "target": id}      {"do": "stop_attack"}
   {"do": "move", "pos": [x, y, z]}
   {"do": "follow", "target": id}      {"do": "stop_follow"}
   {"do": "use_item", "item": name or id, "fallback": [{"item"}, ...]?}   (a potion on itself, 2026-12-05)
+
+A cast that makes items (the mage's Conjure Water, 2026-12-08): "makes" names them; once the server accepts it, their
+"not in the bags" back-off below is over (the water is there after the cast bar), so the drink that follows is not
+held back by an earlier refusal.
 
 Use an item with fallback (the mana potion, user 2026-12-05 "增加使用法力药水的逻辑"): the guard tries the first item,
 then each fallback, until the server takes one. Refused as not ready (the potions' shared cooldown) -> that item off
@@ -288,6 +292,9 @@ class Executor:
                 self.cast_at[name] = now
                 if own_cd > GCD_SPELL_S:  # cast: its own cooldown runs now (Desperate Prayer 10 min, the shield 4 s)
                     self.unavailable[name] = now + own_cd
+                for item in opt.get("makes") or ():  # a conjure (Conjure Water): those items are in the bags again
+                    self.unavailable.pop(f"item:{item}", None)
+                    self.item_absent.pop(item, None)
                 tried.append({"spell": name, "id": s["id"], "ok": True})
                 return {"ok": True, "tool": "cast", "args": args, "spell": name, "spell_id": s["id"],
                         "reply": _short(reply), "tried": tried}

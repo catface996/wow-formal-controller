@@ -18,7 +18,7 @@
 | 请求 | 作用 |
 |---|---|
 | `GET /` | 页面 |
-| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、loot、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
+| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、rest_start（出发前等法师喝水，2026-12-08）、loot、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
 | `GET /api/longmove/wait?since=<seq>&timeout=<1-300>` | 阻塞等待（用户 2026-12-07 经 Supervisor：“如果 longmove 可以计算出每一段跑动的时长，就可以让 AI Agent 减少轮询次数，降低 token 的消耗”）：编号 `since` 之后出现下面任一件事就立刻回答——到达 / 停下（含 split）、一段走完（`segment_done`）、开始打架或撤退的暂停、重新规划；否则到 `timeout` 秒回答。回答是完整状态加 `woke`（event / phase / timeout / cursor_old）和叫醒它的 `event`；下一次把回答里的 `seq` 当 `since`传回来就不会漏掉事件。`since` 不给就从现在算。不在移动中立刻回答（woke phase）。`&until=end`：只在整趟到达或停下时回答（同步模式，见下）；`&brief=1`：简报加去掉列表的 `event` |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}, "loot"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样。`loot: false`：这一趟打完不拾取（见“战后拾取”） |
@@ -92,13 +92,13 @@ POST 必须是 `Content-Type: application/json`，而且只能来自没有 Origi
 
 ```mermaid
 flowchart TD
-    S["出发：route 规划（从主力到目的地）"] --> G{"下一段是什么"}
+    S["出发：route 规划（从主力到目的地）\n法师在喝水 / 脱战蓝 < 40%：先等它（rest_start，最多 120 秒）"] --> G{"下一段是什么"}
     G -- 步行 --> P["主力 path_plan 到这一段终点"]
     P --> Q{"path_plan 结果"}
     Q -- "complete / truncated" --> M["主力 move_to 沿路点往前 40 码（游泳时 8 码）\n骑士、盗贼跟随主力（治疗、法师由守护自己跟）"]
     Q -- "partial（到不了终点）/ portal / no_path / too_long" --> H["走到能到的地方，停下交回给执行者"]
     M --> C{"每秒检查"}
-    C -- "队伍在打（travel 是 released / fight，或有人在战斗而不是 hold）" --> F["不发命令，守护去打，等打完\n打完 3 秒后休息：有人血 < 70% 或治疗蓝 < 60%，最多 120 秒\n最后一段离终点 100 码内打过：打完就停下交还"]
+    C -- "队伍在打（travel 是 released / fight，或有人在战斗而不是 hold）" --> F["不发命令，守护去打，等打完\n打完 3 秒后休息：有人血 < 70% 或治疗蓝 < 60%，或法师在喝水 / 脱战蓝 < 40%，最多 120 秒\n最后一段离终点 100 码内打过：打完就停下交还"]
     F --> P
     C -- "有人离主力 > 30 码" --> W["主力停下等他；等 40 秒还不来就停下"]
     C -- "这一轮有人读不到 / 数据不新鲜" --> U["这一轮不发命令；读不到超过 5 秒、数据断了超过 25 秒就停下"]
@@ -171,7 +171,8 @@ flowchart TD
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人 |
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |
-| `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 60 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗）。蓝从 40 提到 60：实地报告 5。继续走时的 `resume` 事件记下当时每个人的血（`hp`）和治疗的蓝（`healer_mana`） |
+| `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 60 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗）。蓝从 40 提到 60：实地报告 5。继续走时的 `resume` 事件记下当时每个人的血（`hp`）、治疗的蓝（`healer_mana`）、法师的蓝和是否在喝水（`mage_mana`、`mage_drinking`） |
+| `rest_mage_mana_pct` / `mage` | 40 / Owenfrost | 法师在喝水（状态里有喝水光环），或脱战（不在战斗、没被打）蓝低于这个数时也等它，打完以后（同一个 `rest_max_s` 上限）和出发前都等（Supervisor 2026-12-08 msg_91055706efa4："longmove 出发前和打完架以后，也等法师喝水"；法师守护从 40% 开始喝水 / 造水到满，`decide/trees/mage.py`）。出发前只等法师：`start` 之后状态是 `wait_key: rest_start`、`wait: 出发前休息：Owenfrost 蓝 25%`，主力不动；法师喝完（或到 `rest_max_s`）记一条 `resume`（`key: rest_start`、`rested_s`、`still_low`、`mage_mana`、`mage_drinking`）再走。0 = 只等它喝水的时候 |
 | `near_fight_yd` | 100 | 最后一段步行离终点这么近时打起来（战斗或大撤退）：打完不休息、不往里走，直接停下，状态和 stop 事件带 `near_target {left_yd}`，交还执行者手动靠近（0 = 关）。实地报告 5（2026-12-06 20:53）：终点是 Nightbane 狼人营地的中心，离终点 59 码打完一架后继续走，又拉了 4 只，撤退时 Owenheal 死了 |
 | `resume_after_retreat` | 0 | 0：长途移动途中 module 2 大撤退过，撤退结束后直接停下交还执行者（状态和 stop 事件带 `retreated {why}`，why 是 module 2 的撤退原因），不再沿原路走回去；1：照旧休息后继续走。实地报告 6（2026-12-07 00:31–00:33）：Raven Hill 路上连续三次从 Mor'Ladim（35 级精英）撤退，每次撤退一结束长途移动又沿同一条路走回去，第三次被它追上，Owenheal 和 Owentank 死了 |
 | `detour_ratio` / `direct_partial_left` | 1.5 / 0.35 | route 的路线坐车 / 飞、步行却超过直线距离这么多倍时，从主力直接 path_plan 一次来判断；partial 停在离终点不到直线这个比例时也算能走（见上） |
@@ -207,7 +208,7 @@ flowchart TD
 - 地铁和船的流程只在模拟里测过：站台点、上车距离、停靠时间、车在 look 里能看多远，都要实地测试确认。
 - 一开始不知道每个人开过哪些航点：只能靠 `avoid` 和在飞行管理员旁边学到的（见上），第一次走某条航线时可能要到飞行管理员旁边才发现飞不了，然后重新规划。
 - 看不到的怪躲不了：视野外没有数据，路上靠赶路不还手和守护。高等级怪只认见过的（`danger.json`）和视野里的，而且不会绕路，只会拒绝或停下（见上面"高等级怪"）。
-- 没有吃喝：休息只是等自然恢复，最多 2 分钟。
+- 吃喝由守护自己做：法师守护脱战蓝低于 40% 时喝水 / 造水（`decide/trees/mage.py`），长途移动战后和出发前都等它（见上面 `rest_mage_mana_pct`）；别人的休息只是等自然恢复，最多 2 分钟。
 - path_plan 能走的路，实际不一定能走（水里、陡坡）：卡住 3 次就停下交回。
 
 ## 测试

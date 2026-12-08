@@ -30,6 +30,10 @@ DEFAULTS_RANGED = {
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard
     "rest_mana_pct": (60, 0, 100),     # heals out of combat below 70 %) or the healer below this mana (60: report 5) ...
     "rest_max_s": (120.0, 0.0, 900.0),  # ... but not longer than this
+    # ... and while the mage drinks or is below this mana out of combat (its guard drinks / conjures from 40 %:
+    # decide/trees/mage.py, Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等法师喝水"), after a
+    # fight and before a start, within the same rest_max_s (0 = only while it drinks)
+    "rest_mage_mana_pct": (40, 0, 100),
     "near_fight_yd": (100.0, 0.0, 400.0),  # a fight this close to the move's end: stop once it is over (0 = off;
                                            # field report 5: the end was a camp's centre)
     "resume_after_retreat": (0, 0, 1),  # 0: a big retreat stops the move once over (field report 6); 1: walk on
@@ -114,6 +118,7 @@ DEFAULTS_RANGED = {
 }
 DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS["healer"] = "Owenheal"
+DEFAULTS["mage"] = "Owenfrost"   # the rest waits for its drink too (rest_mage_mana_pct)
 # start notify (user 2026-12-07 via the Supervisor: "实现一个支持 orca cli 发消息的能力，原有的能力不变，是做扩展"): the
 # Orca CLI, the sender handle, and who notify.cc: true copies (the Supervisor)
 DEFAULTS["orca_exe"] = r"C:\Users\Administrator\AppData\Local\Programs\orca\resources\bin\orca.exe"

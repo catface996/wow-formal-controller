@@ -271,7 +271,9 @@ class Bags(Base):
     def setUp(self):
         super().setUp()
         self.write_cfg(poll_s=2, status_s=2, bags_s=60)
-        self.world["inventory"] = {"wow_owenzb": {"slots_free": 12, "slots_total": 80, "items": [{"id": 1}]},
+        self.world["inventory"] = {"wow_owenzb": {"slots_free": 12, "slots_total": 80, "items": [
+                                       {"id": 1}, {"name": "Conjured Fresh Water", "count": 5},
+                                       {"name": "Linen Cloth", "count": 3}, {"name": "Conjured Fresh Water", "count": 2}]},
                                    "wow_owenzc": {"slots_free": 4, "slots_total": 64, "items": []}}
 
     def lines(self):
@@ -304,14 +306,25 @@ class Bags(Base):
         self.assertEqual(mine[-1], "inventory", "last: the look and status the guards need go first")
 
     def test_the_record_and_the_api_carry_only_the_counts(self):
+        """And the drinks counted (collector/drinks.py, 2026-12-08: the mage drinks and conjures from them), every stack
+        of one name summed; no item list."""
         self.rounds(3)
         rec = self.c.round()
-        self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 4.0})
-        self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 2.0},
+        self.assertEqual(rec["members"]["Owentank"]["bags"], {"free": 12, "total": 80, "level": "ok", "age_s": 4.0,
+                                                              "drinks": {"Conjured Fresh Water": 7}})
+        self.assertEqual(rec["members"]["Owenheal"]["bags"], {"free": 4, "total": 64, "level": "low", "age_s": 2.0,
+                                                              "drinks": {}},
                          "4 free slots or fewer: low (bags_low_free 4)")
         api = self.c.bags_state()
         self.assertEqual((api["every_s"], api["low_free"], api["members"]["Owenheal"]["level"]), (60, 4, "low"))
+        self.assertEqual(api["members"]["Owentank"]["drinks"], {"Conjured Fresh Water": 7})
         self.assertNotIn("items", json.dumps(rec), "no item list kept")
+        self.assertNotIn("Linen Cloth", json.dumps(rec), "only drinks are counted")
+
+    def test_a_reply_without_an_item_list_knows_no_drinks(self):
+        self.world["inventory"]["wow_owenzb"] = {"slots_free": 12, "slots_total": 80}
+        self.rounds(3)
+        self.assertIsNone(self.c.round()["members"]["Owentank"]["bags"]["drinks"])
 
     def test_a_level_change_is_logged_once(self):
         self.rounds(3)

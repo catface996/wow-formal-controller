@@ -156,13 +156,27 @@
     "Conjure Water": {
       "use": "utility",
       "target": "self",
-      "enabled": false
+      "cast_s": 3,
+      "makes": {
+        "1": "Conjured Water",
+        "2": "Conjured Fresh Water",
+        "3": "Conjured Purified Water",
+        "4": "Conjured Spring Water",
+        "5": "Conjured Mineral Water",
+        "6": "Conjured Sparkling Water",
+        "7": "Conjured Crystal Water"
+      },
+      "count": {
+        "1": 2,
+        "7": 10
+      },
+      "note": "2026-12-08 启用（Supervisor 替用户定：脱战蓝低于 40% 没水就先造水再喝，多造一些给牧师和骑士备一份）。按 1.12：每次 2 瓶（7 级 10 瓶），读条 3 秒，蓝耗看技能书"
     },
     "Shoot": {
-      "use": "utility",
+      "use": "wand",
       "target": "enemy",
-      "enabled": false,
-      "note": "魔杖"
+      "cast_s": 0,
+      "note": "魔杖。2026-12-08 启用：战斗中蓝不够放任何法术时用它（Supervisor 替用户定）。启用 = 身上有魔杖（2026-12-04 装备快照：远程栏 Torchlight Wand；审计 2026-12-08：Wands 53/140）；换掉魔杖就改成 false。服务器拒绝说没有远程武器时守护 10 分钟内不再试"
     },
     "Perception": {
       "use": "utility",

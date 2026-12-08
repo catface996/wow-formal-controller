@@ -41,8 +41,11 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
-    or the healer below rest_mana_pct, at most rest_max_s; then the walk is planned again from where the main
-    stands. The time spent paused never counts for the straggler / gathering timers;
+    or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
+    (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
+    planned again from where the main stands. The time spent paused never counts for the straggler / gathering
+    timers. Before a start the same wait for the mage alone (wait key rest_start; Supervisor 2026-12-08
+    msg_91055706efa4 "longmove 出发前和打完架以后，也等法师喝水");
   - loot (user 2026-12-07 "注意，打完怪，要loot"; config loot 1, a start's "loot": false skips it): once a fight /
     retreat pause on a walk segment is calm, after the rest (the healer has nothing left to heal) or, when the move
     hands back (the retreat / near-end stops below), before that stop, the main's look lists the party's corpses
@@ -958,6 +961,11 @@ class Walker:
             self.beat_t, self.stall_for = t0, None
             self._outbox_arm(notify, t0)
         self._begin_segment()
+        low = self._mage_low((v0 or {}).get("members") or {})
+        if low and self.cfg["rest_max_s"] > 0 and self.phase == "moving":
+            # the mage drinks first (Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等法师喝水")
+            self.wait, self.rest_since = ("rest_start", "出发前休息：" + "、".join(low)), t0
+            self.log("wait", key="rest_start", why=self.wait[1])
         return {"ok": True, "plan": plan, "eta_s": self.eta_s,
                 "segment_eta_s": list(self.seg_eta), **{k: v for k, v in self.timing().items()
                                                         if k in ("remaining_eta_s", "expected_arrival_at",
@@ -1100,11 +1108,22 @@ class Walker:
                 self.wait = ("rest", "休息：" + "、".join(low))
                 return
             h = mem.get(c["healer"]) or {}
+            g = mem.get(c["mage"]) or {}
             self.rested = dict(rested_s=round(now - self.rest_since, 1), still_low=low or None,
-                               hp={n: m.get("hp_pct") for n, m in mem.items()}, healer_mana=h.get("mana_pct"))
+                               hp={n: m.get("hp_pct") for n, m in mem.items()}, healer_mana=h.get("mana_pct"),
+                               mage_mana=g.get("mana_pct"), mage_drinking=bool(g.get("drinking")))
             if self.loot_due:
                 self.loot_due = False
                 self._loot_begin(mem, mp, now)
+        if self.wait and self.wait[0] == "rest_start":
+            # before the start: the mage drinks first (msg_91055706efa4 "出发前 ... 也等法师喝水"), rest_max_s at most
+            low = self._mage_low(mem)
+            if low and now - self.rest_since < c["rest_max_s"]:
+                self.wait = ("rest_start", "出发前休息：" + "、".join(low))
+                return
+            g = mem.get(c["mage"]) or {}
+            self._resumed(now, replan=False, rested_s=round(now - self.rest_since, 1), still_low=low or None,
+                          mage_mana=g.get("mana_pct"), mage_drinking=bool(g.get("drinking")))
         if self.lt is not None:
             if not self._loot_tick(mem, now):
                 return
@@ -1153,12 +1172,13 @@ class Walker:
                 return ("grace", "有人被打，等 module 2 判断是不是赶路不还手")
         return ("fight", "、".join(hit) + " 在战斗")
 
-    def _resumed(self, now, replan):
-        """Back from a wait / pause: the paused time does not count for the straggler and gathering timers."""
+    def _resumed(self, now, replan, **extra):
+        """Back from a wait / pause: the paused time does not count for the straggler and gathering timers. extra: more
+        fields for the resume event (the pre-start rest's)."""
         if replan or self.lt is None:
             self._pause_close(now)    # a stale / unread wait inside the loot stage keeps the fight time open
         if self.wait:
-            self.log("resume", key=self.wait[0])
+            self.log("resume", key=self.wait[0], **extra)
         self.wait, self.far_since, self.hit_since = None, None, None
         if self.f and self.f.get("stage") == "gather":
             self.f["t0"], self.f["sent"] = now, {}
@@ -1177,7 +1197,23 @@ class Walker:
         h = mem.get(c["healer"]) or {}
         if isinstance(h.get("mana_pct"), (int, float)) and h["mana_pct"] < c["rest_mana_pct"]:
             low.append(f"{c['healer']} 蓝 {h['mana_pct']}%")
-        return low
+        return low + self._mage_low(mem)
+
+    def _mage_low(self, mem):
+        """The mage drinks (its drink aura) or is below rest_mage_mana_pct out of combat: its guard drinks / conjures
+        there until full (decide/trees/mage.py; Supervisor 2026-12-08 msg_91055706efa4 "longmove 出发前和打完架以后，也等
+        法师喝水"). -> the reasons, [] when it need not be waited for."""
+        c = self.cfg
+        m = mem.get(c["mage"]) or {}
+        if m.get("life") != ALIVE:
+            return []
+        if m.get("drinking"):
+            return [f"{c['mage']} 在喝水"]
+        pct = m.get("mana_pct")
+        if isinstance(pct, (int, float)) and pct < c["rest_mage_mana_pct"] and not m.get("combat") \
+                and not m.get("attacked"):
+            return [f"{c['mage']} 蓝 {pct}%"]
+        return []
 
     # --- loot after a fight (user 2026-12-07 "注意，打完怪，要loot") -------------------------------------------------
     def _loot_begin(self, mem, mp, now):

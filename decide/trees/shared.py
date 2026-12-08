@@ -972,14 +972,16 @@ def still_since(c):
     return st["t"] if st else c.now
 
 
-def b_follow(c):
+def b_follow(c, drink_hold=True):
     """[B] out of combat: never farther than FOLLOW_MAX_YD from the main (server follow; refused: walk there).
-    While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again."""
+    While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again.
+    drink_hold: drinking stops the follow and waits; False when the tree's own rule decides that (the mage's rest,
+    2026-12-08: it lets a drink go to follow a main 40 yd off once it has 70 % mana)."""
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
     if not main or not main.get("pos") or main["name"] == c.name:
         return {"do": "stop_follow", "why": "no main"} if f else HOLD
-    if drinking(c):
+    if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD
     d = dist(c.my["pos"], main["pos"])
     if f and f["id"] == main["id"]:

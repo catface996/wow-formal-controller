@@ -725,6 +725,94 @@ def remembered(*mobs, map_=0):
                         for n, lv, p in mobs]}
 
 
+class MageRest(unittest.TestCase):
+    """Supervisor 2026-12-08 msg_91055706efa4: "longmove 出发前和打完架以后，也等法师喝水": after a fight and before a start
+    the move waits while Owenfrost drinks or is below rest_mage_mana_pct (40) out of combat, within rest_max_s."""
+
+    def fight_then_calm(self, wd, w):
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 5)
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 2)
+
+    def test_after_a_fight_it_waits_while_the_mage_drinks(self):
+        wd, w = started(LONG, 10)
+        wd.m["Owenfrost"]["mana_pct"] = 30
+        self.fight_then_calm(wd, w)
+        self.assertEqual(w.wait, ("rest", "休息：Owenfrost 蓝 30%"))
+        t0 = wd.now
+        wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 55, True   # above 40 %, still drinking
+        wd.step(w, 3)
+        self.assertEqual(w.wait, ("rest", "休息：Owenfrost 在喝水"))
+        self.assertFalse(wd.sent("move_to", "Owentank", since=t0), "the main stands while the mage drinks")
+        wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 100, False
+        wd.step(w)
+        self.assertIsNone(w.wait)
+        res = [e for e in wd.events if e["event"] == "resume" and "rested_s" in e][-1]
+        self.assertEqual((res["mage_mana"], res["mage_drinking"], res["still_low"]), (100, False, None))
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_the_wait_ends_after_rest_max_s(self):
+        wd, w = started(LONG, 10, rest_max_s=20.0)
+        wd.m["Owenfrost"]["drinking"] = True
+        self.fight_then_calm(wd, w)
+        self.assertEqual(w.wait[0], "rest")
+        wd.step(w, 21)
+        self.assertIsNone(w.wait)
+        res = [e for e in wd.events if e["event"] == "resume" and "rested_s" in e][-1]
+        self.assertEqual(res["still_low"], ["Owenfrost 在喝水"])
+
+    def test_before_a_start_it_waits_for_the_mage(self):
+        wd = World(LONG)
+        w = walker(wd)
+        wd.m["Owenfrost"]["mana_pct"] = 25
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        self.assertEqual(w.wait, ("rest_start", "出发前休息：Owenfrost 蓝 25%"))
+        self.assertEqual(w.state()["wait_key"], "rest_start")
+        wd.run(w, 5)
+        self.assertFalse(wd.sent("move_to", "Owentank"), "no step before the mage has drunk")
+        wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 60, True
+        wd.run(w, 3)
+        self.assertEqual(w.wait, ("rest_start", "出发前休息：Owenfrost 在喝水"))
+        wd.m["Owenfrost"]["mana_pct"], wd.m["Owenfrost"]["drinking"] = 100, False
+        wd.run(w, 2)
+        self.assertIsNone(w.wait)
+        self.assertTrue(wd.sent("move_to", "Owentank"))
+        res = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "rest_start"]
+        self.assertEqual([(r["mage_mana"], r["still_low"]) for r in res], [(100, None)])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_before_a_start_the_wait_is_capped_and_nothing_else_is_waited_for(self):
+        wd = World(LONG)
+        w = walker(wd, rest_max_s=10.0)
+        wd.m["Owenheal"]["mana_pct"], wd.m["Owenblade"]["hp_pct"] = 20, 50   # the after-fight rest's reasons
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        self.assertIsNone(w.wait, "before a start only the mage is waited for")
+        wd = World(LONG)
+        w = walker(wd, rest_max_s=10.0)
+        wd.m["Owenfrost"]["drinking"] = True
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 9)
+        self.assertFalse(wd.sent("move_to", "Owentank"))
+        wd.run(w, 3)
+        self.assertTrue(wd.sent("move_to", "Owentank"), "rest_max_s 10: it goes")
+        res = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "rest_start"][-1]
+        self.assertEqual(res["still_low"], ["Owenfrost 在喝水"])
+
+    def test_the_mage_in_a_fight_or_above_40_is_not_waited_for(self):
+        wd = World(LONG)
+        w = walker(wd)
+        wd.m["Owenfrost"]["mana_pct"] = 45
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        self.assertIsNone(w.wait)
+        self.assertEqual(w._mage_low({"Owenfrost": {"life": "alive", "mana_pct": 20, "combat": True}}), [])
+        self.assertEqual(w._mage_low({"Owenfrost": {"life": "dead", "mana_pct": 20}}), [])
+        w0 = walker(World(LONG), rest_mage_mana_pct=0)
+        self.assertEqual(w0._mage_low({"Owenfrost": {"life": "alive", "mana_pct": 5}}), [], "0: only while it drinks")
+
+
 class Danger(unittest.TestCase):
     """Supervisor 2026-12-08 for the user: "终点或路线经过的怪比队伍主力高 5 级以上，就拒绝或绕开" (Mor'Ladim's graveyard
     wiped the party twice at 00:31 and 00:43 UTC; the 56 Sky Shadow in Deadwind Pass at 18:31); by kind since 16:12:

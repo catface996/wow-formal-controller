@@ -18,8 +18,9 @@
     the guard reads them from the spellbook.
   - enabled (default true): false = the guard never casts it (professions, conjuring, a rule forbids it).
   - use: what the skill is for (heal, buff, nuke, aoe, control, interrupt, threat, taunt, defensive, debuff,
-    builder, finisher, channel, utility, unconfigured). The mage's tree takes every enabled "nuke" with a damage
-    table into its damage ranking.
+    builder, finisher, channel, utility, wand, unconfigured). The mage's tree takes every enabled "nuke" with a damage
+    table into its damage ranking; its Shoot (use "wand", enabled = it carries a wand) and Conjure Water ("makes" /
+    "count": the water a rank makes, 2026-12-08) are read by name.
   - target: enemy | ally | self | ground.
   - Tables by rank ("1", "2", ...) or one number for every rank: cast_s, damage, heal, duration_s, dot, radius_yd.
     A rank that is not listed takes the nearest lower one (rank_value).
