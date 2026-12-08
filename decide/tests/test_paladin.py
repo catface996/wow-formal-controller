@@ -789,6 +789,42 @@ class RescueHeal(unittest.TestCase):
         s.round()
         self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT, "the bar is over")
 
+    def test_a_new_mob_on_owenheal_is_watched_one_round_first(self):
+        """track_rescue compares the same mob: W gone, W2 now on Owenheal where W stood -> one look round again."""
+        s = self.sim()
+        s.mobs = [mob("W2", (-11, 5, 0), "Owenheal")]
+        s.guard.memory.update(attacking="W2", attack_t=s.now[0] - 1)   # already on it: no attack due
+        d = s.round()
+        self.assertEqual((d["by"], d["action"]), ("Owenlight/rescue/hold", None), "W2 seen once: no heal yet")
+        self.assertEqual(act(s.round()).get("spell"), HOLY_LIGHT)
+
+    def test_a_second_pass_compares_with_the_earlier_round(self):
+        """The second pass runs prepare again at the same time: it must compare with the earlier round's sample,
+        not with the one this round's first pass just took."""
+        from types import SimpleNamespace
+        c = SimpleNamespace(memory={}, flags={}, members={"Owenheal": {"pos": [0.0, 0.0, 0.0]}}, now=10.0)
+        c.flags["rescue"] = {"id": "W", "pos": [1.0, 0.0, 0.0]}
+        paladin.track_rescue(c)
+        c.now, c.members["Owenheal"]["pos"] = 11.0, [2.0, 0.0, 0.0]          # he walked 2 yd
+        paladin.track_rescue(c)
+        self.assertFalse(c.flags["rescue_still"])
+        paladin.track_rescue(c)                                              # the second pass, same time
+        self.assertFalse(c.flags["rescue_still"], "still compared with 10.0, where he stood 2 yd away")
+        c.now = 12.0
+        paladin.track_rescue(c)
+        self.assertTrue(c.flags["rescue_still"], "stood since 11.0")
+
+    def test_a_lay_on_hands_refused_in_the_global_cooldown_starts_nothing(self):
+        """Refused "not ready" within the executor's GCD window after another cast (why "gcd"): not its own
+        cooldown, loh_t is not set."""
+        s = self.sim(hp=10, forbearance=False, warm=False)
+        s.game.fail[("cast", LOH)] = "ERR spell not ready (on cooldown)"
+        s.ex.cast_ok_t = s.now[0] - 0.5                   # another cast accepted 0.5 s ago
+        s.round()
+        s.set("Owenheal", hp=40)
+        s.round()
+        self.assertNotIn("loh_t", s.guard.memory)
+
     def test_tree_order(self):
         g = next(n for n in paladin.TREE.children if n.name == "rescue")
         self.assertEqual([n.name for n in g.children],
