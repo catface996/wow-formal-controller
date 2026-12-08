@@ -367,6 +367,40 @@ class SameMap(unittest.TestCase):
             self.assertEqual([(x["travel"], x["attackers"], x["held_s"]) for x in p.log], [("release", 1, 0.0)])
             self.assertIn("attacked while travelling", p.log[0]["hold_why"])
 
+    def test_a_member_pulled_into_a_fight_on_another_map_during_the_hold(self):
+        """Review review-common-same-map-20261208 item 1: the likelier order, the hold already running on map 0 when
+        Owenheal is pulled into a fight inside: attacked there, or in combat with no attacker in the record yet."""
+        for shape in ("attacked", "combat"):
+            p = self.party()
+            p.att = {"Owentank": ("m1",)}
+            p.mobs = [p.mob("m1", seen_by=("Owentank",))]
+            for _ in range(2):
+                self.assertTrue(p.round(RUN)["hold"], shape)
+            if shape == "attacked":
+                p.att["Owenheal"] = ("x1",)
+                p.mobs.append(p.mob("x1", seen_by=("Owenheal",)))
+                p.combat = {"Owenheal": False}
+            else:
+                p.combat = {"Owenheal": True}
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["why"]), (False, "released", "Owenheal fights on map 33"), shape)
+            self.assertEqual([x["travel"] for x in p.log], ["hold", "release"], shape)
+
+    def test_on_the_mains_map_combat_alone_or_an_attacker_alone_is_a_fight(self):
+        """The fight's signs on the main's map, each one alone: the paladin in combat with no attacker in the record,
+        or the tank attacked before its own combat flag shows it. Either one makes a fight of the walk (a hold)."""
+        for sign in ("combat", "attacker"):
+            p = self.party()
+            if sign == "combat":
+                p.combat = {"Owenlight": True}
+            else:
+                p.att = {"Owentank": ("m1",)}
+                p.mobs = [p.mob("m1", seen_by=("Owentank",))]
+                p.combat = {"Owentank": False}
+            t = p.round(RUN)
+            self.assertEqual((t["hold"], t["state"], t["attackers"]), (True, "hold", 0 if sign == "combat" else 1),
+                             sign)
+
     def test_mobs_inside_still_naming_the_tank_do_not_count(self):
         """The tank walked out with mobs on it; the three inside still see them target it (not in combat themselves):
         the record lists them on the tank. Before: 3 mobs, or an elite -> released."""

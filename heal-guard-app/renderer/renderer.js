@@ -205,6 +205,8 @@ function travelWhy(w) {
   if ((m = s.match(/^(\S+) attacks (.+)$/))) return `主力 ${m[1]} 自己在打 ${m[2]}`;
   if ((m = s.match(/^(\S+)'s position unknown (\d+) s$/))) return `主力 ${m[1]} 的位置 ${m[2]} 秒读不到`;
   if ((m = s.match(/^((?:\S+ (?:dead|ghost|unreadable|missing)(?:, )?)+)$/))) return `有人倒下或读不到：${m[1].replace(/ dead/g, ' 死亡').replace(/ ghost/g, ' 灵魂').replace(/ unreadable/g, ' 读不到').replace(/ missing/g, ' 不在')}`;
+  // common/travel.py: a living member in combat or attacked on another map (or with its map unknown)
+  if ((m = s.match(/^((?:\S+ fights on map (?:\d+|unknown)(?:, )?)+)$/))) return `有人在别的地图上打仗：${m[1].replace(/ fights on map unknown/g, '（地图读不到）').replace(/ fights on map (\d+)/g, '（地图 $1）').replace(/, /g, '、')}`;
   if ((m = s.match(/^(\d+) mobs on the party \(fight at (\d+)\)$/))) return `${m[1]} 只怪在打队伍（${m[2]} 只就开打）`;
   if ((m = s.match(/^elite: (.+)$/))) return `有精英：${m[1]}`;
   if ((m = s.match(/^(\S+) stopped \((\d+) s without walking\)$/))) return `主力 ${m[1]} 停下了（${m[2]} 秒没走）`;
