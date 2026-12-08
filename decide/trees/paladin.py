@@ -9,12 +9,14 @@
                     path ahead, out of melee -> stop_attack (shared.b_stop_chase, the same for all melee; user
                     2026-12-05 "追的前提是前方没有更多的怪"); nothing ahead: chased as before
   self_save         (Supervisor for the user 2026-12-08, after Owenlight died in the 09:17 retreat at 12 % while it
-                    only walked) its own hp below SELF_SAVE_HP while hit, or in a retreat: Divine Protection, else
-                    Lay on Hands on itself (its own id), never under Forbearance; both instant, so in the retreat it
-                    comes before the walk (R_retreat/self_save) and the walk goes on next round; first in T_travel;
-                    out of a retreat before the rescue unless Owenheal needs one of its saves (they go first: the
-                    user's rescue-first rule; its own comes once they are spent); no Lay on Hands on itself FORBEARANCE_S after its
-                    Divine Protection; in the global cooldown it lets the next rule act
+                    only walked; then msg_67d193f88234) the tree's FIRST node: its own hp below SELF_SAVE_HP now or
+                    in 3 s at its loss rate, while hit (an attacker within HIT_YD, or its hp falling within
+                    HP_FALL_S) or in a retreat: Divine Protection, else Lay on Hands on itself (its own id), never
+                    under Forbearance nor within FORBEARANCE_S of its own Divine Protection; both instant, so the
+                    walk / surface move goes out in the same round as the second action (or the next); not while
+                    surfacing is urgent (SELF_SAVE_BREATH_S of breath); out of a retreat not while Owenheal needs
+                    one of its saves (they go first: the user's rescue-first rule); in the global cooldown the
+                    next rule acts
   rescue            a mob hits Owenheal (not a sheep / gouged), Owenheal alive: the one nearest Owenheal
                     save_healer         Lay on Hands (Owenheal < 15 %, 40 yd), Blessing of Protection (< 25 %, 30 yd,
                                         no Forbearance); Hammer of Justice / Judgement as the last fallbacks
@@ -92,6 +94,9 @@ JUDGE_MARGIN_S = 0.5        # Judgement again only its cooldown + this after the
 LOH_HP, LOH_YD, BOP_HP, BOP_YD = 15, 40.0, 25, 30.0
 LOH_COOLDOWN_DEFAULT_S = 3600.0   # Lay on Hands' cooldown when the spellbook gives none
 FORBEARANCE_S = 60.0        # Divine Protection's Forbearance (1.12)
+SELF_SAVE_BREATH_S = 10.0   # under water with this little breath left: surfacing before its own save
+HIT_YD = 10.0               # an attacker this close counts as hitting it (farther: only a falling hp does)
+HP_FALL_S = 2.0             # its hp fell within this long: a ranged mob hits it
 SELF_SAVE_HP = 20           # its own hp below this, hit or retreating: Divine Protection / Lay on Hands on itself
 RESCUE_HEAL_HP = 50         # Owenheal hit below this, Lay on Hands cooling or Forbearance on him: heal him (2026-12-08)
 STUN_DEFAULT_S = 3.0
@@ -234,6 +239,7 @@ def prepare(c):
     c.flags["rescue"] = rescue_target(c)
     track_rescue(c)
     S.still_since(c)  # where it stands since when, sampled every pass (the emergency heal waits until it stands)
+    track_hp(c)       # its own hp readings (self_save: a falling hp counts as hit)
     c.flags["emergency"] = emergency_target(c)
 
 
@@ -454,31 +460,75 @@ def r_heal_healer(c):
 
 
 # ---------- its own save (Supervisor for the user 2026-12-08) ----------
+def breath_urgent(c):
+    """Under water with SELF_SAVE_BREATH_S or less of breath left: surfacing goes first (Supervisor 2026-12-08)."""
+    r = breath.reading(c)
+    return bool(r and r.get("draining") and isinstance(r.get("left_s"), (int, float)) and
+                r["left_s"] <= SELF_SAVE_BREATH_S)
+
+
+def hp_falling(c):
+    """Its own hp fell within the last HP_FALL_S (a ranged mob hits it): memory["hp_seen"] (track_hp, prepare)."""
+    hp = c.my.get("hp_pct")
+    return hp is not None and any(h > hp for t, h in c.memory.get("hp_seen") or [] if c.now - t <= HP_FALL_S)
+
+
+def track_hp(c):
+    """prepare: its own hp readings of the last HP_FALL_S + 1 s, one per time (a second pass adds none)."""
+    hp, seen = c.my.get("hp_pct"), c.memory.setdefault("hp_seen", [])
+    seen[:] = [x for x in seen if c.now - x[0] <= HP_FALL_S + 1.0 and x[0] != c.now]
+    if hp is not None:
+        seen.append([c.now, hp])
+
+
+def being_hit(c):
+    """Supervisor 2026-12-08: "有攻击者在 10 码以内，或者最近 2 秒内血量在下降（远程怪在打他）。30 码外只是盯着他的不算":
+    a mob that targets it or is in its status attackers within HIT_YD, or its hp falling (hp_falling)."""
+    me = c.me or {}
+    ids = {str(a.get("id")) for a in me.get("attackers") or [] if isinstance(a, dict) and a.get("id") is not None}
+    for x in c.mobs:
+        on = (x.get("target") or {}).get("id") == c.my["id"] or str(x.get("id")) in ids
+        if on and x.get("pos") and dist(c.my["pos"], x["pos"]) <= HIT_YD:
+            return True
+    return hp_falling(c)
+
+
+def in_danger(c):
+    """Its own hp below SELF_SAVE_HP now or in shared.DANGER_AHEAD_S at its loss rate (the emergency heal's line,
+    shared.dangers; Supervisor 2026-12-08)."""
+    return any(q["role"] == "self" and min(q["hp"], q["ahead"]) < SELF_SAVE_HP for q in S.dangers(c))
+
+
 def r_self_save(c):
     """[self_save] Supervisor 2026-12-08: "撤退中（或者任何时候被打），骑士血量低于 20%，先放 Divine Protection；没有或者
-    冷却中，就对自己放 Lay on Hands（有 Forbearance 时不放）。都是瞬发，不耽误走路。" Its hp below SELF_SAVE_HP and it is
-    hit (attacked / attackers in its status) or the party retreats; no Forbearance on itself -> Divine Protection (range
-    0, no target) with Lay on Hands on its own id as the fallback, only the ones known and ready. Else None."""
-    hp = c.my.get("hp_pct")
-    if hp is None or hp >= SELF_SAVE_HP:
+    冷却中，就对自己放 Lay on Hands（有 Forbearance 时不放）。都是瞬发，不耽误走路。"; then (msg_67d193f88234): hit = an
+    attacker within 10 yd or its hp falling, the line now or in 3 s at its loss rate. In danger (in_danger) and hit
+    (being_hit) or the party retreats; no Forbearance on itself and not within FORBEARANCE_S of its own Divine
+    Protection -> Divine Protection (range 0, no target) with Lay on Hands on its own id as the fallback, only the ones
+    known and ready. Else None."""
+    if not in_danger(c):
         return None
-    me = c.me or {}
-    if not (S.retreat_on(c) or me.get("attacked") or me.get("attackers")):
+    if not (S.retreat_on(c) or being_hit(c)):
         return None
     if any(a.get("name") == FORBEARANCE for a in auras_of(c, SELF) or []) \
             or c.now < c.memory.get("forbearance_until", 0.0):
         return None
     opts = [(s, t) for s, t in ((top(c, DIVINE_PROTECTION), None), (top(c, LOH), c.my["id"])) if s]
+    hp = c.my.get("hp_pct")
     return cast(opts, f"save itself at {hp}%") if opts else None
 
 
-SELF_SAVE = Rule("self_save", lambda c: True, S.no_cast_in_gcd(r_self_save, hold=False))
-# before the rescue only while Owenheal needs none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes
-# to Owenheal first, the user's rescue-first rule). Once Owenheal's saves are spent or cooling, healer_saves is empty
-# and this rule acts the next free round (a second self_save inside the rescue group could never act: save_healer acts
-# whenever healer_saves has a spell)
-SELF_SAVE_FIRST = Rule("self_save", lambda c: not (c.flags.get("rescue") is not None and healer_saves(c)),
-                       S.no_cast_in_gcd(r_self_save, hold=False))
+def self_save_now(c):
+    """The self_save rule's condition (it is the tree's first node): not while surfacing is urgent (breath_urgent;
+    above that the surface move goes out in the same round as the second action, or the next one); in a retreat always;
+    otherwise only while Owenheal needs none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes to
+    Owenheal first, the user's rescue-first rule; once his saves are spent or cooling, healer_saves is empty)."""
+    if breath_urgent(c):
+        return False
+    return S.retreat_on(c) or not (c.flags.get("rescue") is not None and healer_saves(c))
+
+
+SELF_SAVE = Rule("self_save", self_save_now, S.no_cast_in_gcd(r_self_save, hold=False))
 
 
 # ---------- emergency heal (Supervisor for the user 2026-12-08, skills audit L1) ----------
@@ -649,18 +699,16 @@ def a_judgement(c):
 
 TREE = Group(
     "Owenlight",
+    SELF_SAVE,    # its own save first (2026-12-08): instant; urgent surfacing (10 s of breath) still goes first
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    S.retreat_group(before=(SELF_SAVE,)),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back,
-    #                                        no attack; its own save first (2026-12-08: instant, the walk goes on)
+    S.retreat_group(),  # the party retreats (module 2 decides, user 2026-12-06): walk the way back, no attack
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack, buffs (instants) go on; a running
     # emergency heal's cast bar is not broken by a buff (2026-12-08)
-    S.travel_group(SELF_SAVE,   # travel_hold_hp_pct may be set below 20 (review 2026-12-08 4)
-                   Rule("casting", casting, lambda c: HOLD),
+    S.travel_group(Rule("casting", casting, lambda c: HOLD),
                    Rule("buffs", lambda c: not gcd(c), r_buffs)),
     Rule("drop_controlled", lambda c: c.memory.get("attacking") in asleep(c),
          lambda c: {"do": "stop_attack", "why": f"target {c.memory.get('attacking')} is a sheep / gouged"}),
     Rule("stop_chase", lambda c: True, S.b_stop_chase),
-    SELF_SAVE_FIRST,  # hit and below 20 %: its own save before the rescue, unless Owenheal needs a save (2026-12-08)
     Group("rescue",
           Rule("save_healer", lambda c: not gcd(c), r_save),
           Rule("casting", healer_bar, lambda c: HOLD),   # its heal bar on Owenheal: only the saves above break it

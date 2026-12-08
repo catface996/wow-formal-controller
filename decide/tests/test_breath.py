@@ -208,7 +208,9 @@ class Surfacing(unittest.TestCase):
 class AllFive(unittest.TestCase):
     def test_every_tree_has_the_rule_first_and_surfaces(self):
         for name, tree in TREES.items():
-            self.assertIs(tree.children[0], breath.RULE, name)
+            # the paladin's own save may go before it (Supervisor 2026-12-08: never while surfacing is urgent, 10 s)
+            first = tree.children[1] if name == "Owenlight" and tree.children[0].name == "self_save" else tree.children[0]
+            self.assertIs(first, breath.RULE, name)
         p = Party()
         p.mobs = [mob("m1", (3, 0, -10), attacking="Owentank")]
         for n in p.party:

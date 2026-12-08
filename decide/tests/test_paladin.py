@@ -526,6 +526,7 @@ class EmergencyHeal(unittest.TestCase):
     def test_on_itself_by_its_own_id(self):
         s = self.sim(alive=False)
         s.set("Owenlight", hp=15)
+        s.now[0] += 3                                     # the fall was 3 s ago, nothing on it: no self_save
         s.round()
         self.assertEqual(s.sent, [("cast", {"spell": HOLY_LIGHT, "target": "2135"})])
 
@@ -586,7 +587,7 @@ class EmergencyHeal(unittest.TestCase):
         g = next(n for n in paladin.TREE.children if n.name == "emergency_heal")
         self.assertEqual([n.name for n in g.children], ["casting", "heal"])
         t = next(n for n in paladin.TREE.children if n.name == "T_travel")
-        self.assertEqual([n.name for n in t.children], ["stop_attack", "self_save", "casting", "buffs", "hold"])
+        self.assertEqual([n.name for n in t.children], ["stop_attack", "casting", "buffs", "hold"])
 
     def test_cast_time_for_the_second_action(self):
         from decide.trees import CAST_TIME
@@ -917,12 +918,53 @@ class SelfSave(unittest.TestCase):
         self.assertEqual(act(s.round()).get("spell"), LOH, "after 60 s: Lay on Hands on itself")
 
     def test_tree_order(self):
+        """Supervisor 2026-12-08 (msg_67d193f88234): its own save is the tree's first node, before A_breath."""
         names = [n.name for n in paladin.TREE.children]
-        self.assertEqual(names[names.index("stop_chase"):names.index("rescue") + 1], ["stop_chase", "self_save", "rescue"])
-        r = next(n for n in paladin.TREE.children if n.name == "R_retreat")
-        self.assertEqual([n.name for n in r.children][:3], ["stop_attack", "self_save", "walk"])
-        t = next(n for n in paladin.TREE.children if n.name == "T_travel")
-        self.assertEqual([n.name for n in t.children][:2], ["stop_attack", "self_save"])
+        self.assertEqual(names[:2], ["self_save", "A_breath"])
+        self.assertEqual(names.count("self_save"), 1)
+
+    def test_an_attacker_beyond_10_yd_is_no_hit_a_falling_hp_is(self):
+        """msg_67d193f88234: "有攻击者在 10 码以内，或者最近 2 秒内血量在下降（远程怪在打他）。30 码外只是盯着他的不算"."""
+        s = Sim()
+        s.mobs = [mob("M", (25, 0, 0), "Owenlight")]       # 25 yd off, on it
+        s.set("Owenlight", hp=15, combat=True, attackers=["M"])
+        s.now[0] += 3
+        for _ in range(2):
+            self.assertNotEqual(s.round()["by"], "Owenlight/self_save", "only looking at it from 25 yd")
+        s.set("Owenlight", hp=13)                         # a ranged hit
+        self.assertEqual(s.round()["by"], "Owenlight/self_save")
+        s = Sim()
+        s.mobs = [mob("M", (9, 0, 0), "Owenlight")]        # 9 yd: within 10
+        s.set("Owenlight", hp=15, combat=True, attackers=["M"])
+        s.now[0] += 3
+        self.assertEqual(s.round()["by"], "Owenlight/self_save")
+
+    def test_the_line_in_3_s_at_its_loss_rate(self):
+        """msg_67d193f88234: "当前低于 20%，或者按掉血速度 3 秒后会低于 20%，就放"."""
+        s = Sim()
+        s.mobs = [mob("M", (1, 0, 0), "Owenlight")]
+        s.set("Owenlight", combat=True, attackers=["M"])
+        for _ in range(4):
+            s.round()
+        for hp in (90, 80, 70, 60, 50):                   # 10 % a second: at 50 %, 20 % in 3 s (not below)
+            s.set("Owenlight", hp=hp)
+            self.assertNotEqual(s.round()["by"], "Owenlight/self_save", hp)
+        s.set("Owenlight", hp=40)                         # 40 % now, 10 % in 3 s
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/self_save", self.DP))
+
+    def test_under_water_it_saves_itself_unless_surfacing_is_urgent(self):
+        """msg_67d193f88234: above 10 s of breath its own save first (the surface move comes with the second action or
+        the next round), at 10 s or less surfacing first."""
+        for left, first in ((18, "Owenlight/self_save"), (8, "Owenlight/A_breath")):
+            s = self.sim()
+            s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": left, "max_sec": 60,
+                                                                "state": "draining"})
+            s.set("Owenlight", pos=(0, 0, -10))
+            s.mobs = [mob("M", (1, 0, -10), "Owenlight")]
+            s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": left, "max_sec": 60,
+                                                                "state": "draining"})
+            self.assertEqual(s.round()["by"], first, left)
 
 
 class OneAction(unittest.TestCase):
