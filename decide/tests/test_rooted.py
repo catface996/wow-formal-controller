@@ -8,6 +8,7 @@ import json
 import math
 import types
 import unittest
+from pathlib import Path
 
 from decide import marks
 from decide.tests.party import IDS, SPELL, Party, act, mob
@@ -26,15 +27,23 @@ def aura(name="Frost Nova", left=8.0, kind="debuff"):
     return {"name": name, "type": kind, "remaining_sec": left}
 
 
+ON = {n: {"retreat_rooted": True} for n in IDS}   # decide/config.json retreat_rooted (off in the file, 2026-12-08)
+
+
+def switched(on=True, **more):
+    """{member: settings}: retreat_rooted on (or off) for all five, plus more {key: value} for all five."""
+    return {n: {"retreat_rooted": on, **more} for n in IDS}
+
+
 class Scene:
     """A retreat under way: all five walk their ways back (7 yd a round), the tank still fights (the retreat stays
-    on), the mobs that came wait 60 yd east of the party (no idle mob near anyone)."""
+    on), the mobs that came wait 60 yd east of the party (no idle mob near anyone). settings: decide/config.json for
+    the five (default: retreat_rooted on)."""
 
     def __init__(self, tank_attacking=None, settings=None):
         self.b = b = Back()
         b.p.walkers = {n: 7.0 for n in IDS}
-        if settings:
-            b.p.settings = settings
+        b.p.settings = settings if settings is not None else ON
         if tank_attacking:
             b.p.guards["Owentank"].memory["attacking"] = tank_attacking
         b.place(Owentank={"combat": True, "attackers": ["m0"]})
@@ -274,7 +283,7 @@ class Walk(unittest.TestCase):
 
 class Lines(unittest.TestCase):
     def test_one_rooted_and_one_rooted_end_line_with_the_second_pass_on(self):
-        s = Scene(settings={n: {"second_action": True} for n in IDS})
+        s = Scene(settings=switched(second_action=True))
         for _ in range(2):
             s.round()   # past its first leg
         g = s.g("Owenblade")
@@ -293,17 +302,31 @@ class Lines(unittest.TestCase):
         rooted, ended = s.lines("Owenblade", "rooted"), s.lines("Owenblade", "rooted_end")
         self.assertEqual(len(rooted), 1, rooted)
         self.assertEqual(len(ended), 1, ended)
+        self.assertEqual(ended[0]["why"], "free")
         legs = len(s.b.p.pipe.retreat.routes["Owenblade"])
         self.assertGreaterEqual(leg, 2)
         r = rooted[0]
-        self.assertEqual({k: r[k] for k in ("kind", "aura", "leg", "legs", "hp", "hit_by")},
-                         {"kind": "root", "aura": "Frost Nova", "leg": leg, "legs": legs, "hp": 100, "hit_by": 1})
+        self.assertEqual({k: r[k] for k in ("kind", "aura", "leg", "legs", "to", "hp", "hit_by")},
+                         {"kind": "root", "aura": "Frost Nova", "leg": leg, "legs": legs, "to": None, "hp": 100,
+                          "hit_by": 1})
         self.assertEqual((ended[0]["aura"], ended[0]["after_s"]), ("Frost Nova", round(t1 - t0, 1)))
+
+    def test_every_tree_ends_its_hold_with_one_line(self):
+        for n in IDS:
+            with self.subTest(n):
+                s = Scene()
+                s.root(n)
+                s.round()
+                s.free(n)
+                for _ in range(2):
+                    s.round()
+                self.assertEqual([x["why"] for x in s.lines(n, "rooted_end")], ["free"])
+                self.assertNotIn("rooted", s.g(n).memory)
 
     def test_the_paladin_s_save_then_its_rooted_line_from_the_second_pass(self):
         """The first pass casts its self save (before R_retreat); the second reaches the rooted group, its line goes
         out with the sent second action, and only once."""
-        s = Scene(settings={n: {"second_action": True} for n in IDS})
+        s = Scene(settings=switched(second_action=True))
         s.root("Owenlight")
         s.near("a", "Owenlight", 2.0)
         s.b.p.set("Owenlight", hp=14)
@@ -314,17 +337,44 @@ class Lines(unittest.TestCase):
             s.round()
         self.assertEqual(len(s.lines("Owenlight", "rooted")), 1)
 
-    def test_a_hold_from_an_earlier_retreat_leaves_no_end_line_and_a_new_one_its_own_line(self):
+    def test_a_hold_from_an_earlier_retreat_ends_as_retreat_over_and_a_new_one_has_its_own_line(self):
         s = Scene()
         g = s.g("Owenblade")
-        g.memory["rooted"] = {"since": -1.0, "kind": "root", "aura": "Web", "t0": 0.0}
+        g.memory["rooted"] = {"since": -1.0, "kind": "root", "aura": "Web", "t0": s.b.p.now[0] - 5, "last": ["root", "Web"],
+                              "until": s.b.p.now[0] + 30}
         s.round()
         self.assertNotIn("rooted", g.memory)
-        self.assertFalse(s.lines("Owenblade", "rooted_end"))
-        g.memory["rooted"] = {"since": -1.0, "kind": "root", "aura": "Web", "t0": 0.0}
+        self.assertEqual([(x["aura"], x["why"], x["after_s"]) for x in s.lines("Owenblade", "rooted_end")],
+                         [("Web", "retreat_over", 5.0)])
+        g.memory["rooted"] = {"since": -1.0, "kind": "root", "aura": "Web", "t0": 0.0, "last": ["root", "Web"],
+                              "until": None}
         s.root("Owenblade")
         s.round()
         self.assertEqual([x["aura"] for x in s.lines("Owenblade", "rooted")], ["Frost Nova"])
+
+    def test_the_retreat_ends_while_it_is_held(self):
+        """Module 2 ends the retreat when the main stood 6 s (common/retreat.py, not changed here): the held tank's
+        hold ends with it, its line says so."""
+        s = Scene()
+        s.root("Owentank")
+        for _ in range(10):
+            s.round()
+            if s.b.p.pipe.retreat.state != "retreat":
+                break
+        self.assertNotEqual(s.b.p.pipe.retreat.state, "retreat")
+        s.round()
+        ended = s.lines("Owentank", "rooted_end")
+        self.assertEqual([x["why"] for x in ended], ["retreat_over"])
+        self.assertNotIn("rooted", s.g("Owentank").memory)
+
+    def test_switched_off_meanwhile_its_hold_goes_without_a_line(self):
+        s = Scene()
+        s.root("Owenblade")
+        s.round()
+        s.b.p.settings = switched(False)
+        s.round()
+        self.assertNotIn("rooted", s.g("Owenblade").memory)
+        self.assertFalse(s.lines("Owenblade", "rooted_end"))
 
 
 class Mage(unittest.TestCase):
@@ -403,7 +453,7 @@ class Mage(unittest.TestCase):
 
     def test_the_rows_in_order(self):
         rooted = M.TREE.children[2].children[0]
-        self.assertEqual([r.name for r in rooted.children], ["stunned", "casting", "frost_nova", "nuke", "hold"])
+        self.assertEqual([r.name for r in rooted.children], ["stunned", "unread", "casting", "frost_nova", "nuke", "hold"])
         self.assertEqual([n for n, _w, _t in M.ROOTED], ["casting", "frost_nova", "nuke"])
 
 
@@ -511,7 +561,7 @@ class Healer(unittest.TestCase):
 
     def test_the_rows_in_order(self):
         rooted = H.TREE.children[1].children[0]
-        self.assertEqual([r.name for r in rooted.children], ["stunned", "casting", "C2_danger", "C4_heal", "hold"])
+        self.assertEqual([r.name for r in rooted.children], ["stunned", "unread", "casting", "C2_danger", "C4_heal", "hold"])
 
 
 class Trees(unittest.TestCase):
@@ -522,9 +572,9 @@ class Trees(unittest.TestCase):
             self.assertIsInstance(r.children[0], Group, n)
             self.assertEqual(r.children[0].name, "rooted", n)
             names = [ch.name for ch in r.children[0].children]
-            self.assertEqual((names[0], names[-1]), ("stunned", "hold"), n)
+            self.assertEqual((names[:2], names[-1]), (["stunned", "unread"], "hold"), n)
             if n in MELEE:
-                self.assertEqual(names, ["stunned", "hit_back", "hold"], n)
+                self.assertEqual(names, ["stunned", "unread", "hit_back", "hold"], n)
             self.assertEqual(r.children[1].name, "stop_attack", n)
 
 
@@ -532,6 +582,7 @@ class Outside(unittest.TestCase):
     def test_outside_a_retreat_a_root_changes_nothing(self):
         def run(rooted):
             p = Party()
+            p.settings = ON
             for k, n in enumerate(IDS):
                 p.set(n, pos=(k * 2.0, 0, 0), combat=True)
             p.mobs = [mob("x", (1.0, 1.0, 0), "Owentank")]
@@ -549,6 +600,216 @@ class Outside(unittest.TestCase):
         plain, held = run(False), run(True)
         self.assertEqual(plain, held)
         self.assertFalse([1 for rnd in held for _a, b in rnd.values() if "rooted" in str(b)])
+
+    def test_outside_a_retreat_the_stunned_paladin_still_tries_its_save(self):
+        p = Party()
+        p.settings = ON
+        for k, n in enumerate(IDS):
+            p.set(n, pos=(k * 2.0, 0, 0), combat=True)
+        p.mobs = [mob("x", (5.0, 1.0, 0), "Owenlight")]
+        p.set("Owenlight", pos=(4.0, 0, 0), combat=True, attackers=["x"], hp=12)
+        p.party["Owenlight"]["auras"] = p.party["Owenlight"]["auras"] + [aura("Hammer of Justice", 5.0)]
+        res = p.round()
+        self.assertEqual(p.pipe.retreat.state, "idle")
+        self.assertEqual(res["Owenlight"]["by"], "Owenlight/self_save")
+
+
+class Kept(unittest.TestCase):
+    """Review item 4: a status not read for a while does not end the hold the last one showed while that hold has
+    time left."""
+
+    def stale(self, s, name, age=5.0):
+        s.b.p.party[name]["status_age_s"] = age
+
+    def test_an_unread_status_keeps_the_hold_no_stuck_skip(self):
+        s = Scene()
+        g = s.g("Owenblade")
+        s.root("Owenblade", left=6.0)
+        s.round()
+        leg = g.memory["retreat_walk"]["i"]
+        for _ in range(3):
+            self.stale(s, "Owenblade")
+            res = s.round()
+            self.assertEqual((res["Owenblade"]["action"], by(res, "Owenblade")), (None, "Owenblade/R_retreat/rooted/unread"))
+        self.assertFalse(s.lines("Owenblade", "stuck_skip") + s.lines("Owenblade", "rooted_end"))
+        for _ in range(3):   # 6 s after the read: the hold has run out, the walk is judged again
+            self.stale(s, "Owenblade")
+            res = s.round()
+        self.assertNotIn("/rooted", by(res, "Owenblade"))
+        self.assertEqual([x["why"] for x in s.lines("Owenblade", "rooted_end")], ["free"])
+        self.assertEqual(g.memory["retreat_walk"]["i"], leg, "not skipped while it was held")
+
+    def test_the_kept_hold_ends_by_the_time_left_at_its_read(self):
+        """6 s left in a status 1 s old: 5 s from that round, not 6."""
+        s = Scene()
+        s.root("Owenblade", left=6.0)
+        s.b.p.party["Owenblade"]["status_age_s"] = 1.0
+        s.round()
+        got = []
+        for _ in range(5):
+            self.stale(s, "Owenblade")
+            got.append(by(s.round(), "Owenblade"))
+        self.assertEqual(got[:4], ["Owenblade/R_retreat/rooted/unread"] * 4)
+        self.assertNotIn("/rooted", got[4])
+
+    def test_a_hold_with_no_end_given_is_not_kept(self):
+        s = Scene()
+        s.root("Owenblade", left=None)
+        s.round()
+        self.stale(s, "Owenblade")
+        res = s.round()
+        self.assertNotIn("/rooted", by(res, "Owenblade"))
+        self.assertEqual([x["why"] for x in s.lines("Owenblade", "rooted_end")], ["free"])
+
+    def test_a_fresh_status_without_it_ends_the_hold_at_once(self):
+        s = Scene()
+        s.root("Owenblade", left=8.0)
+        s.round()
+        s.free("Owenblade")
+        res = s.round()
+        self.assertNotIn("/rooted", by(res, "Owenblade"))
+        self.assertEqual(len(s.lines("Owenblade", "rooted_end")), 1)
+
+    def test_the_kept_hold_is_this_retreat_s(self):
+        s = Scene()
+        g = s.g("Owenblade")
+        s.root("Owenblade")
+        s.round()
+        g.memory["rooted"]["since"] = -1.0   # as if from an earlier retreat
+        self.stale(s, "Owenblade")
+        res = s.round()
+        self.assertNotIn("/rooted", by(res, "Owenblade"))
+        self.assertEqual([x["why"] for x in s.lines("Owenblade", "rooted_end")], ["retreat_over"])
+
+
+class More(unittest.TestCase):
+    def test_a_root_then_a_stun_the_stun_takes_over(self):
+        s = Scene()
+        s.root("Owentank")
+        s.near("a", "Owentank", 2.0)
+        res = s.round()
+        self.assertEqual(act(res["Owentank"]).get("do"), "attack")
+        s.root("Owentank", "War Stomp", 2.0)
+        res = s.round()
+        self.assertEqual((res["Owentank"]["action"], by(res, "Owentank")), (None, "Owentank/R_retreat/rooted/stunned"))
+        self.assertEqual(len(s.lines("Owentank", "rooted")), 1)
+
+    def test_walking_to_owenheal_when_rooted_it_goes_on_toward_him_after(self):
+        s = Scene(settings={n: {"retreat_rooted": True, "retreat_stuck_to": True} for n in IDS})
+        g = s.g("Owentank")
+        s.b.p.walkers["Owentank"] = 0.0
+        for _ in range(6):
+            s.round()
+            if g.memory["retreat_walk"].get("to"):
+                break
+        self.assertEqual(g.memory["retreat_walk"].get("to"), "Owenheal")
+        s.root("Owentank")
+        res = s.round()
+        self.assertEqual(by(res, "Owentank"), "Owentank/R_retreat/rooted/hold")
+        self.assertEqual(s.lines("Owentank", "rooted")[0]["to"], "Owenheal")
+        s.round()
+        s.free("Owentank")
+        res = s.round()
+        self.assertEqual(act(res["Owentank"]).get("why"), "retreat: stuck, to Owenheal", "at once, the same way")
+
+    def test_the_stunned_paladin_saves_itself_only_once_the_stun_ends(self):
+        s = Scene()
+        s.root("Owenlight", "Hammer of Justice", 5.0)
+        s.near("a", "Owenlight", 2.0)
+        s.b.p.set("Owenlight", hp=12)
+        res = s.round()
+        self.assertEqual((res["Owenlight"]["action"], by(res, "Owenlight"), res["Owenlight"]["sent"]),
+                         (None, "Owenlight/R_retreat/rooted/stunned", []))
+        s.free("Owenlight", "Hammer of Justice")
+        res = s.round()
+        self.assertEqual((by(res, "Owenlight"), act(res["Owenlight"]).get("spell")),
+                         ("Owenlight/self_save", SPELL["Owenlight"]["Divine Protection"]))
+
+    def test_after_the_hold_its_leg_is_logged_anew(self):
+        """Review item 8: a new leg line (leg_t / leg_from from there) for the same leg: the hold is no walk time."""
+        s = Scene()
+        g = s.g("Owenblade")
+        s.root("Owenblade")
+        s.round()
+        leg = g.memory["retreat_walk"]["i"] + 1
+        s.free("Owenblade")
+        s.b.p.walkers["Owenblade"] = 0.0   # not on its way yet when the move goes out
+        t_end = s.b.p.now[0]
+        res = s.round()
+        self.assertEqual(act(res["Owenblade"]).get("do"), "move")
+        got = s.b.lines("Owenblade")
+        end = next(k for k, x in enumerate(got) if x["retreat"] == "rooted_end")
+        legs = [x for x in got[end + 1:] if x["retreat"] == "leg"]
+        self.assertEqual([x["leg"] for x in legs], [leg])
+        self.assertEqual(g.memory["retreat_walk"]["leg_t"], t_end)
+
+    def test_at_the_end_of_its_way_the_leg_is_its_last(self):
+        s = Scene()
+        g = s.g("Owenblade")
+        s.b.p.walkers["Owenblade"] = 30.0
+        for _ in range(10):
+            s.round()
+            if g.memory["retreat_walk"]["done"]:
+                break
+        self.assertTrue(g.memory["retreat_walk"]["done"])
+        s.root("Owenblade")
+        s.round()
+        r = s.lines("Owenblade", "rooted")[0]
+        self.assertEqual(r["leg"], r["legs"])
+
+
+class Off(unittest.TestCase):
+    """The switch retreat_rooted off (decide/config.json, the default): exactly the retreat of before."""
+
+    def run_off(self, rooted, who="Owenblade", rounds=5):
+        s = Scene(settings=switched(False))
+        s.b.p.walkers[who] = 0.0
+        if rooted:
+            s.root(who)
+            s.near("a", who, 2.0)
+        else:
+            s.near("a", who, 2.0)
+        out = [{n: (r[n]["action"], r[n]["by"]) for n in IDS} for r in (s.round() for _ in range(rounds))]
+        lines = {n: [{k: v for k, v in x.items() if k not in ("debuffs", "t")} for x in s.b.lines(n)] for n in IDS}
+        return out, lines, s
+
+    def test_off_a_root_changes_nothing(self):
+        for who in ("Owenblade", "Owenheal", "Owentank"):
+            with self.subTest(who):
+                plain, plain_lines, _ = self.run_off(False, who)
+                held_, held_lines, s = self.run_off(True, who)
+                self.assertEqual(plain, held_)
+                self.assertEqual(plain_lines, held_lines)
+                self.assertFalse([1 for rnd in held_ for _a, b in rnd.values() if "rooted" in str(b)])
+                self.assertFalse(s.lines(who, "rooted") + s.lines(who, "rooted_end"))
+
+    def test_off_a_rooted_rogue_skips_its_leg_as_before(self):
+        _out, _lines, s = self.run_off(True, "Owenblade")
+        skip = s.lines("Owenblade", "stuck_skip")
+        self.assertTrue(skip)
+        self.assertEqual(skip[0]["debuffs"], ["Frost Nova"])
+
+    def test_off_the_stunned_paladin_saves_itself_as_before(self):
+        s = Scene(settings=switched(False))
+        s.root("Owenlight", "Hammer of Justice", 5.0)
+        s.b.p.set("Owenlight", hp=12)
+        res = s.round()
+        self.assertEqual(by(res, "Owenlight"), "Owenlight/self_save")
+
+    def test_missing_or_not_true_is_off(self):
+        for value in (None, 1, "true", "yes"):
+            with self.subTest(value):
+                cfg = {n: ({} if value is None else {"retreat_rooted": value}) for n in IDS}
+                s = Scene(settings=cfg)
+                s.root("Owenblade")
+                s.near("a", "Owenblade", 2.0)
+                res = s.round()
+                self.assertNotIn("/rooted", by(res, "Owenblade"))
+                self.assertFalse(s.lines("Owenblade", "rooted"))
+
+    def test_the_file_has_it_off_for_all_five(self):
+        cfg = json.loads((Path(S.__file__).parents[1] / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual({n: cfg[n].get("retreat_rooted") for n in IDS}, {n: False for n in IDS})
 
 
 if __name__ == "__main__":

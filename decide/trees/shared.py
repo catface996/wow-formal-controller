@@ -619,8 +619,10 @@ STUCK_TO_LEFT_YD = 10.0      # this far from the member again after an arrival: 
 # Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869: "撤退中身上有定身类 debuff（Frost Nova
 # 等 root/stun）时，不跳点、不换路，原地反击身边在打自己的怪，定身结束再接着撤；所有职业都适用（治疗定身时照常读条治疗）"). At
 # 17:42 that day Owentank died in a retreat in Hillsbrad: its walk was found stuck and the leg skipped (stuck_skip); a
-# passive aura recording afterwards showed Torn Fin Tidehunters' Frost Nova (8 s) on four members at once. While held,
-# R_retreat's first child, the rooted group (retreat_group(rooted=...)), takes the round: stunned -> nothing; rooted ->
+# passive aura recording afterwards showed Torn Fin Tidehunters' Frost Nova (8 s) on four members at once. Behind the
+# switch retreat_rooted (decide/config.json, per character, false for all five until the user answers: Supervisor
+# msg_1d63b9bd5104; off = the retreat of before, rooted_on). While held, R_retreat's first child, the rooted group
+# (retreat_group(rooted=...)), takes the round: stunned -> nothing; rooted ->
 # the tree's own rows (melee: hit back, HIT_BACK; the mage: Frost Nova, a nuke; the healer: its fight heals, no walk),
 # else HOLD; the leg is neither judged stuck nor skipped and is walked again once the hold ends. The status gives
 # each aura's name / type / remaining_sec only, no rooted / stunned flag: a hold is judged by the debuff's NAME. The
@@ -800,23 +802,36 @@ def stuck_to_on(c, stuck_to):
     return stuck_to if stuck_to and c.setting(STUCK_TO_SWITCH, False) is True else None
 
 
+ROOTED_SWITCH = "retreat_rooted"   # decide/config.json: the held-in-place rules on for this character (default off)
+
+
+def rooted_on(c):
+    """This character's switch retreat_rooted is on (Supervisor msg_1d63b9bd5104: the held-in-place rules change the
+    retreat, which the user said to leave as it is for now: off until he answers). Off: no rooted group, none of its
+    bookkeeping (memory move / move_stuck kept, no flags no_walk) and no rooted / rooted_end lines, as before."""
+    return c.setting(ROOTED_SWITCH, False) is True
+
+
 def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
-    """Every tree's R_retreat group: held in place (rooted / stunned, `held`): the `rooted` group first (the tree's own
-    rows, `rooted`; stunned: nothing), else stop an attack order, `before` (the mage's Frost Nova), the walk back (a
-    stuck leg: toward member `stuck_to` when given and its switch is on, stuck_to_on), `middle` (the healer's instants
-    between the legs), else HOLD. prepare: the end of a hold is logged (r_held_end)."""
+    """Every tree's R_retreat group: held in place (`holding`) with the switch retreat_rooted on (rooted_on): the
+    rooted group first (stunned: nothing; the status not read this pass but the last one's hold not run out: nothing,
+    "unread"; else the tree's own rows, `rooted`; else HOLD), else stop an attack order, `before` (the mage's Frost
+    Nova), the walk back (a stuck leg: toward member `stuck_to` when given and its switch is on, stuck_to_on),
+    `middle` (the healer's instants between the legs), else HOLD. The end of a hold is logged by held_end (every
+    tree's prepare)."""
     return Group("R_retreat",
                  Group("rooted",
-                       Rule("stunned", lambda c: held(c)[0] == "stun", lambda c: HOLD),
+                       Rule("stunned", lambda c: holding(c)[0] == "stun", lambda c: HOLD),
+                       Rule("unread", lambda c: held(c) is None, lambda c: HOLD),
                        *rooted,
                        Rule("hold", lambda c: True, lambda c: HOLD),
-                       when=lambda c: held(c) is not None, prepare=r_held),
+                       when=lambda c: rooted_on(c) and holding(c) is not None, prepare=r_held),
                  Rule("stop_attack", lambda c: True, r_stop_attack),
                  *before,
                  Rule("walk", lambda c: True, lambda c: r_walk(c, stuck_to_on(c, stuck_to))),
                  *middle,
                  Rule("hold", lambda c: True, lambda c: HOLD),
-                 when=retreat_on, prepare=r_held_end)
+                 when=retreat_on)
 
 
 def _num(v):
@@ -824,13 +839,15 @@ def _num(v):
 
 
 def held(c):
-    """Is this character held in place? ("stun", aura name): a debuff of STUN_AURAS (it can do nothing); ("root", aura
-    name): one of ROOT_AURAS (it can still attack and cast, not walk); None. Only a debuff with time left (its
-    remaining_sec counted down by the status' age, or none given) from a status at most HELD_FRESH_S old (the age in
-    the record plus the round's own age, as breath.py counts it); a stun wins over a root. Once a pass (flags)."""
+    """Is this character held in place, by its own fresh status? ("stun", aura name): a debuff of STUN_AURAS (it can
+    do nothing); ("root", aura name): one of ROOT_AURAS (it can still attack and cast, not walk); None. Only a debuff
+    with time left (its remaining_sec counted down by the status' age, or none given) from a status at most
+    HELD_FRESH_S old (the age in the record plus the round's own age, as breath.py counts it); a stun wins over a
+    root. Once a pass (flags["held"]; flags["held_fresh"]: the status was fresh enough to judge; flags["held_until"]:
+    when the chosen debuff runs out, None when no end is given)."""
     if "held" in c.flags:
         return c.flags["held"]
-    c.flags["held"] = None
+    c.flags.update(held=None, held_fresh=False, held_until=None)
     me = c.me
     age, auras = me.get("status_age_s"), me.get("auras")
     if not _num(age) or not isinstance(auras, list):
@@ -839,7 +856,8 @@ def held(c):
     age_s = float(age) + (max(0.0, c.now - float(src)) if _num(src) else 0.0)
     if age_s > HELD_FRESH_S:
         return None
-    root = stun = None
+    c.flags["held_fresh"] = True
+    root = stun = None   # (name, until)
     for a in auras:
         if not isinstance(a, dict) or a.get("type") != "debuff":
             continue
@@ -847,12 +865,40 @@ def held(c):
         if left is not None and (not _num(left) or float(left) - age_s <= 0):
             continue
         name = a.get("name")
+        until = None if left is None else c.now + float(left) - age_s
         if name in STUN_AURAS:
-            stun = stun or name
+            stun = stun or (name, until)
         elif name in ROOT_AURAS:
-            root = root or name
-    c.flags["held"] = ("stun", stun) if stun else ("root", root) if root else None
+            root = root or (name, until)
+    kind, pick = ("stun", stun) if stun else ("root", root) if root else (None, None)
+    if pick:
+        c.flags.update(held=(kind, pick[0]), held_until=pick[1])
     return c.flags["held"]
+
+
+def hold_kept(c):
+    """No fresh status this pass (held() could not judge: review-retreat-rooted item 4, a status not read for 3 s let
+    the leg be judged stuck and skipped), but the hold the last fresh one showed has not run out (memory["rooted"]
+    ["until"]: its read time + remaining_sec): that hold, (kind, aura); else None. A hold with no end given is not
+    kept. memory["rooted"] is always this retreat's here: held_end (the tree's prepare, before) ends one of an earlier
+    retreat."""
+    held(c)
+    st = c.memory.get("rooted")
+    if c.flags.get("held_fresh") or not st:
+        return None
+    until = st.get("until")
+    return tuple(st["last"]) if until is not None and c.now < until else None
+
+
+def holding(c):
+    """Held in place this pass: by the fresh status (held), else the last one's hold kept (hold_kept); None."""
+    return held(c) or hold_kept(c)
+
+
+def stunned_in_retreat(c):
+    """Stunned in a retreat with the switch on: the paladin's self_save waits (a cast while stunned is refused, and
+    the refusal would keep Divine Protection / Lay on Hands off 2 s after the stun; review item 5)."""
+    return rooted_on(c) and retreat_on(c) and (holding(c) or (None,))[0] == "stun"
 
 
 def r_held(c):
@@ -860,17 +906,25 @@ def r_held(c):
     (memory["move"] / ["move_stuck"] cleared: no stuck_skip, no stuck_to because of the hold; once it ends r_walk sends
     the same leg again), it does not walk (flags["walking"] False: cast bars are fine; flags["no_walk"]: the healer's
     rules walk to nobody) and an attack order of the hold is stopped once more afterwards (memory["retreat_stopped"]
-    cleared: the server would walk it after the mob). memory["rooted"] = {"since", "kind", "aura", "t0"}; the line
-    {"retreat": "rooted"} once, when a hold begins (a second pass of the round finds it in memory: no second line; a
-    hold of an earlier retreat was dropped by r_held_end, R_retreat's prepare, before)."""
-    m, (kind, aura) = c.memory, held(c)
+    cleared: the server would walk it after the mob). memory["rooted"] = {"since", "kind", "aura", "t0" (of the first
+    read), "last" [kind, aura] and "until" (of the latest fresh read)}; the line {"retreat": "rooted", "kind",
+    "aura", "leg", "legs", "to" (the member a stuck walk heads for, or None), "hp", "hit_by"} once, when a hold
+    begins (a second pass of the round finds it in memory: no second line; a hold of an earlier retreat was ended by
+    held_end in the tree's prepare, before)."""
+    m, (kind, aura) = c.memory, holding(c)
     since = retreat(c).get("since")
-    if not m.get("rooted"):
-        m["rooted"] = {"since": since, "kind": kind, "aura": aura, "t0": c.now}
+    st = m.get("rooted")
+    if not st:
+        st = m["rooted"] = {"since": since, "kind": kind, "aura": aura, "t0": c.now, "last": [kind, aura],
+                            "until": None}
         w, legs = m.get("retreat_walk") or {}, len((retreat(c).get("routes") or {}).get(c.name) or [])
+        mine = w.get("since") == since
         retreat_log(c, {"retreat": "rooted", "kind": kind, "aura": aura,
-                        "leg": (w["i"] + 1) if w.get("since") == since else 1, "legs": legs,
+                        "leg": min(w["i"] + 1, legs) if mine else 1, "legs": legs,
+                        "to": w.get("to") if mine else None,
                         "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or [])})
+    if held(c) is not None:
+        st["last"], st["until"] = [kind, aura], c.flags.get("held_until")
     m.pop("move", None)
     m.pop("move_stuck", None)
     m.pop("retreat_stopped", None)
@@ -878,19 +932,28 @@ def r_held(c):
     c.flags["no_walk"] = True
 
 
-def r_held_end(c):
-    """R_retreat's prepare: the first retreat pass without a hold after one logs {"retreat": "rooted_end"} once
-    (memory["rooted"] goes). A hold kept from an earlier retreat (that retreat ended while it was held) is dropped
-    without a line."""
+def held_end(c):
+    """Every tree's prepare, every pass: the hold in memory["rooted"] is over -> {"retreat": "rooted_end", "aura",
+    "after_s", "why"} once: "free" (a pass of the same retreat with no hold, neither a fresh one nor one kept from the
+    last status), "retreat_over" (the retreat ended, or another began, while it was held; review item 3). The switch
+    turned off meanwhile: dropped without a line. A free end also lets the next move log its leg again
+    (retreat_walk["leg"] = None: a new leg line, its leg_t / leg_from from there, so a later stuck line does not count
+    the hold as walking time; review item 8). The second pass of the round finds it gone: no second line."""
     st = c.memory.get("rooted")
     if not st:
         return
-    if st.get("since") != retreat(c).get("since"):
+    if not rooted_on(c):
         c.memory.pop("rooted")
         return
-    if held(c) is None:
-        c.memory.pop("rooted")
-        retreat_log(c, {"retreat": "rooted_end", "aura": st.get("aura"), "after_s": round(c.now - st["t0"], 1)})
+    same = retreat_on(c) and retreat(c).get("since") == st.get("since")
+    if same and holding(c) is not None:
+        return
+    c.memory.pop("rooted")
+    w = c.memory.get("retreat_walk") or {}
+    if same and w.get("since") == st.get("since"):
+        w["leg"] = None
+    retreat_log(c, {"retreat": "rooted_end", "aura": st.get("aura"), "after_s": round(c.now - st["t0"], 1),
+                    "why": "free" if same else "retreat_over"})
 
 
 def my_attackers(c, reach=None):
@@ -921,7 +984,7 @@ def r_hit_back(c):
     if any(x["id"] == c.memory.get("attacking") for _d, x in near):
         return HOLD
     d, x = near[0]
-    return {"do": "attack", "target": x["id"], "why": f"rooted ({held(c)[1]}): hit back {x.get('name')} {d:.1f} yd"}
+    return {"do": "attack", "target": x["id"], "why": f"rooted ({holding(c)[1]}): hit back {x.get('name')} {d:.1f} yd"}
 
 
 HIT_BACK = Rule("hit_back", lambda c: True, r_hit_back)   # the melee trees' rooted row

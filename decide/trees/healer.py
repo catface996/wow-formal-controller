@@ -3,8 +3,9 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, instants between the legs only for someone in danger
-      (r_heal); held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun
-      debuff by name): rooted -> ROOTED: casting hold, C2_danger, C4_heal as in a fight, cast bars included, walking
+      (r_heal); held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.holding: a root / stun
+      debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: casting hold, C2_danger, C4_heal as
+      in a fight, cast bars included, walking
       and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by default) ->
@@ -315,6 +316,7 @@ def prepare(c):
     if last and last.get("t") != m.get("last_t"):
         m["last_t"] = last.get("t")
         learn(c, last)
+    S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)
     _fight, started, ended = S.fight_clock(c)

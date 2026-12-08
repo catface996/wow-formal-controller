@@ -29,8 +29,9 @@ const NODE = {
   flamestrike: '烈焰风暴', C4_line_of_sight: '视线', C4_nuke: '输出', C5_rescue: '解救队友',
   C3_rescue: '解救治疗', C3_control: '控制和群攻', C4_flee: '打逃跑的怪', stop_chase: '不追逃跑的怪', C0_stop_chase: '不追逃跑的怪',
   interrupt: '打断', R_retreat: '大撤退', walk: '往回走', T_travel: '赶路不还手', stop_attack: '停止攻击', instant_heal: '瞬发治疗',
-  // held in place in a retreat (decide/trees/shared.py retreat_group rooted, Supervisor 2026-12-08 msg_1f58903c6869)
-  rooted: '被定身', stunned: '昏迷中不动', hit_back: '原地反击', nuke: '原地输出',
+  // held in place in a retreat (decide/trees/shared.py retreat_group rooted, Supervisor 2026-12-08 msg_1f58903c6869;
+  // behind the switch retreat_rooted in decide/config.json, off by default)
+  rooted: '被定身', stunned: '昏迷中不动', unread: '读不到状态，等定身时间到', hit_back: '原地反击', nuke: '原地输出',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
@@ -243,8 +244,8 @@ function retreatText(r) {
     case 'stuck_to_arrived': return `走到 ${r.member} 身边了（撤退第 ${r.after_s} 秒，血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它），原地等`;
     case 'stuck_to_end': return `不再朝 ${r.member} 走（${STUCK_TO_WHY[r.why] || r.why || '?'}），回到自己的来路`;
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
-    case 'rooted': return `${r.kind === 'stun' ? '被昏迷' : '被定身'}（${r.aura}）：第 ${r.leg}/${r.legs} 个点不跳、不换路，${r.kind === 'stun' ? '原地不动' : '原地反击'}（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
-    case 'rooted_end': return `${r.aura} 结束（${r.after_s} 秒），接着往回走`;
+    case 'rooted': return `${r.kind === 'stun' ? '被昏迷' : '被定身'}（${r.aura}）：${r.to ? `朝 ${r.to} 走的路` : `第 ${r.leg}/${r.legs} 个点`}不跳、不换路，${r.kind === 'stun' ? '原地不动' : '原地打身边的怪或治疗'}（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
+    case 'rooted_end': return r.why === 'retreat_over' ? `撤退在 ${r.aura} 结束前就停了（定住 ${r.after_s} 秒）` : `${r.aura} 结束（${r.after_s} 秒），接着往回走`;
     default: return `大撤退：${r.retreat}`;
   }
 }

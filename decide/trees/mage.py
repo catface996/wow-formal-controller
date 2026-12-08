@@ -715,6 +715,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
     _f, started, ended = S.fight_clock(c)
@@ -1041,7 +1042,7 @@ def r_rooted_nuke(c):
     opts = [s for s in (top(c, n) for n in ROOTED_NUKES) if s and d <= float(s.get("range") or 30)]
     if not opts:
         return None
-    return cast(opts[0], x["id"], opts[1:], why=f"rooted ({S.held(c)[1]}): hit back {x.get('name')} {d:.0f} yd")
+    return cast(opts[0], x["id"], opts[1:], why=f"rooted ({S.holding(c)[1]}): hit back {x.get('name')} {d:.0f} yd")
 
 
 def rooted_casting(c):
@@ -2023,7 +2024,7 @@ def casts(rule, new_sheep=False):
 
 
 # Held in place in a retreat, rooted (shared.retreat_group(rooted=...); a stun sends nothing, before these rows;
-# Supervisor for the user 2026-12-08, msg_1f58903c6869): the first row that decides wins, else the group's hold.
+# Supervisor for the user 2026-12-08, msg_1f58903c6869; switch retreat_rooted, off by default): the first row that decides wins, else the group's hold.
 # Then-functions: HOLD (wait), r_nova (an instant; logs frost_nova; None in the global cooldown), casts(...) (no cast
 # in the global cooldown: HOLD; a cast bar while the server follow is on: stop_follow first).
 ROOTED = (

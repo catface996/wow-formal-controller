@@ -67,9 +67,10 @@ Bookkeeping (prepare, every pass):
     Owenlight.json; short rather than long, 2026-12-04 issue 1); withdrawn early when that mob casts or moves
 Out of combat the paladin follows nobody (v1).
 In a retreat (shared.retreat_group, after self_save): held in place (Supervisor for the user 2026-12-08,
-msg_1f58903c6869, shared.held: a root / stun debuff by name), rooted: auto-attack the nearest mob attacking it within
+msg_1f58903c6869, shared.holding: a root / stun debuff by name; switch retreat_rooted, off by default), rooted: auto-attack the nearest mob attacking it within
 shared.HIT_BACK_YD (shared.r_hit_back; no seal, Judgement or Hammer of Justice), stunned: nothing; the leg is walked
-again once the hold ends. self_save stays first: it is cast while rooted too.
+again once the hold ends. self_save stays first: it is cast while rooted too, not while stunned (the cast would be
+refused; shared.stunned_in_retreat), at once when the stun ends.
 
 Changes of 2026-12-04: the attack is sent again when the mob is still farther than MELEE_YD ATTACK_RESEND_S after the
 last one (the server's chase can stop, issue 15); a mob read with hp 0 or called dead by the server is no target
@@ -237,6 +238,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its
     # attack order (review-travel-hold-20261206 item 2; the docs sub-agent found the paladin never ran it)
@@ -571,9 +573,12 @@ def self_save_now(c):
     none of its saves (review 2026-12-08 1: both in danger, Lay on Hands goes to Owenheal first, the user's rescue-first
     rule; once his saves are spent or cooling, healer_saves is empty). While his saves are only refused (sight, range)
     its own Divine Protection rides in save_healer's cast; with Divine Protection cooling it waits (its own Lay on Hands
-    is his), as long as healer_saves offers him one."""
+    is his), as long as healer_saves offers him one. Stunned in a retreat with the switch retreat_rooted on
+    (shared.stunned_in_retreat): not now (review-retreat-rooted item 5), at once when the stun ends."""
     if breath_urgent(c):
         return False
+    if S.stunned_in_retreat(c):
+        return False  # stunned (switch retreat_rooted): the cast would be refused; the rooted group sends nothing
     # in a retreat, a travel hold or while A_breath surfaces (WARN_S of breath or less) the rescue group never runs:
     # nothing to yield to (follow-up reviews 2 / 2-2)
     return S.retreat_on(c) or S.travel_hold(c) or breath_acting(c) or \

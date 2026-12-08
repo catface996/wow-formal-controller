@@ -4,7 +4,8 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, no attack; held in place (Supervisor for the user
-      2026-12-08, msg_1f58903c6869, shared.held: a root / stun debuff by name): rooted -> auto-attack the nearest
+      2026-12-08, msg_1f58903c6869, shared.holding: a root / stun debuff by name; switch retreat_rooted, off by
+      default): rooted -> auto-attack the nearest
       mob attacking it within shared.HIT_BACK_YD (shared.r_hit_back; no Kick, Gouge or combo cast), stunned ->
       nothing; the leg is walked again once the hold ends
   [B] out of combat                                 -> nothing (v1: no follow, no back-off)
@@ -305,6 +306,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     check = S.self_buff_check(c, SND)
     if check and check[0] == "missed" and m.get("cp_target") == check[1].get("target"):
         m["cp"] = min(MAX_CP, m.get("cp", 0) + int(check[1].get("cp") or 0))  # it did not land: the points are there

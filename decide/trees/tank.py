@@ -66,8 +66,8 @@ attack is accepted, so a far one goes through FAR_LOCK instead of the 4 s chase 
 attacks (the attack rule's 4 s refresh), a mob hitting it is still left alone. In a retreat a stuck leg of the tank's
 way back turns its walk toward Owenheal (shared.r_walk stuck_to; behind its own switch retreat_stuck_to, default off,
 Supervisor msg_1d63b9bd5104) instead of skipping to its next point.
-Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.held: a root / stun
-debuff by name): rooted, it auto-attacks the nearest mob attacking it within shared.HIT_BACK_YD
+Held in place in a retreat (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.holding: a root / stun
+debuff by name; switch retreat_rooted, off by default): rooted, it auto-attacks the nearest mob attacking it within shared.HIT_BACK_YD
 (shared.r_hit_back; no Taunt, Shield Bash or other ability), stunned it sends nothing; the leg is walked again
 once the hold ends.
 
@@ -427,6 +427,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
