@@ -12,10 +12,14 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            level below, at least 0.3). threat = the sum. Only the mobs on the main's map count (2026-12-08 10:51,
            Shadowfang Keep: the main walked out of the instance to map 0 while the other four fought Rethilgore's
            group on map 33, about 480 yd away by raw coordinates; those mobs scored 3.9, then 2.1, against the main's
-           line 1.8 and a retreat started on map 0; the Supervisor: "撤退跨地图混算 ... 只按同一张地图算"): a mob is
-           on the maps of the members whose look sees it (its seen_by) and of the living members it attacks (on their
-           attackers, also one only their status lists, with no position). With no main, or the main's map unknown
-           (unreadable this round, its status not read yet), every mob counts as before.
+           line 1.8 and a retreat started on map 0; the Supervisor: "撤退跨地图混算 ... 只按同一张地图算"): a mob the
+           record lists (somebody's look shows it) is on the maps of the members whose look sees it (its seen_by: a
+           look lists only its own map's units, while the mob's target is only an id and may still name the main that
+           walked out); one only a status lists (no sighting, no position) is on the maps of the living members it
+           attacks. A member whose map is unknown is not on the main's map. With no main, or the main's map unknown
+           (unreadable this round, its status not read yet), every mob counts as before. A member's map is its last
+           status's (collector/record.py): one that just changed maps counts on the old one until its status is read
+           again (status_s 1: the next round, unless that read fails).
   strength the members alive near the main (same map, HERE_YD), each by its role weight (retreat_weights: the tank
            and the healer 1.5, the paladin 0.8, the mage and the rogue 0.6; full party 5.0): without its tank or its
            healer the party is much weaker (the user's words above).
@@ -29,8 +33,9 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            than the trail's jump_yd), points within ROUTE_SKIP_YD of where it stands left out; a member without one
            takes the main's. Fixed for the retreat: the guards walk them point by point (decide/trees/shared.py
            r_walk).
-  end      out of combat (CALM_S without any sign: nobody in combat or attacked, no mob coming), or the main at its
-           route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
+  end      out of combat (CALM_S without any sign: nobody near the main in combat or attacked, no mob on the main's
+           map fighting or coming: a member fighting on another map does not keep the retreat going), or the main at
+           its route's last point ("no more points": nothing left to choose), or the main stuck (moved < STUCK_YD in
            STUCK_S), or no main. Then the party fights as before; no second retreat until that episode is over.
 
 Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (threat, line, strength, every mob with
@@ -129,6 +134,11 @@ class Retreat:
         lv = [raw[n].get("level") for n in here if isinstance((raw.get(n) or {}).get("level"), (int, float))]
         party_level = sum(lv) / len(lv) if lv else None
         mobs = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict) and x.get("pos")}
+        for k in [k for k in self.track if k not in mobs]:
+            del self.track[k]
+        for k, x in mobs.items():
+            pts = [(t, p) for t, p in self.track.get(k, []) if ts - t <= window and t < ts] + [(ts, list(x["pos"]))]
+            self.track[k] = pts
         att, att_of = {}, {}      # mob id -> one attackers entry; mob id -> {the living members it attacks}
         for n, i in members.items():
             if isinstance(i, dict) and i.get("state") == "alive":
@@ -137,16 +147,14 @@ class Retreat:
                         att.setdefault(str(a["id"]), a)
                         att_of.setdefault(str(a["id"]), set()).add(n)
         if on_map is not None:
+            # one the record lists: its viewers' maps (its target is only an id, it may still name the main that
+            # walked out); one only a status lists: the maps of the members it attacks
             on = set(on_map)
-            keep = {k for k, x in mobs.items() if on & set(x.get("seen_by") or ())} | \
-                {k for k, ns in att_of.items() if on & ns}
+            seen = {str(x.get("id")): set(x.get("seen_by") or ()) for x in rec.get("mobs") or [] if isinstance(x, dict)}
+            keep = {k for k, vs in seen.items() if on & vs} | \
+                {k for k, ns in att_of.items() if k not in seen and on & ns}
             mobs = {k: x for k, x in mobs.items() if k in keep}
             att = {k: a for k, a in att.items() if k in keep}
-        for k in [k for k in self.track if k not in mobs]:
-            del self.track[k]
-        for k, x in mobs.items():
-            pts = [(t, p) for t, p in self.track.get(k, []) if ts - t <= window and t < ts] + [(ts, list(x["pos"]))]
-            self.track[k] = pts
         out = []
         for k in set(att) | set(mobs):
             x = mobs.get(k)

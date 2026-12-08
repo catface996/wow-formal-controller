@@ -224,33 +224,36 @@ GROUP = (("w1", "Bleak Worg", 18, (-253.9, 2132.0, 82.0)), ("w2", "Bleak Worg", 
          ("r", "Rethilgore", 20, (-250.6, 2139.3, 86.2)), ("s", "Shadowfang Whitescalp", 18, (-227.6, 2145.9, 90.6)))
 
 
-def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=()):
+def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=(), on_tank=()):
     """The four inside fight the group (one mob on each, all four see them) and Deathstalker Adamant, whom only
     Owenheal's status lists (no position); the tank stands at tank_pos on map 0 with tank_att on it and tank_mobs in
-    its own look."""
+    its own look. on_tank: the group's mobs whose look target still names the tank (it walked out with them on it):
+    the record's attackers_of lists them on the tank, though only the four inside see them."""
     members = {n: mem(n, tank_pos if n == "Owentank" else (-245.0, 2137.0, 87.0), map_=0 if n == "Owentank" else 33,
                       level=29) for n in NAMES}
+    members["Owentank"]["attackers"] = list(tank_att)
     mobs = []
     for (mid, name, level, pos), n in zip(GROUP, INSIDE):
+        who = "Owentank" if mid in on_tank else n
         x = {**mob(mid, pos, rank="elite", level=level, seen_by=INSIDE), "name": name,
-             "target": {"id": IDS[n], "name": n}, "attacking": n}
+             "target": {"id": IDS[who], "name": who}, "attacking": who}
         mobs.append(x)
-        members[n]["attackers"].append({"id": mid, "name": name, "level": level, "pos": x["pos"], "distance": 3.0,
-                                        "seen": True})
+        members[who]["attackers"].append({"id": mid, "name": name, "level": level, "pos": x["pos"], "distance": 3.0,
+                                          "seen": True})
     members["Owenheal"]["attackers"].append({"id": "adamant", "name": "Deathstalker Adamant", "level": 18, "pos": None,
                                              "distance": None, "seen": False})
-    for n in INSIDE:
-        members[n]["combat"] = members[n]["attacked"] = True
-    members["Owentank"].update(attackers=list(tank_att), combat=bool(tank_att), attacked=bool(tank_att))
-    return {"schema": 1, "seq": seq, "ts": ts, "pid": 1, "poll_s": 1, "members": members, "mobs": mobs + list(tank_mobs)}
+    for m in members.values():
+        m["combat"] = m["attacked"] = bool(m["attackers"])
+    return {"schema": 1, "seq": seq, "ts": ts, "pid": 1, "poll_s": 1, "members": members,
+            "mobs": mobs + list(tank_mobs)}
 
 
 class WalkedOut:
     """The tank walked out east to TANK_OUT on map 0, 11 yd a round (its way back there), and stood; the four fought
-    inside all the while."""
+    inside all the while. kw: sfk_record's, for every round."""
 
-    def __init__(self):
-        self.pipe, self.k, self.log, self.outs = Pipeline(config.defaults()), 0, [], []
+    def __init__(self, **kw):
+        self.pipe, self.k, self.log, self.outs, self.kw = Pipeline(config.defaults()), 0, [], [], kw
         for step in range(-8, 1):
             self.round((TANK_OUT[0] + 11.0 * step, TANK_OUT[1], TANK_OUT[2]))
         for _ in range(3):
@@ -258,7 +261,7 @@ class WalkedOut:
 
     def round(self, tank_pos=TANK_OUT, **kw):
         self.k += 1
-        res = self.pipe.process(sfk_record(self.k, 1000.0 + self.k, tank_pos, **kw), 1000.0 + self.k)
+        res = self.pipe.process(sfk_record(self.k, 1000.0 + self.k, tank_pos, **{**self.kw, **kw}), 1000.0 + self.k)
         self.log += res["retreat_lines"]
         self.outs.append(res["outputs"]["Owentank"]["retreat"])
         return self.outs[-1]
@@ -274,6 +277,34 @@ class SameMap(unittest.TestCase):
         self.assertEqual([x["retreat"] for x in w.log if x["retreat"] in ("start", "skip")], [], w.log)
         self.assertEqual({r["score"] for r in w.outs}, {0.0}, "the four elites and Adamant on map 33 left out")
         self.assertEqual((w.outs[-1]["line"], w.outs[-1]["strength"]), (1.8, 1.5), "the tank alone on map 0")
+
+    def test_the_mobs_inside_still_naming_the_tank_that_walked_out_do_not_count(self):
+        """Review review-retreat-same-map-20261208 item 1: the tank walked out with Rethilgore and a worg on it; the
+        four inside still read them targeting it, so the record lists them as the tank's attackers."""
+        w = WalkedOut(on_tank=("w1", "r"))
+        self.assertGreater(len(w.pipe.trails["Owentank"].queue(0).points), 2, "a way back on map 0")
+        self.assertFalse(any(r["on"] for r in w.outs), w.log)
+        self.assertEqual([x["retreat"] for x in w.log if x["retreat"] in ("start", "skip")], [], w.log)
+        self.assertEqual({r["score"] for r in w.outs}, {0.0}, "seen only on map 33: there")
+
+    def test_a_member_whose_map_is_unknown_is_not_on_the_mains_map(self):
+        p = Party()
+        p.maps = {"Owenheal": None}                   # its status not read yet
+        p.walk_in()
+        p.coming(6, seen_by=("Owenheal",))
+        p.round()
+        r = p.round()
+        self.assertEqual((r["on"], r["score"], r["line"]), (False, 0.0, 4.2))
+
+    def test_a_fight_on_another_map_does_not_keep_the_retreat_going(self):
+        p, _r = started()
+        p.mobs = []
+        p.maps = {"Owenheal": 33}                     # ported away, two on him there
+        p.att["Owenheal"] = ("a", "b")
+        for _ in range(4):
+            r = p.round(-7.0)
+        self.assertFalse(r["on"])
+        self.assertEqual([x["how"] for x in p.log if x["retreat"] == "end"], ["out of combat"])
 
     def test_the_mobs_on_the_mains_map_count_also_one_only_its_status_lists(self):
         w = WalkedOut()
