@@ -546,6 +546,48 @@ class ShadowWordPain(unittest.TestCase):
             self.assertIsNone(s.round()["action"])
 
 
+class ShadowWordPainTightened(unittest.TestCase):
+    """2026-12-08 (Supervisor for the user, skills audit H2): mana >= 70 %, the mob >= 50 %, nobody below the Renew line."""
+
+    def fight(self, mana=(900, 1000), mob_hp=100):
+        s = Sim()
+        s.set("Owentank", combat=True, pos=(10, 0, 0))
+        s.set("Owenheal", mana=mana)
+        s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank", hp=mob_hp)]
+        for _ in range(3):
+            self.assertIsNone(s.round()["action"])     # not on the main 3 s yet
+        return s
+
+    def test_numbers(self):
+        self.assertEqual((healer.SWP_MANA, healer.SWP_MOB_HP), (70, 50))
+
+    def test_mana_floor_70(self):
+        s = self.fight(mana=(690, 1000))
+        for _ in range(3):
+            self.assertIsNone(s.round()["action"], "69 %: no Shadow Word: Pain")
+        s.set("Owenheal", mana=(700, 1000))
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenheal/C_fight/C5_shadow_word_pain", SWP, "m1"))
+
+    def test_mob_hp_floor_50(self):
+        s = self.fight(mob_hp=49)
+        for _ in range(3):
+            self.assertIsNone(s.round()["action"], "the mob at 49 %: no Shadow Word: Pain")
+        s.mobs = [mob("m1", (12, 0, 0), attacking="Owentank", hp=50)]
+        self.assertEqual(act(s.round()).get("spell"), SWP, "50 %")
+
+    def test_not_while_someone_is_below_the_renew_line(self):
+        s = self.fight()
+        s.set("Owenblade", hp=79, pos=(5, 0, 0))           # a teammate's Renew line is 80 %
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]), ("Owenheal/C_fight/C4_heal", RENEW, "2139"))
+        for _ in range(4):                                 # renewed: C4 has nothing to do, still below the line
+            d = s.round()
+            self.assertNotEqual(act(d).get("spell"), SWP, d["by"])
+        s.set("Owenblade", hp=80)
+        self.assertEqual(act(s.round()).get("spell"), SWP, "nobody below the Renew line any more")
+
+
 class ManaPotion(unittest.TestCase):
     """User 2026-12-05 "增加使用法力药水的逻辑": in a fight at <= 30 % mana, one potion per 2 min."""
 

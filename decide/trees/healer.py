@@ -21,7 +21,8 @@
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none; C3 handles danger)
       C4 someone below the Renew line               -> regular heal (no walk for anyone while someone is in danger,
                                                        Owenheal is attacked or it settled on a safe spot < 6 s ago)
-      C5 Shadow Word: Pain on a mob hitting the main
+      C5 Shadow Word: Pain on a mob hitting the main (mana >= 70 %, the mob >= 50 %, nobody below the Renew line;
+         tightened 2026-12-08, skills audit H2: it took 31 % of the mana)
       C6 otherwise                                  -> nothing
 
 One action a round (user rule): where v2 says "同轮附带" (an instant in the same round as a move), the move is sent
@@ -76,7 +77,10 @@ LOW_MANA, OOM = 35, 15
 RESERVE_SPELL = "Lesser Heal"
 DOWNRANK_COVER = 0.85
 OOC_HEAL_HP, OOC_DRINK_HEAL_HP = 70, 40
-SWP_MANA, SWP_MOB_HP, SWP_ON_MAIN_S, SWP_EVERY_S, SWP_NEAR_MAIN_YD = 50, 25, 3.0, 18.0, 10.0
+# Shadow Word: Pain: mana and mob hp floors raised 50 -> 70 % and 25 -> 50 % (Supervisor for the user 2026-12-08, skills
+# audit H2: it took 31 % of the healer's mana in 4.5 days while heals were refused ~300 times for mana; a mob below
+# half dies before the DoT has ticked out)
+SWP_MANA, SWP_MOB_HP, SWP_ON_MAIN_S, SWP_EVERY_S, SWP_NEAR_MAIN_YD = 70, 50, 3.0, 18.0, 10.0
 FIGHT_RANGE_YD = S.FIGHT_RANGE_YD
 # mana potions (user 2026-12-05 "增加使用法力药水的逻辑"): (name, level needed, mana restored min, max), classic 1.12
 MANA_POTIONS = (("Major Mana Potion", 49, 1350, 2250), ("Superior Mana Potion", 41, 900, 1500),
@@ -695,12 +699,17 @@ def c2_mana_potion(c):
 
 
 def c5_swp(c):
+    """Shadow Word: Pain on a mob hitting the main 3 s or more (not a sheep / gouged mob, hp >= SWP_MOB_HP, not cast on
+    it within 18 s, in range where it stands): the main's own target first, else the nearest to the main within 10 yd.
+    Only with mana >= SWP_MANA and nobody below the Renew line (c4_order empty: the mana is for heals; 2026-12-08)."""
     if c.flags.get("mode") or not c.main or not c.main.get("pos"):
         return None
     pct, _ = mana(c)
     s = top(c, SWP)
     if s is None or pct is None or pct < SWP_MANA:
         return None
+    if c4_order(c):
+        return None  # someone below the Renew line (C4 had nothing to cast on him this round): no DoT
     rng = s.get("range") or 30
     since, done = c.memory.get("on_main", {}), c.memory.get("swp", {})
     asleep = c.marked("sheep", "gouge")  # damage would wake them
