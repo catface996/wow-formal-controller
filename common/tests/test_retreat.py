@@ -21,19 +21,21 @@ def mem(name, pos, hp=100, attackers=(), state="alive", map_=0, level=24):
             "life": "alive" if alive else state, "combat": bool(att), "attacked": bool(att), "attackers": att}
 
 
-def mob(mid, pos, rank="normal", level=24, reaction="hostile"):
+def mob(mid, pos, rank="normal", level=24, reaction="hostile", seen_by=NAMES):
+    """seen_by: the members whose look shows it (the record gives each one's distance); all five by default."""
     return {"id": mid, "name": "Mob " + mid, "level": level, "rank": rank, "reaction": reaction,
-            "pos": [float(v) for v in pos], "hp_pct": 100, "target": None, "attacking": None}
+            "pos": [float(v) for v in pos], "hp_pct": 100, "target": None, "attacking": None,
+            "seen_by": {n: None for n in seen_by}}
 
 
 class Party:
     """The five stand together at x (they walked along +x before: their trails go back west); mobs move by their own
-    speed each record (one a second)."""
+    speed each record (one a second). maps: member -> its map, where it is not on self.map."""
 
     def __init__(self, **cfg):
         self.pipe = Pipeline({**config.defaults(), **cfg})
         self.ts, self.seq, self.x, self.map = 1000.0, 0, 0.0, 0
-        self.hp, self.att, self.state = {}, {}, {}
+        self.hp, self.att, self.state, self.maps = {}, {}, {}, {}
         self.mobs = []          # [mob dict, (vx, vy)]
         self.log, self.out = [], None
 
@@ -41,7 +43,7 @@ class Party:
         self.x += step
         self.seq += 1
         members = {n: mem(n, (self.x + (main_step or 0) if n == "Owentank" else self.x, 0, 0), self.hp.get(n, 100),
-                          self.att.get(n, ()), self.state.get(n, "alive"), self.map) for n in NAMES}
+                          self.att.get(n, ()), self.state.get(n, "alive"), self.maps.get(n, self.map)) for n in NAMES}
         if getattr(self, "carried", None):
             for m in members.values():
                 m[self.carried] = True
@@ -210,6 +212,110 @@ class Skip(unittest.TestCase):
             for _ in range(2):
                 r = p.round()
             self.assertTrue(r["on"], key)
+
+
+# 2026-12-08 10:51 (logs/common.jsonl): the helmsman walked Owentank (the main) out of Shadowfang Keep to map 0 while
+# the other four fought Rethilgore's group inside (map 33), about 480 yd away by raw coordinates; levels and places as
+# logged. The score counted them (3.9, then 2.1, against the main's line 1.8) and a retreat started on map 0. The
+# Supervisor: "撤退跨地图混算（坦克在 map 0、怪在 map 33）：顺手修，只按同一张地图算".
+TANK_OUT = (-274.0, 1649.1, 77.4)
+INSIDE = ("Owenlight", "Owenheal", "Owenfrost", "Owenblade")
+GROUP = (("w1", "Bleak Worg", 18, (-253.9, 2132.0, 82.0)), ("w2", "Bleak Worg", 19, (-241.1, 2141.7, 88.0)),
+         ("r", "Rethilgore", 20, (-250.6, 2139.3, 86.2)), ("s", "Shadowfang Whitescalp", 18, (-227.6, 2145.9, 90.6)))
+
+
+def sfk_record(seq, ts, tank_pos, tank_att=(), tank_mobs=()):
+    """The four inside fight the group (one mob on each, all four see them) and Deathstalker Adamant, whom only
+    Owenheal's status lists (no position); the tank stands at tank_pos on map 0 with tank_att on it and tank_mobs in
+    its own look."""
+    members = {n: mem(n, tank_pos if n == "Owentank" else (-245.0, 2137.0, 87.0), map_=0 if n == "Owentank" else 33,
+                      level=29) for n in NAMES}
+    mobs = []
+    for (mid, name, level, pos), n in zip(GROUP, INSIDE):
+        x = {**mob(mid, pos, rank="elite", level=level, seen_by=INSIDE), "name": name,
+             "target": {"id": IDS[n], "name": n}, "attacking": n}
+        mobs.append(x)
+        members[n]["attackers"].append({"id": mid, "name": name, "level": level, "pos": x["pos"], "distance": 3.0,
+                                        "seen": True})
+    members["Owenheal"]["attackers"].append({"id": "adamant", "name": "Deathstalker Adamant", "level": 18, "pos": None,
+                                             "distance": None, "seen": False})
+    for n in INSIDE:
+        members[n]["combat"] = members[n]["attacked"] = True
+    members["Owentank"].update(attackers=list(tank_att), combat=bool(tank_att), attacked=bool(tank_att))
+    return {"schema": 1, "seq": seq, "ts": ts, "pid": 1, "poll_s": 1, "members": members, "mobs": mobs + list(tank_mobs)}
+
+
+class WalkedOut:
+    """The tank walked out east to TANK_OUT on map 0, 11 yd a round (its way back there), and stood; the four fought
+    inside all the while."""
+
+    def __init__(self):
+        self.pipe, self.k, self.log, self.outs = Pipeline(config.defaults()), 0, [], []
+        for step in range(-8, 1):
+            self.round((TANK_OUT[0] + 11.0 * step, TANK_OUT[1], TANK_OUT[2]))
+        for _ in range(3):
+            self.round()
+
+    def round(self, tank_pos=TANK_OUT, **kw):
+        self.k += 1
+        res = self.pipe.process(sfk_record(self.k, 1000.0 + self.k, tank_pos, **kw), 1000.0 + self.k)
+        self.log += res["retreat_lines"]
+        self.outs.append(res["outputs"]["Owentank"]["retreat"])
+        return self.outs[-1]
+
+
+class SameMap(unittest.TestCase):
+    """Only the mobs on the main's map count: a mob is on the maps of the members that see it and of the living
+    members it attacks (one only a status lists, with no position, on that member's map)."""
+
+    def test_the_main_out_of_the_instance_scores_nothing_from_the_fight_inside(self):
+        w = WalkedOut()
+        self.assertTrue(w.pipe.retreat.state == "idle" and not any(r["on"] for r in w.outs), w.log)
+        self.assertEqual([x["retreat"] for x in w.log if x["retreat"] in ("start", "skip")], [], w.log)
+        self.assertEqual({r["score"] for r in w.outs}, {0.0}, "the four elites and Adamant on map 33 left out")
+        self.assertEqual((w.outs[-1]["line"], w.outs[-1]["strength"]), (1.8, 1.5), "the tank alone on map 0")
+
+    def test_the_mobs_on_the_mains_map_count_also_one_only_its_status_lists(self):
+        w = WalkedOut()
+        hound = {**mob("h", (TANK_OUT[0] + 3.0, TANK_OUT[1], TANK_OUT[2]), level=29, seen_by=("Owentank",)),
+                 "target": {"id": IDS["Owentank"], "name": "Owentank"}, "attacking": "Owentank"}
+        att = [{"id": "h", "name": "Mob h", "level": 29, "pos": hound["pos"], "distance": 3.0, "seen": True},
+               {"id": "u", "name": "Unseen", "level": 29, "pos": None, "distance": None, "seen": False}]
+        r = w.round(tank_att=att, tank_mobs=[hound])
+        self.assertEqual((r["on"], r["score"], r["line"]), (True, 2.0, 1.8), w.log)
+        start = [x for x in w.log if x["retreat"] == "start"][0]
+        self.assertEqual((start["map"], start["here"]), (0, ["Owentank"]))
+        self.assertEqual(sorted((m["id"], m["how"], m["w"]) for m in start["mobs"]),
+                         [("h", "fighting", 1.0), ("u", "fighting", 1.0)], "nothing from map 33")
+
+    def test_raw_coordinates_near_on_another_map_are_not_coming(self):
+        """Two maps' coordinates can overlap: the four on map 33 stand where the tank stands on map 0."""
+        for seen_by, on in ((INSIDE, False), (("Owentank",), True)):
+            p = Party()
+            p.maps = {n: 33 for n in INSIDE}
+            p.walk_in()
+            p.coming(6, seen_by=seen_by)
+            p.round()
+            r = p.round()
+            self.assertEqual((r["on"], r["score"], r["line"]), (on, 6.0 if on else 0.0, 1.8), seen_by)
+
+    def test_on_one_map_a_mob_the_main_does_not_see_counts(self):
+        p = Party()
+        p.walk_in()
+        p.coming(6, seen_by=("Owenheal",))
+        p.round()
+        r = p.round()
+        self.assertEqual((r["on"], r["score"], r["line"]), (True, 6.0, 6.0))
+
+    def test_the_mains_map_unknown_every_mob_counts(self):
+        p = Party()
+        p.maps = {"Owentank": None}                   # its status not read yet
+        p.walk_in()
+        p.coming(6, seen_by=INSIDE)
+        p.round()
+        r = p.round()
+        self.assertEqual((r["on"], r["score"]), (False, 6.0))
+        self.assertIn("unknown map", [x for x in p.log if x["retreat"] == "skip"][0]["why"])
 
 
 class End(unittest.TestCase):

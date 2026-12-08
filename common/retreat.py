@@ -9,7 +9,13 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            COMING_YD of the nearest member and closing in by COMING_YD_S or more, its own movement over the last
            ~2 s against where the members stand now). Each weighs its rank (RANK_WEIGHT: normal 1, rare 2, elite 3,
            rare elite 4, boss 10; unknown 1) times its level against the party's average (x1.2 a level above, x0.8 a
-           level below, at least 0.3). threat = the sum.
+           level below, at least 0.3). threat = the sum. Only the mobs on the main's map count (2026-12-08 10:51,
+           Shadowfang Keep: the main walked out of the instance to map 0 while the other four fought Rethilgore's
+           group on map 33, about 480 yd away by raw coordinates; those mobs scored 3.9, then 2.1, against the main's
+           line 1.8 and a retreat started on map 0; the Supervisor: "撤退跨地图混算 ... 只按同一张地图算"): a mob is
+           on the maps of the members whose look sees it (its seen_by) and of the living members it attacks (on their
+           attackers, also one only their status lists, with no position). With no main, or the main's map unknown
+           (unreadable this round, its status not read yet), every mob counts as before.
   strength the members alive near the main (same map, HERE_YD), each by its role weight (retreat_weights: the tank
            and the healer 1.5, the paladin 0.8, the mage and the rogue 0.6; full party 5.0): without its tank or its
            healer the party is much weaker (the user's words above).
@@ -114,24 +120,33 @@ class Retreat:
         self.tick_t = None
         self.retreated = False
 
-    def threats(self, ind, rec, here, ts, window):
-        """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first."""
+    def threats(self, ind, rec, here, ts, window, on_map=None):
+        """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first.
+        on_map: the members on the main's map; only the mobs one of them sees or that attack one of them count (see
+        the module docstring). None: every mob counts."""
         members, raw = ind.get("members") or {}, rec.get("members") or {}
         now_pos = [members[n]["pos"] for n in here if members[n].get("pos")]
         lv = [raw[n].get("level") for n in here if isinstance((raw.get(n) or {}).get("level"), (int, float))]
         party_level = sum(lv) / len(lv) if lv else None
         mobs = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict) and x.get("pos")}
-        for k in [k for k in self.track if k not in mobs]:
-            del self.track[k]
-        for k, x in mobs.items():
-            pts = [(t, p) for t, p in self.track.get(k, []) if ts - t <= window and t < ts] + [(ts, list(x["pos"]))]
-            self.track[k] = pts
-        att = {}
+        att, att_of = {}, {}      # mob id -> one attackers entry; mob id -> {the living members it attacks}
         for n, i in members.items():
             if isinstance(i, dict) and i.get("state") == "alive":
                 for a in (raw.get(n) or {}).get("attackers") or []:
                     if isinstance(a, dict) and a.get("id") is not None:
                         att.setdefault(str(a["id"]), a)
+                        att_of.setdefault(str(a["id"]), set()).add(n)
+        if on_map is not None:
+            on = set(on_map)
+            keep = {k for k, x in mobs.items() if on & set(x.get("seen_by") or ())} | \
+                {k for k, ns in att_of.items() if on & ns}
+            mobs = {k: x for k, x in mobs.items() if k in keep}
+            att = {k: a for k, a in att.items() if k in keep}
+        for k in [k for k in self.track if k not in mobs]:
+            del self.track[k]
+        for k, x in mobs.items():
+            pts = [(t, p) for t, p in self.track.get(k, []) if ts - t <= window and t < ts] + [(ts, list(x["pos"]))]
+            self.track[k] = pts
         out = []
         for k in set(att) | set(mobs):
             x = mobs.get(k)
@@ -186,7 +201,10 @@ class Retreat:
         full = sum(weights.get(n, 1.0) for n in members) or 1.0
         strength = sum(weights.get(n, 1.0) for n in here)
         line = cfg["retreat_threat"] * strength / full
-        threats, party_level = self.threats(ind, rec, here, ts, window)
+        # only the mobs on the main's map (2026-12-08 10:51 Shadowfang Keep, the module docstring)
+        on_map = [n for n, i in members.items() if isinstance(i, dict) and i.get("map") == mmap] \
+            if mi and mmap is not None else None
+        threats, party_level = self.threats(ind, rec, here, ts, window, on_map)
         score = round(sum(m["w"] for m in threats), 2)
         fight = any(members[n].get("combat") or members[n].get("attacked") for n in here)
         if threats or fight:
