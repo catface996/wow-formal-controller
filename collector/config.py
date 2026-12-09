@@ -1,7 +1,7 @@
 """collector/config.json: the five members, the poll period and the mob range.
 
-poll_s / status_s / range_yd / bags_s / bags_low_free / quest_look_s are re-read every round (a change applies without a
-restart); members, mcp_config,
+poll_s / status_s / range_yd / bags_s / bags_low_free / quest_look_s / loot_window_s / quests_s / equip_s / skills_s
+are re-read every round (a change applies without a restart); members, mcp_config,
 exclusive_with and sightings_port (the sightings view, collector/sightings_http.py; 0 = no wide looks, no cache, no
 page) are read once at start."""
 import json
@@ -20,6 +20,14 @@ TUNABLES = {  # name: (default, lowest, highest), whole numbers
     # quest givers and the hostile NPCs' early warning (Supervisor 2026-12-08): each member's NPC-only look at most
     # every quest_look_s seconds (0 = never), QUEST_PER_ROUND members a round, not while it fights
     "quest_look_s": (2, 0, 600),
+    # loot+ phase 0 (docs/design-loot-plus-20261209.md 3.6, 4, 11.1 item 2; Supervisor msg_2dcfee364331): the corpse
+    # window, loot_window_s seconds after the last fight sign while the whole party is out of it, the every-round look
+    # without alive: true (0 = off); each member's quest_log / equipment / skills every quests_s / equip_s / skills_s
+    # seconds (0 = never), one of them for one member a round at most, into data/party_items.json
+    "loot_window_s": (0, 0, 600),
+    "quests_s": (0, 0, 86400),
+    "equip_s": (0, 0, 86400),
+    "skills_s": (0, 0, 86400),
 }
 
 

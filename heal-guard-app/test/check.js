@@ -46,7 +46,7 @@ function loadMain() {
     setInterval, clearInterval, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const api = vm.runInNewContext(`${src}
 ;({ DAEMONS, setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, projectSettings, writeCollectorConfig,
-    collectorNow, annotate, refreshNames, names, paths, status, launch, sources, readNew })`, sandbox, { filename: 'main.js' });
+    collectorNow, annotate, refreshNames, names, paths, status, launch, sources, readNew, sightingsUrl })`, sandbox, { filename: 'main.js' });
   return { api, handlers };
 }
 
@@ -304,6 +304,58 @@ f = g({ config: { poll_s: 1, status_s: 1, range_yd: 100, bags_s: 300, bags_low_f
 check('collector config change: bags on again', f.text.includes('包裹每 300 秒、≤ 4 格提醒（原来不看）'), f);
 f = g({ started: true, poll_s: 1, status_s: 1, range_yd: 100, bags_s: 0, bags_low_free: 4, members: ['a'], status_fields: ['life'], parent_pid: 1 }, 'collector', null);
 check('collector start: bags off', f.text.includes('不看包裹'), f);
+// loot+ phase 0, the collector's own lines (review-lootplus-p0-20261209 item 1): a quest_log / equipment / skills read
+// that fails and the next good one, the new counts of the minute summary, the four switches on the start / config lines
+f = g({ member: 'Owenheal', items_error: 'quest_log: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', read: 'quest_log', again_s: 600 }, 'collector', null);
+check('items error: which read, why, when again, the last reading kept', f.type === 'fail' && f.label === '队员物品' && f.key === null && f.who === 'Owenheal'
+  && f.text === 'Owenheal 读不了任务日志：quest_log: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)（600 秒后再试，沿用上次的读数）', f);
+check('items error: no failed member, no undefined', !f.text.includes('读取失败') && !/undefined/.test(f.text), f);
+f = g({ member: 'Owenblade', items_error: 'timeout: no reply within 2 s', read: 'skills', again_s: 60 }, 'collector', null);
+check('items error: skills, again within a minute', f.text === 'Owenblade 读不了技能：timeout: no reply within 2 s（60 秒后再试，沿用上次的读数）', f);
+f = g({ member: 'Owenlight', items_error: 'no usable equipment reply', read: 'equipment', again_s: 1800 }, 'collector', null);
+check('items error: equipment', f.text === 'Owenlight 读不了装备：no usable equipment reply（1800 秒后再试，沿用上次的读数）', f);
+f = g({ member: 'Owenlight', items_error: 'x' }, 'collector', null);
+check('items error without read / again_s', f.type === 'fail' && !/undefined/.test(f.text) && f.text.includes('? 秒后再试'), f);
+for (const [tool, zh] of [['quest_log', '任务日志'], ['equipment', '装备'], ['skills', '技能']]) {
+  f = g({ member: 'Owenheal', items: tool, recovered: true }, 'collector', null);
+  check(`items recovered (${tool}): an event, no failure, no error`, f.type === 'event' && f.cls === 'c-event' && f.key === null && f.label === '队员物品'
+    && f.who === 'Owenheal' && f.text === `Owenheal 又能读${zh}了` && !f.text.includes('失败') && !/undefined/.test(f.text), f);
+}
+f = g({ member: 'Owenheal', state: 'ok' }, 'collector', null);
+check('the member state lines are as before', f.text === 'Owenheal 恢复读取' && f.key === null, f);
+f = g({ member: 'Owenheal', state: 'timeout: no reply within 2 s' }, 'collector', null);
+check('... a failed member still an error', f.text === 'Owenheal 读取失败：timeout: no reply within 2 s' && f.key === 'error', f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.1, look: 300, status: 150, round_ms_avg: 150, round_ms_max: 170, bags: 1,
+  items: { reads: 7, failed: 1, write_failed: 2 }, loot_window: { rounds: 40, corpse_looks: 190, full: 3 } } }, 'collector', null);
+check('collector summary: the loot+ reads and the corpse window', f.text.includes('，看包裹 1 次，读任务日志 / 装备 / 技能 7 次（失败 1），party_items.json 写入失败 2 次（文件被别的程序占着，30 秒后再试），'
+  + '尸体窗口开了 40 轮（去掉 alive 的 look 190 次，其中满 40 的 3 次）') && !/undefined/.test(f.text), f);
+f = g({ summary: { seconds: 60, rounds: 60, items: { reads: 3, failed: 0, write_failed: 0 } } }, 'collector', null);
+check('collector summary: reads without failures', f.text.endsWith('，读任务日志 / 装备 / 技能 3 次') && !f.text.includes('尸体窗口'), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 10, look: 300, status: 150, round_ms_avg: 150, round_ms_max: 170, loot_window: { rounds: 5 } } }, 'collector', null);
+check('collector summary: a window line without its counts', f.text.includes('尸体窗口开了 5 轮（去掉 alive 的 look 0 次，其中满 40 的 0 次）') && !/undefined/.test(f.text), f);
+f = g({ summary: { seconds: 60, rounds: 60, loot_window_s: 0, quests_s: 0, equip_s: 0, skills_s: 0 } }, 'collector', null);
+check('collector summary without loot+ counts says nothing of them', !/尸体窗口|任务日志/.test(f.text), f);
+const LP0 = { poll_s: 1, status_s: 2, range_yd: 100, bags_s: 300, bags_low_free: 4, quest_look_s: 2 };
+f = g({ config: { ...LP0, loot_window_s: 90, quests_s: 600, equip_s: 0, skills_s: 0 }, was: { ...LP0, loot_window_s: 0, quests_s: 0, equip_s: 0, skills_s: 0 } }, 'collector', null);
+check('collector config change shows the loot+ switches', f.text.endsWith('（原来 300 秒、4 格），尸体窗口 90 秒（原来关），任务日志每 600 秒（原来不读），不读装备，不读技能') && !/undefined/.test(f.text), f);
+f = g({ config: { ...LP0, loot_window_s: 0, quests_s: 1200, equip_s: 1800, skills_s: 21600 }, was: { ...LP0, loot_window_s: 90, quests_s: 600, equip_s: 1800, skills_s: 21600 } }, 'collector', null);
+check('collector config change: the window off, a period changed', f.text.endsWith('，尸体窗口关（原来 90 秒），任务日志每 1200 秒（原来每 600 秒），装备每 1800 秒，技能每 21600 秒'), f);
+f = g({ config: { ...LP0, loot_window_s: 90, quests_s: 0, equip_s: 0, skills_s: 0 }, was: LP0 }, 'collector', null);
+check('collector config change: old values without the keys were off', f.text.endsWith('，尸体窗口 90 秒（原来关），不读任务日志，不读装备，不读技能'), f);
+f = g({ config: { poll_s: 1, status_s: 1, range_yd: 100, bags_s: 300, bags_low_free: 4 }, was: { poll_s: 1, status_s: 1, range_yd: 100, bags_s: 300, bags_low_free: 4 } }, 'collector', null);
+check('collector config line of before loot+: nothing of it', !/尸体窗口|任务日志|装备|技能/.test(f.text), f);
+f = g({ started: true, ...LP0, loot_window_s: 90, quests_s: 600, equip_s: 1800, skills_s: 21600, members: ['a'], status_fields: ['life'], parent_pid: 1,
+  sightings: 'http://127.0.0.1:8771/' }, 'collector', null);
+check('collector start shows the loot+ switches', f.text.includes('（≤ 4 格提醒），尸体窗口 90 秒，任务日志每人每 600 秒，装备每人每 1800 秒，技能每人每 21600 秒，视野缓存 http://127.0.0.1:8771/')
+  && !/undefined/.test(f.text), f);
+f = g({ started: true, ...LP0, loot_window_s: 0, quests_s: 0, equip_s: 0, skills_s: 0, members: ['a'], status_fields: ['life'], parent_pid: 1 }, 'collector', null);
+check('collector start: all off', f.text.endsWith('，尸体窗口关，不读任务日志，不读装备，不读技能'), f);
+f = g({ backoff: 'start', why: 'open_files', poll_s: 1, extra_s: 3, slowed: ['status', 'wide', 'quest', 'bags', 'qlog', 'equip', 'skills'], combat: false,
+  configured_s: 1, clear_s: 60.0, member: 'Owentank', call: 'qlog', error: 'quest_log: Too many open files (os error 24)', errors: 1 }, 'collector', null);
+check('backoff start names the loot+ reads', f.text.includes('采集的额外读取（status、宽视野、只看 NPC 的 look、包裹、任务日志、装备、技能）') && !/undefined/.test(f.text), f);
+// the sightings window opens http://127.0.0.1:<port>/: the Host the collector's page answers (review-lootplus-p0 item 10)
+check('sightings window URL: 127.0.0.1 and the configured port', M.sightingsUrl() === `http://127.0.0.1:${JSON.parse(fs.readFileSync(path.join(tmp, 'collector', 'config.json'), 'utf8')).sightings_port}/`
+  && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(M.sightingsUrl()), M.sightingsUrl());
 f = g({ exit: 'parent_gone', parent_pid: 4242 }, 'common', null);
 check('parent gone', f.key === 'error' && f.type === 'fail' && f.text.includes('4242'), f);
 f = g({ observe: 'dead' });

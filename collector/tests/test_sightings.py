@@ -1,6 +1,7 @@
 """The sightings cache (collector/sightings.py) and its page / API (collector/sightings_http.py): user 2026-12-05
 "直接放在内存中，不放json，不放Redis，但是，要做一个展示界面，能查看，那时间先后倒序查看，要把物品种类聚合成下拉". Run from the
 project root: python -m unittest discover -s collector/tests -t ."""
+import http.client
 import json
 import tempfile
 import time
@@ -880,6 +881,68 @@ class InTheCollector(unittest.TestCase):
         c.close()
         saved = json.loads((self.tmp / "d" / "atlas.json").read_text(encoding="utf-8"))
         test.assertEqual([(n["name"], n["entry"], n["zone"]) for n in saved["npcs"]], [("Sven Yorgen", 311, "Duskwood")])
+
+
+class HostHeader(unittest.TestCase):
+    """Review-lootplus-p0-20261209 item 10: every path on the sightings port (8771) answers only a request whose Host
+    names this server, 127.0.0.1:<port> or localhost:<port> (a page on another name that resolves to 127.0.0.1, DNS
+    rebinding, sends its own name: 403), as longmove/http.py does on 8772."""
+    PATHS = ("/", "/index.html", "/api/sightings?name=x", "/api/atlas", "/api/mapcoord?zone=Westfall&x=50&y=50",
+             "/api/mappct?map=0&x=-10628.9&y=1036.7", "/api/names", "/api/categories", "/api/health", "/api/party",
+             "/api/bags", "/api/party_items", "/api/quests/givers", "/no/such/path")
+
+    def setUp(self):
+        self.srv = sightings_http.start(Sightings(), 0, party=lambda: {"ok": True, "pause_moves": False},
+                                        bags=lambda: {"ok": True, "members": {}},
+                                        party_items=lambda: {"ok": True, "members": {"Owentank": {}}})
+        self.port = self.srv.server_address[1]
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def raw(self, path, host):
+        """GET path with this Host header (None: none at all) -> (status, body)."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            c.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
+            if host is not None:
+                c.putheader("Host", host)
+            c.endheaders()
+            r = c.getresponse()
+            return r.status, r.read()
+        finally:
+            c.close()
+
+    def test_another_host_is_refused_on_every_path(self):
+        for path in self.PATHS:
+            for host in ("evil.example", f"evil.example:{self.port}", "127.0.0.1", f"127.0.0.1:{self.port + 1}",
+                         f"localhost:{self.port}.evil.example", f"[::1]:{self.port}", "", None):
+                code, body = self.raw(path, host)
+                self.assertEqual((code, json.loads(body)), (403, {"error": "unexpected Host"}), (path, host))
+
+    def test_this_servers_names_are_answered(self):
+        for path in self.PATHS:
+            for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+                code, _ = self.raw(path, host)
+                self.assertEqual(code, 404 if path == "/no/such/path" else 200, (path, host))
+
+    def test_the_consoles_window_and_longmoves_live_are_answered(self):
+        """The console opens http://127.0.0.1:<port>/ (heal-guard-app/main.js sightingsUrl; check.js checks that
+        URL) and the page fetches relative paths: Host 127.0.0.1:<port>, as urllib sends it here. longmove's Live
+        reads http://127.0.0.1:<sightings_port> with urllib (longmove/live.py API, _get)."""
+        base = f"http://127.0.0.1:{self.port}"
+        with urllib.request.urlopen(base + "/", timeout=5) as r:
+            self.assertEqual((r.status, r.headers.get_content_type()), (200, "text/html"))
+        with urllib.request.urlopen(base + "/api/categories", timeout=5) as r:
+            self.assertIn("categories", json.loads(r.read().decode("utf-8")))
+        from longmove import live
+        self.assertEqual(live.API.format(port=self.port), base)
+        deps = live.Live.__new__(live.Live)
+        deps.api = live.API.format(port=self.port)
+        self.assertEqual(deps._get("/api/party"), {"ok": True, "pause_moves": False})
+        self.assertEqual(deps._get("/api/sightings", category="corpse", limit=5)["items"], [])
+        self.assertEqual(deps._get("/api/party_items")["members"], {"Owentank": {}})
 
 
 if __name__ == "__main__":

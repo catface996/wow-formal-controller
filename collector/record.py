@@ -45,8 +45,29 @@ Rules:
   - transports (2026-12-06, add-only): the ships, zeppelins, tram cars and elevators the member's own look lists
     ({id, name, type, pos, state docked / moving, departs_in_sec, distance}), for the long move (longmove/) to board
     and leave them without polling the game itself.
+  - corpses (loot+ phase 0, docs/design-loot-plus-20261209.md 3.6 and 11.1 item 2, add-only): only in a round with
+    the runner's corpse window open (build_record(corpses=<the members whose every-round look went without alive:
+    true>)); then each member also has corpse_view (its look went without alive and came back usable: only those
+    looks count; a member not viewing says nothing about a corpse, review-lootplus-design-20261209 item 3). (While
+    loot_window_s > 0 the runner gives every record, the window open or not, each member's corpse_view, false outside
+    the window, and look_full: review-lootplus-p0-20261209 items 2 and 7; with loot_window_s 0 the record has
+    neither.) Every
+    dead creature or NPC (alive: false; a dead NPC of any reaction too: it may hold loot) that a viewing member's
+    look shows, merged by id: {id, entry (sightings.entry_of), name, pos, map, level, rank, loot_owner, can, looted,
+    seen_by}; the fields of the nearest viewer's sighting (map: its last status; loot_owner "" is None), can /
+    looted / seen_by the viewers (sorted) whose look shows it with can ['loot'] / looted true / at all: can is per
+    viewer ("can:['loot'] only while it holds money or an item you can take now"), so who still sees it after the
+    first one looted it has a share of his own (a quest item). Everything else in that round's record is built from
+    the looks without their alive: false units (alive_only), as the server's alive: true would have sent them: the
+    corpses never reach the mobs (is_mob leaves them out anyway), nor the party (party_sightings: a party member the
+    look marked alive: false would be dropped as alive: true drops it; dead members seen so far were alive: true,
+    hp 0), what the guards read stays the same.
+  - fight_sign: when the corpse window's time counts from (11.1 item 2 a): a member in combat or attacked, or a mob
+    on a member. (The window itself also needs everyone read: the runner's self.fighting empty.)
 """
 import math
+
+from .sightings import entry_of
 
 SCHEMA = 1
 REACTIONS = ("hostile", "neutral")       # creatures kept as mobs
@@ -328,11 +349,72 @@ def _life(alive, status):
     return state
 
 
-def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_ts=None, keep_npcs=()):
+CORPSE_KINDS = ("creature", "npc")   # the dead units the corpse window keeps (players are the party: never corpses)
+
+
+def alive_only(look):
+    """A look reply without its alive: false units: what the same look with alive: true would have brought (the tool:
+    "pass alive:true to drop all corpses from the result"). A reply that cannot be used is returned as it is."""
+    if look_error(look):
+        return look
+    return {**look, "entities": [e for e in look["entities"] if not (isinstance(e, dict) and e.get("alive") is False)]}
+
+
+def corpses_of(members, looks, statuses=None):
+    """-> [{id, entry, name, pos, map, level, rank, loot_owner, can, looted, seen_by}] of every dead creature / NPC
+    any member's look shows, merged by id, nearest first (see the module docstring)."""
+    out = {}
+    for name in members:
+        lk = looks.get(name)
+        if look_error(lk):
+            continue
+        me = xyz(lk["self"].get("pos"))
+        st = (statuses or {}).get(name)
+        for e in lk["entities"]:
+            if (not isinstance(e, dict) or e.get("id") is None or e.get("alive") is not False
+                    or e.get("kind") not in CORPSE_KINDS):
+                continue
+            eid = str(e["id"])
+            pos = xyz(e.get("pos"))
+            d = e.get("distance")
+            if not isinstance(d, (int, float)) or isinstance(d, bool):
+                d = distance(me, pos)
+            c = out.get(eid)
+            if c is None:
+                c = out[eid] = {"id": eid, "entry": entry_of(eid), "can": [], "looted": [], "seen_by": [], "_d": None}
+            c["seen_by"].append(name)
+            if "loot" in (e.get("can") or []):
+                c["can"].append(name)
+            if e.get("looted") is True:
+                c["looted"].append(name)
+            if "name" not in c or (d is not None and (c["_d"] is None or d < c["_d"])):
+                c.update(name=e.get("name"), pos=pos, map=st.get("map") if isinstance(st, dict) else None,
+                         level=e.get("level"), rank=e.get("rank"), loot_owner=e.get("loot_owner") or None, _d=d)
+    keys = ("id", "entry", "name", "pos", "map", "level", "rank", "loot_owner", "can", "looted", "seen_by")
+    near = sorted(out.values(), key=lambda c: (c["_d"] is None, c["_d"] or 0.0, c["id"]))
+    return [{k: sorted(c[k]) if k in ("can", "looted", "seen_by") else c[k] for k in keys} for c in near]
+
+
+def fight_sign(body):
+    """A sign of a fight in a record body (the corpse window's guard, docs/design-loot-plus-20261209.md 11.1 item 2 a):
+    a member in combat or attacked (attacked: it has attackers) by its read this round, or a mob whose target is a
+    member (its look target: also one on a member whose own read failed)."""
+    if any(m.get("combat") or m.get("attacked") for m in body["members"].values()):
+        return True
+    return any(mob.get("attacking") for mob in body.get("mobs") or [])
+
+
+def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_ts=None, keep_npcs=(), corpses=None):
     """members: name -> {"server", "id"}; looks: name -> look reply (or {"_error": ...});
     statuses: name -> the last good status reply or None; status_ages: name -> its age in seconds or None;
-    read_ts: name -> when its look reply arrived (None: not read this round).
-    -> {"ok", "failed", "members", "mobs"}: the body of the shared record."""
+    read_ts: name -> when its look reply arrived (None: not read this round); corpses: None, or the members whose
+    every-round look went without alive: true this round (the corpse window, even an empty one): then the body also
+    has "corpses" (from their looks alone), each member "corpse_view" (its look went without alive and came back),
+    and the rest is built from alive_only(looks).
+    -> {"ok", "failed", "members", "mobs"} (+ "corpses"): the body of the shared record."""
+    raw = looks
+    if corpses is not None:
+        looks = {n: alive_only(lk) for n, lk in looks.items()}
     mobs = merge_mobs(members, looks, keep_npcs)
     seen = party_sightings(members, looks, read_ts)
     out, ok, failed = {}, [], []
@@ -368,4 +450,10 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
         out[name] = rec
     near = [mob for mob in mobs.values() if mob["distance"] is not None and mob["distance"] <= range_yd]
     near.sort(key=lambda mob: (mob["distance"], mob["id"]))
-    return {"ok": ok, "failed": failed, "members": out, "mobs": near}
+    body = {"ok": ok, "failed": failed, "members": out, "mobs": near}
+    if corpses is not None:
+        viewers = {n for n in corpses if n in out and out[n]["ok"]}
+        for n, m in out.items():
+            m["corpse_view"] = n in viewers
+        body["corpses"] = corpses_of(members, {n: raw.get(n) for n in viewers}, statuses)
+    return body

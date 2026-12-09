@@ -14,6 +14,10 @@
   GET /api/categories           the categories with counts (the category drop-down)
   GET /api/health               entries, rounds, the last round's time, keep_s (and the atlas's state)
   GET /api/bags                 each member's last bag read {free, total, level ok / low, age_s} (collector/runner.py)
+  GET /api/party_items          added 2026-12-09 (loot+ phase 0, docs/design-loot-plus-20261209.md section 4): what
+                                data/party_items.json has, each section with its age_s: {ok, schema, every_s,
+                                written_ts, members: {member: {inventory, quests, equipment, skills}}}
+                                (collector/party_items.py)
   GET /api/quests/givers        added 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): the quest givers, cache and atlas
                                 together, one item per NPC, whose quest marker for at least one member is asked for:
                                 &status=available (default; a comma list of available, completable, accepted,
@@ -24,7 +28,9 @@
                                 -> {now, status, total, count, items: [{name, entry, id, pos, map, zone, roles, source,
                                 age_s, members (whose marker matches), markers {member: {marker, age_s}}, near_yd}]}
 Agents can use the same API, e.g. curl "http://127.0.0.1:8771/api/sightings?name=briar&summary=1&near=Owenheal".
-A bad parameter answers 400 with {"error"}. The server runs in daemon threads; a failing request never touches the
+A bad parameter answers 400 with {"error"}. Every request must name this server in its Host header (127.0.0.1:<port>
+or localhost:<port>), else 403 {"error": "unexpected Host"} (2026-12-09, review-lootplus-p0-20261209 item 10: no DNS
+rebinding, as longmove/http.py). The server runs in daemon threads; a failing request never touches the
 collector's round."""
 import json
 import math
@@ -166,8 +172,18 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False, default=str, separators=(",", ":")))
 
+    def _host_ok(self):
+        """The Host header names this server: 127.0.0.1:<port> or localhost:<port> (no DNS rebinding: a page on
+        another name that resolves to 127.0.0.1 sends its own name; as longmove/http.py, review-lootplus-p0-20261209
+        item 10). The console's window (http://127.0.0.1:<port>/, its page's relative fetches) and longmove's Live
+        (http://127.0.0.1:<port>) send 127.0.0.1:<port>."""
+        port = self.server.server_address[1]
+        return (self.headers.get("Host") or "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
     def do_GET(self):  # noqa: N802  (http.server's name)
         try:
+            if not self._host_ok():
+                return self._json({"error": "unexpected Host"}, 403)
             u = urlparse(self.path)
             q = {k: v[-1] for k, v in parse_qs(u.query).items()}
             s = self.server.sightings
@@ -206,6 +222,9 @@ class _Handler(BaseHTTPRequestHandler):
             if u.path == "/api/bags":
                 # 2026-12-07 (user: "只检查包裹是不是快满了"): bag space only, read every bags_s per member
                 return self._json(self.server.bags())
+            if u.path == "/api/party_items":
+                # 2026-12-09 (loot+ phase 0): bags, quest collect objectives, equipment, weapon skills, read only
+                return self._json(self.server.party_items())
             if u.path == "/api/quests/givers":
                 # 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): who has a quest for whom, cache and atlas together
                 return self._json(s.quest_givers(**quest_args(q, self.server.where, self.server.map_of,
@@ -226,10 +245,11 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None):
+    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None, party_items=None):
         super().__init__(addr, _Handler)
         self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
         self.party, self.bags = party, bags
+        self.party_items = party_items or (lambda: {"ok": False, "error": "no party items here"})
         self.members = list(members) if members else None
 
     def page(self):
@@ -241,12 +261,13 @@ class _Server(ThreadingHTTPServer):
 
 def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
           zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"},
-          bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None):
+          bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None, party_items=None):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
     zone_of(member) -> its status zone now, or None (for /api/mappct?near=); party() -> the dict /api/party
     answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers; members: the party's names
-    (/api/quests/givers checks member= and near=<member> against them; None: not checked)."""
-    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members)
+    (/api/quests/givers checks member= and near=<member> against them; None: not checked); party_items() -> the dict
+    /api/party_items answers (None: {"ok": false})."""
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members, party_items)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

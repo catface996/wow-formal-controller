@@ -175,17 +175,41 @@ function backoffSummary(b) {
   return b.since_s != null ? `，退避中（已 ${Math.round(b.since_s)} 秒；这一分钟 ${b.rounds ?? '?'} 轮${held}）`
     : `，退避了 ${b.rounds ?? '?'} 轮${held}，已结束`;
 }
-const EXTRA_ZH = { status: 'status', wide: '宽视野', quest: '只看 NPC 的 look', bags: '包裹' };
+const EXTRA_ZH = { status: 'status', wide: '宽视野', quest: '只看 NPC 的 look', bags: '包裹', qlog: '任务日志', equip: '装备', skills: '技能' };
+// loot+ phase 0 (collector/runner.py, collector/party_items.py): the quest_log / equipment / skills reads by their
+// tool name (items_error / recovered lines), and the four switches of collector/config.json (0 = off) on the start,
+// config and summary lines
+const ITEMS_ZH = { quest_log: '任务日志', equipment: '装备', skills: '技能' };
+const LOOTPLUS_TUN = [['loot_window_s', '尸体窗口'], ['quests_s', '任务日志'], ['equip_s', '装备'], ['skills_s', '技能']];
+function lootplusTun(c, was, each) {
+  // c: the start line or a config line's new values; was: the old values (a config line) or null; each: '每人每' or '每'.
+  // Only the keys the line has: nothing for a line of the collector before loot+
+  const now = (k, name, v) => (k === 'loot_window_s' ? (v ? `${name} ${v} 秒` : `${name}关`) : v ? `${name}${each} ${v} 秒` : `不读${name}`);
+  const before = (k, v) => (k === 'loot_window_s' ? (v ? ` ${v} 秒` : '关') : v ? `每 ${v} 秒` : '不读');
+  return LOOTPLUS_TUN.filter(([k]) => c[k] != null).map(([k, name]) => {
+    const prev = was ? was[k] ?? 0 : c[k];   // a key the old values lack: it was off (0, the default)
+    return `，${now(k, name, c[k])}${prev !== c[k] ? `（原来${before(k, prev)}）` : ''}`;
+  }).join('');
+}
+// the minute summary's loot+ phase 0 counts (collector/runner.py lootplus_summary): the quest_log / equipment /
+// skills reads, the data/party_items.json writes that failed, the corpse window
+function lootplusSummary(s) {
+  const it = s.items && typeof s.items === 'object' ? `，读任务日志 / 装备 / 技能 ${s.items.reads ?? 0} 次${s.items.failed ? `（失败 ${s.items.failed}）` : ''}`
+    + `${s.items.write_failed ? `，party_items.json 写入失败 ${s.items.write_failed} 次（文件被别的程序占着，30 秒后再试）` : ''}` : '';
+  const w = s.loot_window && typeof s.loot_window === 'object'
+    ? `，尸体窗口开了 ${s.loot_window.rounds ?? 0} 轮（去掉 alive 的 look ${s.loot_window.corpse_looks ?? 0} 次，其中满 40 的 ${s.loot_window.full ?? 0} 次）` : '';
+  return it + w;
+}
 
 function formatCollector(r, t) {
-  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
+  if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${lootplusTun(r, null, '每人每')}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
   if (r.summary) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
-      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${lootplusSummary(s)}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
   }
-  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}` };
+  if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}${lootplusTun(r.config, r.was, '每')}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
   if (r.sightings_http_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存网页开不了（端口 ${r.port}，可能被占用）：${r.sightings_http_error}；采集照常`, key: 'error' };
@@ -214,6 +238,13 @@ function formatCollector(r, t) {
   }
   if (r.member && r.bags_error) return { t, type: 'fail', cls: 'c-error', label: '包裹', key: 'bags', who: r.member,
     text: `${r.member} 看不了包裹：${r.bags_error}（${r.again_s ?? '?'} 秒后再试，沿用上次的读数）` };
+  // loot+ phase 0 (collector/runner.py learn_items): a quest_log / equipment / skills read that fails (the first of a
+  // run) and the next good one. Only data/party_items.json misses it: no failed member, no key event (review
+  // lootplus-p0-20261209 item 1: these fell into the member branch below, "读取失败：undefined")
+  if (r.member && r.items_error) return { t, type: 'fail', cls: 'c-error', label: '队员物品', key: null, who: r.member,
+    text: `${r.member} 读不了${ITEMS_ZH[r.read] || r.read || '队员物品'}：${r.items_error}（${r.again_s ?? '?'} 秒后再试，沿用上次的读数）` };
+  if (r.member && r.items && r.recovered) return { t, type: 'event', cls: 'c-event', label: '队员物品', key: null, who: r.member,
+    text: `${r.member} 又能读${ITEMS_ZH[r.items] || r.items}了` };
   if (r.member) {
     const ok = r.state === 'ok';
     return { t, type: ok ? 'event' : 'fail', cls: ok ? 'c-event' : 'c-error', label: '成员', text: ok ? `${r.member} 恢复读取` : `${r.member} 读取失败：${r.state}`, key: ok ? null : 'error', who: r.member };

@@ -12,6 +12,7 @@ data/longmove/
 data/observe/
 data/atlas.json
 data/atlas.json.tmp
+data/party_items.json
 *.pid
 *.stop
 
