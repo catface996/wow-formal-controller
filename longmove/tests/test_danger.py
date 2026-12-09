@@ -487,5 +487,308 @@ class Capitals(unittest.TestCase):
                          [("Stormwind City", 3, 1)], "the zone of the place seen last (not the first or last kept)")
 
 
+SAM_LV = danger.Levels(7, 3, guards_all=True)
+
+
+class Fresh(unittest.TestCase):
+    """W-D (Supervisor msg_33f9aaf2a8cc; 2026-12-09 STV: Samantha Swifthoof's places 34 hours old shut the road to
+    Nesingwary): since / before split a mob's places by when they were seen, the brief names the latest old one, a
+    fresh look that finds a place empty drops it and an older sighting does not bring it back."""
+
+    def sam(self, pos, t=None):
+        m = dict(mob("Samantha Swifthoof", pos, level=40, rank="normal"), kind="npc", roles=["questgiver"])
+        return dict(m, t=t) if t is not None else m
+
+    def mem(self, *places):
+        """places: (pos, when seen); the main is 30."""
+        m = danger.Memory()
+        for pos, t in places:
+            m.learn([self.sam(pos)], 0, 30, SAM_LV, t)
+        return m
+
+    def test_since_and_before_split_the_places(self):
+        m = self.mem(((100.0, 30.0, 0.0), 10.0), ((300.0, 20.0, 0.0), 500.0))
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+
+        def at(**kw):
+            return [h["at"][0] for h in m.hits(0, route, 40, 30, SAM_LV, **kw)]
+        self.assertEqual(at(), [300.0], "every place: the nearest")
+        self.assertEqual(at(since=400.0), [300.0])
+        self.assertEqual(at(before=400.0), [100.0], "the old one only")
+        self.assertEqual(at(since=500.0), [300.0], "seen at since: counts")
+        self.assertEqual(at(before=500.0), [100.0], "seen at before: not old")
+        self.assertEqual(at(since=501.0), [], "nothing seen since")
+        self.assertEqual(at(before=10.0), [], "nothing seen before")
+        self.assertEqual(m.hits(0, route, 40, 30, SAM_LV, here=[100.0, 25.0, 0.0], since=400.0)[0]["yd"], 20,
+                         "an old place does not put the main inside her range")
+
+    def test_latest_names_the_most_recent_place_near(self):
+        m = self.mem(((100.0, 5.0, 0.0), 10.0), ((200.0, 30.0, 0.0), 300.0), ((300.0, 60.0, 0.0), 400.0))
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+        h = m.hits(0, route, 40, 30, SAM_LV, before=1000.0)[0]
+        self.assertEqual((h["at"][0], h["yd"], h["seen_t"]), (100.0, 5, 10.0), "the nearest")
+        h = m.hits(0, route, 40, 30, SAM_LV, before=1000.0, latest=True)[0]
+        self.assertEqual((h["at"], h["yd"], h["seen_t"]), ([200.0, 30.0, 0.0], 30, 300.0),
+                         "the latest within 40 yd (not the 60 yd one)")
+        one = self.mem(((100.0, 5.0, 0.0), 50.0), ((200.0, 30.0, 0.0), 10.0))
+        self.assertEqual(one.hits(0, route, 40, 30, SAM_LV, before=1000.0, latest=True)[0]["at"][0], 100.0,
+                         "the nearest is the latest")
+
+    def test_a_fresh_look_that_finds_a_place_empty_drops_it(self):
+        def run(viewers, in_view=(), yd=60.0, t=100.0, map_=0):
+            m = self.mem(((0.0, 0.0, 0.0), t), ((200.0, 0.0, 0.0), t))
+            return m, m.forget_unseen(map_, viewers, in_view, yd, 150.0)
+        blade = [("Owenblade", [40.0, 0.0, 0.0])]
+        m, out = run(blade)
+        self.assertEqual([(d["name"], d["map"], d["at"], d["by"], d["by_yd"], d["seen_t"]) for d in out],
+                         [("Samantha Swifthoof", 0, [0.0, 0.0, 0.0], "Owenblade", 40, 100.0)])
+        e = m.entries["0|Samantha Swifthoof"]
+        self.assertEqual([q[:3] for q in e["pts"]], [[200.0, 0.0, 0.0]], "160 yd from him: kept")
+        self.assertEqual(e["gone"], [[0.0, 0.0, 0.0, 150.0]])
+        self.assertEqual(run(blade, in_view=["samantha swifthoof"])[1], [], "her name in view (any case)")
+        self.assertEqual(run(blade, yd=39.0)[1], [], "farther than seen_yd")
+        self.assertEqual(run([("Owenblade", [0.0, 0.0, 61.0])])[1], [], "3-D: 61 yd above it")
+        self.assertEqual(run(blade, t=150.0)[1], [], "seen in this round (by another look)")
+        self.assertEqual(run(blade, map_=1)[1], [], "another map")
+        self.assertEqual(run([])[1], [], "no viewer")
+        self.assertEqual(run(blade, yd=0)[1], [], "0: off")
+        m, out = run([("Owenblade", [250.0, 0.0, 0.0]), ("Owenheal", [10.0, 0.0, 0.0])])
+        self.assertEqual(sorted((d["at"][0], d["by"], d["by_yd"]) for d in out),
+                         [(0.0, "Owenheal", 10), (200.0, "Owenblade", 50)], "each by its nearest viewer")
+        self.assertEqual(m.entries["0|Samantha Swifthoof"]["pts"], [])
+        self.assertEqual(m.hits(0, [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], 40, 30, SAM_LV), [], "no place: no hit")
+        self.assertEqual(m.state(30, SAM_LV)[0]["places"], 0)
+
+    def test_a_dropped_place_is_not_learnt_back_from_an_older_sighting(self):
+        def dropped():
+            m = self.mem(((0.0, 0.0, 0.0), 100.0))
+            m.forget_unseen(0, [("Owenblade", [40.0, 0.0, 0.0])], [], 60.0, 150.0)
+            return m
+        for t, pos, learnt, why in ((100.0, (5.0, 0.0, 0.0), False, "the atlas's sighting of that place"),
+                                    (149.0, (5.0, 0.0, 0.0), False, "the cache's, before that look"),
+                                    (150.0, (5.0, 0.0, 0.0), True, "another look of that round saw her"),
+                                    (200.0, (5.0, 0.0, 0.0), True, "seen there since"),
+                                    (100.0, (30.0, 0.0, 0.0), True, "merge_yd (25) from it: another place")):
+            m = dropped()
+            self.assertEqual(m.learn([self.sam(pos, t=t)], 0, 30, SAM_LV, 160.0), learnt, why)
+            self.assertEqual(len(m.entries["0|Samantha Swifthoof"]["pts"]), int(learnt), why)
+        m = dropped()
+        self.assertTrue(m.learn([self.sam((5.0, 0.0, 0.0))], 0, 30, SAM_LV, 160.0), "the record's mobs: seen now")
+        back = danger.Memory(m.to_json())
+        self.assertEqual(back.entries, m.entries, "gone places are kept in the file")
+
+    def test_gone_places_merge_and_are_capped(self):
+        m = danger.Memory(points_max=2)
+        for i, x in enumerate((0.0, 100.0, 200.0)):
+            m.learn([self.sam((x, 0.0, 0.0))], 0, 30, SAM_LV, 100.0 + i)
+            m.forget_unseen(0, [("A", [x, 10.0, 0.0])], [], 60.0, 150.0 + i)
+        e = m.entries["0|Samantha Swifthoof"]
+        self.assertEqual(e["gone"], [[100.0, 0.0, 0.0, 151.0], [200.0, 0.0, 0.0, 152.0]], "points_max: oldest goes")
+        m.learn([self.sam((205.0, 0.0, 0.0))], 0, 30, SAM_LV, 160.0)
+        m.forget_unseen(0, [("A", [205.0, 10.0, 0.0])], [], 60.0, 170.0)
+        self.assertEqual(e["gone"], [[100.0, 0.0, 0.0, 151.0], [200.0, 0.0, 0.0, 170.0]], "within merge_yd: one")
+
+    def test_a_bad_gone_list_costs_only_itself(self):
+        raw = {"entries": [{"name": n, "map": 0, "level": 35, "pts": [[1, 2, 3, 4]], "gone": g}
+                           for n, g in (("A", "x"), ("B", [{"a": 1}]), ("C", 3), ("D", [[1, 2]]),
+                                        ("E", [[1, 2, 3, 4]]))]}
+        m = danger.Memory(raw)
+        self.assertEqual(sorted(m.entries), ["0|A", "0|B", "0|C", "0|D", "0|E"])
+        self.assertEqual({k: e.get("gone") for k, e in m.entries.items()},
+                         {"0|A": None, "0|B": None, "0|C": None, "0|D": None, "0|E": [[1.0, 2.0, 3.0, 4.0]]})
+
+    def test_the_brief_text(self):
+        self.assertEqual([danger.ago_text(s) for s in (124477, 3600, 207.3, 60, 40.4, -3)],
+                         ["35 小时", "1 小时", "3 分钟", "1 分钟", "40 秒", "0 秒"])
+        h = {"name": "Samantha Swifthoof", "level": 40.0, "at": [-11684.4, -228.1, 40.7], "yd": 1}
+        self.assertEqual(danger.describe_old(h, "规划的路线上", 124477, 120.0),
+                         "规划的路线上：35 小时前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 "
+                         "[-11684.4, -228.1, 40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）")
+
+    def test_state_counts_the_fresh_and_the_gone_places(self):
+        m = self.mem(((0.0, 0.0, 0.0), 100.0), ((200.0, 0.0, 0.0), 500.0), ((400.0, 0.0, 0.0), 100.0))
+        m.forget_unseen(0, [("A", [10.0, 0.0, 0.0])], [], 60.0, 600.0)
+        self.assertEqual([(s["places"], s["fresh_places"], s["gone_places"]) for s in m.state(30, SAM_LV, since=400.0)],
+                         [(2, 1, 1)])
+        self.assertEqual(m.state(30, SAM_LV)[0]["fresh_places"], 2, "no since: every place")
+
+
+class FreshFix(unittest.TestCase):
+    """The W-D fix round (review-danger-fresh-20261209; Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f): guards and the
+    seed's mobs always count, the walk's recent NPC places are not dropped, a drop says when one was there before, the
+    brief's latest place is one the rules take."""
+
+    def guard(self, pos, t):
+        return dict(mob("Tarren Mill Deathguard", pos, level=55, rank="normal"), kind="npc", roles=["gossip"], t=t)
+
+    def test_a_guard_and_a_seed_mob_count_however_old_and_are_never_old(self):
+        m = danger.Memory()
+        m.learn([self.guard((100.0, 10.0, 0.0), 10.0)], 0, 30, SAM_LV, 10.0)
+        m.learn([mob("Mor'Ladim", (200.0, 10.0, 0.0))], 0, 30, SAM_LV, 10.0)
+        m.learn([dict(mob("Brumn Winterhoof", (300.0, 10.0, 0.0)), t=10.0)], 0, 30, SAM_LV, 10.0, seed=True)
+        m.learn([dict(mob("Samantha Swifthoof", (350.0, 10.0, 0.0), rank="normal"), kind="npc", roles=["questgiver"])],
+                0, 30, SAM_LV, 10.0)
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+        fresh = m.hits(0, route, 40, 30, SAM_LV, since=1000.0)
+        self.assertEqual([(h["name"], h["always"]) for h in fresh],
+                         [("Tarren Mill Deathguard", "guard"), ("Mor'Ladim", "seed"), ("Brumn Winterhoof", "seed")])
+        self.assertEqual([h["name"] for h in m.hits(0, route, 40, 30, SAM_LV, before=1000.0)], ["Samantha Swifthoof"])
+        self.assertNotIn("always", m.hits(0, route, 40, 30, SAM_LV, since=5.0)[0], "a fresh place: nothing to say")
+        self.assertNotIn("always", m.hits(0, route, 40, 30, SAM_LV)[0])
+        self.assertEqual([(s["name"], s["seed"], s["always"], s["fresh_places"]) for s in m.state(30, SAM_LV, since=1000.0)],
+                         [("Tarren Mill Deathguard", False, "guard", 1), ("Mor'Ladim", True, "seed", 1),
+                          ("Brumn Winterhoof", True, "seed", 1), ("Samantha Swifthoof", False, None, 0)])
+        m.forget_unseen(0, [("A", [100.0, 30.0, 0.0]), ("B", [200.0, 30.0, 0.0])], [], 60.0, 2000.0)
+        self.assertEqual(m.hits(0, route, 40, 30, SAM_LV, since=1000.0)[0]["name"], "Brumn Winterhoof",
+                         "dropping still applies: the guard's and Mor'Ladim's places are gone")
+        self.assertEqual(danger.describe_kept({"always": "guard"}, 600.0), "（10 分钟前见过；守卫看到过就一直拦）")
+        self.assertEqual(danger.describe_kept({"always": "seed"}, 7200.0), "（2 小时前见过；种子名录里的精英 / 稀有怪看到过就一直拦）")
+        self.assertEqual(danger.describe_kept({}, 600.0), "")
+
+    def test_only_an_elite_or_rare_seed_mob_counts_however_old(self):
+        """Supervisor msg_2aa2bbba7b6f: of the seed only Mor'Ladim (elite) and Ursol'lok (rare) count however old;
+        Plains Creeper, Highland Strider, Sky Shadow (normal: everywhere in Arathi, they would shut every road) have the
+        120 s like any other mob, and so go into the brief; they keep the seed flag."""
+        raw = {"entries": [{"name": n, "map": 0, "level": 40, "rank": r, "t": 10.0, "pts": [[x, 10.0, 0.0, 10.0]]}
+                           for n, r, x in (("Mor'Ladim", "elite", 100.0), ("Ursol'lok", "Rare", 200.0),
+                                           ("Plains Creeper", "normal", 300.0), ("Sky Shadow", None, 350.0))]}
+        m = danger.Memory(raw)
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+        self.assertEqual([(h["name"], h["always"]) for h in m.hits(0, route, 40, 30, SAM_LV, since=1000.0)],
+                         [("Mor'Ladim", "seed"), ("Ursol'lok", "seed")], "old: only the elite and the rare one stop")
+        self.assertEqual([h["name"] for h in m.hits(0, route, 40, 30, SAM_LV, before=1000.0)],
+                         ["Plains Creeper", "Sky Shadow"], "the normal ones of the seed: the brief")
+        self.assertEqual([h["name"] for h in m.hits(0, route, 40, 30, SAM_LV, since=5.0)],
+                         ["Mor'Ladim", "Ursol'lok", "Plains Creeper", "Sky Shadow"], "fresh: all four stop")
+        self.assertEqual([(s["name"], s["seed"], s["always"], s["fresh_places"]) for s in m.state(30, SAM_LV, since=1000.0)],
+                         [("Mor'Ladim", True, "seed", 1), ("Ursol'lok", True, "seed", 1),
+                          ("Plains Creeper", True, None, 0), ("Sky Shadow", True, None, 0)])
+        self.assertEqual([danger.Memory.always(e) for e in (
+            {"seed": True, "rank": "boss"}, {"seed": True, "rank": "RARE_ELITE"}, {"seed": True, "rank": "normal"},
+            {"seed": True}, {"rank": "elite"}, {"guard": True, "rank": "normal"})],
+            ["seed", "seed", None, None, None, "guard"])
+
+    def test_the_seed_flag_from_the_file_or_the_seed_list(self):
+        raw = {"entries": [{"name": n, "map": 0, "level": 35, "pts": [[1, 2, 3, 4]], **kw}
+                           for n, kw in (("Mor'Ladim", {}), ("sky shadow", {}), ("Brumn Winterhoof", {"seed": True}),
+                                         ("Samantha Swifthoof", {}), ("Ursol'lok", {"seed": False}),
+                                         ("Gnarl", {"seed": "yes"}))]}
+        m = danger.Memory(raw)
+        self.assertEqual({e["name"]: e.get("seed") for e in m.entries.values()},
+                         {"Mor'Ladim": True, "sky shadow": True, "Brumn Winterhoof": True, "Samantha Swifthoof": None,
+                          "Ursol'lok": True, "Gnarl": None})
+        back = danger.Memory(m.to_json())
+        self.assertEqual(back.entries, m.entries, "kept in the file")
+        self.assertEqual(sorted(danger.SEED_NAMES), ["highland strider", "mor'ladim", "plains creeper", "sky shadow",
+                                                     "ursol'lok"])
+        m = danger.Memory()
+        self.assertTrue(m.learn([mob("Plains Creeper", (0.0, 0.0, 0.0), level=40, rank="normal")], 0, 30, SAM_LV, 1.0))
+        self.assertTrue(m.entries["0|Plains Creeper"]["seed"], "a name of the seed list, learnt anew")
+        m.learn([mob("Gnarl", (0.0, 0.0, 0.0))], 0, 30, SAM_LV, 1.0)
+        self.assertNotIn("seed", m.entries["0|Gnarl"])
+        self.assertTrue(m.learn([mob("Gnarl", (0.0, 0.0, 0.0))], 0, 30, SAM_LV, 2.0, seed=True), "the flag is news")
+        self.assertTrue(m.entries["0|Gnarl"]["seed"])
+
+    def test_forget_unseen_keeps_an_npcs_recent_places_and_says_when_it_dropped_there_before(self):
+        def mem():
+            m = danger.Memory()
+            m.learn([dict(mob("Samantha Swifthoof", (0.0, 0.0, 0.0), rank="normal"), kind="npc")], 0, 30, SAM_LV, 130.0)
+            m.learn([mob("Bonecrusher", (5.0, 30.0, 0.0))], 0, 30, SAM_LV, 130.0)
+            return m
+        blade = [("Owenblade", [40.0, 0.0, 0.0])]
+        m = mem()
+        self.assertEqual([d["name"] for d in m.forget_unseen(0, blade, [], 60.0, 150.0, keep_npc_since=120.0)],
+                         ["Bonecrusher"], "the NPC's place of 130 is kept, the creature's is not")
+        self.assertEqual(len(m.entries["0|Samantha Swifthoof"]["pts"]), 1)
+        self.assertEqual([d["name"] for d in m.forget_unseen(0, blade, [], 60.0, 150.0, keep_npc_since=131.0)],
+                         ["Samantha Swifthoof"])
+        m = mem()
+        first = m.forget_unseen(0, blade, [], 60.0, 150.0)
+        self.assertEqual([d["again_s"] for d in first], [None, None])
+        m.learn([dict(mob("Samantha Swifthoof", (3.0, 0.0, 0.0), rank="normal"), kind="npc", t=200.0)], 0, 30, SAM_LV,
+                200.0)
+        self.assertEqual([(d["name"], d["again_s"]) for d in m.forget_unseen(0, blade, [], 60.0, 260.0)],
+                         [("Samantha Swifthoof", 110.0)], "110 s after the drop there")
+
+    def test_the_brief_names_only_a_place_the_rules_take(self):
+        """review 7: the main stands inside her range (40 yd from A); B, seen later and 50 yd from the end, comes no
+        nearer to the end than the main is to her (no APPROACH_YD): the hit and its latest place are A."""
+        m = danger.Memory()
+        m.learn([dict(mob("Samantha Swifthoof", (50.0, 0.0, 0.0), rank="normal"), kind="npc")], 0, 30, SAM_LV, 100.0)
+        m.learn([dict(mob("Samantha Swifthoof", (60.0, 50.0, 0.0), rank="normal"), kind="npc")], 0, 30, SAM_LV, 200.0)
+        end = [[60.0, 0.0, 0.0]]
+        h = m.hits(0, end, 60, 30, SAM_LV, here=[10.0, 0.0, 0.0], before=1000.0, latest=True)
+        self.assertEqual([(x["at"], x["yd"], x["seen_t"]) for x in h], [([50.0, 0.0, 0.0], 10, 100.0)])
+        h = m.hits(0, end, 60, 30, SAM_LV, before=1000.0, latest=True)
+        self.assertEqual([(x["at"], x["seen_t"]) for x in h], [([60.0, 50.0, 0.0], 200.0)], "the main away: B counts")
+        g = danger.Memory()
+        g.learn([self.guard((0.0, 70.0, 0.0), 100.0)], 0, 30, SAM_LV, 100.0)
+        g.learn([self.guard((300.0, 30.0, 0.0), 50.0)], 0, 30, SAM_LV, 50.0)
+        h = g.hits(0, [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], 40, 30, SAM_LV, npc_radius=80.0, latest=True)
+        self.assertEqual([(x["at"], x["yd"]) for x in h], [([0.0, 70.0, 0.0], 70)],
+                         "a guard: its 80 yd while the main is away (the old _latest took only 40)")
+        caps = danger.Capitals(yd=15.0)
+        c = danger.Memory()
+        c.learn([dict(mob("Sewer Beast", (100.0, 10.0, 0.0), level=50, rank="rare"), zone="Stormwind City")], 0, 30,
+                SAM_LV, 100.0)
+        c.learn([mob("Sewer Beast", (300.0, 30.0, 0.0), level=50, rank="rare")], 0, 30, SAM_LV, 200.0)
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+        self.assertEqual([x["at"] for x in c.hits(0, route, 40, 30, SAM_LV, capitals=caps, before=1000.0)],
+                         [[100.0, 10.0, 0.0]], "the nearest of its two groups")
+        self.assertEqual([x["at"] for x in c.hits(0, route, 40, 30, SAM_LV, capitals=caps, before=1000.0, latest=True)],
+                         [[300.0, 30.0, 0.0]], "latest: the later of its two groups' hits")
+
+
+class SeedScript(unittest.TestCase):
+    """scripts/seed_longmove_danger.py marks what it learns with the seed flag (Supervisor msg_6a79c9cf5c7f), on a
+    temporary ROOT only (never the project's data/longmove/danger.json)."""
+
+    def test_the_seed_sets_the_flag(self):
+        import contextlib
+        import importlib.util
+        import io
+        import json
+        import sys
+        import tempfile
+        from pathlib import Path
+        here = Path(__file__).resolve().parents[2] / "scripts" / "seed_longmove_danger.py"
+        spec = importlib.util.spec_from_file_location("seed_longmove_danger_under_test", here)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs").mkdir()
+            line = {"t": "2026-12-08T00:31:00", "retreat": "start", "party_level": 28, "map": 0,
+                    "mobs": [{"name": "Gnarl", "level": 35, "rank": "elite", "pos": [1.0, 2.0, 3.0]}]}
+            (root / "logs" / "common.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+            mod.ROOT = root
+            argv, sys.argv = sys.argv, ["seed_longmove_danger.py", "--force"]
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    mod.main()
+            finally:
+                sys.argv = argv
+            out = json.loads((root / "data" / "longmove" / "danger.json").read_text(encoding="utf-8"))
+        self.assertEqual([(e["name"], e.get("seed")) for e in out["entries"]], [("Gnarl", True)])
+
+
+class LiveView(unittest.TestCase):
+    """W-D: the walker's view says whose every-round look was read this round and whether it came back with 40 units
+    (the record's ok / look_full), and the record's range_yd."""
+
+    def test_look_ok_look_full_and_range_yd(self):
+        from collector import record
+        from longmove.live import compose, member_view
+        base = dict.fromkeys(record.MEMBER_KEYS)
+        seen = [(member_view(dict(base, **kw))["look_ok"], member_view(dict(base, **kw))["look_full"])
+                for kw in ({"ok": True, "look_full": False}, {"ok": False, "look_full": True}, {}, {"ok": 1},
+                           {"ok": True, "look_full": "yes"})]
+        self.assertEqual(seen, [(True, False), (False, True), (False, None), (False, None), (True, None)])
+        rec = {"ts": 1.0, "range_yd": 100, "members": {"Owentank": dict(base, ok=True, look_full=False)}, "mobs": []}
+        v = compose(rec, {"ok": True, "age_s": 0.1, "main": "Owentank", "travel": {"state": "idle"}}, 5.0)
+        self.assertEqual((v["range_yd"], v["members"]["Owentank"]["look_ok"], v["members"]["Owentank"]["look_full"]),
+                         (100, True, False))
+
+
 if __name__ == "__main__":
     unittest.main()

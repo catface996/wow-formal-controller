@@ -247,7 +247,11 @@ def member_view(m):
             "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None,
             "drinking": any(isinstance(a, dict) and a.get("name") in DRINK_AURAS for a in m.get("auras") or []),
-            "transports": [t for t in m.get("transports") or [] if isinstance(t, dict)]}
+            "transports": [t for t in m.get("transports") or [] if isinstance(t, dict)],
+            # W-D (danger.Memory.forget_unseen): this round's look was read (the record's ok) / came back with 40
+            # units (look_full, only while the collector's loot_window_s > 0; None: not known)
+            "look_ok": m.get("ok") is True,
+            "look_full": m.get("look_full") if isinstance(m.get("look_full"), bool) else None}
 
 
 LINKS = ROOT / "longmove" / "links.json"
@@ -380,14 +384,15 @@ MOB_KIND_KEYS = ("kind", "roles")
 def compose(rec, party, max_age_s):
     """The walker's view from a fresh snapshot record and /api/party, or None when module 2's output is missing or
     older than max_age_s (module 2 stopped: its main / travel / retreat would be frozen). Each mob carries MOB_KEYS
-    and its zone (mob_zone)."""
+    and its zone (mob_zone); range_yd: the record's (its mobs are the ones within it of a member: W-D's forget_unseen
+    drops no place farther than that from its viewer)."""
     if not isinstance(party, dict) or not party.get("ok"):
         return None
     age = party.get("age_s")
     if not isinstance(age, (int, float)) or age > max_age_s:
         return None
     members = rec.get("members") or {}
-    return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"),
+    return {"ts": float(rec.get("ts") or 0), "status_s": rec.get("status_s"), "range_yd": rec.get("range_yd"),
             "members": {n: member_view(m) for n, m in members.items()},
             "mobs": [dict({k: x.get(k) for k in MOB_KEYS}, zone=mob_zone(x, members),
                           **{k: x[k] for k in MOB_KIND_KEYS if k in x})

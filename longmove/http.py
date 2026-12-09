@@ -16,7 +16,11 @@
                                 user 2026-12-07 "同步就相当于到达目的地会返回结果"); &brief=1: the short state
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
-                                default the main where it stands)
+                                default the main where it stands); from the main its warnings also hold the danger
+                                memory's brief (danger_old) and, when the memory refuses a start of it now, "按现在的
+                                危险记忆，出发会被拒（...）" (would_refuse; W-D fix round, Supervisor msg_fdda1f22866f);
+                                "ignore_danger"?: [mob names] as on start: those are not "would refuse" and not in the
+                                brief (Supervisor msg_2aa2bbba7b6f)
   POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool,
                                 "brief"?: bool, "wait_s"?: 0-300} -> plan and start walking (refused while a move
                                 runs); stop_short_yd: end that many yards (straight line) before `to`, e.g. at a mob
@@ -312,7 +316,7 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             allow, err = avoid_of(req, "allow")
             if err:
                 return self._send(400, {"ok": False, "error": err})
-            ignore = req.get("ignore_danger") if path.endswith("/start") else None
+            ignore = req.get("ignore_danger")   # start, and plan (its note: Supervisor msg_2aa2bbba7b6f)
             if ignore is not None and not (isinstance(ignore, list) and len(ignore) <= MAX_IGNORE and all(
                     isinstance(x, str) and 0 < len(x.strip()) <= MAX_TO for x in ignore)):
                 return self._send(400, {"ok": False, "error": f"'ignore_danger' must be a list of up to {MAX_IGNORE} "
@@ -325,7 +329,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
                     return self._send(400, {"ok": False, "error": f"'from' must be a non-empty string up to {MAX_TO} chars"})
-                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid, **wo))
+                return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid,
+                                                        refuse_note=True, **wo,   # W-D fix: "出发会被拒" when so
+                                                        **({"ignore_danger": [x.strip() for x in ignore]}
+                                                           if ignore else {})))
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)

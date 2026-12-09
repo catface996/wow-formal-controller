@@ -314,8 +314,10 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/start", {"to": " 0:1,2,3 "}, origin=self.base)[0], 200)
         self.assertEqual(self.post("/api/longmove/stop", {})[0], 200)
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Darkshire", "from": "0:-3688.6,-838.1,11.2"})[0], 200)
-        self.assertEqual(self.w.calls, [("plan", "node:Menethil"), ("plan", "0:1,2,3"), ("start", "0:1,2,3"), ("stop",),
-                                        ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2", None)])
+        self.assertEqual(self.w.calls, [("plan", "node:Menethil", None, None, {"refuse_note": True}), ("plan", "0:1,2,3"),
+                                        ("start", "0:1,2,3"), ("stop",),
+                                        ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2", None, {"refuse_note": True})],
+                         "POST plan asks for the 出发会被拒 note (W-D fix round), a start's plan does not")
 
     def test_avoided_flight_points_reach_the_planner(self):
         """Field test 1: the executor knows the party never discovered Thorium Point / Morgan's Vigil."""
@@ -350,7 +352,7 @@ class Api(unittest.TestCase):
     def test_walk_only_reaches_plan_and_start(self):
         """Field report 7: the executor can ask for a plain walk when route picks a flight detour."""
         self.assertEqual(self.post("/api/longmove/plan", {"to": "0:1,2,3", "walk_only": True})[0], 200)
-        self.assertEqual(self.w.calls[-1], ("plan", "0:1,2,3", None, None, {"walk_only": True}))
+        self.assertEqual(self.w.calls[-1], ("plan", "0:1,2,3", None, None, {"refuse_note": True, "walk_only": True}))
         self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "walk_only": True})[0], 200)
         self.assertEqual(self.w.calls[-2:], [("plan", "0:1,2,3", None, None, {"walk_only": True}),
                                              ("start", "0:1,2,3", None, {"walk_only": True})])
@@ -1563,6 +1565,48 @@ class Backoff(unittest.TestCase):
         self.assertEqual((len(sent), slept), (1, [PAUSE_SLICE_S] * 2))
         live.call("Owentank", "move_to", x=1, y=2, z=3)        # a halt (plain call): the whole wait, then sent
         self.assertEqual((len(sent), round(sum(slept), 3)), (2, 3.0))
+
+
+class DangerPlan(unittest.TestCase):
+    """W-D fix round (Supervisor msg_fdda1f22866f): POST /api/longmove/plan says when the danger memory refuses a start
+    now; the plan is otherwise the same, the start judges again (the real walker on test_engine's simulated party)."""
+
+    def test_post_plan_says_a_start_would_be_refused(self):
+        from longmove.tests.test_engine import LONG, World, sam_entry, walker
+        wd = World(LONG)
+        wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0))]}
+        srv = make_server(walker(wd), threading.Lock(), 0)
+        serve_in_thread(srv)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def post(path, body):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.loads(r.read())
+        try:
+            p = post("/api/longmove/plan", {"to": "0:1,2,3"})
+            self.assertTrue(p["ok"], p)
+            self.assertEqual(p["segments"], LONG)
+            self.assertTrue(p["warnings"][0].startswith("按现在的危险记忆，出发会被拒（终点附近有高等级怪：Samantha Swifthoof"),
+                            p["warnings"])
+            self.assertEqual(p["would_refuse"]["text"], p["warnings"][0])
+            s = post("/api/longmove/start", {"to": "0:1,2,3"})
+            self.assertFalse(s["ok"])
+            self.assertTrue(s["error"].startswith("没有出发：终点附近有高等级怪：Samantha Swifthoof"), s["error"])
+            self.assertNotIn("would_refuse", post("/api/longmove/plan", {"to": "0:1,2,3", "from": "0:5,5,5"}),
+                             "not from somewhere else than the main")
+            # Supervisor msg_2aa2bbba7b6f: plan takes ignore_danger as start does
+            p = post("/api/longmove/plan", {"to": "0:1,2,3", "ignore_danger": [" Samantha Swifthoof "]})
+            self.assertEqual((p["ok"], p.get("warnings"), "would_refuse" in p), (True, [], False), p)
+            for bad in ("Samantha Swifthoof", [""], [1], ["x"] * 11):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    post("/api/longmove/plan", {"to": "0:1,2,3", "ignore_danger": bad})
+                self.assertEqual(cm.exception.code, 400, bad)
+                self.assertIn("'ignore_danger' must be a list", json.loads(cm.exception.read())["error"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

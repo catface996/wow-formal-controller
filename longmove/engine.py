@@ -120,7 +120,10 @@ FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
 DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count as in view (an NPC behind a wall,
-#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position)
+#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position);
+#                            a fresh look does not drop them either (review-danger-fresh-20261209 1)
+DANGER_DROP_QUIET_S = 300.0  # a place dropped again within this of its last drop there: no second danger_dropped line
+#                              (review-danger-fresh 4: an NPC only an NPC-only look sees now and then)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -279,6 +282,8 @@ class Walker:
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
+        self.danger_lock = threading.Lock()   # the memory: its writers (the tick, a start: both under the service's
+        #                                       lock) and its readers outside that lock (make_plan's brief, GET danger)
         self.danger = self._load_danger()  # high-level hostile mobs seen (danger.py): a start is refused near them
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
@@ -450,9 +455,12 @@ class Walker:
         main = v.get("main")
         try:
             mm = (v.get("members") or {}).get(main) or {}
-            if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self._danger_levels(), now):
-                self.danger_dirty = True
+            with self.danger_lock:     # the record's mobs carry no "t" (seen now): never behind a gone place
+                if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self._danger_levels(),
+                                     now):
+                    self.danger_dirty = True
             self._learn_sightings(v, now)
+            self._forget_unseen(v, now)
             if self.danger_dirty and now - self.danger_saved_t >= DANGER_SAVE_S and hasattr(self.deps, "save_danger"):
                 self.danger_saved_t = now
                 self.deps.save_danger(self.danger.to_json())
@@ -476,15 +484,59 @@ class Walker:
         if lv is None:
             return
         try:
-            for m, mobs in (self.deps.danger_sightings() or {}).items():
-                if self.danger.learn(mobs, m, lv, self._danger_levels(), now):
-                    self.danger_dirty = True
+            got = self.deps.danger_sightings() or {}     # the GETs: outside danger_lock
+            with self.danger_lock:
+                for m, mobs in got.items():
+                    if self.danger.learn(mobs, m, lv, self._danger_levels(), now,
+                                         gone=bool(self.cfg["danger_seen_yd"])):
+                        self.danger_dirty = True
             self.danger_sight_err = None
         except Exception as x:  # noqa: BLE001  the cache is a help, the record's mobs go on
             err = f"sightings: {type(x).__name__}: {str(x)[:160]}"
             if self.danger_sight_err is None:
                 self.log("danger_error", error=err)
             self.danger_sight_err = err
+
+    def _forget_unseen(self, v, now):
+        """W-D (Supervisor msg_33f9aaf2a8cc: "看得到却不在就删"): the viewers of this round are the members whose look in
+        the view's record (at most snapshot_max_age_s old) was read (look_ok), not cut at 40 units (look_full false;
+        unknown, a collector without loot_window_s, counts as cut), alive, not flying, with a position and a map; a
+        remembered place within danger_seen_yd (3-D; at most the record's range_yd: its mobs are only the ones that
+        near a member) of one, seen before this round, of a mob the record's mobs do not name, is dropped
+        (danger.Memory.forget_unseen), one danger_dropped line each. Look's line of sight is the cost: a mob behind a
+        rock that close is forgotten (it counts again once seen). An NPC's place seen within the walk's
+        DANGER_RECENT_S (_recent_since) is kept: the walk counts it as in view (review-danger-fresh 1). A place
+        dropped again within DANGER_DROP_QUIET_S of its last drop there is dropped without a line (review 4: an NPC
+        only an NPC-only look sees now and then is learnt back from each new sighting and dropped 30 s later)."""
+        yd, ts = self.cfg["danger_seen_yd"], num((v or {}).get("ts"), None)
+        if not yd or ts is None or now - ts > self.cfg["snapshot_max_age_s"]:
+            return
+        cap = num(v.get("range_yd"), None)
+        yd = min(yd, cap) if cap is not None and cap > 0 else yd
+        viewers = {}
+        for n, m in (v.get("members") or {}).items():
+            p = pt(m.get("pos")) if isinstance(m, dict) else None
+            if p is None or m.get("look_ok") is not True or m.get("look_full") is not False \
+                    or m.get("life") != ALIVE or m.get("flying"):
+                continue
+            if isinstance(m.get("map"), int) and not isinstance(m.get("map"), bool):
+                viewers.setdefault(m.get("map"), []).append((n, p))
+        names = [x.get("name") for x in v.get("mobs") or [] if isinstance(x, dict) and x.get("name")]
+        keep = self._recent_since(now)
+        with self.danger_lock:
+            dropped = [d for map_, who in viewers.items()
+                       for d in self.danger.forget_unseen(map_, who, names, yd, min(ts, now), keep)]
+        for d in dropped:
+            self.danger_dirty = True
+            if d["again_s"] is None or d["again_s"] >= DANGER_DROP_QUIET_S:
+                self.log("danger_dropped", **d, age_s=round(now - d["seen_t"]))
+
+    def _recent_since(self, now=None):
+        """The walk counts the memory's NPC places seen since then as in view: DANGER_RECENT_S, or danger_fresh_s
+        when that is shorter (W-D)."""
+        since = (self.deps.clock() if now is None else now) - DANGER_RECENT_S
+        fresh = self._fresh_since()
+        return since if fresh is None else max(since, fresh)
 
     def _seen_now(self, v, map_):
         """The view's mobs plus every NPC place the sightings cache brought in the last DANGER_RECENT_S. Since
@@ -513,7 +565,7 @@ class Walker:
                 if extra:
                     x = dict(x, **extra)
             seen.append(x)
-        return seen + self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
+        return seen + self.danger.recent(map_, self._recent_since())   # W-D: danger_fresh_s too
 
     @staticmethod
     def _one_per_name(hits):
@@ -535,10 +587,11 @@ class Walker:
                 others.append(x["name"])
         more = f"（另有 {'、'.join(others[:2])}）" if others else ""
         far = f"、离主力 {first['from_main_yd']} 码" if first.get("from_main_yd") is not None else ""
+        kept = danger_mod.describe_kept(first, self.deps.clock() - first["seen_t"]) if first.get("always") else ""
         how = ("确实要去就带 ignore_danger: [\"{0}\"]、ignore_danger_in_view: true 重新出发" if first.get("in_view")
                else "确实要去就带 ignore_danger: [\"{0}\"] 重新出发").format(first["name"])
         return (f"{where}有高等级怪：{danger_mod.describe(first, main, lv)}，在 {first['at']} 附近，离路线 "
-                f"{first['yd']} 码{far}{more}；交回给执行者：换路线或目标，{how}")
+                f"{first['yd']} 码{far}{kept}{more}；交回给执行者：换路线或目标，{how}")
 
     def _danger_start(self, plan, v, main, ignore, short_yd=0.0):
         """-> an error answer when the plan's end (stop_short_yd before it on the last walk: where the move
@@ -546,10 +599,24 @@ class Walker:
         walk that does not start at the main within danger_path_yd of one, else None. The walk from the main is
         left to its path_plan route (_danger_path, before any step, with the mobs in view: review 3 / 4).
         danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now; a rare / elite
-        creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast)."""
-        c, lv = self.cfg, self._level_of(v, main)
+        creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast). Only
+        places seen within danger_fresh_s count (W-D, _fresh_since; the older ones: _danger_brief), a guard's and an
+        elite / rare seed mob's however old (danger.Memory.always, the W-D fix round, Supervisor msg_2aa2bbba7b6f)."""
+        lv = self._level_of(v, main)
         if not self._danger_levels() or lv is None:
             return None
+        found = self._danger_places(plan, v, main, ignore, short_yd, since=self._fresh_since())
+        if not found:
+            return None
+        where, hits = found[0]
+        why = self._danger_text(where, hits, main, lv)
+        return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
+
+    def _danger_places(self, plan, v, main, ignore, short_yd=0.0, from_main=False, **age):
+        """_danger_start's checks -> [(where, hits)]: the end within danger_end_yd, each walk's straight line within
+        danger_path_yd (from_main: the walk from the main too, the brief has no path_plan route yet); age: since /
+        before / latest for danger.Memory.hits."""
+        c, lv = self.cfg, self._level_of(v, main)
         mm = ((v or {}).get("members") or {}).get(main) or {}
         here_map, here = mm.get("map"), pt(mm.get("pos"))
         segs = list(plan.get("segments") or [])
@@ -564,7 +631,7 @@ class Walker:
         if ep is not None:
             near = here if em == here_map else None
             hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"], self._danger_capitals())
+                                    c["danger_npc_yd"], self._danger_capitals(), **age)
             if hits:
                 found.append(("终点附近", hits))
         for i, s in enumerate(segs):
@@ -576,18 +643,74 @@ class Walker:
             m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
             if a is None or b is None:
                 continue
-            if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD:
+            if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD and not from_main:
                 continue                          # the walk from the main: its path_plan route is checked
             near = here if m == here_map else None
             hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"], self._danger_capitals())
+                                    c["danger_npc_yd"], self._danger_capitals(), **age)
             if hits:
                 found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
-        if not found:
-            return None
-        where, hits = found[0]
-        why = self._danger_text(where, hits, main, lv)
-        return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
+        return found
+
+    def _fresh_since(self):
+        """W-D (Supervisor msg_33f9aaf2a8cc): a remembered place refuses / stops only danger_fresh_s after it was seen
+        -> now - danger_fresh_s, None with 0 (every place counts, as before)."""
+        s = self.cfg["danger_fresh_s"]
+        return self.deps.clock() - s if s else None
+
+    def _old_one(self, where, h):
+        """A hit on old places -> its brief entry {name, level, at, yd, seen_t, ago_s, where, text}."""
+        ago = self.deps.clock() - h["seen_t"]
+        return {"name": h["name"], "level": h["level"], "at": h["at"], "yd": h["yd"], "seen_t": round(h["seen_t"]),
+                "ago_s": round(ago), "where": where,
+                "text": danger_mod.describe_old(h, where, ago, self.cfg["danger_fresh_s"])}
+
+    def _danger_brief(self, plan, v, main, ignore, short_yd=0.0):
+        """W-D (Supervisor msg_33f9aaf2a8cc: "简报写旧见闻"): the remembered mobs this plan would have been refused for
+        by places seen longer than danger_fresh_s ago (its end, every walk's straight line, the walk from the main's
+        too), one per mob with its latest such place, the mobs a fresh place still counts for left out (a guard and a
+        seed mob always count: never here) -> [the _old_one entries]. They refuse nothing."""
+        since, lv = self._fresh_since(), self._level_of(v, main)
+        if since is None or not self._danger_levels() or lv is None:
+            return []
+        out = []
+        fresh = {h["name"] for _, hs in self._danger_places(plan, v, main, ignore, short_yd, True, since=since)
+                 for h in hs}
+        for where, hs in self._danger_places(plan, v, main, ignore, short_yd, True, before=since, latest=True):
+            for h in hs:
+                if h["name"] not in fresh and h["name"] not in {o["name"] for o in out}:
+                    out.append(self._old_one(where, h))
+        return out
+
+    def _with_danger_brief(self, plan, v, main, ignore=(), short_yd=0.0, note=False):
+        """plan + its brief of old places (_danger_brief): the texts at the end of its warnings, the entries as
+        danger_old; an earlier brief of it (make_plan's, before start read the sightings again) is replaced. note
+        (POST /api/longmove/plan, Supervisor msg_fdda1f22866f): when the memory now refuses a start of this plan
+        (_danger_start with the plan request's ignore_danger: a name in it is not "would refuse", Supervisor
+        msg_2aa2bbba7b6f), one more warning "按现在的危险记忆，出发会被拒（<why>）" before them, and
+        would_refuse {text, danger}; it changes nothing else (the start judges again). The brief is a help: an error
+        leaves the plan as it is (one danger_error line)."""
+        if not isinstance(plan, dict) or not plan.get("ok"):
+            return plan
+        try:
+            old = self._danger_brief(plan, v, main, ignore, short_yd)
+            refused = self._danger_start(plan, v, main, ignore, short_yd) if note else None
+        except Exception as x:  # noqa: BLE001
+            self.log("danger_error", error=f"brief: {type(x).__name__}: {str(x)[:160]}")
+            return plan
+        before = [o["text"] for o in plan.get("danger_old") or []]
+        if isinstance(plan.get("would_refuse"), dict):
+            before.append(plan["would_refuse"].get("text"))
+        if not old and not before and not refused:
+            return plan
+        say = ("按现在的危险记忆，出发会被拒（" + refused["error"].removeprefix("没有出发：") + "）") if refused else None
+        out = dict(plan, warnings=[w for w in plan.get("warnings") or [] if w not in before] + ([say] if say else [])
+                   + [o["text"] for o in old])
+        out.pop("danger_old", None)
+        out.pop("would_refuse", None)
+        if refused:
+            out["would_refuse"] = {"text": say, "danger": refused["danger"]}
+        return dict(out, danger_old=old) if old else out
 
     def _danger_path(self, mp, path, seg=None):
         """A planned walk (path_plan's route from mp) within danger_path_yd of a remembered high-level mob or one in
@@ -601,15 +724,36 @@ class Walker:
         ign = (self.req or {}).get("ignore_danger") or []
         short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
+        since = self._fresh_since()           # W-D: places seen longer ago only go into the brief (_note_old_path)
         hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp,
-                                c["danger_npc_yd"], self._danger_capitals())
+                                c["danger_npc_yd"], self._danger_capitals(), since=since)
         hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, self._danger_levels(),
                                      self._view_ignore(), c["danger_npc_yd"], self._danger_capitals())
         hits = self._one_per_name(hits)
+        self._note_old_path(m, [mp] + path, lv, ign, mp, hits, since)
         if not hits:
             return None
         self.danger_hit = {"where": "path", "hits": hits[:5]}
         return self._danger_text("规划的路线上", hits, self.main, lv)
+
+    def _note_old_path(self, m, pts, lv, ign, mp, hits, since):
+        """W-D: a planned route's old places (seen longer than danger_fresh_s ago: they stop nothing) into this move's
+        brief, once a mob (not one the start's brief or a hit names): its text at the end of the plan's warnings
+        (the state), the entry in its danger_old, one danger_old line. A help: an error is one danger_error line."""
+        if since is None or not isinstance(self.plan, dict):
+            return
+        try:
+            c = self.cfg
+            noted = {o["name"] for o in self.plan.get("danger_old") or []} | {x["name"] for x in hits}
+            old = [self._old_one("规划的路线上", x) for x in self.danger.hits(
+                m, pts, c["danger_path_yd"], lv, self._danger_levels(), ign, mp, c["danger_npc_yd"],
+                self._danger_capitals(), before=since, latest=True) if x["name"] not in noted]
+            if old:
+                self.plan = dict(self.plan, warnings=list(self.plan.get("warnings") or []) + [o["text"] for o in old],
+                                 danger_old=list(self.plan.get("danger_old") or []) + old)
+                self.log("danger_old", where="path", old=old)
+        except Exception as x:  # noqa: BLE001  the brief never stops a move
+            self.log("danger_error", error=f"brief: {type(x).__name__}: {str(x)[:160]}")
 
     def _danger_ahead(self, mp, w):
         """Walking: a mob in view danger_levels above the main within danger_path_yd of the next danger_ahead_yd of
@@ -647,10 +791,12 @@ class Walker:
         with its zone (capital: the capital radius and the friendly capitals)."""
         v = self.deps.view() or {}
         lv = self._level_of(v, v.get("main"))
+        with self.danger_lock:          # read outside the service's lock (http.py)
+            mobs = self.danger.state(lv, self._danger_levels(), self._danger_capitals(), self._fresh_since())
         return {"ok": True, "levels": self._danger_levels().to_json(), "main": v.get("main"), "main_level": lv,
                 "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
                 "npc_yd": self.cfg["danger_npc_yd"], "capital": self._danger_capitals().to_json(),
-                "mobs": self.danger.state(lv, self._danger_levels(), self._danger_capitals())}
+                "fresh_s": self.cfg["danger_fresh_s"], "seen_yd": self.cfg["danger_seen_yd"], "mobs": mobs}
 
     def _learn_fights(self, sample):
         self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]
@@ -816,15 +962,34 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
-    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None):
+        """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
+        _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
+        memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
+        (POST /api/longmove/plan's, as a start would take it): those mobs are left out of the brief and the note
+        (Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "出发会被拒" for them).
+        One view for both (review-danger-fresh 5: no second read, no second GET /api/party); the memory is read under
+        danger_lock (the HTTP side plans outside the service's lock while a tick may be learning)."""
+        v = self.deps.view()
+        plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow)
+        if not isinstance(plan, dict) or not plan.get("ok") or not self._danger_levels():
+            return plan
+        main = (v or {}).get("main")
+        if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):
+            return plan
+        ignore = [str(x) for x in ignore_danger or []]
+        with self.danger_lock:
+            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)
+
+    def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
+        v: the view (make_plan's).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
         walk_only: one walk from the main, whatever route would choose. From the main, a route plan that flies but
         walks more than detour_ratio x the straight line is checked against one path_plan straight there (field
         report 7, 2026-12-07 00:57: Abercrombie -> Darkshire came back as a 4,421 yd walk to Nethergarde Keep plus
         a flight; route had cached one partial path_plan as unreachable; the direct walk was about 1,600 yd).
         Needs no lock: it only reads the view, asks the planner (which has its own lock) and path_plans."""
-        v = self.deps.view()
         main = (v or {}).get("main")
         if not frm and not main:
             return {"ok": False, "error": "没有主力（module 2 的 main 为空，或数据不新鲜）：不知道从谁出发"}
@@ -971,7 +1136,10 @@ class Walker:
             except Exception as x:  # noqa: BLE001  the memory never stops a move
                 self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         refused = self._danger_start(plan, v0, main, ignore, float(stop_short_yd or 0.0))
+        plan = self._with_danger_brief(plan, v0, main, ignore, float(stop_short_yd or 0.0))   # W-D: after the read
         if refused:
+            if plan.get("danger_old"):
+                refused = dict(refused, warnings=[o["text"] for o in plan["danger_old"]], danger_old=plan["danger_old"])
             self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
             self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])
             return refused
