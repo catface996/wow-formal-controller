@@ -125,7 +125,7 @@ DEFAULTS_RANGED = {
     "danger_fresh_s": (120.0, 0.0, 86400.0),  # memory: a place refuses a start / stops a planned route only this long
     #                                           after it was seen; older ones go into the brief (warnings, danger_old:
     #                                           "35 小时前在这附近见过 ...，现在不挡路"); the mobs in view while walking
-    #                                           are not affected; a guard's and a seed mob's places count however old
+    #                                           are not affected; a guard's and an elite / rare seed mob's places count however old
     #                                           (W-D fix round). 0: every place counts, however old; with
     #                                           danger_seen_yd 0 too: as before W-D
     "danger_seen_yd": (60.0, 0.0, 100.0),     # memory: a member whose look this round is fresh, read and not cut at 40

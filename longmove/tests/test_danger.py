@@ -603,7 +603,7 @@ class Fresh(unittest.TestCase):
         h = {"name": "Samantha Swifthoof", "level": 40.0, "at": [-11684.4, -228.1, 40.7], "yd": 1}
         self.assertEqual(danger.describe_old(h, "规划的路线上", 124477, 120.0),
                          "规划的路线上：35 小时前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 "
-                         "[-11684.4, -228.1, 40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的怪除外）")
+                         "[-11684.4, -228.1, 40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）")
 
     def test_state_counts_the_fresh_and_the_gone_places(self):
         m = self.mem(((0.0, 0.0, 0.0), 100.0), ((200.0, 0.0, 0.0), 500.0), ((400.0, 0.0, 0.0), 100.0))
@@ -642,8 +642,31 @@ class FreshFix(unittest.TestCase):
         self.assertEqual(m.hits(0, route, 40, 30, SAM_LV, since=1000.0)[0]["name"], "Brumn Winterhoof",
                          "dropping still applies: the guard's and Mor'Ladim's places are gone")
         self.assertEqual(danger.describe_kept({"always": "guard"}, 600.0), "（10 分钟前见过；守卫看到过就一直拦）")
-        self.assertEqual(danger.describe_kept({"always": "seed"}, 7200.0), "（2 小时前见过；种子名录里的怪看到过就一直拦）")
+        self.assertEqual(danger.describe_kept({"always": "seed"}, 7200.0), "（2 小时前见过；种子名录里的精英 / 稀有怪看到过就一直拦）")
         self.assertEqual(danger.describe_kept({}, 600.0), "")
+
+    def test_only_an_elite_or_rare_seed_mob_counts_however_old(self):
+        """Supervisor msg_2aa2bbba7b6f: of the seed only Mor'Ladim (elite) and Ursol'lok (rare) count however old;
+        Plains Creeper, Highland Strider, Sky Shadow (normal: everywhere in Arathi, they would shut every road) have the
+        120 s like any other mob, and so go into the brief; they keep the seed flag."""
+        raw = {"entries": [{"name": n, "map": 0, "level": 40, "rank": r, "t": 10.0, "pts": [[x, 10.0, 0.0, 10.0]]}
+                           for n, r, x in (("Mor'Ladim", "elite", 100.0), ("Ursol'lok", "Rare", 200.0),
+                                           ("Plains Creeper", "normal", 300.0), ("Sky Shadow", None, 350.0))]}
+        m = danger.Memory(raw)
+        route = [[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]]
+        self.assertEqual([(h["name"], h["always"]) for h in m.hits(0, route, 40, 30, SAM_LV, since=1000.0)],
+                         [("Mor'Ladim", "seed"), ("Ursol'lok", "seed")], "old: only the elite and the rare one stop")
+        self.assertEqual([h["name"] for h in m.hits(0, route, 40, 30, SAM_LV, before=1000.0)],
+                         ["Plains Creeper", "Sky Shadow"], "the normal ones of the seed: the brief")
+        self.assertEqual([h["name"] for h in m.hits(0, route, 40, 30, SAM_LV, since=5.0)],
+                         ["Mor'Ladim", "Ursol'lok", "Plains Creeper", "Sky Shadow"], "fresh: all four stop")
+        self.assertEqual([(s["name"], s["seed"], s["always"], s["fresh_places"]) for s in m.state(30, SAM_LV, since=1000.0)],
+                         [("Mor'Ladim", True, "seed", 1), ("Ursol'lok", True, "seed", 1),
+                          ("Plains Creeper", True, None, 0), ("Sky Shadow", True, None, 0)])
+        self.assertEqual([danger.Memory.always(e) for e in (
+            {"seed": True, "rank": "boss"}, {"seed": True, "rank": "RARE_ELITE"}, {"seed": True, "rank": "normal"},
+            {"seed": True}, {"rank": "elite"}, {"guard": True, "rank": "normal"})],
+            ["seed", "seed", None, None, None, "guard"])
 
     def test_the_seed_flag_from_the_file_or_the_seed_list(self):
         raw = {"entries": [{"name": n, "map": 0, "level": 35, "pts": [[1, 2, 3, 4]], **kw}

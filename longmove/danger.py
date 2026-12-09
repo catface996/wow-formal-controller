@@ -29,9 +29,10 @@ a fresh look finds empty is dropped (forget_unseen: a member within danger_seen_
 read and not cut at 40 units, no mob of that name in the record's mobs); what is dropped is kept as a "gone" place,
 so an atlas or cache sighting no newer than that look does not bring it back (learn); a newer one does.
 The W-D fix round (review-danger-fresh-20261209; Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f): a guard (the
-guard flag) and a mob of the seed (the seed flag: seed_longmove_danger.py sets it, a file without it gets it from
-SEED_NAMES) count however long ago they were seen (always: posts that stand, Mor'Ladim's graveyard); dropping still
-applies to them. forget_unseen keeps an NPC's place seen since keep_npc_since (the walker's 30 s of NPC places counted
+guard flag) and an elite / rare / boss mob of the seed (the seed flag: seed_longmove_danger.py sets it, a file without
+it gets it from SEED_NAMES; BIG_RANKS) count however long ago they were seen (always: posts that stand, Mor'Ladim's
+graveyard); a normal-rank one of the seed (Plains Creeper, Highland Strider, Sky Shadow: everywhere in Arathi, they
+would shut every road) has the 120 s like any other (Supervisor msg_2aa2bbba7b6f); dropping still applies to them. forget_unseen keeps an NPC's place seen since keep_npc_since (the walker's 30 s of NPC places counted
 as in view while walking: review 1), and says when a place was dropped there before (again_s: the walker logs it once
 in a while only, review 4).
 
@@ -123,6 +124,12 @@ def cut_short(path, short_yd):
 
 
 BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})
+
+
+def big_rank(rank):
+    """An elite / rare / boss rank (BIG_RANKS, any case)."""
+    return str(rank or "").lower() in BIG_RANKS
+
 GUARD_ROLES = frozenset({"gossip"})   # a hostile NPC with no other role: a guard (quest givers, vendors, trainers have one)
 
 
@@ -261,12 +268,13 @@ def ago_text(s):
 
 def describe_old(h, where, ago_s, fresh_s):
     """A hit on places seen longer than fresh_s ago (the brief, W-D) -> '<where>：<ago>前在这附近见过 <name>（<level>
-    级），现在不挡路（在 <at> 附近，离路线 <yd> 码；只有 <fresh_s> 秒内见过的位置才拦，守卫和种子名录里的怪除外）'."""
+    级），现在不挡路（在 <at> 附近，离路线 <yd> 码；只有 <fresh_s> 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪
+    除外）'."""
     return (f"{where}：{ago_text(ago_s)}前在这附近见过 {h['name']}（{h['level']:g} 级），现在不挡路（在 {h['at']} 附近，"
-            f"离路线 {h['yd']} 码；只有 {fresh_s:g} 秒内见过的位置才拦，守卫和种子名录里的怪除外）")
+            f"离路线 {h['yd']} 码；只有 {fresh_s:g} 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）")
 
 
-ALWAYS_TEXT = {"guard": "守卫", "seed": "种子名录里的怪"}
+ALWAYS_TEXT = {"guard": "守卫", "seed": "种子名录里的精英 / 稀有怪"}
 
 
 def describe_kept(h, ago_s):
@@ -374,7 +382,8 @@ class Memory:
         capital place is not inside for a place of the other group beyond radius (stricter than one group,
         review-longmove-capital-rares 2). since / before (W-D): only the places seen at or after since / before before
         count, the others are as if not kept (danger_fresh_s: the walker refuses and stops for since = now - 120 s, the
-        brief reads before = that); a mob that always counts (always: a guard, a mob of the seed; the fix round) keeps
+        brief reads before = that); a mob that always counts (always: a guard, an elite / rare mob of the seed; the
+        fix round, Supervisor msg_2aa2bbba7b6f) keeps
         every place with since and has none with before (it is never "old"), its hit on a place older than since says
         so (always: "guard" / "seed"). latest: the hit then names the mob's most recently seen place among the ones
         the rules above take (_hit: the brief says when it was last seen near; review 7). -> [{name, level, rank, npc,
@@ -411,8 +420,10 @@ class Memory:
     @staticmethod
     def always(e):
         """A mob whose places count however long ago they were seen (Supervisor msg_fdda1f22866f: a guard stands at
-        its post; msg_6a79c9cf5c7f: a mob of the seed, Mor'Ladim's graveyard) -> "guard" / "seed", else None."""
-        return "guard" if e.get("guard") else "seed" if e.get("seed") else None
+        its post; msg_6a79c9cf5c7f: a mob of the seed, Mor'Ladim's graveyard; msg_2aa2bbba7b6f: only an elite / rare /
+        boss one of the seed, BIG_RANKS: Mor'Ladim, Ursol'lok; the normal ones are everywhere in Arathi and have the
+        120 s, the live look still stops a walk for them) -> "guard" / "seed", else None."""
+        return "guard" if e.get("guard") else "seed" if e.get("seed") and big_rank(e.get("rank")) else None
 
     @staticmethod
     def _hit(e, places, base, usual, pts, levels, here, npc_radius, latest=False):

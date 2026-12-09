@@ -1596,6 +1596,14 @@ class DangerPlan(unittest.TestCase):
             self.assertTrue(s["error"].startswith("没有出发：终点附近有高等级怪：Samantha Swifthoof"), s["error"])
             self.assertNotIn("would_refuse", post("/api/longmove/plan", {"to": "0:1,2,3", "from": "0:5,5,5"}),
                              "not from somewhere else than the main")
+            # Supervisor msg_2aa2bbba7b6f: plan takes ignore_danger as start does
+            p = post("/api/longmove/plan", {"to": "0:1,2,3", "ignore_danger": [" Samantha Swifthoof "]})
+            self.assertEqual((p["ok"], p.get("warnings"), "would_refuse" in p), (True, [], False), p)
+            for bad in ("Samantha Swifthoof", [""], [1], ["x"] * 11):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    post("/api/longmove/plan", {"to": "0:1,2,3", "ignore_danger": bad})
+                self.assertEqual(cm.exception.code, 400, bad)
+                self.assertIn("'ignore_danger' must be a list", json.loads(cm.exception.read())["error"])
         finally:
             srv.shutdown()
             srv.server_close()

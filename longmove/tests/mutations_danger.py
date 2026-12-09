@@ -10,7 +10,8 @@ when a test fails, 5. the copy's files are checked to be SRC's again. Exit 1 whe
 not found exactly once.
 
 Mutations F / S / B: W-D's own (fresh places, dropping the unseen, the brief; cc7b8a1); R: the review's
-(review-danger-fresh-20261209); X: the fix round's (review items 1-7, Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f)."""
+(review-danger-fresh-20261209); X: the fix round's (review items 1-7, Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f);
+Y: Supervisor msg_2aa2bbba7b6f (only an elite / rare seed mob always counts; POST /plan takes ignore_danger)."""
 import os
 import re
 import shutil
@@ -84,7 +85,7 @@ MUTS = [
     ("B1", "brief", E, 'if h["name"] not in fresh and h["name"] not in {o["name"] for o in out}:',
      'if h["name"] not in {o["name"] for o in out}:'),
     ("B2", "brief", E, '[w for w in plan.get("warnings") or [] if w not in before]', 'list(plan.get("warnings") or [])'),
-    ("B3", "brief", E, "            return self._with_danger_brief(plan, v, main, note=refuse_note)\n",
+    ("B3", "brief", E, "            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)\n",
      "            return plan\n"),
     ("B4", "brief", E, "plan = self._with_danger_brief(plan, v0, main, ignore, float(stop_short_yd or 0.0))",
      "plan = plan"),
@@ -121,9 +122,9 @@ MUTS = [
      "for d in self.danger.forget_unseen(map_, who, names, yd, min(ts, now), None)]"),
     ("X4", "keep", E, "keep = self._recent_since(now)", "keep = now"),
     # review 2 / Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f: guards and the seed's mobs always count
-    ("X5", "always", D, 'return "guard" if e.get("guard") else "seed" if e.get("seed") else None',
-     'return "seed" if e.get("seed") else None'),
-    ("X6", "always", D, 'return "guard" if e.get("guard") else "seed" if e.get("seed") else None',
+    ("X5", "always", D, 'return "guard" if e.get("guard") else "seed" if e.get("seed") and big_rank(e.get("rank")) else None',
+     'return "seed" if e.get("seed") and big_rank(e.get("rank")) else None'),
+    ("X6", "always", D, 'return "guard" if e.get("guard") else "seed" if e.get("seed") and big_rank(e.get("rank")) else None',
      'return "guard" if e.get("guard") else None'),
     ("X7", "always", D, "(since is None or always or q[3] >= since)", "(since is None or q[3] >= since)"),
     ("X8", "always", D, "if always and before is not None:\n                continue", "if False:\n                continue"),
@@ -142,9 +143,9 @@ MUTS = [
     ("X19", "note", E, "refused = self._danger_start(plan, v, main, ignore, short_yd) if note else None", "refused = None"),
     ("X20", "note", E, 'before.append(plan["would_refuse"].get("text"))', "pass"),
     ("X21", "note", E, 'out["would_refuse"] = {"text": say, "danger": refused["danger"]}', "pass"),
-    ("X22", "note", E, "return self._with_danger_brief(plan, v, main, note=refuse_note)",
-     "return self._with_danger_brief(plan, v, main, note=False)"),
-    ("X23", "note", H, "refuse_note=True, **wo))", "**wo))"),
+    ("X22", "note", E, "return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
+     "return self._with_danger_brief(plan, v, main, ignore, note=False)"),
+    ("X23", "note", H, "refuse_note=True, **wo,", "**wo,"),
     ("X24", "note", E, '("按现在的危险记忆，出发会被拒（"', '("出发会被拒（"'),
     ("X25", "note", E, '.removeprefix("没有出发：")', ""),
     # review 3: danger_fresh_s 0 and danger_seen_yd 0 are the way before W-D
@@ -171,6 +172,20 @@ MUTS = [
     # review 7: the brief's latest place is one the rules take
     ("X37", "latest", D, "d, q = max(cand, key=lambda x: x[1][3]) if latest else min(cand, key=lambda x: x[0])",
      "d, q = min(cand, key=lambda x: x[0])"),
+    # Supervisor msg_2aa2bbba7b6f: only an elite / rare / boss mob of the seed counts however old
+    ("Y1", "seed-rank", D, '"seed" if e.get("seed") and big_rank(e.get("rank")) else None', '"seed" if e.get("seed") else None'),
+    ("Y2", "seed-rank", D, 'return str(rank or "").lower() in BIG_RANKS', 'return str(rank or "") in BIG_RANKS'),
+    ("Y3", "seed-rank", D, 'BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})',
+     'BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss", "normal"})'),
+    # Supervisor msg_2aa2bbba7b6f: POST /plan takes ignore_danger, the note leaves those mobs out
+    ("Y4", "plan-ignore", H, 'ignore = req.get("ignore_danger")   # start, and plan',
+     'ignore = req.get("ignore_danger") if path.endswith("/start") else None  #'),
+    ("Y5", "plan-ignore", H, '**({"ignore_danger": [x.strip() for x in ignore]}\n'
+     '                                                           if ignore else {})))', "))"),
+    ("Y6", "plan-ignore", E, "return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
+     "return self._with_danger_brief(plan, v, main, note=refuse_note)"),
+    ("Y7", "plan-ignore", E, "        ignore = [str(x) for x in ignore_danger or []]\n        with self.danger_lock:",
+     "        ignore = []\n        with self.danger_lock:"),
     ("X38", "latest", D, 'h = max(found, key=lambda h: h["seen_t"]) if latest else min(found, key=lambda h: h["yd"])',
      'h = min(found, key=lambda h: h["yd"])'),
 ]

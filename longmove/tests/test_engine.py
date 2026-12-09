@@ -1752,7 +1752,7 @@ class DangerFresh(unittest.TestCase):
         self.assertEqual([(o["name"], o["at"], o["yd"], o["where"]) for o in old],
                          [("Samantha Swifthoof", [-11684.4, -228.1, 40.7], 1, "规划的路线上")])
         self.assertIn("规划的路线上：35 小时前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [-11684.4, -228.1, "
-                      "40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的怪除外）", w.state()["warnings"])
+                      "40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）", w.state()["warnings"])
         wd.run(w, 300)
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertFalse([e for e in wd.events if e["event"] in ("stop", "danger_refused")])
@@ -1786,7 +1786,7 @@ class DangerFresh(unittest.TestCase):
         self.assertEqual([(o["name"], o["at"], o["yd"], o["where"], o["ago_s"]) for o in ans["plan"]["danger_old"]],
                          [("Samantha Swifthoof", [-11613.1, -273.8, 39.7], 23, "终点附近", 207)])
         self.assertIn("终点附近：3 分钟前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [-11613.1, -273.8, 39.7] "
-                      "附近，离路线 23 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的怪除外）", ans["plan"]["warnings"])
+                      "附近，离路线 23 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）", ans["plan"]["warnings"])
         self.assertEqual(brief_start(ans)["warnings"], ans["plan"]["warnings"])
         wd, w = self.stv(here, end, 1796822348.89 + 130.0, danger_fresh_s=0)
         w.tick()
@@ -1827,7 +1827,7 @@ class DangerFresh(unittest.TestCase):
         self.assertEqual(w.phase, "moving", w.why)
         self.assertEqual([t for t in w.state()["warnings"] if "现在不挡路" in t],
                          ["第 1 段步行路线上：17 分钟前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [200.0, 10.0, "
-                          "0.0] 附近，离路线 10 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的怪除外）"], "once: the route's check does not repeat it")
+                          "0.0] 附近，离路线 10 码；只有 120 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）"], "once: the route's check does not repeat it")
         x = wd.m["Owentank"]["pos"][0]
         wd.view_mobs = [dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
                              roles=["questgiver"])]
@@ -2108,7 +2108,7 @@ class DangerFreshFix(unittest.TestCase):
         ans = w.start("0:1,2,3")
         self.assertFalse(ans["ok"])
         self.assertIn("没有出发：终点附近有高等级怪：Mor'Ladim（35 级精英，比主力 Owentank 高 7 级），在 [400.0, 30.0, 0.0] "
-                      "附近，离路线 30 码（10 分钟前见过；种子名录里的怪看到过就一直拦）", ans["error"])
+                      "附近，离路线 30 码（10 分钟前见过；种子名录里的精英 / 稀有怪看到过就一直拦）", ans["error"])
         self.assertEqual([(o["name"], o["ago_s"]) for o in ans["danger_old"]], [("Samantha Swifthoof", 124477)])
         st = {m["name"]: m for m in w.danger_state()["mobs"]}
         self.assertEqual((st["Mor'Ladim"]["seed"], st["Mor'Ladim"]["always"], st["Samantha Swifthoof"]["seed"]),
@@ -2122,6 +2122,28 @@ class DangerFreshFix(unittest.TestCase):
         ans = walker(wd).start("0:1,2,3")
         self.assertTrue(ans["ok"], ans)
         self.assertEqual([o["name"] for o in ans["plan"]["danger_old"]], ["Samantha Swifthoof"])
+
+    # Supervisor msg_2aa2bbba7b6f: a normal mob of the seed has the 120 s
+    def test_a_normal_seed_place_10_minutes_old_is_only_the_brief_30_s_old_refuses(self):
+        """Sky Shadow (56, normal, of the seed: the flag from SEED_NAMES) 30 yd from the end: seen 10 minutes ago
+        the start goes, the brief names it; seen 30 s ago it refuses, with no "看到过就一直拦"."""
+        wd = World(LONG)
+        sky = {"name": "Sky Shadow", "map": 0, "level": 56, "rank": "normal", "npc": False, "guard": False,
+               "t": wd.now - 600.0, "pts": [[400.0, 30.0, 0.0, wd.now - 600.0]]}
+        wd.danger_in = {"entries": [sky]}
+        w = walker(wd)
+        ans = w.start("0:1,2,3")
+        self.assertTrue(ans["ok"], ans)
+        self.assertEqual([(o["name"], o["ago_s"]) for o in ans["plan"]["danger_old"]], [("Sky Shadow", 600)])
+        st = {m["name"]: m for m in w.danger_state()["mobs"]}
+        self.assertEqual((st["Sky Shadow"]["seed"], st["Sky Shadow"]["always"]), (True, None))
+        wd = World(LONG)
+        wd.danger_in = {"entries": [dict(sky, t=wd.now - 30.0, pts=[[400.0, 30.0, 0.0, wd.now - 30.0]])]}
+        ans = walker(wd).start("0:1,2,3")
+        self.assertFalse(ans["ok"])
+        self.assertIn("没有出发：终点附近有高等级怪：Sky Shadow（56 级，比主力 Owentank 高 28 级），在 [400.0, 30.0, 0.0] "
+                      "附近，离路线 30 码；", ans["error"])
+        self.assertNotIn("一直拦", ans["error"])
 
     # Supervisor msg_fdda1f22866f 3: a plan says when a start would be refused
     def test_a_plan_says_when_a_start_would_be_refused(self):
@@ -2145,6 +2167,22 @@ class DangerFreshFix(unittest.TestCase):
         wd = World(LONG)
         p = walker(wd).make_plan("0:1,2,3", refuse_note=True)
         self.assertEqual((p.get("warnings"), "would_refuse" in p), ([], False), "nothing near: no note")
+
+    # Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "会被拒" for those mobs
+    def test_a_plan_with_ignore_danger_says_no_refusal_for_them(self):
+        wd = World(LONG)
+        wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0)),
+                                    sam_entry((200.0, 10.0, 0.0, wd.now - 1000.0))]}
+        w = walker(wd)
+        p = w.make_plan("0:1,2,3", refuse_note=True, ignore_danger=["samantha swifthoof "])
+        self.assertTrue(p["ok"])
+        self.assertEqual((p.get("warnings"), "would_refuse" in p, "danger_old" in p), ([], False, False),
+                         "ignored (any case, as a start takes it): no note and no brief for her")
+        self.assertTrue(w.start("0:1,2,3", plan=p, ignore_danger=["Samantha Swifthoof"])["ok"], "the start agrees")
+        wd = World(LONG)
+        wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0))]}
+        p = walker(wd).make_plan("0:1,2,3", refuse_note=True, ignore_danger=["Gnarl"])
+        self.assertEqual([h["name"] for h in p["would_refuse"]["danger"]], ["Samantha Swifthoof"], "another name")
 
     def test_a_plan_from_char_main_carries_the_brief(self):
         """from: "char:<the main>" is a plan from the main (review 6, R3)."""

@@ -600,8 +600,8 @@ class Walker:
         left to its path_plan route (_danger_path, before any step, with the mobs in view: review 3 / 4).
         danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now; a rare / elite
         creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast). Only
-        places seen within danger_fresh_s count (W-D, _fresh_since; the older ones: _danger_brief), a guard's and a seed
-        mob's however old (danger.Memory.always, the W-D fix round)."""
+        places seen within danger_fresh_s count (W-D, _fresh_since; the older ones: _danger_brief), a guard's and an
+        elite / rare seed mob's however old (danger.Memory.always, the W-D fix round, Supervisor msg_2aa2bbba7b6f)."""
         lv = self._level_of(v, main)
         if not self._danger_levels() or lv is None:
             return None
@@ -686,7 +686,8 @@ class Walker:
         """plan + its brief of old places (_danger_brief): the texts at the end of its warnings, the entries as
         danger_old; an earlier brief of it (make_plan's, before start read the sightings again) is replaced. note
         (POST /api/longmove/plan, Supervisor msg_fdda1f22866f): when the memory now refuses a start of this plan
-        (_danger_start, no ignore_danger), one more warning "按现在的危险记忆，出发会被拒（<why>）" before them, and
+        (_danger_start with the plan request's ignore_danger: a name in it is not "would refuse", Supervisor
+        msg_2aa2bbba7b6f), one more warning "按现在的危险记忆，出发会被拒（<why>）" before them, and
         would_refuse {text, danger}; it changes nothing else (the start judges again). The brief is a help: an error
         leaves the plan as it is (one danger_error line)."""
         if not isinstance(plan, dict) or not plan.get("ok"):
@@ -961,10 +962,12 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
-    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None):
         """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
         _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
-        memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan.
+        memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
+        (POST /api/longmove/plan's, as a start would take it): those mobs are left out of the brief and the note
+        (Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "出发会被拒" for them).
         One view for both (review-danger-fresh 5: no second read, no second GET /api/party); the memory is read under
         danger_lock (the HTTP side plans outside the service's lock while a tick may be learning)."""
         v = self.deps.view()
@@ -974,8 +977,9 @@ class Walker:
         main = (v or {}).get("main")
         if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):
             return plan
+        ignore = [str(x) for x in ignore_danger or []]
         with self.danger_lock:
-            return self._with_danger_brief(plan, v, main, note=refuse_note)
+            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)
 
     def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
