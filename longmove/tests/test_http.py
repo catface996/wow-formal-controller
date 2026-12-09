@@ -614,6 +614,21 @@ class Live(unittest.TestCase):
         self.assertEqual(keys - set(mv), set(), "fields the walker reads that the real view never fills")
         self.assertEqual(mv["transports"][0]["id"], "177")
 
+    def test_member_view_passes_the_breath_bar_and_its_age(self):
+        """Review-breath-w1-w5-20261209 item 9: W5 gets the breath only through member_view (the tests' world bypasses
+        it): the bar's value and the status age (item 7), not only the keys."""
+        from collector import record
+        from longmove import engine
+        from longmove.live import member_view
+        bar = {"remaining_sec": 23.5, "max_sec": 60, "state": "draining"}
+        sample = dict.fromkeys(record.MEMBER_KEYS)
+        sample.update(id="2137", pos=[1, 2, 3], map=0, life="alive", swimming=True, breath=dict(bar), status_age_s=1.4)
+        mv = member_view(sample)
+        self.assertEqual((mv["breath"], mv["swimming"], mv["status_age_s"]), (bar, True, 1.4))
+        self.assertEqual(engine.air_of(mv, 0.5, 10.0), "short")
+        self.assertIsNone(member_view(dict(sample, breath="?"))["breath"], "not a bar")
+        self.assertIsNone(member_view(dict(sample, status_age_s=None))["status_age_s"])
+
     def test_the_tram_link_is_planned_with_the_triggers_coordinates(self):
         """longmove/links.json: the Deeprun Tram between the two entrances of AreaTrigger.dbc (2175 / 2173)."""
         import csv

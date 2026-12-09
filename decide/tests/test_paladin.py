@@ -909,6 +909,13 @@ class SelfSave(unittest.TestCase):
     时不放）。都是瞬发，不耽误走路。”"""
     DP = 5573
 
+    @staticmethod
+    def breath_lines(s):
+        import json
+        path = s.tmp / "logs" / "decide_Owenlight.jsonl"
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+        return [r for r in rows if "breath" in r]
+
     def sim(self, hp=15, hit=True, auras=None):
         s = Sim()
         s.mobs = [mob("M", (1, 0, 0), "Owenlight")]
@@ -1064,6 +1071,20 @@ class SelfSave(unittest.TestCase):
             self.assertEqual((d["by"], act(d)["spell"], act(d)["target"]),
                              ("Owenlight/rescue/save_healer", LOH, "2137"), (left, state))
 
+    def test_stuck_under_water_at_25_s_in_a_fight_it_still_yields_to_the_rescue(self):
+        """W3 (Supervisor msg_9405d7109706) surfaces from 30 s on when stuck, but only out of a fight (the fix round of
+        review-breath-w1-w5-20261209 item 6: standing still in a fight is no sign of being stuck): here, 10 s still in
+        the fight at 25 s, the rescue runs as before W3 (breath_acting follows breath.due)."""
+        s = self.sim()
+        s.mobs = [mob("M", (1, 0, -10), "Owenlight"), mob("W", (-11, 5, -10), "Owenheal")]
+        s.set("Owenheal", hp=10, combat=True, attackers=["W"], pos=(-10, 5, -10))
+        s.set("Owenlight", pos=(0, 0, -10))
+        s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": 25, "max_sec": 60, "state": "draining"})
+        s.guard.memory["breath_track"] = [[s.now[0] - k, [0.0, 0.0, -10.0]] for k in range(10, 0, -1)]   # 10 s still
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["spell"]), ("Owenlight/rescue/save_healer", LOH))
+        self.assertNotIn("stuck", [r.get("breath") for r in self.breath_lines(s)])
+
     def test_surfacing_its_own_save_is_divine_protection_only_while_owenheal_needs_his(self):
         """Follow-up review 3 item 1: 15 s of breath, both in danger: Divine Protection, never its Lay on Hands."""
         s = self.sim()
@@ -1119,8 +1140,8 @@ class SelfSave(unittest.TestCase):
 
     def test_under_water_it_saves_itself_unless_surfacing_is_urgent(self):
         """msg_67d193f88234: above 10 s of breath its own save first (the surface move comes with the second action or
-        the next round), at 10 s or less surfacing first."""
-        for left, first in ((18, "Owenlight/self_save"), (8, "Owenlight/A_breath")):
+        the next round), at 10 s or less surfacing first (its first step the stop_follow, W1 2026-12-09)."""
+        for left, first in ((18, "Owenlight/self_save"), (8, "Owenlight/A_breath/unfollow")):
             s = self.sim()
             s.party["Owenlight"].update(swimming=True, breath={"remaining_sec": left, "max_sec": 60,
                                                                 "state": "draining"})

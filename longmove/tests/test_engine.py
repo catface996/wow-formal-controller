@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from longmove import config, danger
-from longmove.engine import Walker, node_ids
+from longmove.engine import AIR_WALK_S, AIR_WALK_YD, Walker, air_of, dry_again, node_ids, short_of_air
 
 NAMES = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
@@ -44,6 +44,7 @@ class World:
         self.m = {n: {"id": IDS[n], "pos": [start[0] - 2.0 * i, start[1], start[2]], "map": 0, "life": "alive",
                       "zone": "Elwynn Forest",
                       "combat": False, "attacked": False, "flying": False, "transport": False, "swimming": False,
+                      "status_age_s": 0.2,
                       "hp_pct": 100, "mana_pct": 100, "level": 28, "goal": None, "follow": None, "stuck": False,
                       "land": None,
                       "aboard": None, "transports": []}
@@ -749,6 +750,591 @@ class Pauses(unittest.TestCase):
         self.assertEqual(w.phase, "moving", w.why)
         wd.run(w, 120)
         self.assertEqual(w.phase, "arrived", w.why)
+
+
+def drowning(wd, name, pos=None, left=20.0, state="draining"):
+    """`name` in water with its breath bar (the snapshot's breath as the status read it), stuck where it is."""
+    m = wd.m[name]
+    if pos is not None:
+        m["pos"] = list(pos)
+    m["swimming"], m["stuck"] = True, True
+    m["breath"] = {"remaining_sec": left, "max_sec": 60, "state": state}
+
+
+def breathes(wd, name):
+    m = wd.m[name]
+    m["swimming"], m["breath"], m["stuck"] = True, None, False
+
+
+# 2026-12-09 12:10:36 Hillsbrad (logs/longmove.jsonl seq 892-899): the move to (-780, -340, 19.5) set off from
+# (-780, -280, 20) while Owenheal and Owenfrost stood under water at SPOT 8 yd off with 20 s of breath; it walked on,
+# halted only at (-763.3, -309.8, 17.3) "等 Owenheal（离主力 33 码）" (group), and both drowned.
+SPOT = (-777.6, -280.8, 12.6)
+HB_START, HB_END = (-780.0, -280.0, 20.0), (-780.0, -340.0, 19.5)
+HB = [walk_seg(1, HB_START, HB_END)]
+
+# 2026-12-09 13:05-13:07 Duskwood (logs/longmove.jsonl seq 1280-1339, decide_*.jsonl): segment 4 led the main from the
+# bank down a river bed (path_plan checkpoints, 8 yd swim steps, z 13.4-17.7 while the surface is about z 20); all
+# five were short of air from 13:05:39 within 2 yd of the main, which kept stepping; their guards surfaced them at
+# 13:06:19-22 (to z 19.5-21.7) and the walk took them down again from 13:07:00 (steps at z 6-10).
+DK_RIVER = [(-10965.7, 533.2, 29.2), (-10999.8, 531.5, 16.1), (-11059.0, 467.4, 14.3), (-11111.2, 410.9, 13.4),
+            (-11186.0, 287.0, 30.6)]
+DK = [walk_seg(4, DK_RIVER[0], DK_RIVER[-1])]
+DK_SURFACE_Z = 20.0
+
+
+def river_plan(member, target):
+    """The checkpoints along the river bed (every ~7.5 yd), as path_plan gave them."""
+    pts = []
+    for a, b in zip(DK_RIVER, DK_RIVER[1:]):
+        pts += line(a, b, every=7.5)[(1 if pts else 0):]
+    return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", DK_RIVER[-1]))}
+
+
+def river(wd):
+    """The water: swimming below DK_SURFACE_Z + 1.5, the breath bar draining a second a tick below DK_SURFACE_Z - 1."""
+    for m in wd.m.values():
+        z = m["pos"][2]
+        m["swimming"] = z < DK_SURFACE_Z + 1.5
+        if z < DK_SURFACE_Z - 1.0:
+            m.setdefault("under_t", wd.now)
+            m["breath"] = {"remaining_sec": max(0.0, 60.0 - (wd.now - m["under_t"])), "max_sec": 60,
+                           "state": "draining"}
+        else:
+            m.pop("under_t", None)
+            m["breath"] = None
+
+
+def dk_cycle(wd, w, ticks, surface_at=30.0):
+    """The Duskwood river (river()) with a stand-in for the five guards' surfacing: one stuck under water rises to the
+    surface at surface_at s of breath left (W3: a halted member stands still, stage 2). -> {"short_s": ticks with
+    someone short of air, "water_s": ticks in the water wait, "surfaced": stand-in surfacings}"""
+    out = {"short_s": 0, "water_s": 0, "surfaced": 0}
+    for _ in range(ticks):
+        w.tick()
+        river(wd)
+        for m in wd.m.values():
+            b = m.get("breath")
+            if b and b["state"] == "draining" and b["remaining_sec"] <= surface_at:
+                m["pos"][2], m["goal"], m["follow"] = DK_SURFACE_Z + 0.5, None, None
+                out["surfaced"] += 1
+        river(wd)
+        out["short_s"] += any(m.get("breath") for m in wd.m.values())
+        out["water_s"] += bool(w.wait and w.wait[0] == "water")
+        if w.phase != "moving":
+            break
+        wd.advance()
+    return out
+
+
+class WaterDuskwood(unittest.TestCase):
+    """W5 with the Duskwood evidence (Supervisor msg_f6a3591e5bf6): the main itself and everyone near it short of air.
+    Review-breath-w1-w5-20261209 item 3: 3f4d9e6 stopped the main in the water and all five waited for their guards'
+    surfacing at 30 s (this river with that stand-in: 21 water halts of ~32 s, 671 s with someone short of air, 731 s
+    to arrive; 2ffe527 without W5: 265 s, 122 s short of air). Now the main short of air goes back to its last point
+    with air, and the second dive near the first stops the move there (the route lies on the river bed)."""
+
+    def setUp(self):
+        self.wd = World(DK, start=DK_RIVER[0])
+        self.wd.path_plan = river_plan
+        self.w = walker(self.wd)
+        self.assertTrue(self.w.start("0:-11186,287,30.6")["ok"])
+
+    def test_the_main_goes_back_to_where_it_last_breathed_and_nobody_steps_on(self):
+        wd, w = self.wd, self.w
+        first = None
+        for _ in range(10):
+            w.tick()
+            river(wd)
+            if first is None and w.wait and w.wait[0] == "water":
+                first = wd.now
+                self.assertIn("Owentank 在水下（主力自己", w.wait[1])
+                self.assertIn("主力回到最后能呼吸的点", w.wait[1])
+            wd.advance()
+        self.assertIsNotNone(first, "the walk took them under")
+        halt = next(e for e in wd.events if e["event"] == "halt")
+        self.assertTrue(halt["air"])
+        self.assertGreaterEqual(halt["at"][2], DK_SURFACE_Z - 1.0, "a point where its bar did not drain")
+        self.assertLess(halt["at"][2] - DK_SURFACE_Z, 1.5, "... in the water at the surface (the bank is higher)")
+        self.assertLessEqual(halt["yd"], config.DEFAULTS["water_air_yd"])
+        mv = next(c[3] for c in wd.sent("move_to", "Owentank") if c[0] == halt["t"])
+        self.assertLess(d3([mv[k] for k in "xyz"], halt["at"]), 0.1, "the halt's move_to goes there")
+        dive = next(e for e in wd.events if e["event"] == "dive")
+        self.assertEqual((dive["n"], dive["air"]), (1, halt["at"]))
+        steps = [e for e in wd.events if e["event"] == "step" and first <= e["t"] < wd.now - 2]
+        self.assertEqual(steps, [], "no new step while anyone is short of air")
+        self.assertFalse([c for c in wd.sent("follow") if c[0] >= first and c[0] < wd.now - 2],
+                         "no follow to anyone while the walk waits for air")
+        self.assertTrue([e for e in wd.events if e["event"] == "resume" and e.get("key") == "water"],
+                        "everyone breathes again within a few seconds: the walk goes on")
+        resume = next(e for e in wd.events if e["event"] == "resume" and e.get("key") == "water")
+        self.assertLessEqual(resume["after_s"], 5.0)
+
+    def test_the_second_dive_stops_the_move_where_it_breathes(self):
+        wd, w = self.wd, self.w
+        got = dk_cycle(wd, w, 900)
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertIn("主力第 2 次", w.why)
+        self.assertIn("这段路线在水下", w.why)
+        self.assertIn("回到最后能呼吸的点", w.why)
+        self.assertIn("交回执行者", w.why)
+        halts = [e for e in wd.events if e["event"] == "halt"]
+        self.assertEqual([h.get("air") for h in halts], [True, True], "both times back to where it breathed")
+        after = round(wd.now - 1000.0)
+        # the fixed numbers of this river (731 s, 21 halts, 671 s short of air before)
+        self.assertLessEqual(after, 15, got)
+        self.assertLessEqual(got["short_s"], 6, got)
+        self.assertEqual(got["surfaced"], 0, "nobody had to wait for its guard's surfacing")
+        for _ in range(3):                                   # after the stop: the main gets there, the rest follow
+            wd.advance()
+            river(wd)
+        self.assertEqual(d3(wd.m["Owentank"]["pos"], halts[-1]["at"]) < 0.5, True)
+        self.assertFalse([n for n, m in wd.m.items() if m.get("breath")], "everyone breathes")
+
+    def test_a_dive_far_from_the_last_counts_from_one_again(self):
+        """One stuck_reset_yd (20) on along the walk a dive is a new place: no stop for it."""
+        wd, w = self.wd, self.w
+        for _ in range(8):                                  # the first dive and back up
+            w.tick()
+            river(wd)
+            wd.advance()
+        dive = next(e for e in wd.events if e["event"] == "dive")
+        w.w["dive"]["at"] = [dive["at"][0] + 25.0, dive["at"][1], dive["at"][2]]   # as if it dived 25 yd back
+        dk_cycle(wd, w, 6)
+        dives = [e["n"] for e in wd.events if e["event"] == "dive"]
+        self.assertEqual(dives[:2], [1, 1])
+        self.assertEqual(w.phase, "moving", w.why)
+
+
+class Water(unittest.TestCase):
+    """W5 (Supervisor msg_9405d7109706 / msg_f6a3591e5bf6): someone short of air under water (swimming, the breath bar
+    draining), the main itself included, at any distance: the main stops where it stands, no new step, wait key water
+    "X 在水下"; on when nobody is short of air; water_max_s (75) -> stop and hand back."""
+
+    def hillsbrad(self, **over):
+        wd = World(HB, start=HB_START)
+        for n in ("Owenheal", "Owenfrost"):
+            drowning(wd, n, pos=SPOT)
+        w = walker(wd, **over)
+        self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
+        return wd, w
+
+    def test_hillsbrad_it_halts_the_main_and_waits_for_owenheal_under_water(self):
+        wd, w = self.hillsbrad()
+        wd.run(w, 20)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertEqual(w.wait[0], "water")
+        self.assertIn("Owenheal 在水下（离主力 8 码，剩约 20 秒气）", w.wait[1])
+        self.assertIn("Owenfrost 在水下", w.wait[1])
+        st = w.state()
+        self.assertEqual((st["wait_key"], st["wait"]), ("water", w.wait[1]), "GET /api/longmove says so too")
+        self.assertIn("Owenheal 在水下", w.state()["wait"])
+        self.assertLess(d3(wd.m["Owentank"]["pos"], HB_START), 0.5, "the main did not walk off")
+        self.assertFalse(wd.sent("path_plan"), "no plan, no step while they drown")
+        tank_moves = wd.sent("move_to", "Owentank")
+        self.assertEqual(len(tank_moves), 1, "one halt where it stands")
+        self.assertEqual([tank_moves[0][3][k] for k in "xyz"], list(HB_START))
+        ev = [e for e in wd.events if e["event"] == "wait"]
+        self.assertEqual((len(ev), ev[0]["key"]), (1, "water"))
+        self.assertIn("Owenheal 在水下", ev[0]["why"])
+        self.assertTrue([e for e in wd.events if e["event"] == "halt"])
+        self.assertFalse(wd.sent("follow", "Owenheal") + wd.sent("follow", "Owenfrost"))
+
+    def test_once_they_breathe_the_walk_goes_on(self):
+        wd, w = self.hillsbrad()
+        wd.run(w, 10)
+        for n in ("Owenheal", "Owenfrost"):
+            breathes(wd, n)
+        wd.run(w, 3)
+        self.assertNotEqual((w.wait or ("",))[0], "water")
+        resume = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "water"]
+        self.assertEqual(len(resume), 1)
+        self.assertGreaterEqual(resume[0]["after_s"], 10.0)
+        self.assertTrue(wd.sent("path_plan"))
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_a_recovering_bar_is_no_reason_a_member_near_the_main_or_the_main_itself_is(self):
+        for name, pos, state, want in (("Owenheal", SPOT, "recovering", None),                  # it breathes again
+                                       ("Owenheal", (-781.0, -282.0, 17.0), "draining", "water"),  # 3.7 yd off
+                                       ("Owentank", HB_START, "draining", "water"),                # the main itself
+                                       ("Owenlight", SPOT, "draining", "water")):
+            wd = World(HB, start=HB_START)
+            drowning(wd, name, pos=pos, state=state)
+            w = walker(wd)
+            self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
+            wd.run(w, 3)
+            self.assertEqual((w.wait or (None,))[0], want, (name, pos, state))
+            self.assertEqual(bool(wd.sent("path_plan")), want is None, (name, pos, state))
+            if name == "Owentank":
+                self.assertIn("Owentank 在水下（主力自己，剩约 20 秒气）", w.wait[1])
+
+    def test_no_follow_to_a_member_short_of_air(self):
+        """Owenlight / Owenblade get the server follow from here (follow_skip has the other two): not while short of air
+        (its guard stops the follow and surfaces, decide/trees/breath.py W1)."""
+        wd = World(LONG)
+        wd.m["Owenlight"]["pos"] = [-20.0, 0.0, -5.0]
+        drowning(wd, "Owenlight")
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 12)
+        self.assertFalse(wd.sent("follow", "Owenlight"))
+        self.assertTrue(wd.sent("follow", "Owenblade") or d3(wd.m["Owenblade"]["pos"], wd.m["Owentank"]["pos"]) <= 8.0)
+        breathes(wd, "Owenlight")                           # at the surface, still swimming
+        t0 = wd.now
+        wd.run(w, 6)
+        self.assertFalse(wd.sent("follow", "Owenlight"), "just surfaced, still in water: no follow (item 2)")
+        walks = [e for e in wd.events if e["event"] == "air_walk"]
+        self.assertTrue(walks and walks[0]["member"] == "Owenlight", "he walks to where the main stands instead")
+        mv = wd.sent("move_to", "Owenlight", since=t0)[0][3]
+        self.assertEqual([mv[k] for k in "xyz"], walks[0]["to"])
+        wd.m["Owenlight"]["swimming"] = False                # out of the water, the bar gone
+        wd.run(w, 6)
+        self.assertTrue([e for e in wd.events if e["event"] == "air_ok" and e["member"] == "Owenlight"])
+        self.assertTrue(wd.sent("follow", "Owenlight"), "out of the water: followed again")
+
+    def test_no_follow_to_anyone_while_the_walk_waits_for_air(self):
+        """The W6a review via the Supervisor (a): a follow to one who breathes leads him to a main that may be under
+        water; none while the walk waits, the follows again after it."""
+        wd = World(LONG)
+        wd.m["Owenblade"]["pos"] = [-25.0, 0.0, 0.0]          # behind, breathing: a follow is due
+        drowning(wd, "Owenlight", pos=(-6.0, 0.0, -8.0), left=50.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 10)
+        self.assertEqual(w.wait[0], "water")
+        self.assertFalse(wd.sent("follow"), "nobody")
+        wd.m["Owenlight"].update(swimming=False, breath=None, stuck=False)
+        wd.run(w, 3)
+        self.assertTrue(wd.sent("follow", "Owenblade"), "after the wait")
+
+    def test_the_main_short_of_air_goes_back_to_where_its_status_last_said_air(self):
+        """Item 3: the main itself short of air: back to its last point with air, the newest of its positions taken at
+        or before the read of the last status that said it breathes (that status came with the tick before this one;
+        status_age_s 0.2: the position a tick before it, 1.5: two ticks before), within water_air_yd (else where it
+        stands); others short of air while the main breathes: it stops where it stands (the Hillsbrad tests)."""
+        for over, age, want in (({}, 0.2, "prev2"), ({}, 1.5, "prev3"), ({"water_air_yd": 5.0}, 0.2, "here")):
+            wd = World(LONG)
+            for m in wd.m.values():
+                m["status_age_s"] = age
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            track = []
+            for _ in range(6):
+                w.tick()
+                track.append(list(wd.m["Owentank"]["pos"]))
+                wd.advance()
+            drowning(wd, "Owentank", left=50.0)
+            wd.m["Owentank"]["stuck"] = False                # it can still swim back
+            here = list(wd.m["Owentank"]["pos"])
+            w.tick()
+            halt = [e for e in wd.events if e["event"] == "halt"][-1]
+            to = {"prev2": track[-2], "prev3": track[-3], "here": here}[want]
+            self.assertEqual(halt["at"], [round(v, 1) for v in to], (over, age))
+            self.assertEqual(bool(halt.get("air")), want != "here", (over, age))
+            self.assertEqual(w.wait[0], "water")
+
+    def test_an_air_point_on_another_map_is_not_used(self):
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 4)
+        w.main_air["map"] = 1
+        drowning(wd, "Owentank", left=50.0)
+        wd.run(w, 1)
+        halt = [e for e in wd.events if e["event"] == "halt"][-1]
+        self.assertFalse(halt.get("air"))
+
+    def test_a_fight_starts_the_water_wait_again(self):
+        """Item 4: 5 s of water wait, a 53 s fight and the rest: water_max_s counts again from the end of the fight
+        (3f4d9e6 stopped 18 s after it, "等了 75 秒")."""
+        wd = World(LONG)
+        drowning(wd, "Owenheal", pos=(-6.0, 0.0, -8.0), left=50.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 5)
+        self.assertEqual(w.wait[0], "water")
+        for n in ("Owentank", "Owenlight"):
+            wd.m[n]["combat"] = True
+        wd.travel = "fight"
+        wd.run(w, 50)
+        for n in ("Owentank", "Owenlight"):
+            wd.m[n]["combat"] = False
+        wd.travel = "idle"
+        wd.run(w, 6)
+        back = wd.now
+        self.assertEqual(w.wait[0], "water", "still short of air after the fight")
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "moving", "not 75 s since the fight yet")
+        wd.run(w, 25)
+        self.assertEqual(w.phase, "stopped")
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        self.assertGreaterEqual(stop["t"] - back, config.DEFAULTS["water_max_s"] - 6)
+        self.assertIn("等了 75 秒还没浮上来", w.why)
+
+    def test_the_straggler_wait_does_not_count_the_water_wait(self):
+        """Item 5: Owenlight 35 yd behind (group wait), then 40 s short of air: once he breathes the straggler wait
+        starts again (3f4d9e6 stopped at once: "掉队 35 码，等了 40 秒没跟上")."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        m = wd.m["Owenlight"]
+        m["pos"], m["stuck"] = [wd.m["Owentank"]["pos"][0] - 35.0, 0.0, -5.0], True
+        wd.run(w, 5)
+        self.assertEqual(w.wait[0], "group")
+        drowning(wd, "Owenlight", left=55.0)
+        wd.run(w, 40)
+        self.assertEqual(w.wait[0], "water")
+        m.update(swimming=False, breath=None)                # he breathes; still 35 yd behind, not moving
+        wd.run(w, 3)
+        self.assertEqual((w.phase, w.wait[0]), ("moving", "group"))
+        wd.run(w, int(config.DEFAULTS["straggle_max_s"]) + 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("掉队", w.why)
+
+    def test_an_old_status_says_nothing_about_the_air(self):
+        """Item 7: as the guard (breath.STALE_S 10 s), a status older than water_status_max_s is not used: the old
+        "draining" of one whose status is not read any more holds no walk; the view's own age counts too."""
+        for status_age, view_age, want in ((0.2, 0.0, "water"), (10.5, 0.0, None), (6.0, 4.5, None),
+                                           (None, 0.0, None)):
+            wd = World(HB, start=HB_START)
+            drowning(wd, "Owenheal", pos=SPOT)
+            wd.m["Owenheal"]["status_age_s"] = status_age
+            wd.age = view_age
+            w = walker(wd)
+            self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
+            wd.run(w, 3)
+            self.assertEqual((w.wait or (None,))[0], want, (status_age, view_age))
+
+    def test_short_of_air_needs_the_water_and_a_draining_bar(self):
+        """Review item 9 (mutations that survived): short_of_air / air_of on the member records themselves."""
+        bar = {"remaining_sec": 20, "max_sec": 60, "state": "draining"}
+        self.assertTrue(short_of_air({"swimming": True, "breath": bar}))
+        self.assertFalse(short_of_air({"swimming": False, "breath": bar}), "not in water")
+        self.assertFalse(short_of_air({"swimming": True, "breath": dict(bar, state="recovering")}))
+        self.assertFalse(short_of_air({"swimming": True, "breath": None}))
+        self.assertEqual(air_of({"swimming": True, "breath": bar, "status_age_s": 0.5}), "short")
+        self.assertEqual(air_of({"swimming": True, "breath": None, "status_age_s": 0.5}), "ok")
+        self.assertIsNone(air_of({"swimming": True, "breath": bar, "status_age_s": 9.0}, 2.0, 10.0))
+        self.assertIsNone(air_of({"swimming": True, "breath": bar, "status_age_s": None}))
+        self.assertFalse(dry_again({"swimming": True, "breath": None}))
+        self.assertTrue(dry_again({"swimming": False, "breath": None}))
+        self.assertFalse(dry_again({"swimming": False, "breath": dict(bar, state="recovering")}))
+        self.assertTrue(dry_again({"swimming": False, "breath": {"remaining_sec": 60, "max_sec": 60,
+                                                                 "state": "recovering"}}))
+
+    def test_after_water_max_s_the_move_stops_and_hands_back(self):
+        wd, w = self.hillsbrad(water_max_s=30.0)
+        wd.run(w, 40)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Owenheal 在水下", w.why)
+        self.assertIn("等了 30 秒还没浮上来", w.why)
+        self.assertIn("交回执行者", w.why)
+        self.assertLess(d3(wd.m["Owentank"]["pos"], HB_START), 0.5)
+
+    def test_the_default_limit_is_75_s(self):
+        self.assertEqual(config.DEFAULTS["water_max_s"], 75.0)
+        self.assertNotIn("water_yd", config.DEFAULTS, "no distance: anyone short of air holds the walk")
+        wd, w = self.hillsbrad()
+        wd.run(w, 75)
+        self.assertEqual(w.phase, "moving")
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("等了 75 秒还没浮上来", w.why)
+
+
+class WaterFollowup(unittest.TestCase):
+    """The follow-up review of the fix round (reviews/review-breath-w1-w5-followup-20261209.md): low 1, the dive count
+    after a data gap or a short fight in the main's first water wait; low 3, a just-surfaced member's walk to the
+    main; low 5, the four mutations of that review that no test killed."""
+
+    def dip_walk(self, gap=None, breathe_in_gap=False):
+        """The reviewer's probe: LONG (flat land), the main dips into a pond at tick 6 (short of air, it can still
+        move), goes back to its last point with air and breathes there; the rest of the walk is dry land. gap: "stale"
+        (no fresh view for a tick), "unread" (Owenblade not read for a tick) or "fight" (4 s, still short of air when
+        the walk goes on) during that first water wait; breathe_in_gap: it breathes during the stale tick already."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 6)
+        m = wd.m["Owentank"]
+        m["swimming"], m["breath"] = True, {"remaining_sec": 58, "max_sec": 60, "state": "draining"}
+        w.tick()                                    # the first dive: water wait, back to its last point with air
+        self.assertEqual(w.wait[0], "water")
+        wd.advance()
+        if breathe_in_gap:
+            m["swimming"], m["breath"] = False, None
+        if gap == "stale":
+            wd.fresh = False
+            w.tick()
+            wd.advance()
+            wd.fresh = True
+        elif gap == "unread":
+            wd.m["Owenblade"]["life"] = "unknown"
+            w.tick()
+            wd.advance()
+            wd.m["Owenblade"]["life"] = "alive"
+        elif gap == "fight":
+            for n in ("Owentank", "Owenlight"):
+                wd.m[n]["combat"] = True
+            wd.travel = "fight"
+            wd.run(w, 4)
+            for n in ("Owentank", "Owenlight"):
+                wd.m[n]["combat"] = False
+            wd.travel = "idle"
+        return wd, w, m
+
+    def test_a_data_gap_or_a_short_fight_in_the_first_water_wait_is_the_same_dive(self):
+        """Low 1: _resumed cleared water_air with water_since, so the next round counted the same dive again: one stale
+        round, one unread member or a 4 s fight stopped this walk at 8 s / 14 s as "这段路线在水下" (7e163c6); now it
+        arrives as without the gap (62 s), one dive, one halt back to the last point with air."""
+        for gap in (None, "stale", "unread", "fight"):
+            wd, w, m = self.dip_walk(gap)
+            breathe_at = 12 if gap == "fight" else 2   # after the fight: still short of air when the walk goes on
+            for k in range(200):
+                if k == breathe_at:
+                    m["swimming"], m["breath"] = False, None
+                w.tick()
+                if w.phase != "moving":
+                    break
+                wd.advance()
+            self.assertEqual(w.phase, "arrived", (gap, w.why))
+            self.assertEqual([e["n"] for e in wd.events if e["event"] == "dive"], [1], gap)
+            self.assertEqual(len([e for e in wd.events if e["event"] == "halt" and e.get("air")]), 1, gap)
+            waits = [e for e in wd.events if e["event"] == "wait" and e.get("key") == "water"]
+            self.assertEqual(len(waits), 1 if gap is None else 2, (gap, "the wait starts again after the gap"))
+
+    def test_after_a_wait_a_gap_cut_short_the_next_dive_counts_again(self):
+        """... and once nobody is short of air the next dive is a new one, also when the wait ended inside a gap (it
+        breathes during the stale tick: the walk's next round sees nobody short of air without a water wait to end):
+        a dive 25 yd and more farther on is counted from 1 and the main goes back to its last point with air again."""
+        wd, w, m = self.dip_walk("stale", breathe_in_gap=True)
+        first = next(e for e in wd.events if e["event"] == "dive")
+        for _ in range(60):
+            w.tick()
+            wd.advance()
+            if m["pos"][0] > first["at"][0] + 25.0:
+                break
+        self.assertEqual(w.phase, "moving", w.why)
+        m["swimming"], m["breath"] = True, {"remaining_sec": 58, "max_sec": 60, "state": "draining"}
+        w.tick()
+        self.assertEqual([e["n"] for e in wd.events if e["event"] == "dive"], [1, 1])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "halt" and e.get("air")]), 2)
+        self.assertEqual(w.wait[0], "water")
+
+    def test_a_just_surfaced_member_swimming_on_keeps_up(self):
+        """Low 3, the reviewer's probe: the party swims at the surface (swimming, no bar) from tick 5 to 45; Owenblade
+        was short of air once (tick 4; his guard stopped the server follow): with a walk to the main every
+        follow_every_s (5 s) he fell 35 yd behind and the walk waited for him 4 times; now he is sent again whenever the
+        main walked AIR_WALK_YD on, no wait."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        lag, groups = [], 0
+        for k in range(120):
+            if k == 4:
+                wd.m["Owenblade"].update(swimming=True, follow=None, goal=None,
+                                         breath={"remaining_sec": 25, "max_sec": 60, "state": "draining"})
+            if k == 5:
+                wd.m["Owenblade"]["breath"] = None
+            if 5 <= k <= 45:
+                for x in wd.m.values():
+                    x["swimming"] = True
+            elif k == 46:
+                for x in wd.m.values():
+                    x["swimming"] = False
+            w.tick()
+            if w.phase != "moving":
+                break
+            groups += bool(w.wait and w.wait[0] == "group")
+            if 5 <= k <= 45:
+                lag.append(d3(wd.m["Owenblade"]["pos"], wd.m["Owentank"]["pos"]))
+            wd.advance()
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(groups, 0, "no straggler wait")
+        self.assertLess(max(lag), config.DEFAULTS["group_yd"] - 10.0, max(lag))
+        self.assertFalse([c for c in wd.sent("follow", "Owenblade") if 1005 <= c[0] < 1046], "no follow in the water")
+        self.assertTrue([e for e in wd.events if e["event"] == "air_ok" and e["member"] == "Owenblade"])
+
+    def follow_once(self, w, wd, t, main_x, main_age=0.2):
+        """One _follow with the main at (main_x, 0, 0) and Owenlight, just surfaced and at the surface, 20 yd behind
+        -> whether a move_to went to Owenlight."""
+        wd.now = t
+        v = wd.view()
+        mem = v["members"]
+        mem["Owentank"].update(pos=[main_x, 0.0, 0.0], status_age_s=main_age)
+        mem["Owenlight"].update(pos=[main_x - 20.0, 0.0, -1.0], swimming=True, breath=None)
+        n = len(wd.sent("move_to", "Owenlight"))
+        w._follow(mem, [main_x, 0.0, 0.0], t)
+        return len(wd.sent("move_to", "Owenlight")) > n
+
+    def test_the_walk_to_the_main_goes_again_after_4_yd_or_2_s(self):
+        """Low 3: as the guard's go() (FOLLOW_MOVE_S, MOVE_SAME_YD): again when the main is more than AIR_WALK_YD from
+        where the last walk went, or AIR_WALK_S after it; not every round to the same point."""
+        self.assertEqual((AIR_WALK_S, AIR_WALK_YD), (2.0, 4.0))
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.surfaced["Owenlight"] = wd.now
+        t0 = wd.now + 1.0
+        got = [(dt, x, self.follow_once(w, wd, t0 + dt, x))
+               for dt, x in ((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 5.0), (4.0, 8.0), (4.5, 9.5))]
+        self.assertEqual([s for _dt, _x, s in got], [True, False, True, True, False, True], got)
+        self.assertFalse(wd.sent("follow", "Owenlight"))
+        self.assertEqual(len([e for e in wd.events if e["event"] == "air_walk"]), 4)
+
+    def test_no_walk_to_a_main_whose_air_is_not_known(self):
+        """Low 5 (a mutation that survived): the main's own status older than water_status_max_s says nothing about
+        its air: no walk of a just-surfaced member to it (it may be under water); a fresh one that says it breathes:
+        the walk."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.surfaced["Owenlight"] = wd.now
+        self.assertFalse(self.follow_once(w, wd, wd.now + 1.0, 0.0, main_age=15.0))
+        self.assertFalse(wd.sent("follow", "Owenlight"))
+        self.assertTrue(self.follow_once(w, wd, wd.now + 1.0, 0.0, main_age=0.2))
+
+    def test_an_air_point_2_yd_or_closer_is_no_point(self):
+        """Low 5 (a mutation that survived): the main short of air and its last point with air at most 2 yd away: it
+        stops where it stands (no back-to-air halt); 2.5 yd: it goes back there."""
+        for off, air in ((1.5, False), (2.5, True)):
+            wd = World(LONG)
+            w = walker(wd)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            wd.run(w, 4)
+            mp = list(wd.m["Owentank"]["pos"])
+            w.main_air = {"pos": [mp[0] - off, mp[1], mp[2]], "map": 0, "t": wd.now - 1.0}
+            drowning(wd, "Owentank", left=50.0)
+            wd.m["Owentank"]["stuck"] = False
+            w.tick()
+            halt = [e for e in wd.events if e["event"] == "halt"][-1]
+            self.assertEqual(bool(halt.get("air")), air, off)
+            want = [mp[0] - off, mp[1], mp[2]] if air else mp
+            self.assertEqual(halt["at"], [round(v, 1) for v in want], off)
+
+    def test_one_whose_status_got_old_stays_just_surfaced(self):
+        """Low 5 (a mutation that survived): an old status that says out of the water with no bar does not end the
+        follow delay of one who was short of air (no air_ok, no follow); a fresh one does."""
+        wd = World(LONG)
+        wd.m["Owenlight"]["pos"] = [-20.0, 0.0, -5.0]
+        drowning(wd, "Owenlight")
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        self.assertIn("Owenlight", w.surfaced)
+        m = wd.m["Owenlight"]
+        m.update(swimming=False, breath=None, stuck=False, status_age_s=15.0)
+        wd.run(w, 6)
+        self.assertIn("Owenlight", w.surfaced, "an old status says nothing")
+        self.assertFalse([e for e in wd.events if e["event"] == "air_ok"])
+        self.assertFalse(wd.sent("follow", "Owenlight"))
+        m["status_age_s"] = 0.2
+        wd.run(w, 6)
+        self.assertNotIn("Owenlight", w.surfaced)
+        self.assertTrue([e for e in wd.events if e["event"] == "air_ok" and e["member"] == "Owenlight"])
+        self.assertTrue(wd.sent("follow", "Owenlight"), "followed again")
 
 
 def a_mob(name, pos, level=35, rank="elite", reaction="hostile"):

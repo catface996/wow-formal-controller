@@ -40,6 +40,18 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
+    water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
+    step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
+    follow from here to anyone meanwhile (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6, after 2026-12-09
+    12:10:36 Hillsbrad: the walk set off from two members drowning, and 13:05-13:07 Duskwood: it stepped all five
+    along a river bed). Since review-breath-w1-w5-20261209: the main itself short of air goes back to its last point
+    with air (within water_air_yd) instead of stopping in the water; short of air again within stuck_reset_yd of the
+    last time (water_dives_max) -> stop there and hand back (the route goes under water); a fight / rest / data gap
+    starts the water wait again, and the straggler wait starts again after a water wait; the dive it counted stays
+    counted until nobody is short of air (review-breath-w1-w5-followup-20261209 low 1); a member who was short of
+    air gets no follow until he is out of the water with the bar gone or full (he walks to where the main stands
+    instead: air_walk, again once the main is AIR_WALK_YD on or after AIR_WALK_S: low 3);
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
     (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
@@ -136,6 +148,12 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
+# W5: a just-surfaced member's walk to where the main stands (air_walk) goes again once the main is AIR_WALK_YD from
+# where the last one went, or after AIR_WALK_S (the guard's go() with FOLLOW_MOVE_S / MOVE_SAME_YD; every
+# follow_every_s, 5 s, one swimming at the surface fell 35 yd behind and held the walk for him 4 times in 40 s:
+# review-breath-w1-w5-followup-20261209 low 3)
+AIR_WALK_S, AIR_WALK_YD = 2.0, 4.0
 BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
 
 
@@ -220,6 +238,37 @@ def node_ids(answer):
     return out
 
 
+def short_of_air(m):
+    """A member record (live.member_view) in water with its breath bar draining (the collector's status field breath,
+    as decide/trees/breath.py reads it): short of air. A bar recovering, no bar (it breathes) or a record without the
+    field: not. W5, Supervisor msg_9405d7109706."""
+    b = m.get("breath") if isinstance(m, dict) else None
+    return bool(m.get("swimming")) and isinstance(b, dict) and b.get("state") == "draining"
+
+
+def air_of(m, extra_s=0.0, max_age_s=math.inf):
+    """A member record's air as far as a fresh status says: "short" (short_of_air), "ok" (it breathes: not in water,
+    or its bar not draining) or None (not known: its status was never read, or status_age_s plus extra_s, the view's
+    own age, is more than max_age_s; the guard does not use a status older than breath.STALE_S either:
+    review-breath-w1-w5-20261209 item 7)."""
+    age = num(m.get("status_age_s"), None) if isinstance(m, dict) else None
+    if age is None or age + extra_s > max_age_s:
+        return None
+    return "short" if short_of_air(m) else "ok"
+
+
+def dry_again(m):
+    """Out of the water with the breath bar gone or full: the end of a just-surfaced member's follow delay (W5,
+    review-breath-w1-w5-20261209 item 2; the guard's breath.surfaced_lately ends on the same)."""
+    b = m.get("breath") if isinstance(m, dict) else None
+    if not isinstance(m, dict) or m.get("swimming"):
+        return False
+    if not isinstance(b, dict):
+        return True
+    left, full = num(b.get("remaining_sec"), None), num(b.get("max_sec"), None)
+    return left is not None and full is not None and left >= full
+
+
 class Walker:
     def __init__(self, deps, cfg):
         self.deps, self.cfg = deps, cfg
@@ -275,6 +324,11 @@ class Walker:
         self.mage_wait = False       # a rest waits for the mage: until rest_mage_full_pct (_mage_low)
         self.rest_saved = None       # the rest a stale / unread wait interrupted: it goes on afterwards
         self.loot_due = False        # this fight's corpses are still to be looted (after the rest or before the stop)
+        # W5 (review-breath-w1-w5-20261209 items 2, 3): the main's last point with air {pos, map, t}, the members who
+        # were short of air and are not out of the water with the bar gone or full yet {name: since} (_air_track); their
+        # last air_walk {name: {t, to}} (review-breath-w1-w5-followup-20261209 low 3)
+        self.main_air, self.surfaced, self.main_track, self.air_walk_t = None, {}, [], {}
+        self.view_age_s = 0.0        # this tick's view: how old its record is (air_of)
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
         self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
@@ -1157,6 +1211,7 @@ class Walker:
         self.mage_wait, self.rest_saved = False, None
         self.looted, self.looted_ids, self.bag_full = 0, set(), set()
         self.busy_retries = 0
+        self.main_air, self.surfaced, self.main_track, self.air_walk_t = None, {}, [], {}
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
@@ -1237,6 +1292,7 @@ class Walker:
             return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
         self.stale_since = None
         self.view_now = v
+        self.view_age_s = max(0.0, now - num(v.get("ts"), now))
         self._learn_danger(v, now)
         mem = v.get("members") or {}
         gone = [n for n, m in mem.items() if m.get("life") in GONE]
@@ -1269,6 +1325,7 @@ class Walker:
         if mp is None:
             return self._wait("unread", f"{self.main} 的位置不知道")
         self.last_mp = mp
+        self._air_track(mem, mp, now)
         if self.wait and self.wait[0] in ("stale", "unread"):
             back = self.rest_saved
             self._resumed(now, replan=False)
@@ -1415,6 +1472,13 @@ class Walker:
             self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
+            # the water wait starts again too (review-breath-w1-w5-20261209 item 4: a fight / rest while someone was
+            # short of air counted for water_max_s; as the straggler's far_since above). Not water_air: it says this
+            # dive of the main is counted (and sent it back to its last point with air); cleared here, one stale
+            # round, one unread member or a short fight during the main's first water wait counted the same dive
+            # again and stopped the move as "这段路线在水下" (review-breath-w1-w5-followup-20261209 low 1). It goes
+            # when nobody is short of air any more (_walk)
+            self.w["water_since"] = None
             if replan:
                 self.w["path"] = None          # it moved during the fight: plan the walk again from here
                 self.w["rebase"] = True        # ... and that plan is what the next strike compares with
@@ -1741,23 +1805,27 @@ class Walker:
         self.log("call_busy", **kw)
         return True
 
-    def _halt_main(self, mp=None):
+    def _halt_main(self, mp=None, air_from=None):
         """Stop the main where it stands (a new move_to supersedes the current one); the last known position when
-        there is no fresh one."""
+        there is no fresh one. air_from: the main short of air stands there and mp is its last point with air (W5): it
+        goes back there (the halt line says so)."""
         try:
             if mp is None:
                 v = self.deps.view() or {}
                 mp = pt(((v.get("members") or {}).get(self.main) or {}).get("pos")) or self.last_mp
             if mp is not None and self.main:
                 self._call(self.main, "move_to", now=True, x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
-                self.log("halt", at=r1(mp))
+                self.log("halt", at=r1(mp), **({"air": True, "frm": r1(air_from), "yd": round(d3(mp, air_from), 1)}
+                                               if air_from is not None else {}))
         except Exception:  # noqa: BLE001  logged in _call
             pass
 
-    def _stop(self, why, split=False):
+    def _stop(self, why, split=False, halt_at=None, air_from=None):
+        """halt_at: the main stops there instead of where it stands (W5: its last point with air, from air_from)."""
         on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
         if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
-            self._halt_main()           # a ride (maps change, decks) is never halted: move_to is refused aboard
+            self._halt_main(halt_at, air_from=air_from if halt_at else None)   # a ride (maps change, decks) is never
+            #                                       halted: move_to is refused aboard
         self.split = split
         self._end("stopped", why)
 
@@ -2285,22 +2353,97 @@ class Walker:
     def _follow(self, mem, mp, now):
         c = self.cfg
         mid = (mem.get(self.main) or {}).get("id")
+        main_ok = self._air(mem.get(self.main) or {}) == "ok"
         far = []
         for n, m in mem.items():
             p = pt(m.get("pos"))
             if n == self.main or p is None:
                 continue
             d = d3(p, mp)
-            if (d > c["follow_yd"] and mid and n not in c["follow_skip"]
-                    and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n)):
-                self.follow_t[n] = now
-                try:
-                    self._call(n, "follow", target=str(mid))
-                except Exception:  # noqa: BLE001  logged; next time again
-                    pass
+            # not one short of air under water (W5): its guard stops the server follow and surfaces (decide/trees/
+            # breath.py W1), a follow from here would pull it back down. One that was and is not out of the water with
+            # the bar gone or full yet (self.surfaced, review-breath-w1-w5-20261209 item 2): no follow either, it would
+            # lead him back to where he was held; he walks to where the main stands (a real point) while the main
+            # breathes, as the guard's b_follow does then: again whenever the main is AIR_WALK_YD from where he was
+            # sent or after AIR_WALK_S, not every follow_every_s (review-breath-w1-w5-followup-20261209 low 3)
+            if d > c["follow_yd"] and mid and n not in c["follow_skip"] and self._air(m) != "short":
+                if n not in self.surfaced:
+                    if now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
+                        self.follow_t[n] = now
+                        try:
+                            self._call(n, "follow", target=str(mid))
+                        except Exception:  # noqa: BLE001  logged; next time again
+                            pass
+                elif main_ok and self._air_walk_due(n, mp, now) and not self._held(n):
+                    self.air_walk_t[n] = {"t": now, "to": list(mp)}
+                    try:
+                        self._call(n, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
+                        self.log("air_walk", member=n, to=r1(mp), yd=round(d, 1))
+                    except Exception:  # noqa: BLE001  logged; next time again
+                        pass
             if d > c["group_yd"]:
                 far.append((n, d, p))
         return far
+
+    def _air_walk_due(self, n, mp, now):
+        """A just-surfaced member's walk to the main (air_walk) goes out again: none sent yet, the main is more than
+        AIR_WALK_YD from where the last one went, or AIR_WALK_S passed (review-breath-w1-w5-followup-20261209 low 3)."""
+        last = self.air_walk_t.get(n)
+        return last is None or now - last["t"] >= AIR_WALK_S or d3(last["to"], mp) > AIR_WALK_YD
+
+    def _air(self, m):
+        """air_of with this tick's view age and water_status_max_s (W5)."""
+        return air_of(m, self.view_age_s, self.cfg["water_status_max_s"])
+
+    def _air_track(self, mem, mp, now):
+        """W5 bookkeeping, every tick with fresh data and the main's position: the main's last point with air
+        (self.main_air: where it stood when its fresh status was read saying it breathes, not in water or its bar not
+        draining: the newest of its positions (self.main_track, the view's time, the last AIR_TRACK_S) taken at or
+        before that read, as the status is older than the position (a status read 0.5 s before the look still says "no
+        bar" one step into the water); review-breath-w1-w5-20261209 item 3; none while its map is not known) and the
+        members
+        who were short of air and are not out of the water with the bar gone or full yet (self.surfaced; item 2), one
+        "air_ok" event when one is."""
+        mm = mem.get(self.main) or {}
+        ts = num((self.view_now or {}).get("ts"), now)
+        tr = self.main_track
+        tr[:] = [x for x in tr if ts - x[0] <= AIR_TRACK_S and x[0] < ts] + [(ts, list(mp), mm.get("map"))]
+        age = num(mm.get("status_age_s"), None)
+        if self._air(mm) == "ok" and age is not None:
+            seen = [x for x in tr if x[0] <= ts - age]
+            if seen and seen[-1][2] is not None:
+                self.main_air = {"pos": list(seen[-1][1]), "map": seen[-1][2], "t": seen[-1][0]}
+        for n, m in mem.items():
+            a = self._air(m)
+            if a == "short":
+                self.surfaced.setdefault(n, now)
+            elif n in self.surfaced and a == "ok" and dry_again(m):
+                self.log("air_ok", member=n, after_s=round(now - self.surfaced.pop(n), 1))
+                self.air_walk_t.pop(n, None)
+
+    def _main_air_point(self, mm, mp):
+        """W5, the main itself short of air: its last point with air when that is on its map, more than 2 yd and at
+        most water_air_yd away (review-breath-w1-w5-20261209 item 3), else None (it stops where it stands)."""
+        a = self.main_air
+        if not a or mm.get("map") is None or a.get("map") != mm.get("map"):
+            return None
+        d = d3(a["pos"], mp)
+        return list(a["pos"]) if 2.0 < d <= self.cfg["water_air_yd"] else None
+
+    def _under_water(self, mem, mp):
+        """W5: the members short of air under water (short_of_air, a status at most water_status_max_s old), the main
+        itself included, wherever they are (the Supervisor's first version waited only for one farther than 5 yd from
+        the main; 2026-12-09 13:05-13:07 Duskwood all five were short of air within 2 yd of a main that was too, so that
+        never held the walk) -> [(name, yd from the main, seconds left as their status read it or None)], the least air
+        first."""
+        out = []
+        for n, m in mem.items():
+            p = pt(m.get("pos"))
+            if p is None or self._air(m) != "short":
+                continue
+            left = (m.get("breath") or {}).get("remaining_sec")
+            out.append((n, d3(p, mp), float(left) if num(left, None) is not None else None))
+        return sorted(out, key=lambda x: (x[2] if x[2] is not None else math.inf, x[0]))
 
     def _walk(self, v, mem, mp, seg, now):
         c, w = self.cfg, self.w
@@ -2318,6 +2461,56 @@ class Walker:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             return self._next()
+        # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
+        # 12-09 12:10:36 Hillsbrad: this walk set off from Owenheal and Owenfrost drowning 8 yd away; 13:05-13:07
+        # Duskwood: it stepped all five along the river bed, and again right after their guards had surfaced them): no
+        # new step and no follow to anyone (a follow to one who breathes leads him to a main under water: the W6a
+        # review), until no one is short of air, at most water_max_s. The main stops where it stands; the main itself
+        # short of air goes back to its last point with air instead (review-breath-w1-w5-20261209 item 3: stopped in
+        # the water, all five waited for their guards' surfacing at 30 s), when that is within water_air_yd
+        wet = self._under_water(mem, mp)
+        if wet:
+            if w.get("water_since") is None:
+                w["water_since"] = now              # water_air stays: set, the main's dive is counted already (a
+                #                                     resume cut this wait short: review-breath-w1-w5-followup-20261209
+                #                                     low 1); else None since the last wait ended (below)
+                self.far_since = None               # the straggler timer does not count the water wait (item 5): it
+                #                                     starts again once nobody is short of air (_walk's far below)
+                w["sent"] = None
+                if not any(n == self.main for n, _d, _l in wet):
+                    self._halt_main(mp)             # stop here, do not walk the step on
+            if w.get("water_air") is None and any(n == self.main for n, _d, _l in wet):
+                to = self._main_air_point(mm, mp)
+                w["water_air"] = to or "here"       # once a wait (also when it became short during it)
+                # the main short of air again near where it was before (a route under water: path_plan's checkpoints
+                # lie on the river bed; back up and on again would dive again for ever): stop and hand back on the
+                # water_dives_max-th; one stuck_reset_yd on counts again from 1
+                dive = w.get("dive")
+                n_dive = dive["n"] + 1 if dive and d3(dive["at"], mp) <= c["stuck_reset_yd"] else 1
+                w["dive"] = {"at": list(mp), "n": n_dive}
+                self.log("dive", at=r1(mp), n=n_dive, air=r1(to))
+                if n_dive >= c["water_dives_max"]:
+                    return self._stop(f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下，长途移动走不过去），"
+                                      f"{f'回到最后能呼吸的点 {r1(to)} ' if to else '原地'}停下，交回执行者",
+                                      halt_at=to, air_from=mp)
+                if to:
+                    self._halt_main(to, air_from=mp)
+                else:
+                    self._halt_main(mp)
+            who = "、".join(f"{n} 在水下（{'主力自己' if n == self.main else f'离主力 {d:.0f} 码'}"
+                           f"{f'，剩约 {left:.0f} 秒气' if left is not None else ''}）" for n, d, left in wet)
+            if now - w["water_since"] > c["water_max_s"]:
+                return self._stop(f"{who}，等了 {c['water_max_s']:.0f} 秒还没浮上来，停在 {r1(mp)}，交回执行者")
+            back = f"；主力回到最后能呼吸的点 {r1(w['water_air'])}" if isinstance(w.get("water_air"), list) else ""
+            return self._wait("water", f"等人浮上来：{who}{back}")
+        if w.get("water_since") is not None:
+            self.log("resume", key="water", after_s=round(now - w["water_since"], 1))
+            w["water_since"] = None
+            if self.wait and self.wait[0] == "water":
+                self.wait = None
+        # nobody short of air: the main's next one is a new dive, also after a wait that a resume cut short (_resumed
+        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1)
+        w["water_air"] = None
         far = self._follow(mem, mp, now)
         if far:
             n, d, p = max(far, key=lambda x: x[1])
