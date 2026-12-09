@@ -364,12 +364,17 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   const lpf = path.join(tmp, 'logs', 'lootplus.jsonl');
   const kinds = ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method',
     'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error'];
-  fs.writeFileSync(lpf, kinds.map((k, i) => JSON.stringify({ t: T(i % 60), loot: k })).join('\n') + '\n');
+  fs.writeFileSync(lpf, kinds.map((k, i) => JSON.stringify({ t: T(i % 60), loot: k })).join('\n') + '\n'
+    + JSON.stringify({ t: T(20), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '包满，清理只演练：换人' }) + '\n'
+    + JSON.stringify({ t: T(21), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '离主力 40 码' }) + '\n');
   const lsrc = j(M.sources()).find((x) => x.src === 'lootplus');
   check('the console tails logs/lootplus.jsonl', !!lsrc && lsrc.file === lpf, j(M.sources()));
   const lgot = j(M.readNew({ ...M.sources().find((x) => x.src === 'lootplus'), offset: 0, partial: '' }, true));
   check('... only its key lines, as module lootplus', lgot.every((l) => l.daemon === 'lootplus' && l.member === null)
-    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error', lgot.map((l) => l.rec.loot));
+    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,skip', lgot.map((l) => l.rec.loot));
+  const bagLine = lgot.find((l) => l.rec.loot === 'skip');
+  check('... and a "bags full" skip line, shown as the bags event (host review item 8)', !!bagLine && /包满/.test(bagLine.rec.why)
+    && R.format(bagLine).key === 'bags', bagLine);
 }
 f = g({ member: 'Owenheal', bags_error: 'inventory: not in world', again_s: 300 }, 'collector', null);
 check('bags error', f.key === 'bags' && f.type === 'fail' && f.who === 'Owenheal' && f.text.includes('看不了包裹') && f.text.includes('300 秒后再试'), f);

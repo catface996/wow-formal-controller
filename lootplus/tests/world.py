@@ -189,6 +189,7 @@ class FakeLive:
         self.w = world
         self.sent_t = {}
         self.calls, self.now_calls = [], []
+        self.once_limits = []                         # call_now_once's limit_s, one per send
         self.reads = 0
         self.locked = set()
         self.members = {n: f"wow_{n.lower()}" for n in MEMBERS}
@@ -236,6 +237,15 @@ class FakeLive:
     def call_now(self, m, tool, **a):
         self.sent_t[m] = self.mono()
         self.now_calls.append((round(self.w.t - T0, 2), m, tool, dict(a)))
+        return self.w.handle(m, tool, a)
+
+    def call_now_once(self, m, tool, limit_s=None, **a):
+        """Live.call_now_once: never paced, sent once (a scripted exception is raised as it comes, never sent again);
+        each send takes call_s of the monotonic clock, as call_once's."""
+        self.sent_t[m] = self.mono()
+        self.now_calls.append((round(self.w.t - T0, 2), m, tool, dict(a)))
+        self.once_limits.append(limit_s)
+        self.w.m += self.w.call_s
         return self.w.handle(m, tool, a)
 
 

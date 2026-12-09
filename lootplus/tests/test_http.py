@@ -48,6 +48,17 @@ class Api(unittest.TestCase):
         self.assertEqual((code, st["status"], st["mode"], st["levels"]["clear"]["level"]), (200, "idle", "live",
                                                                                            "dryrun"))
 
+    def test_state_is_read_under_the_lock(self):
+        """review-lootplus-code-20261209 item 10: GET /api/loot waits for the service's lock (a tick holds it)."""
+        out = {}
+        with self.lock:
+            t = threading.Thread(target=lambda: out.setdefault("r", self.get("/api/loot")), daemon=True)
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive(), "answered while a tick held the lock")
+        t.join(3.0)
+        self.assertEqual(out["r"][0], 200)
+
     def test_checks_as_every_request_here(self):
         self.assertEqual(self.post("/api/loot/run", {}, ctype="text/plain")[0], 415)
         self.assertEqual(self.post("/api/loot/run", {}, origin="http://evil.example")[0], 403)

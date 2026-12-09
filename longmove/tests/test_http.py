@@ -1322,6 +1322,116 @@ class Backoff(unittest.TestCase):
         with self.assertRaises(GameError):
             live.call_once("Nobody", "look")
 
+    def test_a_busy_refusal_s_pause_holds_no_lock(self):
+        """review-lootplus-host-20261209 item 1 (X1): call_patient's first answer is busy; while it pauses before the
+        resend, another thread's halt (call_now) goes out at once, with and without the backoff; the resend comes
+        after the pause (and, backing off, pace_s after the halt)."""
+        import threading
+        from collector import mcp
+        busy = "move_to: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"
+        for backoff in (False, True):
+            live, clk, sent, slept, _ = self.live([mcp.ToolError(busy), "OK", "OK"])
+            if backoff:
+                self.publish(live, clk, True)
+            entered, go = self._gated(live, clk, slept)
+            out = {}
+            a = threading.Thread(target=lambda: out.setdefault("a", live.call_patient("Owentank", "move_to", x=1, y=2,
+                                                                                      z=3)), daemon=True)
+            a.start()
+            try:
+                self.assertTrue(entered.wait(5.0), backoff)
+                halt = threading.Thread(target=live.call_now, args=("Owentank", "move_to"),
+                                        kwargs={"x": 1, "y": 2, "z": 3}, daemon=True)
+                halt.start()
+                halt.join(2.0)
+                self.assertFalse(halt.is_alive(), f"backoff {backoff}: the halt waited for the busy pause's lock")
+                self.assertEqual(len(sent), 2, backoff)
+            finally:
+                go.set()
+                a.join(5.0)
+            self.assertFalse(a.is_alive())
+            self.assertEqual(out.get("a"), "OK")
+            self.assertEqual([t for _m, _s, t in sent], ["move_to"] * 3)
+            if backoff:
+                self.assertGreaterEqual(round(sent[2][0] - sent[1][0], 3), 3.0, "the resend pace_s after the halt")
+
+    def test_a_mark_between_the_wait_and_the_lock_is_waited_for(self):
+        """review-lootplus-host-20261209 item 1 (X2): _enter looks at pace_wait again under the lock: another thread's
+        call marked between the wait outside the lock and the lock (injected at the first pace_wait): this call goes
+        pace_s after that mark, not with it."""
+        live, clk, sent, slept, _ = self.live()
+        self.publish(live, clk, True)
+        orig, n = live.pace_wait, [0]
+
+        def pace_wait(m):
+            n[0] += 1
+            w = orig(m)
+            if n[0] == 1:
+                live.sent_t[m] = clk["m"]          # route_pace / call_now of another thread marks right after the look
+            return w
+        live.pace_wait = pace_wait
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual((sent[0][0], slept), (53.0, [3.0]))
+
+    def test_a_pace_wait_that_raises_lets_go_of_the_lock(self):
+        """review-lootplus-host-20261209 item 2: _enter's look under the lock raising (a snapshot is_stale cannot
+        take) never keeps the member's lock: the next call and call_once go out."""
+        live, clk, sent, slept, _ = self.live()
+        orig, n = live.pace_wait, [0]
+
+        def pace_wait(m):
+            n[0] += 1
+            if n[0] == 2:                          # the second look: the one under the lock
+                raise OverflowError("cannot convert float infinity to integer")
+            return orig(m)
+        live.pace_wait = pace_wait
+        with self.assertRaises(OverflowError):
+            live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertFalse(live.locks["Owentank"].locked())
+        self.assertEqual(live.call_once("Owentank", "move_to", x=1, y=2, z=3), "OK")
+
+    def test_call_now_once_is_never_paced_and_never_sent_twice(self):
+        """Supervisor msg_50a4f69a2f1f (the exit's B stop of loot+'s walkers): call_now_once goes at once while the
+        collector backs off, marks sent_t, a lost answer is not sent again (GameError lost, the session dropped); with
+        limit_s the lock is waited that long at most (Deferred "lock"), no new session is opened, and the session's
+        timeout is lowered for that call only."""
+        import threading
+        from collector import mcp
+        from longmove.live import Deferred, GameError
+        live, clk, sent, slept, opened = self.live([mcp.McpError("read timed out"), "OK"])
+        self.publish(live, clk, True)
+        live.sent_t["Owentank"] = clk["m"] - 1.0
+        with self.assertRaises(GameError) as cm:
+            live.call_now_once("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual((cm.exception.lost, len(sent), slept, live.sent_t["Owentank"]), (True, 1, [], clk["m"]))
+        self.assertNotIn("Owentank", live.clients)
+        with self.assertRaises(GameError):
+            live.call_now_once("Owentank", "move_to", limit_s=0.5, x=1, y=2, z=3)
+        self.assertEqual((len(sent), len(opened)), (1, 1), "the exit opens no new session")
+        self.assertEqual(live.call_now_once("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        c = live.clients["Owentank"]
+        c.timeout, seen = 5.0, []
+        real = c.call
+        c.call = lambda tool, **a: (seen.append(c.timeout), real(tool, **a))[1]
+        self.assertEqual(live.call_now_once("Owentank", "move_to", limit_s=0.4, x=1, y=2, z=3), "OK")
+        self.assertEqual((seen, c.timeout), ([0.4], 5.0))
+        held, go = threading.Event(), threading.Event()
+
+        def hold():
+            with live.locks["Owentank"]:
+                held.set()
+                go.wait(5.0)
+        t = threading.Thread(target=hold, daemon=True)
+        t.start()
+        try:
+            self.assertTrue(held.wait(5.0))
+            with self.assertRaises(Deferred) as cm:
+                live.call_now_once("Owentank", "move_to", limit_s=0.05, x=1, y=2, z=3)
+            self.assertEqual(cm.exception.why, "lock")
+        finally:
+            go.set()
+            t.join(5.0)
+
     def test_record_is_the_raw_snapshot_record(self):
         live, clk, *_ = self.live()
         self.assertIsNone(live.record())

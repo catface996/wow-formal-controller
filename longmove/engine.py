@@ -1299,6 +1299,8 @@ class Walker:
                 r = self.looter.start_run("longmove", loot_yd=c["loot_yd"], enemy_yd=enemy_yd, max_s=c["loot_max_s"])
             except Exception as e:  # noqa: BLE001  loot+'s trouble never stops the move: the walker loots
                 r = {"accepted": False, "why": f"error: {type(e).__name__}"}
+            if not isinstance(r, dict):
+                r = {"accepted": False, "why": f"error: {type(r).__name__} answer"}   # host review item 7
             if r.get("accepted"):
                 self.lp = {"run": r.get("run"), "t0": now}
                 self.wait = ("loot", "loot+ 拾取中")
@@ -1334,6 +1336,8 @@ class Walker:
             done = self.looter.run_done(lp["run"])
         except Exception:  # noqa: BLE001
             done = {"how": "error", "summary": None}
+        if done is not None and not isinstance(done, dict):
+            done = {"how": "error", "summary": None}          # host review item 7: not loot+'s answer
         if done is None and now - lp["t0"] < self.cfg["loot_max_s"] + 5.0:
             self.wait = ("loot", "loot+ 拾取中")
             return False
@@ -1342,10 +1346,20 @@ class Walker:
             done = {"how": "wait_over", "summary": None}
         self.lp = None
         self.log("loot_done", how=f"lootplus: {done.get('how')}", lootplus_run=lp["run"],
-                 summary=done.get("summary"), took_s=round(now - lp["t0"], 1))
+                 summary=done.get("summary"), took_s=round(now - lp["t0"], 1), looted=self._lp_looted(done))
         if self.wait and self.wait[0] == "loot":
             self.wait = None
         return True
+
+    def _lp_looted(self, done):
+        """The corpses loot+ looted in the handed-over run (run_done's "looted" ids) count as this move's looted ones
+        (state / brief; host review item 9), and the walker's own loot of a later fight skips them. -> how many."""
+        ids = (done or {}).get("looted") if isinstance(done, dict) else None
+        ids = {str(i) for i in ids if isinstance(i, (str, int)) and not isinstance(i, bool)} \
+            if isinstance(ids, (list, tuple, set)) else set()
+        self.looted_ids |= ids
+        self.looted = len(self.looted_ids)
+        return len(ids)
 
     def _lp_stop(self, why):
         """loot+ ends its run sending nothing (3.3 A); never raises."""
@@ -1361,7 +1375,12 @@ class Walker:
         halt of the main is as always (the pause branch, _stop)."""
         lp, self.lp = self.lp, None
         self._lp_stop(why)
-        self.log("loot_done", how=why, lootplus_run=lp["run"], took_s=round(now - lp["t0"], 1))
+        try:
+            done = self.looter.run_done(lp["run"])     # its result once it ended: what it looted counts too
+        except Exception:  # noqa: BLE001
+            done = None
+        self.log("loot_done", how=why, lootplus_run=lp["run"], took_s=round(now - lp["t0"], 1),
+                 looted=self._lp_looted(done))
         if self.wait and self.wait[0] == "loot":
             self.wait = None
 

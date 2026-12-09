@@ -64,11 +64,13 @@
 
 ### 宿主 loot+（2026-12-09，`lootplus/`，设计 `docs/design-loot-plus-20261209.md`）
 
-- 服务进程里多一个 `Looter`（`__main__.make_looter`，和 walker 共用同一个 `Live`：同一套会话、同一份每人调用间隔、同一个退避；建不起来只记一行 error，长途移动照常）。主循环在同一把锁里先 `walker.tick()` 再 `looter.tick()`，各自 try/except（`tick_both`）。退出时：`stop_or_abort(walker, …)` → `looter.stop("exit", halt=True)`（只停 loot+ 正在派去走的非主力，`call_now`，尽力而为）→ `flush_danger` / `flush_notify`（`after_stop`）。loot+ 的日志在 `logs/lootplus.jsonl`。
+- 服务进程里多一个 `Looter`（`__main__.make_looter`，和 walker 共用同一个 `Live`：同一套会话、同一份每人调用间隔、同一个退避；建不起来只记一行 error，长途移动照常）。主循环在同一把锁里先 `walker.tick()` 再 `looter.tick()`，各自 try/except（`tick_both`）。退出时（`shutdown`，`main` 的 finally 就调它；Supervisor msg_50a4f69a2f1f：服务退出按 B 类）：先 `looter.stop("exit", halt=True)`（只停 loot+ 正在派去走的非主力，每人一次 `Live.call_now_once`：不受间隔限制、丢了回答不重发、不开新会话，一共约 1 秒，超了剩下的人放弃）→ 再 `stop_or_abort(walker, …)`（停主力；这时 loot+ 已经没有在跑的一轮，walker 自己的停止对 loot+ 照旧是 A 类）→ `flush_danger` / `flush_notify`。loot+ 的日志在 `logs/lootplus.jsonl`。
+- `Live.call_now_once(member, tool, limit_s=None, **args)`：退出时停人用；只发一次，`limit_s` 给定时等锁最多这么久（拿不到抛 `Deferred("lock")`）、这个会话的超时（`collector.mcp.Client` 按每次 socket 操作读）这一次降到它、没有会话就不发（开会话本身要等它自己的超时）。
+- `Live._enter` 拿到锁以后的 `pace_wait` 抛异常也会放锁。
 - `lootplus/config.json` 的 `mode` 默认 `off`：loot+ 只写启动时一行 config，零调用，长途移动的一切和以前一样。
-- **方式 2**（`longmove_delegate`，默认关）：开着并且 loot+ 的拾取实际是 live 时（`looter.delegating()`），`_loot_begin` 不再自己 look，先调 `looter.start_run("longmove", loot_yd, enemy_yd（撤退后 40）, max_s=loot_max_s)`。接受：walker 进入等待（wait key `loot`，"loot+ 拾取中"），每个 tick 看 `looter.run_done(run)`，结束了（`loot_done` 的 how 是 `lootplus: <how>`，带 `summary`）或者自己计时满 `loot_max_s` + 5 秒（`looter.stop("longmove wait over")`，how `lootplus: wait_over`）就照常休息 / 停下 / 继续走。不接受：照旧自己捡，`loot_scan` 行带 `lootplus_refused: <原因>`。开关关着：`start_run` 根本不调，拾取逐个事件和以前一样（`tests/test_lootplus_host.py` 比对）。
+- **方式 2**（`longmove_delegate`，默认关）：开着并且 loot+ 的拾取实际是 live 时（`looter.delegating()`），`_loot_begin` 不再自己 look，先调 `looter.start_run("longmove", loot_yd, enemy_yd（撤退后 40）, max_s=loot_max_s)`。接受：walker 进入等待（wait key `loot`，"loot+ 拾取中"），每个 tick 看 `looter.run_done(run)`，结束了（`loot_done` 的 how 是 `lootplus: <how>`，带 `summary` 和 `looted`）或者自己计时满 `loot_max_s` + 5 秒（`looter.stop("longmove wait over")`，how `lootplus: wait_over`）就照常休息 / 停下 / 继续走。loot+ 捡到的尸体（`run_done` 的 `looted` id）算进这趟移动的 `looted`，之后的战后拾取也跳过它们。不接受：照旧自己捡，`loot_scan` 行带 `lootplus_refused: <原因>`。`start_run` / `run_done` 回的不是 dict：按拒绝（`error: … answer`）/ `error` 结果处理，移动照常。开关关着：`start_run` 根本不调，拾取逐个事件和以前一样（`tests/test_lootplus_host.py` 比对）。
 - 等 loot+ 时 walker 的暂停分支判成 fight / retreat / transport：`looter.stop("longmove pause: <原因>")`（loot+ 零调用），walker 自己停主力照旧（`_halt_main`）；`stop` / `abort` / 出错的 `stop_or_abort`：`looter.stop("longmove stop")`；`Walker.start` 先 `looter.stop("longmove start")`（不停人）。
-- HTTP：`/api/loot`、`/api/loot/run`、`/api/loot/hold`、`/api/loot/release` 转给 `lootplus/http.py`，Host / Origin / JSON 的检查和这里其他接口一样。
+- HTTP：`/api/loot`、`/api/loot/run`、`/api/loot/hold`、`/api/loot/release` 转给 `lootplus/http.py`，Host / Origin / JSON 的检查和这里其他接口一样；`lootplus/http.py` 导入失败时长途移动照常，这几个接口回 503。
 
 ### 高等级怪：拒绝出发、路上停下（2026-12-08，`longmove/danger.py`）
 

@@ -210,11 +210,14 @@ MUTATIONS = [
      '    slots = SLOT_MAP[info["slot"]][:1]\n'),
     # gear.py: who gets it
     ("gear: 10 % tie", "gear.py",
-     '    group = [c for c in cands if r2(c["gain"]) >= g0 - abs(g0) * tie_pct / 100.0]',
+     '    group = [c for c in cands if r2(c["gain"]) >= edge]',
      '    group = [c for c in cands if r2(c["gain"]) >= g0]'),
     ("gear: 10 % of the first gain's size", "gear.py",
-     '    group = [c for c in cands if r2(c["gain"]) >= g0 - abs(g0) * tie_pct / 100.0]',
-     '    group = [c for c in cands if r2(c["gain"]) >= g0 * (1 - tie_pct / 100.0)]'),
+     '    edge = r2(g0 - abs(g0) * tie_pct / 100.0)',
+     '    edge = r2(g0 * (1 - tie_pct / 100.0))'),
+    ("gear: the tie edge at 2 decimals", "gear.py",
+     '    edge = r2(g0 - abs(g0) * tie_pct / 100.0)',
+     '    edge = g0 - abs(g0) * tie_pct / 100.0'),
     ("gear: 2 decimals", "gear.py", "    return round(float(x), 2)", "    return float(x)"),
     ("gear: not-BoP ties at tie_pct", "gear.py", '    c, how = pick(ok, cfg["tie_pct"])\n    up =', '    c, how = pick(ok, 0.0)\n    up ='),
     ("gear: BoE suffix, owner no candidate -> lower slot", "gear.py",
@@ -275,6 +278,14 @@ MUTATIONS = [
      "return LEVELS[max(LEVELS.index(level_of(a)), LEVELS.index(level_of(b)))]"),
     ("config: unknown level is off", "config.py", '    return v if v in LEVELS else "off"',
      '    return v if v in LEVELS else "live"'),
+    # config.py / http.py (review-lootplus-code-20261209 items 4, 10)
+    ("config: an unreadable file is None (the last good values kept)", "config.py",
+     '        return None, [f"{path}: {e}"]', '        return parse({})[0], [f"{path}: {e}"]'),
+    ("config: no JSON object is unreadable too", "config.py",
+     '    if not isinstance(raw, dict):\n        return None, [f"{path}: a JSON object is expected"]',
+     '    if False:\n        return None, [f"{path}: a JSON object is expected"]'),
+    ("http: GET /api/loot under the lock", "http.py", "    with lock:\n        return 200, looter.state()",
+     "    if True:\n        return 200, looter.state()"),
 ]
 
 

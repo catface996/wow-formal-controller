@@ -96,20 +96,16 @@ def tick_both(walker, looter, log):
 
 
 def shutdown(walker, looter, why):
-    """The exit, in this order (design 2.2): the move's stop (the main stops), loot+'s stop with halt (B: the
-    members it sent walking, never the main; best effort, a call_now may take its 5 s), then the flushes. (main
-    writes the first step itself, then after_stop.)"""
-    stop_or_abort(walker, why)
-    after_stop(walker, looter)
-
-
-def after_stop(walker, looter):
-    """The exit after the move's stop: loot+'s B stop (best effort), then the flushes (shutdown)."""
+    """The exit, in this order (main's finally; Supervisor msg_50a4f69a2f1f, design 3.3: the service's exit is B):
+    loot+'s stop with halt first (B: the members it sent walking, never the main, each stopped once with
+    Live.call_now_once, nothing sent again, 1 s in all, the rest given up; best effort), then the move's stop (the
+    main stops; loot+ has no run left, so the walker's own stop is A for it as always), then the flushes."""
     if looter is not None:
         try:
             looter.stop("exit", halt=True)
         except Exception:  # noqa: BLE001
             pass
+    stop_or_abort(walker, why)
     walker.flush_danger()     # what the high-level mob memory learnt since its last write (first: quick)
     walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s);
                               # what is not sent stays in the outbox for the next start
@@ -244,8 +240,7 @@ def main(argv=None):
         stop_evt.set()
         walker.closing = True         # a start that planned and waits for the lock is refused
         with lock:
-            stop_or_abort(walker, f"长途移动程序退出（{why}）")
-            after_stop(walker, looter)    # loot+'s stop with halt, then flush_danger / flush_notify (shutdown)
+            shutdown(walker, looter, f"长途移动程序退出（{why}）")   # loot+'s B stop, the move's stop, the flushes
         srv.shutdown()
         srv.server_close()            # free the port at once (the console starts the next one there)
         live.log({"event": "exit", "why": why})

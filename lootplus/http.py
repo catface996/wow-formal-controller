@@ -42,10 +42,12 @@ def _secs(req, key, top, default=None):
 
 
 def get(looter, lock, path):
-    """-> (status code, body)."""
+    """-> (status code, body). Under the service's lock (review-lootplus-code-20261209 item 10: state() reads the
+    dicts the tick changes, and held() clears an old hold)."""
     if looter is None:
         return 503, {"ok": False, "error": "loot+ 没在运行"}
-    return 200, looter.state()
+    with lock:
+        return 200, looter.state()
 
 
 def post(looter, lock, path, req, sleep=time.sleep, mono=time.monotonic):

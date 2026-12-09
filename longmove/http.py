@@ -55,7 +55,26 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from longmove.engine import brief_event, brief_of, brief_start, wakes
-from lootplus import http as loot_http
+
+try:
+    from lootplus import http as loot_http
+    LOOT_HTTP_ERROR = None
+except Exception as e:  # noqa: BLE001  loot+'s trouble never stops the long move (host review item 7): /api/loot* 503
+    loot_http, LOOT_HTTP_ERROR = None, f"{type(e).__name__}: {str(e)[:160]}"
+LOOT_GET_PATHS = loot_http.GET_PATHS if loot_http else ("/api/loot",)
+LOOT_POST_PATHS = loot_http.POST_PATHS if loot_http else ("/api/loot/run", "/api/loot/hold", "/api/loot/release")
+
+
+def loot_get(looter, lock, path):
+    if loot_http is None:
+        return 503, {"ok": False, "error": f"loot+ 没有加载：{LOOT_HTTP_ERROR}"}
+    return loot_http.get(looter, lock, path)
+
+
+def loot_post(looter, lock, path, req):
+    if loot_http is None:
+        return 503, {"ok": False, "error": f"loot+ 没有加载：{LOOT_HTTP_ERROR}"}
+    return loot_http.post(looter, lock, path, req)
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 4096
@@ -196,8 +215,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._wait()
             if path.rstrip("/") == "/api/longmove/danger":
                 return self._send(200, walker.danger_state())
-            if path.rstrip("/") in loot_http.GET_PATHS:
-                return self._send(*loot_http.get(looter, lock, path.rstrip("/")))
+            if path.rstrip("/") in LOOT_GET_PATHS:
+                return self._send(*loot_get(looter, lock, path.rstrip("/")))
             self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait, /api/longmove/danger or "
                                                   "/api/loot"})
 
@@ -228,7 +247,7 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
             if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop", "/api/longmove/nodes") \
-                    and path not in loot_http.POST_PATHS:
+                    and path not in LOOT_POST_PATHS:
                 return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop | nodes, "
                                                        "/api/loot/run | hold | release"})
             try:   # the body is read first (bounded), so a refusal never cuts the client off mid-send
@@ -250,8 +269,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                     raise ValueError("a JSON object is expected")
             except ValueError as e:
                 return self._send(400, {"ok": False, "error": f"bad request: {e}"})
-            if path in loot_http.POST_PATHS:
-                return self._send(*loot_http.post(looter, lock, path, req))
+            if path in LOOT_POST_PATHS:
+                return self._send(*loot_post(looter, lock, path, req))
             if path.endswith("/stop"):
                 return self._send(200, walker.request_stop())
             if path.endswith("/nodes"):

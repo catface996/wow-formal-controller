@@ -662,6 +662,50 @@ class Live:
         call for the next one's pace."""
         return self._send(member, tool, args, False, None, unpaced=True)
 
+    def call_now_once(self, member, tool, limit_s=None, **args):
+        """The service's exit (Supervisor msg_50a4f69a2f1f: loot+ stops the members it sent walking before the walker
+        stops, each once, nothing sent again, about 1 s in all): call_now's send without its resend. Never paced;
+        sent once: a lost answer drops the session and raises GameError(lost=True), never sent again; an error answer
+        raises GameError. limit_s: the member's lock is waited that long at most (else Deferred "lock", nothing
+        sent), no new session is opened (GameError: opening one can take its own timeout), and the session's timeout
+        (collector.mcp.Client reads it at each request, per socket operation) is lowered to it for this call. Marks
+        sent_t as call_now does."""
+        if member not in self.members:
+            raise GameError(f"unknown member {member}")
+        lock = self.locks[member]
+        if not (lock.acquire() if limit_s is None else lock.acquire(timeout=max(0.0, float(limit_s)))):
+            raise Deferred(member, tool, "lock")
+        try:
+            c = self.clients.get(member)
+            if c is None and limit_s is not None:
+                raise GameError(f"{member} {tool}: not sent: no session open (the exit opens none)")
+            self.sent_t[member] = self.mono()
+            old = getattr(c, "timeout", None)
+            low = limit_s is not None and isinstance(old, (int, float)) and not isinstance(old, bool)
+            try:
+                if c is None:
+                    c = self.clients[member] = self.client_factory(self.members[member])
+                if low:
+                    c.timeout = max(0.05, min(float(old), float(limit_s)))
+                try:
+                    out = c.call(tool, **args)
+                finally:
+                    if low:
+                        c.timeout = old
+            except mcp.ToolError as e:
+                raise GameError(str(e)) from None
+            except (mcp.McpError, OSError, ValueError, http.client.HTTPException) as e:
+                self.clients.pop(member, None)
+                if c is not None:
+                    mcp.discard(c)
+                raise GameError(f"{member} {tool}: {str(e)[:160]}", lost=True) from None
+            err = answer_error(tool, out)
+            if err is not None:
+                raise GameError(err)
+            return out
+        finally:
+            lock.release()
+
     def call_patient(self, member, tool, on_busy=None, cancelled=None, **args):
         """call, but an answer the server refused as busy (BUSY_RE) is sent again after BUSY_WAITS_S (BUSY_TOOLS
         only; while the collector backs off once, after pace_s: _busy_waits). The walker uses it only where one
@@ -694,7 +738,12 @@ class Live:
             if not unpaced:
                 self._pace_unlocked(member, tool, cancelled)
             lock.acquire()
-            if unpaced or self.pace_wait(member) <= 0:
+            try:
+                due = unpaced or self.pace_wait(member) <= 0
+            except BaseException:
+                lock.release()      # review-lootplus-host-20261209 item 2: a pace_wait that raises never keeps the lock
+                raise
+            if due:
                 self.sent_t[member] = self.mono()
                 return lock
             lock.release()

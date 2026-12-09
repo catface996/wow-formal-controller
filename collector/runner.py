@@ -96,7 +96,8 @@ review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all o
     round (one skip set for the wide look, the NPC-only looks, the bag read and these, in that order), nor after a
     slow round; held by the backoff with the other extra reads, and their errors start it; several due: in turn,
     the three reads too. A failed read is logged (the first of a run) and tried again that many seconds later
-    (min(that, ITEMS_LOST_S) when it was not sent or not answered in time); its section keeps the last reading with
+    (min(that, ITEMS_LOST_S) when it was not sent or not answered in time, or answered with one of BACKOFF_ERRORS'
+    overload errors: Too many open files, 502); its section keeps the last reading with
     err_t / error. The file is written (temp file + rename, one try) in a round that brought a new reading or a
     failure; held open by another process, it is tried again ITEMS_HOLD_S later. GET /api/party_items on the
     sightings port."""
@@ -587,7 +588,8 @@ class Collector:
         member's data/party_items.json. A reply that cannot be used (an error, not the tool's list; or none: not sent,
         an earlier call failed, or no reply in time: why) keeps the last reading (items_failed: err_t / error in the
         file), counts in items_failed, and the first of a run of them is logged with when it is tried again: its
-        period later, or min(period, ITEMS_LOST_S) when there was no reply (self.items_lost); the next good read is
+        period later, or min(period, ITEMS_LOST_S) when there was no reply or the reply was one of BACKOFF_ERRORS'
+        overload errors (self.items_lost); the next good read is
         logged too (recovered). Never a failed member for an answered error; a read that timed out makes the member's
         whole read a timeout (one call chain, one deadline), as any slow call does."""
         tool, period, section = items_mod.READS[key]

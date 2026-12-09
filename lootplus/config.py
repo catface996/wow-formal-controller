@@ -8,7 +8,8 @@ msg_3df0b54b540b), the irreversible actions are capped at dryrun whatever the fi
 handing out a bind-on-pickup item of rare quality or better (loot_assign / loot_roll). effective() gives the level
 and, when the cap lowered it, the reason text IRREVERSIBLE_REASON.
 
-parse() is pure; load() reads the file and calls it."""
+parse() is pure; read() reads the file and calls it (None for a file that cannot be read: keep the last good
+values); load() is read() with the defaults in that case."""
 import json
 from pathlib import Path
 
@@ -146,17 +147,28 @@ def parse(raw):
     return cfg, bad
 
 
-def load(path=CONFIG):
-    """Read lootplus/config.json -> (cfg, problems); a missing file is the defaults, an unreadable one the defaults
-    and the problem."""
+def read(path=CONFIG):
+    """Read lootplus/config.json -> (cfg, problems); a missing file is the defaults; one that cannot be read or is
+    no JSON object (half written, a typo) -> (None, [the problem]): the caller keeps its last good values (3.5, as
+    decide/settings.py; review-lootplus-code-20261209 item 4)."""
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         raw = {}
     except (OSError, ValueError) as e:
-        cfg, _ = parse({})
-        return cfg, [f"{path}: {e}"]
+        return None, [f"{path}: {e}"]
+    if not isinstance(raw, dict):
+        return None, [f"{path}: a JSON object is expected"]
     return parse(raw)
+
+
+def load(path=CONFIG):
+    """read(), with the defaults for a file that cannot be read (the problem reported): the start's values, when
+    there are no last good ones yet."""
+    cfg, bad = read(path)
+    if cfg is None:
+        cfg = parse({})[0]
+    return cfg, bad
 
 
 def part_level(cfg, part):

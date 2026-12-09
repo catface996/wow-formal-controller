@@ -86,6 +86,20 @@ class BadValues(unittest.TestCase):
             p.write_text(json.dumps({"mode": "dryrun"}), encoding="utf-8")
             self.assertEqual(config.load(p)[0]["mode"], "dryrun")
 
+    def test_read_tells_an_unreadable_file_from_a_missing_one(self):
+        """3.5 (review-lootplus-code-20261209 item 4): read() gives None for a file that cannot be read or is no JSON
+        object, so the runner keeps its last good values; a missing file is the defaults."""
+        with tempfile.TemporaryDirectory() as d:
+            c, bad = config.read(Path(d) / "none.json")
+            self.assertEqual((c["mode"], bad), ("off", []))
+            p = Path(d) / "bad.json"
+            for text in ('{"mode": "li', "[1, 2]", "7"):
+                p.write_text(text, encoding="utf-8")
+                c, bad = config.read(p)
+                self.assertEqual((c, len(bad)), (None, 1), text)
+            p.write_text(json.dumps({"mode": "live"}), encoding="utf-8")
+            self.assertEqual(config.read(p)[0]["mode"], "live")
+
 
 class Levels(unittest.TestCase):
     def test_lower(self):

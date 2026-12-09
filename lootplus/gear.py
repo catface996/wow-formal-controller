@@ -239,7 +239,8 @@ def pick(cands, tie_pct):
     ("tie_lower_slot"), then ORDER ("tie_order"). -> (candidate, how)."""
     top = max(cands, key=lambda c: (r2(c["gain"]), -ORDER.index(c["who"])))
     g0 = r2(top["gain"])
-    group = [c for c in cands if r2(c["gain"]) >= g0 - abs(g0) * tie_pct / 100.0]
+    edge = r2(g0 - abs(g0) * tie_pct / 100.0)      # the threshold at 2 decimals too: an exact edge ties (review item 5)
+    group = [c for c in cands if r2(c["gain"]) >= edge]
     if len(group) == 1:
         return group[0], "max"
     low = min(r2(c["cur"]) for c in group)

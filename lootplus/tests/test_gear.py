@@ -249,6 +249,28 @@ class BopTies(unittest.TestCase):
         b["gain"] = -1.2
         self.assertEqual(gear.pick([a, b], 10), (a, "max"))
 
+    def test_an_exact_edge_at_2_decimals_ties(self):
+        """review-lootplus-code-20261209 item 5: the threshold is taken to 2 decimals as the gains are: every first
+        gain within +-200 whose 10 % edge has 2 decimals ties with a gain exactly at the edge (5.9 / 5.31 and 3.3 /
+        2.97 among them; a float threshold left 541 of them out), and one cent below the edge does not."""
+        from decimal import Decimal
+        a, b = {"who": "Owenfrost", "gain": 5.9, "cur": 5.0}, {"who": "Owenheal", "gain": 5.31, "cur": 1.0}
+        self.assertEqual(gear.pick([a, b], 10), (b, "tie_lower_slot"))
+        a["gain"], b["gain"] = 3.3, 2.97
+        self.assertEqual(gear.pick([a, b], 10), (b, "tie_lower_slot"))
+        n = 0
+        for cents in list(range(-20000, 0)) + list(range(1, 20001)):
+            g0 = Decimal(cents) / 100
+            edge = g0 - abs(g0) * Decimal("0.1")
+            if edge != edge.quantize(Decimal("0.01")):
+                continue
+            n += 1
+            a, b = {"who": "Owenfrost", "gain": float(g0), "cur": 5.0}, {"who": "Owenheal", "gain": float(edge), "cur": 1.0}
+            self.assertEqual(gear.pick([a, b], 10)[1], "tie_lower_slot", (g0, edge))
+            b["gain"] = float(edge - Decimal("0.01"))
+            self.assertEqual(gear.pick([a, b], 10)[1], "max", (g0, edge))
+        self.assertEqual(n, 4000)
+
     def test_still_level_by_order(self):
         it = gloves(880003, "Int Gloves", ("intellect", 10))
         r = give(880003, items=it)

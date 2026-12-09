@@ -153,12 +153,90 @@ class Delegated(unittest.TestCase):
         step(wd, w, 8, lp)
         self.assertEqual(w.wait[0], "loot")
         n = len(wd.sent("move_to", "Owentank"))
+        heal = len(wd.sent("move_to", "Owenheal"))
         wd.m["Owenheal"]["attacked"] = True
         step(wd, w, 1, lp)
         self.assertEqual(w.wait[0], "fight")
         self.assertIn(("stop", "longmove pause: fight", False), lp.calls)
         self.assertEqual(len(wd.sent("move_to", "Owentank")) - n, 1, "the walker's halt, and only it")
-        self.assertEqual(wd.sent("move_to", "Owenheal")[-1:], wd.sent("move_to", "Owenheal")[-1:])
+        self.assertEqual(len(wd.sent("move_to", "Owenheal")), heal, "loot+'s looter is not stopped by the walker")
+
+    def test_a_retreat_or_a_ride_while_it_waits_stops_lootplus_too(self):
+        """3.1 item 2 (host review item 5, X9): the pause branch's other keys, retreat and transport, end the handed-
+        over run as a fight does (A: stop without halt)."""
+        for key in ("retreat", "transport"):
+            lp = FakeLooter()
+            wd, w, _ = scenario(lp)
+            step(wd, w, 8, lp)
+            self.assertEqual(w.wait[0], "loot", key)
+            if key == "retreat":
+                wd.retreat = True
+            else:
+                wd.m["Owenlight"]["transport"] = True
+            step(wd, w, 1, lp)
+            self.assertEqual(w.wait[0], key)
+            self.assertIn(("stop", f"longmove pause: {key}", False), lp.calls, key)
+            self.assertIsNone(w.lp, key)
+
+    def test_a_data_gap_while_it_waits_keeps_the_fight_time_open(self):
+        """_resumed (host review item 5, X3): the view breaks for a round while the walker waits for loot+ and comes
+        back: the fight's pause time stays open (closed when the walk goes on), as inside the walker's own loot."""
+        lp = FakeLooter()
+        wd, w, _ = scenario(lp)
+        step(wd, w, 8, lp)
+        self.assertEqual(w.wait[0], "loot")
+        self.assertIsNotNone(w.pause_t0)
+        wd.fresh = False
+        step(wd, w, 1, lp)
+        self.assertEqual(w.wait[0], "stale")
+        wd.fresh = True
+        step(wd, w, 1, lp)
+        self.assertEqual(w.wait[0], "loot")
+        self.assertIsNotNone(w.pause_t0, "not closed by the end of the data gap")
+
+    def test_refused_with_no_corpses_still_writes_loot_scan(self):
+        """Host review item 5 (X8): loot+ refuses and the walker's own look finds nothing: one loot_scan with
+        lootplus_refused all the same."""
+        lp = FakeLooter(accept=False, why="backoff")
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        fight(wd, w, [], looter=lp)
+        run(wd, w, 260, lp)
+        scan = [e for e in wd.events if e["event"] == "loot_scan"]
+        self.assertEqual([(e.get("lootplus_refused"), e.get("corpses")) for e in scan], [("backoff", [])])
+
+    def test_lootplus_answers_that_are_not_dicts_never_stop_the_move(self):
+        """Host review item 7: start_run / run_done answering something else than a dict: refused (the walker loots
+        itself) / an error result; the move arrives."""
+        class Odd(FakeLooter):
+            def start_run(self, reason, **k):
+                self.calls.append(("start_run", reason, k))
+                return "yes" if self.accept else None
+        lp = Odd(accept=False)
+        wd, w, _ = scenario(lp)
+        run(wd, w, 260, lp)
+        self.assertEqual((w.phase, len(wd.loots)), ("arrived", 3), w.why)
+        self.assertEqual([e["lootplus_refused"] for e in wd.events if e["event"] == "loot_scan"][:1],
+                         ["error: NoneType answer"])
+        lp = FakeLooter()
+        wd, w, _ = scenario(lp)
+        step(wd, w, 8, lp)
+        lp.done[7] = ["not", "a", "dict"]
+        run(wd, w, 200, lp)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual([e["how"] for e in wd.events if e["event"] == "loot_done"], ["lootplus: error"])
+
+    def test_the_corpses_lootplus_looted_count_as_looted(self):
+        """Host review item 9: the move's state counts the corpses of the handed-over run (run_done's looted)."""
+        lp = FakeLooter()
+        wd, w, _ = scenario(lp)
+        step(wd, w, 8, lp)
+        lp.done[7] = {"how": "done", "summary": "拾取 #7", "looted": ["c1", "c2"]}
+        step(wd, w, 1, lp)
+        self.assertEqual((w.looted, w.state()["looted"]), (2, 2))
+        self.assertEqual([e.get("looted") for e in wd.events if e["event"] == "loot_done"], [2])
 
     def test_stop_and_abort_while_it_waits_and_a_start(self):
         for how in ("stop", "abort"):
@@ -198,7 +276,8 @@ class Service(unittest.TestCase):
         service.tick_both(w, None, log.append)
 
     def test_exit_order(self):
-        """2.2: the walker's stop_or_abort, then loot+'s stop with halt (B), then flush_danger / flush_notify."""
+        """Supervisor msg_50a4f69a2f1f (host review item 3): loot+'s stop with halt (B) first, then the walker's
+        stop_or_abort, then flush_danger / flush_notify."""
         order = []
         w = mock.Mock()
         w.stop.side_effect = lambda why: order.append("walker.stop")
@@ -207,17 +286,86 @@ class Service(unittest.TestCase):
         lp = mock.Mock()
         lp.stop.side_effect = lambda why, halt=False: order.append(("looter.stop", why, halt))
         service.shutdown(w, lp, "退出")
-        self.assertEqual(order, ["walker.stop", ("looter.stop", "exit", True), "flush_danger", "flush_notify"])
+        self.assertEqual(order, [("looter.stop", "exit", True), "walker.stop", "flush_danger", "flush_notify"])
         lp.stop.side_effect = RuntimeError("best effort")
         order.clear()
         service.shutdown(w, lp, "退出")
-        self.assertEqual(order[-2:], ["flush_danger", "flush_notify"])
+        self.assertEqual(order, ["walker.stop", "flush_danger", "flush_notify"])
+
+    def test_the_exit_during_a_handed_over_run_is_b_for_lootplus(self):
+        """Host review item 3's scenario: longmove_delegate on, the walker waits for loot+'s run, the service exits:
+        loot+ gets stop("exit", halt=True) before the walker's own stop (then "longmove stop", A, finds no run)."""
+        lp = FakeLooter()
+        wd, w, _ = scenario(lp)
+        step(wd, w, 8, lp)
+        self.assertEqual(w.wait[0], "loot")
+        lp.done[7] = {"how": "exit", "summary": "拾取 #7", "looted": ["c9"]}   # what loot+'s exit stop leaves
+        service.shutdown(w, lp, "长途移动程序退出（stop_file）")
+        stops = [c for c in lp.calls if c[0] == "stop" and c[1] != "longmove start"]
+        self.assertEqual(stops, [("stop", "exit", True), ("stop", "longmove stop", False)])
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(w.looted, 1, "what it looted counts (host review item 9)")
+
+    def test_main_s_finally_is_shutdown(self):
+        """Host review item 5: main()'s exit goes through shutdown (so test_exit_order is main's order): a service with
+        mocks for the game, the server and loot+, a stop file already there."""
+        root = Path(tempfile.mkdtemp(prefix="longmove-main-"))
+        (root / "logs").mkdir()
+        (root / "logs" / "longmove.stop").write_text("", encoding="utf-8")
+        walker_obj, looter_obj = mock.Mock(), mock.Mock()
+        with mock.patch.object(service.config, "ROOT", root), \
+                mock.patch.object(service, "Live", return_value=mock.Mock()), \
+                mock.patch.object(service, "Walker", return_value=walker_obj), \
+                mock.patch.object(service, "make_looter", return_value=looter_obj), \
+                mock.patch.object(service, "running_pid", return_value=None), \
+                mock.patch.object(service, "lock_holder", return_value=None), \
+                mock.patch("longmove.http.make_server", return_value=mock.Mock(server_address=("127.0.0.1", 1))), \
+                mock.patch("longmove.http.serve_in_thread"), \
+                mock.patch.object(service, "shutdown") as sd:
+            self.assertEqual(service.main(["serve", "--quiet", "--port", "1"]), 0)
+        sd.assert_called_once()
+        self.assertEqual(sd.call_args[0][:2], (walker_obj, looter_obj))
+        self.assertIn("stop_file", sd.call_args[0][2])
 
     def test_make_looter_never_stops_the_service(self):
         log = []
         with mock.patch("lootplus.runner.Looter", side_effect=RuntimeError("bad")):
             self.assertIsNone(service.make_looter(object(), mock.Mock(), log.append))
         self.assertIn("lootplus", log[0]["error"])
+
+    def test_without_lootplus_http_the_long_move_serves_and_api_loot_answers_503(self):
+        """Host review item 7: longmove/http.py with lootplus/http.py not importable (a syntax error, an import of
+        its own that fails): the long move's server runs as always, /api/loot* answer 503."""
+        import importlib.util
+        import sys
+        import threading
+        import urllib.error
+        import urllib.request
+        import lootplus
+        from longmove import http as lm_http           # its own imports loaded first
+        from longmove.tests.test_http import FakeWalker
+        with mock.patch.dict(sys.modules, {"lootplus.http": None}), mock.patch.dict(lootplus.__dict__):
+            lootplus.__dict__.pop("http", None)
+            spec = importlib.util.spec_from_file_location("longmove.http_noloot", lm_http.__file__)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        self.assertIsNone(mod.loot_http)
+        self.assertIn("Error", mod.LOOT_HTTP_ERROR)
+        srv = mod.make_server(FakeWalker(), threading.Lock(), 0, looter=object())
+        mod.serve_in_thread(srv)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/api/longmove", timeout=3) as r:
+                self.assertEqual(r.status, 200)
+            for method, path in (("GET", "/api/loot"), ("POST", "/api/loot/run"), ("POST", "/api/loot/hold")):
+                req = urllib.request.Request(base + path, method=method, data=b"{}" if method == "POST" else None,
+                                             headers={"Content-Type": "application/json"})
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(req, timeout=3)
+                self.assertEqual(cm.exception.code, 503, path)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
