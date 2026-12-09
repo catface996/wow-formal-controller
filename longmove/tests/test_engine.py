@@ -833,9 +833,14 @@ class WaterDuskwood(unittest.TestCase):
     Review-breath-w1-w5-20261209 item 3: 3f4d9e6 stopped the main in the water and all five waited for their guards'
     surfacing at 30 s (this river with that stand-in: 21 water halts of ~32 s, 671 s with someone short of air, 731 s
     to arrive; 2ffe527 without W5: 265 s, 122 s short of air). Now the main short of air goes back to its last point
-    with air, and the second dive near the first stops the move there (the route lies on the river bed)."""
+    with air, and the second dive near the first stops the move there (the route lies on the river bed). W6a taken out
+    (no_floor): these are W5's own way back up when no water surface is known (with W6a this river is crossed at the
+    surface: SwimSurface)."""
 
     def setUp(self):
+        patcher = mock.patch.object(Walker, "_swim_floor", no_floor)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.wd = World(DK, start=DK_RIVER[0])
         self.wd.path_plan = river_plan
         self.w = walker(self.wd)
@@ -1006,6 +1011,35 @@ class SwimSurface(unittest.TestCase):
         self.assertLess(min(zs), 19.0, zs)
         self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == "water"])
         self.assertFalse([e for e in wd.events if e["event"] == "step" and "swim_z" in e])
+
+    def test_w5_halts_the_main_on_the_floor_not_under_water(self):
+        """Supervisor msg_27792d83f292: W5's halt point under a W6a floor is the main's x, y on that floor (z 19.5 here,
+        just under the surface), not the point under water where it stands; with no floor known, where it stands."""
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        pushed = {}
+
+        def each(x):
+            bed_river(x)
+            set_ = [e for e in x.events if e["event"] == "swim_surface" and e["state"] == "set"]
+            if not pushed and set_ and -11200.0 < x.m["Owentank"]["pos"][0] < -11060.0:
+                x.m["Owentank"]["pos"][2] = 12.0              # under water all the same (a current, a dive)
+                x.m["Owentank"]["goal"] = None
+                pushed["t"], pushed["at"] = x.now, list(x.m["Owentank"]["pos"])
+                bed_river(x)
+        wd.run(w, 150, each=each)
+        self.assertTrue(pushed, "the main reached the river with a floor known")
+        halts = [e for e in wd.events if e["event"] == "halt" and e["t"] >= pushed["t"]]
+        self.assertTrue(halts, "W5 halted the main")
+        self.assertEqual(halts[0]["at"][2], 19.5, halts[0])
+        self.assertLess(math.hypot(halts[0]["at"][0] - pushed["at"][0], halts[0]["at"][1] - pushed["at"][1]),
+                        RUN + 0.5, "x, y where it was")
+        self.assertEqual(Walker._at_floor(w, [1.0, 2.0, 3.0], {"swim_floor": None}), [1.0, 2.0, 3.0])
+        self.assertEqual(Walker._at_floor(w, [1.0, 2.0, 25.0], {"swim_floor": 19.5}), [1.0, 2.0, 25.0])
+        self.assertEqual(Walker._at_floor(w, [1.0, 2.0, 12.0], {"swim_floor": 19.5}), [1.0, 2.0, 19.5])
 
     def test_the_state_and_the_brief_say_so(self):
         from longmove.engine import brief_of

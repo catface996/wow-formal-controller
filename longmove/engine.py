@@ -2486,9 +2486,12 @@ class Walker:
                 #                                     starts again once nobody is short of air (_walk's far below)
                 w["sent"] = None
                 if not any(n == self.main for n, _d, _l in wet):
-                    self._halt_main(mp)             # stop here, do not walk the step on
+                    self._halt_main(self._at_floor(mp, w))   # stop here (at the surface under a W6a floor), no step on
             if w.get("water_air") is None and any(n == self.main for n, _d, _l in wet):
-                to = self._main_air_point(mm, mp)
+                # W5's halt with the main itself short of air (Supervisor msg_27792d83f292, after the W1-W5 fix round's
+                # item 3): its x, y on a W6a floor when one is known above it, else its last point with air
+                up = self._at_floor(mp, w)
+                to = up if up is not mp else self._main_air_point(mm, mp)
                 w["water_air"] = to or "here"       # once a wait (also when it became short during it)
                 # the main short of air again near where it was before (a route under water: path_plan's checkpoints
                 # lie on the river bed; back up and on again would dive again for ever): stop and hand back on the
@@ -2640,6 +2643,14 @@ class Walker:
         w["surf"] = s
         w["swim_floor"] = None if s is None else (s["z"] - c["surface_margin_yd"] if s["how"] == "seen" else s["z"])
         return w["swim_floor"]
+
+    def _at_floor(self, mp, w):
+        """W5's halt point (Supervisor msg_27792d83f292): under a W6a swim floor the main stops at its x, y on that
+        floor (just under the water's surface), not where it is under water; else mp itself."""
+        floor = (w or {}).get("swim_floor")
+        if mp is None or floor is None or mp[2] >= floor:
+            return mp
+        return [mp[0], mp[1], floor]
 
     def _walk_pos(self, mp):
         """W6a: the main's position for the walk's own geometry. Under a swim floor: its x, y at the z of the path's
