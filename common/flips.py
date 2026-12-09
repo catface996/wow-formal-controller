@@ -13,12 +13,19 @@ an action; and the collector stays a reader.
 
 The rule: a member's map changes (one reading with a map to the next one with another; a reading without a map, or
 a member not read, changes nothing) are kept for WINDOW_S. A flip episode begins when the last WINDOW_S hold at least
-CHANGES of them and one of them goes back to a map an earlier one in the window left (A -> B -> A: back and forth;
-A -> B -> C, an instance's exit and a hearthstone, is no flip). One {"map_flip": member, ...} line at its start; the
-episode is over once WINDOW_S pass without a change (then a new one can begin). No game calls, no files."""
+CHANGES of them and one of them goes back to a map an earlier one in the window left, at most STAY_MAX_S after it
+left it (A -> B -> A with B held at most 5 s: back and forth; A -> B -> C, an instance's exit and a hearthstone, is no
+flip). The stay counts from the change that left the map (its last one in the window) to the change back to it, as
+the readings saw them; on a chain A -> B -> C -> A it is the time on B and C together. Supervisor msg_69aed679c9ad
+(review-small1-20261210 issue 2, choice a): a real exit and re-entry within 60 s (a reset, a wrong portal) stays
+longer on the other map, the portal's loading screen alone takes several seconds, and "建议炉石" would waste a
+hearthstone (1 h cooldown); the live flips stayed one round on map 0, once two rounds (0.83 s apart in the log).
+One {"map_flip": member, ...} line at its start; the episode is over once WINDOW_S pass without a change (then a new
+one can begin). No game calls, no files."""
 
 WINDOW_S = 60.0
 CHANGES = 2
+STAY_MAX_S = 5.0   # the other map held at most this long: a flip (Supervisor msg_69aed679c9ad a)
 TEXT = "位置在两地来回跳，像传送没走完，建议炉石"
 
 
@@ -46,11 +53,11 @@ class MapFlips:
                 continue
             if name in self.on or len(ch) < CHANGES:
                 continue
-            left = set()
+            left = {}       # map -> when the window's changes last left it
             back = False
-            for _t, frm, to in ch:
-                back = back or to in left
-                left.add(frm)
+            for t, frm, to in ch:
+                back = back or (to in left and t - left[to] <= STAY_MAX_S)
+                left[frm] = t
             if not back:
                 continue
             self.on.add(name)

@@ -15,7 +15,8 @@ one change cannot go back); 5 the bounded_run test (a test fix: what it still pi
 longmove/tests/mutations_danger.py (Z1-Z7).
 The fix round for review-small1-20261210: f1 its item 1 (a main there, only not read this round, starts no wait;
 left out as equivalent: dropping `main["name"] == c.name` from the follow_lost condition, since no healer or mage is
-in the lead chain, so b_follow never has itself as the main), r4-r6 its low 3 (the reviewer's survivors)."""
+in the lead chain, so b_follow never has itself as the main), r4-r6 its low 3 (the reviewer's survivors), f2 its
+issue 2 (Supervisor msg_69aed679c9ad a: a flip only when the other map was held at most STAY_MAX_S 5 s)."""
 import pathlib
 import sys
 
@@ -80,7 +81,16 @@ MUTS = [
      '        if not main or main["name"] == c.name:\n            m["follow_lost"] = c.now\n        if not f:\n            return HOLD',
      FF),
     ("r5 the wait also with the follow on", S, '    if not f and "follow_lost" in m:', '    if "follow_lost" in m:', FF),
-    ("r6 back only to the window's first map", FL, "back = back or to in left", "back = back or to == ch[0][1]", CM),
+    ("r6 back only to the window's first map", FL, "back = back or (to in left and", "back = back or (to == ch[0][1] and to in left and",
+     CM),
+    # review-small1-20261210 issue 2, Supervisor msg_69aed679c9ad a): the other map held at most 5 s
+    ("f2 no stay limit", FL, "back = back or (to in left and t - left[to] <= STAY_MAX_S)", "back = back or (to in left)", CM),
+    ("f2 a 5 s stay is not a flip", FL, "t - left[to] <= STAY_MAX_S)", "t - left[to] < STAY_MAX_S)", CM),
+    ("f2 10 s", FL, "STAY_MAX_S = 5.0 ", "STAY_MAX_S = 10.0 ", CM),
+    ("f2 4 s", FL, "STAY_MAX_S = 5.0 ", "STAY_MAX_S = 4.0 ", CM),
+    ("f2 the stay from the first time it left", FL, "                left[frm] = t\n",
+     "                left.setdefault(frm, t)\n", CM),
+    ("f2 the stay from the window's first change", FL, "t - left[to] <= STAY_MAX_S)", "t - ch[0][0] <= STAY_MAX_S)", CM),
     # item 3: one map_flip line an episode in module 2 (common/flips.py)
     ("i3 three changes", FL, "CHANGES = 2\n", "CHANGES = 3\n", CM),
     ("i3 any two changes (no back and forth)", FL, "            if not back:\n                continue",

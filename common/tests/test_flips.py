@@ -1,5 +1,7 @@
 """Stage 3b: a member's own map flipping back and forth (common/flips.py; Supervisor msg_1a21e54db47f D): one
 {"map_flip": member, ...} line an episode with "位置在两地来回跳，像传送没走完，建议炉石", nothing else changes.
+A flip needs the other map held at most STAY_MAX_S 5 s (Supervisor msg_69aed679c9ad a, review-small1-20261210 issue
+2): a real exit and re-entry within 60 s is none.
 Repro: logs/decide_Owenfrost.jsonl 2026-12-09 16:28-16:32 UTC, its own reading at map 90 (-329.1, -3.2, -152.9)
 with one-round flips to map 0 (-5162.57, 927.841, 257.177), where the four others stood.
 Run from the project root: python -m unittest discover -s common/tests -t ."""
@@ -40,8 +42,10 @@ class Rule(unittest.TestCase):
         self.assertEqual(feed(flips.MapFlips(), [(0, 90), (10, 0), (20, 1)]), [], "out, then a hearthstone")
 
     def test_a_chain_back_to_the_first_map_is_one(self):
-        got = feed(flips.MapFlips(), [(0, 90), (10, 0), (20, 1), (30, 90)])
-        self.assertEqual([(ts, x["maps"], x["changes"]) for ts, x in got], [(30, [90, 0, 1], 3)])
+        """The stay is the time away from the map it comes back to: B and C together."""
+        got = feed(flips.MapFlips(), [(0, 90), (10, 0), (12, 1), (15, 90)])
+        self.assertEqual([(ts, x["maps"], x["changes"]) for ts, x in got], [(15, [90, 0, 1], 3)])
+        self.assertEqual(feed(flips.MapFlips(), [(0, 90), (10, 0), (13, 1), (16, 90)]), [], "6 s away from 90")
 
     def test_back_to_any_map_left_in_the_window(self):
         """review-small1-20261210 low 3 (r6): a real change first (into the instance), then B -> C -> B is a flip
@@ -50,8 +54,32 @@ class Rule(unittest.TestCase):
         self.assertEqual([(ts, x["maps"], x["changes"], x["within_s"]) for ts, x in got], [(22, [0, 90, 1], 3, 12.0)])
 
     def test_the_60_s_window_on_both_sides(self):
-        self.assertEqual(len(feed(flips.MapFlips(), [(0, 90), (100, 0), (160, 90)])), 1, "60 s apart: within")
-        self.assertEqual(feed(flips.MapFlips(), [(0, 90), (100, 0), (160.5, 90)]), [], "60.5 s apart: not")
+        """The episode lasts while its last change is at most WINDOW_S old (the stay is STAY_MAX_S at most anyway)."""
+        f = flips.MapFlips()
+        self.assertEqual([ts for ts, _ in feed(f, [(0, 90), (1, 0), (2, 90), (62, 90)])], [2])
+        self.assertIn("Owenfrost", f.on, "60 s after the last change: still on")
+        self.assertEqual(feed(f, [(62.5, 90)]), [])
+        self.assertNotIn("Owenfrost", f.on, "60.5 s: over")
+
+    def test_the_other_map_held_at_most_5_s(self):
+        """Supervisor msg_69aed679c9ad a) (review-small1-20261210 issue 2): from the change that left map 90 to the
+        change back to it, at most STAY_MAX_S."""
+        got = feed(flips.MapFlips(), [(0, 90), (10, 0), (15, 90)])
+        self.assertEqual([(ts, x["changes"], x["within_s"]) for ts, x in got], [(15, 2, 5.0)], "5 s on map 0")
+        self.assertEqual(feed(flips.MapFlips(), [(0, 90), (10, 0), (15.5, 90)]), [], "5.5 s on map 0")
+
+    def test_out_of_the_instance_and_back_in_30_s_later_is_no_flip(self):
+        """The Supervisor's case: within 60 s out of the instance and in again, 30 s outside (a reset, a wrong
+        portal): no line (the five in module 2: InModule2)."""
+        f = flips.MapFlips()
+        self.assertEqual(feed(f, [(t, 0 if 10 <= t < 40 else 90) for t in range(70)]), [])
+        self.assertEqual(len(f.changes["Owenfrost"]), 2, "both changes within the 60 s")
+
+    def test_the_last_time_it_left_counts(self):
+        """Out and in 30 s later (no flip), then a quick flip in the same window: the quick one counts, from the
+        second time it left map 90."""
+        got = feed(flips.MapFlips(), [(0, 90), (10, 0), (40, 90), (50, 0), (52, 90)])
+        self.assertEqual([(ts, x["changes"], x["within_s"]) for ts, x in got], [(52, 4, 42.0)])
 
     def test_one_line_an_episode_a_new_one_after_60_quiet_seconds(self):
         f = flips.MapFlips()
@@ -85,7 +113,8 @@ class Rule(unittest.TestCase):
         self.assertEqual([x["map_flip"] for x in lines], ["Owenheal"], "and back: its own episode")
 
     def test_limits(self):
-        self.assertEqual((flips.WINDOW_S, flips.CHANGES, flips.TEXT), (60.0, 2, "位置在两地来回跳，像传送没走完，建议炉石"))
+        self.assertEqual((flips.WINDOW_S, flips.CHANGES, flips.STAY_MAX_S, flips.TEXT),
+                         (60.0, 2, 5.0, "位置在两地来回跳，像传送没走完，建议炉石"))
 
 
 def flip_record(seq, ts, inside):
@@ -109,6 +138,19 @@ class InModule2(unittest.TestCase):
                                                                      1000.0 + t)["flip_lines"]]
         self.assertEqual(got, [(105, "Owenfrost", [90, 0]), (230, "Owenfrost", [90, 0])],
                          "16:29:49, and 16:31:53 after more than 60 s without a change")
+
+    def test_the_five_out_and_in_again_30_s_later_give_no_line(self):
+        """Supervisor msg_69aed679c9ad (review-small1-20261210 issue 2): the five inside (map 90), out at the exit
+        (map 0) for 30 s, in again: no map_flip line; 5 s outside: one line each."""
+        for out_s, want in ((30, []), (5, sorted(NAMES))):
+            p = pipeline.Pipeline(cfg())
+            got = []
+            for t in range(100):
+                inside = not 10 <= t < 10 + out_s
+                members = {n: member(n, pos=INSIDE if inside else EXIT, map_=90 if inside else 0) for n in NAMES}
+                got += [x["map_flip"] for x in p.process(record(t + 1, 1000.0 + t, poll_s=1, **members),
+                                                         1000.0 + t)["flip_lines"]]
+            self.assertEqual(sorted(got), want, out_s)
 
     def test_the_guard_files_are_the_same_with_or_without_it(self):
         """It does not stop anything: what the five guards get is what they got before."""
