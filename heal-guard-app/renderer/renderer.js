@@ -286,6 +286,9 @@ function formatCommon(r, t) {
   if (r.stage_error || r.stage_ok) return stageText(r, t);
   if (r.retreat) return formatRetreat(r, t, null);
   if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
+  // a member's own map flips back and forth (common/flips.py, Supervisor msg_1a21e54db47f D): one line an episode, nothing stops
+  if (r.map_flip) return { t, type: 'event', cls: 'c-incident', label: '位置', key: 'error', who: r.map_flip,
+    text: `${r.map_flip} ${r.text || '位置在两地来回跳，像传送没走完，建议炉石'}（${r.within_s ?? '?'} 秒内地图换了 ${r.changes ?? '?'} 次：${(r.maps || []).join(' ↔ ') || '?'}；现在地图 ${r.map ?? '?'} ${xyz(r.pos)}；守护照常决策）` };
   if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
 }
@@ -294,7 +297,7 @@ function formatCommon(r, t) {
 // switched off for that round, the five guard files written all the same; the first line of a run of failures, then one
 // a minute with the count (key events "错误"), and stage_ok when it works again (the full pane only, as the collector's
 // "恢复读取")
-const STAGE_ZH = { trail: '来路记录', travel: '赶路不还手', retreat: '大撤退' };
+const STAGE_ZH = { trail: '来路记录', map_flip: '地图来回跳检查', travel: '赶路不还手', retreat: '大撤退' };
 const STAGE_STATE = { travel: { idle: '没在赶路', travelling: '赶路中', hold: '不还手中', released: '已恢复开打', fight: '在打' },
   retreat: { idle: '没在撤', retreat: '撤退中', done: '这一波撤完了' } };
 function stageText(r, t) {

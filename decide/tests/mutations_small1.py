@@ -8,7 +8,9 @@ PYTHONDONTWRITEBYTECODE=1; a mutation is killed when its test modules fail. Exit
 every mutation that applied was killed.
 
 Items: 1 the cast bar's false pushback (Supervisor msg_4671cefcdf99); 2 follow hysteresis B (msg_1a21e54db47f; an
-equivalent mutant left out: FOLLOW_BACK_ROUNDS 1, since FOLLOW_BACK_S > 0 already needs a second round)."""
+equivalent mutant left out: FOLLOW_BACK_ROUNDS 1, since FOLLOW_BACK_S > 0 already needs a second round); 3 the
+position-flip alert D (same message; left out as equivalent: dropping "len(ch) < CHANGES" while CHANGES is 2, since
+one change cannot go back)."""
 import pathlib
 import sys
 
@@ -17,6 +19,8 @@ from decide.tests import mutations_breath as MB  # noqa: E402
 
 CB = ["decide.tests.test_castbar"]
 FF = ["decide.tests.test_follow_flip"]
+CM = ["common.tests.test_flips"]
+FL = "common/flips.py"
 S = "decide/trees/shared.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
@@ -52,6 +56,23 @@ MUTS = [
     ("i2 the wait kept after the follow", S, '        m.pop("follow_lost")\n', "        pass\n", FF),
     ("i2 the healer does not track", "decide/trees/healer.py", "    S.main_track(c)  # the main's run", "    # the main's run", FF),
     ("i2 the mage does not track", "decide/trees/mage.py", "    S.main_track(c)  # the main's run", "    # the main's run", FF),
+    # item 3: one map_flip line an episode in module 2 (common/flips.py)
+    ("i3 three changes", FL, "CHANGES = 2\n", "CHANGES = 3\n", CM),
+    ("i3 any two changes (no back and forth)", FL, "            if not back:\n                continue",
+     "            if False:\n                continue", CM),
+    ("i3 the window's end left out", FL, "if ts - c[0] <= WINDOW_S]", "if ts - c[0] < WINDOW_S]", CM),
+    ("i3 the window never pruned", FL, "ch = [c for c in self.changes.get(name, []) if ts - c[0] <= WINDOW_S]",
+     "ch = list(self.changes.get(name, []))", CM),
+    ("i3 a line every round", FL, "            if name in self.on or len(ch) < CHANGES:",
+     "            if len(ch) < CHANGES:", CM),
+    ("i3 the episode never ends", FL, "                self.on.discard(name)       # WINDOW_S",
+     "                pass       # WINDOW_S", CM),
+    ("i3 a missing map counts", FL, "            if mp is not None:\n                was", "            if True:\n                was", CM),
+    ("i3 the line not logged", "common/runner.py", '+ (res.get("flip_lines") or []) + (res.get("retreat_lines")',
+     '+ (res.get("retreat_lines")', CM),
+    ("i3 a failure does not start over", "common/pipeline.py",
+     '            failed["map_flip"] = failure(e)\n            self.flips = flips.MapFlips()\n',
+     '            failed["map_flip"] = failure(e)\n', CM),
 ]
 
 

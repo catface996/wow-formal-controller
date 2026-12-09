@@ -1198,6 +1198,12 @@ check('stage error: trail, two members with their own errors', f.who === 'Owenhe
   && f.text === "来路记录出错：本轮没记 Owenheal、Owenfrost 的点（原来的点留着），其余照常写给五个守护：Owenheal KeyError: 'heal'；Owenfrost ValueError: bad point", f);
 f = g({ stage_ok: 'travel', count: 9, failing_s: 62, ts: 1067, seq: 15 }, 'common', null);
 check('stage ok: in the full pane, not a key event (as the collector\'s 恢复读取)', f.key === null && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
+// stage 3b, a member's own map flipping back and forth (common/flips.py, Supervisor msg_1a21e54db47f D)
+f = g({ map_flip: 'Owenfrost', text: '位置在两地来回跳，像传送没走完，建议炉石', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: a key event with the Supervisor\'s text', f.key === 'error' && f.type === 'event' && f.label === '位置' && f.who === 'Owenfrost'
+  && f.text === 'Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（1 秒内地图换了 2 次：90 ↔ 0；现在地图 90 (-329, -3, -153)；守护照常决策）', f);
+f = g({ stage_error: 'map_flip', error: 'TypeError: boom', at: ['flips.py:40 step'], ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: map_flip', f.key === 'error' && f.text === '地图来回跳检查出错：本轮关掉这一步，其余照常写给五个守护：TypeError: boom @ flips.py:40 step', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
   result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
 check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);

@@ -3,6 +3,8 @@
   1. basic indicators from the collected data           (indicators.compute)
   2. who is the main, from the basic indicators         (lead.lead_states / pick_main)
   3. record each member's trail in its map's queue      (trail.MapTrails.add)
+     3b. a member's own map flipping back and forth     (flips.MapFlips.step, Supervisor msg_1a21e54db47f D: a log
+         line only, nothing stops)
   4. travelling, hold fire: one judgement for all five   (travel.Travel.step, user 2026-12-06)
   5. the whole party retreats along the way it came      (retreat.Retreat.step, user 2026-12-06)
   6. the processed data for each of the five guards     (for_guard)
@@ -17,6 +19,7 @@ the runner and none of the five guard files was written that round: every guard 
 Now stages 3-5 are optional: one that raises is switched off for that round and the rest is written as usual:
   3 trail    member by member: that member's queues stay as they were (this round's point not recorded, the walked
              points kept: the guards' spots and the retreat's routes are made of them); the others record
+  3b map_flip no map_flip line this round; it starts over (a new MapFlips: the changes it kept are dropped)
   4 travel   no hold this round (travel.off, state "error"); the stage starts over (a new Travel, as at the module's
              start: whatever a failed step left half done is dropped). A fight going on is then fought to its end, never
              held again, the rule after a release (no flip-flop); a walk is a walk again after its next two readings
@@ -34,10 +37,10 @@ one every REPEAT_S with the count, and {"stage_ok": stage, ...} on the first rou
 import os
 
 from collector.runner import utc, where
-from . import indicators, lead, retreat, trail, travel
+from . import flips, indicators, lead, retreat, trail, travel
 
 SCHEMA = 1
-STAGES = ("trail", "travel", "retreat")   # the optional stages, in the order they run
+STAGES = ("trail", "map_flip", "travel", "retreat")   # the optional stages, in the order they run
 REPEAT_S = 60.0   # a stage failing round after round: its stage_error line again at most this often, with the count
 
 
@@ -55,6 +58,7 @@ class Pipeline:
         self.main, self.main_since = None, None
         self.travel = travel.Travel()
         self.retreat = retreat.Retreat()
+        self.flips = flips.MapFlips()
         self.seq = 0
         self.failing = {}       # optional stage -> its run of failed rounds: {"since", "count", "logged"}
         self.stage_lines = []   # the stage_error / stage_ok lines of the last round (report())
@@ -88,7 +92,8 @@ class Pipeline:
 
     def process(self, rec, now):
         """One collector record -> {"main_change": {...} or None, "travel_changes": [log lines of stage 4],
-        "trail_cuts", "retreat_lines", "stage_lines": [stage_error / stage_ok lines], "outputs": {member: data for its
+        "trail_cuts", "flip_lines" (stage 3b), "retreat_lines", "stage_lines": [stage_error / stage_ok lines],
+        "outputs": {member: data for its
         guard}}. An error in stage 1 or 2 (or in writing the outputs) raises: that round has no outputs; the stage lines
         of a round that raises after stage 5 stay in self.stage_lines for the runner to log."""
         self.stage_lines = []
@@ -127,6 +132,14 @@ class Pipeline:
                                      "left": len(q.queue())})
             except Exception as e:  # noqa: BLE001  its queues stay as they were; the others record (docstring)
                 failed.setdefault("trail", failure(e, members={}))["members"][name] = failure(e)["error"]
+        # 3b. a member's own map flipping back and forth: one line an episode, nothing else changes (flips.py);
+        # raising: no line this round, and it starts over (module docstring)
+        try:
+            flip_lines = self.flips.step(ind, ts)
+        except Exception as e:  # noqa: BLE001
+            failed["map_flip"] = failure(e)
+            self.flips = flips.MapFlips()
+            flip_lines = []
         # 4. travelling, hold fire (the main's walk before the fight, the attacked members' hp, the mobs on the party);
         # raising: no hold this round, and it starts over (module docstring)
         was = self.travel.state
@@ -175,7 +188,7 @@ class Pipeline:
                       if here in self.trails.get(n, none).queues else [] for n in ind["members"] if n != name}
             outputs[name] = for_guard(name, base, mine.queue(here), others)
         return {"main_change": change, "travel_changes": trav_changes, "trail_cuts": cuts, "retreat_lines": ret_lines,
-                "stage_lines": self.stage_lines, "outputs": outputs}
+                "flip_lines": flip_lines, "stage_lines": self.stage_lines, "outputs": outputs}
 
     def report(self, failed, now, ts, seq):
         """The optional stages' log lines of this round (failed: stage -> failure()): {"stage_error": stage, "error",
