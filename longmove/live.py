@@ -224,6 +224,9 @@ def member_view(m):
             # the underwater-breath bar as the status read it ({remaining_sec, max_sec, state}, None while it breathes):
             # the walk waits for a member short of air (engine.short_of_air, W5)
             "breath": m.get("breath") if isinstance(m.get("breath"), dict) else None,
+            # ... and how old that status is (the walker does not use one older than water_status_max_s, as the guard
+            # does not use one older than 10 s: review-breath-w1-w5-20261209 item 7)
+            "status_age_s": m.get("status_age_s"),
             "hp_pct": hp.get("pct") if isinstance(hp, dict) else None,
             "mana_pct": pw.get("pct") if isinstance(pw, dict) and pw.get("type") == "mana" else None,
             "drinking": any(isinstance(a, dict) and a.get("name") in DRINK_AURAS for a in m.get("auras") or []),

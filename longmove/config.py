@@ -31,6 +31,14 @@ DEFAULTS_RANGED = {
     # main stops and waits, at most water_max_s, then the move stops. 75 s: a full bar (60 s) and the guard's surfacing
     # after it; by then he breathes, died (the move stops for that) or something nobody here can fix holds him
     "water_max_s": (75.0, 10.0, 600.0),
+    # ... the main itself short of air goes back to its last point with air when that is this close (else it stops
+    # where it stands; review-breath-w1-w5-20261209 item 3); a status older than this says nothing about anyone's air
+    # (the guard's breath.STALE_S; item 7)
+    "water_air_yd": (40.0, 0.0, 200.0),
+    "water_status_max_s": (10.0, 1.0, 60.0),
+    # ... and the main short of air for the water_dives_max-th time within stuck_reset_yd of where it was the time
+    # before (the route goes under water: back up and on again dives again): the move stops there and hands back
+    "water_dives_max": (2, 1, 10),
     "calm_s": (3.0, 1.0, 30.0),        # a fight is over after this long without a sign of one
     "hold_grace_s": (2.0, 0.0, 10.0),  # hit while module 2 still says travelling: no orders this long (its verdict)
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard

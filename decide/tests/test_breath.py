@@ -200,7 +200,8 @@ class Surfacing(unittest.TestCase):
         under(p, HEAL, 7, pos=(10, 0, -15))                            # stuck on that way too; no shore point
         d = p.round()[HEAL]
         self.assertEqual(act(d)["pos"], [10.0, 0.0, 15.0])
-        self.assertEqual((lines(p, HEAL)[-1]["how"], lines(p, HEAL)[-1]["skipped"]), ("up", {"shore": "none"}))
+        self.assertEqual((lines(p, HEAL)[-1]["how"], lines(p, HEAL)[-1]["skipped"]),
+                         ("up", {"shore_main": "none", "shore_own": "none"}))
 
     def test_a_refused_move_tries_the_other_way_next_round(self):
         p = self.p
@@ -509,6 +510,67 @@ class Stuck(unittest.TestCase):
         ok = lines(p, HEAL)[-1]
         self.assertEqual((ok["breath"], ok["early"], ok["how"]), ("ok", True, "up"))
 
+    def test_in_a_fight_standing_still_is_not_stuck(self):
+        """The fix round of review-breath-w1-w5-20261209 (item 6, Supervisor's decision: "卡住提前" only out of a
+        fight): the tank holding a mob in place under water and the healer standing in the fight, 10 s and more
+        still, surface at 20 s (stage 3) as before W3, not at 30 s; no stuck line."""
+        for name in (TANK, HEAL):
+            p = Party(who=(name,))
+            first = None
+            for left in range(45, 18, -1):
+                p.mobs = [mob("m1", (1.0, 0.0, -20.0), attacking=TANK)]
+                under(p, name, left, pos=(0.0, 0.0, -20.0), combat=True, attackers=("m1",) if name == TANK else ())
+                d = p.round()[name]
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertEqual(first, (20, "unfollow"), name)
+            self.assertNotIn("stuck", events(p, name), name)
+
+    def test_out_of_the_fight_the_same_stand_is_stuck_again(self):
+        """Control of the one above: the fight is over (no mob, nobody in combat) while it still stands: 10 s later it
+        is stuck and surfaces from 30 s on."""
+        p = Party(who=(TANK,))
+        for left in range(50, 40, -1):
+            p.mobs = [mob("m1", (1.0, 0.0, -20.0), attacking=TANK)]
+            under(p, TANK, left, pos=(0.0, 0.0, -20.0), combat=True, attackers=("m1",))
+            self.assertIsNone(case(p.round()[TANK]))
+        p.mobs = []
+        got = []
+        for left in range(40, 25, -1):
+            under(p, TANK, left, pos=(0.0, 0.0, -20.0), combat=False, attackers=())
+            got.append((left, case(p.round()[TANK])))
+        self.assertEqual(next(g for g in got if g[1]), (30, "unfollow"), got)
+        self.assertIn("stuck", events(p, TANK))
+
+    def test_it_needs_to_be_in_water(self):
+        """Review item 9 (a mutation that survived): the bar draining but its status says swimming false is not
+        stuck (the warning as before)."""
+        p = self.p
+        for left in range(45, 21, -1):
+            under(p, HEAL, left, pos=(5, 5, -2), swimming=False)
+            self.assertIsNone(case(p.round()[HEAL]), left)
+        self.assertNotIn("stuck", events(p, HEAL))
+
+    def test_one_track_point_a_round_with_a_second_action(self):
+        """Review item 9 (a mutation that survived): the second pass has the round's time and adds no point to
+        memory["breath_track"] (here the paladin's attack + Judgement under water, decide/pairing.py)."""
+        p = Party(who=("Owenlight",), gcd_s=1.5, call_dt=0.09)
+        p.settings = {"Owenlight": {"second_action": True}}
+        p.set("Owenlight", pos=(-3, 0, -5))
+        p.set(TANK, pos=(0, 0, -5), combat=True, attackers=["A"], target="A")
+        p.mobs = [mob("A", (1.5, 0, -5), TANK)]
+        seconds = 0
+        for k in range(5):
+            under(p, "Owenlight", 50 - k)
+            seconds += p.round()["Owenlight"]["second"] is not None
+            g = p.guards["Owenlight"]
+            if g.memory.get("attacking"):
+                p.set("Owenlight", target=g.memory["attacking"], combat=True)
+        self.assertGreater(seconds, 0, "a second action went out")
+        times = [x[0] for x in p.guards["Owenlight"].memory[breath.TRACK]]
+        self.assertEqual(times, sorted(set(times)))
+        self.assertEqual(len(times), 5)
+
 
 class Shore(unittest.TestCase):
     """W2 (Supervisor msg_9405d7109706): a third way, out of the water: where the main stands (not in water, alive, this
@@ -540,7 +602,7 @@ class Shore(unittest.TestCase):
         self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [30.0, 0.0, 2.0]))
         s = lines(p, HEAL)[-1]
         self.assertEqual((s["how"], s["why"], s["to_ref"], s["skipped"]),
-                         ("shore", "no_progress", {"source": "main", "member": TANK, "yd": 32.3}, {"air": "none"}))
+                         ("shore_main", "no_progress", {"source": "main", "member": TANK, "yd": 32.3}, {"air": "none"}))
 
     def test_the_main_in_water_its_own_dry_point(self):
         p = self.p
@@ -553,7 +615,7 @@ class Shore(unittest.TestCase):
         self.assertEqual(act(d)["pos"], [22.0, 0.0, 1.0], "the nearest one")
         s = lines(p, HEAL)[-1]
         self.assertEqual((s["how"], s["to_ref"]["source"], s["to_ref"]["yd"], s["skipped"]),
-                         ("shore", "own_dry", 20.2, {"air": "here"}))
+                         ("shore_own", "own_dry", 20.2, {"air": "here", "shore_main": "none"}))
 
     def test_the_main_too_far_or_unread_its_own_dry_point_or_none(self):
         for main, dry, want in (((60, 0, 2), True, [22.0, 0.0, 1.0]),    # main 56 yd: its own point
@@ -583,8 +645,11 @@ class Shore(unittest.TestCase):
         p.round()
         self.assertEqual([q["pos"] for q in p.guards[HEAL].memory[breath.DRY]], [[22.0, 0.0, 1.0]])
 
-    def test_the_cycle_up_air_shore_up(self):
+    def test_the_cycle_up_air_shore_main_shore_own_up(self):
+        """Review-breath-w1-w5-20261209 item 1: the main's place and its own dry points are two ways in turn."""
         p = self.p
+        on_land(p, HEAL, pos=(0, 20, 1))                               # it walked in from there (dry, 22.8 yd)
+        p.round()
         under(p, HEAL, None, pos=(-20, 0, 0))                          # the last air, 20 yd off
         p.round()
         on_land(p, TANK, pos=(25, 0, 2))
@@ -594,8 +659,84 @@ class Shore(unittest.TestCase):
             under(p, HEAL, left, pos=(0, 0, -10))                      # nothing works
             d = p.round()[HEAL]
             if case(d) == "surface_stalled":
+                hows.append((lines(p, HEAL)[-1]["how"], act(d)["pos"]))
+        self.assertEqual(hows, [("air", [-20.0, 0.0, 0.0]), ("shore_main", [25.0, 0.0, 2.0]),
+                                ("shore_own", [0.0, 20.0, 1.0]), ("up", [0.0, 0.0, 20.0])])
+        self.assertEqual(breath.WAYS, ("up", "air", "shore_main", "shore_own"))
+
+    def test_a_main_on_another_map_dead_in_water_or_unread_is_not_taken(self):
+        """Review item 9 (mutations that survived): shore_main takes the main's place only while the main is alive, on
+        this map, not in water by a fresh status of its own. Through module 2 such a main is no main here (another map
+        is "away", a dead one is replaced in the same round), so the function itself is asked."""
+        from types import SimpleNamespace
+
+        def ctx(state="alive", main_map=0, my_map=0, swimming=False, age=0.2):
+            me, main = {"state": "alive", "pos": [5.0, 0.0, -10.0], "map": my_map}, [30.0, 0.0, 2.0]
+            return SimpleNamespace(name=HEAL, my=me, main={"name": TANK, "pos": main}, now=1000.0, memory={},
+                                   members={HEAL: me, TANK: {"state": state, "pos": main, "map": main_map}},
+                                   collected={HEAL: {}, TANK: {"swimming": swimming, "status_age_s": age}},
+                                   info={"source": {"ts": 1000.0}}, flags={})
+        self.assertEqual(breath.shore_main(ctx())[0], [30.0, 0.0, 2.0], "control")
+        self.assertEqual(breath.shore_main(ctx(my_map=None))[0], [30.0, 0.0, 2.0], "its own map not known: same_map")
+        for kw in ({"main_map": 1}, {"state": "dead"}, {"state": "unreadable"}, {"swimming": True}, {"swimming": None},
+                   {"age": breath.STALE_S + 0.5}, {"age": None}):
+            self.assertEqual(breath.shore_main(ctx(**kw)), (None, "none"), kw)
+
+    def test_own_dry_points_only_on_their_known_map_and_for_10_minutes(self):
+        """Review items 8 and 9: a dry point of another map, one taken while the map was not known, one older than
+        DRY_FORGET_S (10 minutes): none is used (up again); a fresh one on this map is, also 9 minutes old (control)."""
+        for case_, want in (("control", [22.0, 0.0, 1.0]), ("other_map", [5.0, 0.0, 20.0]),
+                            ("map_unknown", [5.0, 0.0, 20.0]), ("forgotten", [5.0, 0.0, 20.0]),
+                            ("9_minutes", [22.0, 0.0, 1.0])):
+            p = Party(who=(HEAL,))
+            on_land(p, HEAL, pos=(22, 0, 1))
+            if case_ == "other_map":
+                p.party[HEAL]["map"] = 1
+            if case_ == "map_unknown":
+                p.party[HEAL]["map"] = None
+            p.round()
+            if case_ == "map_unknown":
+                self.assertEqual(p.guards[HEAL].memory.get(breath.DRY) or [], [], "not recorded")
+            if case_ == "forgotten":
+                p.now[0] += 601.0                                      # 10 min and 1 s (not the constant: a
+            if case_ == "9_minutes":                                   # mutation of it would move the clock too)
+                p.now[0] += 540.0
+            self.breathed_here(p)
+            d = self.stall(p, 18, (5, 0, -10))
+            self.assertEqual(act(d)["pos"], want, case_)
+
+    def test_the_main_overhead_and_up_blocked_its_own_way_in(self):
+        """Review item 1 (12-09 geometry): the main 7.8 yd away right above it (2.5 yd across, 7.4 yd up) on land;
+        straight up and the main's place both make no progress (something overhead): its own dry point where it walked
+        in is tried next, and it gets out there."""
+        p = Party(who=(HEAL,))
+        p.set(HEAL, auras=buffed(HEAL))
+        on_land(p, TANK, pos=MAIN_LIVE)
+        for x in (-798.0, -792.0, -786.0):                             # it walked in along the bank
+            on_land(p, HEAL, pos=(x, -280.0, 17.0))
+            p.round()
+        under(p, HEAL, None, pos=SPOT)
+        p.round()
+        surface_start(self, p, HEAL, 19, SPOT)
+        hows = []
+        for left in range(18, 4, -1):
+            under(p, HEAL, left, pos=SPOT)                             # nothing moves it
+            d = p.round()[HEAL]
+            if case(d) == "surface_stalled":
                 hows.append(lines(p, HEAL)[-1]["how"])
-        self.assertEqual(hows, ["air", "shore", "up", "air"])
+                if hows[-1] == "shore_own":
+                    break
+        self.assertEqual(hows, ["shore_main", "shore_own"], "air is where it stands")
+        self.assertEqual(act(d)["pos"], [-786.0, -280.0, 17.0], "the nearest dry point")
+        self.assertEqual(lines(p, HEAL)[-1]["to_ref"]["source"], "own_dry")
+        for k, x in enumerate((-780.5, -783.0, -785.0)):               # that way works: it swims along
+            under(p, HEAL, left - 1 - k, pos=(x, -280.4, 14.0))
+            self.assertIn(case(p.round()[HEAL]), ("surface_wait", "surface_on"))
+        on_land(p, HEAL, pos=(-786.0, -280.0, 17.0))
+        self.assertIsNone(case(p.round()[HEAL]))
+        ok = lines(p, HEAL)[-1]
+        self.assertEqual((ok["breath"], ok["how"], ok["follow_wait"]), ("ok", "shore_own", False),
+                         "out of the water at once: no follow wait")
 
     def test_the_shore_move_follows_the_main(self):
         p = self.p
@@ -652,22 +793,117 @@ class FollowWhileStuck(unittest.TestCase):
         self.assertEqual((d["by"], d["action"]), ("Owenheal/B_out_of_combat/follow_main", None))
 
 
+class FollowAfterSurfacing(unittest.TestCase):
+    """Review-breath-w1-w5-20261209 item 2: after a surfacing (A_breath took over: its stop_follow went out) no server
+    follow until its own status says it is out of the water with the bar gone or full (breath.surfaced_lately);
+    meanwhile b_follow walks to where the main stands (a real point) when it is more than FOLLOW_MAX_YD away, not while
+    the main's own bar drains."""
+
+    def surfaced(self):
+        """12-09: stuck at SPOT under the main (MAIN_LIVE), surfacing early (stage 2), up works: it breathes at the
+        surface, still swimming. -> the party, the call count before the ok round."""
+        p = Party(who=(HEAL,))
+        p.set(HEAL, auras=buffed(HEAL))
+        p.set(TANK, pos=MAIN_LIVE, auras=buffed(TANK))
+        on_land(p, TANK)
+        for left in range(60, 28, -1):
+            under(p, HEAL, left, pos=SPOT)
+            p.round()
+        self.assertEqual(events(p, HEAL)[-2:], ["unfollow", "surface"], "surfacing began (early: stuck)")
+        for z in (14.0, 15.5):
+            under(p, HEAL, 28, pos=(SPOT[0], SPOT[1], z))
+            p.round()
+        n0 = len(p.games[HEAL].acts())
+        under(p, HEAL, 29, state="recovering", pos=(SPOT[0], SPOT[1], 16.5))   # at the surface, swimming
+        p.round()
+        ok = lines(p, HEAL)[-1]
+        self.assertEqual((ok["breath"], ok["follow_wait"], ok["early"]), ("ok", True, True))
+        return p, n0
+
+    def test_today_no_follow_at_once_and_not_led_back(self):
+        p, n0 = self.surfaced()
+        for k in range(6):                                             # the main 4.3 yd off: nothing to do
+            under(p, HEAL, 30 + 5 * k, state="recovering", pos=(SPOT[0], SPOT[1], 16.5))
+            d = p.round()[HEAL]
+            self.assertEqual(act(d).get("do"), None, k)
+        self.assertNotIn("follow", tools(p, HEAL, n0), "2ffe527..3f4d9e6: the follow in the ok round")
+        on_land(p, TANK, pos=(-780.0, -300.0, 20.0))                   # the walk goes on: 20 yd now
+        under(p, HEAL, 60, state="recovering", pos=(SPOT[0], SPOT[1], 16.5))
+        d = p.round()[HEAL]
+        self.assertEqual((act(d)["do"], act(d)["pos"]), ("move", [-780.0, -300.0, 20.0]),
+                         "to where the main stands, not a follow that leads back under it")
+        self.assertIn("just surfaced", act(d)["why"])
+        self.assertNotIn("follow", tools(p, HEAL, n0))
+        n1 = len(p.games[HEAL].acts())
+        on_land(p, HEAL, pos=(-779.0, -296.0, 19.0))                   # out of the water, the bar gone
+        p.round()
+        dry = next(r for r in lines(p, HEAL) if r["breath"] == "dry")
+        self.assertEqual(dry["walks"], 1)
+        self.assertIsNone(breath.surfaced_lately(p.guards[HEAL]))
+        for _ in range(3):
+            on_land(p, HEAL, pos=(-779.0, -296.0, 19.0))
+            p.round()
+        self.assertIn("follow", tools(p, HEAL, n1), "the follow is back")
+
+    def test_a_full_bar_out_of_the_water_ends_the_wait_too(self):
+        p, _n0 = self.surfaced()
+        under(p, HEAL, 50, state="recovering", pos=(SPOT[0], SPOT[1], 17.0), swimming=False)
+        p.round()
+        self.assertIsNotNone(breath.surfaced_lately(p.guards[HEAL]), "out of the water, the bar not full yet")
+        under(p, HEAL, 60, state="recovering", pos=(SPOT[0], SPOT[1], 17.0), swimming=False)
+        p.round()
+        self.assertEqual(lines(p, HEAL)[-1]["breath"], "dry")
+        self.assertIsNone(breath.surfaced_lately(p.guards[HEAL]))
+
+    def test_no_walk_to_a_main_without_air(self):
+        p, n0 = self.surfaced()
+        under(p, TANK, 40, pos=(-780.0, -300.0, 10.0))                 # the main 20 yd off, its bar draining
+        for k in range(4):
+            under(p, HEAL, 35 + k, state="recovering", pos=(SPOT[0], SPOT[1], 16.5))
+            d = p.round()[HEAL]
+            self.assertEqual((d["by"], d["action"]), ("Owenheal/B_out_of_combat/follow_main", None), k)
+        on_land(p, TANK, pos=(-780.0, -300.0, 20.0))                   # it breathes again
+        under(p, HEAL, 40, state="recovering", pos=(SPOT[0], SPOT[1], 16.5))
+        self.assertEqual(act(p.round()[HEAL]).get("do"), "move")
+
+    def test_no_wait_without_a_surfacing(self):
+        """Stage 1 only (A_breath never took over) or out of the water when it breathes again: the follow as usual."""
+        p = Party(who=(HEAL,))
+        p.set(HEAL, auras=buffed(HEAL))
+        p.set(TANK, pos=(40, 0, 0), auras=buffed(TANK))
+        for k in range(5):
+            under(p, HEAL, 55 - k, pos=(2 * k, 0, -3))
+            p.round()
+        under(p, HEAL, 50, state="recovering", pos=(10, 0, 0))
+        p.round()
+        self.assertFalse(lines(p, HEAL)[-1]["follow_wait"])
+        self.assertIsNone(breath.surfaced_lately(p.guards[HEAL]))
+        n0 = len(p.games[HEAL].acts())
+        for _ in range(4):
+            under(p, HEAL, 55, state="recovering", pos=(10, 0, 0))
+            p.round()
+        self.assertIn("follow", tools(p, HEAL, n0))
+
+
 # ---------- the incident: 2026-12-09 12:09-12:11 UTC, Hillsbrad (Supervisor msg_65f987b845e3) ----------
 SPOT = (-777.6, -280.8, 12.6)      # Owenheal and Owenfrost from 12:09:50 until they died, under water
-SHORE = (-764.0, -311.0, 16.0)     # Owentank on the shore, not in water (33 yd)
+# Owentank on land 7.8 yd from them (2.5 yd across, 7.4 yd above): "Owentank 8 yd" for 45 s, longmove's start point at
+# 12:10:36; W5 keeps it there (review-breath-w1-w5-20261209 item 1: the W2 tests had it 33 yd off at (-764, -311, 16),
+# where the walk of 2ffe527 took it at 12:10:45)
+MAIN_LIVE = (-780.0, -280.0, 20.0)
 PAIR = (HEAL, FROST)
 
 
 class Hillsbrad20261209(unittest.TestCase):
     """Rebuilt from logs/decide_Owenheal.jsonl, decide_Owenfrost.jsonl, longmove.jsonl: both stood at SPOT (they
     breathed there until 12:09:56, so the last point with air is where they stand), the bar from 60 s down, the server
-    follow accepted and nobody moving for 75 s; every move answered OK and rose 0 yd; the main on the shore at SHORE,
+    follow accepted and nobody moving for 75 s; every move answered OK and rose 0 yd; the main on land at MAIN_LIVE,
     not in water. main 2ffe527: follow re-sent every 3 s, the first surfacing at 19.8 s, ten moves up, 0.0 yd,
     drowned."""
 
     def setUp(self):
         p = self.p = Party(who=PAIR)
-        for n, pos in ((TANK, SHORE), ("Owenlight", (-762.0, -309.0, 16.0)), ("Owenblade", (-766.0, -313.0, 16.0))):
+        for n, pos in ((TANK, MAIN_LIVE), ("Owenlight", (-782.0, -282.0, 20.0)), ("Owenblade", (-783.0, -278.0, 20.0))):
             p.set(n, pos=pos, auras=buffed(n))
             on_land(p, n)
         for n in PAIR:
@@ -698,22 +934,25 @@ class Hillsbrad20261209(unittest.TestCase):
             self.assertFalse([d for d in later if act(d).get("do") == "follow"], f"{n}: no follow after the stop")
         self.assertIn("stop_follow", tools(self.p, HEAL))
 
-    def test_w2_after_up_made_no_progress_it_swims_to_the_main_on_the_shore(self):
+    def test_w2_after_up_made_no_progress_it_swims_to_the_main_on_land(self):
         self.run_for(50)
         for n in PAIR:
             k, left, d = self.first(n, lambda d: case(d) == "surface_stalled")
-            self.assertEqual(act(d)["pos"], [-764.0, -311.0, 16.0], n)
+            self.assertEqual(act(d)["pos"], [-780.0, -280.0, 20.0], n)
             s = [r for r in lines(self.p, n) if r["breath"] == "surface"]
-            self.assertEqual([(r["how"], r["why"]) for r in s[:2]], [("up", "first"), ("shore", "no_progress")], n)
+            self.assertEqual([(r["how"], r["why"]) for r in s[:2]], [("up", "first"), ("shore_main", "no_progress")], n)
             self.assertEqual((s[1]["skipped"], s[1]["to_ref"], s[1]["progress_yd"]),
-                             ({"air": "here"}, {"source": "main", "member": TANK, "yd": 33.3}, 0.0), n)
+                             ({"air": "here"}, {"source": "main", "member": TANK, "yd": 7.8}, 0.0), n)
         acts = [c for c in self.p.games[HEAL].acts() if c[1] == "move_to"]
-        self.assertEqual(acts[1][2], {"x": -764.0, "y": -311.0, "z": 16.0})
+        self.assertEqual(acts[1][2], {"x": -780.0, "y": -280.0, "z": 20.0})
 
     def test_w2_the_ways_keep_turning_while_nothing_works(self):
+        """No dry point of their own here (they followed the main in, setUp): up and the main's place in turn."""
         self.run_for(66)
-        hows = [r["how"] for r in lines(self.p, HEAL) if r["breath"] == "surface"]
-        self.assertEqual(hows[:5], ["up", "shore", "up", "shore", "up"], "air is where it stands: skipped")
+        surf = [r for r in lines(self.p, HEAL) if r["breath"] == "surface"]
+        self.assertEqual([r["how"] for r in surf[:5]], ["up", "shore_main", "up", "shore_main", "up"],
+                         "air is where it stands")
+        self.assertEqual(surf[2]["skipped"], {"shore_own": "none"}, "after the main's place: up again")
 
     def test_w3_stuck_10_s_it_starts_at_30_s_not_20_and_no_follow_meanwhile(self):
         self.run_for(45)

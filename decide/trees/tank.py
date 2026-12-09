@@ -2,8 +2,8 @@
 watch/tank_guard.py, described in 决策树/Owentank-坦克-决策树.md part two), ported 2026-12-04. Part one of that file
 is a draft with open questions: not implemented. One action a pass (since 2026-12-06 the guard may run a second pass and send a second one, decide/pairing.py).
 
-  [A0] under water, 20 s of breath or less (30 s when stuck) -> stop_follow, then surface (breath.py TABLE; logs
-       提示 / 重要 / 警告)
+  [A0] under water, 20 s of breath or less (30 s when stuck out of a fight) -> stop_follow,
+       then surface (breath.py TABLE; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [B] out of combat                                  -> nothing (the tank never follows and never pulls)
   [C] in combat, on ONE locked mob (prepare: lock_step)

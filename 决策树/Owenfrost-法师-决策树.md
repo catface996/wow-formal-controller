@@ -34,7 +34,7 @@
 ```mermaid
 flowchart TD
     G(["免动作检查通过（见 通用-决策流程.md）"]) --> P["prepare：记账、战斗计时、走路状态、羊的状态、选目标"]
-    P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？（10 秒没动 1 码时 30 秒以内）"}
+    P --> A1{"A_breath 上浮换气：在水下、气只剩 20 秒以内？（脱战时 10 秒没动 1 码：30 秒以内）"}
     A1 -- 是 --> A1Y["上浮 move"]
     A1 -- 否 --> W{"W_handoff：自己开始的交水还没结束？"}
     W -- 是 --> WY["cancel 有取消条件就 trade_cancel → offer 收方开了窗就放水 → accept 收方接受了就核对后接受 → confirm 再核对，窗口关了算成交 → wait 等"]
@@ -80,7 +80,7 @@ flowchart TD
 
 | 顺序 | 节点 | 什么时候 | 做什么 | 依据 |
 |---|---|---|---|---|
-| 1 | `A_breath` | 在水下，气剩 20 秒以内；10 秒没动 1 码时 30 秒以内（2026-12-09） | 先停跟随，再上浮（通用） | 用户 2026-12-05 |
+| 1 | `A_breath` | 在水下，气剩 20 秒以内；脱战时 10 秒没动 1 码：30 秒以内（2026-12-09；战斗中不算卡住） | 先停跟随，再上浮（通用） | 用户 2026-12-05 |
 | 1a | `W_handoff` | 自己开始的交水还在进行（`opening` / `offered` / `accepted`） | 规则表 `GIVE`：`cancel`（`GIVE_CANCEL` 任一条：开关关了、开战、大撤退、赶路不还手、主力在走、收方不在、收方没接受、有人移动 ≥ 3 码、有人喝水、10 / 10 / 20 秒超时 → `trade_cancel`）→ `offer`（收方文件 `opened` → `trade_offer`）→ `accept`（收方 `accepted` → `trade_accept_if` 核对自己这边）→ `confirm`（自己已接受：再核对一次，窗口关了算成交）→ `wait`（不动） | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a |
 | 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869））：昏迷什么都不发；定身按 `ROOTED` 表：`self_save`（读条中只救自己，同 5.0）→ `casting`（读条中不动）→ `frost_nova`（同下面的条件）→ `nuke`（离自己最近的在打自己的怪：火焰冲击 → 寒冰箭 → 火球，就绪、蓝够、射程够的，一个施法带后备，可以读条；公共冷却里等，跟随开着先 `stop_follow`）→ 不动；这段路不判卡住、不跳点，定身结束接着走；定身结束时定身表读的条（`nuke` 的寒冰箭、火球）还没完：先读完再走（`rooted_bar`：`self_save` 读条中只救自己，同 5.0 → `casting` 不动，其间撤退的冰霜新星和走路都不发；只认 `ROOTED` 行开始、服务器受理了的读条：每行都包上 `shared.bar_marked`，`bar_learn` 确认、`bar_busy` 对照；Supervisor msg_b6ee00c67622："定身结束时，按定身表读的条读完再走（和 C 的原则一致，只有'大撤退开始那一刻'丢读条）"）。没被定住：`stop_attack` → `rooted_bar`（见上）→ `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold`；撤退前开始的读条（Frostbolt、Fireball……）不等：冰霜新星马上放、顶掉读条（`cast_bar` `cut`），或者 `walk` 马上走、移动打断读条，服务器受理后读条等待结束（`cast_bar` `dropped`；撤退开始时就被定住或昏迷、这个条由定身表的 `casting` 留着时，结束后丢掉，`why` `root_end`，带 `held` `root` / `stun`；只在被丢的条早于这次定身开始时，定身结束后关掉开关、丢掉的是定身表读的条时写 `retreat`，审查 review-castbar-followups-20261209 第 1 条）；Supervisor 代用户 2026-12-09（msg_d1208f0117a9）的撤退例外："大撤退开始时马上走，丢掉正在读的条"，取代了改动 C 在这里加的 `self_save` / `casting` | 用户 2026-12-06；撤退例外：msg_d1208f0117a9；定身表的条读完：msg_b6ee00c67622 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |

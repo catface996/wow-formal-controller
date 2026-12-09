@@ -1674,9 +1674,14 @@ def b_follow(c, drink_hold=True):
     While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again.
     drink_hold: drinking stops the follow and waits; False when the tree's own rule decides that (the mage's rest,
     2026-12-08: it lets a drink go to follow a main 40 yd off once it has 70 % mana).
-    Stuck under water (breath.stuck: in water, the bar draining, moved < 1 yd in 10 s): HOLD, no follow and no walk
+    Stuck under water (breath.stuck: in water, the bar draining, moved < 1 yd in 10 s; b_follow runs out of a fight
+    only, where stuck applies): HOLD, no follow and no walk
     to the main (W3, Supervisor msg_9405d7109706: 2026-12-09 Hillsbrad, 15 follows in 75 s held Owenheal and Owenfrost
-    under water until they drowned); A_breath stops the follow and surfaces."""
+    under water until they drowned); A_breath stops the follow and surfaces.
+    Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
+    full yet; review-breath-w1-w5-20261209 item 2): no server follow, it would lead back to where the follow held it
+    under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
+    not while the main's own status says its bar drains (that leads back down)."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
@@ -1687,6 +1692,15 @@ def b_follow(c, drink_hold=True):
     if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD
     d = dist(c.my["pos"], main["pos"])
+    after = breath.surfaced_lately(c)
+    if after:
+        if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):
+            return HOLD
+        act = go(c, main["pos"], f"just surfaced: walk to {main['name']} {d:.0f} yd (no follow until out of the water)",
+                 FOLLOW_MOVE_S)
+        if act:
+            after["walks"] = after.get("walks", 0) + 1
+        return act or HOLD
     if f and f["id"] == main["id"]:
         if d <= FOLLOW_MAX_YD or c.now - f["sent"] < REFOLLOW_S - TICK_SLACK_S:
             return HOLD  # the server keeps it trailing

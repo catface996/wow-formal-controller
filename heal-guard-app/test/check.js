@@ -1044,6 +1044,31 @@ check('breath stop_follow action', f.label === '上浮前先停跟随', f);
 f = g({ action: { do: 'move', pos: [-764, -311, 16], why: 'breath 26 s left: surface (shore)' }, by: 'Owenheal/A_breath/surface_stalled',
   result: { ok: true, tool: 'move_to', ms: 40 } });
 check('breath shore move action', f.label === '没进展：换下一种' && f.text.includes('移动到 (-764, -311, 16)'), f);
+// the fix round of review-breath-w1-w5-20261209: the two shore ways (item 1), the follow wait after surfacing (item 2),
+// stuck only out of a fight (item 6)
+f = g({ breath: 'surface', how: 'shore_main', why: 'no_progress', from: [-777.6, -280.8, 12.6], to: [-780, -280, 20], left_s: 25.8,
+  progress_yd: 0, to_ref: { source: 'main', member: 'Owentank', yd: 7.8 }, skipped: { air: 'here' } });
+check('breath surface: the main\'s place (shore_main)', f.text.includes('去主力站的位置（不在水里）（主力 Owentank 站的位置，7.8 码）')
+  && f.text.includes('跳过 回到最后能呼吸的点（就在脚下）'), f);
+f = g({ breath: 'surface', how: 'shore_own', why: 'no_progress', from: [-777.6, -280.8, 12.6], to: [-786, -280, 17], left_s: 22.8,
+  progress_yd: 0, to_ref: { source: 'own_dry', yd: 9.5, age_s: 40 } });
+check('breath surface: its own way in (shore_own)', f.text.includes('去自己待过的岸边点（不在水里）（自己 40 秒前待过、不在水里的点，9.5 码）'), f);
+f = g({ breath: 'surface', how: 'up', why: 'no_progress', from: [0, 0, -10], to: [0, 0, 20], left_s: 7, progress_yd: 0,
+  skipped: { shore_main: 'none', shore_own: 'none' } });
+check('breath surface: both shore ways skipped', f.text.includes('跳过 去主力站的位置（不在水里）（没有）、去自己待过的岸边点（不在水里）（没有）'), f);
+f = g({ breath: 'ok', no_air_s: 32, low_s: 28.8, surfaced: true, sends: 1, how: 'up', early: true, risen_yd: 3.9, left_s: 29,
+  at: [-777.6, -280.8, 16.5], follow_wait: true });
+check('breath ok with the follow wait', f.text.includes('出水之前不发服务器跟随') && f.text.includes('最后是原地垂直往上'), f);
+f = g({ breath: 'ok', no_air_s: 5, low_s: 50, surfaced: false, sends: 0, risen_yd: null, left_s: 50, at: [0, 0, 0], follow_wait: false });
+check('breath ok without the follow wait', !f.text.includes('出水之前'), f);
+f = g({ breath: 'dry', after_s: 12.5, walks: 1, at: [-779, -296, 19] });
+check('breath dry: the follow is back', f.key === 'breath' && f.cls === 'c-event' && f.text.startsWith('出水了')
+  && f.text.includes('等了 12.5 秒，期间走向主力 1 次') && f.text.includes('(-779, -296, 19)'), f);
+f = g({ breath: 'stuck', still_s: 10, moved_yd: 0, left_s: 55.8, stage: 1, at: [0, 0, -20] });
+check('breath stuck says out of a fight only', f.text.includes('只在脱战时'), f);
+f = g({ action: { do: 'move', pos: [-780, -300, 20], why: 'just surfaced: walk to Owentank 20 yd (no follow until out of the water)' },
+  by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
+check('the walk to the main after surfacing', f.text.includes('移动到 (-780, -300, 20)') && f.text.includes('脱战'), f);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });
