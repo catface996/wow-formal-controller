@@ -842,9 +842,9 @@ class WaterDuskwood(unittest.TestCase):
 
 
 class Water(unittest.TestCase):
-    """W5 (Supervisor msg_9405d7109706): a member short of air under water (swimming, the breath bar draining) more than
-    water_yd (5) from the main: the main stops where it stands, no new step, wait key water "X 在水下"; on when nobody
-    is short of air; water_max_s (75) -> stop and hand back."""
+    """W5 (Supervisor msg_9405d7109706 / msg_f6a3591e5bf6): someone short of air under water (swimming, the breath bar
+    draining), the main itself included, at any distance: the main stops where it stands, no new step, wait key water
+    "X 在水下"; on when nobody is short of air; water_max_s (75) -> stop and hand back."""
 
     def hillsbrad(self, **over):
         wd = World(HB, start=HB_START)
