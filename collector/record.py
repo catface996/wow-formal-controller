@@ -31,9 +31,13 @@ Rules:
     (_cast) plus total_ms, viewer (the member whose look it came from) and read_ts (when that viewer's look arrived: left_ms
     counts from then), from the freshest look that shows it casting (latest read_ts; an unknown one counts as the
     oldest, then by viewer name): left_ms is a countdown and a hit pushes the bar back, so the latest reading is the
-    closest to now, while every viewer reads the same server bar whatever its distance. None when no viewer's look
-    shows it casting, and so also when nobody sees it: cast_seen (= somebody's look shows it this round) tells "not
-    casting" (True) from "unknown" (False). The member's own look never lists itself (and is never used for it).
+    closest to now. None when no viewer's look shows it casting, and so also when nobody sees it: cast_seen (=
+    somebody's look shows it this round) tells "not casting" (True) from "unknown" (False). cast_idle_ts = the latest
+    read_ts (ms) of a look that showed it NOT casting (None: none did, or none had a read time): viewers do not always
+    agree (old teamfight looks: of 410 near-simultaneous pairs 25 disagreed, and in 12 the bar went on counting down
+    after the "not casting" one, 8 of them at the bar's start), so the record reports both and leaves the judgement to
+    the reader (review-castbar-a-collector-followup item 1). The member's own look never lists itself (and is never
+    used for it).
   - hostile_aoe: the hostile ground areas (Blizzard, a fire / poison cloud ...) a member stands in, from its own
     look's area_effects.
   - swimming / breath (2026-12-05): from the member's own last status, like auras: in water, and the underwater-breath
@@ -53,7 +57,7 @@ MOB_REACTIONS = {"creature": REACTIONS, "npc": NPC_REACTIONS}   # look kind -> t
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
-               "flying", "transport", "swimming", "breath", "transports", "cast", "cast_seen",
+               "flying", "transport", "swimming", "breath", "transports", "cast", "cast_seen", "cast_idle_ts",
                "bags")   # bags: filled in by runner.py (the last bag read, kept when this round's read failed)
 BREATH_STATES = ("draining", "recovering")
 
@@ -241,7 +245,8 @@ def _freshest(c):
 
 def party_sightings(members, looks, read_ts=None):
     """-> {member: {"seen_by": [viewer, ...], "target": {id, name} or None, "cast": its cast bar or None, "cast_seen":
-    somebody's look shows it}} from the players in every look (read_ts: viewer -> when its look arrived)."""
+    somebody's look shows it, "cast_idle_ts": the latest read_ts (ms) of a look showing it not casting or None}} from
+    the players in every look (read_ts: viewer -> when its look arrived)."""
     by_id = {m["id"]: name for name, m in members.items()}
     out = {name: {"seen_by": [], "target": None} for name in members}
     casts = {name: [] for name in members}
@@ -264,17 +269,15 @@ def party_sightings(members, looks, read_ts=None):
                 casts[who].append(c)
             else:
                 t = (read_ts or {}).get(viewer)
-                if isinstance(t, (int, float)) and (idle[who] is None or t > idle[who]):
-                    idle[who] = t
+                if isinstance(t, (int, float)) and not isinstance(t, bool):
+                    t = round(t, 3)   # the same precision as the cast's read_ts (followup item 2)
+                    if idle[who] is None or t > idle[who]:
+                        idle[who] = t
     for name, s in out.items():
         s["seen_by"].sort()
-        best = min(casts[name], key=_freshest) if casts[name] else None
-        if best is not None and idle[name] is not None and (best["read_ts"] is None or idle[name] > best["read_ts"]):
-            # a later look shows it not casting: the bar ended or was cut off between the two looks (review-castbar-a-
-            # collector item 1: an interrupted Heal was reported to run on until its old end); the latest reading wins
-            best = None
-        s["cast"] = best
+        s["cast"] = min(casts[name], key=_freshest) if casts[name] else None
         s["cast_seen"] = bool(s["seen_by"])
+        s["cast_idle_ts"] = idle[name]   # a later one than cast.read_ts: the bar may have ended / been cut off since
     return out
 
 
@@ -361,7 +364,7 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
             failed.append(name)
         # what the others see of it (also when its own read failed): seen_by, target, its cast bar
         rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"], cast=seen[name]["cast"],
-                   cast_seen=seen[name]["cast_seen"])
+                   cast_seen=seen[name]["cast_seen"], cast_idle_ts=seen[name]["cast_idle_ts"])
         out[name] = rec
     near = [mob for mob in mobs.values() if mob["distance"] is not None and mob["distance"] <= range_yd]
     near.sort(key=lambda mob: (mob["distance"], mob["id"]))

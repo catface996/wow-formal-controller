@@ -76,8 +76,9 @@
       "seen_by": ["Owentank", "Owenfrost"],
       "cast": {"spell_id": 6063, "name": "Heal", "target": {"id": "2137", "name": "Owenheal"}, "target_pos": null,
                "left_ms": 1770, "channel": false, "interruptible": true, "total_ms": 2500,
-               "seen_by": "Owentank", "read_ts": 1796364240.91},
+               "viewer": "Owentank", "read_ts": 1796364240.91},
       "cast_seen": true,
+      "cast_idle_ts": null,
       "hostile_aoe": [],
       "read_ts": 1796364240.93
     }
@@ -105,8 +106,8 @@
   - 有人看得见的怪，只算它当前目标的攻击者。
 - `mobs` 是五个人看到的怪的合集，按 id 合并：活着的敌对、中立 creature，加上活着的敌对 NPC 和目标是正在战斗的队员的中立 NPC（之后 10 秒内不管目标是什么都算；2026-12-08 起，见下面"敌对 NPC 也是怪"；其他中立 NPC、友好的 NPC 和尸体都不算），只保留离至少一个人在 `range_yd` 以内的，近的在前。坐标取离它最近的那个人看到的；`seen_by` 记录每个看见它的人到它的距离；`facing` 是它面朝的方向（弧度，盗贼背刺要站它背后）；`kind` 是 look 的种类（`creature` 或 `npc`）；NPC 另有 `roles`（look 的服务角色，比如 `gossip`、`questgiver`、`vendor`，没有时是 `[]`：守卫只有 `gossip` 或者什么都没有），creature 没有这一项。
 - 队员的 `target` 是他当前的目标（别的队员的 look 里看到的），没人看到他或他没有目标时是 `null`；`seen_by` 是 look 里能看到他的队员（视线）；`hostile_aoe` 是他自己站在里面的敌方地面效果 `[{name, spell_id, center, radius, left_ms}]`。
-- 队员的 `cast` 是他自己正在读的条（别的队员的 look 里看到的，2026-12-08）：怪的 `cast` 那几项，加上 `total_ms`（整条多长）、`viewer`（从谁的 look 里看到的，一个名字；不是队员的 `seen_by` 列表）、`read_ts`（那个人的 look 回复到达的时刻，`left_ms` 从那时算）；没在读条时是 `null`。`cast_seen` 是这一轮有没有别的队员看得到他：`false` 时 `cast` 也是 `null`，意思是不知道，不是没在读条。规则见下面"队员自己的读条"。
-- `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。`bags` 例外：它和这一轮读没读到无关，照样是上次看包裹的结果。`seen_by`、`target`、`cast`、`cast_seen` 也例外：它们来自别人的 look，这个人自己没读到时照样有。
+- 队员的 `cast` 是他自己正在读的条（别的队员的 look 里看到的，2026-12-08）：怪的 `cast` 那几项，加上 `total_ms`（整条多长）、`viewer`（从谁的 look 里看到的，一个名字；不是队员的 `seen_by` 列表）、`read_ts`（那个人的 look 回复到达的时刻，`left_ms` 从那时算）；没在读条时是 `null`。`cast_seen` 是这一轮有没有别的队员看得到他：`false` 时 `cast` 也是 `null`，意思是不知道，不是没在读条。`cast_idle_ts` 是看到他没在读的那份 look 里最晚的到达时刻（毫秒；没有是 `null`）。规则见下面"队员自己的读条"。
+- `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。`bags` 例外：它和这一轮读没读到无关，照样是上次看包裹的结果。`seen_by`、`target`、`cast`、`cast_seen`、`cast_idle_ts` 也例外：它们来自别人的 look，这个人自己没读到时照样有。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks, drink_stacks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
@@ -148,13 +149,14 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 
 **规则**（`record.py` 的 `party_sightings`、`_member_cast`）：
 
-- 每个队员多两个字段，只加不改，原有字段的意思不变：
+- 每个队员多三个字段，只加不改，原有字段的意思不变：
   - `cast`：别的队员的 look 这一轮看到他正在读的条，`{spell_id, name, target, target_pos, left_ms, channel, interruptible, total_ms, viewer, read_ts}`。前七项和怪的 `cast` 一样（`target` 是 `{id, name}` 或 `null`，look 里的 "you" 换成看的那个人；`target_pos` 照抄 look，地面法术才有）。`total_ms` 是整条读条多长。`viewer` 是从谁的 look 里看到的（一个名字；队员的 `seen_by` 是名字列表、怪的 `seen_by` 是 {名字: 码数}，所以这里换了个名字，复审 review-castbar-a-collector 第 2 条）。`read_ts` 是那个人的 look 回复到达的时刻，和他自己那条的 `read_ts` 相同；`left_ms` 从那时算起，读条大约在 `read_ts + left_ms / 1000` 结束。`left_ms` 是 0 表示读条已经读完、法术在飞，照原样记 0。引导法术是 `channel: true`，`left_ms` 是引导还剩多久。没在读条时 `cast` 是 `null`。
   - `cast_seen`：这一轮有没有别的队员的 look 看到他（就是 `seen_by` 不空）。`cast: null` 加 `cast_seen: true` 是没在读条；`cast_seen: false` 是不知道（谁都看不到他），这时 `cast` 也是 `null`。
-- 几个人都看到他在读条时，取最新的那次：`read_ts` 最晚的那个人看到的；`read_ts` 不知道的算最早，一样时按名字排。理由：`left_ms` 是倒计时，被打还会往后推，最新的读数离现在最近；每个人看到的是服务器上同一条读条，和离他多远无关，所以不像怪那样取离得最近的人（怪取最近的人是为了位置准）。
-- 几个人看到的不一样时，最晚到达的那份算：一个人看到他在读、另一个人的 look 更晚到达、看到他没在读（读条在两次 look 之间读完，或者被打断），`cast` 就是 `null`（复审 review-castbar-a-collector 第 1 条：被打断的 Heal 原来会照旧报到它原本的结束时刻）；看到没在读的那份更早，`cast` 照记。`read_ts` 不知道的算最早。
+  - `cast_idle_ts`：这一轮看到他没在读条的那几份 look 里最晚的到达时刻（毫秒，和 `cast.read_ts` 同样精度；没有人看到他没在读，或者那几份 look 都没有到达时刻，就是 `null`）。
+- 几个人都看到他在读条时，取最新的那次：`read_ts` 最晚的那个人看到的；`read_ts` 不知道的算最早，一样时按名字排。理由：`left_ms` 是倒计时，被打还会往后推，最新的读数离现在最近；读条是服务器上同一条，和看的人离他多远无关，所以不像怪那样取离得最近的人（怪取最近的人是为了位置准）；不过几个人看到的并不总是一致，见下一条。
+- 几个人看到的不一样时，两样都报：`cast` 照旧是看到他在读的那份（最新的），`cast_idle_ts` 是看到他没在读的那份 look 里最晚的到达时刻（毫秒，和 `read_ts` 同样精度；没有就是 `null`）。`cast_idle_ts` 比 `cast.read_ts` 晚，说明读条可能已经读完或被打断，也可能只是那个人这一轮没看到：旧 teamfight 的 look 里，410 对几乎同时的读数有 25 对不一致，其中 12 对"没在读"之后同一条读条照常倒数（8 对在读条刚开始）。怎么判断交给读的人（复审 review-castbar-a-collector 第 1 条和复审跟进第 1–3 条）。
 - 他自己的 look 从来不用：look 不列看的人自己（2026-11-30 旧 teamfight 存下的 look 原文 `logs\r11-look-if.json`：Owentank 的 look 列出另外四个队员和一个路人，没有他自己），列了也跳过（和 `seen_by` 同一个循环）。读失败的 look 不算。
-- 这个人自己这一轮没读到（`ok: false`）时，`cast`、`cast_seen` 照样来自别人的 look，和 `seen_by`、`target` 一样。
+- 这个人自己这一轮没读到（`ok: false`）时，`cast`、`cast_seen`、`cast_idle_ts` 照样来自别人的 look，和 `seen_by`、`target` 一样。
 - 怪的 `cast` 不变（没有 `total_ms`、`viewer`、`read_ts`）。
 - 不多发调用：用的是每轮本来就有的 `look`。
 

@@ -463,7 +463,7 @@ class MemberCasts(unittest.TestCase):
     def rec(self, looks, read_ts=None, members=MEMBERS3):
         return record.build_record(members, looks, {}, {}, 100, 5.0, read_ts=read_ts)
 
-    def test_seen_by_one_viewer_the_mob_shape_plus_total_ms_seen_by_and_read_ts(self):
+    def test_one_viewer_the_mob_shape_plus_total_ms_viewer_and_read_ts(self):
         looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], HEAL_CAST, 2.5)]),
                  HEAL: look([2.5, 0, 0], [player("2136", TANK, [0, 0, 0])]), FROST: look([400, 0, 0])}
         r = self.rec(looks, {TANK: 1000.1234567, HEAL: 1000.2, FROST: 1000.3})
@@ -502,20 +502,38 @@ class MemberCasts(unittest.TestCase):
         self.assertEqual((c["viewer"], c["read_ts"]), (FROST, None))
         self.assertEqual(self.rec(looks)["members"][HEAL]["seen_by"], [FROST, TANK])
 
-    def test_one_viewer_sees_it_casting_another_does_not_the_latest_wins(self):
-        """Review-castbar-a-collector item 1: Owentank's look (1000.1) shows a Heal with 1800 ms left; it is interrupted
-        and Owenfrost's look 0.3 s later (1000.3) shows Owenheal not casting: no cast (it would otherwise be reported to
-        end at 1001.9). The other way round (not casting first, casting in the later look) the bar counts."""
+    def test_one_viewer_sees_it_casting_another_does_not_both_are_reported(self):
+        """Review-castbar-a-collector items 1 and the follow-up's 1-3: Owentank's look (1000.1) shows a Heal with 1800 ms
+        left, Owenfrost's (1000.3) shows Owenheal not casting. Viewers do not always agree (old looks: in 12 of 25 such
+        pairs the bar went on), so cast stays the casting sighting and cast_idle_ts tells the later "not casting" one;
+        the reader decides. Same precision (ms) on both sides; a look with no read time gives no cast_idle_ts."""
         looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], dict(HEAL_CAST, left_ms=1800))]),
                  HEAL: look([2.5, 0, 0]), FROST: look([5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])])}
         h = self.rec(looks, {TANK: 1000.1, FROST: 1000.3})["members"][HEAL]
-        self.assertEqual((h["cast"], h["cast_seen"]), (None, True))
+        self.assertEqual((h["cast"]["viewer"], h["cast"]["read_ts"], h["cast_idle_ts"], h["cast_seen"]),
+                         (TANK, 1000.1, 1000.3, True))
         h = self.rec(looks, {TANK: 1000.3, FROST: 1000.1})["members"][HEAL]
-        self.assertEqual((h["cast"]["viewer"], h["cast"]["left_ms"], h["cast_seen"]), (TANK, 1800, True))
+        self.assertEqual((h["cast"]["left_ms"], h["cast_idle_ts"]), (1800, 1000.1))
         h = self.rec(looks, {TANK: 1000.1, FROST: None})["members"][HEAL]
-        self.assertEqual(h["cast"]["viewer"], TANK, "a not-casting look with no read time cannot be later")
-        h = self.rec(looks, {TANK: None, FROST: 1000.3})["members"][HEAL]
-        self.assertIsNone(h["cast"], "a cast with no read time counts as the oldest")
+        self.assertEqual((h["cast"]["viewer"], h["cast_idle_ts"]), (TANK, None))
+        h = self.rec(looks, {TANK: 1000.12345, FROST: 1000.12349})["members"][HEAL]
+        self.assertEqual((h["cast"]["read_ts"], h["cast_idle_ts"]), (1000.123, 1000.123), "the same ms: a tie")
+        self.assertIn("cast_idle_ts", record.MEMBER_KEYS)
+
+    def test_cast_idle_ts_the_latest_not_casting_look_never_its_own(self):
+        """Two viewers see it not casting: the later read time; its own look (listing itself idle) never counts; a
+        failed look never counts; nobody sees it idle: None."""
+        idle_h = player("2137", HEAL, [2.5, 0, 0])
+        looks = {TANK: look([0, 0, 0], [idle_h]), HEAL: look([2.5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])]),
+                 FROST: look([5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])])}
+        h = self.rec(looks, {TANK: 1000.2, HEAL: 1000.9, FROST: 1000.4})["members"][HEAL]
+        self.assertEqual((h["cast"], h["cast_idle_ts"]), (None, 1000.4), "its own look at 1000.9 is not used")
+        looks[FROST] = {"error": "look: ERR server busy"}
+        h = self.rec(looks, {TANK: 1000.2, HEAL: 1000.9, FROST: 1000.4})["members"][HEAL]
+        self.assertEqual(h["cast_idle_ts"], 1000.2, "a failed look is no sighting")
+        looks = {TANK: look([0, 0, 0]), HEAL: look([300, 0, 0]), FROST: look([600, 0, 0])}
+        h = self.rec(looks, {TANK: 1.0, HEAL: 2.0, FROST: 3.0})["members"][HEAL]
+        self.assertEqual((h["cast_idle_ts"], h["cast_seen"]), (None, False))
 
     def test_nobody_sees_it_unknown_not_not_casting(self):
         looks = {TANK: look([0, 0, 0]), HEAL: look([300, 0, 0]), FROST: look([600, 0, 0])}
