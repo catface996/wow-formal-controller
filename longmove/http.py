@@ -18,7 +18,10 @@
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands); from the main its warnings also hold the danger
                                 memory's brief (danger_old) and, when the memory refuses a start of it now, "按现在的
-                                危险记忆，出发会被拒（...）" (would_refuse; W-D fix round, Supervisor msg_fdda1f22866f);
+                                危险记忆，出发会被拒（...）" (would_refuse; W-D fix round, Supervisor msg_fdda1f22866f),
+                                else, when the walk from the main passes a place that counts now (by its straight
+                                line), "出发后第一段路会停下（...）" (would_stop; review-danger-fresh-followup-20261209
+                                low 2), both first of the warnings;
                                 "ignore_danger"?: [mob names] as on start: those are not "would refuse" and not in the
                                 brief (Supervisor msg_2aa2bbba7b6f)
   POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool,

@@ -2,7 +2,10 @@
 retreat start names its mobs with level and place, and the party's level then. A mob at or above its kind's line
 above the party then (danger.Levels: normal danger_levels 7, elite / rare / boss / hostile NPC danger_levels_elite 3) is
 learnt, at the time of that log line. Run it while the long move service is stopped (a
-running service writes its own memory over the file); entries already in the file are kept.
+running service writes its own memory over the file); entries already in the file are kept. The seed flag (an elite /
+rare / boss mob with it counts however long ago it was seen) goes to the entries this run creates and, through
+danger.SEED_NAMES, to the seed list's names; never to an entry already in the file (review-danger-fresh-followup-20261209
+low 1). It prints the mobs that count however old from now on.
 
     python scripts/seed_longmove_danger.py [--levels 7] [--levels-elite 3] [--dry-run]"""
 import argparse
@@ -55,6 +58,8 @@ def main():
     except (OSError, ValueError):
         raw = None
     mem = danger.Memory(raw, merge_yd=config.DEFAULTS["danger_merge_yd"], points_max=config.DEFAULTS["danger_points_max"])
+    before = set(mem.entries)                                         # learnt before this run: no seed flag from it
+    always_before = {k for k, e in mem.entries.items() if danger.Memory.always(e)}
     files = sorted(glob.glob(str(ROOT / "logs" / "archive" / "common-*.jsonl"))) + [str(ROOT / "logs" / "common.jsonl")]
     seen = 0
     for f in files:
@@ -75,11 +80,22 @@ def main():
                     continue
                 mobs = [dict(m, reaction="hostile") for m in e.get("mobs") or [] if isinstance(m, dict)]
                 seen += 1
-                mem.learn(mobs, e["map"], lv, levels, t, seed=True)   # the seed flag: these always count (W-D fix)
-    print(f"{seen} retreat starts read from {len(files)} files")
+                mem.learn(mobs, e["map"], lv, levels, t)
+    # the seed flag (an elite / rare / boss one always counts, danger.Memory.always) only for the seed's own new
+    # entries and the SEED_NAMES names (learn gives those): never for an entry learnt before this run, by a walk or
+    # an earlier seed (review-danger-fresh-followup-20261209 low 1: a re-run made Boulderfist Mauler, a mob a walk had
+    # learnt, count however old)
+    new = [k for k in mem.entries if k not in before]
+    for k in new:
+        mem.entries[k]["seed"] = True
+    print(f"{seen} retreat starts read from {len(files)} files, {len(new)} new entries (seed flag)")
     for m in mem.state(None, levels):
         print(f"  map {m['map']} {m['name']} level {m['level']:g} {m['rank'] or ''}: {m['places']} places, "
               f"last at {m['last_at']}")
+    now_always = sorted((e["map"], e["name"], danger.Memory.always(e)) for k, e in mem.entries.items()
+                        if danger.Memory.always(e) and k not in always_before)
+    for map_, name, why in now_always:
+        print(f"  counts however old from now on ({why}): map {map_} {name}")
     if not a.dry_run:
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".json.tmp")

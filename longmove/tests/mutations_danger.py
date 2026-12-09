@@ -11,7 +11,9 @@ not found exactly once.
 
 Mutations F / S / B: W-D's own (fresh places, dropping the unseen, the brief; cc7b8a1); R: the review's
 (review-danger-fresh-20261209); X: the fix round's (review items 1-7, Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f);
-Y: Supervisor msg_2aa2bbba7b6f (only an elite / rare seed mob always counts; POST /plan takes ignore_danger)."""
+Y: Supervisor msg_2aa2bbba7b6f (only an elite / rare seed mob always counts; POST /plan takes ignore_danger); Z: the
+follow-up review's lows 1-4 (review-danger-fresh-followup-20261209, Supervisor msg_63e20558edd1: the seed re-run, the
+plan's first-walk note, the notes first, its survivors Z3 / Z4 / Z7)."""
 import os
 import re
 import shutil
@@ -96,7 +98,7 @@ MUTS = [
     ("B7", "brief", E, '{o["name"] for o in self.plan.get("danger_old") or []} | {x["name"] for x in hits}',
      '{x["name"] for x in hits}'),
     ("B8", "brief", E, "        self._note_old_path(m, [mp] + path, lv, ign, mp, hits, since)\n", ""),
-    ("B9", "brief", E, "d3(a, here) <= START_AT_MAIN_YD and not from_main:", "d3(a, here) <= START_AT_MAIN_YD:"),
+    ("B9", "brief", E, "if at_main and not from_main and not main_walk:", "if at_main and not main_walk:"),
     ("B10", "brief", E, "short_yd, True, before=since, latest=True):", "short_yd, True, before=since):"),
     ("B11", "brief", E, "self._danger_capitals(), before=since, latest=True) if", "self._danger_capitals(), before=since) if"),
     ("B12", "brief", D, "d, q = max(cand, key=lambda x: x[1][3]) if latest", "d, q = min(cand, key=lambda x: x[1][3]) if latest"),
@@ -110,7 +112,8 @@ MUTS = [
     ("R3", "brief", E, 'if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):', 'if not main or frm:'),
     ("R5", "seen", D, "if gone and e is not None and self._buried(e, p, t):",
      "if gone and e is not None and self._buried(e, p, now):"),
-    ("R6", "brief", E, "if note else None\n        except Exception as x:", "if note else None\n        except ZeroDivisionError as x:"),
+    ("R6", "brief", E, "if note and not refused else None\n        except Exception as x:",
+     "if note and not refused else None\n        except ZeroDivisionError as x:"),
     ("R7", "fresh", E, "self._danger_capitals(), since=since)\n        hits += danger_mod.live_hits",
      "self._danger_capitals(), since=None)\n        hits += danger_mod.live_hits"),
     ("R8", "seen", E, "if not yd or ts is None or now - ts > self.cfg[\"snapshot_max_age_s\"]:",
@@ -135,7 +138,7 @@ MUTS = [
     ("X13", "always", D, 'if e.get("seed") is True or seeded(e["name"]):', 'if seeded(e["name"]):'),
     ("X14", "always", D, '(seed or seeded(e["name"])) and e.get("seed") is not True',
      '(seeded(e["name"])) and e.get("seed") is not True'),
-    ("X15", "always", SEED, 'mem.learn(mobs, e["map"], lv, levels, t, seed=True)', 'mem.learn(mobs, e["map"], lv, levels, t)'),
+    ("X15", "always", SEED, '        mem.entries[k]["seed"] = True', "        pass"),
     ("X16", "always", D, "(\"Mor'Ladim\", \"Sky Shadow\",", "(\"Sky Shadow\","),
     ("X17", "always", D, '"seed": bool(e.get("seed")), "always": self.always(e),', ""),
     ("X18", "always", D, "if since is None or self.always(e) or q[3] >= since", "if since is None or q[3] >= since"),
@@ -188,6 +191,37 @@ MUTS = [
      "        ignore = []\n        with self.danger_lock:"),
     ("X38", "latest", D, 'h = max(found, key=lambda h: h["seen_t"]) if latest else min(found, key=lambda h: h["yd"])',
      'h = min(found, key=lambda h: h["yd"])'),
+    # review-danger-fresh-followup-20261209 (small batch item 4, Supervisor msg_63e20558edd1): low 1 the seed flag only
+    # for the seed's new entries and SEED_NAMES; low 2 option a: the plan's note on the walk from the main; low 3 the
+    # notes first; low 4 the review's survivors Z3, Z4, Z7. Left out as equivalent: the end check also for main_walk
+    # and main_walk also for the other walks (a hit there makes _danger_start refuse, and then no first-walk note)
+    ("Z1", "seed-rerun", SEED, "    new = [k for k in mem.entries if k not in before]", "    new = list(mem.entries)"),
+    ("Z1b", "seed-rerun", SEED, "    before = set(mem.entries)", "    before = set()"),
+    ("Z2", "first-walk", E, "stop = self._danger_first_walk(plan, v, main, ignore, short_yd) if note and not refused else None",
+     "stop = None"),
+    ("Z2b", "first-walk", E, "stop = self._danger_first_walk(plan, v, main, ignore, short_yd) if note and not refused else None",
+     "stop = self._danger_first_walk(plan, v, main, ignore, short_yd) if note else None"),
+    ("Z2c", "first-walk", E, 'before.append(plan["would_stop"].get("text"))', "pass"),
+    ("Z2d", "first-walk", E, 'out["would_stop"] = {"text": halt, "danger": stop[1]}', "pass"),
+    ("Z2e", "first-walk", E, "found = self._danger_places(plan, v, main, ignore, short_yd, main_walk=True, since=self._fresh_since())",
+     "found = self._danger_places(plan, v, main, ignore, short_yd, main_walk=True)"),
+    ("Z2f", "first-walk", E, "found = self._danger_places(plan, v, main, ignore, short_yd, main_walk=True, since=self._fresh_since())",
+     "found = self._danger_places(plan, v, main, (), short_yd, main_walk=True, since=self._fresh_since())"),
+    ("Z3", "quiet-dirty", E,
+     '        for d in dropped:\n            self.danger_dirty = True\n'
+     '            if d["again_s"] is None or d["again_s"] >= DANGER_DROP_QUIET_S:\n',
+     '        for d in dropped:\n'
+     '            if d["again_s"] is None or d["again_s"] >= DANGER_DROP_QUIET_S:\n                self.danger_dirty = True\n'),
+    ("Z4", "full-look", E, '        names = [x.get("name") for x in v.get("mobs") or [] if isinstance(x, dict) and x.get("name")]\n'
+     '        keep = self._recent_since(now)',
+     '        if any(isinstance(m, dict) and m.get("look_full") is True for m in (v.get("members") or {}).values()):\n'
+     '            return\n'
+     '        names = [x.get("name") for x in v.get("mobs") or [] if isinstance(x, dict) and x.get("name")]\n'
+     '        keep = self._recent_since(now)'),
+    ("Z7", "note-first", E, "        out = dict(plan, warnings=[x for x in (say, halt) if x]\n"
+     "                   + [w for w in plan.get(\"warnings\") or [] if w not in before] + [o[\"text\"] for o in old])",
+     "        out = dict(plan, warnings=[w for w in plan.get(\"warnings\") or [] if w not in before]\n"
+     "                   + [x for x in (say, halt) if x] + [o[\"text\"] for o in old])"),
 ]
 
 

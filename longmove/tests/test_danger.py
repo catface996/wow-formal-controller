@@ -741,35 +741,66 @@ class FreshFix(unittest.TestCase):
 
 class SeedScript(unittest.TestCase):
     """scripts/seed_longmove_danger.py marks what it learns with the seed flag (Supervisor msg_6a79c9cf5c7f), on a
-    temporary ROOT only (never the project's data/longmove/danger.json)."""
+    temporary ROOT only (never the project's data/longmove/danger.json): only its own new entries and the SEED_NAMES
+    names, never an entry learnt before the run (review-danger-fresh-followup-20261209 low 1: a re-run made the
+    walk-learnt Boulderfist Mauler count however old)."""
 
-    def test_the_seed_sets_the_flag(self):
+    def seed(self, root, mobs, before=None):
+        """One run of the script on root with one retreat start naming mobs (and danger.json = before) -> (the file's
+        entries {name: seed flag}, what it printed)."""
         import contextlib
         import importlib.util
         import io
         import json
         import sys
-        import tempfile
         from pathlib import Path
         here = Path(__file__).resolve().parents[2] / "scripts" / "seed_longmove_danger.py"
         spec = importlib.util.spec_from_file_location("seed_longmove_danger_under_test", here)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        (root / "logs").mkdir(exist_ok=True)
+        line = {"t": "2026-12-08T00:31:00", "retreat": "start", "party_level": 28, "map": 0, "mobs": mobs}
+        (root / "logs" / "common.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+        if before is not None:
+            (root / "data" / "longmove").mkdir(parents=True, exist_ok=True)
+            (root / "data" / "longmove" / "danger.json").write_text(json.dumps(before), encoding="utf-8")
+        mod.ROOT = root
+        argv, sys.argv = sys.argv, ["seed_longmove_danger.py", "--force"]
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                mod.main()
+        finally:
+            sys.argv = argv
+        got = json.loads((root / "data" / "longmove" / "danger.json").read_text(encoding="utf-8"))
+        return {e["name"]: e.get("seed") for e in got["entries"]}, out.getvalue()
+
+    def test_the_seed_sets_the_flag(self):
+        import tempfile
+        from pathlib import Path
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "logs").mkdir()
-            line = {"t": "2026-12-08T00:31:00", "retreat": "start", "party_level": 28, "map": 0,
-                    "mobs": [{"name": "Gnarl", "level": 35, "rank": "elite", "pos": [1.0, 2.0, 3.0]}]}
-            (root / "logs" / "common.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
-            mod.ROOT = root
-            argv, sys.argv = sys.argv, ["seed_longmove_danger.py", "--force"]
-            try:
-                with contextlib.redirect_stdout(io.StringIO()):
-                    mod.main()
-            finally:
-                sys.argv = argv
-            out = json.loads((root / "data" / "longmove" / "danger.json").read_text(encoding="utf-8"))
-        self.assertEqual([(e["name"], e.get("seed")) for e in out["entries"]], [("Gnarl", True)])
+            got, _ = self.seed(Path(tmp), [{"name": "Gnarl", "level": 35, "rank": "elite", "pos": [1.0, 2.0, 3.0]}])
+        self.assertEqual(got, {"Gnarl": True})
+
+    def test_a_rerun_leaves_a_mob_learnt_before_without_the_flag(self):
+        import tempfile
+        from pathlib import Path
+        learnt = {"entries": [{"name": "Boulderfist Mauler", "map": 0, "level": 38, "rank": "elite", "t": 100.0,
+                               "pts": [[500.0, 500.0, 0.0, 100.0]], "npc": False, "guard": False}]}
+        mobs = [{"name": "Boulderfist Mauler", "level": 38, "rank": "elite", "pos": [500.0, 500.0, 0.0]},
+                {"name": "Mor'Ladim", "level": 35, "rank": "elite", "pos": [1.0, 2.0, 3.0]},
+                {"name": "Gnarl", "level": 35, "rank": "elite", "pos": [900.0, 2.0, 3.0]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            got, said = self.seed(Path(tmp), mobs, before=learnt)
+            again, said2 = self.seed(Path(tmp), mobs)
+        want = {"Boulderfist Mauler": None, "Mor'Ladim": True, "Gnarl": True}
+        self.assertEqual(got, want, "learnt by a walk: no flag; a SEED_NAMES name and the seed's own new entry: flagged")
+        self.assertEqual(again, want, "a second run: the same")
+        self.assertIn("counts however old from now on (seed): map 0 Gnarl", said)
+        self.assertIn("counts however old from now on (seed): map 0 Mor'Ladim", said)
+        self.assertNotIn("from now on (seed): map 0 Boulderfist Mauler", said)
+        self.assertIn("2 new entries (seed flag)", said)
+        self.assertNotIn("from now on", said2, "nothing new the second time")
 
 
 class LiveView(unittest.TestCase):

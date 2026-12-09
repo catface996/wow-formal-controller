@@ -3812,19 +3812,119 @@ class DangerFreshFix(unittest.TestCase):
 
     # Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "会被拒" for those mobs
     def test_a_plan_with_ignore_danger_says_no_refusal_for_them(self):
+        """review-danger-fresh-followup-20261209 low 5: her two places in ONE entry (two sam_entry of the same key
+        kept only the second, so the first half tested nothing); without ignore_danger the plan says "会被拒"."""
         wd = World(LONG)
-        wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0)),
-                                    sam_entry((200.0, 10.0, 0.0, wd.now - 1000.0))]}
+        wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0), (200.0, 10.0, 0.0, wd.now - 1000.0))]}
         w = walker(wd)
+        self.assertEqual(len(w.danger.entries["0|Samantha Swifthoof"]["pts"]), 2, "both places kept")
+        p = w.make_plan("0:1,2,3", refuse_note=True)
+        self.assertEqual([h["name"] for h in p["would_refuse"]["danger"]], ["Samantha Swifthoof"],
+                         "not ignored: the fresh place by the end refuses")
         p = w.make_plan("0:1,2,3", refuse_note=True, ignore_danger=["samantha swifthoof "])
         self.assertTrue(p["ok"])
-        self.assertEqual((p.get("warnings"), "would_refuse" in p, "danger_old" in p), ([], False, False),
-                         "ignored (any case, as a start takes it): no note and no brief for her")
+        self.assertEqual((p.get("warnings"), "would_refuse" in p, "would_stop" in p, "danger_old" in p),
+                         ([], False, False, False), "ignored (any case, as a start takes it): no note and no brief for her")
         self.assertTrue(w.start("0:1,2,3", plan=p, ignore_danger=["Samantha Swifthoof"])["ok"], "the start agrees")
         wd = World(LONG)
         wd.danger_in = {"entries": [sam_entry((400.0, 20.0, 0.0, wd.now - 30.0))]}
         p = walker(wd).make_plan("0:1,2,3", refuse_note=True, ignore_danger=["Gnarl"])
         self.assertEqual([h["name"] for h in p["would_refuse"]["danger"]], ["Samantha Swifthoof"], "another name")
+
+    # review-danger-fresh-followup-20261209 low 2 (option a): the walk from the main by its straight line
+    def test_a_plan_says_the_first_walk_would_stop(self):
+        """Samantha seen 30 s ago 10 yd off the walk from the main (200 yd before the end): the start goes (that walk
+        is left to its path_plan route), so the plan says "出发后第一段路会停下（…）" (would_stop), first; the start's
+        plan drops it; the walk then stops after its first path_plan, as the note said."""
+        wd = World(LONG)
+        wd.danger_in = {"entries": [sam_entry((200.0, 10.0, 0.0, wd.now - 30.0))]}
+        w = walker(wd)
+        p = w.make_plan("0:1,2,3", refuse_note=True)
+        say = ("出发后第一段路会停下（按现在的危险记忆、按直线判断，出发后按 path_plan 的路线再判断：第 1 段步行路线上有高等级怪："
+               "Samantha Swifthoof（40 级 NPC，比主力 Owentank 高 12 级），在 [200.0, 10.0, 0.0] 附近，离路线 10 码；交回给执行者："
+               "换路线或目标，确实要去就带 ignore_danger: [\"Samantha Swifthoof\"] 重新出发）")
+        self.assertEqual((p["warnings"], p["would_stop"]["text"], [h["name"] for h in p["would_stop"]["danger"]],
+                          [h["where"] for h in p["would_stop"]["danger"]]),
+                         ([say], say, ["Samantha Swifthoof"], ["第 1 段步行路线上"]))
+        self.assertNotIn("would_refuse", p)
+        self.assertEqual(p["segments"], LONG, "a note: the plan itself is as it was")
+        self.assertNotIn("would_stop", w.make_plan("0:1,2,3"), "only POST /api/longmove/plan asks for it")
+        self.assertNotIn("would_stop", w.make_plan("0:1,2,3", refuse_note=True, ignore_danger=["Samantha Swifthoof"]))
+        ans = w.start("0:1,2,3", plan=p)
+        self.assertTrue(ans["ok"], ans)
+        self.assertNotIn("would_stop", ans["plan"])
+        self.assertNotIn(say, ans["plan"]["warnings"], "the start judged again: the note is gone")
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Samantha Swifthoof", w.why)
+
+    def test_a_guard_post_on_the_first_walk_is_said_too(self):
+        """The review's second probe: a guard post seen 10 minutes ago on the walk from the main (it always counts)."""
+        wd = World(LONG)
+        wd.danger_in = {"entries": [{"name": "Tarren Mill Deathguard", "map": 0, "level": 55, "rank": "normal",
+                                     "npc": True, "guard": True, "t": wd.now - 600.0,
+                                     "pts": [[200.0, 20.0, 0.0, wd.now - 600.0]]}]}
+        p = walker(wd).make_plan("0:1,2,3", refuse_note=True)
+        self.assertTrue(p["warnings"][0].startswith("出发后第一段路会停下（"), p["warnings"])
+        self.assertIn("（10 分钟前见过；守卫看到过就一直拦）", p["would_stop"]["text"])
+        self.assertEqual([h["always"] for h in p["would_stop"]["danger"]], ["guard"])
+
+    def test_old_places_on_the_first_walk_are_only_the_brief(self):
+        wd = World(LONG)
+        wd.danger_in = {"entries": [sam_entry((200.0, 10.0, 0.0, wd.now - 1000.0))]}
+        p = walker(wd).make_plan("0:1,2,3", refuse_note=True)
+        self.assertNotIn("would_stop", p)
+        self.assertEqual([o["name"] for o in p["danger_old"]], ["Samantha Swifthoof"])
+
+    # review-danger-fresh-followup-20261209 low 3 / 4 (Z7): the notes come first, before the route's own warnings
+    def test_the_notes_come_before_the_routes_own_warnings(self):
+        for place, key in (((400.0, 20.0, 0.0), "would_refuse"), ((200.0, 10.0, 0.0), "would_stop")):
+            wd = World(LONG)
+            wd.plans = lambda req: {"ok": True, "segments": LONG, "total_s": 60, "warnings": ["路线自己的提示"]}
+            wd.danger_in = {"entries": [sam_entry((*place, wd.now - 30.0), (300.0, -30.0, 0.0, wd.now - 1000.0))]}
+            p = walker(wd).make_plan("0:1,2,3", refuse_note=True)
+            self.assertEqual(p["warnings"][:2], [p[key]["text"], "路线自己的提示"], key)
+            other = "would_stop" if key == "would_refuse" else "would_refuse"
+            self.assertNotIn(other, p, "one note: a start that is refused never walks")
+
+    # review-danger-fresh-followup-20261209 low 4 (Z4): a full look does not testify, the others' still do
+    def test_a_full_look_does_not_testify_the_others_still_drop(self):
+        wd = self.looks(World(LONG))
+        wd.m["Owenblade"].update(pos=[390.0, -20.0, 0.0], look_full=True)       # 40 yd from her place, cut at 40
+        wd.m["Owenheal"]["pos"] = [380.0, -5.0, 0.0]                             # 27 yd, not cut
+        wd.danger_in = {"entries": [sam_entry((390.0, 20.0, 0.0, wd.now - 40.0))]}
+        w = walker(wd)
+        w.tick()
+        self.assertEqual([(d["at"], d["by"]) for d in self.drops(wd)], [([390.0, 20.0, 0.0], "Owenheal")])
+        wd = self.looks(World(LONG))
+        wd.m["Owenblade"].update(pos=[390.0, -20.0, 0.0], look_full=True)
+        wd.danger_in = {"entries": [sam_entry((390.0, 20.0, 0.0, wd.now - 40.0))]}
+        w = walker(wd)
+        w.tick()
+        self.assertEqual(self.drops(wd), [], "only his full look near it: nobody testifies")
+
+    # review-danger-fresh-followup-20261209 low 4 (Z3): a quiet drop is written back as well
+    def test_a_quiet_drop_is_written_to_the_file(self):
+        wd = self.looks(World(LONG), blade=(390.0, -20.0, 0.0))
+        w = walker(wd)
+        wd.npc_danger = {0: [sam_mob((390.0, 20.0, 0.0), t=wd.now - 40.0)]}
+        w.tick()                                                   # learnt and dropped: its line
+        self.assertEqual(len(self.drops(wd)), 1)
+        wd.advance(2.0)
+        wd.npc_danger = {0: [sam_mob((390.0, 20.0, 0.0), t=wd.now - 1.0)]}   # newer than the drop
+        w.danger_sight_t = 0.0
+        w._learn_danger(wd.view(), wd.now)                         # seen there again: learnt back
+        w.danger_dirty = True
+        w.flush_danger()
+        self.assertEqual(len(wd.saved_danger["entries"][0]["pts"]), 1, "the file has her place again")
+        wd.npc_danger = {}
+        wd.advance(31.0)
+        w._learn_danger(wd.view(), wd.now)                         # 32 s old: dropped again, 31 s after the first
+        w.flush_danger()
+        self.assertEqual(len(self.drops(wd)), 1, "quiet: no second line (DANGER_DROP_QUIET_S)")
+        saved = wd.saved_danger["entries"][0]
+        self.assertEqual(saved["pts"], [], "the quiet drop is in the file: a restart does not bring her back")
+        self.assertGreater(saved["gone"][0][3], self.drops(wd)[0]["t"] + 30.0)
 
     def test_a_plan_from_char_main_carries_the_brief(self):
         """from: "char:<the main>" is a plan from the main (review 6, R3)."""
