@@ -769,6 +769,7 @@ def prepare(c):
             m.pop(k, None)  # issue 20: nothing of the last fight carries over (the wand, its mana line: 2026-12-08)
     rest_update(c)  # out of combat: the rest (drink / conjure / stand), its start and end lines (2026-12-08)
     give_prepare(c)  # the water hand-off: where each stood the round before, the receiver's "opened" (2026-12-08)
+    S.main_track(c)  # the main's run of rounds here: b_follow after a "no main" stop_follow (msg_1a21e54db47f B)
     S.walk_state(c)
     walk_off_end(c)  # the walk-off is over once another walk / a follow / a travel hold or retreat takes over
     sheep_update(c)

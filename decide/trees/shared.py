@@ -1686,6 +1686,39 @@ def dangers(c):
 
 
 # ---------- rules ----------
+FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.5   # after a "no main" stop_follow: no new follow until the main has been
+                                             # here this many rounds in a row, this long (Supervisor msg_1a21e54db47f B)
+
+
+def main_track(c):
+    """prepare, the trees with b_follow (the healer's and the mage's), once a round (the second pass changes nothing):
+    the main's unbroken run of rounds here, memory["main_run"] = {"id", "since" (the run's first round), "n" (its
+    rounds), "t" (its last round)}; a round without a main (none, itself, no position) ends it, another main starts
+    a new one. b_follow reads it after a "no main" stop_follow (main_steady). -> the run or None."""
+    m, main = c.memory, c.main
+    run = m.get("main_run")
+    if run and c.now <= run["t"]:
+        return run
+    if not main or not main.get("pos") or main["name"] == c.name:
+        m.pop("main_run", None)
+        return None
+    if not run or run["id"] != main["id"]:
+        run = m["main_run"] = {"id": main["id"], "since": c.now, "n": 0, "t": c.now}
+    run["n"] += 1
+    run["t"] = c.now
+    return run
+
+
+def main_steady(c):
+    """The main of this round has been here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S since the first of
+    them (memory["main_run"], main_track). Supervisor msg_1a21e54db47f B: 2026-12-09 16:28-16:32 UTC Owenfrost's own
+    reported position flipped between map 90 (Gnomeregan) and map 0 (its exit, where the four others stood): every
+    one-round flip to map 0 sent "follow Owentank 0 yd", the next round "stop_follow no main"."""
+    run, main = c.memory.get("main_run"), c.main
+    return bool(run and main and run["id"] == main["id"] and run["n"] >= FOLLOW_BACK_ROUNDS
+                and c.now - run["since"] >= FOLLOW_BACK_S)
+
+
 def still_since(c):
     """Since when the character has stood (moved less than FOLLOW_STILL_YD), as far as the rounds that called this saw:
     memory["still"] = {"pos", "t"}, moved on whenever it is FOLLOW_STILL_YD or more from there."""
@@ -1709,14 +1742,19 @@ def b_follow(c, drink_hold=True):
     Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
     full yet; review-breath-w1-w5-20261209 item 2): no server follow, it would lead back to where the follow held it
     under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
-    not while the main's own status says its bar drains (that leads back down)."""
+    not while the main's own status says its bar drains (that leads back down).
+    After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
+    here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
     if breath.stuck(c):
         return HOLD
     if not main or not main.get("pos") or main["name"] == c.name:
-        return {"do": "stop_follow", "why": "no main"} if f else HOLD
+        if not f:
+            return HOLD
+        m["follow_lost"] = c.now
+        return {"do": "stop_follow", "why": "no main"}
     if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD
     d = dist(c.my["pos"], main["pos"])
@@ -1729,6 +1767,10 @@ def b_follow(c, drink_hold=True):
         if act:
             after["walks"] = after.get("walks", 0) + 1
         return act or HOLD
+    if not f and "follow_lost" in m:
+        if not main_steady(c):
+            return HOLD   # the main may be a one-round flip of its own position: wait for it to stay
+        m.pop("follow_lost")
     if f and f["id"] == main["id"]:
         if d <= FOLLOW_MAX_YD or c.now - f["sent"] < REFOLLOW_S - TICK_SLACK_S:
             return HOLD  # the server keeps it trailing
