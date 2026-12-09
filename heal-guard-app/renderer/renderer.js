@@ -719,9 +719,10 @@ function castBarText(r) {
       return `${bar}被自己的 ${r.by || '?'} 顶掉${after}（公共冷却过后服务器受理新施法会打断读条），读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
     case 'dropped': {
       // shared.drop_cast_bar (Supervisor msg_d1208f0117a9): the retreat's walk went at once and its move cut the bar;
-      // root_end (msg_b6ee00c67622): a bar of the retreat's start that a root kept, dropped by the walk after the root
+      // root_end (msg_b6ee00c67622): a bar of the retreat's start that a hold kept, dropped by the walk after the hold;
+      // held "stun": that hold was a stun (review-castbar-followups-20261209 item 1)
       const why = r.why === 'retreat' ? '大撤退开始马上走'
-        : r.why === 'root_end' ? '定身结束马上走（撤退开始时就在读的条）' : (r.why || '移动');
+        : r.why === 'root_end' ? `${r.held === 'stun' ? '昏迷' : '定身'}结束马上走（撤退开始时就在读的条）` : (r.why || '移动');
       return `${bar}丢掉${after}：${why}，移动打断了读条，读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
     }
     case 'adopted':

@@ -857,14 +857,22 @@ def bar_drop_mark(c, act, why=None):
     1.5-3 秒起步比丢一个读条代价大）；撤退 b 允许的站着读条照旧". The move cancels that bar on the server (a move_to
     breaks a cast bar, Southshore 2026-12-08); it is marked here (memory["bar_drop"]: the move's pos, the decision time,
     why), and learn_common ends the bar's wait once the server accepted this very move (drop_cast_bar). why, unless
-    given: "retreat" (its walk's first move of the retreat), "root_end" (a hold of this retreat is over, held_end:
-    the bar of the retreat's start that the ROOTED rows' casting row kept, its walk's first move after the root;
-    msg_b6ee00c67622 / review-castbar-retreat-exception item 1: the console said "大撤退开始" there). -> act"""
+    given: "retreat" (its walk's first move of the retreat), "root_end" (a hold of this retreat is over, held_end, and
+    the bar began before that hold: the bar of the retreat's start that the ROOTED rows' casting row kept, its walk's
+    first move after the root; msg_b6ee00c67622 / review-castbar-retreat-exception item 1: the console said "大撤退
+    开始" there) with "held": that hold's kind ("root" / "stun": the console says 定身结束 / 昏迷结束). A bar that began
+    in the hold (a ROOTED row's, its switch turned off once the hold was over) or after it is "retreat"
+    (review-castbar-followups-20261209 item 1). -> act"""
     if isinstance(act, dict) and act.get("do") == "move" and c.now < c.memory.get("busy_until", 0.0):
+        held_kind = None
         if why is None:
-            since = retreat(c).get("since")
-            why = "root_end" if since is not None and c.memory.get("held_freed") == since else "retreat"
-        c.memory["bar_drop"] = {"t": c.now, "pos": [float(v) for v in act.get("pos") or ()], "why": why}
+            why = "retreat"
+            since, f, cb = retreat(c).get("since"), c.memory.get("held_freed"), c.memory.get("cast_bar")
+            if since is not None and isinstance(f, dict) and f.get("since") == since and isinstance(cb, dict) \
+                    and _num(cb.get("t")) and _num(f.get("t0")) and cb["t"] < f["t0"]:
+                why, held_kind = "root_end", f.get("kind")
+        c.memory["bar_drop"] = {"t": c.now, "pos": [float(v) for v in act.get("pos") or ()], "why": why,
+                                **({"held": held_kind} if held_kind else {})}
     return act
 
 
@@ -1052,7 +1060,9 @@ def held_end(c):
     turned off meanwhile: dropped without a line. A free end also lets the next move log its leg again
     (retreat_walk["leg"] = None: a new leg line, its leg_t / leg_from from there, so a later stuck line does not count
     the hold as walking time; review item 8). The second pass of the round finds it gone: no second line. A free end
-    also notes this retreat in memory["held_freed"] (bar_drop_mark: a bar dropped after it is "root_end")."""
+    also notes this hold in memory["held_freed"] = {"since" (this retreat), "t0" (its first read), "kind" (what held
+    it last: "root" / "stun")}: bar_drop_mark calls a bar dropped after it "root_end" only when the bar began before
+    that hold (review-castbar-followups-20261209 item 1)."""
     st = c.memory.get("rooted")
     if not st:
         return
@@ -1067,7 +1077,8 @@ def held_end(c):
     if same and w.get("since") == st.get("since"):
         w["leg"] = None
     if same:
-        c.memory["held_freed"] = st.get("since")
+        c.memory["held_freed"] = {"since": st.get("since"), "t0": st.get("t0"),
+                                  "kind": (st.get("last") or [st.get("kind")])[0]}
     retreat_log(c, {"retreat": "rooted_end", "aura": st.get("aura"), "after_s": round(c.now - st["t0"], 1),
                     "why": "free" if same else "retreat_over"})
 
@@ -1299,7 +1310,7 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             before = m.get("busy_until")
             if isinstance(drop, dict) and drop.get("pos") == [float(v) for v in to or ()] and t >= drop.get("t", t) \
                     and before is not None and before > t:
-                drop_cast_bar(c, before, t, drop.get("why"))   # the retreat's walk cut its bar (msg_d1208f0117a9)
+                drop_cast_bar(c, before, t, drop.get("why"), drop.get("held"))   # the retreat's walk cut its bar
         else:
             m["move"] = None
     elif do == "follow":
@@ -1537,18 +1548,20 @@ def cut_cast_bar(c, before, t, by):
                      **({"after_s": round(t - b["t"], 2)} if "t" in b else {})})
 
 
-def drop_cast_bar(c, before, t, why):
+def drop_cast_bar(c, before, t, why, held_kind=None):
     """learn_common: the move bar_drop_mark marked (the retreat's walk), accepted at t while its bar's wait ran until
     `before`: the move cancelled that bar (Supervisor msg_d1208f0117a9: at a retreat's start it walks at once and
     drops the bar). As cut_cast_bar: the wait ends here (memory["busy_until"] = t: no casting row holds for it) and the
     bar's record goes (follow_cast_bar follows it no more: no "ended" / "pushed" for a bar that is gone). The cast's
     own record (memory["cast_wait"]) keeps the bar's old end, so the failure the events report for that cast later
     ("cast failed: Heal (interrupted)", decide/castwatch.py) gives no wait back (undo_failed_cast restores a bar's wait
-    only while it is still that cast's). One {"cast_bar": "dropped", "why", "spell", "left_s", "after_s"} line."""
+    only while it is still that cast's). One {"cast_bar": "dropped", "why", "spell", "left_s", "after_s"} line, with
+    "held" (the hold's kind, "root" / "stun") for a "root_end"."""
     b = c.memory.pop("cast_bar", None) or {}
     c.memory["busy_until"] = t
     cast_bar_log(c, {"cast_bar": "dropped", "why": why, "spell": b.get("spell"), "left_s": round(before - t, 2),
-                     **({"after_s": round(t - b["t"], 2)} if "t" in b else {})})
+                     **({"after_s": round(t - b["t"], 2)} if "t" in b else {}),
+                     **({"held": held_kind} if held_kind else {})})
 
 
 def _cast_key(spell, target):

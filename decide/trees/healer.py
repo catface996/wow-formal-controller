@@ -1151,7 +1151,9 @@ def b_busy(c):
 # item 2: "撤退开始时治疗正在读、目标恰好被围且治疗能站，就把这个旧读条当作撤退 b 的读条读完，不重读"): its running bar
 # (not 撤退 b's: the casting row above did not hold it) is on a mobbed teammate and it may stand (stand_ok): instead of
 # the walk dropping it, or C4 cutting it with a new Heal on the same man (the first heal 1.6 s later), it is read out
-# as 撤退 b's (b_bar from follow_cast_bar's record), its stand begins now and its rest counts in the 8 s.
+# as 撤退 b's (b_bar from follow_cast_bar's record), its stand begins now and its rest counts in the 8 s. A bar of the
+# retreat's start that a root kept is adopted the same way once the root is over; a ROOTED row's bar never is
+# (adoptable; review-castbar-followups-20261209 item 2).
 def adopt_mate(c):
     """The mobbed teammate (mobbed_mates) its running bar is on: its wait runs (busy), follow_cast_bar's record of it
     (memory["cast_bar"]) and the cast's own record (memory["cast_wait"], learn_common: its target id) are of the same
@@ -1166,8 +1168,12 @@ def adopt_mate(c):
 def adoptable(c):
     """MOBBED's adopt_bar: it may stand (stand_ok), its bar is on a mobbed teammate (adopt_mate) and what is left of
     it by the cast time (memory["cast_bar"]["own"]; a pushback is not counted, Supervisor msg_7f8ca3161ddc) fits in
-    what is left of the 8 s (room_s, as a new bar of 撤退 b would)."""
-    if adopt_mate(c) is None or not stand_ok(c):
+    what is left of the 8 s (room_s, as a new bar of 撤退 b would). Its scope (review-castbar-followups-20261209 item
+    2): a bar of the retreat's start, also one the root kept while rooted (adopted once the root is over, instead of
+    the walk dropping it); never a bar a ROOTED row started (bar_busy "root", the switch not asked): with the switch on
+    rooted_bar holds that one before these rows, and with the switch turned off once the root is over it goes as
+    before msg_b6ee00c67622 (the walk drops it, or C4 decides): it is not a bar of the retreat's start."""
+    if adopt_mate(c) is None or S.bar_busy(c, "root") or not stand_ok(c):
         return False
     return max(0.0, c.memory["cast_bar"].get("own", c.now) - c.now) <= room_s(c, 0)
 

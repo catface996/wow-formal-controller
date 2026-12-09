@@ -739,6 +739,14 @@ f = g({ cast_bar: 'dropped', why: 'root_end', spell: 'Heal', left_s: 0.7, after_
 check('cast bar dropped at the root\'s end: not the retreat\'s start', f.label === '读条' && f.type === 'event'
   && f.text === 'Heal 读条丢掉（施法后 1.8 秒）：定身结束马上走（撤退开始时就在读的条），移动打断了读条，读条等待结束（原本还剩 0.7 秒）'
   && !/大撤退开始|root_end/.test(f.text), f);
+// review-castbar-followups-20261209 item 1: the hold's kind with it (shared.held_end / bar_drop_mark "held"): a stun
+// says 昏迷结束; a root (and a line of before, without "held") 定身结束
+f = g({ cast_bar: 'dropped', why: 'root_end', held: 'stun', spell: 'Heal', left_s: 1.3, after_s: 1.2, src: 33 });
+check('cast bar dropped at a stun\'s end', f.type === 'event'
+  && f.text === 'Heal 读条丢掉（施法后 1.2 秒）：昏迷结束马上走（撤退开始时就在读的条），移动打断了读条，读条等待结束（原本还剩 1.3 秒）'
+  && !/定身|stun|held/.test(f.text), f);
+f = g({ cast_bar: 'dropped', why: 'root_end', held: 'root', spell: 'Heal', left_s: 0.7, after_s: 1.8, src: 34 });
+check('cast bar dropped at a root\'s end, the kind given', f.text.includes('：定身结束马上走（撤退开始时就在读的条）') && !/昏迷|root/.test(f.text), f);
 f = g({ cast_bar: 'adopted', spell: 'Heal', member: 'Owenlight', hp: 40, left_s: 0.9, after_s: 1.6, src: 32 });
 check('cast bar adopted by 撤退 b', f.label === '读条' && f.type === 'event' && f.cls === 'c-event' && f.who === 'Owenheal'
   && f.text === 'Heal 读条（施法后 1.6 秒）：目标 Owenlight（40%）被围、治疗能站，当作撤退 b 的读条读完，不重读（还剩 0.9 秒，算进 8 秒站立）', f);

@@ -1134,7 +1134,97 @@ class RootedBar(unittest.TestCase):
         res = s.round()
         self.assertEqual((res["Owenheal"]["by"], act(res["Owenheal"]).get("do")), ("Owenheal/R_retreat/walk", "move"))
         s.round()
-        self.assertEqual([(x["cast_bar"], x["why"]) for x in party_bar_lines(s.b, "Owenheal")], [("dropped", "root_end")])
+        self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(s.b, "Owenheal")],
+                         [("dropped", "root_end", "root")])
+
+    # --- review-castbar-followups-20261209 (APPROVED, 4 low; Supervisor msg_9760a9a6f6b4 "其他低问题下一批修") ---------
+    def test_switched_off_after_the_root_a_rooted_bar_dropped_is_no_root_end(self):
+        """Item 1, P1: a ROOTED row's Heal, the root over, one rooted_bar/casting round, then the switch goes off: the
+        walk drops it with why "retreat": it began in the hold (its cast time is the hold's first read), so it is no
+        bar of the retreat's start."""
+        s, g, sent = self.heal_rooted()
+        s.free("Owenheal")
+        res = s.round()
+        self.assertEqual(res["Owenheal"]["by"], "Owenheal/R_retreat/rooted_bar/casting")
+        self.assertEqual(g.memory["held_freed"], {"since": TR_since(s.b), "t0": sent, "kind": "root"})
+        s.b.p.settings = TRo.switched(False)
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], act(res["Owenheal"]).get("do")), ("Owenheal/R_retreat/walk", "move"))
+        s.round()
+        self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(s.b, "Owenheal")],
+                         [("dropped", "retreat", None)])
+
+    def test_a_bar_of_the_retreats_start_kept_by_a_stun_is_dropped_at_the_stuns_end(self):
+        """Item 1, P2: stunned (Hammer of Justice) with the Heal of the retreat's start 0.2 s in: nothing is sent while
+        stunned; at the stun's end the walk drops it, why "root_end" with "held": "stun" (the console: 昏迷结束)."""
+        s = TRo.Healer.scene(self, speed=3.0)
+        p, g = s.b.p, s.g("Owenheal")
+        p.party["Owenheal"]["auras"] = [TRo.aura("Hammer of Justice", 2.0)]
+        bar_from_before(g, p.now[0], ago=0.2, target=IDS["Owenlight"])
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), ("Owenheal/R_retreat/rooted/stunned", []))
+        s.free("Owenheal", "Hammer of Justice")
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], act(res["Owenheal"]).get("do")), ("Owenheal/R_retreat/walk", "move"))
+        self.assertEqual(g.memory["held_freed"]["kind"], "stun")
+        s.round()
+        self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(s.b, "Owenheal")],
+                         [("dropped", "root_end", "stun")])
+
+    def test_rooted_then_stunned_on_top_the_end_is_the_stuns(self):
+        """The hold's kind is what held it last: rooted (Frost Nova), a stun on top a round later, both over at once:
+        held_freed's kind "stun"."""
+        s = TRo.Healer.scene(self, speed=3.0)
+        p, g = s.b.p, s.g("Owenheal")
+        bar_from_before(g, p.now[0], ago=0.2, target=IDS["Owenlight"])
+        self.assertEqual(s.round()["Owenheal"]["by"], "Owenheal/R_retreat/rooted/casting")
+        s.root("Owenheal", "Hammer of Justice", 1.0)
+        self.assertEqual(s.round()["Owenheal"]["by"], "Owenheal/R_retreat/rooted/stunned")
+        s.free("Owenheal", "Hammer of Justice")
+        s.free("Owenheal")
+        s.round()
+        self.assertEqual(g.memory["held_freed"]["kind"], "stun")
+        self.assertEqual([x["kind"] for x in s.lines("Owenheal", "rooted")], ["root"], "one hold, begun as a root")
+
+    def test_a_hold_of_an_earlier_retreat_makes_no_root_end(self):
+        """Item 3, M9: held_freed of an earlier retreat (its hold began after this bar was cast: a one-round hold just
+        before the retreat ended and this one began) says nothing of this retreat: the walk at its start drops the bar
+        with why "retreat"."""
+        b = TR.Back()
+        b.p.walkers = {n: 7.0 for n in IDS}
+        b.p.settings = TRo.switched()
+        b.coming()
+        g = b.p.guards["Owenheal"]
+        for _ in range(3):
+            t = bar_from_before(g, b.p.now[0])
+            g.memory["held_freed"] = {"since": b.p.now[0] - 30.0, "t0": t + 0.5, "kind": "root"}
+            res = b.round()
+            if b.p.pipe.retreat.state == "retreat":
+                break
+        self.assertEqual((res["Owenheal"]["by"], act(res["Owenheal"]).get("do")), ("Owenheal/R_retreat/walk", "move"))
+        b.round()
+        self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(b, "Owenheal")],
+                         [("dropped", "retreat", None)])
+
+    def test_a_rooted_c2_danger_heal_is_read_out_after_the_root(self):
+        """Item 3, M2: the healer's ROOTED C2_danger row marks its bar too. Owenlight at 15 % with a shield of ours on
+        him 1 s ago (Weakened Soul: no shield), so C2 reads Heal while rooted; the root is over with its rest left:
+        read out (rooted_bar/casting), then the walk, nothing dropped."""
+        s = TRo.Healer.scene(self, speed=3.0, light_hp=15, tank_hp=100)
+        g = s.g("Owenheal")
+        g.memory.setdefault("shield", {})[IDS["Owenlight"]] = s.b.p.now[0] - 1.0
+        res = s.round()
+        a = act(res["Owenheal"])
+        self.assertEqual((a.get("spell"), a.get("target"), res["Owenheal"]["by"]),
+                         (HEAL, IDS["Owenlight"], "Owenheal/R_retreat/rooted/C2_danger"))
+        sent = g.last["t"]
+        s.free("Owenheal")
+        got = [s.round()["Owenheal"]["by"] for _ in range(2)]
+        self.assertEqual(g.memory["root_bar"], {"t": sent, "spell": "Heal", "since": TR_since(s.b)})
+        self.assertEqual(got, ["Owenheal/R_retreat/rooted_bar/casting"] * 2)
+        s.round()
+        s.round()
+        self.assertEqual(party_bar_lines(s.b, "Owenheal"), [], "nothing dropped")
 
     def test_marks_are_per_kind(self):
         """shared.bar_marked marks only casts; a "b" bar is no "root" bar and the other way round."""
@@ -1279,6 +1369,71 @@ class AdoptBar(unittest.TestCase):
         self.assertEqual(res["Owenheal"]["by"], RB.MOBBED_ROWS + "adopt_bar",
                          "room_s 2.5 s: its rest by the cast time (2.1 s) fits, the pushback (3.6 s in all) not counted")
         self.assertEqual([x["left_s"] for x in party_bar_lines(s.b, "Owenheal")], [3.6], "the line: the real wait")
+
+    # --- review-castbar-followups-20261209 items 2, 3 --------------------------------------------------------------
+    def test_the_round_after_the_bar_counts_in_the_8_s(self):
+        """Item 3, M6: room_s(c, 0) keeps the round after the bar for the walk's move: 5.5 s stood, the Heal's rest
+        2.1 s: 8 - 5.5 - 1 = 1.5 s is too little (one round more, 2.5 s, would take it): not adopted."""
+        s = RB.Scene()
+        g = s.g()
+        s.mob_on("Owenlight")
+        g.memory["mobbed_stand"] = {"since": TR_since(s.b), "s": 5.5, "t": None, "at": None, "act": None,
+                                    "capped": False}
+        bar_from_before(g, s.b.p.now[0], ago=0.4, target=IDS["Owenlight"])
+        res = s.round()
+        self.assertNotEqual(res["Owenheal"]["by"], RB.MOBBED_ROWS + "adopt_bar")
+        self.assertNotIn("b_bar", g.memory)
+        self.assertNotIn("adopted", [x["cast_bar"] for x in party_bar_lines(s.b, "Owenheal")])
+
+    def rooted_mobbed(self):
+        """Switch on, Owenheal rooted (Frost Nova) in a retreat under way, Owenlight mobbed at 40 %. -> (scene, party,
+        guard)"""
+        s = RB.Scene(settings=TRo.switched())
+        p, g = s.b.p, s.g()
+        p.party["Owenheal"]["auras"] = [TRo.aura("Frost Nova", 3.0)]
+        p.walkers["Owenheal"] = 0.0
+        s.mob_on("Owenlight")
+        return s, p, g
+
+    def free(self, p):
+        p.party["Owenheal"]["auras"] = []
+        p.walkers["Owenheal"] = 7.0
+
+    def test_a_bar_of_the_retreats_start_kept_by_the_root_is_adopted_once_it_is_over(self):
+        """Item 2, P6: its Heal on mobbed Owenlight 0.2 s in when the root comes: the ROOTED casting row keeps it while
+        rooted; the root over, it may stand and Owenlight is mobbed: adopt_bar reads it out as 撤退 b's (no new Heal,
+        nothing dropped, one adopted line)."""
+        s, p, g = self.rooted_mobbed()
+        t = bar_from_before(g, p.now[0], ago=0.2, target=IDS["Owenlight"])
+        res = s.round()
+        self.assertEqual(res["Owenheal"]["by"], "Owenheal/R_retreat/rooted/casting")
+        self.free(p)
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), (RB.MOBBED_ROWS + "adopt_bar", []))
+        self.assertEqual(g.memory["b_bar"], {"t": t, "spell": "Heal", "since": TR_since(s.b)})
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), (RB.MOBBED_ROWS + "casting", []))
+        s.round()
+        self.assertEqual([x["cast_bar"] for x in party_bar_lines(s.b, "Owenheal")], ["adopted"])
+
+    def test_a_rooted_rows_bar_is_not_adopted_when_the_switch_goes_off_at_the_roots_end(self):
+        """Item 2, P3: its ROOTED C4 row's Heal on mobbed Owenlight; the round the root is over the switch goes off:
+        that bar began in the root, it is no bar of the retreat's start: adopt_bar leaves it (as before
+        msg_b6ee00c67622: the walk drops it or C4 decides). No adopted line, no b_bar of it."""
+        s, p, g = self.rooted_mobbed()
+        res = s.round()
+        a = act(res["Owenheal"])
+        self.assertEqual((res["Owenheal"]["by"], a.get("spell"), a.get("target")),
+                         ("Owenheal/R_retreat/rooted/C4_heal", HEAL, IDS["Owenlight"]))
+        sent = g.last["t"]
+        self.free(p)
+        p.settings = TRo.switched(False)
+        got = [s.round()["Owenheal"]["by"] for _ in range(3)]
+        self.assertNotIn(RB.MOBBED_ROWS + "adopt_bar", got)
+        self.assertNotEqual((g.memory.get("b_bar") or {}).get("t"), sent)
+        lines = [x["cast_bar"] for x in party_bar_lines(s.b, "Owenheal")]
+        self.assertNotIn("adopted", lines)
+        self.assertTrue({"dropped", "cut"} & set(lines), (got, lines))
 
 
 class Rows(unittest.TestCase):
