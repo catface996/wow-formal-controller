@@ -53,12 +53,19 @@ in Shadowfang Keep while no guard attacked him: "敌对 NPC 进守护的怪物�
 (kind "npc", roles), so the guards treat one that hits or targets a member as any mob. Its NPCs of every reaction also
 reach the sightings cache every round, as the creatures do.
 
+Backoff (Supervisor msg_e81509ec6635, 2026-12-09): a round in which any call answered "Too many open files" (os error
+24: the backend's sidecar out of file handles) or an HTTP 502 makes the period BACKOFF_POLL_S (3 s; never faster than
+the configured poll_s) until BACKOFF_CLEAR_S (60 s) have passed without such an answer; then the configured poll_s
+(re-read every round) again. The guards decide on every new record, so they slow down with it.
+
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
-level changing, a summary a minute (its mcp_conn: the MCP requests this process sent and the new connections it opened,
-by why: collector/mcp.py keep-alive), round errors (rate-limited, with the last three frames). No line per round."""
+level changing, the backoff starting and ending, a summary a minute (its mcp_conn: the MCP requests this process sent
+and the new connections it opened, by why: collector/mcp.py keep-alive), round errors (rate-limited, with the last
+three frames). No line per round."""
 import json
 import math
 import os
+import re
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -94,6 +101,15 @@ MIN_GAP_S = 0.3     # after a round slower than the period, still leave the serv
 SUMMARY_S = 60.0
 DEADLINE_MIN_S = 2.0    # a round waits at most max(DEADLINE_MIN_S, DEADLINE_ROUNDS x poll_s) for the replies
 DEADLINE_ROUNDS = 1.5
+# Backoff (Supervisor msg_e81509ec6635, 2026-12-09: "采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，
+# 恢复正常 60 秒后回到 1 秒，日志和控制台各记一行"; the backend's sidecar, on the server machine, ran out of file handles
+# every few hours, "sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)", then all five were
+# "not in world"; 502 Bad Gateway seen too): a round with such an error in any call -> the period is BACKOFF_POLL_S
+# (never faster than the configured poll_s) until BACKOFF_CLEAR_S have passed without one, then poll_s again.
+BACKOFF_POLL_S = 3
+BACKOFF_CLEAR_S = 60.0
+BACKOFF_ERRORS = (("open_files", re.compile(r"too many open files|os error 24", re.IGNORECASE)),
+                  ("http_502", re.compile(r"HTTP Error 502|502 Bad Gateway", re.IGNORECASE)))
 
 
 def utc(ts=None):
@@ -121,6 +137,7 @@ class Collector:
         self.mcp_config = cfg["mcp_config"]
         self.exclusive_with = cfg["exclusive_with"]
         self.tun = {k: cfg[k] for k in config.TUNABLES}
+        self.backoff = None   # while backing off (BACKOFF_POLL_S): {"since", "last" (the last such error), "rounds"}
         self._cfg_key = self._file_key()
         self.snapshot_path = Path(snapshot_path)
         self.log_dir = Path(log_dir)
@@ -164,7 +181,11 @@ class Collector:
 
     @property
     def poll_s(self):
-        return self.tun["poll_s"]
+        """The period now: poll_s from the config, BACKOFF_POLL_S while backing off (never faster than the config's).
+        Everything that follows the period follows it then: the wait, the deadline, the record's poll_s (how old a
+        record may get: snapshot.is_stale), the half-period early rules."""
+        p = self.tun["poll_s"]
+        return max(p, BACKOFF_POLL_S) if self.backoff is not None else p
 
     @property
     def deadline_s(self):
@@ -442,6 +463,7 @@ class Collector:
             why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
             self.learn_bags(bag, res[bag].get("bags"), t0, why=why)
         now = self.clock()
+        self.update_backoff(now, self.backoff_hits(res))   # the period from this round on (the record's poll_s)
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
             s, st = self.slow[n], res[n]["status"]
@@ -560,6 +582,42 @@ class Collector:
                 if n in self.state or now_state != "ok":
                     self.log({"member": n, "state": now_state})
                 self.state[n] = now_state
+
+    # ---- backoff -------------------------------------------------------------------------------------------------
+    @staticmethod
+    def backoff_hits(res):
+        """The round's call errors that say the backend is out of breath (BACKOFF_ERRORS: its sidecar out of file
+        handles, an HTTP 502), in member order: [(why, member, call, error text)]. A late member's "timeout" is none."""
+        out = []
+        for n, r in res.items():
+            for key in ("look", "status", "wide", "quest", "bags"):
+                v = r.get(key) if isinstance(r, dict) else None
+                err = v.get("_error") if isinstance(v, dict) else None
+                if isinstance(err, str):
+                    why = next((w for w, rx in BACKOFF_ERRORS if rx.search(err)), None)
+                    if why:
+                        out.append((why, n, key, err))
+        return out
+
+    def update_backoff(self, now, hits):
+        """After a round: the first such error starts the backoff (poll_s becomes BACKOFF_POLL_S, never faster than
+        the configured one), every later one keeps it, BACKOFF_CLEAR_S after the last one it ends. One log line when
+        it starts {"backoff": "start", "why", "poll_s", ...}, one when it ends {"backoff": "end", "after_s", ...}."""
+        b = self.backoff
+        if hits:
+            if b is None:
+                why, n, key, err = hits[0]
+                self.backoff = {"since": now, "last": now, "rounds": 1}
+                self.log({"backoff": "start", "why": why, "poll_s": self.poll_s, "configured_s": self.tun["poll_s"],
+                          "clear_s": BACKOFF_CLEAR_S, "member": n, "call": key, "error": str(err)[:200],
+                          "errors": len(hits)})
+            else:
+                b["last"] = now
+                b["rounds"] += 1
+        elif b is not None and now - b["last"] >= BACKOFF_CLEAR_S:
+            self.backoff = None
+            self.log({"backoff": "end", "after_s": round(now - b["since"], 1), "poll_s": self.poll_s,
+                      "error_rounds": b["rounds"], "clear_s": BACKOFF_CLEAR_S})
 
     def summary(self, force=False):
         st = self.stats

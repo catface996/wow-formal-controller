@@ -275,6 +275,142 @@ class Loop(Base):
         self.assertTrue(log[-1]["stopped"])
 
 
+OPEN_FILES = "look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"
+
+
+class Backoff(Base):
+    """Supervisor msg_e81509ec6635: "采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，恢复正常 60 秒后回到
+    1 秒，日志和控制台各记一行"."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_cfg(poll_s=1, status_s=2)
+        self.c.reload_config()
+
+    def lines(self, key="backoff"):
+        p = self.tmp / "logs" / "collector.jsonl"
+        if not p.exists():
+            return []
+        return [x for x in map(json.loads, p.read_text(encoding="utf-8").splitlines()) if key in x]
+
+    def step(self, dt):
+        """The next round dt seconds later -> its record."""
+        self.clock.t += dt
+        return self.c.round()
+
+    def test_too_many_open_files_slows_to_3_s_and_60_s_later_back_to_1_s(self):
+        self.assertEqual(self.c.round()["poll_s"], 1)
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        t_err = self.clock.t + 1
+        rec = self.step(1)
+        self.assertEqual((rec["poll_s"], self.c.poll_s, self.c.deadline_s), (3, 3, 4.5))
+        self.assertFalse(snapshot.is_stale(rec, now=rec["ts"] + 7.0), "a record may be 2.5 periods old now")
+        start = self.lines()
+        self.assertEqual(len(start), 1)
+        self.assertEqual({k: start[0][k] for k in ("backoff", "why", "poll_s", "configured_s", "member", "call")},
+                         {"backoff": "start", "why": "open_files", "poll_s": 3, "configured_s": 1,
+                          "member": "Owenheal", "call": "look"})
+        self.assertIn("Too many open files", start[0]["error"])
+        started = self.clock.t
+        self.c.wait_next(started)                         # the next round 3 s after this one started
+        self.assertAlmostEqual(self.clock.t - started, 3.0)
+        self.world["fail"].clear()
+        while self.clock.t + 3 - t_err < runner.BACKOFF_CLEAR_S:
+            self.assertEqual(self.step(3)["poll_s"], 3, "less than 60 s without the error: still 3 s")
+        self.assertEqual(len(self.lines()), 1, "no line while it stays")
+        rec = self.step(3)                               # 60 s after the last one
+        self.assertEqual((rec["poll_s"], self.c.poll_s, self.c.backoff), (1, 1, None))
+        end = self.lines()[1]
+        self.assertEqual((end["backoff"], end["after_s"], end["poll_s"], end["error_rounds"]), ("end", 60.0, 1, 1))
+        started = self.clock.t
+        self.c.wait_next(started)
+        self.assertAlmostEqual(self.clock.t - started, 1.0)
+
+    def test_the_loop_waits_3_s_between_rounds_while_backing_off(self):
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        ts, orig = [], self.c.round
+
+        def recorded():
+            rec = orig()
+            ts.append(rec["ts"])
+            return rec
+        self.c.round = recorded
+        self.c.run(rounds=3, quiet=True)
+        self.assertEqual([round(b - a, 2) for a, b in zip(ts, ts[1:])], [3.0, 3.0])
+
+    def test_each_new_error_restarts_the_60_s(self):
+        self.world["fail"][("wow_owenzb", "status")] = runner.mcp.ToolError(
+            "status: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)")
+        self.c.round()                                   # status is due in the first round
+        t0 = self.clock.t
+        self.world["fail"].clear()
+        self.step(30)
+        self.world["fail"][("wow_owenzb", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        self.step(3)                                     # t0 + 33: the last error
+        self.world["fail"].clear()
+        self.step(56)                                    # t0 + 89: 56 s without one
+        self.assertEqual(self.c.poll_s, 3)
+        self.step(4)                                     # t0 + 93: 60 s
+        self.assertEqual(self.c.poll_s, 1)
+        self.assertEqual([(x["backoff"], x.get("after_s"), x.get("error_rounds")) for x in self.lines()],
+                         [("start", None, None), ("end", 93.0, 2)])
+        self.assertEqual(self.lines()[0]["call"], "status")
+        self.assertEqual(self.clock.t - t0, 93)
+
+    def test_a_502_backs_off_too_also_when_the_session_cannot_start(self):
+        import urllib.error
+        self.world["fail"][("wow_owenzb", "look")] = urllib.error.HTTPError("https://x", 502, "Bad Gateway", {}, None)
+        self.c.round()
+        self.assertEqual((self.lines()[0]["why"], self.lines()[0]["member"]), ("http_502", "Owentank"))
+        self.assertIn("HTTP Error 502: Bad Gateway", self.lines()[0]["error"])
+        self.c.backoff = None
+        self.world["fail"].clear()
+
+        def refused(server):
+            raise urllib.error.HTTPError("https://x", 502, "Bad Gateway", {}, None)
+        self.c.clients.clear()
+        self.c.client_factory = refused
+        self.step(1)
+        self.assertEqual(self.c.poll_s, 3)
+        self.assertTrue(self.lines()[-1]["error"].startswith("connect: HTTPError: HTTP Error 502"))
+
+    def test_never_faster_than_the_configured_poll_s(self):
+        self.write_cfg(poll_s=5, status_s=2)
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        rec = self.c.round()
+        self.assertEqual((rec["poll_s"], self.c.poll_s, self.lines()[0]["poll_s"]), (5, 5, 5))
+        self.write_cfg(poll_s=2, status_s=2)              # the app changes poll_s during the backoff
+        rec = self.step(5)
+        self.assertEqual((rec["poll_s"], self.c.tun["poll_s"]), (3, 2))
+        self.write_cfg(poll_s=4, status_s=2)
+        self.assertEqual(self.step(3)["poll_s"], 4)
+        self.world["fail"].clear()
+        self.write_cfg(poll_s=1, status_s=2)
+        self.step(4)
+        self.assertEqual(self.c.poll_s, 3, "the configured 1 s, but still backing off")
+        self.step(60)
+        self.assertEqual((self.c.poll_s, self.lines()[-1]["poll_s"]), (1, 1))
+
+    def test_other_errors_do_not_back_off(self):
+        for err in (runner.mcp.ToolError("look: server busy"), ConnectionError("reset"),
+                    runner.mcp.ToolError("look: sidecar transport error (127.0.0.1:8889): connection refused"),
+                    runner.mcp.McpError("wow_owenzc: no answer to tools/call"), TimeoutError("timed out")):
+            self.world["fail"][("wow_owenzc", "look")] = err
+            self.assertEqual(self.step(1)["poll_s"], 1, err)
+        self.assertEqual(self.lines(), [])
+        self.assertEqual(self.c.backoff_hits({"Owenheal": {"look": {"_error": runner.timeout_text(2.0)},
+                                                           "status": None, "bags": {"free": 1}}}), [])
+
+    def test_the_round_calls_all_count(self):
+        hits = self.c.backoff_hits({
+            "Owentank": {"look": {"ok": 1}, "wide": {"_error": "look: x Too Many Open Files"}},
+            "Owenheal": {"look": {"_error": "HTTPError: HTTP Error 502: Bad Gateway"}, "status": {"_error": "not read"},
+                         "quest": {"_error": "look: (os error 24)"}, "bags": {"_error": "inventory: 502 Bad Gateway"}}})
+        self.assertEqual([(w, n, k) for w, n, k, _ in hits],
+                         [("open_files", "Owentank", "wide"), ("http_502", "Owenheal", "look"),
+                          ("open_files", "Owenheal", "quest"), ("http_502", "Owenheal", "bags")])
+
+
 class Parent(unittest.TestCase):
     def test_no_parent_never_gone(self):
         self.assertFalse(runner.ParentWatch(0, alive=lambda pid: False).check(0.0))

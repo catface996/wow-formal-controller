@@ -151,6 +151,7 @@ function actionSig(a, by, r) {
 // the MCP connections of a minute summary (mcp_conn, collector/mcp.py keep-alive, Supervisor msg_e81509ec6635): new
 // TCP+TLS connections this process opened, of how many requests, and why each one was opened
 const CONN_WHY = { first: '新会话', idle: '空闲太久', closed: '服务器已断开', server_close: '服务器要求断开', error: '出错后', retry: '发送失败重发', proxy: '走代理不复用' };
+const BACKOFF_WHY = { open_files: '服务器文件句柄用完：Too many open files', http_502: '502 Bad Gateway' };
 function connText(c) {
   if (!c || typeof c !== 'object') return '';
   const why = Object.entries(c.why || {}).map(([k, v]) => `${CONN_WHY[k] || k} ${v}`).join('、');
@@ -169,6 +170,15 @@ function formatCollector(r, t) {
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
   if (r.sightings_http_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存网页开不了（端口 ${r.port}，可能被占用）：${r.sightings_http_error}；采集照常`, key: 'error' };
+  // the backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635): the backend's sidecar out of file
+  // handles ("Too many open files") or a 502 -> one round every 3 s until 60 s without one
+  if (r.backoff === 'start') {
+    const at = r.member ? `：${r.member}${r.call ? ' ' + r.call : ''} 出错：${r.error || '?'}` : '';
+    return { t, type: 'event', cls: 'c-incident', label: '退避', key: 'error', who: r.member || null,
+      text: `后端出错（${BACKOFF_WHY[r.why] || r.why || '?'}），采集放慢到每 ${r.poll_s ?? '?'} 秒一轮，${r.clear_s ?? '?'} 秒不再出这种错就回到每 ${r.configured_s ?? '?'} 秒${at}` };
+  }
+  if (r.backoff === 'end') return { t, type: 'event', cls: 'c-event', label: '退避', key: null,
+    text: `后端 ${r.clear_s ?? '?'} 秒没再出这种错，采集回到每 ${r.poll_s ?? '?'} 秒一轮（放慢了 ${r.after_s ?? '?'} 秒，其间 ${r.error_rounds ?? '?'} 轮出错）` };
   if (r.member && r.life) return { t, type: 'event', cls: r.life === 'died' ? 'c-error' : 'c-event', label: '成员', text: `${r.member} ${r.life === 'died' ? '死亡' : '复活'}`, key: 'death', who: r.member };
   if (r.member && r.bags) {
     const low = r.bags === 'low';

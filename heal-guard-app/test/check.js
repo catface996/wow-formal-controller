@@ -228,6 +228,15 @@ check('collector summary counts the MCP connections', f.text.endsWith('，新建
 f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
   mcp_conn: { requests: 672, connects: 0, reconnects: 0, why: {} } } }, 'collector', null);
 check('collector summary: no new connection in a minute', f.text.endsWith('，新建 MCP 连接 0 次（672 个请求）'), f);
+// the collector's backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635)
+f = g({ backoff: 'start', why: 'open_files', poll_s: 3, configured_s: 1, clear_s: 60.0, member: 'Owenheal', call: 'look',
+  error: 'look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', errors: 3 }, 'collector', null);
+check('backoff start', f.key === 'error' && f.type === 'event' && f.label === '退避' && f.who === 'Owenheal'
+  && f.text === '后端出错（服务器文件句柄用完：Too many open files），采集放慢到每 3 秒一轮，60 秒不再出这种错就回到每 1 秒：Owenheal look 出错：look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', f);
+f = g({ backoff: 'start', why: 'http_502', poll_s: 5, configured_s: 5, clear_s: 60.0, member: 'Owentank', call: 'look', error: 'HTTPError: HTTP Error 502: Bad Gateway', errors: 5 }, 'collector', null);
+check('backoff start on a 502, the configured period already slower', f.text.startsWith('后端出错（502 Bad Gateway），采集放慢到每 5 秒一轮') && !/undefined/.test(f.text), f);
+f = g({ backoff: 'end', after_s: 93.0, poll_s: 1, error_rounds: 2, clear_s: 60.0 }, 'collector', null);
+check('backoff end', f.key === null && f.type === 'event' && f.text === '后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 93 秒，其间 2 轮出错）', f);
 f = g({ member: 'Owenheal', bags_error: 'inventory: not in world', again_s: 300 }, 'collector', null);
 check('bags error', f.key === 'bags' && f.type === 'fail' && f.who === 'Owenheal' && f.text.includes('看不了包裹') && f.text.includes('300 秒后再试'), f);
 f = g({ member: 'Owenheal', bags: 'ok', free: 9, total: 64, low_free: 4, recovered: true }, 'collector', null);
