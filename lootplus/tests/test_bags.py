@@ -202,19 +202,19 @@ class Allowed(unittest.TestCase):
     """The three allowed kinds; within the cheap tier the cheapest first whatever the kind (review item 4)."""
 
     def test_a1_gray_cheapest_first(self):
-        p = plan(stack(878), stack(990009, slot=1), stack(990008, slot=2), need=2, purpose="loot")
+        p = plan(stack(878), stack(990009, slot=1), stack(990008, slot=2), need=2, purpose="other")
         self.assertEqual([(e["id"], e["rule"]) for e in p["destroy"]], [(990008, "A1"), (990009, "A1")])
         self.assertEqual(p["short"], 0)
         self.assertIsNone(p["why"])
 
     def test_a1_gray_gear_by_price(self):
-        p = plan(stack(990012), stack(1750, slot=1), need=2, purpose="loot")   # 4 copper; 298: the sell tier
+        p = plan(stack(990012), stack(1750, slot=1), need=2, purpose="other")   # 4 copper; 298: the sell tier
         self.assertEqual(ids(p), [990012])
         self.assertEqual([(s["id"], s["why"]) for s in p["sell"]], [(1750, "值钱")])
         self.assertEqual(ids(plan(stack(990012), stack(1750, slot=1), need=2, purpose="blue")), [990012, 1750])
 
     def test_a2_spare_bags_by_price(self):
-        p = plan(stack(5573), stack(4496, slot=1), need=2, purpose="loot")     # 875 copper: the sell tier
+        p = plan(stack(5573), stack(4496, slot=1), need=2, purpose="other")     # 875 copper: the sell tier
         self.assertEqual([(e["id"], e["rule"]) for e in p["destroy"]], [(4496, "A2")])
         self.assertEqual(ids(plan(stack(5573), stack(4496, slot=1), need=2, purpose="quest")), [4496, 5573])
 
@@ -224,7 +224,7 @@ class Allowed(unittest.TestCase):
 
     def test_cheapest_first_across_kinds(self):
         """Not A1 -> A2 -> A3 any more: a 4 copper egg goes before a 56 copper gray item."""
-        p = plan(stack(878), stack(6889, slot=1), stack(4496, slot=2), stack(2251, slot=3), need=4, purpose="loot")
+        p = plan(stack(878), stack(6889, slot=1), stack(4496, slot=2), stack(2251, slot=3), need=4, purpose="other")
         self.assertEqual([(e["id"], e["rule"], e["sell"]) for e in p["destroy"]],
                          [(4496, "A2", 1), (6889, "A3", 4), (2251, "A3", 12), (878, "A1", 56)])
 
@@ -259,7 +259,7 @@ class SellTier(unittest.TestCase):
     "blue", and only after the whole cheap tier; otherwise the plan lists them as sellable."""
 
     def test_kept_for_ordinary_loot_and_listed_to_sell(self):
-        p = plan(stack(3182), stack(5785, slot=1), stack(4461, slot=2), need=1, purpose="loot")
+        p = plan(stack(3182), stack(5785, slot=1), stack(4461, slot=2), need=1, purpose="other")
         self.assertEqual(p["destroy"], [])
         self.assertEqual([(s["id"], s["why"]) for s in p["sell"]], [(4461, "值钱"), (3182, "值钱"), (5785, "值钱")])
 
@@ -276,22 +276,44 @@ class SellTier(unittest.TestCase):
 
     def test_threshold_is_100_copper_from_the_cache(self):
         mats = {990010: {}, 990011: {}}
-        p = plan(stack(990010), stack(990011, slot=1), need=2, purpose="loot", materials=mats)
+        p = plan(stack(990010), stack(990011, slot=1), need=2, purpose="other", materials=mats)
         self.assertEqual(ids(p), [990011])                  # 99 copper: cheap; 100: the sell tier
         self.assertEqual(bags.tier_of(ITEMS[990010], 100), "sell")
         self.assertEqual(bags.tier_of(ITEMS[990011], 100), "cheap")
         self.assertEqual(bags.tier_of(ITEMS[4461], 100), "sell")          # Raptor Hide 208, on the A3 table
         self.assertIsNone(bags.tier_of({}, 100))
-        self.assertEqual(ids(plan(stack(990010), need=1, purpose="loot", materials=mats, c=cfg(valuable_copper=101))),
+        self.assertEqual(ids(plan(stack(990010), need=1, purpose="other", materials=mats, c=cfg(cheap_copper=101))),
                          [990010])
 
     def test_purpose_of(self):
+        """5.3: "blue" only for a rare+ item NOT bound on pickup (a corpse holding a rare+ bind-on-pickup one is closed,
+        5.2); "loot" is called "other" now (12.4)."""
         self.assertEqual(bags.purpose_of([3716], ITEMS), "quest")         # quest class
-        self.assertEqual(bags.purpose_of([7230], ITEMS), "blue")          # rare
-        self.assertEqual(bags.purpose_of([7230, 3716], ITEMS), "quest")
+        self.assertEqual(bags.purpose_of([7230], ITEMS), "other")         # rare, bound on pickup: never cleared for
+        boe = items_mod.with_reply(ITEMS, dict(ITEMS[7230], bind="on_equip"))
+        self.assertEqual(bags.purpose_of([7230], boe), "blue")
+        self.assertEqual(bags.purpose_of([7230, 3716], boe), "quest")
         self.assertEqual(bags.purpose_of([1015], ITEMS, quest_ids={1015}), "quest")   # someone's objective
-        self.assertEqual(bags.purpose_of([878, 1951, 2589], ITEMS), "loot")
-        self.assertEqual(bags.purpose_of([424242], ITEMS), "loot")
+        self.assertEqual(bags.purpose_of([878, 1951, 2589], ITEMS), "other")
+        self.assertEqual(bags.purpose_of([424242], ITEMS), "other")
+        self.assertEqual(bags.PURPOSES, ("other", "quest", "blue"))
+
+    def test_unit_price_then_stack_price_then_id(self):
+        """5.4 (12.4, the Supervisor to confirm): the cheapest UNIT first: a stack of 20 Light Leather 2318 (15 copper
+        each, 300 the stack) goes before one Fist-sized Spinneret 878 (56); two stacks of one price: the cheaper
+        whole stack first, then the lower id."""
+        it = items_mod.with_reply(ITEMS, {"id": 2318, "name": "Light Leather", "class": "trade_goods", "quality_id": 1,
+                                          "bind": "none", "sell_price": 15, "stackable": 20})
+        it = items_mod.with_reply(it, {"id": 2319, "name": "Twin Leather", "class": "trade_goods", "quality_id": 1,
+                                       "bind": "none", "sell_price": 15, "stackable": 20})
+        mats = {2318: {}, 2319: {}}
+        inv = inventory(stack(878, slot=0), stack(2318, slot=1, count=20, quality=1))
+        p = bags.clear_plan("Owentank", inv, quests(), it, 1, CFG, purpose="other", now=NOW, materials=mats)
+        self.assertEqual(ids(p), [2318])
+        inv = inventory(stack(2318, slot=0, count=20, quality=1), stack(2318, slot=1, count=3, quality=1),
+                        stack(2319, slot=2, count=3, quality=1))
+        p = bags.clear_plan("Owentank", inv, quests(), it, 3, CFG, purpose="other", now=NOW, materials=mats)
+        self.assertEqual([(e["id"], e["slot"]) for e in p["destroy"]], [(2318, 1), (2319, 2), (2318, 0)])
 
     def test_package_table(self):
         mats = bags.load_materials()
@@ -330,6 +352,21 @@ class Inputs(unittest.TestCase):
         self.assertEqual(ids(p), [878])
         self.assertEqual(p["stale_inputs"], ["quests:Owenfrost"])
         self.assertIsNone(p["why"])
+
+    def test_dry_run_counts_toward_the_30_with_every_input_within_600_s(self):
+        """5.4 / 7.5 (msg_14ef9eec177f item 1): counted when every input is dryrun_fresh_s (600) old at most: 599 s
+        counts, 601 s does not (the ages are written either way); a live plan is never "counted"."""
+        p = plan(stack(878), need=1, q=quests(ages={"Owenfrost": 594}), dry_run=True)    # 599 s at NOW
+        self.assertEqual((p["counted"], p["ages"]["quests"]["Owenfrost"], p["stale_inputs"]),
+                         (True, 599.0, ["quests:Owenfrost"]))
+        p = plan(stack(878), need=1, q=quests(ages={"Owenfrost": 596}), dry_run=True)    # 601 s
+        self.assertEqual((p["counted"], ids(p)), (False, [878]))
+        p = bags.clear_plan("Owentank", inventory(stack(878), t=NOW - 601), quests(), ITEMS, 1, CFG, now=NOW,
+                            dry_run=True)
+        self.assertFalse(p["counted"])
+        self.assertFalse(plan(stack(878), need=1)["counted"], "live")
+        self.assertTrue(plan(stack(878), need=1, dry_run=True)["counted"])
+        self.assertFalse(bags.fresh_for_review({"inventory": 5.0, "quests": {"Owenheal": None}}, 600))
 
     def test_missing_quest_log_fails_closed_also_in_dry_run(self):
         p = plan(stack(878), need=1, q=quests(Owenblade=None), dry_run=True)

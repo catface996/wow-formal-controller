@@ -19,9 +19,13 @@ class Defaults(unittest.TestCase):
                      "enemy_retreat_yd": 40, "line_yd": 12, "reach_yd": 4, "resend_s": 3, "corpse_s": 12,
                      "run_max_s": 60, "min_free": 2, "drink_wait_s": 20, "yield_s": 30, "hand_yield_s": 120,
                      "hold_max_s": 900, "destroy_max_run": 4, "destroy_max_day": 30, "min_gain": 0.5,
-                     "valuable_copper": 100, "escort_yd": 4, "tie_pct": 10, "clear_inputs_max_age_s": 120,
-                     "recheck_max_s": 1.5}.items():
+                     "cheap_copper": 100, "escort_yd": 4, "tie_pct": 10, "quest_fresh_s": 120,
+                     "recheck_max_s": 1.5, "escort_step_yd": 10, "tick_budget_s": 1.5, "corpse_wait_s": 5,
+                     "dryrun_fresh_s": 600, "quests_max_age_s": 1200, "bags_max_age_s": 300}.items():
             self.assertEqual(c[k], v, k)
+        for old in ("valuable_copper", "clear_inputs_max_age_s"):   # 12.4: appendix B's names
+            self.assertNotIn(old, c)
+        self.assertIn("unknown key valuable_copper", config.parse({"valuable_copper": 100})[1])
         self.assertEqual(c["keep_ids"], [])
         self.assertNotIn("min_gain_bop", c)          # review item 8: bind on pickup is > 0, min_gain is not for it
         self.assertTrue(c["stat_profiles"].endswith("stat_profiles.json"))

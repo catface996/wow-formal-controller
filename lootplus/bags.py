@@ -9,12 +9,14 @@ bag_sizes.json).
   material) a stack is after it. Both judge by item id and the item cache's fields for that id; a name is only ever
   written into logs, never matched.
 - clear_plan: the stacks to destroy so a loot has the slots it needs. Every allowed stack is tiered by the item
-  cache's sell price (review item 4, 11.1 item 7, gray items and bags too): below valuable_copper (100) the cheap
-  tier, cheapest first whatever the kind; at or above it the "sell" tier, destroyed only for purpose "quest" or
-  "blue" (slots for a quest item or a rare-or-better item) and only once the cheap tier is used up; the plan lists
-  the rest as sellable. A price the cache does not have: N10, never destroyed. At most destroy_max_run stacks per
-  member a run, destroy_max_day a day. Fail closed (review item 6): a member's quest log missing -> nothing; older
-  than clear_inputs_max_age_s (120 s) -> nothing in live, a dry-run plan marked stale_inputs.
+  cache's sell price (review item 4, 11.1 item 7, gray items and bags too): its unit below cheap_copper (100) the
+  cheap tier, the cheapest unit first whatever the kind (then the whole stack's price, then the id: 5.4, to be
+  confirmed by the Supervisor, 12.4); at or above it the "sell" tier, destroyed only for purpose "quest" or "blue"
+  (slots for a quest item or a rare-or-better item not bound on pickup) and only once the cheap tier is used up; the
+  plan lists the rest as sellable. A price the cache does not have: N10, never destroyed. At most destroy_max_run
+  stacks per member a run, destroy_max_day a day. Fail closed (review item 6): a member's quest log missing ->
+  nothing; older than quest_fresh_s (120 s) -> nothing in live, a dry-run plan marked stale_inputs; a dry-run plan
+  whose inputs are all within dryrun_fresh_s (600 s) is "counted" toward the Supervisor's 30 (7.5).
 - destroy_args / recheck / check_destroy_reply: destroy_item always gets the inventory's from + slot, never an id alone
   (review item 5); right before it, recheck wants the inventory read in this tick and the five quest logs, and the
   stack at from / slot must still be the planned id and count; after it the reply must name the planned id.
@@ -39,7 +41,7 @@ THIEVES_TOOLS = 5060                                                 # N7
 LOCKBOX_IDS = frozenset({4632, 4633, 4634, 4636, 4637, 4638, 5758, 5759, 5760,   # N7: locked boxes (a rogue opens them)
                          6354, 6355, 16882, 16883, 16884, 16885})
 MASTER_FREE = 2                                                      # 5.3: Owentank as master looter
-PURPOSES = ("loot", "quest", "blue")   # why slots are cleared: only "quest" / "blue" may take the sell tier
+PURPOSES = ("other", "quest", "blue")  # why slots are cleared (5.3): only "quest" / "blue" may take the sell tier
 KIND_LABEL = {"A1": "灰", "A2": "空包", "A3": "材料"}
 
 
@@ -249,12 +251,13 @@ def allow_rule(stack, info, ctx, materials=None):
     return None
 
 
-def tier_of(info, valuable_copper):
-    """11.1 item 7 / review item 4: "cheap" below valuable_copper, "sell" at or above it, None without a price."""
+def tier_of(info, cheap_copper):
+    """5.4 / 11.1 item 7 / review item 4: "cheap" when its unit sells below cheap_copper, "sell" at or above it, None
+    without a price."""
     price = sell_price(info)
     if price is None:
         return None
-    return "cheap" if price < valuable_copper else "sell"
+    return "cheap" if price < cheap_copper else "sell"
 
 
 def kept_kind(iid, items, quest_ids=(), keep_ids=()):
@@ -328,35 +331,48 @@ def worth_space(iid, items, quest_ids=()):
 
 
 def purpose_of(ids, items, quest_ids=()):
-    """Why slots are cleared for these items (11.1 item 7): "quest" (a quest item: its class, or someone's objective),
-    "blue" (rare or better), else "loot"."""
+    """Why slots are cleared for these items (5.3): "quest" (a quest item: its class, or someone's objective), "blue"
+    (rare or better and NOT bound on pickup: a corpse holding a rare+ bind-on-pickup item is closed, 5.2), else
+    "other"."""
     blue = False
     for iid in ids or ():
         i = item_id(iid)
         info = info_of(items, i)
         if i in set(quest_ids or ()) or (info and (info.get("class") == "quest" or info.get("bind") == "quest")):
             return "quest"
-        blue = blue or bool(info and quality_of(info, 0) >= 3)
-    return "blue" if blue else "loot"
+        blue = blue or bool(info and quality_of(info, 0) >= 3 and info.get("bind") != "on_pickup")
+    return "blue" if blue else "other"
 
 
 # ---------------------------------------------------------------- the plan
 
 def _key(stack, info):
+    """5.4: the unit price (cheapest first), then the whole stack's price, then the id, then where it is."""
     price = sell_price(info)
+    count = _int(stack.get("count")) or 1
     cont = BAG_CONTAINERS.index(stack["container"]) if stack["container"] in BAG_CONTAINERS else 9
-    return price, stack["id"], cont, _int(stack.get("slot")) or 0
+    return price, price * count, stack["id"], cont, _int(stack.get("slot")) or 0
 
 
-def clear_plan(who, inventory, quests, items, need, cfg, purpose="loot", now=None, dry_run=False, materials=None,
+def fresh_for_review(ages, max_age_s):
+    """5.4 / 7.5 (msg_14ef9eec177f item 1): a dry-run "would destroy" line counts toward the 30 the Supervisor reads
+    when every input (his inventory, the five quest logs) is at most max_age_s (dryrun_fresh_s 600) old."""
+    if not ages or ages.get("inventory") is None or ages["inventory"] > max_age_s:
+        return False
+    qs = ages.get("quests") or {}
+    return bool(qs) and all(a is not None and a <= max_age_s for a in qs.values())
+
+
+def clear_plan(who, inventory, quests, items, need, cfg, purpose="other", now=None, dry_run=False, materials=None,
                bag_sizes=None, used_run=0, used_day=0, skip_ids=(), trading=False):
     """5.4: the stacks to destroy so that `need` more slots are free.
     -> {"who", "need", "purpose", "destroy": [{"id", "name", "count", "from", "slot", "rule", "tier", "sell"}],
         "short": slots still missing, "capped": None / "run" / "day", "sell": [{"id", "name", "count", "why"}],
-        "notes": [text], "why": None or text, "ages": input_ages(...), "stale_inputs": [...]}
+        "notes": [text], "why": None or text, "ages": input_ages(...), "stale_inputs": [...], "counted": bool}
     quests: the five members' quest data {member: {"t", "collect"}}; now: the time the ages are taken at. Nothing is
     planned when a quest log is missing, when he is in a water hand-off (trading), or in live (dry_run False) when an
-    input is older than clear_inputs_max_age_s; a dry run then still plans, with stale_inputs set (review item 6).
+    input is older than quest_fresh_s; a dry run then still plans, with stale_inputs set (review item 6). counted: a
+    dry run's plan counts toward the Supervisor's 30 (every input within dryrun_fresh_s: fresh_for_review).
     purpose (PURPOSES): "quest" / "blue" may take the sell tier after the cheap one. used_run / used_day: stacks this
     member already destroyed this run / today. skip_ids: ids not to touch (a failed destroy keeps its item out for 24
     hours)."""
@@ -364,13 +380,14 @@ def clear_plan(who, inventory, quests, items, need, cfg, purpose="loot", now=Non
         raise ValueError(purpose)
     need = max(0, _int(need) or 0)
     out = {"who": who, "need": need, "purpose": purpose, "destroy": [], "short": need, "capped": None, "sell": [],
-           "notes": [], "why": None, "ages": None, "stale_inputs": []}
+           "notes": [], "why": None, "ages": None, "stale_inputs": [], "counted": False}
     inv = inventory_of(inventory)
     if inv is None:
         out["why"] = "背包读不到"
         return out
     out["ages"] = input_ages(inv, quests, now)
-    out["stale_inputs"] = stale_of(out["ages"], cfg["clear_inputs_max_age_s"])
+    out["stale_inputs"] = stale_of(out["ages"], cfg["quest_fresh_s"])
+    out["counted"] = bool(dry_run) and fresh_for_review(out["ages"], cfg["dryrun_fresh_s"])
     qids = quest_item_ids(quests)
     ctx = context(inv, qids, cfg.get("keep_ids"), bag_sizes)
     skip = {i for i in (item_id(s) for s in skip_ids or ()) if i is not None}
@@ -389,7 +406,7 @@ def clear_plan(who, inventory, quests, items, need, cfg, purpose="loot", now=Non
         kind = allow_rule(st, info, ctx, materials)
         if kind is None:
             continue
-        tier = tier_of(info, cfg["valuable_copper"])
+        tier = tier_of(info, cfg["cheap_copper"])
         entry = {"id": st["id"], "name": st.get("name"), "count": st.get("count"), "from": st["container"],
                  "slot": st["slot"], "rule": kind, "tier": tier, "sell": sell_price(info)}
         (dear if tier == "sell" else cheap).append((_key(st, info), entry))
@@ -401,7 +418,7 @@ def clear_plan(who, inventory, quests, items, need, cfg, purpose="loot", now=Non
     elif trading:
         out["why"] = "在交水：不清理"
     elif out["stale_inputs"] and not dry_run:
-        out["why"] = f"输入超过 {cfg['clear_inputs_max_age_s']:.0f} 秒：不删（{'、'.join(out['stale_inputs'])}）"
+        out["why"] = f"输入超过 {cfg['quest_fresh_s']:.0f} 秒：不删（{'、'.join(out['stale_inputs'])}）"
     if out["why"]:
         pool = []
     room_run = cfg["destroy_max_run"] - (_int(used_run) or 0)
@@ -454,7 +471,7 @@ def recheck(entry, inventory_now, read_t, now, quests_now, items, cfg, materials
     rule = keep_rule(st, info, ctx)
     if rule is not None:
         return f"禁止名单 {rule}"
-    kind, tier = allow_rule(st, info, ctx, materials), tier_of(info, cfg["valuable_copper"])
+    kind, tier = allow_rule(st, info, ctx, materials), tier_of(info, cfg["cheap_copper"])
     if (kind, tier) != (entry.get("rule"), entry.get("tier")):
         return f"允许名单变了：{kind} / {tier}（计划 {entry.get('rule')} / {entry.get('tier')}）"
     return None

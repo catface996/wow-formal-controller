@@ -9,17 +9,22 @@ msg_87c366e22745). Pure functions: no game calls; load_profiles is the one small
 - gain_of: score in the item's slot minus what that slot scores now ("cur"): a two-hand weapon against main hand + off
   hand; a one-hand weapon for Owenblade the better of main and off hand (his off-hand dps weight), for the others the
   main hand; rings and trinkets against the worse of the two; an empty slot scores 0.
-- assign: who gets one master_loot item.
-  Bind on pickup (11.1 item 4): somebody can use it and gains > 0 -> the biggest gain; gains within tie_pct (10 %) of
-  the bigger one -> the lower cur; still level -> Owenheal > Owenfrost > Owenlight > Owenblade > Owentank. Somebody can
-  use it but nobody gains -> the same pick among them, marked spare (msg_87c366e22745). A random-suffix one (the loot
-  name differs from the base name) -> the lowest cur among those who can use it, then the order (review item 6/17).
-  Nobody can use it / data missing -> Owentank, unsure.
-  Bind on equip (5.5 item 6): the biggest gain however small (no gain: still the biggest, spare); a random-suffix one
-  by 5.5 item 7's type table when that member can use it; nobody can use it -> Owentank.
-  A two-hand weapon nobody can use (any binding) -> the member with the most free slots, for_sale (msg_87c366e22745:
-  "the tank takes no two-hand weapon" is about equipping it). Not gear, and quest items nobody needs -> the most free
-  slots; a quest item somebody needs -> the lowest have / need.
+- assign: who gets one master_loot item (5.5 items 1-8 as the design text has them, 12.4).
+  Gains and the slot scores now are compared at 2 decimals (round(x, 2)). The tie group: the candidates whose gain is
+  at least the first one's minus |its gain| x tie_pct (10) %; one -> him, more -> the lowest score in that slot now,
+  then Owenheal > Owenfrost > Owenlight > Owenblade > Owentank (pick).
+  Bind on pickup: somebody gains > 0 -> the biggest gain (upgrade); candidates but nobody gains -> the same pick
+  among them (spare). A random-suffix one (the loot name differs from the base name) -> the lowest score in that
+  slot now, then the order (lower_slot).
+  Not bound on pickup (bind on equip, not bound): the biggest gain among all candidates (the same tie group); a gain
+  above min_gain is an upgrade, else a spare: min_gain never changes who gets it. A random-suffix one by 5.5 item 7's
+  type table (cloth -> Owenheal, leather -> Owenblade, mail / shield -> Owenlight) when that member is a candidate,
+  else (and for the types the table lacks: rings, necks, cloaks, trinkets, weapons) lower_slot; never by the
+  suffix's name.
+  Nobody can use it (any slot, any binding, two-hand weapons as the rest) -> the member with the most free slots, to
+  sell (for_sale; the tank only when he has the most); only when the data to judge is missing (a candidate's
+  equipment or skills) -> Owentank, unsure. Not gear, and quest items nobody needs -> the most free slots; a quest
+  item somebody needs -> the lowest have / need.
   Quality or binding not known -> nobody (to None, "待人工分配"), treated as capped (review item 7).
   irreversible: capped_item (bind on pickup and rare or better, or not known); config.assign_level keeps those at
   dryrun until the iron rule wow:rule:irreversible-ops-human-approval:v1 changes (Supervisor msg_3df0b54b540b), and
@@ -35,8 +40,7 @@ from lootplus.items import info_of, item_id, quality_of
 
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 ORDER = ("Owenheal", "Owenfrost", "Owenlight", "Owenblade", "Owentank")   # 11.1 item 4: the last tie-break
-TANK = "Owentank"                     # the master looter: what nobody can use, and "unsure"
-FOR_SALE_SLOTS = ("two_hand",)        # nobody can use one: the most free slots take it to sell
+TANK = "Owentank"                     # the master looter: "unsure" (the data to judge is missing)
 
 SLOT_MAP = {
     "finger": ["finger1", "finger2"], "trinket": ["trinket1", "trinket2"],
@@ -69,16 +73,10 @@ SKILL_SUBCLASS = {
 NO_TWO_HAND = {"Owentank"}            # keeps a shield
 SHIELD_ONLY_OFF_HAND = {"Owentank"}   # ... so nothing else that only goes in the off hand
 SHIELD = 6
-# 5.5 item 7 (wow-loot-method-free-for-all): a random-suffix item by its type: cloth -> Owenheal, leather ->
-# Owenblade, mail / shield -> Owenlight; rings, cloaks, weapons by the suffix's main stat
+# 5.5 item 7 (wow-loot-method-free-for-all): a random-suffix item not bound on pickup by its type: cloth -> Owenheal,
+# leather -> Owenblade, mail / shield -> Owenlight; the other types (rings, necks, cloaks, trinkets, weapons) and a
+# member here who is no candidate: the lowest score in that slot now (lower_slot), never by the suffix's name
 ARMOR_TYPE_OWNER = {1: "Owenheal", 2: "Owenblade", 3: "Owenlight", 6: "Owenlight"}
-STAT_OWNER = {"intellect": "Owenheal", "agility": "Owenblade", "strength": "Owenlight", "defense": "Owentank"}
-SUFFIX_STAT = {
-    "of intellect": "intellect", "of the owl": "intellect", "of the eagle": "intellect",
-    "of agility": "agility", "of the monkey": "agility", "of the wolf": "agility",
-    "of strength": "strength", "of the bear": "strength", "of the boar": "strength", "of the gorilla": "strength",
-    "of defense": "defense", "of blocking": "defense",
-}
 
 
 def load_profiles(path):
@@ -220,36 +218,40 @@ def is_random_suffix(info, loot_name=None):
     return isinstance(loot_name, str) and bool(loot_name.strip()) and isinstance(base, str) and loot_name != base
 
 
-def suffix_owner(info, loot_name=None):
-    """5.5 item 7's type table for a bind-on-equip random-suffix item -> a member name, or None when it does not say:
-    cloth -> Owenheal, leather -> Owenblade, mail / shield -> Owenlight; rings, necks, cloaks, trinkets and weapons by
-    the suffix's main stat (SUFFIX_STAT: the part of the loot name after the base name)."""
+def suffix_owner(info):
+    """5.5 item 7's type table for a random-suffix item not bound on pickup -> a member name, or None when the table
+    does not say (rings, necks, cloaks, trinkets, weapons): cloth -> Owenheal, leather -> Owenblade, mail / shield ->
+    Owenlight. The suffix's name is never read."""
     if info.get("class") == "armor" and info.get("subclass_id") in ARMOR_TYPE_OWNER:
         return ARMOR_TYPE_OWNER[info["subclass_id"]]
-    base = info.get("name") or ""
-    if isinstance(loot_name, str) and base and loot_name.startswith(base):
-        return STAT_OWNER.get(SUFFIX_STAT.get(loot_name[len(base):].strip().lower()))
     return None
 
 
+def r2(x):
+    """5.5 item 3: gains and slot scores are compared at 2 decimals."""
+    return round(float(x), 2)
+
+
 def pick(cands, tie_pct):
-    """11.1 item 4 among candidates [{"who", "gain", "cur"}]: the biggest gain; a gain within tie_pct % of the bigger
-    one (review item 8: its size is the base, so -1.05 ties with -1.0 at 10 %) is a tie, won by the lower score in
-    that slot now (cur), then by ORDER. -> (candidate, how)."""
-    top = max(cands, key=lambda c: (c["gain"], -ORDER.index(c["who"])))
-    group = [c for c in cands if c["gain"] >= top["gain"] - abs(top["gain"]) * tie_pct / 100.0 - 1e-9]
+    """5.5 items 3-5 among candidates [{"who", "gain", "cur"}], gain and cur taken at 2 decimals: the tie group is
+    every candidate whose gain is at least the first one's minus |its gain| x tie_pct % (a first gain of exactly 0:
+    only those at 0; three or more can tie); one -> him ("max"), else the lowest score in that slot now
+    ("tie_lower_slot"), then ORDER ("tie_order"). -> (candidate, how)."""
+    top = max(cands, key=lambda c: (r2(c["gain"]), -ORDER.index(c["who"])))
+    g0 = r2(top["gain"])
+    group = [c for c in cands if r2(c["gain"]) >= g0 - abs(g0) * tie_pct / 100.0]
     if len(group) == 1:
         return group[0], "max"
-    low = min(c["cur"] for c in group)
-    lows = [c for c in group if c["cur"] == low]
+    low = min(r2(c["cur"]) for c in group)
+    lows = [c for c in group if r2(c["cur"]) == low]
     if len(lows) == 1:
         return lows[0], "tie_lower_slot"
     return min(lows, key=lambda c: ORDER.index(c["who"])), "tie_order"
 
 
 def lower_slot(cands):
-    """Review item 6 for a bind-on-pickup random-suffix item: the one whose slot scores lowest now, then ORDER."""
-    c = min(cands, key=lambda c: (c["cur"], ORDER.index(c["who"])))
+    """5.5 item 7 for a random-suffix item: the one whose slot scores lowest now (2 decimals), then ORDER."""
+    c = min(cands, key=lambda c: (r2(c["cur"]), ORDER.index(c["who"])))
     return c, "lower_slot"
 
 
@@ -344,41 +346,38 @@ def assign(item, items, party, profiles, cfg, needs=None):
         out["candidates"].append(row)
     bind = info.get("bind")
     if not ok:
-        why = "读不到数据" if missing else "没人能用"
-        if info.get("slot") in FOR_SALE_SLOTS and not missing:
-            out.update(to=most_free(party), rule="for_sale", for_sale=True, unsure=bind == "on_pickup",
-                       why="没人能用：给空格最多的人拿去卖")
+        if missing:
+            out.update(rule="unsure", unsure=True, why="读不到数据")
         else:
-            out.update(rule="bop_nobody" if bind == "on_pickup" else "nobody", unsure=bind == "on_pickup", why=why)
+            to = most_free(party)
+            out.update(to=to, rule="for_sale", for_sale=True,
+                       why="没人能用：给空格最多的人拿去卖" if to else "没人能用，也没人能拿：待人工分配")
         return out
     if bind == "on_pickup":
         if suffix:
             c, how = lower_slot(ok)
             out.update(to=c["who"], rule="suffix_" + how)
             return out
-        pos = [c for c in ok if c["gain"] > 0]
+        pos = [c for c in ok if r2(c["gain"]) > 0]
         c, how = pick(pos or ok, cfg["tie_pct"])
         out.update(to=c["who"], rule=("bop_gain" if pos else "bop_spare") + ("" if how == "max" else ":" + how))
         if not pos:
             out.update(spare=True, why="能用但没有提升（备用）")
         return out
-    if bind == "on_equip":
-        owner = suffix_owner(info, loot_name) if suffix else None
+    pre = "boe_" if bind == "on_equip" else ""
+    if suffix:
+        owner = suffix_owner(info)
         if owner in [c["who"] for c in ok]:
-            out.update(to=owner, rule="suffix_type")
-            return out
-        pos = [c for c in ok if c["gain"] > 0]
-        c, how = pick(pos or ok, 0.0)
-        out.update(to=c["who"], rule=("boe_gain" if pos else "boe_spare") + ("" if how == "max" else ":" + how))
-        if not pos:
-            out.update(spare=True, why="能用但没有提升（备用，可交易）")
+            out.update(to=owner, rule=pre + "suffix_type")
+        else:
+            c, how = lower_slot(ok)
+            out.update(to=c["who"], rule=pre + "suffix_" + how)
         return out
-    pos = [c for c in ok if c["gain"] > cfg["min_gain"]]
-    if pos:
-        c, how = pick(pos, 0.0)
-        out.update(to=c["who"], rule="gain" + ("" if how == "max" else ":" + how))
-    else:
-        out.update(to=most_free(party), rule="for_sale", for_sale=True, why=f"提升不到 {cfg['min_gain']}：拿去卖")
+    c, how = pick(ok, cfg["tie_pct"])
+    up = r2(c["gain"]) > cfg["min_gain"]
+    out.update(to=c["who"], rule=pre + ("gain" if up else "spare") + ("" if how == "max" else ":" + how))
+    if not up:
+        out.update(spare=True, why=f"提升不到 {cfg['min_gain']}（备用，可交易）")
     return out
 
 

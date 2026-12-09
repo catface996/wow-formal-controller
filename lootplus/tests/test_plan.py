@@ -120,11 +120,23 @@ class Line(unittest.TestCase):
         self.assertEqual(h["who"], "Owenlight")                    # Owentank's and Owenblade's walks pass the mob
         self.assertIsNone(plan.line_reason([0, 0, 0], [0, 25, 0], [mob("m", (13, 12, 0))], CFG))
 
-    def test_seen_without_can_not_first(self):
+    def test_only_who_sees_can_is_first(self):
+        """5.2 / review-lootplus-design-followup item 3: without a loot_owner only a member who sees the corpse's can
+        is the first looter; one who does not see it (or does not see the corpse at all) is never picked. The beast
+        of the review: only Owenheal's own quest share is on it, the tank sees it without can."""
         rec = record(corpses=[corpse("a", (1, 1.5, 0), can=("Owentank",))])
         self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owentank")
-        rec = record(corpses=[corpse("a", (1, 1.5, 0), can=("Owentank",), seen_by=("Owentank",))])
-        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owenblade")
+        rec = record(corpses=[corpse("a", (1, 1.5, 0), can=("Owenheal",), seen_by=("Owentank", "Owenheal"))])
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owenheal")
+        rec = record(corpses=[corpse("a", (1, 1.5, 0), can=("Owenheal",), seen_by=("Owenheal",))])
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owenheal",
+                         "Owenblade, nearest, does not see it: not picked")
+        drops = {"100": {"3716": {"per_person": False}}}
+        nd = needs(Owenfrost=[objective(559, 3716, 1, 10)], Owenheal=[objective(559, 3716, 5, 10)])
+        h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, drops)
+        self.assertEqual((h["who"], h["rule"]), ("Owenheal", "drops"), "rule 2 too: Owenfrost does not see can")
+        rec = record(corpses=[corpse("a", (1, 1.5, 0), can=())])
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["why"], "没有能拾取的人")
 
     def test_elite_and_retreat_double(self):
         mobs = [mob("m", (20, 12, 0), rank="elite")]
@@ -222,62 +234,95 @@ class FirstLooter(unittest.TestCase):
 
 
 class AfterLooters(unittest.TestCase):
+    def after(self, c, rec=None, nd=None, **kw):
+        return plan.after_looters(c, "Owentank", rec or record(), "Owentank", CFG, {} if nd is None else nd, **kw)
+
     def test_can_and_needs(self):
         nd = needs(Owenheal=[objective(290, 7498, 0, 1)], Owenfrost=[], Owenlight=[], Owentank=[objective(1, 2, 0, 1)])
         c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenblade", "Owentank"))
-        tasks, skipped, manual = plan.after_looters(c, "Owentank", record(), "Owentank", CFG, nd, remaining=[878],
-                                                    items=ITEMS)
-        self.assertEqual(manual, [])
-        self.assertEqual([(t["who"], t["kind"], t["quest"]) for t in tasks],
-                         [("Owenheal", "own", True), ("Owenblade", "own", False)])   # Owenblade: needs not known
-        self.assertEqual([s["who"] for s in skipped], ["Owenfrost"])                 # nothing needed, gray left
+        r = self.after(c, nd=nd, remaining=[878], items=ITEMS)
+        self.assertEqual((r["manual"], r["wait"], r["closed"]), ([], [], False))
+        self.assertEqual([(t["who"], t["kind"], t["purpose"]) for t in r["tasks"]],
+                         [("Owenheal", "own", "other"), ("Owenblade", "own", "other")])   # Owenblade: needs not known
+        self.assertEqual([s["who"] for s in r["skipped"]], ["Owenfrost"])                 # nothing needed, gray left
+
+    def test_purpose_quest_only_with_proof(self):
+        """5.2 / 5.3 (review-lootplus-design-followup item 11): a later looter's purpose is "quest" only when the drop
+        table has seen this entry drop an item of his needs or the first looter's remaining holds one; needs alone
+        (the can may be a gray leftover) or not known: "other"."""
+        nd = needs(Owenheal=[objective(559, 3716, 4, 10)], Owenfrost=[objective(559, 3716, 6, 10)])
+        c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenblade"))
+        r = self.after(c, nd=nd, remaining=[878], items=ITEMS)
+        self.assertEqual({t["who"]: t["purpose"] for t in r["tasks"]},
+                         {"Owenheal": "other", "Owenfrost": "other", "Owenblade": "other"})
+        drops = {"100": {"3716": {"per_person": True}}}
+        r = self.after(c, nd=nd, remaining=[878], items=ITEMS, drops=drops)
+        self.assertEqual({t["who"]: (t["purpose"], t["quest"]) for t in r["tasks"]},
+                         {"Owenheal": ("quest", True), "Owenfrost": ("quest", True), "Owenblade": ("other", False)})
+        r = self.after(c, nd=nd, remaining=[3716, 878], items=ITEMS)
+        self.assertEqual({t["who"]: t["purpose"] for t in r["tasks"]},
+                         {"Owenheal": "quest", "Owenfrost": "quest", "Owenblade": "other"})
+        drops = {"999": {"3716": {"per_person": True}}}                     # another kind of mob
+        self.assertEqual(self.after(c, nd=nd, remaining=[878], items=ITEMS, drops=drops)["tasks"][0]["purpose"],
+                         "other")
 
     def test_empty_needs_go_only_for_forbidden_kinds_most_free(self):
         nd = needs(Owenheal=[], Owenfrost=[], Owenlight=[], Owenblade=[], Owentank=[])
         c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenlight"))
         rec = record(Owenfrost=member(POS["Owenfrost"], free=12), Owenlight=member(POS["Owenlight"], free=3))
-        tasks, _, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, nd, remaining=[4306], items=ITEMS)
-        self.assertEqual([(t["who"], t["rule"]) for t in tasks], [("Owenfrost", "rest")])
-        tasks, _, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, nd, remaining=[2251], items=ITEMS)
-        self.assertEqual(tasks, [])
-        tasks, _, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, nd, remaining=[], items=ITEMS)
-        self.assertEqual(tasks, [])
+        r = self.after(c, rec, nd, remaining=[4306], items=ITEMS)
+        self.assertEqual([(t["who"], t["rule"]) for t in r["tasks"]], [("Owenfrost", "rest")])
+        self.assertEqual(self.after(c, rec, nd, remaining=[2251], items=ITEMS)["tasks"], [])
+        self.assertEqual(self.after(c, rec, nd, remaining=[], items=ITEMS)["tasks"], [])
 
     def test_first_and_done_left_out(self):
-        c = corpse("a", (1, 0, 0))
-        tasks, _, _ = plan.after_looters(c, "Owentank", record(), "Owentank", CFG, {}, done={"Owenheal"})
-        self.assertEqual([t["who"] for t in tasks], ["Owenlight", "Owenfrost", "Owenblade"])
+        r = self.after(corpse("a", (1, 0, 0)), done={"Owenheal"})
+        self.assertEqual([t["who"] for t in r["tasks"]], ["Owenlight", "Owenfrost", "Owenblade"])
 
     def test_own_share_space(self):
         nd = needs(Owenheal=[objective(559, 3716, 4, 10)])
         rec = record(Owenheal=member(POS["Owenheal"], free=0))
         c = corpse("a", (1, 0, 0), can=("Owenheal",))
-        tasks, _, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, nd, items=ITEMS)
-        self.assertEqual(tasks[0]["clear"], 1)
+        self.assertEqual(self.after(c, rec, nd, items=ITEMS)["tasks"][0]["clear"], 1)
         inv = {"Owenheal": inventory(stack(3716, count=4))}
-        tasks, _, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, nd, items=ITEMS, inventories=inv)
-        self.assertEqual(tasks[0]["clear"], 0)                     # a stack of 4 / 20 Murloc Heads already
+        r = self.after(c, rec, nd, items=ITEMS, inventories=inv)
+        self.assertEqual(r["tasks"][0]["clear"], 0)                # a stack of 4 / 20 Murloc Heads already
 
     def test_unreachable_skipped(self):
         c = corpse("a", (1, 0, 0), can=("Owenheal",))
-        rec = record(Owenheal=member((-3, 0, 0), life="dead"))
-        tasks, skipped, _ = plan.after_looters(c, "Owentank", rec, "Owentank", CFG, {})
-        self.assertEqual((tasks, skipped), ([], [{"who": "Owenheal", "why": "dead"}]))
+        r = self.after(c, record(Owenheal=member((-3, 0, 0), life="dead")))
+        self.assertEqual((r["tasks"], r["skipped"]), ([], [{"who": "Owenheal", "why": "dead"}]))
 
-    def test_capped_leftovers_nobody_goes(self):
-        """11.4 / review item 7: a known rare+ bind-on-pickup leftover (or one of unknown quality / binding) would
-        bind to whoever loots: nobody else goes, it is reported for people."""
-        nd = needs(Owenheal=[objective(559, 3716, 4, 10)])
-        c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost"))
+    def test_capped_leftovers_close_the_corpse(self):
+        """5.2 (review-lootplus-design-followup item 4, msg_7de0ed53b6b9): a known rare+ bind-on-pickup leftover (or
+        one of unknown quality / binding) would bind to whoever loots: the corpse is closed to everyone, the quest
+        shares included; the manual entry has who 5.5 would give it to and the shares given up."""
+        nd = needs(Owenheal=[objective(559, 3716, 4, 10)], Owenfrost=[])
+        drops = {"100": {"3716": {"per_person": True}}}
+        c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenblade"), name="Murloc")
         for left in ([5201, 878], [424242]):
-            tasks, skipped, manual = plan.after_looters(c, "Owentank", record(), "Owentank", CFG, nd, remaining=left,
-                                                        items=ITEMS)
-            self.assertEqual(tasks, [], left)
-            self.assertEqual([s["who"] for s in skipped], ["Owenheal", "Owenfrost"])
-            self.assertEqual([(m["item"], m["corpse"]) for m in manual], [(left[0], "a")])
-        tasks, _, manual = plan.after_looters(c, "Owentank", record(), "Owentank", CFG, nd, remaining=[5195, 878],
-                                              items=ITEMS)                          # green bind on pickup: not capped
-        self.assertEqual(([t["who"] for t in tasks], manual), (["Owenheal", "Owenfrost"], []))   # Owenfrost: not known
+            r = self.after(c, nd=nd, remaining=left, items=ITEMS, drops=drops, suggest=lambda i: f"to-{i}")
+            self.assertEqual((r["tasks"], r["closed"]), ([], True), left)
+            self.assertEqual([s["who"] for s in r["skipped"]], ["Owenheal", "Owenfrost", "Owenblade"])
+            self.assertEqual([(m["item"], m["corpse"], m["corpse_name"], m["suggest"]) for m in r["manual"]],
+                             [(left[0], "a", "Murloc", f"to-{left[0]}")])
+            self.assertEqual(r["manual"][0]["forgone"], [{"who": "Owenheal", "items": [3716]}],
+                             "Owenfrost needs nothing, Owenblade's needs are not known")
+        r = self.after(c, nd=nd, remaining=[5201], items=ITEMS)
+        self.assertEqual((r["manual"][0]["suggest"], r["manual"][0]["forgone"]),
+                         (None, [{"who": "Owenheal", "items": []}]), "no drop table: only the member")
+        r = self.after(c, nd=nd, remaining=[5195, 878], items=ITEMS)   # green bind on pickup: not capped
+        self.assertEqual(([t["who"] for t in r["tasks"]], r["manual"], r["closed"]),
+                         (["Owenheal", "Owenblade", "Owenfrost"], [], False))   # Owenfrost: the green gear (rest)
+
+    def test_waits_for_item_info(self):
+        """5.2: a leftover not in the cache whose item_info is still to come: nobody goes yet; once it is known
+        unreadable (no longer pending) the corpse is closed."""
+        nd = needs(Owenheal=[objective(559, 3716, 4, 10)])
+        c = corpse("a", (1, 0, 0), can=("Owenheal",))
+        r = self.after(c, nd=nd, remaining=[424242, 878], items=ITEMS, pending=[424242])
+        self.assertEqual((r["tasks"], r["manual"], r["wait"], r["closed"]), ([], [], [424242], False))
+        self.assertTrue(self.after(c, nd=nd, remaining=[424242], items=ITEMS)["closed"])
 
 
 class Drinking(unittest.TestCase):
@@ -407,6 +452,121 @@ class Trades(unittest.TestCase):
         self.assertEqual([(t["corpse"], t["who"]) for t in p["tasks"]], [("b", "Owentank")])
         self.assertEqual([(s["id"], s["why"]) for s in p["skipped"]], [("a", "Owenblade：在交水")])
         self.assertIs(plan.with_trades(rec, {}), rec)
+
+
+class Steps(unittest.TestCase):
+    """3.7 item 1-2: the escort's step points: step_yd (10) from the main toward the corpse, z interpolated, the corpse
+    itself within 10 yd; about ceil(d / 10) steps; at the point = within 2 yd."""
+
+    def test_step_point(self):
+        p, last = plan.step_point([0, 0, 0], [30, 0, 6], 10)
+        self.assertFalse(last)
+        self.assertEqual([round(v, 3) for v in p], [9.806, 0.0, 1.961])           # 10 yd along the 3-d line
+        self.assertAlmostEqual(plan.d3(plan.pt([0, 0, 0]), plan.pt(p)), 10.0)
+        p, last = plan.step_point([0, 0, 0], [30, 0, None], 10)
+        self.assertEqual((p, last), ([10.0, 0.0, None], False))
+        p, last = plan.step_point([25, 0, 0], [30, 0, 1], 10)
+        self.assertEqual((p, last), ([30.0, 0.0, 1], True))
+        p, last = plan.step_point([20, 0, 0], [30, 0, 0], 10)
+        self.assertEqual((p, last), ([30.0, 0.0, 0.0], True), "exactly 10 yd: the corpse")
+
+    def test_steps_and_arrival(self):
+        self.assertEqual([plan.steps_of([0, 0, 0], [d, 0, 0], 10) for d in (4, 10, 10.5, 20, 30, 31)],
+                         [1, 1, 2, 2, 3, 4])
+        self.assertTrue(plan.at_point([1.9, 0, 0], [0, 0, 0]))
+        self.assertTrue(plan.at_point([2.0, 0, 0], [0, 0, 0]))
+        self.assertFalse(plan.at_point([2.1, 0, 0], [0, 0, 0]))
+        self.assertFalse(plan.at_point(None, [0, 0, 0]))
+
+
+class Deviation(unittest.TestCase):
+    """3.4 Y2 (b) / Y3 (b) by the target of THIS move_to (review-lootplus-design-followup item 2)."""
+
+    order = {"t": 100.0, "target": [10, 0, 0], "d0": 10.0}
+
+    def test_two_records_farther_from_the_second_on(self):
+        rs = [(101, [0, 0, 0]), (102, [-2.5, 0, 0]), (103, [-5, 0, 0])]
+        self.assertEqual(plan.deviation(self.order, rs, CFG), "away")
+        self.assertIsNone(plan.deviation(self.order, rs[:2], CFG), "one record farther is not enough")
+        rs = [(101, [0, 0, 0]), (102, [-1.5, 0, 0]), (103, [-4, 0, 0])]
+        self.assertIsNone(plan.deviation(self.order, rs, CFG), "1.5 yd is less than 2")
+        rs = [(101, [5, 0, 0]), (102, [8, 0, 0]), (103, [9.5, 0, 0])]
+        self.assertIsNone(plan.deviation(self.order, rs, CFG), "walking to it")
+
+    def test_stopped_short_after_the_expected_time(self):
+        rs = [(101.5, [3, 0, 0]), (102.5, [3.2, 0, 0])]            # expected by 100 + 10 / 7 + 1 = 102.43
+        self.assertEqual(plan.deviation(self.order, rs, CFG), "stopped")
+        rs = [(101.5, [3, 0, 0]), (102.0, [3.2, 0, 0])]
+        self.assertIsNone(plan.deviation(self.order, rs, CFG), "not yet due")
+        rs = [(103, [6.5, 0, 0]), (104, [6.6, 0, 0])]
+        self.assertIsNone(plan.deviation(self.order, rs, CFG), "within reach_yd 4")
+        rs = [(103, [3, 0, 0]), (104, [3.6, 0, 0])]
+        self.assertIsNone(plan.deviation(self.order, rs, CFG), "still moving")
+
+    def test_waiting_at_the_step_point_is_no_deviation(self):
+        o = {"t": 100.0, "target": [10, 0, 0], "d0": 10.0}
+        rs = [(101, [8, 0, 0]), (102, [9.5, 0, 0]), (103, [9.6, 0, 0]), (106, [9.6, 0, 0])]
+        self.assertIsNone(plan.deviation(o, rs, CFG))
+
+    def test_thirty_yards_in_three_steps(self):
+        """3.7 / followup item 2: a 30 yd escort in three 10 yd steps never looks like a deviation against its own
+        step point (it would against the corpse while it waits at a step point)."""
+        corpse_at = [30, 0, 0]
+        pos, t = [0.0, 0.0, 0.0], 100.0
+        for k in range(3):
+            target, _ = plan.step_point(pos, corpse_at, 10)
+            o = {"t": t, "target": target, "d0": plan.d3(plan.pt(pos), plan.pt(target))}
+            rs = []
+            for _ in range(4):                                    # 7 yd/s, then standing at the point
+                t += 1.0
+                d = plan.d3(plan.pt(pos), plan.pt(target))
+                f = min(1.0, 7.0 / d) if d else 1.0
+                pos = [pos[i] + (target[i] - pos[i]) * f for i in range(3)]
+                rs.append((t, list(pos)))
+                self.assertIsNone(plan.deviation(o, rs, CFG), (k, rs))
+        self.assertTrue(plan.at_point(pos, corpse_at))
+
+
+class GoneAndHand(unittest.TestCase):
+    """3.6 / 7.4: "the corpse is gone" counts only records with a corpse_view member within loot_yd; 3.4 Y4 needs the
+    "saw can" baseline."""
+
+    def rec(self, corpses=(), views=None, pos=None):
+        r = record(corpses=corpses)
+        for n, m in r["members"].items():
+            m["corpse_view"] = (views or {}).get(n, False)
+            if pos and n in pos:
+                m["pos"] = list(pos[n])
+        return r
+
+    def test_gone_count(self):
+        c = corpse("a", (5, 0, 0))
+        self.assertEqual(plan.gone_count(2, c, self.rec([c], {"Owentank": True}), CFG), 0, "seen: back to 0")
+        self.assertEqual(plan.gone_count(1, c, self.rec([], {"Owentank": True}), CFG), 2)
+        self.assertEqual(plan.gone_count(2, c, self.rec([], {}), CFG), 2, "nobody views: not counted, not reset")
+        far = self.rec([], {"Owentank": True}, pos={"Owentank": (50, 0, 0)})
+        self.assertEqual(plan.gone_count(2, c, far, CFG), 2, "the viewer is farther than loot_yd")
+        self.assertEqual(plan.GONE_ROUNDS, 3)
+
+    def test_saw_can_only_with_corpse_view(self):
+        c = corpse("a", (5, 0, 0), can=("Owenheal", "Owenfrost"))
+        self.assertEqual(plan.saw_can(self.rec([c], {"Owenheal": True})), [("a", "Owenheal")])
+
+    def test_hand_looted(self):
+        seen = self.rec([corpse("a", (5, 0, 0), can=("Owenheal",))], {"Owenheal": True})
+        now = self.rec([corpse("a", (5, 0, 0), can=(), seen_by=("Owenheal",))], {"Owenheal": True})
+        self.assertTrue(plan.hand_looted("a", "Owenheal", now, 100.0, None))
+        self.assertFalse(plan.hand_looted("a", "Owenheal", now, None, None), "never saw its can: not Y4")
+        self.assertFalse(plan.hand_looted("a", "Owenheal", now, 100.0, 101.0), "loot+ had someone loot it since")
+        self.assertTrue(plan.hand_looted("a", "Owenheal", now, 100.0, 99.0), "loot+'s loot came before he saw can")
+        self.assertFalse(plan.hand_looted("a", "Owenheal", seen, 100.0, None), "he still sees can")
+        looted = self.rec([corpse("a", (5, 0, 0), can=("Owenheal",), looted=("Owenheal",), seen_by=("Owenheal",))],
+                          {"Owenheal": True})
+        self.assertTrue(plan.hand_looted("a", "Owenheal", looted, 100.0, None))
+        no_view = self.rec([corpse("a", (5, 0, 0), can=(), seen_by=("Owenheal",))], {"Owenheal": False})
+        self.assertFalse(plan.hand_looted("a", "Owenheal", no_view, 100.0, None), "no corpse_view this round")
+        unseen = self.rec([corpse("a", (5, 0, 0), can=(), seen_by=("Owentank",))], {"Owenheal": True})
+        self.assertFalse(plan.hand_looted("a", "Owenheal", unseen, 100.0, None), "he does not see it at all")
 
 
 class PlanRun(unittest.TestCase):

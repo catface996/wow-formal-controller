@@ -9,10 +9,15 @@ left.
 
 - filter_corpses: 3.6 (near the main, the party's, not done) and 3.7 around the corpse (enemy_reason).
 - first_looter: 5.2's three rules (loot_owner; a single-drop quest item for the one with the lowest have / need; the
-  nearest of Owentank / Owenlight / Owenblade with room and not drinking, then Owenheal / Owenfrost).
-- after_looters: once the first looter is done, who still sees can goes (5.2); nobody goes when a leftover would bind
-  irreversibly (a known rare+ bind-on-pickup item, or one of unknown quality / binding: reported for people, 11.4 and
-  review item 7).
+  nearest of Owentank / Owenlight / Owenblade with room and not drinking, then Owenheal / Owenfrost); without a
+  loot_owner only among the members who see its can (review-lootplus-design-followup item 3).
+- after_looters: once the first looter is done, who still sees can goes (5.2), purpose "quest" only with proof (the
+  drop table or the first looter's remaining); a leftover whose item_info is still to come: wait; a leftover that
+  would bind irreversibly (a known rare+ bind-on-pickup item, or one of unknown quality / binding) closes the corpse
+  to everyone: manual entries with the suggested receiver and the quest shares given up (followup item 4).
+- step_point / steps_of / at_point: the escort's step points (3.7); deviation: Y2 (b) / Y3 (b) by the target of the
+  member's last move_to (3.4); gone_count: "the corpse is gone" counted on records with a viewer near it (3.6);
+  saw_can / hand_looted: the "saw can" baseline and Y4 (3.4).
 - with_trades / trading_members: a member in a water hand-off (data/trade/<m>.json still running) is not sent (review
   items 5 / 20).
 - drink_step: a drinking member goes last and his drink is only cut for a quest item (11.1 item 6).
@@ -218,6 +223,106 @@ def _free(m, cfg):
     return bags.free_slots((m or {}).get("bags"), cfg["bags_max_age_s"])
 
 
+# ---------------------------------------------------------------- the escort's steps, deviations, gone corpses (3.4, 3.6, 3.7)
+
+ARRIVE_YD = 2.0        # 3.7: "at the step point" = this close to it
+RUN_YD_S = 7.0         # 3.4: the expected time to walk to a target: its distance at the send / this + 1 s
+ARRIVE_SLACK_S = 1.0
+AWAY_YD = 2.0          # 3.4 Y2 (b) / Y3 (b): a record farther from the target than the one before by this much
+STILL_YD = 0.5         # ... or between two records it moved less than this, outside reach_yd, after the expected time
+GONE_ROUNDS = 3        # 3.6: a corpse not seen in this many counting records is gone
+
+
+def step_point(main_pos, corpse_pos, step_yd):
+    """3.7 item 1: the escort's next step point: step_yd from the main toward the corpse along the straight line, z
+    interpolated between the two ends (None when either lacks one); the corpse itself when it is step_yd away or
+    less (the last step). -> ([x, y, z], last)."""
+    a, b = pt(main_pos), pt(corpse_pos)
+    d = d3(a, b)
+    if d <= step_yd:
+        return [b[0], b[1], b[2]], True
+    f = step_yd / d
+    z = a[2] + (b[2] - a[2]) * f if a[2] is not None and b[2] is not None else None
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, z], False
+
+
+def steps_of(main_pos, corpse_pos, step_yd):
+    """3.7 item 1: about ceil(distance / step_yd) steps (at least 1)."""
+    return max(1, math.ceil(d3(pt(main_pos), pt(corpse_pos)) / step_yd - 1e-9))
+
+
+def at_point(pos, point, yd=ARRIVE_YD):
+    """3.7 item 2: within yd (2) of the step point."""
+    p, q = pt(pos), pt(point)
+    return p is not None and q is not None and d3(p, q) <= yd
+
+
+def deviation(order, readings, cfg):
+    """3.4 Y2 (b) / Y3 (b): is the member loot+ sends walking off the target of ITS last move_to (the step point while
+    escorting, else the corpse), by records only. order: {"t": when it went out, "target": T, "d0": his distance to T
+    then}; readings: [(record ts, pos)] of the records after it, oldest first (one per record). -> "away" (from the
+    second record on, two records in a row each >= AWAY_YD farther from T than the one before), "stopped" (the
+    expected time d0 / 7 + 1 s is up, he moved < STILL_YD between the last two records and is farther than reach_yd
+    from T) or None. A member standing at his step point (<= 2 yd, 3.7: waiting for the other) is never "stopped"."""
+    T = pt((order or {}).get("target"))
+    rs = [(t, pt(p)) for t, p in readings or () if pt(p) is not None]
+    if T is None or len(rs) < 2:
+        return None
+    ds = [d3(p, T) for _, p in rs]
+    farther = [ds[i] - ds[i - 1] >= AWAY_YD for i in range(1, len(ds))]   # farther[k]: record k+1 vs record k
+    if any(farther[k] and farther[k + 1] for k in range(len(farther) - 1)):
+        return "away"
+    t_due = order["t"] + (order.get("d0") or 0.0) / RUN_YD_S + ARRIVE_SLACK_S
+    (t1, p1), (t2, p2) = rs[-2], rs[-1]
+    if t2 >= t_due and d3(p1, p2) < STILL_YD and ds[-1] > cfg["reach_yd"]:
+        return "stopped"
+    return None
+
+
+def gone_count(count, corpse, record, cfg):
+    """3.6 / 7.4: the count of records in a row in which nobody who could see this corpse saw it. A record counts only
+    when at least one member with corpse_view true is within loot_yd of the corpse: then the corpse in its corpses
+    (somebody's look showed it) sets the count to 0, else it goes up by one; a record without such a member leaves
+    the count as it is (alternating rounds, everyone walked off). Gone at GONE_ROUNDS."""
+    cid = str((corpse or {}).get("id"))
+    if any(str((c or {}).get("id")) == cid for c in (record or {}).get("corpses") or []):
+        return 0
+    cp = pt((corpse or {}).get("pos"))
+    for m in ((record or {}).get("members") or {}).values():
+        if isinstance(m, dict) and m.get("corpse_view") is True and cp is not None and pt(m.get("pos")) is not None \
+                and d3(pt(m["pos"]), cp) <= cfg["loot_yd"]:
+            return count + 1
+    return count
+
+
+def saw_can(record, now_ts=None):
+    """3.4's baseline: [(corpse id, member)] for each member who sees a corpse's can in this record with his own
+    corpse_view true (corpses[].can only comes from such looks, 3.6)."""
+    members = (record or {}).get("members") or {}
+    out = []
+    for c in (record or {}).get("corpses") or []:
+        for n in (c or {}).get("can") or []:
+            if (members.get(n) or {}).get("corpse_view") is True:
+                out.append((str(c.get("id")), n))
+    return out
+
+
+def hand_looted(cid, who, record, seen_can_t, our_loot_t):
+    """3.4 Y4: somebody looted by hand the corpse loot+ plans for `who`: he saw its can before (seen_can_t: the time
+    of that record, None: never -> never Y4), loot+ has had nobody loot it since (our_loot_t None or older than that),
+    and in this record, with his corpse_view true, he sees the corpse without can or with looted true. A record
+    without his corpse_view, or in which he does not see it at all (line of sight), says nothing."""
+    if seen_can_t is None or (our_loot_t is not None and our_loot_t >= seen_can_t):
+        return False
+    m = ((record or {}).get("members") or {}).get(who) or {}
+    if m.get("corpse_view") is not True:
+        return False
+    c = next((c for c in (record or {}).get("corpses") or [] if str((c or {}).get("id")) == str(cid)), None)
+    if c is None or who not in (c.get("seen_by") or []):
+        return False
+    return who not in (c.get("can") or []) or who in (c.get("looted") or [])
+
+
 def _looter_reason(name, corpse, record, main, cfg, recent):
     """Why `name` cannot loot this corpse now (member state, reach, the walk past a mob, his escort's walk), or None."""
     members = (record or {}).get("members") or {}
@@ -238,16 +343,12 @@ def _looter_reason(name, corpse, record, main, cfg, recent):
     return None
 
 
-def _sees_nothing(name, corpse):
-    """He sees this corpse and it shows no "can loot" to him: nothing there for him now."""
-    return name in (corpse.get("seen_by") or []) and name not in (corpse.get("can") or [])
-
-
 def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False):
     """5.2: the first looter of a corpse (takes the money and the shared items).
-    -> {"who", "rule" ("owner" / "drops" / "nearest"), "clear": slots to free first (None: not known), "quest"} or
-    {"who": None, "why"}. needs: {member: needs_of(...)}. Without a loot_owner, a member who sees the corpse without
-    "can loot" is not picked."""
+    -> {"who", "rule" ("owner" / "drops" / "nearest"), "clear": slots to free first (None: not known), "quest",
+    "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}. Without a loot_owner only a member who sees its
+    "can loot" (corpse["can"]: from his own corpse_view looks, 3.6) is picked: one who does not see can has nothing to
+    take there (review-lootplus-design-followup item 3)."""
     members = (record or {}).get("members") or {}
     owner = corpse.get("loot_owner")
     if owner:
@@ -257,12 +358,13 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
         if why:
             return {"who": None, "why": f"{owner}：{why}"}
         return _task_head(owner, "owner", "first", corpse, record, cfg, quest=False)
+    can = set(corpse.get("can") or ())
     single = single_drops(drops, corpse.get("entry"))
     wants = []
     for n in MEMBERS:
         nd = (needs or {}).get(n) or {}
         hits = [e for iid in single if iid in nd for e in nd[iid]]
-        if hits and not _sees_nothing(n, corpse) and _looter_reason(n, corpse, record, main, cfg, recent) is None:
+        if hits and n in can and _looter_reason(n, corpse, record, main, cfg, recent) is None:
             d = d3(pt(members[n]["pos"]), pt(corpse["pos"]))
             wants.append((min(_ratio(e) for e in hits), d, MEMBERS.index(n), n))
     if wants:
@@ -271,7 +373,7 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
     best = []
     for group, names in enumerate((STILL, FOLLOWERS)):
         for n in names:
-            if _sees_nothing(n, corpse) or drinking(members.get(n)) or \
+            if n not in can or drinking(members.get(n)) or \
                     _looter_reason(n, corpse, record, main, cfg, recent) is not None:
                 continue
             free = _free(members[n], cfg)
@@ -287,8 +389,8 @@ def _task_head(who, rule, kind, corpse, record, cfg, quest, partial=False):
     m = ((record or {}).get("members") or {}).get(who) or {}
     free = _free(m, cfg)
     need = bags.need_free(kind, cfg, partial)
-    return {"who": who, "rule": rule, "kind": kind, "quest": quest, "drinking": drinking(m),
-            "clear": None if free is None else max(0, need - free)}
+    return {"who": who, "rule": rule, "kind": kind, "quest": quest, "purpose": "quest" if quest else "other",
+            "drinking": drinking(m), "clear": None if free is None else max(0, need - free)}
 
 
 def capped_left(remaining, items):
@@ -297,48 +399,84 @@ def capped_left(remaining, items):
     return [i for i in (item_id(x) for x in remaining or ()) if i is not None and capped_item(info_of(items, i))]
 
 
+def drop_ids(drops, entry):
+    """Every item id the learnt drop table has seen this kind of mob drop (once per corpse or once per member)."""
+    seen = (drops or {}).get(str(entry)) or {}
+    return {i for i in (item_id(k) for k in seen) if i is not None}
+
+
+def forgone_shares(corpse, first, needs, done=(), remaining=(), drops=None):
+    """5.2: the quest shares given up when a corpse is closed: each member who sees its can (not the first looter, not
+    done) and whose needs are known and not empty, with the items of his needs the drop table has seen this entry drop
+    or the first looter's remaining holds ([] when not known: only the member is written)."""
+    known = drop_ids(drops, corpse.get("entry")) | {i for i in (item_id(x) for x in remaining or ()) if i is not None}
+    out = []
+    for n in MEMBERS:
+        nd = (needs or {}).get(n)
+        if n not in (corpse.get("can") or []) or n == first or n in done or not nd:
+            continue
+        out.append({"who": n, "items": sorted(i for i in nd if i in known)})
+    return out
+
+
 def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaining=(), items=None, quest_ids=(),
-                  inventories=None, drops=None, recent=False):
-    """5.2, after the first looter is done (corpse: as the next record shows it): who still sees can goes when his
-    needs are not empty (his own share) or not known; of those whose needs are known to be empty, only the one with
-    the most free slots goes, and only when what is left (remaining: item ids from the first looter's loot reply)
-    falls under the forbidden list's kinds (bags.kept_kind). When what is left holds a capped item (capped_left: a
-    known rare+ bind-on-pickup one, or one of unknown quality / binding), nobody else loots this corpse: it is only
-    reported (11.4, review item 7). -> ([task], [{"who", "why"}], [manual entry {"item", "corpse", "suggest", "why"}])."""
+                  inventories=None, drops=None, recent=False, pending=(), suggest=None):
+    """5.2, after the first looter is done (corpse: as the next record shows it, can from the corpse_view looks only):
+    who still sees can goes when his needs are not empty (his own share) or not known; of those whose needs are known
+    to be empty, only the one with the most free slots goes, and only when what is left (remaining: item ids from the
+    first looter's loot reply) falls under the forbidden list's kinds (bags.kept_kind). A later looter's purpose
+    (5.3): "quest" when the drop table has seen this entry drop an item of his needs or the first looter's remaining
+    holds one, else "other".
+    A leftover not in the item cache whose item_info is still to come (pending): nobody goes yet ("wait"). When what is
+    left holds a capped item (capped_left: a known rare+ bind-on-pickup one, or one of unknown quality / binding),
+    the corpse is closed to everyone (review-lootplus-design-followup item 4, msg_7de0ed53b6b9): nobody else loots it,
+    a quest share included; each capped item gives a manual entry {"item", "name", "corpse", "suggest" (suggest(item
+    id) -> who 5.5 would give it to, or None), "why", "forgone" (forgone_shares)}.
+    -> {"tasks", "skipped": [{"who", "why"}], "manual", "wait": [item ids still to come] or [], "closed": bool}."""
     members = (record or {}).get("members") or {}
-    tasks, skipped, idle = [], [], []
-    locked = capped_left(remaining, items)
+    out = {"tasks": [], "skipped": [], "manual": [], "wait": [], "closed": False}
+    left = [i for i in (item_id(x) for x in remaining or ()) if i is not None]
+    waiting = [i for i in left if info_of(items, i) is None and i in set(pending or ())]
+    if waiting:
+        out["wait"] = waiting
+        return out
+    locked = capped_left(left, items)
     if locked:
-        why = "剩下有蓝色拾取绑定（或品质 / 绑定读不到）：待人工分配"
-        skipped = [{"who": n, "why": why} for n in MEMBERS if n in (corpse.get("can") or []) and n != first
-                   and n not in done]
-        manual = [{"item": i, "name": (info_of(items, i) or {}).get("name"), "corpse": corpse.get("id"),
-                   "suggest": None, "why": why} for i in locked]
-        return [], skipped, manual
+        why = "剩下有蓝色拾取绑定（或品质 / 绑定读不到）：这具尸体对所有人关闭，待人工分配"
+        out["closed"] = True
+        out["skipped"] = [{"who": n, "why": why} for n in MEMBERS if n in (corpse.get("can") or []) and n != first
+                          and n not in done]
+        forgone = forgone_shares(corpse, first, needs, done, left, drops)
+        out["manual"] = [{"item": i, "name": (info_of(items, i) or {}).get("name"), "corpse": corpse.get("id"),
+                          "corpse_name": corpse.get("name"), "suggest": suggest(i) if suggest else None, "why": why,
+                          "forgone": forgone} for i in locked]
+        return out
     single = single_drops(drops, corpse.get("entry"))
+    proof = drop_ids(drops, corpse.get("entry")) | set(left)
+    idle = []
     for n in MEMBERS:
         if n not in (corpse.get("can") or []) or n == first or n in done:
             continue
         why = _looter_reason(n, corpse, record, main, cfg, recent)
         if why:
-            skipped.append({"who": n, "why": why})
+            out["skipped"].append({"who": n, "why": why})
             continue
         nd = (needs or {}).get(n)
         if nd is None or nd:
             own = [iid for iid in (nd or {}) if iid not in single]
             partial = bool(own) and bags.partial_stack((inventories or {}).get(n), own, items)
-            t = _task_head(n, "can", "own", corpse, record, cfg, quest=bool(nd), partial=partial)
-            tasks.append(t)
+            quest = any(i in proof for i in (nd or {}))
+            out["tasks"].append(_task_head(n, "can", "own", corpse, record, cfg, quest=quest, partial=partial))
         else:
             idle.append(n)
-    if idle and any(bags.kept_kind(i, items, quest_ids) for i in remaining or ()):
+    if idle and any(bags.kept_kind(i, items, quest_ids) for i in left):
         free = {n: _free(members[n], cfg) for n in idle}
         n = max(idle, key=lambda k: (free[k] if free[k] is not None else -1, -MEMBERS.index(k)))
-        tasks.append(_task_head(n, "rest", "own", corpse, record, cfg, quest=False))
+        out["tasks"].append(_task_head(n, "rest", "own", corpse, record, cfg, quest=False))
         idle.remove(n)
     for n in idle:
-        skipped.append({"who": n, "why": "不需要（剩下的东西不在禁止名单的类别里）"})
-    return tasks, skipped, []
+        out["skipped"].append({"who": n, "why": "不需要（剩下的东西不在禁止名单的类别里）"})
+    return out
 
 
 def drink_step(task, drinking_now, others_busy, waited_s, cfg):

@@ -266,6 +266,30 @@ class BopTies(unittest.TestCase):
         self.assertEqual((r["to"], r["spare"], r["unsure"]), ("Owenblade", True, False))
         self.assertTrue(r["rule"].startswith("bop_spare"))
 
+    def test_two_decimals_before_comparing(self):
+        """5.5 item 3: gains and the slot scores now are taken to 2 decimals: 1.231 and 1.234 are both 1.23 (a tie,
+        even at 0 %), 1.004 and 1.001 are both 1.0 now (then the order)."""
+        a = {"who": "Owenfrost", "gain": 1.234, "cur": 5.0}
+        b = {"who": "Owenheal", "gain": 1.231, "cur": 1.0}
+        self.assertEqual(gear.pick([a, b], 0), (b, "tie_lower_slot"))
+        a = {"who": "Owenfrost", "gain": 2.0, "cur": 1.001}
+        b = {"who": "Owenlight", "gain": 2.0, "cur": 1.004}
+        self.assertEqual(gear.pick([a, b], 0), (a, "tie_order"))
+        self.assertEqual(gear.lower_slot([b, a])[0], a)
+        a["gain"] = 2.004
+        self.assertEqual(gear.pick([a, b], 0)[1], "tie_order")
+
+    def test_three_or_more_tie_against_the_first(self):
+        """5.5 item 4: everyone within 10 % of the FIRST gain is in the group (three here); the lowest score now
+        among them, not the fourth's lower one."""
+        cands = [{"who": "Owentank", "gain": 10.0, "cur": 5.0}, {"who": "Owenlight", "gain": 9.5, "cur": 4.0},
+                 {"who": "Owenblade", "gain": 9.0, "cur": 3.0}, {"who": "Owenheal", "gain": 8.99, "cur": 0.0},
+                 {"who": "Owenfrost", "gain": 5.0, "cur": 0.0}]
+        self.assertEqual(gear.pick(cands, 10)[0]["who"], "Owenblade")
+        self.assertEqual(gear.pick(cands, 10)[1], "tie_lower_slot")
+        zero = [{"who": "Owentank", "gain": 0.0, "cur": 2.0}, {"who": "Owenlight", "gain": -0.01, "cur": 0.0}]
+        self.assertEqual(gear.pick(zero, 10), (zero[0], "max"), "a first gain of 0: only 0 ties")
+
 
 class Suffix(unittest.TestCase):
     """Review items 6 / 17: a random-suffix item is one whose loot name differs from the cache's base name."""
@@ -279,12 +303,22 @@ class Suffix(unittest.TestCase):
         self.assertFalse(gear.is_random_suffix(ITEMS[14162], ""))
 
     def test_boe_by_type(self):
+        """5.5 item 7: cloth / leather / mail / shield by the type table; the types it lacks (a ring here) by the lowest
+        score in that slot now, then the order, never by the suffix's name ("of the Monkey" is not Owenblade's)."""
         r = give(14162, name="Pagan Mitts of the Owl")                               # cloth
-        self.assertEqual((r["to"], r["rule"], r["suffix"]), ("Owenheal", "suffix_type", True))
-        r = give(11967, name="Zircon Band of the Monkey")                            # ring: by the suffix's stat
-        self.assertEqual((r["to"], r["rule"]), ("Owenblade", "suffix_type"))
-        r = give(11967, name="Zircon Band of Spirit")                                # not in the table: by gain
-        self.assertTrue(r["rule"].startswith("boe_"))
+        self.assertEqual((r["to"], r["rule"], r["suffix"]), ("Owenheal", "boe_suffix_type", True))
+        for name in ("Zircon Band of the Monkey", "Zircon Band of Spirit"):
+            r = give(11967, name=name)                                               # ring: not in the table
+            low = min((c for c in r["candidates"] if c["ok"]), key=lambda c: (c["cur"], gear.ORDER.index(c["who"])))
+            self.assertEqual((r["to"], r["rule"]), (low["who"], "boe_suffix_lower_slot"), name)
+        self.assertFalse(hasattr(gear, "SUFFIX_STAT") or hasattr(gear, "STAT_OWNER"))
+
+    def test_boe_type_owner_not_a_candidate(self):
+        """5.5 item 7: the table's member is no candidate (dead here): the lowest score in that slot now among the
+        candidates, then the order."""
+        r = give(14162, party(Owenheal=member("Owenheal", life="dead"),
+                              Owenfrost=member("Owenfrost", worn={"hands": 990101})), name="Pagan Mitts of the Owl")
+        self.assertEqual((r["to"], r["rule"]), ("Owenblade", "boe_suffix_lower_slot"))   # 0.12 now: the lowest left
 
     def test_bop_lowest_slot_then_order(self):
         it = made(**dict(ITEMS[14162], bind="on_pickup"))
@@ -306,21 +340,27 @@ class Suffix(unittest.TestCase):
 
 
 class Unsure(unittest.TestCase):
+    """5.5 items 4 and 6 (msg_14ef9eec177f item 3): nobody can use it -> the most free slots, for_sale, not unsure (any
+    slot, any binding); only data missing -> Owentank, unsure."""
+
     def test_nobody_can_use(self):
         it = made(id=880010, name="Plate Helm", **{"class": "armor"}, subclass_id=4, slot="head", quality_id=3,
                   stats=[{"stat": "strength", "value": 9}])
         r = give(880010, items=it)
-        self.assertEqual((r["to"], r["rule"], r["unsure"], r["why"]), ("Owentank", "bop_nobody", True, "没人能用"))
+        self.assertEqual((r["to"], r["rule"], r["unsure"], r["for_sale"], r["why"]),
+                         ("Owenheal", "for_sale", False, True, "没人能用：给空格最多的人拿去卖"))
         self.assertTrue(r["irreversible"])
+        self.assertFalse(hasattr(gear, "FOR_SALE_SLOTS"))
 
     def test_data_missing(self):
         p = {n: dict(member(n), skills=None) for n in SKILLS}
         r = give(5191, p)
-        self.assertEqual((r["to"], r["unsure"], r["why"]), ("Owentank", True, "读不到数据"))
+        self.assertEqual((r["to"], r["rule"], r["unsure"], r["for_sale"], r["why"]),
+                         ("Owentank", "unsure", True, False, "读不到数据"))
 
     def test_level_too_low_for_all(self):
         r = give(990210)
-        self.assertEqual((r["to"], r["unsure"]), ("Owentank", True))
+        self.assertEqual((r["to"], r["unsure"], r["for_sale"]), ("Owenheal", False, True))
         self.assertTrue(all("等级不够" in (c["why"] or "") or "armor" in (c["why"] or "") for c in r["candidates"]))
 
     def test_candidate_state(self):
@@ -328,7 +368,9 @@ class Unsure(unittest.TestCase):
         self.assertEqual(give(5201, p)["to"], "Owenfrost")
         p = party(Owenheal=member("Owenheal", life="dead"), Owenfrost=member("Owenfrost", eligible=False))
         r = give(5201, p)                                  # a two-hand staff nobody left can use: to sell
-        self.assertEqual((r["to"], r["rule"], r["for_sale"], r["unsure"]), ("Owenlight", "for_sale", True, True))
+        self.assertEqual((r["to"], r["rule"], r["for_sale"], r["unsure"]), ("Owenlight", "for_sale", True, False))
+        r = give(5201, {n: member(n, life="dead") for n in SKILLS})
+        self.assertEqual((r["to"], r["for_sale"]), (None, True), "nobody can even take it: to people")
 
 
 class Manual(unittest.TestCase):
@@ -381,7 +423,7 @@ class ForSale(unittest.TestCase):
         p["Owentank"] = member("Owentank", free=8)
         self.assertEqual(give(15249, p)["to"], "Owentank")
         r = give(3191)                                     # BoP two-hand axe: Owenlight never trained axes
-        self.assertEqual((r["to"], r["for_sale"], r["unsure"]), ("Owenheal", True, True))
+        self.assertEqual((r["to"], r["for_sale"], r["unsure"]), ("Owenheal", True, False))
 
     def test_not_gear_and_unwanted_quest_items(self):
         p = party(Owenfrost=member("Owenfrost", free=7))
@@ -393,16 +435,25 @@ class ForSale(unittest.TestCase):
                  "Owenblade": {3716: [{"quest": 559, "have": 2, "need": 10}]}}
         self.assertEqual(give(3716, p, needs=needs)["to"], "Owenblade")              # the lowest have / need
 
-    def test_bind_none_needs_min_gain(self):
+    def test_bind_none_min_gain_only_labels(self):
+        """5.5 item 5: min_gain only says upgrade or spare; the receiver is the biggest gain either way."""
         r = give(990211)
-        self.assertEqual((r["to"], r["rule"]), ("Owentank", "gain"))                # 2 + 0.8 for the tank
+        self.assertEqual((r["to"], r["rule"], r["spare"]), ("Owentank", "gain", False))   # 2 + 0.8 for the tank
         self.assertEqual(rows(r)["Owenlight"]["gain"], 1.9)
         r = give(990211, c=cfg(min_gain=3.0))
-        self.assertEqual((r["to"], r["rule"], r["for_sale"]), ("Owenheal", "for_sale", True))
+        self.assertEqual((r["to"], r["rule"], r["for_sale"], r["spare"]), ("Owentank", "spare", False, True))
+
+    def test_not_bop_ties_at_10_pct(self):
+        """5.5 item 5: bound on equip / not bound use the same tie group (10 % of the first gain, lower slot score)."""
+        it = gloves(880021, "Tie Gloves", ("intellect", 9), ("spirit", 3), bind="on_equip")
+        r = give(880021, party(Owenheal=member("Owenheal", worn={"hands": 990101})), items=it)
+        c = rows(r)
+        self.assertEqual((c["Owenheal"]["gain"], c["Owenfrost"]["gain"]), (10.7, 10.2))
+        self.assertEqual((r["to"], r["rule"]), ("Owenfrost", "boe_gain:tie_lower_slot"))   # 0 now against 1
 
     def test_off_hand_weapon_goes_to_the_rogue(self):
         r = give(990209)
-        self.assertEqual((r["to"], r["unsure"]), ("Owentank", True))                # nobody trained swords for it
+        self.assertEqual((r["to"], r["unsure"], r["for_sale"]), ("Owenheal", False, True))  # nobody trained swords for it
         p = party(Owenblade=member("Owenblade", skills={"Swords": 5}))
         r = give(990209, p)
         self.assertEqual((r["to"], r["rule"]), ("Owenblade", "bop_gain"))

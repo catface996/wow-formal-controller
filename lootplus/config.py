@@ -36,10 +36,15 @@ DEFAULTS_RANGED = {
     "retreat_recent_s": (60.0, 0.0, 600.0),
     "line_yd": (12.0, 0.0, 60.0),          # no such mob this close to the straight walk to the corpse (x2 elite, x2 retreat)
     "escort_yd": (4.0, 0.0, 30.0),         # Owenheal / Owenfrost loot a corpse farther than this from the main: it walks along
+    "escort_step_yd": (10.0, 2.0, 30.0),   # ... in steps: each move_to of the main (and of the one it walks with) at most
+                                           # this far, both to the same step point (3.7; msg_14ef9eec177f, msg_d9cb4599082c)
     "reach_yd": (4.0, 1.0, 5.0),
     "resend_s": (3.0, 1.0, 10.0),
     "corpse_s": (12.0, 3.0, 60.0),
     "run_max_s": (60.0, 5.0, 300.0),
+    "tick_budget_s": (1.5, 0.2, 10.0),     # a tick sends no more calls once this long since it began (2.2: so a tick
+                                           # is at most this plus one call)
+    "corpse_wait_s": (5.0, 1.0, 60.0),     # a run that asked for the corpse window waits this long for its data (3.6)
     "min_free": (2, 0, 16),                # free slots the first looter needs (5.3)
     "drink_wait_s": (20.0, 0.0, 120.0),    # a drinking member waits this long after the others are done (5.2)
     "quests_max_age_s": (1200.0, 60.0, 7200.0),  # an older quest read: his needs are "not known" (5.2)
@@ -49,14 +54,16 @@ DEFAULTS_RANGED = {
     "hold_max_s": (900.0, 0.0, 3600.0),
     "destroy_max_run": (4, 0, 20),         # stacks per member per run (5.4)
     "destroy_max_day": (30, 0, 200),       # stacks per member per day
-    "valuable_copper": (100, 1, 100000),   # an allowed stack selling for this much or more is in the "sell" tier
-                                           # (11.1 item 7; review item 4: gray items and bags too)
-    "clear_inputs_max_age_s": (120.0, 10.0, 3600.0),  # review item 6: an older quest log / inventory: no clearing in
-                                                      # live, a dry-run plan marked stale_inputs
+    "cheap_copper": (100, 1, 100000),      # an allowed stack whose unit sells for this much or more is in the "sell"
+                                           # tier (5.4; 11.1 item 7; review item 4: gray items and bags too)
+    "quest_fresh_s": (120.0, 10.0, 3600.0),  # 5.4: an older quest log / inventory: no clearing in live, a dry-run
+                                             # plan marked stale_inputs
+    "dryrun_fresh_s": (600.0, 10.0, 7200.0),  # 5.4 / 7.5 (msg_14ef9eec177f item 1): a dry-run "would destroy" line
+                                              # counts toward the Supervisor's 30 when every input is this fresh
     "recheck_max_s": (1.5, 0.1, 10.0),     # review item 5: the inventory a destroy is re-checked on is this fresh
-    "min_gain": (0.5, 0.0, 100.0),         # gear (5.5 item 4): a gear item bound neither on pickup nor on equip needs
-                                           # more gain than this (review item 8: min_gain_bop is gone; BoP > 0, BoE > 0)
-    "tie_pct": (10.0, 0.0, 100.0),         # bind on pickup: gains this close (of the bigger one) tie (11.1 item 4)
+    "min_gain": (0.5, 0.0, 100.0),         # gear (5.5 item 5): an item not bound on pickup gaining more than this is an
+                                           # "upgrade", else a "spare"; it never changes who gets it (min_gain_bop is gone)
+    "tie_pct": (10.0, 0.0, 100.0),         # gains within this % of the first one's tie (5.5 items 3-5, 2 decimals)
 }
 DEFAULTS_BOOL = {"auto": False, "longmove_delegate": False, "set_loot_method": False, "roll_answer": False}
 DEFAULTS_PATH = {
