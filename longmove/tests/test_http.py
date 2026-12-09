@@ -1059,6 +1059,95 @@ class Backoff(unittest.TestCase):
         self.assertEqual(slept, [3.0])
         self.assertEqual([t for _m, _s, t in sent], ["move_to", "move_to", "look"])
 
+    def test_call_now_s_resend_after_a_lost_answer_goes_at_once_too(self):
+        """review-mcp-keepalive-final-20261209 item 5 (W): a stop whose answer was lost is sent again once (move_to is
+        in RETRY_TOOLS), on a new session, without waiting for the pace either; the next call is paced from it."""
+        from collector import mcp
+        live, clk, sent, slept, opened = self.live([mcp.McpError("read timed out"), "OK"])
+        self.publish(live, clk, True)
+        live.sent_t["Owentank"] = clk["m"] - 1.0              # its last call a second ago: a paced one waits 2 s
+        self.assertEqual(live.call_now("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.assertEqual((len(sent), len(opened), slept), (2, 2, []), "sent again at once, on a new session")
+        self.assertEqual(live.sent_t["Owentank"], clk["m"])
+        live.call("Owentank", "look")
+        self.assertEqual(slept, [3.0])
+        # a lost answer twice: GameError, two sends, no wait
+        from longmove.live import GameError
+        live, clk, sent, slept, _ = self.live([mcp.McpError("read timed out")] * 2)
+        self.publish(live, clk, True)
+        live.sent_t["Owentank"] = clk["m"]
+        with self.assertRaises(GameError):
+            live.call_now("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual((len(sent), slept), (2, []))
+
+    def test_route_s_own_checks_are_paced_like_the_walker_s_calls(self):
+        """review-mcp-keepalive-final-20261209 item 2: route's Prober (route/verify.py) runs its path_plan checks of a
+        plan's walks (and a status when the snapshot is old) on its own sessions. Live builds it with a client that asks
+        Live.route_pace first: while the collector backs off each one waits pace_s after that member's last game call
+        (its session's initialize after the wait too) and counts as its last call; without the backoff nothing waits.
+        route/ itself is unchanged (RouteService(prober=), Prober(client_factory=))."""
+        from unittest import mock
+        from longmove import live as live_mod
+        live, clk, sent, slept, opened = self.live()
+        made, inits = {}, []
+
+        class FakeService:
+            def __init__(self, cfg=None, links=None, prober=None, **k):
+                made["prober"], made["cfg"] = prober, cfg
+
+        class RouteSession:                                   # collector.mcp.Client as route's Prober opens it
+            def __init__(self, server, config_path=None, timeout=None):
+                self.server = server
+                inits.append((round(clk["m"], 3), server, timeout))
+
+            def call(self, tool, **a):
+                sent.append((round(clk["m"], 3), self.server, "route:" + tool))
+                return {"status": "complete"}
+
+            def close(self, timeout=None):
+                inits.append(("closed", self.server))
+        with mock.patch("route.service.RouteService", FakeService), \
+                mock.patch.object(live_mod.mcp, "Client", RouteSession):
+            live_mod.make_route(pace=live.route_pace)
+            prober = made["prober"]
+            self.assertEqual(prober.members["Owentank"], live.members["Owentank"])
+            self.publish(live, clk, True)
+            t0 = clk["m"]
+            live.call("Owentank", "move_to", x=1, y=2, z=3)    # the walker's step
+            prober.call("Owentank", "path_plan", x=1, y=2, z=3)   # route's check right after it: 3 s later
+            self.assertEqual(inits, [(t0 + 3.0, live.members["Owentank"], made["cfg"]["plan_timeout_s"])],
+                             "its session opens after the wait, with route's own timeout")
+            live.call("Owentank", "path_plan", x=1, y=2, z=3)  # the walker's next one: 3 s after route's
+            prober.call("Owenheal", "status", fields=["pos"])  # another member: its own spacing
+            self.assertEqual(slept, [3.0, 3.0])
+            self.assertEqual([(round(t - t0, 3), tool) for t, _s, tool in sent],
+                             [(0.0, "move_to"), (3.0, "route:path_plan"), (6.0, "path_plan"), (6.0, "route:status")])
+            self.publish(live, clk, None)                     # the backoff ended: nothing waits
+            prober.call("Owentank", "path_plan", x=1, y=2, z=3)
+            live.call("Owentank", "move_to", x=1, y=2, z=3)
+            self.assertEqual(slept, [3.0, 3.0])
+            prober.clients["Owentank"].close(timeout=0.5)
+            self.assertEqual(inits[-1], ("closed", live.members["Owentank"]))
+
+    def test_live_makes_route_with_its_pace(self):
+        from unittest import mock
+        from longmove import live as live_mod
+        live, *_ = self.live()
+        seen = []
+
+        class Route:
+            cfg = {"speeds": {"run_yd_s": 7.0}, "faction": "alliance"}
+            data = {"flight_nodes": []}
+
+            def route(self, req):
+                return {"ok": True, "segments": []}
+        with mock.patch.object(live_mod, "make_route", lambda **k: seen.append(k) or Route()):
+            live.plan({"to": "0:1,2,3"})
+            live.plan({"to": "0:1,2,3"})
+            live.route = None
+            live.node_ids([])
+        self.assertEqual(seen, [{"pace": live.route_pace}] * 2, "made on first use, with Live's pace (plan, node_ids)")
+
     def test_normal_pacing_without_it_after_it_and_with_a_stale_record(self):
         live, clk, sent, slept, _ = self.live()
         for _ in range(3):

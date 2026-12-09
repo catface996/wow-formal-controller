@@ -53,6 +53,7 @@ class World:
         self.no_board = set()
         self.lag = False           # the transport flag (a status field) shows a tick late
         self.age = 0.0             # how old the view's readings are
+        self.status_s = 1          # the record's status_s (SlowStatusWorld: 3, as the collector writes it backing off)
         self.main, self.travel, self.retreat = "Owentank", "idle", False
         self.retreat_why = None
         self.fresh = True
@@ -96,7 +97,7 @@ class World:
     def view(self):
         if not self.fresh:
             return None
-        out = {"ts": self.now - self.age, "status_s": 1, "main": self.main, "travel": self.travel,
+        out = {"ts": self.now - self.age, "status_s": self.status_s, "main": self.main, "travel": self.travel,
                "retreat": self.retreat, "retreat_why": self.retreat_why,
                "members": {n: {k: (list(v) if isinstance(v, list) else v) for k, v in m.items()
                                if k not in ("goal", "follow", "stuck", "land", "aboard", "transport_seen")}
@@ -278,6 +279,26 @@ class LagWorld(World):
         super().advance(dt)
         for m in self.m.values():
             m["snap"] = m["transport"]
+
+
+class SlowStatusWorld(LagWorld):
+    """The collector backs off and nobody fights (collector/runner.py extras_held): status is read every status_s
+    (3) s and the record says status_s 3; the looks (positions) every round. The transport flag (a status field) is
+    the one of the last status read, itself a tick late (LagWorld)."""
+
+    def __init__(self, segments, status_s=3, **kw):
+        super().__init__(segments, **kw)
+        self.status_s, self.status_t, self.status_seen = status_s, None, {}
+
+    def view(self):
+        out = super().view()
+        if out:
+            if self.status_t is None or self.now - self.status_t >= self.status_s - 1e-9:
+                self.status_t = self.now
+                self.status_seen = {n: out["members"][n]["transport"] for n in self.m}
+            for n in self.m:
+                out["members"][n]["transport"] = self.status_seen[n]
+        return out
 
 
 class Shuttle:
@@ -2082,18 +2103,18 @@ class Riding(unittest.TestCase):
         self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
         self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
 
-    def deck_world(self, dock_s, walkers=("Owentank",) + GUARD_FOLLOW, lag=True):
+    def deck_world(self, dock_s, walkers=("Owentank",) + GUARD_FOLLOW, lag=True, slow=False):
         """Menethil, 2026-12-08 04:15 (Supervisor): the docked ship's deck reaches 30 yd round its position at the pier
         point; the main's last step point lies on it, so the main and the two guards that follow it step on board by
         themselves (again 6 s after they get off, when they come back within 30 yd); Owenlight and Owenblade do not.
-        lag: the transport flag shows one tick late (status)."""
+        lag: the transport flag shows one tick late (status). slow: and only every 3 s (SlowStatusWorld)."""
         pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
         segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
                 {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
                  "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
                  "info": {"path": 293, "transport": "Serenity's Shore"}, "seconds": 120},
                 walk_seg(3, pier_b, end, "终点")]
-        wd = (LagWorld if lag else World)(segs)
+        wd = (SlowStatusWorld if slow else LagWorld if lag else World)(segs)
         wd.vehicle = Shuttle("s1", "ship", (100.0, 2.0, 0.0), (600.0, 2.0, 0.0), 0, wd.now, dock_s=dock_s,
                              move_s=60.0, reach=40.0, seen_yd=5000.0)
         seen = {"split": [], "near_deck": []}
@@ -4296,6 +4317,150 @@ class Backoff(unittest.TestCase):
         self.assertEqual(seen["split"], [])
         self.assertTrue([e for e in wd.events if e["event"] == "off_deck"])
         self.assertEqual((short_gaps(wd), st["blocked"]), ([], []))
+
+    # --- review-mcp-keepalive-final-20261209 (APPROVED, 5 low; Supervisor msg_9760a9a6f6b4) ------------------------
+    def test_a_stuck_main_is_judged_stuck_while_its_resends_are_held(self):
+        """Item 1: while the collector backs off, the resend of the main's step (it stands resend_s short of its step
+        point) is held for the pace; each held resend cleared the stuck history, so a main really stuck was never
+        judged stuck (the World replay: 300 s, a move_to every 3 s). Only a held new step (the main at its step point,
+        waiting for the next) clears it now: it stops as without the backoff, at most a pace later each strike."""
+        for resend in (1.0, 2.0):
+            took = {}
+            for bo in (False, True):
+                wd = World(LONG)
+                st = backing_off(wd) if bo else None
+                w = walker(wd, resend_s=resend)
+                self.assertTrue(w.start("0:400,0,0")["ok"])
+                wd.run(w, 6)
+                wd.m["Owentank"]["stuck"] = True
+                t0 = wd.now
+                wd.run(w, 300)
+                self.assertEqual(w.phase, "stopped", (resend, bo, w.why))
+                self.assertIn("卡住", w.why)
+                self.assertEqual([e["how"] for e in wd.events if e["event"] == "stuck"], ["still"] * 3, (resend, bo))
+                took[bo] = wd.now - t0
+                if bo:
+                    self.assertEqual(short_gaps(wd), [], resend)
+            self.assertLessEqual(took[True], took[False] + 3.0 * config.DEFAULTS["max_strikes"], (resend, took))
+
+    def test_the_stop_of_a_looter_goes_at_once_like_the_halt(self):
+        """Item 4, msg_9760a9a6f6b4: "拾取结束时停下拾取人也豁免 3 秒限制（和停下主力一样，停止类命令都立刻发）". The move stops
+        while Owenblade walks to its corpse and its and the main's last calls are under a second old: the halt of the
+        main and the stop of the looter go out in the stop's tick through deps.call_now, nothing waits; these two are
+        all the call_now calls. Deps without call_now (older fakes): deps.call, which waits for the pace."""
+        lt = Loot("test_each_owner_loots_its_corpse_then_the_walk_goes_on")
+        for has_now in (True, False):
+            wd = World(LONG)
+            st = backing_off(wd, period=0)
+            now_calls = []
+            if has_now:
+                def call_now(member, tool, wd=wd, st=st, now_calls=now_calls, **a):
+                    now_calls.append((wd.now, member, tool))
+                    st["last"][member] = wd.now
+                    return World.call(wd, member, tool, **a)
+                wd.call_now = call_now
+            w = walker(wd)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            lt.fight(wd, w, [(0, -25, "Owenblade")])
+            for _ in range(30):
+                wd.step(w)
+                if w.lt and w.lt["cur"] and w.lt["cur"].get("sent") is not None:
+                    break
+            self.assertEqual((w.wait[0], w.lt["cur"]["who"]), ("loot", "Owenblade"), has_now)
+            wd.advance()
+            st["last"].update(Owenblade=wd.now - 0.5, Owentank=wd.now - 1.0)
+            t_stop = wd.now
+            w.request_stop()
+            w.tick()
+            self.assertEqual(w.phase, "stopped", has_now)
+            stops = [c for c in wd.sent("move_to") if c[0] >= t_stop]
+            self.assertEqual([c[1] for c in stops], ["Owentank", "Owenblade"], has_now)
+            blade = wd.m["Owenblade"]["pos"]
+            self.assertLess(d3(wd.last_move("Owenblade"), blade), 1.0, "stopped where it stands")
+            if has_now:
+                self.assertEqual(now_calls, [(t_stop, "Owentank", "move_to"), (t_stop, "Owenblade", "move_to")])
+                self.assertEqual(st["blocked"], [], "no stop waited")
+            else:
+                self.assertEqual([b[4] for b in st["blocked"]], ["_halt_main", "_loot_end"], "the old way: both waited")
+
+    def test_those_already_on_deck_hold_nobody_s_board(self):
+        """Item 5 (mutation U): at the board those whose flag has said "on deck" for the settle time count as boarded
+        and get no board_transport, so a call to one of them just now holds nobody: the others board in that tick
+        (only those still to board are asked whether their spacing allows it). Here the main (on deck) gets a call
+        every tick until the board."""
+        wd, deck, seen, end = Riding.deck_world(self, dock_s=60.0, lag=False)
+        wd.strict_board = True
+        st = backing_off(wd, period=0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        on = {"t": None}
+
+        def early(x):
+            car = x.vehicle.view(x.now)
+            if on["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "docked":
+                on["t"] = x.now                              # on deck at once; the other two 70 yd off
+                for n in ("Owentank",) + GUARD_FOLLOW:
+                    m = x.m[n]
+                    m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                for k, n in enumerate(("Owenlight", "Owenblade")):
+                    x.m[n]["pos"], x.m[n]["goal"], x.m[n]["follow"] = [45.0 - 3 * k, -40.0, 0.0], None, None
+            if on["t"] is not None and not x.sent("board_transport"):
+                st["last"]["Owentank"] = x.now
+            deck(x)
+        wd.run(w, 900, each=early)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(seen["split"], [])
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), ["Owenblade", "Owenlight"], "none for those on deck")
+        self.assertEqual(len({c[0] for c in boards}), 1)
+        self.assertLess(boards[0][0] - on["t"], 30.0, "the first ship")
+        (b,) = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(b["members"], sorted(NAMES))
+        self.assertEqual(short_gaps(wd), [])
+
+    def test_with_status_every_3_s_a_deck_flag_counts_after_8_s(self):
+        """Item 5: while the collector backs off and nobody fights the record's status_s is 3 and the transport flag
+        (a status field) shows up to 3 s and a tick late (SlowStatusWorld; the Backoff tests ran with status_s 1). A
+        flag counts once it has said the same for 2 + 2 x status_s = 8 s: those on deck early count as boarded 8 s
+        after their flag showed (not 4), the others board, all five ride the first ship and get off at the far pier
+        (2 + status_s rounds with every flag off)."""
+        wd, deck, seen, end = Riding.deck_world(self, dock_s=60.0, slow=True)
+        wd.strict_board = True
+        st = backing_off(wd, period=0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        shown, counted, deckers = {}, {}, ("Owentank",) + GUARD_FOLLOW
+        on = {"t": None}
+
+        def early(x):
+            car = x.vehicle.view(x.now)
+            if on["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "docked":
+                on["t"] = x.now                              # on deck at once; the other two right by it
+                for n in deckers:
+                    m = x.m[n]
+                    m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                for k, n in enumerate(("Owenlight", "Owenblade")):
+                    x.m[n]["pos"], x.m[n]["goal"], x.m[n]["follow"] = [70.0 - 3 * k, -8.0, 0.0], None, None
+            if on["t"] is not None and w.r:
+                v = x.view()
+                for n in deckers:
+                    if v["members"][n]["transport"] and n not in shown:
+                        shown[n] = x.now
+                    if n in w.r.get("boarded", ()) and n not in counted:
+                        counted[n] = x.now
+            deck(x)
+        wd.run(w, 900, each=early)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(seen["split"], [])
+        self.assertEqual(wd.view()["status_s"], 3)
+        for n in deckers:
+            self.assertGreaterEqual(shown[n] - on["t"], 1.0, (n, "the flag shows late"))
+            self.assertGreaterEqual(counted[n] - shown[n], 8.0, n)
+            self.assertLess(counted[n] - shown[n], 10.0, n)
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(len({e["t"] for e in boards if e["t"] < on["t"] + 30}), len(boards), "one ship, the first one")
+        self.assertFalse(any(m["aboard"] for m in wd.m.values()), "everyone got off at the far pier")
+        self.assertEqual(short_gaps(wd), [])
 
     def test_one_line_when_following_starts_and_ends_at_most_one_a_minute(self):
         wd = World(LONG)

@@ -7,16 +7,21 @@ servers, the route planner, the log file.
   call(m, tool, a)  one MCP call for member m (its server from collector/config.json, one session each, reopened
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
+  call_now(m, tool, a)  call, never held by the backoff pace below (the walker's stops: the halt of the main,
+                    Supervisor msg_931eb11493bf; the stop of a looter when the move ends, msg_9760a9a6f6b4); it
+                    still counts as m's last call, the next one is paced from it. A lost answer's resend: at once too.
   call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
                     cancelled() ends one. While the collector backs off: once, after pace_s.
   backoff()         the collector's backoff as the record publishes it (backoff_of: {"on": True, "pace_s", ...} while
                     the latest record is fresh and says so, else {"on": False, "stale"}). Meanwhile every call to a
                     member goes out pace_s (3 s) after the last one to it (call and call_patient wait for that:
-                    Live._pace); pace_wait(m) says how long the next one to m would wait (the walker holds a call
-                    for a later tick rather than wait inside one).
+                    Live._pace; call_now does not); pace_wait(m) says how long the next one to m would wait (the
+                    walker holds a call for a later tick rather than wait inside one).
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
-                    path_plan sessions; its links are route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or name fragments the party has not discovered)
+                    path_plan sessions, whose calls are paced like call: make_route / Live.route_pace; its links are
+                    route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or
+                    name fragments the party has not discovered)
                     becomes route's "known": every flight node of the faction except those.
   clock()           time.time.
   load_nodes() / save_nodes(d)   what the walker learnt about the five's flight nodes, data/longmove/nodes.json.
@@ -224,14 +229,47 @@ def member_view(m):
 LINKS = ROOT / "longmove" / "links.json"
 
 
-def make_route(links_path=LINKS):
-    """route's planner with route's own links and the long move's (the tram)."""
+def make_route(links_path=LINKS, pace=None):
+    """route's planner with route's own links and the long move's (the tram). pace(member, tool) (Live.route_pace):
+    asked before each game call of route's Prober (its path_plan checks of a plan's walks, a status when the snapshot
+    is old; route/verify.py), which keeps its own sessions and timeout (PacedClient), so those calls follow the
+    collector's backoff as the walker's do (review-mcp-keepalive-final-20261209 item 2). None: route's own Prober."""
     from route import config as route_config
     from route.service import RouteService
+    from route.verify import Prober
     from route.world import load_links
     rcfg = route_config.load()
     links = load_links(route_config.path_of(rcfg, "links")) + load_links(links_path)
-    return RouteService(cfg=rcfg, links=links)
+    if pace is None:
+        return RouteService(cfg=rcfg, links=links)
+    members, mcp_config = route_config.members(rcfg)
+    member_of = {server: name for name, server in members.items()}
+    timeout = rcfg["plan_timeout_s"]
+
+    def client(server):          # the session Prober would open itself (route/verify.Prober._client), paced
+        return PacedClient(lambda: mcp.Client(server, mcp_config, timeout=timeout), member_of.get(server), pace)
+    prober = Prober(members, mcp_config, timeout_s=timeout, max_age_s=rcfg["snapshot_max_age_s"], client_factory=client)
+    return RouteService(cfg=rcfg, links=links, prober=prober)
+
+
+class PacedClient:
+    """One of route's own MCP sessions (route/verify.Prober: client_factory) whose calls are paced like the walker's:
+    pace(member, tool) before each one; the session itself (its initialize) opens at the first call, after that
+    pace (as Live._send's new session does). close() ends it (collector.mcp.discard)."""
+
+    def __init__(self, open_client, member, pace):
+        self._open, self.member, self.pace, self.client = open_client, member, pace, None
+
+    def call(self, tool, **args):
+        self.pace(self.member, tool)
+        if self.client is None:
+            self.client = self._open()
+        return self.client.call(tool, **args)
+
+    def close(self, *a, **k):
+        if self.client is not None:
+            return self.client.close(*a, **k)
+        return None
 
 
 def resolve_nodes(nodes, items, what="avoid"):
@@ -552,6 +590,17 @@ class Live:
         b = self.backoff()
         return (b["pace_s"],) if b["on"] else BUSY_WAITS_S
 
+    def route_pace(self, member, tool):
+        """Before each game call of route's Prober (make_route's PacedClient; review-mcp-keepalive-final-20261209
+        item 2: its path_plan checks while planning went out at once and left no mark): paced as the walker's calls
+        (Live._pace: while the collector backs off, pace_s after that member's last game call; it counts as the
+        member's last one, so the walker's next call waits pace_s from it). The member's lock only for the pacing:
+        route's call runs on its own session. A member Live does not know: not paced."""
+        if member not in self.locks:
+            return
+        with self.locks[member]:
+            self._pace(member, tool, None)
+
     def flight_masters(self, member):
         r = self._get("/api/sightings", role="flightmaster", near=member, alive=1, limit=5)
         return [{"id": x.get("id"), "pos": x.get("pos"), "name": x.get("name"), "distance": x.get("distance")}
@@ -564,8 +613,10 @@ class Live:
 
     def call_now(self, member, tool, **args):
         """call, never held by the collector's backoff pace (Supervisor msg_931eb11493bf: "停下主力（stop）不受 3 秒限制，
-        立刻发"): the walker's halt of the main, a safety stop that must not wait up to pace_s while the main walks on
-        (~20 yd). It still counts as the member's last call for the next one's pace."""
+        立刻发"; msg_9760a9a6f6b4: "停止类命令都立刻发"): the walker's stops, the halt of the main and the stop of a
+        looter when the move ends, safety stops that must not wait up to pace_s while the member walks on (~20 yd).
+        A lost answer is sent again at once too (RETRY_TOOLS, a new session). It still counts as the member's last
+        call for the next one's pace."""
         return self._send(member, tool, args, False, None, unpaced=True)
 
     def call_patient(self, member, tool, on_busy=None, cancelled=None, **args):
@@ -633,7 +684,7 @@ class Live:
         cost what they really take and flights win where they save time; route's own speed is back afterwards."""
         with self.route_lock:
             if self.route is None:
-                self.route = make_route()
+                self.route = make_route(pace=self.route_pace)
         req = dict(req)
         avoid = req.pop("avoid", None)
         walk = req.pop("walk_yd_s", None)
@@ -688,7 +739,7 @@ class Live:
         """ids or name fragments -> ids (teach); an unknown name raises ValueError."""
         with self.route_lock:
             if self.route is None:
-                self.route = make_route()
+                self.route = make_route(pace=self.route_pace)
         return [i for i, _ in resolve_nodes(self.route.data["flight_nodes"], items, "nodes")]
 
     def log(self, e):

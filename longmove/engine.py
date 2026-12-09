@@ -85,22 +85,26 @@ save_fights(samples) (what it learnt, kept across moves); notify(to, subject, bo
 error, kind}: one Orca message (a start's notify, sent from a thread when the move ends); load_outbox() /
 save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
 notify target before a start); backoff() -> {"on", "pace_s", ...} and pace_wait(member) -> s
-(the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before).
+(the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before); call_now(member,
+tool, **a) (a stop sent at once, never held by the backoff pace; without it: call).
 
 The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
 间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): while the latest snapshot record is fresh and says the
 collector backs off (its "backoff"), every game call to a member goes out pace_s (3 s) after the last one to it
 (live.Live._pace: per member, as the collector reads each member once a round), and a call refused as busy is sent
 again once, pace_s later. The walker holds a call that may as well go on a later tick (_held): the main's path_plan
-and step (a held step clears the stuck history; a step is resent only from a reading taken resend_s after it, so a
-late reading never resends one), follow, the gathering moves, the flight's flight_map round and its fly round (each
-to all five in one tick, the flies at least pace_s after the flight_maps, on that tick's view), the rides' moves, the
-boards (all in one tick once nobody is held; the car's time left is judged again then: too little and the party
-waits for the next), the leaves (leave_max_s counts on), loot's moves and loot. Halts, the loot scan, a plan request
-and a stuck re-plan wait inside deps (at most pace_s). The collector's rounds keep their period (only its extra reads
-slow down: collector/runner.py), so the data waits are as always. No fresh record (the collector stopped): no
-backoff, the pacing as before. One log line when following it starts / ends (_follow_backoff, at most one a
-minute)."""
+and step (a held step at the step point clears the stuck history, a held resend does not; a step is resent only
+from a reading taken resend_s after it, so a late reading never resends one), follow, the gathering moves, the
+flight's flight_map round and its fly round (each to all five in one tick, the flies at least pace_s after the
+flight_maps, on that tick's view), the rides' moves, the boards (all in one tick once nobody is held; the car's time
+left is judged again then: too little and the party waits for the next), the leaves (leave_max_s counts on), loot's
+moves and loot. The stops go at once (deps.call_now; they still count as the member's last call): the halt of the
+main (Supervisor msg_931eb11493bf) and the stop of a looter when the move ends while it walks to its corpse
+(msg_9760a9a6f6b4 "停止类命令都立刻发"). The loot scan, a plan request (route's path_plan checks for it too:
+live.make_route) and a stuck re-plan wait inside deps (at most pace_s a call). The collector's rounds keep their
+period (only its extra reads slow down: collector/runner.py), so the data waits are as always. No fresh record (the
+collector stopped): no backoff, the pacing as before. One log line when following it starts / ends (_follow_backoff,
+at most one a minute)."""
 import hashlib
 import json
 import math
@@ -1359,7 +1363,9 @@ class Walker:
 
     def _loot_end(self, now, how, halt=False):
         """End the stage (one loot_done). halt: the move ends: a looter other than the main still walking to its
-        corpse is stopped where it stands (the main is halted by the stop; loot review 9)."""
+        corpse is stopped where it stands (the main is halted by the stop; loot review 9). That stop goes at once
+        while the collector backs off (deps.call_now, msg_9760a9a6f6b4: "拾取结束时停下拾取人也豁免 3 秒限制（和停下主力
+        一样，停止类命令都立刻发）")."""
         lt = self.lt
         self.lt = None
         if lt is None:
@@ -1369,7 +1375,7 @@ class Walker:
             try:
                 p = pt((((self.deps.view() or {}).get("members") or {}).get(cur["who"]) or {}).get("pos"))
                 if p is not None:
-                    self._call(cur["who"], "move_to", x=round(p[0], 2), y=round(p[1], 2), z=round(p[2], 2))
+                    self._call(cur["who"], "move_to", now=True, x=round(p[0], 2), y=round(p[1], 2), z=round(p[2], 2))
             except Exception:  # noqa: BLE001  logged in _call
                 pass
         left = len(lt["queue"]) + (1 if cur else 0)
@@ -1389,8 +1395,11 @@ class Walker:
 
     def _call(self, member, tool, patient=False, now=False, **args):
         """patient (only where one failure stops the whole move): deps.call_patient, which sends a call the server
-        refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once. now (the halt of
-        the main, Supervisor msg_931eb11493bf): deps.call_now, not held by the collector's backoff pace."""
+        refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once. now (the stops:
+        the halt of the main, Supervisor msg_931eb11493bf; the stop of a looter when the move ends while it walks to
+        its corpse, msg_9760a9a6f6b4 "停止类命令都立刻发"): deps.call_now, not held by the collector's backoff pace.
+        These two are every stop the walker sends: it sends no stop_follow / stop_attack / cancel (a follower stops
+        with the main it follows), and a ride's leave_transport is no stop (it waits for the pace like a board)."""
         try:
             if patient and hasattr(self.deps, "call_patient"):
                 return self.deps.call_patient(member, tool, on_busy=self._busy_note, cancelled=self._cancelled, **args)
@@ -1444,8 +1453,9 @@ class Walker:
         """The collector backs off and this member's last game call went out less than pace_s ago (deps.pace_wait):
         the calls that can as well go on a later tick wait for one (the main's step and path_plan, follow, the
         flight's two rounds, the rides' moves, boards and leaves, loot), so a tick never waits and each round of
-        orders goes out together on a fresh view; the rest (halts, the loot scan, a plan request, a stuck re-plan)
-        wait in deps (live.Live._pace)."""
+        orders goes out together on a fresh view. The stops (the halt of the main, the stop of a looter when the move
+        ends) go at once (deps.call_now: Supervisor msg_931eb11493bf, msg_9760a9a6f6b4); the rest (the loot scan, a
+        plan request with route's path_plan checks for it, a stuck re-plan) wait in deps (live.Live._pace)."""
         if self.bo is None or not hasattr(self.deps, "pace_wait"):
             return False
         try:
@@ -2099,7 +2109,11 @@ class Walker:
                  and d3(mp, w["sent_pos"]) < 1.0 and d3(mp, w["sent"]) > c["reach_yd"])
         if new or again:
             if self._held(self.main):
-                w["hist"] = []                     # held for the backoff: standing now is no sign of being stuck
+                # held for the backoff. At its step point waiting for the next step (new): standing there is no sign
+                # of being stuck. A held resend (it stands short of the step point) keeps the history, so a stuck
+                # main is still judged stuck (review-mcp-keepalive-final-20261209 item 1: each held resend cleared it)
+                if new:
+                    w["hist"] = []
                 return
             self._send_step(mp, carrot, again=bool(again and not new))
 
