@@ -847,7 +847,7 @@ function formatLoot(r, t) {
         text: `待人工分配：${item}（尸体 ${r.corpse_name || r.corpse || '?'}${r.suggest ? `，建议给 ${r.suggest}` : ''}）${r.why ? '：' + r.why : ''}${gave ? `；放弃的任务份额：${gave}` : ''}` };
     }
     case 'method': return { t, type: 'event', cls: 'c-incident', label: '拾取方式', key: 'loot', who,
-      text: `${r.who ? r.who + ' 的 loot 回答里有 ' : ''}${r.why === 'rolling' ? 'roll（队伍拾取）' : r.why === 'round_robin' ? '轮流拾取的剩余物品' : r.why || '?'}：${r.text || '拾取方式不是自由拾取'}` };
+      text: `${r.who ? r.who + ' 的 loot 回答里有 ' : ''}${r.why === 'rolling' ? 'roll（队伍拾取）' : r.why === 'round_robin' ? '轮流拾取的剩余物品' : r.why === 'master_loot' ? '队长分配的物品（master_loot）' : r.why || '?'}：${r.text || '拾取方式不是自由拾取'}` };
     case 'yield': return { t, type: 'event', cls: r.end ? 'c-event' : 'c-incident', label: '让位', key: r.end ? null : 'loot', who,
       text: r.end ? `${q(r.kind)} 让位结束（${q(r.who)} 站住了）` : `给舵手让位（${q(r.kind)}）：${r.why || r.who || '?'}${r.until ? `，到 ${hhmmss(r.until).slice(0, 8)}` : ''}` };
     case 'hold': return { t, type: 'event', cls: 'c-event', label: '手动锁', key: null,

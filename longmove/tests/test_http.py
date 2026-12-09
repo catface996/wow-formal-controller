@@ -42,8 +42,8 @@ class FakeWalker:
                           else ("start", to, avoid))
         return {"ok": True}
 
-    def request_stop(self):
-        self.calls.append(("stop",))
+    def request_stop(self, exit=False):
+        self.calls.append(("stop", "exit") if exit else ("stop",))
         return {"ok": True, "phase": "stopping"}
 
     def teach(self, discovered, undiscovered):
@@ -316,6 +316,16 @@ class Api(unittest.TestCase):
         self.assertEqual(self.post("/api/longmove/plan", {"to": "node:Darkshire", "from": "0:-3688.6,-838.1,11.2"})[0], 200)
         self.assertEqual(self.w.calls, [("plan", "node:Menethil"), ("plan", "0:1,2,3"), ("start", "0:1,2,3"), ("stop",),
                                         ("plan", "node:Darkshire", "0:-3688.6,-838.1,11.2", None)])
+
+    def test_the_console_s_exit_stop_reaches_the_walker(self):
+        """Supervisor msg_bba252347100 (review-lootplus-code-followup-20261209 item 1): the console's quit / stop all
+        posts {"exit": true}: request_stop(exit=True); false or no key: the stop as always; anything else 400."""
+        self.assertEqual(self.post("/api/longmove/stop", {"exit": True})[0], 200)
+        self.assertEqual(self.post("/api/longmove/stop", {"exit": False})[0], 200)
+        self.assertEqual(self.post("/api/longmove/stop", {})[0], 200)
+        for bad in ("yes", 1, None, [True]):
+            self.assertEqual(self.post("/api/longmove/stop", {"exit": bad})[0], 400, bad)
+        self.assertEqual(self.w.calls, [("stop", "exit"), ("stop",), ("stop",)])
 
     def test_avoided_flight_points_reach_the_planner(self):
         """Field test 1: the executor knows the party never discovered Thorium Point / Morgan's Vigil."""

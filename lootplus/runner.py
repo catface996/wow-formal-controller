@@ -807,8 +807,12 @@ class Looter:
         # 3.6: no corpse_view key in the record at all: an old collector or loot_window_s 0 -> the sightings cache;
         # keys that are all false: the window is closed now -> a live run asks for it and waits (corpse_request)
         source = "record" if any("corpse_view" in (m or {}) for m in members.values()) else "sightings"
+        # 3.8 / 12.6 (Supervisor msg_bba252347100): the loot method from the config by the main's map, checked against
+        # the loot replies (_loot); the record's loot_owner says nothing of it
+        method, place = config.loot_method(c, (members.get(view["main"]) or {}).get("map"))
         run = {"n": self.n, "why": reason, "by": by, "text": text, "t0": now, "max_s": cap, "level": lv,
                "dry": lv != "live", "main": view["main"], "phase": "data", "source": source,
+               "method": method, "method_from": "config", "method_config": method, "method_place": place,
                "loot_yd": float(loot_yd) if loot_yd else c["loot_yd"], "enemy_yd": enemy_yd,
                "recent": self._recent(now), "requested": False, "corpses": {}, "queues": {}, "cur": {},
                "got": {}, "skipped": [], "manual": [], "destroyed": [], "sell": [], "unsure": [], "assigned": [],
@@ -874,9 +878,10 @@ class Looter:
         if run["source"] == "sightings":
             rec2["corpses"] = self._sightings(view)
         c = self._cfg_run()
-        p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
-                          done_ids=self.done_ids, recent=run["recent"], trades=self.trades)
         members = rec2.get("members") or {}
+        p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
+                          done_ids=self.done_ids, recent=run["recent"], trades=self.trades, method=run["method"],
+                          free=self._free_all(rec2))
         for cp in p["corpses"]:
             run["corpses"][cp["id"]] = {"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"),
                                         "pos": cp["pos"], "first": None, "first_done": False, "after": set(),
@@ -896,7 +901,8 @@ class Looter:
                             "owner": cp.get("loot_owner"), "can": cp.get("can")} for cp in p["corpses"]],
                   tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"]}
                          for t in p["tasks"]],
-                  free={n: plan._free(members.get(n), self.cfg) for n in MEMBERS}, method=self._method_of(p["corpses"]))
+                  free={n: plan._free(members.get(n), self.cfg) for n in MEMBERS}, method=run["method"],
+                  method_from=run["method_from"], method_place=run["method_place"])
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
@@ -906,15 +912,6 @@ class Looter:
             return self._end("done", "演练：只计划")
         if not run["corpses"]:
             return self._end("done", "没有尸体")
-
-    @staticmethod
-    def _method_of(corpses):
-        """7.1 / 3.8: the loot method as the record shows it, no call: a corpse of ours with a loot_owner -> not free
-        for all (master / group / round robin: its loot replies say which); corpses with can and no owner ->
-        free_for_all; no corpse -> None."""
-        if any(c.get("loot_owner") in MEMBERS for c in corpses):
-            return "not_free_for_all"
-        return "free_for_all" if any(c.get("can") for c in corpses) else None
 
     @staticmethod
     def _task(t, cs):
@@ -1167,34 +1164,68 @@ class Looter:
         tried |= {t["who"]} | set(exclude)
         self._pick_first(cs, self.live.record() or {}, self.clock())
 
-    def _pick_first(self, cs, rec, now):
+    def _pick_first(self, cs, rec, now, max_tier=None):
         """The next first looter of a corpse from a record that shows it (its can: the corpse_view looks); a record
         that does not show it keeps the corpse open (3.6: not seen is not gone; review-lootplus-code-20261209 item 7)
-        until one does, gone_count or corpse_s without it (or run_max_s) end it."""
+        until one does, gone_count or corpse_s without it (or run_max_s) end it. By the run's loot method (12.6): a
+        free for all picks among who sees can and has not been tried, never by the loot_owner; another method: the
+        corpse is its loot_owner's, so once he was tried nobody else can loot it. max_tier (_room's switch before
+        clearing): only one who needs no clearing, and the corpse is neither closed nor waited for. -> True when a
+        new first looter is queued."""
         run = self.run
         x = next((c for c in rec.get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
         if x is None:
+            if max_tier is not None:
+                return False
             cs.setdefault("refirst_t", now)
             if now - cs["refirst_t"] >= self.cfg["corpse_s"]:
                 self._close(cs, f"换第一拾取人：{self.cfg['corpse_s']:.0f} 秒没在记录里看到这具尸体")
-            return
+            return False
         cs.pop("refirst_t", None)
-        can = [k for k in (x.get("can") or []) if k not in cs.get("tried", ())]
+        tried = cs.get("tried", ())
+        can = [k for k in (x.get("can") or []) if k not in tried]
+        owner = x.get("loot_owner") if run["method"] != plan.FFA else None
         h = {"who": None}
-        if can:
+        if owner and owner in tried:
+            h = {"who": None, "why": f"尸体归 {owner}（{run['method']}），他捡不了"}
+        elif can or owner:
             corpse = dict(x, id=cs["id"], pos=cs["pos"], can=can)
             h = plan.first_looter(corpse, plan.with_trades(rec, self.trades), run["main"], self._cfg_run(),
                                   {k: plan.needs_of(self.party, k, self.clock(), self.cfg["quests_max_age_s"])
-                                   for k in MEMBERS}, self.drops, run["recent"])
+                                   for k in MEMBERS}, self.drops, run["recent"], method=run["method"],
+                                  free=self._free_all(rec), max_tier=max_tier)
         if h.get("who"):
             cs["first"] = h["who"]
             cs["planned"].add(h["who"])
             run["queues"].setdefault(h["who"], []).append(
                 self._task(dict(h, escort=plan.escort_for(h["who"], cs["pos"], run["main"], rec, self.cfg)), cs))
-        else:
-            self._close(cs, "没有能拾取的人")
+            return True
+        if max_tier is None:
+            why = h.get("why")
+            self._close(cs, "没有能拾取的人" + (f"（{why}）" if why and why != "没有能拾取的人" else ""))
+        return False
+
+    def _repick(self, rec, now):
+        """The run's loot method changed (a loot reply showed another one, 12.6): the first looters not on their way
+        yet are picked again by it (one already walking or looting goes on: a refused loot changes him as always)."""
+        run = self.run
+        busy = {t["cid"] for t in run["cur"].values() if t.get("kind") == "first"}
+        for cid, cs in run["corpses"].items():
+            if cs["closed"] or cs["first_done"] or cid in busy:
+                continue
+            queued = [k for k, q in run["queues"].items() if any(x["cid"] == cid and x["kind"] == "first" for x in q)]
+            if not queued:
+                continue
+            for k in queued:
+                run["queues"][k] = [x for x in run["queues"][k] if not (x["cid"] == cid and x["kind"] == "first")]
+            self._pick_first(cs, rec, now)
 
     # ------------------------------------------------------------------------------------------- space (5.3, 5.4)
+    def _free_all(self, rec):
+        """Everyone's free slots now (_free_now; None: not known)."""
+        members = (rec or {}).get("members") or {}
+        return {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+
     def _free_now(self, n, m):
         """5.3: the record's free slots - the new ids loot+ made him take since that read + the stacks really
         destroyed since."""
@@ -1205,26 +1236,46 @@ class Looter:
 
     def _room(self, n, t, m, rec, view, now):
         """Before a member walks to a corpse: enough free slots (5.3), else clearing (5.4: under the iron rule's cap a
-        dry run only, which frees nothing: the first looter is changed, an own share is skipped). -> go on."""
+        dry run only, which frees nothing). The first looter of a free for all is switched first (Supervisor
+        msg_bba252347100: "switch before clearing"): another one who sees can and needs no clearing loots it; only
+        when there is none is it cleared for him (purpose as the task's), and a corpse of a loot_owner (another
+        method) only ever for him. A dry clearing gives the first looter's corpse up (nobody with room); an own
+        share is skipped. -> go on."""
         free = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg)
-        cl = self.run["clear"]
+        run = self.run
+        cl = run["clear"]
         if cl is not None and cl["who"] == n:
             return False                                     # 5.4 step 5: nothing else to him while clearing
         if free is None or free >= need:
             return True
+        cs = run["corpses"].get(t["cid"])
+        first = t["kind"] == "first" and cs is not None and not cs["first_done"]
+        if first and run["method"] == plan.FFA:
+            cs.setdefault("tried", set()).add(n)
+            if self._pick_first(cs, rec, now, max_tier=1):
+                run["cur"].pop(n, None)
+                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"],
+                          why=f"包满：换成 {cs['first']}（先换人再清理）")
+                return False
         short = need - free
         lv, capped = config.effective(self.cfg, "clear")
-        if lv == "live" and self.run["clear"] is None:       # _clear_step: the backoff ends it at once (skip backoff)
-            self.run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "quests",
-                                 "quests": {}, "plan": None, "i": 0, "freed": 0, "t0": now}
+        if lv == "live" and run["clear"] is None:            # _clear_step: the backoff ends it at once (skip backoff)
+            run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "quests",
+                            "quests": {}, "plan": None, "i": 0, "freed": 0, "t0": now}
             return False
         elif lv != "off":
-            self._clear_dry(n, short, t["purpose"], now, self.run, capped)
+            self._clear_dry(n, short, t["purpose"], now, run, capped)
         why = "包满，清理只演练" if lv != "live" else "包满，能删的都删了"
-        if t["kind"] == "first":
-            self.run["cur"].pop(n, None)
-            self._log("skip", run=self.run["n"], who=n, corpse=t["name"], id=t["cid"], why=why + "：换人")
+        if first and lv != "live":
+            run["cur"].pop(n, None)
+            why += "：没有空格够的人能捡" if run["method"] == plan.FFA else f"：尸体归 {n}"
+            run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
+            self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
+            self._close(cs, why, log=False)
+        elif t["kind"] == "first":
+            run["cur"].pop(n, None)
+            self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why + "：换人")
             self._refirst(t)
         else:
             self._task_skip(n, t, why, done=False)
@@ -1526,10 +1577,19 @@ class Looter:
                   items=[{k: i.get(k) for k in ("id", "name", "count", "quest") if i.get(k) is not None} for i in got],
                   remaining=[{k: i.get(k) for k in ("id", "name", "count", "reason")} for i in r["remaining"]] or None,
                   master_loot=r["master_loot"] or None, note=r["note"])
-        if any(x.get("reason") == "round_robin" for x in r["remaining"]) or r["rolling"]:
-            self._log("method", run=run["n"], who=n, corpse=t["name"],
-                      why="rolling" if r["rolling"] else "round_robin",
-                      text="拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）")
+        shown = plan.reply_method(r)
+        if plan.method_conflict(run["method"], shown):
+            # 3.8 / 12.6 (Supervisor msg_bba252347100): the reply shows another loot method than the run's (the
+            # config's): a method warning, and this run goes on by the reply's
+            was = run["method"]
+            run["method"], run["method_from"] = shown, "reply"
+            self._log("method", run=run["n"], who=n, corpse=t["name"], id=t["cid"],
+                      why={"master": "master_loot", "group": "rolling"}.get(shown, "round_robin"), method=shown,
+                      config=run["method_config"], place=run["method_place"],
+                      was=was if was != run["method_config"] else None,
+                      text=f"拾取方式和配置不一致：配置是 {run['method_config']}（{run['method_place']}），"
+                           f"loot 回复是 {shown}：这一轮按 {shown} 办（loot+ 不回 roll、不改拾取方式）")
+            self._repick(rec, now)
         self._escort_done(t)
         run["cur"].pop(n, None)
         cs["looted"] = True
@@ -1564,18 +1624,7 @@ class Looter:
         del cs["rem_wait"]
         capped = plan.capped_left(ids, self.items) + [None for x in w["left"] if x.get("id") is None]
         if capped:
-            needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) for k in MEMBERS}
-            x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
-            forgone = plan.forgone_shares(dict(cs, can=list((x or {}).get("can") or MEMBERS)), w["who"], needs, (),
-                                          ids, self.drops)
-            why = "留在尸体上的有蓝色拾取绑定（或品质 / 绑定读不到）：这具尸体对所有人关闭"
-            by_id = {x.get("id"): x for x in w["left"]}
-            self._manual([{"item": i, "corpse": cs["id"], "corpse_name": cs.get("name"),
-                           "name": (info_of(self.items, i) or {}).get("name") or (by_id.get(i) or {}).get("name"),
-                           "reason": (by_id.get(i) or {}).get("reason"),
-                           "suggest": self._suggest(i, rec, cs) if i is not None else None, "why": why,
-                           "forgone": forgone} for i in capped])
-            self._close(cs, why, log=False)
+            self._close_capped(cs, w, capped, rec, now)
             return True
         full = [x for x in w["left"] if x.get("reason") == "bags_full"]
         if full:
@@ -1583,6 +1632,40 @@ class Looter:
         elif not self.run["gear_q"]:
             self._mark_done(cs, now)
         return True
+
+    UNKNOWN_WHY = "物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）"
+
+    def _close_capped(self, cs, w, capped, rec, now, unknown=()):
+        """A capped leftover closes the corpse to everyone: one manual line each (the item, its reason, who 5.5 would
+        give it to, the quest shares given up). unknown: the ones whose item_info never came (the run's end):
+        "物品未知，可能是蓝色拾取绑定", no suggestion."""
+        ids = [x["id"] for x in w["left"] if x.get("id") is not None]
+        needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) for k in MEMBERS}
+        x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
+        forgone = plan.forgone_shares(dict(cs, can=list((x or {}).get("can") or MEMBERS)), w["who"], needs, (),
+                                      ids, self.drops)
+        why = "留在尸体上的有蓝色拾取绑定（或品质 / 绑定读不到）：这具尸体对所有人关闭"
+        by_id = {x.get("id"): x for x in w["left"]}
+        self._manual([{"item": i, "corpse": cs["id"], "corpse_name": cs.get("name"),
+                       "name": (info_of(self.items, i) or {}).get("name") or (by_id.get(i) or {}).get("name"),
+                       "reason": (by_id.get(i) or {}).get("reason"),
+                       "suggest": self._suggest(i, rec, cs) if i is not None and i not in unknown else None,
+                       "why": self.UNKNOWN_WHY if i in unknown else why, "forgone": forgone} for i in capped])
+        self._close(cs, why, log=False)
+
+    def _leftover_unjudged(self, cs, now):
+        """review-lootplus-code-followup-20261209 item 2 (Supervisor msg_bba252347100): the run ends (A, B, a timeout)
+        while what a loot left still waits for its item_info: the ones still not known (and any capped one beside
+        them, or one without an id) are written as manual ("待人工分配"), so the helmsman knows a rare bind-on-pickup
+        may be on the corpse; nobody is sent (the run is over). Local files only: no call."""
+        w = cs.get("rem_wait")
+        ids = [x["id"] for x in w["left"] if x.get("id") is not None]
+        unknown = [i for i in ids if info_of(self.items, i) is None]
+        no_id = [None for x in w["left"] if x.get("id") is None]
+        del cs["rem_wait"]
+        capped = plan.capped_left(ids, self.items) + no_id
+        if capped:
+            self._close_capped(cs, w, capped, self.live.record(), now, unknown=set(unknown) | {None})
 
     def _learn(self, cs, n, r):
         """5.2: the drop table, learnt from every loot reply: entry -> item id -> per_person (seen in two members' loot
@@ -1625,8 +1708,13 @@ class Looter:
                              why="包满：腾过格子还是放不下")
         purpose = "quest" if quest_item else bags.purpose_of(ids, self.items, qids)
         if not quest_item:
+            # 5.3 bags_full item 3, the same order as the first looter's (Supervisor msg_bba252347100): first one who
+            # sees its can and has room; only when there is none, slots for him
             members = (rec or {}).get("members") or {}
-            room = [k for k in MEMBERS if k != n and (self._free_now(k, members.get(k)) or 0) >= 1
+            x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
+            can = set((x or {}).get("can") or ())
+            room = [k for k in MEMBERS if k != n and k in can
+                    and (self._free_now(k, members.get(k)) or 0) >= bags.need_free("own", self.cfg)
                     and plan.member_reason(members.get(k)) is None
                     and plan.reach_reason(members.get(k), cs, self.cfg) is None]
             if room:
@@ -1817,6 +1905,12 @@ class Looter:
                         late.append(n)                   # the exit's 1 s is over: given up
                         continue
                     (stopped if self._halt(n, view, limit=left) else failed).append(n)
+        for cs in run["corpses"].values():                   # what a loot left still waited for its item_info
+            if cs.get("rem_wait") and not cs["closed"]:
+                try:
+                    self._leftover_unjudged(cs, now)
+                except Exception:  # noqa: BLE001  the run ends all the same
+                    cs.pop("rem_wait", None)
         self.run = None
         if run["requested"]:
             self._write_request(now, f"run {run['n']} {how}", run["n"])

@@ -39,6 +39,26 @@ class Defaults(unittest.TestCase):
         self.assertIn(c["mode"], ("off", "dryrun"))
         self.assertEqual((c["auto"], c["longmove_delegate"], c["set_loot_method"], c["roll_answer"]),
                          (False, False, False, False))
+        self.assertEqual(c["loot_method"], {"continent": "free_for_all", "instance": "master"},
+                         "12.6: FFA in the open world, master loot in instances (wow-loot-method-free-for-all)")
+
+    def test_loot_method(self):
+        """12.6 (Supervisor msg_bba252347100): the party's loot method from the config, by the main's map."""
+        c, bad = config.parse({})
+        self.assertEqual((c["loot_method"], bad), ({"continent": "free_for_all", "instance": "master"}, []))
+        c, bad = config.parse({"loot_method": {"continent": "round_robin"}})
+        self.assertEqual((c["loot_method"], bad), ({"continent": "round_robin", "instance": "master"}, []))
+        for raw in ("master", {"continent": "ffa"}, {"instance": None}, {"city": "master"}):
+            c, bad = config.parse({"loot_method": raw})
+            self.assertEqual(c["loot_method"], {"continent": "free_for_all", "instance": "master"}, raw)
+            self.assertEqual(len(bad), 1, raw)
+        c = config.parse({"loot_method": {"continent": "group", "instance": "need_before_greed"}})[0]
+        self.assertEqual([config.loot_method(c, m) for m in (0, 1, 36, None, True)],
+                         [("group", "continent"), ("group", "continent"), ("need_before_greed", "instance"),
+                          ("need_before_greed", "instance"), ("need_before_greed", "instance")])
+        a = config.parse({})[0]
+        a["loot_method"]["continent"] = "master"
+        self.assertEqual(config.parse({})[0]["loot_method"]["continent"], "free_for_all", "defaults not shared")
 
     def test_defaults_not_shared(self):
         a, _ = config.parse({})

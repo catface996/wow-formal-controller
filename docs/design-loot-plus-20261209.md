@@ -44,7 +44,7 @@ longmove 的战后拾取（2026-12-07 起）只管赶路中的战斗、只让一
 ### 2.2 选定做法的细节
 
 - 代码：`lootplus/`：`README.md`、`config.py`（配置和每次 tick 重读）、`plan.py`（纯函数：尸体筛选、谁先捡、谁还要捡）、`bags.py`（纯函数：空格计算、删除计划 `plan_clear(..., purpose)`、允许 / 禁止名单、售价分档）、`gear.py`（纯函数：能不能用、打分、分给谁）、`items.py`（物品属性缓存）、`runner.py`（`Looter`：`tick(now)`、`start_run(reason, **limits) -> {"accepted", "why", "run"}`、`run_done(run)`（还在捡是 None，结束了是 `{"how", "summary"}`）、`stop(why, halt=False)`、`hold(by, s)`、`release(by)`、`state()`）、`http.py`（`/api/loot*` 的处理函数）、`tests/`。
-- 宿主：`longmove/__main__.py` 在建好 `Walker` 后建 `Looter(live, walker, cfg_path)`；主循环在同一个 `with lock` 里先 `walker.tick()` 再 `looter.tick()`，两个各自 try/except；退出时（`finally` 里）`looter.stop("exit", halt=True)` 排在 `stop_or_abort(walker, …)` 之后、`walker.flush_danger()` / `walker.flush_notify()` 之前（放在 walker 停止之前会推迟主力的 halt，放在 flush 之后进程可能已经被杀）；它是尽力而为：一次 `call_now` 最长可能等到 5 秒客户端超时，而控制台写 stop 文件后约 3 秒就杀进程（`heal-guard-app/main.js:440-442`）。`longmove/http.py` 把 `/api/loot`、`/api/loot/run`、`/api/loot/hold`、`/api/loot/release` 转给 `lootplus/http.py`；处理函数只改 `Looter` 的状态、不调游戏，`wait_s` 的等待不占着锁；所有游戏调用都在 `looter.tick()` 里发。
+- 宿主：`longmove/__main__.py` 在建好 `Walker` 后建 `Looter(live, walker, cfg_path)`；主循环在同一个 `with lock` 里先 `walker.tick()` 再 `looter.tick()`，两个各自 try/except；退出时（`main` 的 `finally` 调 `shutdown`）先 `looter.stop("exit", halt=True)`，再 `stop_or_abort(walker, …)`，最后 `walker.flush_danger()` / `walker.flush_notify()`（Supervisor msg_50a4f69a2f1f：服务退出按 B 类；放在 flush 之后进程可能已经被杀）。loot+ 这一步每人只发一次 `Live.call_now_once`（不重发、不开新会话），一共 1 秒，位置和模块 2 的状态用上一个 tick 的 view（msg_da4ee6e50882），所以主力的停下最多推迟约 1 秒；它是尽力而为：控制台写 stop 文件后约 3 秒就杀进程（`heal-guard-app/main.js` 的 before-quit）。**控制台退出、一键停止全部、结束全部**时，控制台先发 `POST /api/longmove/stop {"exit": true}`，walker 下一个 tick 先 `looter.stop("exit", halt=True)`、再停自己，顺序和 `shutdown` 一样（12.6，Supervisor msg_bba252347100）。`longmove/http.py` 把 `/api/loot`、`/api/loot/run`、`/api/loot/hold`、`/api/loot/release` 转给 `lootplus/http.py`；处理函数只改 `Looter` 的状态、不调游戏，`wait_s` 的等待不占着锁；所有游戏调用都在 `looter.tick()` 里发。
 - 读：采集器的快照记录（通过 `Live`，新加一个 `Live.record()` 取原始记录，不改 `compose`，免得动 longmove 的字段契约测试）、模块 2 的 travel / retreat / main（`Live.view()` 已有）、采集器新写的 `data/party_items.json`（第 4 节）、守护的动作日志 `logs/decide_<角色>.jsonl`（每 tick 从上次读到的字节位置往后读新行，记最近 5 秒的动作，3.4；不用 `data/decisions/<角色>.json`：它只有最新一轮、约 1 秒重写一次，tick 抖动时会漏掉守护发 follow 的那一轮）、交水的 `data/trade/<角色>.json`（`decide/trade.py`，谁在交水，3.3 / 5.2）、`collector/config.json` 的 `loot_window_s`（3.6，文件变了才重读）。这些都是本地文件，不是游戏调用；**loot+ 自己不轮询游戏**。
 - 调用：只有动作和"跟着动作的读取"：`move_to`、`loot`、`loot_assign`、`destroy_item`；删除前的 `quest_log` / `inventory`；新物品的 `item_info`；master 分配前过期的 `equipment`；拾取方式不明时的 `party`；开关打开时的 `set_loot_method`、`loot_roll`。**不调 `events`，不调 `look`**。怎么发：
   - **不在调用里等**（照 `longmove/engine.py` 的 `_held`）：给 M 发任何调用之前，`Live.pace_wait(M) > 0`（采集器在退避、离 M 上一次调用不到 pace_s）就不发，留到下一个 tick 按新的记录重新判断；**不用 `call_patient`**（服务器回"忙"也不在 tick 里重发，下一个 tick 重新判断）。
@@ -105,7 +105,7 @@ longmove 的战后拾取（2026-12-07 起）只管赶路中的战斗、只让一
 
 - 一轮超过 `run_max_s` 60 秒（方式 2 用 longmove 的 `loot_max_s` 30 秒）。
 - 开关关掉：`mode` 或 `parts.loot` 改得低于 `live`；连续出错 3 次自动变 off（3.5）。
-- 服务退出（stop 文件、控制台退出）。
+- 服务退出（stop 文件、控制台退出；控制台退出 / 一键停止全部 / 结束全部时由 walker 先停 loot+ 的人，见 12.6）。
 
 停人**只停非主力**、**只停 loot+ 正在派去走**（已经发了 move_to、还没到、还没捡）的人，走 `Live.call_now(m, "move_to", 他自己的位置)`（位置取 `Live.view()`，拿不到就不发），不受退避的 pace 限制，也不看 1.5 秒预算。主力陪走到一半时不停主力（陪走的 move_to 每条最多 `escort_step_yd` 10 码，3.7，他最多再走完这一步）；被陪的人不是主力，照常停在原地。A 类和 B 类同时成立按 A 类（零调用）。
 
@@ -201,6 +201,8 @@ loot+ 每个 tick 记下三样东西：
 
 ### 3.8 拾取方式（FFA / master / group）
 
+> 1a 演练后改了（12.6，Supervisor msg_bba252347100）：拾取方式取 `lootplus/config.json` 的 `loot_method`（按主力所在地图），live 时用 loot 回复核对；**loot_owner 不再用来推断拾取方式**。下面第一条和 12.6 不一致时以 12.6 为准。
+
 - 不额外调用就能知道：尸体有没有 loot_owner（FFA 下没有 owner 但有 can）；loot 回复里有 `master_loot` → master；有 `rolling` → group / need_before_greed；`remaining` 里有 `round_robin` → round robin 或 group 的阈值以下。只有在拿不准又要紧时（第三阶段，或记录里五个人一起读不到再恢复之后，即可能重登过）调一次 `party` 看 `loot_method`。
 - 野外：FFA（现行规则 wow-loot-method-free-for-all）。看到别的方式（12-07 晚上就出现过 round_robin 剩余物品）：写 `method` 警告行和控制台事件；`set_loot_method` 开着时由 Owentank（队长）发 `set_loot_method method=free_for_all`，10 分钟内最多一次。
 - 副本：master，Owentank 是 master looter，阈值 2（第三阶段）。`set_loot_method` 开着时：进副本（地图不是 0、1）设 master（`master` 参数是 Owentank 的 id 2136），出副本设回 FFA。默认关：现在由舵手手动设。
@@ -269,6 +271,8 @@ loot+ 每个 tick 记下三样东西：
 
 ### 5.2 任务物品
 
+> 1a 演练后改了（12.6）：FFA 下第一拾取人不看 loot_owner；每条规则都先在空格够的人里选（5.3"先换人再清理"）。和 12.6 不一致时以 12.6 为准。
+
 - 某人的"需要" = 他任务日志里 `done: false` 的收集目标 `{物品 id: (任务, have, need)}`（来自 `party_items.json`，600 秒内的；超过 20 分钟没更新就当"不知道"，只按 can 判断）。
 - **第一拾取人**（拿走钱和公共物品的人）。没有 loot_owner 时**只从看到 can 的人里选**：这具尸体在他自己最近一份 corpse_view 为 true 的记录里有 can（3.4 的基线）。看不到 can 的人在这具尸体上本来就没有能拿的东西（工具说明："can:['loot'] only while it holds money or an item you can take now"），选了他只会让 Y4 在第一个 tick 误判（复审第 3 条）。
   1. 尸体有 loot_owner（group / round robin / master）：就是他（master → 5.5），这一条不看 can。
@@ -285,6 +289,8 @@ loot+ 每个 tick 记下三样东西：
 - 喝水的人（法师打完经常喝水）：排在最后；其他人都捡完了他还在喝，最多再等 20 秒；只有任务物品才打断喝水（走动会打断喝水，他的守护之后会再喝），只有钱就不打断（第 10 节问题 6）。
 
 ### 5.3 空格
+
+> 1a 演练后改了（12.6）：先换人再清理，"不够"一条和 bags_full 第 3 条按 12.6 的顺序。
 
 - 某人现在的空格 = 快照 `bags.free`（300 秒内读的）− loot+ 之后让他新占的格子（他原来没有的物品 id 算一格）+ **真删掉的**整叠。**清理是演练时（包括 11.4 上限造成的演练）不加演练里"删"的叠**，不然 loot+ 以为有格子，去捡、回 bags_full、再"腾空格再捡"，绕到 `corpse_s` 才放弃。
 - 捡之前要的空格：第一拾取人 ≥ `min_free` 2；捡自己那份的人 ≥ 1（他已经有一叠没满的同种物品时 0，叠数看物品缓存的 `stackable`）；副本里 Owentank 当 master ≥ 2；loot_assign 的收方 ≥ 1。
@@ -466,7 +472,7 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | 种类 | 内容 |
 |---|---|
 | `config` | 启动和开关变化：mode、auto、parts、每个部分的实际级别（含 `capped` 铁律原因、`auto_off`）、阈值 |
-| `start` | 轮号、原因（auto / longmove / api）、各部分实际级别、尸体来源 `corpses: "record" / "sightings"`、写没写 corpse_request、尸体表（名字、id、entry、距离、owner、谁看到 can）、每人空格、推断的拾取方式 |
+| `start` | 轮号、原因（auto / longmove / api）、各部分实际级别、尸体来源 `corpses: "record" / "sightings"`、写没写 corpse_request、尸体表（名字、id、entry、距离、owner、谁看到 can）、每人空格、拾取方式（`method` 配置的方式、`method_from`、`method_place`，12.6） |
 | `refuse` | `start_run` / `run` 请求被拒：原因（held、yielding、backoff、off、auto_off、running、stale、main、fighting、retreat、travel、longmove）、谁请求的 |
 | `corpse` | 一个人捡一具：谁、尸体、ok、gold、items、对上的任务（Q、have→/need）、remaining（原因）、错误 |
 | `escort` | 分步陪走的每一步（1b 的试验用，8.1）：轮号、尸体、第几步 / 共几步、分步点 P_k、主力和被陪的人各自的发出时刻（被 `Deferred` 推迟的写推迟了几个 tick）、发出时两人离 P_k 的距离、之后两份记录里两人的位置、离 P_k 的距离和两人的距离、两人各自到点的时刻（3 秒没到写补发）、这一步里守护有没有发 follow（3.4 的动作历史）、有没有触发 Y2 (b) / Y3 (b)、服务器回的 partial / path 情况。不进控制台的 `only` 列表 |
@@ -475,7 +481,7 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | `plan_diff` | live 现读后重算的清理计划和演练计划不同：两份计划 |
 | `assign` / `unsure` | 物品、给谁、规则（upgrade / spare / for_sale / suffix / 非装备 / 任务物品）、候选人表（提升、现分数）、`dry_run` |
 | `manual` | 待人工分配：物品、尸体、建议给谁、原因（11.4 上限 / 品质或绑定读不到 / FFA 剩余的蓝色拾取绑定（这具尸体已对所有人关闭）/ loot_assign 两次失败）、放弃的任务份额（谁、哪个物品，5.2） |
-| `roll` / `method` | 回 roll；拾取方式警告 / 设置 |
+| `roll` / `method` | 回 roll；拾取方式警告（loot 回复的方式和这一轮的不一致：`why`、`method`、`config`、`place`，12.6）/ 设置 |
 | `yield` / `hold` / `stop` | 让位（Y1 ~ Y4、哪种、谁、到什么时候）、停（原因、A 类零调用还是 B 类停人、停了谁） |
 | `auto_off` | 连续出错 3 次自己变 off：最后的错误、结束的轮、停了谁 |
 | `summary` | 每轮一行：`text`（下面这句）、任务进度、`for_sale`（可以卖）、`manual`（待人工分配）、`escort_hit`（陪走中有人被打的次数和最长延迟秒） |
@@ -530,7 +536,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | 物品品质或绑定读不到 | 按蓝色拾取绑定算：不分配、不给 Owentank；FFA 剩余里有它时这具尸体对所有人关闭（5.2）；写 `manual` |
 | 长途移动开始 | 停这一轮，不停人，交给 longmove |
 | 方式 2 下 walker 暂停 / 停止 / abort | loot+ 按 A 类结束（零调用）；walker 照旧自己停主力（3.1 第 2 条） |
-| 服务重启 / 退出 | 退出时按 B 类停人（只停非主力，`call_now`），排在 walker 的 `stop_or_abort` 之后、flush 之前，尽力而为（2.2）；这一轮丢掉（"已完成"集合在内存，重启后最多再试一次已捡过的尸体，loot 会回没东西）；重启后头 60 秒按"刚撤退过"（3.2 第 4 条）；自动变 off 被重启清掉 |
+| 服务重启 / 退出 | 退出时按 B 类停人（只停非主力，每人一次 `call_now_once`，一共 1 秒），排在 walker 的 `stop_or_abort` 之前、flush 之前，尽力而为（2.2）；控制台退出 / 一键停止全部 / 结束全部时，walker 处理带 `exit` 的停止请求，同样先停 loot+ 派去走的人、再停主力（12.6）；这一轮丢掉（"已完成"集合在内存，重启后最多再试一次已捡过的尸体，loot 会回没东西）；重启后头 60 秒按"刚撤退过"（3.2 第 4 条）；自动变 off 被重启清掉 |
 | 舵手同时在操作 | 3.4 |
 
 ### 7.5 安全（删错东西）
@@ -573,7 +579,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 - `plan.py`：第一拾取人的三条规则（第 2、3 条只从看到 can 的人里选：尸体上只有别人的任务物品、坦克看到的没有 can 时，他不当第一拾取人，复审第 3 条的场景）；之后的人只在看到 can 且有需要时，只看 corpse_view 为 true 的记录；之后的人的 `purpose`（掉落表或 remaining 能证明才是 `quest`，"需要"不知道是 `other`）；没有 corpse_view 的轮次计划冻结、不算消失；"尸体不见了"的计数（没有离尸体 ≤ loot_yd、corpse_view 为 true 的队员的记录不计数、不清零）；尸体筛选（距离、高度差、已完成集合）；3.7 的尸体周围 / 路线检查（含精英两倍、撤退后加倍、敌对 NPC、重启后头 60 秒）；分步陪走的分步点（每步 ≤ 10 码、z 插值、≤ 10 码时就是尸体、步数）；喝水的人排后面；在交水的人不派；剩余里有已知蓝色拾取绑定 / 品质或绑定读不到的：之后的人（包括为任务份额去的）、为剩余派的人、回 bags_full 的人都不派，`manual` 列出放弃的任务份额；第一拾取人第一次 loot 顺带拿到蓝色是正常拾取。
 - `bags.py`：空格计算（演练里删的叠不加回）；禁止名单每条一个测试（N9：计划里每一项都带 from / slot，没有 keyring、装备栏）；允许名单每条；**售价分档**：便宜档按单价从低到高、同价按整叠总价低的先、再按 id（例：一叠 20 个 Light Leather 2318（单价 15 铜）排在一个 Fist-sized Spinneret 878（56 铜）前面），不按 A1 → A2 → A3；可以卖档只在 `purpose` 为 `quest` / `blue` 且便宜档删完时；售价读不到不删；A3 表每个 id 的档（4461 在可以卖档）；上限；230 种物品扫描；N8 的 12-08 场景；做满未交的目标；任务日志缺一份或超过 120 秒 → 计划为空（fail closed）；演练的 `ages_s` / `stale_inputs`，每份输入都在 `dryrun_fresh_s` 600 秒以内才计进 30 条（599 秒计、601 秒不计）；`plan_diff`。
 - `gear.py`：5.5 的死亡矿井验证表（带夹具）；护甲测试（只差护甲值的两件，对坦克护甲多的分数高）；双手武器的现分数 = 主手 + 副手；戒指 / 饰品比差的那个；Owenblade 单手主副手都比；拾取绑定提升都 ≤ 0 → `spare`；平局组（三人以上：五个人都能穿的布甲，三个人在第一名的 10 % 以内 → 三人里现分数最低的；以第一名的提升为基数）→ 现分数低的 → 优先顺序；提升和现分数取 2 位小数后再比（1.231 和 1.234 都取成 1.23，算相等）；`min_gain` 只管非拾取绑定的 `upgrade` / `spare` 标记、不改变收方（没有 `min_gain_bop`）；没练的武器排除；双手武器永远不作为坦克的装备分配；没人能用的装备（双手和非双手、任何绑定）→ 空格最多的人 `for_sale`（Owentank 只在空格最多时）；非装备 → 空格最多的人；空格并列的优先顺序；等级不够；后缀按名字不同判断（1729 不算后缀）；后缀拾取绑定给现分数低的；装备绑定后缀按类型对照，对照给的人不是候选人时给候选人里现分数最低的、再按优先顺序；对照里没有的类型不按后缀名猜属性；11.4：蓝色拾取绑定和品质 / 绑定读不到的 → `manual`，不给 Owentank。
-- `runner.py`：3.2 每个条件拿掉一个就不开始；3.3 A 类每一条零调用（**"战斗开始那个 tick loot+ 零调用"**、大撤退、travel hold / released / fight / error、让位、longmove start 不停人）；B 类每一条只停 loot+ 正在派去走的非主力、走 `call_now`；A、B 同时成立按 A；Y1 ~ Y4 各一个；**"陪走中舵手反向移动主力"→ Y2 让位、不再补发**；Y3 用 `logs/decide_<m>.jsonl` 的动作历史（`action` 为 null 的轮次不打断 follow；守护发 follow 的那一轮落在两次 tick 之间也记得到；日志换文件后从新文件开头读）；让位时零调用（包括 item_info）；`run` 清掉 Y2–Y4、不清别人的 Y1（同一个 by 解除）；**假 Live 退避时 looter.tick 不阻塞**（tick 用时约 0，没有 sleep）、**不按旧 view 发命令**（被 pace 挡住的调用下一个 tick 按新记录重新判断，期间开打就零调用）；1.5 秒预算；**退避开着、第一次 move_to 抛 OSError：tick 不 sleep、不重发**，下一个 tick 按新记录重新判断；`call_once` 抛 `Deferred` 的调用留到下一个 tick；退避中不清理（skip `backoff`），核对之后 destroy 被 `Deferred` 就结束这次清理；**分步陪走**：一对 move_to 同一个 tick 发、有一个人的 pace 没到就两条都不发、主力那条失败就不发另一条、被陪的人那条推迟时下一个 tick 只补他；先到的人等、两人都到点才发下一步；3 秒只给没到的人补发同一个点；假世界里两人一路相距 ≤ 5 码、假守护不发 follow；**"30 码陪走三步不触发 Y2"**；Y2 (b) / Y3 (b) 按这一条 move_to 的目标点和预计走到的时间判断；Y4：从没看到过 can 的不算、看到过 can 之后被别人捡了才算、loot+ 让别人 loot 过之后不算；方式 2 的开始条件（只看 3.2 第 1、2、6、7 条，walker 的 3 秒 calm 一到就能开始）和拒绝原因 `main` / `fighting` / `retreat` / `travel`；方式 2 下 walker 判成 fight：loot+ 零调用（只数 loot+ 的调用），walker 的 halt 另在 longmove 的测试里断言正好一条；walker 停止 / abort 时 loot+ 按 A 类结束；退出顺序（walker 的 `stop_or_abort` → `looter.stop("exit", halt=True)` → flush）；`start_run` 每种拒绝原因一条测试（walker 照旧自己捡）；walker 等满 `loot_max_s` + 5 秒自己结束；loot+ 变 off / 出错时结束当前轮、walker 看到 `how`；连续出错 3 次变 off、改别的键不恢复、改 `mode` 或重启恢复；11.4：配置 `live` 时 destroy 和蓝色拾取绑定的分配仍是 `dryrun`、原因在日志里，绿色分配和普通拾取不受影响；`off` 零调用且 longmove 拾取事件逐个不变；`dryrun` 零调用；中途关开关；mode 变化重读；模块 2 输出接受 5 秒；corpse_request.json 开始时写、结束时 until 改成现在。
+- `runner.py`：3.2 每个条件拿掉一个就不开始；3.3 A 类每一条零调用（**"战斗开始那个 tick loot+ 零调用"**、大撤退、travel hold / released / fight / error、让位、longmove start 不停人）；B 类每一条只停 loot+ 正在派去走的非主力、走 `call_now`；A、B 同时成立按 A；Y1 ~ Y4 各一个；**"陪走中舵手反向移动主力"→ Y2 让位、不再补发**；Y3 用 `logs/decide_<m>.jsonl` 的动作历史（`action` 为 null 的轮次不打断 follow；守护发 follow 的那一轮落在两次 tick 之间也记得到；日志换文件后从新文件开头读）；让位时零调用（包括 item_info）；`run` 清掉 Y2–Y4、不清别人的 Y1（同一个 by 解除）；**假 Live 退避时 looter.tick 不阻塞**（tick 用时约 0，没有 sleep）、**不按旧 view 发命令**（被 pace 挡住的调用下一个 tick 按新记录重新判断，期间开打就零调用）；1.5 秒预算；**退避开着、第一次 move_to 抛 OSError：tick 不 sleep、不重发**，下一个 tick 按新记录重新判断；`call_once` 抛 `Deferred` 的调用留到下一个 tick；退避中不清理（skip `backoff`），核对之后 destroy 被 `Deferred` 就结束这次清理；**分步陪走**：一对 move_to 同一个 tick 发、有一个人的 pace 没到就两条都不发、主力那条失败就不发另一条、被陪的人那条推迟时下一个 tick 只补他；先到的人等、两人都到点才发下一步；3 秒只给没到的人补发同一个点；假世界里两人一路相距 ≤ 5 码、假守护不发 follow；**"30 码陪走三步不触发 Y2"**；Y2 (b) / Y3 (b) 按这一条 move_to 的目标点和预计走到的时间判断；Y4：从没看到过 can 的不算、看到过 can 之后被别人捡了才算、loot+ 让别人 loot 过之后不算；方式 2 的开始条件（只看 3.2 第 1、2、6、7 条，walker 的 3 秒 calm 一到就能开始）和拒绝原因 `main` / `fighting` / `retreat` / `travel`；方式 2 下 walker 判成 fight：loot+ 零调用（只数 loot+ 的调用），walker 的 halt 另在 longmove 的测试里断言正好一条；walker 停止 / abort 时 loot+ 按 A 类结束；退出顺序（`looter.stop("exit", halt=True)` → walker 的 `stop_or_abort` → flush；控制台退出按真实顺序：带 `exit` 的 `request_stop` → 一个 tick → `shutdown`，loot+ 派出去的人被停下，12.6）；`start_run` 每种拒绝原因一条测试（walker 照旧自己捡）；walker 等满 `loot_max_s` + 5 秒自己结束；loot+ 变 off / 出错时结束当前轮、walker 看到 `how`；连续出错 3 次变 off、改别的键不恢复、改 `mode` 或重启恢复；11.4：配置 `live` 时 destroy 和蓝色拾取绑定的分配仍是 `dryrun`、原因在日志里，绿色分配和普通拾取不受影响；`off` 零调用且 longmove 拾取事件逐个不变；`dryrun` 零调用；中途关开关；mode 变化重读；模块 2 输出接受 5 秒；corpse_request.json 开始时写、结束时 until 改成现在。
 - `longmove/live.py`：`call_once`：退避中 pace 没到就抛 `Deferred`，不 sleep、不发、不记 `sent_t`；M 的锁被别的线程占着时也是 `Deferred`；能发时记 `sent_t`、只发一次；回答丢了（`OSError`、`McpError` 各一条）不重发、丢掉会话、抛带 `lost` 的 `GameError`；回"忙"不重发。`_send` 的重发：第一次回答丢了、重发等间隔时，另一个线程的 `call_now` 立刻发出（review-lows1-followup-20261209 第 1 条要的测试）；重发前在锁外等，进锁后 `pace_wait > 0` 就放开锁回去再等；不退避时一次都不等；longmove 原有的测试全过。
 - 采集器：窗口关时记录逐字节不变（除了时间）；窗口开时尸体不进 mobs、每人的 can / looted 正确、只从 corpse_view 的 look 算；`corpse_view` 标记；窗口只在 `self.fighting` 为空时生效（读不到的人算在打），开打下一轮恢复 alive；满 40 后按队员交替、新窗口重置；corpse_request.json（until 在未来才算、`loot_window_s` 为 0 不算、坏文件当没有、最多文件修改时间 + 120 秒）；`party_sightings` 跳过 alive:false；`qlog` / `equip` / `skills` 在 EXTRA_READS / read_one / backoff_hits / 超时占位里（`qlog` 回 "Too many open files" 开始退避）；一人一轮最多一个额外读取和先后；`party_items.json` 只在有新读数时写、单人写、`t` 只记成功。
 - 假世界：在 longmove 测试的 World 上加尸体（每人的 can、corpse_view）、loot 回复（remaining 的 bags_full / unique / round_robin、master_loot、rolling）、destroy_item、loot_assign、交水文件、守护的 decisions 文件和 `decide_<m>.jsonl`、一个按 `shared.b_follow` 的距离规则发 follow 的假守护（陪走测试用）。
@@ -602,16 +608,16 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | 文件 | 改动 |
 |---|---|
 | `lootplus/*`（新） | 见 2.2 |
-| `lootplus/config.json`、`materials.json`、`bag_sizes.json`（新） | 开关和阈值；A3 材料 id 表（只放 id）；包的格数表 |
+| `lootplus/config.json`、`materials.json`、`bag_sizes.json`（新） | 开关和阈值（含 `loot_method`，12.6）；A3 材料 id 表（只放 id）；包的格数表 |
 | `data/lootplus/items.json`、`drops.json`、`corpse_request.json`（运行时生成） | 物品属性缓存；怪 → 掉落物品；尸体窗口请求（单写者 loot+） |
-| `longmove/__main__.py` | 建 `Looter`，主循环里 `looter.tick()`；退出时（`finally`）`looter.stop("exit", halt=True)` 排在 `stop_or_abort(walker, …)` 之后、`flush_danger` / `flush_notify` 之前（2.2） |
-| `longmove/engine.py` | `Walker._loot_begin`：`longmove_delegate` 开着时调 `looter.start_run`，不接受就照旧自己捡（`loot_scan` 带 `lootplus_refused`）；接受就等待，每个 tick 看 `looter.run_done`，自己按 `loot_max_s` + 5 秒结束等待；`Walker.start` 先 `looter.stop("longmove start")`（不停人）；等 loot+ 时暂停分支判成 fight / retreat / transport 就 `looter.stop("longmove pause: …")` 并结束等待（walker 自己的 `_halt_main` 照旧），停止 / abort 时 `looter.stop("longmove stop")`（3.1 第 2 条） |
-| `longmove/http.py` | 转发 `/api/loot*` |
+| `longmove/__main__.py` | 建 `Looter`，主循环里 `looter.tick()`；退出时（`finally` 调 `shutdown`）先 `looter.stop("exit", halt=True)`，再 `stop_or_abort(walker, …)`，再 `flush_danger` / `flush_notify`（2.2） |
+| `longmove/engine.py` | `Walker._loot_begin`：`longmove_delegate` 开着时调 `looter.start_run`，不接受就照旧自己捡（`loot_scan` 带 `lootplus_refused`）；接受就等待，每个 tick 看 `looter.run_done`，自己按 `loot_max_s` + 5 秒结束等待；`Walker.start` 先 `looter.stop("longmove start")`（不停人）；等 loot+ 时暂停分支判成 fight / retreat / transport 就 `looter.stop("longmove pause: …")` 并结束等待（walker 自己的 `_halt_main` 照旧），停止 / abort 时 `looter.stop("longmove stop")`（3.1 第 2 条）；`request_stop(exit=True)`（控制台退出 / 一键停止全部 / 结束全部）：`_stop` 先 `looter.stop("exit", halt=True)` 再停主力，walker 没在走时下一个 tick 也这样停 loot+ 自己的一轮（12.6） |
+| `longmove/http.py` | 转发 `/api/loot*`；`POST /api/longmove/stop` 收 `exit`（布尔，12.6） |
 | `longmove/live.py` | `Live.record()`：原始快照记录；**`Live.call_once(m, tool, **args)` 和异常 `live.Deferred`**（不重发、不等间隔：锁拿不到或 pace 没到就抛 `Deferred`，不 sleep；回答丢了不重发，抛带 `lost` 的 `GameError`；2.2）；**`Live._send` 的重发改成在锁外等间隔**：每次发送（包括回答丢了以后的重发）都先在角色锁外等（`_pace_unlocked`），进锁后 `pace_wait > 0` 就放开锁回去再等，会话照旧只在锁里用；修掉 review-lows1-followup-20261209 的第 1 条低项（`_pace_unlocked` 来自 lows-1b 分支 f025a44，loot+ 的改动做在合并了它的版本上），补"第一次回答丢失、重发等间隔时，另一个线程的 `call_now` 立刻发出"的测试，`live.py:13`、`call_now` 的说明和 `longmove/README.md` 里"等间隔时从不拿锁"那句就成立了 |
 | `collector/runner.py` | 尸体窗口（`self.fighting` 为空才生效、开打下一轮恢复、满 40 后按队员交替、新窗口重置；`LOOK_ARGS` 在窗口内去掉 `alive`）；每轮读 `data/lootplus/corpse_request.json`；`qlog` / `equip` / `skills` 读数：`EXTRA_READS`、`read_one`、`backoff_hits`、超时占位、和宽 look / NPC look / 背包共用一个跳过集合（一人一轮最多一个额外读取）；`data/party_items.json` 的写入；`collector/config.py` TUNABLES 加 `loot_window_s`、`quests_s`、`equip_s`、`skills_s`（默认 0） |
 | `collector/record.py` | `members[m].corpse_view`；`corpses`（`build_record` 里，只从 corpse_view 的 look 按 viewer 记 can / looted / seen_by）；`party_sightings` 跳过 alive:false |
 | `collector/sightings_http.py` | `GET /api/party_items` |
-| `heal-guard-app/main.js` | `EXTRA_LOGS` 加 lootplus（7.2 的 `only`） |
+| `heal-guard-app/main.js` | `EXTRA_LOGS` 加 lootplus（7.2 的 `only`）；退出、一键停止全部、结束全部时 `longmoveStop(true)` 发 `{"exit": true}`（12.6） |
 | `heal-guard-app/renderer/renderer.js`、`renderer/styles.css` | `format` 的 lootplus 分支、`formatLoot`、`SRC_LABEL` / `KEY_LABEL`、颜色 |
 | `heal-guard-app/test/check.js` | lootplus 每种行的用例；真实日志循环加 `lootplus.jsonl` 和同样的 `only` |
 | `decide/`、`common/` | **不改** |
@@ -627,6 +633,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | `longmove_delegate` | false | 长途移动的拾取步骤交给 loot+ |
 | `parts.loot` / `parts.clear` / `parts.gear` | live / dryrun / dryrun | 各部分的上限级别；destroy 和蓝色及以上拾取绑定的分配另有 11.4 的硬上限（最高 dryrun，不是配置项） |
 | `set_loot_method` / `roll_answer` | false / false | 3.8、5.6（`roll_answer` 在 roll id 验证前保持关） |
+| `loot_method` | `{"continent": "free_for_all", "instance": "master"}` | 队伍的拾取方式：地图 0 / 1 算 `continent`，其余算 `instance`；live 时用 loot 回复核对（12.6）。值：`free_for_all` / `round_robin` / `master` / `group` / `need_before_greed` |
 | `calm_s` | 5 | 脱战多久才开始 |
 | `loot_yd` / `walk_yd` / `max_dz_yd` | 30 / 30 / 5 | 尸体离主力 / 离拾取人 / 高度差 |
 | `enemy_yd` / `enemy_retreat_yd` / `line_yd` | 20 / 40 / 12 | 不惊动活怪（精英两倍） |
@@ -841,3 +848,25 @@ Supervisor 审过，批准，按下面写代码。第 10 节的 12 个问题由 
 7. **耗时初值**（8.1）：审查从旧 teamfight 日志量到 `quest_log` 最慢 401 ms、`equipment` 172 ms、`skills` 148 ms，写在 `collector/README.md`，作为第 0 阶段实地测量的对照。
 8. **8771 查 Host**（第 4 节、7.2、附录 A）：8771 上所有接口只接受 Host `127.0.0.1:<port>` / `localhost:<port>`，其余 403（用计算机名或局域网 IP 访问会被拒）。控制台里采集器自己的行（`items_error` / `recovered`、统计行的 `items` / `loot_window`、设置行和启动行的四个新开关）在第 0 阶段已经做了；lootplus 自己的行在 runner 那一批做。
 9. **3.6 代价段**：演练时看统计行的 `loot_window.full` 和记录里的 `look_full`，代替 `count_full`。
+
+### 12.6 1a 演练后的修改（Supervisor msg_2aae0b91473f、msg_ab00ff1adf06、msg_bba252347100；复审 review-lootplus-code-followup-20261209）
+
+1a 演练（`mode: dryrun`，主工作树 `logs/lootplus.jsonl`，2026-12-09 13:07 起，Stranglethorn）里每一具尸体都有 `loot_owner`，可队伍用的是 FFA：look 里的 `loot_owner` 是"打第一下的人"，FFA 下也有。到 14:28 一共 16 轮：16 次 `start` 行的 `method` 都是 `not_free_for_all`，19 次 `corpse` 行都是 `rule: owner`（13 次是包满的 Owentank）；25 条演练 `destroy` 行（Owentank 22、Owenfrost 3）都是为 loot_owner 腾格子，而 Owenlight / Owenheal / Owenblade 有空格。下表的改动已经写进代码，本节和 3.3、3.8、5.2、5.3 不一致时以本节为准。12.3 第 14 条和 12.4 里的退出顺序是当时的记录，以 2.2 和本节为准。
+
+| 改了哪节 | 原来 | 现在 |
+|---|---|---|
+| 3.8 拾取方式 | 从记录推断：有我们的 loot_owner 就算"不是 FFA" | 取 `lootplus/config.json` 的 `loot_method`（默认 `{"continent": "free_for_all", "instance": "master"}`，附录 B），按主力所在的地图：0 / 1 算 `continent`，其余（或读不到）算 `instance`。`start` 行写 `method`（配置的方式）、`method_from: "config"`、`method_place`。live 时用每份 loot 回复核对：有 `master_loot` → master，有 `rolling` → group，`remaining` 有 `round_robin` → round robin。和这一轮的方式不一致就写 `method` 警告行（`why`、`method` 回复的方式、`config` 配置的方式、`place`），这一轮之后按回复的方式办（来源记为 `reply`）：还没出发的第一拾取人按新方式重选，已经在走的照旧（loot 被拒就照常换人）。**loot_owner 不再用来推断拾取方式** |
+| 5.2 第一拾取人 | 有 loot_owner 就是他，不看 can | **FFA 下不看 loot_owner**：只从看到 can 的人里选，再按 5.2 的规则（任务物品的掉落表 → 最近的，Owentank / Owenlight / Owenblade 优先），每条规则都先看空格（下一行）。group / round robin / master 下 loot_owner 才是第一拾取人（尸体是他的）；换第一拾取人（7.4）时 loot_owner 已经试过，这具尸体就关闭（别人捡不了） |
+| 5.3 空格不够 | 第一拾取人空格不够：先清理（铁律下只演练，不腾出格子），再换人；规则 2（任务物品）不看空格 | **先换人再清理**。FFA 下选第一拾取人时，每条规则依次在三档里找：空格够（读得到、≥ `min_free`）的人，空格读不到的人（也不用清理，和原来一样直接去），空格不够的人；只有前两档都没人（没有看得到 can、不用清理的人）时才选空格不够的人，为他清理这具尸体（purpose 照旧）。到尸体前他的空格不够了（loot+ 之前让他拿了东西），也先换一个看得到 can、不用清理的人（`skip` 行"包满：换成 X（先换人再清理）"），没有才清理。清理只演练时这具尸体放弃（`skip`"包满，清理只演练：没有空格够的人能捡"），不再挨个换空格不够的人、每人演练一次。尸体真的归某人（非 FFA 的 loot_owner）时只为他本人清理（"…：尸体归 X"）。bags_full 第 3 条同样：先派**看得到这具尸体 can**、空格够的人，没有才给回 bags_full 的那个人腾格子 |
+| 3.3 B 类（2.2、7.4、附录 A、第 9 节） | 控制台退出先 `POST /api/longmove/stop`，walker 在下一个 tick 自己停，委托轮按 A 类结束（"longmove stop"）；等 `shutdown` 调 `looter.stop("exit", halt=True)` 时已经没有在跑的一轮，方式 2 下派出去的人不停 | 控制台退出、一键停止全部、结束全部发 `POST /api/longmove/stop {"exit": true}`（`main.js` 的 `longmoveStop(true)`）；`longmove/http.py` 收这个字段（不是 true / false 回 400），`Walker.request_stop(exit=True)` 记下；walker 处理这个停止时**先** `looter.stop("exit", halt=True)`（B 类：每个 loot+ 派去走、还没到的非主力一次 `call_now_once`，不重发，一共 ≤ 1 秒，用上一个 tick 的 view），**再**停自己（停主力）。walker 没在走时，下一个 tick 也这样先停 loot+ 自己的一轮（按请求 / 自动的轮；一键停止全部不结束 longmove 服务，不会走到 `shutdown`）。没有这个标记的普通停止照旧，对 loot+ 是 A 类。2.2、7.4、附录 A 和第 9 节里"loot+ 排在 walker 之后"的旧说法已改成 loot+ → walker → flush |
+
+复审 review-lootplus-code-followup-20261209 的 3 条低也改了：等 item_info 时这一轮结束（A 类、B 类、超时），还没查到的剩余物品（连同同一份里已知受限、没有 id 的）每件写一条 `manual`（"物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）"），尸体关闭，零调用；复审列的 5 条测试缺口（E1 没有 id 的剩余物品按受限、E11"再走一次"的 move_to 被推迟时 `again` 不清、E18 / E19 / E20 等着的 summary 在退出 / mode off / 第二次陪走被打时先写出）各补了测试，95f5663 的"退出改回现读 view"进了 `lootplus/tests/mutations_run.py`；`lootplus/README.md`、`longmove/README.md` 的退出最坏耗时写上了重连（每次 socket 操作各不超过剩下的时间，闲了 4 秒以上的连接要先重连，最坏约为剩下时间的 3–4 倍）。
+
+我按最小解释定的细节（请 Supervisor 确认）：
+
+1. 空格读不到的人排在空格够的人之后、空格不够的人之前：读不到时 `_room` 本来就不清理、直接去，所以选他也算"不用清理"。
+2. 清理只演练时，第一拾取人的这具尸体直接放弃，不再换下一个空格不够的人各演练一次：一具尸体最多一份"会删"计划，30 条演练记录不会因为同一具尸体被多算。
+3. "结束全部"（强制结束）也带 `exit`：它和一键停止全部一样会停掉采集器，委托轮剩下的人没人看着。walker 没在走时也先停 loot+ 自己的一轮，这是为一键停止全部（它不写 longmove 的 stop 文件，服务不退出，`shutdown` 不会跑）。
+4. 回复核对的"一致"：round robin 的剩余物品在 group / need_before_greed / master 下（阈值以下）、need_before_greed 的 roll 不算不一致，免得第三阶段的副本里误报。现在第一、二阶段只在大陆，只有 FFA 会碰到。
+5. bags_full 之后看的 can 是这次 loot 所在 tick 的那份记录（loot 之前）：当时看得到 can 的人。剩余物品要等 item_info 时，用 item_info 回来那个 tick 的记录。
+6. 拾取方式在一轮里变了时，已经在走或已经开始陪走的第一拾取人不收回：他的 loot 被拒（不是他的尸体）就按 7.4 照常换人。

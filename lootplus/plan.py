@@ -8,9 +8,12 @@ and the shared items, whoever still sees can has his own share (a quest item dro
 left.
 
 - filter_corpses: 3.6 (near the main, the party's, not done) and 3.7 around the corpse (enemy_reason).
-- first_looter: 5.2's three rules (loot_owner; a single-drop quest item for the one with the lowest have / need; the
-  nearest of Owentank / Owenlight / Owenblade with room and not drinking, then Owenheal / Owenfrost); without a
-  loot_owner only among the members who see its can (review-lootplus-design-followup item 3).
+- first_looter: 5.2's rules by the run's loot method (config.loot_method, Supervisor msg_bba252347100): a free for
+  all never looks at the loot_owner (phase 1a: the first to hit) and picks among the members who see can only, one
+  with room first ("switch before clearing", 5.3): a single-drop quest item for the one with the lowest have / need,
+  else the nearest of Owentank / Owenlight / Owenblade not drinking, then Owenheal / Owenfrost; clearing only for a
+  pick when nobody who sees can has room; group / round robin / master: the loot_owner. reply_method /
+  method_conflict: the method a loot reply shows (3.8) and whether it differs from the run's.
 - after_looters: once the first looter is done, who still sees can goes (5.2), purpose "quest" only with proof (the
   drop table or the first looter's remaining); a leftover whose item_info is still to come: wait; a leftover that
   would bind irreversibly (a known rare+ bind-on-pickup item, or one of unknown quality / binding) closes the corpse
@@ -35,6 +38,7 @@ STILL = ("Owentank", "Owenlight", "Owenblade")   # their guards do not move them
 FOLLOWERS = ("Owenheal", "Owenfrost")            # their guards pull them back within 5 yd of the main (shared.b_follow)
 BIG_RANKS = ("elite", "rare_elite", "boss")      # twice the margins (longmove.engine.BIG_RANKS)
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as collector/drinks.py and decide/trees/shared.py
+FFA = "free_for_all"                             # config.loot_method's free for all (wow-loot-method-free-for-all)
 WHY_LABEL = {"auto": "自动", "longmove": "长途移动", "api": "按请求"}
 
 
@@ -343,54 +347,93 @@ def _looter_reason(name, corpse, record, main, cfg, recent):
     return None
 
 
-def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False):
+def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False, method=None, free=None,
+                 max_tier=None):
     """5.2: the first looter of a corpse (takes the money and the shared items).
     -> {"who", "rule" ("owner" / "drops" / "nearest"), "clear": slots to free first (None: not known), "quest",
-    "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}. Without a loot_owner only a member who sees its
-    "can loot" (corpse["can"]: from his own corpse_view looks, 3.6) is picked: one who does not see can has nothing to
-    take there (review-lootplus-design-followup item 3)."""
+    "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}.
+    method (the run's loot method, config.loot_method; Supervisor msg_bba252347100): on a free for all (the default)
+    the corpse's loot_owner is not looked at (phase 1a: it is the first to hit, on a free for all too); only a member
+    who sees its "can loot" (corpse["can"]: from his own corpse_view looks, 3.6) is picked (one who does not see can
+    has nothing to take there, review-lootplus-design-followup item 3): a single-drop quest item's lowest have / need,
+    else the nearest of Owentank / Owenlight / Owenblade (not drinking), then Owenheal / Owenfrost; and first of all
+    one with room (5.3, "switch before clearing"): tier 0 free slots known and enough, 1 not known (no clearing
+    either), 2 known short (clearing for him), each rule tried in tier order. max_tier: no one past that tier (the
+    switch of _room). free: {member: free slots now} over the record's (runner: what loot+ made him take since).
+    Another method (group, round robin, master): the loot_owner is the first looter (the corpse is his), can or not."""
     members = (record or {}).get("members") or {}
     owner = corpse.get("loot_owner")
-    if owner:
+    if owner and (method or FFA) != FFA:
         if owner not in MEMBERS:
             return {"who": None, "why": f"拾取者 {owner} 不在队伍里"}
         why = _looter_reason(owner, corpse, record, main, cfg, recent)
         if why:
             return {"who": None, "why": f"{owner}：{why}"}
-        return _task_head(owner, "owner", "first", corpse, record, cfg, quest=False)
+        return _task_head(owner, "owner", "first", corpse, record, cfg, quest=False, free=free)
     can = set(corpse.get("can") or ())
     single = single_drops(drops, corpse.get("entry"))
-    wants = []
+    need = bags.need_free("first", cfg)
+    picks = []
     for n in MEMBERS:
+        if n not in can or _looter_reason(n, corpse, record, main, cfg, recent) is not None:
+            continue
+        f = _free_of(n, members, cfg, free)
+        tier = 1 if f is None else 0 if f >= need else 2
+        d = d3(pt(members[n]["pos"]), pt(corpse["pos"]))
         nd = (needs or {}).get(n) or {}
         hits = [e for iid in single if iid in nd for e in nd[iid]]
-        if hits and n in can and _looter_reason(n, corpse, record, main, cfg, recent) is None:
-            d = d3(pt(members[n]["pos"]), pt(corpse["pos"]))
-            wants.append((min(_ratio(e) for e in hits), d, MEMBERS.index(n), n))
-    if wants:
-        wants.sort()
-        return _task_head(wants[0][3], "drops", "first", corpse, record, cfg, quest=True)
-    best = []
-    for group, names in enumerate((STILL, FOLLOWERS)):
-        for n in names:
-            if n not in can or drinking(members.get(n)) or \
-                    _looter_reason(n, corpse, record, main, cfg, recent) is not None:
-                continue
-            free = _free(members[n], cfg)
-            short = free is None or free < bags.need_free("first", cfg)
-            best.append((short, group, d3(pt(members[n]["pos"]), pt(corpse["pos"])), MEMBERS.index(n), n))
-    if not best:
-        return {"who": None, "why": "没有能拾取的人"}
-    best.sort()
-    return _task_head(best[0][4], "nearest", "first", corpse, record, cfg, quest=False)
+        if hits:
+            picks.append((tier, 0, min(_ratio(e) for e in hits), d, MEMBERS.index(n), n))
+        if not drinking(members.get(n)):
+            picks.append((tier, 1, 0 if n in STILL else 1, d, MEMBERS.index(n), n))
+    if max_tier is not None:
+        picks = [p for p in picks if p[0] <= max_tier]
+    if not picks:
+        return {"who": None, "why": "没有能拾取的人" if max_tier is None else "没有空格够的人"}
+    best = min(picks)
+    rule = "drops" if best[1] == 0 else "nearest"
+    return _task_head(best[5], rule, "first", corpse, record, cfg, quest=rule == "drops", free=free)
 
 
-def _task_head(who, rule, kind, corpse, record, cfg, quest, partial=False):
+def _free_of(n, members, cfg, free=None):
+    """His free slots: free[n] when given (the runner's count now), else the record's bag read (None: not known)."""
+    if free is not None and n in free:
+        return free[n]
+    return _free(members.get(n), cfg)
+
+
+def _task_head(who, rule, kind, corpse, record, cfg, quest, partial=False, free=None):
     m = ((record or {}).get("members") or {}).get(who) or {}
-    free = _free(m, cfg)
+    f = _free_of(who, {who: m}, cfg, free)
     need = bags.need_free(kind, cfg, partial)
     return {"who": who, "rule": rule, "kind": kind, "quest": quest, "purpose": "quest" if quest else "other",
-            "drinking": drinking(m), "clear": None if free is None else max(0, need - free)}
+            "drinking": drinking(m), "clear": None if f is None else max(0, need - f)}
+
+
+def reply_method(reply):
+    """3.8 / 12.6: the loot method one loot reply shows (loot_reply's dict): master_loot -> "master", rolling ->
+    "group", a round_robin leftover -> "round_robin"; nothing of these -> None (a free for all shows nothing)."""
+    r = reply or {}
+    if r.get("master_loot"):
+        return "master"
+    if r.get("rolling"):
+        return "group"
+    if any(isinstance(x, dict) and x.get("reason") == "round_robin" for x in r.get("remaining") or ()):
+        return "round_robin"
+    return None
+
+
+# what a loot reply shows under each configured method too: rolls under need before greed; round robin leftovers
+# below the threshold of group, need before greed and master loot (3.8)
+SHOWN_UNDER = {"group": ("group", "need_before_greed"),
+               "round_robin": ("round_robin", "group", "need_before_greed", "master"),
+               "master": ("master",)}
+
+
+def method_conflict(method, shown):
+    """The loot method a reply showed (reply_method) is not what the run takes (the config's, or what an earlier
+    reply showed) -> True (a method warning; the run goes on by the reply's)."""
+    return shown is not None and method not in SHOWN_UNDER.get(shown, (shown,))
 
 
 def capped_left(remaining, items):
@@ -533,17 +576,19 @@ def filter_corpses(record, main, cfg, done_ids=(), recent=False):
     return out, skipped
 
 
-def plan_run(record, main, cfg, party_items=None, now=0.0, drops=None, done_ids=(), recent=False, trades=None):
+def plan_run(record, main, cfg, party_items=None, now=0.0, drops=None, done_ids=(), recent=False, trades=None,
+             method=None, free=None):
     """5.1: one run's plan. -> {"corpses": [...], "tasks": [{"corpse", "name", "entry", "pos", "who", "rule", "kind",
     "quest", "drinking", "clear", "escort"}], "skipped": [...]}; tasks nearest the main first, a drinking member's last.
     The second looters of a corpse come later from after_looters, once its first looter is done. trades: the guards'
-    data/trade/<member>.json files (with_trades: a member in a water hand-off is not sent)."""
+    data/trade/<member>.json files (with_trades: a member in a water hand-off is not sent). method / free: as
+    first_looter (the run's loot method; each member's free slots now)."""
     record = with_trades(record, trades)
     corpses, skipped = filter_corpses(record, main, cfg, done_ids, recent)
     needs = {n: needs_of(party_items, n, now, cfg["quests_max_age_s"]) for n in MEMBERS}
     tasks = []
     for c in corpses:
-        h = first_looter(c, record, main, cfg, needs, drops, recent)
+        h = first_looter(c, record, main, cfg, needs, drops, recent, method=method, free=free)
         if h.get("who") is None:
             skipped.append({"id": c["id"], "name": c.get("name"), "why": h["why"]})
             continue

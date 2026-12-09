@@ -8,6 +8,10 @@ msg_3df0b54b540b), the irreversible actions are capped at dryrun whatever the fi
 handing out a bind-on-pickup item of rare quality or better (loot_assign / loot_roll). effective() gives the level
 and, when the cap lowered it, the reason text IRREVERSIBLE_REASON.
 
+loot_method (Supervisor msg_bba252347100, design 12.6): the party's loot method by where the main is, {"continent":
+<method on maps 0 / 1>, "instance": <method elsewhere>}; the record's loot_owner is not one (phase 1a: it is the first
+to hit, on a free for all too). A run takes it from here and checks it against the loot replies (runner.py).
+
 parse() is pure; read() reads the file and calls it (None for a file that cannot be read: keep the last good
 values); load() is read() with the defaults in that case."""
 import json
@@ -77,6 +81,11 @@ DEFAULTS.update(DEFAULTS_PATH)
 DEFAULTS["mode"] = "off"
 DEFAULTS["parts"] = {"loot": "live", "clear": "dryrun", "gear": "dryrun"}
 DEFAULTS["keep_ids"] = []                  # item ids the Supervisor keeps for quests still to take (N8)
+# the loot methods set_loot_method knows; a loot reply shows three of them (runner.py: master_loot -> master,
+# rolling -> group, a round_robin leftover -> round_robin)
+LOOT_METHODS = ("free_for_all", "round_robin", "master", "group", "need_before_greed")
+LOOT_PLACES = ("continent", "instance")      # maps 0 / 1, the rest
+DEFAULTS["loot_method"] = {"continent": "free_for_all", "instance": "master"}   # wow-loot-method-free-for-all; 3.8
 
 
 def _num_ok(k, v):
@@ -140,6 +149,17 @@ def parse(raw):
                 cfg["keep_ids"] = list(v)
             else:
                 bad.append(f"bad value for keep_ids: {v!r}")
+        elif k == "loot_method":
+            if not isinstance(v, dict):
+                bad.append(f"bad value for loot_method: {v!r}")
+                continue
+            for p, m in v.items():
+                if p not in LOOT_PLACES:
+                    bad.append(f"unknown place loot_method.{p}")
+                elif m not in LOOT_METHODS:
+                    bad.append(f"unknown loot method for loot_method.{p}: {m!r} (default kept)")
+                else:
+                    cfg["loot_method"][p] = m
         elif k.startswith("_"):
             continue                      # comments
         else:
@@ -169,6 +189,13 @@ def load(path=CONFIG):
     if cfg is None:
         cfg = parse({})[0]
     return cfg, bad
+
+
+def loot_method(cfg, map_id):
+    """The configured loot method where the main is -> (method, place): maps 0 / 1 are "continent", any other map
+    (or none read) "instance"."""
+    place = "continent" if map_id in (0, 1) and not isinstance(map_id, bool) else "instance"
+    return ((cfg.get("loot_method") or {}).get(place) or DEFAULTS["loot_method"][place]), place
 
 
 def part_level(cfg, part):

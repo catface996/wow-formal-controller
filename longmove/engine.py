@@ -235,6 +235,7 @@ class Walker:
         self.r = None                # the ride (tram / boat) segment's state
         self.aboard = False          # someone was on a transport at the last tick (no halt then)
         self.stop_req = None         # request_stop(): applied at the next tick
+        self.exit_req = False        # request_stop(exit=True): loot+'s exit stop (B) first, at the next tick / _stop
         self.last_mp = None          # the main's last known position (a halt without fresh data)
         self.replans = 0
         self.eta_s = None            # walk_eta_s + fight_eta_s + the rest as planned (module docstring)
@@ -1023,8 +1024,13 @@ class Walker:
                         "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
                         "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
 
-    def request_stop(self, why="停止（请求）"):
-        """Thread-safe: the next tick stops the move (and the main)."""
+    def request_stop(self, why="停止（请求）", exit=False):
+        """Thread-safe: the next tick stops the move (and the main). exit (the console's quit / stop all, POST
+        /api/longmove/stop {"exit": true}; Supervisor msg_bba252347100): loot+ stops first as at the service's exit
+        (B: the members it sent walking stopped once each), then the move; while the walker is not moving, loot+'s
+        own run is stopped so at the next tick. Without it the stop is as always (A for loot+)."""
+        if exit:
+            self.exit_req = True
         if self.phase == "moving":
             self.stop_req = why
             return {"ok": True, "phase": "stopping"}
@@ -1048,6 +1054,8 @@ class Walker:
             self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.phase != "moving":
             self.stop_req = None
+            if self.exit_req:
+                self._lp_exit()
             if self._danger_levels() and self.tick_t - (self.danger_seen_t or 0.0) >= 2.0:
                 self.danger_seen_t = self.tick_t      # idle: the memory learns every 2 s (a view reads two sources)
                 self._learn_danger(self.deps.view(), self.tick_t)
@@ -1370,6 +1378,18 @@ class Walker:
         except Exception:  # noqa: BLE001
             pass
 
+    def _lp_exit(self):
+        """The console's quit / stop all (request_stop(exit=True)): loot+ stops as at the service's exit, before the
+        walker's own stop (shutdown's order: B, each member loot+ sent walking stopped once, 1 s in all; never the
+        main); never raises."""
+        self.exit_req = False
+        if self.looter is None:
+            return
+        try:
+            self.looter.stop("exit", halt=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _lp_end(self, now, why):
         """The walker pauses / stops / aborts while it waits for loot+: loot+ ends sending nothing; the walker's own
         halt of the main is as always (the pause branch, _stop)."""
@@ -1587,6 +1607,8 @@ class Walker:
             pass
 
     def _stop(self, why, split=False):
+        if self.exit_req:
+            self._lp_exit()             # the console's quit: loot+'s B stop first, then the main (msg_bba252347100)
         on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
         if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
             self._halt_main()           # a ride (maps change, decks) is never halted: move_to is refused aboard

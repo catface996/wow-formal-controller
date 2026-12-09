@@ -23,11 +23,11 @@ const fakeReq = (rec) => {
   httpCalls.push(rec);
   const ee = new (require('events'))();
   ee.destroy = () => {};
-  ee.end = () => { setImmediate(() => ee.emit('error', new Error('ECONNREFUSED (check.js)'))); };
+  ee.end = (body) => { if (body !== undefined) rec.body = String(body); setImmediate(() => ee.emit('error', new Error('ECONNREFUSED (check.js)'))); };
   return ee;
 };
 const fakeHttp = {
-  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET' }),
+  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET', at: Date.now() }),
   get: (u) => { const r = fakeReq({ path: String(u), method: 'GET' }); r.end(); return r; },
 };
 
@@ -329,6 +329,15 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('manual bare', L({ loot: 'manual', item: 424242 }), (f) => f.text === '待人工分配：424242（尸体 ?）');
   ok('method', L({ loot: 'method', who: 'Owentank', why: 'round_robin', text: '拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）' }),
     (f) => f.key === 'loot' && f.text === 'Owentank 的 loot 回答里有 轮流拾取的剩余物品：拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）');
+  // 1b (Supervisor msg_bba252347100): the config's method against a reply's, e.g. master_loot on a free for all
+  ok('method against the config', L({ loot: 'method', run: 3, who: 'Owentank', corpse: 'Defias Pirate', why: 'master_loot', method: 'master',
+    config: 'free_for_all', place: 'continent', text: '拾取方式和配置不一致：配置是 free_for_all（continent），loot 回复是 master：这一轮按 master 办（loot+ 不回 roll、不改拾取方式）' }),
+  (f) => f.key === 'loot' && f.text === 'Owentank 的 loot 回答里有 队长分配的物品（master_loot）：拾取方式和配置不一致：配置是 free_for_all（continent），loot 回复是 master：这一轮按 master 办（loot+ 不回 roll、不改拾取方式）');
+  ok('skip switched', L({ loot: 'skip', run: 3, who: 'Owentank', corpse: 'Young Stranglethorn Tiger', id: 'c1', why: '包满：换成 Owenlight（先换人再清理）' }),
+    (f) => f.key === 'bags' && f.text === 'Owentank：Young Stranglethorn Tiger 包满：换成 Owenlight（先换人再清理）');
+  ok('manual unknown at the end', L({ loot: 'manual', run: 4, item: 990777, name: 'Odd Stone', corpse: 'c1', corpse_name: 'Bluegill Forager', reason: 'unique',
+    why: '物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）' }),
+  (f) => f.key === 'loot' && f.text === '待人工分配：Odd Stone（尸体 Bluegill Forager）：物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）');
   ok('yield', L({ loot: 'yield', kind: 'Y3', who: 'Owenlight', why: 'Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码）', until: '2026-12-04T10:00:30.00Z' }),
     (f) => f.key === 'loot' && f.text.startsWith('给舵手让位（Y3）：Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码），到 '));
   ok('yield end', L({ loot: 'yield', kind: 'Y2', who: 'Owentank', end: true }), (f) => f.key === null && f.text === 'Y2 让位结束（Owentank 站住了）');
@@ -1216,6 +1225,7 @@ async function processChecks() {
     spawn(cmd, args) {
       const child = new EventEmitter();
       child.pid = st.nextPid++;
+      child.exitCode = null; // running (as a real ChildProcess until it exits)
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
       st.alive.add(child.pid);
@@ -1228,7 +1238,8 @@ async function processChecks() {
     kill(pid, sig) { if (sig !== 0) throw new Error('only signal 0'); if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } return true; } };
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
   const handlers = {};
-  const electron = { app: { on() {}, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() {} },
+  const appOn = {};
+  const electron = { app: { on(ev, f) { appOn[ev] = f; }, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() { st.quit = true; } },
     BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
   const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
   const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: fakeProcess, console, URL,
@@ -1260,6 +1271,7 @@ async function processChecks() {
   let r = j(await K['guard:kill'](null, undefined));
   check('kill all: modules only, never the old scripts', j(st.taskkill).join() === '101,102,103' && r.ok, [st.taskkill, r]);
   check('kill all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
+  check('kill all: that stop says exit (loot+ stops its walkers first, B)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true}'), httpCalls);
   for (const bad of [0, -3, 1.5, 'abc', '101', true, { pids: [] }, { pids: ['x'] }, { pids: [101, 0] }]) {
     reset(); live(both);
     const n = st.ps.length;
@@ -1322,6 +1334,7 @@ async function processChecks() {
   httpCalls.length = 0;
   r = j(await K['guard:stopAll']());
   check('stop all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
+  check('stop all: that stop says exit (loot+ stops its walkers first, B)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true}'), httpCalls);
   const stops = fs.readdirSync(path.join(proj, 'logs')).filter((f) => f.endsWith('.stop')).sort();
   check('stop all', r.ok && stops.join() === 'collector.stop,common.stop,decide_Owenfrost.stop,decide_Owenheal.stop', [r, stops]);
   for (const f of stops) fs.rmSync(path.join(proj, 'logs', f));
@@ -1350,6 +1363,25 @@ async function processChecks() {
   const good = j(K['config:save'](null, { projectDir: proj, python: process.execPath }));
   check('config:save checks python', bad1.ok === false && /找不到 Python/.test(bad1.error) && bad2.ok === false && good.ok === true
     && S.getConfig().python === process.execPath, [bad1, bad2, good]);
+
+  // G. quit with the long move's service running (review-lootplus-code-followup-20261209 item 1, Supervisor
+  // msg_bba252347100): its stop says exit (loot+ stops the members it sent walking first, B, then the move), and
+  // only after that answer its stop file is written; the service still not gone is killed
+  reset();
+  httpCalls.length = 0;
+  const mv = j(await K['longmove:open']()); // the fake http never answers: the service is spawned and stays "running"
+  const mover = st.kids.find((k) => /-m longmove serve/.test(k.cl));
+  check('quit: a long move service was started for it', mv.ok === false && !!mover, [mv, st.spawn]);
+  const stopFile = path.join(proj, 'logs', 'longmove.stop');
+  if (fs.existsSync(stopFile)) fs.rmSync(stopFile);
+  let prevented = false;
+  check('quit: the app has its before-quit handler', typeof appOn['before-quit'] === 'function', Object.keys(appOn));
+  appOn['before-quit']({ preventDefault() { prevented = true; } });
+  for (let i = 0; i < 400 && !st.quit; i++) await new Promise((r) => setTimeout(r, 5));
+  const quitStop = httpCalls.find((c) => c.method === 'POST' && c.path === '/api/longmove/stop');
+  check('quit: the long move is told to stop with exit first', prevented && st.quit && !!quitStop && quitStop.body === '{"exit":true}', [prevented, st.quit, httpCalls]);
+  check('quit: its stop file after that stop', !!quitStop && fs.existsSync(stopFile) && fs.statSync(stopFile).mtimeMs >= quitStop.at - 1, fs.existsSync(stopFile));
+  check('quit: the service still there is killed', !!mover && st.taskkill.includes(mover.pid), st.taskkill);
   fs.rmSync(proj, { recursive: true, force: true });
   fs.rmSync(userData, { recursive: true, force: true });
 }
