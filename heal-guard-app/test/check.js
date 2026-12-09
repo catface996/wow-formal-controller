@@ -1065,7 +1065,7 @@ f = g({ breath: 'dry', after_s: 12.5, walks: 1, at: [-779, -296, 19] });
 check('breath dry: the follow is back', f.key === 'breath' && f.cls === 'c-event' && f.text.startsWith('出水了')
   && f.text.includes('等了 12.5 秒，期间走向主力 1 次') && f.text.includes('(-779, -296, 19)'), f);
 f = g({ breath: 'stuck', still_s: 10, moved_yd: 0, left_s: 55.8, stage: 1, at: [0, 0, -20] });
-check('breath stuck says out of a fight only', f.text.includes('只在脱战时'), f);
+check('breath stuck says out of a fight or in a travel hold', f.text.includes('脱战或赶路不还手时') && !f.text.includes('只在脱战时'), f);
 f = g({ action: { do: 'move', pos: [-780, -300, 20], why: 'just surfaced: walk to Owentank 20 yd (no follow until out of the water)' },
   by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
 check('the walk to the main after surfacing', f.text.includes('移动到 (-780, -300, 20)') && f.text.includes('脱战'), f);

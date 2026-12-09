@@ -20,14 +20,18 @@ it last breathed, its positions, its dry points); its rows (TABLE) decide only w
   stage 3  warning    警告  WARN_S (20 s) or less left: about to drown                         -> surface
 Stages 1 and 2 change nothing (user "否则，不做操作"): the tree decides as usual. Except:
 
-Stuck under water (W3): out of a fight, in water, the bar draining, and it moved less than STUCK_YD over the last
-STUCK_S (stuck(): memory["breath_track"], its positions of the last STUCK_S, one a round) -> one "stuck" line; the
-out-of-combat follow sends no follow any more (shared.b_follow: the follow is A_breath's business now); and from stage 2
-on it surfaces at once ("卡住提前"), not at WARN_S. In a fight (the tree's flags["fight"]) standing still is not stuck:
-the tank holding a mob in place, the healer reading a cast bar surface at WARN_S as before W3 (the fix round of
-review-breath-w1-w5-20261209, item 6). Once surfacing began it goes on until it breathes again, also when it moves
-again, a fight starts or a longer bar (a potion) takes it from stage 3 back to stage 2; only a bar longer than
-IMPORTANT_S (stage 1) ends it.
+Stuck under water (W3): in water, the bar draining, and it moved less than STUCK_YD over the last STUCK_S (stuck():
+memory["breath_track"], its positions of the last STUCK_S, one a round) -> shared.b_follow sends no follow any more
+(the follow is A_breath's business now), in a fight too: b_follow also runs in module 2's travel hold (T_travel's
+follow_main), where flags["fight"] is on (review-breath-w1-w5-followup-20261209 low 2: 7e163c6 judged stuck out of a
+fight only, and a healer stuck under water while the party ran on was sent the follow every 3 s until 20 s). Unless it
+stands in a fight (standing_fight(): the tree's flags["fight"], not a travel hold) also one "stuck" line, and from
+stage 2 on it surfaces at once ("卡住提前"), not at WARN_S. In a fight standing still is no sign of being stuck: the
+tank holding a mob in place, the healer reading a cast bar surface at WARN_S as before W3 (the fix round of
+review-breath-w1-w5-20261209, item 6, Supervisor: "卡住提前" only out of a fight); in a travel hold nobody fights (no
+attack, no cast bar, the healer and mage follow the main), so a stand there is stuck as out of a fight, as 1412b7a
+did. Once surfacing began it goes on until it breathes again, also when it moves again, a fight starts or a longer
+bar (a potion) takes it from stage 3 back to stage 2; only a bar longer than IMPORTANT_S (stage 1) ends it.
 
 Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
   - first stop_follow (W1), whether or not this guard knows of a follow: the server follow held them under water, and
@@ -69,8 +73,8 @@ pass; console key kind 「水下呼吸」):
             buff lengthening the bar, is logged too, with "from"); the warning again every WARN_EVERY_S while the bar
             still drains, with how far it rose. Each: seconds left, the bar's length, the status age, how long since
             this guard saw the bar start draining, where it is.
-  stuck     stuck under water (W3, out of a fight), once an episode: how long it stood, how far it moved, seconds
-            left, stage.
+  stuck     stuck under water (W3; not while it stands in a fight, standing_fight), once an episode: how long it
+            stood, how far it moved, seconds left, stage.
   unfollow  the stop_follow before surfacing (W1): early (true: stuck, surfacing at stage 2), following (this guard
             knew of a follow), seconds left.
   surface   the way chosen or changed (first try, refused, no progress): how (up / air / shore_main / shore_own; older
@@ -83,7 +87,7 @@ pass; console key kind 「水下呼吸」):
             the main b_follow sent meanwhile.
   log_error a log line failed; never changes the decision."""
 from decide.tree import HOLD, Group, Rule
-from .shared import ARRIVE_YD, TICK_SLACK_S, dist, same_map
+from .shared import ARRIVE_YD, TICK_SLACK_S, dist, same_map, travel_hold
 
 IMPORTANT_S = 30.0
 WARN_S = 20.0
@@ -173,15 +177,24 @@ def fighting(c):
     return bool(f) if f is not None else bool(c.my.get("combat") or c.my.get("attacked"))
 
 
+def standing_fight(c):
+    """In a fight (fighting()) where standing still is no sign of being stuck: the tank holding a mob in place, the
+    healer reading a cast bar (Supervisor's decision in the fix round of review-breath-w1-w5-20261209 item 6:
+    "卡住提前" only out of a fight). Not in module 2's travel hold: nobody fights back then, the healer and mage follow
+    the main (T_travel), and one standing under water while the party runs on is stuck
+    (review-breath-w1-w5-followup-20261209 low 2)."""
+    return fighting(c) and not travel_hold(c)
+
+
 def stuck(c, r=None):
-    """W3: out of a fight, in water with the bar draining (a fresh status) and it moved less than STUCK_YD over the last
-    STUCK_S: its positions in memory["breath_track"] (kept by prepare, one a round) and where it is now, so the
-    paladin's self_save (before A_breath) and b_follow (after it) judge the same. -> {"still_s", "moved_yd"} or None.
-    In a fight standing is no sign of being stuck (the tank holding a mob, the healer reading a cast bar: Supervisor's
-    decision in the fix round of review-breath-w1-w5-20261209 item 6): None, it surfaces at WARN_S as before W3."""
+    """W3: in water with the bar draining (a fresh status) and it moved less than STUCK_YD over the last STUCK_S: its
+    positions in memory["breath_track"] (kept by prepare, one a round) and where it is now, so the paladin's self_save
+    (before A_breath) and b_follow (after it) judge the same. -> {"still_s", "moved_yd"} or None. In a fight too:
+    b_follow holds on it also in a travel hold, where flags["fight"] is on (review-breath-w1-w5-followup-20261209 low
+    2); the early surfacing and the stuck line skip a standing fight themselves (due(), prepare: standing_fight)."""
     r = reading(c) if r is None else r
     pos = c.my.get("pos")
-    if not r or r.get("stale") or not r["draining"] or r.get("swimming") is False or not pos or fighting(c):
+    if not r or r.get("stale") or not r["draining"] or r.get("swimming") is False or not pos:
         return None
     pts = [x for x in c.memory.get(TRACK) or [] if 0.0 <= c.now - x[0] <= STUCK_S + TICK_SLACK_S]
     if not pts or c.now - pts[0][0] < STUCK_S - TICK_SLACK_S:
@@ -191,9 +204,9 @@ def stuck(c, r=None):
 
 
 def due(c, r=None):
-    """Whether A_breath surfaces this round: "warning" (stage 3), "stuck" (stage 2 and stuck: W3, out of a fight only),
-    "on" (stage 2, surfacing began earlier this episode); None: the tree decides as usual (a stale status, the bar not
-    draining, stage 1, no position)."""
+    """Whether A_breath surfaces this round: "warning" (stage 3), "stuck" (stage 2 and stuck: W3, not while it stands
+    in a fight: standing_fight, review-breath-w1-w5-followup-20261209 low 2), "on" (stage 2, surfacing began earlier
+    this episode); None: the tree decides as usual (a stale status, the bar not draining, stage 1, no position)."""
     r = reading(c) if r is None else r
     if not r or r.get("stale") or not r["draining"] or _z(c.my.get("pos")) is None:
         return None
@@ -203,7 +216,7 @@ def due(c, r=None):
     if st == 2:
         if (c.memory.get(EPISODE) or {}).get("surfacing"):
             return "on"
-        if stuck(c, r):
+        if stuck(c, r) and not standing_fight(c):
             return "stuck"
     return None
 
@@ -332,7 +345,7 @@ def prepare(c):
         # more than IMPORTANT_S left (a potion of Underwater Breathing): not about to drown, the tree decides; a later
         # drop to stage 3 starts over with its stop_follow
         ep["up"] = ep["unfollowed"] = ep["surfacing"] = None
-    s = stuck(c, r)
+    s = stuck(c, r) if not standing_fight(c) else None   # no stuck line while it stands in a fight (low 2)
     if s and ep.get("stuck_t") is None:
         ep["stuck_t"] = c.now
         log(c, "stuck", lambda: {"still_s": s["still_s"], "moved_yd": s["moved_yd"], "left_s": left, "stage": st,

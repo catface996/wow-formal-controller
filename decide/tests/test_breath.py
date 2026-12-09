@@ -6,6 +6,7 @@ import json
 import unittest
 
 from decide.tests.party import BUFFS, Party, act, mob
+from decide.tests.test_travel import Walk
 from decide.trees import TREES, breath
 
 HEAL, FROST, TANK = "Owenheal", "Owenfrost", "Owentank"
@@ -513,7 +514,8 @@ class Stuck(unittest.TestCase):
     def test_in_a_fight_standing_still_is_not_stuck(self):
         """The fix round of review-breath-w1-w5-20261209 (item 6, Supervisor's decision: "卡住提前" only out of a
         fight): the tank holding a mob in place under water and the healer standing in the fight, 10 s and more
-        still, surface at 20 s (stage 3) as before W3, not at 30 s; no stuck line."""
+        still, surface at 20 s (stage 3) as before W3, not at 30 s; no stuck line. Since the follow-up review (low 2)
+        the fight is left out in due() and the stuck line, not in stuck() itself (b_follow's hold, test below)."""
         for name in (TANK, HEAL):
             p = Party(who=(name,))
             first = None
@@ -541,6 +543,37 @@ class Stuck(unittest.TestCase):
             got.append((left, case(p.round()[TANK])))
         self.assertEqual(next(g for g in got if g[1]), (30, "unfollow"), got)
         self.assertIn("stuck", events(p, TANK))
+
+    def test_in_a_travel_hold_a_stand_under_water_is_stuck(self):
+        """Review-breath-w1-w5-followup-20261209 low 2 (the reviewer's probe): module 2's travel hold, the tank chased
+        while the party walks on 2 yd a round, the healer / the mage stuck under water at one spot. Their T_travel
+        follow_main is b_follow and flags["fight"] is on: 7e163c6 sent the follow every 3 s down to 22 s and surfaced
+        at 20 s without a stuck line; now, as 1412b7a: no follow after 10 s still (49 s), one stuck line, surfacing from
+        30 s on (early). In a travel hold nobody stands to fight, so it is no standing fight (breath.standing_fight)."""
+        for name in (HEAL, FROST):
+            w = Walk()
+            w.p.set(name, auras=buffed(name))
+            w.p.mobs = [mob("A", (w.x - 1.5, 0, 0), TANK)]
+            spot = (w.x - 6.0, 0.0, -10.0)
+            follows, first, nodes = [], None, set()
+            for left in range(58, 15, -1):
+                w.x += 2.0
+                w.place(Owentank={"combat": True, "attackers": ["A"]})
+                for m in w.p.mobs:
+                    m["pos"] = [w.x - 1.5, 0.0, 0.0]
+                under(w.p, name, left, pos=spot)
+                d = w.p.round()[name]
+                nodes.add((d["by"] or "").split("/")[1] if d["by"] else None)
+                if act(d).get("do") == "follow":
+                    follows.append(left)
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertIn("T_travel", nodes, (name, "the travel hold decided before A_breath took over"))
+            self.assertEqual(follows, [58, 55, 52, 49], name)
+            self.assertEqual(first, (30, "unfollow"), name)
+            self.assertEqual(events(w.p, name).count("stuck"), 1, name)
+            u = next(r for r in lines(w.p, name) if r["breath"] == "unfollow")
+            self.assertTrue(u["early"], name)
 
     def test_it_needs_to_be_in_water(self):
         """Review item 9 (a mutation that survived): the bar draining but its status says swimming false is not

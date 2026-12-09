@@ -1670,12 +1670,14 @@ def still_since(c):
 
 
 def b_follow(c, drink_hold=True):
-    """[B] out of combat: never farther than FOLLOW_MAX_YD from the main (server follow; refused: walk there).
+    """[B] out of combat (and in a travel hold, T_travel): never farther than FOLLOW_MAX_YD from the main (server
+    follow; refused: walk there).
     While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again.
     drink_hold: drinking stops the follow and waits; False when the tree's own rule decides that (the mage's rest,
     2026-12-08: it lets a drink go to follow a main 40 yd off once it has 70 % mana).
-    Stuck under water (breath.stuck: in water, the bar draining, moved < 1 yd in 10 s; b_follow runs out of a fight
-    only, where stuck applies): HOLD, no follow and no walk
+    Stuck under water (breath.stuck: in water, the bar draining, moved < 1 yd in 10 s; in a fight too, as b_follow
+    also runs in module 2's travel hold (T_travel's follow_main of the healer and mage), where flags["fight"] is on:
+    review-breath-w1-w5-followup-20261209 low 2): HOLD, no follow and no walk
     to the main (W3, Supervisor msg_9405d7109706: 2026-12-09 Hillsbrad, 15 follows in 75 s held Owenheal and Owenfrost
     under water until they drowned); A_breath stops the follow and surfaces.
     Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
