@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from collector import record, runner
 from collector.sightings import entry_of
@@ -82,7 +83,7 @@ class WindowOff(unittest.TestCase):
         for k, (rec, want) in enumerate(zip(recs, gold)):
             self.assertEqual(W.line(rec), want, f"record {k}")
             self.assertFalse({"corpses", "loot_window"} & set(rec))
-            self.assertFalse(any("corpse_view" in m for m in rec["members"].values()))
+            self.assertFalse(any("corpse_view" in m or "look_full" in m for m in rec["members"].values()))
         looks = [a for _, t, a in world.calls if t == "look"]
         self.assertEqual(len(looks), 3 * W.STEPS)
         self.assertTrue(all(a == ALIVE for a in looks), "every look with alive: true, after the fight too")
@@ -118,7 +119,11 @@ class WindowOn(Base):
         self.assertEqual([("corpses" in r, "loot_window" in r) for r in recs],
                          [(False, False)] * 6 + [(True, True)] * 3)
         self.assertEqual([[m.get("corpse_view") for m in r["members"].values()] for r in recs],
-                         [[None] * 3] * 6 + [[True] * 3] * 3, "corpse_view only while the window is open")
+                         [[False] * 3] * 6 + [[True] * 3] * 3,
+                         "review-lootplus-p0 item 2: corpse_view in every record while loot_window_s > 0, false "
+                         "while the window is closed (no key: a collector before loot+, or loot_window_s 0)")
+        self.assertEqual([[m.get("look_full") for m in r["members"].values()] for r in recs], [[False] * 3] * 9,
+                         "item 7: look_full in every record too; no look of the scenario came back with 40")
         looks = [a for _, t, a in world.calls if t == "look"]
         self.assertEqual(looks, [ALIVE] * 18 + [CORPSES] * 9, "three members a round; still one look each")
         self.assertEqual(recs[6]["loot_window"], {"until": 1094.0, "by": ["fight"], "why": None, "alternating": []},
@@ -237,19 +242,66 @@ class Request(Base):
         self.assertEqual(self.kinds(7), ["corpses"] * 7, "t0 1003-1009")
         self.assertEqual(self.kinds(1), ["alive"], "t0 1010: its until has come")
 
-    def test_at_most_120_s_and_a_rewrite_is_a_new_request(self):
+    def test_at_most_120_s_after_the_files_mtime_and_a_rewrite_is_a_new_request(self):
+        """Design 3.6 (review-lootplus-p0-20261209 item 8): until counts at most to the file's modification time +
+        REQUEST_MAX_S, whenever the collector first reads it."""
         self.calm_rounds(1)
-        self.write_request(9999.0)
-        rec, _ = self.step()                                  # t0 1001: first seen
+        p = self.write_request(9999.0)
+        os.utime(p, (1001.0, 1001.0))                         # written at 1001
+        rec, _ = self.step()                                  # t0 1001
         self.assertEqual(rec["loot_window"]["until"], 1001.0 + runner.REQUEST_MAX_S)
         self.clock.t = 1120.0
         self.assertEqual(self.kinds(1), ["corpses"])
         self.clock.t = 1121.0
-        self.assertEqual(self.kinds(1), ["alive"], "120 s after the round that first saw it")
+        self.assertEqual(self.kinds(1), ["alive"], "120 s after the file's mtime")
         p = self.write_request(9999.0, why="loot+ run #2")
-        os.utime(p, ns=(time.time_ns(), time.time_ns() + 10_000_000))   # a new write (mtime), as loot+ would
+        os.utime(p, (1122.0, 1122.0))                         # a new write (mtime), as loot+ would
         rec, looks = self.step()
         self.assertEqual((self.kind(looks), rec["loot_window"]["until"]), ("corpses", 1122.0 + runner.REQUEST_MAX_S))
+
+    def test_a_request_read_late_counts_from_its_mtime(self):
+        """Written in the fight (or before a collector restart), read later: the 120 s count from the write, not
+        from the round that first read it; a restarted collector gives it no new 120 s."""
+        self.calm_rounds(1)
+        p = self.write_request(9999.0, why="written during the fight")
+        os.utime(p, (950.0, 950.0))
+        rec, looks = self.step()                              # t0 1001: first read
+        self.assertEqual((self.kind(looks), rec["loot_window"]["until"]), ("corpses", 1070.0))
+        self.clock.t = 1069.0
+        self.assertEqual(self.kinds(1), ["corpses"])
+        self.assertEqual(self.kinds(1), ["alive"], "t0 1070: 950 + 120")
+        self.c.close()
+        self.clock.t = 1030.0
+        self.c = W.collector(self.tmp, self.world, self.clock, loot_window_s=90)   # a restart
+        self.assertEqual(self.kinds(1), ["alive"], "the first round: no record yet (everyone may be fighting)")
+        rec, looks = self.step()
+        self.assertEqual((self.kind(looks), rec["loot_window"]["until"]), ("corpses", 1070.0),
+                         "the same file after a restart: still 950 + 120, not 1031 + 120")
+
+    def test_a_request_caught_mid_replace_keeps_the_last_one(self):
+        """Review-lootplus-p0-20261209 item 9: loot+ replacing the file as the collector reads it (PermissionError):
+        this round goes on with the last request, the next round reads the new one."""
+        self.calm_rounds(1)
+        self.write_request(1050.0, why="loot+ run #1")
+        rec, _ = self.step()
+        self.assertEqual((rec["loot_window"]["until"], rec["loot_window"]["why"]), (1050.0, "loot+ run #1"))
+        p = self.write_request(1060.0, why="loot+ run #2")
+        os.utime(p, ns=(time.time_ns(), time.time_ns() + 10_000_000))
+        real, held = Path.read_text, []
+
+        def read_text(path, *a, **k):
+            if path == p and not held:
+                held.append(path)
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            return real(path, *a, **k)
+        with mock.patch.object(Path, "read_text", read_text):
+            rec, looks = self.step()
+            self.assertEqual(held, [p], "the read was refused once")
+            self.assertEqual((self.kind(looks), rec["loot_window"]["until"], rec["loot_window"]["why"]),
+                             ("corpses", 1050.0, "loot+ run #1"), "the last request holds this round")
+            rec, looks = self.step()
+        self.assertEqual((self.kind(looks), rec["loot_window"]["until"], rec["loot_window"]["why"]),
+                         ("corpses", 1060.0, "loot+ run #2"), "read again the next round: the new one")
 
     def test_the_whole_party_out_of_the_fight_and_loot_window_s_on(self):
         self.calm_rounds(1)
@@ -368,18 +420,22 @@ class FullLooksAlternate(Base):
 
     def test_alternate_until_one_comes_back_short(self):
         self.open_window(*self.crowd(45))
-        got = []
+        got, full = [], []
         for k in range(10):
             if k == 5:
                 self.world.units = self.crowd(30)    # looted and gone: 30 corpses + 2 players, short of 40
             rec, looks = self.step()
             got.append((self.kind(looks), len(rec.get("corpses") or []), rec["loot_window"]["alternating"]))
+            full.append({m["look_full"] for m in rec["members"].values()})
         everyone = sorted(NAMES)
         self.assertEqual(got, [("corpses", 38, []), ("alive", 0, everyone), ("corpses", 38, everyone),
                                ("alive", 0, everyone), ("corpses", 38, everyone), ("alive", 0, everyone),
                                ("corpses", 30, everyone), ("corpses", 30, []), ("corpses", 30, []),
                                ("corpses", 30, [])],
                          "40 entities each (2 players, the 38 nearest corpses); short of 40: every round again")
+        self.assertEqual(full, [{True}, {False}] * 3 + [{False}] * 4,
+                         "review-lootplus-p0 item 7: look_full says which look came back with 40 in the round it did "
+                         "(the first one too, while alternating is still [])")
         self.c.stats["t0"] = time.time() - 60
         self.c.summary(force=True)
         line = [json.loads(x) for x in (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
@@ -397,6 +453,8 @@ class FullLooksAlternate(Base):
         self.assertEqual(({n: m["corpse_view"] for n, m in rec["members"].items()}, rec["loot_window"]["alternating"]),
                          ({"Owentank": True, "Owenheal": True, "Owenfrost": False}, ["Owenfrost"]))
         self.assertEqual(rec["corpses"], [], "the crowd is Owenfrost's alone: nobody viewing sees it this round")
+        self.assertEqual([[r["members"][n]["look_full"] for n in NAMES] for r, _ in got],
+                         [[False, False, True], [False] * 3] * 2, "his look_full alone, in his full rounds")
 
     def test_a_new_window_starts_afresh(self):
         self.c.close()
@@ -412,6 +470,47 @@ class FullLooksAlternate(Base):
         self.assertEqual(self.kinds(2), ["alive", "alive"])
         self.world.selfs["Owentank"]["combat"] = False
         self.assertEqual(self.kinds(2), ["alive", "corpses"], "... and the window after it starts afresh too")
+
+
+class Contract(Base):
+    """What loot+ reads in every record while loot_window_s > 0 (review-lootplus-p0-20261209 items 2 and 7)."""
+
+    def test_corpse_view_false_and_look_full_with_the_window_closed(self):
+        """No fight yet (no window), 45 living mobs around: every member's corpse_view false, look_full true (an
+        alive look of 40 cuts the farther mobs too: this record's mobs may miss some)."""
+        self.world.units = [{"id": W.uid(600, k), "kind": "creature", "name": f"Kobold {k}", "reaction": "hostile",
+                             "alive": True, "level": 10, "rank": "normal", "hp": {"pct": 100},
+                             "pos": [3.0 + k, 5.0, 0.0]} for k in range(45)]
+        for _ in range(2):
+            rec, looks = self.step()
+            self.assertEqual(self.kind(looks), "alive")
+            self.assertNotIn("loot_window", rec)
+            self.assertEqual({n: (m["corpse_view"], m["look_full"]) for n, m in rec["members"].items()},
+                             {n: (False, True) for n in NAMES})
+        self.world.units = self.world.units[:5]
+        rec, _ = self.step()
+        self.assertEqual({m["look_full"] for m in rec["members"].values()}, {False})
+        self.world.fail[("Owenheal", "look")] = runner.mcp.ToolError("look: server busy")
+        rec, _ = self.step()
+        self.assertEqual((rec["members"]["Owenheal"]["corpse_view"], rec["members"]["Owenheal"]["look_full"]),
+                         (False, False), "an unread member: both false")
+
+    def test_a_member_still_reading_is_no_corpse_look(self):
+        """A member whose read is still running gets no call this round: not counted in the corpse looks (summary
+        "corpse_looks"), not the last round's corpse looks, corpse_view false. (A member left waiting is unread in the
+        record before, so the window is closed; this forces both, as a guard on the count.)"""
+        from concurrent.futures import Future
+        self.open_window()
+        self.step()
+        before = self.c.stats["corpse_looks"]
+        self.c.inflight["Owenfrost"] = (Future(), self.clock.t - 1.0)   # never done
+        self.c.fighting = set()
+        rec, looks = self.step()
+        self.assertNotIn("Owenfrost", looks, "no call to a member whose read still runs")
+        self.assertIn("Owenfrost", rec["waiting"])
+        self.assertEqual(self.c.stats["corpse_looks"] - before, 2, "the two looks that went, not three")
+        self.assertEqual(self.c.corpse_last, {"Owentank", "Owenheal"})
+        self.assertFalse(rec["members"]["Owenfrost"]["corpse_view"])
 
 
 class Record(unittest.TestCase):

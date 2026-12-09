@@ -48,7 +48,10 @@ Rules:
   - corpses (loot+ phase 0, docs/design-loot-plus-20261209.md 3.6 and 11.1 item 2, add-only): only in a round with
     the runner's corpse window open (build_record(corpses=<the members whose every-round look went without alive:
     true>)); then each member also has corpse_view (its look went without alive and came back usable: only those
-    looks count; a member not viewing says nothing about a corpse, review-lootplus-design-20261209 item 3). Every
+    looks count; a member not viewing says nothing about a corpse, review-lootplus-design-20261209 item 3). (While
+    loot_window_s > 0 the runner gives every record, the window open or not, each member's corpse_view, false outside
+    the window, and look_full: review-lootplus-p0-20261209 items 2 and 7; with loot_window_s 0 the record has
+    neither.) Every
     dead creature or NPC (alive: false; a dead NPC of any reaction too: it may hold loot) that a viewing member's
     look shows, merged by id: {id, entry (sightings.entry_of), name, pos, map, level, rank, loot_owner, can, looted,
     seen_by}; the fields of the nearest viewer's sighting (map: its last status; loot_owner "" is None), can /

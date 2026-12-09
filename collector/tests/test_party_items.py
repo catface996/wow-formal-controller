@@ -3,7 +3,8 @@ Supervisor msg_2dcfee364331; review-lootplus-design-20261209 item 9). The bag re
 call); quest_log / equipment / skills (read_one's keys qlog / equip / skills) every quests_s / equip_s / skills_s
 seconds a member, 0 = never (the default), one read a round at most, by the bag read's rules; one extra read a member a
 round at most (one skip set with the wide look, the NPC-only looks and the bag read); held and started by the backoff
-like the other extra reads; the file only when a new reading came. Run from the project root:
+like the other extra reads; the file when a new reading or a failed one came (one try, again 30 s later when held).
+Run from the project root:
 python -m unittest discover -s collector/tests -t ."""
 import json
 import os
@@ -331,10 +332,53 @@ class Reads(Base):
         self.step()
         gate.set()
         self.assertEqual(self.rec["members"]["Owenlight"]["ok"], False, "late as with any slow call")
-        self.assertEqual(self.c.items_tried["skills"]["Owenlight"], t0, "tried again skills_s later")
-        self.assertNotIn("Owenlight", self.c.items)
+        self.assertEqual(self.c.items_tried["skills"]["Owenlight"], t0)
+        self.assertEqual(self.c.items["Owenlight"], {"skills": {"t": None, "err_t": t0,
+                                                                "error": runner.timeout_text(0.3)}})
+        self.assertIn(("Owenlight", "skills"), self.c.items_lost, "no reply in time: again min(skills_s, 60 s) later")
         self.assertIn("timeout", [x for x in self.lines() if x.get("items_error")][-1]["items_error"])
         self.c.inflight["Owenlight"][0].result(timeout=5)
+
+    def test_a_read_not_sent_or_late_is_tried_again_within_a_minute(self):
+        """Review-lootplus-p0-20261209 item 5: a read that was never sent (the member's session dropped at its look)
+        or got no reply in time is tried again min(period, ITEMS_LOST_S) later, not a whole period (skills_s 6 h); one
+        that answered an error waits its period."""
+        self.make(skills_s=21600)
+        self.reads(1)                                            # t 1000: no record yet
+        self.world.fail[("Owentank", "look")] = ConnectionError("connection reset")   # a dropped session
+        self.assertEqual(self.reads(1), [[]], "t 1001: Owentank's skills were due, never sent")
+        err = [x for x in self.lines() if x.get("items_error")][-1]
+        self.assertEqual((err["member"], err["read"], err["again_s"]), ("Owentank", "skills", 60))
+        self.assertIn("ConnectionError", err["items_error"])
+        self.world.fail.clear()
+        self.world.fail[("Owenlight", "skills")] = runner.mcp.ToolError("skills: not in world")   # an answer
+        self.assertEqual([m for r in self.reads(4) for m, _ in r], NAMES[1:], "t 1002-1005: the others")
+        err = [x for x in self.lines() if x.get("items_error")][-1]
+        self.assertEqual((err["member"], err["again_s"]), ("Owenlight", 21600))
+        self.clock.t = 1060.0
+        self.assertEqual(self.reads(2), [[], [("Owentank", "skills")]], "1001 + 60 (half a round early counts)")
+        self.assertEqual(self.c.items["Owentank"]["skills"]["weapons"], {"Swords": 95, "Daggers": 1})
+        self.assertNotIn(("Owentank", "skills"), self.c.items_lost)
+        self.assertEqual(self.reads(70), [[]] * 70, "Owenlight's answered error: not before 21600 s; Owentank read")
+        # min(period, ITEMS_LOST_S): a period under a minute stays as it is
+        self.c.tun["skills_s"] = 30
+        now = self.clock.t
+        self.c.items_tried["skills"] = {n: now + 1000.0 for n in NAMES}   # nobody else due
+        self.c.items_tried["skills"]["Owentank"] = now
+        self.c.items_lost = {("Owentank", "skills")}
+        self.assertIsNone(self.c.items_due(now + 29.0))
+        self.assertEqual(self.c.items_due(now + 29.5), ("Owentank", "skills"), "min(30, 60): 30 s")
+
+    def test_an_answered_error_after_a_lost_read_waits_its_period(self):
+        self.make(skills_s=21600)
+        self.c.learn_items("Owentank", "skills", None, 1000.0, why="timeout: no reply within 2 s")
+        self.assertIn(("Owentank", "skills"), self.c.items_lost)
+        self.c.learn_items("Owentank", "skills", {"_error": "skills: not in world"}, 1060.0)
+        self.assertNotIn(("Owentank", "skills"), self.c.items_lost, "it answered: its period again")
+        self.assertEqual(self.c.items["Owentank"]["skills"], {"t": None, "err_t": 1060.0,
+                                                              "error": "skills: not in world"})
+        self.assertEqual([x["again_s"] for x in self.lines() if x.get("items_error")], [60],
+                         "the first of the run is logged (60 s then), not the second")
 
 
 class File(Base):
@@ -347,8 +391,11 @@ class File(Base):
         self.assertEqual((first["ts"], list(first["members"]["Owentank"])), (1001.0, ["quests"]))
         self.assertEqual(first["members"]["Owentank"]["quests"]["collect"][0]["name"], "Murloc Head")
         self.world.fail[("Owenlight", "quest_log")] = runner.mcp.ToolError("quest_log: busy")
-        self.step()                                              # Owenlight's fails: nothing new
-        self.assertEqual(self.file()["ts"], 1001.0, "a failed read writes nothing")
+        self.step()                                              # Owenlight's fails: written with its error
+        doc = self.file()
+        self.assertEqual((doc["ts"], doc["members"]["Owenlight"]),
+                         (1002.0, {"quests": {"t": None, "err_t": 1002.0, "error": "quest_log: busy"}}),
+                         "review-lootplus-p0 item 4: a failed read is in the file (err_t / error; t None: never read)")
         self.world.fail.clear()
         self.step()                                              # Owenheal's
         self.assertEqual(self.file()["ts"], 1003.0)
@@ -362,6 +409,33 @@ class File(Base):
         self.assertEqual(self.file()["ts"], ts)
         self.assertEqual(self.file()["every_s"], {"bags_s": 0, "quests_s": 600, "equip_s": 0, "skills_s": 0})
 
+    def test_a_failed_bag_read_is_in_the_file_too(self):
+        """Design section 4 (review-lootplus-p0-20261209 item 4): a failed read keeps the section's last reading and
+        its t, with err_t / error; a section never read yet is {t: None, err_t, error}; the next good read replaces
+        it. The record's bags are as before."""
+        self.make(bags_s=60)
+        self.world.fail[("Owenlight", "inventory")] = runner.mcp.ToolError("inventory: not in world")
+        for _ in range(6):                                       # t 1000-1005: Owentank's at 1001, Owenlight's fails
+            self.step()
+        self.assertEqual(self.file()["members"]["Owenlight"],
+                         {"inventory": {"t": None, "err_t": 1002.0, "error": "inventory: not in world"}})
+        self.world.fail = {("Owentank", "inventory"): runner.mcp.ToolError("inventory: busy")}
+        self.clock.t = 1061.0
+        self.step()                                              # Owentank's next one fails
+        inv = self.file()["members"]["Owentank"]["inventory"]
+        self.assertEqual((inv["t"], inv["err_t"], inv["error"], inv["free"], inv["items"][0]["name"]),
+                         (1001.0, 1061.0, "inventory: busy", 3, "Hearthstone"), "the last reading stays")
+        self.assertEqual(self.rec["members"]["Owentank"]["bags"]["free"], 3, "the record's bags as before")
+        self.assertEqual(self.c.items_state()["members"]["Owentank"]["inventory"]["age_s"], 61.0)
+        self.assertIsNone(self.c.items_state()["members"]["Owenlight"]["inventory"]["age_s"], "never read: no age")
+        self.world.fail.clear()
+        self.clock.t = 1121.0
+        for _ in range(5):                                       # Owenlight, Owenheal, Owenfrost, Owenblade, Owentank
+            self.step()
+        inv = self.file()["members"]["Owentank"]["inventory"]
+        self.assertEqual((inv["t"], "err_t" in inv, "error" in inv), (1125.0, False, False), "a good read: replaced")
+        self.assertEqual(self.file()["members"]["Owenlight"]["inventory"]["t"], 1121.0)
+
     def test_the_inventory_comes_with_the_bag_read(self):
         self.make(bags_s=60)
         calls = [self.step() for _ in range(3)]
@@ -372,37 +446,77 @@ class File(Base):
         self.assertEqual(self.rec["members"]["Owentank"]["bags"]["free"], 3, "the record's bags as before")
         self.assertNotIn("items", json.dumps(self.rec), "the record carries no item list")
 
-    def test_a_write_that_fails_is_tried_again(self):
+    def test_a_write_that_fails_is_tried_again_30_s_later(self):
         self.make(quests_s=600)
         self.step()
         real = snapshot.write
-        with mock.patch.object(runner.snapshot, "write",
-                               side_effect=lambda rec, path, **kw: False if path.name == "party_items.json"
-                               else real(rec, path, **kw)):
-            self.step()
+        kws = []
+
+        def write(rec, path, **kw):
+            if path.name != "party_items.json":
+                return real(rec, path, **kw)
+            kws.append(kw)
+            return False
+        with mock.patch.object(runner.snapshot, "write", side_effect=write):
+            self.step()                                          # t 1001: Owentank's quest log, the write fails
+            self.assertEqual(kws, [{"tries": 1}], "one try, no sleeping retries (review-lootplus-p0 item 3)")
+            self.c.items_due = lambda *a, **k: None              # no new reading from now on ...
+            for _ in range(29):                                  # t 1002 .. 1030
+                self.step()
+            self.assertEqual(len(kws), 1, "not tried again before ITEMS_HOLD_S")
         self.assertIsNone(self.file())
         self.assertEqual(self.c.stats["items_write_failed"], 1)
-        self.c.items_due = lambda *a, **k: None                  # no new reading in the next round ...
-        self.step()
-        self.assertEqual(list(self.file()["members"]["Owentank"]), ["quests"], "... the reading still lands")
+        self.assertEqual(self.c.items_state()["members"]["Owentank"]["quests"]["t"], 1001.0,
+                         "the reading kept in memory meanwhile (GET /api/party_items)")
+        self.step()                                              # t 1031 = 1001 + 30
+        self.assertEqual(list(self.file()["members"]["Owentank"]), ["quests"], "... the reading lands 30 s later")
+        self.assertIsNone(self.c.items_hold_t)
 
-    def test_temp_file_and_rename_retried_while_the_file_is_held(self):
-        """Windows: replacing a file a reader holds open fails (PermissionError): retried (snapshot.write), no temp
-        file left."""
-        self.make(quests_s=600)
-        self.step()
-        real, n = os.replace, {"held": 0}
+    def test_a_held_file_costs_one_try_and_no_sleep(self):
+        """Review-lootplus-p0-20261209 item 3 (each round 0.635 s longer while a reader held the file): held open by
+        another process (Windows refuses the replace: PermissionError), the file gets one try, no sleep, the next
+        ITEMS_HOLD_S later; snapshot.json is written every round; the readings stay in memory; no temp file is left.
+        All four loot+ switches off (the defaults): the bag reads write the file, the same holds."""
+        self.make(bags_s=60)
+        self.assertEqual([self.c.tun[k] for k in ("loot_window_s", "quests_s", "equip_s", "skills_s")], [0] * 4)
+        real, tries, sleeps, hold = os.replace, [], [], [True]
 
-        def held(src, dst):
-            if str(dst).endswith("party_items.json") and n["held"] < 2:
-                n["held"] += 1
-                raise PermissionError("in use")
+        def replace(src, dst):
+            if str(dst).endswith("party_items.json") and hold[0]:
+                tries.append(self.clock.t)
+                raise PermissionError(13, "The process cannot access the file")
             return real(src, dst)
-        with mock.patch.object(snapshot.os, "replace", side_effect=held), mock.patch.object(snapshot.time, "sleep"):
-            self.step()
-        self.assertEqual(n["held"], 2)
-        self.assertEqual(list(self.file()["members"]["Owentank"]), ["quests"])
+        with mock.patch.object(snapshot.os, "replace", side_effect=replace), \
+                mock.patch.object(snapshot.time, "sleep", side_effect=sleeps.append):
+            for _ in range(40):                                  # t 1000 .. 1039
+                self.step()
+            self.assertEqual((tries, sleeps), ([1001.0, 1031.0], []), "one try every 30 s, never a sleep")
+            self.assertEqual(snapshot.read(self.tmp / "data" / "snapshot.json")["seq"], 40, "the record every round")
+            self.assertEqual(sorted(self.c.items_state()["members"]),
+                             sorted(NAMES))
+            self.assertTrue(all("inventory" in m for m in self.c.items_state()["members"].values()),
+                            "the five bag reads in memory")
+            self.assertIsNone(self.file())
+            hold[0] = False
+            while self.clock.t < 1061.0:
+                self.step()
+            self.assertIsNone(self.file(), "still held back until 1031 + 30")
+            self.step()                                          # t 1061
+        self.assertEqual(sorted(n for n, m in self.file()["members"].items() if "inventory" in m), sorted(NAMES))
+        self.assertEqual(self.c.stats["items_write_failed"], 2)
         self.assertEqual([p.name for p in (self.tmp / "data").iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_snapshot_write_sleeps_between_tries_only(self):
+        """snapshot.write: tries=1 is one try and no sleep; tries=3 sleeps between the tries, not after the last."""
+        path = self.tmp / "data" / "x.json"
+        for tries, want in ((1, []), (3, [0.03, 0.06])):
+            sleeps = []
+            with mock.patch.object(snapshot.os, "replace", side_effect=PermissionError("in use")) as rep, \
+                    mock.patch.object(snapshot.time, "sleep", side_effect=sleeps.append):
+                self.assertFalse(snapshot.write({"a": 1}, path, tries=tries))
+            self.assertEqual((rep.call_count, sleeps), (tries, want))
+        self.assertTrue(snapshot.write({"a": 1}, path, tries=1))
+        self.assertEqual(snapshot.read(path), {"a": 1})
 
     def test_the_record_is_unchanged_with_every_read_on(self):
         """All the new reads on (window off): the scenario's records are byte for byte the window-off ones."""

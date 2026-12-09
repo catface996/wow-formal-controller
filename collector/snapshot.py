@@ -15,7 +15,9 @@ FUTURE_S = 1.0         # a record more than this far in the future (the clock wa
 
 
 def write(rec, path=SNAPSHOT, tries=6):
-    """Write the record through a temp file + os.replace. -> True when it landed."""
+    """Write the record through a temp file + os.replace. -> True when it landed. A replace refused by another
+    process's open handle (PermissionError) is tried `tries` times, a short sleep between two tries, none after the
+    last (tries=1: one try, no sleep: data/party_items.json, review-lootplus-p0-20261209 item 3)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -26,7 +28,8 @@ def write(rec, path=SNAPSHOT, tries=6):
                 os.replace(tmp, path)
                 return True
             except PermissionError:
-                time.sleep(0.03 * (i + 1))
+                if i + 1 < tries:
+                    time.sleep(0.03 * (i + 1))
     except OSError:
         pass
     try:

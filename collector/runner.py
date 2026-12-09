@@ -77,24 +77,28 @@ review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all o
   - the corpse window (loot_window_s, 0 = off): open while the whole party is out of the fight (self.fighting empty:
     nobody in combat, attacked or unread in the last record) and either at most loot_window_s since the last record
     with a fight sign (record.fight_sign: a member in combat or attacked, a mob on a member) or loot+ asks for it
-    (data/lootplus/corpse_request.json {"until", "why"}: until in the future, REQUEST_MAX_S at most). Then the
-    every-round look goes without alive: true (CORPSE_LOOK_ARGS): the corpses come with it, no extra call; the
-    record gets "corpses" (record.corpses_of: each viewing member's can / looted), "loot_window" and each member's
-    "corpse_view" (its look went without alive and came back); the rest of it is built as from alive: true looks
-    (record.alive_only), so the guards see the same. A record with a fight sign (or an unread member): the next
-    round's looks have alive: true again. Per member: a corpse look that came back with LOOK_ARGS' limit (40) makes
-    that member's next look go with alive, then his alternate (one without, one with) until one without comes back
-    short of 40 (then without every round again) or the window closes (a new window starts afresh: window_state).
-    Only the record's look: the wide and NPC-only looks are as they were, the sightings cache gets the corpse looks
-    without their corpses.
+    (data/lootplus/corpse_request.json {"until", "why"}: until in the future, REQUEST_MAX_S at most after the file's
+    mtime). Then the every-round look goes without alive: true (CORPSE_LOOK_ARGS): the corpses come with it, no extra
+    call; the record gets "corpses" (record.corpses_of: each viewing member's can / looted), "loot_window" and each
+    member's "corpse_view" (its look went without alive and came back); the rest of it is built as from alive: true
+    looks (record.alive_only), so the guards see the same. While loot_window_s > 0 every record (window open or not)
+    has each member's corpse_view (false with the window closed) and look_full (its every-round look came back with
+    40: farther units were cut); with loot_window_s 0 neither, the record as before loot+. A record with a fight sign
+    (or an unread member): the next round's looks have alive: true again. Per member: a corpse look that came back
+    with LOOK_ARGS' limit (40) makes that member's next look go with alive, then his alternate (one without, one
+    with) until one without comes back short of 40 (then without every round again) or the window closes (a new
+    window starts afresh: window_state). Only the record's look: the wide and NPC-only looks are as they were, the
+    sightings cache gets the corpse looks without their corpses.
   - data/party_items.json (collector/party_items.py): the bag read's reply also keeps the items and the bags (no
     extra call); quest_log / equipment / skills (read_one's keys qlog / equip / skills, in EXTRA_READS) every
     quests_s / equip_s / skills_s seconds a member (0 = never), at most one of them for one member a round, by the
     bag read's rules (items_due): not for a member that fights or may fight, nor one that has another extra read this
     round (one skip set for the wide look, the NPC-only looks, the bag read and these, in that order), nor after a
     slow round; held by the backoff with the other extra reads, and their errors start it; several due: in turn,
-    the three reads too. A failed read is logged (the first of a run) and tried again that many seconds later. The
-    file is written (temp file + rename) only in a round that brought a new reading; GET /api/party_items on the
+    the three reads too. A failed read is logged (the first of a run) and tried again that many seconds later
+    (min(that, ITEMS_LOST_S) when it was not sent or not answered in time); its section keeps the last reading with
+    err_t / error. The file is written (temp file + rename, one try) in a round that brought a new reading or a
+    failure; held open by another process, it is tried again ITEMS_HOLD_S later. GET /api/party_items on the
     sightings port."""
 import json
 import math
@@ -153,8 +157,12 @@ BACKOFF_ERRORS = (("open_files", re.compile(r"too many open files|os error 24", 
 EXTRA_READS = ("status", "wide", "quest", "bags", "qlog", "equip", "skills")   # what the backoff slows (read_one's
 # keys); never the look. qlog / equip / skills: the quest_log / equipment / skills reads (loot+ phase 0,
 # collector/party_items.py), published in "slowed" only while they are on (slowed)
-REQUEST_MAX_S = 120.0   # a corpse request (data/lootplus/corpse_request.json) opens the window this long at most
+REQUEST_MAX_S = 120.0   # a corpse request (data/lootplus/corpse_request.json) holds until its file's mtime + this at most
 EXTRA_SLACK_S = 0.25    # extras_held: an extra-read round this much short of BACKOFF_POLL_S after the last still counts
+ITEMS_LOST_S = 60.0     # a quest_log / equipment / skills read that was not sent or not answered in time: tried again
+# min(its period, this) later, not a whole period (review-lootplus-p0-20261209 item 5: skills_s is 6 hours)
+ITEMS_HOLD_S = 30.0     # data/party_items.json held open by another process: one try (no sleep), the next this long
+# after a failed one, the readings kept in memory meanwhile (review-lootplus-p0-20261209 item 3)
 
 
 def utc(ts=None):
@@ -171,6 +179,13 @@ def timeout_text(deadline_s):
     """The error of a member whose read did not answer in time (the same text while its read goes on, so the state
     log says it once)."""
     return f"timeout: no reply within {deadline_s:g} s"
+
+
+def full_look(lk):
+    """Did this every-round look come back with LOOK_ARGS' limit of units (40: the farther ones were cut)? A failed
+    call ({"_error"}) or a reply that is no look: False."""
+    ents = lk.get("entities") if isinstance(lk, dict) else None
+    return isinstance(ents, list) and len(ents) >= LOOK_ARGS["limit"]
 
 
 class Collector:
@@ -223,14 +238,16 @@ class Collector:
         self.crowded = set()      # members whose last corpse look came back full: theirs alternate with alive looks
         self.corpse_last = set()  # members whose every-round look of the last round went without alive
         self.request_path = self.snapshot_path.parent / "lootplus" / "corpse_request.json"   # written by loot+
-        self.request = None       # the last good request read {"until", "why", "seen" (first round that saw it)}
+        self.request = None       # the last good request read {"until", "why", "mtime" (its file's, epoch s)}
         self.request_key = None   # its file's (mtime, size): read again when it changes
         # ... and data/party_items.json (collector/party_items.py)
         self.items_path = self.snapshot_path.with_name("party_items.json")
         self.items = {}           # member -> {"inventory" / "quests" / "equipment" / "skills": its last reading}
         self.items_new = False    # a reading the file does not have yet (written at the round's end)
         self.items_written = None  # when the file was last written
+        self.items_hold_t = None  # a write failed (the file held open): no new try before then (ITEMS_HOLD_S)
         self.items_tried = {k: {n: None for n in self.members} for k in items_mod.ORDER}   # read -> member -> asked
+        self.items_lost = set()   # (member, read): its last read was not sent or not answered in time (ITEMS_LOST_S)
         self.items_turn = dict.fromkeys(items_mod.ORDER, 0)   # read (qlog / equip / skills) -> whose turn it is
         self.items_kind = 0       # which read goes first when several reads are due (they take turns)
         self.items_err = {}       # (member, read) -> why its reads of that kind fail, while they do
@@ -397,7 +414,8 @@ class Collector:
     def learn_bags(self, name, reply, t0, why=None):
         """An inventory reply -> self.bags[name]; a level change is logged. A read without slot counts (an error,
         no reply in time: why, not in the world) keeps the last reading, counts in bags_failed, and the first of a
-        run of them is logged; the next good read is logged too (recovered)."""
+        run of them is logged; the next good read is logged too (recovered). Its items go to data/party_items.json
+        (the inventory section; a failed read: err_t / error there)."""
         free, total = (reply.get("slots_free"), reply.get("slots_total")) if isinstance(reply, dict) else (None, None)
         if not all(isinstance(v, int) and not isinstance(v, bool) for v in (free, total)):
             self.stats["bags_failed"] += 1
@@ -408,6 +426,7 @@ class Collector:
             if name not in self.bags_err:
                 self.log({"member": name, "bags_error": str(text)[:200], "again_s": self.bags_s})
             self.bags_err[name] = text
+            self.items_failed(name, "inventory", t0, text)   # data/party_items.json: err_t / error (design 4)
             return
         recovered = self.bags_err.pop(name, None) is not None
         level = self.bags_level(free)
@@ -443,10 +462,11 @@ class Collector:
     def corpse_request(self, t0):
         """loot+'s request to open the corpse window (data/lootplus/corpse_request.json, written by loot+ alone:
         {"until": epoch s, "why": text}; review-lootplus-design-20261209, Supervisor) -> (until, why) while it holds,
-        else None. It holds until its until, at most REQUEST_MAX_S after the first round that saw it (a rewrite of the
-        file is a new request); a missing file, or one that is no JSON object with a finite number until, is none.
-        Read again only when the file changed (mtime, size); one caught mid-replace (PermissionError) keeps the last
-        reading and is read again next round."""
+        else None. It holds until its until, at most REQUEST_MAX_S after the file's modification time (design 3.6;
+        review-lootplus-p0-20261209 item 8: an until far off, or a request read only after the fight, ends there too,
+        and a collector restart gives it no new 120 s); a rewrite of the file (a new mtime) is a new request. A missing
+        file, or one that is no JSON object with a finite number until, is none. Read again only when the file changed
+        (mtime, size); one caught mid-replace (PermissionError) keeps the last reading and is read again next round."""
         try:
             st = self.request_path.stat()
         except OSError:
@@ -464,12 +484,12 @@ class Collector:
                 self.request_key = key
                 until = raw.get("until") if isinstance(raw, dict) else None
                 ok = isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until)
-                self.request = {"until": float(until), "why": str(raw.get("why") or "")[:200], "seen": t0} if ok \
-                    else None
+                self.request = {"until": float(until), "why": str(raw.get("why") or "")[:200],
+                                "mtime": st.st_mtime_ns / 1e9} if ok else None
         r = self.request
         if r is None:
             return None
-        until = min(r["until"], r["seen"] + REQUEST_MAX_S)
+        until = min(r["until"], r["mtime"] + REQUEST_MAX_S)
         return (until, r["why"]) if until > t0 else None
 
     def window_state(self, t0):
@@ -501,11 +521,8 @@ class Collector:
         alternates from now on, one whose look came back short of it is back to a corpse look every round (per member,
         review-lootplus-design-20261209 item 12); a record with a fight sign restarts the window's time from this
         round's t0 (the window itself is closed while anyone fights: self.fighting)."""
-        limit = LOOK_ARGS["limit"]
         for n in sent:
-            lk = looks.get(n)
-            full = isinstance(lk, dict) and isinstance(lk.get("entities"), list) and len(lk["entities"]) >= limit
-            if full:
+            if full_look(looks.get(n)):
                 self.crowded.add(n)
                 self.stats["corpse_full"] += 1
             else:
@@ -523,7 +540,8 @@ class Collector:
     def items_due(self, now, busy=(), skip=()):
         """(member, key) of the quest_log / equipment / skills read (key qlog / equip / skills) this round sends, or
         None: at most one a round. By the bag read's rules (bags_due): its period (quests_s / equip_s / skills_s, 0 =
-        never) since that member's last try of it (half a period early counts; never tried: due), not fighting
+        never) since that member's last try of it (half a period early counts; never tried: due; a try that was not
+        sent or not answered in time: min(period, ITEMS_LOST_S) since it, self.items_lost), not fighting
         (self.fighting), not busy with a read still running, not in skip (the members that have an extra read this
         round already: one a member at most), none after a round slower than half the deadline. Several members due:
         in turn (per read, like bags_turn); several reads due: they take turns too (qlog, equip, skills)."""
@@ -543,7 +561,8 @@ class Collector:
                 if n in self.fighting or n in busy or n in skip:
                     continue
                 t = tried.get(n)
-                if t is not None and now - t < every - self.poll_s / 2:
+                wait_s = min(every, ITEMS_LOST_S) if (n, key) in self.items_lost else every
+                if t is not None and now - t < wait_s - self.poll_s / 2:
                     continue
                 self.items_turn[key] = (turn + i + 1) % len(names)
                 self.items_kind = (k + 1) % len(keys)
@@ -556,11 +575,21 @@ class Collector:
         self.items[name] = {**self.items.get(name, {}), section: value}
         self.items_new = True
 
+    def items_failed(self, name, section, t0, text):
+        """A failed read of one section (design section 4, review-lootplus-p0-20261209 item 4): its last reading
+        stays, t unchanged (t None: never read), and err_t (the round's start) / error say that it fails now; the
+        file is written with it. The next good read replaces the section (no err_t / error)."""
+        old = self.items.get(name, {}).get(section) or {"t": None}
+        self.put_items(name, section, {**old, "err_t": round(t0, 3), "error": str(text)[:200]})
+
     def learn_items(self, name, key, reply, t0, why=None):
         """A quest_log / equipment / skills reply (read_one's key qlog / equip / skills) -> that section of the
-        member's data/party_items.json. A reply that cannot be used (an error, no reply in time: why, not the tool's
-        list) keeps the last reading, counts in items_failed, and the first of a run of them is logged with when it
-        is tried again; the next good read is logged too (recovered). Never a failed member: the look is untouched."""
+        member's data/party_items.json. A reply that cannot be used (an error, not the tool's list; or none: not sent,
+        an earlier call failed, or no reply in time: why) keeps the last reading (items_failed: err_t / error in the
+        file), counts in items_failed, and the first of a run of them is logged with when it is tried again: its
+        period later, or min(period, ITEMS_LOST_S) when there was no reply (self.items_lost); the next good read is
+        logged too (recovered). Never a failed member for an answered error; a read that timed out makes the member's
+        whole read a timeout (one call chain, one deadline), as any slow call does."""
         tool, period, section = items_mod.READS[key]
         value = items_mod.PARSE[key](reply, t0)
         if value is None:
@@ -569,25 +598,36 @@ class Collector:
                 text = reply["_error"]
             else:
                 text = (why or "no reply") if reply is None else f"no usable {tool} reply"
+            if reply is None:
+                self.items_lost.add((name, key))
+            else:
+                self.items_lost.discard((name, key))
+            again = min(self.tun[period], ITEMS_LOST_S) if reply is None else self.tun[period]
             if (name, key) not in self.items_err:
-                self.log({"member": name, "items_error": str(text)[:200], "read": tool, "again_s": self.tun[period]})
+                self.log({"member": name, "items_error": str(text)[:200], "read": tool, "again_s": again})
             self.items_err[(name, key)] = text
+            self.items_failed(name, section, t0, text)
             return
+        self.items_lost.discard((name, key))
         if self.items_err.pop((name, key), None) is not None:
             self.log({"member": name, "items": tool, "recovered": True})
         self.put_items(name, section, value)
 
     def write_items(self, now):
-        """data/party_items.json when a reading came this round (items_new); a write that fails (the file held open
-        past snapshot.write's retries) is tried again the next round."""
-        if not self.items_new:
+        """data/party_items.json when a reading came this round (items_new): one try, no sleep (snapshot.write
+        tries=1); a write that fails (the file held open by another process: Windows refuses the replace) keeps the
+        readings in memory (GET /api/party_items has them) and is tried again ITEMS_HOLD_S later, not every round
+        (review-lootplus-p0-20261209 item 3: six sleeping tries made every round 0.635 s longer)."""
+        if not self.items_new or (self.items_hold_t is not None and now < self.items_hold_t):
             return
         doc = items_mod.document(self.members, self.items, now, utc(now), self.items_every)
-        if snapshot.write(doc, self.items_path):
+        if snapshot.write(doc, self.items_path, tries=1):
             self.items_new = False
             self.items_written = round(now, 3)
+            self.items_hold_t = None
         else:
             self.stats["items_write_failed"] += 1
+            self.items_hold_t = now + ITEMS_HOLD_S
 
     def items_state(self):
         """GET /api/party_items: what data/party_items.json has, each section with its age_s."""
@@ -753,6 +793,14 @@ class Collector:
             del kept[k]
         body = record.build_record(self.members, looks, statuses, ages, self.range_yd, keep_s=2 * self.poll_s + 1.0,
                                    read_ts=read_ts, keep_npcs=set(kept), corpses=sent if win else None)
+        if self.tun["loot_window_s"]:
+            # loot+ phase 0 on (review-lootplus-p0-20261209 items 2 and 7): every record says, for each member,
+            # whether its look viewed the corpses this round (corpse_view: false while the window is closed; a record
+            # without the key is a collector before loot+ or loot_window_s 0, design 3.6) and whether it came back
+            # with LOOK_ARGS' limit (look_full: farther units were cut, this record's mobs may miss some)
+            for n, m in body["members"].items():
+                m.setdefault("corpse_view", False)
+                m["look_full"] = full_look(looks.get(n))
         if win:
             self.stats["window_rounds"] += 1
         self.window_after(sent, looks, body, t0)
@@ -781,7 +829,7 @@ class Collector:
                "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": status_s, "range_yd": self.range_yd,
                "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
                "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, "backoff": self.backoff_state(), **body}
-        if win:   # only while the window is open: with it closed the record is as it was (each member's corpse_view)
+        if win:   # only while the window is open (corpse_view / look_full: in every record while loot_window_s > 0)
             rec["loot_window"] = {k: win[k] for k in ("until", "by", "why", "alternating")}
         self.last_round_ms = rec["round_ms"]
         if not snapshot.write(rec, self.snapshot_path):

@@ -154,7 +154,7 @@
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks, drink_stacks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
-- 尸体窗口开着的轮（默认关；见下面"loot+ 第 0 阶段：尸体窗口"）多三样，窗口关着时一样都没有，记录和以前逐字节相同：顶层的 `corpses`（尸体清单）和 `loot_window`（窗口状态），以及每个队员的 `corpse_view`（这一轮他的 `look` 去掉了 `alive` 而且读回来了）。
+- 尸体窗口（默认关；见下面"loot+ 第 0 阶段：尸体窗口"）：`loot_window_s` 大于 0 时每份记录（窗口开着或关着）的每个队员多两项：`corpse_view`（这一轮他的 `look` 去掉了 `alive` 而且读回来了；窗口关着时是 `false`）和 `look_full`（这一轮他每轮的 `look` 回来了 40 个，远处的被截掉了）；窗口开着的轮另有顶层的 `corpses`（尸体清单）和 `loot_window`（窗口状态）。`loot_window_s` 是 0 时这几样都没有，记录和以前逐字节相同。
 
 ## 敌对 NPC 也是怪（2026-12-08）
 
@@ -244,7 +244,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - `loot_window_s` 大于 0，**而且全队脱战**：上一份记录里没有人 `combat`、`attacked`（有攻击者），也没有人读不到（`ok: false`，读不到的人可能在打；就是采集器的 `self.fighting` 为空；采集刚启动、还没写出第一份记录时也算不脱战）；
 - 并且下面两条至少一条：
   - 最后一份有战斗迹象的记录之后 `loot_window_s` 秒以内（按那一轮的 `ts` 算，含 `loot_window_s` 秒整）。战斗迹象（`record.fight_sign`）：有队员 `combat` 或 `attacked`，或者记录里有怪的目标是队员（`attacking`，包括目标是一个这一轮读不到的队员）。只是读不到不算战斗迹象：不重新计时，只是窗口先关着。采集启动以来没见过战斗迹象就没有这一条；
-  - loot+ 按请求开窗：`data/lootplus/corpse_request.json`（只有 loot+ 写，`{"until": epoch 秒, "why": "..."}`），`until` 在将来。每个请求最多管 `REQUEST_MAX_S`（120 秒），从采集器第一次看到它的那一轮算起，`until` 再远也截到那时 + 120；文件重写一次（修改时间或大小变了）就是一个新请求。文件不存在、不是 JSON 对象、`until` 不是有限的数，都当没有请求；文件正在被替换读不了（PermissionError）时沿用上次读到的，下一轮再读。`loot_window_s` 是 0 时请求也不算。
+  - loot+ 按请求开窗：`data/lootplus/corpse_request.json`（只有 loot+ 写，`{"until": epoch 秒, "why": "..."}`），`until` 在将来。每个请求最多管到**文件修改时间** + `REQUEST_MAX_S`（120 秒），`until` 再远也截到那时（设计 3.6；审查 review-lootplus-p0-20261209 第 8 条：战斗中写、脱战后才读到的请求，或者采集重启后再读到的旧文件，都不会重新多给 120 秒）；文件重写一次（修改时间或大小变了）就是一个新请求，从新的修改时间算。文件不存在、不是 JSON 对象、`until` 不是有限的数，都当没有请求；文件正在被替换读不了（PermissionError）时沿用上次读到的，下一轮再读。`loot_window_s` 是 0 时请求也不算。
 - **任何人进战斗 / 被打 / 读不到，下一轮的 `look` 立刻恢复 `alive: true`**（保护 a）：那一份记录里有人在打，下一轮的窗口就关了。开战的那一轮本身是按上一份（脱战的）记录定的参数，还是去掉 `alive` 的。
 
 **窗口里每轮的 `look`**：`CORPSE_LOOK_ARGS`，就是 `LOOK_ARGS` 去掉 `alive`（kinds、reaction、limit 40 都不变）。只换每轮的这一个 `look`；宽视野、只看 NPC 的 `look` 不变。
@@ -257,10 +257,11 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - 窗口一关（有人打、读不到、到时间、`loot_window_s` 改成 0）就忘掉谁在交替；下一个窗口所有人重新从每轮去掉开始。
 - `count_full`（每分钟统计的 `look_full`）照常记满 40 的每轮 `look`，窗口里的也算。
 
-**记录里多什么**（只在窗口开着的轮，窗口关着时一样都没有，记录和 loot+ 之前逐字节相同：测试用 1345a3a 的采集器写的记录 `collector/tests/window_off_records.jsonl` 逐行对比）：
+**记录里多什么**（`loot_window_s` 是 0 时一样都没有，记录和 loot+ 之前逐字节相同：测试用 1345a3a 的采集器写的记录 `collector/tests/window_off_records.jsonl` 逐行对比）：
 
-- 每个队员 `corpse_view`：这一轮他的 `look` 去掉了 `alive`，而且读回来了（`ok`）。交替中带 `alive` 的那一轮、读不到、超时的人是 `false`。
-- `corpses`：所有 `corpse_view` 为 `true` 的人的 `look` 里看到的尸体（`alive: false` 的 creature，和 `alive: false` 的 NPC，敌对的也算：死掉的 NPC 也可能有东西可捡；玩家不算），按 id 合并，离最近的看见者近的在前：
+- 每个队员 `corpse_view`（`loot_window_s` 大于 0 时**每份记录**都有，审查 review-lootplus-p0-20261209 第 2 条：设计 3.6 按"members 里没有这个键"认旧版本采集器）：这一轮他的 `look` 去掉了 `alive`，而且读回来了（`ok`）。窗口关着的轮、交替中带 `alive` 的那一轮、读不到、超时的人是 `false`。
+- 每个队员 `look_full`（同样是 `loot_window_s` 大于 0 时每份记录都有，审查第 7 条）：这一轮他每轮的 `look`（带不带 `alive` 都算）回来了 `LOOK_ARGS` 的上限 40 个，远处的单位被截掉了，这份记录的 `mobs` 可能少了远处的怪（loot+ 3.7 的活怪检查看它）；读不到、超时是 `false`。第一次满 40 的那一轮就是 `true`（`loot_window.alternating` 是这一轮开始前的状态，那时还是空的）。
+- `corpses`（只在窗口开着的轮）：所有 `corpse_view` 为 `true` 的人的 `look` 里看到的尸体（`alive: false` 的 creature，和 `alive: false` 的 NPC，敌对的也算：死掉的 NPC 也可能有东西可捡；玩家不算），按 id 合并，离最近的看见者近的在前：
 
 ```json
 {"id": "17379390963968901123", "entry": 116, "name": "Defias Bandit", "pos": [5.0, 0.0, 0.0], "map": 0,
@@ -271,13 +272,13 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
   - `entry` 用 `sightings.entry_of` 从 id 解出（解不出是 `null`）；`name`、`pos`、`level`、`rank`、`loot_owner` 取离它最近的看见者看到的（`loot_owner` 是空字符串时写 `null`：自由拾取下没有主人）；`map` 是那个看见者最近一次 `status` 的地图。
   - `can`：看见者里 `look` 给它 `can` 带 `loot` 的人；`looted`：看到 `looted: true` 的人；`seen_by`：看到它的人（都按名字排）。工具说明："look shows a corpse as lootable (can:['loot']) only while it holds money or an item you can take now"，`can` 是对看的人而言的：第一个人捡完之后还看到 `can` 的人，就是还有自己那份（多份掉落的任务物品）。
   - **没在看的队员不代表尸体没了**：只有 `corpse_view` 为 `true` 的人算数。一个人不在某具尸体的 `seen_by` 里，可能是他这一轮没看（交替、读不到）、被墙挡了（look 按视线过滤）、或者离得太远（40 个名额满了），不是尸体没了，也不是他捡了。交替那一轮所有人都可能是 `false`，`corpses` 是 `[]`。
-- `loot_window`：`{"until": 窗口在什么时刻关（epoch 秒；战斗那条和请求那条取晚的）, "by": ["fight"] / ["request"] / ["fight", "request"], "why": 请求的说明或 null, "alternating": [这一轮在交替的队员]}`。
+- `loot_window`（只在窗口开着的轮）：`{"until": 窗口在什么时刻关（epoch 秒；战斗那条和请求那条取晚的）, "by": ["fight"] / ["request"] / ["fight", "request"], "why": 请求的说明或 null, "alternating": [这一轮在交替的队员]}`。
 
-**守护看到的东西不变**：窗口里那一轮记录的其他部分（`mobs`、队员的 `seen_by` / `target` / `cast`、攻击者……）用去掉 `alive: false` 单位之后的 `look` 算（`record.alive_only`），和服务器按 `alive: true` 回的一样；尸体本来也不进 `mobs`（`is_mob` 排除 `alive: false`）。`party_sightings` 也只看到这份去掉了 `alive: false` 的 `look`：死了的队员如果被标成 `alive: false`，窗口里和平时一样看不到他（旧 teamfight `mcp-debug.jsonl` 里 281,213 次队员实体都是 `alive: true`，血量 0 的死人也是）。测试：同一个场景窗口开和关，记录去掉上面三样后逐字节相同。视野缓存收到的也是去掉尸体的 `look`（缓存里的尸体仍然只来自宽视野，审查第 12 条：五个人的 `can` 轮流覆盖同一具尸体）。
+**守护看到的东西不变**：窗口里那一轮记录的其他部分（`mobs`、队员的 `seen_by` / `target` / `cast`、攻击者……）用去掉 `alive: false` 单位之后的 `look` 算（`record.alive_only`），和服务器按 `alive: true` 回的一样；尸体本来也不进 `mobs`（`is_mob` 排除 `alive: false`）。`party_sightings` 也只看到这份去掉了 `alive: false` 的 `look`：死了的队员如果被标成 `alive: false`，窗口里和平时一样看不到他（旧 teamfight `mcp-debug.jsonl` 里 281,213 次队员实体都是 `alive: true`，血量 0 的死人也是）。测试：同一个场景窗口开和关，记录去掉上面四样（`corpses`、`loot_window`、每人的 `corpse_view`、`look_full`）后逐字节相同。视野缓存收到的也是去掉尸体的 `look`（缓存里的尸体仍然只来自宽视野，审查第 12 条：五个人的 `can` 轮流覆盖同一具尸体）。
 
 **代价**：0 次调用。窗口里尸体占 `look` 40 个名额里的几个，远处的活怪可能被挤掉，这就是保护 b 的用处。
 
-**统计**：每分钟统计里有窗口时加 `"loot_window": {"rounds"（窗口开着的轮数）, "corpse_looks"（其中去掉 `alive` 的队员 look 次数）, "full"（其中满 40 的次数）}`。窗口开关不单独记日志行（每场战斗一次太多）。
+**统计**：每分钟统计里有窗口时加 `"loot_window": {"rounds"（窗口开着的轮数）, "corpse_looks"（其中去掉 `alive` 的队员 look 次数）, "full"（其中满 40 的次数）}`。窗口开关不单独记日志行（每场战斗一次太多）。控制台的统计行显示成"尸体窗口开了 N 轮（去掉 alive 的 look M 次，其中满 40 的 K 次）"。
 
 **上线前要在野外实地确认**（离线测试做不了）：带 `reaction` 过滤（`LOOK_ARGS` 里有）的 `look` 会返回尸体（旧日志里的尸体都来自不带 reaction 的 `{"limit": 60}`，实体本身带 `reaction: "hostile"`）；尸体的 `rank` 字段（12-03 的旧日志里尸体还没有 `rank`）。
 
@@ -285,7 +286,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 
 设计第 4 节（loot+ 第 0 阶段）和审查第 9 条。每个队员带着什么、任务的收集目标、身上穿的、练过的武器技能，给 loot+ 和 Supervisor 看。
 
-- 只有采集器写，先写临时文件再改名替换（`snapshot.write`：Windows 上目标被别人打开着时替换会失败，重试 6 次；还是不行就下一轮再写），**只在这一轮读到了新数据时写**（不是每轮；读失败不算新数据）。每秒的 `snapshot.json` 不变大。采集重启后从空开始：到期的读数会在头十几轮里读完，在那之前文件里还是重启前的内容，第一次写入后只有已经重新读到的人。
+- 只有采集器写，先写临时文件再改名替换（`snapshot.write`，`tries=1`：**只试一次、不睡**），在这一轮读到了新数据或者读失败了时写（不是每轮）。Windows 上目标被别的进程打开着时（例如 `Get-Content -Wait` 盯着它：.NET 打开文件时不带 FileShare.Delete）替换会失败：这时数据留在内存里（`GET /api/party_items` 照样是新的），`ITEMS_HOLD_S`（30 秒）后再试一次，期间不再试（审查 review-lootplus-p0-20261209 第 3 条：以前每轮重试 6 次、睡 0.63 秒，四个开关全关时包裹读数也会这样）；每分钟统计的 `items.write_failed` 记失败的次数。每秒的 `snapshot.json` 不变大。采集重启后从空开始：到期的读数会在头十几轮里读完，在那之前文件里还是重启前的内容，第一次写入后只有已经重新读到的人。
 - 格式（`collector/party_items.py`；每一节的 `t` 是读到它的那一轮的 `ts`）：
 
 ```json
@@ -304,15 +305,20 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
   - `equipment`：`equipment` 的 `slots`，每个栏位 `{id, name, quality, suffix}`（空栏位没有）。
   - `skills`：`skills` 里练过的武器技能（`value` > 0；名字表 `WEAPON_SKILLS` 取自 orca `gear_optimizer.py`：Axes、Two-Handed Axes、Bows、Guns、Maces、Two-Handed Maces、Polearms、Swords、Two-Handed Swords、Staves、Fist Weapons、Daggers、Thrown、Crossbows、Wands）。
   - 还没读到过的人是 `{}`，某一节没读到过就没有那一节。
+  - 读失败（设计第 4 节，审查第 4 条）：那一节沿用上次的读数，`t` 不变，另加 `err_t`（失败的那一轮的 `ts`）和 `error`（原因，最多 200 字）；从没读成功过的一节是 `{"t": null, "err_t", "error"}`。下一次读成功时整节换成新读数（没有 `err_t` / `error`）。包裹读数失败时 `inventory` 一节也这样。
 - 新读数（`quest_log` / `equipment` / `skills`，`read_one` 的键 `qlog` / `equip` / `skills`，和只看 NPC 的 `quest` 分开）：每人每 `quests_s` / `equip_s` / `skills_s` 秒一次（0 = 不读，默认都是 0），规则照包裹读数（`items_due`）：
   - 一轮最多读一次（三种里的一种、一个人）；几个人同时到期轮流来，三种都到期时也轮流（`qlog` → `equip` → `skills`）；提前半个 `poll_s` 也算到期。
   - 不读：在打或可能在打的人（上一份记录里 `combat` / `attacked` / 读不到；采集刚启动时谁都不读）、上一次读还没回来的人、这一轮已经有别的额外读取的人（宽视野、只看 NPC、包裹；见上面"每轮读什么"：一人一轮最多一个）、上一轮比截止时间的一半还慢之后。
   - 退避时和别的额外读取一起放慢；它们的 "Too many open files" / 502 也开始退避。
-  - 排在这个人的 `look` 和 `status` 后面。
-  - 读失败（出错、超时、回复不是工具给的那个列表、`ok: false`）：沿用上次的结果，按 N 秒后再试；记录、`look` 不受影响（这个人不算读取失败）。连续失败只在第一次记一行 `{"member", "items_error", "read": 工具名, "again_s"}`，之后第一次读到时记 `{"member", "items": 工具名, "recovered": true}`。
-  - 每分钟统计里有这些读数时加 `"items": {"reads", "failed", "write_failed"}`；`calls_per_s` 也算上它们。
+  - 排在这个人的 `look` 和 `status` 后面，和它们在同一串调用里（同一个截止时间）。
+  - 读失败：
+    - 回了错误、回复不是工具给的那个列表、`ok: false`：沿用上次的结果（文件里那一节加 `err_t` / `error`），这个周期（`quests_s` / `equip_s` / `skills_s`）后再试；这一轮的记录和这个人的 `look` 不受影响（他不算读取失败）。
+    - 没发出去（这个人前面的调用失败了，例如会话在 `look` 时断了）或者超时：`min(周期, ITEMS_LOST_S)` 秒后再试（`ITEMS_LOST_S` 60 秒；审查第 5 条：`skills_s` 是 6 小时，刚启动那一轮断一次会话就 6 小时没有武器技能），不等满一个周期。**超时的那一轮这个人整轮都算超时**（审查第 6 条）：他的调用都在同一个线程里串着发，新读数慢到超过截止时间时，已经回来的 `look` 也一起作废，记录里他是 `ok: false`（`timeout: …`），下一轮他还在 `waiting`，和任何一个慢调用一样。
+    - 连续失败只在第一次记一行 `{"member", "items_error", "read": 工具名, "again_s": 几秒后再试}`，之后第一次读到时记 `{"member", "items": 工具名, "recovered": true}`。控制台显示成"Owenheal 读不了任务日志：…（60 秒后再试，沿用上次的读数）"和"Owenheal 又能读任务日志了"（不是关键事件）。
+  - 耗时（审查 review-lootplus-p0-20261209 用旧 teamfight 的 `mcp-debug.jsonl` 量的，2026-12-03 至 12-08 成功的调用，"Too many open files" 那一阵之前；中位 / p99 / 最慢）：`look` 52 / 111 / 1,061 ms（219,799 次），`status` 90 / 159 / 1,105 ms（122,037 次），`quest_log` 56 / 114 / 401 ms（9,204 次），`equipment` 83 / 117 / 172 ms（143 次），`skills` 93 / 148 / 148 ms（87 次），`inventory` 54 / 112 / 116 ms（231 次）。`look` + `status` + 一个新读数一般在 0.3 秒以内，离 2 秒的截止时间很远；这是设计 8.1 要的耗时测量的初值，上线后看每分钟统计的 `round_ms_max` 再确认。
+  - 每分钟统计里有这些读数时加 `"items": {"reads", "failed", "write_failed"}`；`calls_per_s` 也算上它们。控制台的统计行显示成"读任务日志 / 装备 / 技能 N 次（失败 M）"，设置行和启动行显示 `loot_window_s` / `quests_s` / `equip_s` / `skills_s`。
 - 调用量（设计第 6 节）：`quest_log` 5 人 / 600 秒、`equipment` 5 / 1800 秒、`skills` 5 / 6 小时，约每天 980 次，0.011 次/秒。
-- 接口 `GET http://127.0.0.1:8771/api/party_items`（只读，只听本机，和别的接口一样）：`{ok, schema, every_s, written_ts（文件最后一次写入的时刻，还没写过是 null）, members: {角色: {inventory, quests, equipment, skills}}}`，内容和文件一样，每一节另带 `age_s`。
+- 接口 `GET http://127.0.0.1:8771/api/party_items`（只读，只听本机，和别的接口一样查 Host）：`{ok, schema, every_s, written_ts（文件最后一次写入的时刻，还没写过是 null）, members: {角色: {inventory, quests, equipment, skills}}}`，内容和文件一样（文件写不进去时这里也是新的），每一节另带 `age_s`（从没读成功过的一节是 null）。
 
 ## 视野缓存（`sightings.py`、`sightings_http.py`、`sightings.html`）
 
@@ -323,7 +329,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - 按 id 合并：每只刷出来的怪、每个物件一条，尸体和活着时是同一个 id。同一轮几个人都看到时，用离得最近的人看到的位置和状态；记下首次和最后看到的时间、谁看到的、离他几码。状态是最后一次看到时的样子：没再看到可能是走开了、被墙挡了，也可能已经被打死或采走。
 - 类别（页面第一个下拉）：敌对怪、中立怪、尸体、任务物品（闪光）、草药、矿、宝箱 / 可开启（`go_type` 3 或能拾取）、其他物件、NPC / 友好。名称（第二个下拉）按名字聚合，带个数。同名的不合并：每个个体一行，页面的「个体编号」列是 id 末尾的刷新序号（低 24 位），用来区分同名的不同个体（例如奥伯丁的 9 个 Auberdine Sentinel，种类编号都是 6086）；用户 2026-12-05 选的"不合并，加编号区别"。
 - 种类编号 `entry` 从 id 里解出（高 16 位 `F130` 是怪、`F110` 是物件，接下来 24 位就是编号；2026-12-05 用 Mo'grosh Ogre 1178、Raging Reef Crawler 2236、Briarthorn 1621、Terenthis 3693 核对过）。工具说明把 id 写成不透明的，服务器改了就可能解不出来，那时是 `null`。
-- 网页和接口：采集启动时在 `127.0.0.1:<sightings_port>`（`config.json`，默认 8771，0 = 整个功能关闭）开一个只读的 HTTP 服务，只监听本机。控制台的「视野缓存」按钮打开这个页面；Agent 也可以直接调接口：
+- 网页和接口：采集启动时在 `127.0.0.1:<sightings_port>`（`config.json`，默认 8771，0 = 整个功能关闭）开一个只读的 HTTP 服务，只监听本机。每个请求的 `Host` 头必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`，否则回 403 `{"error": "unexpected Host"}`（2026-12-09，审查 review-lootplus-p0-20261209 第 10 条：防 DNS rebinding，别的网页把自己的域名解析到 127.0.0.1 也读不到背包、任务、装备；做法和长途移动的 8772 一样）。控制台的视野缓存窗口（`http://127.0.0.1:<端口>/`，页面里的请求都是相对路径）、长途移动（`http://127.0.0.1:<端口>`）和照下面例子用的 curl 都不受影响；用别的名字（计算机名、192.168.x.x）访问会被拒。控制台的「视野缓存」按钮打开这个页面；Agent 也可以直接调接口：
   - `GET /api/sightings?category=&name=（名称片段，不分大小写）&exact=（完整名称）&alive=1|0&sort=last|first&limit=500&near=<角色名>`：按最后看到（或首次看到）倒序；`near` 给出离那个角色现在多远。
   - `GET /api/names?category=`、`GET /api/categories`、`GET /api/health`。
   - 例：`curl "http://127.0.0.1:8771/api/sightings?name=briar"`。
