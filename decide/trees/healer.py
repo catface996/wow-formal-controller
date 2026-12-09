@@ -715,6 +715,33 @@ def r_heal(c):
     return None
 
 
+def self_hit(c):
+    """Owenheal itself is hit this round: STAND_HIT_MOBS or more mobs on it (attackers(), as mobbed() counts them)."""
+    return len(attackers(c)) >= STAND_HIT_MOBS
+
+
+def r_self_guard(c):
+    """Retreating and hit (Supervisor 2026-12-08, msg_06232534b4a9: "撤退中治疗只要正在被打（1 只以上），就提前护自己——没有
+    Weakened Soul 且血 <80% 放盾，血 <70% 补 Renew，绝望祷言照旧只在 <20% 救急。救急线 20% 太晚，挨着打的治疗应该先上盾"):
+    Power Word: Shield on itself below SELF_SHIELD_HP with no Weakened Soul, else Renew below SELF_RENEW_HP when its
+    own has run out; instants only (the run goes on: in the rounds the walk leaves free, after instant_heal's
+    emergencies, before mobbed_instant); mana below OOM: nothing (as r_heal). Desperate Prayer is not here: it stays
+    r_heal's emergency (below DANGER_HP)."""
+    pct, _cur = mana(c)
+    if pct is not None and pct < OOM:
+        return None
+    hp = c.my.get("hp_pct")
+    if not isinstance(hp, (int, float)) or isinstance(hp, bool):
+        return None
+    me = c.my["id"]
+    shield = top(c, PWS) if hp < SELF_SHIELD_HP and not weakened(c, me) else None
+    renew = top(c, RENEW) if hp < SELF_RENEW_HP and not renewed(c, me) else None
+    spells = [s for s in (shield, renew) if s]
+    if spells:
+        return cast(spells[0], None, spells[1:], why=f"retreat, hit by {len(attackers(c))}: itself {hp}%")
+    return None
+
+
 def t_heal(c, why=None):
     """Travelling, hold fire (module 2, user 2026-12-06: "治疗只用瞬发"): instants only, a cast bar would stop the walk.
     In c4_order (below the Heal line first; main -> self -> others), in cast range and in sight: Power Word: Shield on
@@ -889,6 +916,8 @@ MOBBED_MAIN_YD = SAFE_ANCHOR_YD  # review item 2: it stands only while the main 
 MOBBED_ROUND_S = 1.0         # a round: the stop before a bar, and the round after it until the walk's move goes out
 MOBBED_RUN_YD_S = 7.0        # follow-up review item 3: how far the main may walk on in a round (the party's run speed)
 STAND_HIT_MOBS = 1           # msg_fc2927e4bdde no. 1: Owenheal itself hit by this many mobs never stands to cast
+SELF_SHIELD_HP = 80          # msg_06232534b4a9: retreating and hit, Owenheal shields itself below this hp % ...
+SELF_RENEW_HP = 70           # ... and renews itself below this one (Desperate Prayer stays the < DANGER_HP emergency)
 
 
 def attacker_ids(c, p):
@@ -1255,6 +1284,8 @@ TREE = Group(
     # main, 8 s a retreat), instants on the mobbed between the legs; held in place: the ROOTED rows (a stun: nothing;
     # Supervisor 2026-12-08, msg_1f58903c6869)
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
+                    # hit itself: shield / renew itself early, between the legs (msg_06232534b4a9)
+                    Rule("self_guard", self_hit, S.no_cast_in_gcd(r_self_guard, hold=False)),
                     Rule("mobbed_instant", lambda c: bool(c.flags.get("mobbed_on")),
                          S.no_cast_in_gcd(b_instant, hold=False)),
                     before=(Group("mobbed_heal", *(Rule(n, w, t) for n, w, t in MOBBED),

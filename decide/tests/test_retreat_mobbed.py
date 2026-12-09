@@ -247,7 +247,9 @@ class Itself(unittest.TestCase):
         self.assertFalse([g for g in got if MOBBED_ROWS in g[3]], ("no stop, no stand", got))
         casts = [(sp, b) for d, sp, _tg, b, _yd in got if d == "cast"]
         self.assertEqual([sp for sp, _b in casts], [PWS, RENEW, DP], got)
-        self.assertEqual({b for _sp, b in casts}, {"Owenheal/R_retreat/mobbed_instant"})
+        # hit at 40 %: self_guard (msg_06232534b4a9) shields / renews itself first, mobbed_instant then adds the prayer
+        self.assertEqual([b for _sp, b in casts], ["Owenheal/R_retreat/self_guard", "Owenheal/R_retreat/self_guard",
+                                                   "Owenheal/R_retreat/mobbed_instant"], got)
         self.assertTrue(all(tg is None for d, _sp, tg, _b, _yd in got if d == "cast"), "on itself")
         self.assertGreaterEqual(sum(1 for g in got if g[0] == "move"), 3, "it keeps walking")
         self.assertLess(s.b.p.pos("Owenheal")[0], x0 - 20, "west, the way back")
@@ -892,11 +894,55 @@ class NeverStuck(unittest.TestCase):
         self.assertTrue(all(b in WALKING for _d, _sp, b in got), got)
 
 
+class SelfGuard(unittest.TestCase):
+    """Supervisor 2026-12-08, msg_06232534b4a9: "撤退中治疗只要正在被打（1 只以上），就提前护自己——没有 Weakened Soul 且血
+    <80% 放盾，血 <70% 补 Renew，绝望祷言照旧只在 <20% 救急。救急线 20% 太晚，挨着打的治疗应该先上盾". R_retreat/self_guard
+    (healer.r_self_guard) after instant_heal, before mobbed_instant: instants only, the walk goes on; nobody needs to
+    be mobbed."""
+
+    def run_hit(self, hp, k=1, rounds=8):
+        s = Scene()
+        s.mob_on("Owenheal", k=k, hp=hp, held=False)
+        got = full(s, rounds)
+        return s, got, [(g[1], g[2]) for g in got if g[0] == "cast" and g[3] == "Owenheal/R_retreat/self_guard"]
+
+    def test_hit_below_80_it_shields_itself_then_below_70_renews(self):
+        s, got, mine = self.run_hit(75)
+        self.assertEqual(mine, [(PWS, None)], ("75 %: the shield only (renew from < 70 %)", got))
+        self.assertFalse(s.b.p.mobs and [g for g in got if MOBBED_ROWS in g[3]], "nobody mobbed: no 撤退 b rows")
+        self.assertGreaterEqual(sum(1 for g in got if g[0] == "move"), 3, ("it keeps walking", got))
+        s, got, mine = self.run_hit(65)
+        self.assertEqual(mine, [(PWS, None), (RENEW, None)], ("65 %: shield, then renew (Weakened Soul)", got))
+
+    def test_not_below_80_or_not_hit_nothing_for_itself(self):
+        _s, got, mine = self.run_hit(85)
+        self.assertEqual(mine, [], got)
+        self.assertFalse([g for g in got if g[0] == "cast" and g[2] is None], ("no cast on itself at 85 %", got))
+        s = Scene()
+        s.hp("Owenheal", 60)                                  # not hit: only instant_heal's emergencies, as before
+        got = full(s, 6)
+        self.assertFalse([g for g in got if g[3] == "Owenheal/R_retreat/self_guard"], got)
+
+    def test_desperate_prayer_is_not_its_own(self):
+        """At 30 % (above the 20 % emergency line) hit by one mob: shield and renew, never Desperate Prayer."""
+        _s, got, mine = self.run_hit(30)
+        self.assertEqual([sp for sp, _t in mine], [PWS, RENEW], got)
+        self.assertFalse([g for g in got if g[1] == DP], ("no prayer above the emergency line", got))
+
+    def test_low_mana_nothing(self):
+        s = Scene()
+        s.mob_on("Owenheal", k=1, hp=60)                 # held: a walker's record is rebuilt each round (mana 90 %)
+        s.b.p.set("Owenheal", mana_pct=5)
+        got = full(s, 5)
+        self.assertFalse([g for g in got if g[3] == "Owenheal/R_retreat/self_guard"], got)
+
+
 class Table(unittest.TestCase):
     def test_the_group_comes_before_the_walk_its_rows_in_order(self):
         r = next(ch for ch in H.TREE.children if ch.name == "R_retreat")
         self.assertEqual([ch.name for ch in r.children],
-                         ["rooted", "stop_attack", "mobbed_heal", "walk", "instant_heal", "mobbed_instant", "hold"])
+                         ["rooted", "stop_attack", "mobbed_heal", "walk", "instant_heal", "self_guard", "mobbed_instant",
+                          "hold"])
         grp = r.children[2]
         self.assertIsInstance(grp, Group)
         self.assertEqual([ch.name for ch in grp.children], [n for n, _w, _t in H.MOBBED])

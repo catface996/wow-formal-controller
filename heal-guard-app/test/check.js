@@ -529,6 +529,9 @@ check('retreat mobbed_cap', f.key === 'retreat' && f.cls === 'c-event' && f.text
 f = g({ action: { do: 'cast', spell: 600, target: '2135', why: 'retreat, mobbed Owenlight 40% (3 mobs)' }, by: 'Owenheal/R_retreat/mobbed_instant', result: { ok: true } }, 'heal', 'Owenheal');
 check('a mobbed instant: node name, a retreat key event', f.key === 'retreat' && f.text.includes('大撤退 › 有人被围：边走边放瞬发')
   && !/mobbed_instant/.test(f.text), f);
+f = g({ action: { do: 'cast', spell: 600, why: 'retreat, hit by 1: itself 75%' }, by: 'Owenheal/R_retreat/self_guard', result: { ok: true } }, 'heal', 'Owenheal');
+check('the retreat self guard: node name, a retreat key event', f.key === 'retreat' && f.text.includes('大撤退 › 自己挨打：先护自己')
+  && !/self_guard/.test(f.text), f);
 
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);

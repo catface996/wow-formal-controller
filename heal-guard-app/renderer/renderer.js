@@ -34,7 +34,7 @@ const NODE = {
   rooted: '被定身', stunned: '昏迷中不动', unread: '读不到状态，等定身时间到', hit_back: '原地反击', nuke: '原地输出',
   // 撤退 b: someone mobbed in a retreat, the healer heals as in a fight (decide/trees/healer.py MOBBED, scorecard #4);
   // instants on the mobbed between the legs (itself mobbed, the main beyond 30 yd, 8 s used: msg_f64cda038366)
-  mobbed_heal: '有人被围：照常加血', mobbed_instant: '有人被围：边走边放瞬发',
+  mobbed_heal: '有人被围：照常加血', mobbed_instant: '有人被围：边走边放瞬发', self_guard: '自己挨打：先护自己',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
