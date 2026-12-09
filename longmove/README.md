@@ -131,9 +131,22 @@ flowchart TD
 - **跟随**：骑士和盗贼离主力超过 8 码就发一次 follow（每人最多 5 秒一次）。治疗和法师的守护自己会跟随主力，这里不给它们发 follow（会打断它们脱战时的读条）。
 - **停下**：任何原因停止（死人、换主力、掉队、卡住、调用失败、停止请求），只要不在天上，都让主力停在原地（没有新数据时用最后知道的位置）。
 - **数据**：采集某一轮读不到某人（look 偶尔超时），这一轮不发命令，连续 5 秒读不到才停；快照或 module 2 的输出不新鲜，等待，超过 25 秒就停（模块被停了，不会等它回来又自己走）。
-- **服务器忙**（2026-12-07 12:49–12:58 UTC，游戏服务器每 3–8 秒拒绝一次调用，每次 1–2.5 秒："ERR server busy"，或 sidecar 的 "Too many open files"；以前一次被拒的 move_to 就让整趟停在离终点 116 码处）：只有"一次失败就会停掉整趟"的三种调用会等：主力的步进 move_to、步行的 path_plan、飞行点的 flight_map。被拒后等 1、2、3 秒各重发一次，四次都被拒才和以前一样停下；每次等待记一条 call_busy（在 GET /api/longmove 的 events 里），状态和简报里的 `busy_retries` 是这一趟等了几次（简报里为 0 时省掉）。请求停止以后（控制台退出时也是先请求停止）不再等：正在进行的等待在 0.25 秒内结束，这次调用不再重发，停止原因仍然是"停止（请求）"。flight_map 等过之后，这一轮不起飞，下一轮按新的读数（有没有请求停止、有没有人在战斗、是不是都在飞行管理员旁边）再起飞，不重复问 flight_map。其余调用都只发一次：坐车 / 坐船时给每个人发的 move_to、飞行点集合、战后拾取、follow（过 `follow_every_s` 秒会再发）、停下用的 move_to。原因是这些循环本来就容忍失败、几秒后再发，在里面等几秒会让排在后面的人收到按旧视图算出的命令（地铁换图后收到另一张地图的坐标）。fly、board_transport、leave_transport、loot 不重发：命令可能已经执行了。等待期间主力还在走向上一个步进点，重发的那一步是按等待之前的位置算的，最多晚约 6 秒（重新规划时约 13 秒），这期间开始的战斗要等下一轮才暂停。单独的 "sidecar transport error"（sidecar 断线、超时）不算忙。限流中走到飞行或上车时，第二个人以后的 fly / board_transport 被拒仍然会分队。
+- **服务器忙**（2026-12-07 12:49–12:58 UTC，游戏服务器每 3–8 秒拒绝一次调用，每次 1–2.5 秒："ERR server busy"，或 sidecar 的 "Too many open files"；以前一次被拒的 move_to 就让整趟停在离终点 116 码处）：只有"一次失败就会停掉整趟"的三种调用会等：主力的步进 move_to、步行的 path_plan、飞行点的 flight_map。被拒后等 1、2、3 秒各重发一次，四次都被拒才和以前一样停下；每次等待记一条 call_busy（在 GET /api/longmove 的 events 里），状态和简报里的 `busy_retries` 是这一趟等了几次（简报里为 0 时省掉）。请求停止以后（控制台退出时也是先请求停止）不再等：正在进行的等待在 0.25 秒内结束，这次调用不再重发，停止原因仍然是"停止（请求）"。flight_map 等过之后，这一轮不起飞，下一轮按新的读数（有没有请求停止、有没有人在战斗、是不是都在飞行管理员旁边）再起飞，不重复问 flight_map。其余调用都只发一次：坐车 / 坐船时给每个人发的 move_to、飞行点集合、战后拾取、follow（过 `follow_every_s` 秒会再发）、停下用的 move_to。原因是这些循环本来就容忍失败、几秒后再发，在里面等几秒会让排在后面的人收到按旧视图算出的命令（地铁换图后收到另一张地图的坐标）。fly、board_transport、leave_transport、loot 不重发：命令可能已经执行了。等待期间主力还在走向上一个步进点，重发的那一步是按等待之前的位置算的，最多晚约 6 秒（重新规划时约 13 秒），这期间开始的战斗要等下一轮才暂停。单独的 "sidecar transport error"（sidecar 断线、超时）不算忙。限流中走到飞行或上车时，第二个人以后的 fly / board_transport 被拒仍然会分队。采集器退避时只在 3 秒后重发一次，见下面"跟着采集器退避"。
 - **大撤退、有人在飞行 / 交通工具上**：暂停。**有人死了、主力换了人**：停止。暂停的时间不算进等人、集合的计时。
 - 打完以后从主力当时的位置重新 `path_plan`。卡住的次数在主力又走出 20 码后清零。
+
+## 跟着采集器退避（2026-12-09）
+
+Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担。"
+
+- 退避状态只有一个：采集写在每条记录里的 `backoff`（见 collector/README.md"共享的退避状态"）。长途移动自己不判断后端忙不忙，只看最新一条记录：记录新鲜（`snapshot.is_stale` 的标准）而且 `backoff.on` 是 true，就跟着退避；记录过期、没有记录（采集停了或很久没写），就当作没有退避，节奏和以前完全一样。快照每次读完最多用 1 秒，`view()` 读到的那份也算。
+- 跟着退避时，长途移动给**同一个角色**的游戏调用（读：`look`、`path_plan`、`flight_map`；命令：`move_to`、`follow`、`fly`、上下车、`loot`；重开会话的 `initialize` 也算）两次之间至少隔 `pace_s`（记录里给的，3 秒）（`live.py` 的 `Live._pace`）。按角色算而不是整个进程一起算：采集本来就是每轮每人一次；地铁、船、飞行点要在同一轮给五个人各发一次（全部上车、全部起飞），按进程排队就要拖十几秒、把队伍分开；长途移动自己的调用量很小（主力约 5 秒一步、两个人约 5 秒一次 follow），每人 3 秒一次封顶就是全队最多每秒约 1.7 次。
+- 能放到下一轮的调用就放到下一轮，一轮不在里面干等（`engine.py` 的 `_held`）：主力的 `path_plan` 和步进（`path_plan` 之后的第一步不在同一轮发，等 3 秒后的那一轮；被压住的那几轮不算卡住）、`follow`、走到飞行管理员、飞行点的两轮（五个人的 `flight_map` 一轮、`fly` 一轮，`fly` 至少在 `flight_map` 之后 3 秒，按那一轮的新读数再看一遍有没有人在打、有没有请求停止）、坐车坐船时的走位、上车（五个人在同一轮上车：有人还没到 3 秒就这一轮谁都不上，状态写"等车：后端退避中，… 下一轮再一起上"，下一轮按新读数重新判断还剩几秒开，不够就等下一班）、下车（每人各自，`leave_max_s` 照常计时）、战后拾取的走位和 `loot`（拾取的人和陪他走的主力一起等）。只有一次性的调用在 `Live` 里等（最多 3 秒）：停下主力（`_halt_main`，所以退避时停下最多晚 3 秒，主力最多再往上一个步进点走约 20 码）、拾取前主力的那次 `look`、出发 / 规划时的 `path_plan`（`POST /plan`、`/start`）、卡住以后的重新规划。请求停止时，正在等的调用在 0.25 秒内放弃、不再发。
+- 服务器以忙拒绝（"server busy"、"Too many open files"）时，跟着退避就只在 `pace_s`（3 秒）之后重发一次（不再是 1、2、3 秒三次），再被拒才和以前一样停下；`call_busy` 事件的 `wait_s` 是 3。丢了回答的那次重发（重开会话）也在 3 秒之后。
+- 不加调用：退避时读数最多晚一轮，原来"停下 2 秒没到就重发这一步"要按读数的时刻算（这份读数是在这一步发出 2 秒之后读的，主力还在原地），否则每一步都会多发一次。
+- 读数的等待按轮数算：采集的一轮变慢时（记录里的 `poll_s` 比配置的大），快照最多可以老到 `snapshot.is_stale` 允许的程度（3 秒一轮时 7.5 秒，平时 `snapshot_max_age_s` 5 秒），连续读不到某人的上限按轮数放大（3 秒一轮时 `unread_max_s` × 3 = 15 秒）：两轮读不到不会就把整趟停掉。坐车时读图的 `load_max_s` 不变。
+- 移动只会慢一些，不会因为退避被丢掉或卡死。还没跟着改的：战后拾取的时限（每具 `loot_corpse_s` 10 秒、一场 `loot_max_s` 30 秒）不变，退避时远处的尸体可能来不及（记 `loot` 失败，照常继续走）；状态里的 `eta_s`、`left_s` 不算退避多出的时间。
+- 日志一行（`backoff` 事件，在 `GET /api/longmove` 的 events 里，也在控制台）：开始跟着 `{"event": "backoff", "backoff": "start", "why", "since"（采集开始退避的时刻）, "pace_s", "poll_s", "configured_s", "phase"}`；不再跟着 `{"backoff": "end", "how": "ended"（采集说结束了）或 "stale"（没有新鲜的记录）, "after_s"（跟了多少秒）, "phase"}`。最多一分钟一行：一分钟里来回变的不单独记，下一行带 `flips`（中间又变了几次）；这一行比变化晚写时带 `late_s`。
 
 ## 坐地铁和坐船（2026-12-06，实地测试 2 的请求）
 
@@ -180,7 +193,7 @@ flowchart TD
 | `detour_ratio` / `direct_partial_left` | 1.5 / 0.35 | route 的路线坐车 / 飞、步行却超过直线距离这么多倍时，从主力直接 path_plan 一次来判断；partial 停在离终点不到直线这个比例时也算能走（见上） |
 | `plan_real_walk` | 1 | 1：规划时让 route 按步行的真实代价选路：每码 = `walk_factor` / 7 秒 + 主力所在地图学到的每码战斗秒数（默认每 100 码 8 秒时约 4 码/秒，杜斯伍德每 100 码 17 秒时约 3 码/秒），只对这一次规划有效，route 自己的配置不变；这样能省时间的飞行都会被选上。用户 2026-12-07：“长途赶路没有飞行点时，能用多少段飞行就优先用多少段，目的就是运动时间最短最优”。例：杜斯伍德南边去西部荒野（2026-12-06 19:48 那趟走了 1,805 码、409 秒），按 7 码/秒算是直接走，按真实代价是走 315 码到暗月镇飞哨兵岭再走 905 码。回答里 `walk_cost` 说明这次用的速度；`plan_s` 也按这个速度算，eta 仍按码数算。0：用 route 自己的 7 码/秒 |
 | `known_nodes_only` / `depart_new_yd` | 1 / 600 | 1：只飞五个人都开过的航点加出发点附近的飞行管理员（见上）；0：旧做法，除了有人确定没开过的都能飞 |
-| `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜 |
+| `unread_max_s` / `stale_max_s` / `snapshot_max_age_s` | 5 / 25 / 5 | 读不到某人、数据断了多久停下；多旧算不新鲜（采集一轮变慢时按轮数放大，见"跟着采集器退避"） |
 | `arrive_dz` | 15 | path_plan 走完、平面 5 码内时，上下差多少还算到达 |
 | `fm_near_yd` / `fm_gather_yd` / `gather_max_s` | 40 / 5 / 30 | 飞行管理员 |
 | `takeoff_max_s` / `flight_max_s` | 15 / 600 | 起飞超时（至少采集读两次 status 的时间）；落地超时（至少计划秒数的 1.5 倍加 60） |
@@ -203,7 +216,7 @@ flowchart TD
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ danger_refused（高等级怪，没有出发）/ danger_error / call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ danger_refused（高等级怪，没有出发）/ danger_error / call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ backoff（开始或不再跟着采集器的退避，见"跟着采集器退避"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 

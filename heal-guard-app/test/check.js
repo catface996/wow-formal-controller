@@ -46,7 +46,7 @@ function loadMain() {
     setInterval, clearInterval, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const api = vm.runInNewContext(`${src}
 ;({ DAEMONS, setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, projectSettings, writeCollectorConfig,
-    collectorNow, annotate, refreshNames, names, paths, status, launch })`, sandbox, { filename: 'main.js' });
+    collectorNow, annotate, refreshNames, names, paths, status, launch, sources, readNew })`, sandbox, { filename: 'main.js' });
   return { api, handlers };
 }
 
@@ -149,7 +149,7 @@ const TYPES = Object.keys(R.TYPE_LABEL);
 let other = 0;
 let lines = 0;
 const realLines = []; // {raw, rec, src, daemon, member} as main.js sends them
-for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'],
+for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'], ['longmove', 'longmove.jsonl'],
   ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
   const text = fs.existsSync(path.join(project, 'logs', file)) ? fs.readFileSync(path.join(project, 'logs', file), 'utf8') : '';
   for (const raw of text.split(/\r?\n/).filter((x) => x.trim())) {
@@ -157,6 +157,7 @@ for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common
     let f;
     let rec = null;
     try { rec = JSON.parse(raw); } catch { /* the raw line */ }
+    if (daemon === 'longmove' && !(rec && rec.event === 'backoff')) continue; // main.js passes only these of it
     realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
     try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
     if (f.label === '其他') { other++; console.log(`  unformatted ${file}: ${raw.slice(0, 160)}`); }
@@ -237,6 +238,34 @@ f = g({ backoff: 'start', why: 'http_502', poll_s: 5, configured_s: 5, clear_s: 
 check('backoff start on a 502, the configured period already slower', f.text.startsWith('后端出错（502 Bad Gateway），采集放慢到每 5 秒一轮') && !/undefined/.test(f.text), f);
 f = g({ backoff: 'end', after_s: 93.0, poll_s: 1, error_rounds: 2, clear_s: 60.0 }, 'collector', null);
 check('backoff end', f.key === null && f.type === 'event' && f.text === '后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 93 秒，其间 2 轮出错）', f);
+// the long move follows the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f)
+f = g({ event: 'backoff', seq: 4, backoff: 'start', why: 'open_files', since: '2026-12-04T09:59:50Z', pace_s: 3.0, poll_s: 3,
+  configured_s: 1, phase: 'moving' }, 'longmove', null);
+check('longmove follows the backoff', f.type === 'event' && f.label === '退避' && f.key === null && f.who == null
+  && f.text.startsWith('长途移动跟着采集器退避（服务器文件句柄用完：Too many open files，采集 ')
+  && f.text.endsWith(' 起）：自己的读和移动命令每人至少隔 3 秒，忙时只重发一次；正在移动，会走得慢一些'), f);
+f = g({ event: 'backoff', backoff: 'start', why: 'http_502', pace_s: 3.0, phase: 'idle', flips: 2, late_s: 40.5 }, 'longmove', null);
+check('longmove follows the backoff, idle, rate-limited', f.text === '长途移动跟着采集器退避（502 Bad Gateway）：自己的读和移动命令每人至少隔 3 秒，忙时只重发一次'
+  + '；这一分钟里还变过 2 次；40.5 秒前就变了（一分钟只记一行）', f);
+f = g({ event: 'backoff', backoff: 'end', how: 'ended', after_s: 75.0, phase: 'moving' }, 'longmove', null);
+check('longmove backoff end', f.type === 'event' && f.text === '采集器的退避结束了，长途移动回到平常的节奏（跟了 75 秒）', f);
+f = g({ event: 'backoff', backoff: 'end', how: 'stale', after_s: 12.0 }, 'longmove', null);
+check('longmove backoff end: no fresh record', f.text === '采集的记录不新鲜（采集没在运行？），当作没有退避，长途移动回到平常的节奏（跟了 12 秒）', f);
+f = g({ event: 'backoff', backoff: 'end' }, 'longmove', null);
+check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f.text.includes('跟了 ? 秒'), f);
+{
+  // main.js tails logs/longmove.jsonl too, but passes only its backoff lines
+  const lm = path.join(tmp, 'logs', 'longmove.jsonl');
+  fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' }]
+    .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
+  const src = j(M.sources()).find((x) => x.src === 'longmove');
+  check('the console tails logs/longmove.jsonl', !!src && src.file === lm, j(M.sources()));
+  const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
+  check('... only its backoff lines, as module longmove', got.length === 2 && got.every((l) => l.daemon === 'longmove' && l.member === null
+    && l.rec.event === 'backoff') && got.map((l) => l.rec.backoff).join() === 'start,end', got);
+  check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => x.src !== 'longmove').every((x) => !x.only)
+    && j(M.sources()).length === 8, j(M.sources()));
+}
 f = g({ member: 'Owenheal', bags_error: 'inventory: not in world', again_s: 300 }, 'collector', null);
 check('bags error', f.key === 'bags' && f.type === 'fail' && f.who === 'Owenheal' && f.text.includes('看不了包裹') && f.text.includes('300 秒后再试'), f);
 f = g({ member: 'Owenheal', bags: 'ok', free: 9, total: 64, low_free: 4, recovered: true }, 'collector', null);

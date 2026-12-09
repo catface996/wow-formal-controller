@@ -410,6 +410,35 @@ class Backoff(Base):
                          [("open_files", "Owentank", "wide"), ("http_502", "Owenheal", "look"),
                           ("open_files", "Owenheal", "quest"), ("http_502", "Owenheal", "bags")])
 
+    def test_every_record_publishes_the_backoff_while_it_lasts(self):
+        """Supervisor msg_c559a8784f0f "统一一个退避状态": the record (data/snapshot.json, what everyone reads) carries it,
+        the long move follows it; null before, after, and in every record without one."""
+        on_disk = lambda: snapshot.read(self.c.snapshot_path)["backoff"]   # noqa: E731
+        rec = self.c.round()
+        self.assertIn("backoff", rec)
+        self.assertIsNone(rec["backoff"])
+        self.assertIsNone(on_disk(), "null in the file as well (the key is always there)")
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        rec = self.step(1)
+        t1 = self.clock.t
+        want = {"on": True, "since": t1, "why": "open_files", "poll_s": 3, "configured_s": 1, "pace_s": 3,
+                "clear_s": 60.0, "last": t1, "error_rounds": 1}
+        self.assertEqual(rec["backoff"], want)
+        self.assertEqual(on_disk(), want)
+        self.assertEqual(rec["backoff"]["poll_s"], rec["poll_s"], "the period the record itself was written with")
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError("look: HTTP Error 502: Bad Gateway")
+        rec = self.step(3)                                # a later error (another kind): keeps the first why
+        self.assertEqual(rec["backoff"], dict(want, last=t1 + 3, error_rounds=2))
+        self.world["fail"].clear()
+        while self.clock.t + 3 - (t1 + 3) < runner.BACKOFF_CLEAR_S:
+            self.assertEqual(self.step(3)["backoff"], dict(want, last=t1 + 3, error_rounds=2))
+        rec = self.step(3)                               # 60 s after the last one: over
+        self.assertEqual((rec["poll_s"], rec["backoff"], on_disk()), (1, None, None))
+        self.write_cfg(poll_s=5, status_s=2)              # a slower configured period: the record says so
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        rec = self.step(1)
+        self.assertEqual((rec["backoff"]["poll_s"], rec["backoff"]["configured_s"]), (5, 5))
+
 
 class Parent(unittest.TestCase):
     def test_no_parent_never_gone(self):

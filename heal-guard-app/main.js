@@ -502,7 +502,13 @@ function send(lines, reset = false) {
   if (win && !win.isDestroyed() && (lines.length || reset)) win.webContents.send('log:lines', { lines, reset });
 }
 
-function sources() { return Object.keys(DAEMONS).map((id) => ({ src: id, file: paths(id).log })); }
+// the long move's log (longmove/ is no module of DAEMONS): only its "backoff" lines, when it starts / stops following
+// the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f); the rest stays on its page
+const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && rec.event === 'backoff' }];
+function sources() {
+  return [...Object.keys(DAEMONS).map((id) => ({ src: id, file: paths(id).log })),
+    ...EXTRA_LOGS.map((x) => ({ src: x.src, file: P('logs', `${x.base}.jsonl`), only: x.only }))];
+}
 const tails = [];
 let tailTimer = null;
 
@@ -515,9 +521,10 @@ function readNew(t, initial) {
   let text = readFrom(t.file, from, size);
   if (initial && from > 0) text = text.slice(text.indexOf('\n') + 1); // drop the cut first line
   t.offset = size;
-  return parseLines(t, text).map((l) => {
-    if (DAEMONS[t.src].member) annotate(l.rec);
-    return { ...l, src: t.src, daemon: t.src, member: DAEMONS[t.src].member || null };
+  const member = (DAEMONS[t.src] || {}).member || null;
+  return parseLines(t, text).filter((l) => !t.only || t.only(l.rec)).map((l) => {
+    if (member) annotate(l.rec);
+    return { ...l, src: t.src, daemon: t.src, member };
   });
 }
 

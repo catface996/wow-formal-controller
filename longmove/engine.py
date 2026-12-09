@@ -84,7 +84,22 @@ plan(req), flight_masters(member), clock(), log(event); optional load_nodes() / 
 save_fights(samples) (what it learnt, kept across moves); notify(to, subject, body, reply_to=None) -> {ok, message_id,
 error, kind}: one Orca message (a start's notify, sent from a thread when the move ends); load_outbox() /
 save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
-notify target before a start)."""
+notify target before a start); backoff() -> {"on", "pace_s", "age_s", "slower_x", ...} and pace_wait(member) -> s
+(the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before).
+
+The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
+间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): while the latest snapshot record is fresh and says the
+collector backs off (its "backoff"), every game call to a member goes out pace_s (3 s) after the last one to it
+(live.Live._pace: per member, as the collector reads each member once a round), and a call refused as busy is sent
+again once, pace_s later. The walker holds a call that may as well go on a later tick (_held): the main's path_plan
+and step (a held step clears the stuck history, a view up to a round old only resends a step from a reading taken
+resend_s after it), follow, the gathering moves, the flight's flight_map round and its fly round (each to all five in
+one tick, the flies at least pace_s after the flight_maps, on that tick's view), the rides' moves, the boards (all in
+one tick once nobody is held; the car's time left is judged again then: too little and the party waits for the next),
+the leaves (leave_max_s counts on), loot's moves and loot. Halts, the loot scan, a plan request and a stuck re-plan
+wait inside deps (at most pace_s). Data waits count in rounds meanwhile: a view may be age_s old (as snapshot.is_stale
+allows), a member unread for unread_max_s x slower_x. No fresh record (the collector stopped): no backoff, the pacing
+as before. One log line when following it starts / ends (_follow_backoff, at most one a minute)."""
 import hashlib
 import json
 import math
@@ -112,6 +127,7 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
 
 
 def d3(a, b):
@@ -260,6 +276,8 @@ class Walker:
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
         self.view_now = None         # the tick's view (the danger checks read its mobs)
+        self.bo = None               # the collector's backoff this tick (deps.backoff, live.backoff_of) while it is on
+        self.bo_log = {"on": False, "seen": False, "t": None, "t_on": None, "flips": 0}   # _follow_backoff's lines
         self._reset_timers()
         self.t0 = None
 
@@ -1013,6 +1031,7 @@ class Walker:
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self):
         self.tick_t = self.deps.clock()
+        self._follow_backoff(self.tick_t)
         try:
             self._drain_notify()
             self._outbox_retry(self.tick_t)
@@ -1033,7 +1052,11 @@ class Walker:
             return self._stop(why)
         c, now = self.cfg, self.deps.clock()
         v = self.deps.view()
-        if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
+        # while the collector backs off its rounds are slower: a view may be as old as snapshot.is_stale allows then,
+        # and a member unread for as many rounds as unread_max_s is normally (live.backoff_of age_s / slower_x)
+        bo = self.bo or {}
+        age_max = max(c["snapshot_max_age_s"], num(bo.get("age_s"), 0.0))
+        if not v or now - float(v.get("ts") or 0) > age_max:
             if self.stale_since is None:
                 self.stale_since = now
             if now - self.stale_since > c["stale_max_s"]:
@@ -1052,7 +1075,8 @@ class Walker:
         entering = (seg.get("kind") == "walk" and nxt is not None and nxt.get("kind") in ("boat", "link") and self.w
                     and self.last_mp is not None and self.w.get("target") is not None
                     and d3(self.last_mp, self.w["target"]) <= 30.0)   # about to walk into an entrance
-        limit = c["load_max_s"] if riding or entering else c["unread_max_s"]   # a map change shows a loading screen
+        limit = c["load_max_s"] if riding or entering else \
+            c["unread_max_s"] * max(1.0, num(bo.get("slower_x"), 1.0))   # a map change shows a loading screen
         unread = [n for n, m in mem.items() if m.get("life") != ALIVE]
         switched = not unread and v.get("main") != self.main and (riding or entering)
         if switched:
@@ -1300,13 +1324,16 @@ class Walker:
         if m.get("life") != ALIVE or wp is None:
             self._loot_log(cur, ok=False, error=f"{who} 读不到或不在了")
         elif d3(wp, cur["pos"]) <= c["loot_reach_yd"]:
+            if self._held(who):
+                return False                       # the backoff: loot once the looter's spacing allows it
             self._loot_one(cur)
         elif now - cur["t0"] >= c["loot_corpse_s"]:
             self._loot_log(cur, ok=False, error=f"{c['loot_corpse_s']:.0f} 秒没走到", left_yd=round(d3(wp, cur["pos"]), 1))
         else:
-            if cur["sent"] is None or now - cur["sent"] >= c["resend_s"]:
-                x, y, z = (round(v, 2) for v in cur["pos"])
-                for n in [who] + ([self.main] if who != self.main and who in c["follow_skip"] else []):
+            pair = [who] + ([self.main] if who != self.main and who in c["follow_skip"] else [])
+            if (cur["sent"] is None or now - cur["sent"] >= c["resend_s"]) and not self._held_of(pair):
+                x, y, z = (round(v, 2) for v in cur["pos"])   # (the backoff: both on a later tick, together)
+                for n in pair:
                     try:
                         self._call(n, "move_to", x=x, y=y, z=z)
                     except Exception:  # noqa: BLE001  logged in _call; the corpse times out
@@ -1378,6 +1405,63 @@ class Walker:
     def _cancelled(self):
         """A patient call's pauses end: a stop is asked for (the console's quit asks first) or the service exits."""
         return bool(self.stop_req or self.closing)
+
+    def _follow_backoff(self, now):
+        """The collector's backoff this tick (deps.backoff, live.backoff_of; Supervisor msg_c559a8784f0f: one backoff
+        state, the long move follows it instead of its own judgement) -> self.bo: the backoff while it is on, else None
+        (also when no fresh record says anything: the collector stopped, the pacing is as always). One log line when
+        following it starts {"event": "backoff", "backoff": "start", ...} or ends {"backoff": "end", "how": "ended" /
+        "stale", ...}, at most one every BACKOFF_LOG_S: a change in between is logged once that time is up, if it
+        still holds then, and counted (flips: the changes with no line of their own)."""
+        b = None
+        if hasattr(self.deps, "backoff"):
+            try:
+                b = self.deps.backoff()
+            except Exception:  # noqa: BLE001  no backoff known: the pacing is as always
+                b = None
+        on = bool(isinstance(b, dict) and b.get("on"))
+        self.bo = b if on else None
+        lg = self.bo_log
+        if on != lg["seen"]:
+            lg.update(seen=on, chg_t=now, flips=lg["flips"] + 1)
+        if on == lg["on"] or (lg["t"] is not None and now - lg["t"] < BACKOFF_LOG_S):
+            return
+        flips, at = lg["flips"] - 1, lg.get("chg_t", now)
+        lg.update(on=on, t=now, flips=0)
+        extra = {"flips": flips} if flips > 0 else {}
+        if now - at >= 1.0:
+            extra["late_s"] = round(now - at, 1)     # the change itself came this long before its (rate-limited) line
+        if on:
+            lg["t_on"] = at
+            self.log("backoff", backoff="start", why=b.get("why"), since=utc_text(b.get("since")),
+                     pace_s=b.get("pace_s"), poll_s=b.get("poll_s"), configured_s=b.get("configured_s"),
+                     phase=self.phase, **extra)
+        else:
+            self.log("backoff", backoff="end", how="stale" if (b or {}).get("stale") else "ended",
+                     after_s=round(at - lg["t_on"], 1) if lg["t_on"] is not None else None, phase=self.phase,
+                     **extra)
+
+    def _held(self, member):
+        """The collector backs off and this member's last game call went out less than pace_s ago (deps.pace_wait):
+        the calls that can as well go on a later tick wait for one (the main's step and path_plan, follow, the
+        flight's two rounds, the rides' moves, boards and leaves, loot), so a tick never waits and each round of
+        orders goes out together on a fresh view; the rest (halts, the loot scan, a plan request, a stuck re-plan)
+        wait in deps (live.Live._pace)."""
+        if self.bo is None or not hasattr(self.deps, "pace_wait"):
+            return False
+        try:
+            return self.deps.pace_wait(member) > 0
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _held_of(self, members):
+        return [n for n in members if self._held(n)]
+
+    def _held_text(self, what, held, left):
+        """A ride's wait while some to board are held for the backoff (all board in one tick, on a fresh view: the
+        car's time left is checked again then; too little by then and the party waits for the next one)."""
+        return (f"等{what}：后端退避中，{'、'.join(held)} 离上一次调用不到 {num((self.bo or {}).get('pace_s'), 3.0):g} 秒，"
+                f"下一轮再一起上" + (f"（{left:.0f} 秒后开）" if isinstance(left, (int, float)) else ""))
 
     def _busy_note(self, **kw):
         """Before each pause of a patient call: logged (call_busy, in the events) and counted (busy_retries)."""
@@ -1931,7 +2015,7 @@ class Walker:
                 continue
             d = d3(p, mp)
             if (d > c["follow_yd"] and mid and n not in c["follow_skip"]
-                    and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"]):
+                    and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n)):
                 self.follow_t[n] = now
                 try:
                     self._call(n, "follow", target=str(mid))
@@ -1972,6 +2056,8 @@ class Walker:
             self.log("resume", key="group")
             self.wait = None
         if w["path"] is None:
+            if self._held(self.main):
+                return                                # the collector backs off: path_plan once the main's spacing allows
             out = self._plan_walk(mem, mp, seg)
             if w.pop("rebase", False) and w.get("strike_left") is not None:
                 w["strike_left"] = self._route_left(mp)   # after a fight: the low from before it is gone
@@ -1993,6 +2079,8 @@ class Walker:
             if w["partial"]:
                 return self._stop(w["partial"])
             w["path"] = None                       # a truncated plan's end: plan the rest from here
+            if self._held(self.main):
+                return                             # ... on a later tick while the collector backs off
             return self._plan_walk(mem, mp, seg)
         # no progress along the path (2026-12-06 22:20 UTC, Stormwind: the main swung 2-4 yd back and forth for
         # 100 s between two step points; every swing beat the stuck_yd test above): no checkpoint passed and no
@@ -2004,9 +2092,15 @@ class Walker:
         elif now - p["t"] >= c["noprog_s"]:
             return self._strike(mem, mp, seg, "no_progress", f"{c['noprog_s']:.0f} 秒没有沿路线前进（来回走）")
         new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
-        again = (w["sent"] is not None and now - w["sent_t"] >= c["resend_s"]
+        # standing resend_s short of the step point: sent again. While the collector backs off the view is up to a
+        # round old, so the reading itself must be taken resend_s after the step (else every step went out twice)
+        seen_t = num(v.get("ts"), now) if self.bo is not None else now
+        again = (w["sent"] is not None and seen_t - w["sent_t"] >= c["resend_s"]
                  and d3(mp, w["sent_pos"]) < 1.0 and d3(mp, w["sent"]) > c["reach_yd"])
         if new or again:
+            if self._held(self.main):
+                w["hist"] = []                     # held for the backoff: standing now is no sign of being stuck
+                return
             self._send_step(mp, carrot, again=bool(again and not new))
 
     def _step(self, mem):
@@ -2095,6 +2189,8 @@ class Walker:
         if bad:
             return self._stop(bad)
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
+        if self._held(self.main):
+            return                                  # ... or, while the collector backs off, once the spacing allows
         return self._send_step(mp, carrot)
 
     def _carrot(self, mp, w, step):
@@ -2139,7 +2235,7 @@ class Walker:
                 p = pt(mem[n].get("pos"))
                 if p is None or d3(p, fm["pos"]) > c["fm_gather_yd"] + 0.5:
                     out.append(n)
-                    if now - f["sent"].get(n, -1e9) >= c["resend_s"] + 1:
+                    if now - f["sent"].get(n, -1e9) >= c["resend_s"] + 1 and not self._held(n):
                         f["sent"][n] = now
                         try:
                             self._call(n, "move_to", x=fm["pos"][0], y=fm["pos"][1], z=fm["pos"][2])
@@ -2151,6 +2247,9 @@ class Walker:
                 return self._wait("gather", "走到飞行管理员旁边：" + "、".join(out))
             if self.wait and self.wait[0] == "gather":
                 self.wait = None
+            if any(self._held(n) for n in alive):
+                return                     # the collector backs off: each round (flight_map, fly) goes to all five in
+            #                                one tick, once every member's spacing allows it, on that tick's view
             missing = []
             fk = str((seg.get("from") or {}).get("key") or "")
             here = int(fk[2:]) if fk.startswith("f:") and fk[2:].isdigit() else None
@@ -2190,6 +2289,9 @@ class Walker:
                 # after its fresh view passed the stop / fight / gathering checks
                 f["mapped"] = True
                 self.log("fly_recheck", why="flight_map 等过服务器忙：下一轮按新的读数再起飞")
+                return
+            if any(self._held(n) for n in alive):
+                f["mapped"] = True         # the backoff: the flies on a later tick, all five together (see above)
                 return
             flown = []
             for n in alive:
@@ -2232,7 +2334,7 @@ class Walker:
 
     def _resend(self, n, to, now):
         r = self.r
-        if now - r["sent"].get(n, -1e9) >= self.cfg["resend_s"] + 1:
+        if now - r["sent"].get(n, -1e9) >= self.cfg["resend_s"] + 1 and not self._held(n):
             r["sent"][n] = now
             try:
                 self._call(n, "move_to", x=round(to[0], 2), y=round(to[1], 2), z=round(to[2], 2))
@@ -2310,6 +2412,10 @@ class Walker:
                and (pt(mem[n].get("pos")) is None or d3(pt(mem[n]["pos"]), car["pos"]) > margin)]
         if docked and (left is None or left >= need):
             if not far:                                        # board: all of us on this one
+                held = self._held_of([n for n in alive if n not in r["boarded"] and n not in stable])
+                if held:                                       # all board in one tick: once nobody is held
+                    self._wait("car", self._held_text("船", held, left))
+                    return
                 r["boarded"] |= set(stable)                    # on deck already: no board_transport for them
                 r["approached"] = set()
                 self._board(alive, car, now)
@@ -2430,7 +2536,7 @@ class Walker:
         land = r.get("land") or self._land_of(car)
         sent = []
         for n in early:
-            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1:
+            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1 or self._held(n):
                 continue
             r["early_left"][n] = now
             try:
@@ -2506,6 +2612,9 @@ class Walker:
                 return self._wait("car", f"等{what}：{car.get('name') or car['id']} {car.get('state')}"
                                          + (f"，{'、'.join(far)} 还没到旁边" if far else "")
                                          + (f"，{left:.0f} 秒后开" if left is not None else ""))
+            held = self._held_of(alive)
+            if held:                                           # all board in one tick: once nobody is held
+                return self._wait("car", self._held_text(what, held, left))
             self._board(alive, car, now)
             if not r["boarded"]:                               # nobody got on: wait for the next one
                 r.update(car=None, origin=None)
@@ -2533,7 +2642,9 @@ class Walker:
                 p = pt(mem[n].get("pos"))
                 if p is not None and d3(p, car["pos"]) > min(c["board_yd"] if tram else c["ship_board_yd"], 15.0 if tram else 40.0):
                     self._resend(n, car["pos"], now)
-            self._board(down, car, now)
+            ready = [n for n in down if not self._held(n)]   # the backoff: a held one tries on a later tick
+            if ready:
+                self._board(ready, car, now)
             return self._wait("ride", f"上{what}：" + "、".join(down))
         if r["stage"] == "ride":
             ride_max = c["ride_max_s"] if tram else max(c["ride_max_s"], 2.0 * float(seg.get("seconds") or 0) + 300)
@@ -2583,6 +2694,8 @@ class Walker:
                 if n in r["left"] and (tram or n not in on or now - r["left_t"].get(n, now) < max(settle,
                                                                                                    c["resend_s"] + 1)):
                     continue                                   # a ship: one still on after its OK is asked again
+                if self._held(n):
+                    continue                                   # the backoff: on a later tick (leave_max_s counts on)
                 try:
                     self._call(n, "leave_transport")
                     r["left"].add(n)

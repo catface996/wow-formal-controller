@@ -1,6 +1,7 @@
 :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--txt:#e6e8ee;--mut:#8b93a7;--dim:#6f778a;--ok:#2ecc71;--bad:#ff5c5c;--warn:#f5b84b;--acc:#5b8cff;--pur:#c48bff;
   /* one colour per module, used by the module strip, the role chips and the log badges (WoW class colours for the guards) */
-  --r-collector:#8b93a7;--r-common:#5fb7c2;--r-heal:#e9ecf2;--r-tank:#c79c6e;--r-paladin:#f58cba;--r-frost:#69ccf0;--r-rogue:#fff569}
+  --r-collector:#8b93a7;--r-common:#5fb7c2;--r-heal:#e9ecf2;--r-tank:#c79c6e;--r-paladin:#f58cba;--r-frost:#69ccf0;--r-rogue:#fff569;
+  --r-longmove:#9fd18b}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--txt);font:13px/1.45 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
@@ -124,9 +125,9 @@ main{flex:1;display:grid;grid-template-columns:3fr 2fr;min-height:0}
 .ln .x>span{margin-right:7px}
 .ln .x>span:last-child{margin-right:0}
 .r-collector{--rc:var(--r-collector)}.r-common{--rc:var(--r-common)}.r-heal{--rc:var(--r-heal)}.r-tank{--rc:var(--r-tank)}
-.r-paladin{--rc:var(--r-paladin)}.r-frost{--rc:var(--r-frost)}.r-rogue{--rc:var(--r-rogue)}
+.r-paladin{--rc:var(--r-paladin)}.r-frost{--rc:var(--r-frost)}.r-rogue{--rc:var(--r-rogue)}.r-longmove{--rc:var(--r-longmove)}
 .ln .who[class*=r-]{background:var(--rc)}
-.ln .who.r-collector,.ln .who.r-common{color:#0b0d12}
+.ln .who.r-collector,.ln .who.r-common,.ln .who.r-longmove{color:#0b0d12}
 
 /* body parts: action, result, chain of tried spells, repeat count, why / node path */
 .ln .act{color:var(--txt)}

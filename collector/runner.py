@@ -56,7 +56,10 @@ reach the sightings cache every round, as the creatures do.
 Backoff (Supervisor msg_e81509ec6635, 2026-12-09): a round in which any call answered "Too many open files" (os error
 24: the backend's sidecar out of file handles) or an HTTP 502 makes the period BACKOFF_POLL_S (3 s; never faster than
 the configured poll_s) until BACKOFF_CLEAR_S (60 s) have passed without such an answer; then the configured poll_s
-(re-read every round) again. The guards decide on every new record, so they slow down with it.
+(re-read every round) again. The guards decide on every new record, so they slow down with it. The backoff is
+published in every record (Supervisor msg_c559a8784f0f, 2026-12-09: "统一一个退避状态"): "backoff" null, or {"on": true,
+"since", "why", "poll_s", "configured_s", "pace_s", "clear_s", "last", "error_rounds"} (backoff_state); a stale record
+(the collector stopped) says nothing. The long move (longmove/live.py) spaces its own game calls by it.
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, the backoff starting and ending, a summary a minute (its mcp_conn: the MCP requests this process sent
@@ -137,7 +140,7 @@ class Collector:
         self.mcp_config = cfg["mcp_config"]
         self.exclusive_with = cfg["exclusive_with"]
         self.tun = {k: cfg[k] for k in config.TUNABLES}
-        self.backoff = None   # while backing off (BACKOFF_POLL_S): {"since", "last" (the last such error), "rounds"}
+        self.backoff = None   # backing off (BACKOFF_POLL_S): {"since", "why", "last" (the last such error), "rounds"}
         self._cfg_key = self._file_key()
         self.snapshot_path = Path(snapshot_path)
         self.log_dir = Path(log_dir)
@@ -502,7 +505,7 @@ class Collector:
         rec = {"schema": record.SCHEMA, "seq": self.seq, "time": utc(t0), "ts": round(t0, 3), "pid": os.getpid(),
                "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": self.status_s, "range_yd": self.range_yd,
                "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
-               "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, **body}
+               "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, "backoff": self.backoff_state(), **body}
         self.last_round_ms = rec["round_ms"]
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
@@ -607,7 +610,7 @@ class Collector:
         if hits:
             if b is None:
                 why, n, key, err = hits[0]
-                self.backoff = {"since": now, "last": now, "rounds": 1}
+                self.backoff = {"since": now, "why": why, "last": now, "rounds": 1}
                 self.log({"backoff": "start", "why": why, "poll_s": self.poll_s, "configured_s": self.tun["poll_s"],
                           "clear_s": BACKOFF_CLEAR_S, "member": n, "call": key, "error": str(err)[:200],
                           "errors": len(hits)})
@@ -618,6 +621,21 @@ class Collector:
             self.backoff = None
             self.log({"backoff": "end", "after_s": round(now - b["since"], 1), "poll_s": self.poll_s,
                       "error_rounds": b["rounds"], "clear_s": BACKOFF_CLEAR_S})
+
+    def backoff_state(self):
+        """The backoff as every record publishes it ("backoff", Supervisor msg_c559a8784f0f: one backoff state for
+        every module, the long move spaces its own game calls by it): None, or {"on": True, "since" (epoch s, like
+        ts), "why" (open_files / http_502: the first error's), "poll_s" (the period now), "configured_s", "pace_s"
+        (BACKOFF_POLL_S: how far apart the others space their own calls to one member), "clear_s", "last" (the last
+        such error: it ends clear_s after it at the earliest), "error_rounds"}. In the snapshot because everyone
+        already reads it every round and its own age tells whether the collector still runs: a stale record
+        (snapshot.is_stale) says nothing, so a stopped collector leaves no backoff behind."""
+        b = self.backoff
+        if b is None:
+            return None
+        return {"on": True, "since": round(b["since"], 3), "why": b.get("why"), "poll_s": self.poll_s,
+                "configured_s": self.tun["poll_s"], "pace_s": BACKOFF_POLL_S, "clear_s": BACKOFF_CLEAR_S,
+                "last": round(b["last"], 3), "error_rounds": b["rounds"]}
 
     def summary(self, force=False):
         st = self.stats

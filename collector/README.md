@@ -61,7 +61,15 @@
 - 退避期间每次再出这种错都从头计时；最后一次之后满 `BACKOFF_CLEAR_S`（60 秒）没再出，就回到配置的 `poll_s`。`poll_s` 照样每轮重读，退避期间改了也算数（取两者里慢的那个）。
 - 退避期间一切按 3 秒一轮算，和把 `poll_s` 设成 3 一样：等下一轮、截止时间（`max(2, 1.5 × 3)` = 4.5 秒）、记录里的 `poll_s`（所以 `snapshot.is_stale` 允许记录老到 7.5 秒，守护不会因为轮次变慢而把记录当成过期）、"提前半个周期也算"的那些判断。
 - 日志各一行：开始 `{"backoff": "start", "why": "open_files" 或 "http_502", "poll_s": 3, "configured_s", "clear_s", "member", "call", "error"（第一个这样的错误）, "errors"（这一轮有几个）}`；结束 `{"backoff": "end", "after_s"（退避了多少秒）, "poll_s"（回到的周期）, "error_rounds"（其间几轮出这种错）, "clear_s"}`。控制台写成"后端出错（…），采集放慢到每 3 秒一轮……"（关键事件"错误"）和"后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 N 秒……）"。
-- 守护按采集的每条新记录决策，采集慢下来，守护的动作和动作后的 events 读也跟着少。别的地方没有跟着退避：守护读 events 失败（包括这种错误）本来就 30 秒内不再读、连续失败翻倍；长途移动的 `move_to` / `path_plan` / `flight_map` 遇到 "Too many open files" 会等 1、2、3 秒重发（见 longmove/README.md"服务器忙"），它的步进节奏不看采集的退避。
+- 守护按采集的每条新记录决策，采集慢下来，守护的动作和动作后的 events 读也跟着少。守护读 events 失败（包括这种错误）本来就 30 秒内不再读、连续失败翻倍。长途移动跟着下面的共享退避状态放慢（2026-12-09 起）。
+
+### 共享的退避状态（记录里的 `backoff`）
+
+2026-12-09 起（Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担。"）。
+
+- 每条记录（`data/snapshot.json`）顶层多一个 `backoff`（只加不改，`schema` 仍是 1）：没在退避时是 `null`；退避期间是 `{"on": true, "since"（开始的时刻，epoch 秒，和 `ts` 一样）, "why"（`open_files` / `http_502`，第一个这种错误的）, "poll_s"（现在的周期）, "configured_s"（配置的 `poll_s`）, "pace_s"（`BACKOFF_POLL_S`，3：别的模块给同一个角色发自己的调用至少隔这么久）, "clear_s"（60）, "last"（最后一次这种错误的时刻：最早在它之后 `clear_s` 秒结束）, "error_rounds"（几轮出过这种错）}`（`runner.py` 的 `backoff_state`）。
+- 为什么放在记录里：守护、模块 2、长途移动本来每轮都读这个文件，不用多读一个文件、多开一个接口（`sightings_port` 可以是 0）；记录在退避期间照样每轮都写；记录自己的新旧就说明采集还在不在跑：过期的记录（`snapshot.is_stale`）什么都不算，采集停了就没有退避，不用另外清理。
+- 谁跟着它：长途移动（`longmove/live.py` 的 `backoff_of`、`Live._pace`，见 longmove/README.md"跟着采集器退避"）。守护不读它，它们本来就按每条新记录决策。
 
 ## 每轮读什么
 
@@ -78,7 +86,7 @@
 {
   "schema": 1, "seq": 2, "time": "2026-12-04T06:17:20.82Z", "ts": 1796364240.82, "written_ts": 1796364241.0,
   "poll_s": 1, "status_s": 2, "range_yd": 100, "round_ms": 181, "deadline_s": 2,
-  "status_read": ["Owentank", "..."], "waiting": {},
+  "status_read": ["Owentank", "..."], "waiting": {}, "backoff": null,
   "ok": ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"], "failed": [],
   "members": {
     "Owenheal": {
@@ -122,7 +130,7 @@
 ```
 
 - 坐标一律是 `[x, y, z]`。
-- `ts` 是本轮开始发请求的时刻（数据年龄按它算），`written_ts` 是写记录的时刻，`round_ms` 是两者之差；`time` 是 `ts` 的 UTC 文本。`status_read` 是这一轮请求了 `status` 的角色，`waiting` 是调用还没回来的角色（见上面"截止时间"）。
+- `ts` 是本轮开始发请求的时刻（数据年龄按它算），`written_ts` 是写记录的时刻，`round_ms` 是两者之差；`time` 是 `ts` 的 UTC 文本。`status_read` 是这一轮请求了 `status` 的角色，`waiting` 是调用还没回来的角色（见上面"截止时间"）。`backoff` 是采集的退避状态，没在退避时是 `null`（见上面"共享的退避状态"）。
 - `power` 是角色的能量条，`type` 为 `mana`（法力）、`rage`（怒气）或 `energy`（能量）。
 - `attacked` 表示有没有怪在打这个角色，`attackers` 是攻击者清单，近的在前。
   - `seen: true`：有人看得见这个怪，而且它的目标就是这个角色。

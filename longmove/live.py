@@ -3,13 +3,19 @@ servers, the route planner, the log file.
 
   view()            data/snapshot.json (members: pos, map, life, combat, attacked, flying, transport, swimming, hp %,
                     mana %, id) + module 2 through the collector's GET /api/party (main, travel state, retreat).
-                    None when either cannot be read (the walker then waits).
+                    None when either cannot be read (the walker then waits); while the collector backs off module
+                    2's output may be as old as the record may (backoff_of age_s).
   call(m, tool, a)  one MCP call for member m (its server from collector/config.json, one session each, reopened
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
   call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
-                    cancelled() ends one.
+                    cancelled() ends one. While the collector backs off: once, after pace_s.
+  backoff()         the collector's backoff as the record publishes it (backoff_of: {"on": True, "pace_s", ...} while
+                    the latest record is fresh and says so, else {"on": False, "stale"}). Meanwhile every call to a
+                    member goes out pace_s (3 s) after the last one to it (call and call_patient wait for that:
+                    Live._pace); pace_wait(m) says how long the next one to m would wait (the walker holds a call
+                    for a later tick rather than wait inside one).
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
                     path_plan sessions; its links are route/links.json plus longmove/links.json: the Deeprun Tram). req["avoid"] (flight node ids or name fragments the party has not discovered)
                     becomes route's "known": every flight node of the faction except those.
@@ -42,6 +48,7 @@ from pathlib import Path
 
 from collector import logfile, mcp, snapshot
 from collector import config as collector_config
+from collector.runner import BACKOFF_POLL_S
 
 from .config import ROOT
 
@@ -54,10 +61,20 @@ RETRY_TOOLS = {"path_plan", "flight_map", "move_to", "follow", "look", "status"}
 # walker uses it only where one failure stops the whole move (its step, path_plan, flight_map): the loops that
 # already shrug off a failure and send again a few seconds later (rides, the flight master gathering, loot, follow,
 # halt) keep the one-shot call, so no member gets an order from a view seconds old (review busy-retry item 1).
+# While the collector backs off (below) a refused call is sent again once, pace_s later, instead.
 BUSY_WAITS_S = (1.0, 2.0, 3.0)
 PAUSE_SLICE_S = 0.25          # a stop asked for during a pause ends it this soon (the console kills ~4.5 s after)
 BUSY_TOOLS = RETRY_TOOLS - {"follow"}
 BUSY_RE = re.compile(r"server busy|too many open files", re.I)   # a bare "sidecar transport error" is no refusal
+# The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和
+# 移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): the long move follows the "backoff" of the
+# latest snapshot record (collector/runner.py backoff_state) while that record is fresh (snapshot.is_stale: a stopped
+# collector's last record says nothing, the long move then paces as it always did). Meanwhile every game call to a
+# member goes out pace_s (the published one, BACKOFF_POLL_S at least) after the last one to that member
+# (Live._pace; per member, as the collector reads each member once a round: the five boards / flies of one tick stay
+# together), and a refused call is sent again once, pace_s later (no 1 / 2 s resends).
+BACKOFF_READ_S = 1.0          # Live.backoff reads the snapshot again when its last read is older than this
+PACE_MAX_S = 60.0             # a published period above this (the collector's own limit) is not followed
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py: eating / drinking (loot leaves them)
 
@@ -315,6 +332,35 @@ def compose(rec, party, max_age_s):
             "retreat_why": (party.get("retreat") or {}).get("why")}
 
 
+def record_stub(rec):
+    """What backoff_of needs from a snapshot record (its age, its period, its backoff); None for no record."""
+    return {k: rec.get(k) for k in ("ts", "poll_s", "backoff")} if isinstance(rec, dict) else None
+
+
+def backoff_of(rec, now=None):
+    """The collector's backoff as the long move follows it, from a snapshot record (or its record_stub):
+    {"on": True, "since", "why", "poll_s", "configured_s", "pace_s" (a member's game calls at least this far apart:
+    the published pace_s, BACKOFF_POLL_S at least), "age_s" (how old a view may be meanwhile: what snapshot.is_stale
+    allows the record's own period), "slower_x" (the record's period / the configured one: the rounds are this many
+    times slower)} while the record is fresh and its "backoff" is on; else {"on": False, "stale": True when there is
+    no fresh record (the collector stopped or is late: the long move paces as it always did)}."""
+    if not isinstance(rec, dict) or snapshot.is_stale(rec, now):
+        return {"on": False, "stale": True}
+    b = rec.get("backoff")
+    if not isinstance(b, dict) or b.get("on") is not True:
+        return {"on": False, "stale": False}
+
+    def period(v, default):
+        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= PACE_MAX_S
+        return float(v) if ok else default
+    pace = max(float(BACKOFF_POLL_S), period(b.get("pace_s"), BACKOFF_POLL_S))
+    own = period(rec.get("poll_s"), 1.0)
+    return {"on": True, "since": b.get("since"), "why": b.get("why"), "poll_s": b.get("poll_s"),
+            "configured_s": b.get("configured_s"), "pace_s": pace,
+            "age_s": max(snapshot.STALE_MIN_S, snapshot.STALE_ROUNDS * own),
+            "slower_x": max(1.0, own / period(b.get("configured_s"), own))}
+
+
 class Live:
     def __init__(self, cfg, collector_cfg_path=None, log_path=None, client_factory=None):
         self.cfg = cfg
@@ -332,7 +378,11 @@ class Live:
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
         self.danger_path = ROOT / "data" / "longmove" / "danger.json"
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
+        self.snapshot_path = snapshot.SNAPSHOT
         self.sleep = time.sleep
+        self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
+        self.sent_t = {}             # member -> mono() when its last game call went out (Live._pace)
+        self.bo_rec = self.bo_read_t = None   # the last snapshot record read (record_stub) and when (mono)
 
     def clock(self):
         return time.time()
@@ -464,14 +514,51 @@ class Live:
             return json.loads(r.read().decode("utf-8"))
 
     def view(self):
-        rec = snapshot.read()
+        rec = snapshot.read(self.snapshot_path)
+        self._note_record(rec)
         if not rec or snapshot.is_stale(rec):
             return None
         try:
             party = self._get("/api/party")
         except (OSError, ValueError, http.client.HTTPException):
             return None
-        return compose(rec, party, self.cfg["snapshot_max_age_s"])
+        b = backoff_of(rec)
+        age = self.cfg["snapshot_max_age_s"]
+        return compose(rec, party, max(age, b["age_s"]) if b["on"] else age)   # module 2 writes once a round too
+
+    def _note_record(self, rec):
+        self.bo_rec, self.bo_read_t = record_stub(rec), self.mono()
+
+    def backoff(self):
+        """The collector's backoff now (backoff_of the latest snapshot record; the snapshot is read again when the
+        last read, by view or here, is BACKOFF_READ_S old)."""
+        if self.bo_read_t is None or self.mono() - self.bo_read_t >= BACKOFF_READ_S:
+            self._note_record(snapshot.read(self.snapshot_path))
+        return backoff_of(self.bo_rec, self.clock())
+
+    def pace_wait(self, member):
+        """Seconds until a game call to this member may go out: pace_s after its last one while the collector backs
+        off, else 0."""
+        b = self.backoff()
+        last = self.sent_t.get(member)
+        if not b["on"] or last is None:
+            return 0.0
+        return max(0.0, min(b["pace_s"], last + b["pace_s"] - self.mono()))
+
+    def _pace(self, member, tool, cancelled):
+        """Before every send to a member (a resend and a new session's initialize included): while the collector
+        backs off, wait until pace_s after its last one; with cancelled in slices, and a stop asked for meanwhile
+        means the call is not sent (GameError)."""
+        w = self.pace_wait(member)
+        if w > 0 and not self._pause(w, cancelled):
+            raise GameError(f"{tool}: not sent: a stop was asked for while it waited for the collector's backoff")
+        self.sent_t[member] = self.mono()
+
+    def _busy_waits(self):
+        """The pauses before resending a call refused as busy: BUSY_WAITS_S, or one of pace_s while the collector
+        backs off."""
+        b = self.backoff()
+        return (b["pace_s"],) if b["on"] else BUSY_WAITS_S
 
     def flight_masters(self, member):
         r = self._get("/api/sightings", role="flightmaster", near=member, alive=1, limit=5)
@@ -481,14 +568,15 @@ class Live:
     # --- the game ------------------------------------------------------------------------------------------------
     def call(self, member, tool, **args):
         """One game call: an error answer raises GameError at once (a lost answer is sent again once, RETRY_TOOLS)."""
-        return self._send(member, tool, args, (), None)
+        return self._send(member, tool, args, False, None)
 
     def call_patient(self, member, tool, on_busy=None, cancelled=None, **args):
         """call, but an answer the server refused as busy (BUSY_RE) is sent again after BUSY_WAITS_S (BUSY_TOOLS
-        only). The walker uses it only where one failure would stop the whole move. on_busy(member=, tool=, retry=,
-        wait_s=, error=) is asked before each pause: False -> no pause, the GameError now. cancelled() (a stop was
-        asked for) ends a pause within PAUSE_SLICE_S, and the GameError comes at once."""
-        return self._send(member, tool, args, BUSY_WAITS_S if tool in BUSY_TOOLS else (), on_busy, cancelled)
+        only; while the collector backs off once, after pace_s: _busy_waits). The walker uses it only where one
+        failure would stop the whole move. on_busy(member=, tool=, retry=, wait_s=, error=) is asked before each
+        pause: False -> no pause, the GameError now. cancelled() (a stop was asked for) ends a pause within
+        PAUSE_SLICE_S, and the GameError comes at once."""
+        return self._send(member, tool, args, tool in BUSY_TOOLS, on_busy, cancelled)
 
     def _pause(self, s, cancelled):
         """Sleep s seconds; with cancelled in slices, False as soon as it says so."""
@@ -504,12 +592,13 @@ class Live:
             left -= d
         return not cancelled()
 
-    def _send(self, member, tool, args, waits, on_busy, cancelled=None):
+    def _send(self, member, tool, args, patient, on_busy, cancelled=None):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
         with self.locks[member]:
             attempt = busy = 0
             while True:
+                self._pace(member, tool, cancelled)
                 c = self.clients.get(member)
                 try:
                     if c is None:
@@ -530,7 +619,8 @@ class Live:
                     err = answer_error(tool, out)
                     if err is None:
                         return out
-                if busy < len(waits) and BUSY_RE.search(err) and not (cancelled is not None and cancelled()) and (
+                waits = self._busy_waits() if patient and BUSY_RE.search(err) else ()
+                if busy < len(waits) and not (cancelled is not None and cancelled()) and (
                         on_busy is None or on_busy(member=member, tool=tool, retry=busy + 1, wait_s=waits[busy],
                                                    error=err[:200]) is not False) and self._pause(waits[busy], cancelled):
                     busy += 1

@@ -1,5 +1,6 @@
 // Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
-// textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl.
+// textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, and the
+// "backoff" lines of logs/longmove.jsonl (main.js passes no other line of it).
 const $ = (s) => document.querySelector(s);
 const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
 const MAX_KEY = 2000;
@@ -13,7 +14,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
   trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
-const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼' };
+const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途' };
 // row types of the full pane (format() sets f.type)
 const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
 const TYPE_TIP = { act: '守护发出的动作（含演练）', fail: '没成功的动作、读取失败、规则错误、进程退出',
@@ -191,6 +192,26 @@ function formatCollector(r, t) {
   if (r.member) {
     const ok = r.state === 'ok';
     return { t, type: ok ? 'event' : 'fail', cls: ok ? 'c-event' : 'c-error', label: '成员', text: ok ? `${r.member} 恢复读取` : `${r.member} 读取失败：${r.state}`, key: ok ? null : 'error', who: r.member };
+  }
+  return null;
+}
+
+// the long move (logs/longmove.jsonl): main.js passes only its "backoff" lines, when it starts / stops following the
+// collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f): its own game calls each
+// member's at least pace_s apart meanwhile; one line a minute at most (flips: changes in between, late_s: how late)
+function formatLongmove(r, t) {
+  if (r.event !== 'backoff') return null;
+  const more = `${r.flips ? `；这一分钟里还变过 ${r.flips} 次` : ''}${r.late_s ? `；${r.late_s} 秒前就变了（一分钟只记一行）` : ''}`;
+  if (r.backoff === 'start') {
+    const since = r.since ? hhmmss(r.since).slice(0, 8) : '';
+    return { t, type: 'event', cls: 'c-incident', label: '退避', key: null,
+      text: `长途移动跟着采集器退避（${BACKOFF_WHY[r.why] || r.why || '?'}${since ? '，采集 ' + since + ' 起' : ''}）：自己的读和移动命令每人至少隔 ${r.pace_s ?? '?'} 秒，`
+        + `忙时只重发一次${r.phase === 'moving' ? '；正在移动，会走得慢一些' : ''}${more}` };
+  }
+  if (r.backoff === 'end') {
+    const why = r.how === 'stale' ? '采集的记录不新鲜（采集没在运行？），当作没有退避' : '采集器的退避结束了';
+    return { t, type: 'event', cls: 'c-event', label: '退避', key: null,
+      text: `${why}，长途移动回到平常的节奏（跟了 ${r.after_s ?? '?'} 秒）${more}` };
   }
   return null;
 }
@@ -731,7 +752,8 @@ function format(line) {
   const r = line.rec;
   if (!r) return { t: '', type: 'fail', cls: 'c-error', label: '原始', text: line.raw };
   const t = r.t;
-  const f = line.daemon === 'collector' ? formatCollector(r, t) : line.daemon === 'common' ? formatCommon(r, t) : formatGuard(r, t, line.member);
+  const f = line.daemon === 'collector' ? formatCollector(r, t) : line.daemon === 'common' ? formatCommon(r, t)
+    : line.daemon === 'longmove' ? formatLongmove(r, t) : formatGuard(r, t, line.member);
   if (f) return f;
   if (r.round_error) return { t, type: 'fail', cls: 'c-error', label: '错误', text: `${r.round_error}${r.count ? `（第 ${r.count} 次）` : ''}${Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : ''}`, key: 'error', who: line.member };
   if (r.exit) return { t, type: 'fail', cls: 'c-error', label: '退出', text: r.exit === 'parent_gone' ? `启动它的应用（PID ${r.parent_pid}）已不在，自动退出` : r.exit, key: 'error', who: line.member };

@@ -11,6 +11,14 @@ import urllib.request
 from longmove.http import make_server, serve_in_thread
 
 
+def no_snapshot():
+    """A snapshot path with no file: Live's tests never read the project's data/snapshot.json (a running collector's
+    backoff would pace their calls)."""
+    import tempfile
+    from pathlib import Path
+    return Path(tempfile.mkdtemp()) / "snapshot.json"
+
+
 class FakeWalker:
     def __init__(self):
         self.calls = []
@@ -803,6 +811,7 @@ class Live(unittest.TestCase):
                 pass
 
         live = LiveDeps(dict(config.DEFAULTS), client_factory=Flaky)
+        live.snapshot_path = no_snapshot()     # never the project's: a running collector's backoff would pace these
         with self.assertRaises(GameError):
             live.call("Owentank", "fly", target="1", destination=4)
         self.assertEqual(len(made), 1, "fly: no second session, no second fly")
@@ -832,6 +841,7 @@ class Live(unittest.TestCase):
                 pass
 
         live = LiveDeps(dict(config.DEFAULTS), client_factory=Busy)
+        live.snapshot_path = no_snapshot()
         live.sleep = slept.append
         live.log = lambda e: self.fail(f"Live itself logs nothing here: {e}")
         return live, sent, slept, opened
@@ -927,6 +937,199 @@ class Live(unittest.TestCase):
         with self.assertRaises(GameError) as cm:
             live.call_patient("Owentank", "move_to")
         self.assertEqual((str(cm.exception), len(sent), slept, len(opened)), ("Owentank move_to: t2", 4, [1.0, 2.0], 2))
+
+
+class Backoff(unittest.TestCase):
+    """Supervisor msg_c559a8784f0f ("longmove 也跟着采集器的退避放慢……统一一个退避状态，别各自乱重试加重 sidecar 负担"): Live
+    follows the record's "backoff" (collector/runner.py backoff_state): each member's game calls at least pace_s (3 s)
+    apart, a busy refusal sent again once after pace_s; a stale or missing record: no backoff."""
+
+    def live(self, answers=None):
+        """A Live with a fake game (answers popped in turn, an exception raised; "OK" when there are none), a fake wall
+        clock and monotonic clock moved by its sleep, its own snapshot in a temp dir (none yet). -> live, clk, sent
+        [(mono, server, tool)], slept, opened."""
+        import tempfile
+        from pathlib import Path
+        from longmove import config
+        from longmove.live import Live as LiveDeps
+        clk = {"t": 1_796_000_000.0, "m": 50.0}
+        sent, slept, opened = [], [], []
+        answers = [] if answers is None else answers
+
+        class Game:
+            def __init__(self, server):
+                self.server = server
+                opened.append(server)
+
+            def call(self, tool, **a):
+                sent.append((round(clk["m"], 3), self.server, tool))
+                a = answers.pop(0) if answers else "OK"
+                if isinstance(a, Exception):
+                    raise a
+                return a
+
+            def close(self, timeout=None):
+                pass
+
+        live = LiveDeps(dict(config.DEFAULTS), client_factory=Game)
+        live.snapshot_path = Path(tempfile.mkdtemp()) / "snapshot.json"
+        live.clock = lambda: clk["t"]
+        live.mono = lambda: clk["m"]
+
+        def sleep(s):
+            slept.append(round(s, 3))
+            clk["t"] += s
+            clk["m"] += s
+        live.sleep = sleep
+        live.log = lambda e: self.fail(f"Live itself logs nothing here: {e}")
+        return live, clk, sent, slept, opened
+
+    def publish(self, live, clk, backoff=None, age=0.5, poll_s=3, **rec):
+        """A collector record `age` s old, with this backoff; Live reads it at its next call."""
+        from collector import snapshot
+        on = {"on": True, "since": clk["t"] - 10, "why": "open_files", "poll_s": poll_s, "configured_s": 1, "pace_s": 3,
+              "clear_s": 60.0, "last": clk["t"] - 10, "error_rounds": 1}
+        snapshot.write(dict({"ts": clk["t"] - age, "poll_s": poll_s, "backoff": on if backoff is True else backoff},
+                            **rec), live.snapshot_path)
+        live.bo_read_t = None
+
+    def test_backoff_of_the_record(self):
+        from collector import snapshot
+        from longmove.live import backoff_of, record_stub
+        now = 1000.0
+        b = {"on": True, "since": 990.0, "why": "open_files", "poll_s": 3, "configured_s": 1, "pace_s": 3,
+             "clear_s": 60.0, "last": 995.0, "error_rounds": 2}
+        on = backoff_of({"ts": now - 1, "poll_s": 3, "backoff": b}, now)
+        self.assertEqual(on, {"on": True, "since": 990.0, "why": "open_files", "poll_s": 3, "configured_s": 1,
+                              "pace_s": 3.0, "age_s": 7.5, "slower_x": 3.0})
+        self.assertEqual(backoff_of(record_stub({"ts": now - 1, "poll_s": 3, "backoff": b, "members": {}}), now), on)
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1, "backoff": None}, now), {"on": False, "stale": False})
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1}, now), {"on": False, "stale": False}, "an old one")
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 3, "backoff": dict(b, on="yes")}, now)["on"], False)
+        for old in (7.6, 60.0, -2.0):          # older than snapshot.is_stale allows a 3 s period, or from the future
+            self.assertTrue(snapshot.is_stale({"ts": now - old, "poll_s": 3}, now), old)
+            self.assertEqual(backoff_of({"ts": now - old, "poll_s": 3, "backoff": b}, now), {"on": False, "stale": True})
+        self.assertEqual(backoff_of({"ts": now - 7.4, "poll_s": 3, "backoff": b}, now)["on"], True)
+        self.assertEqual((backoff_of(None, now), record_stub(None)), ({"on": False, "stale": True}, None))
+        five = backoff_of({"ts": now - 1, "poll_s": 5, "backoff": dict(b, poll_s=5, configured_s=5)}, now)
+        self.assertEqual((five["pace_s"], five["age_s"], five["slower_x"]), (3.0, 12.5, 1.0),
+                         "the collector's own 5 s period: its rounds no slower than configured, the pace still 3 s")
+        one = backoff_of({"ts": now - 1, "poll_s": 1, "backoff": dict(b, poll_s=1)}, now)
+        self.assertEqual((one["pace_s"], one["age_s"], one["slower_x"]), (3.0, 3.0, 1.0),
+                         "rounds at the configured 1 s (only the extra reads slowed): views judged as always")
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 3, "backoff": dict(b, pace_s=5)}, now)["pace_s"], 5.0)
+        for bad in (2, 0, -1, "3", None, True, 61, float("nan")):
+            rec = {"ts": now - 1, "poll_s": 3, "backoff": dict(b, pace_s=bad)}
+            self.assertEqual(backoff_of(rec, now)["pace_s"], 3.0, bad)
+
+    def test_each_member_s_calls_3_s_apart_while_the_collector_backs_off(self):
+        live, clk, sent, slept, _ = self.live()
+        self.publish(live, clk, True)
+        live.call("Owentank", "path_plan", x=1, y=2, z=3)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)        # the step right after its path_plan
+        self.assertEqual(slept, [3.0])
+        live.call("Owenheal", "move_to", x=1, y=2, z=3)        # another member: its own spacing
+        self.assertEqual(slept, [3.0])
+        clk["t"] += 1.0
+        clk["m"] += 1.0
+        self.assertAlmostEqual(live.pace_wait("Owentank"), 2.0)
+        self.assertEqual(live.pace_wait("Owenlight"), 0.0, "no call yet")
+        live.call_patient("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual(slept, [3.0, 2.0])
+        tank = [m for m, s, _ in sent if s == "wow_owenzb"]
+        self.assertEqual([round(b - a, 3) for a, b in zip(tank, tank[1:])], [3.0, 3.0])
+
+    def test_normal_pacing_without_it_after_it_and_with_a_stale_record(self):
+        live, clk, sent, slept, _ = self.live()
+        for _ in range(3):
+            live.call("Owentank", "move_to", x=1, y=2, z=3)    # no snapshot at all
+        self.assertEqual((len(sent), slept), (3, []))
+        self.assertEqual(live.backoff(), {"on": False, "stale": True})
+        self.publish(live, clk, True)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual(slept, [3.0])
+        self.publish(live, clk, None)                         # the collector's record says it ended
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual(slept, [3.0], "back to normal pacing")
+        self.publish(live, clk, True, age=30.0)               # a backoff in a stale record: the collector stopped
+        self.assertEqual(live.backoff(), {"on": False, "stale": True})
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual(slept, [3.0], "a stale record is no backoff")
+
+    def test_the_snapshot_is_read_at_most_once_a_second_and_view_reads_it_too(self):
+        live, clk, _, slept, _ = self.live()
+        self.publish(live, clk, True)
+        self.assertTrue(live.backoff()["on"])
+        self.publish(live, clk, None)
+        live.bo_read_t = clk["m"] - 0.5                       # read half a second ago
+        self.assertTrue(live.backoff()["on"], "the copy read 0.5 s ago")
+        clk["m"] += 0.5
+        self.assertFalse(live.backoff()["on"], "a second old: read again")
+        live._get = lambda path, **q: {"ok": True, "age_s": 0.5, "main": "Owentank", "travel": {}, "retreat": {}}
+        import time as _time
+        clk["t"] = _time.time()
+        self.publish(live, clk, True, members={}, mobs=[])
+        live.bo_read_t = None
+        self.assertIsNotNone(live.view())
+        self.assertTrue(live.bo_read_t is not None and live.backoff()["on"], "view's read serves backoff()")
+
+    def test_view_takes_module_2_output_as_old_as_a_record_may_be_meanwhile(self):
+        import time as _time
+        live, clk, _, _, _ = self.live()
+        clk["t"] = _time.time()                               # view judges the record by the real clock
+        party = {"ok": True, "age_s": 6.0, "main": "Owentank", "travel": {"state": "travelling"}, "retreat": {}}
+        live._get = lambda path, **q: party
+        self.publish(live, clk, None, poll_s=1, members={}, mobs=[])
+        self.assertIsNone(live.view(), "6 s old: older than snapshot_max_age_s (5)")
+        self.publish(live, clk, True, members={}, mobs=[])
+        self.assertEqual(live.view()["main"], "Owentank", "3 s rounds: up to 7.5 s")
+
+    def test_a_busy_refusal_is_sent_again_once_after_3_s(self):
+        from collector import mcp
+        from longmove.live import GameError
+        tmof = "move_to: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"
+        live, clk, sent, slept, _ = self.live([mcp.ToolError(tmof), "OK"])
+        self.publish(live, clk, True)
+        asked = []
+        self.assertEqual(live.call_patient("Owentank", "move_to", on_busy=lambda **k: asked.append(k)), "OK")
+        self.assertEqual((len(sent), slept), (2, [3.0]), "one resend, 3 s later (no 1 / 2 s)")
+        self.assertEqual([(k["retry"], k["wait_s"]) for k in asked], [(1, 3.0)])
+        self.assertGreaterEqual(sent[1][0] - sent[0][0], 3.0)
+        live, clk, sent, slept, _ = self.live([mcp.ToolError(tmof), mcp.ToolError("move_to: ERR server busy"), "OK"])
+        self.publish(live, clk, True)
+        with self.assertRaises(GameError) as cm:
+            live.call_patient("Owentank", "path_plan")
+        self.assertEqual((str(cm.exception), len(sent), slept), ("move_to: ERR server busy", 2, [3.0]))
+        # the backoff begins after the first refusal: its resend no sooner than 3 s after the first send, and no other
+        live, clk, sent, slept, _ = self.live([mcp.ToolError(tmof), mcp.ToolError(tmof), "OK"])
+        with self.assertRaises(GameError):
+            live.call_patient("Owentank", "move_to", on_busy=lambda **k: self.publish(live, clk, True))
+        self.assertEqual((len(sent), slept, sent[1][0] - sent[0][0]), (2, [1.0, 2.0], 3.0))
+        # without the backoff: 1, 2, 3 s as before
+        live, clk, sent, slept, _ = self.live([mcp.ToolError(tmof)] * 3 + ["OK"])
+        self.assertEqual(live.call_patient("Owentank", "move_to"), "OK")
+        self.assertEqual(slept, [1.0, 2.0, 3.0])
+
+    def test_a_lost_answer_s_resend_and_its_new_session_wait_too(self):
+        from collector import mcp
+        live, clk, sent, slept, opened = self.live([mcp.McpError("read timed out"), "OK"])
+        self.publish(live, clk, True)
+        self.assertEqual(live.call("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.assertEqual((len(sent), len(opened), slept), (2, 2, [3.0]))
+
+    def test_a_stop_ends_the_wait_and_the_call_is_not_sent(self):
+        from longmove.live import GameError, PAUSE_SLICE_S
+        live, clk, sent, slept, _ = self.live()
+        self.publish(live, clk, True)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        with self.assertRaises(GameError) as cm:
+            live.call_patient("Owentank", "move_to", cancelled=lambda: len(slept) >= 2, x=1, y=2, z=3)
+        self.assertIn("not sent", str(cm.exception))
+        self.assertEqual((len(sent), slept), (1, [PAUSE_SLICE_S] * 2))
+        live.call("Owentank", "move_to", x=1, y=2, z=3)        # a halt (plain call): the whole wait, then sent
+        self.assertEqual((len(sent), round(sum(slept), 3)), (2, 3.0))
 
 
 if __name__ == "__main__":
