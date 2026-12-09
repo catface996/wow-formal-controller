@@ -191,10 +191,13 @@ BOOK = {"spells": [
 
 
 class FakeGame:
-    """Answers like the WoW MCP server; `fail` maps a tool (or (tool, spell id)) to an error text."""
+    """Answers like the WoW MCP server; `fail` maps a tool (or (tool, spell id)) to an error text. `lines`: what the
+    next `events` call answers (then empty: the queue is consumed, like the server's)."""
 
     def __init__(self, book=BOOK):
         self.book, self.calls, self.fail, self.made, self.drop = book, [], {}, 0, 0
+        self.lines = []
+        self.stall = 0   # the next this many calls time out (TimeoutError: the answer came too late)
 
     def client(self, server):
         self.made += 1
@@ -206,12 +209,18 @@ class FakeGame:
                 if game.drop:
                     game.drop -= 1
                     raise ConnectionError("reset")
+                if game.stall:
+                    game.stall -= 1
+                    raise TimeoutError("timed out")
                 if tool == "spellbook":
                     return game.book
                 err = game.fail.get((tool, args.get("spell"))) or game.fail.get((tool, args.get("item"))) \
                     or game.fail.get(tool)
                 if err:
                     raise mcp.ToolError(f"{tool}: {err}")
+                if tool == "events":
+                    out, game.lines = list(game.lines), []
+                    return {"events": out}
                 return f"OK queued {tool}"
 
             def close(self):
@@ -219,7 +228,12 @@ class FakeGame:
         return C()
 
     def acts(self):
-        return [c for c in self.calls if c[0] != "spellbook"]
+        """The calls that act (not the spellbook or events reads)."""
+        return [c for c in self.calls if c[0] not in ("spellbook", "events")]
+
+    def reads(self):
+        """How many events calls were made."""
+        return sum(1 for c in self.calls if c[0] == "events")
 
 
 class Execute(unittest.TestCase):

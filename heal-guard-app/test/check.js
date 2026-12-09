@@ -255,6 +255,12 @@ f = g({ observe: 'end', was: 'paused_legacy', after_s: 9 });
 check('pause end', f.key === null && f.text.includes('旧版脚本已不在'), f);
 f = g({ observe: 'end', was: 'unreadable', after_s: 1 });
 check('unreadable end keeps memory', f.key === null && f.text.includes('记忆保留'), f);
+check('an observe end of before the drain field says nothing of events', f.text === '又读到了，接着决策（记忆保留）', f);
+// Supervisor msg_b58c6bbc6e8c item 1: a stop of 3 s or less is no drain
+f = g({ observe: 'end', was: 'unreadable', after_s: 2.0, pause_s: 2.0, drain: false });
+check('a short stop: no events drain', f.key === null && f.text === '又读到了，接着决策（记忆保留）（只停了 2 秒，events 不清旧行）', f);
+f = g({ observe: 'end', was: 'unreadable', after_s: 1.0, pause_s: 4.0, drain: true });
+check('a longer stop drains (said by its drained line)', f.text === '又读到了，接着决策（记忆保留）', f);
 f = g({ observe: 'unreadable', forgot: true, after_s: 6, text: '连续 6 秒读不到，清空决策树记忆和标记' });
 check('forgot after 6 s', f.text.includes('清空') && !/undefined/.test(f.text), f);
 // the safe-spot lines (decide/trees/spotlog.py)
@@ -493,6 +499,63 @@ f = g({ action: { do: 'cast', spell: 'Taunt', target: 'A', why: 'threat on Mob A
 check('first action not marked', !f.text.includes('同一轮第二个动作') && !f.sig.endsWith('|second'), f);
 f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300, second: 3, second_skip: { nothing: 5 } } }, 'tank', 'Owentank');
 check('summary counts second actions', f.text.includes('动作 9（失败 0），其中同一轮第二个动作 3（没发出的第二次决策：没有动作 5），'), f);
+check('summary without events reads says nothing of them', !f.text.includes('events'), f);
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
+  events: { calls: 7, errors: 1, matched: { aura_bounced: 2, interrupted: 1 }, ignored: 3, expired: 0 } } });
+check('summary counts the events reads (decide/castwatch.py)', f.text.endsWith('；读 events 7 次（失败 1），施法失败 aura_bounced 2、interrupted 1，没算的失败行 3') && !/undefined/.test(f.text), f);
+
+// a cast the server accepted, then reported failed in events (decide/castwatch.py, Supervisor msg_93b5c09eaa35)
+f = g({ cast_failed: 'Renew', reason: 'code 7 SPELL_FAILED_AURA_BOUNCED — A more powerful spell is already active', kind: 'bounced', key: 'aura_bounced', after_s: 1.02, read: 'first', cancelled: ['gcd_backstop', 'gcd'], src: 9 });
+check('cast failed: bounced', f.key === 'failed' && f.label === '施法失败' && f.type === 'event' && f.text.includes('Renew 服务器接受后又报失败') && f.text.includes('按 buff 已在处理')
+  && f.text.includes('施法后 1.02 秒') && f.text.includes('取消 执行器的公共冷却兜底、公共冷却等待') && !/undefined/.test(f.text), f);
+f = g({ cast_failed: 'Heal', reason: 'interrupted', kind: 'interrupted', key: 'interrupted', after_s: 2.0, read: 'mid', cancelled: ['cast_bar'] });
+check('cast failed: an interrupted bar, read in its middle', f.text.includes('读条被打断（interrupted）') && f.text.includes('读条中途读到') && f.text.includes('取消 读条等待'), f);
+f = g({ cast_failed: 'Fireball', reason: 'out_of_range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: [] }, 'frost', 'Owenfrost');
+check('cast failed: nothing left to cancel', f.text.includes('没有还在跑的等待') && f.who === 'Owenfrost', f);
+f = g({ cast_failed: 'Heal', reason: 'interrupted', ignored: 'not_pending', pending: 'Renew', read: 'first' });
+check('cast failed: another spell is ignored', f.type === 'sys' && f.key == null && f.text.includes('不是在等结果的那个技能') && f.text.includes('在等 Renew 的结果'), f);
+f = g({ cast_failed: 'Heal', reason: 'out_of_range', ignored: 'ambiguous', pending: 'Heal', read: 'first' });
+check('cast failed: an ambiguous line is ignored', f.text.includes('同名技能上一次的读条也可能报这一行'), f);
+f = g({ events: 'read_error', error: 'transport: TimeoutError', count: 10, read: 'first', pending: 'Heal', text: '读 events 失败：这次施法的等待照旧' });
+check('events read error', f.type === 'fail' && f.label === 'events' && f.text.includes('第 10 次') && f.text.includes('Heal 的等待照旧'), f);
+// review-events-d fixes (Supervisor msg_5cce61623b71 / msg_47c5b9dc2542): the back-off, the clearing reads, the trees' take-backs
+f = g({ events: 'read_error', error: 'transport: TimeoutError: timed out', count: 2, backoff_s: 60.0, read: 'first', pending: 'Renew', text: '读 events 失败：这次施法的等待照旧，60 秒内不再读' });
+check('events read error: its back-off', f.text.endsWith('Renew 的等待照旧，60 秒内不再读') && !/undefined/.test(f.text), f);
+f = g({ events: 'read_error', error: 'ERR not in world', count: 1, backoff_s: 30.0, read: 'drain', pending: null });
+check('events read error: a clearing read', f.text.includes('：ERR not in world；这次是清旧行的读，下次再清，30 秒内不再读') && !f.text.includes('等待照旧'), f);
+f = g({ events: 'drained', why: 'start', lines: 3, failures: [{ spell: 'Heal', key: 'interrupted' }, { spell: 'Renew', key: 'aura_bounced' }] }, 'heal', 'Owenheal');
+check('events drained at the start', f.type === 'sys' && f.label === 'events' && f.text === '清掉 events 里的旧行（守护刚启动）：3 行，其中施法失败 Heal（interrupted）、Renew（aura_bounced），都不算' && f.who === 'Owenheal', f);
+f = g({ events: 'drained', why: 'stop', lines: 1, failures: [] });
+check('events drained after a stop', f.text === '清掉 events 里的旧行（只观察结束）：1 行，都不算', f);
+f = g({ events: 'drained', why: 'full', lines: 30, failures: [{ spell: 'Heal', key: 'interrupted' }], failures_n: 7, pending: 'Heal' });
+check('events drained: a full answer, the cast it took', f.text.includes('上次清旧行读满了 30 行') && f.text.includes('等 7 条') && f.text.endsWith('；Heal 这次的结果不再读'), f);
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
+  events: { calls: 4, errors: 1, matched: {}, ignored: 0, expired: 0, drains: 2, skipped: 5 } } });
+check('summary counts the clearing reads and the skipped ones', f.text.endsWith('；读 events 4 次（失败 1），其中清旧行 2 次，读失败后暂停中没读 5'), f);
+f = g({ cast_failed: 'Polymorph', reason: 'interrupted', kind: 'interrupted', key: 'interrupted', after_s: 1.0, read: 'first', cancelled: ['cast_bar', 'sheep_mark'] }, 'frost', 'Owenfrost');
+check('cast failed: the sheep mark taken back', f.text.endsWith('取消 读条等待、羊标记（别的守护不再当它被羊）'), f);
+f = g({ cast_failed: 'Hammer of Justice', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd', 'stun_mark'] }, 'light', 'Owenlight');
+check('cast failed: the stun mark taken back', f.text.endsWith('取消 公共冷却等待、眩晕标记'), f);
+f = g({ cast_failed: 'Divine Protection', reason: 'stunned', kind: 'other', key: 'stunned', after_s: 1.0, read: 'first', cancelled: ['own_cooldown', 'forbearance'] }, 'light', 'Owenlight');
+check('cast failed: Forbearance taken back', f.text.endsWith('取消 技能冷却标记、自己 Divine Protection 的 60 秒 Forbearance 窗口'), f);
+f = g({ cast_failed: 'Renew', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'renew_timer'] });
+check('cast failed: the Renew timer taken back', f.text.endsWith('取消 公共冷却等待、给他的 Renew 计时（可以马上再放）'), f);
+f = g({ cast_failed: 'Power Word: Shield', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['shield_timer'] });
+check('cast failed: the shield timer taken back', f.text.endsWith('取消 给他的盾计时（不再当他有虚弱灵魂）'), f);
+// review-events-d-followup: F1 the start's window, F2 the second failure in a row (Supervisor msg_b58c6bbc6e8c item 2),
+// F3 Lay on Hands / Shadow Word: Pain taken back (msg_777e679c135d)
+f = g({ cast_failed: 'Heal', reason: 'interrupted', ignored: 'start', pending: 'Heal', read: 'first' }, 'heal', 'Owenheal');
+check('cast failed: a line in the first seconds after the start is ignored', f.type === 'sys' && f.text.includes('守护刚启动 4 秒内，可能是上一个进程的读条报的，不算') && f.text.includes('在等 Heal 的结果'), f);
+f = g({ cast_failed: 'Power Word: Shield', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd'], repeat: true, wait_s: 3.0, waited: ['shield_timer'] });
+check('cast failed: the second in a row waits 3 s', f.key === 'failed' && f.text.endsWith('取消 执行器的公共冷却兜底、技能冷却标记、公共冷却等待；同一技能对同一目标连续失败：给他的盾 3 秒后再放，不马上重放') && !f.text.includes('不再当他有虚弱灵魂'), f);
+f = g({ cast_failed: 'Shadow Word: Pain', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'dot_mark'], repeat: true, wait_s: 2.5, waited: ['swp_timer', 'renew_timer'] });
+check('cast failed: a repeat, the dot mark gone, its timer waits', f.text.endsWith('取消 公共冷却等待、Shadow Word: Pain 的 dot 标记（法师可以羊它）；同一技能对同一目标连续失败：给它的 Shadow Word: Pain、给他的 Renew 2.5 秒后再放，不马上重放'), f);
+f = g({ cast_failed: 'Heal', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 2.6, read: 'first', cancelled: ['cast_bar'], repeat: true });
+check('cast failed: a repeat with nothing that waits', f.text.endsWith('取消 读条等待；同一技能对同一目标连续失败') && !/undefined/.test(f.text), f);
+f = g({ cast_failed: 'Shadow Word: Pain', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'dot_mark', 'swp_timer'] });
+check('cast failed: Shadow Word: Pain taken back', f.text.endsWith('取消 公共冷却等待、Shadow Word: Pain 的 dot 标记（法师可以羊它）、给它的 Shadow Word: Pain 计时（可以再上）') && !f.text.includes('连续失败'), f);
+f = g({ cast_failed: 'Lay on Hands', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd', 'loh_cooldown'] }, 'light', 'Owenlight');
+check('cast failed: Lay on Hands cooldown record taken back', f.text.endsWith('技能冷却标记、公共冷却等待、Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

@@ -585,6 +585,7 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.self_buff_check(c, BATTLE_SHOUT)
     S.drop_dead(c)

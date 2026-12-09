@@ -6,7 +6,7 @@
 2. **自己执行**选出的这个动作，即调用游戏。
 3. 把决策和执行结果写到 `data/decisions/<角色名>.json`。
 
-后台进程只为执行动作调用游戏，另外读技能书（启动时一次，之后每 10 分钟一次）；它从不自己读 `look` / `status`，这些数据都来自采集模块。
+后台进程只为执行动作调用游戏，另外读技能书（启动时一次，之后每 10 分钟一次），以及自己的施法被受理后读这个角色的 `events`（见"施法受理后又失败"）；它从不自己读 `look` / `status`，这些数据都来自采集模块。
 
 ## 运行
 
@@ -111,6 +111,7 @@
 | `ctx.ready("Heal")` | 会这个技能，并且最近没有因为冷却、能量不足而失败 |
 | `ctx.ranks("Heal")` | 这个技能的所有等级，从低到高（用于降级） |
 | `ctx.last` | 上一次发出的动作和执行结果 `{action, result, t}`，用来记账（读条到什么时候、给谁上过 Renew、视线失败） |
+| `ctx.cast_failed` | 这一轮读 events 认出的、上一次受理的施法又失败了：`{spell, reason, kind, t, ...}`，没有时为 `None`；prepare 里的 `shared.undo_failed_cast` 用它取消等待 |
 | `ctx.now` | 当前时间 |
 | `ctx.setting("名字")` | 这个角色在 `decide/config.json` 里的设置（`second_action`；法师的 `water_handoff`，交水的开关，默认关） |
 | `ctx.trades` | 每个守护的交水文件（`data/trade/*.json`，`trade.py`）：`{角色名: {ts, trade}}` |
@@ -172,7 +173,19 @@
 
 MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会话（在后台用 1 秒超时关闭），下一次调用开新会话。
 
-服务器返回 OK 只代表接受了这次施法，不保证生效。生效没有，要看之后几轮采集到的数据。
+服务器返回 OK 只代表接受了这次施法，不保证生效。生效没有，要看之后几轮采集到的数据；服务器事后在 events 里报的失败见下一段。
+
+**施法受理后又失败（读 events，`castwatch.py`，2026-12-08）**（Supervisor 替用户定，msg_93b5c09eaa35："D：各守护读自己的 events（只在上一轮有 OK queued 的施法时读），cast failed 就取消这次 GCD/读条等待，AURA_BOUNCED 按 buff 已在处理"；msg_061f33073075 收窄：后端压力要小，每次施法最多读 2 次）
+- 起因（2026-12-08 Southshore 实测，治疗守护停着）：`cast` 回 "OK queued" 只说明过了服务器的前置检查，结果只在 `events` 里。对已有 Renew 的人放 Renew：回 OK、没扣蓝，events 说 "cast failed: Renew (code 7 SPELL_FAILED_AURA_BOUNCED — A more powerful spell is already active)"；自己在读条时（公共冷却已过）再发一个施法，会打断这个读条："cast failed: Heal (interrupted)"，没扣蓝。以前守护照样等完这次的公共冷却和读条，失败的绝望祷言还被锁 10 分钟。
+- **每个角色只能有一个 events 读者**：`events` 返回上次调用以来的消息（一次最多 30 行，没有时间戳），谁读走就没了。守护运行时它是唯一的读者，别的模块、脚本、agent 不要调用；守护运行时别人也不要用这个角色施法（别人放的同名技能失败会被当成守护自己的）。
+- **先清旧行**（审查 review-events-d-20261208 第 1 条，Supervisor msg_5cce61623b71 同意）：守护启动后、以及免动作检查停下的一段（死亡 / 灵魂 / 读不到 / 飞行 / 船上 / 旧脚本在跑 / 没有位置）结束后的第一轮，先读一次 events，读到的行一律不算（它们可能是启动前、或者停下期间别人施法留下的）；停下之前那次施法也不再等结果。读到行时记一条 `{"events": "drained", "why"（start / stop / read_error / full）, "lines", "failures"}`，控制台「events」。读失败之后、或者清旧行时读满了 30 行（可能还有没读完的），下一次本来就要读的那次只清不认（不多调用）。停下要超过 3 秒才清（`STOP_DRAIN_MIN_S`，Supervisor msg_b58c6bbc6e8c 第 1 条；从停下的第一轮算到放行的这一轮，中间换过几种停法也算一段）：3 秒及以内的停顿几乎都是一两轮"读不到"，当作晚到的一轮，不读 events；在等结果的那次施法照常读（第一次读仍须在施法后 5 秒内，中途读仍在读条后半段），启动时还没做的清旧行照旧要做。结束观察的日志行带整段停顿的秒数 `pause_s` 和这次清不清 `drain`。按 12-05 到 12-08 的日志（全天在跑），全队一天启动 20-85 次、停下结束 150-445 次；其中停 3 秒及以内的一天 18-248 次（占 12-56 %，12-05 42、12-06 18、12-07 248、12-08 91），这些不再清，一天少 18-248 次调用（平均约 100 次）；剩下的清旧行一天 215-247 次（每个角色约 43-49 次，以前 235-465 次）。
+- **刚启动的 4 秒**（审查 review-events-d-followup F1）：守护在战斗中重启时，上一个进程的读条可能还在跑；新进程的第一个同名施法在服务器上打断它（或者它读完时出射程），这一行在清旧行之后才到，以前会被当成新施法的失败：新读条的等待被放开，下一轮再施法把自己的读条打断。现在上一次读在启动后 `START_LINES_S`（4 秒：最长读条 3.5 秒 + 0.5 秒）之内答复的，这次读里在等结果的那个技能的失败行都不算（`ignored: "start"`，控制台「events」）。从启动算，不从清旧行算：上一个进程在这个进程启动前已经退出，它最后一行最晚在启动后 4 秒到；启动时就在停下（比如飞行）、清旧行晚于 4 秒的，那一行已经被清掉。代价：启动后头几秒自己施法的失败用不上，等待照旧（和 D 之前一样）。
+- 什么时候读：自己的施法（一轮的第一个或第二个动作）被受理后，下一轮读一次（那一轮比施法晚 5 秒以上就不读，`FIRST_READ_WITHIN_S`）；读条 ≥ 1.5 秒的技能，在读条后半段（中间到结束）的第一轮再读一次；瞬发只读一次。找到失败就不再读，新的施法受理后改看新的。演练模式、免动作检查停下的一轮、被拒绝的施法之后、没有施法时都不读（除了上面的清旧行）。超时 1 秒；超时不丢执行器的 MCP 会话（审查第 2 条：只是回复晚了，会话没坏；以前丢掉后同一轮的施法要重新握手，多 3 个请求），其他连接错误照旧丢掉。读失败什么都不改（等待照旧），之后 30 秒不读，连续失败每次加倍，最多 5 分钟（`READ_BACKOFF_S` / `READ_BACKOFF_MAX_S`），读成功一次就恢复；暂停期间该读的跳过、计数（`skipped`）；每次失败记一条日志（带 `backoff_s`）。读在决策之前，这一轮的决策晚约 100 毫秒。
+- 怎么认：只看 "cast failed: <技能> (<原因>)" 行，其他行跳过。技能名和在等结果的那次施法（执行器技能书里的名字）相同才算。不算、只记日志的：别的技能（`not_pending`）；这个守护之前放的同名技能，读条（加 0.5 秒）在上一次读之后还没完的（`ambiguous`：比如 Heal 读条结束时的失败会出现在下一个 Heal 的第一次读里，当成新 Heal 的就会放开新读条、下一轮再施法把它打断，一直循环；新 Heal 中途那次读照常算）；刚启动 4 秒内的（`start`，见上）；同一次读到的第二行（`repeat`）。
+- 认出之后取消这次施法的等待：执行器（`Executor.cancel_cast`）的公共冷却兜底 `cast_ok_t`、受理时按技能冷却打的不可用标记（失败的绝望祷言不锁 10 分钟、盾不锁 4 秒）；决策树在 prepare 里（`shared.undo_failed_cast`，五棵树都在 learn 之后调用）：公共冷却 `gcd_until` 回到这次施法之前（服务器报过剩余毫秒的等待、连接出错后的等待保留，`gcd_kept`），读条 `busy_until` 回到之前。这一轮就可以重新施法。读条被打断（`interrupted`，审查第 4 条）：读条开始过，公共冷却从那时起已经在跑，所以只取消读条等待和技能冷却标记，树的 `gcd_until` 和执行器的 `cast_ok_t` 保留。
+- AURA_BOUNCED：等待一样取消；树里"他身上有了"的记账不动，照受理时算已上身（治疗的 Renew / 盾计时、队伍 buff 的生效核对、`self_buff_check`、骑士 buff 的 `buff_pending` / `buff_wait`、坦克 Demoralizing Shout 的 30 秒），所以不会马上再放。其他原因（不是 AURA_BOUNCED）：除了等待，各树在 prepare 里紧接着撤回这次施法自己记的账（`shared.failed_cast`，Supervisor msg_5cce61623b71 / msg_47c5b9dc2542）：法师的 Polymorph 撤羊标记（新羊删掉；续羊退回原来那只羊的真实结束时间，`sheep_failed`，和被拒的 Polymorph 同一段逻辑 `sheep_back`），同一轮发布到 data/marks，其他守护下一轮就不再当它被羊；骑士的 Hammer of Justice 撤眩晕标记，Divine Protection 撤 60 秒的 Forbearance 窗口（`cast_failed_marks`：血量低于 20% 时还能自保）；治疗的 Renew / 盾撤掉给这个人的 15 秒计时（`hot_failed`：超出射程、视线等原因失败后可以马上再给他放，盾也不再当他有虚弱灵魂）。Supervisor msg_777e679c135d（审查 review-events-d-followup F3）再加两项：骑士的 Lay on Hands 把 1 小时冷却的记录 `loh_t` 退回施法之前的值（learn 记下 `loh_before`，`cast_failed_marks`），所以 `loh_cooling` 不再让救治疗的 Holy Light 在治疗低于 50% 时就读条，Lay on Hands 照用户规则留给最后 15%；治疗的 Shadow Word: Pain 撤 dot 标记（同一轮发布，法师可以羊这只怪）和自己 18 秒的计时（可以再给它上，`dot_failed`）。弹回照旧算已上身。还没改的：盗贼建点技能失败后的连击点。
+- **同一技能对同一目标连续失败**（Supervisor msg_b58c6bbc6e8c 第 2 条，审查 F2）：撤回之后树会马上重放；服务器若每次都先受理、再报失败（AURA_BOUNCED 以外的任何原因：射程、视线等），治疗就每轮重放同一个盾 / Renew，不再落到 Heal。"连续"的定义（`shared.undo_failed_cast` 的 `repeat`）：这次失败不是弹回，这个技能对这个目标的上一次被受理的施法（learn_common 的 `cast_wait.prev`：两次之间没有别的被受理的同技能同目标施法）也失败了、也不是弹回，并且在这次之前 `REPEAT_FAIL_S`（10 秒）以内。受理后没读到失败的算已生效，打断连续；被服务器当场拒绝的不算施法（什么也没生效），不打断。连续失败时治疗不撤自己的计时，改成 `REPEAT_WAIT_S`（3 秒）后到期（`shared.repeat_wait`：Renew / 盾在 `hot_failed`，Shadow Word: Pain 的计时在 `dot_failed`，dot 标记照样撤）：这 3 秒里 C2 用 Heal 给他加血，3 秒后再试盾；第一次失败照旧马上重放。没有改的：法师的羊标记、骑士的眩晕标记是给别的守护看的共享标记，留着就是骗人（别人不打一只没被控住的怪）；Divine Protection 连续失败多半是被晕，晕一结束就要能放；Lay on Hands 的重放由执行器的技能冷却标记决定（`loh_t` 只管 Holy Light），要节流得改执行器，交 Supervisor 定。
+- 日志：每个认出的失败一行 `{"cast_failed": 技能, "reason", "kind"（bounced / interrupted / other）, "key", "after_s", "read"（first / mid）, "cancelled"（当时还在跑、被取消的：gcd、cast_bar、gcd_backstop、own_cooldown；树撤回的账：sheep_mark、stun_mark、forbearance、loh_cooldown、renew_timer、shield_timer、dot_mark、swp_timer）, "repeat"（连续第 2 次及以上才有，true）, "wait_s" / "waited"（连续失败时改成等 3 秒的计时：renew_timer、shield_timer、swp_timer）}`，控制台「施法失败」，关键事件归「动作失败」；不算的行带 `ignored`（not_pending / ambiguous / start / repeat）、`pending`；读失败 `{"events": "read_error", "error", "count", "backoff_s"}`；清旧行 `{"events": "drained", ...}`（见上）。每分钟汇总多一项 `events`：`{"calls"（含清旧行）, "errors", "matched"（按原因计数）, "ignored", "expired", "drains", "skipped"}`，每个角色一天多了几次调用可以从日志加出来。
 
 **技能书**
 - 启动时读一次。
@@ -505,7 +518,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 
 ## 日志 `logs/decide_<角色名>.jsonl`
 
-记录启动和停止（含执行模式：真实执行或 dry-run、读到几个技能、标记写到哪个目录）、每个动作及其执行结果、没有动作时是哪个节点让它不动（只在换了节点时记一条）、开始观察和结束观察（`observe`；结束时带 `was` 和持续秒数；`paused_legacy` 带发现的旧脚本文件和 PID；连续读不到 6 秒清空记忆时记一条 `forgot`）、规则出错、一轮出错（`round_error`，带 traceback 最后三帧 `at`，第 1、10 次和之后每 60 次记一条）、标记文件读不了（每个文件记一次）、技能书读到新技能、退出时的 `stop_follow`，以及每分钟一条汇总（决策次数、动作次数、失败次数、观察次数、因数据过期跳过的次数、最慢决策和执行耗时、平均和最大延迟）。日志还不轮转（见基础设施审查第 19 条）。
+记录启动和停止（含执行模式：真实执行或 dry-run、读到几个技能、标记写到哪个目录）、每个动作及其执行结果、没有动作时是哪个节点让它不动（只在换了节点时记一条）、开始观察和结束观察（`observe`；结束时带 `was` 和最后这种停法的持续秒数 `after_s`，整段停顿的秒数 `pause_s`，这次清不清 events 的 `drain`；`paused_legacy` 带发现的旧脚本文件和 PID；连续读不到 6 秒清空记忆时记一条 `forgot`）、规则出错、一轮出错（`round_error`，带 traceback 最后三帧 `at`，第 1、10 次和之后每 60 次记一条）、标记文件读不了（每个文件记一次）、技能书读到新技能、退出时的 `stop_follow`，以及每分钟一条汇总（决策次数、动作次数、失败次数、观察次数、因数据过期跳过的次数、最慢决策和执行耗时、平均和最大延迟；读过 events 时还有 `events` 的次数和认出的失败）。读 events 的行（`cast_failed`、`events`）见"施法受理后又失败"。日志还不轮转（见基础设施审查第 19 条）。
 
 **站位日志**（用户 2026-12-04："所有角色的安全站位的日志，都要打印出来，方便复盘也验证"；`trees/spotlog.py`）：每个角色每次选站位点，都在自己的日志里写 `{"spot": ...}` 行，控制台「关键事件」里归在「安全站位」一类。覆盖的规则：治疗 C3 安全点、法师 C2 保命后撤和冰环后撤、盗贼靠向坦克；另外还有治疗为了看到人、走近人加血的走位（C2/C4 的 los、approach），法师为了看到目标、走近到射程的走位（C4_los、C4_step_in，2026-12-08 起还有蓝不够时走近到魔杖射程 C5_wand/step_in）。坦克和骑士从不选点（只 attack，服务器带过去）。
 - `pick`：选了点。写明规则、原因（谁在打它、谁对它读条、是否站在地面技能里、血量）、从哪到哪、走几码、点的来源（自己的轨迹 / 谁的轨迹第几个点 / 谁现在站的位置）、这个点离锚点（主力、治疗、坦克）几码、离最近在打的怪几码、候选点一共几个、合格几个、其余按什么原因淘汰（离在打的怪太近、离没开打或被控的怪太近、路线经过没开打的怪、离主力太远、在地面技能里、之前作废的点、就在脚下）。同一个点的重发不再记。
@@ -548,6 +561,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - `tree.py`：决策树引擎。
 - `context.py`：给规则用的数据视图。
 - `execute.py`：执行动作，包括动作白名单、施法换技能、技能书。
+- `castwatch.py`：自己的施法被受理后什么时候读 events、哪一行失败是这次施法的（见"施法受理后又失败"）。
 - `trees/`：五个角色各自的决策树；`trees/shared.py` 是共用部分；`trees/breath.py` 是五棵树共用的第一个节点（水下快溺水时上浮，三段呼吸日志；骑士的 `self_save` 排在它前面）。
 - `skills/<角色名>.json` / `skills.py`：每个角色的技能文件（哪些技能可用、按等级的数值表），启动时加载；`python -m decide.skills_sync [--write] [--who Owenfrost]` 对照技能书，把升级后新学的技能加进去。
 - `trade.py`：交水的文件（每个守护写 `data/trade/<角色名>.json`，演练写 `data/trade-dry/`）和交易窗口的核对（`view` 读 `trade_status`、`check` 对照约定）；`trees/handoff.py`：交水的常数、收方的规则和日志（给的一方在 `trees/mage.py`）。

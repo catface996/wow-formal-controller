@@ -641,6 +641,40 @@ def drop_sheep(c, k, broke=None):
         c.memory["broke_why"] = {"id": k, "why": broke, "t": c.now}
 
 
+def sheep_back(c, k):
+    """A Polymorph on k that did not happen (refused, or accepted and then failed: sheep_failed): a refresh of a held
+    sheep goes back to its real end, a new sheep's pending mark goes."""
+    i = sheep_info(c).get(k)
+    if i and i.get("accepted") and i.get("held_until"):
+        c.memory.setdefault("sheep", {})[k] = i["held_until"]  # a refresh: back to the real end
+    else:
+        c.memory.setdefault("sheep", {}).pop(k, None)          # a new sheep: the pending mark goes
+        sheep_info(c).pop(k, None)
+
+
+def sheep_failed(c):
+    """prepare, right after shared.undo_failed_cast (Supervisor msg_5cce61623b71 "Polymorph 失败清羊标记"; review-events-d
+    item 3): its accepted Polymorph failed after all (events: interrupted, out of sight, ...; not a bounce). As a refused
+    one (sheep_back): a new sheep's mark goes, a refresh goes back to the held sheep's real end; published this round
+    (sheep_update's publish_sheep, later in the same prepare: data/marks), so from their next pass the others hit that
+    mob / count it as fighting again, and it may sheep another (MAX_SHEEP). The failed cast is the newest accepted one,
+    its acceptance learnt in this same prepare: sheep_info[k] is its own."""
+    f = S.failed_cast(c, POLY)
+    if not f or f.get("target") is None:
+        return
+    k = str(f["target"])
+    i = sheep_info(c).get(k)
+    if not i:
+        return
+    if i.get("before"):    # a refresh: the held sheep as it was before it
+        i.update(held_until=i["before"]["held_until"], landed_t=i["before"]["landed_t"])
+    else:                  # a new sheep: never held
+        i["accepted"] = False
+    i.pop("before", None)
+    sheep_back(c, k)
+    S.undo_note(c, "sheep_mark")
+
+
 def pending_sheep(c, k, entry):
     """The round a Polymorph on k is chosen (issue 1): its mark goes out at once. A new sheep: until the end of the cast
     + SHEEP_PENDING_S, hp baseline taken now. A refresh of a held sheep: the mark kept SHEEP_REFRESH_HOLD_S above the
@@ -715,6 +749,8 @@ def prepare(c):
     if c.last and c.last.get("t") != m.get("last_t"):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
+    S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
+    sheep_failed(c)  # ... and a failed Polymorph's sheep mark goes (Supervisor msg_5cce61623b71)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps
@@ -764,6 +800,8 @@ def learn(c, last):
         i = sheep_info(c).setdefault(tid, {"t0": t, "hp0": None, "pos": None})
         until = t + cs + sheep_secs(c)
         m.setdefault("sheep", {})[tid] = until
+        # a refresh of a held sheep: its real end and landing kept, for a failure the server reports later (sheep_failed)
+        i["before"] = {"held_until": i.get("held_until"), "landed_t": i.get("landed_t")} if i.get("accepted") else None
         i.update(accepted=True, landed_t=t + cs, held_until=until)
     if ok and name == NOVA:
         m["walk_off"] = t
@@ -773,12 +811,7 @@ def learn(c, last):
         if tr.get("spell") != POLY or tr.get("ok") is not False or tr.get("why") == "transport":
             continue  # (a transport error: the server may have taken it, the pending mark runs out by itself)
         tgt = str(tr.get("target") or (last.get("action") or {}).get("target") or "")
-        i = sheep_info(c).get(tgt)
-        if i and i.get("accepted") and i.get("held_until"):
-            m.setdefault("sheep", {})[tgt] = i["held_until"]  # a refused refresh: back to the real end
-        else:
-            m.setdefault("sheep", {}).pop(tgt, None)          # a refused new sheep: the pending mark goes
-            sheep_info(c).pop(tgt, None)
+        sheep_back(c, tgt)
         if "immune" in str(tr.get("error")).lower() or tr.get("detail") == "invalid":
             # this server answers Polymorph on a mob it cannot change (undead, golem, elemental) with "invalid target
             # for that spell", not "immune" (live 2026-12-06: 77 such refusals, up to 6 on one mob, 35 on Remote-
