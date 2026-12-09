@@ -483,3 +483,9 @@ Supervisor 审过，批准，按下面写代码。第 10 节的 12 个问题由 
 - 设计审查：现在派 semantic_reviewer 审这份设计（连同本节），审查意见在上线前并进代码。
 - 同时开始写**第 0 阶段（采集器）**和 lootplus 的**纯函数（plan / bags / gear）和测试**。runner、http、longmove 宿主等审查意见回来后再写。
 - 上线规矩不变：第 0 阶段要整台重启，先发消息给 Supervisor 等同意；只在野外 / 城里、脱战、没有长途移动、不在副本时。
+
+### 11.4 铁律上限（Supervisor msg_3df0b54b540b，2026-12-09 06:09 UTC）
+
+- 铁律 · 高危不可逆操作执行前须人授权（`wow:rule:irreversible-ops-human-approval:v1`，用户 2026-12-03，mandatory）把**摧毁物品（destroy_item）**和**把蓝色及以上的拾取绑定物品分配给某人（loot_assign / loot_roll）**列为高危，执行前要人明确授权。
+- 这条铁律改之前，代码里把这两类**写死为只演练**：`parts.clear` 或 `parts.gear` 配置写 `live` 也不执行，实际级别最高 `dryrun`，日志写原因（"铁律 irreversible-ops-human-approval 未改：只演练"）。要有测试：配置 `live` 时这两类仍是 `dryrun`、原因在日志里；绿色及以下的分配和普通拾取不受影响。
+- 第 2、3 阶段开 `live` 之前，Supervisor 拿演练名单去找用户要明确同意并改铁律；改了以后再去掉这个上限（单独一次改动、单独审查）。现在不动这条铁律。
