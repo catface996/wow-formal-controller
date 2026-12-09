@@ -1,0 +1,29 @@
+{
+  "_doc": "Per-character stat weights (user rule 2026-12-07: gear by stat effect, not by average item level). Value of one point of each stat for that character's role, relative to its main stat = 1.0. Edit to tune. 'dps' weights apply to weapon DPS per slot. Resistances count via 'resistance'.",
+  "Owentank": {
+    "role": "warrior tank (main, holds threat)",
+    "weights": {"stamina": 1.0, "strength": 0.6, "agility": 0.6, "armor": 0.08, "defense": 1.2, "dodge": 1.0, "parry": 1.0, "block": 0.5, "attack_power": 0.2, "spirit": 0.05, "intellect": 0.0, "healing": 0.0, "spell_damage": 0.0, "resistance": 0.1},
+    "dps": {"main_hand": 2.0, "off_hand": 0.0, "ranged": 0.3},
+    "notes": "Keeps a shield in the off hand; never trade the shield for a weapon."
+  },
+  "Owenlight": {
+    "role": "paladin, melee assist and buffs, rescues the healer",
+    "weights": {"strength": 1.0, "stamina": 0.8, "agility": 0.5, "intellect": 0.4, "spirit": 0.15, "armor": 0.03, "attack_power": 0.5, "defense": 0.3, "healing": 0.2, "spell_damage": 0.1, "resistance": 0.05},
+    "dps": {"main_hand": 3.0, "off_hand": 0.0, "ranged": 0.0}
+  },
+  "Owenheal": {
+    "role": "priest healer",
+    "weights": {"intellect": 1.0, "spirit": 0.9, "healing": 0.8, "mp5": 2.0, "stamina": 0.4, "spell_damage": 0.2, "armor": 0.0, "strength": 0.0, "agility": 0.0, "attack_power": 0.0, "resistance": 0.03},
+    "dps": {"main_hand": 0.0, "off_hand": 0.0, "ranged": 0.5}
+  },
+  "Owenfrost": {
+    "role": "mage, ranged damage, pulls and sheeps",
+    "weights": {"intellect": 1.0, "spell_damage": 0.9, "stamina": 0.5, "spirit": 0.4, "mp5": 1.5, "healing": 0.0, "armor": 0.0, "strength": 0.0, "agility": 0.0, "attack_power": 0.0, "resistance": 0.03},
+    "dps": {"main_hand": 0.0, "off_hand": 0.0, "ranged": 0.7}
+  },
+  "Owenblade": {
+    "role": "rogue, melee damage, interrupts, protects the healer",
+    "weights": {"agility": 1.0, "strength": 0.55, "stamina": 0.5, "attack_power": 0.5, "armor": 0.02, "spirit": 0.05, "intellect": 0.0, "healing": 0.0, "spell_damage": 0.0, "resistance": 0.05},
+    "dps": {"main_hand": 3.0, "off_hand": 1.5, "ranged": 0.4}
+  }
+}

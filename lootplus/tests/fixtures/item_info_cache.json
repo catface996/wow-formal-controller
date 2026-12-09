@@ -1,0 +1,1962 @@
+{
+"fixture:4496": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "container",
+"id": 4496,
+"item_level": 20,
+"name": "Small Brown Pouch",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 1,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:4632": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "misc",
+"id": 4632,
+"item_level": 20,
+"name": "Ornate Bronze Lockbox (quality 1 fixture)",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:5060": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "misc",
+"id": 5060,
+"item_level": 20,
+"name": "Thieves' Tools",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:5191": {
+"_fixture": "hand-made",
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "weapon",
+"dps": 17.9,
+"id": 5191,
+"item_level": 20,
+"name": "Cruel Barb",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 19,
+"sell_price": 10,
+"slot": "one_hand",
+"stats": [
+{
+"stat": "strength",
+"value": 12
+}
+],
+"subclass_id": 7,
+"usable_by_you": true
+},
+"fixture:5201": {
+"_fixture": "hand-made",
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "weapon",
+"dps": 20.0,
+"id": 5201,
+"item_level": 20,
+"name": "Emberstone Staff",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 18,
+"sell_price": 10,
+"slot": "two_hand",
+"stats": [
+{
+"stat": "intellect",
+"value": 8
+},
+{
+"stat": "spirit",
+"value": 7
+},
+{
+"stat": "stamina",
+"value": 4
+}
+],
+"subclass_id": 10,
+"usable_by_you": true
+},
+"fixture:818": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "trade_goods",
+"id": 818,
+"item_level": 20,
+"name": "Tigerseye (quality 1 fixture)",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 25,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990001": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "quest",
+"id": 990001,
+"item_level": 20,
+"name": "Fixture Gray Quest Thing",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990002": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "consumable",
+"id": 990002,
+"item_level": 20,
+"name": "Fixture Gray Ration",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 1,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990003": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "recipe",
+"id": 990003,
+"item_level": 20,
+"name": "Fixture Gray Recipe",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 5,
+"slot": "none",
+"subclass_id": 2,
+"usable_by_you": true
+},
+"fixture:990004": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "key",
+"id": 990004,
+"item_level": 20,
+"name": "Fixture Gray Key",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990005": {
+"_fixture": "hand-made",
+"bind": "on_use",
+"buy_price": 0,
+"class": "misc",
+"id": 990005,
+"item_level": 20,
+"name": "Fixture Gray Bound Trinket",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990006": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "container",
+"id": 990006,
+"item_level": 20,
+"name": "Fixture Gray Bag (size unknown)",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 3,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990007": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "container",
+"id": 990007,
+"item_level": 20,
+"name": "Fixture Rare Pouch",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 0,
+"sell_price": 50,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990008": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "trade_goods",
+"id": 990008,
+"item_level": 20,
+"name": "Fixture Gray Rag",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 2,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990009": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "trade_goods",
+"id": 990009,
+"item_level": 20,
+"name": "Fixture Gray Scrap",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 9,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990010": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "trade_goods",
+"id": 990010,
+"item_level": 20,
+"name": "Fixture Valuable Hide",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 100,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990011": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "trade_goods",
+"id": 990011,
+"item_level": 20,
+"name": "Fixture Almost Valuable Hide",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 99,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990012": {
+"_fixture": "hand-made",
+"armor": 10,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990012,
+"item_level": 20,
+"name": "Fixture Gray Vest",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 4,
+"slot": "chest",
+"subclass_id": 1,
+"usable_by_you": true
+},
+"fixture:990101": {
+"_fixture": "hand-made",
+"armor": 8,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990101,
+"item_level": 20,
+"name": "Fixture Cloth Gloves",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "hands",
+"stats": [
+{
+"stat": "intellect",
+"value": 1
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"fixture:990102": {
+"_fixture": "hand-made",
+"armor": 90,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990102,
+"item_level": 20,
+"name": "Fixture Mail Gloves",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "hands",
+"stats": [
+{
+"stat": "strength",
+"value": 5
+},
+{
+"stat": "stamina",
+"value": 3
+}
+],
+"subclass_id": 3,
+"usable_by_you": true
+},
+"fixture:990103": {
+"_fixture": "hand-made",
+"armor": 40,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990103,
+"item_level": 20,
+"name": "Fixture Leather Gloves",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "hands",
+"stats": [
+{
+"stat": "agility",
+"value": 4
+}
+],
+"subclass_id": 2,
+"usable_by_you": true
+},
+"fixture:990104": {
+"_fixture": "hand-made",
+"armor": 6,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990104,
+"item_level": 20,
+"name": "Fixture Plain Cloth Gloves",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "hands",
+"subclass_id": 1,
+"usable_by_you": true
+},
+"fixture:990201": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "weapon",
+"dps": 9.0,
+"id": 990201,
+"item_level": 20,
+"name": "Fixture Staff",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "two_hand",
+"stats": [
+{
+"stat": "intellect",
+"value": 3
+}
+],
+"subclass_id": 10,
+"usable_by_you": true
+},
+"fixture:990202": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "weapon",
+"dps": 7.0,
+"id": 990202,
+"item_level": 20,
+"name": "Fixture Mace",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "one_hand",
+"subclass_id": 4,
+"usable_by_you": true
+},
+"fixture:990203": {
+"_fixture": "hand-made",
+"armor": 300,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990203,
+"item_level": 20,
+"name": "Fixture Shield",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "off_hand_shield",
+"stats": [
+{
+"stat": "stamina",
+"value": 2
+}
+],
+"subclass_id": 6,
+"usable_by_you": true
+},
+"fixture:990204": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "weapon",
+"dps": 12.0,
+"id": 990204,
+"item_level": 20,
+"name": "Fixture Two-hand Mace",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "two_hand",
+"stats": [
+{
+"stat": "strength",
+"value": 4
+}
+],
+"subclass_id": 5,
+"usable_by_you": true
+},
+"fixture:990205": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "weapon",
+"dps": 8.0,
+"id": 990205,
+"item_level": 20,
+"name": "Fixture Dagger",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "one_hand",
+"subclass_id": 15,
+"usable_by_you": true
+},
+"fixture:990206": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "weapon",
+"dps": 6.0,
+"id": 990206,
+"item_level": 20,
+"name": "Fixture Off Dagger",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 10,
+"slot": "one_hand",
+"subclass_id": 15,
+"usable_by_you": true
+},
+"fixture:990207": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990207,
+"item_level": 20,
+"name": "Fixture Ring",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "finger",
+"stats": [
+{
+"stat": "stamina",
+"value": 2
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990208": {
+"_fixture": "hand-made",
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990208,
+"item_level": 20,
+"name": "Fixture Better Ring",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "finger",
+"stats": [
+{
+"stat": "stamina",
+"value": 6
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"fixture:990209": {
+"_fixture": "hand-made",
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "weapon",
+"dps": 10.0,
+"id": 990209,
+"item_level": 20,
+"name": "Fixture Off-hand Sword",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "off_hand",
+"stats": [
+{
+"stat": "agility",
+"value": 3
+}
+],
+"subclass_id": 7,
+"usable_by_you": true
+},
+"fixture:990210": {
+"_fixture": "hand-made",
+"armor": 30,
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "armor",
+"id": 990210,
+"item_level": 20,
+"name": "Fixture Low-level Robe",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 40,
+"sell_price": 10,
+"slot": "chest",
+"stats": [
+{
+"stat": "intellect",
+"value": 9
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"fixture:990211": {
+"_fixture": "hand-made",
+"armor": 10,
+"bind": "none",
+"buy_price": 0,
+"class": "armor",
+"id": 990211,
+"item_level": 20,
+"name": "Fixture Plain Gear",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 10,
+"slot": "back",
+"stats": [
+{
+"stat": "stamina",
+"value": 2
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:1015": {
+"bind": "none",
+"buy_price": 96,
+"class": "trade_goods",
+"id": 1015,
+"item_level": 19,
+"name": "Lean Wolf Flank",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 24,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1080": {
+"bind": "none",
+"buy_price": 315,
+"class": "trade_goods",
+"id": 1080,
+"item_level": 15,
+"name": "Tough Condor Meat",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 78,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1081": {
+"bind": "none",
+"buy_price": 200,
+"class": "trade_goods",
+"id": 1081,
+"item_level": 15,
+"name": "Crisp Spider Meat",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 50,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1127": {
+"bind": "on_pickup",
+"buy_price": 100,
+"class": "consumable",
+"id": 1127,
+"item_level": 20,
+"name": "Flash Bundle",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 25,
+"slot": "none",
+"spells": [
+{
+"id": 2120,
+"name": "Flamestrike",
+"trigger": "on_use"
+}
+],
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1156": {
+"bind": "on_pickup",
+"buy_price": 3250,
+"class": "armor",
+"id": 1156,
+"item_level": 22,
+"name": "Lavishly Jeweled Ring",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 17,
+"sell_price": 812,
+"slot": "finger",
+"stats": [
+{
+"stat": "agility",
+"value": 2
+},
+{
+"stat": "intellect",
+"value": 6
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:11967": {
+"bind": "on_equip",
+"buy_price": 4351,
+"class": "armor",
+"id": 11967,
+"item_level": 23,
+"name": "Zircon Band",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 18,
+"sell_price": 1087,
+"slot": "finger",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1206": {
+"bind": "none",
+"buy_price": 1600,
+"class": "trade_goods",
+"id": 1206,
+"item_level": 25,
+"name": "Moss Agate",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 400,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1302": {
+"armor": 46,
+"bind": "on_pickup",
+"buy_price": 1312,
+"class": "armor",
+"durability": 20,
+"id": 1302,
+"item_level": 18,
+"name": "Black Whelp Gloves",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 262,
+"slot": "hands",
+"stats": [
+{
+"stat": "strength",
+"value": 2
+},
+{
+"stat": "agility",
+"value": 3
+}
+],
+"subclass_id": 2,
+"usable_by_you": true
+},
+"owenza:1304": {
+"armor": 21,
+"bind": "on_pickup",
+"buy_price": 1398,
+"class": "armor",
+"durability": 20,
+"id": 1304,
+"item_level": 20,
+"name": "Riding Gloves",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 279,
+"slot": "hands",
+"stats": [
+{
+"stat": "agility",
+"value": 3
+},
+{
+"stat": "intellect",
+"value": 3
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:1307": {
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "quest",
+"id": 1307,
+"item_level": 7,
+"name": "Gold Pickup Schedule",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 7,
+"sell_price": 0,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:14162": {
+"armor": 23,
+"bind": "on_equip",
+"buy_price": 2228,
+"class": "armor",
+"durability": 20,
+"id": 14162,
+"item_level": 23,
+"name": "Pagan Mitts",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 18,
+"sell_price": 445,
+"slot": "hands",
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:15249": {
+"bind": "on_equip",
+"buy_price": 19388,
+"class": "weapon",
+"damage": [
+{
+"max": 76,
+"min": 50,
+"school": "physical"
+}
+],
+"dps": 17.5,
+"durability": 80,
+"id": 15249,
+"item_level": 26,
+"name": "Polished Zweihander",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 21,
+"sell_price": 3877,
+"slot": "two_hand",
+"speed": 3.6,
+"subclass_id": 8,
+"usable_by_you": true
+},
+"owenza:1557": {
+"armor": 411,
+"bind": "on_pickup",
+"block": 7,
+"buy_price": 4594,
+"class": "armor",
+"durability": 65,
+"id": 1557,
+"item_level": 20,
+"name": "Buckler of the Seas",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 918,
+"slot": "off_hand_shield",
+"stats": [
+{
+"stat": "spirit",
+"value": 3
+}
+],
+"subclass_id": 6,
+"usable_by_you": true
+},
+"owenza:17056": {
+"bind": "none",
+"buy_price": 30,
+"class": "misc",
+"id": 17056,
+"item_level": 1,
+"name": "Light Feather",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 7,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1729": {
+"bind": "on_pickup",
+"buy_price": 2000,
+"class": "container",
+"id": 1729,
+"item_level": 25,
+"name": "Gunnysack of the Night Watch",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 500,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:1951": {
+"bind": "on_equip",
+"buy_price": 6290,
+"class": "weapon",
+"damage": [
+{
+"max": 24,
+"min": 12,
+"school": "physical"
+}
+],
+"dps": 9.47368,
+"durability": 55,
+"id": 1951,
+"item_level": 19,
+"name": "Blackwater Cutlass",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 14,
+"sell_price": 1258,
+"slot": "one_hand",
+"speed": 1.9,
+"stats": [
+{
+"stat": "agility",
+"value": 2
+}
+],
+"subclass_id": 7,
+"usable_by_you": true
+},
+"owenza:2020": {
+"bind": "on_equip",
+"buy_price": 5249,
+"class": "weapon",
+"damage": [
+{
+"max": 17,
+"min": 8,
+"school": "physical"
+}
+],
+"dps": 8.92857,
+"durability": 40,
+"id": 2020,
+"item_level": 18,
+"name": "Hollowfang Blade",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 13,
+"sell_price": 1049,
+"slot": "one_hand",
+"speed": 1.4,
+"stats": [
+{
+"stat": "strength",
+"value": 2
+}
+],
+"subclass_id": 15,
+"usable_by_you": true
+},
+"owenza:2251": {
+"bind": "none",
+"buy_price": 48,
+"class": "trade_goods",
+"id": 2251,
+"item_level": 25,
+"name": "Gooey Spider Leg",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 12,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:2296": {
+"bind": "none",
+"buy_price": 200,
+"class": "trade_goods",
+"id": 2296,
+"item_level": 16,
+"name": "Great Goretusk Snout",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 50,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:2453": {
+"bind": "none",
+"buy_price": 100,
+"class": "trade_goods",
+"id": 2453,
+"item_level": 20,
+"name": "Bruiseweed",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 25,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 9,
+"usable_by_you": true
+},
+"owenza:2589": {
+"bind": "none",
+"buy_price": 55,
+"class": "trade_goods",
+"id": 2589,
+"item_level": 5,
+"name": "Linen Cloth",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 13,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:2592": {
+"bind": "none",
+"buy_price": 135,
+"class": "trade_goods",
+"id": 2592,
+"item_level": 15,
+"name": "Wool Cloth",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 33,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:2836": {
+"bind": "none",
+"buy_price": 60,
+"class": "trade_goods",
+"id": 2836,
+"item_level": 15,
+"name": "Coarse Stone",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 15,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:2950": {
+"bind": "on_pickup",
+"buy_price": 17384,
+"class": "weapon",
+"damage": [
+{
+"max": 77,
+"min": 51,
+"school": "physical"
+}
+],
+"dps": 16.8421,
+"durability": 75,
+"id": 2950,
+"item_level": 25,
+"name": "Icicle Rod",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 3476,
+"slot": "two_hand",
+"speed": 3.8,
+"spells": [
+{
+"id": 7703,
+"name": "Increase Frost Dam 10",
+"trigger": "on_equip"
+}
+],
+"stats": [
+{
+"stat": "intellect",
+"value": 4
+}
+],
+"subclass_id": 10,
+"usable_by_you": true
+},
+"owenza:3182": {
+"bind": "none",
+"buy_price": 1550,
+"class": "trade_goods",
+"id": 3182,
+"item_level": 20,
+"name": "Spider's Silk",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 387,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:3191": {
+"bind": "on_pickup",
+"buy_price": 19289,
+"class": "weapon",
+"damage": [
+{
+"max": 70,
+"min": 46,
+"school": "physical"
+}
+],
+"dps": 17.5758,
+"durability": 80,
+"id": 3191,
+"item_level": 26,
+"name": "Arced War Axe",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 21,
+"sell_price": 3857,
+"slot": "two_hand",
+"speed": 3.3,
+"stats": [
+{
+"stat": "strength",
+"value": 6
+},
+{
+"stat": "stamina",
+"value": 6
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:3400": {
+"bind": "on_pickup",
+"buy_price": 13806,
+"class": "weapon",
+"damage": [
+{
+"max": 42,
+"min": 22,
+"school": "physical"
+}
+],
+"dps": 12.8,
+"durability": 65,
+"id": 3400,
+"item_level": 25,
+"name": "Lucine Longsword",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 2761,
+"slot": "main_hand",
+"speed": 2.5,
+"stats": [
+{
+"stat": "stamina",
+"value": 4
+}
+],
+"subclass_id": 7,
+"usable_by_you": true
+},
+"owenza:3559": {
+"armor": 107,
+"bind": "on_pickup",
+"buy_price": 2368,
+"class": "armor",
+"durability": 30,
+"id": 3559,
+"item_level": 21,
+"name": "Night Watch Gauntlets",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 473,
+"slot": "hands",
+"stats": [
+{
+"stat": "strength",
+"value": 4
+},
+{
+"stat": "agility",
+"value": 1
+}
+],
+"subclass_id": 3,
+"usable_by_you": true
+},
+"owenza:3716": {
+"bind": "quest",
+"buy_price": 0,
+"class": "quest",
+"id": 3716,
+"item_level": 1,
+"name": "Murloc Head",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:422": {
+"bind": "none",
+"buy_price": 500,
+"class": "consumable",
+"id": 422,
+"item_level": 25,
+"name": "Dwarven Mild",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 15,
+"sell_price": 25,
+"slot": "none",
+"spells": [
+{
+"id": 435,
+"name": "Food",
+"trigger": "on_use"
+}
+],
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:4306": {
+"bind": "none",
+"buy_price": 600,
+"class": "trade_goods",
+"id": 4306,
+"item_level": 30,
+"name": "Silk Cloth",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 150,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:4345": {
+"bind": "none",
+"buy_price": 400,
+"class": "recipe",
+"id": 4345,
+"item_level": 19,
+"name": "Pattern: Red Woolen Boots",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"required_skill_id": 197,
+"required_skill_rank": 95,
+"sell_price": 100,
+"slot": "none",
+"spells": [
+{
+"id": 3896,
+"name": "Pattern: Red Woolen Boots",
+"trigger": "on_use"
+}
+],
+"subclass_id": 2,
+"usable_by_you": false,
+"usable_reason": "you lack the weapon/armor proficiency"
+},
+"owenza:4359": {
+"bind": "none",
+"buy_price": 50,
+"class": "trade_goods",
+"id": 4359,
+"item_level": 8,
+"name": "Handful of Copper Bolts",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 12,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:4461": {
+"bind": "none",
+"buy_price": 835,
+"class": "trade_goods",
+"id": 4461,
+"item_level": 30,
+"name": "Raptor Hide",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 208,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:4633": {
+"bind": "none",
+"buy_price": 280,
+"class": "misc",
+"id": 4633,
+"item_level": 25,
+"name": "Heavy Bronze Lockbox",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 70,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:5001": {
+"bind": "on_equip",
+"buy_price": 4155,
+"class": "armor",
+"id": 5001,
+"item_level": 27,
+"name": "Heart Ring",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 22,
+"sell_price": 1038,
+"slot": "finger",
+"stats": [
+{
+"stat": "stamina",
+"value": 5
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:5195": {
+"armor": 22,
+"bind": "on_pickup",
+"buy_price": 1823,
+"class": "armor",
+"durability": 20,
+"id": 5195,
+"item_level": 22,
+"name": "Gold-flecked Gloves",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 17,
+"sell_price": 364,
+"slot": "hands",
+"stats": [
+{
+"stat": "strength",
+"value": 4
+},
+{
+"stat": "intellect",
+"value": 3
+}
+],
+"subclass_id": 1,
+"usable_by_you": true
+},
+"owenza:5240": {
+"bind": "on_pickup",
+"buy_price": 6221,
+"class": "weapon",
+"damage": [
+{
+"max": 27,
+"min": 14,
+"school": "fire"
+}
+],
+"dps": 15.7692,
+"durability": 40,
+"id": 5240,
+"item_level": 21,
+"name": "Torchlight Wand",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 1244,
+"slot": "ranged",
+"speed": 1.3,
+"subclass_id": 19,
+"usable_by_you": true
+},
+"owenza:5524": {
+"bind": "none",
+"buy_price": 85,
+"class": "misc",
+"id": 5524,
+"item_level": 20,
+"name": "Thick-shelled Clam",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 21,
+"slot": "none",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:5573": {
+"bind": "none",
+"buy_price": 3500,
+"class": "container",
+"id": 5573,
+"item_level": 15,
+"name": "Green Leather Bag",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 875,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:5611": {
+"bind": "on_pickup",
+"buy_price": 1810,
+"class": "armor",
+"id": 5611,
+"item_level": 16,
+"name": "Tear of Grief",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 452,
+"slot": "held_in_off_hand",
+"stats": [
+{
+"stat": "intellect",
+"value": 5
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:5785": {
+"bind": "none",
+"buy_price": 2000,
+"class": "trade_goods",
+"id": 5785,
+"item_level": 35,
+"name": "Thick Murloc Scale",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 500,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:6220": {
+"bind": "on_pickup",
+"buy_price": 24468,
+"class": "weapon",
+"damage": [
+{
+"max": 43,
+"min": 23,
+"school": "physical"
+}
+],
+"dps": 18.3333,
+"durability": 65,
+"id": 6220,
+"item_level": 29,
+"name": "Meteor Shard",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 24,
+"sell_price": 4893,
+"slot": "one_hand",
+"speed": 1.8,
+"spells": [
+{
+"id": 13442,
+"name": "Firebolt",
+"trigger": "chance_on_hit"
+}
+],
+"subclass_id": 15,
+"usable_by_you": true
+},
+"owenza:6889": {
+"bind": "none",
+"buy_price": 16,
+"class": "trade_goods",
+"id": 6889,
+"item_level": 5,
+"name": "Small Egg",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 4,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:6893": {
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "key",
+"id": 6893,
+"item_level": 0,
+"name": "Workshop Key",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"spells": [
+{
+"id": 3366,
+"name": "Opening",
+"trigger": "on_use"
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:6948": {
+"bind": "on_pickup",
+"buy_price": 0,
+"class": "misc",
+"id": 6948,
+"item_level": 1,
+"name": "Hearthstone",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 0,
+"slot": "none",
+"spells": [
+{
+"id": 8690,
+"name": "Hearthstone",
+"trigger": "on_use"
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:7230": {
+"bind": "on_pickup",
+"buy_price": 15515,
+"class": "weapon",
+"damage": [
+{
+"max": 83,
+"min": 55,
+"school": "physical"
+}
+],
+"dps": 19.7143,
+"durability": 80,
+"id": 7230,
+"item_level": 23,
+"name": "Smite's Mighty Hammer",
+"ok": true,
+"quality": "rare",
+"quality_id": 3,
+"required_level": 18,
+"sell_price": 3103,
+"slot": "two_hand",
+"speed": 3.5,
+"stats": [
+{
+"stat": "strength",
+"value": 11
+},
+{
+"stat": "agility",
+"value": 4
+}
+],
+"subclass_id": 5,
+"usable_by_you": true
+},
+"owenza:730": {
+"bind": "none",
+"buy_price": 65,
+"class": "trade_goods",
+"id": 730,
+"item_level": 11,
+"name": "Murloc Eye",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 16,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:7676": {
+"bind": "none",
+"buy_price": 120,
+"class": "consumable",
+"id": 7676,
+"item_level": 15,
+"name": "Thistle Tea",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 5,
+"sell_price": 30,
+"slot": "none",
+"spells": [
+{
+"id": 9512,
+"name": "Restore Energy",
+"trigger": "on_use"
+}
+],
+"stackable": 10,
+"subclass_id": 3,
+"usable_by_you": false,
+"usable_reason": "your class or race can't use it"
+},
+"owenza:774": {
+"bind": "none",
+"buy_price": 60,
+"class": "trade_goods",
+"id": 774,
+"item_level": 7,
+"name": "Malachite",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 0,
+"sell_price": 15,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:804": {
+"bind": "none",
+"buy_price": 10000,
+"class": "container",
+"id": 804,
+"item_level": 25,
+"name": "Large Blue Sack",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 2500,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:8492": {
+"bind": "on_use",
+"buy_price": 4000,
+"class": "misc",
+"id": 8492,
+"item_level": 20,
+"name": "Parrot Cage (Green Wing Macaw)",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 1000,
+"slot": "none",
+"spells": [
+{
+"id": 10683,
+"name": "Summon Green Wing Macaw",
+"trigger": "on_use"
+}
+],
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:856": {
+"bind": "none",
+"buy_price": 3500,
+"class": "container",
+"id": 856,
+"item_level": 15,
+"name": "Blue Leather Bag",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 875,
+"slot": "bag",
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:858": {
+"bind": "none",
+"buy_price": 100,
+"class": "consumable",
+"id": 858,
+"item_level": 13,
+"name": "Lesser Healing Potion",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 3,
+"sell_price": 25,
+"slot": "none",
+"spells": [
+{
+"id": 440,
+"name": "Healing Potion",
+"trigger": "on_use"
+}
+],
+"stackable": 5,
+"subclass_id": 3,
+"usable_by_you": true
+},
+"owenza:880": {
+"bind": "on_equip",
+"buy_price": 13460,
+"class": "weapon",
+"damage": [
+{
+"max": 62,
+"min": 41,
+"school": "physical"
+}
+],
+"dps": 15.1471,
+"durability": 70,
+"id": 880,
+"item_level": 23,
+"name": "Staff of Horrors",
+"ok": true,
+"quality": "uncommon",
+"quality_id": 2,
+"required_level": 18,
+"sell_price": 2692,
+"slot": "two_hand",
+"speed": 3.4,
+"spells": [
+{
+"id": 8552,
+"name": "Curse of Weakness",
+"trigger": "chance_on_hit"
+}
+],
+"subclass_id": 10,
+"usable_by_you": true
+},
+"owenza:9308": {
+"bind": "none",
+"buy_price": 152,
+"class": "quest",
+"flavor": "Caked grime obscures the true identity of this object.",
+"id": 9308,
+"item_level": 1,
+"name": "Grime-Encrusted Object",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 0,
+"sell_price": 38,
+"slot": "none",
+"stackable": 20,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenza:954": {
+"bind": "none",
+"buy_price": 200,
+"class": "consumable",
+"id": 954,
+"item_level": 20,
+"name": "Scroll of Strength",
+"ok": true,
+"quality": "common",
+"quality_id": 1,
+"required_level": 10,
+"sell_price": 50,
+"slot": "none",
+"spells": [
+{
+"id": 8118,
+"name": "Strength",
+"trigger": "on_use"
+}
+],
+"stackable": 5,
+"subclass_id": 4,
+"usable_by_you": true
+},
+"owenzb:878": {
+"bind": "none",
+"buy_price": 225,
+"class": "trade_goods",
+"id": 878,
+"item_level": 20,
+"name": "Fist-sized Spinneret",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 0,
+"sell_price": 56,
+"slot": "none",
+"stackable": 10,
+"subclass_id": 0,
+"usable_by_you": true
+},
+"owenze:1750": {
+"armor": 101,
+"bind": "none",
+"buy_price": 1491,
+"class": "armor",
+"durability": 30,
+"id": 1750,
+"item_level": 24,
+"name": "Linked Chain Gloves",
+"ok": true,
+"quality": "poor",
+"quality_id": 0,
+"required_level": 19,
+"sell_price": 298,
+"slot": "hands",
+"subclass_id": 3,
+"usable_by_you": true
+}
+}
