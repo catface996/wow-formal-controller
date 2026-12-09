@@ -1,4 +1,5 @@
-"""common/config.json: the lead order, the main hold time, the queue settings and the travel hold. Re-read on change."""
+"""common/config.json: the lead order, the main hold time, the queue settings, the travel hold and the retreat.
+Re-read on change. 撤退 a's danger lines come from longmove's config at start-up (longmove_lines)."""
 import json
 from pathlib import Path
 
@@ -46,8 +47,34 @@ def number(x, lo, hi, whole=False):
 
 
 def defaults():
+    """The settings without a file. retreat_danger_levels / retreat_danger_levels_elite (撤退 a's strength check,
+    retreat.py) are common's copies of longmove's defaults here; the running module takes longmove's effective values
+    at start-up (longmove_lines, runner.Common) and common/config.json does not set them (parse keeps them)."""
     return {"lead_order": list(LEAD_ORDER), "retreat_weights": dict(RETREAT_WEIGHTS),
-            **{k: d for k, (d, _, _, _) in NUMBERS.items()}}
+            **{k: d for k, (d, _, _, _) in NUMBERS.items()},
+            "retreat_danger_levels": retreat.DANGER_LEVELS, "retreat_danger_levels_elite": retreat.DANGER_LEVELS_ELITE}
+
+
+def longmove_lines(path=None):
+    """撤退 a's danger lines (Supervisor msg_f64cda038366 decision 4: "identical to longmove's"): longmove's effective
+    danger_levels / danger_levels_elite, by its own loader (longmove/config.py load: longmove/config.json over its
+    defaults, a bad value -> its default), read once when module 2 starts (a change there needs a restart of module
+    2, as of longmove). -> ({"retreat_danger_levels", "retreat_danger_levels_elite"}, where they came from). The loader
+    failing (not importable, raising): common's copies (retreat.DANGER_LEVELS / DANGER_LEVELS_ELITE, equal to
+    longmove's defaults: common/tests/test_retreat.py Strong)."""
+    try:
+        from longmove import config as lm
+        p = Path(path) if path else lm.CONFIG
+        cfg, bad = lm.load(p)
+        src = f"longmove ({p.name})" if p.exists() else "longmove (its defaults, no config.json)"
+        if bad:
+            src += "; its loader: " + "; ".join(str(b) for b in bad)[:200]
+        return {"retreat_danger_levels": cfg["danger_levels"],
+                "retreat_danger_levels_elite": cfg["danger_levels_elite"]}, src
+    except Exception as e:  # noqa: BLE001  module 2 starts all the same, with the copies
+        return {"retreat_danger_levels": retreat.DANGER_LEVELS,
+                "retreat_danger_levels_elite": retreat.DANGER_LEVELS_ELITE}, \
+            f"common's copy (longmove's loader: {type(e).__name__}: {str(e)[:120]})"
 
 
 def parse(raw, current=None):

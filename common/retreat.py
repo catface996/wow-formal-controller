@@ -49,21 +49,39 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
   chased   (撤退 a; Supervisor msg_55b3a13596e0 for the user, who decided by the scorecard
            orca/scorecard-guard-changes-20261208.md #3: "撤退超过 20 秒、追兵仍在打同一个人 → 结束撤退，回到正常战斗";
            this overrides his earlier "暂时不需要优化撤退方案"; 2026-12-08 had 8 retreats of 45 s or more, 6 with deaths)
-           running has not shed the chasers: some member here (alive, near the main on its map) is attacked now by
-           a mob that was already attacking that same member in a round at least retreat_chase_s (20) earlier in this
-           retreat, counted from its start round. "Attacking" = in that member's attackers on the main's map
-           (samemap.attackers_on: the mobs whose look target is him plus the ones only his status lists), the list
-           the threat counts as "fighting". The pair need not show every round in between (a look that missed it, a
-           mob a few yards behind for a while): only that the same mob still has the same member after 20 s. A mob
-           that turned to someone else starts again on him from then; one that stopped (evaded home, died) is no
-           pair. The end line names the member and those mobs.
+           running has not shed the chasers: some member here (alive, near the main on its map) is hit now by a mob
+           that has been hitting that same member for retreat_chase_s (20) or more in this retreat, counted from its
+           start round. "Hitting him" in a round (Supervisor msg_f64cda038366 decision 3, review-retreat-ab item 5: a
+           Frost-Nova-rooted mob 50 yd back, a sheep that still names its last victim, a chaser that cannot keep up
+           must not count) = in his attackers on the main's map (samemap.attackers_on: its look target is him, or
+           only his status lists it; the list the threat counts as "fighting") AND within CHASE_YD (10) of him this
+           round (the attackers entry's distance, the record's: his own look's when he sees it, else from the
+           positions; none known: not counted). A pair (member, mob) counts from its first such round; a gap (no such
+           round) of up to CHASE_GAP_S (5) keeps it (a look that missed it, a melee mob a step outside 10 yd between
+           swings), a longer one starts it again at its next such round (that chaser was shed for a while). A mob
+           that turned to someone else is a new pair on him; one that stopped (evaded home, died) is no pair.
+           Withheld (decision 4) while any mob fighting the party on the main's map (the threat's "fighting" list:
+           every living member's attackers, at any distance, not only the counted ones: stopping to fight brings
+           every mob that is on the party into that fight, a rooted or slower strong one a few seconds later) is
+           above the party's average level by longmove's danger line: a normal mob DANGER_LEVELS (7) or more, an
+           elite / rare / rare elite / boss (BIG_RANKS, longmove/danger.py's) or an NPC (record kind "npc") at
+           DANGER_LEVELS_ELITE (3) or more (longmove/danger.py counts: level >= party level + line; a line 0 turns
+           that kind off; the numbers are longmove's effective danger_levels / danger_levels_elite, read by its own
+           loader when module 2 starts, config.longmove_lines; an attacker only a status lists has no rank or kind:
+           the normal line). Running on is then the retreat as it was before 撤退 a. A chase_withheld line (at most
+           every WITHHELD_LOG_S, or when the strongest changes) names the strongest of them. The end line names the
+           member and his counted mobs (distance, for how long) with the line, strength and party level. A member
+           farther than HERE_YD (100) from the main is not here: his chasers do not end the retreat, though they
+           still count in the threat and keep its fight going (the healer's 撤退 b stand is limited so that it does
+           not fall that far behind: decide/trees/healer.py MOBBED).
 
 Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (threat, line, strength, every mob with
 its weight, how it counts, distance, closing speed; route lengths), skip (why), tick (every TICK_S while it runs:
-threat, chasers, the main's points left, hp, the member the same mob has attacked the longest and for how long),
-end (how, after how long, how far the main got; chased: the member, the mobs, the limit), and one assess line per
-danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold can
-be checked against real fights."""
+threat, chasers, the main's points left, hp, the member the same counted mob has hit the longest and for how long),
+end (how, after how long, how far the main got; chased: the member, the mobs with their distance, the limit, line,
+strength, party level), chase_withheld (撤退 a held back by a too strong chaser), and one assess line per danger
+episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold can be
+checked against real fights."""
 import math
 
 from . import samemap
@@ -78,6 +96,14 @@ ARRIVE_YD = 4.0
 STUCK_YD, STUCK_S = 2.0, 6.0
 CALM_S = 3.0
 CHASE_S = 20.0    # 撤退 a: the same mob on the same member this long in a retreat ends it (config retreat_chase_s)
+CHASE_YD = 10.0   # ... counted in a round only while that mob is this close to him (Supervisor msg_f64cda038366 no. 3)
+CHASE_GAP_S = 5.0  # ... a pair not counted for longer than this starts again (that chaser was shed for a while)
+# ... withheld while a mob fighting the party is this many levels above the party's average (longmove's danger line,
+# Supervisor msg_f64cda038366 no. 4): copies of longmove/config.py's defaults danger_levels / danger_levels_elite, used
+# when longmove's loader cannot be read (common/config.py longmove_lines; test_retreat.Strong checks they are equal)
+DANGER_LEVELS, DANGER_LEVELS_ELITE = 7, 3
+BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})   # longmove/danger.py's
+WITHHELD_LOG_S = 10.0  # a chase_withheld line at most this often (or when the strongest chaser changes)
 TICK_S = 5.0
 CONTINENTS = (0, 1)
 DEFAULT_WEIGHTS = {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
@@ -123,6 +149,35 @@ def level_factor(mob_level, party_level):
     return LEVEL_UP ** d if d >= 0 else max(LEVEL_MIN, LEVEL_DOWN ** (-d))
 
 
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def chase_yd(a, me_pos):
+    """How far an attackers entry `a` is from the member it attacks: the entry's distance (collector/record.py
+    attackers_of: that member's own look's when it lists the mob, else from the positions; a status-only one: its
+    status'), else from the entry's position and `me_pos`; None when neither is known."""
+    d = a.get("distance")
+    if _num(d):
+        return float(d)
+    p = a.get("pos")
+    if p and me_pos and len(p) >= 2 and all(_num(v) for v in p[:2]):
+        return _d3(p, me_pos)
+    return None
+
+
+def danger_line(rank, npc, normal, big):
+    """longmove/danger.py Levels.of: the levels above the party a mob must be to count as too strong: `big` for an
+    elite / rare / boss rank (BIG_RANKS) or an NPC, `normal` for the rest (0: that kind never counts)."""
+    return big if npc or str(rank or "").lower() in BIG_RANKS else normal
+
+
+def too_strong(level, rank, npc, party_level, normal, big):
+    """longmove/danger.py counts with the party's average level for the main's: level >= party level + its line."""
+    n = danger_line(rank, npc, normal, big)
+    return bool(n) and _num(level) and _num(party_level) and level >= party_level + n
+
+
 def route_of(trail, pos):
     """A member's way back: its trail's points newest first, up to a break, leaving out the ones next to `pos`."""
     if trail is None or not pos:
@@ -156,7 +211,10 @@ class Retreat:
         self.main_seen = []   # [(ts, pos)] of the main while retreating (stuck check)
         self.tick_t = None
         self.retreated = False
-        self.chase = {}       # (member, mob id) -> the first round of this retreat that mob was attacking that member
+        self.chase = {}       # (member, mob id) -> {"first", "last"}: the rounds of this retreat that mob was hitting
+        #                       that member close by (撤退 a: the first counted round, the latest; a gap > CHASE_GAP_S
+        #                       starts it again)
+        self.withheld = None  # the last chase_withheld line: {"t", "id" (its strongest chaser)} (rate limit)
 
     def threats(self, ind, rec, here, ts, window, on_map=None):
         """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first.
@@ -242,6 +300,7 @@ class Retreat:
         # followup review item 2, Supervisor msg_7bcc777453c9 "撤退结束判断也按地图过滤被攻击标记")
         on_att = samemap.attackers_on(rec, on_map)
         fight = any(members[n].get("combat") or on_att.get(n) for n in here)
+        counted = self._counted(here, on_att, members)   # 撤退 a: who is hit close by whom this round
         if threats or fight:
             self.sign_t = ts
             if self.ep_start is None:
@@ -289,15 +348,15 @@ class Retreat:
                 self.state, self.since, self.retreated = "retreat", ts, True
                 self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"
                 self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
-                self.chase = {}
-                self._chase_note(ts, here, on_att)
+                self.chase, self.withheld = {}, None
+                self._chase_note(ts, counted)
                 logs.append({"retreat": "start", "why": self.why, "main": main, "map": mmap, "score": score,
                              "line": round(line, 2), "strength": round(strength, 2), "full": round(full, 2),
                              "here": here, "party_level": _r(party_level), "mobs": threats[:12],
                              "routes": {n: len(r) for n, r in self.routes.items()}})
         elif self.state == "retreat":
             how, chased = None, None
-            self._chase_note(ts, here, on_att)
+            self._chase_note(ts, counted)
             if mi is None or main not in self.routes:
                 how = "no main"
             else:
@@ -315,16 +374,27 @@ class Retreat:
                     # this raised a TypeError, and none of the five guard files was written that round)
                     how = "stuck"
             if how is None:
-                # 撤退 a: the same mob still on the same member after retreat_chase_s (module docstring, "chased")
-                chased = self._chased(ts, here, on_att, cfg.get("retreat_chase_s") or CHASE_S)
+                # 撤退 a: the same mob still on the same member after retreat_chase_s (module docstring, "chased"),
+                # unless a too strong mob fights the party (decision 4: it is withheld, the retreat runs on)
+                chased = self._chased(ts, counted, here, cfg.get("retreat_chase_s") or CHASE_S)
                 if chased:
-                    how = "chased"
+                    normal = cfg.get("retreat_danger_levels", DANGER_LEVELS)
+                    big = cfg.get("retreat_danger_levels_elite", DANGER_LEVELS_ELITE)
+                    strong = self.strong(threats, rec, party_level, normal, big)
+                    if strong:
+                        line_w = self._withheld(ts, chased, strong, party_level, normal, big)
+                        if line_w:
+                            logs.append(line_w)
+                        chased = None
+                    else:
+                        how = "chased"
+                        chased.update(line=round(line, 2), strength=round(strength, 2), party_level=_r(party_level))
             if how:
                 logs.append(self._end(ts, how, mpos, members, score, **(chased or {})))
                 self.state = "done"
             elif ts - (self.tick_t or ts) >= TICK_S:
                 self.tick_t = ts
-                held = self._held(ts, here, on_att)
+                held = self._held(ts, counted, here)
                 logs.append({"retreat": "tick", "main": main, "after_s": round(ts - self.since, 1), "score": score,
                              "chasers": sum(1 for m in threats if m["how"] == "fighting"),
                              "coming": sum(1 for m in threats if m["how"] == "coming"),
@@ -346,36 +416,82 @@ class Retreat:
         i = min(range(len(route)), key=lambda k: _d3(route[k], pos))
         return len(route) - i
 
-    def _chase_note(self, ts, here, on_att):
-        """Every round of a retreat (its start round too): each (member here, mob in his attackers on the main's
-        map) pair gets the round it was first seen in this retreat (self.chase; a new retreat starts it empty)."""
+    def _counted(self, here, on_att, members):
+        """撤退 a's pairs this round (module docstring, "chased"): {(member here, mob id): (its attackers entry, yd)}
+        for each mob in his attackers on the main's map within CHASE_YD of him (chase_yd; unknown: not counted)."""
+        out = {}
         for n in here:
+            me = (members.get(n) or {}).get("pos")
             for a in on_att.get(n) or []:
-                self.chase.setdefault((n, str(a["id"])), ts)
+                yd = chase_yd(a, me)
+                if yd is not None and yd <= CHASE_YD:
+                    out[(n, str(a["id"]))] = (a, yd)
+        return out
 
-    def _held(self, ts, here, on_att):
-        """[(seconds, member, attackers entry)] of the pairs on this round: how long that mob has been on that member
-        in this retreat (since its first round, self.chase), longest first (then the member's place in `here`)."""
+    def _chase_note(self, ts, counted):
+        """Every round of a retreat (its start round too): each pair counted this round (_counted) keeps its first
+        round, or starts again when its last counted round is more than CHASE_GAP_S ago (self.chase; a new retreat
+        starts it empty)."""
+        for k in counted:
+            st = self.chase.get(k)
+            if st is None or ts - st["last"] > CHASE_GAP_S:
+                self.chase[k] = {"first": ts, "last": ts}
+            else:
+                st["last"] = ts
+
+    def _held(self, ts, counted, here):
+        """[(seconds, member, attackers entry, yd)] of the pairs counted this round: how long that mob has been on that
+        member close by in this retreat (since its first round, self.chase), longest first (then the member's place in
+        `here`, then the mob id)."""
         out = []
-        for k, n in enumerate(here):
-            for a in on_att.get(n) or []:
-                first = self.chase.get((n, str(a["id"])))
-                if first is not None:
-                    out.append((ts - first, k, n, a))
+        place = {n: k for k, n in enumerate(here)}
+        for (n, mid), (a, yd) in counted.items():
+            st = self.chase.get((n, mid))
+            if st is not None:
+                out.append((ts - st["first"], place.get(n, len(place)), n, a, yd))
         out.sort(key=lambda x: (-x[0], x[1], str(x[3]["id"])))
-        return [(s, n, a) for s, _k, n, a in out]
+        return [(s, n, a, yd) for s, _k, n, a, yd in out]
 
-    def _chased(self, ts, here, on_att, chase_s):
-        """撤退 a (module docstring, "chased"): the member here whose same mob has attacked him the longest, once
-        that is chase_s or more -> {"member", "mobs": [{"id", "name", "for_s"}] (his mobs on him that long),
+    def _chased(self, ts, counted, here, chase_s):
+        """撤退 a (module docstring, "chased"): the member here whose same mob has hit him close by the longest, once
+        that is chase_s or more -> {"member", "mobs": [{"id", "name", "for_s", "yd"}] (his mobs on him that long),
         "chase_s"}; else None."""
-        held = [h for h in self._held(ts, here, on_att) if h[0] >= chase_s]
+        held = [h for h in self._held(ts, counted, here) if h[0] >= chase_s]
         if not held:
             return None
         who = held[0][1]
         return {"member": who, "chase_s": chase_s,
-                "mobs": [{"id": str(a["id"]), "name": a.get("name"), "for_s": round(s, 1)} for s, n, a in held
-                         if n == who]}
+                "mobs": [{"id": str(a["id"]), "name": a.get("name"), "for_s": round(s, 1), "yd": _r(yd)}
+                         for s, n, a, yd in held if n == who]}
+
+    def strong(self, threats, rec, party_level, normal, big):
+        """The mobs fighting the party on the main's map (threats "fighting") too strong for 撤退 a (too_strong: an NPC
+        by the record's kind), strongest first (its threat weight, then its level): [{"id", "name", "level", "rank",
+        "npc", "over" (levels above the party), "line", "yd", "w"}]."""
+        kind = {str(x.get("id")): x.get("kind") for x in rec.get("mobs") or [] if isinstance(x, dict)}
+        out = []
+        for m in threats:
+            if m["how"] != "fighting":
+                continue
+            npc = kind.get(m["id"]) == "npc"
+            if too_strong(m["level"], m["rank"], npc, party_level, normal, big):
+                out.append({"id": m["id"], "name": m["name"], "level": m["level"], "rank": m["rank"], "npc": npc,
+                            "over": _r(m["level"] - party_level), "line": danger_line(m["rank"], npc, normal, big),
+                            "yd": m["yd"], "w": m["w"]})
+        out.sort(key=lambda s: (-s["w"], -s["level"], s["id"]))
+        return out
+
+    def _withheld(self, ts, chased, strong, party_level, normal, big):
+        """The chase_withheld line when it is due (the first of this retreat, WITHHELD_LOG_S after the last one, or
+        another strongest chaser), else None."""
+        w = self.withheld
+        if w and ts - w["t"] < WITHHELD_LOG_S and w["id"] == strong[0]["id"]:
+            return None
+        self.withheld = {"t": ts, "id": strong[0]["id"]}
+        return {"retreat": "chase_withheld", "after_s": round(ts - (self.since or ts), 1), "member": chased["member"],
+                "mobs": chased["mobs"], "chase_s": chased["chase_s"], "strongest": strong[0],
+                "too_strong": len(strong), "party_level": _r(party_level),
+                "danger_levels": {"normal": normal, "elite_rare_npc": big}}
 
     def _end(self, ts, how, mpos, members, score, **extra):
         line = {"retreat": "end", "how": how, "after_s": round(ts - (self.since or ts), 1), "score": score,

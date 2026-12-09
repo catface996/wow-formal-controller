@@ -3,8 +3,12 @@ orca/scorecard-guard-changes-20261208.md #4: "撤退中有人被 ≥3 只追打�
 his "暂时不需要优化撤退方案"). 2026-12-08 18:44:56 Owenheal itself 42 % with 3 mobs on it, 19:11:17 Owenfrost 39 % with
 5 on him 2-12 yd away: it cast only instants between the legs and both died. In a retreat, while someone within 40 yd
 has 3 or more mobs on him and is below 50 %, R_retreat/mobbed_heal (decide/trees/healer.py MOBBED, before the walk)
-heals as C_fight does, cast bars included. The five real guards on one record (decide/tests/party.py), in the retreat
-scene of test_retreat.Back.
+heals a mobbed teammate as C_fight does, cast bars included; after reviews/review-retreat-ab-20261208.md and the
+Supervisor's msg_f64cda038366: only the mobbed teammates get the bars (item 1), Owenheal itself mobbed walks and casts
+instants only (decision 1), at most 8 s of standing a retreat (decision 2), only while the main is within 30 yd (item
+2), the global cooldown leaves the round to the walk while it walks (item 4); mobbed_instant (after instant_heal) gives
+the mobbed instants between the legs. The five real guards on one record (decide/tests/party.py), in the retreat scene
+of test_retreat.Back.
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import math
 import unittest
@@ -12,14 +16,15 @@ from unittest import mock
 
 from decide.tests.party import IDS, act, mob
 from decide.tests.test_retreat import Back, by, retreating
-from decide.tree import HOLD, Group
+from decide.tree import HOLD, Group, Rule
 from decide.trees import healer as H
 from decide.trees import TREES
 
 BARS = {2050, 2052, 2053, 2054}           # Lesser Heal 1-3, Heal 1 (decide/tests/test_healer.py PRIEST)
-HEAL, PWS = 2054, 600
+HEAL, PWS, RENEW, DP = 2054, 600, 6074, 19236
 OTHERS = ("Owentank", "Owenlight", "Owenfrost", "Owenblade")
 WALKING = ("Owenheal/R_retreat/walk", "Owenheal/R_retreat/hold")
+MOBBED_ROWS = "Owenheal/R_retreat/mobbed_heal/"
 
 
 class Scene:
@@ -47,10 +52,10 @@ class Scene:
             self.res = self.b.round()
         return self.res
 
-    def mob_on(self, name, k=3, hp=40, yd=2.0):
+    def mob_on(self, name, k=3, hp=40, yd=2.0, held=True):
         """k mobs on member `name` (yd off, their target him, his status lists them; earlier ones of this helper taken
-        off him), his hp set without a fall to read (module 2's hp history cleared); he stops walking (they hold
-        him)."""
+        off him), his hp set without a fall to read (module 2's hp history cleared); held: he stops walking (they
+        hold him)."""
         p = self.b.p
         x, y, z = p.pos(name)
         ids = [f"{name}-{i}" for i in range(k)]
@@ -59,7 +64,8 @@ class Scene:
         keep = [a["id"] for a in p.party[name]["attackers"] if not a["id"].startswith(name + "-")]
         p.set(name, attackers=keep + ids, combat=True, hp=hp)
         p.pipe.hp_seen.pop(name, None)
-        p.walkers[name] = 0.0
+        if held:
+            p.walkers[name] = 0.0
 
     def hp(self, name, hp):
         self.b.p.set(name, hp=hp)
@@ -70,6 +76,9 @@ class Scene:
 
     def lines(self, kind=None):
         return [x for x in self.b.lines("Owenheal") if kind is None or x["retreat"] == kind]
+
+    def main_yd(self):
+        return math.dist(self.b.p.pos("Owenheal")[:2], self.b.p.pos("Owentank")[:2])
 
 
 def acts(s, rounds, who="Owenheal"):
@@ -82,17 +91,35 @@ def acts(s, rounds, who="Owenheal"):
     return out
 
 
+def full(s, rounds, who="Owenheal"):
+    """[(do, spell, target, by, the main's distance before the round)] of `who` for `rounds` rounds."""
+    out = []
+    for _ in range(rounds):
+        yd = s.main_yd()
+        res = s.round()
+        a = act(res[who])
+        out.append((a.get("do"), a.get("spell"), a.get("target"), by(res, who), round(yd, 1)))
+    return out
+
+
+def stood(s):
+    """The healer's standing seconds in this retreat so far (healer.stand: the stands over plus the current one)."""
+    st = s.g().memory.get("mobbed_stand") or {"s": 0.0, "t": None}
+    return st["s"] + (s.b.p.now[0] - st["t"] if st["t"] is not None else 0.0)
+
+
 class Heals(unittest.TestCase):
     def test_three_on_the_paladin_below_half_it_stops_and_heals_with_a_bar(self):
         s = Scene()
         s.mob_on("Owenlight")
         self.assertTrue(s.g().memory.get("move"), "on its way to a point of its way back")
         got = acts(s, 4)
-        self.assertEqual((got[0][0], got[0][2]), ("move", "Owenheal/R_retreat/mobbed_heal/C4_heal"), got)
-        self.assertEqual((got[1][0], got[1][2]), ("cast", "Owenheal/R_retreat/mobbed_heal/C4_heal"), got)
+        self.assertEqual((got[0][0], got[0][2]), ("move", MOBBED_ROWS + "C4_heal"), got)
+        self.assertEqual((got[1][0], got[1][2]), ("cast", MOBBED_ROWS + "C4_heal"), got)
         self.assertIn(got[1][1], BARS)
-        self.assertEqual(got[2], (None, None, "Owenheal/R_retreat/mobbed_heal/casting"), "its bar runs")
-        self.assertEqual([(x["member"], x["hp"], x["mobs"]) for x in s.lines("mobbed")], [("Owenlight", 40, 3)])
+        self.assertEqual(got[2], (None, None, MOBBED_ROWS + "casting"), "its bar runs")
+        self.assertEqual([(x["member"], x["hp"], x["mobs"], x["stand"]) for x in s.lines("mobbed")],
+                         [("Owenlight", 40, 3, "yes")])
 
     def test_the_stop_is_where_it_stands_and_the_bar_targets_him(self):
         s = Scene()
@@ -114,16 +141,7 @@ class Heals(unittest.TestCase):
         res = s.round()
         a = act(res["Owenheal"])
         self.assertEqual((a.get("do"), a.get("spell"), a.get("target"), by(res, "Owenheal")),
-                         ("cast", HEAL, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_heal/C4_heal"))
-
-    def test_itself_mobbed_it_heals_itself_with_a_bar(self):
-        s = Scene()
-        s.mob_on("Owenheal")
-        self.assertEqual(act(s.round()["Owenheal"]).get("do"), "move")
-        a = act(s.round()["Owenheal"])
-        self.assertIn(a.get("spell"), BARS)
-        self.assertIsNone(a.get("target"), "on itself")
-        self.assertEqual(s.lines("mobbed")[0]["member"], "Owenheal")
+                         ("cast", HEAL, IDS["Owenlight"], MOBBED_ROWS + "C4_heal"))
 
     def test_in_danger_the_instant_first_without_bars_while_walking_then_a_bar(self):
         s = Scene()
@@ -131,11 +149,344 @@ class Heals(unittest.TestCase):
         res = s.round()
         a = act(res["Owenheal"])
         self.assertEqual((a.get("spell"), a.get("target"), by(res, "Owenheal")),
-                         (PWS, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_heal/C2_danger"))
+                         (PWS, IDS["Owenlight"], MOBBED_ROWS + "C2_danger"))
         self.assertFalse({f["spell"] for f in a.get("fallback") or []} & BARS, "walking: no bar in the fallbacks")
         got = acts(s, 4)
         self.assertTrue(any(sp in BARS for _d, sp, _b in got), ("then a bar on him", got))
-        self.assertTrue(all("/mobbed_heal/" in b for _d, _sp, b in got), got)
+        self.assertTrue(all(MOBBED_ROWS in b for _d, _sp, b in got), got)
+
+
+class WhoGetsTheBars(unittest.TestCase):
+    """Review item 1: the cast bars are for the mobbed teammates (the members the case is about), lowest hp first;
+    C4's own order (below the Heal line first, the main first) gave them to the tank."""
+
+    def bars_on(self, s, rounds=8):
+        return [(sp, tg) for d, sp, tg, b, _yd in full(s, rounds) if d == "cast" and sp in BARS]
+
+    def test_the_paladin_at_40_with_3_mobs_and_the_tank_at_70_the_heal_goes_to_the_paladin(self):
+        """The review's scratch_b.py scene: 5 rounds and no bar for Owenlight before."""
+        s = Scene()
+        s.hp("Owentank", 70)
+        s.mob_on("Owenlight")
+        got = self.bars_on(s)
+        self.assertGreaterEqual(len(got), 2, got)
+        self.assertEqual({tg for _sp, tg in got}, {IDS["Owenlight"]}, got)
+
+    def test_the_19_11_case_the_mage_at_39_with_5_mobs_and_the_tank_at_60(self):
+        s = Scene()
+        s.hp("Owentank", 60)
+        s.mob_on("Owenfrost", k=5, hp=39)
+        got = self.bars_on(s, 5)
+        self.assertTrue(got)
+        self.assertEqual({tg for _sp, tg in got}, {IDS["Owenfrost"]}, got)
+        self.assertEqual([(x["member"], x["mobs"]) for x in s.lines("mobbed")], [("Owenfrost", 5)])
+
+    def test_two_mobbed_the_lowest_first(self):
+        s = Scene()
+        s.mob_on("Owenlight", hp=45)
+        s.mob_on("Owenfrost", hp=30)
+        got = self.bars_on(s, 3)
+        self.assertEqual(got[0][1], IDS["Owenfrost"], got)
+
+    def test_nobody_else_gets_a_heal_from_it(self):
+        """The tank at 60 % (below his Heal line, not mobbed, not in danger): no cast on him in a mobbed retreat."""
+        s = Scene()
+        s.hp("Owentank", 60)
+        s.mob_on("Owenlight")
+        got = full(s, 10)
+        self.assertFalse([x for x in got if x[0] == "cast" and x[2] == IDS["Owentank"]], got)
+
+    def test_someone_else_in_danger_first_it_walks_and_shields_him(self):
+        """The tank at 15 % (not mobbed) comes first in C2's order: no standing (stand "danger_first"); the retreat's
+        instant_heal shields him between the legs; no bar for anyone."""
+        s = Scene()
+        s.hp("Owentank", 15)
+        s.mob_on("Owenlight")
+        got = full(s, 4)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "danger_first")
+        self.assertFalse([x for x in got if MOBBED_ROWS in x[3]], got)
+        self.assertFalse([x for x in got if x[1] in BARS], got)
+        self.assertIn(("cast", PWS, IDS["Owentank"], "Owenheal/R_retreat/instant_heal"), [x[:4] for x in got], got)
+
+    def test_the_rows_heal_only_the_mobbed_even_past_the_order_check(self):
+        """b_c2 / b_c4 themselves take only the mobbed teammates (stand_why's order check patched out): the tank at
+        15 %, first in C2's order, gets nothing from the rows; Owenlight (mobbed, 15 %) gets the shield."""
+        s = Scene()
+        s.hp("Owentank", 15)
+        s.mob_on("Owenlight", hp=15)
+        with mock.patch("decide.trees.healer.stand_why", lambda c: None):
+            res = s.round()
+        a = act(res["Owenheal"])
+        self.assertEqual((a.get("spell"), a.get("target"), by(res, "Owenheal")),
+                         (PWS, IDS["Owenlight"], MOBBED_ROWS + "C2_danger"))
+
+
+class Itself(unittest.TestCase):
+    """Decision 1 (review item 3): Owenheal itself mobbed does not stand to cast; it walks its way back (its rule "hit
+    -> move away first") and casts instants only, Power Word: Shield -> Renew -> Desperate Prayer."""
+
+    def test_itself_mobbed_it_walks_and_casts_instants_only(self):
+        s = Scene()
+        s.mob_on("Owenheal", held=False)
+        x0 = s.b.p.pos("Owenheal")[0]
+        got = full(s, 8)
+        self.assertFalse([g for g in got if g[1] in BARS], got)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3]], ("no stop, no stand", got))
+        casts = [(sp, b) for d, sp, _tg, b, _yd in got if d == "cast"]
+        self.assertEqual([sp for sp, _b in casts], [PWS, RENEW, DP], got)
+        self.assertEqual({b for _sp, b in casts}, {"Owenheal/R_retreat/mobbed_instant"})
+        self.assertTrue(all(tg is None for d, _sp, tg, _b, _yd in got if d == "cast"), "on itself")
+        self.assertGreaterEqual(sum(1 for g in got if g[0] == "move"), 3, "it keeps walking")
+        self.assertLess(s.b.p.pos("Owenheal")[0], x0 - 20, "west, the way back")
+        self.assertLess(max(g[4] for g in got), 10, "it keeps up with the main")
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "self")
+        self.assertEqual((s.g().memory.get("mobbed_stand") or {}).get("s", 0.0), 0.0, "never stood")
+
+    def test_itself_and_the_paladin_mobbed_it_does_not_stand_either(self):
+        s = Scene()
+        s.mob_on("Owenheal", held=False)
+        s.mob_on("Owenlight", hp=30)
+        got = full(s, 6)
+        self.assertFalse([g for g in got if g[1] in BARS or MOBBED_ROWS in g[3]], got)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "self")
+
+    def test_in_danger_itself_the_emergency_first(self):
+        """Itself at 15 % with 3 on it: instant_heal's Desperate Prayer first (r_heal, as before), then the rest."""
+        s = Scene()
+        s.mob_on("Owenheal", hp=15, held=False)
+        got = full(s, 4)
+        casts = [(sp, b) for d, sp, _tg, b, _yd in got if d == "cast"]
+        self.assertEqual(casts[0], (DP, "Owenheal/R_retreat/instant_heal"), got)
+        self.assertFalse([g for g in got if g[1] in BARS], got)
+
+
+class Cap(unittest.TestCase):
+    """Decision 2: per retreat it stands to cast at most 8 s in all (from the stop to the walk's next move); then the
+    walk goes on with instants between the legs; the use is logged (mobbed_end stood_s) and the cap (mobbed_cap)."""
+
+    def scene(self):
+        s = Scene()
+        s.b.p.walkers["Owentank"] = 2.0          # the main stays within 30 yd, still walking (no "stuck" end)
+        s.mob_on("Owenlight")
+        return s
+
+    def test_it_stands_8_s_at_most_then_walks_with_instants(self):
+        s = self.scene()
+        t0 = s.b.p.now[0]
+        got = full(s, 14)
+        walk = next(k for k, g in enumerate(got) if g[3] == "Owenheal/R_retreat/walk")
+        self.assertTrue(all(MOBBED_ROWS in g[3] for g in got[:walk]), got)
+        self.assertEqual(walk, 8, ("the stop at 0, Heals at 1 and 4, its walk at 8", got))
+        self.assertFalse([g for g in got[walk:] if MOBBED_ROWS in g[3]], got)
+        self.assertIn(("cast", PWS, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant"),
+                      [g[:4] for g in got[walk:]], "instants on him between the legs")
+        cap = s.lines("mobbed_cap")
+        self.assertEqual(len(cap), 1, s.lines())
+        self.assertEqual((cap[0]["member"], cap[0]["cap_s"]), ("Owenlight", 8.0))
+        self.assertLessEqual(cap[0]["stood_s"], 8.0)
+        self.assertEqual(s.g().memory["mobbed_stand"]["s"], 8.0)
+        self.assertLessEqual(s.b.p.now[0] - t0, 14.0)
+        s.hp("Owenlight", 80)
+        s.round()
+        end = s.lines("mobbed_end")
+        self.assertEqual([(x["stood_s"], x["retreat_stood_s"]) for x in end], [(8.0, 8.0)], s.lines())
+        s.mob_on("Owenfrost", hp=35)              # a new case in the same retreat: its 8 s are used up
+        got = full(s, 3)
+        self.assertEqual(s.lines("mobbed")[-1]["stand"], "cap")
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3]], got)
+
+    def test_no_bar_that_would_end_past_the_8_s(self):
+        """At 7 s of standing a 2.5 s Heal does not fit: only an instant, then the walk."""
+        s = self.scene()
+        got = full(s, 9)
+        bars_at = [k for k, g in enumerate(got) if g[1] in BARS]
+        self.assertEqual(bars_at, [1, 4], got)
+        self.assertEqual(got[7][1], RENEW, ("an instant standing in the last round", got))
+
+    def test_a_second_case_in_the_same_retreat_has_only_what_is_left(self):
+        s = self.scene()
+        full(s, 6)                                # stood 6 s: the stop, two Heals (the second runs out at 6.5)
+        s.hp("Owenlight", 80)
+        full(s, 2)                                # its bar runs out, the case ends, the walk goes on
+        self.assertEqual([x["why"] for x in s.lines("mobbed_end")], ["hp"])
+        used = s.g().memory["mobbed_stand"]["s"]
+        self.assertGreaterEqual(used, 6.0)
+        s.mob_on("Owenfrost", hp=35)
+        got = full(s, 6)
+        self.assertFalse([g for g in got if g[1] in BARS], ("no 2.5 s bar fits in what is left", got))
+        self.assertLessEqual(stood(s), 8.0)
+        self.assertEqual(len(s.lines("mobbed_cap")), 1)
+        s.hp("Owenfrost", 80)
+        s.round()
+        first, second = s.lines("mobbed_end")
+        self.assertEqual(first["stood_s"], first["retreat_stood_s"])
+        self.assertEqual(second["retreat_stood_s"], round(stood(s), 1))
+        self.assertEqual(second["stood_s"], round(second["retreat_stood_s"] - first["retreat_stood_s"], 1),
+                         "each case its own seconds, the retreat's in all")
+
+    def test_two_mobbed_teammates_do_not_keep_it_past_8_s(self):
+        """Owenlight and Owenfrost both mobbed: once the 8 s are used (instants for one, then the other, would keep
+        it standing), it walks on."""
+        s = self.scene()
+        s.mob_on("Owenfrost", hp=35)
+        got = full(s, 14)
+        walk = next(k for k, g in enumerate(got) if g[3] == "Owenheal/R_retreat/walk")
+        self.assertLessEqual(walk, 8, got)
+        self.assertLessEqual(s.g().memory["mobbed_stand"]["s"], 8.0)
+        self.assertFalse([g for g in got[walk:] if MOBBED_ROWS in g[3]], got)
+
+    def test_a_new_retreat_has_its_8_s_again(self):
+        c = mock.Mock()
+        c.memory = {"mobbed_stand": {"since": 1.0, "s": 8.0, "t": None, "at": None, "act": None, "capped": True}}
+        c.info = {"retreat": {"on": True, "since": 2.0, "routes": {}}}
+        c.now = 5.0
+        self.assertEqual(H.stood_s(c), 0.0)
+        self.assertFalse(c.memory["mobbed_stand"]["capped"])
+        c.memory["mobbed_stand"].update(t=3.0, s=1.5)
+        self.assertEqual(H.stood_s(c), 3.5, "the current stand counts")
+
+
+class MainDistance(unittest.TestCase):
+    """Review item 2: it stands to cast only while the main is within 30 yd (SAFE_ANCHOR_YD, as C3 / C4 in a fight);
+    beyond, it walks with instants, so the party never runs far from a healer that stopped; the distance is logged."""
+
+    def test_the_main_beyond_30_yd_it_walks_and_shields_him(self):
+        """The main kept 35 yd west of the healer (both walk west): no stand, a shield on Owenlight between the legs."""
+        s = Scene()
+        s.b.p.walkers["Owentank"] = 0.0
+
+        def keep():
+            hx, hy, hz = s.b.p.pos("Owenheal")
+            s.b.p.set("Owentank", pos=(hx - 35.0, hy, hz))
+        keep()
+        s.mob_on("Owenlight", hp=40)
+        got = []
+        for _ in range(5):
+            keep()
+            got += full(s, 1)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertIn(("cast", PWS, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant"), [g[:4] for g in got])
+        start = s.lines("mobbed")[0]
+        self.assertEqual(start["stand"], "main_far")
+        self.assertGreater(start["main_yd"], 30)
+
+    def test_standing_until_the_main_is_beyond_30_yd_then_it_walks_on(self):
+        """The main walks on 7 yd a round: no bar starts once it is beyond 30 yd; the one running then ends and the
+        walk goes on; the healer never falls 50 yd behind."""
+        s = Scene()
+        s.mob_on("Owenlight")
+        got = [g for g in full(s, 12) if g[3].startswith("Owenheal/R_retreat/")]
+        bars = [g for g in got if g[0] == "cast" and g[1] in BARS]
+        self.assertTrue(bars, got)
+        self.assertTrue(all(g[4] <= H.MOBBED_MAIN_YD for g in bars), ("a bar only within 30 yd", got))
+        walk = next(k for k, g in enumerate(got) if g[3] == "Owenheal/R_retreat/walk")
+        self.assertGreater(got[walk][4], H.MOBBED_MAIN_YD, got)
+        self.assertFalse([g for g in got[walk:] if g[1] in BARS], got)
+        self.assertLess(max(g[4] for g in got), 50, got)
+        self.assertEqual(H.MOBBED_MAIN_YD, H.SAFE_ANCHOR_YD)
+
+    def test_the_lines_say_how_far_the_main_is(self):
+        s = Scene()
+        s.mob_on("Owenlight")
+        full(s, 3)
+        s.hp("Owenlight", 80)
+        full(s, 4)
+        start, end = s.lines("mobbed")[0], s.lines("mobbed_end")[0]
+        self.assertLess(start["main_yd"], 10)
+        self.assertGreater(end["main_yd"], start["main_yd"], "the main walked on while it stood")
+
+
+class GlobalCooldown(unittest.TestCase):
+    """Review item 4: in the global cooldown the rows hold only while it stands (the bar comes next round); while it
+    walks they leave the round to the walk (its move is re-sent)."""
+
+    def test_walking_in_the_global_cooldown_the_walk_goes_on(self):
+        """Owenfrost and Owenlight mobbed 37-38 yd off to the north (beyond 36: from here only instants for them), the
+        healer walking west: a Renew on Owenfrost; the next round, in the global cooldown, the Renew on Owenlight is not
+        sent and the walk, due for its re-send, moves on (no HOLD at the rows)."""
+        s = Scene()
+        hx, hy, hz = s.b.p.pos("Owenheal")
+        s.b.p.set("Owenlight", pos=(hx, hy + 38.0, hz))
+        s.b.p.set("Owenfrost", pos=(hx, hy + 37.0, hz))
+        s.mob_on("Owenlight", hp=40)
+        s.mob_on("Owenfrost", hp=35)
+        g = s.g()
+        now = s.b.p.now[0]
+        g.memory["shield"] = {IDS["Owenlight"]: now, IDS["Owenfrost"]: now}   # Weakened Soul: Renew is what is left
+        res = s.round()
+        self.assertEqual((act(res["Owenheal"]).get("spell"), act(res["Owenheal"]).get("target"), by(res, "Owenheal")),
+                         (RENEW, IDS["Owenfrost"], MOBBED_ROWS + "C4_heal"))
+        self.assertTrue(g.memory.get("move"), "walking")
+        g.memory["move"]["sent"] -= 5.0                               # its re-send is due
+        t = s.b.p.now[0]
+        res = s.round()
+        self.assertGreater(g.memory.get("gcd_until", 0.0), t, "that round was inside the global cooldown")
+        self.assertEqual((act(res["Owenheal"]).get("do"), by(res, "Owenheal")), ("move", "Owenheal/R_retreat/walk"))
+
+    def test_standing_in_the_global_cooldown_it_holds_for_the_bar(self):
+        """Standing (after its stop), Owenlight in danger: the shield, then in the cooldown a HOLD at the rows (the
+        Heal comes next round), not the walk."""
+        s = Scene()
+        s.b.p.games["Owenheal"].fail["move_to"] = "ERR no path"   # it stands
+        s.round()
+        s.b.p.games["Owenheal"].fail.clear()
+        s.mob_on("Owenlight", hp=15)
+        got = full(s, 3)
+        self.assertEqual(got[0][:4], ("cast", PWS, IDS["Owenlight"], MOBBED_ROWS + "C2_danger"), got)
+        self.assertEqual(got[1][:4], (None, None, None, MOBBED_ROWS + "C2_danger"), ("the cooldown's HOLD", got))
+        self.assertIn(got[2][1], BARS, got)
+
+
+class Stand(unittest.TestCase):
+    """The stand's seconds (decision 2): from the stop (or the first bar while it stands) to the walk's next move."""
+
+    def test_stood_s_counts_from_the_stop_to_the_walks_move(self):
+        s = Scene()
+        s.mob_on("Owenlight")
+        t0 = s.b.p.now[0]
+        full(s, 3)                                # the stop at t0, the Heal at t0 + 1, its bar
+        s.hp("Owenlight", 80)
+        got = full(s, 3)                          # the bar runs out (t0 + 3.5), the walk's move at t0 + 4
+        k = next(i for i, g in enumerate(got) if g[3] == "Owenheal/R_retreat/walk")
+        t_walk = t0 + 3 + k
+        end = s.lines("mobbed_end")[0]
+        self.assertEqual(end["stood_s"], round(t_walk - t0, 1), (got, end))
+        full(s, 1)
+        self.assertEqual(s.g().memory["mobbed_stand"]["s"], round(t_walk - t0, 1))
+        self.assertIsNone(s.g().memory["mobbed_stand"]["t"])
+
+    def test_a_hold_in_the_cooldown_keeps_the_stand(self):
+        """Walking: the stop for the Heal; a round in the global cooldown: HOLD at the rows; the Heal: one stand from
+        the stop on, not ended by the stop it sent itself."""
+        s = Scene()
+        s.mob_on("Owenlight")
+        t_stop = s.b.p.now[0]
+        got = full(s, 1)
+        self.assertEqual((got[0][0], got[0][3]), ("move", MOBBED_ROWS + "C4_heal"), got)
+        s.g().memory["gcd_until"] = s.b.p.now[0] + 0.5
+        got = full(s, 2)
+        self.assertEqual((got[0][0], got[0][3]), (None, MOBBED_ROWS + "C4_heal"), ("the cooldown's HOLD", got))
+        self.assertIn(got[1][1], BARS, got)
+        st = s.g().memory["mobbed_stand"]
+        self.assertEqual((st["t"], st["s"]), (t_stop, 0.0))
+
+    def test_the_leg_is_logged_anew_when_the_walk_goes_on(self):
+        """The main walks off beyond 30 yd while it stands (the case still on): the walk goes on and logs its leg again,
+        its time from there."""
+        s = Scene()
+        s.mob_on("Owenlight")
+        for _ in range(12):
+            t = s.b.p.now[0]
+            n = len([x for x in s.lines() if x["retreat"] == "leg"])
+            res = s.round()
+            if by(res, "Owenheal") == "Owenheal/R_retreat/walk":
+                break
+        else:
+            self.fail("it never walked on")
+        self.assertFalse(s.lines("mobbed_end"), "the case is still on (the main far)")
+        legs = [x for x in s.lines() if x["retreat"] == "leg"]
+        self.assertEqual(len(legs), n + 1, "a leg line in the round the walk goes on")
+        self.assertEqual(s.g().memory["retreat_walk"]["leg_t"], t)
 
 
 class Unchanged(unittest.TestCase):
@@ -189,6 +540,7 @@ class Unchanged(unittest.TestCase):
         for n in OTHERS:
             r = next(ch for ch in TREES[n].children if ch.name == "R_retreat")
             self.assertNotIn("mobbed_heal", [ch.name for ch in r.children], n)
+            self.assertNotIn("mobbed_instant", [ch.name for ch in r.children], n)
 
 
 class Ends(unittest.TestCase):
@@ -199,12 +551,12 @@ class Ends(unittest.TestCase):
         self.assertIn(act(s.round()["Owenheal"]).get("spell"), BARS, "the Heal's bar starts (2.5 s)")
         s.hp("Owenlight", 80)                               # healed (by the paladin, say): the case is over
         res = s.round()
-        self.assertEqual(by(res, "Owenheal"), "Owenheal/R_retreat/mobbed_heal/casting", "its bar runs out first")
+        self.assertEqual(by(res, "Owenheal"), MOBBED_ROWS + "casting", "its bar runs out first")
         leg = s.g().memory["retreat_walk"]["i"] + 1
         for _ in range(3):
             t = s.b.p.now[0]
             res = s.round()
-            if by(res, "Owenheal") != "Owenheal/R_retreat/mobbed_heal/casting":
+            if by(res, "Owenheal") != MOBBED_ROWS + "casting":
                 break
         self.assertEqual((act(res["Owenheal"]).get("do"), by(res, "Owenheal")), ("move", "Owenheal/R_retreat/walk"))
         self.assertEqual([(x["member"], x["why"], x["hp"]) for x in s.lines("mobbed_end")], [("Owenlight", "hp", 80)])
@@ -239,7 +591,9 @@ class Ends(unittest.TestCase):
         s.b.p.pipe.retreat.routes = {}
         res = s.round()
         self.assertFalse(by(res, "Owenheal").startswith("Owenheal/R_retreat"), res["Owenheal"]["by"])
-        self.assertEqual([x["why"] for x in s.lines("mobbed_end")], ["retreat_over"])
+        end = s.lines("mobbed_end")
+        self.assertEqual([x["why"] for x in end], ["retreat_over"])
+        self.assertEqual((end[0]["stood_s"], end[0]["retreat_stood_s"]), (1.0, 1.0), "the stop round")
         self.assertNotIn("mobbed", s.g().memory)
 
 
@@ -281,14 +635,17 @@ class Table(unittest.TestCase):
     def test_the_group_comes_before_the_walk_its_rows_in_order(self):
         r = next(ch for ch in H.TREE.children if ch.name == "R_retreat")
         self.assertEqual([ch.name for ch in r.children],
-                         ["rooted", "stop_attack", "mobbed_heal", "walk", "instant_heal", "hold"])
+                         ["rooted", "stop_attack", "mobbed_heal", "walk", "instant_heal", "mobbed_instant", "hold"])
         grp = r.children[2]
         self.assertIsInstance(grp, Group)
         self.assertEqual([ch.name for ch in grp.children], [n for n, _w, _t in H.MOBBED])
         self.assertEqual([n for n, _w, _t in H.MOBBED], ["casting", "C2_danger", "C4_heal"])
+        self.assertIs(H.MOBBED[0][1], H.busy)
         self.assertIs(H.MOBBED[0][2](None), HOLD)
-        self.assertEqual([t.__name__ for _n, _w, t in H.MOBBED[1:]], ["c2_danger", "c4_heal"])
-        self.assertEqual((H.MOBBED_MOBS, H.MOBBED_HP), (3, 50))
+        self.assertEqual([w for _n, w, _t in H.MOBBED[1:]], [H.stand_ok, H.stand_ok], "only while it may stand")
+        self.assertEqual([t.__name__ for _n, _w, t in H.MOBBED[1:]], ["b_c2", "b_c4"])
+        self.assertIsInstance(r.children[5], Rule)
+        self.assertEqual((H.MOBBED_MOBS, H.MOBBED_HP, H.MOBBED_STAND_MAX_S, H.MOBBED_MAIN_YD), (3, 50, 8.0, 30.0))
 
 
 class Lines(unittest.TestCase):
@@ -302,10 +659,14 @@ class Lines(unittest.TestCase):
             s.round()
         self.assertEqual(len(s.lines("mobbed")), 1, s.lines())
         self.assertEqual(len(s.lines("mobbed_end")), 1, s.lines())
-        start = s.lines("mobbed")[0]
+        start, end = s.lines("mobbed")[0], s.lines("mobbed_end")[0]
         self.assertEqual({k for k in start if k not in ("t", "src", "dry_run")},
-                         {"retreat", "member", "hp", "mobs", "yd", "after_s"})
+                         {"retreat", "member", "hp", "mobs", "yd", "main_yd", "stand", "after_s"})
+        self.assertEqual({k for k in end if k not in ("t", "src", "dry_run")},
+                         {"retreat", "member", "why", "after_s", "hp", "main_yd", "stood_s", "retreat_stood_s"})
         self.assertGreater(start["after_s"], 0)
+        self.assertGreater(end["stood_s"], 0)
+        self.assertFalse([x for x in s.lines() if "started" in x])
 
 
 if __name__ == "__main__":

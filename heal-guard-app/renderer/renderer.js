@@ -32,8 +32,9 @@ const NODE = {
   // held in place in a retreat (decide/trees/shared.py retreat_group rooted, Supervisor 2026-12-08 msg_1f58903c6869;
   // behind the switch retreat_rooted in decide/config.json, off by default)
   rooted: '被定身', stunned: '昏迷中不动', unread: '读不到状态，等定身时间到', hit_back: '原地反击', nuke: '原地输出',
-  // 撤退 b: someone mobbed in a retreat, the healer heals as in a fight (decide/trees/healer.py MOBBED, scorecard #4)
-  mobbed_heal: '有人被围：照常加血',
+  // 撤退 b: someone mobbed in a retreat, the healer heals as in a fight (decide/trees/healer.py MOBBED, scorecard #4);
+  // instants on the mobbed between the legs (itself mobbed, the main beyond 30 yd, 8 s used: msg_f64cda038366)
+  mobbed_heal: '有人被围：照常加血', mobbed_instant: '有人被围：边走边放瞬发',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
@@ -213,13 +214,35 @@ function stageText(r, t) {
 // the whole party retreats (common/retreat.py, decide/trees/shared.py r_walk): module 2's lines and the guards' legs
 const RETREAT_END = { 'out of combat': '脱离战斗了', 'no more points': '来路的点用完了，原地开打', stuck: '主力走不动了，原地开打', 'no main': '没有主力' };
 // 撤退 a (common/retreat.py "chased", Supervisor msg_55b3a13596e0, scorecard 2026-12-08 #3): the same mob still on the
-// same member after retreat_chase_s
+// same member after retreat_chase_s (since msg_f64cda038366 only within 10 yd of him; each mob's yd when the line has it)
+const chaserList = (ms) => (ms || []).map((m) => `${m.name || m.id}${m.yd != null ? `（${m.yd} 码）` : ''}`).join('、') || '?';
 function retreatChased(r) {
-  const mobs = (r.mobs || []).map((m) => m.name || m.id).join('、') || '?';
-  return `撤了 ${r.chase_s ?? '?'} 秒还没甩掉：${mobs} 一直在打 ${r.member || '?'}，回头开打`;
+  return `撤了 ${r.chase_s ?? '?'} 秒还没甩掉：${chaserList(r.mobs)} 一直在打 ${r.member || '?'}，回头开打`;
+}
+// ... withheld while a mob fighting the party is too strong (longmove's danger line: a normal mob 7+ levels above the
+// party, an elite / rare / boss or an NPC 3+; msg_f64cda038366 decision 4)
+const RANK_ZH = { elite: '精英', rare: '稀有', rare_elite: '稀有精英', rareelite: '稀有精英', boss: '首领', worldboss: '首领' };
+function retreatWithheld(r) {
+  const s = r.strongest || {};
+  const kind = RANK_ZH[s.rank] || (s.npc ? 'NPC' : '普通怪');
+  const more = r.too_strong > 1 ? `等 ${r.too_strong} 只` : '';
+  return `撤了 ${r.chase_s ?? '?'} 秒，${chaserList(r.mobs)} 还追着 ${r.member || '?'} 打，但 ${s.name || s.id || '?'}（${s.level ?? '?'} 级${kind}，比队伍平均 ${r.party_level ?? '?'} 级高 ${s.over ?? '?'} 级，门槛 ${s.line ?? '?'} 级）${more}太强：不回头打，接着撤`;
 }
 // 撤退 b (decide/trees/healer.py mobbed_track, scorecard #4): why the healer's fight heals in a retreat are over
 const MOBBED_WHY = { hp: '血量回到 50% 以上', mobs: '围着打的怪少于 3 只', gone: '人不在了', far: '离开 40 码外' };
+// ... and why it does not stand to cast (healer.stand_why, msg_f64cda038366 / review-retreat-ab item 2)
+const MOBBED_STAND = { self: '治疗自己被围，边走边放瞬发', main_far: '主力在 30 码外，边走边放瞬发', cap: '这次撤退已停下读条 8 秒，边走边放瞬发',
+  danger_first: '先救急别人，边走边放瞬发', no_main: '没有主力，边走边放瞬发', no_mate: '边走边放瞬发' };
+function mobbedText(r) {
+  const head = `撤退中 ${r.member} 被 ${r.mobs} 只怪围着打、血量 ${r.hp ?? '?'}%（${r.yd ?? '?'} 码${r.main_yd != null ? `，主力 ${r.main_yd} 码` : ''}）`;
+  if (r.stand == null || r.stand === 'yes') return `${head}：治疗停下照常加血，可以读条`;
+  return `${head}：${MOBBED_STAND[r.stand] || r.stand}`;
+}
+function mobbedEnd(r) {
+  const stood = r.stood_s != null ? `，站着读条 ${r.stood_s} 秒` : '';
+  if (r.why === 'retreat_over') return `照常加血时撤退结束了（${r.after_s} 秒${stood}）`;
+  return `不再停下加血（${MOBBED_WHY[r.why] || r.why || '?'}，${r.after_s} 秒${stood}），接着往回走`;
+}
 function retreatSkip(w) {
   const s = String(w || '');
   if (s.startsWith('in an instance')) return '在副本里（或地图读不到）：副本里怪不脱战';
@@ -256,13 +279,15 @@ function retreatText(r) {
     case 'frost_nova': return `撤退前先放冰霜新星：${(r.mobs || []).join('、')}`;
     case 'rooted': return `${r.kind === 'stun' ? '被昏迷' : '被定身'}（${r.aura}）：${r.to ? `朝 ${r.to} 走的路` : `第 ${r.leg}/${r.legs} 个点`}不跳、不换路，${r.kind === 'stun' ? '原地不动' : '原地打身边的怪或治疗'}（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'rooted_end': return r.why === 'retreat_over' ? `撤退在 ${r.aura} 结束前就停了（定住 ${r.after_s} 秒）` : `${r.aura} 结束（${r.after_s} 秒），接着往回走`;
-    case 'mobbed': return `撤退中 ${r.member} 被 ${r.mobs} 只怪围着打、血量 ${r.hp ?? '?'}%（${r.yd ?? '?'} 码）：治疗停下照常加血，可以读条`;
-    case 'mobbed_end': return r.why === 'retreat_over' ? `照常加血时撤退结束了（${r.after_s} 秒）` : `不再停下加血（${MOBBED_WHY[r.why] || r.why || '?'}，${r.after_s} 秒），接着往回走`;
+    case 'mobbed': return mobbedText(r);
+    case 'mobbed_end': return mobbedEnd(r);
+    case 'mobbed_cap': return `撤退中停下读条满 ${r.stood_s ?? '?'} 秒（上限 ${r.cap_s ?? '?'} 秒）：不再停下，接着往回走，边走边给 ${r.member || '?'} 放瞬发`;
+    case 'chase_withheld': return retreatWithheld(r);
     default: return `大撤退：${r.retreat}`;
   }
 }
 function formatRetreat(r, t, who) {
-  const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end', 'mobbed', 'mobbed_end'].includes(r.retreat) ? 'retreat' : null;
+  const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end', 'mobbed', 'mobbed_end', 'mobbed_cap', 'chase_withheld'].includes(r.retreat) ? 'retreat' : null;
   const type = ['leg', 'tick', 'assess'].includes(r.retreat) ? 'sys' : 'event';
   const cls = ['start', 'stuck_skip', 'stuck_to', 'rooted', 'mobbed'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
   return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null };
