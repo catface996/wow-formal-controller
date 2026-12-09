@@ -28,7 +28,7 @@ Rules:
     里看到的读条，守护按服务器读条等"): a character's own bar is in neither its look.self nor its status, only in the
     teammates' look entities for it (Southshore, live: Owentank's look 2.5 yd away showed Owenheal's Heal 6063 at
     left_ms 2269 -> 1770 -> 1200 -> 707 of total_ms 2500), and only while it is in their sight. cast = the mob shape
-    (_cast) plus total_ms, seen_by (the viewer it came from) and read_ts (when that viewer's look arrived: left_ms
+    (_cast) plus total_ms, viewer (the member whose look it came from) and read_ts (when that viewer's look arrived: left_ms
     counts from then), from the freshest look that shows it casting (latest read_ts; an unknown one counts as the
     oldest, then by viewer name): left_ms is a countdown and a hit pushes the bar back, so the latest reading is the
     closest to now, while every viewer reads the same server bar whatever its distance. None when no viewer's look
@@ -222,12 +222,13 @@ def merge_mobs(members, looks, keep_npcs=()):
 
 def _member_cast(e, viewer, viewer_id, read_ts):
     """A party member's own cast bar as one teammate's look entity for it shows it: the mob shape (_cast) plus total_ms,
-    seen_by (that viewer) and read_ts (when that viewer's look reply arrived, None when unknown); None when it casts
+    viewer (that teammate: one name; not the member's seen_by list, review-castbar-a-collector item 2) and read_ts
+    (when that viewer's look reply arrived, None when unknown); None when it casts
     nothing. left_ms 0 is a spell already flying, kept as 0."""
     c = _cast(e.get("cast"), viewer, viewer_id)
     if c is None:
         return None
-    c.update(total_ms=e["cast"].get("total_ms"), seen_by=viewer,
+    c.update(total_ms=e["cast"].get("total_ms"), viewer=viewer,
              read_ts=round(read_ts, 3) if isinstance(read_ts, (int, float)) else None)
     return c
 
@@ -235,7 +236,7 @@ def _member_cast(e, viewer, viewer_id, read_ts):
 def _freshest(c):
     """Sort key of the casts the viewers saw of one member: the latest read_ts first (an unknown one counts as the
     oldest), then by viewer name (the module docstring)."""
-    return (-(c["read_ts"] or 0.0), c["seen_by"])
+    return (-(c["read_ts"] or 0.0), c["viewer"])
 
 
 def party_sightings(members, looks, read_ts=None):
@@ -244,6 +245,7 @@ def party_sightings(members, looks, read_ts=None):
     by_id = {m["id"]: name for name, m in members.items()}
     out = {name: {"seen_by": [], "target": None} for name in members}
     casts = {name: [] for name in members}
+    idle = {name: None for name in members}   # the latest read_ts of a look that showed it NOT casting
     for viewer, m in members.items():
         lk = looks.get(viewer)
         if look_error(lk):
@@ -260,9 +262,18 @@ def party_sightings(members, looks, read_ts=None):
             c = _member_cast(e, viewer, m["id"], (read_ts or {}).get(viewer))
             if c is not None:
                 casts[who].append(c)
+            else:
+                t = (read_ts or {}).get(viewer)
+                if isinstance(t, (int, float)) and (idle[who] is None or t > idle[who]):
+                    idle[who] = t
     for name, s in out.items():
         s["seen_by"].sort()
-        s["cast"] = min(casts[name], key=_freshest) if casts[name] else None
+        best = min(casts[name], key=_freshest) if casts[name] else None
+        if best is not None and idle[name] is not None and (best["read_ts"] is None or idle[name] > best["read_ts"]):
+            # a later look shows it not casting: the bar ended or was cut off between the two looks (review-castbar-a-
+            # collector item 1: an interrupted Heal was reported to run on until its old end); the latest reading wins
+            best = None
+        s["cast"] = best
         s["cast_seen"] = bool(s["seen_by"])
     return out
 

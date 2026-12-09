@@ -383,7 +383,7 @@ class Pipeline(unittest.TestCase):
         rec = {"schema": 1, "seq": 3, "ts": 1000.0, "pid": 1, "poll_s": 1, **body}
         out = pipeline.Pipeline(cfg()).process(rec, 1000.1)["outputs"]
         want = body["members"]["Owenheal"]["cast"]
-        self.assertEqual((want["name"], want["left_ms"], want["seen_by"], want["read_ts"]),
+        self.assertEqual((want["name"], want["left_ms"], want["viewer"], want["read_ts"]),
                          ("Heal", 1770, "Owentank", 1000.05))
         me = Context(out["Owenheal"]).me
         self.assertEqual((me["cast"], me["cast_seen"]), (want, True))

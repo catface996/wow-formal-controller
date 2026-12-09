@@ -105,7 +105,7 @@
   - 有人看得见的怪，只算它当前目标的攻击者。
 - `mobs` 是五个人看到的怪的合集，按 id 合并：活着的敌对、中立 creature，加上活着的敌对 NPC 和目标是正在战斗的队员的中立 NPC（之后 10 秒内不管目标是什么都算；2026-12-08 起，见下面"敌对 NPC 也是怪"；其他中立 NPC、友好的 NPC 和尸体都不算），只保留离至少一个人在 `range_yd` 以内的，近的在前。坐标取离它最近的那个人看到的；`seen_by` 记录每个看见它的人到它的距离；`facing` 是它面朝的方向（弧度，盗贼背刺要站它背后）；`kind` 是 look 的种类（`creature` 或 `npc`）；NPC 另有 `roles`（look 的服务角色，比如 `gossip`、`questgiver`、`vendor`，没有时是 `[]`：守卫只有 `gossip` 或者什么都没有），creature 没有这一项。
 - 队员的 `target` 是他当前的目标（别的队员的 look 里看到的），没人看到他或他没有目标时是 `null`；`seen_by` 是 look 里能看到他的队员（视线）；`hostile_aoe` 是他自己站在里面的敌方地面效果 `[{name, spell_id, center, radius, left_ms}]`。
-- 队员的 `cast` 是他自己正在读的条（别的队员的 look 里看到的，2026-12-08）：怪的 `cast` 那几项，加上 `total_ms`（整条多长）、`seen_by`（从谁的 look 里看到的）、`read_ts`（那个人的 look 回复到达的时刻，`left_ms` 从那时算）；没在读条时是 `null`。`cast_seen` 是这一轮有没有别的队员看得到他：`false` 时 `cast` 也是 `null`，意思是不知道，不是没在读条。规则见下面"队员自己的读条"。
+- 队员的 `cast` 是他自己正在读的条（别的队员的 look 里看到的，2026-12-08）：怪的 `cast` 那几项，加上 `total_ms`（整条多长）、`viewer`（从谁的 look 里看到的，一个名字；不是队员的 `seen_by` 列表）、`read_ts`（那个人的 look 回复到达的时刻，`left_ms` 从那时算）；没在读条时是 `null`。`cast_seen` 是这一轮有没有别的队员看得到他：`false` 时 `cast` 也是 `null`，意思是不知道，不是没在读条。规则见下面"队员自己的读条"。
 - `ok: false` 的角色（读取失败，或者正在加载世界）只有 `error` 字段，其他字段为 `null`，`attacked` 也是 `null`（表示不知道，而不是没被打）。`bags` 例外：它和这一轮读没读到无关，照样是上次看包裹的结果。`seen_by`、`target`、`cast`、`cast_seen` 也例外：它们来自别人的 look，这个人自己没读到时照样有。
 - `map`、`zone` 和 `auras`（自己身上的增益和减益）来自最近一次 `status`，`status_age_s` 表示那次 `status` 的时效（秒）。还没读到过 `status` 时 `auras` 是 `null`。
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
@@ -149,13 +149,13 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 **规则**（`record.py` 的 `party_sightings`、`_member_cast`）：
 
 - 每个队员多两个字段，只加不改，原有字段的意思不变：
-  - `cast`：别的队员的 look 这一轮看到他正在读的条，`{spell_id, name, target, target_pos, left_ms, channel, interruptible, total_ms, seen_by, read_ts}`。前七项和怪的 `cast` 一样（`target` 是 `{id, name}` 或 `null`，look 里的 "you" 换成看的那个人；`target_pos` 照抄 look，地面法术才有）。`total_ms` 是整条读条多长。`seen_by` 是从谁的 look 里看到的（一个名字）。`read_ts` 是那个人的 look 回复到达的时刻，和他自己那条的 `read_ts` 相同；`left_ms` 从那时算起，读条大约在 `read_ts + left_ms / 1000` 结束。`left_ms` 是 0 表示读条已经读完、法术在飞，照原样记 0。引导法术是 `channel: true`，`left_ms` 是引导还剩多久。没在读条时 `cast` 是 `null`。
+  - `cast`：别的队员的 look 这一轮看到他正在读的条，`{spell_id, name, target, target_pos, left_ms, channel, interruptible, total_ms, viewer, read_ts}`。前七项和怪的 `cast` 一样（`target` 是 `{id, name}` 或 `null`，look 里的 "you" 换成看的那个人；`target_pos` 照抄 look，地面法术才有）。`total_ms` 是整条读条多长。`viewer` 是从谁的 look 里看到的（一个名字；队员的 `seen_by` 是名字列表、怪的 `seen_by` 是 {名字: 码数}，所以这里换了个名字，复审 review-castbar-a-collector 第 2 条）。`read_ts` 是那个人的 look 回复到达的时刻，和他自己那条的 `read_ts` 相同；`left_ms` 从那时算起，读条大约在 `read_ts + left_ms / 1000` 结束。`left_ms` 是 0 表示读条已经读完、法术在飞，照原样记 0。引导法术是 `channel: true`，`left_ms` 是引导还剩多久。没在读条时 `cast` 是 `null`。
   - `cast_seen`：这一轮有没有别的队员的 look 看到他（就是 `seen_by` 不空）。`cast: null` 加 `cast_seen: true` 是没在读条；`cast_seen: false` 是不知道（谁都看不到他），这时 `cast` 也是 `null`。
 - 几个人都看到他在读条时，取最新的那次：`read_ts` 最晚的那个人看到的；`read_ts` 不知道的算最早，一样时按名字排。理由：`left_ms` 是倒计时，被打还会往后推，最新的读数离现在最近；每个人看到的是服务器上同一条读条，和离他多远无关，所以不像怪那样取离得最近的人（怪取最近的人是为了位置准）。
-- 只要有一个人看到他在读条就记下，即使另一个人这一轮看到他没在读（读条在两次 look 之间结束了）：`read_ts` 说明是什么时候看到的，按它算出的结束时刻已经过去。
+- 几个人看到的不一样时，最晚到达的那份算：一个人看到他在读、另一个人的 look 更晚到达、看到他没在读（读条在两次 look 之间读完，或者被打断），`cast` 就是 `null`（复审 review-castbar-a-collector 第 1 条：被打断的 Heal 原来会照旧报到它原本的结束时刻）；看到没在读的那份更早，`cast` 照记。`read_ts` 不知道的算最早。
 - 他自己的 look 从来不用：look 不列看的人自己（2026-11-30 旧 teamfight 存下的 look 原文 `logs\r11-look-if.json`：Owentank 的 look 列出另外四个队员和一个路人，没有他自己），列了也跳过（和 `seen_by` 同一个循环）。读失败的 look 不算。
 - 这个人自己这一轮没读到（`ok: false`）时，`cast`、`cast_seen` 照样来自别人的 look，和 `seen_by`、`target` 一样。
-- 怪的 `cast` 不变（没有 `total_ms`、`seen_by`、`read_ts`）。
+- 怪的 `cast` 不变（没有 `total_ms`、`viewer`、`read_ts`）。
 - 不多发调用：用的是每轮本来就有的 `look`。
 
 **守护在哪里读**：模块 2 把记录的 `members` 原样放进每个守护文件的 `collected.members`（`common/pipeline.py`），守护的 `Context.me`（`decide/context.py`）就是它自己那一条：自己的读条是 `c.me["cast"]`、`c.me["cast_seen"]`，队友的是 `c.collected[名字]["cast"]`。`c.my` 是模块 2 的指标（`indicators`），里面没有它。现在没有任何决策读它（测试 `common/tests/test_common.py` 的 `Pipeline.test_a_members_cast_bar_reaches_its_guard_as_me_cast`：采集的记录经模块 2 到守护的 `c.me["cast"]`）。
@@ -165,7 +165,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - 队员实体的 `cast`：上面南海镇的实测；另外桌面上旧 teamfight 的 `logs\mcp-debug.jsonl`（存了 look 原文，2026-12-03 16:55 – 12-08 20:54 UTC）里有 1890 次一个队员在另一个队员的 look 里读条：Owenfrost 的 Fireball、Frostbolt、Polymorph，Owenheal 的 Lesser Heal、Heal、Resurrection，Owenlight 的 Holy Light、Hearthstone 等。字段都是 `channel, interruptible, left_ms, name, spell_id, target {id, name}, total_ms`（实体上另有 `casting`：技能名，记录不用），和 `_cast` 读怪的 `cast` 用的名字一样。例：2026-12-03 16:55:38 Owenheal 的 look 里 Owenfrost 读 Fireball（3140）`left_ms 1799`、`total_ms 3000`、目标 Defias Miner，1.2 秒后 `left_ms 599`。这 1890 次里没有 `left_ms` 为 0 的、没有引导（`channel: true`）、也没有 `target_pos`（那份日志只存回复的前一段），这三种只按工具的字段和南海镇的描述写了测试；也没有一次是看的人自己：看的人的名字从不出现在这些回复（存下的那一段）里。
 - 本项目 `logs\`（连 `archive\` 共 31 个文件）里没有 `total_ms`、`left_ms`、`interruptible`：守护和采集的日志不存 look 原文。`r11-look-if.json`（旧 teamfight，2026-11-30）里的玩家实体带 `aggressive, alive, can, difficulty, distance, facing, hp, id, kind, level, name, pos, reaction, roles`，那时没人读条，所以没有 `cast`。
 - 2026-12-08 23:50 UTC 的 `data\snapshot.json`（seq 168）里每个队员的字段是 `server, id, ok, error, level, map, zone, pos, hp, power, alive, life, combat, attacked, attackers, auras, status_age_s, target, seen_by, hostile_aoe, read_ts, flying, transport, swimming, breath, transports, bags`，没有 `cast`：以前的采集把它丢掉了。
-- 上线后第一次有人读条时核对：记录里他的 `cast` 每轮 `left_ms` 往下走、`total_ms` 不变、`seen_by` 是看得见他的人，被打时 `left_ms` 往回跳。
+- 上线后第一次有人读条时核对：记录里他的 `cast` 每轮 `left_ms` 往下走、`total_ms` 不变、`viewer` 是看得见他的人，被打时 `left_ms` 往回跳。
 
 **还不知道**（守护那一半要用）：打的时候一个队员多久会不在任何人的视线里（`cast_seen: false`）。日志里不记 `seen_by`，量不出来；2026-12-08 23:51 UTC 在铁炉堡不打的时候读了 40 份记录，五个人每一份都有人看得见。
 

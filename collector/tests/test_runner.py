@@ -105,7 +105,7 @@ class Round(Base):
         self.assertEqual(on_disk["Owenheal"]["cast"],
                          {"spell_id": 6063, "name": "Heal", "target": {"id": "2137", "name": "Owenheal"},
                           "target_pos": None, "left_ms": 1770, "channel": False, "interruptible": True,
-                          "total_ms": 2500, "seen_by": "Owentank", "read_ts": 1000.25})
+                          "total_ms": 2500, "viewer": "Owentank", "read_ts": 1000.25})
         self.assertEqual(on_disk["Owenheal"]["cast"]["read_ts"], on_disk["Owentank"]["read_ts"])
         self.assertTrue(on_disk["Owenheal"]["cast_seen"])
         self.assertEqual((on_disk["Owentank"]["cast"], on_disk["Owentank"]["cast_seen"]), (None, False))
