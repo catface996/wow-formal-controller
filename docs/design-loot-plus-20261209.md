@@ -571,6 +571,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | 0 | `quest_log`、`equipment`、`skills` 三种调用的耗时 | 每种五个人各量一次，写进第 0 阶段的审查材料；超过 deadline 一半的照慢轮规则处理 |
 | 1b | 分步陪走（3.7）：直线上取的分步点会不会被服务器当成走不到的点；两人同步走时守护会不会发 follow；会不会误触发 Y2 (b) / Y3 (b)。**1a 是零调用，一步都走不出去，所以只在 1b 做**（约 20 场） | 每一步写一行 `{"loot": "escort"}`（7.1：分步点、两人的发出时刻、之后两份记录里两人的位置、离点的距离和两人的距离、到点时刻、守护有没有发 follow、有没有触发 Y2 / Y3、partial）；`stats` 行汇总步数、补发数、偏离数。判据（1b 结束时按全部 escort 行算）：(a) **偏离**：一步发出 3 秒后（或发下一步时，取早的）主力离分步点 > 3 码算一次偏离；偏离超过全部步数的 20 %，就改用主力轨迹上的点（或 `path_plan` 的路径点）当分步点，改之前再审；(b) **分开**：一步里两人相距 > 5 码的记录超过这些记录的 10 %，或者陪走中守护发过 follow，就查 3.7 的同步规则，改之前再审；(c) **误判**：陪走触发过一次 Y2 (b) / Y3 (b)（而那时舵手没有动人）就查判断条件，改之前再审。三条都没超，分步陪走照现在的写法进 1c；`escort_hit` 的次数和延迟一起报 Supervisor |
 | 1b / 3 | 5.6 的 roll id 是否五人通用 | 拾取方式误设成 group 时（或者 Supervisor 安排一次）看五个人的 roll；验证前 `roll_answer` 保持关 |
+| 1b | group / round robin 下 look 的 `loot_owner` 是不是有拾取权的人（12.6：这两种方式下第一拾取人现在取 loot_owner；1a 证明 FFA 下它是"打第一下的人"）；master 下有拾取权的是不是配置的 `master_looter` | 队伍的方式是 group / round robin 时（Supervisor 安排一次，或回复核对出来）看 `corpse` 行：loot_owner 的 loot 被拒、别人能捡，就不再按 loot_owner 选，改之前再审；master 下看 `corpse` 行的 `master_checked`（他的回复有 `master_loot` 是 true，别人的回复有是 false） |
 | 3 | master_loot 的 `name` 带不带随机后缀（5.5 第 7 条） | 副本里第一件带后缀的掉落：比 master_loot 回复的 `name`、`item_info` 的底子名字和拾取后 inventory 里的 `suffix`；名字带后缀就照 5.5 第 7 条；不带就改成用回复里的后缀 id（有的话）或把这件当后缀处理，改之前再审。`gear: dryrun` 阶段就能看（不用分配） |
 | 2（live 之前） | destroy_item 的 from / slot 指向别的物品、item 填计划的 id，会不会被拒 | 在城里用两个灰色物品：from / slot 指向灰色 B，item 填灰色 A 的 id。**这次试验本身就是 destroy_item，按铁律要用户明确同意后才做**：先不做，Supervisor 找用户改铁律时一起请他同意用两个灰色物品试（msg_14ef9eec177f 第 4 点）。不管拒不拒，destroy 之前同一个 tick 核对那一格照做；结果写进第 2 阶段的上线材料 |
 
@@ -634,6 +635,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | `parts.loot` / `parts.clear` / `parts.gear` | live / dryrun / dryrun | 各部分的上限级别；destroy 和蓝色及以上拾取绑定的分配另有 11.4 的硬上限（最高 dryrun，不是配置项） |
 | `set_loot_method` / `roll_answer` | false / false | 3.8、5.6（`roll_answer` 在 roll id 验证前保持关） |
 | `loot_method` | `{"continent": "free_for_all", "instance": "master"}` | 队伍的拾取方式：地图 0 / 1 算 `continent`，其余算 `instance`；live 时用 loot 回复核对（12.6）。值：`free_for_all` / `round_robin` / `master` / `group` / `need_before_greed` |
+| `master_looter` | `"Owentank"` | master 下的第一拾取人（尸体归他，不归 loot_owner）；live 时他的 loot 回复里有 `master_loot` 才算核对过（12.6）。写队伍里五人之一 |
 | `calm_s` | 5 | 脱战多久才开始 |
 | `loot_yd` / `walk_yd` / `max_dz_yd` | 30 / 30 / 5 | 尸体离主力 / 离拾取人 / 高度差 |
 | `enemy_yd` / `enemy_retreat_yd` / `line_yd` | 20 / 40 / 12 | 不惊动活怪（精英两倍） |
@@ -861,6 +863,8 @@ Supervisor 审过，批准，按下面写代码。第 10 节的 12 个问题由 
 | 3.3 B 类（2.2、7.4、附录 A、第 9 节） | 控制台退出先 `POST /api/longmove/stop`，walker 在下一个 tick 自己停，委托轮按 A 类结束（"longmove stop"）；等 `shutdown` 调 `looter.stop("exit", halt=True)` 时已经没有在跑的一轮，方式 2 下派出去的人不停 | 控制台退出、一键停止全部、结束全部发 `POST /api/longmove/stop {"exit": true}`（`main.js` 的 `longmoveStop(true)`）；`longmove/http.py` 收这个字段（不是 true / false 回 400），`Walker.request_stop(exit=True)` 记下；walker 处理这个停止时**先** `looter.stop("exit", halt=True)`（B 类：每个 loot+ 派去走、还没到的非主力一次 `call_now_once`，不重发，一共 ≤ 1 秒，用上一个 tick 的 view），**再**停自己（停主力）。walker 没在走时，下一个 tick 也这样先停 loot+ 自己的一轮（按请求 / 自动的轮；一键停止全部不结束 longmove 服务，不会走到 `shutdown`）。没有这个标记的普通停止照旧，对 loot+ 是 A 类。2.2、7.4、附录 A 和第 9 节里"loot+ 排在 walker 之后"的旧说法已改成 loot+ → walker → flush |
 
 复审 review-lootplus-code-followup-20261209 的 3 条低也改了：等 item_info 时这一轮结束（A 类、B 类、超时），还没查到的剩余物品（连同同一份里已知受限、没有 id 的）每件写一条 `manual`（"物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）"），尸体关闭，零调用；复审列的 5 条测试缺口（E1 没有 id 的剩余物品按受限、E11"再走一次"的 move_to 被推迟时 `again` 不清、E18 / E19 / E20 等着的 summary 在退出 / mode off / 第二次陪走被打时先写出）各补了测试，95f5663 的"退出改回现读 view"进了 `lootplus/tests/mutations_run.py`；`lootplus/README.md`、`longmove/README.md` 的退出最坏耗时写上了重连（每次 socket 操作各不超过剩下的时间，闲了 4 秒以上的连接要先重连，最坏约为剩下时间的 3–4 倍）。
+
+审查 review-lootplus-1b-20261209（APPROVED，4 条低）之后又改了几处（Supervisor msg_b3ad6ef05219），和本节别处（含下面第 3 条"结束全部也带 `exit`"）不一致时以这一段为准：一键停止全部、结束全部时 longmove 服务不退出，loot+ 照旧按退出式停人（B 类，每人一次 `call_now_once`，一共 1 秒，上一个 tick 的 view），但 `stop` 行的 `how` 写 `stop_all` / `kill_all`（请求体 `{"exit": true, "how": "stop_all" / "kill_all"}`），只有控制台退出和 `shutdown`（服务真的退出）写 `exit`，等着模块 2 放开的 summary 也只在 `exit` 时立刻写；`Walker.start()` 开头先处理残留的退出请求（先按它停 loot+ 的那一轮，再清掉），下一个 tick 之前来的开始新行程不会把它顶成 A 类，这趟移动之后的停止也不会多停一次；**master 下第一拾取人是 master looter**，从 `lootplus/config.json` 的 `master_looter` 取（默认 `"Owentank"`，附录 B），不是 look 的 loot_owner（那是"打第一下的人"），live 时他自己的 loot 回复里有 `master_loot` 才算核对过（`corpse` 行 `master_checked: true`，别人的回复里有 `master_loot` 写 `false`），回复显示 master 之后的重选（`_repick`）也给他；group / round robin 下照旧用 loot_owner，**group / round robin 下 loot_owner 是否就是有拾取权的人还没实地验证，列进 1b 试验清单**（8.1）；`start` 行的 `free` 写计划实际用的空格（`_free_all`），不是记录的读数；审查的变异 X3（FFA 下换人时也按 loot_owner 关尸体）、X8（换人用记录的空格）补了测试，进了 `lootplus/tests/mutations_run.py`。
 
 我按最小解释定的细节（请 Supervisor 确认）：
 

@@ -172,18 +172,36 @@ class Reach(unittest.TestCase):
 
 class FirstLooter(unittest.TestCase):
     def test_rule1_loot_owner(self):
-        """Group / round robin / master (config.loot_method, Supervisor msg_bba252347100): the corpse is its
-        loot_owner's, he is the first looter."""
+        """Group / round robin (config.loot_method, Supervisor msg_bba252347100): the corpse is its loot_owner's, he
+        is the first looter. Master loot (review-lootplus-1b item 2): the config's master looter (default Owentank),
+        never the loot_owner (the first to hit); one not in the party closes it."""
         rec = record(corpses=[corpse("a", (1, 0, 0), owner="Owenheal")])
-        for m in ("group", "round_robin", "master", "need_before_greed"):
+        for m in ("group", "round_robin", "need_before_greed"):
             h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method=m)
             self.assertEqual((h["who"], h["rule"]), ("Owenheal", "owner"), m)
+        h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="master")
+        self.assertEqual((h["who"], h["rule"]), ("Owentank", "master"))
+        h = plan.first_looter(rec["corpses"][0], rec, "Owentank", cfg(master_looter="Owenblade"), method="master")
+        self.assertEqual((h["who"], h["rule"]), ("Owenblade", "master"))
+        self.assertIn("拾取者 Stranger 不在队伍里", plan.first_looter(rec["corpses"][0], rec, "Owentank",
+                                                               cfg(master_looter="Stranger"), method="master")["why"])
         rec = record(corpses=[corpse("a", (1, 0, 0), owner="Stranger")])
-        self.assertIn("不在队伍里", plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="master")["why"])
+        self.assertIn("不在队伍里", plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="group")["why"])
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="master")["who"], "Owentank")
         rec = record(corpses=[corpse("a", (1, 0, 0), owner="Owenheal")], Owenheal=member((-3, 0, 0), life="dead"))
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="group")
         self.assertIsNone(h["who"])
         self.assertIn("Owenheal", h["why"])
+
+    def test_corpse_owner(self):
+        """12.6 / review-lootplus-1b item 2: nobody's on a free for all (the default), the master looter's on master
+        loot, the loot_owner's on group / round robin / need before greed."""
+        c = {"loot_owner": "Owenfrost"}
+        self.assertEqual([plan.corpse_owner(c, m, CFG) for m in (None, "free_for_all", "master", "group", "round_robin",
+                                                                  "need_before_greed")],
+                         [None, None, "Owentank", "Owenfrost", "Owenfrost", "Owenfrost"])
+        self.assertEqual(plan.corpse_owner({}, "master", cfg(master_looter="Owenlight")), "Owenlight")
+        self.assertIsNone(plan.corpse_owner({"loot_owner": None}, "group", CFG))
 
     def test_free_for_all_never_looks_at_the_loot_owner(self):
         """Phase 1a (13:07-13:57, 13 corpse lines all rule owner): on a free for all the record's loot_owner is the
@@ -202,14 +220,14 @@ class FirstLooter(unittest.TestCase):
     def test_stv_tank_full_the_one_with_room_who_sees_can(self):
         """The STV leopards (2026-12-09, free for all, loot_owner Owentank, his bags full; Owenlight 4 free, Owenheal
         13, Owenblade 9, Owenfrost 0): Owenlight (tank side, nearest with room) is first, nothing to clear; on master
-        loot the corpse is Owentank's and the slots are cleared for him."""
+        loot the corpse is the master looter's (Owentank, the config's) and the slots are cleared for him."""
         free = {"Owentank": 0, "Owenlight": 4, "Owenheal": 13, "Owenfrost": 0, "Owenblade": 9}
         over = {n: member(POS[n], free=f) for n, f in free.items()}
         rec = record(corpses=[corpse("a", (0.5, 0.2, 0), owner="Owentank")], **over)
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="free_for_all")
         self.assertEqual((h["who"], h["rule"], h["clear"]), ("Owenlight", "nearest", 0))
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="master")
-        self.assertEqual((h["who"], h["rule"], h["clear"]), ("Owentank", "owner", 2))
+        self.assertEqual((h["who"], h["rule"], h["clear"]), ("Owentank", "master", 2))
 
     def test_switch_before_clearing_room_then_not_known_then_short(self):
         """5.3 (Supervisor msg_bba252347100): the free for all's first looter is one with room: free slots known and

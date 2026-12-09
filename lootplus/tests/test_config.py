@@ -41,6 +41,18 @@ class Defaults(unittest.TestCase):
                          (False, False, False, False))
         self.assertEqual(c["loot_method"], {"continent": "free_for_all", "instance": "master"},
                          "12.6: FFA in the open world, master loot in instances (wow-loot-method-free-for-all)")
+        self.assertEqual(c["master_looter"], "Owentank", "review-lootplus-1b item 2: master loot's first looter")
+
+    def test_master_looter(self):
+        """review-lootplus-1b item 2: master loot's first looter from the config, default Owentank; a name that is
+        no non-empty string keeps the default and is reported."""
+        c, bad = config.parse({})
+        self.assertEqual((c["master_looter"], bad), ("Owentank", []))
+        c, bad = config.parse({"master_looter": " Owenlight "})
+        self.assertEqual((c["master_looter"], bad), ("Owenlight", []))
+        for raw in ("", "  ", None, 3, ["Owenlight"]):
+            c, bad = config.parse({"master_looter": raw})
+            self.assertEqual((c["master_looter"], bad), ("Owentank", [f"bad value for master_looter: {raw!r}"]), raw)
 
     def test_loot_method(self):
         """12.6 (Supervisor msg_bba252347100): the party's loot method from the config, by the main's map."""

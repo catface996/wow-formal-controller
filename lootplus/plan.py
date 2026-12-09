@@ -12,7 +12,8 @@ left.
   all never looks at the loot_owner (phase 1a: the first to hit) and picks among the members who see can only, one
   with room first ("switch before clearing", 5.3): a single-drop quest item for the one with the lowest have / need,
   else the nearest of Owentank / Owenlight / Owenblade not drinking, then Owenheal / Owenfrost; clearing only for a
-  pick when nobody who sees can has room; group / round robin / master: the loot_owner. reply_method /
+  pick when nobody who sees can has room; master: the master looter of the config (master_looter, default Owentank;
+  review-lootplus-1b item 2), never the loot_owner; group / round robin: the loot_owner (corpse_owner). reply_method /
   method_conflict: the method a loot reply shows (3.8) and whether it differs from the run's.
 - after_looters: once the first looter is done, who still sees can goes (5.2), purpose "quest" only with proof (the
   drop table or the first looter's remaining); a leftover whose item_info is still to come: wait; a leftover that
@@ -39,6 +40,7 @@ FOLLOWERS = ("Owenheal", "Owenfrost")            # their guards pull them back w
 BIG_RANKS = ("elite", "rare_elite", "boss")      # twice the margins (longmove.engine.BIG_RANKS)
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as collector/drinks.py and decide/trees/shared.py
 FFA = "free_for_all"                             # config.loot_method's free for all (wow-loot-method-free-for-all)
+MASTER = "master"                                # ... master loot: the corpses are config.master_looter's
 WHY_LABEL = {"auto": "自动", "longmove": "长途移动", "api": "按请求"}
 
 
@@ -350,8 +352,8 @@ def _looter_reason(name, corpse, record, main, cfg, recent):
 def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False, method=None, free=None,
                  max_tier=None):
     """5.2: the first looter of a corpse (takes the money and the shared items).
-    -> {"who", "rule" ("owner" / "drops" / "nearest"), "clear": slots to free first (None: not known), "quest",
-    "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}.
+    -> {"who", "rule" ("master" / "owner" / "drops" / "nearest"), "clear": slots to free first (None: not known),
+    "quest", "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}.
     method (the run's loot method, config.loot_method; Supervisor msg_bba252347100): on a free for all (the default)
     the corpse's loot_owner is not looked at (phase 1a: it is the first to hit, on a free for all too); only a member
     who sees its "can loot" (corpse["can"]: from his own corpse_view looks, 3.6) is picked (one who does not see can
@@ -360,16 +362,18 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
     one with room (5.3, "switch before clearing"): tier 0 free slots known and enough, 1 not known (no clearing
     either), 2 known short (clearing for him), each rule tried in tier order. max_tier: no one past that tier (the
     switch of _room). free: {member: free slots now} over the record's (runner: what loot+ made him take since).
-    Another method (group, round robin, master): the loot_owner is the first looter (the corpse is his), can or not."""
+    Another method: the corpse's owner (corpse_owner) is the first looter (the corpse is his), can or not: on master
+    loot the config's master looter (rule "master"), on group / round robin its loot_owner (rule "owner")."""
     members = (record or {}).get("members") or {}
-    owner = corpse.get("loot_owner")
-    if owner and (method or FFA) != FFA:
+    owner = corpse_owner(corpse, method, cfg)
+    if owner:
         if owner not in MEMBERS:
             return {"who": None, "why": f"拾取者 {owner} 不在队伍里"}
         why = _looter_reason(owner, corpse, record, main, cfg, recent)
         if why:
             return {"who": None, "why": f"{owner}：{why}"}
-        return _task_head(owner, "owner", "first", corpse, record, cfg, quest=False, free=free)
+        return _task_head(owner, "master" if method == MASTER else "owner", "first", corpse, record, cfg, quest=False,
+                          free=free)
     can = set(corpse.get("can") or ())
     single = single_drops(drops, corpse.get("entry"))
     need = bags.need_free("first", cfg)
@@ -393,6 +397,21 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
     best = min(picks)
     rule = "drops" if best[1] == 0 else "nearest"
     return _task_head(best[5], rule, "first", corpse, record, cfg, quest=rule == "drops", free=free)
+
+
+def corpse_owner(corpse, method, cfg):
+    """Whose a corpse is under the run's loot method (12.6) -> a name, or None (nobody's: the first looter is picked by
+    can). A free for all (the default): nobody's (the record's loot_owner is the first to hit, phase 1a). Master loot
+    (review-lootplus-1b item 2): the master looter of the config (master_looter, default Owentank), not the
+    loot_owner (the first to hit there too); a live loot reply of his with master_loot checks it (runner: the corpse
+    line's master_checked). Group / round robin / need before greed: the loot_owner (whether he is the one with the
+    right to loot there is not checked on the server yet: phase 1b's list)."""
+    method = method or FFA
+    if method == FFA:
+        return None
+    if method == MASTER:
+        return (cfg or {}).get("master_looter") or None
+    return corpse.get("loot_owner") or None
 
 
 def _free_of(n, members, cfg, free=None):

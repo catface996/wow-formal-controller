@@ -11,6 +11,7 @@ and, when the cap lowered it, the reason text IRREVERSIBLE_REASON.
 loot_method (Supervisor msg_bba252347100, design 12.6): the party's loot method by where the main is, {"continent":
 <method on maps 0 / 1>, "instance": <method elsewhere>}; the record's loot_owner is not one (phase 1a: it is the first
 to hit, on a free for all too). A run takes it from here and checks it against the loot replies (runner.py).
+master_looter (review-lootplus-1b item 2, default "Owentank"): master loot's first looter, not the loot_owner.
 
 parse() is pure; read() reads the file and calls it (None for a file that cannot be read: keep the last good
 values); load() is read() with the defaults in that case."""
@@ -86,6 +87,10 @@ DEFAULTS["keep_ids"] = []                  # item ids the Supervisor keeps for q
 LOOT_METHODS = ("free_for_all", "round_robin", "master", "group", "need_before_greed")
 LOOT_PLACES = ("continent", "instance")      # maps 0 / 1, the rest
 DEFAULTS["loot_method"] = {"continent": "free_for_all", "instance": "master"}   # wow-loot-method-free-for-all; 3.8
+# master loot's first looter (review-lootplus-1b item 2): the corpses are his, never the record's loot_owner's (the
+# first to hit); a live loot reply of his with master_loot checks it. One of the five (else every corpse is closed:
+# "拾取者 X 不在队伍里")
+DEFAULTS["master_looter"] = "Owentank"
 
 
 def _num_ok(k, v):
@@ -160,6 +165,11 @@ def parse(raw):
                     bad.append(f"unknown loot method for loot_method.{p}: {m!r} (default kept)")
                 else:
                     cfg["loot_method"][p] = m
+        elif k == "master_looter":
+            if isinstance(v, str) and v.strip():
+                cfg["master_looter"] = v.strip()
+            else:
+                bad.append(f"bad value for master_looter: {v!r}")
         elif k.startswith("_"):
             continue                      # comments
         else:

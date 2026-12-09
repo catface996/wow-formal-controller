@@ -42,8 +42,8 @@ class FakeWalker:
                           else ("start", to, avoid))
         return {"ok": True}
 
-    def request_stop(self, exit=False):
-        self.calls.append(("stop", "exit") if exit else ("stop",))
+    def request_stop(self, exit=False, how="exit"):
+        self.calls.append(("stop", how) if exit else ("stop",))
         return {"ok": True, "phase": "stopping"}
 
     def teach(self, discovered, undiscovered):
@@ -326,6 +326,18 @@ class Api(unittest.TestCase):
         for bad in ("yes", 1, None, [True]):
             self.assertEqual(self.post("/api/longmove/stop", {"exit": bad})[0], 400, bad)
         self.assertEqual(self.w.calls, [("stop", "exit"), ("stop",), ("stop",)])
+
+    def test_stop_all_and_kill_all_say_so_to_lootplus(self):
+        """Supervisor msg_b3ad6ef05219: 一键停止全部 / 结束全部 post {"exit": true, "how": "stop_all" | "kill_all"}:
+        request_stop(exit=True, how=...) (loot+'s stop line says it, not exit: the service goes on); "how": "exit"
+        is the quit's; another how, one that is no string, or one without exit true: 400, nothing asked."""
+        for how in ("stop_all", "kill_all", "exit"):
+            self.assertEqual(self.post("/api/longmove/stop", {"exit": True, "how": how})[0], 200, how)
+        for body in ({"exit": True, "how": "quit"}, {"exit": True, "how": None}, {"exit": True, "how": ["stop_all"]},
+                     {"exit": False, "how": "stop_all"}, {"how": "kill_all"}):
+            self.assertEqual(self.post("/api/longmove/stop", body)[0], 400, body)
+        self.assertEqual(self.post("/api/longmove/stop", {"exit": False, "how": "exit"})[0], 200)
+        self.assertEqual(self.w.calls, [("stop", "stop_all"), ("stop", "kill_all"), ("stop", "exit"), ("stop",)])
 
     def test_avoided_flight_points_reach_the_planner(self):
         """Field test 1: the executor knows the party never discovered Thorium Point / Morgan's Vigil."""

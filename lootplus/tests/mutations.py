@@ -83,8 +83,8 @@ MUTATIONS = [
      'return len((plan or {}).get("destroy") or []) if level == "live" else 0',
      'return len((plan or {}).get("destroy") or [])'),
     # plan.py: first looter, later looters, drinking, escort, trades
-    ("first looter 1: loot_owner (not a free for all)", "plan.py",
-     "    if owner and (method or FFA) != FFA:\n        if owner not in MEMBERS:", "    if False:\n        if owner not in MEMBERS:"),
+    ("first looter 1: the corpse's owner (not a free for all)", "plan.py",
+     "    if owner:\n        if owner not in MEMBERS:", "    if False:\n        if owner not in MEMBERS:"),
     ("first looter 2: single-drop quest item", "plan.py", "        if hits:\n            picks.append((tier, 0,",
      "        if False:\n            picks.append((tier, 0,"),
     ("first looter 2: lowest have / need", "plan.py",
@@ -100,7 +100,8 @@ MUTATIONS = [
      "        if _looter_reason(n, corpse, record, main, cfg, recent) is not None:"),
     # Supervisor msg_bba252347100 (design 12.6): the loot method from the config, a free for all's first looter by
     # can, switch before clearing
-    ("12.6 FFA: never by the loot_owner", "plan.py", "    if owner and (method or FFA) != FFA:", "    if owner:"),
+    ("12.6 FFA: never by the loot_owner", "plan.py", "    if method == FFA:\n        return None",
+     "    if False:\n        return None"),
     ("12.6 room: not known before short", "plan.py", "        tier = 1 if f is None else 0 if f >= need else 2",
      "        tier = 2 if f is None else 0 if f >= need else 2"),
     ("12.6 room: the rule after the tier", "plan.py", "    best = min(picks)", "    best = min(picks, key=lambda p: p[1:])"),
@@ -127,6 +128,19 @@ MUTATIONS = [
     ("12.6 config: maps 0 / 1 are the continent", "config.py",
      '    place = "continent" if map_id in (0, 1) and not isinstance(map_id, bool) else "instance"',
      '    place = "continent"'),
+    # review-lootplus-1b-20261209 item 2 (Supervisor msg_b3ad6ef05219): master loot's first looter is the config's
+    # master looter, not the loot_owner
+    ("R1b master: the master looter, not the loot_owner", "plan.py",
+     '    if method == MASTER:\n        return (cfg or {}).get("master_looter") or None',
+     '    if False:\n        return (cfg or {}).get("master_looter") or None'),
+    ("R1b master: the rule says master", "plan.py", '"master" if method == MASTER else "owner"', '"owner"'),
+    ("R1b config: master_looter read", "config.py", '                cfg["master_looter"] = v.strip()',
+     "                pass"),
+    ("R1b config: an empty master_looter keeps the default", "config.py",
+     '            if isinstance(v, str) and v.strip():\n                cfg["master_looter"]',
+     '            if isinstance(v, str):\n                cfg["master_looter"]'),
+    ("R1b config: Owentank by default", "config.py", 'DEFAULTS["master_looter"] = "Owentank"',
+     'DEFAULTS["master_looter"] = "Owenlight"'),
     ("later looters: purpose quest only with proof", "plan.py", "quest = any(i in proof for i in (nd or {}))",
      "quest = bool(nd)"),
     ("later looters: remaining is proof", "plan.py", 'proof = drop_ids(drops, corpse.get("entry")) | set(left)',

@@ -1420,45 +1420,51 @@ class CodeReview(unittest.TestCase):
     def test_the_exit_stops_each_walker_once_within_1_s(self):
         """Host item 3 / 4 (Supervisor msg_50a4f69a2f1f): a method 2 run, three members walking; the exit: each one
         stopped with call_now_once, at most once (a lost answer is not sent again), the next one only while the 1 s
-        lasts (each send 0.6 s here), the rest given up (halt_late); the main is never stopped."""
-        w, live, lp = make({"longmove_delegate": True, "auto": False, "escort_yd": 30})
-        w.speed.update(Owenlight=1.0, Owenheal=1.0, Owenblade=1.0)
-        w.corpse("c1", (0, 20, 0), can=("Owenlight",))
-        w.corpse("c2", (-20, 0, 0), can=("Owenheal",))
-        w.corpse("c3", (20, 2, 0), can=("Owenblade",))
-        warm(w, lp)
-        self.assertTrue(lp.start_run("longmove", max_s=30)["accepted"])
-        step(w, lp, 2)
-        self.assertEqual(sorted(c[1] for c in live.calls if c[2] == "move_to"), ["Owenblade", "Owenheal", "Owenlight"])
-        w.call_s = 0.6
-        w.replies[("Owenlight", "move_to")] = [GameError("Owenlight move_to: reset", lost=True)]
-        self.assertTrue(lp.stop("exit", halt=True))
-        self.assertEqual([c[1:3] for c in live.now_calls], [("Owenlight", "move_to"), ("Owenheal", "move_to")])
-        self.assertEqual([round(x, 2) for x in live.once_limits], [1.0, 0.4])
-        stop = lines(lp, "stop")[-1]
-        self.assertEqual((stop["how"], stop.get("halted"), stop.get("halt_failed"), stop.get("halt_late")),
-                         ("exit", ["Owenheal"], ["Owenlight"], ["Owenblade"]))
+        lasts (each send 0.6 s here), the rest given up (halt_late); the main is never stopped. Stop all / kill all
+        (Supervisor msg_b3ad6ef05219): the same stop, the stop line's how stop_all / kill_all."""
+        for how in ("exit", "stop_all", "kill_all"):
+            w, live, lp = make({"longmove_delegate": True, "auto": False, "escort_yd": 30})
+            w.speed.update(Owenlight=1.0, Owenheal=1.0, Owenblade=1.0)
+            w.corpse("c1", (0, 20, 0), can=("Owenlight",))
+            w.corpse("c2", (-20, 0, 0), can=("Owenheal",))
+            w.corpse("c3", (20, 2, 0), can=("Owenblade",))
+            warm(w, lp)
+            self.assertTrue(lp.start_run("longmove", max_s=30)["accepted"])
+            step(w, lp, 2)
+            self.assertEqual(sorted(c[1] for c in live.calls if c[2] == "move_to"),
+                             ["Owenblade", "Owenheal", "Owenlight"])
+            w.call_s = 0.6
+            w.replies[("Owenlight", "move_to")] = [GameError("Owenlight move_to: reset", lost=True)]
+            self.assertTrue(lp.stop(how, halt=True))
+            self.assertEqual([c[1:3] for c in live.now_calls], [("Owenlight", "move_to"), ("Owenheal", "move_to")], how)
+            self.assertEqual([round(x, 2) for x in live.once_limits], [1.0, 0.4], how)
+            stop = lines(lp, "stop")[-1]
+            self.assertEqual((stop["how"], stop["kind"], stop.get("halted"), stop.get("halt_failed"),
+                              stop.get("halt_late")), (how, "B", ["Owenheal"], ["Owenlight"], ["Owenblade"]))
+            self.assertEqual(lp.run_done(1)["how"], how)
 
     def test_the_exit_reads_no_view_and_stops_them_at_the_last_tick_s_positions(self):
         """Supervisor msg_da4ee6e50882: the exit's B stop does not read the view again (a slow /api/party read takes
         up to 1.5 s, past the exit's 1 s): it stops each one at the position of the last tick's view. The record (a
-        local file) is read: a fight begun since the last tick still makes it A (test_a_and_b_at_once_is_a)."""
-        w, live, lp = make({"longmove_delegate": True, "auto": False, "escort_yd": 30})
-        w.speed.update(Owenheal=1.0)
-        w.corpse("c2", (-20, 0, 0), can=("Owenheal",))
-        warm(w, lp)
-        self.assertTrue(lp.start_run("longmove", max_s=30)["accepted"])
-        step(w, lp, 2)
-        seen = lp.last_view["members"]["Owenheal"]["pos"]
-        w.pos["Owenheal"] = [-15.0, 0.0, 0.0]                 # he walked on since: a fresh read would say so
+        local file) is read: a fight begun since the last tick still makes it A (test_a_and_b_at_once_is_a). Stop all
+        / kill all (Supervisor msg_b3ad6ef05219) so too."""
+        for how in ("exit", "stop_all", "kill_all"):
+            w, live, lp = make({"longmove_delegate": True, "auto": False, "escort_yd": 30})
+            w.speed.update(Owenheal=1.0)
+            w.corpse("c2", (-20, 0, 0), can=("Owenheal",))
+            warm(w, lp)
+            self.assertTrue(lp.start_run("longmove", max_s=30)["accepted"])
+            step(w, lp, 2)
+            seen = lp.last_view["members"]["Owenheal"]["pos"]
+            w.pos["Owenheal"] = [-15.0, 0.0, 0.0]                 # he walked on since: a fresh read would say so
 
-        def no_view():
-            raise AssertionError("the view read at the exit")
-        live.view = no_view
-        self.assertTrue(lp.stop("exit", halt=True))
-        (call,) = [c for c in live.now_calls if c[1] == "Owenheal"]
-        self.assertEqual([call[3][k] for k in ("x", "y", "z")], [round(v, 2) for v in seen])
-        self.assertEqual(lines(lp, "stop")[-1].get("halted"), ["Owenheal"])
+            def no_view():
+                raise AssertionError("the view read at the exit")
+            live.view = no_view
+            self.assertTrue(lp.stop(how, halt=True))
+            (call,) = [c for c in live.now_calls if c[1] == "Owenheal"]
+            self.assertEqual([call[3][k] for k in ("x", "y", "z")], [round(v, 2) for v in seen], how)
+            self.assertEqual(lines(lp, "stop")[-1].get("halted"), ["Owenheal"], how)
 
     def test_run_done_names_the_corpses_it_looted(self):
         """Host item 9: run_done gives the ids of the corpses loot+ looted (the walker counts them as looted)."""
@@ -1515,15 +1521,16 @@ class Before1b(unittest.TestCase):
             self.assertFalse([s for s in lines(lp, "skip") if s.get("who") == "Owentank"], mode)
 
     def test_stv_on_master_loot_the_owner_is_first_and_cleared_for(self):
-        """The same corpse with master loot configured where the main is: the corpse is Owentank's, he is the first
-        looter, the slots are cleared for him alone (a dry run under the cap) and nobody else loots it."""
+        """The same corpse with master loot configured where the main is: the corpse is the master looter's
+        (Owentank, the config's; review-lootplus-1b item 2), he is the first looter, the slots are cleared for him
+        alone (a dry run under the cap) and nobody else loots it; the start line names him."""
         w, live, lp = self.stv({"loot_method": {"continent": "master"}})
         warm(w, lp)
         n = started(w, lp)
         step(w, lp, 3)
         start = lines(lp, "start")[0]
-        self.assertEqual((start["method"], [(t["who"], t["rule"]) for t in start["tasks"]]),
-                         ("master", [("Owentank", "owner")]))
+        self.assertEqual((start["method"], start["master_looter"], [(t["who"], t["rule"]) for t in start["tasks"]]),
+                         ("master", "Owentank", [("Owentank", "master")]))
         self.assertEqual([(x["who"], x["id"], x["dry_run"]) for x in lines(lp, "destroy")], [("Owentank", 878, True)])
         self.assertEqual(live.calls, [])
         self.assertIn("包满，清理只演练：尸体归 Owentank", [s["why"] for s in lines(lp, "skip")])
@@ -1563,18 +1570,21 @@ class Before1b(unittest.TestCase):
         step(w, lp)
         started(w, lp)
         self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[-1]["tasks"]], [("c3", "Owenblade")])
+        # review-lootplus-1b item 3: the start line's free is what the plan used (the runner's count), not the read
+        self.assertEqual([s["free"]["Owenlight"] for s in lines(lp, "start")], [2, 1])
 
-    def test_on_master_loot_nobody_but_the_owner_loots_his_corpse(self):
-        """5.2 / 7.4 on master loot (config): the owner's loot fails; another first looter is looked for, but the
+    def test_on_master_loot_nobody_but_the_master_looter_loots_his_corpse(self):
+        """5.2 / 7.4 on master loot (config): the corpse's loot_owner Owenlight (the first to hit) is not its owner,
+        the master looter Owentank (the config's) is; his loot fails; another first looter is looked for, but the
         corpse is his: it is closed (nobody else loots it)."""
         w, live, lp = make({"loot_method": {"continent": "master"}})
         w.corpse("c1", (2, 1, 0), owner="Owenlight")
-        w.replies[("Owenlight", "loot")] = [GameError("loot: it is locked")]
+        w.replies[("Owentank", "loot")] = [GameError("loot: it is locked")]
         warm(w, lp)
         n = started(w, lp)
         step(w, lp, 4)
-        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "loot")])
-        self.assertTrue([s for s in lines(lp, "skip") if s["why"].startswith("没有能拾取的人（尸体归 Owenlight（master）")])
+        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot")])
+        self.assertTrue([s for s in lines(lp, "skip") if s["why"].startswith("没有能拾取的人（尸体归 Owentank（master）")])
         self.assertEqual(lp.run_done(n)["how"], "done")
 
     def test_bags_full_goes_to_one_who_sees_can(self):
@@ -1682,6 +1692,9 @@ class Before1b(unittest.TestCase):
         lp.stop("exit", halt=True)
         self.assertEqual([(s["run"], s["escort_hit"]) for s in lines(lp, "summary")], [(1, {"n": 1, "max_s": None})])
         w, live, lp = self.escort_hit()
+        lp.stop("stop_all", halt=True)
+        self.assertEqual(lines(lp, "summary"), [], "stop all (msg_b3ad6ef05219): the service goes on, it waits on")
+        w, live, lp = self.escort_hit()
         set_cfg(w, lp, mode="off")
         step(w, lp)
         self.assertEqual([(s["run"], s["escort_hit"]) for s in lines(lp, "summary")], [(1, {"n": 1, "max_s": None})])
@@ -1698,6 +1711,101 @@ class Before1b(unittest.TestCase):
         self.assertEqual(lp.run_done(2)["how"], "fighting")
         self.assertEqual([(s["run"], s["escort_hit"]) for s in lines(lp, "summary")], [(1, {"n": 1, "max_s": None})])
         self.assertEqual(lp.escort_watch["run"], 2)
+
+
+class AfterReview1b(unittest.TestCase):
+    """review-lootplus-1b-20261209 (Supervisor msg_b3ad6ef05219): master loot's first looter is the config's master
+    looter, not the loot_owner (item 2); a free for all's switch at the corpse never closes the corpse by the
+    loot_owner (X3) and counts the runner's free slots (X8, item 4)."""
+
+    LINEN = {"id": 2589, "name": "Linen Cloth"}
+    GLOVES = {"slot": 1, "id": 5195, "name": "Gold-flecked Gloves", "count": 1}
+
+    def test_a_reply_s_master_loot_sends_the_next_corpse_to_the_master_looter_not_the_full_tagger(self):
+        """Review item 2's scenario: the config says free for all; Owenlight's loot of c1 shows master_loot, the run
+        goes on as master loot; c2's loot_owner is Owenfrost (the first to hit, bags full): c2, queued by can for
+        Owenblade, is picked again for the master looter Owentank (the config's), who loots it. Owenfrost is never
+        sent, nothing is cleared for him; the method line names the master looter, Owenlight's corpse line says his
+        master_loot does not check him (master_checked false)."""
+        w, live, lp = make()
+        w.bags["Owenfrost"]["free"] = 0
+        w.corpse("c1", (2, 1, 0), can=("Owenlight",), loot={"Owenlight": loot(master=[self.GLOVES])})
+        w.corpse("c2", (1, 3, 0), owner="Owenfrost")
+        warm(w, lp)
+        n = started(w, lp)
+        self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[0]["tasks"]],
+                         [("c1", "Owenlight"), ("c2", "Owenblade")])
+        step(w, lp, 4)
+        self.assertEqual([c[1:4] for c in live.calls if c[2] == "loot"],
+                         [("Owenlight", "loot", {"target": "c1"}), ("Owentank", "loot", {"target": "c2"})])
+        self.assertEqual([c for c in live.calls if c[1] == "Owenfrost"], [])
+        self.assertEqual(lines(lp, "destroy"), [])
+        self.assertEqual([s for s in lines(lp, "skip") if s.get("who") == "Owenfrost"], [])
+        self.assertEqual([(m["why"], m["method"], m["config"], m["who"], m["master_looter"])
+                          for m in lines(lp, "method")],
+                         [("master_loot", "master", "free_for_all", "Owenlight", "Owentank")])
+        self.assertEqual([(x["who"], x["id"], x.get("master_checked")) for x in lines(lp, "corpse")],
+                         [("Owenlight", "c1", False), ("Owentank", "c2", None)])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_the_master_looter_s_own_master_loot_checks_him(self):
+        """Master loot configured where the main is, master_looter Owenlight: the corpse's loot_owner Owentank (the
+        first to hit) is not sent, Owenlight is (rule master); his reply with master_loot checks him (master_checked
+        true); the start line names him."""
+        w, live, lp = make({"loot_method": {"continent": "master"}, "master_looter": "Owenlight"})
+        w.corpse("c1", (2, 1, 0), owner="Owentank", loot={"Owenlight": loot(master=[self.GLOVES])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 3)
+        start = lines(lp, "start")[0]
+        self.assertEqual((start["method"], start["master_looter"], [(t["who"], t["rule"]) for t in start["tasks"]]),
+                         ("master", "Owenlight", [("Owenlight", "master")]))
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "loot")])
+        self.assertEqual([(x["who"], x.get("master_checked")) for x in lines(lp, "corpse")], [("Owenlight", True)])
+        self.assertEqual(lines(lp, "method"), [])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_x3_a_free_for_all_s_switched_corpse_is_never_closed_by_its_loot_owner(self):
+        """Review item 4 (X3): free for all, c1's loot_owner Owentank. The plan gives him c0 and c1 (he has room:
+        2); c0 gives him Linen (1 left), so at c1 he is switched to Owenlight (switch before clearing); Owenlight's
+        loot fails: c1 goes to a third one who sees can (Owenheal), it is not closed as Owentank's."""
+        w, live, lp = make()
+        w.bags["Owentank"]["free"] = 2
+        w.corpse("c0", (0, 0.3, 0), can=("Owentank",), loot={"Owentank": loot(self.LINEN)})
+        w.corpse("c1", (-0.8, 0, 0), can=("Owentank", "Owenlight", "Owenheal"), owner="Owentank")
+        w.replies[("Owenlight", "loot")] = [GameError("loot: it is locked")]
+        warm(w, lp)
+        n = started(w, lp)
+        self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[0]["tasks"]],
+                         [("c0", "Owentank"), ("c1", "Owentank")])
+        step(w, lp, 4)
+        self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
+                         [("Owentank", "c0"), ("Owenlight", "c1"), ("Owenheal", "c1")])
+        self.assertIn("包满：换成 Owenlight（先换人再清理）", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owentank"])
+        self.assertFalse([s for s in lines(lp, "skip") if "尸体归" in s["why"]])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+        self.assertIn("c1", lp.run_done(n)["looted"])
+
+    def test_x8_the_switch_counts_what_loot_plus_made_the_candidate_take(self):
+        """Review item 4 (X8): free for all; Owentank (2 free) and Owenlight (2 free) each loot a corpse that gives
+        them Linen (1 left each, by the runner's count; the record still says 2). At c1 Owentank is switched: not to
+        Owenlight (2 by the record, 1 now), to Owenheal (room): one switch, Owenlight never switched to."""
+        w, live, lp = make()
+        w.bags["Owentank"]["free"] = 2
+        w.bags["Owenlight"]["free"] = 2
+        w.corpse("c0", (0, 0.3, 0), can=("Owentank",), loot={"Owentank": loot(self.LINEN)})
+        w.corpse("c9", (2, 0.3, 0), can=("Owenlight",), loot={"Owenlight": loot(self.LINEN)})
+        w.corpse("c1", (-0.8, 0, 0), can=("Owentank", "Owenlight", "Owenheal"))
+        warm(w, lp)
+        n = started(w, lp)
+        self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[0]["tasks"]],
+                         [("c0", "Owentank"), ("c1", "Owentank"), ("c9", "Owenlight")])
+        step(w, lp, 4)
+        self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
+                         [("Owentank", "c0"), ("Owenlight", "c9"), ("Owenheal", "c1")])
+        self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")],
+                         [("Owentank", "包满：换成 Owenheal（先换人再清理）")])
+        self.assertEqual(lp.run_done(n)["how"], "done")
 
 
 class Logs(unittest.TestCase):

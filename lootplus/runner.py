@@ -18,7 +18,8 @@ lock). It shares the long move's Live: one set of MCP sessions, one pace per mem
                          nodata / timeout / stop / off / error / ...).
   stop(why, halt=False)  end the run: A (no call at all) or, halt, B: the members loot+ sent walking (not the main) are
                          stopped where they stand with Live.call_now (3.3); why "exit": each once with
-                         Live.call_now_once, EXIT_HALT_S in all (Supervisor msg_50a4f69a2f1f).
+                         Live.call_now_once, EXIT_HALT_S in all (Supervisor msg_50a4f69a2f1f); "stop_all" /
+                         "kill_all" so too, the service going on (msg_b3ad6ef05219).
   hold(by, s, why) / release(by)   Y1 (3.4); state()   GET /api/loot (7.3).
 
 Calls: move_to, loot, loot_assign, destroy_item; the reads that go with them: item_info (a new item), quest_log /
@@ -61,6 +62,9 @@ EQUIP_MAX_AGE_S = 600.0  # 4 / 5.5: a candidate's equipment older than this is r
 ESCORT_WATCH_S = 15.0    # escort_hit: how long the delay to module 2's release is watched for
 SIGHTING_MAX_AGE_S = 10.0   # 3.6's fall-back: a sightings cache entry seen this long ago at most (review item 11)
 EXIT_HALT_S = 1.0        # the exit's B stop: one send a member, nothing sent again, this long in all (msg_50a4f69a2f1f)
+# stop(why) as at the exit: "exit" the service exits; "stop_all" / "kill_all" the console's 一键停止全部 / 结束全部 while
+# the service goes on (Supervisor msg_b3ad6ef05219): the same B stop, the stop line's how says which
+EXIT_HOWS = ("exit", "stop_all", "kill_all")
 GUARD_MOVES = ("move", "move_to", "follow")
 RESULTS_KEPT = 30
 MANUAL_KEPT = 20
@@ -878,10 +882,10 @@ class Looter:
         if run["source"] == "sightings":
             rec2["corpses"] = self._sightings(view)
         c = self._cfg_run()
-        members = rec2.get("members") or {}
+        free = self._free_all(rec2)     # 5.3: the runner's count (the record's minus what loot+ made him take since)
         p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
                           done_ids=self.done_ids, recent=run["recent"], trades=self.trades, method=run["method"],
-                          free=self._free_all(rec2))
+                          free=free)
         for cp in p["corpses"]:
             run["corpses"][cp["id"]] = {"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"),
                                         "pos": cp["pos"], "first": None, "first_done": False, "after": set(),
@@ -901,8 +905,9 @@ class Looter:
                             "owner": cp.get("loot_owner"), "can": cp.get("can")} for cp in p["corpses"]],
                   tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"]}
                          for t in p["tasks"]],
-                  free={n: plan._free(members.get(n), self.cfg) for n in MEMBERS}, method=run["method"],
-                  method_from=run["method_from"], method_place=run["method_place"])
+                  free=free, method=run["method"],
+                  method_from=run["method_from"], method_place=run["method_place"],
+                  master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None)
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
@@ -1169,9 +1174,10 @@ class Looter:
         that does not show it keeps the corpse open (3.6: not seen is not gone; review-lootplus-code-20261209 item 7)
         until one does, gone_count or corpse_s without it (or run_max_s) end it. By the run's loot method (12.6): a
         free for all picks among who sees can and has not been tried, never by the loot_owner; another method: the
-        corpse is its loot_owner's, so once he was tried nobody else can loot it. max_tier (_room's switch before
-        clearing): only one who needs no clearing, and the corpse is neither closed nor waited for. -> True when a
-        new first looter is queued."""
+        corpse is its owner's (plan.corpse_owner: master loot the config's master looter, never the loot_owner;
+        group / round robin the loot_owner), so once he was tried nobody else can loot it. max_tier (_room's switch
+        before clearing): only one who needs no clearing, and the corpse is neither closed nor waited for. -> True
+        when a new first looter is queued."""
         run = self.run
         x = next((c for c in rec.get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
         if x is None:
@@ -1184,7 +1190,7 @@ class Looter:
         cs.pop("refirst_t", None)
         tried = cs.get("tried", ())
         can = [k for k in (x.get("can") or []) if k not in tried]
-        owner = x.get("loot_owner") if run["method"] != plan.FFA else None
+        owner = plan.corpse_owner(x, run["method"], self.cfg)
         h = {"who": None}
         if owner and owner in tried:
             h = {"who": None, "why": f"尸体归 {owner}（{run['method']}），他捡不了"}
@@ -1207,7 +1213,8 @@ class Looter:
 
     def _repick(self, rec, now):
         """The run's loot method changed (a loot reply showed another one, 12.6): the first looters not on their way
-        yet are picked again by it (one already walking or looting goes on: a refused loot changes him as always)."""
+        yet are picked again by it (one already walking or looting goes on: a refused loot changes him as always):
+        on master loot the config's master looter, not the loot_owner (review-lootplus-1b item 2)."""
         run = self.run
         busy = {t["cid"] for t in run["cur"].values() if t.get("kind") == "first"}
         for cid, cs in run["corpses"].items():
@@ -1238,9 +1245,9 @@ class Looter:
         """Before a member walks to a corpse: enough free slots (5.3), else clearing (5.4: under the iron rule's cap a
         dry run only, which frees nothing). The first looter of a free for all is switched first (Supervisor
         msg_bba252347100: "switch before clearing"): another one who sees can and needs no clearing loots it; only
-        when there is none is it cleared for him (purpose as the task's), and a corpse of a loot_owner (another
-        method) only ever for him. A dry clearing gives the first looter's corpse up (nobody with room); an own
-        share is skipped. -> go on."""
+        when there is none is it cleared for him (purpose as the task's), and a corpse with an owner (another method:
+        plan.corpse_owner) only ever for him. A dry clearing gives the first looter's corpse up (nobody with room);
+        an own share is skipped. -> go on."""
         free = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg)
         run = self.run
@@ -1573,10 +1580,13 @@ class Looter:
                     and i["id"] not in self.info_failed:
                 self.info_q.append(i["id"])
         self._learn(cs, n, r)
+        # review-lootplus-1b item 2: the config's master looter counts as checked only once a live loot reply of his
+        # has master_loot (true); master_loot in someone else's reply: false
+        checked = n == self.cfg["master_looter"] if r["master_loot"] else None
         self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, gold=r["gold"] or None,
                   items=[{k: i.get(k) for k in ("id", "name", "count", "quest") if i.get(k) is not None} for i in got],
                   remaining=[{k: i.get(k) for k in ("id", "name", "count", "reason")} for i in r["remaining"]] or None,
-                  master_loot=r["master_loot"] or None, note=r["note"])
+                  master_loot=r["master_loot"] or None, master_checked=checked, note=r["note"])
         shown = plan.reply_method(r)
         if plan.method_conflict(run["method"], shown):
             # 3.8 / 12.6 (Supervisor msg_bba252347100): the reply shows another loot method than the run's (the
@@ -1587,6 +1597,7 @@ class Looter:
                       why={"master": "master_loot", "group": "rolling"}.get(shown, "round_robin"), method=shown,
                       config=run["method_config"], place=run["method_place"],
                       was=was if was != run["method_config"] else None,
+                      master_looter=self.cfg["master_looter"] if shown == plan.MASTER else None,
                       text=f"拾取方式和配置不一致：配置是 {run['method_config']}（{run['method_place']}），"
                            f"loot 回复是 {shown}：这一轮按 {shown} 办（loot+ 不回 roll、不改拾取方式）")
             self._repick(rec, now)
@@ -1867,12 +1878,14 @@ class Looter:
     def stop(self, why, halt=False):
         """3.3: A (no call) or halt (B: the members loot+ sent walking, not the main, stopped with call_now; A when
         an A condition holds as well). why "exit" (the service's exit, Supervisor msg_50a4f69a2f1f): each of them
-        stopped once with call_now_once, nothing sent again, EXIT_HALT_S in all, the rest given up."""
+        stopped once with call_now_once, nothing sent again, EXIT_HALT_S in all, the rest given up. "stop_all" /
+        "kill_all" (the console's 一键停止全部 / 结束全部, the service goes on; Supervisor msg_b3ad6ef05219): stopped
+        the same way, the stop line's how says which (a summary still waiting for its delay waits on)."""
         if why == "exit":
             self._flush_summary()                        # a summary still waiting for its escort_hit delay
         if self.run is None:
             return False
-        key = "exit" if why == "exit" else ("longmove" if why.startswith("longmove") else "stop")
+        key = why if why in EXIT_HOWS else ("longmove" if why.startswith("longmove") else "stop")
         self._end(key, why, halt=halt)
         return True
 
@@ -1884,8 +1897,8 @@ class Looter:
         now = self.clock()
         stopped, failed, late = [], [], []
         if halt and run["level"] == "live":
-            t_end = self.mono() + EXIT_HALT_S if how == "exit" else None
-            if how == "exit":    # Supervisor msg_da4ee6e50882: the last tick's view (positions, module 2), not read
+            t_end = self.mono() + EXIT_HALT_S if how in EXIT_HOWS else None
+            if how in EXIT_HOWS:    # Supervisor msg_da4ee6e50882: the last tick's view (positions, module 2), not read
                 view, rec = self.last_view, self.live.record()   # again (a slow /api/party read can take 1.5 s,
                 # past the exit's 1 s); the record is a local file read: a fight begun since the last tick is A
             else:

@@ -412,9 +412,10 @@ class ConsoleExit(unittest.TestCase):
         """The console's real order, request_stop(exit) -> one tick -> shutdown, with loot+ itself in its fake world
         (lootplus/tests/world.py): the handed-over run has sent Owenlight walking to a corpse 20 yd away; he is
         stopped once (call_now_once at his position, the stop line B, how exit, halted Owenlight), the main never by
-        loot+. A plain request_stop: loot+ ends A (how longmove), nobody stopped by it."""
+        loot+. 一键停止全部 / 结束全部 (how stop_all / kill_all, Supervisor msg_b3ad6ef05219): the same stop, its line
+        says so. A plain request_stop: loot+ ends A (how longmove), nobody stopped by it."""
         from lootplus.tests import world as lw
-        for exit_ in (True, False):
+        for exit_ in ("exit", "stop_all", "kill_all", None):
             lwd, llive, lp = lw.make({"longmove_delegate": True, "auto": False})
             lwd.speed["Owenlight"] = 1.0
             lwd.corpse("c1", (0, 20, 0), can=("Owenlight",))
@@ -433,20 +434,67 @@ class ConsoleExit(unittest.TestCase):
             self.assertEqual((w.wait[0], [c[1:3] for c in llive.calls]), ("loot", [("Owenlight", "move_to")]), exit_)
             wd.advance()
             lwd.advance()
-            w.request_stop(exit=exit_)
+            if exit_:
+                w.request_stop(exit=True, how=exit_)
+            else:
+                w.request_stop()
             service.tick_both(w, lp, wd.log)
             service.shutdown(w, lp, "长途移动程序退出（stop_file）")
             stops = lw.lines(lp, "stop")
             if exit_:
-                self.assertEqual([c[1:3] for c in llive.now_calls], [("Owenlight", "move_to")])
+                self.assertEqual([c[1:3] for c in llive.now_calls], [("Owenlight", "move_to")], exit_)
                 self.assertEqual(llive.once_limits[0] is not None, True, "call_now_once, the exit's 1 s")
                 self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in stops],
-                                 [("exit", "B", ["Owenlight"])])
+                                 [(exit_, "B", ["Owenlight"])])
             else:
                 self.assertEqual(llive.now_calls, [])
                 self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in stops], [("longmove", "A", None)])
             self.assertEqual(w.phase, "stopped")
             self.assertEqual(len([c for c in llive.calls if c[1] == "Owentank"]), 0, "loot+ never moved the main")
+
+    def test_a_start_right_after_an_idle_stop_all_does_that_stop_first_and_once(self):
+        """review-lootplus-1b item 1: stop all while the walker is idle and loot+ runs its own run (api), a start
+        before the walker's next tick: loot+'s run is stopped as at the exit (B, how stop_all, Owenlight stopped
+        once), not ended A by the start; a plain stop later in that move stops nobody of loot+'s again."""
+        from lootplus.tests import world as lw
+        lwd, llive, lp = lw.make({"auto": False})
+        lwd.speed["Owenlight"] = 1.0
+        lwd.corpse("c1", (0, 20, 0), can=("Owenlight",))
+        lw.step(lwd, lp, 6)
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter, lp.walker = lp, w
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        lw.step(lwd, lp, 2)
+        self.assertEqual([c[1:3] for c in llive.calls], [("Owenlight", "move_to")])
+        self.assertEqual(w.request_stop(exit=True, how="stop_all")["phase"], "idle")
+        self.assertTrue(w.start("0:1,2,3")["ok"])                  # before the walker's next tick
+        self.assertEqual(w.exit_req, None)
+        self.assertEqual([c[1:3] for c in llive.now_calls], [("Owenlight", "move_to")])
+        self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in lw.lines(lp, "stop")],
+                         [("stop_all", "B", ["Owenlight"])])
+        step(wd, w, 5, lp)
+        self.assertEqual(w.request_stop()["phase"], "stopping")
+        step(wd, w, 1, lp)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(len(llive.now_calls), 1, "the move's own stop: nothing of loot+'s again")
+        self.assertEqual(len(lw.lines(lp, "stop")), 1)
+
+    def test_a_start_after_an_idle_exit_stop_tells_lootplus_once(self):
+        """The same with the fake looter: stop("stop_all", halt=True), then the start's "longmove start" (A, no run
+        left); the move's plain stop later: no exit-like stop of loot+ again."""
+        lp = FakeLooter()
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        self.assertEqual(w.request_stop(exit=True, how="stop_all")["phase"], "idle")
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        step(wd, w, 5, lp)
+        w.request_stop()
+        step(wd, w, 1, lp)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual([c for c in lp.calls if c[0] == "stop"],
+                         [("stop", "stop_all", True), ("stop", "longmove start", False)])
 
 
 if __name__ == "__main__":

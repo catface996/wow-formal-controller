@@ -284,7 +284,7 @@ async function startAll(opts = {}) {
 async function stop(id, waitS = 15) {
   // a stop file stops every process of that module; wait for all of them. No id = everything (one-click stop).
   if (id !== null && !isDaemon(id)) return { ok: false, error: `未知模块 ${id}`, pids: [] };
-  if (id === null) await longmoveStop(true); // the long move first: it stops the main while the collector still reads
+  if (id === null) await longmoveStop('stop_all'); // the long move first: it stops the main while the collector still reads
   const q = await freshProcs();
   if (q.error) return { ok: false, error: q.error, pids: [] };
   const all = q.rows.filter((x) => isDaemon(x.daemon));
@@ -331,7 +331,7 @@ function toPid(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v
 //                         modules now (list ∩ fresh query ∩ not old); the old scripts are never ended this way
 //   kill()               every module process of this project, never an old script
 async function forceKill(arg) {
-  if (arg === undefined || arg === null || (typeof arg === 'object' && Array.isArray(arg.pids))) await longmoveStop(true);
+  if (arg === undefined || arg === null || (typeof arg === 'object' && Array.isArray(arg.pids))) await longmoveStop('kill_all');
   let want = null;
   let single = null;
   if (arg !== undefined && arg !== null) {
@@ -437,7 +437,7 @@ app.on('before-quit', (e) => {
   (async () => {
     if (mover) { // the long move first, while the collector still reads (its stop halts the main; exit: loot+'s
       // walkers first), then its stop file
-      await longmoveStop(true);
+      await longmoveStop('exit');
       try { fs.writeFileSync(path.join(config.projectDir, 'logs', 'longmove.stop'), new Date().toISOString()); } catch { /* */ }
       for (let i = 0; i < 6 && mover.exitCode === null; i++) await sleep(500);
       if (mover.exitCode === null) await killPid({ pid: mover.pid, daemon: 'longmove' });
@@ -640,10 +640,11 @@ async function httpOk(url) {
   return !(Number.isInteger(pp) && pp !== process.pid && !pidAlive(pp));
 }
 // POST stop to a running long move (the main stops where it stands at its next tick); waits a moment when one was
-// moving, so that tick still has the collector's data. exit (the quit, 一键停止全部 / 结束全部): {"exit": true}, loot+
-// first stops the members it sent walking, as at the service's exit (review-lootplus-code-followup-20261209 item 1,
-// Supervisor msg_bba252347100). Never throws.
-function longmoveStop(exit = false) {
+// moving, so that tick still has the collector's data. how (the quit 'exit', 一键停止全部 'stop_all', 结束全部
+// 'kill_all'): {"exit": true}, loot+ first stops the members it sent walking, as at the service's exit
+// (review-lootplus-code-followup-20261209 item 1, Supervisor msg_bba252347100); "how" (msg_b3ad6ef05219) tells its
+// stop line which, "exit" only when the service exits. Never throws.
+function longmoveStop(how = null) {
   return new Promise((resolve) => {
     let u;
     try { u = new URL(`${longmoveUrl()}api/longmove/stop`); } catch { resolve(false); return; }
@@ -659,7 +660,7 @@ function longmoveStop(exit = false) {
     });
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
-    req.end(exit ? '{"exit":true}' : '{}');
+    req.end(!how ? '{}' : JSON.stringify(how === 'exit' ? { exit: true } : { exit: true, how }));
   });
 }
 async function ensureLongmove() {

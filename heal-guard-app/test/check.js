@@ -346,6 +346,13 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('stop B', L({ loot: 'stop', run: 7, how: 'timeout', why: '超过 60 秒', kind: 'B', halted: ['Owenlight'] }),
     (f) => f.key === 'loot' && f.text === '拾取 #7 结束：超时（超过 60 秒），停下了 Owenlight');
   ok('stop done', L({ loot: 'stop', run: 7, how: 'done', why: '都捡完了', kind: 'A' }), (f) => f.key === null && f.text === '拾取 #7 结束：完成（都捡完了）');
+  // Supervisor msg_b3ad6ef05219: 一键停止全部 / 结束全部 stop loot+ as at the exit, the service going on; exit is the quit
+  ok('stop stop_all', L({ loot: 'stop', run: 8, how: 'stop_all', why: 'stop_all', kind: 'B', halted: ['Owenlight'] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #8 结束：一键停止（stop_all），停下了 Owenlight');
+  ok('stop kill_all', L({ loot: 'stop', run: 9, how: 'kill_all', why: 'kill_all', kind: 'B', halted: [] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #9 结束：结束全部（kill_all），停下了 没人');
+  ok('stop exit', L({ loot: 'stop', run: 10, how: 'exit', why: 'exit', kind: 'B', halted: ['Owenblade'] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #10 结束：服务退出（exit），停下了 Owenblade');
   ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
     && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
   ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）' }),
@@ -1271,7 +1278,7 @@ async function processChecks() {
   let r = j(await K['guard:kill'](null, undefined));
   check('kill all: modules only, never the old scripts', j(st.taskkill).join() === '101,102,103' && r.ok, [st.taskkill, r]);
   check('kill all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
-  check('kill all: that stop says exit (loot+ stops its walkers first, B)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true}'), httpCalls);
+  check('kill all: that stop says exit, how kill_all (loot+ stops its walkers first, B; the service goes on)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true,"how":"kill_all"}'), httpCalls);
   for (const bad of [0, -3, 1.5, 'abc', '101', true, { pids: [] }, { pids: ['x'] }, { pids: [101, 0] }]) {
     reset(); live(both);
     const n = st.ps.length;
@@ -1334,7 +1341,7 @@ async function processChecks() {
   httpCalls.length = 0;
   r = j(await K['guard:stopAll']());
   check('stop all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
-  check('stop all: that stop says exit (loot+ stops its walkers first, B)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true}'), httpCalls);
+  check('stop all: that stop says exit, how stop_all (loot+ stops its walkers first, B; the service goes on)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true,"how":"stop_all"}'), httpCalls);
   const stops = fs.readdirSync(path.join(proj, 'logs')).filter((f) => f.endsWith('.stop')).sort();
   check('stop all', r.ok && stops.join() === 'collector.stop,common.stop,decide_Owenfrost.stop,decide_Owenheal.stop', [r, stops]);
   for (const f of stops) fs.rmSync(path.join(proj, 'logs', f));

@@ -34,8 +34,9 @@
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands); {"exit": true} (the console's
-                                quit / stop all): loot+ first stops the members it sent walking, as at the service's
-                                exit (B), then the move
+                                quit / stop all / kill all): loot+ first stops the members it sent walking, as at
+                                the service's exit (B), then the move; "how": "stop_all" / "kill_all" (with exit
+                                true; default "exit") is what loot+'s stop line says
   GET  /api/loot, POST /api/loot/run | hold | release   loot+ (lootplus/http.py: its state, a run on request, the
                                 helmsman's hold), the same checks as every request here
   POST /api/longmove/nodes      {"discovered"?: [ids / names], "undiscovered"?: [...]}: what all five have (not)
@@ -56,7 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from longmove.engine import brief_event, brief_of, brief_start, wakes
+from longmove.engine import EXIT_HOWS, brief_event, brief_of, brief_start, wakes
 
 try:
     from lootplus import http as loot_http
@@ -277,9 +278,14 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 ex = req.get("exit", False)
                 if not isinstance(ex, bool):
                     return self._send(400, {"ok": False, "error": "'exit' must be true or false"})
-                # exit (the console's quit / stop all; Supervisor msg_bba252347100): loot+ stops first, as at the
-                # service's exit (B); a stop without it is as always
-                return self._send(200, walker.request_stop(exit=True) if ex else walker.request_stop())
+                how = req.get("how", "exit")
+                if not isinstance(how, str) or how not in EXIT_HOWS or (how != "exit" and not ex):
+                    return self._send(400, {"ok": False, "error": f"'how' must be one of {', '.join(EXIT_HOWS)}, "
+                                                                  "with exit true"})
+                # exit (the console's quit / stop all / kill all; Supervisor msg_bba252347100): loot+ stops first, as
+                # at the service's exit (B); how (msg_b3ad6ef05219) what its stop line says: "exit" (the quit), or
+                # "stop_all" / "kill_all" (the service goes on); a stop without exit is as always
+                return self._send(200, walker.request_stop(exit=True, how=how) if ex else walker.request_stop())
             if path.endswith("/nodes"):
                 disc, err1 = avoid_of(req, "discovered")
                 und, err2 = avoid_of(req, "undiscovered")

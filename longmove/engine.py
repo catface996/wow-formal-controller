@@ -134,6 +134,9 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
 BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
+# request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
+# "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
+EXIT_HOWS = ("exit", "stop_all", "kill_all")
 
 
 def d3(a, b):
@@ -235,7 +238,8 @@ class Walker:
         self.r = None                # the ride (tram / boat) segment's state
         self.aboard = False          # someone was on a transport at the last tick (no halt then)
         self.stop_req = None         # request_stop(): applied at the next tick
-        self.exit_req = False        # request_stop(exit=True): loot+'s exit stop (B) first, at the next tick / _stop
+        self.exit_req = None         # request_stop(exit=True): loot+'s exit stop (B) first, at the next tick / _stop /
+                                     # start; its how (EXIT_HOWS)
         self.last_mp = None          # the main's last known position (a halt without fresh data)
         self.replans = 0
         self.eta_s = None            # walk_eta_s + fight_eta_s + the rest as planned (module docstring)
@@ -956,6 +960,10 @@ class Walker:
         an Orca message when the move ends (_notify). loot: False = no loot after fights this move (None: config).
         ignore_danger: mob names this move does not refuse or stop for when remembered (danger.py; the executor
         knows the risk); ignore_danger_in_view: also not when one of them is in view on the way."""
+        if self.exit_req:
+            # review-lootplus-1b item 1: a stop all / quit asked for since the last tick stops loot+'s run as asked (B)
+            # now, and is done with: neither the A stop below takes its place nor a later stop of this move repeats it
+            self._lp_exit()
         bad = self.check_start()
         if bad:
             return bad
@@ -1024,13 +1032,15 @@ class Walker:
                         "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
                         "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
 
-    def request_stop(self, why="停止（请求）", exit=False):
-        """Thread-safe: the next tick stops the move (and the main). exit (the console's quit / stop all, POST
-        /api/longmove/stop {"exit": true}; Supervisor msg_bba252347100): loot+ stops first as at the service's exit
-        (B: the members it sent walking stopped once each), then the move; while the walker is not moving, loot+'s
-        own run is stopped so at the next tick. Without it the stop is as always (A for loot+)."""
+    def request_stop(self, why="停止（请求）", exit=False, how="exit"):
+        """Thread-safe: the next tick stops the move (and the main). exit (the console's quit / stop all / kill all,
+        POST /api/longmove/stop {"exit": true}; Supervisor msg_bba252347100): loot+ stops first as at the service's
+        exit (B: the members it sent walking stopped once each), then the move; while the walker is not moving, loot+'s
+        own run is stopped so at the next tick (or at a start before it). how (EXIT_HOWS, Supervisor msg_b3ad6ef05219):
+        what loot+'s stop line says, "exit" only when the service exits. Without exit the stop is as always (A for
+        loot+)."""
         if exit:
-            self.exit_req = True
+            self.exit_req = how
         if self.phase == "moving":
             self.stop_req = why
             return {"ok": True, "phase": "stopping"}
@@ -1379,14 +1389,14 @@ class Walker:
             pass
 
     def _lp_exit(self):
-        """The console's quit / stop all (request_stop(exit=True)): loot+ stops as at the service's exit, before the
-        walker's own stop (shutdown's order: B, each member loot+ sent walking stopped once, 1 s in all; never the
-        main); never raises."""
-        self.exit_req = False
+        """The console's quit / stop all / kill all (request_stop(exit=True, how)): loot+ stops as at the service's
+        exit, before the walker's own stop (shutdown's order: B, each member loot+ sent walking stopped once, 1 s in
+        all; never the main), its stop line's how the request's; never raises."""
+        how, self.exit_req = self.exit_req or "exit", None
         if self.looter is None:
             return
         try:
-            self.looter.stop("exit", halt=True)
+            self.looter.stop(how, halt=True)
         except Exception:  # noqa: BLE001
             pass
 
