@@ -120,6 +120,17 @@ DEFAULTS_RANGED = {
     "danger_ahead_yd": (100.0, 20.0, 500.0),  # walking: the mobs in view are checked along this much path ahead
     "danger_merge_yd": (25.0, 5.0, 100.0),    # memory: a sighting this close to a kept place of that mob updates it
     "danger_points_max": (20, 1, 100),        # memory: places kept per mob (a patrol's trail), oldest dropped
+    # W-D (Supervisor msg_33f9aaf2a8cc; 2026-12-09 STV: Samantha Swifthoof's places 34 hours old shut the road to
+    # Nesingwary for 30 minutes after she had walked on)
+    "danger_fresh_s": (120.0, 0.0, 86400.0),  # memory: a place refuses a start / stops a planned route only this long
+    #                                           after it was seen; older ones go into the brief (warnings, danger_old:
+    #                                           "35 小时前在这附近见过 ...，现在不挡路"); the mobs in view while walking
+    #                                           are not affected. 0: every place counts, however old (before W-D)
+    "danger_seen_yd": (60.0, 0.0, 100.0),     # memory: a member whose look this round is fresh, read and not cut at 40
+    #                                           units (look_full false), alive, this close (3-D) to a place of a mob the
+    #                                           record's mobs do not name: the place is dropped. 60: a continent look
+    #                                           sees about 100 yd (the record's range_yd 100), line of sight hides more
+    #                                           the farther; = danger_end_yd. 0: never
     # friendly capitals (Supervisor 2026-12-08, msg_1c5743da3e30: Sewer Beast, a level 50 rare in Stormwind's canals,
     # 57 yd from the flight point, refused every move to node:Stormwind; "在友方主城范围内，稀有怪的半径缩小")
     "danger_capital_yd": (15.0, 0.0, 300.0),  # a rare / elite / boss creature seen in one of danger_capitals counts only

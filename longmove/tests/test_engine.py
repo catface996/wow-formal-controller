@@ -1699,6 +1699,270 @@ class DangerCapital(unittest.TestCase):
         self.assertTrue(again["ok"], "read back after a restart: the flight point is no longer refused")
 
 
+# 2026-12-09 STV (Supervisor msg_44d311798cf4): Samantha Swifthoof's places in the live data/longmove/danger.json, the
+# five of 02:43-03:42 UTC 2026-12-08 (34 hours before) first, then the ones of 13:17:02-13:17:51 UTC 2026-12-09
+SAM_PLACES = [(-11635.3, -259.7, 33.5, 1796701333.39891), (-11687.7, -35.5, 14.5, 1796701083.24863),
+              (-11390.1, -292.7, 60.2, 1796698177.97008), (-11364.8, -368.6, 66.7, 1796698144.94946),
+              (-11684.4, -228.1, 40.7, 1796697822.75488), (-11494.4, -304.3, 36.1, 1796822222.50863),
+              (-11516.9, -322.209, 36.7673, 1796822232.51948), (-11542.7, -322.852, 36.6778, 1796822245.52959),
+              (-11567.1, -306.816, 36.6627, 1796822255.53919), (-11586.7, -290.751, 36.4769, 1796822267.5536),
+              (-11613.1, -273.754, 39.6786, 1796822271.55732)]
+NESINGWARY = (-11628.6, -54.6, 11.0)
+
+
+class DangerFresh(unittest.TestCase):
+    """W-D (Supervisor msg_33f9aaf2a8cc; msg_44d311798cf4): a remembered place refuses a start or stops a planned
+    route only danger_fresh_s (120 s) after it was seen, the older ones go into the brief; a place a fresh look finds
+    empty is dropped; the mobs in view while walking stop it as before."""
+
+    def stv(self, here, end, now, route=None, **over):
+        """Owentank (level 30, all five) at here, one walk to end, Samantha's places as the file had them."""
+        wd = World([walk_seg(1, here, end)], start=here)
+        wd.now = now
+        for m in wd.m.values():
+            m["level"], m["zone"] = 30, "Stranglethorn Vale"
+        wd.danger_in = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40.0, "rank": "normal",
+                                     "npc": True, "guard": False, "t": SAM_PLACES[-1][3],
+                                     "pts": [list(p) + ["Stranglethorn Vale"] for p in SAM_PLACES]}]}
+        if route is not None:
+            def plan(member, target):
+                pts, a = [], wd.m[member]["pos"]
+                for b in list(route) + [target]:
+                    pts += line(a, b)[1 if pts else 0:]
+                    a = b
+                return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", target))}
+            wd.path_plan = plan
+        return wd, walker(wd, **over)
+
+    def test_stv_the_old_places_go_into_the_brief_the_walk_goes_on(self):
+        """13:13:42 UTC: Owentank at (-11481.4, -76.5) set off for Nesingwary; path_plan's route passed 1 yd from her
+        place of 34 hours before, (-11684.4, -228.1), and the move stopped at once (13:13:43, again 13:17:22). Her
+        places of 13:17 (30-80 s old here) lie 77 yd and more off the route: it walks to Nesingwary now."""
+        route = [(-11560.0, -150.0, 35.0), (-11684.4, -227.1, 40.7), (-11700.0, -130.0, 25.0)]
+        wd, w = self.stv((-11481.4, -76.5, 31.7), NESINGWARY, 1796822300.0, route)
+        ans = w.start("0:-11628.6,-54.6,11.0")
+        self.assertTrue(ans["ok"], ans)
+        self.assertNotIn("danger_old", ans["plan"], "the straight line and the end pass no place of hers")
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        old = [o for e in wd.events if e["event"] == "danger_old" for o in e["old"]]
+        self.assertEqual([(o["name"], o["at"], o["yd"], o["where"]) for o in old],
+                         [("Samantha Swifthoof", [-11684.4, -228.1, 40.7], 1, "规划的路线上")])
+        self.assertIn("规划的路线上：35 小时前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [-11684.4, -228.1, "
+                      "40.7] 附近，离路线 1 码；只有 120 秒内见过的位置才拦）", w.state()["warnings"])
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] in ("stop", "danger_refused")])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "danger_old"]), 1, "once a move")
+
+    def test_stv_a_place_seen_within_120_s_still_refuses(self):
+        """13:19:08 UTC: the start to (-11633, -262.4) was refused for her place of 34 hours before, 4 yd from the
+        end; 77 s before (13:17:51) she had been 23 yd from it, and that place refuses it now. 130 s later all her
+        places are older than 120 s: it goes, the brief names the latest one near the end (3 minutes)."""
+        from longmove.engine import brief_start
+        here, end, to = (-11589.5, -344.0, 33.6), (-11633.0, -262.4, 34.3), "0:-11633,-262.4,34.3"
+        wd, w = self.stv(here, end, 1796822348.89)
+        ans = w.start(to)
+        self.assertFalse(ans["ok"])
+        self.assertEqual((ans["danger"][0]["at"], ans["danger"][0]["yd"], ans["danger"][0]["seen_t"]),
+                         ([-11613.1, -273.8, 39.7], 23, 1796822271.55732))
+        self.assertIn("没有出发：终点附近有高等级怪：Samantha Swifthoof（40 级 NPC，比主力 Owentank 高 10 级）",
+                      ans["error"])
+        self.assertNotIn("danger_old", ans, "a mob a fresh place counts for is not one that 不挡路")
+        wd, w = self.stv(here, end, 1796822348.89 + 130.0)
+        ans = w.start(to)
+        self.assertTrue(ans["ok"], ans)
+        self.assertEqual([(o["name"], o["at"], o["yd"], o["where"], o["ago_s"]) for o in ans["plan"]["danger_old"]],
+                         [("Samantha Swifthoof", [-11613.1, -273.8, 39.7], 23, "终点附近", 207)])
+        self.assertIn("终点附近：3 分钟前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [-11613.1, -273.8, 39.7] "
+                      "附近，离路线 23 码；只有 120 秒内见过的位置才拦）", ans["plan"]["warnings"])
+        self.assertEqual(brief_start(ans)["warnings"], ans["plan"]["warnings"])
+        wd, w = self.stv(here, end, 1796822348.89 + 130.0, danger_fresh_s=0)
+        ans = w.start(to)
+        self.assertFalse(ans["ok"], "danger_fresh_s 0: every place counts, as before W-D")
+        self.assertEqual(ans["danger"][0]["at"], [-11635.3, -259.7, 33.5])
+
+    def test_a_plan_carries_the_brief_and_a_start_replaces_it(self):
+        """POST /api/longmove/plan (make_plan) says it too; not from somewhere else than the main, not while she
+        counts; the start's own brief replaces the plan's (no line twice)."""
+        here, end, to = (-11589.5, -344.0, 33.6), (-11633.0, -262.4, 34.3), "0:-11633,-262.4,34.3"
+        wd, w = self.stv(here, end, 1796822348.89 + 130.0)
+        p = w.make_plan(to)
+        self.assertEqual([o["at"] for o in p["danger_old"]], [[-11613.1, -273.8, 39.7]])
+        self.assertIn(p["danger_old"][0]["text"], p["warnings"])
+        self.assertNotIn("danger_old", w.make_plan(to, frm="0:-11589.5,-344,33.6"))
+        ans = w.start(to, plan=p)
+        self.assertEqual(sum(1 for t in ans["plan"]["warnings"] if t.startswith("终点附近：")), 1)
+        self.assertEqual(len(ans["plan"]["danger_old"]), 1)
+        wd, w = self.stv(here, end, 1796822348.89)
+        self.assertNotIn("danger_old", w.make_plan(to), "she counts: the start refuses, nothing 不挡路")
+        st = w.danger_state()
+        self.assertEqual((st["fresh_s"], st["seen_yd"]), (120.0, 60.0))
+        self.assertEqual([(m["places"], m["fresh_places"], m["gone_places"]) for m in st["mobs"]], [(11, 5, 0)])
+
+    def test_one_in_view_ahead_still_stops_the_walk(self):
+        """The every-round look (the record's mobs) is not the memory: Samantha in view ahead stops the walk though her
+        remembered place on the route, 1000 s old, stopped nothing."""
+        wd = World(LONG)
+        wd.danger_in = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40, "rank": "normal", "npc": True,
+                                     "t": wd.now - 1000.0, "pts": [[200.0, 10.0, 0.0, wd.now - 1000.0]]}]}
+        w = walker(wd)
+        ans = w.start("0:1,2,3")
+        self.assertTrue(ans["ok"])
+        self.assertEqual([(o["where"], o["ago_s"]) for o in ans["plan"]["danger_old"]], [("第 1 段步行路线上", 1000)],
+                         "the start's brief judges the walk from the main by its straight line")
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertEqual([t for t in w.state()["warnings"] if "现在不挡路" in t],
+                         ["第 1 段步行路线上：17 分钟前在这附近见过 Samantha Swifthoof（40 级），现在不挡路（在 [200.0, 10.0, "
+                          "0.0] 附近，离路线 10 码；只有 120 秒内见过的位置才拦）"], "once: the route's check does not repeat it")
+        x = wd.m["Owentank"]["pos"][0]
+        wd.view_mobs = [dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc",
+                             roles=["questgiver"])]
+        wd.run(w, 2)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("前方有高等级怪：Samantha Swifthoof", w.why)
+
+    def test_a_start_judges_and_briefs_after_its_own_sightings_read(self):
+        """The plan said 不挡路 (3 minutes ago); before the start the sightings cache brings her 7 yd from her old
+        place by the end, seen a second ago: the start refuses, without the plan's 不挡路 line. A refused start
+        keeps the brief of another mob (warnings, danger_old)."""
+        here, end, to = (-11589.5, -344.0, 33.6), (-11633.0, -262.4, 34.3), "0:-11633,-262.4,34.3"
+        wd, w = self.stv(here, end, 1796822348.89 + 130.0)
+        p = w.make_plan(to)
+        self.assertTrue(p["danger_old"])
+        wd.npc_danger = {0: [dict(a_mob("Samantha Swifthoof", (-11630.0, -265.0, 34.0), level=40, rank="normal"),
+                                  kind="npc", roles=["questgiver"], t=wd.now - 1.0)]}
+        ans = w.start(to, plan=p)
+        self.assertFalse(ans["ok"])
+        self.assertEqual((ans["danger"][0]["at"], ans["danger"][0]["seen_t"]), ([-11635.3, -259.7, 33.5], wd.now - 1.0))
+        self.assertNotIn("danger_old", ans)
+        self.assertNotIn("warnings", ans)
+        wd, w = self.stv(here, end, 1796822348.89 + 130.0)
+        wd.npc_danger = {0: [dict(a_mob("Mor'Ladim", (-11630.0, -265.0, 34.0), level=35), t=wd.now - 1.0)]}
+        ans = w.start(to)
+        self.assertFalse(ans["ok"])
+        self.assertIn("Mor'Ladim", ans["error"])
+        self.assertEqual([o["name"] for o in ans["danger_old"]], ["Samantha Swifthoof"])
+        self.assertEqual(ans["warnings"], [ans["danger_old"][0]["text"]])
+
+    def test_a_mob_that_stops_the_route_is_not_also_in_the_brief(self):
+        """Her place 30 s old on the route stops it; her place 1000 s old farther on is no 不挡路 line."""
+        wd = World(LONG)
+        wd.danger_in = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40, "rank": "normal", "npc": True,
+                                     "t": wd.now - 30.0, "pts": [[200.0, 10.0, 0.0, wd.now - 30.0],
+                                                                 [300.0, 10.0, 0.0, wd.now - 1000.0]]}]}
+        w = walker(wd)
+        ans = w.start("0:1,2,3")
+        self.assertTrue(ans["ok"], "the walk from the main: left to its route")
+        self.assertNotIn("danger_old", ans["plan"], "she counts on its straight line: nothing 不挡路")
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("规划的路线上有高等级怪：Samantha Swifthoof", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "danger_old"])
+
+    def test_the_routes_brief_names_her_latest_place_near_it(self):
+        """path_plan's route bends 50 yd off the straight line (which passes no place of hers): of her two old places
+        by the bend the brief names the one seen 1000 s ago (12 yd), not the nearer one of 5000 s ago (7 yd)."""
+        wd = World(LONG)
+        wd.danger_in = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40, "rank": "normal", "npc": True,
+                                     "t": wd.now - 1000.0, "pts": [[150.0, 45.0, 0.0, wd.now - 5000.0],
+                                                                   [250.0, 50.0, 0.0, wd.now - 1000.0]]}]}
+        bend = [{"x": 0, "y": 0, "z": 0}, {"x": 200, "y": 50, "z": 0}, {"x": 400, "y": 0, "z": 0}]
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": bend,
+                                               "actual_end": dict(zip("xyz", target))}
+        w = walker(wd)
+        ans = w.start("0:1,2,3")
+        self.assertNotIn("danger_old", ans["plan"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        old = [o for e in wd.events if e["event"] == "danger_old" for o in e["old"]]
+        self.assertEqual([(o["at"], o["yd"], o["ago_s"]) for o in old], [([250.0, 50.0, 0.0], 12, 1000)])
+
+    def test_a_short_danger_fresh_s_holds_for_the_npc_places_walking_too(self):
+        """The memory's NPC places counted as in view (30 s) are memory too: danger_fresh_s 10 cuts them to 10 s."""
+        for fresh, age, phase in ((120.0, 20.0, "stopped"), (10.0, 20.0, "moving"), (10.0, 5.0, "stopped")):
+            wd, w = started(LONG, 5, danger_fresh_s=fresh)
+            x = wd.m["Owentank"]["pos"][0]
+            sam = dict(a_mob("Samantha Swifthoof", (x + 60.0, 15.0, 0.0), level=40, rank="normal"), kind="npc")
+            w.danger.learn([sam], 0, 28, w._danger_levels(), wd.now - age)
+            wd.run(w, 2)
+            self.assertEqual(w.phase, phase, (fresh, age, w.why))
+
+    def seen_world(self, blade=(390.0, -20.0, 0.0), **member):
+        """Samantha's place 30 s old 22 yd from the end of LONG (400, 0, 0); Owenblade at blade (40 yd from it) and
+        every member with a look read this round and not cut at 40 (look_ok, look_full false: loot_window_s on)."""
+        wd = World(LONG)
+        for m in wd.m.values():
+            m["look_ok"], m["look_full"] = True, False
+        wd.m["Owenblade"].update(pos=list(blade), **member)
+        wd.danger_in = {"entries": [{"name": "Samantha Swifthoof", "map": 0, "level": 40, "rank": "normal", "npc": True,
+                                     "t": 970.0, "pts": [[390.0, 20.0, 0.0, 970.0]]}]}
+        return wd, walker(wd)
+
+    def drops(self, wd):
+        return [e for e in wd.events if e["event"] == "danger_dropped"]
+
+    def test_a_place_a_fresh_look_finds_empty_is_dropped(self):
+        wd, w = self.seen_world()
+        self.assertFalse(w.start("0:1,2,3")["ok"], "remembered 30 s ago 22 yd from the end")
+        w.tick()
+        self.assertEqual([(d["name"], d["at"], d["by"], d["by_yd"], d["age_s"]) for d in self.drops(wd)],
+                         [("Samantha Swifthoof", [390.0, 20.0, 0.0], "Owenblade", 40, 30)])
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        saved = wd.saved_danger["entries"][0]
+        self.assertEqual((saved["pts"], saved["gone"]), ([], [[390.0, 20.0, 0.0, 1000.0]]))
+
+    def test_no_drop_without_a_fresh_complete_look_near_it_or_with_her_in_view(self):
+        sam = dict(a_mob("Samantha Swifthoof", (900.0, 900.0, 0.0), level=40, rank="normal"), kind="npc",
+                   roles=["questgiver"])
+        for why, kw, view in (("his look came back with 40 units", {"look_full": True}, {}),
+                              ("not known whether it was full (loot_window_s 0)", {"look_full": None}, {}),
+                              ("his look was not read this round", {"look_ok": False}, {}),
+                              ("farther than danger_seen_yd (60)", {"blade": (390.0, -45.0, 0.0)}, {}),
+                              ("dead", {"life": "dead"}, {}),
+                              ("flying", {"flying": True}, {}),
+                              ("the record 10 s old (snapshot_max_age_s 5)", {}, {"age": 10.0}),
+                              ("she is in the record's mobs (elsewhere)", {}, {"view_mobs": [sam]}),
+                              ("the record's mobs reach 30 yd from a member only (range_yd)", {}, {"range_yd": 30})):
+            wd, w = self.seen_world(**kw)
+            for k, x in view.items():
+                if k == "range_yd":
+                    plain = wd.view
+                    wd.view = lambda plain=plain, x=x: dict(plain(), range_yd=x)
+                else:
+                    setattr(wd, k, x)
+            w.tick()
+            self.assertEqual(self.drops(wd), [], why)
+            self.assertFalse(w.start("0:1,2,3")["ok"], why)
+        wd, w = self.seen_world()
+        plain = wd.view
+        wd.view = lambda: dict(plain(), range_yd=100)
+        w.tick()
+        self.assertEqual(len(self.drops(wd)), 1, "range_yd 100: 40 yd is within it")
+
+    def test_the_atlas_does_not_bring_a_dropped_place_back(self):
+        """Samantha is in the atlas (a questgiver): its records keep the last time she was seen at each place, read
+        every 15 s; one a fresh look found empty since is not learnt again, one seen there later is."""
+        wd, w = self.seen_world()
+        atlas = dict(a_mob("Samantha Swifthoof", (390.0, 20.0, 0.0), level=40, rank="normal"), kind="npc",
+                     roles=["questgiver"], t=970.0)
+        wd.npc_danger = {0: [atlas]}
+        w.tick()
+        self.assertEqual(len(self.drops(wd)), 1)
+        for _ in range(10):
+            wd.advance(2.0)
+            w.tick()
+        self.assertGreaterEqual(wd.npc_reads, 2)
+        self.assertEqual((len(self.drops(wd)), w.danger.entries["0|Samantha Swifthoof"]["pts"]), (1, []))
+        self.assertTrue(w.start("0:1,2,3")["ok"], "not back: the start goes")
+        wd.npc_danger = {0: [dict(atlas, t=wd.now)]}
+        w.danger_sight_t = 0.0
+        w._learn_danger(wd.view(), wd.now)
+        self.assertEqual([q[3] for q in w.danger.entries["0|Samantha Swifthoof"]["pts"]], [wd.now],
+                         "seen there again: learnt, and not dropped in the round that saw her")
+
+
 class Stops(unittest.TestCase):
     def test_the_main_stops_at_once_for_a_straggler_then_the_move_stops(self):
         wd, w = started(LONG, 0, straggle_max_s=10.0)
