@@ -210,6 +210,22 @@ class Config(Base):
 
 
 class Loop(Base):
+    def test_the_summary_counts_the_mcp_connections(self):
+        """collector/mcp.py keep-alive (Supervisor msg_e81509ec6635): the minute summary's mcp_conn is what this
+        process's clients sent and opened since the last summary (counted by hand here: the fake clients send
+        nothing); a minute without any: no mcp_conn."""
+        from collector import mcp
+        self.c.round()
+        for k in ("requests", "requests", "requests", "connects", "closed"):
+            mcp.COUNTS.add(k)
+        self.c.summary(force=True)
+        self.c.round()
+        self.c.summary(force=True)
+        sums = [json.loads(x)["summary"] for x in (self.tmp / "logs" / "collector.jsonl").read_text(
+            encoding="utf-8").splitlines() if '"summary"' in x]
+        self.assertEqual(sums[0]["mcp_conn"], {"requests": 3, "connects": 1, "reconnects": 1, "why": {"closed": 1}})
+        self.assertNotIn("mcp_conn", sums[1])
+
     def test_run_stops_after_rounds_and_logs(self):
         self.c.run(rounds=2, quiet=True)
         self.assertEqual(snapshot.read(self.tmp / "data" / "snapshot.json")["seq"], 2)

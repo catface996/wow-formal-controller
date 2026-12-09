@@ -148,13 +148,22 @@ function actionSig(a, by, r) {
   return `${a.do}|${a.spell || ''}|${a.do === 'move' ? '' : a.target ?? ''}|${by || ''}|${st}|${chain}|${r && r.ok === false ? r.error || '' : ''}`;
 }
 
+// the MCP connections of a minute summary (mcp_conn, collector/mcp.py keep-alive, Supervisor msg_e81509ec6635): new
+// TCP+TLS connections this process opened, of how many requests, and why each one was opened
+const CONN_WHY = { first: '新会话', idle: '空闲太久', closed: '服务器已断开', server_close: '服务器要求断开', error: '出错后', retry: '发送失败重发', proxy: '走代理不复用' };
+function connText(c) {
+  if (!c || typeof c !== 'object') return '';
+  const why = Object.entries(c.why || {}).map(([k, v]) => `${CONN_WHY[k] || k} ${v}`).join('、');
+  return `新建 MCP 连接 ${c.connects ?? 0} 次（${c.requests ?? 0} 个请求${c.reconnects ? `，重连 ${c.reconnects}` : ''}${why ? `；${why}` : ''}）`;
+}
+
 function formatCollector(r, t) {
   if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
   if (r.summary) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
-      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}` };
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
   }
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
@@ -703,7 +712,7 @@ function formatGuard(r, t, member) {
   if (r.summary) {
     const s = r.summary;
     const q = (v) => v ?? '?';
-    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}${s.second_skip && Object.keys(s.second_skip).length ? `（没发出的第二次决策：${Object.entries(s.second_skip).map(([k, v]) => `${SECOND_SKIP[k] || k} ${v}`).join('、')}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms${eventsSummary(s.events)}` };
+    return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${q(s.seconds)} 秒 ${q(s.passes)} 轮决策，动作 ${q(s.actions)}${s.failed != null ? `（失败 ${s.failed}）` : ''}${s.second ? `，其中同一轮第二个动作 ${s.second}` : ''}${s.second_skip && Object.keys(s.second_skip).length ? `（没发出的第二次决策：${Object.entries(s.second_skip).map(([k, v]) => `${SECOND_SKIP[k] || k} ${v}`).join('、')}）` : ''}，观察 ${q(s.observe)}；决策最慢 ${q(s.decide_ms_max)} ms${s.exec_ms_max != null ? `，执行最慢 ${s.exec_ms_max} ms` : ''}；采集到决策平均 ${q(s.latency_ms_avg)} ms、最慢 ${q(s.latency_ms_max)} ms${eventsSummary(s.events)}${s.mcp_conn ? '；' + connText(s.mcp_conn) : ''}` };
   }
   return null;
 }

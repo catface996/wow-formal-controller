@@ -39,6 +39,20 @@
 - 每个读到的角色带 `read_ts`：它的 look 回复到达的时刻。`status_age_s` 从 `ts` 算起：`ts - status_age_s` 就是那次 `status` 的读取时刻。
 - MCP 单次请求超时 2.5 秒（`mcp.py` 的 `TIMEOUT_S`，原来 8 秒）。会话出错丢掉时，在后台用 1 秒超时关闭旧会话，不阻塞主循环。
 
+## MCP 客户端：复用连接
+
+2026-12-09 起（Supervisor msg_e81509ec6635："MCP 客户端复用连接（keep-alive），每秒约 13 次新建 TCP+TLS 降到几乎 0……注意连接断了要能自动重连，不要卡住守护。"）。起因：游戏后端机器上的 sidecar 每隔几个小时文件句柄用完（"sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"），接着五个角色全都 "not in world"（2026-12-05 到 12-09），也出现过 502 Bad Gateway；那时每个请求都新建一条 TCP+TLS 连接，全队每秒约 13 条，其中采集约 12.5 条。
+
+- 每个 `mcp.Client`（一个会话）只开一条 HTTPS 连接（`http.client`），会话里的请求都走这条：`initialize`、`notifications/initialized`、每次 `tools/call`、关闭时的 `DELETE`。请求头和以前一样（凭据、`Mcp-Session-Id`、`MCP-Protocol-Version`、urllib 原来的 `User-Agent`），只是不再带 urllib 加的 `Connection: close`。仍然只接受 https、不跟随重定向（3xx 和以前一样报 `HTTPError`），JSON 和 `text/event-stream` 两种回答都整段读完。
+- 发请求之前发现连接不能用，就换一条新的，调用方看不出来：服务器上一个回答带了 `Connection: close`（或是 HTTP/1.0）；连接空闲时被服务器关了（发之前查一下套接字：读到 EOF、被重置、或有没人要的字节）；空闲了 `IDLE_REOPEN_S`（4 秒）以上（不少服务器空闲 5 秒就关连接，赶在它之前换，免得请求正好发在服务器关连接的那一刻；服务器回答里带 `Keep-Alive: timeout=N` 时改成 N−1 秒，只会更短；采集默认 1 秒一轮，在 4 秒以内，`poll_s` 设到 4 秒以上时每轮都会换新连接）；上一个请求出错了（任何错误都会关掉那条连接，迟到的回答不会被下一个请求读到）。
+- 只有一种情况自动重发一次：在保留下来的连接上**发送**就失败了（连接被重置、管道断了、写的时候 TLS 出错，`STALE_SEND`）。这时请求没有完整发出去，服务器手里没有完整的请求，不可能执行它；在新连接上重发一次，再失败就报错。请求完整发出之后的任何失败（超时、连接被重置、没有回答、回答读不懂）都不重发，哪怕回答的第一个字节都还没到：服务器可能已经执行了（施法、`move_to` 不能执行两次）。这时照旧报错，调用方照旧丢掉会话、下一次开新会话（守护记 `why: "transport"`；events 读超时保留会话）。在新连接上失败也不重发（服务器拒绝连接时不多敲一次）。
+- 超时：每个请求开始时按当时的 `Client.timeout` 设置套接字超时，连接、TLS 握手、每次发送、每次读取都受它限制，所以执行器给单次调用改的超时（events 读 1 秒、退出时的 `stop_follow` 1.5 秒）照样生效；`close()` 用自己的 1 秒。每个套接字操作都有上限，守护不会卡住。
+- 错误类型和以前 urllib 的一样：连不上、发送失败是 `URLError`；读回答时的错误原样抛出（`TimeoutError`、`RemoteDisconnected` 等）；非 2xx 是 `HTTPError`（"HTTP Error 502: Bad Gateway"）。日志里的错误文字和各模块对错误的处理都不变。
+- 线程：一个 Client 同一时间只给一个线程用（采集：一个角色同时只有一个读取在路上；守护：单线程；长途移动：每个角色一把锁）。Client 里还是加了一把锁护住连接（`discard()` 在自己的线程里关闭）。
+- 代理：设了 `HTTPS_PROXY` / `https_proxy`（Windows 上还有 Internet 设置里的代理，urllib 原来就认这些；`NO_PROXY` 照样排除）时退回老办法：每个请求一个 urllib 请求、一条连接。这台机器现在没有代理。代理地址不保存、不显示。
+- 计数：每个进程记下发了多少个请求、新建了多少条连接、每条为什么新建（`first` 新会话的第一条、`idle` 空闲太久、`closed` 服务器已断开、`server_close` 服务器要求断开、`error` 上一个请求出错、`retry` 发送失败重发、`proxy` 走代理）。采集和守护的每分钟统计里是 `mcp_conn`：`{"requests", "connects", "reconnects"（不算新会话的第一条和走代理的）, "why"}`，这一分钟一个请求都没发就不写。控制台写成"新建 MCP 连接 N 次（R 个请求，重连 M；…）"。长途移动没有每分钟统计，不记。
+- 还不知道服务器会不会保持连接（测试只能对本地的假服务器做）。如果它每次都回 `Connection: close`，客户端照样能用，只是每个请求一条连接，和以前一样；这时每分钟统计里 `server_close` 和请求数差不多。
+
 ## 每轮读什么
 
 - `look`：每个角色每轮一次，取活着的怪、NPC 和玩家（`LOOK_ARGS`：`kinds ["creature", "player", "npc"]`，敌对、中立、友好，最多 40 个，近的在前）。角色自己的位置、血量、能量、战斗状态取自 `look.self`。怪进 `mobs`：creature 要敌对和中立的，NPC 要敌对的、和目标是正在战斗的队员的中立 NPC（2026-12-08 起，见下面"敌对 NPC 也是怪"）；看到的队员用来算每个队员的 `target`（他当前的目标）、`seen_by`（谁的 look 里有他，即谁能看到他）和 `cast`（他自己的读条，2026-12-08，见下面"队员自己的读条"）；`look.area_effects` 里自己站在里面的敌方地面效果写进 `hostile_aoe`。
@@ -284,13 +298,13 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 
 - `record.py`：根据 `look` / `status` 拼出这条记录。纯函数，不调游戏，规则都在这里。
 - `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
-- `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；`discard()` 在后台关闭丢掉的会话。
+- `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；每个会话复用一条 HTTPS 连接（见上面"MCP 客户端：复用连接"）；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
 - `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
-- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试）
+- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过）
 
-运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
 
 成员记录的 `transports`（2026-12-06 新增，只加不改）：这个成员自己的 look 列出的船、飞艇、地铁车、电梯，每个 {id, name, type, pos, state（docked / moving）, departs_in_sec, distance}；看不到时是空列表，这一轮读不到这个成员时是 null。长途移动（`longmove/`）用它上下车，不再自己调用游戏。

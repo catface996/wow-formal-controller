@@ -221,6 +221,13 @@ f = g({ member: 'Owentank', bags: 'ok', free: 20, total: 64, low_free: 4 }, 'col
 check('bags ok', f.key === 'bags' && f.text.includes('20/64') && !f.text.includes('快满'), f);
 f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, bags: 2, bags_failed: 1, round_ms_avg: 150, round_ms_max: 170 } }, 'collector', null);
 check('collector summary counts the bag reads', f.text.includes('看包裹 2 次（失败 1）'), f);
+check('collector summary without mcp_conn says nothing of connections', !f.text.includes('连接'), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
+  mcp_conn: { requests: 672, connects: 1, reconnects: 1, why: { closed: 1 } } } }, 'collector', null);
+check('collector summary counts the MCP connections', f.text.endsWith('，新建 MCP 连接 1 次（672 个请求，重连 1；服务器已断开 1）') && !/undefined/.test(f.text), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
+  mcp_conn: { requests: 672, connects: 0, reconnects: 0, why: {} } } }, 'collector', null);
+check('collector summary: no new connection in a minute', f.text.endsWith('，新建 MCP 连接 0 次（672 个请求）'), f);
 f = g({ member: 'Owenheal', bags_error: 'inventory: not in world', again_s: 300 }, 'collector', null);
 check('bags error', f.key === 'bags' && f.type === 'fail' && f.who === 'Owenheal' && f.text.includes('看不了包裹') && f.text.includes('300 秒后再试'), f);
 f = g({ member: 'Owenheal', bags: 'ok', free: 9, total: 64, low_free: 4, recovered: true }, 'collector', null);
@@ -612,6 +619,10 @@ check('events drained: a full answer, the cast it took', f.text.includes('上次
 f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
   events: { calls: 4, errors: 1, matched: {}, ignored: 0, expired: 0, drains: 2, skipped: 5 } } });
 check('summary counts the clearing reads and the skipped ones', f.text.endsWith('；读 events 4 次（失败 1），其中清旧行 2 次，读失败后暂停中没读 5'), f);
+// the guard's MCP connections a minute (collector/mcp.py keep-alive, Supervisor msg_e81509ec6635)
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
+  events: { calls: 4, errors: 0, matched: {}, ignored: 0, expired: 0 }, mcp_conn: { requests: 31, connects: 3, reconnects: 2, why: { first: 1, idle: 1, error: 1 } } } });
+check('guard summary counts the MCP connections', f.text.endsWith('；读 events 4 次；新建 MCP 连接 3 次（31 个请求，重连 2；新会话 1、空闲太久 1、出错后 1）') && !/undefined/.test(f.text), f);
 f = g({ cast_failed: 'Polymorph', reason: 'interrupted', kind: 'interrupted', key: 'interrupted', after_s: 1.0, read: 'first', cancelled: ['cast_bar', 'sheep_mark'] }, 'frost', 'Owenfrost');
 check('cast failed: the sheep mark taken back', f.text.endsWith('取消 读条等待、羊标记（别的守护不再当它被羊）'), f);
 f = g({ cast_failed: 'Hammer of Justice', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd', 'stun_mark'] }, 'light', 'Owenlight');

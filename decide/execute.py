@@ -224,8 +224,9 @@ class Executor:
         """-> (ok, reply or error text, transport). transport is True when the call itself failed (timeout, dropped
         connection, no session) rather than the tool refusing: the server may or may not have run it. The client
         is then dropped (its session ended in the background) and a new one is opened on the next call;
-        keep_on_timeout (the events read): a timeout keeps the client (each request is its own HTTP connection, the
-        session is not broken by a late answer)."""
+        keep_on_timeout (the events read): a timeout keeps the client and its session (the client closed the
+        connection the late answer would come on and opens a new one for the next call, collector/mcp.py keep-alive;
+        the session is not broken by a late answer). A timeout set here applies to that one call's socket."""
         try:
             if self.client is None:
                 self.client = self.client_factory(self.server)

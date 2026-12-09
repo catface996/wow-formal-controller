@@ -38,7 +38,8 @@ Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its resu
 the last kind's after_s, the whole stop's pause_s and whether it drains events; and forgetting after a long
 unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
 that cannot be read (once), new spells found in the spellbook, the stop_follow at exit, a summary a minute (passes,
-actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
+actions, failures, decide and execute time, latency from the collector's reads to the decision; mcp_conn: the MCP
+requests this guard sent and the new connections it opened, by why, collector/mcp.py keep-alive), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
 breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water hand-off lines ({"trade": ...},
 decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once), and the events
@@ -51,7 +52,7 @@ import os
 import time
 from pathlib import Path
 
-from collector import logfile, snapshot
+from collector import logfile, mcp, snapshot
 from collector.runner import ParentWatch, others_running, stopping, utc, where
 from common.runner import guard_file
 from . import castwatch
@@ -132,6 +133,7 @@ class Guard:
         self.error_count = 0
         self.round_errors = 0
         self.stats = self._new_stats()
+        self.conn_mark = mcp.conn_counts()   # the MCP connection counts at the last summary (collector/mcp.py)
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
         # its own accepted casts: when to read events, which reported failure is whose (decide/castwatch.py)
         self.watch = castwatch.CastWatch(self.log, clock)
@@ -505,13 +507,16 @@ class Guard:
             return
         lat = st["latency"] or [0]
         ev = self.watch.take_stats()   # the events reads (decide/castwatch.py): calls, failed calls, failures found
+        conn_now = mcp.conn_counts()   # this process's MCP requests and new connections (one guard per process)
+        conn, self.conn_mark = mcp.conn_summary(conn_now, self.conn_mark), conn_now
         self.log({"summary": {"seconds": round(secs), "passes": st["passes"], "actions": st["actions"],
                               "failed": st["failed"], "observe": st["observe"], "stale": st["stale"],
                               "decide_ms_max": max(st["ms"]), "exec_ms_max": max(st["exec_ms"] or [0]),
                               "latency_ms_avg": round(sum(lat) / len(lat)), "latency_ms_max": max(lat),
                               **({"second": st["second"], "second_skip": st["second_skip"]}
                                  if st["second"] or st["second_skip"] else {}),
-                              **({"events": ev} if ev else {})}})
+                              **({"events": ev} if ev else {}),
+                              **({"mcp_conn": conn} if conn else {})}})
         self.stats = self._new_stats()
 
     def run(self, rounds=0, quiet=False):
