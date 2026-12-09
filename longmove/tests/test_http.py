@@ -493,21 +493,36 @@ class Live(unittest.TestCase):
 
     def test_bounded_run_passes_the_body_file_and_stops_at_the_limit_even_with_a_grandchild(self):
         """Review 2026-12-07 issue 1: orca.exe is a launcher; its Orca.exe child inherited the output pipes, so
-        subprocess.run(capture_output, timeout=1) returned only after the child's 8 s."""
+        subprocess.run(capture_output, timeout=1) returned only after the child's 8 s.
+        Not flaky any more (review-danger-fresh-followup-20261209 item 6, small batch item 5): the stand-in child
+        writes UTF-8 itself (its stdout is a file: without PYTHONIOENCODING it was cp1252 and printing the body
+        failed), and only the body file this run made must be gone (a parallel run's longmove-notify-* file in the
+        same %TEMP% made it fail; one is put there on purpose)."""
         import os
         import subprocess
         import sys
         import tempfile
         import time as tm
+        from unittest import mock
         from longmove.live import bounded_run
-        echo = "import sys; print('messageId=msg_abcd1234'); print(open(sys.argv[2], encoding='utf-8').read())"
-        rc, out, err = bounded_run([sys.executable, "-c", echo, "--body-file", "-"], "第一行 “q” & |\n", 10)
-        self.assertEqual(rc, 0, err)
-        text = out.decode("utf-8")
-        self.assertIn("msg_abcd1234", text)
-        self.assertIn("第一行 “q” & |", text)
-        left = [f for f in os.listdir(tempfile.gettempdir()) if f.startswith("longmove-notify-")]
-        self.assertEqual(left, [], "the body file is removed")
+        echo = ("import sys; sys.stdout.reconfigure(encoding='utf-8'); print('messageId=msg_abcd1234'); "
+                "print('body-file=' + sys.argv[2]); print(open(sys.argv[2], encoding='utf-8').read())")
+        fd, other = tempfile.mkstemp(prefix="longmove-notify-", suffix=".txt")   # another run's body file
+        os.close(fd)
+        try:
+            env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+            with mock.patch.dict(os.environ, env, clear=True):     # the child as the service starts it
+                rc, out, err = bounded_run([sys.executable, "-c", echo, "--body-file", "-"], "第一行 “q” & |\n", 10)
+            self.assertEqual(rc, 0, err)
+            text = out.decode("utf-8")
+            self.assertIn("msg_abcd1234", text)
+            self.assertIn("第一行 “q” & |", text)
+            mine = text.split("body-file=", 1)[1].splitlines()[0]
+            self.assertTrue(os.path.basename(mine).startswith("longmove-notify-"), mine)
+            self.assertFalse(os.path.exists(mine), "the body file is removed")
+            self.assertTrue(os.path.exists(other), "another run's file is not this one's business")
+        finally:
+            os.unlink(other)
         hang = ("import subprocess, sys, time; "
                 "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); time.sleep(20)")
         t0 = tm.monotonic()
