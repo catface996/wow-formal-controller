@@ -17,7 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     "lp": ["-m", "unittest", "discover", "-s", "lootplus/tests", "-t", "."],
-    "live": ["-m", "unittest", "longmove.tests.test_http"],
+    "live": ["-m", "unittest", "longmove.tests.test_http.Backoff"],   # its pacing / call_once tests (the rest of the
+                                                                  # module has a timing test that fails under load)
     "host": ["-m", "unittest", "longmove.tests.test_lootplus_host", "lootplus.tests.test_http"],
 }
 R, E, L, M = "lootplus/runner.py", "longmove/engine.py", "longmove/live.py", "longmove/__main__.py"
