@@ -75,7 +75,7 @@ def main():
                     continue
                 mobs = [dict(m, reaction="hostile") for m in e.get("mobs") or [] if isinstance(m, dict)]
                 seen += 1
-                mem.learn(mobs, e["map"], lv, levels, t)
+                mem.learn(mobs, e["map"], lv, levels, t, seed=True)   # the seed flag: these always count (W-D fix)
     print(f"{seen} retreat starts read from {len(files)} files")
     for m in mem.state(None, levels):
         print(f"  map {m['map']} {m['name']} level {m['level']:g} {m['rank'] or ''}: {m['places']} places, "
