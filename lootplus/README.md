@@ -98,6 +98,7 @@ loot+ 跑在 longmove 服务进程里（`longmove/__main__.py`：同一把锁里
 
     $env:PYTHONIOENCODING='utf-8'; python -m unittest discover -s lootplus/tests -t .
     python lootplus/tests/mutations.py      # 纯函数的变异检查，在临时副本里改，不碰工作目录
+    python lootplus/tests/mutations_run.py  # runner / longmove 宿主 / Live.call_once 和锁外等待的变异检查（同样在临时副本里）
 
 runner 的测试（`test_runner.py`）用 `tests/world.py` 的假世界：五个人按 7 码/秒走向自己最后一条 move_to，尸体带每个人的 can，假 Live 的 `call_once` 在 pace 没到时抛 `Deferred`（从不 sleep），假守护按 `shared.b_follow` 的距离发 follow 并写 `logs/decide_<m>.jsonl`。
 

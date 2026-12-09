@@ -203,11 +203,13 @@ class Stops(unittest.TestCase):
         w.speed.update(Owenlight=1.0, Owentank=1.0)
         w.corpse("c1", (0, 25, 0), can=("Owenlight",))
         w.corpse("c2", (0, -25, 0), can=("Owentank",))
-        w.corpse("c3", (1, 2.5, 0), can=("Owenblade",))
-        w.replies[("Owenblade", "loot")] = [GameError("loot: busy")] * 9
+        w.corpse("c3", (1, 7.5, 0), can=("Owenblade",))                 # he walks there, then his loot keeps failing
         warm(w, lp)
         started(w, lp)
-        step(w, lp, 6)
+        step(w, lp)
+        live.locked.add("Owenblade")                   # there next tick, his loot deferred from then on
+        step(w, lp, 5)
+        self.assertLess(((w.pos["Owenblade"][1] - 7.5) ** 2) ** 0.5, 1.0)
         self.assertEqual(lp.run_done(1)["how"], "timeout")
         self.assertEqual([c[1:3] for c in live.now_calls], [("Owenlight", "move_to")])
         stop = lines(lp, "stop")[-1]
@@ -309,7 +311,14 @@ class Yields(unittest.TestCase):
         step(w, lp, 2)
         self.assertEqual(lp.state()["yield"], {"kind": "Y3", "who": "Owenlight"})
         self.assertEqual(lp.state()["status"], "yielded")
+        w.corpse("c1", (2, 8, 0), can=("Owenlight",))
+        step(w, lp, 3)                                  # he stands again; the yield lasts yield_s
+        self.assertEqual(lp.state()["yield"], {"kind": "Y3", "who": "Owenlight"})
         self.assertTrue(lp.start_run("api", by="舵手")["accepted"], "a run clears Y2-Y4")
+        self.assertIsNone(lp.state()["yield"])
+        step(w, lp)
+        self.assertIsNone(lp.run_done(1), "not ended by the old yield")
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "move_to")])
         w, live, lp = make()
         warm(w, lp)
         w.log_action("Owenlight", "move")
@@ -415,6 +424,15 @@ class Backoff(unittest.TestCase):
         self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "move_to")])
         self.assertEqual(lp.stats["lost"], 1)
         step(w, lp, 2)
+        self.assertEqual(len(live.calls), 1)
+        step(w, lp)
+        self.assertEqual(len(live.calls), 2)
+        w, live, lp = make()                              # no backoff: still resend_s later, not the next tick
+        w.corpse("c1", (0, 25, 0), can=("Owenlight",))
+        w.replies[("Owenlight", "move_to")] = [GameError("Owenlight move_to: reset", lost=True)]
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 3)
         self.assertEqual(len(live.calls), 1)
         step(w, lp)
         self.assertEqual(len(live.calls), 2)
@@ -674,6 +692,16 @@ class Api(unittest.TestCase):
         step(w, lp, 4)
         self.assertTrue(live.calls)
         self.assertEqual(lp.run_done(n)["how"], "done")
+        w, live, lp = make()                              # planned, then a full look: no new task that record
+        w.corpse("c1", (8, 0, 0), can=("Owenlight",))
+        warm(w, lp)
+        n = started(w, lp)
+        w.look_full["Owenfrost"] = True
+        step(w, lp, 2)
+        self.assertEqual(live.calls, [])
+        w.look_full.clear()
+        step(w, lp)
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "move_to")])
 
 
 class Corpses(unittest.TestCase):
@@ -710,6 +738,20 @@ class Corpses(unittest.TestCase):
         self.assertEqual(m[0]["suggest"], "Owentank", "5.5: nobody's weapon skills known: Owentank, unsure")
         self.assertIn("待人工分配：Emberstone Staff", lp.run_done(n)["summary"])
         self.assertTrue(lines(lp, "method"), "round_robin: a method warning")
+
+    def test_bags_full_with_a_capped_item_closes_the_corpse(self):
+        """5.3 bags_full item 2: what did not fit is a rare bind-on-pickup item: the corpse closes (manual), the one
+        whose bags were full does not clear slots for it and nobody else goes."""
+        w, live, lp = make()
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"), after=("Owenheal",),
+                 loot={"Owentank": loot(remaining=[{"id": 5201, "name": "Emberstone Staff", "reason": "bags_full"}])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 4)
+        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot")])
+        self.assertEqual([x["item"] for x in lines(lp, "manual")], [5201])
+        self.assertEqual(lines(lp, "destroy"), [])
+        self.assertEqual(lp.run_done(n)["how"], "done")
 
     def test_gone_counts_only_with_a_viewer_near(self):
         w, live, lp = make()

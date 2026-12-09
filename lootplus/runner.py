@@ -625,9 +625,6 @@ class Looter:
                 self.run["escort_hit"] += 1
                 self.escort_watch = {"t": now, "run": self.run["n"]}
             return a
-        h = self.held(now)
-        if h:
-            return "held", f"{h['by']} 锁住了"
         if self.y4_hit:
             who, why = self.y4_hit
             self.y4_hit = None
@@ -1112,13 +1109,10 @@ class Looter:
             return True
         short = need - free
         lv, capped = config.effective(self.cfg, "clear")
-        if lv == "live" and self.run["clear"] is None:
-            if (rec or {}).get("backoff") is not None:
-                self._log("skip", run=self.run["n"], who=n, corpse=t["name"], why="退避中不清理", key="backoff")
-            else:
-                self.run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "quests",
-                                     "quests": {}, "plan": None, "i": 0, "freed": 0, "t0": now}
-                return False
+        if lv == "live" and self.run["clear"] is None:       # _clear_step: the backoff ends it at once (skip backoff)
+            self.run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "quests",
+                                 "quests": {}, "plan": None, "i": 0, "freed": 0, "t0": now}
+            return False
         elif lv != "off":
             self._clear_dry(n, short, t["purpose"], now, self.run, capped)
         why = "包满，清理只演练" if lv != "live" else "包满，能删的都删了"
