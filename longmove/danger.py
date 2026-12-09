@@ -21,6 +21,21 @@ points_max places at least merge_yd apart, so a patrol leaves a trail of them; t
 compares with the main's level now: a mob the party has outgrown no longer counts. Distances are 2-D (x, y): a patrol
 on a slope still counts.
 
+How long a place counts (W-D, Supervisor msg_33f9aaf2a8cc; 2026-12-09 STV: Samantha Swifthoof's places seen 34 hours
+before shut the road to Nesingwary for 30 minutes, nobody's look had shown her for hours): hits takes since / before,
+the walker only refuses or stops for places seen within danger_fresh_s (120 s); the older ones go into the brief
+(describe_old: "35 小时前在这附近见过 ...，现在不挡路"), latest=True there names the mob's latest such place. And a place
+a fresh look finds empty is dropped (forget_unseen: a member within danger_seen_yd of it whose look this round was
+read and not cut at 40 units, no mob of that name in the record's mobs); what is dropped is kept as a "gone" place,
+so an atlas or cache sighting no newer than that look does not bring it back (learn); a newer one does.
+The W-D fix round (review-danger-fresh-20261209; Supervisor msg_fdda1f22866f, msg_6a79c9cf5c7f): a guard (the
+guard flag) and an elite / rare / boss mob of the seed (the seed flag: seed_longmove_danger.py sets it, a file without
+it gets it from SEED_NAMES; BIG_RANKS) count however long ago they were seen (always: posts that stand, Mor'Ladim's
+graveyard); a normal-rank one of the seed (Plains Creeper, Highland Strider, Sky Shadow: everywhere in Arathi, they
+would shut every road) has the 120 s like any other (Supervisor msg_2aa2bbba7b6f); dropping still applies to them. forget_unseen keeps an NPC's place seen since keep_npc_since (the walker's 30 s of NPC places counted
+as in view while walking: review 1), and says when a place was dropped there before (again_s: the walker logs it once
+in a while only, review 4).
+
 Only a route that gets nearer to a mob than the main stands now counts (APPROACH_YD), judged per mob: a main already
 within range of one of its places (inside Mor'Ladim's patrol, as after the wipe) is held back only by an end nearer to
 the mob than it stands, so every way out works (review 2026-12-08 1: judged per place, all 16 ways out were refused).
@@ -41,10 +56,24 @@ KEEP_NAMES = 500   # entries kept at most (the ones seen longest ago go first)
 APPROACH_YD = 5.0  # the route must come this much nearer to a mob than the main is now to count
 LOCAL_YD = 120.0   # "inside its range": only a mob's places this close to the main (follow-up review 1: Samantha's
 #                    5 places span 464 yd; one 40 yd away made a route pass the other four unchecked)
+# the mobs scripts/seed_longmove_danger.py learnt from module 2's logs of 2026-12-08 (longmove/README.md, 初始数据):
+# a file written before the seed flag existed gets it for these names (Supervisor msg_6a79c9cf5c7f: "旧文件读进来时按
+# 种子名录补上"); a later seed run sets the flag itself
+SEED_NAMES = frozenset(n.lower() for n in ("Mor'Ladim", "Sky Shadow", "Plains Creeper", "Highland Strider",
+                                           "Ursol'lok"))
+
+
+def seeded(name):
+    """A mob of the seed list (SEED_NAMES, any case)."""
+    return str(name or "").strip().lower() in SEED_NAMES
 
 
 def d2(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def d3(a, b):
+    return math.dist(a[:3], b[:3])
 
 
 def seg_d2(p, a, b):
@@ -95,6 +124,12 @@ def cut_short(path, short_yd):
 
 
 BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})
+
+
+def big_rank(rank):
+    """An elite / rare / boss rank (BIG_RANKS, any case)."""
+    return str(rank or "").lower() in BIG_RANKS
+
 GUARD_ROLES = frozenset({"gossip"})   # a hostile NPC with no other role: a guard (quest givers, vendors, trainers have one)
 
 
@@ -225,10 +260,35 @@ def describe(h, main, main_level):
     return f"{h['name']}（{h['level']:g} 级{rank}，{rel}{tail}）"
 
 
+def ago_text(s):
+    """Seconds -> '35 小时' / '3 分钟' / '40 秒'."""
+    s = max(0.0, float(s))
+    return f"{s / 3600:.0f} 小时" if s >= 3600 else f"{s / 60:.0f} 分钟" if s >= 60 else f"{s:.0f} 秒"
+
+
+def describe_old(h, where, ago_s, fresh_s):
+    """A hit on places seen longer than fresh_s ago (the brief, W-D) -> '<where>：<ago>前在这附近见过 <name>（<level>
+    级），现在不挡路（在 <at> 附近，离路线 <yd> 码；只有 <fresh_s> 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪
+    除外）'."""
+    return (f"{where}：{ago_text(ago_s)}前在这附近见过 {h['name']}（{h['level']:g} 级），现在不挡路（在 {h['at']} 附近，"
+            f"离路线 {h['yd']} 码；只有 {fresh_s:g} 秒内见过的位置才拦，守卫和种子名录里的精英 / 稀有怪除外）")
+
+
+ALWAYS_TEXT = {"guard": "守卫", "seed": "种子名录里的精英 / 稀有怪"}
+
+
+def describe_kept(h, ago_s):
+    """A hit on a place older than danger_fresh_s that counts because its mob always does (h["always"]) -> the words
+    for the refusal / stop text, '' for any other hit."""
+    kind = ALWAYS_TEXT.get(h.get("always"))
+    return f"（{ago_text(ago_s)}前见过；{kind}看到过就一直拦）" if kind else ""
+
+
 class Memory:
     def __init__(self, raw=None, merge_yd=25.0, points_max=20):
         self.merge_yd, self.points_max = float(merge_yd), int(points_max)
-        self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t, zone], ...]}
+        self.entries = {}       # "map|name" -> {"name", "map", "level", "rank", "t", "pts": [[x, y, z, t, zone], ...],
+        #                         "gone"?: [[x, y, z, t dropped], ...] (forget_unseen)}
         entries = raw.get("entries") if isinstance(raw, dict) else None
         for e in entries if isinstance(entries, list) else []:   # review 6: {"entries": null} must not crash
             try:
@@ -239,15 +299,26 @@ class Memory:
                                      "npc": bool(e.get("npc")), "guard": bool(e.get("guard"))}
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
+            if e.get("seed") is True or seeded(e["name"]):
+                self.entries[key]["seed"] = True    # the fix round: a file written before the flag, by SEED_NAMES
+            try:
+                gone = [[float(q[0]), float(q[1]), float(q[2]), float(q[3])] for q in e.get("gone") or []]
+            except (KeyError, TypeError, ValueError, IndexError):
+                gone = []                   # a bad "gone" list costs only itself
+            if gone:
+                self.entries[key]["gone"] = gone[-self.points_max:]
 
     def to_json(self):
         return {"entries": [dict(e) for e in sorted(self.entries.values(), key=lambda e: -e["t"])]}
 
-    def learn(self, mobs, map_, main_level, levels, now):
+    def learn(self, mobs, map_, main_level, levels, now, gone=True, seed=False):
         """The hostile mobs of one view (all on map_) that count for the main now -> the memory; a mob's "t" (when it
         was seen, e.g. a sightings entry's last_seen) is used instead of now, its "zone" (where it was seen from: the
-        nearest viewer's status zone) is kept with the place, a later sighting's zone replaces it. -> True when a new
-        mob, a new place or a place's new zone was added (worth saving soon)."""
+        nearest viewer's status zone) is kept with the place, a later sighting's zone replaces it. gone: a sighting
+        a fresh look has found empty since (_buried) is not learnt (False: the walker with danger_seen_yd 0, as before
+        W-D; the gone places stay in the file). seed: the mobs are the seed's (seed_longmove_danger.py): their entries
+        get the seed flag, as a new entry of a SEED_NAMES name does. -> True when a new mob, a new place or a place's
+        new zone was added (worth saving soon)."""
         if map_ is None or not levels or not isinstance(main_level, (int, float)):
             return False
         changed = False
@@ -266,10 +337,14 @@ class Memory:
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
             t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
             zone = m.get("zone") if isinstance(m.get("zone"), str) and m.get("zone") else None
+            if gone and e is not None and self._buried(e, p, t):
+                continue     # W-D: an atlas / cache sighting older than the fresh look that found this place empty
             if e is None:
                 e = self.entries[key] = {"name": m["name"], "map": int(map_), "level": float(m["level"]),
                                          "rank": m.get("rank"), "t": t, "pts": [], "npc": False, "guard": False}
                 changed = True
+            if (seed or seeded(e["name"])) and e.get("seed") is not True:
+                e["seed"], changed = True, True
             if m.get("kind") == "npc" and not e.get("npc"):
                 e["npc"], changed = True, True
             if bool(e.get("guard")) != guard:
@@ -292,7 +367,8 @@ class Memory:
                 del self.entries[k]
         return changed
 
-    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None, npc_radius=None, capitals=None):
+    def hits(self, map_, pts, radius, main_level, levels, ignore=(), here=None, npc_radius=None, capitals=None,
+             since=None, before=None, latest=False):
         """Remembered mobs on map_ that count for the main now, with a place within radius yd (2-D) of the
         polyline pts. When here (the main's position on this map) is itself within radius of one of the mob's places,
         the main is inside its range already: of its places within LOCAL_YD of here only pts' last point (the end)
@@ -304,8 +380,15 @@ class Memory:
         capitals.yd when it is smaller (Supervisor 2026-12-08: Sewer Beast, 57 yd from the Stormwind flight point);
         its other places as usual, as a group of their own: "inside its range" is per group, so a main beside a
         capital place is not inside for a place of the other group beyond radius (stricter than one group,
-        review-longmove-capital-rares 2). -> [{name, level, rank, npc, guard, at, yd, seen_t, zone, capital_yd (the
-        capital radius used, else absent)}] one per mob, nearest first."""
+        review-longmove-capital-rares 2). since / before (W-D): only the places seen at or after since / before before
+        count, the others are as if not kept (danger_fresh_s: the walker refuses and stops for since = now - 120 s, the
+        brief reads before = that); a mob that always counts (always: a guard, an elite / rare mob of the seed; the
+        fix round, Supervisor msg_2aa2bbba7b6f) keeps
+        every place with since and has none with before (it is never "old"), its hit on a place older than since says
+        so (always: "guard" / "seed"). latest: the hit then names the mob's most recently seen place among the ones
+        the rules above take (_hit: the brief says when it was last seen near; review 7). -> [{name, level, rank, npc,
+        guard, at, yd, seen_t, zone, capital_yd (the capital radius used, else absent), always (see above)}] one per
+        mob, nearest first."""
         if map_ is None or not radius or not levels or not isinstance(main_level, (int, float)) or not pts:
             return []
         out = []
@@ -313,25 +396,46 @@ class Memory:
             if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"),
                                               e.get("guard")) or ignored(e["name"], ignore):
                 continue
-            groups = [(e["pts"], radius)]
+            always = self.always(e)
+            if always and before is not None:
+                continue                            # never old: not in the brief
+            places = [q for q in e["pts"] if (since is None or always or q[3] >= since)
+                      and (before is None or q[3] < before)]
+            if not places:
+                continue
+            groups = [(places, radius)]
             if capitals and capitals.kind(e.get("rank"), e.get("npc"), e.get("guard")):
-                inside = [q for q in e["pts"] if capitals.has(place_zone(q))]
-                rest = [q for q in e["pts"] if not capitals.has(place_zone(q))]
+                inside = [q for q in places if capitals.has(place_zone(q))]
+                rest = [q for q in places if not capitals.has(place_zone(q))]
                 groups = [(g, r) for g, r in ((inside, min(radius, capitals.yd)), (rest, radius)) if g]
-            found = [h for g, r in groups for h in [self._hit(e, g, r, radius, pts, levels, here, npc_radius)] if h]
+            found = [h for g, r in groups for h in [self._hit(e, g, r, radius, pts, levels, here, npc_radius, latest)]
+                     if h]
             if found:
-                out.append(min(found, key=lambda h: h["yd"]))
+                h = max(found, key=lambda h: h["seen_t"]) if latest else min(found, key=lambda h: h["yd"])
+                if always and since is not None and h["seen_t"] < since:
+                    h["always"] = always
+                out.append(h)
         return sorted(out, key=lambda h: h["yd"])
 
     @staticmethod
-    def _hit(e, places, base, usual, pts, levels, here, npc_radius):
+    def always(e):
+        """A mob whose places count however long ago they were seen (Supervisor msg_fdda1f22866f: a guard stands at
+        its post; msg_6a79c9cf5c7f: a mob of the seed, Mor'Ladim's graveyard; msg_2aa2bbba7b6f: only an elite / rare /
+        boss one of the seed, BIG_RANKS: Mor'Ladim, Ursol'lok; the normal ones are everywhere in Arathi and have the
+        120 s, the live look still stops a walk for them) -> "guard" / "seed", else None."""
+        return "guard" if e.get("guard") else "seed" if e.get("seed") and big_rank(e.get("rank")) else None
+
+    @staticmethod
+    def _hit(e, places, base, usual, pts, levels, here, npc_radius, latest=False):
         """hits for one mob's places judged with radius base (usual: the radius asked for; a smaller base is the
-        capital radius) -> its hit or None."""
+        capital radius) -> its hit or None: of the places the rules take, the nearest one, or with latest the one seen
+        last (review 7: the brief names only a place that would have counted)."""
         d_here = min(d2(q, here) for q in places) if here is not None and places else None
         wide = bool(e.get("guard")) and (npc_radius or 0.0) > base
         radius = npc_radius if wide and (d_here is None or d_here > npc_radius) else base
 
-        def hit(q, d):
+        def hit(cand):
+            d, q = max(cand, key=lambda x: x[1][3]) if latest else min(cand, key=lambda x: x[0])
             h = {"name": e["name"], "level": e["level"], "rank": e.get("rank"), "npc": e.get("npc"),
                  "guard": e.get("guard"), "any_level": any_level(levels, e.get("guard")),
                  "at": [round(c, 1) for c in q[:3]], "yd": round(d), "seen_t": q[3], "zone": place_zone(q)}
@@ -345,19 +449,66 @@ class Memory:
             if d_here <= radius:          # inside its range already: near here only going deeper counts
                 near = [q for q in places if d2(q, here) <= max(LOCAL_YD, radius)]
                 far = [q for q in places if d2(q, here) > max(LOCAL_YD, radius)]
-                q = min(near, key=lambda q: d2(q, pts[-1]))
-                d_end = d2(q, pts[-1])
-                if d_end <= radius and d_end < d_here - APPROACH_YD:
-                    return hit(q, d_end)
-        best = None
+                deeper = [(d2(q, pts[-1]), q) for q in near]
+                deeper = [(d, q) for d, q in deeper if d <= radius and d < d_here - APPROACH_YD]
+                if deeper:
+                    return hit(deeper)
+        on = []
         for q in far:
             d = line_d2(q, pts)
             r = npc_radius if wide and (here is None or d2(q, here) > npc_radius) else radius
-            if d is None or d > r:
+            if d is not None and d <= r:
+                on.append((d, q))
+        return hit(on) if on else None
+
+    def forget_unseen(self, map_, viewers, in_view, seen_yd, ts, keep_npc_since=None):
+        """W-D (Supervisor msg_33f9aaf2a8cc: "看得到却不在就删"): viewers [(member, [x, y, z])] on map_ whose look this
+        round (the record of round ts) was read and not cut at 40 units; in_view: the names (any case) of the record's
+        mobs. A place on map_ seen before ts within seen_yd (3-D) of a viewer, of a mob with no name in in_view, is
+        dropped and kept as a gone place (_bury: learn does not take it back from a sighting older than ts); an NPC's
+        place seen at or after keep_npc_since is kept (review-danger-fresh 1: the walker counts the NPC places of the
+        last 30 s as in view, an NPC behind a rock that only an NPC-only look sees). -> [{name, map, at, seen_t, by,
+        by_yd, again_s (seconds since a place there was dropped before, None the first time)}] one per dropped place."""
+        out = []
+        if map_ is None or not viewers or not seen_yd:
+            return out
+        seen = {str(n).strip().lower() for n in in_view or ()}
+        for e in list(self.entries.values()):
+            if e["map"] != map_ or e["name"].strip().lower() in seen:
                 continue
-            if best is None or d < best[0]:
-                best = (d, q)
-        return hit(best[1], best[0]) if best else None
+            keep = []
+            for q in e["pts"]:
+                by = min(((d3(q, p), n) for n, p in viewers), default=None)
+                if e.get("npc") and keep_npc_since is not None and q[3] >= keep_npc_since:
+                    keep.append(q)
+                elif q[3] < ts and by is not None and by[0] <= seen_yd:
+                    before = self._bury(e, q, ts)
+                    out.append({"name": e["name"], "map": e["map"], "at": [round(c, 1) for c in q[:3]],
+                                "seen_t": q[3], "by": by[1], "by_yd": round(by[0]),
+                                "again_s": None if before is None else round(ts - before, 1)})
+                else:
+                    keep.append(q)
+            e["pts"] = keep
+        return out
+
+    def _bury(self, e, q, ts):
+        """A dropped place -> e's gone places [x, y, z, ts] (one within merge_yd of another: its ts updated), at most
+        points_max (the oldest goes first). -> when that gone place was dropped before, None for a new one."""
+        gone = e.setdefault("gone", [])
+        near = min(gone, key=lambda g: d2(q, g), default=None)
+        if near is not None and d2(q, near) < self.merge_yd:
+            before = near[3]
+            near[3] = max(near[3], ts)
+            return before
+        gone.append([q[0], q[1], q[2], ts])
+        if len(gone) > self.points_max:
+            gone.remove(min(gone, key=lambda g: g[3]))
+        return None
+
+    def _buried(self, e, p, t):
+        """A sighting at p seen at t is one a fresh look has found empty since (a gone place within merge_yd, dropped
+        after t): the atlas keeps Samantha's old places for good, the cache its for 10 minutes."""
+        return any(d2(p, g) < self.merge_yd and t < g[3] for g in e.get("gone") or ())
 
     def recent(self, map_, since):
         """The NPC places on map_ seen at or after since, as view mobs (live_hits): an NPC nobody's every-round look
@@ -370,15 +521,19 @@ class Memory:
                 for e in list(self.entries.values()) if e["map"] == map_ and e.get("npc")
                 for q in e["pts"] if q[3] >= since]
 
-    def state(self, main_level, levels, capitals=None):
+    def state(self, main_level, levels, capitals=None, since=None):
         """GET /api/longmove/danger: what is remembered, and whether it counts for the main now; zone: where its
-        latest place was seen from; capital_places: how many of its places are judged with the capital radius."""
+        latest place was seen from; capital_places: how many of its places are judged with the capital radius;
+        fresh_places: how many were seen at or after since (W-D: the ones that refuse / stop; every place of a mob that
+        always counts, always: guard / seed), gone_places: how many a fresh look found empty (forget_unseen)."""
         def last(e):
             return max(e["pts"], key=lambda q: q[3]) if e["pts"] else None
         return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
-                 "npc": e.get("npc"), "guard": e.get("guard"),
+                 "npc": e.get("npc"), "guard": e.get("guard"), "seed": bool(e.get("seed")), "always": self.always(e),
                  "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard")),
                  "places": len(e["pts"]),
+                 "fresh_places": sum(1 for q in e["pts"] if since is None or self.always(e) or q[3] >= since),
+                 "gone_places": len(e.get("gone") or ()),
                  "zone": place_zone(last(e)) if e["pts"] else None,
                  "capital_places": sum(1 for q in e["pts"] if capitals and capitals.has(place_zone(q))
                                        and capitals.kind(e.get("rank"), e.get("npc"), e.get("guard"))),

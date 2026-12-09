@@ -27,6 +27,18 @@ DEFAULTS_RANGED = {
     "follow_every_s": (5.0, 1.0, 30.0),
     "group_yd": (30.0, 10.0, 80.0),    # a member farther than this: the main stops and waits for him
     "straggle_max_s": (40.0, 5.0, 300.0),
+    # W5 (Supervisor msg_9405d7109706 / msg_f6a3591e5bf6): someone short of air under water, the main included: the
+    # main stops and waits, at most water_max_s, then the move stops. 75 s: a full bar (60 s) and the guard's surfacing
+    # after it; by then he breathes, died (the move stops for that) or something nobody here can fix holds him
+    "water_max_s": (75.0, 10.0, 600.0),
+    # ... the main itself short of air goes back to its last point with air when that is this close (else it stops
+    # where it stands; review-breath-w1-w5-20261209 item 3); a status older than this says nothing about anyone's air
+    # (the guard's breath.STALE_S; item 7)
+    "water_air_yd": (40.0, 0.0, 200.0),
+    "water_status_max_s": (10.0, 1.0, 60.0),
+    # ... and the main short of air for the water_dives_max-th time within stuck_reset_yd of where it was the time
+    # before (the route goes under water: back up and on again dives again): the move stops there and hands back
+    "water_dives_max": (2, 1, 10),
     "calm_s": (3.0, 1.0, 30.0),        # a fight is over after this long without a sign of one
     "hold_grace_s": (2.0, 0.0, 10.0),  # hit while module 2 still says travelling: no orders this long (its verdict)
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard
@@ -120,6 +132,20 @@ DEFAULTS_RANGED = {
     "danger_ahead_yd": (100.0, 20.0, 500.0),  # walking: the mobs in view are checked along this much path ahead
     "danger_merge_yd": (25.0, 5.0, 100.0),    # memory: a sighting this close to a kept place of that mob updates it
     "danger_points_max": (20, 1, 100),        # memory: places kept per mob (a patrol's trail), oldest dropped
+    # W-D (Supervisor msg_33f9aaf2a8cc; 2026-12-09 STV: Samantha Swifthoof's places 34 hours old shut the road to
+    # Nesingwary for 30 minutes after she had walked on)
+    "danger_fresh_s": (120.0, 0.0, 86400.0),  # memory: a place refuses a start / stops a planned route only this long
+    #                                           after it was seen; older ones go into the brief (warnings, danger_old:
+    #                                           "35 小时前在这附近见过 ...，现在不挡路"); the mobs in view while walking
+    #                                           are not affected; a guard's and an elite / rare seed mob's places count however old
+    #                                           (W-D fix round). 0: every place counts, however old; with
+    #                                           danger_seen_yd 0 too: as before W-D
+    "danger_seen_yd": (60.0, 0.0, 100.0),     # memory: a member whose look this round is fresh, read and not cut at 40
+    #                                           units (look_full false), alive, this close (3-D) to a place of a mob the
+    #                                           record's mobs do not name: the place is dropped (an NPC's place seen in
+    #                                           the walk's last 30 s is kept). 60: a continent look sees about 100 yd
+    #                                           (the record's range_yd 100), line of sight hides more the farther;
+    #                                           = danger_end_yd. 0: never, and the gone places are not used either
     # friendly capitals (Supervisor 2026-12-08, msg_1c5743da3e30: Sewer Beast, a level 50 rare in Stormwind's canals,
     # 57 yd from the flight point, refused every move to node:Stormwind; "在友方主城范围内，稀有怪的半径缩小")
     "danger_capital_yd": (15.0, 0.0, 300.0),  # a rare / elite / boss creature seen in one of danger_capitals counts only

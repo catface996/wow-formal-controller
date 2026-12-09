@@ -40,6 +40,18 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
+    water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
+    step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
+    follow from here to anyone meanwhile (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6, after 2026-12-09
+    12:10:36 Hillsbrad: the walk set off from two members drowning, and 13:05-13:07 Duskwood: it stepped all five
+    along a river bed). Since review-breath-w1-w5-20261209: the main itself short of air goes back to its last point
+    with air (within water_air_yd) instead of stopping in the water; short of air again within stuck_reset_yd of the
+    last time (water_dives_max) -> stop there and hand back (the route goes under water); a fight / rest / data gap
+    starts the water wait again, and the straggler wait starts again after a water wait; the dive it counted stays
+    counted until nobody is short of air (review-breath-w1-w5-followup-20261209 low 1); a member who was short of
+    air gets no follow until he is out of the water with the bar gone or full (he walks to where the main stands
+    instead: air_walk, again once the main is AIR_WALK_YD on or after AIR_WALK_S: low 3);
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
     (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
@@ -120,7 +132,10 @@ FIGHTS_KEPT = 200       # walk segment samples kept for the fight estimate
 DANGER_SAVE_S = 30.0    # the high-level mob memory is written at most this often (when it changed)
 DANGER_SIGHTINGS_S = 15.0  # the sightings cache and the atlas are read for the memory this often
 DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count as in view (an NPC behind a wall,
-#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position)
+#                            seen by the NPC-only / wide look, is in no every-round look: the record has no position);
+#                            a fresh look does not drop them either (review-danger-fresh-20261209 1)
+DANGER_DROP_QUIET_S = 300.0  # a place dropped again within this of its last drop there: no second danger_dropped line
+#                              (review-danger-fresh 4: an NPC only an NPC-only look sees now and then)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
@@ -133,6 +148,12 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
+# W5: a just-surfaced member's walk to where the main stands (air_walk) goes again once the main is AIR_WALK_YD from
+# where the last one went, or after AIR_WALK_S (the guard's go() with FOLLOW_MOVE_S / MOVE_SAME_YD; every
+# follow_every_s, 5 s, one swimming at the surface fell 35 yd behind and held the walk for him 4 times in 40 s:
+# review-breath-w1-w5-followup-20261209 low 3)
+AIR_WALK_S, AIR_WALK_YD = 2.0, 4.0
 BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
 # request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
 # "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
@@ -221,6 +242,37 @@ def node_ids(answer):
     return out
 
 
+def short_of_air(m):
+    """A member record (live.member_view) in water with its breath bar draining (the collector's status field breath,
+    as decide/trees/breath.py reads it): short of air. A bar recovering, no bar (it breathes) or a record without the
+    field: not. W5, Supervisor msg_9405d7109706."""
+    b = m.get("breath") if isinstance(m, dict) else None
+    return bool(m.get("swimming")) and isinstance(b, dict) and b.get("state") == "draining"
+
+
+def air_of(m, extra_s=0.0, max_age_s=math.inf):
+    """A member record's air as far as a fresh status says: "short" (short_of_air), "ok" (it breathes: not in water,
+    or its bar not draining) or None (not known: its status was never read, or status_age_s plus extra_s, the view's
+    own age, is more than max_age_s; the guard does not use a status older than breath.STALE_S either:
+    review-breath-w1-w5-20261209 item 7)."""
+    age = num(m.get("status_age_s"), None) if isinstance(m, dict) else None
+    if age is None or age + extra_s > max_age_s:
+        return None
+    return "short" if short_of_air(m) else "ok"
+
+
+def dry_again(m):
+    """Out of the water with the breath bar gone or full: the end of a just-surfaced member's follow delay (W5,
+    review-breath-w1-w5-20261209 item 2; the guard's breath.surfaced_lately ends on the same)."""
+    b = m.get("breath") if isinstance(m, dict) else None
+    if not isinstance(m, dict) or m.get("swimming"):
+        return False
+    if not isinstance(b, dict):
+        return True
+    left, full = num(b.get("remaining_sec"), None), num(b.get("max_sec"), None)
+    return left is not None and full is not None and left >= full
+
+
 class Walker:
     def __init__(self, deps, cfg):
         self.deps, self.cfg = deps, cfg
@@ -278,6 +330,11 @@ class Walker:
         self.mage_wait = False       # a rest waits for the mage: until rest_mage_full_pct (_mage_low)
         self.rest_saved = None       # the rest a stale / unread wait interrupted: it goes on afterwards
         self.loot_due = False        # this fight's corpses are still to be looted (after the rest or before the stop)
+        # W5 (review-breath-w1-w5-20261209 items 2, 3): the main's last point with air {pos, map, t}, the members who
+        # were short of air and are not out of the water with the bar gone or full yet {name: since} (_air_track); their
+        # last air_walk {name: {t, to}} (review-breath-w1-w5-followup-20261209 low 3)
+        self.main_air, self.surfaced, self.main_track, self.air_walk_t = None, {}, [], {}
+        self.view_age_s = 0.0        # this tick's view: how old its record is (air_of)
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
         self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
@@ -287,6 +344,8 @@ class Walker:
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
         self.fights = self._load_fights()  # [{t, map, zone, yd, planned_s, after_s, paused_s}] oldest first
+        self.danger_lock = threading.Lock()   # the memory: its writers (the tick, a start: both under the service's
+        #                                       lock) and its readers outside that lock (make_plan's brief, GET danger)
         self.danger = self._load_danger()  # high-level hostile mobs seen (danger.py): a start is refused near them
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
@@ -458,9 +517,12 @@ class Walker:
         main = v.get("main")
         try:
             mm = (v.get("members") or {}).get(main) or {}
-            if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self._danger_levels(), now):
-                self.danger_dirty = True
+            with self.danger_lock:     # the record's mobs carry no "t" (seen now): never behind a gone place
+                if self.danger.learn(v.get("mobs"), mm.get("map"), self._level_of(v, main), self._danger_levels(),
+                                     now):
+                    self.danger_dirty = True
             self._learn_sightings(v, now)
+            self._forget_unseen(v, now)
             if self.danger_dirty and now - self.danger_saved_t >= DANGER_SAVE_S and hasattr(self.deps, "save_danger"):
                 self.danger_saved_t = now
                 self.deps.save_danger(self.danger.to_json())
@@ -484,15 +546,59 @@ class Walker:
         if lv is None:
             return
         try:
-            for m, mobs in (self.deps.danger_sightings() or {}).items():
-                if self.danger.learn(mobs, m, lv, self._danger_levels(), now):
-                    self.danger_dirty = True
+            got = self.deps.danger_sightings() or {}     # the GETs: outside danger_lock
+            with self.danger_lock:
+                for m, mobs in got.items():
+                    if self.danger.learn(mobs, m, lv, self._danger_levels(), now,
+                                         gone=bool(self.cfg["danger_seen_yd"])):
+                        self.danger_dirty = True
             self.danger_sight_err = None
         except Exception as x:  # noqa: BLE001  the cache is a help, the record's mobs go on
             err = f"sightings: {type(x).__name__}: {str(x)[:160]}"
             if self.danger_sight_err is None:
                 self.log("danger_error", error=err)
             self.danger_sight_err = err
+
+    def _forget_unseen(self, v, now):
+        """W-D (Supervisor msg_33f9aaf2a8cc: "看得到却不在就删"): the viewers of this round are the members whose look in
+        the view's record (at most snapshot_max_age_s old) was read (look_ok), not cut at 40 units (look_full false;
+        unknown, a collector without loot_window_s, counts as cut), alive, not flying, with a position and a map; a
+        remembered place within danger_seen_yd (3-D; at most the record's range_yd: its mobs are only the ones that
+        near a member) of one, seen before this round, of a mob the record's mobs do not name, is dropped
+        (danger.Memory.forget_unseen), one danger_dropped line each. Look's line of sight is the cost: a mob behind a
+        rock that close is forgotten (it counts again once seen). An NPC's place seen within the walk's
+        DANGER_RECENT_S (_recent_since) is kept: the walk counts it as in view (review-danger-fresh 1). A place
+        dropped again within DANGER_DROP_QUIET_S of its last drop there is dropped without a line (review 4: an NPC
+        only an NPC-only look sees now and then is learnt back from each new sighting and dropped 30 s later)."""
+        yd, ts = self.cfg["danger_seen_yd"], num((v or {}).get("ts"), None)
+        if not yd or ts is None or now - ts > self.cfg["snapshot_max_age_s"]:
+            return
+        cap = num(v.get("range_yd"), None)
+        yd = min(yd, cap) if cap is not None and cap > 0 else yd
+        viewers = {}
+        for n, m in (v.get("members") or {}).items():
+            p = pt(m.get("pos")) if isinstance(m, dict) else None
+            if p is None or m.get("look_ok") is not True or m.get("look_full") is not False \
+                    or m.get("life") != ALIVE or m.get("flying"):
+                continue
+            if isinstance(m.get("map"), int) and not isinstance(m.get("map"), bool):
+                viewers.setdefault(m.get("map"), []).append((n, p))
+        names = [x.get("name") for x in v.get("mobs") or [] if isinstance(x, dict) and x.get("name")]
+        keep = self._recent_since(now)
+        with self.danger_lock:
+            dropped = [d for map_, who in viewers.items()
+                       for d in self.danger.forget_unseen(map_, who, names, yd, min(ts, now), keep)]
+        for d in dropped:
+            self.danger_dirty = True
+            if d["again_s"] is None or d["again_s"] >= DANGER_DROP_QUIET_S:
+                self.log("danger_dropped", **d, age_s=round(now - d["seen_t"]))
+
+    def _recent_since(self, now=None):
+        """The walk counts the memory's NPC places seen since then as in view: DANGER_RECENT_S, or danger_fresh_s
+        when that is shorter (W-D)."""
+        since = (self.deps.clock() if now is None else now) - DANGER_RECENT_S
+        fresh = self._fresh_since()
+        return since if fresh is None else max(since, fresh)
 
     def _seen_now(self, v, map_):
         """The view's mobs plus every NPC place the sightings cache brought in the last DANGER_RECENT_S. Since
@@ -521,7 +627,7 @@ class Walker:
                 if extra:
                     x = dict(x, **extra)
             seen.append(x)
-        return seen + self.danger.recent(map_, self.deps.clock() - DANGER_RECENT_S)
+        return seen + self.danger.recent(map_, self._recent_since())   # W-D: danger_fresh_s too
 
     @staticmethod
     def _one_per_name(hits):
@@ -543,10 +649,11 @@ class Walker:
                 others.append(x["name"])
         more = f"（另有 {'、'.join(others[:2])}）" if others else ""
         far = f"、离主力 {first['from_main_yd']} 码" if first.get("from_main_yd") is not None else ""
+        kept = danger_mod.describe_kept(first, self.deps.clock() - first["seen_t"]) if first.get("always") else ""
         how = ("确实要去就带 ignore_danger: [\"{0}\"]、ignore_danger_in_view: true 重新出发" if first.get("in_view")
                else "确实要去就带 ignore_danger: [\"{0}\"] 重新出发").format(first["name"])
         return (f"{where}有高等级怪：{danger_mod.describe(first, main, lv)}，在 {first['at']} 附近，离路线 "
-                f"{first['yd']} 码{far}{more}；交回给执行者：换路线或目标，{how}")
+                f"{first['yd']} 码{far}{kept}{more}；交回给执行者：换路线或目标，{how}")
 
     def _danger_start(self, plan, v, main, ignore, short_yd=0.0):
         """-> an error answer when the plan's end (stop_short_yd before it on the last walk: where the move
@@ -554,10 +661,24 @@ class Walker:
         walk that does not start at the main within danger_path_yd of one, else None. The walk from the main is
         left to its path_plan route (_danger_path, before any step, with the mobs in view: review 3 / 4).
         danger.Memory.hits judges whether the route comes nearer to a mob than the main stands now; a rare / elite
-        creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast)."""
-        c, lv = self.cfg, self._level_of(v, main)
+        creature's place seen in a friendly capital with danger_capital_yd (_danger_capitals: Sewer Beast). Only
+        places seen within danger_fresh_s count (W-D, _fresh_since; the older ones: _danger_brief), a guard's and an
+        elite / rare seed mob's however old (danger.Memory.always, the W-D fix round, Supervisor msg_2aa2bbba7b6f)."""
+        lv = self._level_of(v, main)
         if not self._danger_levels() or lv is None:
             return None
+        found = self._danger_places(plan, v, main, ignore, short_yd, since=self._fresh_since())
+        if not found:
+            return None
+        where, hits = found[0]
+        why = self._danger_text(where, hits, main, lv)
+        return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
+
+    def _danger_places(self, plan, v, main, ignore, short_yd=0.0, from_main=False, **age):
+        """_danger_start's checks -> [(where, hits)]: the end within danger_end_yd, each walk's straight line within
+        danger_path_yd (from_main: the walk from the main too, the brief has no path_plan route yet); age: since /
+        before / latest for danger.Memory.hits."""
+        c, lv = self.cfg, self._level_of(v, main)
         mm = ((v or {}).get("members") or {}).get(main) or {}
         here_map, here = mm.get("map"), pt(mm.get("pos"))
         segs = list(plan.get("segments") or [])
@@ -572,7 +693,7 @@ class Walker:
         if ep is not None:
             near = here if em == here_map else None
             hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"], self._danger_capitals())
+                                    c["danger_npc_yd"], self._danger_capitals(), **age)
             if hits:
                 found.append(("终点附近", hits))
         for i, s in enumerate(segs):
@@ -584,18 +705,74 @@ class Walker:
             m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
             if a is None or b is None:
                 continue
-            if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD:
+            if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD and not from_main:
                 continue                          # the walk from the main: its path_plan route is checked
             near = here if m == here_map else None
             hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near,
-                                    c["danger_npc_yd"], self._danger_capitals())
+                                    c["danger_npc_yd"], self._danger_capitals(), **age)
             if hits:
                 found.append((f"第 {s.get('n', i + 1)} 段步行路线上", sorted(hits, key=lambda h: h["yd"])))
-        if not found:
-            return None
-        where, hits = found[0]
-        why = self._danger_text(where, hits, main, lv)
-        return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
+        return found
+
+    def _fresh_since(self):
+        """W-D (Supervisor msg_33f9aaf2a8cc): a remembered place refuses / stops only danger_fresh_s after it was seen
+        -> now - danger_fresh_s, None with 0 (every place counts, as before)."""
+        s = self.cfg["danger_fresh_s"]
+        return self.deps.clock() - s if s else None
+
+    def _old_one(self, where, h):
+        """A hit on old places -> its brief entry {name, level, at, yd, seen_t, ago_s, where, text}."""
+        ago = self.deps.clock() - h["seen_t"]
+        return {"name": h["name"], "level": h["level"], "at": h["at"], "yd": h["yd"], "seen_t": round(h["seen_t"]),
+                "ago_s": round(ago), "where": where,
+                "text": danger_mod.describe_old(h, where, ago, self.cfg["danger_fresh_s"])}
+
+    def _danger_brief(self, plan, v, main, ignore, short_yd=0.0):
+        """W-D (Supervisor msg_33f9aaf2a8cc: "简报写旧见闻"): the remembered mobs this plan would have been refused for
+        by places seen longer than danger_fresh_s ago (its end, every walk's straight line, the walk from the main's
+        too), one per mob with its latest such place, the mobs a fresh place still counts for left out (a guard and a
+        seed mob always count: never here) -> [the _old_one entries]. They refuse nothing."""
+        since, lv = self._fresh_since(), self._level_of(v, main)
+        if since is None or not self._danger_levels() or lv is None:
+            return []
+        out = []
+        fresh = {h["name"] for _, hs in self._danger_places(plan, v, main, ignore, short_yd, True, since=since)
+                 for h in hs}
+        for where, hs in self._danger_places(plan, v, main, ignore, short_yd, True, before=since, latest=True):
+            for h in hs:
+                if h["name"] not in fresh and h["name"] not in {o["name"] for o in out}:
+                    out.append(self._old_one(where, h))
+        return out
+
+    def _with_danger_brief(self, plan, v, main, ignore=(), short_yd=0.0, note=False):
+        """plan + its brief of old places (_danger_brief): the texts at the end of its warnings, the entries as
+        danger_old; an earlier brief of it (make_plan's, before start read the sightings again) is replaced. note
+        (POST /api/longmove/plan, Supervisor msg_fdda1f22866f): when the memory now refuses a start of this plan
+        (_danger_start with the plan request's ignore_danger: a name in it is not "would refuse", Supervisor
+        msg_2aa2bbba7b6f), one more warning "按现在的危险记忆，出发会被拒（<why>）" before them, and
+        would_refuse {text, danger}; it changes nothing else (the start judges again). The brief is a help: an error
+        leaves the plan as it is (one danger_error line)."""
+        if not isinstance(plan, dict) or not plan.get("ok"):
+            return plan
+        try:
+            old = self._danger_brief(plan, v, main, ignore, short_yd)
+            refused = self._danger_start(plan, v, main, ignore, short_yd) if note else None
+        except Exception as x:  # noqa: BLE001
+            self.log("danger_error", error=f"brief: {type(x).__name__}: {str(x)[:160]}")
+            return plan
+        before = [o["text"] for o in plan.get("danger_old") or []]
+        if isinstance(plan.get("would_refuse"), dict):
+            before.append(plan["would_refuse"].get("text"))
+        if not old and not before and not refused:
+            return plan
+        say = ("按现在的危险记忆，出发会被拒（" + refused["error"].removeprefix("没有出发：") + "）") if refused else None
+        out = dict(plan, warnings=[w for w in plan.get("warnings") or [] if w not in before] + ([say] if say else [])
+                   + [o["text"] for o in old])
+        out.pop("danger_old", None)
+        out.pop("would_refuse", None)
+        if refused:
+            out["would_refuse"] = {"text": say, "danger": refused["danger"]}
+        return dict(out, danger_old=old) if old else out
 
     def _danger_path(self, mp, path, seg=None):
         """A planned walk (path_plan's route from mp) within danger_path_yd of a remembered high-level mob or one in
@@ -609,15 +786,36 @@ class Walker:
         ign = (self.req or {}).get("ignore_danger") or []
         short = self._short_yd() if seg is not None and self._last_walk(seg) and (self.w or {}).get("final") else 0.0
         path = danger_mod.cut_short(list(path), short) if short else list(path)
+        since = self._fresh_since()           # W-D: places seen longer ago only go into the brief (_note_old_path)
         hits = self.danger.hits(m, [mp] + path, c["danger_path_yd"], lv, self._danger_levels(), ign, mp,
-                                c["danger_npc_yd"], self._danger_capitals())
+                                c["danger_npc_yd"], self._danger_capitals(), since=since)
         hits += danger_mod.live_hits(self._seen_now(v, m), mp, path, c["danger_path_yd"], lv, self._danger_levels(),
                                      self._view_ignore(), c["danger_npc_yd"], self._danger_capitals())
         hits = self._one_per_name(hits)
+        self._note_old_path(m, [mp] + path, lv, ign, mp, hits, since)
         if not hits:
             return None
         self.danger_hit = {"where": "path", "hits": hits[:5]}
         return self._danger_text("规划的路线上", hits, self.main, lv)
+
+    def _note_old_path(self, m, pts, lv, ign, mp, hits, since):
+        """W-D: a planned route's old places (seen longer than danger_fresh_s ago: they stop nothing) into this move's
+        brief, once a mob (not one the start's brief or a hit names): its text at the end of the plan's warnings
+        (the state), the entry in its danger_old, one danger_old line. A help: an error is one danger_error line."""
+        if since is None or not isinstance(self.plan, dict):
+            return
+        try:
+            c = self.cfg
+            noted = {o["name"] for o in self.plan.get("danger_old") or []} | {x["name"] for x in hits}
+            old = [self._old_one("规划的路线上", x) for x in self.danger.hits(
+                m, pts, c["danger_path_yd"], lv, self._danger_levels(), ign, mp, c["danger_npc_yd"],
+                self._danger_capitals(), before=since, latest=True) if x["name"] not in noted]
+            if old:
+                self.plan = dict(self.plan, warnings=list(self.plan.get("warnings") or []) + [o["text"] for o in old],
+                                 danger_old=list(self.plan.get("danger_old") or []) + old)
+                self.log("danger_old", where="path", old=old)
+        except Exception as x:  # noqa: BLE001  the brief never stops a move
+            self.log("danger_error", error=f"brief: {type(x).__name__}: {str(x)[:160]}")
 
     def _danger_ahead(self, mp, w):
         """Walking: a mob in view danger_levels above the main within danger_path_yd of the next danger_ahead_yd of
@@ -655,10 +853,12 @@ class Walker:
         with its zone (capital: the capital radius and the friendly capitals)."""
         v = self.deps.view() or {}
         lv = self._level_of(v, v.get("main"))
+        with self.danger_lock:          # read outside the service's lock (http.py)
+            mobs = self.danger.state(lv, self._danger_levels(), self._danger_capitals(), self._fresh_since())
         return {"ok": True, "levels": self._danger_levels().to_json(), "main": v.get("main"), "main_level": lv,
                 "end_yd": self.cfg["danger_end_yd"], "path_yd": self.cfg["danger_path_yd"],
                 "npc_yd": self.cfg["danger_npc_yd"], "capital": self._danger_capitals().to_json(),
-                "mobs": self.danger.state(lv, self._danger_levels(), self._danger_capitals())}
+                "fresh_s": self.cfg["danger_fresh_s"], "seen_yd": self.cfg["danger_seen_yd"], "mobs": mobs}
 
     def _learn_fights(self, sample):
         self.fights = (self.fights + [sample])[-FIGHTS_KEPT:]
@@ -824,15 +1024,34 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
-    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None):
+        """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
+        _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
+        memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
+        (POST /api/longmove/plan's, as a start would take it): those mobs are left out of the brief and the note
+        (Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "出发会被拒" for them).
+        One view for both (review-danger-fresh 5: no second read, no second GET /api/party); the memory is read under
+        danger_lock (the HTTP side plans outside the service's lock while a tick may be learning)."""
+        v = self.deps.view()
+        plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow)
+        if not isinstance(plan, dict) or not plan.get("ok") or not self._danger_levels():
+            return plan
+        main = (v or {}).get("main")
+        if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):
+            return plan
+        ignore = [str(x) for x in ignore_danger or []]
+        with self.danger_lock:
+            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)
+
+    def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
+        v: the view (make_plan's).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
         walk_only: one walk from the main, whatever route would choose. From the main, a route plan that flies but
         walks more than detour_ratio x the straight line is checked against one path_plan straight there (field
         report 7, 2026-12-07 00:57: Abercrombie -> Darkshire came back as a 4,421 yd walk to Nethergarde Keep plus
         a flight; route had cached one partial path_plan as unreachable; the direct walk was about 1,600 yd).
         Needs no lock: it only reads the view, asks the planner (which has its own lock) and path_plans."""
-        v = self.deps.view()
         main = (v or {}).get("main")
         if not frm and not main:
             return {"ok": False, "error": "没有主力（module 2 的 main 为空，或数据不新鲜）：不知道从谁出发"}
@@ -983,7 +1202,10 @@ class Walker:
             except Exception as x:  # noqa: BLE001  the memory never stops a move
                 self.log("danger_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         refused = self._danger_start(plan, v0, main, ignore, float(stop_short_yd or 0.0))
+        plan = self._with_danger_brief(plan, v0, main, ignore, float(stop_short_yd or 0.0))   # W-D: after the read
         if refused:
+            if plan.get("danger_old"):
+                refused = dict(refused, warnings=[o["text"] for o in plan["danger_old"]], danger_old=plan["danger_old"])
             self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
             self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])
             return refused
@@ -1001,6 +1223,7 @@ class Walker:
         self.mage_wait, self.rest_saved = False, None
         self.looted, self.looted_ids, self.bag_full = 0, set(), set()
         self.busy_retries = 0
+        self.main_air, self.surfaced, self.main_track, self.air_walk_t = None, {}, [], {}
         self.start_map = (((self.deps.view() or {}).get("members") or {}).get(main) or {}).get("map")
         self.segments = list(plan.get("segments") or [])
         self.w = self.f = None
@@ -1090,6 +1313,7 @@ class Walker:
             return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
         self.stale_since = None
         self.view_now = v
+        self.view_age_s = max(0.0, now - num(v.get("ts"), now))
         self._learn_danger(v, now)
         mem = v.get("members") or {}
         gone = [n for n, m in mem.items() if m.get("life") in GONE]
@@ -1122,6 +1346,7 @@ class Walker:
         if mp is None:
             return self._wait("unread", f"{self.main} 的位置不知道")
         self.last_mp = mp
+        self._air_track(mem, mp, now)
         if self.wait and self.wait[0] in ("stale", "unread"):
             back = self.rest_saved
             self._resumed(now, replan=False)
@@ -1268,6 +1493,13 @@ class Walker:
             self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
+            # the water wait starts again too (review-breath-w1-w5-20261209 item 4: a fight / rest while someone was
+            # short of air counted for water_max_s; as the straggler's far_since above). Not water_air: it says this
+            # dive of the main is counted (and sent it back to its last point with air); cleared here, one stale
+            # round, one unread member or a short fight during the main's first water wait counted the same dive
+            # again and stopped the move as "这段路线在水下" (review-breath-w1-w5-followup-20261209 low 1). It goes
+            # when nobody is short of air any more (_walk)
+            self.w["water_since"] = None
             if replan:
                 self.w["path"] = None          # it moved during the fight: plan the walk again from here
                 self.w["rebase"] = True        # ... and that plan is what the next strike compares with
@@ -1621,25 +1853,29 @@ class Walker:
         self.log("call_busy", **kw)
         return True
 
-    def _halt_main(self, mp=None):
+    def _halt_main(self, mp=None, air_from=None):
         """Stop the main where it stands (a new move_to supersedes the current one); the last known position when
-        there is no fresh one."""
+        there is no fresh one. air_from: the main short of air stands there and mp is its last point with air (W5): it
+        goes back there (the halt line says so)."""
         try:
             if mp is None:
                 v = self.deps.view() or {}
                 mp = pt(((v.get("members") or {}).get(self.main) or {}).get("pos")) or self.last_mp
             if mp is not None and self.main:
                 self._call(self.main, "move_to", now=True, x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
-                self.log("halt", at=r1(mp))
+                self.log("halt", at=r1(mp), **({"air": True, "frm": r1(air_from), "yd": round(d3(mp, air_from), 1)}
+                                               if air_from is not None else {}))
         except Exception:  # noqa: BLE001  logged in _call
             pass
 
-    def _stop(self, why, split=False):
+    def _stop(self, why, split=False, halt_at=None, air_from=None):
+        """halt_at: the main stops there instead of where it stands (W5: its last point with air, from air_from)."""
         if self.exit_req:
             self._lp_exit()             # the console's quit: loot+'s B stop first, then the main (msg_bba252347100)
         on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
         if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
-            self._halt_main()           # a ride (maps change, decks) is never halted: move_to is refused aboard
+            self._halt_main(halt_at, air_from=air_from if halt_at else None)   # a ride (maps change, decks) is never
+            #                                       halted: move_to is refused aboard
         self.split = split
         self._end("stopped", why)
 
@@ -2167,22 +2403,97 @@ class Walker:
     def _follow(self, mem, mp, now):
         c = self.cfg
         mid = (mem.get(self.main) or {}).get("id")
+        main_ok = self._air(mem.get(self.main) or {}) == "ok"
         far = []
         for n, m in mem.items():
             p = pt(m.get("pos"))
             if n == self.main or p is None:
                 continue
             d = d3(p, mp)
-            if (d > c["follow_yd"] and mid and n not in c["follow_skip"]
-                    and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n)):
-                self.follow_t[n] = now
-                try:
-                    self._call(n, "follow", target=str(mid))
-                except Exception:  # noqa: BLE001  logged; next time again
-                    pass
+            # not one short of air under water (W5): its guard stops the server follow and surfaces (decide/trees/
+            # breath.py W1), a follow from here would pull it back down. One that was and is not out of the water with
+            # the bar gone or full yet (self.surfaced, review-breath-w1-w5-20261209 item 2): no follow either, it would
+            # lead him back to where he was held; he walks to where the main stands (a real point) while the main
+            # breathes, as the guard's b_follow does then: again whenever the main is AIR_WALK_YD from where he was
+            # sent or after AIR_WALK_S, not every follow_every_s (review-breath-w1-w5-followup-20261209 low 3)
+            if d > c["follow_yd"] and mid and n not in c["follow_skip"] and self._air(m) != "short":
+                if n not in self.surfaced:
+                    if now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
+                        self.follow_t[n] = now
+                        try:
+                            self._call(n, "follow", target=str(mid))
+                        except Exception:  # noqa: BLE001  logged; next time again
+                            pass
+                elif main_ok and self._air_walk_due(n, mp, now) and not self._held(n):
+                    self.air_walk_t[n] = {"t": now, "to": list(mp)}
+                    try:
+                        self._call(n, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
+                        self.log("air_walk", member=n, to=r1(mp), yd=round(d, 1))
+                    except Exception:  # noqa: BLE001  logged; next time again
+                        pass
             if d > c["group_yd"]:
                 far.append((n, d, p))
         return far
+
+    def _air_walk_due(self, n, mp, now):
+        """A just-surfaced member's walk to the main (air_walk) goes out again: none sent yet, the main is more than
+        AIR_WALK_YD from where the last one went, or AIR_WALK_S passed (review-breath-w1-w5-followup-20261209 low 3)."""
+        last = self.air_walk_t.get(n)
+        return last is None or now - last["t"] >= AIR_WALK_S or d3(last["to"], mp) > AIR_WALK_YD
+
+    def _air(self, m):
+        """air_of with this tick's view age and water_status_max_s (W5)."""
+        return air_of(m, self.view_age_s, self.cfg["water_status_max_s"])
+
+    def _air_track(self, mem, mp, now):
+        """W5 bookkeeping, every tick with fresh data and the main's position: the main's last point with air
+        (self.main_air: where it stood when its fresh status was read saying it breathes, not in water or its bar not
+        draining: the newest of its positions (self.main_track, the view's time, the last AIR_TRACK_S) taken at or
+        before that read, as the status is older than the position (a status read 0.5 s before the look still says "no
+        bar" one step into the water); review-breath-w1-w5-20261209 item 3; none while its map is not known) and the
+        members
+        who were short of air and are not out of the water with the bar gone or full yet (self.surfaced; item 2), one
+        "air_ok" event when one is."""
+        mm = mem.get(self.main) or {}
+        ts = num((self.view_now or {}).get("ts"), now)
+        tr = self.main_track
+        tr[:] = [x for x in tr if ts - x[0] <= AIR_TRACK_S and x[0] < ts] + [(ts, list(mp), mm.get("map"))]
+        age = num(mm.get("status_age_s"), None)
+        if self._air(mm) == "ok" and age is not None:
+            seen = [x for x in tr if x[0] <= ts - age]
+            if seen and seen[-1][2] is not None:
+                self.main_air = {"pos": list(seen[-1][1]), "map": seen[-1][2], "t": seen[-1][0]}
+        for n, m in mem.items():
+            a = self._air(m)
+            if a == "short":
+                self.surfaced.setdefault(n, now)
+            elif n in self.surfaced and a == "ok" and dry_again(m):
+                self.log("air_ok", member=n, after_s=round(now - self.surfaced.pop(n), 1))
+                self.air_walk_t.pop(n, None)
+
+    def _main_air_point(self, mm, mp):
+        """W5, the main itself short of air: its last point with air when that is on its map, more than 2 yd and at
+        most water_air_yd away (review-breath-w1-w5-20261209 item 3), else None (it stops where it stands)."""
+        a = self.main_air
+        if not a or mm.get("map") is None or a.get("map") != mm.get("map"):
+            return None
+        d = d3(a["pos"], mp)
+        return list(a["pos"]) if 2.0 < d <= self.cfg["water_air_yd"] else None
+
+    def _under_water(self, mem, mp):
+        """W5: the members short of air under water (short_of_air, a status at most water_status_max_s old), the main
+        itself included, wherever they are (the Supervisor's first version waited only for one farther than 5 yd from
+        the main; 2026-12-09 13:05-13:07 Duskwood all five were short of air within 2 yd of a main that was too, so that
+        never held the walk) -> [(name, yd from the main, seconds left as their status read it or None)], the least air
+        first."""
+        out = []
+        for n, m in mem.items():
+            p = pt(m.get("pos"))
+            if p is None or self._air(m) != "short":
+                continue
+            left = (m.get("breath") or {}).get("remaining_sec")
+            out.append((n, d3(p, mp), float(left) if num(left, None) is not None else None))
+        return sorted(out, key=lambda x: (x[2] if x[2] is not None else math.inf, x[0]))
 
     def _walk(self, v, mem, mp, seg, now):
         c, w = self.cfg, self.w
@@ -2200,6 +2511,56 @@ class Walker:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             return self._next()
+        # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
+        # 12-09 12:10:36 Hillsbrad: this walk set off from Owenheal and Owenfrost drowning 8 yd away; 13:05-13:07
+        # Duskwood: it stepped all five along the river bed, and again right after their guards had surfaced them): no
+        # new step and no follow to anyone (a follow to one who breathes leads him to a main under water: the W6a
+        # review), until no one is short of air, at most water_max_s. The main stops where it stands; the main itself
+        # short of air goes back to its last point with air instead (review-breath-w1-w5-20261209 item 3: stopped in
+        # the water, all five waited for their guards' surfacing at 30 s), when that is within water_air_yd
+        wet = self._under_water(mem, mp)
+        if wet:
+            if w.get("water_since") is None:
+                w["water_since"] = now              # water_air stays: set, the main's dive is counted already (a
+                #                                     resume cut this wait short: review-breath-w1-w5-followup-20261209
+                #                                     low 1); else None since the last wait ended (below)
+                self.far_since = None               # the straggler timer does not count the water wait (item 5): it
+                #                                     starts again once nobody is short of air (_walk's far below)
+                w["sent"] = None
+                if not any(n == self.main for n, _d, _l in wet):
+                    self._halt_main(mp)             # stop here, do not walk the step on
+            if w.get("water_air") is None and any(n == self.main for n, _d, _l in wet):
+                to = self._main_air_point(mm, mp)
+                w["water_air"] = to or "here"       # once a wait (also when it became short during it)
+                # the main short of air again near where it was before (a route under water: path_plan's checkpoints
+                # lie on the river bed; back up and on again would dive again for ever): stop and hand back on the
+                # water_dives_max-th; one stuck_reset_yd on counts again from 1
+                dive = w.get("dive")
+                n_dive = dive["n"] + 1 if dive and d3(dive["at"], mp) <= c["stuck_reset_yd"] else 1
+                w["dive"] = {"at": list(mp), "n": n_dive}
+                self.log("dive", at=r1(mp), n=n_dive, air=r1(to))
+                if n_dive >= c["water_dives_max"]:
+                    return self._stop(f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下，长途移动走不过去），"
+                                      f"{f'回到最后能呼吸的点 {r1(to)} ' if to else '原地'}停下，交回执行者",
+                                      halt_at=to, air_from=mp)
+                if to:
+                    self._halt_main(to, air_from=mp)
+                else:
+                    self._halt_main(mp)
+            who = "、".join(f"{n} 在水下（{'主力自己' if n == self.main else f'离主力 {d:.0f} 码'}"
+                           f"{f'，剩约 {left:.0f} 秒气' if left is not None else ''}）" for n, d, left in wet)
+            if now - w["water_since"] > c["water_max_s"]:
+                return self._stop(f"{who}，等了 {c['water_max_s']:.0f} 秒还没浮上来，停在 {r1(mp)}，交回执行者")
+            back = f"；主力回到最后能呼吸的点 {r1(w['water_air'])}" if isinstance(w.get("water_air"), list) else ""
+            return self._wait("water", f"等人浮上来：{who}{back}")
+        if w.get("water_since") is not None:
+            self.log("resume", key="water", after_s=round(now - w["water_since"], 1))
+            w["water_since"] = None
+            if self.wait and self.wait[0] == "water":
+                self.wait = None
+        # nobody short of air: the main's next one is a new dive, also after a wait that a resume cut short (_resumed
+        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1)
+        w["water_air"] = None
         far = self._follow(mem, mp, now)
         if far:
             n, d, p = max(far, key=lambda x: x[1])
