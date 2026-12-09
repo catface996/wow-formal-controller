@@ -18,7 +18,8 @@
 
 树根的 `prepare`：
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令、公共冷却 1.5 秒、死怪、读条到什么时候（`busy_until`：Holy Light / Flash of Light 被受理时，读条时间取技能文件的 `cast_s`，缺了用 2.5 / 1.5 秒；2026-12-08）等。buff、Devotion Aura、圣印被受理：记下待核对（`buff_pending`），同一人同一 buff 10 秒内不再放（`buff_wait`）。Hammer of Justice 被受理：写眩晕标记，到期 = 受理时间 + 持续时间（技能文件 `duration_s`，缺省 3 秒）− 0.5 秒。Judgement 被受理：记 `judged_t`（它用掉圣印）。补 buff 的动作因目标问题（视线、距离、朝向、目标无效）失败：这个人跳过一段时间（`buff_skip`），第一次 10 秒，连着失败翻倍，最多 60 秒（次数 `buff_skip_n`，对他的 buff 被受理一次就清零；2026-12-08 Supervisor）。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令、公共冷却 1.5 秒、死怪、读条到什么时候（`busy_until`：Holy Light / Flash of Light 被受理时，读条时间取技能文件的 `cast_s`，缺了用 2.5 / 1.5 秒；2026-12-08）等。buff、Devotion Aura、圣印被受理：记下待核对（`buff_pending`），同一人同一 buff 10 秒内不再放（`buff_wait`）。Hammer of Justice 被受理：写眩晕标记，到期 = 受理时间 + 持续时间（技能文件 `duration_s`，缺省 3 秒）− 0.5 秒。Judgement 被受理：记 `judged_t`（它用掉圣印）。补 buff 的动作因目标问题（视线、距离、朝向、目标无效）失败：这个人跳过一段时间（`buff_skip`），第一次 10 秒，连着失败翻倍，最多 60 秒（次数 `buff_skip_n`，对他的 buff 被受理一次就清零；2026-12-08 Supervisor）。读条中自己又有施法被服务器受理（自救、救治疗的瞬发，公共冷却过后才会受理）：读条已被服务器打断，等待到此结束（`cut`）。
+   - 读条等待跟着服务器的读条（`shared.follow_cast_bar`，2026-12-09，改动 A，在 `undo_failed_cast` 和 `cast_failed_marks` 之后）：队友 look 里看到它的 Holy Light / Flash of Light 被推迟，就等到那时（最多施法时间 + 2 秒）；连续两轮看到读完，提前结束；谁都看不到它，按自己的计时。见 [通用-决策流程.md](通用-决策流程.md) 四、"读条等待"。
 2. `drop_dead`、`fight_clock`；交水（`handoff.take_prepare`，2026-12-08）：Owenfrost 的文件里有给自己的新单子 → 记 `seen`，写一行；单子结束了 → `done` 或 `end`；`fleeing`（每轮都跑，怪的轨迹才连续）。
 3. `check_stuns`：自己的眩晕标记到期就去掉；被晕的怪在读条，或离被晕时的位置超过 3 码，提前撤（宁短勿长，审查问题 1）。
 4. `verify_buffs`：施法之后第一次读到那个人的状态（读到的时间晚于施法 0.2 秒以上）还没有这个 buff，或剩 ≤ 30 秒（圣印 ≤ 1 秒），算没生效：等 10 秒再试，连续没生效每次翻倍，最多 60 秒；记进 `memory["buff_not_landed"]`（最近 20 条）。60 秒都没读到那个人的状态就不再核对。

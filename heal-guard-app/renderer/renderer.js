@@ -46,6 +46,8 @@ const NODE = {
   drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
   buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',
   emergency_heal: '应急治疗', heal: '加血', heal_healer: '给治疗加血', self_save: '自救',
+  // its own cast bar: only its self-save may cut it (C, Supervisor msg_93b5c09eaa35, 2026-12-09)
+  C0_self_save: '读条中自救',
   // rogue
   C0_drop_controlled: '不打被控的怪', C1_survive: '保命', C2_interrupt: '打断', C3_protect_healer: '保护治疗', gouge: '凿击',
   walk_to_mob: '走向怪', C4_threat: '降仇恨', C5_assist: '协助主力', target_asleep: '目标被控', leash: '太远不追',
@@ -695,6 +697,37 @@ function formatCastFailed(r, t, member) {
     text: `${r.cast_failed} 服务器接受后又报失败：${CAST_FAIL_KIND[r.kind] || r.kind || '?'}（${r.reason || '?'}），施法后 ${r.after_s ?? '?'} 秒${read}；取消 ${cancelled}${repeat}`,
     key: 'failed', who: member };
 }
+// ---------------------------------------------------------------- its own cast bar as the teammates' looks show it
+// (decide/trees/shared.py follow_cast_bar / cut_cast_bar / drop_cast_bar, A, Supervisor msg_93b5c09eaa35 / msg_d1208f0117a9): the server's bar moved the wait
+const BAR_HOW = { idle: '没在读条', other: '在读别的技能', done: '已读完' };
+function castBarText(r) {
+  const bar = r.spell ? `${r.spell} 读条` : '读条';
+  const after = r.after_s != null ? `（施法后 ${r.after_s} 秒）` : '';
+  switch (r.cast_bar) {
+    case 'pushed':
+      return `${bar}被推迟${after}：${r.viewer || '队友'} 看到还剩 ${r.left_ms ?? '?'} 毫秒（${r.read_age_s ?? '?'} 秒前读到），读条等待延长 ${r.by_s ?? '?'} 秒，还要等 ${r.wait_s ?? '?'} 秒${r.capped ? '（到上限：施法时间 + 2 秒）' : ''}`;
+    case 'ended': {
+      const how = [...new Set((r.how || []).map((h) => BAR_HOW[h] || h))].join(' / ') || '没在读条';
+      return `${bar}已结束${after}：连续两轮队友看到它${how}${r.other ? `（${r.other}）` : ''}，提前 ${r.early_s ?? '?'} 秒不再等`;
+    }
+    case 'unseen':
+      return `${bar}${after}：没有队友看得到它，按自己的计时等（还剩 ${r.left_s ?? '?'} 秒）`;
+    case 'cut':
+      return `${bar}被自己的 ${r.by || '?'} 顶掉${after}（公共冷却过后服务器受理新施法会打断读条），读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
+    case 'dropped': {
+      // shared.drop_cast_bar (Supervisor msg_d1208f0117a9): the retreat's walk went at once and its move cut the bar
+      const why = r.why === 'retreat' ? '大撤退开始马上走' : (r.why || '移动');
+      return `${bar}丢掉${after}：${why}，移动打断了读条，读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
+    }
+    default:
+      return `读条：${r.cast_bar}`;
+  }
+}
+function formatCastBar(r, t, member) {
+  const quiet = r.cast_bar === 'unseen';
+  return { t, type: quiet ? 'sys' : 'event', cls: quiet ? 'c-tick' : 'c-event', label: '读条',
+    text: (r.dry_run ? '【演练】' : '') + castBarText(r), who: member };
+}
 function eventsSummary(e) {
   if (!e) return '';
   const m = Object.entries(e.matched || {}).map(([k, v]) => `${k} ${v}`).join('、');
@@ -709,6 +742,7 @@ function formatGuard(r, t, member) {
   if (r.flee) return formatFlee(r, t, member);
   if (r.retreat) return formatRetreat(r, t, member);
   if (r.cast_failed) return formatCastFailed(r, t, member);
+  if (r.cast_bar) return formatCastBar(r, t, member);
   if (r.events === 'read_error') {
     const what = r.read === 'drain' ? '这次是清旧行的读，下次再清' : `${r.pending ? r.pending + ' 的' : '这次施法的'}等待照旧`;
     return { t, type: 'fail', cls: 'c-error', label: 'events', text: `读 events 失败（第 ${r.count ?? '?'} 次）：${r.error || '?'}；${what}${r.backoff_s != null ? `，${Math.round(r.backoff_s)} 秒内不再读` : ''}`, who: member };

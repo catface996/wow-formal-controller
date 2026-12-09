@@ -710,6 +710,30 @@ check('cast failed: Shadow Word: Pain taken back', f.text.endsWith('取消 公�
 f = g({ cast_failed: 'Lay on Hands', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd', 'loh_cooldown'] }, 'light', 'Owenlight');
 check('cast failed: Lay on Hands cooldown record taken back', f.text.endsWith('技能冷却标记、公共冷却等待、Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）'), f);
 
+// its own cast bar as the teammates' looks show it (decide/trees/shared.py follow_cast_bar / cut_cast_bar, A,
+// Supervisor msg_93b5c09eaa35): pushed back, seen ended, nobody sees it, cut by its own later cast
+f = g({ cast_bar: 'pushed', spell: 'Heal', after_s: 1.9, left_ms: 1300, total_ms: 2500, viewer: 'Owentank', read_age_s: 0.1, by_s: 0.7, wait_s: 1.2, capped: false, src: 12 });
+check('cast bar pushed back', f.label === '读条' && f.type === 'event' && f.who === 'Owenheal'
+  && f.text === 'Heal 读条被推迟（施法后 1.9 秒）：Owentank 看到还剩 1300 毫秒（0.1 秒前读到），读条等待延长 0.7 秒，还要等 1.2 秒', f);
+f = g({ cast_bar: 'pushed', spell: 'Fireball', after_s: 2.9, left_ms: 3000, viewer: 'Owenheal', read_age_s: 0.1, by_s: 1.4, wait_s: 1.5, capped: true }, 'frost', 'Owenfrost');
+check('cast bar pushed back to the cap', f.text.endsWith('还要等 1.5 秒（到上限：施法时间 + 2 秒）') && f.who === 'Owenfrost', f);
+f = g({ cast_bar: 'ended', spell: 'Holy Light', after_s: 2.0, early_s: 1.1, how: ['idle', 'idle'], reads_s: [0.9, 1.9] }, 'light', 'Owenlight');
+check('cast bar seen ended', f.type === 'event' && f.text === 'Holy Light 读条已结束（施法后 2 秒）：连续两轮队友看到它没在读条，提前 1.1 秒不再等', f);
+f = g({ cast_bar: 'ended', spell: 'Heal', after_s: 2.0, early_s: 0.5, how: ['idle', 'other'], reads_s: [0.9, 1.9], other: 'Renew' });
+check('cast bar ended: another spell seen', f.text.includes('没在读条 / 在读别的技能（Renew）') && !/undefined/.test(f.text), f);
+f = g({ cast_bar: 'unseen', spell: 'Frostbolt', after_s: 0.9, left_s: 1.7, dry_run: true }, 'frost', 'Owenfrost');
+check('cast bar nobody sees', f.type === 'sys' && f.cls === 'c-tick' && f.text === '【演练】Frostbolt 读条（施法后 0.9 秒）：没有队友看得到它，按自己的计时等（还剩 1.7 秒）', f);
+f = g({ cast_bar: 'cut', spell: 'Heal', by: 'Desperate Prayer', left_s: 0.6, after_s: 1.9 });
+check('cast bar cut by its own cast', f.type === 'event' && f.text.startsWith('Heal 读条被自己的 Desperate Prayer 顶掉（施法后 1.9 秒）') && f.text.endsWith('原本还剩 0.6 秒）'), f);
+f = g({ cast_bar: 'cut', spell: null, by: 'Renew', left_s: 1.0 });
+check('cast bar cut, the bar not known (an older wait)', f.text.startsWith('读条被自己的 Renew 顶掉（公共冷却过后') && !/undefined|null/.test(f.text), f);
+// the retreat's walk drops a bar of before the retreat (shared.drop_cast_bar, Supervisor msg_d1208f0117a9)
+f = g({ cast_bar: 'dropped', why: 'retreat', spell: 'Heal', left_s: 1.45, after_s: 1.05, src: 30 });
+check('cast bar dropped by the retreat walk', f.label === '读条' && f.type === 'event' && f.cls === 'c-event' && f.who === 'Owenheal'
+  && f.text === 'Heal 读条丢掉（施法后 1.05 秒）：大撤退开始马上走，移动打断了读条，读条等待结束（原本还剩 1.45 秒）', f);
+f = g({ cast_bar: 'dropped', why: 'retreat', spell: null, left_s: 0.8 }, 'frost', 'Owenfrost');
+check('cast bar dropped, the bar not known (an older wait)', f.text.startsWith('读条丢掉：大撤退开始马上走') && f.who === 'Owenfrost' && !/undefined|null|dropped/.test(f.text), f);
+
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');
 check('flee start, a mob ahead', f.key === 'flee' && f.label === '逃跑' && f.cls === 'c-incident' && f.text.includes('Defias Miner（12%）逃跑') && f.text.includes('Defias Overseer（离它的去路 12 码）') && f.text.includes('近战不追'), f);
@@ -744,6 +768,15 @@ check('paladin rescue heal: holding for its cast bar', f.text.includes('解围�
 f = g({ action: { do: 'cast', spell: 5573, fallback: [{ spell: 633, target: '2135' }], why: 'save itself at 14%' }, by: 'Owenlight/self_save',
   result: { ok: true, tool: 'cast', spell: 'Divine Protection', spell_id: 5573, tried: [{ spell: 'Divine Protection', id: 5573, ok: true }] } }, 'paladin', 'Owenlight');
 check('paladin self save: node names and the danger key', f.label === '自救' && f.text.includes('自救') && f.key === 'danger' && !/undefined/.test(f.text), f);
+// only its own save cuts its cast bar (C, Supervisor msg_93b5c09eaa35): the healer's / mage's rows during the bar
+f = g({ action: { do: 'cast', spell: 19236, fallback: [{ spell: 600 }], why: 'self-save during its cast bar: 14% (3 s: 8%)' }, by: 'Owenheal/C_fight/C0_self_save',
+  result: { ok: true, tool: 'cast', spell: 'Desperate Prayer', spell_id: 19236, tried: [{ spell: 'Desperate Prayer', id: 19236, ok: true }] } });
+check('healer self-save during its cast bar: node name and the danger key', f.label === '读条中自救' && f.text.includes('战斗 › 读条中自救') && f.key === 'danger' && !/C0_self_save|undefined/.test(f.parts.map((p) => p.s).join('|')), f);
+f = g({ action: { do: 'cast', spell: 122, why: 'survive during its cast bar: hp 38%, freeze the mob on me' }, by: 'Owenfrost/R_retreat/self_save',
+  result: { ok: true, tool: 'cast', spell: 'Frost Nova', spell_id: 122, tried: [{ spell: 'Frost Nova', id: 122, ok: true }] } }, 'frost', 'Owenfrost');
+check('mage self-save during its cast bar in a retreat', f.label === '自救' && f.text.includes('大撤退 › 自救') && f.key === 'danger', f);
+f = g({ hold: 'Owenheal/R_retreat/casting', src: 3 });
+check('healer retreat holds for its cast bar', f.text === '大撤退 › 施法中：本轮不动作', f);
 // a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
 f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
 check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);
