@@ -891,7 +891,8 @@ class Strong(unittest.TestCase):
 
     def test_an_elite_3_levels_above_withholds_the_end(self):
         """e (elite 27, party 24) fights Owentank 30 yd off: at 20 s x has had Owenheal 20 s, the end is withheld and
-        the retreat runs on; one line names e; e stops at 26 s: the next round ends it (chased)."""
+        the retreat runs on; one line names e; e stops at 26 s: it still withholds the end for CHASE_GAP_S (5 s: the
+        follow-up review item 1, one round without it must not end the retreat), the round after ends it (chased)."""
         p = self.retreat()
         self.assertIsNone(self.rounds(p, 25))
         w = self.lines(p, "chase_withheld")
@@ -906,12 +907,16 @@ class Strong(unittest.TestCase):
         self.assertEqual((w[0]["guards"], w[0]["strongest"]["guard"], w[0]["strongest"]["any_level"]),
                          ([], False, False))
         self.assertNotIn("started", w[0])
+        self.assertEqual(w[0]["strongest"]["seen_s_ago"], 0.0)
         self.assertEqual(self.lines(p, "end"), [])
         p.att.pop("Owentank")
         p.mobs = []
-        self.assertEqual(self.rounds(p, 3), 26)
+        self.assertEqual(self.rounds(p, 8), 31, "last seen at 25 s: withheld up to 30 s")
+        w = self.lines(p, "chase_withheld")
+        self.assertEqual([(x["after_s"], x["strongest"]["id"], x["strongest"]["seen_s_ago"]) for x in w],
+                         [(20.0, "e", 0.0), (30.0, "e", 5.0)])
         end = self.lines(p, "end")[0]
-        self.assertEqual((end["how"], end["member"], end["mobs"][0]["for_s"]), ("chased", "Owenheal", 26.0))
+        self.assertEqual((end["how"], end["member"], end["mobs"][0]["for_s"]), ("chased", "Owenheal", 31.0))
 
     def test_withheld_lines_every_10_s(self):
         p = self.retreat()
@@ -973,7 +978,7 @@ class Strong(unittest.TestCase):
 
     def test_a_low_level_hostile_guard_fighting_the_party_withholds_the_end(self):
         """e, a level 20 hostile guard (party 24, 4 below), fights Owentank: no chased end; the line names it as a
-        guard counted whatever its level; once it stops, the next round ends it."""
+        guard counted whatever its level; once it stops, the end comes CHASE_GAP_S (5 s) later."""
         p = self.retreat(level=20, **self.GUARD)
         self.assertIsNone(self.rounds(p, 25))
         w = self.lines(p, "chase_withheld")
@@ -988,7 +993,7 @@ class Strong(unittest.TestCase):
         self.assertEqual(self.lines(p, "end"), [])
         p.att.pop("Owentank")
         p.mobs = []
-        self.assertEqual(self.rounds(p, 3), 26)
+        self.assertEqual(self.rounds(p, 8), 31)
         self.assertEqual(self.lines(p, "end")[0]["how"], "chased")
 
     def test_the_chaser_itself_a_low_level_guard_withholds(self):
@@ -1037,6 +1042,81 @@ class Strong(unittest.TestCase):
             self.assertEqual(self.rounds(p, 25), 20)
         self.assertEqual([x["how"] for x in self.lines(p, "end")], ["chased"])
         self.assertEqual(self.lines(p, "chase_withheld"), [])
+
+    # the follow-up review item 1 (Supervisor msg_2bc12abbf6b8): a per-retreat memory of the too strong mobs, the same
+    # CHASE_GAP_S as the pair counting, so one round without the strong mob does not end the retreat by chased
+
+    def test_one_round_without_the_strong_mob_does_not_end_it(self):
+        """e (elite 27) missing for one round at 23 s (no look, no status: say the look missed it): withheld on."""
+        p = self.retreat()
+        e = p.mobs[0]
+        self.assertIsNone(self.rounds(p, 22))
+        p.att.pop("Owentank")
+        p.mobs = []
+        self.assertIsNone(self.rounds(p, 1), "the scratch_a_flap case: it ended here")
+        p.att["Owentank"], p.mobs = ("e",), [e]
+        self.assertIsNone(self.rounds(p, 10))
+        self.assertEqual(self.lines(p, "end"), [])
+        self.assertEqual([x["after_s"] for x in self.lines(p, "chase_withheld")], [20.0, 30.0])
+
+    def test_the_round_it_killed_its_target_does_not_end_it(self):
+        """e fights Owenlight; at 23 s Owenlight is dead and e still names him (a dead member's attackers do not
+        count: e is in no fighting list that round); the next round e is on Owenfrost: withheld throughout."""
+        p = self.retreat(on="Owenlight")
+        self.assertIsNone(self.rounds(p, 22))
+        p.state["Owenlight"] = "dead"
+        self.assertIsNone(self.rounds(p, 1), "the scratch_a_kill case: it ended here, dead: [Owenlight]")
+        held = p.pipe.retreat.strong_seen["e"]
+        self.assertEqual((held["rank"], held["level"]), ("elite", 27))
+        p.att.pop("Owenlight")
+        p.att["Owenfrost"] = ("e",)
+        self.assertIsNone(self.rounds(p, 10))
+        self.assertEqual(self.lines(p, "end"), [])
+
+    def test_only_its_status_listing_it_keeps_what_was_seen_of_it(self):
+        """From 23 s nobody's look shows e, only Owentank's status lists it (no rank, its level 24 there): for 8 s,
+        longer than CHASE_GAP_S, it is still the elite 27 seen before: withheld throughout."""
+        p = self.retreat()
+        self.assertIsNone(self.rounds(p, 22))
+        p.mobs = []
+        self.assertIsNone(self.rounds(p, 8))
+        w = self.lines(p, "chase_withheld")[-1]
+        self.assertEqual((w["after_s"], w["strongest"]["id"], w["strongest"]["rank"], w["strongest"]["level"],
+                          w["strongest"]["seen_s_ago"]), (30.0, "e", "elite", 27, 0.0))
+        self.assertEqual(self.lines(p, "end"), [])
+
+    def test_a_new_retreat_starts_with_no_strong_mobs(self):
+        p = Party()
+        p.walk_in(rounds=20)
+        p.coming(6)
+        p.att["Owenheal"] = ("x",)
+        old = {"id": "old", "name": "Mob old", "level": 40, "rank": "elite", "npc": False, "guard": False,
+               "any_level": False, "over": 16.0, "line": 3, "yd": 5.0, "w": 9.0}
+        p.pipe.retreat.strong_seen = {"old": {"t": p.ts, "rank": "elite", "npc": False, "guard": False, "level": 40,
+                                              "entry": old}}
+        for _ in range(2):
+            r = p.round()
+        self.assertTrue(r["on"])
+        self.assertNotIn("old", p.pipe.retreat.strong_seen)
+
+    def test_the_start_round_notes_the_strong_mobs(self):
+        """e (elite 27) fights Owentank in the round the retreat starts: remembered from that round on (as the
+        pairs)."""
+        p = Party()
+        p.walk_in(rounds=20)
+        p.coming(6)
+        p.att["Owenheal"] = ("x",)
+        p.mobs.append((mob("e", (p.x + 30, 0, 0), rank="elite", level=27), (0.0, 0.0)))
+        p.att["Owentank"] = ("e",)
+        p.att_yd["e"] = 30.0
+        for _ in range(2):
+            ts = p.ts
+            r = p.round()
+            if r["on"]:
+                break
+        self.assertTrue(r["on"])
+        self.assertEqual(p.pipe.retreat.since, ts)
+        self.assertEqual(p.pipe.retreat.strong_seen["e"]["t"], ts)
 
 
 class MainUnreadable(unittest.TestCase):

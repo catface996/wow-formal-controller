@@ -487,6 +487,15 @@ check('retreat chase_withheld: a guard besides the strongest', f.text.endsWith('
   && f.text.includes('比队伍平均 24 级高 4 级，门槛 3 级'), f);
 f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 5, main_yd: 4, stand: 'hit', after_s: 5 }, 'heal', 'Owenheal');
 check('retreat mobbed: the healer hit itself', f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（5 码，主力 4 码）：治疗自己在挨打，边走边放瞬发', f);
+// the follow-up review item 1 (msg_2bc12abbf6b8): a strong mob seen a few seconds ago still withholds it
+f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owenheal', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 3 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 27, rank: 'elite', npc: false, guard: false, any_level: false, over: 3, line: 3, yd: 25, w: 5, seen_s_ago: 5 },
+  too_strong: 1, party_level: 24, guards: [] }, 'common', null);
+check('retreat chase_withheld: seen 5 s ago', f.text.includes('Dark Iron Taskmaster（27 级精英，比队伍平均 24 级高 3 级，门槛 3 级，5 秒前还在打）太强'), f);
+f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owenheal', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 3 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 27, rank: 'elite', npc: false, over: 3, line: 3, yd: 25, w: 5, seen_s_ago: 0 },
+  too_strong: 1, party_level: 24 }, 'common', null);
+check('retreat chase_withheld: seen now', f.text.includes('门槛 3 级）太强') && !f.text.includes('秒前'), f);
 f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 2.2, main_yd: 4, stand: 'yes', after_s: 2 }, 'heal', 'Owenheal');
 check('retreat mobbed: it stands', f.key === 'retreat' && f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（2.2 码，主力 4 码）：治疗停下照常加血，可以读条', f);
 f = g({ retreat: 'mobbed', member: 'Owenheal', hp: 42, mobs: 3, yd: 0, main_yd: 3, stand: 'self', after_s: 5 }, 'heal', 'Owenheal');

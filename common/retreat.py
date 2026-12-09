@@ -72,8 +72,14 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            roles gossip alone or none) withholds it whatever its level while longmove's danger_guards_all is on
            (Supervisor msg_fc2927e4bdde no. 2, as longmove counts guards; its effective value read with the two
            lines, common's copy DANGER_GUARDS_ALL 1; off: a guard by the NPC line, 3). Running on is then the retreat
-           as it was before 撤退 a. A chase_withheld line (at most every WITHHELD_LOG_S, or when the strongest
-           changes) names the strongest of them and the guards among them. The end line names the
+           as it was before 撤退 a. Such a mob is remembered for the retreat (strong_seen: when it was last too strong,
+           its rank / NPC / guard, the highest level seen; the follow-up review item 1, Supervisor msg_2bc12abbf6b8):
+           one too strong within CHASE_GAP_S (5 s, the gap the pair counting tolerates) still withholds the end, and a
+           round's entry without rank or kind (only a status lists it) is judged by what was seen of it; so the round
+           it killed its target (a dead member's attackers do not count) or a look that missed it does not end the
+           retreat, and a strong mob shed or killed lets it end 5 s later. A chase_withheld line (at most every
+           WITHHELD_LOG_S, or when the strongest changes) names the strongest of them (seen_s_ago) and the guards
+           among them. The end line names the
            member and his counted mobs (distance, for how long) with the line, strength and party level. A member
            farther than HERE_YD (100) from the main is not here: his chasers do not end the retreat, though they
            still count in the threat and keep its fight going (the healer's 撤退 b stand is limited so that it does
@@ -243,6 +249,9 @@ class Retreat:
         #                       that member close by (撤退 a: the first counted round, the latest; a gap > CHASE_GAP_S
         #                       starts it again)
         self.withheld = None  # the last chase_withheld line: {"t", "id" (its strongest chaser)} (rate limit)
+        self.strong_seen = {}  # mob id -> {"t" (the last round it was too strong), "rank", "npc", "guard", "level"
+        #                        (the highest seen), "entry" (its strong() entry then)}: the too strong mobs seen
+        #                        fighting the party in this retreat (follow-up review item 1; a new retreat: empty)
 
     def threats(self, ind, rec, here, ts, window, on_map=None):
         """[{"id", "name", "rank", "level", "w", "how" (fighting / coming), "yd", "closing_yd_s"}] heaviest first.
@@ -376,8 +385,9 @@ class Retreat:
                 self.state, self.since, self.retreated = "retreat", ts, True
                 self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"
                 self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
-                self.chase, self.withheld = {}, None
+                self.chase, self.withheld, self.strong_seen = {}, None, {}
                 self._chase_note(ts, counted)
+                self._strong_round(ts, threats, rec, party_level, cfg)
                 logs.append({"retreat": "start", "why": self.why, "main": main, "map": mmap, "score": score,
                              "line": round(line, 2), "strength": round(strength, 2), "full": round(full, 2),
                              "here": here, "party_level": _r(party_level), "mobs": threats[:12],
@@ -385,6 +395,7 @@ class Retreat:
         elif self.state == "retreat":
             how, chased = None, None
             self._chase_note(ts, counted)
+            strong, normal, big, guards_all = self._strong_round(ts, threats, rec, party_level, cfg)
             if mi is None or main not in self.routes:
                 how = "no main"
             else:
@@ -403,13 +414,10 @@ class Retreat:
                     how = "stuck"
             if how is None:
                 # 撤退 a: the same mob still on the same member after retreat_chase_s (module docstring, "chased"),
-                # unless a too strong mob fights the party (decision 4: it is withheld, the retreat runs on)
+                # unless a too strong mob fights the party, or did within CHASE_GAP_S (decision 4 and the follow-up
+                # review item 1: it is withheld, the retreat runs on)
                 chased = self._chased(ts, counted, here, cfg.get("retreat_chase_s") or CHASE_S)
                 if chased:
-                    normal = cfg.get("retreat_danger_levels", DANGER_LEVELS)
-                    big = cfg.get("retreat_danger_levels_elite", DANGER_LEVELS_ELITE)
-                    guards_all = cfg.get("retreat_danger_guards_all", DANGER_GUARDS_ALL)
-                    strong = self.strong(threats, rec, party_level, normal, big, guards_all)
                     if strong:
                         line_w = self._withheld(ts, chased, strong, party_level, normal, big, guards_all)
                         if line_w:
@@ -498,22 +506,49 @@ class Retreat:
         by the record's kind; a hostile NPC guard, hostile_guard, whatever its level with guards_all, longmove's
         danger_guards_all), strongest first (its threat weight, then its level): [{"id", "name", "level", "rank",
         "npc", "guard", "any_level" (a guard counted whatever its level), "over" (levels above the party), "line",
-        "yd", "w"}]."""
+        "yd", "w"}]. A mob judged too strong earlier in this retreat (strong_seen) keeps what was seen of it when this
+        round does not say (follow-up review item 1: only a status lists it now, without rank or kind): its rank, NPC
+        and guard, and the highest level seen."""
         rec_mob = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict)}
         out = []
         for m in threats:
             if m["how"] != "fighting":
                 continue
-            x = rec_mob.get(m["id"])
-            npc = (x or {}).get("kind") == "npc"
-            guard = hostile_guard(x)
-            if too_strong(m["level"], m["rank"], npc, party_level, normal, big, guard, guards_all):
-                out.append({"id": m["id"], "name": m["name"], "level": m["level"], "rank": m["rank"], "npc": npc,
+            x, seen = rec_mob.get(m["id"]), self.strong_seen.get(m["id"]) or {}
+            rank = m["rank"] or seen.get("rank")
+            npc = (x or {}).get("kind") == "npc" if x is not None else bool(seen.get("npc"))
+            guard = hostile_guard(x) if x is not None else bool(seen.get("guard"))
+            level = max((v for v in (m["level"], seen.get("level")) if _num(v)), default=m["level"])
+            if too_strong(level, rank, npc, party_level, normal, big, guard, guards_all):
+                out.append({"id": m["id"], "name": m["name"], "level": level, "rank": rank, "npc": npc,
                             "guard": guard, "any_level": bool(guard and guards_all),
-                            "over": _r(m["level"] - party_level),
-                            "line": danger_line(m["rank"], npc or guard, normal, big), "yd": m["yd"], "w": m["w"]})
+                            "over": _r(level - party_level),
+                            "line": danger_line(rank, npc or guard, normal, big), "yd": m["yd"], "w": m["w"]})
         out.sort(key=lambda s: (-s["w"], -s["level"], s["id"]))
         return out
+
+    def _strong_round(self, ts, threats, rec, party_level, cfg):
+        """Every round of a retreat (its start round too): the too strong mobs fighting the party now (strong) go into
+        this retreat's memory (strong_seen); -> (the ones that withhold the chased end: those of this round and those
+        too strong within CHASE_GAP_S before, each with "seen_s_ago", strongest first; normal; big; guards_all). One
+        round without the strong mob in the fighting list (it just killed its target, whose attackers no longer count;
+        a look that missed it) does not let 撤退 a end the retreat: the follow-up review item 1, the gap the pair
+        counting tolerates too; once it is gone longer (shed, killed) the end comes CHASE_GAP_S later."""
+        normal = cfg.get("retreat_danger_levels", DANGER_LEVELS)
+        big = cfg.get("retreat_danger_levels_elite", DANGER_LEVELS_ELITE)
+        guards_all = cfg.get("retreat_danger_guards_all", DANGER_GUARDS_ALL)
+        now = self.strong(threats, rec, party_level, normal, big, guards_all)
+        for s in now:
+            old = self.strong_seen.get(s["id"]) or {}
+            lv = max((v for v in (s["level"], old.get("level")) if _num(v)), default=s["level"])
+            self.strong_seen[s["id"]] = {"t": ts, "rank": s["rank"] or old.get("rank"), "npc": s["npc"],
+                                         "guard": s["guard"], "level": lv, "entry": dict(s)}
+        ids = {s["id"] for s in now}
+        held = [{**s, "seen_s_ago": 0.0} for s in now]
+        held += [{**e["entry"], "seen_s_ago": round(ts - e["t"], 1)} for k, e in self.strong_seen.items()
+                 if k not in ids and ts - e["t"] <= CHASE_GAP_S]
+        held.sort(key=lambda s: (-s["w"], -s["level"], s["id"]))
+        return held, normal, big, guards_all
 
     def _withheld(self, ts, chased, strong, party_level, normal, big, guards_all=False):
         """The chase_withheld line when it is due (the first of this retreat, WITHHELD_LOG_S after the last one, or

@@ -208,6 +208,19 @@ class WhoGetsTheBars(unittest.TestCase):
         self.assertFalse([x for x in got if x[1] in BARS], got)
         self.assertIn(("cast", PWS, IDS["Owentank"], "Owenheal/R_retreat/instant_heal"), [x[:4] for x in got], got)
 
+    def test_someone_in_danger_out_of_sight_does_not_come_first(self):
+        """The tank at 15 % but out of its sight (two sight failures): it cannot heal him from here, so he is not first
+        (stand_why's sight check): it stands for Owenlight (follow-up review item 8)."""
+        s = Scene()
+        s.hp("Owentank", 15)
+        s.mob_on("Owenlight")
+        got = []
+        for _ in range(3):
+            s.g().memory.setdefault("los", {})[IDS["Owentank"]] = [s.b.p.now[0] - 1, s.b.p.now[0] - 0.5]
+            got += full(s, 1)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "yes")
+        self.assertTrue([x for x in got if x[1] in BARS and x[2] == IDS["Owenlight"]], got)
+
     def test_the_rows_heal_only_the_mobbed_even_past_the_order_check(self):
         """b_c2 / b_c4 themselves take only the mobbed teammates (stand_why's order check patched out): the tank at
         15 %, first in C2's order, gets nothing from the rows; Owenlight (mobbed, 15 %) gets the shield."""
@@ -345,6 +358,166 @@ class Hit(unittest.TestCase):
         self.assertEqual(s.lines("mobbed")[0]["stand"], "hit")
         self.assertEqual(H.STAND_HIT_MOBS, 1)
 
+    def test_four_mobs_on_it_at_60_pct_it_walks_with_instants(self):
+        """The follow-up review's scratch_b H2 (2026-12-08 18:45:01 it was at 71 % with 4 on it, 27 % 4 s later): 4 mobs
+        on Owenheal at 60 % (not "mobbed": not below 50 %), Owenlight mobbed: no stand, no bar, it walks."""
+        s = Scene()
+        s.mob_on("Owenlight")
+        s.mob_on("Owenheal", k=4, hp=60, held=False)
+        got = full(s, 6)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertGreaterEqual(sum(1 for g in got if g[0] == "move"), 2, got)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "hit")
+
+
+class NextRound(unittest.TestCase):
+    """Follow-up review item 3: a stop (walking) or a HOLD in the global cooldown is for a bar that starts next round;
+    it is made only if that bar can still start then: the main within 30 yd after a round's walk (7 yd) and the bar
+    fitting in what is left of the 8 s after this round. Else the walk goes on now."""
+
+    def keep_main(self, s, yd):
+        hx, hy, hz = s.b.p.pos("Owenheal")
+        s.b.p.set("Owentank", pos=(hx - yd, hy, hz))
+
+    def kept(self, s, yd, rounds):
+        s.b.p.walkers["Owentank"] = 0.0
+        got = []
+        for _ in range(rounds):
+            self.keep_main(s, yd)
+            got += full(s, 1)
+        return got
+
+    def test_the_main_at_24_yd_walking_it_does_not_stop(self):
+        """24 + 7 yd > 30: next round the main would be beyond 30 yd (main_far), the stop would be for nothing."""
+        s = Scene()
+        self.keep_main(s, 24.0)
+        s.mob_on("Owenlight")
+        got = self.kept(s, 24.0, 4)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "yes", "it may stand: the main is within 30 yd now")
+        self.assertEqual((s.g().memory.get("mobbed_stand") or {}).get("s", 0.0), 0.0, "no second stood for nothing")
+
+    def test_the_main_at_23_yd_it_stops_and_heals(self):
+        """23 + 7 yd = 30: still within 30 yd next round."""
+        s = Scene()
+        self.keep_main(s, 23.0)
+        s.mob_on("Owenlight")
+        got = self.kept(s, 23.0, 2)
+        self.assertEqual([(g[0], g[3]) for g in got],
+                         [("move", MOBBED_ROWS + "C4_heal"), ("cast", MOBBED_ROWS + "C4_heal")])
+        self.assertIn(got[1][1], BARS)
+
+    def test_no_stop_for_a_bar_that_does_not_fit_after_the_stop_round(self):
+        """4 s stood earlier in this retreat, walking: 8 - 4 - the stop round - the round after = 2 s, the 2.5 s Heal
+        does not fit (it would without the stop round): no stop, it walks with instants."""
+        s = Scene()
+        s.b.p.walkers["Owentank"] = 2.0
+        s.mob_on("Owenlight")
+        s.g().memory["mobbed_stand"] = {"since": s.b.p.pipe.retreat.since, "s": 4.0, "t": None, "at": None,
+                                        "act": None, "capped": False}
+        got = full(s, 4)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertIn(("cast", PWS, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant"), [g[:4] for g in got])
+        self.assertEqual(s.g().memory["mobbed_stand"]["s"], 4.0)
+
+    def standing_after_a_shield(self, s, yd=None):
+        """Standing between two points (its walk refused once), Owenlight mobbed at 15 %: the shield (C2), then a
+        round in the global cooldown with a Heal to come."""
+        s.b.p.games["Owenheal"].fail["move_to"] = "ERR no path"
+        s.round()
+        s.b.p.games["Owenheal"].fail.clear()
+        if yd is not None:
+            s.b.p.walkers["Owentank"] = 0.0
+            self.keep_main(s, yd)
+        s.mob_on("Owenlight", hp=15)
+        got = full(s, 1)
+        self.assertEqual(got[0][:4], ("cast", PWS, IDS["Owenlight"], MOBBED_ROWS + "C2_danger"), got)
+        if yd is not None:
+            self.keep_main(s, yd)
+        return full(s, 1)[0]
+
+    def test_in_the_cooldown_no_hold_when_the_main_will_be_beyond_30_yd(self):
+        s = Scene()
+        g = self.standing_after_a_shield(s, yd=26.0)
+        self.assertEqual((g[0], g[3]), ("move", "Owenheal/R_retreat/walk"), g)
+
+    def test_in_the_cooldown_no_hold_for_a_bar_that_will_not_fit(self):
+        s = Scene()
+        s.g().memory["mobbed_stand"] = {"since": s.b.p.pipe.retreat.since, "s": 4.0, "t": None, "at": None,
+                                        "act": None, "capped": False}
+        g = self.standing_after_a_shield(s)
+        self.assertEqual((g[0], g[3]), ("move", "Owenheal/R_retreat/walk"), ("8 - 4 - 2 rounds < 2.5 s", g))
+
+    def test_the_main_exactly_30_yd_is_near(self):
+        """Standing between points (no stop, no cooldown), the main exactly 30 yd off: it may stand, the bar at once."""
+        s = Scene()
+        s.b.p.games["Owenheal"].fail["move_to"] = "ERR no path"
+        s.round()
+        s.b.p.games["Owenheal"].fail.clear()
+        s.b.p.walkers["Owentank"] = 0.0
+        self.keep_main(s, 30.0)
+        s.mob_on("Owenlight")
+        g = full(s, 1)[0]
+        self.assertEqual((g[0], g[3], g[4]), ("cast", MOBBED_ROWS + "C4_heal", 30.0), g)
+        self.assertIn(g[1], BARS)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "yes")
+
+
+class WalkingInstants(unittest.TestCase):
+    """Follow-up review item 4: walking, the rows leave their instants to mobbed_instant after the walk (the walk's
+    move goes first); C2's emergency instant still goes out at once (as C2 in a fight)."""
+
+    def test_the_walk_goes_first_the_renew_after(self):
+        """Owenlight mobbed 38 yd off (beyond 36: only instants for him from here), Weakened Soul on him: the walk sends
+        its moves in the same rounds as without 撤退 b; the Renew goes out in a round the walk leaves free
+        (mobbed_instant), never by the rows."""
+        def run(off):
+            s = Scene(off=off)
+            hx, hy, hz = s.b.p.pos("Owenheal")
+            s.b.p.set("Owenlight", pos=(hx, hy + 38.0, hz))
+            s.mob_on("Owenlight", hp=40)
+            s.g().memory["shield"] = {IDS["Owenlight"]: s.b.p.now[0]}
+            got = full(s, 6)
+            return [k for k, x in enumerate(got) if x[0] == "move"], got
+        plain, _ = run(True)
+        moves, got = run(False)
+        self.assertTrue(plain, "the walk moves in these rounds")
+        self.assertEqual(moves, plain, got)
+        self.assertIn(("cast", RENEW, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant"), [x[:4] for x in got])
+        self.assertFalse([x for x in got if MOBBED_ROWS in x[3]], got)
+
+
+class Rooted(unittest.TestCase):
+    """Follow-up review item 6: with the switch retreat_rooted on, a hold in place (its rooted group decides) is no
+    stand of 撤退 b: its seconds do not count into the 8 s. Off: as before."""
+
+    def scene(self, on):
+        s = Scene(settings={n: {"retreat_rooted": on} for n in IDS})
+        s.b.p.walkers["Owentank"] = 2.0
+        s.mob_on("Owenlight")
+        full(s, 2)                                   # the stop at t0, the Heal at t0 + 1
+        p = s.b.p
+        p.party["Owenheal"]["auras"] = [{"name": "Frost Nova", "type": "debuff", "remaining_sec": 8.0}]
+        p.walkers["Owenheal"] = 0.0
+        return s
+
+    def test_on_the_hold_ends_the_stand(self):
+        s = self.scene(True)
+        got = full(s, 5)
+        self.assertTrue(all("/R_retreat/rooted/" in g[3] for g in got), got)
+        st = s.g().memory["mobbed_stand"]
+        self.assertEqual((st["t"], st["s"]), (None, 2.0), "the stop and the Heal's round, not the hold")
+        s.b.p.party["Owenheal"]["auras"] = []
+        s.b.p.walkers["Owenheal"] = 7.0
+        full(s, 3)
+        self.assertLess(stood(s), 6.0, "5 s held in place are not in it")
+        self.assertFalse(s.lines("mobbed_cap"))
+
+    def test_off_as_before(self):
+        s = self.scene(False)
+        full(s, 5)
+        self.assertIsNotNone(s.g().memory["mobbed_stand"]["t"], "the stand goes on (no rooted group)")
+
 
 class Cap(unittest.TestCase):
     """Decision 2: per retreat it stands to cast at most 8 s in all (from the stop to the walk's next move); then the
@@ -370,6 +543,7 @@ class Cap(unittest.TestCase):
         self.assertEqual(len(cap), 1, s.lines())
         self.assertEqual((cap[0]["member"], cap[0]["cap_s"]), ("Owenlight", 8.0))
         self.assertLessEqual(cap[0]["stood_s"], 8.0)
+        self.assertGreater(cap[0]["stood_s"], 7.0, "follow-up review item 5: logged at the real cap, no round left")
         self.assertEqual(s.g().memory["mobbed_stand"]["s"], 8.0)
         self.assertLessEqual(s.b.p.now[0] - t0, 14.0)
         s.hp("Owenlight", 80)
@@ -401,7 +575,7 @@ class Cap(unittest.TestCase):
         got = full(s, 6)
         self.assertFalse([g for g in got if g[1] in BARS], ("no 2.5 s bar fits in what is left", got))
         self.assertLessEqual(stood(s), 8.0)
-        self.assertEqual(len(s.lines("mobbed_cap")), 1)
+        self.assertEqual(s.lines("mobbed_cap"), [], "follow-up review item 5: a bar that does not fit is no cap")
         s.hp("Owenfrost", 80)
         s.round()
         first, second = s.lines("mobbed_end")
@@ -488,8 +662,9 @@ class GlobalCooldown(unittest.TestCase):
 
     def test_walking_in_the_global_cooldown_the_walk_goes_on(self):
         """Owenfrost and Owenlight mobbed 37-38 yd off to the north (beyond 36: from here only instants for them), the
-        healer walking west: a Renew on Owenfrost; the next round, in the global cooldown, the Renew on Owenlight is not
-        sent and the walk, due for its re-send, moves on (no HOLD at the rows)."""
+        healer walking west: a Renew on Owenfrost (mobbed_instant after the walk: the rows leave walking instants to
+        it, follow-up review item 4); the next round, in the global cooldown, the Renew on Owenlight is not sent and the
+        walk, due for its re-send, moves on (no HOLD at the rows)."""
         s = Scene()
         hx, hy, hz = s.b.p.pos("Owenheal")
         s.b.p.set("Owenlight", pos=(hx, hy + 38.0, hz))
@@ -501,7 +676,7 @@ class GlobalCooldown(unittest.TestCase):
         g.memory["shield"] = {IDS["Owenlight"]: now, IDS["Owenfrost"]: now}   # Weakened Soul: Renew is what is left
         res = s.round()
         self.assertEqual((act(res["Owenheal"]).get("spell"), act(res["Owenheal"]).get("target"), by(res, "Owenheal")),
-                         (RENEW, IDS["Owenfrost"], MOBBED_ROWS + "C4_heal"))
+                         (RENEW, IDS["Owenfrost"], "Owenheal/R_retreat/mobbed_instant"))
         self.assertTrue(g.memory.get("move"), "walking")
         g.memory["move"]["sent"] -= 5.0                               # its re-send is due
         t = s.b.p.now[0]

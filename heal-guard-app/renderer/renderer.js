@@ -227,10 +227,12 @@ function retreatWithheld(r) {
   const s = r.strongest || {};
   const kind = s.any_level ? '敌对守卫' : RANK_ZH[s.rank] || (s.npc ? 'NPC' : '普通怪');
   const why = s.any_level ? '守卫不论等级都算' : `比队伍平均 ${r.party_level ?? '?'} 级高 ${s.over ?? '?'} 级，门槛 ${s.line ?? '?'} 级`;
+  // the follow-up review item 1: a strong mob seen within the last 5 s still withholds it (seen_s_ago)
+  const ago = s.seen_s_ago > 0 ? `，${s.seen_s_ago} 秒前还在打` : '';
   const more = r.too_strong > 1 ? `等 ${r.too_strong} 只` : '';
   const guards = (r.guards || []).filter((g) => g.id !== s.id);
   const also = !s.any_level && guards.length ? `，还有敌对守卫 ${guards.map((g) => `${g.name || g.id}（${g.level ?? '?'} 级）`).join('、')}` : '';
-  return `撤了 ${r.chase_s ?? '?'} 秒，${chaserList(r.mobs)} 还追着 ${r.member || '?'} 打，但 ${s.name || s.id || '?'}（${s.level ?? '?'} 级${kind}，${why}）${more}太强${also}：不回头打，接着撤`;
+  return `撤了 ${r.chase_s ?? '?'} 秒，${chaserList(r.mobs)} 还追着 ${r.member || '?'} 打，但 ${s.name || s.id || '?'}（${s.level ?? '?'} 级${kind}，${why}${ago}）${more}太强${also}：不回头打，接着撤`;
 }
 // 撤退 b (decide/trees/healer.py mobbed_track, scorecard #4): why the healer's fight heals in a retreat are over
 const MOBBED_WHY = { hp: '血量回到 50% 以上', mobs: '围着打的怪少于 3 只', gone: '人不在了', far: '离开 40 码外' };

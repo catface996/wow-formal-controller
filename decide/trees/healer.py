@@ -836,10 +836,16 @@ ROOTED = (
 #   - walking, the mobbed people get instants between the walk's moves (mobbed_instant, after instant_heal): Owenheal
 #     itself Power Word: Shield -> Renew -> Desperate Prayer (decision 1), a teammate the shield -> Renew;
 #   - in the global cooldown the rows hold only while it stands; walking they leave the round to the walk (item 4).
+# After review-retreat-ab-followup-20261208 and the Supervisor's msg_2bc12abbf6b8: a stop (and a HOLD in the global
+# cooldown) only when the cast can still go out next round, the main within 30 yd after a round's walk (item 3);
+# walking, the C4 row's instants wait for mobbed_instant after the walk, C2's emergency instant still goes out at once
+# (item 4); mobbed_cap only when the 8 s are really used up (item 5); a hold in place (retreat_rooted on) is no stand
+# (item 6); a bar it started before a mob turned on it runs out (casting row, as C0 in a fight), then it walks.
 # Everybody else keeps the retreat's instant_heal (r_heal: only an emergency, only instants).
 MOBBED_STAND_MAX_S = 8.0     # decision 2: per retreat, 撤退 b stands to cast at most this long in all
 MOBBED_MAIN_YD = SAFE_ANCHOR_YD  # review item 2: it stands only while the main is this close (C3 / C4's 30 yd)
 MOBBED_ROUND_S = 1.0         # a round: the stop before a bar, and the round after it until the walk's move goes out
+MOBBED_RUN_YD_S = 7.0        # follow-up review item 3: how far the main may walk on in a round (the party's run speed)
 STAND_HIT_MOBS = 1           # msg_fc2927e4bdde no. 1: Owenheal itself hit by this many mobs never stands to cast
 
 
@@ -894,6 +900,21 @@ def stood_s(c):
     """Seconds 撤退 b has kept Owenheal standing in this retreat, the current stand included."""
     st = stand(c)
     return st["s"] + (c.now - st["t"] if st["t"] is not None else 0.0)
+
+
+def room_s(c, before):
+    """Seconds a cast bar may take (decision 2) when it starts after `before` more rounds (0: now; 1: after the stop
+    while it walks, or after a HOLD in the global cooldown): what is left of MOBBED_STAND_MAX_S in this retreat less
+    those rounds and the round after the bar until the walk's move."""
+    return MOBBED_STAND_MAX_S - stood_s(c) - MOBBED_ROUND_S * (1 + before)
+
+
+def main_near_next(c):
+    """Follow-up review item 3: will the main still be within MOBBED_MAIN_YD next round, when it walks on a round at
+    MOBBED_RUN_YD_S (the stop or the global cooldown's HOLD is for a bar that starts next round; with the main beyond
+    30 yd by then, stand_why says main_far and that round was stood for nothing)? Unknown main: False."""
+    yd = main_yd(c)
+    return yd is not None and yd + MOBBED_RUN_YD_S * MOBBED_ROUND_S <= MOBBED_MAIN_YD
 
 
 def cap_note(c, member):
@@ -954,10 +975,14 @@ def stand_mark(c, act):
 def stand_track(c):
     """Every pass of a retreat (mobbed_track): the stand is over once an action after its start moved Owenheal (the
     walk's move, any move or follow but the stop itself, its last action, c.last): its seconds up to that action go
-    into stand()["s"]. While it lasts, the walk will log its leg anew when it goes on (its leg_t from there, so a
-    stuck line does not count the stand as walking time)."""
+    into stand()["s"]; also once it is held in place with the switch retreat_rooted on (its rooted group decides
+    then: the hold is no stand of 撤退 b, a later stop or bar starts a new one). While it lasts, the walk will log its
+    leg anew when it goes on (its leg_t from there, so a stuck line does not count the stand as walking time)."""
     st = c.memory.get("mobbed_stand")
     if not st or st.get("since") != S.retreat(c).get("since") or st.get("t") is None:
+        return
+    if S.rooted_on(c) and S.holding(c) is not None:
+        stand_end(c)   # follow-up review item 6: held in place it cannot walk anyway; that time is not 撤退 b's stand
         return
     last = c.last or {}
     a, lt = last.get("action"), last.get("t")
@@ -1045,15 +1070,19 @@ def mobbed_track(c):
             w["leg"] = None
 
 
-def stood(rule):
+def stood(rule, urgent=False):
     """The MOBBED rows: `rule` (a C_fight heal rule) judged as if Owenheal stood and walked to nobody: flags
     ["walking"] False (cast bars allowed) and flags["no_walk"] (no approach walk, no sight follow: the next one it can
     heal from where it stands, as when rooted), both put back after. A cast bar only when it fits in what is left of
-    MOBBED_STAND_MAX_S (the stop round while it walks, the bar, the round until the walk's move: else it is dropped,
-    with its fallbacks that do not fit either, and the cap is logged; nothing left: None, the walk goes on). Still
-    walking its retreat leg: a cast with a cast bar becomes a stop here first (one action, the bar next round, as
-    C2_danger does in a fight; a bar would stop the walk half way anyway); an instant goes out at once, the bars taken
-    out of its fallbacks."""
+    MOBBED_STAND_MAX_S (room_s: the stop round while it walks, the bar, the round until the walk's move: else it is
+    dropped, with its fallbacks that do not fit either; nothing left: None, the walk goes on; the cap line is
+    mobbed_track's, once stand_why says "cap": follow-up review item 5). Still walking its retreat leg: a cast with a
+    cast bar becomes a stop here first (one action, the bar next round, as C2_danger does in a fight; a bar would stop
+    the walk half way anyway), only while the main will still be within MOBBED_MAIN_YD next round (main_near_next,
+    follow-up item 3); an instant first: None (follow-up item 4: the walk goes first, mobbed_instant after it casts
+    the instants in the rounds the walk leaves free), except an `urgent` row's (C2_danger: an emergency instant goes
+    out at once, the bars taken out of its fallbacks, as C2 does while walking in a fight; with None there the C4 row
+    would stop for a bar first and the emergency would wait a round)."""
     def wrapped(c):
         f = c.flags
         walking, no_walk = f.get("walking"), f.get("no_walk")
@@ -1068,20 +1097,21 @@ def stood(rule):
         def secs(o):
             return cast_time(c.spell(o.get("spell")) or {}, c)
 
-        room = MOBBED_STAND_MAX_S - stood_s(c) - MOBBED_ROUND_S - (MOBBED_ROUND_S if walking else 0.0)
+        room = room_s(c, 1 if walking else 0)
         spells = [{k: v for k, v in act.items() if k not in ("fallback", "why")}] + list(act.get("fallback") or [])
         fit = [o for o in spells if secs(o) <= 0 or secs(o) <= room]
-        if len(fit) < len(spells):
-            cap_note(c, (mobbed_mates(c) or [{"name": None}])[0]["name"])
-        if not fit:
-            return None
-        if walking and secs(fit[0]) > 0:
+        if walking and fit and secs(fit[0]) > 0:
+            if not main_near_next(c):
+                return None
             name = (c.spell(fit[0].get("spell")) or {}).get("name") or fit[0].get("spell")
             return S.stop_here(c, f"{act.get('why') or 'heal'}: stop walking for {name}")
-        rest = [o for o in fit[1:] if not (walking and secs(o) > 0)]
+        if walking:
+            fit = [o for o in fit if secs(o) <= 0] if urgent else []
+        if not fit:
+            return None
         out = {"do": "cast", **{k: v for k, v in fit[0].items() if k != "do"}}
-        if rest:
-            out["fallback"] = [{k: v for k, v in o.items() if k != "do"} for o in rest]
+        if fit[1:]:
+            out["fallback"] = [{k: v for k, v in o.items() if k != "do"} for o in fit[1:]]
         if act.get("why"):
             out["why"] = act["why"]
         return out
@@ -1089,14 +1119,16 @@ def stood(rule):
     return wrapped
 
 
-def b_row(rule):
+def b_row(rule, urgent=False):
     """A MOBBED row's then: `rule` judged standing (stood), a cast bar while the server follow is on: stop_follow
     first (shared.unfollow_first). In the global cooldown a cast is not sent (as shared.no_cast_in_gcd): HOLD while
     撤退 b keeps it standing (its stand, stand()["t"]), or for a bar where it stands between two points of its way
-    (the bar comes next round, no stop needed); else None (review item 4: walking, the walk's move goes on). A stop,
-    a cast bar, or anything while its stand lasts begins or continues the stand (stand_mark); an instant while it
-    walks does not."""
-    inner = S.unfollow_first(stood(rule), bar_s)
+    (the bar comes next round, no stop needed), both only if that cast can still go out next round (follow-up review
+    item 3: the main within MOBBED_MAIN_YD after a round's walk, main_near_next, and the cast fits in room_s after the
+    HOLD round); else None (review item 4: walking, the walk's move goes on; a HOLD that cannot cast next round: the
+    walk goes on now). A stop, a cast bar, or anything while its stand lasts begins or continues the stand
+    (stand_mark); an instant while it walks does not."""
+    inner = S.unfollow_first(stood(rule, urgent), bar_s)
 
     def wrapped(c):
         walking = bool(c.flags.get("walking"))
@@ -1106,6 +1138,8 @@ def b_row(rule):
         if isinstance(act, dict) and act.get("do") == "cast" and S.gcd(c):
             c.flags["gcd_held"] = act.get("why") or act.get("spell")
             if not (standing or (bar and not walking)):
+                return None
+            if not main_near_next(c) or bar_s(c, c.spell(act.get("spell")) or {}) > room_s(c, 1):
                 return None
             act = HOLD
         stop = isinstance(act, dict) and act.get("do") == "move"
@@ -1160,13 +1194,14 @@ def b_instant(c):
 # that decides wins; none decides: the walk below goes on (then instant_heal, then mobbed_instant). Conditions: busy
 # (its bar runs), stand_ok (it may stand: not itself mobbed nor hit, the main within 30 yd, 8 s a retreat not used up,
 # nobody else first in danger). Then-functions: HOLD (wait), b_row(...) (a C_fight heal judged standing on the mobbed
-# teammates: a stop first while it walks, a bar only within the 8 s; in the global cooldown HOLD standing, None
-# walking).
+# teammates: a stop first while it walks, only if the main is still within 30 yd next round; a bar only within the
+# 8 s; walking, an instant waits for mobbed_instant after the walk, but C2's emergency instant goes out at once
+# (urgent); in the global cooldown HOLD standing, only if the cast can still go out next round; None walking).
 MOBBED = (
     # row          condition   then
-    ("casting",    busy,       lambda c: HOLD),   # 读条中不打断，读完再走（Supervisor 评分表 #4）
-    ("C2_danger",  stand_ok,   b_row(b_c2)),      # 被围的队友濒危：同战斗 C2，可停下读条（评分表 #4，msg_f64cda038366）
-    ("C4_heal",    stand_ok,   b_row(b_c4)),      # 被围的队友：常规治疗停下读条，只治被围的人（审查第 1 条）
+    ("casting",    busy,       lambda c: HOLD),   # 读条中不打断，读完再走（Supervisor 评分表 #4）；读条中自己挨打也读完
+    ("C2_danger",  stand_ok,   b_row(b_c2, urgent=True)),  # 被围的队友濒危：同战斗 C2，可停下读条，走路中救急瞬发照放
+    ("C4_heal",    stand_ok,   b_row(b_c4)),      # 被围的队友：常规治疗停下读条，只治被围的人；走路中瞬发让给 walk（复查 4）
 )
 
 
