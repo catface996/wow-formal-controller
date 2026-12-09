@@ -13,6 +13,7 @@ data/observe/
 data/atlas.json
 data/atlas.json.tmp
 data/party_items.json
+data/lootplus/
 *.pid
 *.stop
 

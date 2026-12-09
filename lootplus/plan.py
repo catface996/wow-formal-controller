@@ -626,8 +626,13 @@ def summary_text(run):
     by = {}
     for d in run.get("destroyed") or []:
         label = bags.KIND_LABEL.get(d.get("rule"), d.get("rule")) + ("，值钱" if d.get("tier") == "sell" else "")
-        by.setdefault(d.get("who"), []).append(f"{_item_text(d)}（{label}）")
-    parts += [f"{verb} {w}：" + "、".join(xs) for w, xs in by.items()]
+        dry = bool(d.get("dry_run")) and not run.get("dry_run")
+        by.setdefault((d.get("who"), dry, bool(d.get("capped"))), []).append(f"{_item_text(d)}（{label}）")
+    for (w, dry, capped), xs in by.items():
+        if dry:      # a live run whose clearing is a dry run (5.3: the iron rule's cap, 11.4)
+            parts.append(f"清理 {w}（只演练{'：铁律未改' if capped else ''}）：会删 " + "、".join(xs))
+        else:
+            parts.append(f"{verb} {w}：" + "、".join(xs))
     sell = {}
     for s in run.get("sell") or []:
         sell.setdefault(s.get("who"), []).append(_item_text(s))

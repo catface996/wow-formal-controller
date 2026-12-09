@@ -406,6 +406,13 @@ class Summary(unittest.TestCase):
         self.assertEqual(plan.summary_text({"n": 4, "why": "longmove", "corpses": 0}),
                          "拾取 #4（长途移动，0 具）：没捡到东西")
 
+    def test_a_live_run_whose_clearing_is_a_dry_run(self):
+        """7.1's example: "清理 Owentank（只演练：铁律未改）：会删 Small Egg x3（…）" inside a live run."""
+        run = {"n": 6, "why": "api", "corpses": 1,
+               "destroyed": [{"who": "Owentank", "name": "Small Egg", "count": 3, "rule": "A3", "dry_run": True,
+                              "capped": True}]}
+        self.assertEqual(plan.summary_text(run), "拾取 #6（按请求，1 具）：清理 Owentank（只演练：铁律未改）：会删 Small Egg x3（材料）")
+
     def test_manual_and_sell_tier_lines(self):
         run = {"n": 5, "why": "api", "corpses": 1,
                "destroyed": [{"who": "Owentank", "name": "Raptor Hide", "count": 2, "rule": "A3", "tier": "sell"}],
