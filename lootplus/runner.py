@@ -153,6 +153,7 @@ class Looter:
         self.party_key = None
         self.trades = {}
         self.last_ts = None           # the last record handled
+        self.last_view = None         # the last tick's view (the exit's B stop)
         self.calm_t = None            # out of the fight since (record ts)
         self.fight_seq = self.auto_seq = 0
         self.fighting = True
@@ -443,6 +444,7 @@ class Looter:
         self._ensure()
         rec = self.live.record()
         view = self.live.view()
+        self.last_view = view         # the exit's B stop: this view, no /api/party read then (msg_da4ee6e50882)
         self._read_guards(now)
         self._read_party()
         self._read_trades()
@@ -1795,8 +1797,12 @@ class Looter:
         stopped, failed, late = [], [], []
         if halt and run["level"] == "live":
             t_end = self.mono() + EXIT_HALT_S if how == "exit" else None
-            view = self.live.view()
-            rec = self.live.record()
+            if how == "exit":    # Supervisor msg_da4ee6e50882: the last tick's view (positions, module 2), not read
+                view, rec = self.last_view, self.live.record()   # again (a slow /api/party read can take 1.5 s,
+                # past the exit's 1 s); the record is a local file read: a fight begun since the last tick is A
+            else:
+                view = self.live.view()
+                rec = self.live.record()
             if view and not self._a_now(rec, view):          # A and B at once: A (no call)
                 for n, t in list(run["cur"].items()):
                     o = t.get("order")

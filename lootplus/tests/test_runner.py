@@ -1417,6 +1417,27 @@ class CodeReview(unittest.TestCase):
         self.assertEqual((stop["how"], stop.get("halted"), stop.get("halt_failed"), stop.get("halt_late")),
                          ("exit", ["Owenheal"], ["Owenlight"], ["Owenblade"]))
 
+    def test_the_exit_reads_no_view_and_stops_them_at_the_last_tick_s_positions(self):
+        """Supervisor msg_da4ee6e50882: the exit's B stop does not read the view again (a slow /api/party read takes
+        up to 1.5 s, past the exit's 1 s): it stops each one at the position of the last tick's view. The record (a
+        local file) is read: a fight begun since the last tick still makes it A (test_a_and_b_at_once_is_a)."""
+        w, live, lp = make({"longmove_delegate": True, "auto": False, "escort_yd": 30})
+        w.speed.update(Owenheal=1.0)
+        w.corpse("c2", (-20, 0, 0), can=("Owenheal",))
+        warm(w, lp)
+        self.assertTrue(lp.start_run("longmove", max_s=30)["accepted"])
+        step(w, lp, 2)
+        seen = lp.last_view["members"]["Owenheal"]["pos"]
+        w.pos["Owenheal"] = [-15.0, 0.0, 0.0]                 # he walked on since: a fresh read would say so
+
+        def no_view():
+            raise AssertionError("the view read at the exit")
+        live.view = no_view
+        self.assertTrue(lp.stop("exit", halt=True))
+        (call,) = [c for c in live.now_calls if c[1] == "Owenheal"]
+        self.assertEqual([call[3][k] for k in ("x", "y", "z")], [round(v, 2) for v in seen])
+        self.assertEqual(lines(lp, "stop")[-1].get("halted"), ["Owenheal"])
+
     def test_run_done_names_the_corpses_it_looted(self):
         """Host item 9: run_done gives the ids of the corpses loot+ looted (the walker counts them as looted)."""
         w, live, lp = make()
