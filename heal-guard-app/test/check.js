@@ -452,6 +452,86 @@ f = g({ action: { do: 'cast', spell: 2054, target: '2135', why: 'Owenlight 50%' 
 check('a rooted heal: node names', f.label === '常规治疗' && f.text.includes('大撤退 › 被定身 › 常规治疗'), f);
 f = g({ action: { do: 'cast', spell: 600, target: '2135', why: 'danger Owenlight 15% (3 s: 15%)' }, by: 'Owenheal/R_retreat/rooted/C2_danger', result: { ok: true } }, 'heal', 'Owenheal');
 check('a rooted danger heal is a danger key event', f.key === 'danger' && f.text.includes('被定身 › 极速治疗'), f);
+// 撤退 a (common/retreat.py "chased", Supervisor msg_55b3a13596e0, scorecard 2026-12-08 #3): the same mob still on the same member
+f = g({ retreat: 'end', how: 'chased', after_s: 20, score: 3, main_moved_yd: 140.9, hp: {}, dead: [], member: 'Owenheal', chase_s: 20,
+  mobs: [{ id: '17379390979689163118', name: 'Dark Iron Tunneler', for_s: 20 }, { id: 'b', name: 'Dark Iron Saboteur', for_s: 21 }] }, 'common', null);
+check('retreat end chased', f.key === 'retreat' && f.text === '大撤退结束：撤了 20 秒还没甩掉：Dark Iron Tunneler、Dark Iron Saboteur 一直在打 Owenheal，回头开打（20 秒，主力退了 140.9 码）', f);
+f = g({ retreat: 'tick', main: 'Owentank', after_s: 15, score: 6, chasers: 2, coming: 0, main_left: 40, hp: {}, chased: 'Owenheal', chased_s: 14 }, 'common', null);
+check('retreat tick: who the same mob has had the longest', f.text === '撤退中 15 秒：威胁 6，在打 2 只、追来 0 只，主力还剩 40 个点，同一只怪追着 Owenheal 打了 14 秒', f);
+f = g({ retreat: 'tick', main: 'Owentank', after_s: 5, score: 6, chasers: 0, coming: 3, main_left: 4, hp: {}, chased: null, chased_s: null }, 'common', null);
+check('retreat tick: nobody chased', f.text === '撤退中 5 秒：威胁 6，在打 0 只、追来 3 只，主力还剩 4 个点', f);
+// 撤退 b (decide/trees/healer.py MOBBED, scorecard #4): someone mobbed, the healer heals as in a fight
+f = g({ retreat: 'mobbed', member: 'Owenfrost', hp: 39, mobs: 5, yd: 2.3, after_s: 29.1 }, 'heal', 'Owenheal');
+check('retreat mobbed', f.key === 'retreat' && f.cls === 'c-incident' && f.who === 'Owenheal'
+  && f.text === '撤退中 Owenfrost 被 5 只怪围着打、血量 39%（2.3 码）：治疗停下照常加血，可以读条', f);
+f = g({ retreat: 'mobbed_end', member: 'Owenfrost', why: 'hp', after_s: 6.2, hp: 72 }, 'heal', 'Owenheal');
+check('retreat mobbed_end', f.key === 'retreat' && f.cls === 'c-event' && f.text === '不再停下加血（血量回到 50% 以上，6.2 秒），接着往回走', f);
+f = g({ retreat: 'mobbed_end', member: 'Owenfrost', why: 'retreat_over', after_s: 3, hp: 40 }, 'heal', 'Owenheal');
+check('retreat mobbed_end: the retreat over', f.text === '照常加血时撤退结束了（3 秒）', f);
+f = g({ action: { do: 'cast', spell: 2054, target: '2138', why: 'Owenfrost 39%' }, by: 'Owenheal/R_retreat/mobbed_heal/C4_heal', result: { ok: true } }, 'heal', 'Owenheal');
+check('a mobbed heal: node names, a retreat key event', f.label === '常规治疗' && f.key === 'retreat'
+  && f.text.includes('大撤退 › 有人被围：照常加血 › 常规治疗') && !/mobbed_heal/.test(f.text), f);
+f = g({ action: { do: 'move', pos: [1, 2, 3], why: 'Owenfrost 39%: stop walking for Heal' }, by: 'Owenheal/R_retreat/mobbed_heal/C4_heal', result: { ok: true } }, 'heal', 'Owenheal');
+check('a mobbed stop is no key event', f.key === null && f.text.includes('有人被围：照常加血'), f);
+f = g({ hold: 'Owenheal/R_retreat/mobbed_heal/casting' }, 'heal', 'Owenheal');
+check('mobbed casting hold node', f.type === 'hold' && f.text.includes('大撤退 › 有人被围：照常加血 › 施法中'), f);
+// the fix round (reviews/review-retreat-ab-20261208.md, Supervisor msg_f64cda038366): 撤退 a's mobs carry their yd, the
+// end its line / strength / party level, a too strong chaser withholds the end; 撤退 b's stand reasons, its seconds, the cap
+f = g({ retreat: 'end', how: 'chased', after_s: 21, score: 4, main_moved_yd: 120, hp: {}, dead: [], member: 'Owenfrost', chase_s: 20,
+  mobs: [{ id: 'a', name: 'Dark Iron Tunneler', for_s: 21, yd: 2.3 }], line: 6, strength: 5, party_level: 28.4 }, 'common', null);
+check('retreat end chased: the mobs with their yd', f.key === 'retreat' && f.text === '大撤退结束：撤了 20 秒还没甩掉：Dark Iron Tunneler（2.3 码） 一直在打 Owenfrost，回头开打（21 秒，主力退了 120 码）', f);
+f = g({ retreat: 'chase_withheld', after_s: 20, member: 'Owenheal', mobs: [{ id: 'x', name: 'Dark Iron Saboteur', for_s: 20, yd: 3 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 31, rank: 'elite', npc: false, over: 3.6, line: 3, yd: 25, w: 5.6 },
+  too_strong: 2, party_level: 27.4, danger_levels: { normal: 7, elite_rare_npc: 3 } }, 'common', null);
+check('retreat chase_withheld', f.key === 'retreat' && f.cls === 'c-event' && f.text === '撤了 20 秒，Dark Iron Saboteur（3 码） 还追着 Owenheal 打，但 Dark Iron Taskmaster（31 级精英，比队伍平均 27.4 级高 3.6 级，门槛 3 级）等 2 只太强：不回头打，接着撤', f);
+f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 1 }], chase_s: 20,
+  strongest: { id: 'n', name: 'Deathguard', level: 55, rank: null, npc: true, over: 26, line: 3 }, too_strong: 1, party_level: 29 }, 'common', null);
+check('retreat chase_withheld: an NPC', f.text.includes('Deathguard（55 级NPC，比队伍平均 29 级高 26 级，门槛 3 级）太强'), f);
+// msg_fc2927e4bdde: a hostile guard withholds 撤退 a whatever its level (strongest.any_level, guards); the healer hit
+// by any mob itself does not stand (stand "hit")
+f = g({ retreat: 'chase_withheld', after_s: 20, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 20, yd: 2 }], chase_s: 20,
+  strongest: { id: 'g', name: 'Southshore Guard', level: 20, rank: 'normal', npc: true, guard: true, any_level: true, over: -4, line: 3, yd: 30, w: 0.4 },
+  too_strong: 1, party_level: 24, guards: [{ id: 'g', name: 'Southshore Guard', level: 20, yd: 30 }],
+  danger_levels: { normal: 7, elite_rare_npc: 3, every_hostile_guard: true } }, 'common', null);
+check('retreat chase_withheld: a low guard', f.key === 'retreat' && f.text === '撤了 20 秒，Boar（2 码） 还追着 Owentank 打，但 Southshore Guard（20 级敌对守卫，守卫不论等级都算）太强：不回头打，接着撤', f);
+f = g({ retreat: 'chase_withheld', after_s: 20, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 20, yd: 2 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 28, rank: 'elite', npc: false, guard: false, any_level: false, over: 4, line: 3, yd: 25, w: 6 },
+  too_strong: 2, party_level: 24, guards: [{ id: 'g', name: 'Southshore Guard', level: 20, yd: 30 }] }, 'common', null);
+check('retreat chase_withheld: a guard besides the strongest', f.text.endsWith('等 2 只太强，还有敌对守卫 Southshore Guard（20 级）：不回头打，接着撤')
+  && f.text.includes('比队伍平均 24 级高 4 级，门槛 3 级'), f);
+f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 5, main_yd: 4, stand: 'hit', after_s: 5 }, 'heal', 'Owenheal');
+check('retreat mobbed: the healer hit itself', f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（5 码，主力 4 码）：治疗自己在挨打，边走边放瞬发', f);
+// the follow-up review item 1 (msg_2bc12abbf6b8): a strong mob seen a few seconds ago still withholds it
+f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owenheal', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 3 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 27, rank: 'elite', npc: false, guard: false, any_level: false, over: 3, line: 3, yd: 25, w: 5, seen_s_ago: 5 },
+  too_strong: 1, party_level: 24, guards: [] }, 'common', null);
+check('retreat chase_withheld: seen 5 s ago', f.text.includes('Dark Iron Taskmaster（27 级精英，比队伍平均 24 级高 3 级，门槛 3 级，5 秒前还在打）太强'), f);
+f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owenheal', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 3 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 27, rank: 'elite', npc: false, over: 3, line: 3, yd: 25, w: 5, seen_s_ago: 0 },
+  too_strong: 1, party_level: 24 }, 'common', null);
+check('retreat chase_withheld: seen now', f.text.includes('门槛 3 级）太强') && !f.text.includes('秒前'), f);
+f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 2.2, main_yd: 4, stand: 'yes', after_s: 2 }, 'heal', 'Owenheal');
+check('retreat mobbed: it stands', f.key === 'retreat' && f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（2.2 码，主力 4 码）：治疗停下照常加血，可以读条', f);
+f = g({ retreat: 'mobbed', member: 'Owenheal', hp: 42, mobs: 3, yd: 0, main_yd: 3, stand: 'self', after_s: 5 }, 'heal', 'Owenheal');
+check('retreat mobbed: itself', f.text === '撤退中 Owenheal 被 3 只怪围着打、血量 42%（0 码，主力 3 码）：治疗自己被围，边走边放瞬发', f);
+f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 5, main_yd: 35, stand: 'main_far', after_s: 5 }, 'heal', 'Owenheal');
+check('retreat mobbed: the main far', f.text.endsWith('：主力在 30 码外，边走边放瞬发'), f);
+for (const [k, s] of [['cap', '这次撤退已停下读条 8 秒'], ['danger_first', '先救急别人'], ['no_main', '没有主力']]) {
+  f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 5, main_yd: null, stand: k, after_s: 5 }, 'heal', 'Owenheal');
+  check(`retreat mobbed: stand ${k}`, f.text.includes(s) && !f.text.includes(k), f);
+}
+f = g({ retreat: 'mobbed_end', member: 'Owenlight', why: 'far', after_s: 9, hp: 40, main_yd: 41, stood_s: 7, retreat_stood_s: 7 }, 'heal', 'Owenheal');
+check('retreat mobbed_end: its standing seconds', f.text === '不再停下加血（离开 40 码外，9 秒，站着读条 7 秒），接着往回走', f);
+f = g({ retreat: 'mobbed_end', member: 'Owenlight', why: 'retreat_over', after_s: 3, hp: 40, main_yd: 10, stood_s: 1, retreat_stood_s: 1 }, 'heal', 'Owenheal');
+check('retreat mobbed_end: the retreat over, its seconds', f.text === '照常加血时撤退结束了（3 秒，站着读条 1 秒）', f);
+f = g({ retreat: 'mobbed_cap', member: 'Owenlight', stood_s: 7, cap_s: 8, main_yd: 10, after_s: 9 }, 'heal', 'Owenheal');
+check('retreat mobbed_cap', f.key === 'retreat' && f.cls === 'c-event' && f.text === '撤退中停下读条满 7 秒（上限 8 秒）：不再停下，接着往回走，边走边给 Owenlight 放瞬发', f);
+f = g({ action: { do: 'cast', spell: 600, target: '2135', why: 'retreat, mobbed Owenlight 40% (3 mobs)' }, by: 'Owenheal/R_retreat/mobbed_instant', result: { ok: true } }, 'heal', 'Owenheal');
+check('a mobbed instant: node name, a retreat key event', f.key === 'retreat' && f.text.includes('大撤退 › 有人被围：边走边放瞬发')
+  && !/mobbed_instant/.test(f.text), f);
+f = g({ action: { do: 'cast', spell: 600, why: 'retreat, hit by 1: itself 75%' }, by: 'Owenheal/R_retreat/self_guard', result: { ok: true } }, 'heal', 'Owenheal');
+check('the retreat self guard: node name, a retreat key event', f.key === 'retreat' && f.text.includes('大撤退 › 自己挨打：先护自己')
+  && !/self_guard/.test(f.text), f);
 
 // travelling, hold fire (common/travel.py, 2026-12-06): module 2's hold / release / end lines and the guards' T_travel group
 f = g({ travel: 'hold', why: 'Owentank attacked while travelling (6.8 yd/s)', main: 'Owentank', speed_yd_s: 6.8, attackers: 1, mobs: ['Young Wetlands Crocolisk'] }, 'common', null);

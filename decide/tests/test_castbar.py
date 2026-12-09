@@ -20,6 +20,7 @@ from decide.context import Context
 from decide.tests import test_mage as TM
 from decide.tests import test_paladin as TP
 from decide.tests import test_retreat as TR
+from decide.tests import test_retreat_mobbed as RB
 from decide.tests.party import IDS, SPELL, Party, mob as pmob
 from decide.tests.test_healer import DP, HEAL, PWS, Sim, act, mob
 from decide.trees import healer, mage
@@ -580,6 +581,58 @@ class PaladinBar(unittest.TestCase):
         self.assertNotEqual(d["by"], "Owenlight/emergency_heal/casting", "cut: no wait for a bar that is gone")
 
 
+class HealerRetreatB(unittest.TestCase):
+    """Retreat a/b (main 3cb1ef4: the mobbed_heal group / MOBBED table, self_guard, mobbed_instant) under A and C:
+    MOBBED's casting row holds on the server's bar like C0; nothing of the retreat casts into its own bar but its
+    self-save (main's retreat a/b tests, decide/tests/test_retreat_mobbed.py, pass unchanged but for the row order)."""
+
+    def test_the_mobbed_rows_hold_on_the_servers_pushed_bar(self):
+        got = {}
+        for shown in (True, False):
+            s = RB.Scene()
+            s.mob_on("Owenlight")
+            self.assertEqual(act(s.round()["Owenheal"]).get("do"), "move")          # the stop
+            t = s.b.p.now[0]
+            res = s.round()
+            self.assertEqual((act(res["Owenheal"]).get("spell"), res["Owenheal"]["by"]),
+                             (HEAL, RB.MOBBED_ROWS + "C4_heal"))
+            by = []
+            for k in (1, 2, 3):                                                       # its own timing ends t + 2.5
+                rt = t + k - 0.05
+                s.b.p.party["Owenheal"].update(seen(round((t + 3.3 - rt) * 1000), rt, viewer="Owenlight")
+                                               if shown else UNSEEN)
+                by.append(s.round()["Owenheal"]["by"])
+            got[shown] = by
+        self.assertEqual(got[True], [RB.MOBBED_ROWS + "casting"] * 3, "t + 3: the server's bar still runs (A)")
+        self.assertEqual(got[False][:2], [RB.MOBBED_ROWS + "casting"] * 2)
+        self.assertNotEqual(got[False][2], RB.MOBBED_ROWS + "casting", "unseen: its own timing, as before")
+
+    def test_self_guard_and_instant_heal_wait_for_its_bar(self):
+        s = RB.Scene()
+        g = s.g()
+        g.memory["busy_until"] = s.b.p.now[0] + 1.6                                  # a bar from before the retreat
+        s.mob_on("Owenheal", k=1, hp=75, held=False)                                  # self_guard would shield it
+        for _ in range(2):
+            res = s.round()
+            self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), ("Owenheal/R_retreat/casting", []))
+        got = RB.full(s, 6)
+        self.assertIn(("cast", RB.PWS, None, "Owenheal/R_retreat/self_guard"), [g[:4] for g in got], got)
+
+    def test_mobbed_itself_mobbed_instant_waits_its_self_save_does_not(self):
+        s = RB.Scene()
+        g = s.g()
+        s.mob_on("Owenheal", k=3, hp=40)                                              # itself mobbed: instants only
+        g.memory["busy_until"] = s.b.p.now[0] + 1.6
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), (RB.MOBBED_ROWS + "casting", []))
+        g.memory["busy_until"] = s.b.p.now[0] + 1.6
+        g.memory["gcd_until"] = 0.0
+        s.hp("Owenheal", 15)                                                          # in danger now
+        res = s.round()
+        self.assertEqual((res["Owenheal"]["by"], act(res["Owenheal"]).get("spell")),
+                         (RB.MOBBED_ROWS + "self_save", RB.DP))
+
+
 class Rows(unittest.TestCase):
     """Where the self-save row sits: first, before the hold, in every place the bar is held in a fight or retreat."""
 
@@ -587,11 +640,13 @@ class Rows(unittest.TestCase):
         fight = next(n for n in healer.TREE.children if n.name == "C_fight")
         self.assertEqual([n.name for n in fight.children[:3]], ["C0_self_save", "C0_casting", "C1_sight_follow"])
         r = next(n for n in healer.TREE.children if n.name == "R_retreat")
-        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "self_save", "casting", "walk",
-                                                         "instant_heal", "hold"])
+        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "mobbed_heal", "self_save", "casting",
+                                                         "walk", "instant_heal", "self_guard", "mobbed_instant", "hold"])
         self.assertEqual([n for n, _w, _t in healer.ROOTED][:2], ["self_save", "casting"])
+        self.assertEqual([n for n, _w, _t in healer.MOBBED][:2], ["self_save", "casting"])   # retreat b's own rows
+        self.assertIs(healer.MOBBED[0][2], healer.SELF_SAVE_IN_BAR)
         self.assertIs(fight.children[0].then, healer.SELF_SAVE_IN_BAR)
-        self.assertIs(r.children[2].then, healer.SELF_SAVE_IN_BAR)
+        self.assertIs(r.children[3].then, healer.SELF_SAVE_IN_BAR)
         self.assertIs(healer.ROOTED[0][2], healer.SELF_SAVE_IN_BAR)
         self.assertIs(healer.TREE.children[0].name, "A_breath", "surfacing wins over its own bar")
 

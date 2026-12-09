@@ -26,9 +26,13 @@ def guard_file(name, out_dir=GUARDS_DIR):
 
 class Common:
     def __init__(self, config_path=config.CONFIG, snapshot_path=snapshot.SNAPSHOT, out_dir=GUARDS_DIR, log_dir=LOGS,
-                 clock=time.time, sleep=time.sleep, out=print):
+                 clock=time.time, sleep=time.sleep, out=print, longmove_config=None):
         self.config_path = Path(config_path)
-        self.pipe = Pipeline(config.load(self.config_path))
+        cfg = config.load(self.config_path)
+        # 撤退 a's danger lines: longmove's effective values, once at start-up (config.longmove_lines; the start line
+        # says where they came from)
+        lines, self.danger_from = config.longmove_lines(longmove_config)
+        self.pipe = Pipeline({**cfg, **lines})
         self._cfg_key = self._file_key()
         self.snapshot_path, self.out_dir = Path(snapshot_path), Path(out_dir)
         self.log_dir = Path(log_dir)
@@ -119,7 +123,8 @@ class Common:
         """Run until the stop file appears, the parent (--parent-pid) is gone, Ctrl+C, or `rounds` records
         (0 = no limit)."""
         self.stop_file.unlink(missing_ok=True)
-        self.log({"started": True, **self.cfg, "snapshot": str(self.snapshot_path), "out_dir": str(self.out_dir),
+        self.log({"started": True, **self.cfg, "retreat_danger_from": self.danger_from,
+                  "snapshot": str(self.snapshot_path), "out_dir": str(self.out_dir),
                   "pid": os.getpid(), "parent_pid": self.parent.pid or None})
         n, errors = 0, 0
         try:
