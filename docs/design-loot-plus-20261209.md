@@ -157,6 +157,8 @@ loot+ 每个 tick 记下三样东西：
 
 ### 3.6 尸体从哪来
 
+> 第 0 阶段实现后的记录契约见 12.5（交替规则、死 NPC、`corpse_view` / `look_full` 在每份记录里、请求上限），和本节不一致时以 12.5 为准。
+
 **主要来源：记录里的 `corpses`（采集器改动，第 0 阶段）**
 
 - **窗口什么时候开**（采集器配置 `loot_window_s`，默认 0 = 关；loot+ 至少是 dryrun 时设 90）：记录里最后一次战斗迹象（有人 combat / attacked）之后 `loot_window_s` 秒内，或者 loot+ 请求了（见下）；**并且全队脱战**：采集器自己的 `self.fighting` 为空（在打、被打、读不到的人都算在打；不用 `self.combat`，它不算读不到的人）。任何人进战斗 / 被打 / 读不到，**下一轮 look 立刻恢复 `alive: true`**。
@@ -820,3 +822,22 @@ Supervisor 审过，批准，按下面写代码。第 10 节的 12 个问题由 
 - `longmove/__main__.py`：退出顺序（`stop_or_abort` → `looter.stop("exit", halt=True)` → flush）。
 - `heal-guard-app`：`escort` 行不进 `only`；`formatLoot` 和 `check.js` 的手写用例加 `escort` 行，`manual` 行显示放弃的任务份额。
 - **要 Supervisor 最后确认的一点**：便宜档按单价（每件售价）从低到高排，同价按整叠总价低的先、再按 id（复审第 11 条：一叠 20 个 Light Leather 会排在一个 Fist-sized Spinneret 前面，和"金币紧"的理由相反）。代码先照单价写，不因为这一点停下；Supervisor 改成按整叠总价，只改 `bags._key` 和对应测试。
+
+### 12.5 第 0 阶段实现后的记录契约（lootplus-p0 b64ff10，review-lootplus-p0-20261209 修改轮；3.6、第 4 节以本节为准）
+
+1. **交替**（3.6）：按每个队员算。某人去掉 alive 的 look 满 40，他下一轮带 alive，之后一轮去掉、一轮带上；交替中某一轮去掉 alive 回来不满 40，就恢复每轮去掉；窗口一关就重置，下一个窗口所有人从每轮去掉开始。
+2. **死掉的 NPC**（3.6）：任何 reaction 的死 NPC（敌对的也算）都进 `corpses`，玩家不进。
+3. **记录契约**（3.6、第 4 节）：
+   - `loot_window_s` > 0 时**每份记录**的每个队员都有 `corpse_view`（窗口外是 false）和 `look_full`（这一轮他的 look 回来满 40 个，带不带 alive 都算；读不到或超时是 false）；窗口开着的轮另有 `corpses`（可能是 `[]`）和 `loot_window`（`{until, by, why, alternating}`，`by` 是 `["fight"]`、`["request"]` 或两者）。
+   - `loot_window_s` 为 0 时这些键都没有，记录和以前逐字节相同。**没有 `corpse_view` 键只表示旧版本采集器或 `loot_window_s` 为 0**（这时 loot+ 走后备）；有键但全是 false 表示窗口没开，按请求的轮先写 `corpse_request.json` 等窗口开。
+   - 3.7 的活怪检查：这份记录里有人 `look_full` 为 true 时，`mobs` 可能缺远处的怪，检查按"周围可能有怪"保守处理，等下一份。
+   - 第 4 节"snapshot.json 只多 corpses 和每人一个 corpse_view"改成：只在 `loot_window_s` > 0 时多 `corpse_view`、`look_full`、`corpses`、`loot_window`。
+4. **按请求开窗**：until 截到文件修改时间 + 120 秒；文件重写（修改时间变了）就是新请求；采集器重启不重新计时；读时碰上替换（PermissionError）沿用上次的请求，下一轮再读。
+5. **`data/party_items.json`**（第 4 节）：
+   - 读到新数据**或读失败**时写；一轮只试一次、不睡，被占着时 30 秒后再试，期间数据留在内存（`/api/party_items` 照样是新的）。
+   - 读失败时那一节沿用上次的读数和 `t`，另加 `err_t` / `error`；从没读成功过的一节是 `{t: null, err_t, error}`；包裹读数失败也记在 `inventory` 一节。
+   - 比第 4 节的 schema 多的字段：顶层 `ts` / `time` / `every_s`，物品的 `name`，inventory 的 `total`，容器的 `free` / `name`。
+6. **新读数的重试**（第 4 节）：回了错误或回复不能用，等一个周期；没发出去（这个人前面的调用失败了）或超时，`min(周期, 60)` 秒后再试。真超时时这个人整轮算超时，look 也作废（记录里 `ok: false`），不只是这次额外读取。
+7. **耗时初值**（8.1）：审查从旧 teamfight 日志量到 `quest_log` 最慢 401 ms、`equipment` 172 ms、`skills` 148 ms，写在 `collector/README.md`，作为第 0 阶段实地测量的对照。
+8. **8771 查 Host**（第 4 节、7.2、附录 A）：8771 上所有接口只接受 Host `127.0.0.1:<port>` / `localhost:<port>`，其余 403（用计算机名或局域网 IP 访问会被拒）。控制台里采集器自己的行（`items_error` / `recovered`、统计行的 `items` / `loot_window`、设置行和启动行的四个新开关）在第 0 阶段已经做了；lootplus 自己的行在 runner 那一批做。
+9. **3.6 代价段**：演练时看统计行的 `loot_window.full` 和记录里的 `look_full`，代替 `count_full`。
