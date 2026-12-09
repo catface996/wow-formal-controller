@@ -1723,6 +1723,59 @@ class SwimFollowup(unittest.TestCase):
         self.assertIsNone(w._swim_floor(self.mem(wd, Owentank=([2.0, 0.0, 22.0], False, None)), [2.0, 0.0, 22.0]))
         self.assertEqual(w.w["sent"], [8.0, 0.0, 22.0])
 
+    def stale(self, wd, p, **who):
+        """The main swimming at p with a status too old to be a surface sample (2 s), plus `who` as mem() takes them."""
+        out = self.mem(wd, Owentank=(p, True, None), **who)
+        out["Owentank"]["status_age_s"] = 2.0
+        return out
+
+    def test_low1_an_entry_floor_from_where_it_went_in_is_kept_too(self):
+        """review-breath-w6a-postapproval-20261209 item 1 (its mutant p1; small batch item 8): an entry floor without a
+        dry point (src "here": the main's z the tick its swimming turned true) is not forgotten by distance either."""
+        wd, w = self.floor_walker()
+        w.main_dry = None
+        w._swim_floor(self.mem(wd, Owentank=([0.0, 0.0, 22.2], False, None)), [0.0, 0.0, 22.2])
+        mp = [3.0, 0.0, 17.2]
+        w._swim_floor(self.mem(wd, Owentank=(mp, True, "draining")), mp)
+        self.assertEqual((w.w["surf"]["how"], w.w["surf"]["src"], w.w["swim_floor"]), ("entry", "here", 17.2))
+        far = [170.0, 0.0, 17.2]
+        self.assertEqual(w._swim_floor(self.stale(wd, far), far), 17.2, "170 yd on: still the entry floor")
+        self.assertFalse([e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "end"])
+
+    def test_low1_the_step_goes_only_when_a_floor_there_was_is_gone(self):
+        """review-breath-w6a-postapproval-20261209 item 2 (its mutants p3, p4): w["sent"] is cleared only in the tick a
+        floor there was is gone while the main still swims; not in every tick it swims without one (swimming from the
+        walk's start: no entry), nor when a floor appears or rises."""
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 19.0]
+        step = [40.0, 0.0, 12.0]
+        self.assertIsNone(w._swim_floor(self.stale(wd, mp), mp), "it swam from the start: no entry, no sample")
+        w.w["sent"] = list(step)
+        self.assertIsNone(w._swim_floor(self.stale(wd, mp), mp))
+        self.assertEqual(w.w["sent"], step, "no floor, none before: the step stays (p3)")
+        fresh = {"Owenheal": ((3, 0, 21.0), True, None)}
+        self.assertEqual(w._swim_floor(self.stale(wd, mp, **fresh), mp), 20.0)
+        self.assertEqual(w.w["sent"], step, "a floor appears: the step stays (p4)")
+        self.assertEqual(w._swim_floor(self.stale(wd, mp, Owenheal=((3, 0, 23.0), True, None)), mp), 22.0)
+        self.assertEqual(w.w["sent"], step, "the floor rises: the step stays (p4)")
+
+    def test_low1_swimming_from_the_start_without_a_floor_stuck_is_still_judged(self):
+        """The same case through the walk: the main in the water from the start, every status 2 s old (no floor ever),
+        standing still: its step goes again only resend_s (2 s) apart and stuck_s (6 s) still is a stuck strike (with
+        w["sent"] cleared every tick: a step every tick and never a strike)."""
+        wd = World(LONG)
+        for m in wd.m.values():
+            m.update(swimming=True, status_age_s=2.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.m["Owentank"]["stuck"] = True
+        wd.run(w, 12)
+        self.assertIsNone(w.w.get("swim_floor"))
+        stuck = [e for e in wd.events if e["event"] == "stuck"]
+        self.assertTrue(stuck, [e["event"] for e in wd.events])
+        steps = [c for c in wd.sent("move_to", "Owentank") if c[0] < stuck[0]["t"]]
+        self.assertLessEqual(len(steps), 4, steps)
+
     # low 2
     def test_low2_the_same_record_read_twice_is_one_reading(self):
         wd, w = self.floor_walker()
