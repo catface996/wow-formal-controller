@@ -142,7 +142,7 @@ const rsandbox = {
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
 ;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards,
-    TYPE_LABEL, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
+    TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
 // every line of the project's real logs formats without an error
@@ -1168,6 +1168,15 @@ check('breath dry: the follow is back', f.key === 'breath' && f.cls === 'c-event
   && f.text.includes('等了 12.5 秒，期间走向主力 1 次') && f.text.includes('(-779, -296, 19)'), f);
 f = g({ breath: 'stuck', still_s: 10, moved_yd: 0, left_s: 55.8, stage: 1, at: [0, 0, -20] });
 check('breath stuck says out of a fight or in a travel hold', f.text.includes('脱战或赶路不还手时') && !f.text.includes('只在脱战时'), f);
+// W6a item 4 (review-breath-w6a-20261209): stuck under a main that breathes on the surface above: surfacing from stage 1 (main_up)
+check('breath stuck says a main above does not wait for 30 s, only with the switch on', f.text.includes('开关 breath_main_above 打开时，主力在它上面的水面能呼吸就不等 30 秒'), f);
+check('the breath key tip names the switch breath_main_above, default off', R.KEY_TIP.breath.includes('开关 breath_main_above 打开时（默认关）'), R.KEY_TIP.breath);
+f = g({ breath: 'unfollow', early: true, main_up: true, following: false, left_s: 47.8, at: [0, 0, -10] });
+check('breath unfollow, early under a main above (main_up)', f.text.startsWith('上浮前先停跟随（卡住提前：主力在上面的水面能呼吸）') && f.text.includes('剩 47.8 秒'), f);
+f = g({ breath: 'surface', how: 'up', why: 'first', early: true, main_up: true, from: [0, 0, -10], to: [0, 0, 20], left_s: 46.8 });
+check('breath surface first under a main above', f.text.includes('开始上浮（卡住提前：主力在上面的水面能呼吸） → 原地垂直往上'), f);
+f = g({ breath: 'ok', no_air_s: 13, low_s: 46.8, surfaced: true, sends: 1, how: 'up', early: true, main_up: true, risen_yd: 3, left_s: 47, at: [0, 0, -7] });
+check('breath ok after a main_up surfacing', f.text.includes('主动上浮（卡住提前：主力在上面的水面能呼吸）'), f);
 f = g({ action: { do: 'move', pos: [-780, -300, 20], why: 'just surfaced: walk to Owentank 20 yd (no follow until out of the water)' },
   by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
 check('the walk to the main after surfacing', f.text.includes('移动到 (-780, -300, 20)') && f.text.includes('脱战'), f);

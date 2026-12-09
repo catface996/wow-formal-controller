@@ -1,7 +1,7 @@
 {
-  "Owentank": {"second_action": true, "heal_reach": false, "near_mob_over_far_lock": false, "retreat_stuck_to": false, "retreat_rooted": false},
-  "Owenlight": {"second_action": true, "retreat_rooted": false},
-  "Owenheal": {"second_action": true, "retreat_rooted": false},
-  "Owenfrost": {"second_action": true, "water_handoff": false, "retreat_rooted": false},
-  "Owenblade": {"second_action": true, "retreat_rooted": false}
+  "Owentank": {"second_action": true, "heal_reach": false, "near_mob_over_far_lock": false, "retreat_stuck_to": false, "retreat_rooted": false, "breath_main_above": false},
+  "Owenlight": {"second_action": true, "retreat_rooted": false, "breath_main_above": false},
+  "Owenheal": {"second_action": true, "retreat_rooted": false, "breath_main_above": false},
+  "Owenfrost": {"second_action": true, "water_handoff": false, "retreat_rooted": false, "breath_main_above": false},
+  "Owenblade": {"second_action": true, "retreat_rooted": false, "breath_main_above": false}
 }

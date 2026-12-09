@@ -38,6 +38,7 @@ async function refresh() {
     + (st.to ? ` → ${esc(st.to)}` : '') + (st.main ? `（主力 ${esc(st.main)}）` : '')
     + (seg ? `<br>第 ${seg.n} / ${st.segments.length} 段：${esc(seg.kind_zh)} ${esc(seg.from)} → ${esc(seg.to)}${st.fly_stage ? `（${esc(st.fly_stage)}）` : ''}` : '')
     + (st.wait ? `<br>等待：${esc(st.wait)}` : '') + (st.why ? `<br>${esc(st.why)}` : '')
+    + (st.swim ? `<br>游泳：${esc(st.swim)}` : '')   // W6a: 按水面 z X 游（review-breath-w6a-20261209 item 10）
     + (st.split ? '<br><span class="err">队伍分开了：有人已经在天上</span>' : '')
     + (st.strikes ? `<br>卡住次数：${st.strikes}` : '')
     + ((st.warnings || []).length ? `<br><span class="warn">${st.warnings.map(esc).join('<br>')}</span>` : '');
