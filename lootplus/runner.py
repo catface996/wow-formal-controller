@@ -22,14 +22,16 @@ lock). It shares the long move's Live: one set of MCP sessions, one pace per mem
                          "kill_all" so too, the service going on (msg_b3ad6ef05219).
   hold(by, s, why) / release(by)   Y1 (3.4); state()   GET /api/loot (7.3).
 
-Calls: move_to, loot, loot_assign, destroy_item; the reads that go with them: item_info (a new item), quest_log /
-inventory (a live clearing), equipment (master loot, older than 10 minutes). Never events, never look. A dry run
-(mode or parts.loot dryrun) plans and logs what it would do and calls nothing. Until the iron rule changes
+Calls: move_to, loot, loot_assign, destroy_item; the reads that go with them: item_info (a new item), inventory /
+quest_log (a clearing, its dry run under the iron rule's cap too: Supervisor msg_37f4bd51eda8), equipment (master
+loot, older than 10 minutes). Never events, never look. A dry run (mode or parts.loot dryrun) plans and logs what it
+would do and calls nothing. Until the iron rule changes
 (config.IRREVERSIBLE_CAP) destroy_item and the hand-out of a rare+ bind-on-pickup item never go above dryrun.
 
 Not done here (switches stay off): set_loot_method (3.8) and roll answers (5.6); a method warning is logged."""
 import json
 import os
+import re
 import time
 import traceback
 from datetime import datetime, timezone
@@ -37,7 +39,7 @@ from pathlib import Path
 
 from collector import logfile
 from collector import party_items as pitems
-from longmove.live import Deferred, GameError
+from longmove.live import BUSY_RE, Deferred, GameError
 from lootplus import bags, config, gear, plan
 from lootplus import items as items_mod
 from lootplus.items import info_of, item_id
@@ -65,6 +67,14 @@ EXIT_HALT_S = 1.0        # the exit's B stop: one send a member, nothing sent ag
 # stop(why) as at the exit: "exit" the service exits; "stop_all" / "kill_all" the console's 一键停止全部 / 结束全部 while
 # the service goes on (Supervisor msg_b3ad6ef05219): the same B stop, the stop line's how says which
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
+# Supervisor msg_37f4bd51eda8:
+LONGMOVE_LOOT_S = 10.0   # item 2: a corpse the long move's walker looted this recently is left out of loot+'s plan
+CLEAR_BUSY_TRIES = 3     # item 3: a clearing's read refused as busy is sent again at a later tick, this often at most
+                         # (as live.BUSY_WAITS_S's three resends)
+# item 1: a loot answer that says the corpse has nothing (left) for him: the game's loot tool answers a plain reply
+# with note "nothing to loot" (logs/longmove.jsonl 2026-12-07 / 12-09; the orca report on the Cursed corpses: all
+# five got it); "already looted" / "been looted" count the same, as the reply's note or as an error's text
+NOTHING_RE = re.compile(r"nothing to loot|already looted|been looted", re.I)
 GUARD_MOVES = ("move", "move_to", "follow")
 RESULTS_KEPT = 30
 MANUAL_KEPT = 20
@@ -102,8 +112,10 @@ def fight_of(rec, view):
 
 def loot_reply(ans):
     """A loot answer -> {"gold", "items": [{id, name, count, suffix?}], "remaining": [{id, name, count, reason}],
-    "master_loot": [...], "rolling": [...], "note"}."""
+    "master_loot": [...], "rolling": [...], "note"}; a bare text answer is its note."""
     a = ans.get("result") if isinstance(ans, dict) and isinstance(ans.get("result"), dict) else ans
+    if isinstance(a, str):
+        a = {"note": a[:160]}             # Supervisor msg_37f4bd51eda8: e.g. a bare "nothing to loot"
     a = a if isinstance(a, dict) else {}
 
     def lst(k):
@@ -165,6 +177,7 @@ class Looter:
         self.gained = {n: set() for n in MEMBERS}          # 5.3: new item ids loot+ made him take since his bag read
         self.destroyed = {n: 0 for n in MEMBERS}           # ... and stacks really destroyed since
         self.bag_read_t = {}
+        self.qlog = {}                # member -> the quest data of loot+'s own last quest_log read (a clearing's)
         self.day_destroyed = {}       # (day, member) -> stacks
         self.skip_ids = {}            # item id -> until (a failed destroy keeps it out 24 h)
         self.info_q, self.info_failed = [], set()
@@ -874,6 +887,18 @@ class Looter:
                         "looted": [v] if st.get("looted") and v else [], "seen_by": [v] if v else []})
         return out
 
+    def _walker_loots(self):
+        """Supervisor msg_37f4bd51eda8 item 2: the corpse ids the long move's walker looted within LONGMOVE_LOOT_S
+        (Walker.recent_loots: {id: seconds ago} by its own clock); none without a walker (or one that fails)."""
+        f = getattr(self.walker, "recent_loots", None)
+        if not callable(f):
+            return {}
+        try:
+            d = f(LONGMOVE_LOOT_S)
+        except Exception:  # noqa: BLE001  the walker's trouble never stops a run
+            return {}
+        return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
+
     def _plan(self, rec, view, now):
         """5.1: the corpses and the first looters' queues (plan.plan_run); a dry run logs what it would do and ends."""
         run = self.run
@@ -883,9 +908,10 @@ class Looter:
             rec2["corpses"] = self._sightings(view)
         c = self._cfg_run()
         free = self._free_all(rec2)     # 5.3: the runner's count (the record's minus what loot+ made him take since)
+        lm = self._walker_loots()       # Supervisor msg_37f4bd51eda8 item 2: what the walker looted just now, left out
         p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
-                          done_ids=self.done_ids, recent=run["recent"], trades=self.trades, method=run["method"],
-                          free=free)
+                          done_ids=set(self.done_ids) | set(lm), recent=run["recent"], trades=self.trades,
+                          method=run["method"], free=free)
         for cp in p["corpses"]:
             run["corpses"][cp["id"]] = {"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"),
                                         "pos": cp["pos"], "first": None, "first_done": False, "after": set(),
@@ -907,7 +933,9 @@ class Looter:
                          for t in p["tasks"]],
                   free=free, method=run["method"],
                   method_from=run["method_from"], method_place=run["method_place"],
-                  master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None)
+                  master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None,
+                  longmove_looted=sorted(i for i in lm if i in {str((x or {}).get("id"))
+                                                                for x in rec2.get("corpses") or []}) or None)
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
@@ -1267,15 +1295,28 @@ class Looter:
                 return False
         short = need - free
         lv, capped = config.effective(self.cfg, "clear")
-        if lv == "live" and run["clear"] is None:            # _clear_step: the backoff ends it at once (skip backoff)
-            run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "quests",
-                            "quests": {}, "plan": None, "i": 0, "freed": 0, "t0": now}
-            return False
-        elif lv != "off":
+        if lv != "off" and not (lv != "live" and n in run.get("dry_cleared", ())):
+            if run["clear"] is None:
+                # 5.4 (Supervisor msg_37f4bd51eda8 item 3): his inventory read now, then the five quest logs, the
+                # plan from them (_clear_step); a dry run (the iron rule's cap) reads too, then gives the corpse up
+                run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "inv",
+                                "inv": None, "quests": {}, "busy": 0, "plan": None, "i": 0, "freed": 0, "t0": now,
+                                "dry": lv != "live", "capped": capped, "first": first}
+                return False
+            if lv != "live":
+                return False                                 # one clearing at a time: his reads after this one
             self._clear_dry(n, short, t["purpose"], now, run, capped)
+        return self._short(n, t, cs, first, lv)
+
+    def _short(self, n, t, cs, first, lv):
+        """No room and no (more) clearing for him (_room, or a dry clearing done): a dry run (or none) gives the first
+        looter's corpse up; else another first looter, or his own share skipped. -> False."""
+        run = self.run
         why = "包满，清理只演练" if lv != "live" else "包满，能删的都删了"
         if first and lv != "live":
             run["cur"].pop(n, None)
+            if cs is None or cs["closed"]:
+                return False
             why += "：没有空格够的人能捡" if run["method"] == plan.FFA else f"：尸体归 {n}"
             run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
             self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
@@ -1288,42 +1329,78 @@ class Looter:
             self._task_skip(n, t, why, done=False)
         return False
 
-    def _clear_dry(self, n, need, purpose, now, run, capped=None):
-        """5.4's dry run: zero calls, the plan from data/party_items.json; each stack a destroy line with the rule, the
-        tier, purpose, the inputs' ages and whether it counts toward the Supervisor's 30 (7.5)."""
+    def _clear_dry(self, n, need, purpose, now, run, capped=None, inv=None, quests=None):
+        """5.4's dry run: the plan from what was read for it (_clear_step: inv, quests; Supervisor msg_37f4bd51eda8),
+        else (zero calls: a dry run of the whole run, or another one clearing) from data/party_items.json; each stack
+        a destroy line with the rule, the tier, purpose, the inputs' ages and whether it counts toward the
+        Supervisor's 30 (7.5). One plan a member a run."""
         if run.get("dry_cleared", set()) and n in run["dry_cleared"]:
             return
         run.setdefault("dry_cleared", set()).add(n)
         mem = (self.party.get("members") or {}).get(n) or {}
-        p = bags.clear_plan(n, mem.get("inventory"), self._quests(), self.items, need, self.cfg, purpose=purpose,
+        p = bags.clear_plan(n, mem.get("inventory") if inv is None else inv,
+                            self._quests() if quests is None else quests, self.items, need, self.cfg, purpose=purpose,
                             now=now, dry_run=True, used_run=0, used_day=self.day_destroyed.get((self.day, n), 0),
                             skip_ids=[i for i, u in self.skip_ids.items() if u > now],
                             trading=n in plan.trading_members(self.trades))
         capped = capped or config.effective(self.cfg, "clear")[1]
+        read = None if inv is None else True
         if p["why"] and not p["destroy"]:
             self._log("skip", run=run["n"], who=n, why=p["why"], key="clear", dry_run=True, capped=capped,
-                      ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None)
+                      ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None, read=read)
         for e in p["destroy"]:
             self._log("destroy", run=run["n"], who=n, id=e["id"], name=e["name"], count=e["count"], **{"from": e["from"]},
                       slot=e["slot"], rule=e["rule"], tier=e["tier"], sell=e["sell"], purpose=purpose, dry_run=True,
-                      capped=capped, ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None, counted=p["counted"])
+                      capped=capped, ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None, counted=p["counted"],
+                      read=read)
             run["destroyed"].append(dict(e, who=n, dry_run=True, capped=bool(capped)))
             self.dry_counted += 1 if p["counted"] else 0
         run["sell"] += [dict(s, who=n) for s in p["sell"] if s["why"] == "值钱"]
         run["clear_dry_plans"] = run.get("clear_dry_plans", {})
         run["clear_dry_plans"][n] = p
 
+    def _clear_read(self, k, tool, cl):
+        """One read of a clearing (call_once: never waits). -> ("ok", reply); ("wait", None): not sent this tick
+        (Deferred, held by the pace, over the tick's budget) or refused as busy (live.BUSY_RE: sent again at a later
+        tick, CLEAR_BUSY_TRIES in all; 2.2 / Supervisor msg_37f4bd51eda8); ("fail", text). A dry run's sends are
+        counted in stats dry_reads."""
+        st, ans = self._call(k, tool)
+        if st in ("over", "held", "deferred"):
+            return "wait", None
+        if cl["dry"]:
+            self.stats["dry_reads"][tool] = self.stats["dry_reads"].get(tool, 0) + 1
+        if st == "error" and BUSY_RE.search(str(ans)) and cl["busy"] < CLEAR_BUSY_TRIES:
+            cl["busy"] += 1
+            return "wait", None
+        return ("ok", ans) if st == "ok" else ("fail", ans)
+
+    def _fresh_quests(self, k, now):
+        """His quest data read within quest_fresh_s (the collector's data/party_items.json or loot+'s own last
+        quest_log), the newer of the two; None when neither is."""
+        qs = [q for q in (self._quests().get(k), self.qlog.get(k))
+              if isinstance(q, dict) and _num(q.get("t")) is not None and now - q["t"] <= self.cfg["quest_fresh_s"]]
+        return max(qs, key=lambda q: q["t"]) if qs else None
+
     def _clear_step(self, rec, view, now):
-        """5.4 live (only once the iron rule is changed and the cap removed): the quest logs within quest_fresh_s
-        (read now when older; any one unread: nothing), his inventory, the plan, then per stack the check read and
-        destroy_item in the same tick. No other call to him meanwhile; backoff or a Deferred in a pair: it ends."""
+        """5.4 (Supervisor msg_37f4bd51eda8 item 3): his inventory read now, then the five quest logs (one read within
+        quest_fresh_s, the collector's or loot+'s own, is not read again), the plan from what was read. The reads
+        never wait (_clear_read: call_once, Deferred / held / over budget a later tick, busy sent again at a later
+        tick); any other failure: nothing (fail closed). A dry run (the iron rule's cap) reads the same, logs its plan
+        (_clear_dry) and gives the corpse up as before. Live (only once the cap is removed): per stack the check read
+        and destroy_item in the same tick. No other call to him meanwhile; the backoff ends it (a dry one too: no
+        reads then), a Deferred in a pair too."""
         run, cl = self.run, self.run["clear"]
         n, c = cl["who"], self.cfg
+        if run["cur"].get(n) is not cl["task"]:
+            run["clear"] = None             # his task is gone (the corpse closed, he was dropped): nothing to clear for
+            return
 
         def end(why, key=None, err=False):
             run["clear"] = None
-            self._log("error" if err else "skip", run=run["n"], who=n, why=why, key=key)
+            self._log("error" if err else "skip", run=run["n"], who=n, why=why, key=key, dry_run=cl["dry"] or None)
             t = cl["task"]
+            if cl["dry"]:
+                return self._short(n, t, run["corpses"].get(t["cid"]), cl["first"], "dryrun")
             if cl["freed"] >= cl["need"]:
                 return
             if t["kind"] == "first":
@@ -1333,32 +1410,42 @@ class Looter:
                 self._task_skip(n, t, "包满，能删的都删了", done=False)
         if (rec or {}).get("backoff") is not None:
             return end("退避中不清理", "backoff")
+        inv_now = None
+        if cl["stage"] == "inv":
+            st, ans = self._clear_read(n, "inventory", cl)
+            if st == "wait":
+                return
+            if st == "fail":
+                return end(f"背包读不到：{ans}", "inv_unread")
+            cl["inv"] = inv_now = pitems.inventory(ans, now)
+            cl["stage"] = "quests"
         if cl["stage"] == "quests":
             for k in MEMBERS:
-                q = cl["quests"].get(k) or self._quests().get(k)
-                if isinstance(q, dict) and _num(q.get("t")) is not None and now - q["t"] <= c["quest_fresh_s"]:
+                if k in cl["quests"]:
+                    continue
+                q = self._fresh_quests(k, now)
+                if q is not None:
                     cl["quests"][k] = q
                     continue
-                st, ans = self._call(k, "quest_log")
+                st, ans = self._clear_read(k, "quest_log", cl)
                 if st == "ok":
                     q = pitems.quests(ans, now)
                     if q is None:
                         return end(f"{k} 的任务日志读不到", "quests_unread")
-                    cl["quests"][k] = q
-                elif st in ("lost", "error"):
+                    cl["quests"][k] = self.qlog[k] = q
+                elif st == "fail":
                     return end(f"{k} 的任务日志读不到：{ans}", "quests_unread")
             if len(cl["quests"]) < len(MEMBERS):
                 return
-            cl["stage"] = "inv"
-        inv_now = None
-        if cl["stage"] == "inv":
-            st, ans = self._call(n, "inventory")
-            if st in ("lost", "error"):
-                return end(f"背包读不到：{ans}")
-            if st != "ok":
-                return
-            inv_now = pitems.inventory(ans, now)
-            p = bags.clear_plan(n, inv_now, cl["quests"], self.items, cl["need"], c, purpose=cl["purpose"], now=now,
+            cl["stage"] = "plan"
+        if cl["stage"] == "plan":
+            t = cl["task"]
+            if cl["dry"]:
+                run["clear"] = None
+                self._clear_dry(n, cl["need"], cl["purpose"], now, run, cl["capped"], inv=cl["inv"],
+                                quests=cl["quests"])
+                return self._short(n, t, run["corpses"].get(t["cid"]), cl["first"], "dryrun")
+            p = bags.clear_plan(n, cl["inv"], cl["quests"], self.items, cl["need"], c, purpose=cl["purpose"], now=now,
                                 used_run=run.get("destroy_run", {}).get(n, 0),
                                 used_day=self.day_destroyed.get((self.day, n), 0),
                                 skip_ids=[i for i, u in self.skip_ids.items() if u > now],
@@ -1555,6 +1642,8 @@ class Looter:
         self.acted.add(n)
         self.loot_t[t["cid"]] = now
         if st in ("lost", "error"):
+            if st == "error" and NOTHING_RE.search(str(ans)):
+                return self._nothing(n, t, cs, rec, now, str(ans)[:160], as_error=True)
             if "不在旁边" in str(ans) or "not next" in str(ans).lower() or "too far" in str(ans).lower():
                 if t["retry"] < 1:
                     t["retry"] += 1
@@ -1568,6 +1657,9 @@ class Looter:
                 self._refirst(t)
             return
         r = loot_reply(ans)
+        if not (r["gold"] or r["items"] or r["remaining"] or r["master_loot"] or r["rolling"]) \
+                and NOTHING_RE.search(str(r["note"] or "")):
+            return self._nothing(n, t, cs, rec, now, str(r["note"])[:160])
         needs = plan.needs_of(self.party, n, now, self.cfg["quests_max_age_s"]) or {}
         got = plan.match_quests([{"id": i["id"], "name": i.get("name"), "count": i.get("count") or 1}
                                  for i in r["items"]], needs)
@@ -1616,6 +1708,20 @@ class Looter:
             self._leftover_check(cs, rec, now)
         elif not run["gear_q"]:
             self._mark_done(cs, now)
+
+    def _nothing(self, n, t, cs, rec, now, note, as_error=False):
+        """Supervisor msg_37f4bd51eda8 item 1: his loot answered that the corpse has nothing (left) for him (NOTHING_RE:
+        the reply's note "nothing to loot", or an error with such a text): the corpse is done, closed to everyone
+        (looted: run_done names it), no error (nothing counts toward auto_off, no other first looter is tried)."""
+        run = self.run
+        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, nothing=True, note=note,
+                  as_error=as_error or None)
+        self._escort_done(t)
+        run["cur"].pop(n, None)
+        cs["looted"] = True
+        if t["kind"] == "first" and not cs["first_done"]:
+            cs["first_done"], cs["first_t"] = True, rec.get("ts") or now
+        self._close(cs, f"{n} 的 loot 回答：没东西可拾（{note}）", log=False)
 
     def _leftover_check(self, cs, rec, now):
         """What a loot reply left on the corpse (review-lootplus-code-20261209 item 1, Supervisor msg_50a4f69a2f1f):
@@ -2017,7 +2123,8 @@ class Looter:
     @staticmethod
     def _new_stats():
         return {"calls": {}, "by_member": {}, "held": 0, "over_budget": 0, "deferred": 0, "lost": 0,
-                "escort": {"steps": 0, "resends": 0, "deviations": 0, "hit": 0, "hit_max_s": None}}
+                "escort": {"steps": 0, "resends": 0, "deviations": 0, "hit": 0, "hit_max_s": None},
+                "dry_reads": {}}     # Supervisor msg_37f4bd51eda8: the reads of dry-run clearings, by tool
 
     def _hourly(self, now):
         if self._day(now) != self.day:
@@ -2029,5 +2136,5 @@ class Looter:
             self._log("stats", seconds=round(now - self.hour_t), calls={k: v for k, v in st["calls"].items() if v},
                       by_member={k: v for k, v in st["by_member"].items() if v}, held=st["held"],
                       over_budget=st["over_budget"], deferred=st["deferred"], lost=st["lost"], escort=st["escort"],
-                      dry_counted=self.dry_counted)
+                      dry_counted=self.dry_counted, dry_reads={k: v for k, v in st["dry_reads"].items() if v} or None)
         self.hour_t, self.stats = now, self._new_stats()

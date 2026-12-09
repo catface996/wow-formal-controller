@@ -137,6 +137,7 @@ BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's 
 # request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
 # "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
+LOOT_SEEN_KEEP_S = 60.0  # the walker's loot times (recent_loots) are kept this long
 
 
 def d3(a, b):
@@ -280,6 +281,8 @@ class Walker:
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
         self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
+        self.loot_seen = {}          # corpse id -> when this walker last sent a loot for it (loot+ leaves those of
+                                     # the last 10 s out of its plan: recent_loots; Supervisor msg_37f4bd51eda8)
         self.busy_retries = 0        # pauses of patient calls this move (call_busy; state)
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
@@ -1469,12 +1472,27 @@ class Walker:
             ans = self._call(cur["who"], "loot", target=cur["id"])
         except Exception as e:  # noqa: BLE001  one corpse failed: the next one
             return self._loot_log(cur, ok=False, error=str(e)[:160])
+        finally:
+            self._loot_seen(cur["id"])
         r = loot_result(ans)
         if r.get("bag_full"):
             self.bag_full.add(cur["who"])     # its bags are full: skip its corpses for this move, destroy nothing
         self.looted_ids.add(cur["id"])
         self.looted = len(self.looted_ids)
         self._loot_log(cur, ok=True, **r)
+
+    def _loot_seen(self, cid):
+        """Each loot this walker sends (answered or not): its corpse id and the time (recent_loots)."""
+        now = self.deps.clock()
+        self.loot_seen = {k: t for k, t in self.loot_seen.items() if now - t <= LOOT_SEEN_KEEP_S}
+        self.loot_seen[str(cid)] = now
+
+    def recent_loots(self, within_s=10.0):
+        """Supervisor msg_37f4bd51eda8 item 2: the corpses this walker sent a loot for within within_s -> {id: seconds
+        ago} (its own clock); loot+ leaves them out of its plan (the 1a run 1 at 13:25:23.06 planned the corpse the
+        walker had looted at 13:25:22.23)."""
+        now = self.deps.clock()
+        return {k: round(now - t, 2) for k, t in self.loot_seen.items() if now - t <= within_s}
 
     def _loot_log(self, cur, ok, **kw):
         if self.lt is not None:

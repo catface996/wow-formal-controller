@@ -51,6 +51,8 @@ class World:
         self.items = {}                                  # item_info replies
         self.assign_fail = {}                            # player -> error text
         self.replies = {}                                # (member, tool) -> [replies / exceptions], popped
+        self.inv_items = {}                              # member -> what his inventory read answers (else empty bags)
+        self.quest_logs = {}                             # member -> his quest_log reply (else no quests)
         self.sightings = []
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
 
@@ -179,6 +181,13 @@ class World:
             if a["player"] in self.assign_fail:
                 raise GameError(f"loot_assign: {self.assign_fail[a['player']]}")
             return {"ok": True, "item": a["item"], "to": a["player"]}
+        if tool == "inventory":                          # his bags as the record has them, inv_items in them
+            b = self.bags[m]
+            return {"slots_free": b["free"], "slots_total": b["total"],
+                    "items": [dict(x) for x in self.inv_items.get(m, [])],
+                    "containers": [{"container": c, "id": 5573, "size": 8} for c in ("bag1", "bag2", "bag3", "bag4")]}
+        if tool == "quest_log":
+            return self.quest_logs.get(m, {"quests": []})
         return {"ok": True}
 
 

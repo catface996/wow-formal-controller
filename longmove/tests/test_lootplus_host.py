@@ -497,5 +497,48 @@ class ConsoleExit(unittest.TestCase):
                          [("stop", "stop_all", True), ("stop", "longmove start", False)])
 
 
+class WalkerLoots(unittest.TestCase):
+    """Supervisor msg_37f4bd51eda8 item 2: the walker notes each corpse it sends a loot for (id, time); loot+ leaves
+    those of the last 10 s out of its plan (the 1a run 1 at 13:25:23.06 planned the corpse the walker had looted at
+    13:25:22.23)."""
+
+    def test_the_walker_s_loots_are_left_out_of_loot_plus_s_plan_for_10_s(self):
+        """The real walker loots a fight's three corpses itself (loot+ not delegating); recent_loots gives them with
+        their age by its own clock. loot+ (its fake world showing the same corpse ids and one more) plans only the
+        other one within 10 s, the start line names the three; once 10 s have passed on the walker's clock it plans
+        them. The walker keeps its loot times 60 s."""
+        from lootplus.tests import world as lw
+        wd, w, fake = scenario(FakeLooter(delegating=False))
+        for _ in range(200):
+            if len(wd.loots) == 3:
+                break
+            run(wd, w, 1, fake)
+        ids = sorted(cid for _, _, cid in wd.loots)
+        self.assertEqual(len(ids), 3)
+        ages = w.recent_loots(10.0)
+        self.assertEqual(sorted(ages), ids)
+        self.assertTrue(all(0.0 <= a <= 10.0 for a in ages.values()), ages)
+        w.request_stop()
+        step(wd, w, 1, fake)                                  # stopped: loot+ may run
+        lwd, llive, lp = lw.make({"auto": False})
+        lp.walker = w
+        for i, cid in enumerate(ids + ["c9"]):
+            lwd.corpse(cid, (2, 1 + 0.5 * i, 0), can=("Owenlight",))
+        lw.step(lwd, lp, 6)
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        start = lw.lines(lp, "start")[-1]
+        self.assertEqual(([t["corpse"] for t in start["tasks"]], start["longmove_looted"]), (["c9"], ids))
+        lw.step(lwd, lp, 4)
+        self.assertIsNone(lp.run)
+        wd.now += 10.5                                        # the walker's clock
+        self.assertEqual(w.recent_loots(10.0), {})
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        start = lw.lines(lp, "start")[-1]
+        self.assertEqual((sorted(t["corpse"] for t in start["tasks"]), start.get("longmove_looted")), (ids, None))
+        wd.now += 50.0
+        w._loot_seen("x")
+        self.assertEqual(list(w.loot_seen), ["x"], "kept 60 s")
+
+
 if __name__ == "__main__":
     unittest.main()
