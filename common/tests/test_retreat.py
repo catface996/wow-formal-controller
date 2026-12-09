@@ -745,13 +745,16 @@ class Strong(unittest.TestCase):
     main's map is above the party's average level by longmove's danger line (a normal mob 7+, an elite / rare / rare
     elite / boss or an NPC 3+: longmove/config.py danger_levels / danger_levels_elite, longmove/danger.py counts)."""
 
-    def retreat(self, rank="elite", level=27, kind=None, on="Owentank", yd=30.0):
-        """Chased's retreat (x on Owenheal from the start round, 3 yd off), plus mob e (rank, level, kind) in the
-        record fighting `on` from the first round after the start, `yd` off him (far: not one 撤退 a counts)."""
+    def retreat(self, rank="elite", level=27, kind=None, on="Owentank", yd=30.0, roles=None, reaction="hostile"):
+        """Chased's retreat (x on Owenheal from the start round, 3 yd off), plus mob e (rank, level, kind, its look
+        roles, reaction) in the record fighting `on` from the first round after the start, `yd` off him (far: not one
+        撤退 a counts)."""
         p = Chased.retreat(self)
-        e = mob("e", (p.x + yd, 0, 0), rank=rank, level=level)
+        e = mob("e", (p.x + yd, 0, 0), rank=rank, level=level, reaction=reaction)
         if kind:
             e["kind"] = kind
+        if roles is not None:
+            e["roles"] = list(roles)
         p.mobs = [(e, (0.0, 0.0))]
         p.att[on] = ("e",)
         p.att_yd["e"] = yd
@@ -772,58 +775,110 @@ class Strong(unittest.TestCase):
     def test_the_numbers_and_the_ranks_equal_longmoves(self):
         from longmove import config as lm
         from longmove import danger
-        self.assertEqual((retreat.DANGER_LEVELS, retreat.DANGER_LEVELS_ELITE),
-                         (lm.DEFAULTS["danger_levels"], lm.DEFAULTS["danger_levels_elite"]),
+        self.assertEqual((retreat.DANGER_LEVELS, retreat.DANGER_LEVELS_ELITE, retreat.DANGER_GUARDS_ALL),
+                         (lm.DEFAULTS["danger_levels"], lm.DEFAULTS["danger_levels_elite"],
+                          lm.DEFAULTS["danger_guards_all"]),
                          "common's copies must equal longmove's defaults")
         self.assertEqual(retreat.BIG_RANKS, danger.BIG_RANKS)
-        self.assertEqual((config.defaults()["retreat_danger_levels"], config.defaults()["retreat_danger_levels_elite"]),
-                         (7, 3))
+        d = config.defaults()
+        self.assertEqual((d["retreat_danger_levels"], d["retreat_danger_levels_elite"], d["retreat_danger_guards_all"]),
+                         (7, 3, 1))
 
     def test_too_strong_judges_as_longmoves_counts(self):
         from longmove import danger
-        for normal, big in ((7, 3), (5, 0), (0, 2)):
-            for rank in (None, "normal", "elite", "rare", "rare_elite", "rareelite", "boss", "worldboss", "Elite"):
-                for npc in (False, True):
-                    for level in (20, 26, 27, 28, 30, 31, 32, 40, None):
-                        for party in (24, 24.6, None):
-                            self.assertEqual(
-                                retreat.too_strong(level, rank, npc, party, normal, big),
-                                danger.counts(level, party, danger.Levels(normal, big), rank, npc),
-                                (normal, big, rank, npc, level, party))
+        for normal, big in ((7, 3), (5, 0), (0, 2), (0, 0)):
+            for guards_all in (False, True, 0, 1):
+                for guard in (False, True):
+                    for rank in (None, "normal", "elite", "rare", "rare_elite", "rareelite", "boss", "worldboss",
+                                 "Elite"):
+                        for npc in (False, True):
+                            for level in (10, 20, 26, 27, 28, 30, 31, 32, 40, None):
+                                for party in (24, 24.6, None):
+                                    self.assertEqual(
+                                        retreat.too_strong(level, rank, npc, party, normal, big, guard, guards_all),
+                                        danger.counts(level, party, danger.Levels(normal, big, guards_all), rank, npc,
+                                                      guard),
+                                        (normal, big, guards_all, guard, rank, npc, level, party))
+
+    def test_a_guard_is_judged_by_longmoves_own_functions(self):
+        """retreat.hostile_guard is longmove's hostile_mobs + is_guard (imported: longmove/danger.py has no side
+        effects), so both agree on every kind of record mob."""
+        from longmove import danger
+        self.assertIs(retreat.longmove_is_guard, danger.is_guard)
+        self.assertIs(retreat.longmove_hostile_mobs, danger.hostile_mobs)
+        base = mob("g", (0, 0, 0), rank="normal", level=20)
+        cases = {   # name: (changes to a hostile mob, a guard?)
+            "npc, roles gossip (the Tarren Mill Deathguard)": ({"kind": "npc", "roles": ["gossip"]}, True),
+            "npc, no roles (the Southshore Guard)": ({"kind": "npc", "roles": []}, True),
+            "npc vendor": ({"kind": "npc", "roles": ["vendor"]}, False),
+            "npc gossip + questgiver": ({"kind": "npc", "roles": ["gossip", "questgiver"]}, False),
+            "npc, roles not read": ({"kind": "npc"}, False),
+            "a creature": ({"kind": "creature", "roles": []}, False),
+            "no kind": ({}, False),
+            "neutral npc guard": ({"kind": "npc", "roles": ["gossip"], "reaction": "neutral"}, False),
+            "dead npc guard": ({"kind": "npc", "roles": [], "alive": False}, False),
+            "npc guard without a level": ({"kind": "npc", "roles": [], "level": None}, False),
+            "npc guard without a position": ({"kind": "npc", "roles": [], "pos": None}, False),
+            "a guard flag (longmove's memory)": ({"guard": True}, True),
+            "npc vendor with a guard flag": ({"kind": "npc", "roles": ["vendor"], "guard": True}, False),
+        }
+        for name, (change, want) in cases.items():
+            x = {**base, **change}
+            self.assertEqual(retreat.hostile_guard(x), want, name)
+            self.assertEqual(retreat.hostile_guard(x), bool(danger.hostile_mobs([x])) and danger.is_guard(x), name)
+        self.assertFalse(retreat.hostile_guard(None), "an attacker only a status lists: no record mob")
 
     def test_longmove_lines_come_from_longmoves_loader(self):
         tmp = Path(tempfile.mkdtemp())
         f = tmp / "config.json"
         f.write_text(json.dumps({"danger_levels": 9, "danger_levels_elite": 2}), encoding="utf-8")
         lines, src = config.longmove_lines(f)
-        self.assertEqual(lines, {"retreat_danger_levels": 9, "retreat_danger_levels_elite": 2})
+        self.assertEqual(lines, {"retreat_danger_levels": 9, "retreat_danger_levels_elite": 2,
+                                 "retreat_danger_guards_all": 1})
         self.assertIn("longmove (config.json)", src)
-        lines, src = config.longmove_lines(tmp / "missing.json")
-        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 3})
-        self.assertIn("its defaults", src)
-        f.write_text(json.dumps({"danger_levels": "x", "danger_levels_elite": 4}), encoding="utf-8")
+        self.assertNotIn("no mob is a guard", src)
+        f.write_text(json.dumps({"danger_guards_all": 0}), encoding="utf-8")
         lines, src = config.longmove_lines(f)
-        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 4}, "longmove's own rule")
+        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 3,
+                                 "retreat_danger_guards_all": 0}, "longmove's setting off: guards by level only")
+        lines, src = config.longmove_lines(tmp / "missing.json")
+        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 3,
+                                 "retreat_danger_guards_all": 1})
+        self.assertIn("its defaults", src)
+        f.write_text(json.dumps({"danger_levels": "x", "danger_levels_elite": 4, "danger_guards_all": 2}),
+                     encoding="utf-8")
+        lines, src = config.longmove_lines(f)
+        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 4,
+                                 "retreat_danger_guards_all": 1}, "longmove's own rule")
         self.assertIn("bad value for danger_levels", src)
+        self.assertIn("bad value for danger_guards_all", src)
+        f.write_text(json.dumps({"danger_guards_all": 0}), encoding="utf-8")
         with mock.patch("longmove.config.load", side_effect=RuntimeError("boom")):
             lines, src = config.longmove_lines(f)
-        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 3})
+        self.assertEqual(lines, {"retreat_danger_levels": 7, "retreat_danger_levels_elite": 3,
+                                 "retreat_danger_guards_all": 1})
         self.assertIn("common's copy", src)
+        with mock.patch.object(retreat, "longmove_is_guard", None):
+            _lines, src = config.longmove_lines(f)
+        self.assertIn("no mob is a guard", src, "without longmove's guard test the start line says so")
 
     def test_the_module_takes_them_at_start_and_says_where_from(self):
         tmp = Path(tempfile.mkdtemp())
-        (tmp / "config.json").write_text(json.dumps({"retreat_danger_levels": 1}), encoding="utf-8")
-        (tmp / "lm.json").write_text(json.dumps({"danger_levels": 9, "danger_levels_elite": 2}), encoding="utf-8")
+        (tmp / "config.json").write_text(json.dumps({"retreat_danger_levels": 1, "retreat_danger_guards_all": 1}),
+                                         encoding="utf-8")
+        (tmp / "lm.json").write_text(json.dumps({"danger_levels": 9, "danger_levels_elite": 2,
+                                                 "danger_guards_all": 0}), encoding="utf-8")
         c = runner.Common(tmp / "config.json", tmp / "snapshot.json", tmp / "guards", tmp / "logs",
                           clock=lambda: 0.0, sleep=lambda s: None, out=lambda s: None, longmove_config=tmp / "lm.json")
-        self.assertEqual((c.cfg["retreat_danger_levels"], c.cfg["retreat_danger_levels_elite"]), (9, 2),
-                         "longmove's, not common/config.json's")
+        self.assertEqual((c.cfg["retreat_danger_levels"], c.cfg["retreat_danger_levels_elite"],
+                          c.cfg["retreat_danger_guards_all"]), (9, 2, 0), "longmove's, not common/config.json's")
         (tmp / "logs").mkdir()
         c.sleep = lambda s: c.stop_file.write_text("", encoding="utf-8")   # no record: the first wait stops it
         c.run(quiet=True)
         log = [json.loads(x) for x in (tmp / "logs" / "common.jsonl").read_text(encoding="utf-8").splitlines()]
         start = next(x for x in log if x.get("started"))
-        self.assertEqual((start["retreat_danger_levels"], start["retreat_danger_levels_elite"]), (9, 2))
+        self.assertEqual((start["retreat_danger_levels"], start["retreat_danger_levels_elite"],
+                          start["retreat_danger_guards_all"]), (9, 2, 0))
         self.assertIn("longmove (lm.json)", start["retreat_danger_from"])
 
     def test_only_mobs_fighting_the_party_count_not_coming_ones(self):
@@ -847,7 +902,9 @@ class Strong(unittest.TestCase):
                          {"id": "e", "name": "Mob e", "level": 27, "rank": "elite", "npc": False, "over": 3.0,
                           "line": 3})
         self.assertEqual(w[0]["mobs"], [{"id": "x", "name": "Mob x", "for_s": 20.0, "yd": 3.0}])
-        self.assertEqual(w[0]["danger_levels"], {"normal": 7, "elite_rare_npc": 3})
+        self.assertEqual(w[0]["danger_levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True})
+        self.assertEqual((w[0]["guards"], w[0]["strongest"]["guard"], w[0]["strongest"]["any_level"]),
+                         ([], False, False))
         self.assertNotIn("started", w[0])
         self.assertEqual(self.lines(p, "end"), [])
         p.att.pop("Owentank")
@@ -909,6 +966,77 @@ class Strong(unittest.TestCase):
         p = self.retreat(level=40)
         p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_levels_elite": 0}
         self.assertEqual(self.rounds(p, 25), 20, "0: that kind never counts (longmove's rule)")
+
+    # Supervisor msg_fc2927e4bdde no. 2: a hostile NPC guard counts whatever its level, as longmove counts it
+    # (longmove/config.py danger_guards_all, longmove/danger.py is_guard: roles gossip alone or none)
+    GUARD = {"rank": "normal", "kind": "npc", "roles": ["gossip"]}
+
+    def test_a_low_level_hostile_guard_fighting_the_party_withholds_the_end(self):
+        """e, a level 20 hostile guard (party 24, 4 below), fights Owentank: no chased end; the line names it as a
+        guard counted whatever its level; once it stops, the next round ends it."""
+        p = self.retreat(level=20, **self.GUARD)
+        self.assertIsNone(self.rounds(p, 25))
+        w = self.lines(p, "chase_withheld")
+        self.assertEqual([x["after_s"] for x in w], [20.0])
+        s = w[0]["strongest"]
+        self.assertEqual({k: s[k] for k in ("id", "level", "npc", "guard", "any_level", "over")},
+                         {"id": "e", "level": 20, "npc": True, "guard": True, "any_level": True, "over": -4.0})
+        self.assertEqual([{k: g[k] for k in ("id", "name", "level")} for g in w[0]["guards"]],
+                         [{"id": "e", "name": "Mob e", "level": 20}])
+        self.assertGreater(w[0]["guards"][0]["yd"], 30, "it stays where it was, the party walked on")
+        self.assertEqual(w[0]["danger_levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True})
+        self.assertEqual(self.lines(p, "end"), [])
+        p.att.pop("Owentank")
+        p.mobs = []
+        self.assertEqual(self.rounds(p, 3), 26)
+        self.assertEqual(self.lines(p, "end")[0]["how"], "chased")
+
+    def test_the_chaser_itself_a_low_level_guard_withholds(self):
+        """x, the counted chaser on Owenheal, seen as a level 20 hostile guard (roles none): no chased end."""
+        p = Chased.retreat(self)
+        x = mob("x", (p.x + 3, 0, 0), rank="normal", level=20)
+        x.update(kind="npc", roles=[])
+        p.mobs = [(x, (0.0, 0.0))]
+        self.assertIsNone(self.rounds(p, 25))
+        w = self.lines(p, "chase_withheld")[0]
+        self.assertEqual((w["member"], w["mobs"][0]["id"], w["strongest"]["id"], w["strongest"]["any_level"]),
+                         ("Owenheal", "x", "x", True))
+
+    def test_a_low_level_mob_that_is_no_hostile_guard_ends_it_as_before(self):
+        """Level 20 (4 below the party): an NPC vendor, a creature, a neutral NPC guard on the party, an NPC whose roles
+        the look did not give: none is a hostile guard; 撤退 a ends the retreat at 20 s as before."""
+        for kw in ({"rank": "normal", "kind": "npc", "roles": ["vendor"]}, {"rank": "normal"},
+                   {"rank": "normal", "kind": "creature", "roles": []},
+                   {**self.GUARD, "reaction": "neutral"}, {"rank": "normal", "kind": "npc"}):
+            p = self.retreat(level=20, **kw)
+            self.assertEqual(self.rounds(p, 25), 20, kw)
+            self.assertEqual([x["how"] for x in self.lines(p, "end")], ["chased"], kw)
+            self.assertEqual(self.lines(p, "chase_withheld"), [], kw)
+
+    def test_the_setting_off_in_longmove_guards_count_by_their_level_only(self):
+        """retreat_danger_guards_all 0 (longmove's danger_guards_all 0): a level 20 guard ends it as before; a level 27
+        guard (3 above: the NPC line) still withholds it, not counted "whatever its level"."""
+        p = self.retreat(level=20, **self.GUARD)
+        p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_guards_all": 0}
+        self.assertEqual(self.rounds(p, 25), 20)
+        self.assertEqual([x["how"] for x in self.lines(p, "end")], ["chased"])
+        self.assertEqual(self.lines(p, "chase_withheld"), [])
+        p = self.retreat(level=27, **self.GUARD)
+        p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_guards_all": 0}
+        self.assertIsNone(self.rounds(p, 25))
+        w = self.lines(p, "chase_withheld")[0]
+        self.assertEqual((w["strongest"]["guard"], w["strongest"]["any_level"], w["strongest"]["line"], w["guards"]),
+                         (True, False, 3, []))
+        self.assertFalse(w["danger_levels"]["every_hostile_guard"])
+
+    def test_without_longmoves_guard_test_no_mob_is_a_guard(self):
+        """longmove/danger.py not importable (its functions None): a level 20 guard ends it as before (a chased end, not
+        a stage error)."""
+        p = self.retreat(level=20, **self.GUARD)
+        with mock.patch.object(retreat, "longmove_is_guard", None):
+            self.assertEqual(self.rounds(p, 25), 20)
+        self.assertEqual([x["how"] for x in self.lines(p, "end")], ["chased"])
+        self.assertEqual(self.lines(p, "chase_withheld"), [])
 
 
 class MainUnreadable(unittest.TestCase):

@@ -220,18 +220,23 @@ function retreatChased(r) {
   return `撤了 ${r.chase_s ?? '?'} 秒还没甩掉：${chaserList(r.mobs)} 一直在打 ${r.member || '?'}，回头开打`;
 }
 // ... withheld while a mob fighting the party is too strong (longmove's danger line: a normal mob 7+ levels above the
-// party, an elite / rare / boss or an NPC 3+; msg_f64cda038366 decision 4)
+// party, an elite / rare / boss or an NPC 3+; msg_f64cda038366 decision 4), or is a hostile NPC guard of any level
+// (longmove's danger_guards_all, msg_fc2927e4bdde no. 2: strongest.any_level, guards)
 const RANK_ZH = { elite: '精英', rare: '稀有', rare_elite: '稀有精英', rareelite: '稀有精英', boss: '首领', worldboss: '首领' };
 function retreatWithheld(r) {
   const s = r.strongest || {};
-  const kind = RANK_ZH[s.rank] || (s.npc ? 'NPC' : '普通怪');
+  const kind = s.any_level ? '敌对守卫' : RANK_ZH[s.rank] || (s.npc ? 'NPC' : '普通怪');
+  const why = s.any_level ? '守卫不论等级都算' : `比队伍平均 ${r.party_level ?? '?'} 级高 ${s.over ?? '?'} 级，门槛 ${s.line ?? '?'} 级`;
   const more = r.too_strong > 1 ? `等 ${r.too_strong} 只` : '';
-  return `撤了 ${r.chase_s ?? '?'} 秒，${chaserList(r.mobs)} 还追着 ${r.member || '?'} 打，但 ${s.name || s.id || '?'}（${s.level ?? '?'} 级${kind}，比队伍平均 ${r.party_level ?? '?'} 级高 ${s.over ?? '?'} 级，门槛 ${s.line ?? '?'} 级）${more}太强：不回头打，接着撤`;
+  const guards = (r.guards || []).filter((g) => g.id !== s.id);
+  const also = !s.any_level && guards.length ? `，还有敌对守卫 ${guards.map((g) => `${g.name || g.id}（${g.level ?? '?'} 级）`).join('、')}` : '';
+  return `撤了 ${r.chase_s ?? '?'} 秒，${chaserList(r.mobs)} 还追着 ${r.member || '?'} 打，但 ${s.name || s.id || '?'}（${s.level ?? '?'} 级${kind}，${why}）${more}太强${also}：不回头打，接着撤`;
 }
 // 撤退 b (decide/trees/healer.py mobbed_track, scorecard #4): why the healer's fight heals in a retreat are over
 const MOBBED_WHY = { hp: '血量回到 50% 以上', mobs: '围着打的怪少于 3 只', gone: '人不在了', far: '离开 40 码外' };
-// ... and why it does not stand to cast (healer.stand_why, msg_f64cda038366 / review-retreat-ab item 2)
-const MOBBED_STAND = { self: '治疗自己被围，边走边放瞬发', main_far: '主力在 30 码外，边走边放瞬发', cap: '这次撤退已停下读条 8 秒，边走边放瞬发',
+// ... and why it does not stand to cast (healer.stand_why, msg_f64cda038366 / review-retreat-ab item 2; hit:
+// msg_fc2927e4bdde no. 1, Owenheal itself hit by any mob)
+const MOBBED_STAND = { self: '治疗自己被围，边走边放瞬发', hit: '治疗自己在挨打，边走边放瞬发', main_far: '主力在 30 码外，边走边放瞬发', cap: '这次撤退已停下读条 8 秒，边走边放瞬发',
   danger_first: '先救急别人，边走边放瞬发', no_main: '没有主力，边走边放瞬发', no_mate: '边走边放瞬发' };
 function mobbedText(r) {
   const head = `撤退中 ${r.member} 被 ${r.mobs} 只怪围着打、血量 ${r.hp ?? '?'}%（${r.yd ?? '?'} 码${r.main_yd != null ? `，主力 ${r.main_yd} 码` : ''}）`;

@@ -6,9 +6,10 @@
       (r_heal); someone within 40 yd with 3 or more mobs on him below 50 % (撤退 b, Supervisor msg_55b3a13596e0 for
       the user, scorecard 2026-12-08 #4, and msg_f64cda038366; mobbed_track, MOBBED) -> before the walk, for the
       mobbed teammates only (lowest hp first): casting hold, C2_danger, C4_heal as in a fight, cast bars included (a
-      stop first while it walks), walking to nobody, only while Owenheal itself is not mobbed, the main is within
-      30 yd and it has stood less than 8 s in this retreat; else (and Owenheal itself mobbed) instants on the mobbed
-      between the legs (mobbed_instant, after instant_heal); held in place (Supervisor for the user 2026-12-08,
+      stop first while it walks), walking to nobody, only while Owenheal itself is not mobbed nor hit by any mob
+      (msg_fc2927e4bdde), the main is within 30 yd and it has stood less than 8 s in this retreat; else (and
+      Owenheal itself mobbed or hit) instants on the mobbed between the legs (mobbed_instant, after instant_heal);
+      held in place (Supervisor for the user 2026-12-08,
       msg_1f58903c6869, shared.holding: a root / stun
       debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: casting hold, C2_danger, C4_heal as
       in a fight, cast bars included, walking
@@ -825,7 +826,9 @@ ROOTED = (
 #     main first; my reading of "照常加血", the Supervisor may overrule): R_retreat/mobbed_heal (the MOBBED rows,
 #     before the walk) stands to cast for them as C_fight would (C2's emergency heal, C4's heal);
 #   - it stands only while stand_why() is None: Owenheal itself is not mobbed (decision 1: then it walks its way back
-#     as its rule "hit -> move away first" says and casts instants only), the main is within MOBBED_MAIN_YD (30, as
+#     as its rule "hit -> move away first" says and casts instants only) and not hit at all (Supervisor
+#     msg_fc2927e4bdde no. 1: one mob on it, attackers() as mobbed() counts them, is enough: it walks its way back
+#     with instants, as when it is mobbed itself), the main is within MOBBED_MAIN_YD (30, as
 #     C3 / C4 keep to the main in a fight: review item 2, so the party never runs far from a healer that stopped), it
 #     has stood less than MOBBED_STAND_MAX_S (8) in this retreat (decision 2, counted from the stop until the walk's
 #     next move: stand_track), and nobody else comes first in C2's danger order (his emergency instant is the
@@ -837,6 +840,7 @@ ROOTED = (
 MOBBED_STAND_MAX_S = 8.0     # decision 2: per retreat, 撤退 b stands to cast at most this long in all
 MOBBED_MAIN_YD = SAFE_ANCHOR_YD  # review item 2: it stands only while the main is this close (C3 / C4's 30 yd)
 MOBBED_ROUND_S = 1.0         # a round: the stop before a bar, and the round after it until the walk's move goes out
+STAND_HIT_MOBS = 1           # msg_fc2927e4bdde no. 1: Owenheal itself hit by this many mobs never stands to cast
 
 
 def attacker_ids(c, p):
@@ -906,13 +910,16 @@ def cap_note(c, member):
 
 def stand_why(c):
     """Why 撤退 b may not stand to cast this pass, None when it may: "self" (Owenheal itself mobbed, decision 1),
-    "no_mate" (no mobbed teammate), "no_main", "main_far" (the main beyond MOBBED_MAIN_YD, review item 2), "cap" (no
-    round left of MOBBED_STAND_MAX_S in this retreat, decision 2), "danger_first" (someone not mobbed comes first in
-    C2's danger order among the ones it can heal from here, within CAST_RANGE_YD and in sight: the retreat's
-    instant_heal heals him between the walk's moves)."""
+    "hit" (Owenheal itself hit by STAND_HIT_MOBS or more mobs, not mobbed: attackers(), the way mobbed() counts them;
+    Supervisor msg_fc2927e4bdde no. 1), "no_mate" (no mobbed teammate), "no_main", "main_far" (the main beyond
+    MOBBED_MAIN_YD, review item 2), "cap" (no round left of MOBBED_STAND_MAX_S in this retreat, decision 2),
+    "danger_first" (someone not mobbed comes first in C2's danger order among the ones it can heal from here, within
+    CAST_RANGE_YD and in sight: the retreat's instant_heal heals him between the walk's moves)."""
     mob = mobbed(c)
     if any(p["role"] == "self" for p, _k in mob):
         return "self"
+    if len(attackers(c)) >= STAND_HIT_MOBS:
+        return "hit"
     mates = mobbed_mates(c)
     if not mates:
         return "no_mate"
@@ -1128,10 +1135,11 @@ def b_c4(c):
 
 
 def b_instant(c):
-    """撤退 b while it walks (Owenheal itself mobbed, decision 1; or no standing: stand_why): instants on the mobbed
-    people, lowest hp first, in the rounds the walk leaves free, after instant_heal's emergencies: itself Power Word:
-    Shield (no Weakened Soul) -> Renew -> Desperate Prayer (decision 1's three, in its order), a teammate the shield ->
-    Renew; in sight (two sight failures: the next one); mana below OOM: nothing (as r_heal)."""
+    """撤退 b while it walks (Owenheal itself mobbed, decision 1, or hit, msg_fc2927e4bdde no. 1; or no standing:
+    stand_why): instants on the mobbed people, lowest hp first, in the rounds the walk leaves free, after
+    instant_heal's emergencies: itself Power Word: Shield (no Weakened Soul) -> Renew -> Desperate Prayer (decision
+    1's three, in its order), a teammate the shield -> Renew; in sight (two sight failures: the next one); mana below
+    OOM: nothing (as r_heal)."""
     pct, _cur = mana(c)
     if pct is not None and pct < OOM:
         return None
@@ -1150,8 +1158,8 @@ def b_instant(c):
 
 # The case table of R_retreat/mobbed_heal (before the walk; when: flags["mobbed_on"], mobbed_track). The first row
 # that decides wins; none decides: the walk below goes on (then instant_heal, then mobbed_instant). Conditions: busy
-# (its bar runs), stand_ok (it may stand: not itself mobbed, the main within 30 yd, 8 s a retreat not used up, nobody
-# else first in danger). Then-functions: HOLD (wait), b_row(...) (a C_fight heal judged standing on the mobbed
+# (its bar runs), stand_ok (it may stand: not itself mobbed nor hit, the main within 30 yd, 8 s a retreat not used up,
+# nobody else first in danger). Then-functions: HOLD (wait), b_row(...) (a C_fight heal judged standing on the mobbed
 # teammates: a stop first while it walks, a bar only within the 8 s; in the global cooldown HOLD standing, None
 # walking).
 MOBBED = (
@@ -1166,9 +1174,9 @@ TREE = Group(
     "Owenheal",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
     # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs; someone
-    # mobbed (撤退 b, MOBBED): a mobbed teammate's heals standing first (not itself, within 30 yd of the main, 8 s a
-    # retreat), instants on the mobbed between the legs; held in place: the ROOTED rows (a stun: nothing; Supervisor
-    # 2026-12-08, msg_1f58903c6869)
+    # mobbed (撤退 b, MOBBED): a mobbed teammate's heals standing first (not itself mobbed or hit, within 30 yd of the
+    # main, 8 s a retreat), instants on the mobbed between the legs; held in place: the ROOTED rows (a stun: nothing;
+    # Supervisor 2026-12-08, msg_1f58903c6869)
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
                     Rule("mobbed_instant", lambda c: bool(c.flags.get("mobbed_on")),
                          S.no_cast_in_gcd(b_instant, hold=False)),

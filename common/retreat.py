@@ -68,8 +68,12 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            DANGER_LEVELS_ELITE (3) or more (longmove/danger.py counts: level >= party level + line; a line 0 turns
            that kind off; the numbers are longmove's effective danger_levels / danger_levels_elite, read by its own
            loader when module 2 starts, config.longmove_lines; an attacker only a status lists has no rank or kind:
-           the normal line). Running on is then the retreat as it was before 撤退 a. A chase_withheld line (at most
-           every WITHHELD_LOG_S, or when the strongest changes) names the strongest of them. The end line names the
+           the normal line). A hostile NPC guard (hostile_guard: longmove/danger.py's own hostile_mobs and is_guard,
+           roles gossip alone or none) withholds it whatever its level while longmove's danger_guards_all is on
+           (Supervisor msg_fc2927e4bdde no. 2, as longmove counts guards; its effective value read with the two
+           lines, common's copy DANGER_GUARDS_ALL 1; off: a guard by the NPC line, 3). Running on is then the retreat
+           as it was before 撤退 a. A chase_withheld line (at most every WITHHELD_LOG_S, or when the strongest
+           changes) names the strongest of them and the guards among them. The end line names the
            member and his counted mobs (distance, for how long) with the line, strength and party level. A member
            farther than HERE_YD (100) from the main is not here: his chasers do not end the retreat, though they
            still count in the threat and keep its fight going (the healer's 撤退 b stand is limited so that it does
@@ -79,12 +83,18 @@ Logs (common.jsonl, {"retreat": ...}) for analysing and tuning it later: start (
 its weight, how it counts, distance, closing speed; route lengths), skip (why), tick (every TICK_S while it runs:
 threat, chasers, the main's points left, hp, the member the same counted mob has hit the longest and for how long),
 end (how, after how long, how far the main got; chased: the member, the mobs with their distance, the limit, line,
-strength, party level), chase_withheld (撤退 a held back by a too strong chaser), and one assess line per danger
-episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the threshold can be
-checked against real fights."""
+strength, party level), chase_withheld (撤退 a held back by a too strong chaser or a hostile guard), and one assess
+line per danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the
+threshold can be checked against real fights."""
 import math
 
 from . import samemap
+
+try:   # 撤退 a's guard test is longmove's own (Supervisor msg_fc2927e4bdde: judge "guard" exactly as longmove does);
+    #    longmove/danger.py imports math only, so importing it has no side effects
+    from longmove.danger import hostile_mobs as longmove_hostile_mobs, is_guard as longmove_is_guard
+except Exception:  # noqa: BLE001  module 2 starts all the same: no mob is a guard, the level lines only
+    longmove_hostile_mobs = longmove_is_guard = None   # (config.longmove_lines says so in the start line)
 
 COMING_YD, COMING_YD_S = 40.0, 2.0
 RANK_WEIGHT = {"normal": 1.0, "rare": 2.0, "elite": 3.0, "rare_elite": 4.0, "boss": 10.0}
@@ -102,6 +112,9 @@ CHASE_GAP_S = 5.0  # ... a pair not counted for longer than this starts again (t
 # Supervisor msg_f64cda038366 no. 4): copies of longmove/config.py's defaults danger_levels / danger_levels_elite, used
 # when longmove's loader cannot be read (common/config.py longmove_lines; test_retreat.Strong checks they are equal)
 DANGER_LEVELS, DANGER_LEVELS_ELITE = 7, 3
+# ... and while a hostile NPC guard fights the party, whatever its level (Supervisor msg_fc2927e4bdde no. 2: longmove's
+# danger_guards_all, read the same way; this copy of its default is used when its loader cannot be read)
+DANGER_GUARDS_ALL = 1
 BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})   # longmove/danger.py's
 WITHHELD_LOG_S = 10.0  # a chase_withheld line at most this often (or when the strongest chaser changes)
 TICK_S = 5.0
@@ -172,10 +185,25 @@ def danger_line(rank, npc, normal, big):
     return big if npc or str(rank or "").lower() in BIG_RANKS else normal
 
 
-def too_strong(level, rank, npc, party_level, normal, big):
-    """longmove/danger.py counts with the party's average level for the main's: level >= party level + its line."""
-    n = danger_line(rank, npc, normal, big)
+def too_strong(level, rank, npc, party_level, normal, big, guard=False, guards_all=False):
+    """longmove/danger.py counts with the party's average level for the main's: a hostile NPC guard (guard:
+    hostile_guard) whatever its level when guards_all is on (a party level known, as longmove wants a main level);
+    else level >= party level + its line (a guard by the NPC line)."""
+    if guard and guards_all:
+        return _num(party_level)
+    n = danger_line(rank, npc or guard, normal, big)
     return bool(n) and _num(level) and _num(party_level) and level >= party_level + n
+
+
+def hostile_guard(x):
+    """Is record mob x a hostile NPC guard, judged as longmove judges the mobs of its view: longmove/danger.py
+    hostile_mobs (hostile, alive, a name, a level and a position) and is_guard (kind npc and its look roles gossip
+    alone or none, the Tarren Mill Deathguard [gossip], the Southshore Guard []; Supervisor 2026-12-08 "敌对、而且除了
+    gossip 没有任何服务角色的"). A neutral NPC the record keeps while it attacks the party is not one (longmove looks at
+    hostile mobs only). False without longmove's functions (not importable)."""
+    if longmove_is_guard is None or longmove_hostile_mobs is None or not isinstance(x, dict):
+        return False
+    return bool(longmove_hostile_mobs([x])) and bool(longmove_is_guard(x))
 
 
 def route_of(trail, pos):
@@ -380,9 +408,10 @@ class Retreat:
                 if chased:
                     normal = cfg.get("retreat_danger_levels", DANGER_LEVELS)
                     big = cfg.get("retreat_danger_levels_elite", DANGER_LEVELS_ELITE)
-                    strong = self.strong(threats, rec, party_level, normal, big)
+                    guards_all = cfg.get("retreat_danger_guards_all", DANGER_GUARDS_ALL)
+                    strong = self.strong(threats, rec, party_level, normal, big, guards_all)
                     if strong:
-                        line_w = self._withheld(ts, chased, strong, party_level, normal, big)
+                        line_w = self._withheld(ts, chased, strong, party_level, normal, big, guards_all)
                         if line_w:
                             logs.append(line_w)
                         chased = None
@@ -464,26 +493,32 @@ class Retreat:
                 "mobs": [{"id": str(a["id"]), "name": a.get("name"), "for_s": round(s, 1), "yd": _r(yd)}
                          for s, n, a, yd in held if n == who]}
 
-    def strong(self, threats, rec, party_level, normal, big):
+    def strong(self, threats, rec, party_level, normal, big, guards_all=False):
         """The mobs fighting the party on the main's map (threats "fighting") too strong for 撤退 a (too_strong: an NPC
-        by the record's kind), strongest first (its threat weight, then its level): [{"id", "name", "level", "rank",
-        "npc", "over" (levels above the party), "line", "yd", "w"}]."""
-        kind = {str(x.get("id")): x.get("kind") for x in rec.get("mobs") or [] if isinstance(x, dict)}
+        by the record's kind; a hostile NPC guard, hostile_guard, whatever its level with guards_all, longmove's
+        danger_guards_all), strongest first (its threat weight, then its level): [{"id", "name", "level", "rank",
+        "npc", "guard", "any_level" (a guard counted whatever its level), "over" (levels above the party), "line",
+        "yd", "w"}]."""
+        rec_mob = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict)}
         out = []
         for m in threats:
             if m["how"] != "fighting":
                 continue
-            npc = kind.get(m["id"]) == "npc"
-            if too_strong(m["level"], m["rank"], npc, party_level, normal, big):
+            x = rec_mob.get(m["id"])
+            npc = (x or {}).get("kind") == "npc"
+            guard = hostile_guard(x)
+            if too_strong(m["level"], m["rank"], npc, party_level, normal, big, guard, guards_all):
                 out.append({"id": m["id"], "name": m["name"], "level": m["level"], "rank": m["rank"], "npc": npc,
-                            "over": _r(m["level"] - party_level), "line": danger_line(m["rank"], npc, normal, big),
-                            "yd": m["yd"], "w": m["w"]})
+                            "guard": guard, "any_level": bool(guard and guards_all),
+                            "over": _r(m["level"] - party_level),
+                            "line": danger_line(m["rank"], npc or guard, normal, big), "yd": m["yd"], "w": m["w"]})
         out.sort(key=lambda s: (-s["w"], -s["level"], s["id"]))
         return out
 
-    def _withheld(self, ts, chased, strong, party_level, normal, big):
+    def _withheld(self, ts, chased, strong, party_level, normal, big, guards_all=False):
         """The chase_withheld line when it is due (the first of this retreat, WITHHELD_LOG_S after the last one, or
-        another strongest chaser), else None."""
+        another strongest chaser), else None. guards: the hostile guards among the too strong ones that count whatever
+        their level (at most 5)."""
         w = self.withheld
         if w and ts - w["t"] < WITHHELD_LOG_S and w["id"] == strong[0]["id"]:
             return None
@@ -491,7 +526,8 @@ class Retreat:
         return {"retreat": "chase_withheld", "after_s": round(ts - (self.since or ts), 1), "member": chased["member"],
                 "mobs": chased["mobs"], "chase_s": chased["chase_s"], "strongest": strong[0],
                 "too_strong": len(strong), "party_level": _r(party_level),
-                "danger_levels": {"normal": normal, "elite_rare_npc": big}}
+                "guards": [{k: s[k] for k in ("id", "name", "level", "yd")} for s in strong if s["any_level"]][:5],
+                "danger_levels": {"normal": normal, "elite_rare_npc": big, "every_hostile_guard": bool(guards_all)}}
 
     def _end(self, ts, how, mpos, members, score, **extra):
         line = {"retreat": "end", "how": how, "after_s": round(ts - (self.since or ts), 1), "score": score,

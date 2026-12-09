@@ -473,6 +473,20 @@ check('retreat chase_withheld', f.key === 'retreat' && f.cls === 'c-event' && f.
 f = g({ retreat: 'chase_withheld', after_s: 30, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 30, yd: 1 }], chase_s: 20,
   strongest: { id: 'n', name: 'Deathguard', level: 55, rank: null, npc: true, over: 26, line: 3 }, too_strong: 1, party_level: 29 }, 'common', null);
 check('retreat chase_withheld: an NPC', f.text.includes('Deathguard（55 级NPC，比队伍平均 29 级高 26 级，门槛 3 级）太强'), f);
+// msg_fc2927e4bdde: a hostile guard withholds 撤退 a whatever its level (strongest.any_level, guards); the healer hit
+// by any mob itself does not stand (stand "hit")
+f = g({ retreat: 'chase_withheld', after_s: 20, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 20, yd: 2 }], chase_s: 20,
+  strongest: { id: 'g', name: 'Southshore Guard', level: 20, rank: 'normal', npc: true, guard: true, any_level: true, over: -4, line: 3, yd: 30, w: 0.4 },
+  too_strong: 1, party_level: 24, guards: [{ id: 'g', name: 'Southshore Guard', level: 20, yd: 30 }],
+  danger_levels: { normal: 7, elite_rare_npc: 3, every_hostile_guard: true } }, 'common', null);
+check('retreat chase_withheld: a low guard', f.key === 'retreat' && f.text === '撤了 20 秒，Boar（2 码） 还追着 Owentank 打，但 Southshore Guard（20 级敌对守卫，守卫不论等级都算）太强：不回头打，接着撤', f);
+f = g({ retreat: 'chase_withheld', after_s: 20, member: 'Owentank', mobs: [{ id: 'x', name: 'Boar', for_s: 20, yd: 2 }], chase_s: 20,
+  strongest: { id: 'e', name: 'Dark Iron Taskmaster', level: 28, rank: 'elite', npc: false, guard: false, any_level: false, over: 4, line: 3, yd: 25, w: 6 },
+  too_strong: 2, party_level: 24, guards: [{ id: 'g', name: 'Southshore Guard', level: 20, yd: 30 }] }, 'common', null);
+check('retreat chase_withheld: a guard besides the strongest', f.text.endsWith('等 2 只太强，还有敌对守卫 Southshore Guard（20 级）：不回头打，接着撤')
+  && f.text.includes('比队伍平均 24 级高 4 级，门槛 3 级'), f);
+f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 5, main_yd: 4, stand: 'hit', after_s: 5 }, 'heal', 'Owenheal');
+check('retreat mobbed: the healer hit itself', f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（5 码，主力 4 码）：治疗自己在挨打，边走边放瞬发', f);
 f = g({ retreat: 'mobbed', member: 'Owenlight', hp: 40, mobs: 3, yd: 2.2, main_yd: 4, stand: 'yes', after_s: 2 }, 'heal', 'Owenheal');
 check('retreat mobbed: it stands', f.key === 'retreat' && f.text === '撤退中 Owenlight 被 3 只怪围着打、血量 40%（2.2 码，主力 4 码）：治疗停下照常加血，可以读条', f);
 f = g({ retreat: 'mobbed', member: 'Owenheal', hp: 42, mobs: 3, yd: 0, main_yd: 3, stand: 'self', after_s: 5 }, 'heal', 'Owenheal');

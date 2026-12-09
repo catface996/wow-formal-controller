@@ -260,6 +260,92 @@ class Itself(unittest.TestCase):
         self.assertFalse([g for g in got if g[1] in BARS], got)
 
 
+class Hit(unittest.TestCase):
+    """Supervisor msg_fc2927e4bdde no. 1: Owenheal does not stand to cast while any mob hits it itself (attackers():
+    its record's attackers and the mobs whose target it is, crowd-controlled and dead ones left out, the way mobbed()
+    counts them), not only when it is mobbed (3+): it walks its way back with instants on the mobbed between the legs,
+    as when it is mobbed itself ("self"); its rule "hit -> move away first". stand reason "hit"."""
+
+    def scene(self, k):
+        s = Scene()
+        s.mob_on("Owenlight")
+        if k:
+            s.mob_on("Owenheal", k=k, hp=90, held=False)
+        return s
+
+    def test_hit_by_one_or_two_mobs_it_walks_with_instants(self):
+        for k in (1, 2):
+            s = self.scene(k)
+            x0 = s.b.p.pos("Owenheal")[0]
+            got = full(s, 8)
+            self.assertFalse([g for g in got if g[1] in BARS], (k, got))
+            self.assertFalse([g for g in got if MOBBED_ROWS in g[3]], ("no stop, no stand", k, got))
+            casts = [g[:4] for g in got if g[0] == "cast"]
+            self.assertEqual([c[1:] for c in casts][:2],
+                             [(PWS, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant"),
+                              (RENEW, IDS["Owenlight"], "Owenheal/R_retreat/mobbed_instant")], (k, got))
+            self.assertGreaterEqual(sum(1 for g in got if g[0] == "move"), 3, ("it keeps walking", k, got))
+            self.assertLess(s.b.p.pos("Owenheal")[0], x0 - 20, ("west, the way back", k))
+            self.assertEqual([(x["member"], x["stand"]) for x in s.lines("mobbed")], [("Owenlight", "hit")], k)
+            self.assertEqual((s.g().memory.get("mobbed_stand") or {}).get("s", 0.0), 0.0, ("never stood", k))
+
+    def test_no_mob_on_it_it_stands_for_the_mobbed_teammate_as_before(self):
+        s = self.scene(0)
+        self.assertFalse(s.b.p.party["Owenheal"]["attackers"])
+        got = acts(s, 3)
+        self.assertEqual([(d, b) for d, _sp, b in got[:2]],
+                         [("move", MOBBED_ROWS + "C4_heal"), ("cast", MOBBED_ROWS + "C4_heal")], got)
+        self.assertIn(got[1][1], BARS)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "yes")
+
+    def test_an_attacker_only_its_status_lists_counts(self):
+        """A mob in Owenheal's record attackers that nobody's look shows (no target to read): it is hit, it walks."""
+        s = self.scene(0)
+        s.b.p.set("Owenheal", attackers=["unseen-1"], combat=True)
+        got = full(s, 4)
+        self.assertFalse([g for g in got if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "hit")
+
+    def test_a_crowd_controlled_mob_on_it_does_not_count(self):
+        """A sheep still names Owenheal as its target (issue 8): not hit, it stands for Owenlight as before."""
+        s = self.scene(1)
+        with mock.patch("decide.trees.shared.controlled", lambda c: {"Owenheal-0"}):
+            got = acts(s, 2)
+        self.assertEqual([(d, b) for d, _sp, b in got],
+                         [("move", MOBBED_ROWS + "C4_heal"), ("cast", MOBBED_ROWS + "C4_heal")], got)
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "yes")
+
+    def test_hit_while_it_stands_its_bar_runs_out_then_it_walks_on(self):
+        """Standing for Owenlight (the stop, a Heal), a mob turns on Owenheal: the bar runs out (casting), then the
+        walk goes on with instants, no new bar while it is hit; its stand ends there."""
+        s = self.scene(0)
+        got = acts(s, 2)
+        self.assertIn(got[1][1], BARS, got)
+        s.mob_on("Owenheal", k=1, hp=90, held=False)
+        got = full(s, 6)
+        self.assertEqual(got[0][3], MOBBED_ROWS + "casting", got)
+        walk = next(k for k, g in enumerate(got) if g[3] == "Owenheal/R_retreat/walk")
+        self.assertTrue(all(g[3] == MOBBED_ROWS + "casting" for g in got[:walk]), got)
+        self.assertFalse([g for g in got[walk:] if MOBBED_ROWS in g[3] or g[1] in BARS], got)
+        self.assertIn("Owenheal/R_retreat/mobbed_instant", [g[3] for g in got[walk:]], got)
+        self.assertIsNone(s.g().memory["mobbed_stand"]["t"], "the stand is over")
+        self.assertGreater(s.g().memory["mobbed_stand"]["s"], 0.0)
+
+    def test_the_reason_comes_after_self_and_before_the_others(self):
+        """Itself mobbed stays "self"; hit with the main beyond 30 yd is "hit" (its own safety first)."""
+        s = Scene()
+        s.mob_on("Owenheal", held=False)
+        s.mob_on("Owenlight", hp=30)
+        s.round()
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "self")
+        s = self.scene(1)
+        hx, hy, hz = s.b.p.pos("Owenheal")
+        s.b.p.set("Owentank", pos=(hx - 35.0, hy, hz))
+        s.round()
+        self.assertEqual(s.lines("mobbed")[0]["stand"], "hit")
+        self.assertEqual(H.STAND_HIT_MOBS, 1)
+
+
 class Cap(unittest.TestCase):
     """Decision 2: per retreat it stands to cast at most 8 s in all (from the stop to the walk's next move); then the
     walk goes on with instants between the legs; the use is logged (mobbed_end stood_s) and the cap (mobbed_cap)."""
