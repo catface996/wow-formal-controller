@@ -504,7 +504,10 @@ function send(lines, reset = false) {
 
 // the long move's log (longmove/ is no module of DAEMONS): only its "backoff" lines, when it starts / stops following
 // the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f); the rest stays on its page
-const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && rec.event === 'backoff' }];
+// loot+ (lootplus/runner.py, docs/design-loot-plus-20261209.md 7.2): its key lines only (an escort step is not one)
+const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error'];
+const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && rec.event === 'backoff' },
+  { src: 'lootplus', base: 'lootplus', only: (rec) => !!rec && LOOT_ONLY.includes(rec.loot) }];
 function sources() {
   return [...Object.keys(DAEMONS).map((id) => ({ src: id, file: paths(id).log })),
     ...EXTRA_LOGS.map((x) => ({ src: x.src, file: P('logs', `${x.base}.jsonl`), only: x.only }))];
