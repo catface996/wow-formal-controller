@@ -940,21 +940,21 @@ class SelfGuard(unittest.TestCase):
 class Table(unittest.TestCase):
     def test_the_group_comes_before_the_walk_its_rows_in_order(self):
         r = next(ch for ch in H.TREE.children if ch.name == "R_retreat")
-        # self_save / casting after the group: its own bar (one from before the retreat) is read out, only its
-        # self-save cuts it (C, Supervisor msg_93b5c09eaa35); the group has the same two rows first
+        # no general self_save / casting rows: a bar of before the retreat holds nothing, the walk drops it (Supervisor
+        # msg_d1208f0117a9); the group's first two rows hold only 撤退 b's own bars (b_busy; C, msg_93b5c09eaa35)
         self.assertEqual([ch.name for ch in r.children],
-                         ["rooted", "stop_attack", "mobbed_heal", "self_save", "casting", "walk", "instant_heal",
-                          "self_guard", "mobbed_instant", "hold"])
+                         ["rooted", "stop_attack", "mobbed_heal", "walk", "instant_heal", "self_guard",
+                          "mobbed_instant", "hold"])
         grp = r.children[2]
         self.assertIsInstance(grp, Group)
         self.assertEqual([ch.name for ch in grp.children], [n for n, _w, _t in H.MOBBED])
         self.assertEqual([n for n, _w, _t in H.MOBBED], ["self_save", "casting", "C2_danger", "C4_heal"])
-        self.assertEqual((H.MOBBED[0][1], H.MOBBED[0][2]), (H.busy, H.SELF_SAVE_IN_BAR))
-        self.assertIs(H.MOBBED[1][1], H.busy)
+        self.assertEqual((H.MOBBED[0][1], H.MOBBED[0][2]), (H.b_busy, H.SELF_SAVE_IN_BAR))
+        self.assertIs(H.MOBBED[1][1], H.b_busy)
         self.assertIs(H.MOBBED[1][2](None), HOLD)
         self.assertEqual([w for _n, w, _t in H.MOBBED[2:]], [H.stand_ok, H.stand_ok], "only while it may stand")
         self.assertEqual([t.__name__ for _n, _w, t in H.MOBBED[2:]], ["b_c2", "b_c4"])
-        self.assertIsInstance(r.children[7], Rule)
+        self.assertIsInstance(r.children[5], Rule)
         self.assertEqual((H.MOBBED_MOBS, H.MOBBED_HP, H.MOBBED_STAND_MAX_S, H.MOBBED_MAIN_YD), (3, 50, 8.0, 30.0))
 
 

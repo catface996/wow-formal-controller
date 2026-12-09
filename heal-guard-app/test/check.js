@@ -654,6 +654,12 @@ f = g({ cast_bar: 'cut', spell: 'Heal', by: 'Desperate Prayer', left_s: 0.6, aft
 check('cast bar cut by its own cast', f.type === 'event' && f.text.startsWith('Heal 读条被自己的 Desperate Prayer 顶掉（施法后 1.9 秒）') && f.text.endsWith('原本还剩 0.6 秒）'), f);
 f = g({ cast_bar: 'cut', spell: null, by: 'Renew', left_s: 1.0 });
 check('cast bar cut, the bar not known (an older wait)', f.text.startsWith('读条被自己的 Renew 顶掉（公共冷却过后') && !/undefined|null/.test(f.text), f);
+// the retreat's walk drops a bar of before the retreat (shared.drop_cast_bar, Supervisor msg_d1208f0117a9)
+f = g({ cast_bar: 'dropped', why: 'retreat', spell: 'Heal', left_s: 1.45, after_s: 1.05, src: 30 });
+check('cast bar dropped by the retreat walk', f.label === '读条' && f.type === 'event' && f.cls === 'c-event' && f.who === 'Owenheal'
+  && f.text === 'Heal 读条丢掉（施法后 1.05 秒）：大撤退开始马上走，移动打断了读条，读条等待结束（原本还剩 1.45 秒）', f);
+f = g({ cast_bar: 'dropped', why: 'retreat', spell: null, left_s: 0.8 }, 'frost', 'Owenfrost');
+check('cast bar dropped, the bar not known (an older wait)', f.text.startsWith('读条丢掉：大撤退开始马上走') && f.who === 'Owenfrost' && !/undefined|null|dropped/.test(f.text), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

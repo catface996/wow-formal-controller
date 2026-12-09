@@ -22,7 +22,8 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
       C0 casting (a cast bar is running)           -> nothing; only its own emergency cuts it (C0_self_save: C2
                                                        survive's Frost Nova on a mob hitting it in melee, after the
                                                        global cooldown; C, Supervisor msg_93b5c09eaa35, 2026-12-09;
-                                                       the same rows first in R_retreat and ROOTED)
+                                                       the same rows first in ROOTED; R_retreat does not wait:
+                                                       its Frost Nova and walk go at once, msg_d1208f0117a9)
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
       C2 保命: hp < 50 % (walking: < 60 %), out of Owenheal's 30 yd or sight
                                                     -> Frost Nova when a mob hits it in melee (next round: walk);
@@ -1111,7 +1112,8 @@ def c0_survive_nova(c):
 
 
 # its own cast bar (C, Supervisor msg_93b5c09eaa35): the self-save row first (Frost Nova after the global cooldown, else
-# None), then the hold; C_fight names them C0_self_save / C0_casting, R_retreat and ROOTED self_save / casting
+# None), then the hold; C_fight names them C0_self_save / C0_casting, ROOTED self_save / casting (R_retreat has none
+# since msg_d1208f0117a9: the retreat's Frost Nova and walk go at once, the walk drops the bar)
 SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_survive_nova, hold=False)
 
 
@@ -2109,11 +2111,9 @@ TREE = Group(
     Group("W_handoff", *(Rule(n, w, t) for n, w, t in GIVE), when=give_active),
     # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back;
     # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869); its own cast bar (one
-    # started before the retreat): only its survive Frost Nova cuts it, the retreat's Frost Nova and the walk wait (C,
-    # msg_93b5c09eaa35)
-    S.retreat_group(before=(Rule("self_save", rooted_casting, SELF_SAVE_IN_BAR),   # 读条中只救自己（改动 C）
-                            Rule("casting", rooted_casting, lambda c: HOLD),       # 其他都等读条结束：不走、不放冰环
-                            Rule("frost_nova", lambda c: True, r_nova)),
+    # started before the retreat) holds neither: the Frost Nova cuts it, the walk's move drops it (Supervisor
+    # msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉正在读的条"; shared.bar_drop_mark)
+    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),),
                     rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),

@@ -638,7 +638,7 @@ function formatCastFailed(r, t, member) {
     key: 'failed', who: member };
 }
 // ---------------------------------------------------------------- its own cast bar as the teammates' looks show it
-// (decide/trees/shared.py follow_cast_bar / cut_cast_bar, A, Supervisor msg_93b5c09eaa35): the server's bar moved the wait
+// (decide/trees/shared.py follow_cast_bar / cut_cast_bar / drop_cast_bar, A, Supervisor msg_93b5c09eaa35 / msg_d1208f0117a9): the server's bar moved the wait
 const BAR_HOW = { idle: '没在读条', other: '在读别的技能', done: '已读完' };
 function castBarText(r) {
   const bar = r.spell ? `${r.spell} 读条` : '读条';
@@ -654,6 +654,11 @@ function castBarText(r) {
       return `${bar}${after}：没有队友看得到它，按自己的计时等（还剩 ${r.left_s ?? '?'} 秒）`;
     case 'cut':
       return `${bar}被自己的 ${r.by || '?'} 顶掉${after}（公共冷却过后服务器受理新施法会打断读条），读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
+    case 'dropped': {
+      // shared.drop_cast_bar (Supervisor msg_d1208f0117a9): the retreat's walk went at once and its move cut the bar
+      const why = r.why === 'retreat' ? '大撤退开始马上走' : (r.why || '移动');
+      return `${bar}丢掉${after}：${why}，移动打断了读条，读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
+    }
     default:
       return `读条：${r.cast_bar}`;
   }
