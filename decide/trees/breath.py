@@ -33,12 +33,16 @@ attack, no cast bar, the healer and mage follow the main), so a stand there is s
 did. Once surfacing began it goes on until it breathes again, also when it moves again, a fight starts or a longer
 bar (a potion) takes it from stage 3 back to stage 2; only a bar longer than IMPORTANT_S (stage 1) ends it.
 
-The main above (W6a item 4, review-breath-w6a-20261209, Supervisor msg_73b10123f57e decision 4): stuck the same way
-(not in a standing fight) while the main breathes in the water above it (main_above(): its own fresh status says
-swimming, its bar not draining, alive, this map, within SHORE_MAX_YD, RISE_MIN_YD or more higher) surfaces from stage 1
-on ("main_up", logged early with main_up): longmove's W5 wait halts the main on the water's surface and waits for all
-to breathe, and the healer / mage within FOLLOW_MAX_YD of it get no follow, so they stood until stage 2 (30 s). Begun
-so, it goes on until it breathes (a stage-1 bar does not end it).
+The main above (W6a item 4, review-breath-w6a-20261209, Supervisor msg_73b10123f57e decision 4), behind the switch
+breath_main_above (decide/config.json, per character, DEFAULT false: missing or anything but true = off; Supervisor
+msg_92a96be42322; main_above_on): stuck the same way (not in a standing fight) while the main breathes in the water
+above it (main_above(): its own fresh status says swimming, its bar not draining, alive, this map, within SHORE_MAX_YD,
+RISE_MIN_YD or more higher) surfaces from stage 1 on ("main_up", logged early with main_up): longmove's W5 wait halts
+the main on the water's surface and waits for all to breathe, and the healer / mage within FOLLOW_MAX_YD of it get no
+follow, so they stood until stage 2 (30 s). Begun so, it goes on until it breathes (a stage-1 bar does not end it)
+while the switch stays on. Off: as W3 before it (2d0ffcb), the stage-1 stuck waits for stage 2. Switched off during a
+main_up surfacing: at stage 1 the next pass ends it, as a stage-1 bar ends any surfacing (the tree decides again); at
+stage 2 or 3 it goes on until it breathes, as W3's surfacings do.
 
 Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
   - first stop_follow (W1), whether or not this guard knows of a follow: the server follow held them under water, and
@@ -123,6 +127,7 @@ DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0
 WAYS = ("up", "air", "shore_main", "shore_own")
 LEVEL = {1: ("notice", "提示"), 2: ("important", "重要"), 3: ("warning", "警告")}
 EARLY = ("stuck", "main_up")   # due()'s early surfacings (W3; W6a item 4): logged early
+MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for this character (default off)
 EPISODE, AIR, TRACK, DRY = "breath", "breath_air", "breath_track", "breath_dry"     # memory keys
 AFTER = "breath_after"   # memory key: the follow wait after a surfacing (review-breath-w1-w5-20261209 item 2)
 
@@ -214,9 +219,10 @@ def stuck(c, r=None):
 def due(c, r=None):
     """Whether A_breath surfaces this round: "warning" (stage 3), "stuck" (stage 2 and stuck: W3, not while it stands
     in a fight: standing_fight, review-breath-w1-w5-followup-20261209 low 2), "main_up" (stage 1, stuck the same way and
-    the main breathes in the water above it: main_above, review-breath-w6a-20261209 item 4), "on" (surfacing began
-    earlier this episode: stage 2, or stage 1 begun as main_up); None: the tree decides as usual (a stale status, the
-    bar not draining, stage 1 otherwise, no position)."""
+    the main breathes in the water above it: main_above, review-breath-w6a-20261209 item 4; only with the switch
+    breath_main_above on, main_above_on), "on" (surfacing began earlier this episode: stage 2, or stage 1 begun as
+    main_up while the switch is on); None: the tree decides as usual (a stale status, the bar not draining, stage 1
+    otherwise, no position)."""
     r = reading(c) if r is None else r
     if not r or r.get("stale") or not r["draining"] or _z(c.my.get("pos")) is None:
         return None
@@ -224,14 +230,20 @@ def due(c, r=None):
     if st == 3:
         return "warning"
     began = (c.memory.get(EPISODE) or {}).get("surfacing")
-    if began and (st == 2 or began == "main_up"):
+    if began and (st == 2 or (began == "main_up" and main_above_on(c))):
         return "on"
     if stuck(c, r) and not standing_fight(c):
         if st == 2:
             return "stuck"
-        if main_above(c):
+        if main_above_on(c) and main_above(c):
             return "main_up"
     return None
+
+
+def main_above_on(c):
+    """This character's switch breath_main_above is on (decide/config.json; Supervisor msg_92a96be42322: main_up waits
+    behind a switch, default off; missing or anything but true = off). Off: due() as W3 before W6a (2d0ffcb)."""
+    return c.setting(MAIN_ABOVE_SWITCH, False) is True
 
 
 def main_above(c):
@@ -377,10 +389,10 @@ def prepare(c):
                                    "how": (ep.get("up") or {}).get("how"), "sends": ep["sends"],
                                    "risen_yd": _risen(pos, ep), **_facts(c, r, ep)})
         ep["warn_t"] = c.now
-    if st == 1 and ep.get("surfacing") != "main_up":
+    if st == 1 and not (ep.get("surfacing") == "main_up" and main_above_on(c)):
         # more than IMPORTANT_S left (a potion of Underwater Breathing): not about to drown, the tree decides; a later
         # drop to stage 3 starts over with its stop_follow. Not a surfacing begun at stage 1 because the main breathes
-        # above it (main_up, W6a item 4): that goes on until it breathes
+        # above it (main_up, W6a item 4) while the switch breath_main_above is on: that goes on until it breathes
         ep["up"] = ep["unfollowed"] = ep["surfacing"] = None
     s = stuck(c, r) if not standing_fight(c) else None   # no stuck line while it stands in a fight (low 2)
     if s and ep.get("stuck_t") is None:

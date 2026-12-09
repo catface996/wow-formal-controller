@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算）；上浮前先停跟随；上浮方式（垂直往上 / 回到最后能呼吸的点 / 去主力站的位置 / 去自己待过的岸边点）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（垂直往上 / 回到最后能呼吸的点 / 去主力站的位置 / 去自己待过的岸边点）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -585,7 +585,7 @@ function breathText(r) {
   const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
   const better = r.from && r.stage && r.from > r.stage ? `（从${BREATH_LEVEL[r.from] || r.from}好转，气变长了）` : '';
   const how = (h) => BREATH_HOW[h] || h || '?';
-  const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : '（卡住提前）') : '';   // W6a item 4: main_up
+  const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : '（卡住提前）') : '';   // W6a item 4: main_up (switch breath_main_above, default off)
   const ref = r.to_ref || {};
   const shore = ref.source === 'main' ? `（主力 ${ref.member || '?'} 站的位置，${ref.yd ?? '?'} 码）`
     : ref.source === 'own_dry' ? `（自己 ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码）` : '';
@@ -599,7 +599,7 @@ function breathText(r) {
       return `【警告】快溺水了：${left}${held}${where}，主动上浮`;
     // W3: stuck under water (in water, the bar draining, moved < 1 yd in 10 s); the line is not written while it stands
     // in a fight, it is in a travel hold (review-breath-w1-w5-followup-20261209 low 2)
-    case 'stuck': return `【水下卡住】${r.still_s ?? '?'} 秒只动了 ${r.moved_yd ?? '?'} 码：${left}${where}；不再重发跟随，剩 30 秒内就提前上浮（脱战或赶路不还手时；主力在它上面的水面能呼吸时不等 30 秒）`;
+    case 'stuck': return `【水下卡住】${r.still_s ?? '?'} 秒只动了 ${r.moved_yd ?? '?'} 码：${left}${where}；不再重发跟随，剩 30 秒内就提前上浮（脱战或赶路不还手时；开关 breath_main_above 打开时，主力在它上面的水面能呼吸就不等 30 秒）`;
     // W1: the stop_follow before the first way up
     case 'unfollow': return `上浮前先停跟随${early}：${left}${where}${r.following ? '' : '（守护不知道有跟随，照样停）'}`;
     case 'surface':

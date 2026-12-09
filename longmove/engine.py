@@ -2705,18 +2705,29 @@ class Walker:
         main's swimming turned true; item 1 a), Supervisor msg_73b10123f57e decision 1): the main's z where its status
         last said it was not swimming (self.main_dry, on this map, within surface_near_yd: src "dry"), less
         surface_margin_yd; without that point its z now as the floor itself (src "here"). A sample lower than an entry
-        floor takes its place only when seen lower on two ticks in a row (item 8: one diver read with a status a tick
-        old); a higher one at once. Forgotten (a swim_surface "end" line) once the main no longer swims or is farther
-        than surface_forget_yd from where it was seen; someone breathing at the floor less SURFACE_CONFIRM_YD or higher
-        sees it again there (the distance counts from there; approved, decision 3). A surface found or raised by
-        SURFACE_LOG_YD or more: a swim_surface "set" line. The tick the main's swimming turns true marks
-        w["swim_start"]: the step it walks is sent again at the floor (_walk; item 1 b))."""
+        floor takes its place only when seen lower on two records in a row (item 8: one diver read with a status a tick
+        old; review-breath-w6a-followup-20261209 low 2: two records by the view's ts, not two ticks: longmove reads
+        data/snapshot.json every tick and the collector writes it about once a second, so the same record is often read
+        on two ticks, which is one reading); a higher one at once. Forgotten (a swim_surface "end" line) once the main
+        no longer swims; a seen surface also once the main is farther than surface_forget_yd from where it was seen
+        (someone breathing at the floor less SURFACE_CONFIRM_YD or higher sees it again there: the distance counts from
+        there; approved, decision 3). An entry floor is not forgotten by distance (follow-up low 1): it is taken only in
+        the tick the main's swimming turns true, so once forgotten while the main still swam nothing took its place
+        until a fresh sample did; with every status 2 s old (none counts, _surface_sample) the steps went back to the
+        river bed 150 yd on and the walk stopped as "这段路线在水下" on a river it could swim. The floor gone while the
+        main still swims (a seen one far off): w["sent"] is cleared, so the next step goes out at once (the step point
+        is kept at the path's depth, the main floating at the old floor stands a water's depth above it: not reached,
+        not sent again, stuck after stuck_s). A surface found or raised by SURFACE_LOG_YD or more: a swim_surface "set"
+        line. The tick the main's swimming turns true marks w["swim_start"]: the step it walks is sent again at the
+        floor (_walk; item 1 b))."""
         c, w = self.cfg, self.w
         mm = mem.get(self.main) or {}
+        ts = num((self.view_now or {}).get("ts"), self.deps.clock())   # the record this tick read (low 2)
+        floor_was = w.get("swim_floor")
         swim = bool(mm.get("swimming"))
         was, w["swim_was"] = w.get("swim_was"), swim
         s = w.get("surf")
-        if s is not None and (not swim or d3(mp, s["at"]) > c["surface_forget_yd"]):
+        if s is not None and (not swim or (s["how"] == "seen" and d3(mp, s["at"]) > c["surface_forget_yd"])):
             self.log("swim_surface", state="end", why="ashore" if not swim else "far", z=round(s["z"], 1),
                      how=s["how"], at=r1(mp))
             s = None
@@ -2744,9 +2755,9 @@ class Walker:
                     if seen["floor"] >= s["floor"]:
                         new = seen
                     else:
-                        last, low = w.get("seen_low"), (n, p[2])
-                        if last and last[0] == n and abs(last[1] - p[2]) <= SURFACE_CONFIRM_YD:
-                            new = seen      # the same one at the same height a tick later: it floats there
+                        last, low = w.get("seen_low"), (n, p[2], ts)
+                        if last and last[0] == n and abs(last[1] - p[2]) <= SURFACE_CONFIRM_YD and ts > last[2]:
+                            new = seen      # the same one at the same height in a later record: it floats there
                 elif p[2] >= s["floor"] - SURFACE_CONFIRM_YD:
                     s["at"] = list(p)   # someone breathes at about that surface here: the 150 yd count starts again
                 if new is not None:
@@ -2756,6 +2767,8 @@ class Walker:
         w["seen_low"] = low
         w["surf"] = s
         w["swim_floor"] = None if s is None else s["floor"]
+        if swim and floor_was is not None and w["swim_floor"] is None:
+            w["sent"] = None    # follow-up low 1: the next step at once, not a stand at a step point it cannot reach
         return w["swim_floor"]
 
     def _surface_log(self, s, mp):

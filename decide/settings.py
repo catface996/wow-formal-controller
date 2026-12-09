@@ -7,8 +7,10 @@ offers); Owentank heal_reach (the 30 yd heal reach, decide/trees/tank.py) and ne
 reach replaces a far lock the reach holds), both missing = off; Owentank retreat_stuck_to (decide/trees/shared.py
 stuck_to_on), missing = off; retreat_rooted, all five (decide/trees/shared.py rooted_on: held in place in a retreat
 by a root / stun debuff, no skip, hit back, heal as usual; Supervisor msg_1f58903c6869, off until the user answers,
-msg_1d63b9bd5104), missing or anything but true = off. Re-read when the file changes (no restart); unreadable: the
-last good values."""
+msg_1d63b9bd5104), missing or anything but true = off; breath_main_above, all five (decide/trees/breath.py
+main_above_on: stuck under water while the main breathes in the water above, surface from stage 1 on, "main_up";
+Supervisor msg_92a96be42322: behind a switch, default off), missing or anything but true = off. Re-read when the file
+changes (no restart); unreadable: the last good values."""
 import json
 from pathlib import Path
 
