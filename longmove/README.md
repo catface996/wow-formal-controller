@@ -23,6 +23,7 @@
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}, "loot"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样。`loot: false`：这一趟打完不拾取（见“战后拾取”） |
 | `POST /api/longmove/nodes` `{"discovered"?: [...], "undiscovered"?: [...]}` | 告诉长途移动五个人都开过 / 都没开过哪些飞行点（编号或名字片段），记进 `data/longmove/nodes.json`；回答里 `usable` 是现在能飞的航点 |
+| `GET /api/loot`、`POST /api/loot/run \| hold \| release` | loot+（战后拾取增强版）的状态、按请求拾取一轮（`wait_s` 0–120：等这一轮结束再回，带汇总句）、舵手的手动锁；见 `lootplus/README.md` 和下面"宿主 loot+" |
 
 `avoid`：不能用的飞行点（编号或名字片段，最多 30 个，例如 `["Thorium Point", "Morgan's Vigil"]`），规划时当作没开过。另外，长途移动在飞行管理员旁边每次 flight_map 都会记下每个人开过哪些航点、缺哪个（`data/longmove/nodes.json`），之后每次规划都避开有人缺的航点；到了飞行管理员才发现有人飞不了这一跳时，它会避开这个航点从这里重新规划（每次移动最多 `max_replans` 次），而不是直接停下。记错了可以删掉这个文件。
 
@@ -60,6 +61,14 @@
 - 记录：事件 `loot_scan`（找到哪些、跳过哪些和原因、这次用的敌人距离 `enemy_yd`）、`loot`（尸体、谁、`ok`、金币 `gold`、拿到的 `items`、留在尸体上的 `remaining`、`bag_full`、`master_loot`、失败原因 `error`）、`loot_done`（how：`done`、`loot_max_s 30 s`、`interrupted: fight` 之类、`attacked: <谁>`、`the move stopped`；`looted`、`failed`、`left`、`took_s`）。状态里的 `looted` 是这一趟拾取成功的尸体数（同一具只算一次），简报里只在大于 0 时出现；状态里 `loot` 说明这一趟开没开。
 - 关掉：`longmove/config.json` 的 `loot` 设 0；或者 start 带 `"loot": false`，只对这一趟有效。
 - 没做：需要掷骰（need / greed）的物品不在 loot 的回答里，长途移动看不到、不记、也不替任何人选；队长分配（master loot）的物品不分配，只记在 `loot` 事件的 `master_loot` 里；自由拾取时任务物品不会优先给最需要的人（拾取前不知道尸体里有什么），收集任务仍由执行者按任务名单拾取。
+
+### 宿主 loot+（2026-12-09，`lootplus/`，设计 `docs/design-loot-plus-20261209.md`）
+
+- 服务进程里多一个 `Looter`（`__main__.make_looter`，和 walker 共用同一个 `Live`：同一套会话、同一份每人调用间隔、同一个退避；建不起来只记一行 error，长途移动照常）。主循环在同一把锁里先 `walker.tick()` 再 `looter.tick()`，各自 try/except（`tick_both`）。退出时：`stop_or_abort(walker, …)` → `looter.stop("exit", halt=True)`（只停 loot+ 正在派去走的非主力，`call_now`，尽力而为）→ `flush_danger` / `flush_notify`（`after_stop`）。loot+ 的日志在 `logs/lootplus.jsonl`。
+- `lootplus/config.json` 的 `mode` 默认 `off`：loot+ 只写启动时一行 config，零调用，长途移动的一切和以前一样。
+- **方式 2**（`longmove_delegate`，默认关）：开着并且 loot+ 的拾取实际是 live 时（`looter.delegating()`），`_loot_begin` 不再自己 look，先调 `looter.start_run("longmove", loot_yd, enemy_yd（撤退后 40）, max_s=loot_max_s)`。接受：walker 进入等待（wait key `loot`，"loot+ 拾取中"），每个 tick 看 `looter.run_done(run)`，结束了（`loot_done` 的 how 是 `lootplus: <how>`，带 `summary`）或者自己计时满 `loot_max_s` + 5 秒（`looter.stop("longmove wait over")`，how `lootplus: wait_over`）就照常休息 / 停下 / 继续走。不接受：照旧自己捡，`loot_scan` 行带 `lootplus_refused: <原因>`。开关关着：`start_run` 根本不调，拾取逐个事件和以前一样（`tests/test_lootplus_host.py` 比对）。
+- 等 loot+ 时 walker 的暂停分支判成 fight / retreat / transport：`looter.stop("longmove pause: <原因>")`（loot+ 零调用），walker 自己停主力照旧（`_halt_main`）；`stop` / `abort` / 出错的 `stop_or_abort`：`looter.stop("longmove stop")`；`Walker.start` 先 `looter.stop("longmove start")`（不停人）。
+- HTTP：`/api/loot`、`/api/loot/run`、`/api/loot/hold`、`/api/loot/release` 转给 `lootplus/http.py`，Host / Origin / JSON 的检查和这里其他接口一样。
 
 ### 高等级怪：拒绝出发、路上停下（2026-12-08，`longmove/danger.py`）
 

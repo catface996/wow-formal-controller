@@ -265,6 +265,8 @@ class Walker:
         self.stall_for = None                  # the move (t0) a stall notice went out for
         self.closing = False         # the service exits: no new move (a start waiting for the lock is refused)
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
+        self.looter = None           # loot+ (lootplus/runner.py Looter) when the service hosts it (longmove/__main__.py)
+        self.lp = None               # the loot step handed to loot+ (method 2): {run, t0} (_lp_tick)
         self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
         self.rested = None           # the rest is over: loot, then the resume event (its fields) and the walk
         self.mage_wait = False       # a rest waits for the mage: until rest_mage_full_pct (_mage_low)
@@ -973,6 +975,7 @@ class Walker:
             self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
             self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])
             return refused
+        self._lp_stop("longmove start")   # loot+ ends its run, sending nothing (3.3 A): the long move leads now
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
                                           "allow": list(allow or []),
@@ -1115,6 +1118,8 @@ class Walker:
                 return self._wait("grace", why[1])
             if self.lt is not None:
                 self._loot_end(now, f"interrupted: {key}")
+            if self.lp is not None:
+                self._lp_end(now, f"longmove pause: {key}")   # loot+ ends sending nothing (3.1 item 2)
             self.post_stop, self.rested, self.loot_due = False, None, False
             self.rest_saved = None   # a fight ends that rest; the one after the fight starts afresh
             self.mage_wait = False   # ... and judges the mage afresh (review-mage-mana-followup suggestion 1: a rest
@@ -1180,6 +1185,9 @@ class Walker:
         if self.lt is not None:
             if not self._loot_tick(mem, now):
                 return
+        if self.lp is not None:
+            if not self._lp_tick(now):
+                return
         if self.post_stop:
             self.post_stop = False
             if self.retreat_seen and not c["resume_after_retreat"]:
@@ -1228,7 +1236,7 @@ class Walker:
     def _resumed(self, now, replan, **extra):
         """Back from a wait / pause: the paused time does not count for the straggler and gathering timers. extra: more
         fields for the resume event (the pre-start rest's)."""
-        if replan or self.lt is None:
+        if replan or (self.lt is None and self.lp is None):
             self._pause_close(now)    # a stale / unread wait inside the loot stage keeps the fight time open
         if self.wait:
             self.log("resume", key=self.wait[0], **extra)
@@ -1278,21 +1286,84 @@ class Walker:
     # --- loot after a fight (user 2026-12-07 "注意，打完怪，要loot") -------------------------------------------------
     def _loot_begin(self, mem, mp, now):
         """A fight / retreat pause is calm: the main's look -> the party's corpses to loot (loot_corpses), nearest
-        first, as the loot stage. Nothing to loot: no stage (the walk goes on this tick, as before)."""
+        first, as the loot stage. Nothing to loot: no stage (the walk goes on this tick, as before).
+        loot+ delegation (docs/design-loot-plus-20261209.md 3.1 item 2; looter.delegating(): longmove_delegate on and
+        loot+'s loot live): looter.start_run("longmove", ...) first; accepted: the walker waits for that run (_lp_tick,
+        wait key loot) and looks at nothing itself; refused: it loots as always, its loot_scan line with
+        lootplus_refused. Not delegating: exactly as before (start_run is not called)."""
+        c = self.cfg
+        enemy_yd = c["loot_enemy_retreat_yd"] if self.loot_retreat else c["loot_enemy_yd"]
+        refused = None
+        if self._lp_delegating():
+            try:
+                r = self.looter.start_run("longmove", loot_yd=c["loot_yd"], enemy_yd=enemy_yd, max_s=c["loot_max_s"])
+            except Exception as e:  # noqa: BLE001  loot+'s trouble never stops the move: the walker loots
+                r = {"accepted": False, "why": f"error: {type(e).__name__}"}
+            if r.get("accepted"):
+                self.lp = {"run": r.get("run"), "t0": now}
+                self.wait = ("loot", "loot+ 拾取中")
+                self.log("loot_scan", lootplus_run=r.get("run"), enemy_yd=enemy_yd)
+                return
+            refused = r.get("why") or "?"
+        extra = {"lootplus_refused": refused} if refused else {}
         try:
             ans = self._call(self.main, "look", kinds=["creature"])
         except Exception as e:  # noqa: BLE001  no loot this time, the walk goes on
-            self.log("loot_scan", error=str(e)[:160])
+            self.log("loot_scan", error=str(e)[:160], **extra)
             return
-        c = self.cfg
-        enemy_yd = c["loot_enemy_retreat_yd"] if self.loot_retreat else c["loot_enemy_yd"]
         todo, skipped = loot_corpses(ans, mem, mp, c, self.bag_full, enemy_yd=enemy_yd, done_ids=self.looted_ids)
-        if todo or skipped:
+        if todo or skipped or refused:
             self.log("loot_scan", corpses=[f"{t['name']} ({t['who']}, {t['yd']} yd)" for t in todo],
-                     skipped=skipped or None, enemy_yd=enemy_yd)
+                     skipped=skipped or None, enemy_yd=enemy_yd, **extra)
         if todo:
             self.lt = {"t0": now, "queue": todo, "cur": None, "done": 0, "failed": 0}
             self.wait = ("loot", f"战后拾取：{len(todo)} 具")
+
+    def _lp_delegating(self):
+        try:
+            return self.looter is not None and bool(self.looter.delegating())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _lp_tick(self, now):
+        """Waiting for the loot+ run the loot step was handed to: its end (run_done: done / off / error / ...), or
+        loot_max_s + 5 s of the walker's own clock (loot+ stuck: it is told to stop, sending nothing). -> True when
+        the wait is over (the walk goes on: rest / stop / walk as after its own loot stage)."""
+        lp = self.lp
+        try:
+            done = self.looter.run_done(lp["run"])
+        except Exception:  # noqa: BLE001
+            done = {"how": "error", "summary": None}
+        if done is None and now - lp["t0"] < self.cfg["loot_max_s"] + 5.0:
+            self.wait = ("loot", "loot+ 拾取中")
+            return False
+        if done is None:
+            self._lp_stop("longmove wait over")
+            done = {"how": "wait_over", "summary": None}
+        self.lp = None
+        self.log("loot_done", how=f"lootplus: {done.get('how')}", lootplus_run=lp["run"],
+                 summary=done.get("summary"), took_s=round(now - lp["t0"], 1))
+        if self.wait and self.wait[0] == "loot":
+            self.wait = None
+        return True
+
+    def _lp_stop(self, why):
+        """loot+ ends its run sending nothing (3.3 A); never raises."""
+        if self.looter is None:
+            return
+        try:
+            self.looter.stop(why)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _lp_end(self, now, why):
+        """The walker pauses / stops / aborts while it waits for loot+: loot+ ends sending nothing; the walker's own
+        halt of the main is as always (the pause branch, _stop)."""
+        lp, self.lp = self.lp, None
+        self._lp_stop(why)
+        self.log("loot_done", how=why, lootplus_run=lp["run"], took_s=round(now - lp["t0"], 1))
+        if self.wait and self.wait[0] == "loot":
+            self.wait = None
 
     def _loot_tick(self, mem, now):
         """One tick of the loot stage (at most one order per character, one loot call): the looter (and the main
@@ -1506,6 +1577,8 @@ class Walker:
     def _end(self, phase, why):
         if self.lt is not None:
             self._loot_end(self.deps.clock(), f"the move {phase}", halt=True)
+        if self.lp is not None:
+            self._lp_end(self.deps.clock(), "longmove stop")
         self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
@@ -1857,7 +1930,12 @@ class Walker:
                 self._loot_end(now, "aborted", halt=True)
         except Exception:  # noqa: BLE001
             pass
-        self.lt = None
+        try:
+            if self.lp is not None:
+                self._lp_end(now, "longmove stop")
+        except Exception:  # noqa: BLE001
+            pass
+        self.lt = self.lp = None
         self.phase, self.why, self.wait, self.stop_req = "stopped", why, None, None
         try:
             self.log("stop", why=why, aborted=True)

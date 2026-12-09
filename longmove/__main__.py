@@ -66,6 +66,55 @@ def release_lock(path):
         pass
 
 
+def make_looter(live, walker, log):
+    """loot+ (lootplus/runner.py, docs/design-loot-plus-20261209.md 2.2) in this service, sharing its Live: one
+    MCP session a member, one pace, one backoff. It never stops the long move: a failure to build it leaves it out
+    (None, logged)."""
+    try:
+        from lootplus.runner import Looter
+        looter = Looter(live, walker, root=config.ROOT)   # logs/, data/ of this service (a test's temp root)
+    except Exception as e:  # noqa: BLE001
+        log({"event": "error", "error": f"lootplus: {type(e).__name__}: {str(e)[:200]}",
+             "trace": traceback.format_exc()[-1500:]})
+        return None
+    walker.looter = looter
+    return looter
+
+
+def tick_both(walker, looter, log):
+    """One tick of the service (under its lock): the walker's, then loot+'s, each in its own try / except."""
+    try:
+        walker.tick()
+    except Exception as e:  # noqa: BLE001  one bad tick stops the move, never the service
+        log({"event": "error", "error": f"{type(e).__name__}: {str(e)[:200]}", "trace": traceback.format_exc()[-1500:]})
+        stop_or_abort(walker, f"长途移动出错：{type(e).__name__}: {str(e)[:120]}")
+    if looter is not None:
+        try:
+            looter.tick()               # it never raises itself (3.5); this is the last guard
+        except Exception as e:  # noqa: BLE001
+            log({"event": "error", "error": f"lootplus tick: {type(e).__name__}: {str(e)[:200]}"})
+
+
+def shutdown(walker, looter, why):
+    """The exit, in this order (design 2.2): the move's stop (the main stops), loot+'s stop with halt (B: the
+    members it sent walking, never the main; best effort, a call_now may take its 5 s), then the flushes. (main
+    writes the first step itself, then after_stop.)"""
+    stop_or_abort(walker, why)
+    after_stop(walker, looter)
+
+
+def after_stop(walker, looter):
+    """The exit after the move's stop: loot+'s B stop (best effort), then the flushes (shutdown)."""
+    if looter is not None:
+        try:
+            looter.stop("exit", halt=True)
+        except Exception:  # noqa: BLE001
+            pass
+    walker.flush_danger()     # what the high-level mob memory learnt since its last write (first: quick)
+    walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s);
+                              # what is not sent stays in the outbox for the next start
+
+
 def stop_or_abort(walker, why):
     """Stop the move; when the stop itself fails, abort it (the move ends there and its notify still goes out)."""
     try:
@@ -139,9 +188,10 @@ def main(argv=None):
     logs.mkdir(parents=True, exist_ok=True)
     port = args.port or int(cfg["port"])
     cfg["port"] = port                # the walker's notify text names this server's address
+    looter = make_looter(live, walker, live.log)
     try:
         srv = make_server(walker, lock := threading.Lock(), port,
-                          info={"pid": os.getpid(), "parent_pid": args.parent_pid or None})
+                          info={"pid": os.getpid(), "parent_pid": args.parent_pid or None}, looter=looter)
     except OSError as e:
         print(f"longmove: cannot listen on 127.0.0.1:{port}: {e}", file=sys.stderr)
         return 2
@@ -177,12 +227,7 @@ def main(argv=None):
         while True:
             t0 = time.time()
             with lock:
-                try:
-                    walker.tick()
-                except Exception as e:  # noqa: BLE001  one bad tick stops the move, never the service
-                    live.log({"event": "error", "error": f"{type(e).__name__}: {str(e)[:200]}",
-                              "trace": traceback.format_exc()[-1500:]})
-                    stop_or_abort(walker, f"长途移动出错：{type(e).__name__}: {str(e)[:120]}")
+                tick_both(walker, looter, live.log)
             if stop_file.exists():
                 why = "stop_file"
                 break
@@ -200,9 +245,7 @@ def main(argv=None):
         walker.closing = True         # a start that planned and waits for the lock is refused
         with lock:
             stop_or_abort(walker, f"长途移动程序退出（{why}）")
-            walker.flush_danger()     # what the high-level mob memory learnt since its last write (first: quick)
-            walker.flush_notify()     # a move's notify still goes out (bounded: 3 orca calls x notify_timeout_s + 5 s);
-                                      # what is not sent stays in the outbox for the next start
+            after_stop(walker, looter)    # loot+'s stop with halt, then flush_danger / flush_notify (shutdown)
         srv.shutdown()
         srv.server_close()            # free the port at once (the console starts the next one there)
         live.log({"event": "exit", "why": why})
