@@ -609,6 +609,21 @@ class Pauses(unittest.TestCase):
         self.assertEqual(len(halts), 1)
         self.assertLess(d3(wd.last_move("Owentank"), wd.m["Owentank"]["pos"]), 8.0, "stopped about where it stood")
 
+    def test_the_halt_goes_through_call_now_when_the_deps_have_it(self):
+        """Supervisor msg_931eb11493bf: the halt of the main is not held by the collector's backoff pace: the walker
+        sends it with deps.call_now (live.Live.call_now); deps without it (older fakes) get deps.call as before."""
+        wd, w = started(LONG, 6)
+        now_calls = []
+
+        def call_now(member, tool, **a):
+            now_calls.append((member, tool))
+            return wd.call(member, tool, **a)
+        wd.call_now = call_now
+        wd.m["Owenblade"]["attacked"], wd.travel = True, "travelling"
+        wd.step(w, 4)
+        self.assertEqual(w.wait[0], "fight")
+        self.assertEqual(now_calls, [("Owentank", "move_to")], "the halt, and only the halt")
+
     def test_in_a_travel_hold_the_walk_goes_on(self):
         """User rule 赶路不还手: attacked while travelling, module 2 holds fire and the party runs on."""
         wd, w = started(LONG, 6)

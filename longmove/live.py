@@ -562,6 +562,12 @@ class Live:
         """One game call: an error answer raises GameError at once (a lost answer is sent again once, RETRY_TOOLS)."""
         return self._send(member, tool, args, False, None)
 
+    def call_now(self, member, tool, **args):
+        """call, never held by the collector's backoff pace (Supervisor msg_931eb11493bf: "停下主力（stop）不受 3 秒限制，
+        立刻发"): the walker's halt of the main, a safety stop that must not wait up to pace_s while the main walks on
+        (~20 yd). It still counts as the member's last call for the next one's pace."""
+        return self._send(member, tool, args, False, None, unpaced=True)
+
     def call_patient(self, member, tool, on_busy=None, cancelled=None, **args):
         """call, but an answer the server refused as busy (BUSY_RE) is sent again after BUSY_WAITS_S (BUSY_TOOLS
         only; while the collector backs off once, after pace_s: _busy_waits). The walker uses it only where one
@@ -584,13 +590,16 @@ class Live:
             left -= d
         return not cancelled()
 
-    def _send(self, member, tool, args, patient, on_busy, cancelled=None):
+    def _send(self, member, tool, args, patient, on_busy, cancelled=None, unpaced=False):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
         with self.locks[member]:
             attempt = busy = 0
             while True:
-                self._pace(member, tool, cancelled)
+                if unpaced:
+                    self.sent_t[member] = self.mono()   # call_now: sent at once, the next call paced from here
+                else:
+                    self._pace(member, tool, cancelled)
                 c = self.clients.get(member)
                 try:
                     if c is None:

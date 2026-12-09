@@ -1045,6 +1045,20 @@ class Backoff(unittest.TestCase):
         tank = [m for m, s, _ in sent if s == "wow_owenzb"]
         self.assertEqual([round(b - a, 3) for a, b in zip(tank, tank[1:])], [3.0, 3.0])
 
+    def test_call_now_is_not_held_by_the_backoff_and_counts_for_the_next(self):
+        """Supervisor msg_931eb11493bf: the halt of the main (call_now) goes at once while the collector backs off; the
+        next call to that member is paced from it."""
+        live, clk, sent, slept, _ = self.live()
+        self.publish(live, clk, True)
+        live.call("Owentank", "move_to", x=1, y=2, z=3)
+        clk["t"] += 2.0
+        clk["m"] += 2.0
+        live.call_now("Owentank", "move_to", x=1, y=2, z=3)    # 2 s after: no wait (a paced call would wait 1 s)
+        self.assertEqual(slept, [])
+        live.call("Owentank", "look")                          # the next one waits pace_s from the halt, not 1 s
+        self.assertEqual(slept, [3.0])
+        self.assertEqual([t for _m, _s, t in sent], ["move_to", "move_to", "look"])
+
     def test_normal_pacing_without_it_after_it_and_with_a_stale_record(self):
         live, clk, sent, slept, _ = self.live()
         for _ in range(3):

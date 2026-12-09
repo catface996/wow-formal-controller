@@ -1387,12 +1387,15 @@ class Walker:
         if self.w:
             self.w["hist"] = []        # standing while it waits is no sign of being stuck
 
-    def _call(self, member, tool, patient=False, **args):
+    def _call(self, member, tool, patient=False, now=False, **args):
         """patient (only where one failure stops the whole move): deps.call_patient, which sends a call the server
-        refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once."""
+        refused as busy again after short pauses (live.BUSY_WAITS_S); every other call is sent once. now (the halt of
+        the main, Supervisor msg_931eb11493bf): deps.call_now, not held by the collector's backoff pace."""
         try:
             if patient and hasattr(self.deps, "call_patient"):
                 return self.deps.call_patient(member, tool, on_busy=self._busy_note, cancelled=self._cancelled, **args)
+            if now and hasattr(self.deps, "call_now"):
+                return self.deps.call_now(member, tool, **args)
             return self.deps.call(member, tool, **args)
         except Exception as e:  # noqa: BLE001
             self.log("call_failed", member=member, tool=tool, args=args, error=str(e)[:200])
@@ -1475,7 +1478,7 @@ class Walker:
                 v = self.deps.view() or {}
                 mp = pt(((v.get("members") or {}).get(self.main) or {}).get("pos")) or self.last_mp
             if mp is not None and self.main:
-                self._call(self.main, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
+                self._call(self.main, "move_to", now=True, x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
                 self.log("halt", at=r1(mp))
         except Exception:  # noqa: BLE001  logged in _call
             pass
