@@ -598,11 +598,12 @@ class Collector:
                 text = reply["_error"]
             else:
                 text = (why or "no reply") if reply is None else f"no usable {tool} reply"
-            if reply is None:
-                self.items_lost.add((name, key))
-            else:
+            soon = reply is None or any(rx.search(str(text)) for _w, rx in BACKOFF_ERRORS)
+            if soon:              # no reply, or the backend out of breath (Too many open files, 502): not the read's
+                self.items_lost.add((name, key))   # fault, so min(period, ITEMS_LOST_S) later (Supervisor
+            else:                                  # msg_5289e755c625: review-lootplus-p0-followup-20261209 item 2)
                 self.items_lost.discard((name, key))
-            again = min(self.tun[period], ITEMS_LOST_S) if reply is None else self.tun[period]
+            again = min(self.tun[period], ITEMS_LOST_S) if soon else self.tun[period]
             if (name, key) not in self.items_err:
                 self.log({"member": name, "items_error": str(text)[:200], "read": tool, "again_s": again})
             self.items_err[(name, key)] = text

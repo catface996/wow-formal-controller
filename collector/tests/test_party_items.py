@@ -380,6 +380,23 @@ class Reads(Base):
         self.assertEqual([x["again_s"] for x in self.lines() if x.get("items_error")], [60],
                          "the first of the run is logged (60 s then), not the second")
 
+    def test_an_overload_error_is_tried_again_within_a_minute(self):
+        """Supervisor msg_5289e755c625 (review-lootplus-p0-followup-20261209 low 2): an answered error that says the
+        backend is out of breath (BACKOFF_ERRORS: Too many open files, 502) is not the read's fault: like a lost read
+        it is tried again min(period, 60 s) later, not a whole period (skills_s: 6 hours); another answered error
+        still waits its period."""
+        for text, lost, again in ((OPEN_FILES.replace("quest_log", "skills"), True, 60),
+                                  ("skills: HTTP Error 502: Bad Gateway", True, 60),
+                                  ("skills: not in world", False, 21600)):
+            self.make(skills_s=21600)
+            self.c.learn_items("Owentank", "skills", {"_error": text}, 1000.0)
+            self.assertEqual(("Owentank", "skills") in self.c.items_lost, lost, text)
+            self.assertEqual([x["again_s"] for x in self.lines() if x.get("items_error")][-1], again, text)
+            self.c.items_tried["skills"]["Owentank"] = 1000.0
+            self.c.fighting, self.c.last_round_ms = set(), 0       # (no round ran in this test: nobody read yet)
+            due = self.c.items_due(1000.0 + 61, busy=(), skip=())
+            self.assertEqual(due == ("Owentank", "skills"), lost, (text, due))
+
 
 class File(Base):
     def test_written_only_when_a_new_reading_came(self):
