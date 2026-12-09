@@ -4,6 +4,7 @@ drowning fixes W1-W3 of 2026-12-09 (Supervisor msg_9405d7109706; incident 2026-1
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
 import unittest
+from unittest import mock
 
 from decide.tests.party import BUFFS, Party, act, mob
 from decide.tests.test_travel import Walk
@@ -575,6 +576,28 @@ class Stuck(unittest.TestCase):
             u = next(r for r in lines(w.p, name) if r["breath"] == "unfollow")
             self.assertTrue(u["early"], name)
 
+    def test_in_a_travel_hold_the_paladin_and_the_rogue_stuck_surface_at_30_s(self):
+        """Review-breath-w1-w5-postapproval-20261209 low 3: the same travel hold for Owenlight / Owenblade (no b_follow:
+        the server follow of longmove), 20 s before 2aa120e, now 30 s like the healer and the mage; one stuck line."""
+        for name in ("Owenlight", "Owenblade"):
+            w = Walk()
+            w.p.mobs = [mob("A", (w.x - 1.5, 0, 0), TANK)]
+            spot = (w.x - 6.0, 0.0, -10.0)
+            first, nodes = None, set()
+            for left in range(58, 15, -1):
+                w.x += 2.0
+                w.place(Owentank={"combat": True, "attackers": ["A"]})
+                for m in w.p.mobs:
+                    m["pos"] = [w.x - 1.5, 0.0, 0.0]
+                under(w.p, name, left, pos=spot)
+                d = w.p.round()[name]
+                nodes.add((d["by"] or "").split("/")[1] if d["by"] else None)
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertEqual(first, (30, "unfollow"), name)
+            self.assertEqual(events(w.p, name).count("stuck"), 1, name)
+            self.assertTrue(next(r for r in lines(w.p, name) if r["breath"] == "unfollow")["early"], name)
+
     def test_it_needs_to_be_in_water(self):
         """Review item 9 (a mutation that survived): the bar draining but its status says swimming false is not
         stuck (the warning as before)."""
@@ -603,6 +626,283 @@ class Stuck(unittest.TestCase):
         times = [x[0] for x in p.guards["Owenlight"].memory[breath.TRACK]]
         self.assertEqual(times, sorted(set(times)))
         self.assertEqual(len(times), 5)
+
+
+class MainAbove(unittest.TestCase):
+    """W6a item 4 (review-breath-w6a-20261209, Supervisor msg_73b10123f57e decision 4): longmove's W5 wait halts the
+    main on the water's surface; the healer / mage within 5 yd of it get no follow (shared.FOLLOW_MAX_YD) and stood
+    under water until stage 2 (30 s). Stuck (10 s still, W3) while the main breathes in the water above: surface from
+    stage 1 on ("main_up", early). Behind the switch breath_main_above (Supervisor msg_92a96be42322, default off): these
+    tests set it (on=True); MainAboveSwitch has it off, missing and turned off mid-way."""
+
+    def stand(self, name=HEAL, main_swims=True, main_bar=None, main_z=-7.0, rounds=range(58, 30, -1), on=True,
+              main_x=2.0, p=None, **kw):
+        p = p or Party(who=(name,))
+        if on:
+            p.settings = {name: {breath.MAIN_ABOVE_SWITCH: True}}
+        got = []
+        for left in rounds:
+            under(p, name, left, pos=(0.0, 0.0, -10.0), **kw)
+            p.set(TANK, pos=(main_x, 0.0, main_z))
+            under(p, TANK, main_bar, swimming=main_swims)
+            d = p.round()[name]
+            got.append((left, case(d), act(d).get("do"), (act(d).get("pos") or [None] * 3)[2]))
+        return p, got
+
+    def test_stuck_under_a_main_breathing_above_surfaces_at_stage_1(self):
+        for name in (HEAL, FROST, "Owenlight", "Owenblade"):
+            p, got = self.stand(name)
+            first = next(g for g in got if g[1])
+            self.assertEqual(first[:3], (48, "unfollow", "stop_follow"), (name, got))
+            nxt = got[got.index(first) + 1]
+            self.assertEqual(nxt[1:], ("surface_first", "move", 20.0), (name, "straight up, z + 30"))
+            self.assertTrue(all(g[1] for g in got[got.index(first):]), (name, "it goes on at stage 1"))
+            u = next(r for r in lines(p, name) if r["breath"] == "unfollow")
+            self.assertEqual((u["early"], u.get("main_up")), (True, True), name)
+            s = next(r for r in lines(p, name) if r["breath"] == "surface")
+            self.assertEqual((s.get("early"), s.get("main_up")), (True, True), name)
+
+    def test_once_begun_it_goes_on_while_it_rises(self):
+        """Begun as main_up at stage 1, it goes on when it moves again (no longer stuck) until it breathes, as W3's
+        surfacing does at stage 2."""
+        p, got = self.stand(rounds=range(58, 46, -1))
+        self.assertEqual([g[1] for g in got][-2:], ["unfollow", "surface_first"], got)
+        for k, left in enumerate(range(46, 40, -1)):
+            under(p, HEAL, left, pos=(0.0, 0.0, -9.0 + 1.5 * k))     # rising 1.5 yd a round
+            p.set(TANK, pos=(2.0, 0.0, -2.0))
+            under(p, TANK, None)
+            self.assertIn(case(p.round()[HEAL]), ("surface_wait", "surface_on", "surface_unjudged"), left)
+
+    def test_it_ends_when_it_breathes_and_says_so(self):
+        p, got = self.stand(rounds=range(58, 44, -1))
+        under(p, HEAL, 50, state="recovering", pos=(0.0, 0.0, -6.0))
+        self.assertIsNone(case(p.round()[HEAL]))
+        ok = lines(p, HEAL)[-1]
+        self.assertEqual((ok["breath"], ok["early"], ok.get("main_up")), ("ok", True, True))
+
+    def test_not_without_a_main_breathing_above(self):
+        for kw, why in (({"main_swims": False}, "the main ashore: W2's shore way at stage 3"),
+                        ({"main_bar": 40}, "the main itself short of air"),
+                        ({"main_z": -9.5}, "not a yard above it"),
+                        ({"main_z": -12.0}, "below it")):
+            p, got = self.stand(rounds=range(58, 25, -1), **kw)
+            first = next((g for g in got if g[1]), None)
+            self.assertEqual(first[:2] if first else None, (30, "unfollow"), (why, got))
+
+    def test_moving_under_a_main_above_is_not_stuck(self):
+        p = Party(who=(HEAL,))
+        p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: True}}
+        got = []
+        for k, left in enumerate(range(58, 18, -1)):
+            under(p, HEAL, left, pos=(2.0 * k, 0.0, -10.0))          # 2 yd a round
+            p.set(TANK, pos=(2.0 * k + 2.0, 0.0, -7.0))
+            under(p, TANK, None)
+            got.append((left, case(p.round()[HEAL])))
+        self.assertEqual(next(g for g in got if g[1]), (20, "unfollow"), got)
+
+    def test_not_in_a_standing_fight(self):
+        """The healer standing in a fight under water (a cast bar is no sign of being stuck): stage 3 as before."""
+        p = Party(who=(HEAL,))
+        p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: True}}
+        got = []
+        for left in range(58, 18, -1):
+            p.mobs = [mob("m1", (3.0, 0.0, -7.0), attacking=TANK)]
+            under(p, HEAL, left, pos=(0.0, 0.0, -10.0), combat=True)
+            p.set(TANK, pos=(2.0, 0.0, -7.0), combat=True, attackers=["m1"])
+            under(p, TANK, None)
+            got.append((left, case(p.round()[HEAL])))
+        self.assertEqual(next(g for g in got if g[1]), (20, "unfollow"), got)
+
+    # review-breath-w6a-followup-20261209 item 4: main_above's conditions (its d1-d4) and the travel hold (d6)
+    def test_main_above_asks_each_condition(self):
+        """The function itself (as Shore asks shore_main): through module 2 a main on another map is "away" (state
+        away, and the local main takes its place) and a dead one is replaced, so only here can those two be told
+        apart from the rest."""
+        from types import SimpleNamespace
+
+        def ctx(state="alive", main_map=0, my_map=0, swimming=True, bar=None, age=0.2, at=(2.0, 0.0, -7.0),
+                main=TANK):
+            me, it = {"state": "alive", "pos": [0.0, 0.0, -10.0], "map": my_map}, list(at)
+            return SimpleNamespace(name=HEAL, my=me, main={"name": main, "pos": it} if main else None, now=1000.0,
+                                   memory={}, members={HEAL: me, TANK: {"state": state, "pos": it, "map": main_map}},
+                                   collected={HEAL: {}, TANK: {"swimming": swimming, "status_age_s": age,
+                                                               "breath": bar}},
+                                   info={"source": {"ts": 1000.0}}, flags={})
+        self.assertEqual(breath.main_above(ctx()), TANK, "control")
+        self.assertEqual(breath.main_above(ctx(my_map=None)), TANK, "its own map not known: same_map")
+        self.assertEqual(breath.main_above(ctx(at=(39.0, 0.0, -7.0))), TANK, "39.1 yd: within SHORE_MAX_YD")
+        self.assertEqual(breath.main_above(ctx(age=breath.STALE_S)), TANK, "a status STALE_S old still counts")
+        self.assertEqual(breath.main_above(ctx(bar={"remaining_sec": 50, "max_sec": 60, "state": "recovering"})),
+                         TANK, "a bar filling up: it breathes")
+        for kw in ({"main_map": 1}, {"state": "dead"}, {"state": "unreadable"}, {"state": "away"},
+                   {"at": (41.0, 0.0, -7.0)}, {"age": breath.STALE_S + 0.5}, {"age": None}, {"swimming": False},
+                   {"swimming": None}, {"bar": {"remaining_sec": 50, "max_sec": 60, "state": "draining"}},
+                   {"at": (2.0, 0.0, -9.5)}, {"main": HEAL}, {"main": None}):
+            self.assertIsNone(breath.main_above(ctx(**kw)), kw)
+
+    def test_a_main_farther_than_40_yd_or_with_an_old_status_is_not_above(self):
+        """In the guard: the main 45 yd off (but here: within the 100 yd of the local area) and the main's own status
+        12 s old: W3 as before, the stage-2 surfacing at 30 s."""
+        for kw, why in (({"main_x": 45.0}, "45 yd off"), ({"age": 12.0}, "the main's status 12 s old")):
+            p = Party(who=(HEAL,))
+            p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: True}}
+            got = []
+            for left in range(58, 25, -1):
+                under(p, HEAL, left, pos=(0.0, 0.0, -10.0))
+                p.set(TANK, pos=(kw.get("main_x", 2.0), 0.0, -7.0))
+                under(p, TANK, None, age=kw.get("age", 0.2))
+                got.append((left, case(p.round()[HEAL])))
+            self.assertEqual(next(g for g in got if g[1]), (30, "unfollow"), (why, got))
+            self.assertFalse([r for r in lines(p, HEAL) if r.get("main_up")], why)
+
+    def test_in_a_travel_hold_stuck_under_a_main_above_surfaces_at_stage_1(self):
+        """Module 2's travel hold (the tree's fight flag on, nobody stands to fight: no standing fight): stuck under a
+        main that breathes in the water above, as out of a fight (msg_c0385a19d72d): main_up at stage 1."""
+        for name in (HEAL, FROST):
+            w = Walk()
+            w.p.settings = {name: {breath.MAIN_ABOVE_SWITCH: True}}
+            w.p.set(name, auras=buffed(name))
+            w.p.mobs = [mob("A", (w.x - 1.5, 0, 0), TANK)]
+            spot = (w.x - 6.0, 0.0, -10.0)
+            first, nodes = None, set()
+            for left in range(58, 25, -1):
+                w.x += 2.0
+                w.place(Owentank={"combat": True, "attackers": ["A"]})
+                for m in w.p.mobs:
+                    m["pos"] = [w.x - 1.5, 0.0, 0.0]
+                x, y, _z = w.p.party[TANK]["pos"]
+                under(w.p, TANK, None, pos=(x, y, -7.0))               # it swims on, breathing, 3 yd above
+                under(w.p, name, left, pos=spot)
+                d = w.p.round()[name]
+                nodes.add((d["by"] or "").split("/")[1] if d["by"] else None)
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertIn("T_travel", nodes, (name, "the travel hold decided before A_breath took over"))
+            self.assertEqual(first, (48, "unfollow"), name)
+            u = next(r for r in lines(w.p, name) if r["breath"] == "unfollow")
+            self.assertEqual((u["early"], u.get("main_up")), (True, True), name)
+
+
+class MainAboveSwitch(unittest.TestCase):
+    """Supervisor msg_92a96be42322: main_up (W6a item 4) waits behind the switch breath_main_above (decide/config.json,
+    per character, default false; missing or anything but true = off; read every round). Off is W3 as before W6a
+    (2d0ffcb): stuck under a main that breathes above, it surfaces at 30 s (stage 2)."""
+
+    def stuck_under_main(self, name=HEAL, settings=None, rounds=range(58, 25, -1), main_bar=None, step=0.0,
+                         fight=False, after=4):
+        """The MainAbove scene (stuck at (0, 0, -10), the main 3 yd above, swimming), then `after` rounds breathing at
+        the surface and on land: every round's (by, action, game calls) and the breath lines."""
+        p = Party(who=(name,))
+        p.settings = settings or {}
+        rec = []
+        for k, left in enumerate(rounds):
+            if fight:
+                p.mobs = [mob("m1", (3.0, 0.0, -7.0), attacking=TANK)]
+            under(p, name, left, pos=(step * k, 0.0, -10.0), **({"combat": True} if fight else {}))
+            p.set(TANK, pos=(step * k + 2.0, 0.0, -7.0), **({"combat": True, "attackers": ["m1"]} if fight else {}))
+            under(p, TANK, main_bar)
+            d = p.round()[name]
+            rec.append((d["by"], json.dumps(d["action"], sort_keys=True), json.dumps(d["sent"], sort_keys=True)))
+        p.mobs = []
+        for k in range(after):
+            if k < 2:
+                under(p, name, 40 + 10 * k, state="recovering", pos=(0.0, 0.0, -6.0))
+            else:
+                on_land(p, name, pos=(3.0, 0.0, 1.0))
+            d = p.round()[name]
+            rec.append((d["by"], json.dumps(d["action"], sort_keys=True), json.dumps(d["sent"], sort_keys=True)))
+        return p, rec, [{k: v for k, v in r.items() if k != "t"} for r in lines(p, name)]   # t: the wall clock
+
+    def first(self, rec):
+        return next(((i, r[0].split("/")[2]) for i, r in enumerate(rec) if "/A_breath/" in (r[0] or "")), None)
+
+    def test_off_by_default_it_waits_for_stage_2_as_w3(self):
+        """The review's missing case: the MainAbove scene with the switch off, W3's surfacing at 30 s (left 30 is the
+        29th round from 58), no main_up anywhere; main_above is never asked."""
+        for name in (HEAL, FROST, "Owenlight", "Owenblade"):
+            with mock.patch.object(breath, "main_above", wraps=breath.main_above) as asked:
+                p, rec, ln = self.stuck_under_main(name)
+            self.assertEqual(self.first(rec), (28, "unfollow"), name)
+            self.assertFalse([r for r in ln if r.get("main_up")], name)
+            self.assertEqual(asked.call_count, 0, (name, "off: main_above not even asked"))
+            u = next(r for r in ln if r["breath"] == "unfollow")
+            self.assertEqual((u["early"], u["left_s"]), (True, 29.8), name)
+
+    def test_missing_or_not_true_is_off(self):
+        for value in (None, False, 1, "true", "yes"):
+            with self.subTest(value):
+                cfg = {HEAL: {} if value is None else {breath.MAIN_ABOVE_SWITCH: value}}
+                p, rec, ln = self.stuck_under_main(settings=cfg)
+                self.assertEqual(self.first(rec), (28, "unfollow"), value)
+                self.assertFalse([r for r in ln if r.get("main_up")], value)
+        p, rec, ln = self.stuck_under_main(settings={HEAL: {breath.MAIN_ABOVE_SWITCH: True}})
+        self.assertEqual(self.first(rec), (10, "unfollow"), "true: main_up at 48 s (control)")
+
+    def test_the_file_has_it_off_for_all_five(self):
+        from decide import settings as S
+        cfg = json.loads(S.CONFIG.read_text(encoding="utf-8"))
+        self.assertEqual({n: cfg[n].get(breath.MAIN_ABOVE_SWITCH) for n in TREES}, {n: False for n in TREES})
+
+    def test_off_is_the_guard_with_main_up_taken_out(self):
+        """Off equals W3 exactly: each scene once with the switch off (missing, and false as the file has it) and once
+        with main_up taken out of the code (the switch on, main_above answering None: due() as in 2d0ffcb): the same
+        decisions, the same game calls, the same breath lines, word for word."""
+        scenes = {"stuck under the main": {}, "the main short of air": {"main_bar": 40},
+                  "moving under the main": {"step": 2.0, "rounds": range(58, 15, -1)},
+                  "in a standing fight": {"fight": True, "rounds": range(58, 15, -1)},
+                  "stuck down to stage 3": {"rounds": range(58, 12, -1)}}
+        for name in (HEAL, FROST, "Owenlight", "Owenblade"):     # the tank is the main itself
+            for scene, kw in scenes.items():
+                with mock.patch.object(breath, "main_above", lambda c: None):
+                    _p, out_rec, out_ln = self.stuck_under_main(name, {name: {breath.MAIN_ABOVE_SWITCH: True}}, **kw)
+                for settings in ({}, {name: {breath.MAIN_ABOVE_SWITCH: False}}):
+                    _p, rec, ln = self.stuck_under_main(name, settings, **kw)
+                    self.assertEqual(rec, out_rec, (name, scene, settings))
+                    self.assertEqual(ln, out_ln, (name, scene, settings))
+                    self.assertTrue(ln, (name, scene, "the scene logs breath lines"))
+
+    def test_turned_off_at_stage_1_the_main_up_surfacing_ends_and_w3_takes_over(self):
+        """On: main_up at 48 s (stop_follow), the first way up at 47 s. Turned off at 45 s (stage 1, still stuck):
+        the next pass ends it as a stage-1 bar ends any surfacing (the tree decides, no move up), and W3 surfaces it
+        at 30 s with a stop_follow of its own (early, no main_up)."""
+        p = Party(who=(HEAL,))
+        p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: True}}
+        got = []
+        for left in range(58, 25, -1):
+            if left == 45:
+                p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: False}}
+            under(p, HEAL, left, pos=(0.0, 0.0, -10.0))
+            p.set(TANK, pos=(2.0, 0.0, -7.0))
+            under(p, TANK, None)
+            d = p.round()[HEAL]
+            got.append((left, case(d), act(d).get("do")))
+        on = [g for g in got if g[0] > 45 and g[1]]
+        self.assertEqual([g[:2] for g in on][:2], [(48, "unfollow"), (47, "surface_first")], got)
+        self.assertEqual([g for g in got if 30 < g[0] <= 45 and g[1]], [], "off at stage 1: the tree decides")
+        self.assertEqual(next(g for g in got if g[0] <= 30 and g[1])[:3], (30, "unfollow", "stop_follow"), got)
+        self.assertIsNot((p.guards[HEAL].memory.get(breath.EPISODE) or {}).get("surfacing"), "main_up")
+        u = [r for r in lines(p, HEAL) if r["breath"] == "unfollow"]
+        self.assertEqual([(r["early"], r.get("main_up")) for r in u], [(True, True), (True, None)])
+
+    def test_turned_off_at_stage_2_a_main_up_surfacing_goes_on(self):
+        """Begun as main_up at 48 s and still under water at 30 s: turned off at 29 s, it goes on until it breathes,
+        as every surfacing at stage 2 does (W3); no second stop_follow."""
+        p = Party(who=(HEAL,))
+        p.settings = {HEAL: {breath.MAIN_ABOVE_SWITCH: True}}
+        got = []
+        for left in range(58, 20, -1):
+            if left == 29:
+                p.settings = {}
+            under(p, HEAL, left, pos=(0.0, 0.0, -10.0))
+            p.set(TANK, pos=(2.0, 0.0, -7.0))
+            under(p, TANK, None)
+            got.append((left, case(p.round()[HEAL])))
+        self.assertTrue(all(c for lf, c in got if lf <= 48), got)
+        self.assertEqual([lf for lf, c in got if c == "unfollow"], [48], got)
+        under(p, HEAL, 25, state="recovering", pos=(0.0, 0.0, -6.0))
+        p.round()
+        ok = lines(p, HEAL)[-1]
+        self.assertEqual((ok["breath"], ok["early"], ok.get("main_up")), ("ok", True, True))
 
 
 class Shore(unittest.TestCase):

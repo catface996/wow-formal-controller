@@ -1,7 +1,8 @@
 """Owenblade (rogue) decision tree: the current (v1) behaviour of 决策树/Owenblade-盗贼-决策树.md, part two (ported
 2026-12-04 from the old teamfight/lib/rogueguard.py and its shell watch/rogue_guard.py). One action a pass (since 2026-12-06 the guard may run a second pass and send a second one, decide/pairing.py).
 
-  [A0] under water, 20 s of breath or less (30 s when stuck out of a fight or in a travel hold) -> stop_follow,
+  [A0] under water, 20 s of breath or less (30 s when stuck out of a fight or in a travel hold; with the switch
+       breath_main_above on, default off: any time when stuck under a main that breathes above it) -> stop_follow,
        then surface (breath.py TABLE; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, no attack; held in place (Supervisor for the user

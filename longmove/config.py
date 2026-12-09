@@ -39,6 +39,13 @@ DEFAULTS_RANGED = {
     # ... and the main short of air for the water_dives_max-th time within stuck_reset_yd of where it was the time
     # before (the route goes under water: back up and on again dives again): the move stops there and hands back
     "water_dives_max": (2, 1, 10),
+    # W6a (Supervisor msg_dc6439b3ec7c; not field-tested yet): while the main swims its steps are not lower than the
+    # water's surface less surface_margin_yd (the surface: the highest z of a member swimming within surface_near_yd
+    # of the main who breathes); forgotten surface_forget_yd from where that was seen. 40 yd: a party member in the
+    # same water, not one in another pond; 150 yd: the Supervisor's example (a river's surface changes along it)
+    "surface_margin_yd": (1.0, 0.0, 5.0),
+    "surface_near_yd": (40.0, 5.0, 100.0),
+    "surface_forget_yd": (150.0, 20.0, 1000.0),
     "calm_s": (3.0, 1.0, 30.0),        # a fight is over after this long without a sign of one
     "hold_grace_s": (2.0, 0.0, 10.0),  # hit while module 2 still says travelling: no orders this long (its verdict)
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard
