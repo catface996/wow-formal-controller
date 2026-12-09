@@ -86,7 +86,7 @@ error, kind}: one Orca message (a start's notify, sent from a thread when the mo
 save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
 notify target before a start); backoff() -> {"on", "pace_s", ...} and pace_wait(member) -> s
 (the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before); call_now(member,
-tool, **a) (a stop sent at once, never held by the backoff pace; without it: call).
+tool, **a) (a stop or a ride's leave sent at once, never held by the backoff pace; without it: call).
 
 The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
 间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): while the latest snapshot record is fresh and says the
@@ -97,10 +97,11 @@ and step (a held step at the step point clears the stuck history, a held resend 
 from a reading taken resend_s after it, so a late reading never resends one), follow, the gathering moves, the
 flight's flight_map round and its fly round (each to all five in one tick, the flies at least pace_s after the
 flight_maps, on that tick's view), the rides' moves, the boards (all in one tick once nobody is held; the car's time
-left is judged again then: too little and the party waits for the next), the leaves (leave_max_s counts on), loot's
+left is judged again then: too little and the party waits for the next), loot's
 moves and loot. The stops go at once (deps.call_now; they still count as the member's last call): the halt of the
 main (Supervisor msg_931eb11493bf) and the stop of a looter when the move ends while it walks to its corpse
-(msg_9760a9a6f6b4 "停止类命令都立刻发"). The loot scan, a plan request (route's path_plan checks for it too:
+(msg_9760a9a6f6b4 "停止类命令都立刻发"); so do a ride's leaves (the far side's and an early one's off the deck,
+msg_52ca00475b5e: "下船时机错过就会坐回去，代价大，调用很少"). The loot scan, a plan request (route's path_plan checks for it too:
 live.make_route) and a stuck re-plan wait inside deps (at most pace_s a call). The collector's rounds keep their
 period (only its extra reads slow down: collector/runner.py), so the data waits are as always. No fresh record (the
 collector stopped): no backoff, the pacing as before. One log line when following it starts / ends (_follow_backoff,
@@ -1399,7 +1400,8 @@ class Walker:
         the halt of the main, Supervisor msg_931eb11493bf; the stop of a looter when the move ends while it walks to
         its corpse, msg_9760a9a6f6b4 "停止类命令都立刻发"): deps.call_now, not held by the collector's backoff pace.
         These two are every stop the walker sends: it sends no stop_follow / stop_attack / cancel (a follower stops
-        with the main it follows), and a ride's leave_transport is no stop (it waits for the pace like a board)."""
+        with the main it follows). A ride's leave_transport goes at once too (Supervisor msg_52ca00475b5e: "下船时机错过
+        就会坐回去，代价大，调用很少"): the leave on the far side and the leave of one on deck too early."""
         try:
             if patient and hasattr(self.deps, "call_patient"):
                 return self.deps.call_patient(member, tool, on_busy=self._busy_note, cancelled=self._cancelled, **args)
@@ -1452,9 +1454,10 @@ class Walker:
     def _held(self, member):
         """The collector backs off and this member's last game call went out less than pace_s ago (deps.pace_wait):
         the calls that can as well go on a later tick wait for one (the main's step and path_plan, follow, the
-        flight's two rounds, the rides' moves, boards and leaves, loot), so a tick never waits and each round of
+        flight's two rounds, the rides' moves and boards, loot), so a tick never waits and each round of
         orders goes out together on a fresh view. The stops (the halt of the main, the stop of a looter when the move
-        ends) go at once (deps.call_now: Supervisor msg_931eb11493bf, msg_9760a9a6f6b4); the rest (the loot scan, a
+        ends) and a ride's leave_transport go at once (deps.call_now: Supervisor msg_931eb11493bf, msg_9760a9a6f6b4,
+        msg_52ca00475b5e); the rest (the loot scan, a
         plan request with route's path_plan checks for it, a stuck re-plan) wait in deps (live.Live._pace)."""
         if self.bo is None or not hasattr(self.deps, "pace_wait"):
             return False
@@ -2550,11 +2553,11 @@ class Walker:
         land = r.get("land") or self._land_of(car)
         sent = []
         for n in early:
-            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1 or self._held(n):
-                continue
+            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1:
+                continue                                   # a leave goes at once, also in the backoff (msg_52ca00475b5e)
             r["early_left"][n] = now
             try:
-                self._call(n, "leave_transport")
+                self._call(n, "leave_transport", now=True)
             except Exception:  # noqa: BLE001  logged: again later
                 continue
             sent.append(n)
@@ -2708,10 +2711,8 @@ class Walker:
                 if n in r["left"] and (tram or n not in on or now - r["left_t"].get(n, now) < max(settle,
                                                                                                    c["resend_s"] + 1)):
                     continue                                   # a ship: one still on after its OK is asked again
-                if self._held(n):
-                    continue                                   # the backoff: on a later tick (leave_max_s counts on)
-                try:
-                    self._call(n, "leave_transport")
+                try:                                           # at once, also in the backoff (msg_52ca00475b5e)
+                    self._call(n, "leave_transport", now=True)
                     r["left"].add(n)
                     r.setdefault("left_t", {})[n] = now
                 except Exception:  # noqa: BLE001  logged: again next tick while it waits

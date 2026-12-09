@@ -3930,15 +3930,16 @@ class BusyServer(unittest.TestCase):
         self.assertNotIn("busy_retries", brief_of(w.state()))
 
 
-def backing_off(wd, pace=3.0, period=1.0):
+def backing_off(wd, pace=3.0, period=1.0, now=False):
     """The collector backs off (Supervisor msg_c559a8784f0f) for World wd: deps.backoff() says so while st["on"] (else
     off; st["stale"]: no fresh record), its rounds come every `period` s (its configured period: they keep it while it
     backs off; 0: a fresh view every tick; the view is the last round's), and
     pace_wait / call keep each member's calls `pace` s apart as live.Live does: a call that comes sooner waits there
     (the clock moves on, the world does not: a blocked tick) and is listed in st["blocked"] with the walker method
-    that sent it. -> st."""
+    that sent it. now: deps.call_now too (live.Live.call_now: sent at once, still the member's last call), each listed
+    in st["now"] as (t, member, tool). -> st."""
     import copy
-    st = {"on": True, "stale": False, "blocked": [], "last": {}, "frame": None, "frame_t": None}
+    st = {"on": True, "stale": False, "blocked": [], "last": {}, "frame": None, "frame_t": None, "now": []}
     call0, view0 = wd.call, wd.view
 
     def backoff():
@@ -3967,14 +3968,22 @@ def backing_off(wd, pace=3.0, period=1.0):
         return copy.deepcopy(st["frame"])
 
     wd.backoff, wd.pace_wait, wd.call, wd.view = backoff, pace_wait, call, view
+    if now:
+        def call_now(member, tool, **a):
+            st["now"].append((wd.now, member, tool))
+            st["last"][member] = wd.now
+            return call0(member, tool, **a)
+        wd.call_now = call_now
     return st
 
 
-def short_gaps(wd, pace=3.0, since=None):
-    """Calls to one member that went out less than pace s after its call before (from `since` on)."""
+def short_gaps(wd, pace=3.0, since=None, st=None):
+    """Calls to one member that went out less than pace s after its call before (from `since` on); st (backing_off's
+    with now): the calls sent through call_now are not held, so a gap before one of them does not count."""
+    at_once = set(st["now"]) if st else set()
     last, out = {}, []
     for t, m, tool, _ in wd.calls:
-        if (since is None or t >= since) and m in last and t - last[m] < pace - 1e-6:
+        if (since is None or t >= since) and m in last and t - last[m] < pace - 1e-6 and (t, m, tool) not in at_once:
             out.append((t, m, tool, round(t - last[m], 2)))
         last[m] = t
     return out
@@ -4254,9 +4263,10 @@ class Backoff(unittest.TestCase):
         for name, make, when, tool, no_board in (("ship board", boat, at_dock, "board_transport", set()),
                                                  ("tram retry", tram, left_behind, "board_transport", {"Owenblade"}),
                                                  ("tram leave", tram, arriving, "leave_transport", set())):
+            leave = tool == "leave_transport"
             wd, to = make()
             wd.no_board = set(no_board)
-            st = backing_off(wd, period=0)
+            st = backing_off(wd, period=0, now=leave)
             w = walker(wd)
             w.start(to)
             held = []
@@ -4270,11 +4280,58 @@ class Backoff(unittest.TestCase):
             self.assertTrue(held, name)
             mine = [c for c in wd.sent(tool, "Owenblade") if c[0] > held[0]]   # (the failed first board: at the poke)
             self.assertTrue(mine, name)
-            self.assertGreaterEqual(mine[0][0] - held[0], 3.0, name)
-            self.assertEqual((short_gaps(wd), st["blocked"]), ([], []), name)
+            if leave:                                      # msg_52ca00475b5e: a leave goes at once, like the stops
+                self.assertLess(mine[0][0] - held[0], 3.0, name)
+                self.assertEqual(sorted(m for _, m, t in st["now"] if t == tool), sorted(NAMES), name)
+                self.assertEqual({t for _, _, t in st["now"]}, {tool}, name)
+            else:
+                self.assertGreaterEqual(mine[0][0] - held[0], 3.0, name)
+            self.assertEqual((short_gaps(wd, st=st), st["blocked"]), ([], []), name)
             if name == "ship board":
                 boards = wd.sent("board_transport")
                 self.assertEqual(({c[1] for c in boards}, len({c[0] for c in boards})), (set(NAMES), 1), name)
+
+    def test_a_ride_s_leave_goes_at_once_like_the_stops(self):
+        """Supervisor msg_52ca00475b5e: "leave_transport 要立刻发，和停止类命令一样不受间隔限制（下船时机错过就会坐回去，代价大，
+        调用很少）". A ship's far side: Owenheal's and Owentank's last calls are under a second old when it docks; all
+        five leave in the docking tick through deps.call_now, nothing waits. Deps without call_now (older fakes):
+        deps.call, which waits for the pace inside the tick (listed as blocked, from the ride's method)."""
+        for has_now in (True, False):
+            pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+            segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                    {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                     "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                     "info": {"path": 293, "transport": "Bravery"}, "seconds": 120},
+                    walk_seg(3, pier_b, end, "终点")]
+            wd = World(segs)
+            wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), 0, wd.now, dock_s=30.0,
+                                 move_s=60.0, reach=40.0, seen_yd=5000.0)
+            st = backing_off(wd, period=0, now=has_now)
+            w = walker(wd)
+            w.start("0:650,0,0")
+            held = []
+
+            def poke(x, w=w, st=st, held=held):
+                if held or (w.r or {}).get("stage") != "ride":
+                    return
+                car, nxt = x.vehicle.view(x.now), x.vehicle.view(x.now + 1)
+                if car["state"] != "docked" and nxt["state"] == "docked" and d3(nxt["pos"], w.r["origin"]) > 300.0:
+                    st["last"].update(Owenheal=x.now, Owentank=x.now)
+                    held.append(x.now)
+            wd.run(w, 900, each=poke)
+            self.assertEqual(w.phase, "arrived", (has_now, w.why))
+            self.assertTrue(held, has_now)
+            first = min(c[0] for c in wd.sent("leave_transport") if c[0] > held[0])
+            if has_now:
+                for n in ("Owenheal", "Owentank"):
+                    off = [c[0] for c in wd.sent("leave_transport", n) if c[0] > held[0]]
+                    self.assertTrue(off and off[0] - held[0] < 2.0, (n, held, off))
+                self.assertEqual(st["blocked"], [], "no leave waited")
+                self.assertEqual({t for _, _, t in st["now"]}, {"leave_transport"})
+                self.assertEqual(short_gaps(wd, st=st), [])
+            else:
+                self.assertTrue([b for b in st["blocked"] if b[2] == "leave_transport"], "the old fakes: it waits")
+                self.assertGreater(first, held[0])
 
     def test_a_gathering_move_due_while_held_goes_on_a_later_tick(self):
         """At the flight master: Owenblade stands 20 yd off (stuck for a while), its move_to is sent again every
@@ -4308,15 +4365,33 @@ class Backoff(unittest.TestCase):
         self.assertEqual((short_gaps(wd), st["blocked"]), ([], []))
 
     def test_on_deck_too_early_under_the_backoff(self):
+        """The one on deck too early leaves it at once (deps.call_now, msg_52ca00475b5e): each walks on deck with its
+        last call just sent (held for the pace), its leave still goes out as soon as its flag shows it (a tick late);
+        nothing waits inside a tick."""
         wd, deck, seen, end = Riding.deck_world(self, dock_s=18.0)
-        st = backing_off(wd, period=0)
+        st = backing_off(wd, period=0, now=True)
         w = walker(wd)
         w.start("0:650,0,0")
-        wd.run(w, 900, each=deck)
+        on_t = {}
+
+        def deck_held(x):
+            before = {n for n, m in x.m.items() if m["aboard"]}
+            deck(x)
+            for n, m in x.m.items():
+                if m["aboard"] and n not in before and n not in on_t:
+                    on_t[n] = x.now
+                    st["last"][n] = x.now
+        wd.run(w, 900, each=deck_held)
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertEqual(seen["split"], [])
-        self.assertTrue([e for e in wd.events if e["event"] == "off_deck"])
-        self.assertEqual((short_gaps(wd), st["blocked"]), ([], []))
+        offs = [e for e in wd.events if e["event"] == "off_deck"]
+        self.assertTrue(offs)
+        early = [c for c in st["now"] if c[0] <= offs[0]["t"] + 1e-6]
+        self.assertTrue(early and {c[2] for c in early} == {"leave_transport"}, (offs[0], st["now"]))
+        for n in offs[0]["members"]:
+            off = [c[0] for c in st["now"] if c[1] == n and c[0] >= on_t[n]]
+            self.assertTrue(off and off[0] - on_t[n] < 3.0, (n, on_t[n], off))
+        self.assertEqual((short_gaps(wd, st=st), st["blocked"]), ([], []))
 
     # --- review-mcp-keepalive-final-20261209 (APPROVED, 5 low; Supervisor msg_9760a9a6f6b4) ------------------------
     def test_a_stuck_main_is_judged_stuck_while_its_resends_are_held(self):
