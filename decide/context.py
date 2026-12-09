@@ -118,7 +118,8 @@ class Context:
 
     @property
     def me(self):
-        """This character as collected: attackers (id, name, pos, distance, seen), hp, power, auras, life, ..."""
+        """This character as collected: attackers (id, name, pos, distance, seen), hp, power, auras, life, cast (its own
+        cast bar as the teammates' looks show it; cast_seen False: nobody sees it, unknown; collector/README.md), ..."""
         return self.info["collected"]["members"][self.name]
 
     @property

@@ -362,6 +362,35 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(set(heal["party_trails"]), set(NAMES) - {"Owenheal"})
         self.assertEqual(out["Owentank"]["party_trails"]["Owenheal"], heal["trail"]["points"])
 
+    def test_a_members_cast_bar_reaches_its_guard_as_me_cast(self):
+        """2026-12-08 (Supervisor msg_93b5c09eaa35, the collector half of A): the collector's member cast / cast_seen
+        (the bar as the teammates' looks show it) pass through module 2 as they are; a guard reads its own as
+        Context.me["cast"] and a teammate's as Context.collected[name]["cast"]. No decision reads them yet."""
+        from collector import record as collector_record
+        from decide.context import Context
+
+        def lk(x, ents=()):
+            return {"self": {"level": 22, "pos": [x, 0.0, 0.0], "hp_pct": 100, "hp": {"cur": 100, "max": 100},
+                             "power": {"type": "mana", "cur": 50, "max": 100, "pct": 50}, "combat": True},
+                    "entities": list(ents)}
+        heal = {"id": "2137", "kind": "player", "name": "Owenheal", "reaction": "friendly", "pos": [2.5, 0.0, 0.0],
+                "cast": {"spell_id": 6063, "name": "Heal", "left_ms": 1770, "total_ms": 2500, "channel": False,
+                         "interruptible": True, "target": {"id": "2137", "name": "Owenheal"}}}
+        looks = {n: lk(i * 2.0) for i, n in enumerate(NAMES)}
+        looks["Owentank"] = lk(0.0, [heal])
+        body = collector_record.build_record({n: {"server": "wow_x", "id": IDS[n]} for n in NAMES}, looks, {}, {},
+                                             100, 5.0, read_ts={n: 1000.05 for n in NAMES})
+        rec = {"schema": 1, "seq": 3, "ts": 1000.0, "pid": 1, "poll_s": 1, **body}
+        out = pipeline.Pipeline(cfg()).process(rec, 1000.1)["outputs"]
+        want = body["members"]["Owenheal"]["cast"]
+        self.assertEqual((want["name"], want["left_ms"], want["seen_by"], want["read_ts"]),
+                         ("Heal", 1770, "Owentank", 1000.05))
+        me = Context(out["Owenheal"]).me
+        self.assertEqual((me["cast"], me["cast_seen"]), (want, True))
+        frost = Context(out["Owenfrost"])
+        self.assertEqual((frost.me["cast"], frost.me["cast_seen"]), (None, False), "nobody's look shows Owenfrost")
+        self.assertEqual(frost.collected["Owenheal"]["cast"], want)
+
     def test_main_change_and_trails_follow_the_stages(self):
         p = pipeline.Pipeline(cfg())
         self.assertEqual(p.process(record(1, 1000.0), 1000.0)["main_change"]["main"], "Owentank")

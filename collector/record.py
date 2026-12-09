@@ -24,6 +24,16 @@ Rules:
   - a member as the others see it (2026-12-04): seen_by = the members whose look shows it (look is line-of-sight
     filtered, so this says who has it in sight); target = its own current target {id, name} from their looks (None
     when nobody sees it or it targets nothing).
+  - its own cast bar as the others see it (2026-12-08, add-only; Supervisor msg_93b5c09eaa35 "A：collector 记队友 look
+    里看到的读条，守护按服务器读条等"): a character's own bar is in neither its look.self nor its status, only in the
+    teammates' look entities for it (Southshore, live: Owentank's look 2.5 yd away showed Owenheal's Heal 6063 at
+    left_ms 2269 -> 1770 -> 1200 -> 707 of total_ms 2500), and only while it is in their sight. cast = the mob shape
+    (_cast) plus total_ms, seen_by (the viewer it came from) and read_ts (when that viewer's look arrived: left_ms
+    counts from then), from the freshest look that shows it casting (latest read_ts; an unknown one counts as the
+    oldest, then by viewer name): left_ms is a countdown and a hit pushes the bar back, so the latest reading is the
+    closest to now, while every viewer reads the same server bar whatever its distance. None when no viewer's look
+    shows it casting, and so also when nobody sees it: cast_seen (= somebody's look shows it this round) tells "not
+    casting" (True) from "unknown" (False). The member's own look never lists itself (and is never used for it).
   - hostile_aoe: the hostile ground areas (Blizzard, a fire / poison cloud ...) a member stands in, from its own
     look's area_effects.
   - swimming / breath (2026-12-05): from the member's own last status, like auras: in water, and the underwater-breath
@@ -43,7 +53,7 @@ MOB_REACTIONS = {"creature": REACTIONS, "npc": NPC_REACTIONS}   # look kind -> t
 LOOK_REACTIONS = REACTIONS + ("friendly",)  # the look also lists friendly units: the party's players
 MEMBER_KEYS = ("server", "id", "ok", "error", "level", "map", "zone", "pos", "hp", "power", "alive", "life",
                "combat", "attacked", "attackers", "auras", "status_age_s", "target", "seen_by", "hostile_aoe", "read_ts",
-               "flying", "transport", "swimming", "breath", "transports",
+               "flying", "transport", "swimming", "breath", "transports", "cast", "cast_seen",
                "bags")   # bags: filled in by runner.py (the last bag read, kept when this round's read failed)
 BREATH_STATES = ("draining", "recovering")
 
@@ -210,10 +220,30 @@ def merge_mobs(members, looks, keep_npcs=()):
     return mobs
 
 
-def party_sightings(members, looks):
-    """-> {member: {"seen_by": [viewer, ...], "target": {id, name} or None}} from the players in every look."""
+def _member_cast(e, viewer, viewer_id, read_ts):
+    """A party member's own cast bar as one teammate's look entity for it shows it: the mob shape (_cast) plus total_ms,
+    seen_by (that viewer) and read_ts (when that viewer's look reply arrived, None when unknown); None when it casts
+    nothing. left_ms 0 is a spell already flying, kept as 0."""
+    c = _cast(e.get("cast"), viewer, viewer_id)
+    if c is None:
+        return None
+    c.update(total_ms=e["cast"].get("total_ms"), seen_by=viewer,
+             read_ts=round(read_ts, 3) if isinstance(read_ts, (int, float)) else None)
+    return c
+
+
+def _freshest(c):
+    """Sort key of the casts the viewers saw of one member: the latest read_ts first (an unknown one counts as the
+    oldest), then by viewer name (the module docstring)."""
+    return (-(c["read_ts"] or 0.0), c["seen_by"])
+
+
+def party_sightings(members, looks, read_ts=None):
+    """-> {member: {"seen_by": [viewer, ...], "target": {id, name} or None, "cast": its cast bar or None, "cast_seen":
+    somebody's look shows it}} from the players in every look (read_ts: viewer -> when its look arrived)."""
     by_id = {m["id"]: name for name, m in members.items()}
     out = {name: {"seen_by": [], "target": None} for name in members}
+    casts = {name: [] for name in members}
     for viewer, m in members.items():
         lk = looks.get(viewer)
         if look_error(lk):
@@ -227,8 +257,13 @@ def party_sightings(members, looks):
             out[who]["seen_by"].append(viewer)
             if out[who]["target"] is None:
                 out[who]["target"] = _target(e.get("target"), viewer, m["id"])
-    for s in out.values():
+            c = _member_cast(e, viewer, m["id"], (read_ts or {}).get(viewer))
+            if c is not None:
+                casts[who].append(c)
+    for name, s in out.items():
         s["seen_by"].sort()
+        s["cast"] = min(casts[name], key=_freshest) if casts[name] else None
+        s["cast_seen"] = bool(s["seen_by"])
     return out
 
 
@@ -285,7 +320,7 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
     read_ts: name -> when its look reply arrived (None: not read this round).
     -> {"ok", "failed", "members", "mobs"}: the body of the shared record."""
     mobs = merge_mobs(members, looks, keep_npcs)
-    seen = party_sightings(members, looks)
+    seen = party_sightings(members, looks, read_ts)
     out, ok, failed = {}, [], []
     for name, m in members.items():
         lk = looks.get(name)
@@ -313,7 +348,9 @@ def build_record(members, looks, statuses, status_ages, range_yd, keep_s, read_t
                        transport=_aboard(st), swimming=_swimming(st), breath=_breath(st), transports=transports_of(lk))
         else:
             failed.append(name)
-        rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"])  # what the others see of it
+        # what the others see of it (also when its own read failed): seen_by, target, its cast bar
+        rec.update(seen_by=seen[name]["seen_by"], target=seen[name]["target"], cast=seen[name]["cast"],
+                   cast_seen=seen[name]["cast_seen"])
         out[name] = rec
     near = [mob for mob in mobs.values() if mob["distance"] is not None and mob["distance"] <= range_yd]
     near.sort(key=lambda mob: (mob["distance"], mob["id"]))

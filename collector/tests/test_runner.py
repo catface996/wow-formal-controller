@@ -91,6 +91,25 @@ class Round(Base):
         self.assertEqual(looks[0][2], runner.LOOK_ARGS)
         self.assertIn("2/2 ok | mobs 1 | attacked: -", runner.line(rec))
 
+    def test_a_members_cast_bar_from_the_others_look_with_its_read_time(self):
+        """2026-12-08 (Supervisor msg_93b5c09eaa35): Owenheal's Heal as Owentank's look shows it, timed by the clock
+        when that look reply arrived (read_ts), reaches the record on disk; Owenheal's look shows nobody: unknown."""
+        heal = {"id": "2137", "kind": "player", "name": "Owenheal", "reaction": "friendly", "pos": [2.5, 0, 0],
+                "distance": 2.5, "cast": {"spell_id": 6063, "name": "Heal", "left_ms": 1770, "total_ms": 2500,
+                                          "channel": False, "interruptible": True,
+                                          "target": {"id": "2137", "name": "Owenheal"}}}
+        self.world["look"]["wow_owenzb"] = a_look([heal])
+        self.clock.t = 1000.25
+        self.c.round()
+        on_disk = snapshot.read(self.tmp / "data" / "snapshot.json")["members"]
+        self.assertEqual(on_disk["Owenheal"]["cast"],
+                         {"spell_id": 6063, "name": "Heal", "target": {"id": "2137", "name": "Owenheal"},
+                          "target_pos": None, "left_ms": 1770, "channel": False, "interruptible": True,
+                          "total_ms": 2500, "seen_by": "Owentank", "read_ts": 1000.25})
+        self.assertEqual(on_disk["Owenheal"]["cast"]["read_ts"], on_disk["Owentank"]["read_ts"])
+        self.assertTrue(on_disk["Owenheal"]["cast_seen"])
+        self.assertEqual((on_disk["Owentank"]["cast"], on_disk["Owentank"]["cast_seen"]), (None, False))
+
     def test_status_every_status_s(self):
         self.write_cfg(poll_s=2, status_s=4)
         self.c.round()
