@@ -764,7 +764,8 @@ function castBarText(r) {
   const after = r.after_s != null ? `（施法后 ${r.after_s} 秒）` : '';
   switch (r.cast_bar) {
     case 'pushed':
-      return `${bar}被推迟${after}：${r.viewer || '队友'} 看到还剩 ${r.left_ms ?? '?'} 毫秒（${r.read_age_s ?? '?'} 秒前读到），读条等待延长 ${r.by_s ?? '?'} 秒，还要等 ${r.wait_s ?? '?'} 秒${r.capped ? '（到上限：施法时间 + 2 秒）' : ''}`;
+      // lag_s (Supervisor msg_4671cefcdf99): that reading's look latency; up to lag_s + 0.1 s is latency, not a pushback
+      return `${bar}被推迟${after}：${r.viewer || '队友'} 看到还剩 ${r.left_ms ?? '?'} 毫秒（${r.read_age_s ?? '?'} 秒前读到${r.lag_s != null ? `，读数延迟 ${r.lag_s} 秒` : ''}），读条等待延长 ${r.by_s ?? '?'} 秒，还要等 ${r.wait_s ?? '?'} 秒${r.capped ? '（到上限：施法时间 + 2 秒）' : ''}`;
     case 'ended': {
       const how = [...new Set((r.how || []).map((h) => BAR_HOW[h] || h))].join(' / ') || '没在读条';
       return `${bar}已结束${after}：连续两轮队友看到它${how}${r.other ? `（${r.other}）` : ''}，提前 ${r.early_s ?? '?'} 秒不再等`;

@@ -855,6 +855,10 @@ check('cast bar pushed back', f.label === '读条' && f.type === 'event' && f.wh
   && f.text === 'Heal 读条被推迟（施法后 1.9 秒）：Owentank 看到还剩 1300 毫秒（0.1 秒前读到），读条等待延长 0.7 秒，还要等 1.2 秒', f);
 f = g({ cast_bar: 'pushed', spell: 'Fireball', after_s: 2.9, left_ms: 3000, viewer: 'Owenheal', read_age_s: 0.1, by_s: 1.4, wait_s: 1.5, capped: true }, 'frost', 'Owenfrost');
 check('cast bar pushed back to the cap', f.text.endsWith('还要等 1.5 秒（到上限：施法时间 + 2 秒）') && f.who === 'Owenfrost', f);
+// the reading's look latency on a pushed line (Supervisor msg_4671cefcdf99, lag_s)
+f = g({ cast_bar: 'pushed', spell: 'Frostbolt', after_s: 1.0, left_ms: 1040, total_ms: 2500, viewer: 'Owenheal', read_age_s: 0.04, by_s: 0.5, wait_s: 1.0, capped: false, lag_s: 0.26 }, 'frost', 'Owenfrost');
+check('cast bar pushed back, with the reading latency', f.type === 'event'
+  && f.text === 'Frostbolt 读条被推迟（施法后 1 秒）：Owenheal 看到还剩 1040 毫秒（0.04 秒前读到，读数延迟 0.26 秒），读条等待延长 0.5 秒，还要等 1 秒', f);
 f = g({ cast_bar: 'ended', spell: 'Holy Light', after_s: 2.0, early_s: 1.1, how: ['idle', 'idle'], reads_s: [0.9, 1.9] }, 'light', 'Owenlight');
 check('cast bar seen ended', f.type === 'event' && f.text === 'Holy Light 读条已结束（施法后 2 秒）：连续两轮队友看到它没在读条，提前 1.1 秒不再等', f);
 f = g({ cast_bar: 'ended', spell: 'Heal', after_s: 2.0, early_s: 0.5, how: ['idle', 'other'], reads_s: [0.9, 1.9], other: 'Renew' });

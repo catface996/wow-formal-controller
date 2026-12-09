@@ -349,11 +349,12 @@ def baseline(work, env, muts):
     return r.returncode == 0, mods, fails or [tail]
 
 
-def main(argv):
+def main(argv, all_muts=None, prefix="mut-breath-"):
+    """all_muts / prefix: another script's table and its copy's folder name (decide/tests/mutations_small1.py)."""
     keep = "--keep" in argv
     only = {a for a in argv if not a.startswith("--")}
-    muts = [m for m in MUTS if not only or m[0] in only]
-    work = pathlib.Path(tempfile.mkdtemp(prefix="mut-breath-"))
+    muts = [m for m in (MUTS if all_muts is None else all_muts) if not only or m[0] in only]
+    work = pathlib.Path(tempfile.mkdtemp(prefix=prefix))
     print("copy:", work, flush=True)
     copy_tree(work)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")

@@ -1423,7 +1423,12 @@ def repeat_wait(c, timers, tid, every_s, what):
 # (the healer's, mage's and paladin's prepare, right after undo_failed_cast; the tank and the rogue have no cast bars)
 # makes the wait follow it, once a round:
 #   pushed  a teammate sees the same spell still running and ending (read_ts + left_ms / 1000) more than
-#           BAR_PUSH_MIN_S after the wait: the wait goes to that end, never past the cast time + BAR_PUSH_MAX_S
+#           bar_slack after the wait: the wait goes to that end, never past the cast time + BAR_PUSH_MAX_S. The
+#           slack is that reading's look latency (bar_lag: read_ts minus the collector round's start, when it sent
+#           the looks) + BAR_LAG_PAD_S, at least BAR_PUSH_MIN_S (Supervisor msg_4671cefcdf99: 2026-12-09 03:47-09:01
+#           Owenfrost logged 238 pushbacks, 211 of them 0.2-0.4 s, the size of the look latency, median 0.26 s:
+#           left_ms counts from when the server built the reply, read_ts is when it arrived, so every reading ends
+#           late by about its own latency)
 #   ended   two rounds in a row, each with a later reading, show it not running that bar: no bar seen and a look
 #           showing it idle (cast_idle_ts) more than BAR_START_GRACE_S after the cast, or another spell's bar, or this
 #           one read finished (left_ms 0): the wait ends now. One round is not enough: viewers disagree (old teamfight
@@ -1443,12 +1448,31 @@ def repeat_wait(c, timers, tid, every_s, what):
 BAR_PUSH_MAX_S = 2.0      # a seen bar holds the wait at most the cast time + this after the cast (the Supervisor's cap:
                           # two more rounds; a reading gone wrong cannot hold the guard longer)
 BAR_PUSH_MIN_S = 0.2      # a seen end less than this after the wait is the reading's own lag (the reply's way back,
-                          # the cast's way out): no change
+                          # the cast's way out): no change, also when the reading's latency is shorter or not known
+BAR_LAG_PAD_S = 0.1       # a seen end up to the reading's look latency + this after the wait is that latency, not a
+                          # pushback (Supervisor msg_4671cefcdf99)
 BAR_START_GRACE_S = 0.5   # an idle look read this soon after the cast may predate its bar: it says nothing of its end
 
 
 def cast_bar_log(c, line):
     c.flags.setdefault("cast_bar_log", []).append(line)
+
+
+def bar_lag(c, at):
+    """The look latency of a reading of its bar that arrived at `at` (c.me["cast"]["read_ts"]): `at` minus the start
+    of the collector round this guard file was made from (source.ts: the collector sends every member's look at the
+    round's start and keeps only replies of that round, collector/runner.py read_one), never below 0; None when the
+    guard file does not say (no source.ts)."""
+    ts = (c.info.get("source") or {}).get("ts")
+    if not _num(ts) or not _num(at):
+        return None
+    return max(0.0, float(at) - float(ts))
+
+
+def bar_slack(lag):
+    """How much later than the wait a seen end must be to count as a pushback: the reading's latency + BAR_LAG_PAD_S,
+    at least BAR_PUSH_MIN_S (a latency not known: BAR_PUSH_MIN_S, as before msg_4671cefcdf99)."""
+    return BAR_PUSH_MIN_S if lag is None else max(BAR_PUSH_MIN_S, lag + BAR_LAG_PAD_S)
 
 
 def _same_bar(cast, b):
@@ -1514,12 +1538,14 @@ def follow_cast_bar(c):
     base = {"spell": b.get("spell"), "after_s": round(c.now - b["t"], 2)}
     if kind == "running":
         b["over"] = None
-        if end > b["until"] + BAR_PUSH_MIN_S and b["until"] < b["max"]:
+        lag = bar_lag(c, at)
+        if end > b["until"] + bar_slack(lag) and b["until"] < b["max"]:
             new = min(end, b["max"])
             cast_bar_log(c, {"cast_bar": "pushed", **base, "left_ms": cast.get("left_ms"),
                              "total_ms": cast.get("total_ms"), "viewer": cast.get("viewer"),
                              "read_age_s": round(c.now - at, 2), "by_s": round(new - b["until"], 2),
-                             "wait_s": round(new - c.now, 2), "capped": end > b["max"]})
+                             "wait_s": round(new - c.now, 2), "capped": end > b["max"],
+                             **({"lag_s": round(lag, 2)} if lag is not None else {})})
             _set_bar_wait(c, b, new)
     elif kind == "over":
         prev = b.get("over")
