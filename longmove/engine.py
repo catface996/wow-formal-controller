@@ -2550,6 +2550,18 @@ class Walker:
                     up = self._at_floor(mp, w, swimming=swims)   # stop here (at the surface under a W6a floor)
                     self._halt_main(up, **({"air_from": mp, "floor": True} if up is not mp else {}))
                     w["water_up"] = up[2] if up is not mp else None
+                elif w.get("water_air") is not None:
+                    # the main still short of air in a new wait of the same dive (a fight pause, a data gap or a stale
+                    # status of its own cut the last one short): not counted again, but up again from where it is now
+                    # (a fight pause halted it where it stood, under water; review-breath-w1-w5-postapproval-20261209
+                    # low 1: else it stood until its guard's surfacing and the wait text said it was on its way back)
+                    to, how = self._main_up(mm, mp, w)
+                    w["water_air"], w["water_how"] = to or "here", how
+                    w["water_up"] = to[2] if how == "floor" else None
+                    if to:
+                        self._halt_main(to, air_from=mp, floor=how == "floor")
+                    else:
+                        self._halt_main(mp)
             if w.get("water_air") is None and main_wet:
                 # W5's halt with the main itself short of air (Supervisor msg_27792d83f292, after the W1-W5 fix round's
                 # item 3): its x, y on a W6a floor when one is known above it, else its last point with air
@@ -2587,8 +2599,11 @@ class Walker:
             if self.wait and self.wait[0] == "water":
                 self.wait = None
         # nobody short of air: the main's next one is a new dive, also after a wait that a resume cut short (_resumed
-        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1)
-        w["water_air"] = None
+        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1). Only when a fresh status says the main
+        # breathes: one too old says nothing about its air (_under_water leaves it out), and a dive counted again after
+        # it stopped the move as "这段路线在水下" (review-breath-w1-w5-postapproval-20261209 low 2)
+        if self._air(mm) == "ok":
+            w["water_air"] = None
         far = self._follow(mem, mp, now)
         if far:
             n, d, p = max(far, key=lambda x: x[1])

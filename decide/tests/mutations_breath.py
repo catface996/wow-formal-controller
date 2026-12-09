@@ -17,7 +17,8 @@ new code. The "low" ones break the post-approval changes (the follow-up review's
 the follow-up review's own 8 (its mutate_extra.py) that no test killed on 27f8c11 (the fifth of them, "a resume keeps
 water_air", is the low 1 fix itself: "low1 a resume clears water_air again" is its reverse). The "w6a" ones (W6a, swim at
 the surface, reviews/review-breath-w6a-20261209.md): the reviewer's mutations that still apply (its survivors M10, M13,
-M16, M21 among them) and one or more for each item of its fix round (Supervisor msg_73b10123f57e)."""
+M16, M21 among them) and one or more for each item of its fix round (Supervisor msg_73b10123f57e). The "bpa" ones: the
+three lows of reviews/review-breath-w1-w5-postapproval-20261209.md (its survivors y2, y5, y7 among them)."""
 import os
 import pathlib
 import shutil
@@ -118,8 +119,11 @@ MUTS = [
      '            if self.wait and self.wait[0] == "water":\n'
      '                self.wait = None\n'
      '        # nobody short of air: the main\'s next one is a new dive, also after a wait that a resume cut short (_resumed\n'
-     '        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1)\n'
-     '        w["water_air"] = None\n',
+     '        # keeps water_air: review-breath-w1-w5-followup-20261209 low 1). Only when a fresh status says the main\n'
+     '        # breathes: one too old says nothing about its air (_under_water leaves it out), and a dive counted again after\n'
+     '        # it stopped the move as "这段路线在水下" (review-breath-w1-w5-postapproval-20261209 low 2)\n'
+     '        if self._air(mm) == "ok":\n'
+     '            w["water_air"] = None\n',
      '            w["water_since"] = w["water_air"] = None\n'
      '            if self.wait and self.wait[0] == "water":\n'
      '                self.wait = None\n', LE),
@@ -229,6 +233,19 @@ MUTS = [
      "            and age is not None", D),
     ("w6a fix4 main_up while it moves", B, "    if stuck(c, r) and not standing_fight(c):\n        if st == 2:",
      "    if not standing_fight(c):\n        if st == 2 and stuck(c, r):", D),
+    # the three lows of review-breath-w1-w5-postapproval-20261209 (its mutate_extra.py y2, y5, y7 survived on 2aa120e)
+    ("bpa low1 no send-up in a new wait of the same dive", E,
+     '                elif w.get("water_air") is not None:\n                    # the main still short of air in a new wait',
+     '                elif False:\n                    # the main still short of air in a new wait', LE),
+    ("bpa low2 a stale status clears water_air", E, '        if self._air(mm) == "ok":\n            w["water_air"] = None',
+     '        if True:\n            w["water_air"] = None', LE),
+    ("bpa low3 y2 air_walk ignores the backoff", E,
+     "                elif main_ok and self._air_walk_due(n, mp, now) and not self._held(n):",
+     "                elif main_ok and self._air_walk_due(n, mp, now):", LE),
+    ("bpa low3 y5 a follow every round", E, "                        self.follow_t[n] = now\n",
+     "                        pass\n", LE),
+    ("bpa low3 y7 a travel hold is stuck for the healer / mage only", B, "    return fighting(c) and not travel_hold(c)",
+     '    return fighting(c) and not (travel_hold(c) and c.name in ("Owenheal", "Owenfrost"))', D),
 ]
 
 

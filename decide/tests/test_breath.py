@@ -575,6 +575,28 @@ class Stuck(unittest.TestCase):
             u = next(r for r in lines(w.p, name) if r["breath"] == "unfollow")
             self.assertTrue(u["early"], name)
 
+    def test_in_a_travel_hold_the_paladin_and_the_rogue_stuck_surface_at_30_s(self):
+        """Review-breath-w1-w5-postapproval-20261209 low 3: the same travel hold for Owenlight / Owenblade (no b_follow:
+        the server follow of longmove), 20 s before 2aa120e, now 30 s like the healer and the mage; one stuck line."""
+        for name in ("Owenlight", "Owenblade"):
+            w = Walk()
+            w.p.mobs = [mob("A", (w.x - 1.5, 0, 0), TANK)]
+            spot = (w.x - 6.0, 0.0, -10.0)
+            first, nodes = None, set()
+            for left in range(58, 15, -1):
+                w.x += 2.0
+                w.place(Owentank={"combat": True, "attackers": ["A"]})
+                for m in w.p.mobs:
+                    m["pos"] = [w.x - 1.5, 0.0, 0.0]
+                under(w.p, name, left, pos=spot)
+                d = w.p.round()[name]
+                nodes.add((d["by"] or "").split("/")[1] if d["by"] else None)
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertEqual(first, (30, "unfollow"), name)
+            self.assertEqual(events(w.p, name).count("stuck"), 1, name)
+            self.assertTrue(next(r for r in lines(w.p, name) if r["breath"] == "unfollow")["early"], name)
+
     def test_it_needs_to_be_in_water(self):
         """Review item 9 (a mutation that survived): the bar draining but its status says swimming false is not
         stuck (the warning as before)."""

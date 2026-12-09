@@ -2056,6 +2056,131 @@ class WaterFollowup(unittest.TestCase):
         self.assertTrue(wd.sent("follow", "Owenlight"), "followed again")
 
 
+class WaterPostApproval(unittest.TestCase):
+    """The three lows of reviews/review-breath-w1-w5-postapproval-20261209.md (2aa120e, APPROVED)."""
+
+    def pond(self, case):
+        """The reviewer's probe (its scen_lm.py): LONG, the main steps into a hole at tick 6 (short of air, it can still
+        move) and breathes again once within 1 yd of the point its first halt sent it to (its last point with air);
+        dry land after that, nothing else moves it. case: None; "fight" (Owenheal attacked ticks 7-10, travel idle: the
+        fight pause halts the main where it stands, still short of air); "stale1" / "stale3" (the main's own status
+        15 s old for 1 / 3 ticks, the view fresh)."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        m = wd.m["Owentank"]
+        wet, air = False, None
+        for k in range(260):
+            wet = wet or k == 6
+            if wet and air is None:
+                air = next((e["at"] for e in wd.events if e["event"] == "halt" and e.get("air")), None)
+            if wet and air is not None and d3(m["pos"], air) < 1.0:
+                wet = False
+                air = "done"
+            m["swimming"], m["breath"] = (True, {"remaining_sec": 58, "max_sec": 60, "state": "draining"}) if wet \
+                else (False, None)
+            if case == "fight":
+                wd.m["Owenheal"]["attacked"] = k in (7, 8, 9, 10)
+            if case in ("stale1", "stale3"):
+                m["status_age_s"] = 15.0 if 7 <= k < 7 + (1 if case == "stale1" else 3) else 0.2
+            w.tick()
+            if w.phase != "moving":
+                break
+            wd.advance()
+        return wd, w
+
+    def test_low1_a_fight_pause_in_the_water_wait_sends_the_main_back_up_again(self):
+        """Low 1: the pause halted the main in the hole (7 s, [35]); after it 2aa120e sent nothing, the wait said
+        "主力回到最后能呼吸的点" and the move stopped at 90 s ("等了 75 秒"); now the next wait sends it back again (not a
+        second dive) and it arrives (68 s)."""
+        wd, w = self.pond("fight")
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertLessEqual(wd.now - 1000.0, 75.0)
+        self.assertEqual([e["n"] for e in wd.events if e["event"] == "dive"], [1])
+        air = [e for e in wd.events if e["event"] == "halt" and e.get("air")]
+        self.assertEqual(len(air), 2, "the first wait and again after the pause")
+        self.assertEqual(air[0]["at"], air[1]["at"])
+        waits = [e for e in wd.events if e["event"] == "wait" and e.get("key") == "water"]
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(all("主力回到最后能呼吸的点" in e["why"] for e in waits))
+
+    def test_low1_with_no_point_any_more_the_text_says_nothing_of_one(self):
+        """... the text true: a new wait where no point is in reach (water_air_yd) halts it where it stands and the
+        wait does not say it goes back."""
+        wd, w = self.pond(None)
+        wd2 = World(LONG)
+        w2 = walker(wd2, water_air_yd=5.0)
+        self.assertTrue(w2.start("0:400,0,0")["ok"])
+        wd2.run(w2, 6)
+        w2.w["water_air"] = [1.0, 0.0, 0.0]                 # a dive counted in a wait a pause cut short
+        drowning(wd2, "Owentank", left=50.0)
+        w2.tick()
+        self.assertEqual(w2.w["water_air"], "here")
+        self.assertNotIn("回到", w2.wait[1])
+        self.assertFalse([e for e in wd2.events if e["event"] == "dive"], "not counted again")
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_low2_the_main_s_own_stale_status_is_not_a_second_dive(self):
+        """Low 2 (7e163c6 already): the main's own status 15 s old for a tick (the look fresh): the wait ended, water_air
+        was cleared and the next fresh one counted a second dive: stopped at 8 s / 10 s as "这段路线在水下"; now water_air
+        goes only with a fresh status that says it breathes: one dive, it arrives (63 s / 67 s)."""
+        for case in ("stale1", "stale3"):
+            wd, w = self.pond(case)
+            self.assertEqual(w.phase, "arrived", (case, w.why))
+            self.assertEqual([e["n"] for e in wd.events if e["event"] == "dive"], [1], case)
+            self.assertLessEqual(wd.now - 1000.0, 70.0, case)
+
+    def test_low2_water_air_stays_while_the_main_s_air_is_not_known(self):
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 6)
+        m = wd.m["Owentank"]
+        m["swimming"], m["breath"] = True, {"remaining_sec": 58, "max_sec": 60, "state": "draining"}
+        w.tick()
+        self.assertIsInstance(w.w["water_air"], list)
+        wd.advance()
+        m["status_age_s"] = 15.0
+        w.tick()
+        self.assertIsNotNone(w.w.get("water_air"), "a stale status: not known, kept")
+        wd.advance()
+        m.update(status_age_s=0.2, swimming=False, breath=None)
+        w.tick()
+        self.assertIsNone(w.w.get("water_air"), "a fresh one says it breathes: the next one is a new dive")
+
+    # low 3: the tests the review found missing
+    def test_low3_air_walk_waits_for_the_backoff(self):
+        """The air_walk of a just-surfaced member keeps the collector backoff's spacing (_held), as the follow does
+        (Backoff.test_a_follow_due_while_held_goes_on_a_later_tick)."""
+        wd = World(LONG)
+        st = backing_off(wd, period=0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 2)
+        self.assertIsNotNone(w.bo, "following the backoff")
+        w.surfaced["Owenlight"] = wd.now
+        t0 = wd.now + 1.0
+        st["last"]["Owenlight"] = t0 - 0.5                   # a call to it half a second ago
+        got = [(dt, WaterFollowup.follow_once(self, w, wd, t0 + dt, 0.0)) for dt in (0.0, 1.0, 2.0, 2.6)]
+        self.assertEqual([s for _dt, s in got], [False, False, False, True], got)
+        self.assertEqual(st["blocked"], [], "no call waited inside a tick")
+
+    def test_low3_a_follow_goes_again_only_after_follow_every_s(self):
+        """The plain follow (one who was never short of air) is sent again follow_every_s (5 s) after the last one,
+        not every round while he is more than follow_yd off."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        wd.m["Owenlight"]["stuck"] = True                    # stays behind: a follow is due each round
+        wd.m["Owenlight"]["pos"] = [wd.m["Owentank"]["pos"][0] - 15.0, 0.0, 0.0]
+        t0 = wd.now
+        wd.run(w, 16)
+        ts = [c[0] - t0 for c in wd.sent("follow", "Owenlight") if c[0] >= t0]
+        self.assertGreaterEqual(len(ts), 3, ts)
+        self.assertEqual({round(b - a, 1) for a, b in zip(ts, ts[1:])}, {config.DEFAULTS["follow_every_s"]}, ts)
+
+
 def a_mob(name, pos, level=35, rank="elite", reaction="hostile"):
     return {"id": name, "name": name, "level": level, "rank": rank, "reaction": reaction, "pos": list(pos)}
 
