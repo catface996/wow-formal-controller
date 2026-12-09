@@ -539,6 +539,22 @@ class WalkerLoots(unittest.TestCase):
         w._loot_seen("x")
         self.assertEqual(list(w.loot_seen), ["x"], "kept 60 s")
 
+    def test_a_loot_that_fails_is_noted_too(self):
+        """review-lootplus-1b-postapproval item 5 (its mutant Y4): the walker's loot of one corpse answers an error;
+        it is in recent_loots all the same (each loot sent, answered or not: the server may have looted it)."""
+        wd, w, fake = scenario(FakeLooter(delegating=False))
+        bad = sorted(c["id"] for c in wd.corpses)[1]
+        wd.loot_answers[bad] = RuntimeError("loot: ERR something went wrong")
+        for _ in range(200):
+            if len([c for c in wd.calls if c[2] == "loot"]) == 3:
+                break
+            run(wd, w, 1, fake)
+        sent = sorted(c[3]["target"] for c in wd.calls if c[2] == "loot")
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn(bad, [cid for _, _, cid in wd.loots], "its loot failed")
+        self.assertEqual(sorted(w.recent_loots(10.0)), sent)
+        self.assertIn(bad, w.recent_loots(10.0))
+
 
 if __name__ == "__main__":
     unittest.main()

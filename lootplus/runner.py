@@ -70,10 +70,12 @@ EXIT_HOWS = ("exit", "stop_all", "kill_all")
 # Supervisor msg_37f4bd51eda8:
 LONGMOVE_LOOT_S = 10.0   # item 2: a corpse the long move's walker looted this recently is left out of loot+'s plan
 CLEAR_BUSY_TRIES = 3     # item 3: a clearing's read refused as busy is sent again at a later tick, this often at most
-                         # (as live.BUSY_WAITS_S's three resends)
+                         # for each read (member and tool: review-lootplus-1b-postapproval item 3; as
+                         # live.BUSY_WAITS_S's three resends of one call)
 # item 1: a loot answer that says the corpse has nothing (left) for him: the game's loot tool answers a plain reply
 # with note "nothing to loot" (logs/longmove.jsonl 2026-12-07 / 12-09; the orca report on the Cursed corpses: all
-# five got it); "already looted" / "been looted" count the same, as the reply's note or as an error's text
+# five got it); "already looted" / "been looted" count the same, as the reply's note or as an error's text. It ends
+# the corpse for him only (review-lootplus-1b-postapproval item 1: a quest item shows only to those on the quest)
 NOTHING_RE = re.compile(r"nothing to loot|already looted|been looted", re.I)
 GUARD_MOVES = ("move", "move_to", "follow")
 RESULTS_KEPT = 30
@@ -754,7 +756,10 @@ class Looter:
             return False
         if self._main_reason(rec, view):
             return False
-        return bool(plan.filter_corpses(rec, view["main"], self.cfg, self.done_ids, self._recent(now))[0])
+        # review-lootplus-1b-postapproval item 2: the corpses the walker looted within LONGMOVE_LOOT_S are left out
+        # here too (as in _plan), so a fight's one automatic run waits for them instead of being spent on an empty plan
+        done = set(self.done_ids) | set(self._walker_loots())
+        return bool(plan.filter_corpses(rec, view["main"], self.cfg, done, self._recent(now))[0])
 
     def _recent(self, now):
         return plan.retreat_recent("retreating" if self.retreat_on else "idle", self.retreat_end_t, now, self.cfg)
@@ -1300,7 +1305,7 @@ class Looter:
                 # 5.4 (Supervisor msg_37f4bd51eda8 item 3): his inventory read now, then the five quest logs, the
                 # plan from them (_clear_step); a dry run (the iron rule's cap) reads too, then gives the corpse up
                 run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "inv",
-                                "inv": None, "quests": {}, "busy": 0, "plan": None, "i": 0, "freed": 0, "t0": now,
+                                "inv": None, "quests": {}, "busy": {}, "plan": None, "i": 0, "freed": 0, "t0": now,
                                 "dry": lv != "live", "capped": capped, "first": first}
                 return False
             if lv != "live":
@@ -1362,15 +1367,16 @@ class Looter:
     def _clear_read(self, k, tool, cl):
         """One read of a clearing (call_once: never waits). -> ("ok", reply); ("wait", None): not sent this tick
         (Deferred, held by the pace, over the tick's budget) or refused as busy (live.BUSY_RE: sent again at a later
-        tick, CLEAR_BUSY_TRIES in all; 2.2 / Supervisor msg_37f4bd51eda8); ("fail", text). A dry run's sends are
-        counted in stats dry_reads."""
+        tick, CLEAR_BUSY_TRIES times at most for this read, his and this tool's: review-lootplus-1b-postapproval
+        item 3, a burst of busy answers in one tick does not spend the others' resends; 2.2 / Supervisor
+        msg_37f4bd51eda8); ("fail", text). A dry run's sends are counted in stats dry_reads."""
         st, ans = self._call(k, tool)
         if st in ("over", "held", "deferred"):
             return "wait", None
         if cl["dry"]:
             self.stats["dry_reads"][tool] = self.stats["dry_reads"].get(tool, 0) + 1
-        if st == "error" and BUSY_RE.search(str(ans)) and cl["busy"] < CLEAR_BUSY_TRIES:
-            cl["busy"] += 1
+        if st == "error" and BUSY_RE.search(str(ans)) and cl["busy"].get((k, tool), 0) < CLEAR_BUSY_TRIES:
+            cl["busy"][(k, tool)] = cl["busy"].get((k, tool), 0) + 1
             return "wait", None
         return ("ok", ans) if st == "ok" else ("fail", ans)
 
@@ -1417,7 +1423,11 @@ class Looter:
                 return
             if st == "fail":
                 return end(f"背包读不到：{ans}", "inv_unread")
-            cl["inv"] = inv_now = pitems.inventory(ans, now)
+            inv_now = pitems.inventory(ans, now)
+            if inv_now is None:          # review-lootplus-1b-postapproval item 4: no slot counts in the reply: fail
+                #                          closed as a quest log's (never the old bags of data/party_items.json)
+                return end(f"背包读不到：回复里没有格子数（{str(ans)[:80]}）", "inv_unread")
+            cl["inv"] = inv_now
             cl["stage"] = "quests"
         if cl["stage"] == "quests":
             for k in MEMBERS:
@@ -1710,9 +1720,13 @@ class Looter:
             self._mark_done(cs, now)
 
     def _nothing(self, n, t, cs, rec, now, note, as_error=False):
-        """Supervisor msg_37f4bd51eda8 item 1: his loot answered that the corpse has nothing (left) for him (NOTHING_RE:
-        the reply's note "nothing to loot", or an error with such a text): the corpse is done, closed to everyone
-        (looted: run_done names it), no error (nothing counts toward auto_off, no other first looter is tried)."""
+        """Supervisor msg_37f4bd51eda8 item 1, as review-lootplus-1b-postapproval item 1 left it: his loot answered
+        that the corpse has nothing (left) for him (NOTHING_RE: the reply's note "nothing to loot", or an error with
+        such a text). That ends this corpse for him only: 1.12 shows a quest item only to the members on the quest, so
+        his empty loot window says nothing of theirs. The first looter's such answer is an empty reply (first_done, no
+        other first looter tried); then 5.2 as after any loot: who still sees can in his next corpse_view record and
+        has a need (or one not known) goes for his own share. A later looter's such answer ends his own share. No
+        error either way (nothing counts toward auto_off); run_done names the corpse looted."""
         run = self.run
         self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, nothing=True, note=note,
                   as_error=as_error or None)
@@ -1721,7 +1735,10 @@ class Looter:
         cs["looted"] = True
         if t["kind"] == "first" and not cs["first_done"]:
             cs["first_done"], cs["first_t"] = True, rec.get("ts") or now
-        self._close(cs, f"{n} 的 loot 回答：没东西可拾（{note}）", log=False)
+            cs["remaining"] = []
+            cs["after"] = {k for k in MEMBERS if k != n} if run["source"] == "record" else set()
+        if not run["gear_q"]:
+            self._mark_done(cs, now)
 
     def _leftover_check(self, cs, rec, now):
         """What a loot reply left on the corpse (review-lootplus-code-20261209 item 1, Supervisor msg_50a4f69a2f1f):
