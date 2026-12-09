@@ -91,7 +91,7 @@ tool, **a) (a stop or a ride's leave sent at once, never held by the backoff pac
 The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
 间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): while the latest snapshot record is fresh and says the
 collector backs off (its "backoff"), every game call to a member goes out pace_s (3 s) after the last one to it
-(live.Live._pace: per member, as the collector reads each member once a round), and a call refused as busy is sent
+(live.Live._enter: per member, as the collector reads each member once a round), and a call refused as busy is sent
 again once, pace_s later. The walker holds a call that may as well go on a later tick (_held): the main's path_plan
 and step (a held step at the step point clears the stuck history, a held resend does not; a step is resent only
 from a reading taken resend_s after it, so a late reading never resends one), follow, the gathering moves, the
@@ -1458,7 +1458,7 @@ class Walker:
         orders goes out together on a fresh view. The stops (the halt of the main, the stop of a looter when the move
         ends) and a ride's leave_transport go at once (deps.call_now: Supervisor msg_931eb11493bf, msg_9760a9a6f6b4,
         msg_52ca00475b5e); the rest (the loot scan, a
-        plan request with route's path_plan checks for it, a stuck re-plan) wait in deps (live.Live._pace)."""
+        plan request with route's path_plan checks for it, a stuck re-plan) wait in deps (live.Live._enter, outside the member's lock)."""
         if self.bo is None or not hasattr(self.deps, "pace_wait"):
             return False
         try:

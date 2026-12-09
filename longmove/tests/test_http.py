@@ -1175,6 +1175,161 @@ class Backoff(unittest.TestCase):
             if waiter == "call":
                 self.assertEqual((sent[2][2], sent[2][0] - t_halt >= 3.0 - 1e-6), ("path_plan", True))
 
+    def _gated(self, live, clk, slept):
+        """A sleep whose first call blocks until go is set (entered set first); that first sleep ends where a real one
+        would: at its start + s, however far the test moved the clock meanwhile (the rest of the wait only). The later
+        ones are the fake sleep. -> (entered, go)."""
+        import threading
+        entered, go, real, first = threading.Event(), threading.Event(), live.sleep, [True]
+
+        def sleep(s):
+            if not first[0]:
+                return real(s)
+            first[0] = False
+            t_in = clk["m"]
+            entered.set()
+            go.wait(5.0)
+            slept.append(round(s, 3))
+            rest = max(0.0, t_in + s - clk["m"])
+            clk["t"] += rest
+            clk["m"] += rest
+            if clk.get("pub"):
+                self.publish(live, clk, *clk["pub"][0], keep_cache=True, **clk["pub"][1])
+        live.sleep = sleep
+        return entered, go
+
+    def test_a_waiting_call_looks_again_after_its_sleep(self):
+        """review-lows1-followup-20261209 item 2: the halt (call_now) goes out while route's check / a paced call waits
+        for its pace, 1.5 s after the step; the waiter wakes 3 s after the step, looks again, sees the halt only 1.5 s
+        old and sleeps the 1.5 s left: its call goes pace_s after the halt (a "sleep once and go" waiter sent it 1.5 s
+        after the halt)."""
+        import threading
+        for waiter in ("route_pace", "call"):
+            live, clk, sent, slept, _ = self.live()
+            self.publish(live, clk, True)
+            live.call("Owentank", "move_to", x=1, y=2, z=3)    # the step at 50.0
+            entered, go = self._gated(live, clk, slept)
+            target = (live.route_pace, ("Owentank", "path_plan"), {}) if waiter == "route_pace" else \
+                (live.call, ("Owentank", "path_plan"), {"x": 1, "y": 2, "z": 3})
+            w = threading.Thread(target=target[0], args=target[1], kwargs=target[2], daemon=True)
+            w.start()
+            try:
+                self.assertTrue(entered.wait(5.0), waiter)
+                clk["t"] += 1.5
+                clk["m"] += 1.5
+                live.call_now("Owentank", "move_to", x=1, y=2, z=3)   # the halt at 51.5
+            finally:
+                go.set()
+                w.join(5.0)
+            self.assertFalse(w.is_alive(), waiter)
+            t_halt = sent[1][0]
+            self.assertEqual((sent[1][2], t_halt), ("move_to", 51.5), waiter)
+            self.assertEqual(slept, [3.0, 1.5], f"{waiter}: one more sleep after the look again")
+            self.assertGreaterEqual(live.sent_t["Owentank"] - t_halt, 3.0 - 1e-6, f"{waiter}: pace_s after the halt")
+            if waiter == "call":
+                self.assertEqual((sent[2][2], sent[2][0]), ("path_plan", 54.5))
+
+    def test_a_lost_answer_s_resend_waits_for_its_pace_outside_the_lock(self):
+        """review-lows1-followup-20261209 item 1: a paced call (POST /plan's path_plan from the HTTP thread) whose first
+        answer is lost at once waits pace_s for its resend outside the member's lock: the halt of the main (call_now)
+        goes out meanwhile (it waited 2.70 s under the lock before), and the resend is paced from the halt."""
+        import threading
+        from collector import mcp
+        live, clk, sent, slept, opened = self.live([mcp.McpError("sidecar transport error"), "OK", "OK"])
+        self.publish(live, clk, True)
+        entered, go = self._gated(live, clk, slept)
+        out = {}
+        w = threading.Thread(target=lambda: out.setdefault("a", live.call("Owentank", "path_plan", x=1, y=2, z=3)),
+                             daemon=True)
+        w.start()
+        try:
+            self.assertTrue(entered.wait(5.0), "the resend waits for its pace")
+            self.assertEqual([t for _m, _s, t in sent], ["path_plan"])
+            clk["t"] += 0.3
+            clk["m"] += 0.3
+            halt = threading.Thread(target=live.call_now, args=("Owentank", "move_to"), kwargs={"x": 1, "y": 2, "z": 3},
+                                    daemon=True)
+            halt.start()
+            halt.join(2.0)
+            self.assertFalse(halt.is_alive(), "the halt waited for the resend's pace under the lock")
+        finally:
+            go.set()
+            w.join(5.0)
+        self.assertFalse(w.is_alive())
+        self.assertEqual(out.get("a"), "OK")
+        self.assertEqual([(m, t) for m, _s, t in sent], [(50.0, "path_plan"), (50.3, "move_to"), (53.3, "path_plan")],
+                         "the resend pace_s after the halt, on a new session")
+        self.assertEqual((slept, len(opened)), ([3.0, 0.3], 2))
+
+    def test_call_once_never_waits_and_defers_while_the_pace_is_not_due(self):
+        """docs/design-loot-plus-20261209.md 2.2: loot+'s call_once while the collector backs off: pace not due ->
+        Deferred (wait_s, why pace; not a GameError), nothing sent, sent_t untouched, no sleep; once due, one send that
+        marks sent_t. Without the backoff it never defers."""
+        from longmove.live import Deferred, GameError
+        live, clk, sent, slept, _ = self.live()
+        self.assertEqual(live.call_once("Owentank", "move_to", x=1, y=2, z=3), "OK")   # no snapshot: no backoff
+        self.assertEqual(live.call_once("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.publish(live, clk, True)
+        live.sent_t["Owentank"] = clk["m"] - 1.0
+        with self.assertRaises(Deferred) as cm:
+            live.call_once("Owentank", "loot", target="9")
+        self.assertFalse(isinstance(cm.exception, GameError))
+        self.assertEqual((cm.exception.why, round(cm.exception.wait_s, 3), cm.exception.member, cm.exception.tool),
+                         ("pace", 2.0, "Owentank", "loot"))
+        self.assertEqual((len(sent), slept, live.sent_t["Owentank"]), (2, [], clk["m"] - 1.0))
+        self.assertEqual(live.call_once("Owenheal", "move_to", x=1, y=2, z=3), "OK", "another member: its own pace")
+        clk["t"] += 2.0
+        clk["m"] += 2.0
+        self.assertEqual(live.call_once("Owentank", "loot", target="9"), "OK")
+        self.assertEqual((live.sent_t["Owentank"], [t for _m, _s, t in sent][-1], slept), (clk["m"], "loot", []))
+        with self.assertRaises(Deferred):
+            live.call_once("Owentank", "loot", target="9")         # paced from that one
+        with self.assertRaises(Deferred):
+            live.call_once("Owenheal", "move_to")                  # its own call 2 s ago
+
+    def test_call_once_defers_when_another_call_holds_the_member_s_lock(self):
+        from longmove.live import Deferred
+        live, clk, sent, slept, _ = self.live()
+        with live.locks["Owentank"]:
+            with self.assertRaises(Deferred) as cm:
+                live.call_once("Owentank", "move_to", x=1, y=2, z=3)
+        self.assertEqual((cm.exception.why, cm.exception.wait_s, sent, slept, live.sent_t.get("Owentank")),
+                         ("lock", None, [], [], None))
+        self.assertEqual(live.call_once("Owentank", "move_to", x=1, y=2, z=3), "OK")
+        self.assertFalse(live.locks["Owentank"].locked())
+
+    def test_call_once_never_sends_twice(self):
+        """A lost answer (McpError, OSError) is not sent again, even for a RETRY_TOOLS tool and with the backoff off:
+        the session is dropped, GameError(lost=True); a busy refusal and an error answer: GameError (not lost), one
+        send, no pause."""
+        from collector import mcp
+        from longmove.live import GameError
+        for lost in (mcp.McpError("read timed out"), OSError("reset")):
+            live, clk, sent, slept, opened = self.live([lost, "OK"])
+            with self.assertRaises(GameError) as cm:
+                live.call_once("Owentank", "move_to", x=1, y=2, z=3)
+            self.assertEqual((cm.exception.lost, len(sent), slept, len(opened)), (True, 1, [], 1), type(lost).__name__)
+            self.assertNotIn("Owentank", live.clients, "the session is dropped")
+            self.assertEqual(live.call_once("Owentank", "move_to", x=1, y=2, z=3), "OK")
+            self.assertEqual(len(opened), 2, "a new session next time")
+        for answer in (mcp.ToolError("move_to: ERR server busy"), {"ok": False, "error": "not in range"}, "ERR busy"):
+            live, clk, sent, slept, opened = self.live([answer])
+            self.publish(live, clk, True)
+            with self.assertRaises(GameError) as cm:
+                live.call_once("Owentank", "loot", target="9")
+            self.assertEqual((cm.exception.lost, len(sent), slept), (False, 1, []), answer)
+        live, *_ = self.live()
+        with self.assertRaises(GameError):
+            live.call_once("Nobody", "look")
+
+    def test_record_is_the_raw_snapshot_record(self):
+        live, clk, *_ = self.live()
+        self.assertIsNone(live.record())
+        self.publish(live, clk, True, corpses=[{"id": "7"}], members={"Owentank": {"corpse_view": True}})
+        rec = live.record()
+        self.assertEqual((rec["corpses"], rec["members"]["Owentank"]["corpse_view"]), ([{"id": "7"}], True))
+        self.assertTrue(live.backoff()["on"], "the read counts for the backoff too")
+
     def test_make_route_passes_route_s_sessions_per_member_when_it_has_one(self):
         """review-lows1-20261209 item 3: a route whose config has sessions_per_member (several sessions a member,
         parallel checks) gets it in the Prober make_route builds; a route without it (HEAD's) gets nothing extra."""

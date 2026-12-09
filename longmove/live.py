@@ -10,14 +10,24 @@ servers, the route planner, the log file.
   call_now(m, tool, a)  call, never held by the backoff pace below (the walker's stops: the halt of the main,
                     Supervisor msg_931eb11493bf; the stop of a looter when the move ends, msg_9760a9a6f6b4; a ride's
                     leave_transport, msg_52ca00475b5e); it still counts as m's last call, the next one is paced from
-                    it. A lost answer's resend: at once too. No pacing wait ever holds m's lock (_pace_unlocked).
+                    it. A lost answer's resend: at once too. No pacing wait ever holds m's lock (_pace_unlocked):
+                    every send of call / call_patient (a lost answer's resend and a busy one's included) waits for its
+                    pace and its pauses outside the lock, and under it looks at pace_wait again (> 0: it lets go and
+                    waits again); the session is only ever used under the lock.
+  call_once(m, tool, a)  loot+'s call (docs/design-loot-plus-20261209.md 2.2): never waits and never sends twice. m's
+                    lock taken without waiting and pace_wait(m) 0, else Deferred (wait_s; not a GameError), nothing
+                    sent, sent_t untouched; then one send (sent_t marked); a lost answer (McpError, OSError, ValueError,
+                    HTTPException) is not sent again: the session is dropped and GameError(lost=True) raised (the
+                    server may or may not have run it); a busy or error answer: GameError, not sent again.
+  record()          the raw snapshot record (no compose: loot+ reads its corpses, bags and mobs), None when there is
+                    none.
   call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
                     cancelled() ends one. While the collector backs off: once, after pace_s.
   backoff()         the collector's backoff as the record publishes it (backoff_of: {"on": True, "pace_s", ...} while
                     the latest record is fresh and says so, else {"on": False, "stale"}). Meanwhile every call to a
                     member goes out pace_s (3 s) after the last one to it (call and call_patient wait for that:
-                    Live._pace; call_now does not); pace_wait(m) says how long the next one to m would wait (the
+                    Live._enter / _pace_unlocked; call_now does not); pace_wait(m) says how long the next one to m would wait (the
                     walker holds a call for a later tick rather than wait inside one).
   plan(req)         route.service.RouteService.route (made on first use: it loads the client data and opens its own
                     path_plan sessions, whose calls are paced like call: make_route / Live.route_pace; its links are
@@ -76,7 +86,7 @@ BUSY_RE = re.compile(r"server busy|too many open files", re.I)   # a bare "sidec
 # latest snapshot record (collector/runner.py backoff_state) while that record is fresh (snapshot.is_stale: a stopped
 # collector's last record says nothing, the long move then paces as it always did). Meanwhile every game call to a
 # member goes out pace_s (the published one, BACKOFF_POLL_S at least) after the last one to that member
-# (Live._pace; per member, as the collector reads each member once a round: the five boards / flies of one tick stay
+# (Live._enter; per member, as the collector reads each member once a round: the five boards / flies of one tick stay
 # together), and a refused call is sent again once, pace_s later (no 1 / 2 s resends).
 BACKOFF_READ_S = 1.0          # Live.backoff reads the snapshot again when its last read is older than this
 PACE_MAX_S = 60.0             # a published period above this (the collector's own limit) is not followed
@@ -198,7 +208,20 @@ def orca_notify(cfg, to, subject, body, reply_to=None, run=bounded_run):
 
 
 class GameError(Exception):
-    pass
+    """A game call that failed. lost: its answer was lost (the server may or may not have run it; call_once)."""
+
+    def __init__(self, *args, lost=False):
+        super().__init__(*args)
+        self.lost = lost
+
+
+class Deferred(Exception):
+    """Live.call_once did not send (not a GameError): the member's pace is not due (why "pace", wait_s left) or its
+    lock is held by another call (why "lock", wait_s None). The caller sends it on a later tick, judged afresh."""
+
+    def __init__(self, member, tool, why, wait_s=None):
+        super().__init__(f"{member} {tool}: deferred ({why}" + (f", {wait_s:.1f} s" if wait_s is not None else "") + ")")
+        self.member, self.tool, self.why, self.wait_s = member, tool, why, wait_s
 
 
 def answer_error(tool, out):
@@ -418,7 +441,7 @@ class Live:
         self.snapshot_path = snapshot.SNAPSHOT
         self.sleep = time.sleep
         self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
-        self.sent_t = {}             # member -> mono() when its last game call went out (Live._pace)
+        self.sent_t = {}             # member -> mono() when its last game call went out (Live._enter)
         self.bo_rec = self.bo_read_t = None   # the last snapshot record read (record_stub) and when (mono)
 
     def clock(self):
@@ -564,6 +587,13 @@ class Live:
     def _note_record(self, rec):
         self.bo_rec, self.bo_read_t = record_stub(rec), self.mono()
 
+    def record(self):
+        """The raw snapshot record (loot+: its corpses, each member's corpse_view and bags, the mobs; compose is left
+        as it is for the walker's view), None when there is none. Its freshness is the reader's: snapshot.is_stale."""
+        rec = snapshot.read(self.snapshot_path)
+        self._note_record(rec)
+        return rec if isinstance(rec, dict) else None
+
     def backoff(self):
         """The collector's backoff now (backoff_of the latest snapshot record; the snapshot is read again when the
         last read, by view or here, is BACKOFF_READ_S old)."""
@@ -579,15 +609,6 @@ class Live:
         if not b["on"] or last is None:
             return 0.0
         return max(0.0, min(b["pace_s"], last + b["pace_s"] - self.mono()))
-
-    def _pace(self, member, tool, cancelled):
-        """Before every send to a member (a resend and a new session's initialize included): while the collector
-        backs off, wait until pace_s after its last one; with cancelled in slices, and a stop asked for meanwhile
-        means the call is not sent (GameError)."""
-        w = self.pace_wait(member)
-        if w > 0 and not self._pause(w, cancelled):
-            raise GameError(f"{tool}: not sent: a stop was asked for while it waited for the collector's backoff")
-        self.sent_t[member] = self.mono()
 
     def _busy_waits(self):
         """The pauses before resending a call refused as busy: BUSY_WAITS_S, or one of pace_s while the collector
@@ -663,18 +684,31 @@ class Live:
             left -= d
         return not cancelled()
 
+    def _enter(self, member, tool, cancelled, unpaced):
+        """Take the member's lock for one send, its pace done: the wait outside the lock (_pace_unlocked; review-lows1-
+        followup-20261209 item 1: a lost answer's resend waited under it, the halt behind it); under the lock
+        pace_wait again (another call may have gone out between: then let go and wait again). Marks sent_t (call_now:
+        at once, never paced). -> the lock, held."""
+        lock = self.locks[member]
+        while True:
+            if not unpaced:
+                self._pace_unlocked(member, tool, cancelled)
+            lock.acquire()
+            if unpaced or self.pace_wait(member) <= 0:
+                self.sent_t[member] = self.mono()
+                return lock
+            lock.release()
+
     def _send(self, member, tool, args, patient, on_busy, cancelled=None, unpaced=False):
+        """One call (call / call_now / call_patient). Every send, a lost answer's resend and a busy one's included,
+        takes the lock through _enter (its pace waited outside); a busy refusal's pause is outside the lock too. The
+        session is only used under the lock."""
         if member not in self.members:
             raise GameError(f"unknown member {member}")
-        if not unpaced:            # the pace first, without the lock (a call from the HTTP thread, e.g. a plan's
-            self._pace_unlocked(member, tool, cancelled)   # path_plan, never holds call_now); _pace below marks it
-        with self.locks[member]:
-            attempt = busy = 0
-            while True:
-                if unpaced:
-                    self.sent_t[member] = self.mono()   # call_now: sent at once, the next call paced from here
-                else:
-                    self._pace(member, tool, cancelled)
+        attempt = busy = 0
+        while True:
+            lock = self._enter(member, tool, cancelled, unpaced)
+            try:
                 c = self.clients.get(member)
                 try:
                     if c is None:
@@ -689,19 +723,57 @@ class Live:
                     attempt += 1
                     # a fly whose answer was lost may have started the flight: never sent twice
                     if attempt == 2 or tool not in RETRY_TOOLS:
-                        raise GameError(f"{member} {tool}: {str(e)[:160]}") from None
-                    continue
+                        raise GameError(f"{member} {tool}: {str(e)[:160]}", lost=True) from None
+                    continue                    # the resend: its pace again outside the lock (_enter)
                 else:
                     err = answer_error(tool, out)
                     if err is None:
                         return out
-                waits = self._busy_waits() if patient and BUSY_RE.search(err) else ()
-                if busy < len(waits) and not (cancelled is not None and cancelled()) and (
-                        on_busy is None or on_busy(member=member, tool=tool, retry=busy + 1, wait_s=waits[busy],
-                                                   error=err[:200]) is not False) and self._pause(waits[busy], cancelled):
-                    busy += 1
-                    continue
+            finally:
+                lock.release()
+            waits = self._busy_waits() if patient and BUSY_RE.search(err) else ()
+            if busy < len(waits) and not (cancelled is not None and cancelled()) and (
+                    on_busy is None or on_busy(member=member, tool=tool, retry=busy + 1, wait_s=waits[busy],
+                                               error=err[:200]) is not False) and self._pause(waits[busy], cancelled):
+                busy += 1
+                continue
+            raise GameError(err)
+
+    def call_once(self, member, tool, **args):
+        """loot+'s calls (docs/design-loot-plus-20261209.md 2.2, review-lootplus-design-followup-20261209 item 1):
+        never a wait, never a second send. The member's lock without waiting (held by another call: Deferred "lock")
+        and, under it, pace_wait 0 (else Deferred "pace" with wait_s): nothing sent, sent_t untouched. Then sent_t is
+        marked (the next call is paced from it) and the call goes out once: a lost answer drops the session and
+        raises GameError(lost=True), never sent again (the caller judges afresh on the next record); a busy or error
+        answer raises GameError."""
+        if member not in self.members:
+            raise GameError(f"unknown member {member}")
+        lock = self.locks[member]
+        if not lock.acquire(blocking=False):
+            raise Deferred(member, tool, "lock")
+        try:
+            w = self.pace_wait(member)
+            if w > 0:
+                raise Deferred(member, tool, "pace", w)
+            self.sent_t[member] = self.mono()
+            c = self.clients.get(member)
+            try:
+                if c is None:
+                    c = self.clients[member] = self.client_factory(self.members[member])
+                out = c.call(tool, **args)
+            except mcp.ToolError as e:
+                raise GameError(str(e)) from None
+            except (mcp.McpError, OSError, ValueError, http.client.HTTPException) as e:
+                self.clients.pop(member, None)
+                if c is not None:
+                    mcp.discard(c)
+                raise GameError(f"{member} {tool}: {str(e)[:160]}", lost=True) from None
+            err = answer_error(tool, out)
+            if err is not None:
                 raise GameError(err)
+            return out
+        finally:
+            lock.release()
 
     def plan(self, req):
         """route's plan. req["walk_yd_s"] (the walker's walk_cost): route's run speed for this plan only, so its walks
