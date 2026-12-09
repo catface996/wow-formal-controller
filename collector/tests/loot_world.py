@@ -179,13 +179,16 @@ def run_scenario(tmp, **tun):
 
 
 WINDOW_KEYS = ("corpses", "loot_window")   # what the corpse window adds to a record (and each member's corpse_view)
+MEMBER_WINDOW_KEYS = ("corpse_view", "look_full")   # each member's, in every record while loot_window_s > 0
 
 
 def strip(rec, window=False):
-    """A record without what changes from run to run (TIME_KEYS); window: also without what the corpse window adds."""
+    """A record without what changes from run to run (TIME_KEYS); window: also without what the corpse window adds
+    (WINDOW_KEYS, MEMBER_WINDOW_KEYS)."""
     out = {k: v for k, v in rec.items() if k not in TIME_KEYS and not (window and k in WINDOW_KEYS)}
     if window:
-        out["members"] = {n: {k: v for k, v in m.items() if k != "corpse_view"} for n, m in rec["members"].items()}
+        out["members"] = {n: {k: v for k, v in m.items() if k not in MEMBER_WINDOW_KEYS}
+                          for n, m in rec["members"].items()}
     return out
 
 

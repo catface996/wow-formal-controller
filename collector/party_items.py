@@ -1,10 +1,14 @@
 """data/party_items.json (loot+ phase 0, docs/design-loot-plus-20261209.md section 4; Supervisor msg_2dcfee364331):
 what each member carries, its quests' collect objectives, what it wears and its weapon skills, for loot+ and the
-Supervisor (GET /api/party_items). Only the collector writes it (runner.py: temp file + rename, snapshot.write), and
-only in a round that brought a new reading; the every-second snapshot stays as it was.
+Supervisor (GET /api/party_items). Only the collector writes it (runner.py: temp file + rename, snapshot.write, one
+try; held open by another process: again 30 s later), only in a round that brought a new reading or a failed one;
+the every-second snapshot stays as it was.
 
 Pure functions: one reply -> one section, or None when the reply cannot be used (an error, no reply in time, not the
-list the tool gives). Every section carries t (epoch s: the start of the round that read it).
+list the tool gives). Every section carries t (epoch s: the start of the round that read it). A failed read keeps
+the section's last reading and t, and adds err_t (the start of the round that failed) and error (the design's
+section 4; a section never read yet is {t: None, err_t, error}); the next good read replaces it whole (runner.py
+items_failed).
 
   inventory  (the bag read the collector already makes every bags_s, same reply, no extra call)
              {t, free, total, items: [{id, name, count, quality, container, slot} + suffix when the item has one],
@@ -113,10 +117,10 @@ def document(members, items, ts, time_text, every):
 
 
 def view(members, items, now, every, written):
-    """GET /api/party_items: the same as the file, each section with its age_s now; written: when the file was last
-    written (None: not yet)."""
+    """GET /api/party_items: the same as the file, each section with its age_s now (None for a section never read:
+    t None, only err_t / error); written: when the file was last written (None: not yet)."""
     out = {}
     for n in members:
         secs = items.get(n) or {}
-        out[n] = {k: dict(s, age_s=round(now - s["t"], 1)) for k, s in secs.items()}
+        out[n] = {k: dict(s, age_s=None if s.get("t") is None else round(now - s["t"], 1)) for k, s in secs.items()}
     return {"ok": True, "schema": SCHEMA, "every_s": dict(every), "written_ts": written, "members": out}

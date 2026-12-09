@@ -28,7 +28,9 @@
                                 -> {now, status, total, count, items: [{name, entry, id, pos, map, zone, roles, source,
                                 age_s, members (whose marker matches), markers {member: {marker, age_s}}, near_yd}]}
 Agents can use the same API, e.g. curl "http://127.0.0.1:8771/api/sightings?name=briar&summary=1&near=Owenheal".
-A bad parameter answers 400 with {"error"}. The server runs in daemon threads; a failing request never touches the
+A bad parameter answers 400 with {"error"}. Every request must name this server in its Host header (127.0.0.1:<port>
+or localhost:<port>), else 403 {"error": "unexpected Host"} (2026-12-09, review-lootplus-p0-20261209 item 10: no DNS
+rebinding, as longmove/http.py). The server runs in daemon threads; a failing request never touches the
 collector's round."""
 import json
 import math
@@ -170,8 +172,18 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False, default=str, separators=(",", ":")))
 
+    def _host_ok(self):
+        """The Host header names this server: 127.0.0.1:<port> or localhost:<port> (no DNS rebinding: a page on
+        another name that resolves to 127.0.0.1 sends its own name; as longmove/http.py, review-lootplus-p0-20261209
+        item 10). The console's window (http://127.0.0.1:<port>/, its page's relative fetches) and longmove's Live
+        (http://127.0.0.1:<port>) send 127.0.0.1:<port>."""
+        port = self.server.server_address[1]
+        return (self.headers.get("Host") or "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
     def do_GET(self):  # noqa: N802  (http.server's name)
         try:
+            if not self._host_ok():
+                return self._json({"error": "unexpected Host"}, 403)
             u = urlparse(self.path)
             q = {k: v[-1] for k, v in parse_qs(u.query).items()}
             s = self.server.sightings
