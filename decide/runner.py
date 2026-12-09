@@ -29,12 +29,14 @@ takes part in a water hand-off, one trade_cancel (only that partner's trade) and
 The guard calls the game only to act, plus its spellbook and, after its own accepted casts, its character's `events`
 (decide/castwatch.py, Supervisor msg_93b5c09eaa35 / msg_061f33073075: once in the next round, once more in the middle of a
 cast bar of 1.5 s or more; never in a dry run or a round the gate stops; the guard is the queue's only reader; one read
-that only clears the queue at its start and when a stop of the gate ends, msg_5cce61623b71; no read for a while after a
-failed one): a cast the server reports failed ("cast failed: <spell> (<reason>)") gives its waits back, in the executor
-here and in the tree's prepare (ctx.cast_failed). It never reads look / status itself.
+that only clears the queue at its start and when a stop of the gate of more than 3 s ends, msg_5cce61623b71 /
+msg_b58c6bbc6e8c; no read for a while after a failed one): a cast the server reports failed ("cast failed: <spell>
+(<reason>)") gives its waits back, in the executor here and in the tree's prepare (ctx.cast_failed). It never reads
+look / status itself.
 
-Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (and forgetting
-after a long unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
+Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (the end with
+the last kind's after_s, the whole stop's pause_s and whether it drains events; and forgetting after a long
+unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
 that cannot be read (once), new spells found in the spellbook, the stop_follow at exit, a summary a minute (passes,
 actions, failures, decide and execute time, latency from the collector's reads to the decision), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
@@ -119,7 +121,8 @@ class Guard:
         self.last_src = None
         self._key = None
         self.observing = None    # what it only watches for (dead, ghost, unreadable, paused_legacy), else None
-        self.observe_since = None
+        self.observe_since = None   # since when it watches for that (a new kind starts it again)
+        self.pause_since = None  # the first stopped round of this stop, whatever kinds it went through
         self.forgot = False      # this observe spell already forgot the tree's memory
         self.legacy_files = list(legacy_files or [])   # collector/config.json exclusive_with ([]: not checked)
         self.legacy_check_s = LEGACY_CHECK_S
@@ -182,6 +185,8 @@ class Guard:
         never (an old script, flying, aboard, no position)."""
         if stop.why != self.observing:
             self.log({"observe": stop.why, **stop.extra})
+            if self.observing is None:
+                self.pause_since = now
             self.observing, self.observe_since, self.forgot = stop.why, now, False
         if self.forgot or stop.memory == "keep":
             return
@@ -248,8 +253,11 @@ class Guard:
             self.observe(stop, now0)
         else:
             if self.observing is not None:
-                self.log({"observe": "end", "was": self.observing, "after_s": round(now0 - self.observe_since, 1)})
-                self.watch.stop_ended()   # this round's events read clears the lines of the stop (decide/castwatch.py)
+                # this round's events read clears the lines of a stop that lasted more than castwatch.STOP_DRAIN_MIN_S
+                paused = now0 - self.pause_since
+                drain = self.watch.stop_ended(paused)
+                self.log({"observe": "end", "was": self.observing, "after_s": round(now0 - self.observe_since, 1),
+                          "pause_s": round(paused, 1), "drain": drain})
             self.observing = None
             ex = self.executor
             if ex is not None:
@@ -277,9 +285,16 @@ class Guard:
             self.note_trade_problems(tproblems)
             res = decide(self.tree, ctx)
             if failed:   # one line per matched failure: what the executor and the tree's prepare cancelled
+                undo = ctx.flags.get("cast_undo") or {}
+                waited = list(ctx.flags.get("cast_waited") or [])
                 self.log({"cast_failed": failed["spell"], "reason": failed["reason"], "kind": failed["kind"],
                           "key": failed["key"], "after_s": failed["after_s"], "read": failed["read"],
                           "cancelled": failed["cancelled"] + list(ctx.flags.get("cast_undone") or []),
+                          # the second failure in a row of this spell on this target (shared.undo_failed_cast) and
+                          # what a tree made wait shared.REPEAT_WAIT_S instead of taking it back (Supervisor
+                          # msg_b58c6bbc6e8c item 2)
+                          **({"repeat": True} if undo.get("repeat") else {}),
+                          **({"wait_s": shared_trees.REPEAT_WAIT_S, "waited": waited} if waited else {}),
                           "src": (info.get("source") or {}).get("seq")})
             self.publish_marks(now0)
             self.publish_trade(now0)   # before the action: a receiver sees the hand-off's step from its next pass

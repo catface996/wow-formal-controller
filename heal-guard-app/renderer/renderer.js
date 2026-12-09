@@ -568,18 +568,26 @@ const CAST_FAIL_KIND = { bounced: '目标身上已有更强的效果（按 buff 
 const CAST_CANCEL = { gcd: '公共冷却等待', cast_bar: '读条等待', gcd_backstop: '执行器的公共冷却兜底', own_cooldown: '技能冷却标记',
   // what a tree takes back of its own (review-events-d item 3, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542)
   sheep_mark: '羊标记（别的守护不再当它被羊）', stun_mark: '眩晕标记', forbearance: '自己 Divine Protection 的 60 秒 Forbearance 窗口',
-  renew_timer: '给他的 Renew 计时（可以马上再放）', shield_timer: '给他的盾计时（不再当他有虚弱灵魂）' };
+  renew_timer: '给他的 Renew 计时（可以马上再放）', shield_timer: '给他的盾计时（不再当他有虚弱灵魂）',
+  // Supervisor msg_777e679c135d (review-events-d-followup F3)
+  loh_cooldown: 'Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）', dot_mark: 'Shadow Word: Pain 的 dot 标记（法师可以羊它）',
+  swp_timer: '给它的 Shadow Word: Pain 计时（可以再上）' };
+// the same spell failing on the same target again (Supervisor msg_b58c6bbc6e8c item 2): what waits wait_s instead
+const CAST_WAITED = { renew_timer: '给他的 Renew', shield_timer: '给他的盾', swp_timer: '给它的 Shadow Word: Pain' };
 // why a read only cleared the queue (its lines are of unknown age: they match nothing)
 const DRAIN_WHY = { start: '守护刚启动', stop: '只观察结束', read_error: '上次读 events 失败', full: '上次清旧行读满了 30 行' };
-const CAST_IGNORED = { not_pending: '不是在等结果的那个技能', ambiguous: '同名技能上一次的读条也可能报这一行，不算', repeat: '同一次读到的第二行' };
+const CAST_IGNORED = { not_pending: '不是在等结果的那个技能', ambiguous: '同名技能上一次的读条也可能报这一行，不算', repeat: '同一次读到的第二行',
+  start: '守护刚启动 4 秒内，可能是上一个进程的读条报的，不算' };
 function formatCastFailed(r, t, member) {
   const read = r.read === 'mid' ? '（读条中途读到）' : '';
   if (r.ignored) {
     return { t, type: 'sys', cls: 'c-tick', label: 'events', text: `events 里的施法失败没算：${r.cast_failed}（${r.reason || '?'}）：${CAST_IGNORED[r.ignored] || r.ignored}${r.pending ? `；在等 ${r.pending} 的结果` : ''}${read}`, who: member };
   }
   const cancelled = (r.cancelled || []).map((k) => CAST_CANCEL[k] || k).join('、') || '没有还在跑的等待';
+  const waited = (r.waited || []).map((k) => CAST_WAITED[k] || k).join('、');
+  const repeat = r.repeat ? `；同一技能对同一目标连续失败${waited ? `：${waited} ${r.wait_s ?? '?'} 秒后再放，不马上重放` : ''}` : '';
   return { t, type: 'event', cls: 'c-incident', label: '施法失败',
-    text: `${r.cast_failed} 服务器接受后又报失败：${CAST_FAIL_KIND[r.kind] || r.kind || '?'}（${r.reason || '?'}），施法后 ${r.after_s ?? '?'} 秒${read}；取消 ${cancelled}`,
+    text: `${r.cast_failed} 服务器接受后又报失败：${CAST_FAIL_KIND[r.kind] || r.kind || '?'}（${r.reason || '?'}），施法后 ${r.after_s ?? '?'} 秒${read}；取消 ${cancelled}${repeat}`,
     key: 'failed', who: member };
 }
 function eventsSummary(e) {
@@ -626,7 +634,9 @@ function formatGuard(r, t, member) {
     if (r.forgot) return { t, type: 'event', cls: 'c-error', label: '观察', text: r.text || `${ST[r.observe] || r.observe} ${r.after_s ?? '?'} 秒：清空决策树记忆和标记`, key: null, who: member };
     const old = (r.legacy || []).map((x) => `${String(x.file || '').split(/[\\/]/).pop()} PID ${x.pid}`).join('、');
     const endText = r.was === 'no_position' ? '又读到位置了，接着决策（记忆保留）' : r.was === 'flying' ? '落地了，重新开始决策（记忆保留）' : r.was === 'transport' ? '下了交通工具，重新开始决策（记忆保留）' : r.was === 'paused_legacy' ? '旧版脚本已不在，重新开始决策' : r.was === 'unreadable' ? '又读到了，接着决策（记忆保留）' : '恢复存活，重新开始决策';
-    return { t, type: 'event', cls: end ? 'c-event' : 'c-error', label: '观察', text: end ? endText : `${ST[r.observe] || r.observe}：只观察，不做任何动作${old ? '（' + old + '）' : ''}`,
+    // a stop of 3 s or less reads no events to clear them (Supervisor msg_b58c6bbc6e8c item 1; older lines have no drain)
+    const short = end && r.drain === false ? `（只停了 ${r.pause_s ?? '?'} 秒，events 不清旧行）` : '';
+    return { t, type: 'event', cls: end ? 'c-event' : 'c-error', label: '观察', text: end ? endText + short : `${ST[r.observe] || r.observe}：只观察，不做任何动作${old ? '（' + old + '）' : ''}`,
       key: end || r.observe === 'unreadable' || r.observe === 'flying' || r.observe === 'transport' || r.observe === 'no_position' ? null : r.observe === 'paused_legacy' ? 'error' : 'death', who: member };
   }
   if (r.follow) {

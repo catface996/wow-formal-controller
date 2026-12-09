@@ -202,6 +202,9 @@ def rank_table(c, entry, table, default=None):
 REPORTED_GCD_MAX_S = 2.0   # a refusal's "global cooldown (N ms left)" holds the casts at most this long (=
                            # decide.execute.GCD_HOLD_MAX_S, test_decide checks it)
 _REPORTED_GCD = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
+# an accepted cast the server then reports failed (events, undo_failed_cast), Supervisor msg_b58c6bbc6e8c item 2:
+REPEAT_FAIL_S = 10.0       # the same spell on the same target failing again within this long: the second in a row
+REPEAT_WAIT_S = 3.0        # ... then a tree's own timer on him ends this long after it (repeat_wait), not at once
 
 
 def gcd(c):
@@ -1140,9 +1143,15 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             tid = (r.get("args") or {}).get("target") or c.my["id"]
             bar = cast_time(entry)
             # what this cast's waits replace, so a failure the server reports later (events, undo_failed_cast) can
-            # give them back
+            # give them back; "prev": the previous accepted cast of this spell on this target (the repeat rule)
+            key = _cast_key(entry.get("name"), tid)
+            last_ok = m.setdefault("cast_last", {})
             m["cast_wait"] = {"t": t, "spell": entry.get("name"), "target": tid, "gcd_before": m.get("gcd_until", 0.0),
-                              "busy_before": m.get("busy_until"), "busy": t + bar if bar else None}
+                              "busy_before": m.get("busy_until"), "busy": t + bar if bar else None,
+                              "prev": last_ok.get(key)}
+            last_ok[key] = t
+            for k in [k for k, v in last_ok.items() if v < t - REPEAT_FAIL_S]:   # too old to make a repeat
+                del last_ok[k]
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # instants too (issue 4)
             if bar:
                 m["busy_until"] = t + bar
@@ -1204,7 +1213,11 @@ def undo_failed_cast(c):
     sheep / stun marks, Forbearance, the healer's Renew / shield timers) it reads from failed_cast in its prepare right
     after this. An interrupted cast bar (kind "interrupted", review-events-d item 4): the bar began, the global cooldown
     ran from its start: only the cast bar goes. -> names of the waits that were still running ("gcd", "cast_bar"), also
-    in flags["cast_undone"]; the cast itself in flags["cast_undo"] ({"spell", "target", "t", "kind"})."""
+    in flags["cast_undone"]; the cast itself in flags["cast_undo"] ({"spell", "target", "t", "kind", "repeat"}).
+    "repeat" (Supervisor msg_b58c6bbc6e8c item 2, review-events-d-followup F2): not a bounce, and the previous accepted
+    cast of this spell on this target (learn_common's cast_wait "prev": nothing of it was accepted between) failed too,
+    not a bounce either, at most REPEAT_FAIL_S before this one. An accepted cast whose failure was never read counts
+    as landed and ends the row; a refusal in between does not (nothing was accepted)."""
     f, m = getattr(c, "cast_failed", None), c.memory
     w = m.get("cast_wait")
     if not f or not isinstance(w, dict) or w.get("t") != f.get("t"):
@@ -1224,16 +1237,26 @@ def undo_failed_cast(c):
         else:
             m["busy_until"] = w["busy_before"]
     c.flags["cast_undone"] = out
-    c.flags["cast_undo"] = {"spell": w.get("spell") or f.get("spell"), "target": w.get("target"), "t": w["t"],
-                            "kind": f.get("kind")}
+    spell = w.get("spell") or f.get("spell")
+    repeat = False
+    if f.get("kind") != "bounced":
+        key, fails = _cast_key(spell, w.get("target")), m.setdefault("cast_fails", {})
+        before = fails.get(key)   # the cast time of this spell's last failure on him (not a bounce)
+        repeat = before is not None and before == w.get("prev") and w["t"] - before <= REPEAT_FAIL_S
+        fails[key] = w["t"]
+        for k in [k for k, v in fails.items() if v < w["t"] - REPEAT_FAIL_S]:
+            del fails[k]
+    c.flags["cast_undo"] = {"spell": spell, "target": w.get("target"), "t": w["t"], "kind": f.get("kind"),
+                            "repeat": repeat}
     return out
 
 
 def failed_cast(c, *names):
     """In a tree's prepare after undo_failed_cast: its accepted cast of one of `names` failed after all (events), for
     a reason other than a bounce (a more powerful one is on the target: it counts as on) -> {"spell", "target", "t"
-    (the cast's time), "kind"}, else None. The tree then takes back what the acceptance set for it (Supervisor
-    msg_5cce61623b71 / msg_47c5b9dc2542) and names it with undo_note."""
+    (the cast's time), "kind", "repeat"}, else None. The tree then takes back what the acceptance set for it
+    (Supervisor msg_5cce61623b71 / msg_47c5b9dc2542 / msg_777e679c135d) and names it with undo_note; on a "repeat" a
+    timer of its own instead waits REPEAT_WAIT_S (repeat_wait)."""
     u = c.flags.get("cast_undo")
     if not u or u.get("kind") == "bounced" or u.get("spell") not in names:
         return None
@@ -1243,6 +1266,20 @@ def failed_cast(c, *names):
 def undo_note(c, what):
     """One more thing a failed cast took back (failed_cast), for the runner's cast_failed line ("cancelled")."""
     c.flags.setdefault("cast_undone", []).append(what)
+
+
+def repeat_wait(c, timers, tid, every_s, what):
+    """The second failure in a row (failed_cast "repeat", Supervisor msg_b58c6bbc6e8c item 2): a tree's own "cast it on
+    him again after every_s" timer (timers[tid], the cast's time; the acceptance of this cast set it) is not taken back
+    but ends REPEAT_WAIT_S from now, so the rule after it gets the next rounds (the healer's Heal instead of the shield
+    every round). Named for the runner's cast_failed line ("waited", with "wait_s")."""
+    timers[tid] = c.now - every_s + REPEAT_WAIT_S
+    c.flags.setdefault("cast_waited", []).append(what)
+
+
+def _cast_key(spell, target):
+    """One key per spell and target (the repeat rule's records, memory["cast_last"] / ["cast_fails"])."""
+    return f"{spell}|{target}"
 
 
 def _says_dead(err):

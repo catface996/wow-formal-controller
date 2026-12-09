@@ -167,13 +167,25 @@ def ok_cast(spell, sid=1):
 
 
 def synced(w, now):
-    """The watch's clearing read at the guard's start (an empty queue), done: its next reads match."""
+    """The watch's clearing read at the guard's start (an empty queue), done: its next reads match (once the start's
+    window is over: the classes on PastStart have none)."""
     w.check(StubEx(), now)
     assert w.unclean is None and not w.drain_due
     return w
 
 
-class Schedule(unittest.TestCase):
+class PastStart(unittest.TestCase):
+    """Tests of the rounds after a guard's first seconds: castwatch.START_LINES_S (review-events-d-followup F1, no
+    failure line matched in a read whose read before answered within it of the start) is 0 here, so a failure read in
+    the first rounds counts as it would later; StartWindow and StaleLines test the window itself."""
+
+    def setUp(self):
+        patcher = mock.patch.object(castwatch, "START_LINES_S", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class Schedule(PastStart):
     """Supervisor msg_061f33073075: one read in the next round, one more in the middle of a cast bar >= 1.5 s."""
 
     def reads(self, bar, rounds, start=100.0):
@@ -229,8 +241,9 @@ class Schedule(unittest.TestCase):
         self.assertEqual(ex.reads, 1, "no mid read after the failure was found")
 
 
-class Matching(unittest.TestCase):
+class Matching(PastStart):
     def setUp(self):
+        super().setUp()
         self.now = [100.0]
         self.logged = []
         self.w = synced(castwatch.CastWatch(self.logged.append, lambda: self.now[0]), 100.0)
@@ -290,11 +303,13 @@ class Matching(unittest.TestCase):
         self.assertIsNone(self.w.take_stats(), "reset once taken")
 
 
-class Clearing(unittest.TestCase):
+class Clearing(PastStart):
     """Review item 1 (Supervisor msg_5cce61623b71): lines of unknown age (left in the queue before the guard started, or
-    sent while a stop of the gate held its rounds: another hand's casts) never count for a new cast."""
+    sent while a stop of the gate held its rounds: another hand's casts) never count for a new cast. Only a stop of
+    more than STOP_DRAIN_MIN_S drains (Supervisor msg_b58c6bbc6e8c item 1)."""
 
     def setUp(self):
+        super().setUp()
         self.now = [100.0]
         self.logged = []
         self.w = castwatch.CastWatch(self.logged.append, lambda: self.now[0])
@@ -319,7 +334,7 @@ class Clearing(unittest.TestCase):
     def test_after_a_stop_the_cast_of_before_is_dropped_and_the_queue_cleared(self):
         synced(self.w, 100.0)
         self.w.note(ok_cast("Heal"), 100.0, 2.5, accept={"spell": "Heal"})
-        self.w.stop_ended()                               # e.g. paused_legacy for a while, then a normal round
+        self.assertTrue(self.w.stop_ended(10.0))          # e.g. paused_legacy for a while, then a normal round
         self.assertIsNone(self.w.pending)
         ex = StubEx((True, ["cast failed: Heal (interrupted)"]))   # an old script's Heal during the stop
         self.now[0] = 101.0
@@ -327,6 +342,35 @@ class Clearing(unittest.TestCase):
         self.assertEqual((ex.reads, ex.cancelled, self.logged[-1]["why"]), (1, [], "stop"))
         self.w.check(ex, 102.0)
         self.assertEqual(ex.reads, 1, "nothing more to read")
+
+    def test_a_stop_of_3_s_or_less_is_no_drain_and_keeps_the_pending_cast(self):
+        """Supervisor msg_b58c6bbc6e8c item 1: a 2 s stop (two "unreadable" rounds) is a late round: no clearing read,
+        the Heal of before it keeps its first read (within FIRST_READ_WITHIN_S) and its failure counts; 3.0 s too
+        ("more than 3 s" drains); a 4 s one drains as before."""
+        self.assertEqual(castwatch.STOP_DRAIN_MIN_S, 3.0)
+        for lasted, drains in ((2.0, False), (3.0, False), (4.0, True)):
+            self.logged.clear()
+            w = synced(castwatch.CastWatch(self.logged.append, lambda: self.now[0]), 100.0)
+            w.note(ok_cast("Heal"), 100.0, 2.5, accept={"spell": "Heal"})
+            self.assertEqual(w.stop_ended(lasted), drains, lasted)
+            self.assertEqual((w.pending is None, w.unclean, w.drain_due), (drains, "stop" if drains else None, drains))
+            ex = StubEx((True, ["cast failed: Heal (out of range)"]))
+            self.now[0] = 100.0 + lasted + 0.5
+            f = w.check(ex, self.now[0])
+            self.assertEqual((ex.reads, f is None), (1, drains), lasted)
+            if drains:
+                self.assertEqual(self.logged[-1]["why"], "stop")
+            else:
+                self.assertEqual((f["read"], f["key"], ex.cancelled), ("first", "out_of_range", [{"spell": "Heal"}]))
+            self.assertEqual(w.take_stats()["drains"], 2 if drains else 1, "the start's + this stop's")
+
+    def test_a_short_stop_leaves_the_starts_drain_due(self):
+        w = castwatch.CastWatch(self.logged.append, lambda: self.now[0])
+        self.assertFalse(w.stop_ended(1.0))               # the guard started in a one-round stop
+        self.assertEqual((w.unclean, w.drain_due), ("start", True))
+        ex = StubEx((True, ["cast failed: Heal (interrupted)"]))
+        w.check(ex, 101.0)
+        self.assertEqual((ex.reads, self.logged[-1]["why"]), (1, "start"))
 
     def test_a_full_answer_makes_the_next_due_read_clear_too_without_an_extra_call(self):
         full = [f"line {k}" for k in range(castwatch.MAX_LINES - 1)] + ["cast failed: Heal (interrupted)"]
@@ -345,10 +389,11 @@ class Clearing(unittest.TestCase):
         self.assertEqual(self.w.check(ex, 106.0)["spell"], "Heal")
 
     def test_the_guard_clears_at_its_start_and_when_a_stop_of_the_gate_ends(self):
-        """The runner: Guard.step calls stop_ended when an observe ends (every stop of the gate)."""
+        """The runner: Guard.step calls stop_ended when an observe ends (every stop of the gate), with how long the
+        stop lasted."""
         s = Sim()
         calls = []
-        s.guard.watch.stop_ended = lambda: calls.append(s.now[0])
+        s.guard.watch.stop_ended = lambda lasted: calls.append((s.now[0], lasted)) or False
         fight(s)
         s.round()
         s.party["Owenheal"] = {**s.party["Owenheal"], "ok": False, "error": "timeout"}
@@ -356,7 +401,27 @@ class Clearing(unittest.TestCase):
         self.assertEqual(calls, [])
         s.set("Owenheal", hp=100)
         s.round()
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls, [(1002.0, 1.0)])
+        end = [x for x in lines_of(s) if x.get("observe") == "end"]
+        self.assertEqual([(x["was"], x["after_s"], x["pause_s"], x["drain"]) for x in end], [("unreadable", 1.0, 1.0, False)])
+
+    def test_a_stop_through_several_kinds_counts_from_its_first_round(self):
+        """Flying 3 rounds, then one "unreadable" round: the observe end's after_s is the last kind's 1 s, the stop
+        lasted 4 s: it drains (observe_since starts again with each kind; pause_since does not)."""
+        s = Sim()
+        fight(s)
+        s.round()                                         # 1000: the start's drain, Renew accepted
+        for _ in range(3):
+            s.party["Owenheal"]["flying"] = True
+            self.assertEqual(s.round()["observe"], "flying")
+        s.party["Owenheal"] = {**s.party["Owenheal"], "flying": False, "ok": False, "error": "timeout"}
+        self.assertEqual(s.round()["observe"], "unreadable")
+        s.set("Owenheal", hp=100)
+        s.game.lines = [BOUNCED]
+        s.round()                                         # 1005
+        end = [x for x in lines_of(s) if x.get("observe") == "end"][-1]
+        self.assertEqual((end["was"], end["after_s"], end["pause_s"], end["drain"]), ("unreadable", 1.0, 4.0, True))
+        self.assertEqual([x["why"] for x in lines_of(s) if x.get("events") == "drained"], ["stop"])
 
 
 class Backoff(unittest.TestCase):
@@ -489,7 +554,8 @@ class TreeWaits(unittest.TestCase):
                            "result": {"ok": True, "tool": "cast", "spell": "Heal", "args": {"spell": 1, "target": "77"}}})
         c = self.ctx(m, {"t": 100.0, "kind": "other", "spell": "Heal"})
         S.undo_failed_cast(c)
-        self.assertEqual(c.flags["cast_undo"], {"spell": "Heal", "target": "77", "t": 100.0, "kind": "other"})
+        self.assertEqual(c.flags["cast_undo"], {"spell": "Heal", "target": "77", "t": 100.0, "kind": "other",
+                                                "repeat": False})
         self.assertEqual(S.failed_cast(c, "Heal"), c.flags["cast_undo"])
         self.assertIsNone(S.failed_cast(c, "Renew"), "another spell")
         c.flags["cast_undo"]["kind"] = "bounced"
@@ -519,9 +585,77 @@ class TreeWaits(unittest.TestCase):
         self.assertEqual(S.undo_failed_cast(self.ctx(m, None)), [])
         self.assertNotIn("cast_undo", self.ctx(m, None).flags)
 
+    # ---- the second failure in a row (Supervisor msg_b58c6bbc6e8c item 2, review-events-d-followup F2)
+    def cast(self, m, t, spell="Renew", target="77", ok=True):
+        c = self.ctx(m, None, now=t)
+        res = ({"ok": True, "tool": "cast", "spell": spell, "args": {"spell": 1, "target": target}} if ok else
+               {"ok": False, "tool": "cast", "why": "target", "error": "ERR out of range",
+                "tried": [{"spell": spell, "ok": False, "why": "target", "target": target}]})
+        with mock.patch.object(c, "spell", lambda sid: {"name": spell}):
+            S.learn_common(c, {"action": {"do": "cast", "spell": 1, "target": target}, "result": res, "t": t})
+
+    def fail(self, m, t, kind="other", now=None):
+        c = self.ctx(m, {"t": t, "kind": kind}, now=now or t + 1.0)
+        S.undo_failed_cast(c)
+        return c.flags["cast_undo"]["repeat"]
+
+    def test_the_second_failure_in_a_row_is_a_repeat(self):
+        m = {}
+        self.cast(m, 100.0)
+        self.assertFalse(self.fail(m, 100.0), "the first one")
+        self.cast(m, 101.0)
+        self.assertTrue(self.fail(m, 101.0), "the next accepted cast of it on him failed too")
+        self.cast(m, 105.0)
+        self.assertTrue(self.fail(m, 105.0), "and the third")
+
+    def test_what_ends_the_row(self):
+        cases = {
+            "a bounce between": [("cast", 100.0), ("fail", 100.0), ("cast", 101.0), ("bounce", 101.0), ("cast", 102.0)],
+            "one that landed between (no failure read)": [("cast", 100.0), ("fail", 100.0), ("cast", 101.0),
+                                                          ("cast", 103.0)],
+            "more than REPEAT_FAIL_S": [("cast", 100.0), ("fail", 100.0), ("cast", 110.5)],
+            "another target": [("cast", 100.0), ("fail", 100.0), ("cast", 101.0, "Renew", "78")],
+            "another spell": [("cast", 100.0), ("fail", 100.0), ("cast", 101.0, "Power Word: Shield")],
+        }
+        self.assertEqual(S.REPEAT_FAIL_S, 10.0)
+        for why, steps in cases.items():
+            m = {}
+            for step in steps:
+                if step[0] == "cast":
+                    self.cast(m, step[1], *step[2:])
+                else:
+                    self.fail(m, step[1], kind="bounced" if step[0] == "bounce" else "other")
+            self.assertFalse(self.fail(m, steps[-1][1]), why)
+        m = {}                                             # 10 s: still in a row
+        self.cast(m, 100.0)
+        self.fail(m, 100.0)
+        self.cast(m, 110.0)
+        self.assertTrue(self.fail(m, 110.0))
+
+    def test_a_refusal_between_keeps_the_row_and_a_bounce_is_never_one(self):
+        m = {}
+        self.cast(m, 100.0)
+        self.fail(m, 100.0)
+        self.cast(m, 101.0, ok=False)                      # refused up front: nothing accepted, nothing landed
+        self.cast(m, 102.0)
+        self.assertTrue(self.fail(m, 102.0))
+        m = {}
+        self.cast(m, 100.0)
+        self.fail(m, 100.0)
+        self.cast(m, 101.0)
+        self.assertFalse(self.fail(m, 101.0, kind="bounced"))
+
+    def test_old_records_go(self):
+        m = {}
+        for k in range(30):                                # one cast and failure on each of 30 targets, 1 s apart
+            self.cast(m, 100.0 + k, target=str(k))
+            self.fail(m, 100.0 + k)
+        self.assertLessEqual(len(m["cast_last"]), 11)
+        self.assertLessEqual(len(m["cast_fails"]), 11)
+
 
 # ---------------------------------------------------------------------------------------------------- the guard
-class HealerGuard(unittest.TestCase):
+class HealerGuard(PastStart):
     def test_a_bounced_renew_leaves_no_gcd_wait_and_is_not_cast_again_at_once(self):
         got = {}
         for bounce in (False, True):
@@ -601,8 +735,80 @@ class HealerGuard(unittest.TestCase):
         s.game.lines = ["cast failed: Power Word: Shield (out of range)"]
         d = s.round()
         self.assertEqual((act(d).get("spell"), act(d).get("target")), (PWS, "2136"))
-        self.assertEqual(failed_lines(lines_of(s))[0]["cancelled"], ["gcd_backstop", "own_cooldown", "gcd",
-                                                                     "shield_timer"])
+        line = failed_lines(lines_of(s))[0]
+        self.assertEqual(line["cancelled"], ["gcd_backstop", "own_cooldown", "gcd", "shield_timer"])
+        self.assertNotIn("repeat", line, "the first failure: cast again at once, as before")
+
+    def test_a_shield_failing_twice_in_a_row_waits_3_s_and_heals_meanwhile(self):
+        """Supervisor msg_b58c6bbc6e8c item 2 (review-events-d-followup F2): the server accepts the shield on the tank at
+        15 % and then reports it failed, every time. The first failure: shield again at once (1001); the second
+        (read 1002): his shield timer ends 3 s from now (1005) instead of going, so C2 heals him with Heal meanwhile
+        (before: a shield every round, no Heal); at 1005 the shield again, the third failure waits 3 s again."""
+        s = Sim()
+        fight(s, tank_hp=15)
+        seq = []
+        for _ in range(8):
+            d = s.round()
+            a = act(d)
+            seq.append((round(s.now[0] - 1.0 - 1000.0), a.get("spell"), a.get("target")))
+            if a.get("spell") == PWS:
+                s.game.lines = ["cast failed: Power Word: Shield (out of range)"]
+        shields = [t for t, sp, tg in seq if sp == PWS and tg == "2136"]
+        self.assertEqual(shields[:3], [0, 1, 5], seq)
+        self.assertIn((2, HEAL, "2136"), seq, "the round of the second failure heals him instead")
+        lines = failed_lines(lines_of(s))
+        self.assertEqual([x.get("repeat", False) for x in lines[:3]], [False, True, True])
+        second = lines[1]
+        self.assertEqual((second["wait_s"], second["waited"]), (3.0, ["shield_timer"]))
+        self.assertNotIn("shield_timer", second["cancelled"], "not taken back: it waits")
+        self.assertAlmostEqual(s.guard.memory["shield"]["2136"], 1006.0 - healer.SHIELD_EVERY_S + 3.0)
+
+    def test_a_renew_failing_twice_in_a_row_waits_3_s(self):
+        s = Sim()
+        fight(s)
+        s.round()                                           # Renew on the tank at 85 %
+        for t in (1001.0, 1002.0):
+            s.game.lines = ["cast failed: Renew (line of sight)"]
+            d = s.round()
+        self.assertNotEqual((act(d).get("spell"), act(d).get("target")), (RENEW, "2136"), "the second: not again now")
+        self.assertAlmostEqual(s.guard.memory["renew"]["2136"], 1002.0 - healer.RENEW_EVERY_S + 3.0)
+        line = failed_lines(lines_of(s))[-1]
+        self.assertEqual((line["repeat"], line["wait_s"], line["waited"]), (True, 3.0, ["renew_timer"]))
+        got = [act(s.round()) for _ in range(4)]            # 1003-1006: Renew on him from 1005
+        self.assertEqual([round(s.now[0] - 4 + k) for k, a in enumerate(got)
+                          if a.get("spell") == RENEW and a.get("target") == "2136"][:1], [1005])
+
+    def test_a_failed_shadow_word_pain_drops_its_dot_mark(self):
+        """Supervisor msg_777e679c135d (review-events-d-followup F3): the dot mark goes (data/marks: the mage may sheep
+        the mob), and its own 18 s timer, so it may dot the mob again; a bounce keeps both; the second failure in a row
+        drops the mark all the same, the timer ends in 3 s."""
+        from decide.tests.test_healer import SWP
+        got = {}
+        for line in ("cast failed: Shadow Word: Pain (line of sight)", "cast failed: Shadow Word: Pain (code 7 "
+                     "SPELL_FAILED_AURA_BOUNCED — A more powerful spell is already active)"):
+            s = Sim()
+            s.set("Owentank", combat=True, pos=(10, 0, 0))
+            s.mobs = [mob("m1", (11, 0, 0), attacking="Owentank")]
+            for _ in range(3):
+                s.round()
+            d = s.round()
+            self.assertEqual((act(d)["spell"], act(d)["target"]), (SWP, "m1"))
+            s.game.lines = [line]
+            d = s.round()
+            got["sight" if "sight" in line else "bounce"] = ("m1" in marks.read_all(s.now[0], s.guard.marks_dir).get("dot", {}),
+                              "m1" in s.guard.memory.get("swp", {}), act(d).get("spell"),
+                              (failed_lines(lines_of(s)) or [{}])[0].get("cancelled"))
+            if "sight" in line:                             # cast again at once: fails again, the second in a row
+                s.game.lines = [line]
+                s.round()
+                last = failed_lines(lines_of(s))[-1]
+                self.assertEqual((last["repeat"], last["waited"], "dot_mark" in last["cancelled"]),
+                                 (True, ["swp_timer"], True))
+                self.assertNotIn("m1", marks.read_all(s.now[0], s.guard.marks_dir).get("dot", {}))
+                self.assertAlmostEqual(s.guard.memory["swp"]["m1"], s.now[0] - 1.0 - healer.SWP_EVERY_S + 3.0)
+        self.assertEqual(got["sight"],
+                         (False, False, SWP, ["gcd_backstop", "gcd", "dot_mark", "swp_timer"]), "dotted again at once")
+        self.assertEqual(got["bounce"][:2], (True, True), "a bounce: it counts as on")
 
     def test_a_renew_failed_out_of_sight_is_cast_again_at_once_a_bounced_one_not(self):
         got = {}
@@ -616,6 +822,30 @@ class HealerGuard(unittest.TestCase):
             got[line] = (act(d).get("spell"), act(d).get("target"), "2136" in s.guard.memory.get("renew", {}))
         self.assertEqual(got["cast failed: Renew (line of sight)"], (RENEW, "2136", False), "his timer went")
         self.assertEqual(got[BOUNCED], (RENEW, "2138", True), "he has one: the next in line")
+
+    def test_a_short_stop_keeps_the_pending_cast_watched(self):
+        """Supervisor msg_b58c6bbc6e8c item 1, the guard: Renew at 1000, two "unreadable" rounds (1001, 1002), through
+        at 1003 (a 2 s stop): no clearing read; the Renew's first read (3 s after it) finds its bounce and counts it.
+        Four rounds (a 4 s stop): a drain, the Renew is no longer watched."""
+        got = {}
+        for rounds in (2, 4):
+            s = Sim()
+            fight(s)
+            s.set("Owenfrost", hp=70, pos=(3, 0, 0))
+            d = s.round()
+            self.assertEqual((act(d).get("spell"), act(d).get("target")), (RENEW, "2136"))
+            s.party["Owenheal"] = {**s.party["Owenheal"], "ok": False, "error": "timeout"}
+            for _ in range(rounds):
+                self.assertEqual(s.round()["observe"], "unreadable")
+            s.set("Owenheal", hp=100)
+            s.game.lines = [BOUNCED]
+            s.round()
+            log = lines_of(s)
+            got[rounds] = (s.game.reads(), [x["kind"] for x in failed_lines(log)],
+                           [x["why"] for x in log if x.get("events") == "drained"],
+                           [(x["pause_s"], x["drain"]) for x in log if x.get("observe") == "end"])
+        self.assertEqual(got[2], (2, ["bounced"], [], [(2.0, False)]), "the start's drain, then the Renew's read")
+        self.assertEqual(got[4], (2, [], ["stop"], [(4.0, True)]), "the start's drain, then this stop's")
 
     def test_read_counts(self):
         # an instant: one read, in the next round (and the start's clearing read)
@@ -659,8 +889,9 @@ class HealerGuard(unittest.TestCase):
         fight(s)
         s.round()                                           # the start's clearing read, Renew accepted
         s.party["Owenheal"] = {**s.party["Owenheal"], "ok": False, "error": "timeout"}
-        d = s.round()
-        self.assertEqual((d["observe"], s.game.reads()), ("unreadable", 1))
+        for _ in range(4):                                  # 1001-1004: a stop of more than STOP_DRAIN_MIN_S
+            d = s.round()
+            self.assertEqual((d["observe"], s.game.reads()), ("unreadable", 1))
         s.set("Owenheal", hp=100)
         s.party["Owenheal"]["ok"] = True
         s.game.lines = [BOUNCED]
@@ -671,7 +902,8 @@ class HealerGuard(unittest.TestCase):
         fight(s)
         s.round()
         s.set("Owenheal", alive=False)
-        self.assertEqual(s.round()["observe"], "dead")
+        for _ in range(4):
+            self.assertEqual(s.round()["observe"], "dead")
         self.assertEqual(s.game.reads(), 1)
         s.set("Owenheal", alive=True)
         s.round()
@@ -761,14 +993,14 @@ class StaleLines(unittest.TestCase):
                 s.party["Owenheal"] = {**s.party["Owenheal"], "ok": False, "error": "timeout"}
             else:
                 s.guard.legacy_running = lambda now: [{"file": "teamfight/.lock", "pid": 1}]
-            for _ in range(2):
+            for _ in range(4):                                   # 1001-1004: more than STOP_DRAIN_MIN_S
                 self.assertEqual(s.round()["observe"], stop)
             s.game.lines = ["cast failed: Heal (interrupted)"]   # an old script's / another hand's Heal meanwhile
             if stop == "unreadable":
                 s.set("Owenheal", hp=100)
             else:
                 s.guard.legacy_running = lambda now: None
-            d = s.round()                                        # 1003: the stop ended, cleared; Heal again
+            d = s.round()                                        # 1005: the stop ended, cleared; Heal again
             self.assertEqual(act(d).get("spell"), HEAL, stop)
             d = s.round()
             self.assertEqual(d["by"], "Owenheal/C_fight/C0_casting", stop)
@@ -776,8 +1008,73 @@ class StaleLines(unittest.TestCase):
             self.assertEqual(failed_lines(log), [], stop)
             self.assertEqual([x["why"] for x in log if x.get("events") == "drained"], ["stop"], stop)
 
+    def test_a_previous_process_bar_cut_after_the_start(self):
+        """review-events-d-followup F1, the reviewer's reproduction: restarted while the previous process's Heal bar
+        ran; the start's drain finds the queue empty, the new Heal (1000) cuts that bar on the server and its
+        "Heal (interrupted)" comes in the new Heal's first read (1001): not this Heal's (ignored "start"), its bar runs
+        on (before: freed, and the Heal cast at 1002 cut its own bar)."""
+        s = self.heal_sim()
+        self.assertEqual(act(s.round())["spell"], HEAL)
+        s.game.lines = ["cast failed: Heal (interrupted)"]
+        d = s.round()
+        self.assertEqual((d["action"], d["by"]), (None, "Owenheal/C_fight/C0_casting"), "its bar runs on")
+        d = s.round()                                        # 1002: its mid read, the bar still runs
+        self.assertEqual((d["action"], d["by"]), (None, "Owenheal/C_fight/C0_casting"))
+        log = lines_of(s)
+        self.assertEqual(failed_lines(log), [])
+        self.assertEqual([(x["cast_failed"], x["ignored"], x["pending"]) for x in log if "ignored" in x],
+                         [("Heal", "start", "Heal")])
+        self.assertEqual([c[1].get("spell") for c in s.game.acts()], [HEAL])
 
-class SheepStunForbearance(unittest.TestCase):
+
+class StartWindow(unittest.TestCase):
+    """review-events-d-followup F1: until a read whose read before answered START_LINES_S after the guard started, a
+    failure line of the pending cast's spell is not taken (ignored "start"): it may be the previous process's."""
+
+    def setUp(self):
+        self.now = [100.0]
+        self.logged = []
+        self.w = castwatch.CastWatch(self.logged.append, lambda: self.now[0])   # started at 100: the window to 104
+
+    def at(self, t):
+        self.now[0] = t
+        return t
+
+    def test_a_line_in_the_first_4_s_is_not_matched_then_lines_count(self):
+        self.assertEqual(castwatch.START_LINES_S, 4.0)
+        ex = StubEx((True, []), (True, ["cast failed: Heal (interrupted)"]), (True, ["cast failed: Renew (out of range)"]),
+                    (True, ["cast failed: Renew (out of range)"]))
+        self.w.check(ex, self.at(100.0))                   # the start's drain: empty
+        self.w.note(ok_cast("Heal"), self.at(100.5), 2.5, accept={"spell": "Heal"})
+        self.assertIsNone(self.w.check(ex, self.at(101.5)))
+        self.assertEqual(self.logged[-1], {"cast_failed": "Heal", "reason": "interrupted", "ignored": "start",
+                                           "pending": "Heal", "read": "first"})
+        self.w.note(ok_cast("Renew"), self.at(103.5), 0.0, accept={"spell": "Renew"})
+        self.assertIsNone(self.w.check(ex, self.at(104.0)), "the read before answered at 101.5: in the window")
+        self.assertEqual(self.logged[-1]["ignored"], "start")
+        self.w.note(ok_cast("Renew"), self.at(104.5), 0.0, accept={"spell": "Renew"})
+        f = self.w.check(ex, self.at(105.0))
+        self.assertEqual((f["spell"], f["key"]), ("Renew", "out_of_range"), "the read before answered at 104")
+        self.assertEqual(ex.cancelled, [{"spell": "Renew"}])
+        self.assertEqual(self.w.take_stats()["ignored"], 2)
+
+    def test_another_spells_line_is_still_not_pending(self):
+        ex = StubEx((True, []), (True, ["cast failed: Heal (interrupted)"]))
+        self.w.check(ex, self.at(100.0))
+        self.w.note(ok_cast("Renew"), self.at(100.5), 0.0, accept={"spell": "Renew"})
+        self.w.check(ex, self.at(101.0))
+        self.assertEqual(self.logged[-1]["ignored"], "not_pending")
+
+    def test_counted_from_the_start_not_from_a_late_drain(self):
+        """Started in a stop (flying) for 10 s: the drain at 110 took every line the previous process could send (by
+        104); the casts after it are matched at once."""
+        ex = StubEx((True, []), (True, ["cast failed: Renew (out of range)"]))
+        self.w.check(ex, self.at(110.0))
+        self.w.note(ok_cast("Renew"), self.at(110.0), 0.0, accept={"spell": "Renew"})
+        self.assertEqual(self.w.check(ex, self.at(111.0))["spell"], "Renew")
+
+
+class SheepStunForbearance(PastStart):
     """Review item 3, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542: what a failed cast of the mage / paladin leaves
     behind in their own bookkeeping goes with it (a bounce keeps it: shared.failed_cast)."""
 
@@ -863,8 +1160,38 @@ class SheepStunForbearance(unittest.TestCase):
         self.assertNotEqual(d["by"], "Owenlight/self_save")
         self.assertIn("forbearance_until", s.guard.memory)
 
+    def test_a_failed_lay_on_hands_gives_its_cooldown_record_back(self):
+        """Supervisor msg_777e679c135d (review-events-d-followup F3): Lay on Hands on Owenheal at 10 % accepted, then
+        reported failed: loh_t goes back to what it was, so at 40 % the rescue keeps Lay on Hands for his last 15 %
+        (the user's rule: no Holy Light on him while it is there); uncut, its hour runs and the rescue heals him with
+        Holy Light (test_paladin.RescueHeal)."""
+        got = {}
+        for cut, before in ((False, None), (True, None), (True, 1000.0 - 7200.0)):
+            s = TP.RescueHeal().sim(hp=10, forbearance=False, warm=False)
+            if before is not None:
+                s.guard.memory["loh_t"] = before              # its last Lay on Hands 2 h ago: over
+            d = s.round()
+            self.assertEqual((d["by"], TP.act(d)["spell"]), ("Owenlight/rescue/save_healer", TP.LOH))
+            s.set("Owenheal", hp=40)
+            if cut:
+                s.game.lines = ["cast failed: Lay on Hands (out of range)"]
+            spells = [TP.act(s.round()).get("spell") for _ in range(3)]
+            got[(cut, before)] = (TP.HOLY_LIGHT in spells, s.guard.memory.get("loh_t"))
+            if cut:
+                self.assertIn("loh_cooldown", failed_lines(lines_of(s))[0]["cancelled"])
+        self.assertEqual(got[(False, None)][0], True, "accepted: cooling, Holy Light on him")
+        self.assertEqual(got[(True, None)], (False, None), "failed: Lay on Hands is there, kept for 15 %")
+        self.assertEqual(got[(True, 1000.0 - 7200.0)], (False, 1000.0 - 7200.0), "back to the one before")
 
-class SecondAction(unittest.TestCase):
+    def test_a_bounced_lay_on_hands_keeps_its_record(self):
+        s = TP.RescueHeal().sim(hp=10, forbearance=False, warm=False)
+        s.round()
+        s.game.lines = ["cast failed: Lay on Hands (code 7 SPELL_FAILED_AURA_BOUNCED — A more powerful spell is already active)"]
+        s.round()
+        self.assertIn("loh_t", s.guard.memory)
+
+
+class SecondAction(PastStart):
     def test_a_cast_in_the_second_slot_is_watched(self):
         """The paladin's attack, then Judgement / a seal in the same round (test_second's scene): its failure, read next
         round, gives its waits back."""
@@ -891,7 +1218,7 @@ class SecondAction(unittest.TestCase):
         self.assertIn("gcd", line[0]["cancelled"])
 
 
-class EveryTree(unittest.TestCase):
+class EveryTree(PastStart):
     def test_each_tree_gives_the_waits_back_in_its_prepare(self):
         p = Party()
         p.set("Owentank", pos=(0, 0, 0))
@@ -915,6 +1242,9 @@ class EveryTree(unittest.TestCase):
                 p.round()
                 self.assertTrue(called.called, fn)
         with mock.patch.object(healer, "hot_failed") as called:
+            Party().round()
+            self.assertTrue(called.called)
+        with mock.patch.object(healer, "dot_failed") as called:
             Party().round()
             self.assertTrue(called.called)
 

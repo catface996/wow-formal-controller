@@ -66,7 +66,7 @@ Bookkeeping (prepare, every pass):
   - Hammer of Justice accepted -> memory["marks"]["stun"][mob] = t + duration - STUN_MARGIN_S (data/marks/
     Owenlight.json; short rather than long, 2026-12-04 issue 1); withdrawn early when that mob casts or moves, or when
     the server reports the Hammer failed after all (events, cast_failed_marks; a Divine Protection that failed so also
-    gives its Forbearance window back)
+    gives its Forbearance window back, a Lay on Hands its cooldown record loh_t)
 Out of combat the paladin follows nobody (v1).
 In a retreat (shared.retreat_group, after self_save): held in place (Supervisor for the user 2026-12-08,
 msg_1f58903c6869, shared.holding: a root / stun debuff by name; switch retreat_rooted, off by default), rooted: auto-attack the nearest mob attacking it within
@@ -241,7 +241,8 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
-    cast_failed_marks(c)   # ... and a failed Hammer of Justice's stun mark / Divine Protection's Forbearance go
+    cast_failed_marks(c)   # ... and a failed Hammer of Justice's stun mark / Divine Protection's Forbearance / Lay on
+    #                        Hands' cooldown record go
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its
@@ -284,8 +285,11 @@ def cast_failed_marks(c):
     than a bounce. Hammer of Justice (Supervisor msg_5cce61623b71 "制裁之锤失败清眩晕标记"): the stun mark on that mob goes
     (data/marks: the others no longer take it for stunned, it may be stunned again). Divine Protection (msg_47c5b9dc2542):
     the FORBEARANCE_S window its acceptance set goes, so its self save (Divine Protection, Lay on Hands on itself) is
-    there again when it falls below SELF_SAVE_HP (a Forbearance aura its status shows still counts)."""
-    f = S.failed_cast(c, HOJ, DIVINE_PROTECTION)
+    there again when it falls below SELF_SAVE_HP (a Forbearance aura its status shows still counts). Lay on Hands
+    (msg_777e679c135d, review-events-d-followup F3): its hour-long cooldown record goes back to what it was before
+    (memory["loh_t"], learn keeps "loh_before"), so loh_cooling no longer lets r_heal_healer spend Holy Light on
+    Owenheal below 50 % while Lay on Hands is there for his last 15 % (the user's rule)."""
+    f = S.failed_cast(c, HOJ, DIVINE_PROTECTION, LOH)
     if not f:
         return
     m = c.memory
@@ -296,6 +300,13 @@ def cast_failed_marks(c):
             S.undo_note(c, "stun_mark")
     elif f["spell"] == DIVINE_PROTECTION and m.pop("forbearance_until", None) is not None:   # learn set it just now
         S.undo_note(c, "forbearance")
+    elif f["spell"] == LOH and "loh_t" in m:   # learn set it just now (the newest accepted cast)
+        before = m.pop("loh_before", None)
+        if before is None:
+            m.pop("loh_t")
+        else:
+            m["loh_t"] = before
+        S.undo_note(c, "loh_cooldown")
 
 
 def learn(c, last):
@@ -321,6 +332,7 @@ def learn(c, last):
         if name == DIVINE_PROTECTION:  # its Forbearance lasts 60 s: no Lay on Hands on itself meanwhile, even before
             m["forbearance_until"] = t + FORBEARANCE_S   # its own status shows the aura (review 2026-12-08 3)
         if name == LOH:  # its hour-long cooldown starts: the rescue's Holy Light may heal Owenheal meanwhile
+            m["loh_before"] = m.get("loh_t")   # back to this if the server reports it failed (cast_failed_marks)
             m["loh_t"] = t
         if name in (HOLY_LIGHT, FLASH_OF_LIGHT):  # whose heal the cast bar is (the rescue holds only for Owenheal's)
             m["bar_on"] = str(tid) if tid else None

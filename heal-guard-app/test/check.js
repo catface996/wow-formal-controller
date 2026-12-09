@@ -247,6 +247,12 @@ f = g({ observe: 'end', was: 'paused_legacy', after_s: 9 });
 check('pause end', f.key === null && f.text.includes('旧版脚本已不在'), f);
 f = g({ observe: 'end', was: 'unreadable', after_s: 1 });
 check('unreadable end keeps memory', f.key === null && f.text.includes('记忆保留'), f);
+check('an observe end of before the drain field says nothing of events', f.text === '又读到了，接着决策（记忆保留）', f);
+// Supervisor msg_b58c6bbc6e8c item 1: a stop of 3 s or less is no drain
+f = g({ observe: 'end', was: 'unreadable', after_s: 2.0, pause_s: 2.0, drain: false });
+check('a short stop: no events drain', f.key === null && f.text === '又读到了，接着决策（记忆保留）（只停了 2 秒，events 不清旧行）', f);
+f = g({ observe: 'end', was: 'unreadable', after_s: 1.0, pause_s: 4.0, drain: true });
+check('a longer stop drains (said by its drained line)', f.text === '又读到了，接着决策（记忆保留）', f);
 f = g({ observe: 'unreadable', forgot: true, after_s: 6, text: '连续 6 秒读不到，清空决策树记忆和标记' });
 check('forgot after 6 s', f.text.includes('清空') && !/undefined/.test(f.text), f);
 // the safe-spot lines (decide/trees/spotlog.py)
@@ -528,6 +534,20 @@ f = g({ cast_failed: 'Renew', reason: 'line of sight', kind: 'other', key: 'line
 check('cast failed: the Renew timer taken back', f.text.endsWith('取消 公共冷却等待、给他的 Renew 计时（可以马上再放）'), f);
 f = g({ cast_failed: 'Power Word: Shield', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['shield_timer'] });
 check('cast failed: the shield timer taken back', f.text.endsWith('取消 给他的盾计时（不再当他有虚弱灵魂）'), f);
+// review-events-d-followup: F1 the start's window, F2 the second failure in a row (Supervisor msg_b58c6bbc6e8c item 2),
+// F3 Lay on Hands / Shadow Word: Pain taken back (msg_777e679c135d)
+f = g({ cast_failed: 'Heal', reason: 'interrupted', ignored: 'start', pending: 'Heal', read: 'first' }, 'heal', 'Owenheal');
+check('cast failed: a line in the first seconds after the start is ignored', f.type === 'sys' && f.text.includes('守护刚启动 4 秒内，可能是上一个进程的读条报的，不算') && f.text.includes('在等 Heal 的结果'), f);
+f = g({ cast_failed: 'Power Word: Shield', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd'], repeat: true, wait_s: 3.0, waited: ['shield_timer'] });
+check('cast failed: the second in a row waits 3 s', f.key === 'failed' && f.text.endsWith('取消 执行器的公共冷却兜底、技能冷却标记、公共冷却等待；同一技能对同一目标连续失败：给他的盾 3 秒后再放，不马上重放') && !f.text.includes('不再当他有虚弱灵魂'), f);
+f = g({ cast_failed: 'Shadow Word: Pain', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'dot_mark'], repeat: true, wait_s: 2.5, waited: ['swp_timer', 'renew_timer'] });
+check('cast failed: a repeat, the dot mark gone, its timer waits', f.text.endsWith('取消 公共冷却等待、Shadow Word: Pain 的 dot 标记（法师可以羊它）；同一技能对同一目标连续失败：给它的 Shadow Word: Pain、给他的 Renew 2.5 秒后再放，不马上重放'), f);
+f = g({ cast_failed: 'Heal', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 2.6, read: 'first', cancelled: ['cast_bar'], repeat: true });
+check('cast failed: a repeat with nothing that waits', f.text.endsWith('取消 读条等待；同一技能对同一目标连续失败') && !/undefined/.test(f.text), f);
+f = g({ cast_failed: 'Shadow Word: Pain', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'dot_mark', 'swp_timer'] });
+check('cast failed: Shadow Word: Pain taken back', f.text.endsWith('取消 公共冷却等待、Shadow Word: Pain 的 dot 标记（法师可以羊它）、给它的 Shadow Word: Pain 计时（可以再上）') && !f.text.includes('连续失败'), f);
+f = g({ cast_failed: 'Lay on Hands', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd', 'loh_cooldown'] }, 'light', 'Owenlight');
+check('cast failed: Lay on Hands cooldown record taken back', f.text.endsWith('技能冷却标记、公共冷却等待、Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

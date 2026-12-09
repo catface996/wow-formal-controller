@@ -18,8 +18,11 @@ When a guard reads (never in a dry run, never in a round the no-action gate stop
   drain   the queue holds lines of unknown age: at the guard's start and when a stop of the gate ends (dead / ghost /
           unreadable / flying / transport / paused_legacy / no_position, then a round it lets through; review-events-d
           item 1, Supervisor msg_5cce61623b71) one read in that round, its lines are only cleared (they match nothing,
-          the cast of before the stop is no longer watched). After a failed read, or a drain that came back full
-          (MAX_LINES: more may wait), the next read that is due anyway clears instead of matching (no extra call).
+          the cast of before the stop is no longer watched). Only a stop that lasted more than STOP_DRAIN_MIN_S
+          (Supervisor msg_b58c6bbc6e8c item 1: a one-round "unreadable" blip, about 12-56 % of the stops a day, is no
+          drain): a shorter one is a late round, its pending cast stays watched under the usual rules below. After a
+          failed read, or a drain that came back full (MAX_LINES: more may wait), the next read that is due anyway
+          clears instead of matching (no extra call).
   first   once, in the next round after one of its own casts answered OK (the round's first or second action); a next
           round that comes later than FIRST_READ_WITHIN_S (the gate stopped the rounds between) reads nothing
   mid     a cast bar of MID_READ_BAR_S (1.5 s) or more: one more read, in the first later round in the bar's second half
@@ -36,6 +39,11 @@ cast when it names the same spell (the executor's spellbook name). Ignored (logg
                still running after the read before (a Heal's end-of-bar failure, or the old bar a new cast cut, comes
                in the next Heal's first read). Taking it for the new cast would free the new bar and let the tree cast
                again, which cuts it: a loop of cut bars. The mid read of the new cast still counts.
+  start        a read whose read before answered within START_LINES_S of the guard's start (review-events-d-followup
+               F1): a guard restarted while its previous process's cast bar ran gets that bar's line (cut by the new
+               process's first cast of the same spell, or failed at its end) after the start's drain; taken for the new
+               cast it would free the new bar, and the next cast cuts it. The previous process is gone before this one
+               starts, so its last line comes by the start + the longest bar (3.5 s) + LINE_SLACK_S.
   repeat       a second line for the pending cast in the same read
 A failure matched cancels THIS cast's waits (the executor's marks here, Executor.cancel_cast; the tree's in its prepare,
 shared.undo_failed_cast, from ctx.cast_failed): the tree's global cooldown back to what it was before this cast (a hold a
@@ -45,11 +53,15 @@ the global cooldown ran from its start, review item 4): only the cast bar and th
 (the tree's and the executor's backstop) stays. AURA_BOUNCED: the waits as any failure, and the target counts as having
 it: the trees' own "he has it" bookkeeping (Renew / shield timers, buff landing checks, the self_buff checks) is left as
 the acceptance set it, so the guard does not cast it again at once. Any other reason: the waits, and the trees take back
-what a failed cast of theirs must not leave (shared.failed_cast, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542: the
-mage's sheep mark, the paladin's stun mark and Forbearance window, the healer's Renew / shield timer).
+what a failed cast of theirs must not leave (shared.failed_cast, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542 /
+msg_777e679c135d: the mage's sheep mark, the paladin's stun mark, Forbearance window and Lay on Hands' cooldown record,
+the healer's Renew / shield timer and Shadow Word: Pain's dot mark). The same spell failing on the same target the
+second time in a row (shared.undo_failed_cast "repeat", Supervisor msg_b58c6bbc6e8c item 2): the healer's own timers
+on him end in shared.REPEAT_WAIT_S instead of going (no replay every round of a cast the server keeps failing).
 
 Logs (the guard's log): {"cast_failed": spell, "reason", "kind" (bounced / interrupted / other), "key", "after_s",
-"read" (first / mid), "cancelled": [...]} once per matched failure (written by the runner after the tree ran);
+"read" (first / mid), "cancelled": [...], "repeat" (true: the second failure in a row), "wait_s" / "waited" (what a
+tree made wait instead)} once per matched failure (written by the runner after the tree ran);
 {"cast_failed": spell, "reason", "ignored": why, "pending", "read"} per ignored line; {"events": "drained", "why"
 (start / stop / read_error / full), "lines", "failures": [{"spell", "key"}]} when a clearing read took any line;
 {"events": "read_error", "error", "count", "backoff_s"} per failed call. The minute summary counts the calls:
@@ -65,6 +77,8 @@ IGNORED_LOG_MAX = 5        # ignored failure lines logged per read (the rest onl
 MAX_LINES = 30             # the server answers at most this many lines a call (a full answer: more may be waiting)
 READ_BACKOFF_S = 30.0      # no read for this long after a failed one (review item 2) ...
 READ_BACKOFF_MAX_S = 300.0  # ... doubled with every failure in a row, up to this
+STOP_DRAIN_MIN_S = 3.0     # a stop of the gate this long or shorter ends without a drain (Supervisor msg_b58c6bbc6e8c 1)
+START_LINES_S = 4.0        # no failure line matched until this long after the start (the longest bar 3.5 s + slack; F1)
 
 _FAILED = re.compile(r"^\s*cast failed:\s*(?P<spell>[^()]+?)\s*\((?P<reason>.*)\)\s*$", re.IGNORECASE)
 _CODE = re.compile(r"SPELL_FAILED_([A-Z_]+)")
@@ -120,6 +134,8 @@ class CastWatch:
         self.backoff_until = None   # no read before this (a failed read); None: reads as due
         self.unclean = "start"      # why the next read only clears the queue (start / stop / read_error / full); None: clean
         self.drain_due = True       # that clearing read comes in the next round the gate lets through, cast or not
+        # a read whose read before answered earlier than this may hold the previous process's line (ignored "start")
+        self.start_until = clock() + START_LINES_S
         self.stats = _new_stats()
 
     # ---- after every executed action -----------------------------------------------------------------------------
@@ -145,12 +161,20 @@ class CastWatch:
         """The guard forgot its memory (death): no more reads for the pending cast."""
         self.pending = None
 
-    def stop_ended(self):
+    def stop_ended(self, lasted_s):
         """A stop of the no-action gate ended (dead / ghost / unreadable / flying / transport / paused_legacy /
-        no_position): meanwhile someone else may have cast with this character, and the lines of before are of
-        unknown age. The cast of before is no longer watched; this round reads once to clear the queue."""
+        no_position) after lasted_s seconds (from its first stopped round to this round, whatever stops it went
+        through): meanwhile someone else may have cast with this character, and the lines of before are of unknown
+        age. The cast of before is no longer watched; this round reads once to clear the queue. A stop of
+        STOP_DRAIN_MIN_S or less (Supervisor msg_b58c6bbc6e8c item 1: mostly one "unreadable" round) changes nothing:
+        a late round, the pending cast keeps its reads (the first one only within FIRST_READ_WITHIN_S of the cast,
+        the mid one only in its bar's second half), a drain still due (the start's) stays due. -> True when it
+        made a drain due."""
+        if lasted_s <= STOP_DRAIN_MIN_S:
+            return False
         self.pending = None
         self.unclean, self.drain_due = "stop", True
+        return True
 
     # ---- a round the gate let through ----------------------------------------------------------------------------
     def due(self, now):
@@ -216,6 +240,8 @@ class CastWatch:
                 ignored.append((f, "not_pending"))
             elif match is not None:
                 ignored.append((f, "repeat"))
+            elif since is None or since < self.start_until:   # may be the previous process's (F1)
+                ignored.append((f, "start"))
             elif self._other_cast(f["spell"], p, since):
                 ignored.append((f, "ambiguous"))
             else:
