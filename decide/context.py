@@ -31,11 +31,15 @@ def _same_map(a, b):
 
 class Context:
     def __init__(self, info, memory=None, book=None, last=None, now=None, settings=None, skills=None, marks=None,
-                 trades=None, peer=None):
+                 trades=None, peer=None, cast_failed=None):
         self.info = info
         self.name = info["self"]
         self.memory = memory if memory is not None else {}  # kept by the guard between passes (timers, last target)
         self.last = last          # the previous action this guard sent: {"action", "result", "t"} or None
+        # this round's events read found that an accepted cast failed (decide/castwatch.py): {"spell", "reason",
+        # "kind", "t" (the cast's time, = last["t"] then), ...} or None; the trees' prepare takes its waits back
+        # (shared.undo_failed_cast)
+        self.cast_failed = cast_failed
         self.now = now if now is not None else float(info.get("ts") or 0.0)
         self.settings = settings or {}   # this character's part of decide/config.json
         self.flags = {}           # scratch space for this one pass (prepare -> the rules)
@@ -118,7 +122,8 @@ class Context:
 
     @property
     def me(self):
-        """This character as collected: attackers (id, name, pos, distance, seen), hp, power, auras, life, ..."""
+        """This character as collected: attackers (id, name, pos, distance, seen), hp, power, auras, life, cast (its own
+        cast bar as the teammates' looks show it; cast_seen False: nobody sees it, unknown; collector/README.md), ..."""
         return self.info["collected"]["members"][self.name]
 
     @property

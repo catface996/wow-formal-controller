@@ -437,3 +437,160 @@ class Water(unittest.TestCase):
         self.assertIsNone(record._swimming({"map": 0}))
         self.assertIsNone(record._swimming({"swimming": None}))
         self.assertIs(record._swimming({"swimming": 1}), True)
+
+
+FROST = "Owenfrost"
+MEMBERS3 = {**MEMBERS, FROST: {"server": "wow_owenzd", "id": "2138"}}
+HEAL_CAST = {"spell_id": 6063, "name": "Heal", "left_ms": 1770, "total_ms": 2500, "channel": False,
+             "interruptible": True, "target": {"id": "2137", "name": "Owenheal"}}   # Southshore 2026-12-08, live
+
+
+def casting(pid, name, pos, cast, dist=None):
+    """A party member as a teammate's look lists it, casting (cast: the look's cast object)."""
+    e = player(pid, name, pos)
+    e["cast"] = dict(cast)
+    if dist is not None:
+        e["distance"] = dist
+    return e
+
+
+class MemberCasts(unittest.TestCase):
+    """A member's own cast bar as the others' looks show it (2026-12-08, Supervisor msg_93b5c09eaa35 "A：collector 记队友
+    look 里看到的读条"): it is in neither its own look.self nor its status, only in the teammates' look entities for it
+    (Southshore, live: Owentank's look 2.5 yd away showed Owenheal's Heal at left_ms 2269 -> 1770 -> 1200 -> 707 of
+    2500), while it is in their sight."""
+
+    def rec(self, looks, read_ts=None, members=MEMBERS3):
+        return record.build_record(members, looks, {}, {}, 100, 5.0, read_ts=read_ts)
+
+    def test_one_viewer_the_mob_shape_plus_total_ms_viewer_and_read_ts(self):
+        looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], HEAL_CAST, 2.5)]),
+                 HEAL: look([2.5, 0, 0], [player("2136", TANK, [0, 0, 0])]), FROST: look([400, 0, 0])}
+        r = self.rec(looks, {TANK: 1000.1234567, HEAL: 1000.2, FROST: 1000.3})
+        h = r["members"][HEAL]
+        self.assertEqual(h["cast"], {"spell_id": 6063, "name": "Heal", "target": {"id": "2137", "name": HEAL},
+                                     "target_pos": None, "left_ms": 1770, "channel": False, "interruptible": True,
+                                     "total_ms": 2500, "viewer": TANK, "read_ts": 1000.123})
+        self.assertIs(h["cast_seen"], True)
+        t = r["members"][TANK]
+        self.assertEqual((t["cast"], t["cast_seen"]), (None, True), "seen by Owenheal, not casting")
+        self.assertEqual(h["seen_by"], [TANK], "seen_by / target as before")
+        self.assertIsNone(h["target"])
+        self.assertTrue({"cast", "cast_seen"} <= set(record.MEMBER_KEYS))
+        self.assertEqual(set(h), set(record.MEMBER_KEYS))
+
+    def test_two_viewers_the_freshest_look_wins(self):
+        """left_ms counts down and a hit pushes the bar back: the latest reading is the closest to now."""
+        early = dict(HEAL_CAST, left_ms=300)            # Owentank's look came back first
+        pushed = dict(HEAL_CAST, left_ms=900)           # Owenfrost's 0.2 s later: a hit pushed the bar back
+        looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], early, 2.5)]),
+                 HEAL: look([2.5, 0, 0]),
+                 FROST: look([30, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], pushed, 27.5)])}
+        for ts in ({TANK: 1000.1, FROST: 1000.3}, {TANK: 1000.3, FROST: 1000.1}):
+            c = self.rec(looks, ts)["members"][HEAL]["cast"]
+            want = max(ts, key=ts.get)
+            self.assertEqual((c["viewer"], c["read_ts"]), (want, 1000.3), "the freshest, not the nearest")
+            self.assertEqual(c["left_ms"], 300 if want == TANK else 900)
+        # members in the other order: the same pick
+        rev = {n: MEMBERS3[n] for n in (FROST, HEAL, TANK)}
+        c = self.rec(looks, {TANK: 1000.1, FROST: 1000.3}, rev)["members"][HEAL]["cast"]
+        self.assertEqual(c["viewer"], FROST)
+        # a known read time before an unknown one; both unknown: by viewer name
+        c = self.rec(looks, {TANK: 1000.1, FROST: None})["members"][HEAL]["cast"]
+        self.assertEqual((c["viewer"], c["read_ts"]), (TANK, 1000.1))
+        c = self.rec(looks)["members"][HEAL]["cast"]
+        self.assertEqual((c["viewer"], c["read_ts"]), (FROST, None))
+        self.assertEqual(self.rec(looks)["members"][HEAL]["seen_by"], [FROST, TANK])
+
+    def test_one_viewer_sees_it_casting_another_does_not_both_are_reported(self):
+        """Review-castbar-a-collector items 1 and the follow-up's 1-3: Owentank's look (1000.1) shows a Heal with 1800 ms
+        left, Owenfrost's (1000.3) shows Owenheal not casting. Viewers do not always agree (old looks: in 12 of 25 such
+        pairs the bar went on), so cast stays the casting sighting and cast_idle_ts tells the later "not casting" one;
+        the reader decides. Same precision (ms) on both sides; a look with no read time gives no cast_idle_ts."""
+        looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], dict(HEAL_CAST, left_ms=1800))]),
+                 HEAL: look([2.5, 0, 0]), FROST: look([5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])])}
+        h = self.rec(looks, {TANK: 1000.1, FROST: 1000.3})["members"][HEAL]
+        self.assertEqual((h["cast"]["viewer"], h["cast"]["read_ts"], h["cast_idle_ts"], h["cast_seen"]),
+                         (TANK, 1000.1, 1000.3, True))
+        h = self.rec(looks, {TANK: 1000.3, FROST: 1000.1})["members"][HEAL]
+        self.assertEqual((h["cast"]["left_ms"], h["cast_idle_ts"]), (1800, 1000.1))
+        h = self.rec(looks, {TANK: 1000.1, FROST: None})["members"][HEAL]
+        self.assertEqual((h["cast"]["viewer"], h["cast_idle_ts"]), (TANK, None))
+        h = self.rec(looks, {TANK: 1000.12345, FROST: 1000.12349})["members"][HEAL]
+        self.assertEqual((h["cast"]["read_ts"], h["cast_idle_ts"]), (1000.123, 1000.123), "the same ms: a tie")
+        self.assertIn("cast_idle_ts", record.MEMBER_KEYS)
+
+    def test_cast_idle_ts_the_latest_not_casting_look_never_its_own(self):
+        """Two viewers see it not casting: the later read time; its own look (listing itself idle) never counts; a
+        failed look never counts; nobody sees it idle: None."""
+        idle_h = player("2137", HEAL, [2.5, 0, 0])
+        looks = {TANK: look([0, 0, 0], [idle_h]), HEAL: look([2.5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])]),
+                 FROST: look([5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])])}
+        h = self.rec(looks, {TANK: 1000.2, HEAL: 1000.9, FROST: 1000.4})["members"][HEAL]
+        self.assertEqual((h["cast"], h["cast_idle_ts"]), (None, 1000.4), "its own look at 1000.9 is not used")
+        looks[FROST] = {"error": "look: ERR server busy"}
+        h = self.rec(looks, {TANK: 1000.2, HEAL: 1000.9, FROST: 1000.4})["members"][HEAL]
+        self.assertEqual(h["cast_idle_ts"], 1000.2, "a failed look is no sighting")
+        looks = {TANK: look([0, 0, 0]), HEAL: look([300, 0, 0]), FROST: look([600, 0, 0])}
+        h = self.rec(looks, {TANK: 1.0, HEAL: 2.0, FROST: 3.0})["members"][HEAL]
+        self.assertEqual((h["cast_idle_ts"], h["cast_seen"]), (None, False))
+
+    def test_nobody_sees_it_unknown_not_not_casting(self):
+        looks = {TANK: look([0, 0, 0]), HEAL: look([300, 0, 0]), FROST: look([600, 0, 0])}
+        for n, m in self.rec(looks, {TANK: 1.0, HEAL: 2.0, FROST: 3.0})["members"].items():
+            self.assertEqual((m["cast"], m["cast_seen"], m["seen_by"]), (None, False, []), n)
+
+    def test_not_casting(self):
+        idle = player("2137", HEAL, [2.5, 0, 0])
+        idle["cast"] = None
+        looks = {TANK: look([0, 0, 0], [idle]), HEAL: look([2.5, 0, 0]), FROST: look([5, 0, 0], [player("2137", HEAL, [2.5, 0, 0])])}
+        h = self.rec(looks, {TANK: 1.0, FROST: 2.0})["members"][HEAL]
+        self.assertEqual((h["cast"], h["cast_seen"], h["seen_by"]), (None, True, [FROST, TANK]))
+
+    def test_a_channel(self):
+        blizzard = {"spell_id": 10, "name": "Blizzard", "left_ms": 6000, "total_ms": 8000, "channel": True,
+                    "interruptible": True, "target_pos": [12.0, 3.0, 0.5]}
+        looks = {TANK: look([0, 0, 0], [casting("2138", FROST, [20, 0, 0], blizzard, 20.0)]),
+                 HEAL: look([2.5, 0, 0]), FROST: look([20, 0, 0])}
+        c = self.rec(looks, {TANK: 5.0})["members"][FROST]["cast"]
+        self.assertEqual(c, {"spell_id": 10, "name": "Blizzard", "target": None, "target_pos": [12.0, 3.0, 0.5],
+                             "left_ms": 6000, "channel": True, "interruptible": True, "total_ms": 8000,
+                             "viewer": TANK, "read_ts": 5.0})
+
+    def test_a_spell_already_flying_left_ms_0(self):
+        """left_ms 0: the bar is done, the spell is on its way (a Frostbolt in the air); kept as 0, not dropped."""
+        bolt = {"spell_id": 116, "name": "Frostbolt", "left_ms": 0, "total_ms": 1500, "channel": False,
+                "interruptible": False, "target": {"id": "99", "name": "Brute"}}
+        looks = {TANK: look([0, 0, 0]), HEAL: look([2.5, 0, 0], [casting("2138", FROST, [20, 0, 0], bolt)]),
+                 FROST: look([20, 0, 0])}
+        c = self.rec(looks, {HEAL: 7.0})["members"][FROST]["cast"]
+        self.assertIsNotNone(c)
+        self.assertEqual((c["left_ms"], c["total_ms"], c["target"], c["interruptible"]),
+                         (0, 1500, {"id": "99", "name": "Brute"}, False))
+
+    def test_its_own_look_is_never_used_for_itself(self):
+        """Even if its own look listed itself casting, only the others' looks count (and it is not in its seen_by)."""
+        looks = {TANK: look([0, 0, 0]), HEAL: look([2.5, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], HEAL_CAST)]),
+                 FROST: look([400, 0, 0])}
+        h = self.rec(looks, {HEAL: 1.0})["members"][HEAL]
+        self.assertEqual((h["cast"], h["cast_seen"], h["seen_by"]), (None, False, []))
+
+    def test_a_target_you_is_the_viewer_and_a_failed_look_counts_for_nothing(self):
+        on_tank = dict(HEAL_CAST, target={"id": "2136", "name": "you"})
+        looks = {TANK: look([0, 0, 0], [casting("2137", HEAL, [2.5, 0, 0], on_tank)]),
+                 HEAL: {"_error": "timeout"},
+                 FROST: {"_error": "timeout", "self": {"level": 22}, "entities": [
+                     casting("2137", HEAL, [2.5, 0, 0], dict(HEAL_CAST, left_ms=5))]}}
+        r = self.rec(looks, {TANK: 1.0, FROST: 9.0})
+        h = r["members"][HEAL]
+        self.assertEqual(h["cast"]["target"], {"id": "2136", "name": TANK})
+        self.assertEqual((h["cast"]["viewer"], h["cast"]["left_ms"]), (TANK, 1770), "Owenfrost's look failed")
+        self.assertFalse(h["ok"], "its own read failed: the others still see its bar, like seen_by / target")
+
+    def test_mobs_keep_their_cast_shape(self):
+        """Add-only: the mobs' cast is as before (no total_ms, viewer, read_ts)."""
+        e = mob("C", [3, 0, 0], 3.0)
+        e["cast"] = dict(HEAL_CAST, name="Shadow Bolt", spell_id=686)
+        r = self.rec({TANK: look([0, 0, 0], [e]), HEAL: look([0, 0, 0]), FROST: look([0, 0, 0])}, {TANK: 1.0})
+        self.assertEqual(set(r["mobs"][0]["cast"]),
+                         {"spell_id", "name", "target", "target_pos", "left_ms", "channel", "interruptible"})

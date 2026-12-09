@@ -177,11 +177,18 @@ class Tank(unittest.TestCase):
                          "locked from the first round; on the healer: goes once it stopped coming")
         self.assertEqual(got, self.lock("creature")[1], "the same as for a creature")
 
-    def test_in_an_instance_it_waits_for_it_then_attacks_it(self):
-        """10:51 was in Shadowfang Keep (map 33): the instance rule holds a far lock until it comes into reach."""
+    def test_in_an_instance_it_waits_2_s_then_walks_to_it(self):
+        """10:51 was in Shadowfang Keep (map 33): the instance rule holds a far lock while the tank watches it; one that
+        fights a member and does not come is walked to after 2 s (G2, the user's scorecard decision 2026-12-08,
+        Supervisor msg_55b3a13596e0: this test used to pin 3 rounds of waiting), one that comes into reach first is
+        attacked there."""
         for kind in ("npc", "creature"):
-            s, got = self.lock(kind, map_=33)
-            self.assertEqual(got, [(("Owentank/C_fight/far_lock/in_instance", None, None, None), ADAMANT)] * 3, kind)
+            _, got = self.lock(kind, map_=33)
+            self.assertEqual(got, [(("Owentank/C_fight/far_lock/in_instance", None, None, None), ADAMANT)] * 2
+                             + [(("Owentank/C_fight/far_lock/instance_on_member", "attack", None, ADAMANT), ADAMANT)],
+                             kind)
+            s, got = self.lock(kind, map_=33, n=2)
+            self.assertEqual(got, [(("Owentank/C_fight/far_lock/in_instance", None, None, None), ADAMANT)] * 2, kind)
             s.mobs = via_record(kind, ADAMANT, (3, 0, 0), "Owenheal")
             d = s.round()
             self.assertEqual(step(d), ("Owentank/C_fight/attack", "attack", None, ADAMANT), kind)

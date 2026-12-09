@@ -327,6 +327,9 @@ def prepare(c):
     if last and last.get("t") != m.get("last_t"):
         m["last_t"] = last.get("t")
         learn(c, last)
+    S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
+    hot_failed(c)  # ... and a failed Renew / shield's timer on him goes (Supervisor msg_5cce61623b71)
+    dot_failed(c)  # ... and a failed Shadow Word: Pain's dot mark and timer (Supervisor msg_777e679c135d)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)
@@ -393,6 +396,45 @@ def learn(c, last):
     elif name == SWP:
         m.setdefault("swp", {})[tid] = t
         m.setdefault("marks", {}).setdefault("dot", {})[tid] = t + SWP_EVERY_S
+
+
+def hot_failed(c):
+    """prepare, right after shared.undo_failed_cast (Supervisor msg_5cce61623b71: "治疗 Renew/盾因射程外失败也一起修（15 秒
+    不再给这个人放，在硬仗里等于不救人）"): its accepted Renew / Power Word: Shield failed after all (events) for any reason
+    but a bounce (out of range, out of sight, ...): the timer the acceptance set on him (learn) goes, so the next rule
+    may give it to him again at once; for the shield that is also its Weakened Soul assumption (weakened: a shield of
+    ours within SHIELD_EVERY_S; no shield landed, so no debuff on him either). A bounce (a more powerful one on him):
+    the timer stays, he has one. The second failure in a row of it on him (failed_cast "repeat", Supervisor
+    msg_b58c6bbc6e8c item 2, review-events-d-followup F2): the timer ends shared.REPEAT_WAIT_S from now instead, so C2
+    heals him with Heal meanwhile rather than replaying a shield the server keeps failing every round."""
+    f = S.failed_cast(c, RENEW, PWS)
+    if not f or f.get("target") is None:
+        return
+    key = "renew" if f["spell"] == RENEW else "shield"
+    # the timer learn set on him for this cast (the newest accepted one: nothing set it again since)
+    timers = c.memory.setdefault(key, {})
+    if f.get("repeat"):
+        S.repeat_wait(c, timers, f["target"], RENEW_EVERY_S if key == "renew" else SHIELD_EVERY_S, f"{key}_timer")
+    elif timers.pop(f["target"], None) is not None:
+        S.undo_note(c, f"{key}_timer")
+
+
+def dot_failed(c):
+    """prepare, after hot_failed (Supervisor msg_777e679c135d, review-events-d-followup F3): its accepted Shadow Word:
+    Pain failed after all, not a bounce: the dot mark its acceptance published goes (data/marks: the mage may sheep
+    that mob again), and so does its own SWP_EVERY_S timer on the mob (c5_swp may dot it again). The second failure in
+    a row on that mob: the mark goes all the same (it is not dotted), the timer ends shared.REPEAT_WAIT_S from now."""
+    f = S.failed_cast(c, SWP)
+    if not f or f.get("target") is None:
+        return
+    m, tid = c.memory, f["target"]
+    if ((m.get("marks") or {}).get("dot") or {}).pop(tid, None) is not None:
+        S.undo_note(c, "dot_mark")
+    timers = m.setdefault("swp", {})
+    if f.get("repeat"):
+        S.repeat_wait(c, timers, tid, SWP_EVERY_S, "swp_timer")
+    elif timers.pop(tid, None) is not None:
+        S.undo_note(c, "swp_timer")
 
 
 # ---------- [B] out of combat ----------
