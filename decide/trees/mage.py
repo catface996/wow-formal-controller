@@ -22,8 +22,10 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
       C0 casting (a cast bar is running)           -> nothing; only its own emergency cuts it (C0_self_save: C2
                                                        survive's Frost Nova on a mob hitting it in melee, after the
                                                        global cooldown; C, Supervisor msg_93b5c09eaa35, 2026-12-09;
-                                                       the same rows first in ROOTED; R_retreat does not wait:
-                                                       its Frost Nova and walk go at once, msg_d1208f0117a9)
+                                                       the same rows first in ROOTED; R_retreat does not wait for
+                                                       a bar of the retreat's start: its Frost Nova and walk go at
+                                                       once, msg_d1208f0117a9; a ROOTED row's bar is read out once
+                                                       the root is over, R_retreat/rooted_bar, msg_b6ee00c67622)
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
       C2 保命: hp < 50 % (walking: < 60 %), out of Owenheal's 30 yd or sight
                                                     -> Frost Nova when a mob hits it in melee (next round: walk);
@@ -790,6 +792,7 @@ def prepare(c):
 
 def learn(c, last):
     do, ok, entry, tid, t, r = S.learn_common(c, last, lambda e: cast_time(c, e))
+    S.bar_learn(c, last, do, ok, entry, t, "root")  # a ROOTED row's cast bar (R_retreat/rooted_bar, msg_b6ee00c67622)?
     mana_learn(c, last, do, ok, entry, tid, t, r)  # drinks, conjures, the wand (2026-12-08)
     give_learn(c, last)  # the water hand-off's trade actions (2026-12-08)
     m = c.memory
@@ -1112,8 +1115,9 @@ def c0_survive_nova(c):
 
 
 # its own cast bar (C, Supervisor msg_93b5c09eaa35): the self-save row first (Frost Nova after the global cooldown, else
-# None), then the hold; C_fight names them C0_self_save / C0_casting, ROOTED self_save / casting (R_retreat has none
-# since msg_d1208f0117a9: the retreat's Frost Nova and walk go at once, the walk drops the bar)
+# None), then the hold; C_fight names them C0_self_save / C0_casting, ROOTED and R_retreat/rooted_bar (a ROOTED row's
+# bar once the root is over, msg_b6ee00c67622) self_save / casting (R_retreat has no general ones since
+# msg_d1208f0117a9: the retreat's Frost Nova and walk go at once, the walk drops a bar of the retreat's start)
 SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_survive_nova, hold=False)
 
 
@@ -2094,7 +2098,9 @@ def casts(rule, new_sheep=False):
 # Supervisor for the user 2026-12-08, msg_1f58903c6869; switch retreat_rooted, off by default): the first row that decides wins, else the group's hold.
 # Then-functions: HOLD (wait), SELF_SAVE_IN_BAR (its Frost Nova during its bar after the global cooldown, else None),
 # r_nova (an instant; logs frost_nova; None in the global cooldown), casts(...) (no cast in the global cooldown: HOLD;
-# a cast bar while the server follow is on: stop_follow first).
+# a cast bar while the server follow is on: stop_follow first). The TREE builds every row's then with
+# shared.bar_marked(kind "root"): a bar one of them started (Frostbolt, Fireball), still running when the root is over,
+# is read out before the walk (R_retreat/rooted_bar; Supervisor msg_b6ee00c67622).
 ROOTED = (
     # row           condition         then
     ("self_save",   rooted_casting,   SELF_SAVE_IN_BAR),       # 读条中只救自己：保命的冰霜新星，GCD 过后可顶掉读条（改动 C）
@@ -2110,11 +2116,14 @@ TREE = Group(
     # the water hand-off it started (2026-12-08, off by default): cancel / offer / accept / confirm / wait
     Group("W_handoff", *(Rule(n, w, t) for n, w, t in GIVE), when=give_active),
     # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back;
-    # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869); its own cast bar (one
-    # started before the retreat) holds neither: the Frost Nova cuts it, the walk's move drops it (Supervisor
-    # msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉正在读的条"; shared.bar_drop_mark)
-    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),),
-                    rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
+    # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869); a bar a ROOTED row
+    # started is read out once the root is over, only its survive Frost Nova cuts it (rooted_bar; Supervisor
+    # msg_b6ee00c67622 "定身结束时，按定身表读的条读完再走"); its own cast bar of the retreat's start holds neither: the
+    # Frost Nova cuts it, the walk's move drops it (Supervisor msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉
+    # 正在读的条"; shared.bar_drop_mark)
+    S.retreat_group(before=(S.rooted_bar_group(SELF_SAVE_IN_BAR),   # 定身时读的条，定身结束后读完再走
+                            Rule("frost_nova", lambda c: True, r_nova)),
+                    rooted=tuple(Rule(n, w, S.bar_marked(t, "root")) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("follow_main", lambda c: True, S.b_follow)),

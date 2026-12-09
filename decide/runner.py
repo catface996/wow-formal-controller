@@ -44,9 +44,9 @@ breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water h
 decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once), and the events
 reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or an ignored one; {"events": "drained"} a
 clearing read that took lines; {"events": "read_error"} with its back-off; their counts in the summary's "events",
-decide/castwatch.py), and the cast bar lines ({"cast_bar": "pushed" / "ended" / "unseen" / "cut" / "dropped"}: its own
-bar's wait follows the server's bar as the teammates' looks show it, decide/trees/shared.py follow_cast_bar; "dropped":
-the retreat's walk cut it, shared.drop_cast_bar)."""
+decide/castwatch.py), and the cast bar lines ({"cast_bar": "pushed" / "ended" / "unseen" / "cut" / "dropped" / "adopted"}: its
+own bar's wait follows the server's bar as the teammates' looks show it, decide/trees/shared.py follow_cast_bar; "dropped":
+the retreat's walk cut it, shared.drop_cast_bar; "adopted": 撤退 b keeps it, healer.b_adopt)."""
 import copy
 import json
 import os

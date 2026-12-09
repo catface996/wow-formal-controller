@@ -18,9 +18,10 @@
                  (events, decide/castwatch.py) gives its waits back, failed_cast / undo_note: what a tree takes back of
                  its own for it; follow_cast_bar: the cast bar's wait follows the server's bar as the teammates' looks
                  show it (pushed back / ended / unseen; 2026-12-09, A); bar_drop_mark / drop_cast_bar: the retreat's
-                 walk drops a running bar (msg_d1208f0117a9)
+                 walk drops a running bar (msg_d1208f0117a9); bar_mark / bar_learn / bar_busy: a bar one of the
+                 retreat's own rows started (撤退 b's, the ROOTED rows'), which the walk waits for (msg_b6ee00c67622)
   rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
-                 unfollow_first, no_cast_in_gcd (rule wrappers)
+                 unfollow_first, no_cast_in_gcd, bar_marked (rule wrappers); rooted_bar_group (R_retreat/rooted_bar)
 The fight-start back-off along the trail (retreat_yd) was dropped on 2026-12-04 (user: v2 needs no back-off; the
 healer's safe spot and the mage's survive rule handle danger).
 A tree keeps its own rules and imports these.
@@ -829,10 +830,11 @@ def rooted_on(c):
 def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
     """Every tree's R_retreat group: held in place (`holding`) with the switch retreat_rooted on (rooted_on): the
     rooted group first (stunned: nothing; the status not read this pass but the last one's hold not run out: nothing,
-    "unread"; else the tree's own rows, `rooted`; else HOLD), else stop an attack order, `before` (the mage's Frost
-    Nova, the healer's 撤退 b rows), the walk back (a stuck leg: toward member `stuck_to` when given and its switch is
-    on, stuck_to_on; its own cast bar running: the walk goes all the same and drops it, bar_drop_mark), `middle` (the
-    healer's instants between the legs), else HOLD. The end of a hold is logged by held_end (every tree's prepare)."""
+    "unread"; else the tree's own rows, `rooted`; else HOLD), else stop an attack order, `before` (the healer's and the
+    mage's rooted_bar group: a ROOTED row's bar read out once the root is over; the mage's Frost Nova, the healer's
+    撤退 b rows), the walk back (a stuck leg: toward member `stuck_to` when given and its switch is on, stuck_to_on;
+    its own cast bar running: the walk goes all the same and drops it, bar_drop_mark), `middle` (the healer's instants
+    between the legs), else HOLD. The end of a hold is logged by held_end (every tree's prepare)."""
     return Group("R_retreat",
                  Group("rooted",
                        Rule("stunned", lambda c: holding(c)[0] == "stun", lambda c: HOLD),
@@ -848,16 +850,101 @@ def retreat_group(*middle, before=(), stuck_to=None, rooted=()):
                  when=retreat_on)
 
 
-def bar_drop_mark(c, act, why="retreat"):
-    """The retreat's walk sends a move while its own cast bar's wait still runs (memory["busy_until"]: a bar started
-    before the retreat, or one not started by 撤退 b; the healer holds only 撤退 b's own bars, in its MOBBED rows
-    before the walk). Supervisor msg_d1208f0117a9: "撤退例外——大撤退开始时马上走，丢掉正在读的条（撤退是保命，晚 1.5-3
-    秒起步比丢一个读条代价大）；撤退 b 允许的站着读条照旧". The move cancels that bar on the server (a move_to breaks a
-    cast bar, Southshore 2026-12-08); it is marked here (memory["bar_drop"]: the move's pos, the decision time, why),
-    and learn_common ends the bar's wait once the server accepted this very move (drop_cast_bar). -> act"""
+def bar_drop_mark(c, act, why=None):
+    """The retreat's walk sends a move while its own cast bar's wait still runs (memory["busy_until"]: a bar that ran
+    when the retreat began; the rows before the walk hold the bars a row of the retreat started: 撤退 b's, the ROOTED
+    rows', see bar_busy). Supervisor msg_d1208f0117a9: "撤退例外——大撤退开始时马上走，丢掉正在读的条（撤退是保命，晚
+    1.5-3 秒起步比丢一个读条代价大）；撤退 b 允许的站着读条照旧". The move cancels that bar on the server (a move_to
+    breaks a cast bar, Southshore 2026-12-08); it is marked here (memory["bar_drop"]: the move's pos, the decision time,
+    why), and learn_common ends the bar's wait once the server accepted this very move (drop_cast_bar). why, unless
+    given: "retreat" (its walk's first move of the retreat), "root_end" (a hold of this retreat is over, held_end:
+    the bar of the retreat's start that the ROOTED rows' casting row kept, its walk's first move after the root;
+    msg_b6ee00c67622 / review-castbar-retreat-exception item 1: the console said "大撤退开始" there). -> act"""
     if isinstance(act, dict) and act.get("do") == "move" and c.now < c.memory.get("busy_until", 0.0):
+        if why is None:
+            since = retreat(c).get("since")
+            why = "root_end" if since is not None and c.memory.get("held_freed") == since else "retreat"
         c.memory["bar_drop"] = {"t": c.now, "pos": [float(v) for v in act.get("pos") or ()], "why": why}
     return act
+
+
+# ---------- whose cast bar runs in a retreat (2026-12-09) ----------
+# In a retreat only a bar one of the retreat's own rows started holds the walk; a bar that ran when the retreat began
+# the walk drops (bar_drop_mark). Supervisor msg_d1208f0117a9: "撤退例外——大撤退开始时马上走，丢掉正在读的条……撤退 b
+# 允许的站着读条照旧"; msg_b6ee00c67622 (review-castbar-retreat-exception-20261209 item 1): "定身结束时，按定身表读的条
+# 读完再走（和 C 的原则一致，只有'大撤退开始那一刻'丢读条）". Two kinds: "b" (the healer's MOBBED rows, 撤退 b:
+# healer.b_mark / b_learn / b_busy) and "root" (the healer's and the mage's ROOTED rows, switch retreat_rooted:
+# bar_marked, rooted_bar_group). Known in two steps: bar_mark (where the row decides: memory[kind + "_cast"]) and
+# bar_learn (the tree's learn, right after learn_common: the server accepted that very cast and it has a bar, the
+# cast's own record memory["cast_wait"] and the wait busy_until agree: memory[kind + "_bar"] = {"t", "spell",
+# "since"}); bar_busy then asks whether the bar whose wait runs (memory["cast_bar"], follow_cast_bar's record of the
+# running bar) is that one, in this retreat.
+def bar_mark(c, act, kind):
+    """A row of kind `kind` decided `act`: a cast (its fallbacks included) is marked for bar_learn with the decision
+    time, the spell, the target and this retreat's since; a HOLD, a stop or None marks nothing (a mark of a cast not
+    sent goes with the next action learnt; a second pass that is not sent leaves none). -> act"""
+    if isinstance(act, dict) and act.get("do") == "cast":
+        c.memory[kind + "_cast"] = {"t": c.now, "spell": act.get("spell"), "target": act.get("target"),
+                                    "since": retreat(c).get("since")}
+    return act
+
+
+def bar_learn(c, last, do, ok, entry, t, kind):
+    """The tree's learn, right after learn_common: the action learnt is the cast bar_mark marked (same spell and target,
+    sent at or after the mark), the server accepted it (the spell it took may be a fallback: `entry`) and it has a
+    cast bar: learn_common's record of it (memory["cast_wait"]: this time, this spell, its bar's end) matches the wait
+    (memory["busy_until"]) -> memory[kind + "_bar"]. The mark goes with every action learnt (refused, an instant,
+    another action: no record)."""
+    mark = c.memory.pop(kind + "_cast", None)
+    if not isinstance(mark, dict) or do != "cast" or not ok:
+        return
+    a = last.get("action") or {}
+    if a.get("spell") != mark.get("spell") or a.get("target") != mark.get("target") or t < mark.get("t", t):
+        return
+    m, w = c.memory, c.memory.get("cast_wait") or {}
+    end = w.get("busy")
+    if w.get("t") == t and w.get("spell") == entry.get("name") and end is not None and end > t \
+            and m.get("busy_until") == end:
+        m[kind + "_bar"] = {"t": t, "spell": entry.get("name"), "since": mark.get("since")}
+
+
+def bar_busy(c, kind):
+    """Its cast bar runs (memory busy_until) and a row of kind `kind` started it in this retreat: memory[kind + "_bar"]
+    (bar_learn) is the bar follow_cast_bar keeps the wait of (memory["cast_bar"]: same cast time and spell; it goes
+    once the wait is over, cut, dropped or given back), and this retreat's since."""
+    if not c.now < c.memory.get("busy_until", 0.0):
+        return False
+    bb, cb = c.memory.get(kind + "_bar"), c.memory.get("cast_bar")
+    return isinstance(bb, dict) and isinstance(cb, dict) and cb.get("t") == bb.get("t") \
+        and cb.get("spell") == bb.get("spell") and bb.get("since") == retreat(c).get("since")
+
+
+def bar_marked(rule, kind):
+    """`rule` (a row's then) with its casts marked as kind `kind`'s (bar_mark): the trees build their ROOTED rows with
+    it (kind "root")."""
+    def wrapped(c):
+        return bar_mark(c, rule(c), kind)
+    wrapped.__name__ = getattr(rule, "__name__", "rule")
+    return wrapped
+
+
+def rooted_bar_on(c):
+    """A bar the ROOTED rows started still runs (bar_busy "root") while the switch retreat_rooted is on (off, also when
+    switched off during that bar: as before msg_b6ee00c67622, the walk drops it)."""
+    return rooted_on(c) and bar_busy(c, "root")
+
+
+def rooted_bar_group(self_save):
+    """R_retreat/rooted_bar, the first of the healer's and the mage's `before` rows (Supervisor msg_b6ee00c67622,
+    review-castbar-retreat-exception-20261209 item 1: "定身结束时，按定身表读的条读完再走"): the root is over (the
+    rooted group no longer decides) and a bar its ROOTED rows started still runs (rooted_bar_on): self_save
+    (`self_save`, the tree's SELF_SAVE_IN_BAR: its self-save after the global cooldown cuts it, else None; C) ->
+    casting (HOLD: nothing else, no walk, no Frost Nova, no instant), then the walk goes on. Not counted in 撤退 b's
+    8 s (a hold in place is no stand: healer.stand_track)."""
+    return Group("rooted_bar",
+                 Rule("self_save", lambda c: True, self_save),
+                 Rule("casting", lambda c: True, lambda c: HOLD),
+                 when=rooted_bar_on)
 
 
 def _num(v):
@@ -964,7 +1051,8 @@ def held_end(c):
     last status), "retreat_over" (the retreat ended, or another began, while it was held; review item 3). The switch
     turned off meanwhile: dropped without a line. A free end also lets the next move log its leg again
     (retreat_walk["leg"] = None: a new leg line, its leg_t / leg_from from there, so a later stuck line does not count
-    the hold as walking time; review item 8). The second pass of the round finds it gone: no second line."""
+    the hold as walking time; review item 8). The second pass of the round finds it gone: no second line. A free end
+    also notes this retreat in memory["held_freed"] (bar_drop_mark: a bar dropped after it is "root_end")."""
     st = c.memory.get("rooted")
     if not st:
         return
@@ -978,6 +1066,8 @@ def held_end(c):
     w = c.memory.get("retreat_walk") or {}
     if same and w.get("since") == st.get("since"):
         w["leg"] = None
+    if same:
+        c.memory["held_freed"] = st.get("since")
     retreat_log(c, {"retreat": "rooted_end", "aura": st.get("aura"), "after_s": round(c.now - st["t0"], 1),
                     "why": "free" if same else "retreat_over"})
 
@@ -1334,8 +1424,11 @@ def repeat_wait(c, timers, tid, every_s, what):
 #           it the server refuses and nothing is cut): the server cancelled that bar, its wait ends there
 #   dropped learn_common: the retreat's walk (bar_drop_mark) sent a move the server accepted while the wait ran: the
 #           move cancelled the bar, its wait ends there (Supervisor msg_d1208f0117a9, 2026-12-09)
+#   adopted the healer's MOBBED row adopt_bar: a bar that ran when the retreat began, on a mobbed teammate, is kept as
+#           撤退 b's (Supervisor msg_b6ee00c67622, healer.b_adopt): the wait is not changed
 # A record without cast_seen (an older collector) changes nothing. Lines {"cast_bar": "pushed" / "ended" / "unseen" /
-# "cut" / "dropped", ...} go to flags["cast_bar_log"] (the runner writes them after the round's action; console 「读条」).
+# "cut" / "dropped" / "adopted", ...} go to flags["cast_bar_log"] (the runner writes them after the round's action;
+# console 「读条」).
 BAR_PUSH_MAX_S = 2.0      # a seen bar holds the wait at most the cast time + this after the cast (the Supervisor's cap:
                           # two more rounds; a reading gone wrong cannot hold the guard longer)
 BAR_PUSH_MIN_S = 0.2      # a seen end less than this after the wait is the reading's own lag (the reply's way back,

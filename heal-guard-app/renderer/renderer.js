@@ -35,6 +35,9 @@ const NODE = {
   // 撤退 b: someone mobbed in a retreat, the healer heals as in a fight (decide/trees/healer.py MOBBED, scorecard #4);
   // instants on the mobbed between the legs (itself mobbed, the main beyond 30 yd, 8 s used: msg_f64cda038366)
   mobbed_heal: '有人被围：照常加血', mobbed_instant: '有人被围：边走边放瞬发', self_guard: '自己挨打：先护自己',
+  // a ROOTED row's cast bar read out once the root is over; a bar of the retreat's start on a mobbed teammate kept as
+  // 撤退 b's (decide/trees/shared.py rooted_bar_group, healer.py MOBBED adopt_bar; Supervisor msg_b6ee00c67622)
+  rooted_bar: '定身时读的条：读完再走', adopt_bar: '撤退开始时的条给被围的人：接着读完',
   // tank
   drop_sheep: '不打羊', lock_out_of_view: '锁定目标看不见', no_target: '没有目标', taunt: '嘲讽', attack: '攻击', threat: '拉仇恨',
   hit: '在打', chase: '追目标', wait_coming: '等怪过来', wait_for_member: '等队友带怪', step_out: '上前接怪',
@@ -655,10 +658,15 @@ function castBarText(r) {
     case 'cut':
       return `${bar}被自己的 ${r.by || '?'} 顶掉${after}（公共冷却过后服务器受理新施法会打断读条），读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
     case 'dropped': {
-      // shared.drop_cast_bar (Supervisor msg_d1208f0117a9): the retreat's walk went at once and its move cut the bar
-      const why = r.why === 'retreat' ? '大撤退开始马上走' : (r.why || '移动');
+      // shared.drop_cast_bar (Supervisor msg_d1208f0117a9): the retreat's walk went at once and its move cut the bar;
+      // root_end (msg_b6ee00c67622): a bar of the retreat's start that a root kept, dropped by the walk after the root
+      const why = r.why === 'retreat' ? '大撤退开始马上走'
+        : r.why === 'root_end' ? '定身结束马上走（撤退开始时就在读的条）' : (r.why || '移动');
       return `${bar}丢掉${after}：${why}，移动打断了读条，读条等待结束（原本还剩 ${r.left_s ?? '?'} 秒）`;
     }
+    case 'adopted':
+      // healer.b_adopt (Supervisor msg_b6ee00c67622): kept as 撤退 b's bar, read out, its rest counted in the 8 s
+      return `${bar}${after}：目标 ${r.member || '?'}（${r.hp ?? '?'}%）被围、治疗能站，当作撤退 b 的读条读完，不重读（还剩 ${r.left_s ?? '?'} 秒，算进 8 秒站立）`;
     default:
       return `读条：${r.cast_bar}`;
   }
