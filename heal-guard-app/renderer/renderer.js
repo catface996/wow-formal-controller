@@ -1,20 +1,22 @@
 // Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
-// textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, and the
-// "backoff" lines of logs/longmove.jsonl (main.js passes no other line of it).
+// textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, the
+// "backoff" lines of logs/longmove.jsonl (main.js passes no other line of it) and loot+'s key lines of
+// logs/lootplus.jsonl (main.js LOOT_ONLY).
 const $ = (s) => document.querySelector(s);
 const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）、上浮方式（垂直往上 / 回到最后能呼吸的点）、恢复呼吸',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
   trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
+  loot: '战后拾取 loot+（lootplus，默认关）：每轮的汇总、待人工分配、让位、停止、会删 / 删了什么、拾取方式警告',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
-const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途' };
+const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取' };
 // row types of the full pane (format() sets f.type)
 const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
 const TYPE_TIP = { act: '守护发出的动作（含演练）', fail: '没成功的动作、读取失败、规则错误、进程退出',
@@ -774,6 +776,98 @@ function eventsSummary(e) {
   return `；读 events ${e.calls ?? 0} 次${e.errors ? `（失败 ${e.errors}）` : ''}${e.drains ? `，其中清旧行 ${e.drains} 次` : ''}${m ? `，施法失败 ${m}` : ''}${e.ignored ? `，没算的失败行 ${e.ignored}` : ''}${e.expired ? `，没来得及读 ${e.expired}` : ''}${e.skipped ? `，读失败后暂停中没读 ${e.skipped}` : ''}`;
 }
 
+// loot+ (logs/lootplus.jsonl, lootplus/runner.py; docs/design-loot-plus-20261209.md 7.1): every line is {loot: <kind>};
+// main.js passes its key lines only (LOOT_ONLY: summary, yield, stop, unsure, manual, destroy, method, auto_off, error)
+const LOOT_WHY = { auto: '自动', api: '按请求', longmove: '长途移动' };
+const LOOT_REFUSE = { off: '开关没开（mode 或 parts.loot 不是 live）', auto_off: '连续出错已自动关闭', held: '有人手动锁住了', yielding: '正在给舵手让位',
+  backoff: '后端退避中', fighting: '有人在战斗（或刚打完不到 5 秒）', retreat: '大撤退中或刚撤退完', travel: '模块 2 的赶路状态不是 idle', longmove: '长途移动在走',
+  main: '主力死了 / 在飞 / 在船上 / 不在大陆', running: '已经在一轮里', stale: '记录或模块 2 的输出不新鲜' };
+const LOOT_HOW = { done: '完成', nodata: '采集器没有给尸体数据', look_full: '视野满了', timeout: '超时', off: '开关关了', error: '出错', exit: '服务退出', longmove: '长途移动接管',
+  fighting: '有人开打', retreat: '大撤退', travel: '赶路状态变了', held: '手动锁', yield: '让位', stale: '数据不新鲜', unread: '读不到', main: '主力换人', stop: '停止' };
+const LOOT_LEVEL = { off: '关', dryrun: '演练', live: '开' };
+const LOOT_RULE = { A1: '灰', A2: '空包', A3: '材料' };
+const lootItems = (xs) => (Array.isArray(xs) ? xs : []).map((i) => {
+  const n = (i && (i.name || i.id)) ?? '?';
+  const q = i && i.quest;
+  if (q) return `${n}（Q${q.quest} ${q.have}→${Math.min((q.have ?? 0) + (i.count || 1), q.need ?? Infinity)}/${q.need}）`;
+  return i && i.count > 1 ? `${n} x${i.count}` : String(n);
+}).join('、');
+const lootMoney = (c) => { if (!(c > 0)) return ''; const g = Math.floor(c / 10000), s = Math.floor(c / 100) % 100, k = c % 100;
+  return [[g, '金'], [s, '银'], [k, '铜']].filter(([v]) => v).map(([v, u]) => `${v} ${u}`).join(' '); };
+function formatLoot(r, t) {
+  const run = r.run != null ? `#${r.run} ` : '';
+  const who = r.who || null;
+  const q = (v) => (v === undefined || v === null || v === '' ? '?' : v);
+  const corpse = r.corpse || q(r.id);
+  const item = r.name || q(r.item);
+  switch (r.loot) {
+    case 'config': {
+      const lv = r.levels || {};
+      const part = (k, zh) => `${zh}${LOOT_LEVEL[(lv[k] || {}).level] || (lv[k] || {}).level || '?'}`;
+      const cap = Object.values(lv).map((x) => x && x.capped).find(Boolean);
+      return { t, type: 'sys', cls: 'c-event', label: '设置', text: `loot+ 开关：mode ${r.mode ?? '?'}，自动${r.auto ? '开' : '关'}，长途移动交给它${r.longmove_delegate ? '开' : '关'}；`
+        + `${part('loot', '拾取')} / ${part('clear', '清理')} / ${part('gear', '装备')}${cap ? `（${cap}）` : ''}${r.auto_off ? '；已自动关闭' : ''}${(r.problems || []).length ? '；配置问题：' + r.problems.join('、') : ''}` };
+    }
+    case 'start': return { t, type: 'event', cls: 'c-event', label: '开始', key: null,
+      text: `拾取 ${run}开始（${LOOT_WHY[r.why] || r.why || '?'}${r.dry_run ? '，演练' : ''}）：${(r.corpses || []).length} 具尸体${r.corpses_from === 'sightings' ? '（来自视野缓存）' : ''}${r.requested ? '，已请求采集器的尸体窗口' : ''}${r.by ? `（${r.by}）` : ''}` };
+    case 'refuse': return { t, type: 'event', cls: 'c-tick', label: '拒绝', key: null,
+      text: `${LOOT_WHY[r.reason] || r.reason || ''}拾取没开始：${LOOT_REFUSE[r.why] || r.why || '?'}${r.by ? `（${r.by} 请求的）` : ''}` };
+    case 'corpse': {
+      if (r.dry_run) return { t, type: 'act', cls: 'c-tick', label: '拾取', who, text: `演练：${q(r.who)} 会去捡 ${corpse}${r.escort ? `（${r.escort} 陪走）` : ''}` };
+      if (r.ok === false) return { t, type: 'fail', cls: 'c-error', label: '拾取', who, text: `${q(r.who)} 捡 ${corpse} 失败：${r.error || '?'}${r.lost ? '（回答丢了，没重发）' : ''}` };
+      const got = [lootMoney(r.gold), lootItems(r.items)].filter(Boolean).join('、');
+      const left = (r.remaining || []).map((x) => `${x.name || x.id}${x.reason ? `（${x.reason === 'bags_full' ? '包满' : x.reason}）` : ''}`).join('、');
+      return { t, type: 'act', cls: 'c-event', label: '拾取', who, text: `${q(r.who)} 捡了 ${corpse}：${got || '没东西'}${left ? `；留在尸体上：${left}` : ''}${(r.master_loot || []).length ? `；待分配 ${r.master_loot.length} 件` : ''}` };
+    }
+    case 'escort': {
+      if (r.hit) return { t, type: 'event', cls: 'c-incident', label: '陪走', key: null, text: `陪走中有人被打：模块 2 过了 ${r.release_s ?? '?'} 秒才放开` };
+      const p = Array.isArray(r.point) ? xyz(r.point) : '';
+      return { t, type: 'act', cls: 'c-tick', label: '陪走', who, text: `陪 ${q(r.who)} 去 ${corpse}：第 ${r.step ?? '?'}/${r.of ?? '?'} 步 → ${p}${(r.resent || []).length ? `，补发 ${r.resent.join('、')}` : ''}${r.guard_follow ? '，守护发了 follow' : ''}${r.y ? `，触发 ${r.y}` : ''}${r.main_off_yd != null ? `，主力离点 ${r.main_off_yd} 码` : ''}` };
+    }
+    case 'skip': {
+      const bag = /包满/.test(String(r.why || ''));
+      return { t, type: 'event', cls: bag ? 'c-incident' : 'c-tick', label: '没捡', key: bag ? 'bags' : null, who,
+        text: `${r.who ? r.who + '：' : ''}${r.corpse ? r.corpse + ' ' : ''}${r.why || '?'}${r.dry_run ? '（演练）' : ''}${r.capped ? `（${r.capped}）` : ''}` };
+    }
+    case 'destroy': {
+      const what = `${r.name || q(r.id)}${r.count > 1 ? ` x${r.count}` : ''}`;
+      const tier = r.tier === 'sell' ? '，可以卖档' : r.tier === 'cheap' ? '，便宜档' : '';
+      return { t, type: r.dry_run ? 'event' : 'act', cls: r.dry_run ? 'c-tick' : 'c-incident', label: '清理', key: 'loot', who,
+        text: `${r.dry_run ? '演练：会删' : '删了'} ${q(r.who)} 的 ${what}（${LOOT_RULE[r.rule] || r.rule || '?'}${tier}，单价 ${r.sell ?? '?'} 铜，为了 ${r.purpose || '?'}，${q(r.from)}:${q(r.slot)}）`
+          + `${r.capped ? `；${r.capped}` : ''}${r.stale_inputs ? `；过期的输入：${r.stale_inputs.join('、')}` : ''}${r.dry_run && r.counted ? '；计入给 Supervisor 的 30 条' : ''}` };
+    }
+    case 'plan_diff': return { t, type: 'event', cls: 'c-incident', label: '清理', key: null, who,
+      text: `${q(r.who)} 现读背包后的清理计划和演练的不一样：演练 ${(r.dry_run_plan || []).length} 叠，现在 ${(r.live_plan || []).length} 叠` };
+    case 'assign':
+    case 'unsure': return { t, type: 'act', cls: r.unsure || r.loot === 'unsure' ? 'c-incident' : 'c-event', label: r.loot === 'unsure' ? '拿不准' : '分配', key: r.loot === 'unsure' ? 'loot' : null,
+      text: `${r.dry_run ? '演练：会把' : '把'} ${item} 分给 ${r.to || '?'}（${r.rule || '?'}${r.for_sale ? '，拿去卖' : ''}${r.spare ? '，备用' : ''}）${r.why ? '：' + r.why : ''}${r.capped ? `（${r.capped}）` : ''}` };
+    case 'manual': {
+      const gave = (r.forgone || []).map((x) => `${x.who}${(x.items || []).length ? `（${x.items.join('、')}）` : ''}`).join('、');
+      return { t, type: 'event', cls: 'c-incident', label: '待人工分配', key: 'loot',
+        text: `待人工分配：${item}（尸体 ${r.corpse_name || r.corpse || '?'}${r.suggest ? `，建议给 ${r.suggest}` : ''}）${r.why ? '：' + r.why : ''}${gave ? `；放弃的任务份额：${gave}` : ''}` };
+    }
+    case 'method': return { t, type: 'event', cls: 'c-incident', label: '拾取方式', key: 'loot', who,
+      text: `${r.who ? r.who + ' 的 loot 回答里有 ' : ''}${r.why === 'rolling' ? 'roll（队伍拾取）' : r.why === 'round_robin' ? '轮流拾取的剩余物品' : r.why || '?'}：${r.text || '拾取方式不是自由拾取'}` };
+    case 'yield': return { t, type: 'event', cls: r.end ? 'c-event' : 'c-incident', label: '让位', key: r.end ? null : 'loot', who,
+      text: r.end ? `${q(r.kind)} 让位结束（${q(r.who)} 站住了）` : `给舵手让位（${q(r.kind)}）：${r.why || r.who || '?'}${r.until ? `，到 ${hhmmss(r.until).slice(0, 8)}` : ''}` };
+    case 'hold': return { t, type: 'event', cls: 'c-event', label: '手动锁', key: null,
+      text: r.released ? `${r.by || '?'} 解除了拾取的手动锁${r.was && r.was !== r.by ? `（原来是 ${r.was} 锁的）` : ''}` : `${r.by || '?'} 锁住拾取 ${r.s ?? '?'} 秒${r.until ? `，到 ${hhmmss(r.until).slice(0, 8)}` : ''}${r.why ? `：${r.why}` : ''}` };
+    case 'stop': return { t, type: 'event', cls: r.how === 'done' ? 'c-event' : 'c-incident', label: '停止', key: r.how === 'done' ? null : 'loot',
+      text: `拾取 ${run}结束：${LOOT_HOW[r.how] || r.how || '?'}${r.why && r.why !== LOOT_HOW[r.how] ? `（${r.why}）` : ''}${r.kind === 'B' ? `，停下了 ${(r.halted || []).join('、') || '没人'}` : ''}` };
+    case 'auto_off': return { t, type: 'fail', cls: 'c-error', label: '自动关闭', key: 'error',
+      text: `loot+ 连续出错 ${r.count ?? 3} 次，自己变 off（改 mode 或重启才恢复）：${r.error || '?'}` };
+    case 'summary': return { t, type: 'event', cls: r.how === 'done' ? 'c-event' : 'c-incident', label: '汇总', key: 'loot', text: String(r.text || `拾取 ${run}结束`) };
+    case 'stats': {
+      const calls = Object.entries(r.calls || {}).map(([k, v]) => `${k} ${v}`).join('、') || '没有';
+      const e = r.escort || {};
+      return { t, type: 'sys', cls: 'c-event', label: '统计', text: `loot+ ${Math.round((r.seconds ?? 3600) / 60)} 分钟：调用 ${calls}；推到下一轮 退避 ${r.held ?? 0}、预算 ${r.over_budget ?? 0}、推迟 ${r.deferred ?? 0}，回答丢了 ${r.lost ?? 0}`
+        + `；陪走 ${e.steps ?? 0} 步、补发 ${e.resends ?? 0}、偏离 ${e.deviations ?? 0}、被打 ${e.hit ?? 0}${e.hit_max_s != null ? `（最久 ${e.hit_max_s} 秒）` : ''}${r.dry_counted ? `；演练会删 ${r.dry_counted} 条` : ''}` };
+    }
+    case 'error': return { t, type: 'fail', cls: 'c-error', label: '错误', key: 'error', text: `loot+ 出错（第 ${r.count ?? '?'} 次）：${r.error || '?'}` };
+    default: return null;
+  }
+}
+
 function formatGuard(r, t, member) {
   if (r.spot) return formatSpot(r, t, member);
   if (r.trade) return formatTrade(r, t, member);
@@ -847,7 +941,7 @@ function format(line) {
   if (!r) return { t: '', type: 'fail', cls: 'c-error', label: '原始', text: line.raw };
   const t = r.t;
   const f = line.daemon === 'collector' ? formatCollector(r, t) : line.daemon === 'common' ? formatCommon(r, t)
-    : line.daemon === 'longmove' ? formatLongmove(r, t) : formatGuard(r, t, line.member);
+    : line.daemon === 'longmove' ? formatLongmove(r, t) : line.daemon === 'lootplus' ? formatLoot(r, t) : formatGuard(r, t, line.member);
   if (f) return f;
   if (r.round_error) return { t, type: 'fail', cls: 'c-error', label: '错误', text: `${r.round_error}${r.count ? `（第 ${r.count} 次）` : ''}${Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : ''}`, key: 'error', who: line.member };
   if (r.exit) return { t, type: 'fail', cls: 'c-error', label: '退出', text: r.exit === 'parent_gone' ? `启动它的应用（PID ${r.parent_pid}）已不在，自动退出` : r.exit, key: 'error', who: line.member };

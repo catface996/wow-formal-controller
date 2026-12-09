@@ -3247,8 +3247,9 @@ class Notify(unittest.TestCase):
         for part in ("walker.closing = True", "walker.flush_notify()", "srv.server_close()", 'cfg["port"] = port',
                      "walker.recover_outbox()", "walker.check_stall(", "walker.abort(why)"):
             self.assertIn(part, inspect.getsource(svc))
-        self.assertLess(src.index("walker.closing = True"), src.rindex("stop_or_abort(walker"),
-                        "closing before the exit's stop")
+        self.assertLess(src.index("walker.closing = True"), src.rindex("shutdown(walker"),
+                        "closing before the exit's stop (shutdown: loot+'s B stop, then stop_or_abort)")
+        self.assertIn("stop_or_abort(walker", inspect.getsource(svc.shutdown))
 
     def test_the_tick_logs_the_result_and_without_notify_nothing_is_sent(self):
         wd = self.world()
@@ -3395,7 +3396,8 @@ class Outbox(unittest.TestCase):
         self.assertEqual(wd.outbox_saved, [])
         import inspect
         from longmove import __main__ as svc
-        self.assertIn("stop_or_abort(walker", inspect.getsource(svc.main))
+        self.assertIn("shutdown(walker", inspect.getsource(svc.main))
+        self.assertIn("stop_or_abort(walker", inspect.getsource(svc.shutdown))
 
     def test_a_target_that_does_not_exist_is_forwarded_to_the_coordinator_once(self):
         """2026-12-07 07:34: a start named term_f7d20604-b194-... (for -b198-); the end notice failed

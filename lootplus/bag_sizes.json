@@ -1,0 +1,15 @@
+{
+  "_doc": "Slots of the bags loot+ knows (docs/design-loot-plus-20261209.md 2.2 / section 4; item_info has no bag size). A bag that is not here has an unknown size and is never deleted (N12). Names are for people only.",
+  "sizes": {
+    "4496": {"name": "Small Brown Pouch", "slots": 6},
+    "5573": {"name": "Green Leather Bag", "slots": 8},
+    "5574": {"name": "White Leather Bag", "slots": 8},
+    "856": {"name": "Blue Leather Bag", "slots": 8},
+    "2657": {"name": "Red Leather Bag", "slots": 8},
+    "857": {"name": "Large Red Sack", "slots": 10},
+    "804": {"name": "Large Blue Sack", "slots": 10},
+    "5576": {"name": "Large Brown Sack", "slots": 10},
+    "1729": {"name": "Gunnysack of the Night Watch", "slots": 10},
+    "3352": {"name": "Ooze-covered Bag", "slots": 10}
+  }
+}

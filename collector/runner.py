@@ -96,7 +96,8 @@ review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all o
     round (one skip set for the wide look, the NPC-only looks, the bag read and these, in that order), nor after a
     slow round; held by the backoff with the other extra reads, and their errors start it; several due: in turn,
     the three reads too. A failed read is logged (the first of a run) and tried again that many seconds later
-    (min(that, ITEMS_LOST_S) when it was not sent or not answered in time); its section keeps the last reading with
+    (min(that, ITEMS_LOST_S) when it was not sent or not answered in time, or answered with one of BACKOFF_ERRORS'
+    overload errors: Too many open files, 502); its section keeps the last reading with
     err_t / error. The file is written (temp file + rename, one try) in a round that brought a new reading or a
     failure; held open by another process, it is tried again ITEMS_HOLD_S later. GET /api/party_items on the
     sightings port."""
@@ -587,7 +588,8 @@ class Collector:
         member's data/party_items.json. A reply that cannot be used (an error, not the tool's list; or none: not sent,
         an earlier call failed, or no reply in time: why) keeps the last reading (items_failed: err_t / error in the
         file), counts in items_failed, and the first of a run of them is logged with when it is tried again: its
-        period later, or min(period, ITEMS_LOST_S) when there was no reply (self.items_lost); the next good read is
+        period later, or min(period, ITEMS_LOST_S) when there was no reply or the reply was one of BACKOFF_ERRORS'
+        overload errors (self.items_lost); the next good read is
         logged too (recovered). Never a failed member for an answered error; a read that timed out makes the member's
         whole read a timeout (one call chain, one deadline), as any slow call does."""
         tool, period, section = items_mod.READS[key]
@@ -598,11 +600,12 @@ class Collector:
                 text = reply["_error"]
             else:
                 text = (why or "no reply") if reply is None else f"no usable {tool} reply"
-            if reply is None:
-                self.items_lost.add((name, key))
-            else:
+            soon = reply is None or any(rx.search(str(text)) for _w, rx in BACKOFF_ERRORS)
+            if soon:              # no reply, or the backend out of breath (Too many open files, 502): not the read's
+                self.items_lost.add((name, key))   # fault, so min(period, ITEMS_LOST_S) later (Supervisor
+            else:                                  # msg_5289e755c625: review-lootplus-p0-followup-20261209 item 2)
                 self.items_lost.discard((name, key))
-            again = min(self.tun[period], ITEMS_LOST_S) if reply is None else self.tun[period]
+            again = min(self.tun[period], ITEMS_LOST_S) if soon else self.tun[period]
             if (name, key) not in self.items_err:
                 self.log({"member": name, "items_error": str(text)[:200], "read": tool, "again_s": again})
             self.items_err[(name, key)] = text

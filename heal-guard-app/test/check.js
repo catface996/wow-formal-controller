@@ -149,7 +149,10 @@ const TYPES = Object.keys(R.TYPE_LABEL);
 let other = 0;
 let lines = 0;
 const realLines = []; // {raw, rec, src, daemon, member} as main.js sends them
+const lootSrc = M.sources().find((x) => x.src === 'lootplus');
+const lootOnly = (rec) => !!lootSrc && !!lootSrc.only && lootSrc.only(rec); // the same filter as main.js
 for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'], ['longmove', 'longmove.jsonl'],
+  ['lootplus', 'lootplus.jsonl'],
   ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
   const text = fs.existsSync(path.join(project, 'logs', file)) ? fs.readFileSync(path.join(project, 'logs', file), 'utf8') : '';
   for (const raw of text.split(/\r?\n/).filter((x) => x.trim())) {
@@ -158,9 +161,11 @@ for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common
     let rec = null;
     try { rec = JSON.parse(raw); } catch { /* the raw line */ }
     if (daemon === 'longmove' && !(rec && rec.event === 'backoff')) continue; // main.js passes only these of it
+    if (daemon === 'lootplus' && !lootOnly(rec)) continue; // ... and loot+'s key lines (LOOT_ONLY)
     realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
     try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
     if (f.label === '其他') { other++; console.log(`  unformatted ${file}: ${raw.slice(0, 160)}`); }
+    if (daemon === 'lootplus') check(`lootplus line has its format ${file}`, f.label !== '其他', raw.slice(0, 160));
     check(`text ${file}`, typeof f.text === 'string' && !/undefined/.test(f.text), `${f.text} <- ${raw.slice(0, 160)}`);
     check(`type ${file}`, TYPES.includes(f.type), `${f.type} <- ${raw.slice(0, 160)}`);
     if (rec && rec.action) {
@@ -278,7 +283,73 @@ check('longmove backoff end: no fresh record', f.text === '采集的记录不新
 f = g({ event: 'backoff', backoff: 'end' }, 'longmove', null);
 check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f.text.includes('跟了 ? 秒'), f);
 {
-  // main.js tails logs/longmove.jsonl too, but passes only its backoff lines
+  // loot+ (logs/lootplus.jsonl, lootplus/runner.py): every kind of line has its format (docs/design-loot-plus-20261209.md 7.1, 7.2)
+{
+  const L = (rec) => g(rec, 'lootplus', null);
+  const ok = (name, f, cond) => check(`loot+ ${name}`, !!f && f.label !== '其他' && typeof f.text === 'string' && !/undefined|\[object/.test(f.text)
+    && TYPES.includes(f.type) && cond(f), f);
+  ok('config', L({ loot: 'config', mode: 'live', auto: false, longmove_delegate: true, parts: { loot: 'live', clear: 'live', gear: 'dryrun' },
+    levels: { loot: { level: 'live' }, clear: { level: 'dryrun', capped: '铁律 irreversible-ops-human-approval 未改：只演练' }, gear: { level: 'dryrun' } } }),
+  (f) => f.type === 'sys' && f.text === 'loot+ 开关：mode live，自动关，长途移动交给它开；拾取开 / 清理演练 / 装备演练（铁律 irreversible-ops-human-approval 未改：只演练）');
+  ok('config off', L({ loot: 'config', mode: 'off', levels: {} }), (f) => f.text.includes('mode off') && f.text.includes('拾取?'));
+  ok('start', L({ loot: 'start', run: 12, why: 'auto', corpses: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], requested: true }),
+    (f) => f.text === '拾取 #12 开始（自动）：3 具尸体，已请求采集器的尸体窗口' && f.label === '开始');
+  ok('start dry, sightings', L({ loot: 'start', run: 3, why: 'api', dry_run: true, corpses: [], corpses_from: 'sightings', by: '舵手' }),
+    (f) => f.text === '拾取 #3 开始（按请求，演练）：0 具尸体（来自视野缓存）（舵手）');
+  ok('refuse', L({ loot: 'refuse', why: 'held', by: '大副', reason: 'api' }), (f) => f.text === '按请求拾取没开始：有人手动锁住了（大副 请求的）');
+  ok('refuse unknown', L({ loot: 'refuse', why: 'zzz' }), (f) => f.text.includes('zzz'));
+  ok('corpse', L({ loot: 'corpse', run: 1, who: 'Owenheal', corpse: 'Murloc', ok: true, gold: 37,
+    items: [{ id: 3716, name: 'Murloc Head', count: 1, quest: { quest: 559, have: 4, need: 10 } }, { id: 730, name: 'Murloc Eye', count: 2 }],
+    remaining: [{ id: 2589, name: 'Linen Cloth', reason: 'bags_full' }], master_loot: [{ slot: 0 }] }),
+  (f) => f.type === 'act' && f.text === 'Owenheal 捡了 Murloc：37 铜、Murloc Head（Q559 4→5/10）、Murloc Eye x2；留在尸体上：Linen Cloth（包满）；待分配 1 件');
+  ok('corpse dry', L({ loot: 'corpse', dry_run: true, who: 'Owenblade', corpse: 'Wolf', escort: null }), (f) => f.text === '演练：Owenblade 会去捡 Wolf');
+  ok('corpse failed', L({ loot: 'corpse', who: 'Owenblade', corpse: 'Wolf', ok: false, error: 'loot: too far', lost: true }),
+    (f) => f.type === 'fail' && f.text === 'Owenblade 捡 Wolf 失败：loot: too far（回答丢了，没重发）');
+  ok('escort step', L({ loot: 'escort', run: 2, who: 'Owenheal', corpse: 'Murloc', step: 2, of: 3, point: [10.4, 2, 0], resent: ['Owenheal'],
+    guard_follow: false, y: null, main_off_yd: 0.8 }), (f) => f.text === '陪 Owenheal 去 Murloc：第 2/3 步 → (10, 2, 0)，补发 Owenheal，主力离点 0.8 码');
+  ok('escort hit', L({ loot: 'escort', run: 2, hit: true, release_s: 4.6 }), (f) => f.text === '陪走中有人被打：模块 2 过了 4.6 秒才放开');
+  ok('skip bags', L({ loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '包满，清理只演练' }), (f) => f.key === 'bags' && f.text === 'Owenheal：Murloc 包满，清理只演练');
+  ok('skip', L({ loot: 'skip', id: 'c1', corpse: 'Murloc', why: '尸体不见了' }), (f) => f.key === null && f.text === 'Murloc 尸体不见了');
+  ok('destroy dry capped', L({ loot: 'destroy', run: 4, who: 'Owentank', id: 6889, name: 'Small Egg', count: 3, from: 'backpack', slot: 4, rule: 'A3',
+    tier: 'cheap', sell: 4, purpose: 'quest', dry_run: true, capped: '铁律 irreversible-ops-human-approval 未改：只演练', counted: true }),
+  (f) => f.key === 'loot' && f.text === '演练：会删 Owentank 的 Small Egg x3（材料，便宜档，单价 4 铜，为了 quest，backpack:4）；铁律 irreversible-ops-human-approval 未改：只演练；计入给 Supervisor 的 30 条');
+  ok('destroy live stale', L({ loot: 'destroy', who: 'Owentank', id: 878, name: 'Fist-sized Spinneret', count: 1, from: 'bag1', slot: 2, rule: 'A1',
+    tier: 'cheap', sell: 56, purpose: 'other', stale_inputs: ['quests:Owenfrost'] }), (f) => f.type === 'act' && f.text.startsWith('删了 Owentank 的 Fist-sized Spinneret（灰')
+    && f.text.endsWith('；过期的输入：quests:Owenfrost'));
+  ok('plan_diff', L({ loot: 'plan_diff', who: 'Owentank', dry_run_plan: [{}], live_plan: [] }), (f) => f.text.includes('演练 1 叠，现在 0 叠'));
+  ok('assign', L({ loot: 'assign', item: 5195, name: 'Gold-flecked Gloves', to: 'Owenlight', rule: 'bop_gain', dry_run: true }),
+    (f) => f.key === null && f.text === '演练：会把 Gold-flecked Gloves 分给 Owenlight（bop_gain）');
+  ok('assign for sale', L({ loot: 'assign', item: 5201, name: 'Plate Helm', to: 'Owenheal', rule: 'for_sale', for_sale: true, why: '没人能用：给空格最多的人拿去卖' }),
+    (f) => f.text === '把 Plate Helm 分给 Owenheal（for_sale，拿去卖）：没人能用：给空格最多的人拿去卖');
+  ok('unsure', L({ loot: 'unsure', item: 5191, name: 'Cruel Barb', to: 'Owentank', rule: 'unsure', why: '读不到数据' }),
+    (f) => f.key === 'loot' && f.label === '拿不准' && f.text.includes('分给 Owentank'));
+  ok('manual', L({ loot: 'manual', run: 5, item: 5201, name: 'Emberstone Staff', corpse: 'c1', corpse_name: 'Defias Pirate', suggest: 'Owenheal',
+    why: '铁律 irreversible-ops-human-approval 未改：只演练', forgone: [{ who: 'Owenheal', items: [3716] }, { who: 'Owenfrost', items: [] }] }),
+  (f) => f.key === 'loot' && f.label === '待人工分配' && f.text === '待人工分配：Emberstone Staff（尸体 Defias Pirate，建议给 Owenheal）：铁律 irreversible-ops-human-approval 未改：只演练；放弃的任务份额：Owenheal（3716）、Owenfrost');
+  ok('manual bare', L({ loot: 'manual', item: 424242 }), (f) => f.text === '待人工分配：424242（尸体 ?）');
+  ok('method', L({ loot: 'method', who: 'Owentank', why: 'round_robin', text: '拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）' }),
+    (f) => f.key === 'loot' && f.text === 'Owentank 的 loot 回答里有 轮流拾取的剩余物品：拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）');
+  ok('yield', L({ loot: 'yield', kind: 'Y3', who: 'Owenlight', why: 'Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码）', until: '2026-12-04T10:00:30.00Z' }),
+    (f) => f.key === 'loot' && f.text.startsWith('给舵手让位（Y3）：Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码），到 '));
+  ok('yield end', L({ loot: 'yield', kind: 'Y2', who: 'Owentank', end: true }), (f) => f.key === null && f.text === 'Y2 让位结束（Owentank 站住了）');
+  ok('hold', L({ loot: 'hold', by: '舵手', s: 60, until: '2026-12-04T10:01:00.00Z', why: '自己捡' }), (f) => f.text.startsWith('舵手 锁住拾取 60 秒，到 ') && f.text.endsWith('：自己捡'));
+  ok('hold released', L({ loot: 'hold', released: true, by: '舵手', was: '大副' }), (f) => f.text === '舵手 解除了拾取的手动锁（原来是 大副 锁的）');
+  ok('stop B', L({ loot: 'stop', run: 7, how: 'timeout', why: '超过 60 秒', kind: 'B', halted: ['Owenlight'] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #7 结束：超时（超过 60 秒），停下了 Owenlight');
+  ok('stop done', L({ loot: 'stop', run: 7, how: 'done', why: '都捡完了', kind: 'A' }), (f) => f.key === null && f.text === '拾取 #7 结束：完成（都捡完了）');
+  ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
+    && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
+  ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）' }),
+    (f) => f.key === 'loot' && f.label === '汇总' && f.text === '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）');
+  ok('stats', L({ loot: 'stats', seconds: 3600, calls: { move_to: 12, loot: 9 }, held: 2, over_budget: 1, deferred: 0, lost: 1,
+    escort: { steps: 6, resends: 1, deviations: 0, hit: 1, hit_max_s: 4.6 }, dry_counted: 3 }),
+  (f) => f.type === 'sys' && f.text === 'loot+ 60 分钟：调用 move_to 12、loot 9；推到下一轮 退避 2、预算 1、推迟 0，回答丢了 1；陪走 6 步、补发 1、偏离 0、被打 1（最久 4.6 秒）；演练会删 3 条');
+  ok('error', L({ loot: 'error', error: 'TypeError: x', count: 2 }), (f) => f.key === 'error' && f.text === 'loot+ 出错（第 2 次）：TypeError: x');
+  for (const k of ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method', 'yield',
+    'hold', 'stop', 'auto_off', 'summary', 'stats', 'error']) ok(`bare ${k}`, L({ loot: k }), () => true);
+  check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
+}
+// main.js tails logs/longmove.jsonl too, but passes only its backoff lines
   const lm = path.join(tmp, 'logs', 'longmove.jsonl');
   fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' }]
     .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
@@ -287,8 +358,23 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
   check('... only its backoff lines, as module longmove', got.length === 2 && got.every((l) => l.daemon === 'longmove' && l.member === null
     && l.rec.event === 'backoff') && got.map((l) => l.rec.backoff).join() === 'start,end', got);
-  check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => x.src !== 'longmove').every((x) => !x.only)
-    && j(M.sources()).length === 8, j(M.sources()));
+  check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
+    && j(M.sources()).length === 9, j(M.sources()));
+  // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)
+  const lpf = path.join(tmp, 'logs', 'lootplus.jsonl');
+  const kinds = ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method',
+    'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error'];
+  fs.writeFileSync(lpf, kinds.map((k, i) => JSON.stringify({ t: T(i % 60), loot: k })).join('\n') + '\n'
+    + JSON.stringify({ t: T(20), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '包满，清理只演练：换人' }) + '\n'
+    + JSON.stringify({ t: T(21), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '离主力 40 码' }) + '\n');
+  const lsrc = j(M.sources()).find((x) => x.src === 'lootplus');
+  check('the console tails logs/lootplus.jsonl', !!lsrc && lsrc.file === lpf, j(M.sources()));
+  const lgot = j(M.readNew({ ...M.sources().find((x) => x.src === 'lootplus'), offset: 0, partial: '' }, true));
+  check('... only its key lines, as module lootplus', lgot.every((l) => l.daemon === 'lootplus' && l.member === null)
+    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,skip', lgot.map((l) => l.rec.loot));
+  const bagLine = lgot.find((l) => l.rec.loot === 'skip');
+  check('... and a "bags full" skip line, shown as the bags event (host review item 8)', !!bagLine && /包满/.test(bagLine.rec.why)
+    && R.format(bagLine).key === 'bags', bagLine);
 }
 f = g({ member: 'Owenheal', bags_error: 'inventory: not in world', again_s: 300 }, 'collector', null);
 check('bags error', f.key === 'bags' && f.type === 'fail' && f.who === 'Owenheal' && f.text.includes('看不了包裹') && f.text.includes('300 秒后再试'), f);
