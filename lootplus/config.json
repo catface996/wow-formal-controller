@@ -1,5 +1,5 @@
 {
-  "mode": "off",
+  "mode": "dryrun",
   "auto": false,
   "longmove_delegate": false,
   "parts": {"loot": "live", "clear": "dryrun", "gear": "dryrun"},
