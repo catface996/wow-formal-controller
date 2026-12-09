@@ -178,12 +178,13 @@ class Config(Base):
     def test_reload_and_clamp(self):
         self.write_cfg(poll_s=5, status_s=0, range_yd=80)
         self.c.reload_config()
+        lootplus = {"loot_window_s": 0, "quests_s": 0, "equip_s": 0, "skills_s": 0}   # loot+ phase 0: off by default
         self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 1, "range_yd": 80, "bags_s": 0, "bags_low_free": 4,
-                                      "quest_look_s": 2})
+                                      "quest_look_s": 2, **lootplus})
         self.write_cfg(poll_s="fast", status_s=4, range_yd=80)
         self.c.reload_config()
         self.assertEqual(self.c.tun, {"poll_s": 5, "status_s": 4, "range_yd": 80, "bags_s": 0, "bags_low_free": 4,
-                                      "quest_look_s": 2},
+                                      "quest_look_s": 2, **lootplus},
                          "a bad value keeps the old one")
         self.cfg.write_text("{not json", encoding="utf-8")
         self.c.reload_config()
@@ -193,7 +194,7 @@ class Config(Base):
         self.cfg.write_text(json.dumps({"members": MEMBERS}), encoding="utf-8")
         self.assertEqual(config.tunables(json.loads(self.cfg.read_text())),
                          {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 300, "bags_low_free": 4,
-                          "quest_look_s": 2})
+                          "quest_look_s": 2, "loot_window_s": 0, "quests_s": 0, "equip_s": 0, "skills_s": 0})
 
     def test_bad_members_refused(self):
         for bad in ({}, {"members": {}}, {"members": {"A": {"server": "s"}}},

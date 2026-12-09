@@ -58,7 +58,8 @@ review-mcp-keepalive-20261209 items 1 and 2): a round in which any call answered
 the backend's sidecar out of file handles) or an HTTP 502, or a late read that came back with one, starts it; it ends
 BACKOFF_CLEAR_S (60 s) after the last such answer. Meanwhile the round stays at the configured poll_s and every
 member's look is read every round as always (the guards' reaction time, the deadline and the record's poll_s do not
-change); only the extra reads (EXTRA_READS: status, the wide look, the NPC-only look, bags) go out in at most one
+change); only the extra reads (EXTRA_READS: status, the wide look, the NPC-only look, bags; since loot+ phase 0 also
+the quest_log / equipment / skills reads) go out in at most one
 round every BACKOFF_POLL_S (3 s), the rounds between read the looks only, and only while nobody fights (a member in
 combat or attacked in the last record: the extra reads as always). The backoff is published in every record
 (Supervisor msg_c559a8784f0f, 2026-12-09: "统一一个退避状态"): "backoff" null, or {"on": true, "since", "why", "poll_s",
@@ -69,7 +70,32 @@ game calls by it.
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, the backoff starting and ending, a summary a minute (its mcp_conn: the MCP requests this process sent
 and the new connections it opened, by why: collector/mcp.py keep-alive; its backoff: rounds in it this minute), round
-errors (rate-limited, with the last three frames). No line per round."""
+errors (rate-limited, with the last three frames). No line per round.
+
+loot+ phase 0 (docs/design-loot-plus-20261209.md 3.6, 4 and 11, Supervisor msg_2dcfee364331, with the design review
+review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all off by default:
+  - the corpse window (loot_window_s, 0 = off): open while the whole party is out of the fight (self.fighting empty:
+    nobody in combat, attacked or unread in the last record) and either at most loot_window_s since the last record
+    with a fight sign (record.fight_sign: a member in combat or attacked, a mob on a member) or loot+ asks for it
+    (data/lootplus/corpse_request.json {"until", "why"}: until in the future, REQUEST_MAX_S at most). Then the
+    every-round look goes without alive: true (CORPSE_LOOK_ARGS): the corpses come with it, no extra call; the
+    record gets "corpses" (record.corpses_of: each viewing member's can / looted), "loot_window" and each member's
+    "corpse_view" (its look went without alive and came back); the rest of it is built as from alive: true looks
+    (record.alive_only), so the guards see the same. A record with a fight sign (or an unread member): the next
+    round's looks have alive: true again. Per member: a corpse look that came back with LOOK_ARGS' limit (40) makes
+    that member's next look go with alive, then his alternate (one without, one with) until one without comes back
+    short of 40 (then without every round again) or the window closes (a new window starts afresh: window_state).
+    Only the record's look: the wide and NPC-only looks are as they were, the sightings cache gets the corpse looks
+    without their corpses.
+  - data/party_items.json (collector/party_items.py): the bag read's reply also keeps the items and the bags (no
+    extra call); quest_log / equipment / skills (read_one's keys qlog / equip / skills, in EXTRA_READS) every
+    quests_s / equip_s / skills_s seconds a member (0 = never), at most one of them for one member a round, by the
+    bag read's rules (items_due): not for a member that fights or may fight, nor one that has another extra read this
+    round (one skip set for the wide look, the NPC-only looks, the bag read and these, in that order), nor after a
+    slow round; held by the backoff with the other extra reads, and their errors start it; several due: in turn,
+    the three reads too. A failed read is logged (the first of a run) and tried again that many seconds later. The
+    file is written (temp file + rename) only in a round that brought a new reading; GET /api/party_items on the
+    sightings port."""
 import json
 import math
 import os
@@ -83,6 +109,7 @@ from pathlib import Path
 from . import config, logfile, mcp, record, sightings_http, snapshot
 from . import atlas as atlas_mod
 from . import drinks as drinks_mod
+from . import party_items as items_mod
 from . import sightings as sightings_mod
 
 LOGS = snapshot.ROOT / "logs"
@@ -92,6 +119,8 @@ LOGS = snapshot.ROOT / "logs"
 # 2026-12-08: "每轮 look 加上 npc，只收 reaction=hostile 的"). In a busy town they share the 40 nearest slots.
 LOOK_ARGS = {"kinds": ["creature", "player", "npc"], "reaction": list(record.LOOK_REACTIONS), "alive": True,
              "limit": 40}
+# the same look in the corpse window (loot+ phase 0, see the module docstring): without alive, the corpses come too
+CORPSE_LOOK_ARGS = {k: v for k, v in LOOK_ARGS.items() if k != "alive"}
 # the sightings cache (collector/sightings.py): one member a round in turn also looks wider: objects (herbs, ore,
 # chests, quest objects), NPCs and corpses. Only the cache uses it; the record (mobs, party) comes from LOOK_ARGS alone.
 WIDE_LOOK_ARGS = {"kinds": ["object", "npc", "creature"], "limit": 40}
@@ -121,7 +150,10 @@ BACKOFF_POLL_S = 3      # the extra reads' period while backing off; the others 
 BACKOFF_CLEAR_S = 60.0
 BACKOFF_ERRORS = (("open_files", re.compile(r"too many open files|os error 24", re.IGNORECASE)),
                   ("http_502", re.compile(r"HTTP Error 502|502 Bad Gateway", re.IGNORECASE)))
-EXTRA_READS = ("status", "wide", "quest", "bags")   # what the backoff slows (read_one's keys); never the look
+EXTRA_READS = ("status", "wide", "quest", "bags", "qlog", "equip", "skills")   # what the backoff slows (read_one's
+# keys); never the look. qlog / equip / skills: the quest_log / equipment / skills reads (loot+ phase 0,
+# collector/party_items.py), published in "slowed" only while they are on (slowed)
+REQUEST_MAX_S = 120.0   # a corpse request (data/lootplus/corpse_request.json) opens the window this long at most
 EXTRA_SLACK_S = 0.25    # extras_held: an extra-read round this much short of BACKOFF_POLL_S after the last still counts
 
 
@@ -186,6 +218,22 @@ class Collector:
         self.quest_since = {}     # member -> the last round (self.seq) it was skipped for fighting (or unread): its
         # wait counts from there (follow-up review 2026-12-08: one coming back must not push the others to 4-5 rounds)
         self.last_round_ms = 0    # how long the last round took (a slow one: no bag read in the next)
+        # loot+ phase 0 (module docstring): the corpse window
+        self.fight_t = None       # the start (t0) of the last round whose record had a fight sign (record.fight_sign)
+        self.crowded = set()      # members whose last corpse look came back full: theirs alternate with alive looks
+        self.corpse_last = set()  # members whose every-round look of the last round went without alive
+        self.request_path = self.snapshot_path.parent / "lootplus" / "corpse_request.json"   # written by loot+
+        self.request = None       # the last good request read {"until", "why", "seen" (first round that saw it)}
+        self.request_key = None   # its file's (mtime, size): read again when it changes
+        # ... and data/party_items.json (collector/party_items.py)
+        self.items_path = self.snapshot_path.with_name("party_items.json")
+        self.items = {}           # member -> {"inventory" / "quests" / "equipment" / "skills": its last reading}
+        self.items_new = False    # a reading the file does not have yet (written at the round's end)
+        self.items_written = None  # when the file was last written
+        self.items_tried = {k: {n: None for n in self.members} for k in items_mod.ORDER}   # read -> member -> asked
+        self.items_turn = dict.fromkeys(items_mod.ORDER, 0)   # read (qlog / equip / skills) -> whose turn it is
+        self.items_kind = 0       # which read goes first when several reads are due (they take turns)
+        self.items_err = {}       # (member, read) -> why its reads of that kind fail, while they do
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
@@ -260,7 +308,9 @@ class Collector:
         return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "bags_failed": 0,
                 "quest": 0, "look_full": {}, "look_full_npcs_max": 0,
                 "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": [],
-                "backoff_rounds": 0, "held_rounds": 0}
+                "backoff_rounds": 0, "held_rounds": 0,
+                "items": 0, "items_failed": 0, "items_write_failed": 0, "window_rounds": 0, "corpse_looks": 0,
+                "corpse_full": 0}
 
     def count_full(self, looks):
         """The every-round looks that came back with LOOK_ARGS' limit of units (40: farther ones were cut, a party
@@ -367,6 +417,7 @@ class Collector:
         # and each drink's item id and stacks (the water hand-off, docs/design-water-handoff-20261208.md)
         self.bags[name] = {"free": free, "total": total, "t": t0, "level": level, "drinks": drinks_mod.counts(reply),
                            "drink_stacks": drinks_mod.stacks(reply)}
+        self.put_items(name, "inventory", items_mod.inventory(reply, t0))   # the same reply: data/party_items.json
         if (level != was and (was is not None or level == "low")) or recovered:
             line = {"member": name, "bags": level, "free": free, "total": total, "low_free": self.tun["bags_low_free"]}
             if recovered:
@@ -388,11 +439,175 @@ class Collector:
         return {"ok": True, "every_s": self.bags_s, "low_free": self.tun["bags_low_free"],
                 "members": {n: self.bags_view(n, now) for n in self.members}}
 
-    def read_one(self, name, with_status, with_wide=False, with_bags=False, with_quest=False):
+    # ---- loot+ phase 0: the corpse window, data/party_items.json --------------------------------------------------
+    def corpse_request(self, t0):
+        """loot+'s request to open the corpse window (data/lootplus/corpse_request.json, written by loot+ alone:
+        {"until": epoch s, "why": text}; review-lootplus-design-20261209, Supervisor) -> (until, why) while it holds,
+        else None. It holds until its until, at most REQUEST_MAX_S after the first round that saw it (a rewrite of the
+        file is a new request); a missing file, or one that is no JSON object with a finite number until, is none.
+        Read again only when the file changed (mtime, size); one caught mid-replace (PermissionError) keeps the last
+        reading and is read again next round."""
+        try:
+            st = self.request_path.stat()
+        except OSError:
+            self.request = self.request_key = None
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if key != self.request_key:
+            try:
+                raw = json.loads(self.request_path.read_text(encoding="utf-8"))
+            except PermissionError:
+                raw, key = None, None
+            except (OSError, ValueError):
+                raw = None
+            if key is not None:
+                self.request_key = key
+                until = raw.get("until") if isinstance(raw, dict) else None
+                ok = isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until)
+                self.request = {"until": float(until), "why": str(raw.get("why") or "")[:200], "seen": t0} if ok \
+                    else None
+        r = self.request
+        if r is None:
+            return None
+        until = min(r["until"], r["seen"] + REQUEST_MAX_S)
+        return (until, r["why"]) if until > t0 else None
+
+    def window_state(self, t0):
+        """The corpse window for the round starting at t0 (module docstring): None while it is closed, else {"until":
+        when it closes, "by": ["fight"] (loot_window_s since the last record with a fight sign) and / or ["request"]
+        (loot+'s corpse_request), "why": the request's text or None, "corpse": the members whose every-round look goes
+        without alive this round, "alternating": the members whose last corpse look came back full (theirs go with
+        alive this round, without it the next)}. Open only with loot_window_s on and the whole party out of the fight
+        (self.fighting empty: in combat, attacked or unread in the last record; everyone before the first record). A
+        closed window forgets who alternates: every new window starts with corpse looks for all."""
+        w = self.tun["loot_window_s"]
+        by, until, why = [], None, None
+        if w and not self.fighting:
+            if self.fight_t is not None and t0 - self.fight_t <= w:
+                by, until = ["fight"], self.fight_t + w
+            req = self.corpse_request(t0)
+            if req is not None:
+                by.append("request")
+                until, why = max(until or req[0], req[0]), req[1]
+        if not by:
+            self.crowded.clear()
+            return None
+        held = {n for n in self.crowded if n in self.corpse_last}
+        return {"until": round(until, 3), "by": by, "why": why, "corpse": [n for n in self.members if n not in held],
+                "alternating": sorted(self.crowded)}
+
+    def window_after(self, sent, looks, body, t0):
+        """After a round: each member whose look went without alive (sent) and came back with LOOK_ARGS' limit
+        alternates from now on, one whose look came back short of it is back to a corpse look every round (per member,
+        review-lootplus-design-20261209 item 12); a record with a fight sign restarts the window's time from this
+        round's t0 (the window itself is closed while anyone fights: self.fighting)."""
+        limit = LOOK_ARGS["limit"]
+        for n in sent:
+            lk = looks.get(n)
+            full = isinstance(lk, dict) and isinstance(lk.get("entities"), list) and len(lk["entities"]) >= limit
+            if full:
+                self.crowded.add(n)
+                self.stats["corpse_full"] += 1
+            else:
+                self.crowded.discard(n)
+        self.stats["corpse_looks"] += len(sent)
+        self.corpse_last = set(sent)
+        if record.fight_sign(body):
+            self.fight_t = t0
+
+    @property
+    def items_every(self):
+        """{"bags_s", "quests_s", "equip_s", "skills_s"}: how often each section of data/party_items.json is read."""
+        return {"bags_s": self.bags_s, **{period: self.tun[period] for _, period, _ in items_mod.READS.values()}}
+
+    def items_due(self, now, busy=(), skip=()):
+        """(member, key) of the quest_log / equipment / skills read (key qlog / equip / skills) this round sends, or
+        None: at most one a round. By the bag read's rules (bags_due): its period (quests_s / equip_s / skills_s, 0 =
+        never) since that member's last try of it (half a period early counts; never tried: due), not fighting
+        (self.fighting), not busy with a read still running, not in skip (the members that have an extra read this
+        round already: one a member at most), none after a round slower than half the deadline. Several members due:
+        in turn (per read, like bags_turn); several reads due: they take turns too (qlog, equip, skills)."""
+        if self.last_round_ms > self.deadline_s * 500:
+            return None
+        names = list(self.members)
+        keys = items_mod.ORDER
+        for j in range(len(keys)):
+            k = (self.items_kind + j) % len(keys)
+            key = keys[k]
+            every = self.tun[items_mod.READS[key][1]]
+            if not every:
+                continue
+            tried, turn = self.items_tried[key], self.items_turn[key]
+            for i in range(len(names)):
+                n = names[(turn + i) % len(names)]
+                if n in self.fighting or n in busy or n in skip:
+                    continue
+                t = tried.get(n)
+                if t is not None and now - t < every - self.poll_s / 2:
+                    continue
+                self.items_turn[key] = (turn + i + 1) % len(names)
+                self.items_kind = (k + 1) % len(keys)
+                return n, key
+        return None
+
+    def put_items(self, name, section, value):
+        """A new reading of one section of a member's data/party_items.json; the file is written at the round's end.
+        The member's dict is replaced, not changed (the HTTP threads read it)."""
+        self.items[name] = {**self.items.get(name, {}), section: value}
+        self.items_new = True
+
+    def learn_items(self, name, key, reply, t0, why=None):
+        """A quest_log / equipment / skills reply (read_one's key qlog / equip / skills) -> that section of the
+        member's data/party_items.json. A reply that cannot be used (an error, no reply in time: why, not the tool's
+        list) keeps the last reading, counts in items_failed, and the first of a run of them is logged with when it
+        is tried again; the next good read is logged too (recovered). Never a failed member: the look is untouched."""
+        tool, period, section = items_mod.READS[key]
+        value = items_mod.PARSE[key](reply, t0)
+        if value is None:
+            self.stats["items_failed"] += 1
+            if isinstance(reply, dict) and reply.get("_error"):
+                text = reply["_error"]
+            else:
+                text = (why or "no reply") if reply is None else f"no usable {tool} reply"
+            if (name, key) not in self.items_err:
+                self.log({"member": name, "items_error": str(text)[:200], "read": tool, "again_s": self.tun[period]})
+            self.items_err[(name, key)] = text
+            return
+        if self.items_err.pop((name, key), None) is not None:
+            self.log({"member": name, "items": tool, "recovered": True})
+        self.put_items(name, section, value)
+
+    def write_items(self, now):
+        """data/party_items.json when a reading came this round (items_new); a write that fails (the file held open
+        past snapshot.write's retries) is tried again the next round."""
+        if not self.items_new:
+            return
+        doc = items_mod.document(self.members, self.items, now, utc(now), self.items_every)
+        if snapshot.write(doc, self.items_path):
+            self.items_new = False
+            self.items_written = round(now, 3)
+        else:
+            self.stats["items_write_failed"] += 1
+
+    def items_state(self):
+        """GET /api/party_items: what data/party_items.json has, each section with its age_s."""
+        return items_mod.view(self.members, self.items, self.clock(), self.items_every, self.items_written)
+
+    def slowed(self):
+        """What the backoff holds back now (backoff_state "slowed"): EXTRA_READS, the quest_log / equipment / skills
+        reads only while their period is on (with them off the backoff reads as it did before loot+)."""
+        off = {key for key, (_, period, _) in items_mod.READS.items() if not self.tun[period]}
+        return [k for k in EXTRA_READS if k not in off]
+
+    def read_one(self, name, with_status, with_wide=False, with_bags=False, with_quest=False, with_items=None,
+                 corpses=False):
         """-> (name, {"look": reply, "status": reply or None, "wide": the wide look or None, "quest": the NPC-only
-        look or None, "bags": the inventory or None, "read_ts": when the look reply arrived}); a failed call gives
-        {"_error": text}. Runs in a pool thread; a dropped session is ended in the background (discard)."""
-        out = {"look": None, "status": None, "wide": None, "quest": None, "bags": None, "read_ts": None}
+        look or None, "bags": the inventory or None, "qlog" / "equip" / "skills": the quest_log / equipment / skills
+        reply when with_items names that key, else None, "read_ts": when the look reply arrived}); a failed call gives
+        {"_error": text}. corpses: the look goes without alive (CORPSE_LOOK_ARGS, the corpse window). Runs in a pool
+        thread; a dropped session is ended in the background (discard)."""
+        out = {"look": None, "status": None, "wide": None, "quest": None, "bags": None,
+               **dict.fromkeys(items_mod.ORDER), "read_ts": None}
         client = self.clients.get(name)
         if client is None:
             try:
@@ -400,10 +615,12 @@ class Collector:
             except Exception as e:  # noqa: BLE001  config missing or server down: tried again next round
                 err = {"_error": f"connect: {type(e).__name__}: {str(e)[:160]}"}
                 return name, {"look": err, "status": err if with_status else None, "wide": None, "read_ts": None}
-        calls = ([("look", "look", LOOK_ARGS)] + ([("status", "status", {"fields": STATUS_FIELDS})] if with_status else [])
+        calls = ([("look", "look", CORPSE_LOOK_ARGS if corpses else LOOK_ARGS)]
+                 + ([("status", "status", {"fields": STATUS_FIELDS})] if with_status else [])
                  + ([("wide", "look", WIDE_LOOK_ARGS)] if with_wide else [])
                  + ([("quest", "look", QUEST_LOOK_ARGS)] if with_quest else [])
-                 + ([("bags", "inventory", {})] if with_bags else []))
+                 + ([("bags", "inventory", {})] if with_bags else [])
+                 + ([(with_items, items_mod.READS[with_items][0], {})] if with_items else []))
         for key, tool, args in calls:
             try:
                 out[key] = client.call(tool, **args)
@@ -438,6 +655,11 @@ class Collector:
             self.wide_turn += 1
         next_wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         running = {n for n, b in self.inflight.items() if not b[0].done()}
+        # the extra reads but status (the wide look, the NPC-only looks, the bag read, the quest_log / equipment /
+        # skills read) share one skip set: one a member a round at most (review-lootplus-design-20261209 item 9), given
+        # in this order: the wide look (its turn), the NPC-only looks (the longest waits), the bag read (bags_due),
+        # the quest_log / equipment / skills read (items_due); each skips the members the ones before took. None of
+        # them while the backoff holds the extra reads (held).
         quest = [] if held else self.quest_due(t0, running, skip=(wide,), next_wide=next_wide)
         bag = None if held else self.bags_due(t0, running, skip=(wide, *quest))
         if bag is None and quest and len(self.members) <= 1 + len(quest):
@@ -445,6 +667,14 @@ class Collector:
             # goes first for one of them, its NPC-only look waits a round (with five members someone is always left)
             bag = self.bags_due(t0, running, skip=(wide,))
             quest = [n for n in quest if n != bag]
+        item = None if held else self.items_due(t0, running, skip=(wide, *quest, bag))
+        if item is None and quest and len(self.members) <= 1 + len(quest) + (bag is not None):
+            # nobody left again: as the bag read, a due one goes first for one of the NPC-only lookers
+            item = self.items_due(t0, running, skip=(wide, bag))
+            quest = [n for n in quest if item is None or n != item[0]]
+        item_member, item_key = item or (None, None)
+        win = self.window_state(t0)     # the corpse window: whose every-round look goes without alive this round
+        corpse = set(win["corpse"]) if win else set()
         if not held:
             self.extra_t = t0
         if self.backoff is not None:
@@ -464,10 +694,15 @@ class Collector:
                 except Exception:  # noqa: BLE001  read_one catches its calls
                     pass
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
-            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n in quest)
+            futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n in quest,
+                                       item_key if n == item_member else None, n in corpse)
+        sent = {n for n in corpse if n in futs}   # whose every-round look went without alive
         if bag in futs:
             self.bags_tried[bag] = t0
             self.stats["bags"] += 1
+        if item_member in futs:
+            self.items_tried[item_key][item_member] = t0
+            self.stats["items"] += 1
         for n in quest:
             if n in futs:
                 self.quest_tried[n] = t0
@@ -480,17 +715,22 @@ class Collector:
                     res[n] = f.result()[1]
                 except Exception as e:  # noqa: BLE001  read_one catches its calls; this is a bug, not the game
                     err = {"_error": f"{type(e).__name__}: {str(e)[:160]}"}
-                    res[n] = {"look": err, "status": err, "wide": None, "quest": None, "bags": None, "read_ts": None}
+                    res[n] = {"look": err, "status": err, "wide": None, "quest": None, "bags": None,
+                              **dict.fromkeys(items_mod.ORDER), "read_ts": None}
             else:
                 self.inflight[n] = (f, t0)
                 waiting[n] = t0
         for n in waiting:
             res[n] = {"look": {"_error": late}, "status": {"_error": late}, "wide": None, "quest": None, "bags": None,
-                      "read_ts": None}
+                      **dict.fromkeys(items_mod.ORDER), "read_ts": None}
         if bag in res:
             lk = res[bag].get("look")
             why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
             self.learn_bags(bag, res[bag].get("bags"), t0, why=why)
+        if item_member in res:
+            lk = res[item_member].get("look")
+            why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
+            self.learn_items(item_member, item_key, res[item_member].get(item_key), t0, why=why)
         now = self.clock()
         self.update_backoff(now, self.backoff_hits(res), self.backoff_hits(ended))
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
@@ -512,7 +752,10 @@ class Collector:
         for k in [k for k, t in kept.items() if t0 - t > record.NEUTRAL_KEEP_S]:
             del kept[k]
         body = record.build_record(self.members, looks, statuses, ages, self.range_yd, keep_s=2 * self.poll_s + 1.0,
-                                   read_ts=read_ts, keep_npcs=set(kept))
+                                   read_ts=read_ts, keep_npcs=set(kept), corpses=sent if win else None)
+        if win:
+            self.stats["window_rounds"] += 1
+        self.window_after(sent, looks, body, t0)
         for k in record.neutral_on_party(body):
             kept[k] = t0
         for n, m in body["members"].items():
@@ -538,24 +781,30 @@ class Collector:
                "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": status_s, "range_yd": self.range_yd,
                "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
                "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, "backoff": self.backoff_state(), **body}
+        if win:   # only while the window is open: with it closed the record is as it was (each member's corpse_view)
+            rec["loot_window"] = {k: win[k] for k in ("until", "by", "why", "alternating")}
         self.last_round_ms = rec["round_ms"]
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
+        self.write_items(now)
         self._count(rec, len(futs), len(asked), len(waiting))
         self.count_full(looks)
         self.stats["wide"] += sum(1 for n in futs if n == wide)
-        self.feed_sightings(t0, res, body)
+        self.feed_sightings(t0, res, body, sent)
         return rec
 
-    def feed_sightings(self, t0, res, body):
+    def feed_sightings(self, t0, res, body, corpse_looks=()):
         """This round's looks into the sightings cache (collector/sightings.py). Never breaks the round: an error is
-        logged (the 1st, 10th and every 60th) and the record is written anyway."""
+        logged (the 1st, 10th and every 60th) and the record is written anyway. An every-round look of the corpse
+        window (corpse_looks) goes in without its corpses (record.alive_only): the cache gets what it got before
+        loot+, corpses from the wide look only (review-lootplus-design-20261209 item 12: five viewers' can would
+        take turns on one corpse)."""
         if not self.sightings_port:
             return
         try:
             looks = []
             for n, r in res.items():
-                looks.append((n, r.get("look")))
+                looks.append((n, record.alive_only(r.get("look")) if n in corpse_looks else r.get("look")))
                 for key in ("wide", "quest"):   # the wide look; the NPC-only look (quest givers' markers)
                     if r.get(key) is not None:
                         looks.append((n, r[key]))
@@ -594,7 +843,8 @@ class Collector:
             self.http = sightings_http.start(self.sightings, self.sightings_port, where=lambda m: self.last_pos.get(m),
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
                                              zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
-                                             party=self.party_state, bags=self.bags_state, members=list(self.members))
+                                             party=self.party_state, bags=self.bags_state, members=list(self.members),
+                                             party_items=self.items_state)
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
@@ -625,7 +875,7 @@ class Collector:
         handles, an HTTP 502), in member order: [(why, member, call, error text)]. A late member's "timeout" is none."""
         out = []
         for n, r in res.items():
-            for key in ("look", "status", "wide", "quest", "bags"):
+            for key in ("look", *EXTRA_READS):
                 v = r.get(key) if isinstance(r, dict) else None
                 err = v.get("_error") if isinstance(v, dict) else None
                 if isinstance(err, str):
@@ -655,7 +905,7 @@ class Collector:
                 why, n, key, err = hits[0]
                 self.backoff = {"since": now, "why": why, "last": now, "rounds": 1, "held": 0}
                 self.log({"backoff": "start", "why": why, "poll_s": self.poll_s, "extra_s": BACKOFF_POLL_S,
-                          "slowed": list(EXTRA_READS), "combat": self.combat, "configured_s": self.tun["poll_s"],
+                          "slowed": self.slowed(), "combat": self.combat, "configured_s": self.tun["poll_s"],
                           "clear_s": BACKOFF_CLEAR_S, "member": n, "call": key, "error": str(err)[:200],
                           "errors": len(hits), **({"late": True} if len(hits) == len(late) else {})})
             else:
@@ -681,7 +931,7 @@ class Collector:
             return None
         return {"on": True, "since": round(b["since"], 3), "why": b.get("why"), "poll_s": self.poll_s,
                 "configured_s": self.tun["poll_s"], "pace_s": BACKOFF_POLL_S, "extra_s": BACKOFF_POLL_S,
-                "slowed": [] if self.combat else list(EXTRA_READS), "combat": self.combat, "clear_s": BACKOFF_CLEAR_S,
+                "slowed": [] if self.combat else self.slowed(), "combat": self.combat, "clear_s": BACKOFF_CLEAR_S,
                 "last": round(b["last"], 3), "error_rounds": b["rounds"], "held_rounds": b.get("held", 0)}
 
     def summary(self, force=False):
@@ -693,8 +943,8 @@ class Collector:
         conn_now = mcp.conn_counts()   # this process's MCP requests and new connections (collector/mcp.py keep-alive)
         conn, self.conn_mark = mcp.conn_summary(conn_now, self.conn_mark), conn_now
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
-                              "calls_per_s": round((st["look"] + st["status"] + st["wide"] + st["bags"] + st["quest"])
-                                                   / max(secs, 1), 2),
+                              "calls_per_s": round((st["look"] + st["status"] + st["wide"] + st["bags"] + st["quest"]
+                                                    + st["items"]) / max(secs, 1), 2),
                               "look": st["look"], "status": st["status"], "wide_look": st["wide"], "bags": st["bags"],
                               "quest_look": st["quest"],
                               "look_full": st["look_full"], "look_full_npcs_max": st["look_full_npcs_max"],
@@ -703,8 +953,22 @@ class Collector:
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],
                               "errors": st["errors"], "round_ms_avg": round(sum(ms) / len(ms)), "round_ms_max": max(ms),
-                              **({"mcp_conn": conn} if conn else {}), **self.backoff_summary()}})
+                              **({"mcp_conn": conn} if conn else {}), **self.backoff_summary(),
+                              **self.lootplus_summary()}})
         self.stats = self._new_stats()
+
+    def lootplus_summary(self):
+        """The minute summary's loot+ phase 0 counts, only when there were any: "items" {"reads" (quest_log /
+        equipment / skills this minute), "failed", "write_failed" (data/party_items.json)}; "loot_window" {"rounds"
+        (rounds with the corpse window open), "corpse_looks" (members' every-round looks that went without alive in
+        them), "full" (of those, looks that came back with 40: that member's next one went with alive)}."""
+        st, out = self.stats, {}
+        if st["items"] or st["items_failed"] or st["items_write_failed"]:
+            out["items"] = {"reads": st["items"], "failed": st["items_failed"], "write_failed": st["items_write_failed"]}
+        if st["window_rounds"]:
+            out["loot_window"] = {"rounds": st["window_rounds"], "corpse_looks": st["corpse_looks"],
+                                  "full": st["corpse_full"]}
+        return out
 
     def backoff_summary(self):
         """The minute summary's "backoff" (review item 7: it showed only "60 s 60 rounds"): {"rounds" this minute in

@@ -25,11 +25,15 @@
 | `bags_s` | 300 | 0–3600 整秒 | 同一个角色两次看包裹（`inventory`）之间的间隔；0 = 不看（见下面"包裹空位"） |
 | `bags_low_free` | 4 | 0–100 格 | 空位不多于这么多格就算"快满了"（用户 2026-12-07："剩4格子"） |
 | `quest_look_s` | 2 | 0–600 整秒 | 同一个角色两次"只看 NPC"的 `look` 之间至少隔这么久（提前半个 `poll_s` 也算，默认时最短 1.5 秒），给任务 NPC 的标记和敌对 NPC 的预警用；0 = 不看（见下面"任务 NPC"） |
+| `loot_window_s` | 0 | 0–600 整秒 | loot+ 的尸体窗口：最后一次战斗迹象之后这么多秒内（全队脱战时），每轮的 `look` 去掉 `alive: true`，记录里多 `corpses`；0 = 关（loot+ 的按请求开窗也跟着关）。见下面"loot+ 第 0 阶段：尸体窗口" |
+| `quests_s` | 0 | 0–86400 整秒 | 每个角色每这么多秒读一次 `quest_log`，写进 `data/party_items.json`；0 = 不读。设计里打开时用 600。见下面"队员物品" |
+| `equip_s` | 0 | 0–86400 整秒 | 同上，`equipment`；设计里打开时用 1800 |
+| `skills_s` | 0 | 0–86400 整秒 | 同上，`skills`（只留武器技能）；设计里打开时用 21600（6 小时） |
 | `members` | 五个角色 | | 角色名 → `{server: MCP 服务名, id: 角色 id}` |
 | `mcp_config` | `~/.kiro/settings/mcp.json` | | 从这里读 MCP 服务的地址和请求头（凭据不会写进日志） |
 | `exclusive_with` | 旧 teamfight 的 pid 文件和团队锁 | | `teamfight\logs\` 下的 party_poller / heal_guard / tank_guard / paladin_guard / frost_guard / rogue_guard `.pid`，以及 `teamfight\.lock`。这些文件里记的进程在跑时，采集和守护都拒绝启动；守护运行中发现时暂停（见 decide/README.md）。守护也从这里读这份清单，不另存一份 |
 
-`poll_s`、`status_s`、`range_yd`、`bags_s`、`bags_low_free`、`quest_look_s` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
+`poll_s`、`status_s`、`range_yd`、`bags_s`、`bags_low_free`、`quest_look_s`、`loot_window_s`、`quests_s`、`equip_s`、`skills_s` 每轮重读，改完立刻生效，不用重启；写错的值会被忽略，沿用当前值，超出范围的值按边界截取。`members` 等其他项只在启动时读。
 
 ## 截止时间和数据年龄
 
@@ -59,7 +63,7 @@
 
 - 什么时候开始：一轮里任何一个调用（`look`、`status`、宽视野、只看 NPC 的 `look`、`inventory`，连同开会话时的 `initialize`）的错误里有 "Too many open files" / "os error 24"（后端 sidecar 文件句柄用完，以工具错误的形式回来：`look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)`），或者是 HTTP 502（"HTTP Error 502: Bad Gateway"）。超过截止时间、在后台读完的那次读取（下一轮丢掉它的结果、重新读）里有这种错误也算（审查第 3 条）。别的错误（server busy、连接被重置或拒绝、超时）不算。
 - 退避期间每次再出这种错都从头计时；最后一次之后满 `BACKOFF_CLEAR_S`（60 秒）没再出就结束。
-- 放慢什么：额外的读（`EXTRA_READS`：`status`、宽视野、只看 NPC 的 `look`、包裹）最多每 `BACKOFF_POLL_S`（3 秒）一轮（差 0.25 秒以内也算到了），中间的轮只读每个人的 `look`。`poll_s` 是 1 时每三轮里一轮读额外的，2 时每两轮一轮（4 秒），3 秒以上每轮照常。
+- 放慢什么：额外的读（`EXTRA_READS`：`status`、宽视野、只看 NPC 的 `look`、包裹，2026-12-09 起还有 `quest_log` / `equipment` / `skills` 三种读数，键名 `qlog` / `equip` / `skills`）最多每 `BACKOFF_POLL_S`（3 秒）一轮（差 0.25 秒以内也算到了），中间的轮只读每个人的 `look`。`poll_s` 是 1 时每三轮里一轮读额外的，2 时每两轮一轮（4 秒），3 秒以上每轮照常。这三种新读数的 "Too many open files" / 502 也会开始退避（日志的 `call` 是 `qlog` / `equip` / `skills`）。
 - 不放慢什么：每轮的间隔（配置的 `poll_s`）、每个人每轮的 `look`、截止时间（`max(2, 1.5 × poll_s)`，默认 2 秒）、记录里的 `poll_s`（`snapshot.is_stale` 的过期线照旧，默认 3 秒）。守护的反应时间不变。
 - 只在没人战斗时放慢：上一条记录里有队员在战斗或被打（`combat` 或 `attacked`，按读到的算；读不到的人不算，他的读取本来就在出错），这一轮的额外读取照常；打完的下一轮又开始放慢。战斗中守护要的 `status`（谁都看不见的攻击者、光环、生死）照常每 `status_s` 秒读一次（默认 2 秒，即每两轮一次；上一次没读到、刚死或刚复活时下一轮就读，被谁都看不见的怪打时每轮读），和不退避时一样（审查 review-mcp-keepalive-final-20261209 第 3 条：这里原来写成"照常每轮"）。
 - 放慢时 `status` 每 3 秒一次（`status_s` 小于 3 时），记录里的 `status_s` 也写成 3（长途移动按它算交通工具标志的稳定时间），每个人的 `status_age_s` 照实写多老。依赖它的地方都还能用：`breath.py` 只在 status 老于 10 秒时不用；`shared.py` 的定身 / 昏迷判断要 3 秒内的 status（`HELD_FRESH_S`），只在战斗中有用，而战斗中不放慢；法师喝水、自身增益的落地检查等的是施法之后的下一次 status，晚到最多 3 秒，不会误判成没喝到 / 没上；长途移动看到的飞行、交通工具标志晚最多 3 秒，它的稳定时间按 `status_s` 3 算是 8 秒；按 zone 判断主城的 `live.ZONE_MAX_AGE_S` 是 10 秒。宽视野每个人约 15 秒一次（平时约 5 秒），只看 NPC 的 `look` 每个人约 7 秒一次，敌对 NPC 的预警晚几秒（只在脱战时）。
@@ -70,7 +74,7 @@
 
 2026-12-09 起（Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担。"）。
 
-- 每条记录（`data/snapshot.json`）顶层多一个 `backoff`（只加不改，`schema` 仍是 1）：没在退避时是 `null`；退避期间是 `{"on": true, "since"（开始的时刻，epoch 秒，和 `ts` 一样）, "why"（`open_files` / `http_502`，第一个这种错误的）, "poll_s"（周期，就是配置的）, "configured_s"（配置的 `poll_s`）, "pace_s"（`BACKOFF_POLL_S`，3：别的模块给同一个角色发自己的调用至少隔这么久）, "extra_s"（3：额外的读最多这么久一次）, "slowed"（现在放慢的是哪些：`["status", "wide", "quest", "bags"]`，有人在战斗时是 `[]`）, "combat"（上一条记录里有没有人在战斗）, "clear_s"（60）, "last"（最后一次这种错误的时刻：最早在它之后 `clear_s` 秒结束）, "error_rounds"（几轮出过这种错）, "held_rounds"（几轮只读了 look）}`（`runner.py` 的 `backoff_state`）。有人在战斗、采集照常读时 `on` 仍是 true：后端还是在出错，长途移动照样放慢它自己的调用。
+- 每条记录（`data/snapshot.json`）顶层多一个 `backoff`（只加不改，`schema` 仍是 1）：没在退避时是 `null`；退避期间是 `{"on": true, "since"（开始的时刻，epoch 秒，和 `ts` 一样）, "why"（`open_files` / `http_502`，第一个这种错误的）, "poll_s"（周期，就是配置的）, "configured_s"（配置的 `poll_s`）, "pace_s"（`BACKOFF_POLL_S`，3：别的模块给同一个角色发自己的调用至少隔这么久）, "extra_s"（3：额外的读最多这么久一次）, "slowed"（现在放慢的是哪些：`["status", "wide", "quest", "bags"]`，`quests_s` / `equip_s` / `skills_s` 打开的那几种再加上 `qlog` / `equip` / `skills`（都关着时和以前一样，控制台以后要给这三个键加中文名），有人在战斗时是 `[]`）, "combat"（上一条记录里有没有人在战斗）, "clear_s"（60）, "last"（最后一次这种错误的时刻：最早在它之后 `clear_s` 秒结束）, "error_rounds"（几轮出过这种错）, "held_rounds"（几轮只读了 look）}`（`runner.py` 的 `backoff_state`）。有人在战斗、采集照常读时 `on` 仍是 true：后端还是在出错，长途移动照样放慢它自己的调用。
 - 为什么放在记录里：守护、模块 2、长途移动本来每轮都读这个文件，不用多读一个文件、多开一个接口（`sightings_port` 可以是 0）；记录在退避期间照样每轮都写；记录自己的新旧就说明采集还在不在跑：过期的记录（`snapshot.is_stale`）什么都不算，采集停了就没有退避，不用另外清理。
 - 谁跟着它：长途移动（`longmove/live.py` 的 `backoff_of`、`Live._pace`，见 longmove/README.md"跟着采集器退避"）。守护不读它，它们本来就按每条新记录决策。
 
@@ -81,6 +85,9 @@
 - 宽视野 `look`（物件、NPC、尸体）：每轮轮到一个人，只给视野缓存用（见下面"视野缓存"）。默认每 2 秒读一次（即每隔一轮）。下面几种情况不等周期，下一轮就读：上次读失败、角色刚死或刚复活、角色正被一个谁都看不见的怪打（这种怪只有 `status` 里有）。
 - `inventory`（包裹）：每人每 `bags_s` 秒一次，一轮最多一个人，排在他的 `look` 后面（见下面"包裹空位"）。每分钟统计的 `calls_per_s` 也算上它。
 - 只看 NPC 的 `look`（`QUEST_LOOK_ARGS`：`kinds ["npc"]`，最多 40 个，不限敌对友好）：每轮两个人（等得最久的先来），不在打的人每人最多隔 3 轮一次，只给视野缓存和名录用：每个任务 NPC 对这个人的任务标记，以及敌对 NPC 的预警（见下面"任务 NPC"）。每分钟统计里是 `quest_look`，`calls_per_s` 也算上它。
+- `quest_log` / `equipment` / `skills`（2026-12-09，loot+ 第 0 阶段，默认不读）：每人每 `quests_s` / `equip_s` / `skills_s` 秒一次，一轮最多一次（三种里的一种、一个人），排在他的 `look` 和 `status` 后面（见下面"队员物品"）。
+- 一个人一轮最多一个额外的读（2026-12-09 起写明，审查 review-lootplus-design-20261209 第 9 条）：宽视野、只看 NPC 的 `look`、包裹、`quest_log` / `equipment` / `skills` 共用一个跳过集合，按这个顺序分：宽视野（轮到谁）→ 只看 NPC 的 `look`（等得最久的两个）→ 包裹 → 三种新读数，后面的跳过前面已经分到的人；只有两三个人、没有剩下的人时，到期的包裹、再是到期的新读数，各占一个只看 NPC 的人的位置（他的只看 NPC 推到下一轮）。所以一个人一轮最多 `look` + `status` + 一个额外读，三个调用。
+- 尸体窗口开着时（默认关），每轮的 `look` 去掉 `alive: true`，不多发调用（见下面"loot+ 第 0 阶段：尸体窗口"）。
 - 默认负载：每秒 5 次 `look`，加上每 2 秒 5 次 `status`，合计每秒 7.5 次调用。
 
 ## 记录格式 `data/snapshot.json`
@@ -147,6 +154,7 @@
 - `swimming`（在水里）和 `breath`（水下呼吸条 `{remaining_sec, max_sec, state}`，`state` 是 `draining` 在掉或 `recovering` 在回；能呼吸时是 `null`）也来自最近一次 `status`，`remaining_sec` 是读到时的值，要按 `status_age_s` 往下扣（2026-12-05，`decide/trees/breath.py` 用它在快溺水时上浮）。
 - 队员的 `bags` 是最近一次看包裹的结果 `{free, total, level, age_s, drinks, drink_stacks}`：`free` / `total` 是空格子数和总格子数（不含钥匙链），`level` 是 `low`（`free` ≤ `bags_low_free`）或 `ok`，`age_s` 是距那次读取的秒数。还没读到过时是 `null`。
 - 怪的 `cast` 是它正在读条的技能；读条目标是谁、还剩多少毫秒、能不能打断都在里面。不在读条时是 `null`。
+- 尸体窗口开着的轮（默认关；见下面"loot+ 第 0 阶段：尸体窗口"）多三样，窗口关着时一样都没有，记录和以前逐字节相同：顶层的 `corpses`（尸体清单）和 `loot_window`（窗口状态），以及每个队员的 `corpse_view`（这一轮他的 `look` 去掉了 `alive` 而且读回来了）。
 
 ## 敌对 NPC 也是怪（2026-12-08）
 
@@ -225,6 +233,86 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
   - 每种水的物品 id 和每一叠的瓶数（2026-12-08，交水用，`collector/drinks.py` 的 `stacks`）：`drink_stacks` 是 `{水的名字: {"id": 物品 id, "stacks": [每叠几瓶, ...]}}`，按包里的顺序；`id` 取回复里这一项的 `id`（同名的取第一个是正整数的，没有就是 `null`）；回复里没有物品列表时整个是 `null`。法师按这个 id 用 `trade_offer_item` 把水交给牧师、骑士（`decide/trees/mage.py`，默认关），按叠数决定拆叠还是整叠。这个 `id` 是物品模板 id（同名的每一叠一样），依据：2026-11-30 旧 teamfight 的 `inventory` 原文里 Hearthstone 是 6948、Wool Cloth 是 2592（模板 id），旧换装备代码按这个 id `trade_offer_item` 成交过 20 多次；城里人工演练（`docs/trial-water-handoff.md`）再确认一次。
   - `logs/collector.jsonl`：一个人的 `level` 变了才记一行 `{"member", "bags": "low" / "ok", "free", "total", "low_free"}`；第一次读到就是 `ok` 不记。控制台事件栏显示"包裹快满了：只剩 3/50 格"或"包裹又有空位了"，可以按"包裹"筛选。
   - 每分钟统计里的 `bags` 是这一分钟看了几次包裹，`bags_failed` 是其中几次没读到。控制台写成"看包裹 N 次（失败 M）"。
+- 2026-12-09 起同一次 `inventory` 回复里的物品清单和装着的包也留下来，写进 `data/party_items.json`（不多调用，记录里仍然只有上面这些；见下面"队员物品"）。
+
+## loot+ 第 0 阶段：尸体窗口（2026-12-09）
+
+设计 `docs/design-loot-plus-20261209.md` 3.6、第 11 节（Supervisor msg_2dcfee364331）和设计审查 `review-lootplus-design-20261209` 第 3、12 条。给 loot+（战后拾取）看尸体，不多发调用：尸体跟着每轮本来就有的 `look` 一起回来。默认关（`loot_window_s` 0）。
+
+**什么时候开**（`runner.py` 的 `window_state`，每轮开始时按上一份记录定）：
+
+- `loot_window_s` 大于 0，**而且全队脱战**：上一份记录里没有人 `combat`、`attacked`（有攻击者），也没有人读不到（`ok: false`，读不到的人可能在打；就是采集器的 `self.fighting` 为空；采集刚启动、还没写出第一份记录时也算不脱战）；
+- 并且下面两条至少一条：
+  - 最后一份有战斗迹象的记录之后 `loot_window_s` 秒以内（按那一轮的 `ts` 算，含 `loot_window_s` 秒整）。战斗迹象（`record.fight_sign`）：有队员 `combat` 或 `attacked`，或者记录里有怪的目标是队员（`attacking`，包括目标是一个这一轮读不到的队员）。只是读不到不算战斗迹象：不重新计时，只是窗口先关着。采集启动以来没见过战斗迹象就没有这一条；
+  - loot+ 按请求开窗：`data/lootplus/corpse_request.json`（只有 loot+ 写，`{"until": epoch 秒, "why": "..."}`），`until` 在将来。每个请求最多管 `REQUEST_MAX_S`（120 秒），从采集器第一次看到它的那一轮算起，`until` 再远也截到那时 + 120；文件重写一次（修改时间或大小变了）就是一个新请求。文件不存在、不是 JSON 对象、`until` 不是有限的数，都当没有请求；文件正在被替换读不了（PermissionError）时沿用上次读到的，下一轮再读。`loot_window_s` 是 0 时请求也不算。
+- **任何人进战斗 / 被打 / 读不到，下一轮的 `look` 立刻恢复 `alive: true`**（保护 a）：那一份记录里有人在打，下一轮的窗口就关了。开战的那一轮本身是按上一份（脱战的）记录定的参数，还是去掉 `alive` 的。
+
+**窗口里每轮的 `look`**：`CORPSE_LOOK_ARGS`，就是 `LOOK_ARGS` 去掉 `alive`（kinds、reaction、limit 40 都不变）。只换每轮的这一个 `look`；宽视野、只看 NPC 的 `look` 不变。
+
+**满 40 个时交替**（保护 b，按每个队员算，我定的规则）：
+
+- 窗口里某个队员去掉 `alive` 的 `look` 回来了 40 个实体（`LOOK_ARGS` 的上限，后面的被截掉了），他下一轮的 `look` 带 `alive: true`；之后他的 `look` 一轮去掉、一轮带上，交替。
+- 交替中他某一轮去掉 `alive` 的 `look` 回来不到 40 个，从下一轮起又是每轮都去掉（满了就继续交替）。带 `alive` 的那几轮满不满不算。
+- 只管这个队员自己：别人的 `look` 不满 40 就照样每轮去掉 `alive`。
+- 窗口一关（有人打、读不到、到时间、`loot_window_s` 改成 0）就忘掉谁在交替；下一个窗口所有人重新从每轮去掉开始。
+- `count_full`（每分钟统计的 `look_full`）照常记满 40 的每轮 `look`，窗口里的也算。
+
+**记录里多什么**（只在窗口开着的轮，窗口关着时一样都没有，记录和 loot+ 之前逐字节相同：测试用 1345a3a 的采集器写的记录 `collector/tests/window_off_records.jsonl` 逐行对比）：
+
+- 每个队员 `corpse_view`：这一轮他的 `look` 去掉了 `alive`，而且读回来了（`ok`）。交替中带 `alive` 的那一轮、读不到、超时的人是 `false`。
+- `corpses`：所有 `corpse_view` 为 `true` 的人的 `look` 里看到的尸体（`alive: false` 的 creature，和 `alive: false` 的 NPC，敌对的也算：死掉的 NPC 也可能有东西可捡；玩家不算），按 id 合并，离最近的看见者近的在前：
+
+```json
+{"id": "17379390963968901123", "entry": 116, "name": "Defias Bandit", "pos": [5.0, 0.0, 0.0], "map": 0,
+ "level": 12, "rank": "normal", "loot_owner": "Owentank",
+ "can": ["Owenheal"], "looted": ["Owenfrost", "Owentank"], "seen_by": ["Owenfrost", "Owenheal", "Owentank"]}
+```
+
+  - `entry` 用 `sightings.entry_of` 从 id 解出（解不出是 `null`）；`name`、`pos`、`level`、`rank`、`loot_owner` 取离它最近的看见者看到的（`loot_owner` 是空字符串时写 `null`：自由拾取下没有主人）；`map` 是那个看见者最近一次 `status` 的地图。
+  - `can`：看见者里 `look` 给它 `can` 带 `loot` 的人；`looted`：看到 `looted: true` 的人；`seen_by`：看到它的人（都按名字排）。工具说明："look shows a corpse as lootable (can:['loot']) only while it holds money or an item you can take now"，`can` 是对看的人而言的：第一个人捡完之后还看到 `can` 的人，就是还有自己那份（多份掉落的任务物品）。
+  - **没在看的队员不代表尸体没了**：只有 `corpse_view` 为 `true` 的人算数。一个人不在某具尸体的 `seen_by` 里，可能是他这一轮没看（交替、读不到）、被墙挡了（look 按视线过滤）、或者离得太远（40 个名额满了），不是尸体没了，也不是他捡了。交替那一轮所有人都可能是 `false`，`corpses` 是 `[]`。
+- `loot_window`：`{"until": 窗口在什么时刻关（epoch 秒；战斗那条和请求那条取晚的）, "by": ["fight"] / ["request"] / ["fight", "request"], "why": 请求的说明或 null, "alternating": [这一轮在交替的队员]}`。
+
+**守护看到的东西不变**：窗口里那一轮记录的其他部分（`mobs`、队员的 `seen_by` / `target` / `cast`、攻击者……）用去掉 `alive: false` 单位之后的 `look` 算（`record.alive_only`），和服务器按 `alive: true` 回的一样；尸体本来也不进 `mobs`（`is_mob` 排除 `alive: false`）。`party_sightings` 也只看到这份去掉了 `alive: false` 的 `look`：死了的队员如果被标成 `alive: false`，窗口里和平时一样看不到他（旧 teamfight `mcp-debug.jsonl` 里 281,213 次队员实体都是 `alive: true`，血量 0 的死人也是）。测试：同一个场景窗口开和关，记录去掉上面三样后逐字节相同。视野缓存收到的也是去掉尸体的 `look`（缓存里的尸体仍然只来自宽视野，审查第 12 条：五个人的 `can` 轮流覆盖同一具尸体）。
+
+**代价**：0 次调用。窗口里尸体占 `look` 40 个名额里的几个，远处的活怪可能被挤掉，这就是保护 b 的用处。
+
+**统计**：每分钟统计里有窗口时加 `"loot_window": {"rounds"（窗口开着的轮数）, "corpse_looks"（其中去掉 `alive` 的队员 look 次数）, "full"（其中满 40 的次数）}`。窗口开关不单独记日志行（每场战斗一次太多）。
+
+**上线前要在野外实地确认**（离线测试做不了）：带 `reaction` 过滤（`LOOK_ARGS` 里有）的 `look` 会返回尸体（旧日志里的尸体都来自不带 reaction 的 `{"limit": 60}`，实体本身带 `reaction: "hostile"`）；尸体的 `rank` 字段（12-03 的旧日志里尸体还没有 `rank`）。
+
+## 队员物品 `data/party_items.json`（2026-12-09）
+
+设计第 4 节（loot+ 第 0 阶段）和审查第 9 条。每个队员带着什么、任务的收集目标、身上穿的、练过的武器技能，给 loot+ 和 Supervisor 看。
+
+- 只有采集器写，先写临时文件再改名替换（`snapshot.write`：Windows 上目标被别人打开着时替换会失败，重试 6 次；还是不行就下一轮再写），**只在这一轮读到了新数据时写**（不是每轮；读失败不算新数据）。每秒的 `snapshot.json` 不变大。采集重启后从空开始：到期的读数会在头十几轮里读完，在那之前文件里还是重启前的内容，第一次写入后只有已经重新读到的人。
+- 格式（`collector/party_items.py`；每一节的 `t` 是读到它的那一轮的 `ts`）：
+
+```json
+{"schema": 1, "ts": 1796364240.82, "time": "...", "every_s": {"bags_s": 300, "quests_s": 600, "equip_s": 1800, "skills_s": 21600},
+ "members": {"Owentank": {
+   "inventory": {"t": 0, "free": 3, "total": 54,
+                 "items": [{"id": 6948, "name": "Hearthstone", "count": 1, "quality": 1, "container": "backpack", "slot": 0}],
+                 "containers": [{"container": "bag1", "id": 5573, "name": "Green Leather Bag", "size": 8, "free": 1}]},
+   "quests": {"t": 0, "collect": [{"quest": 559, "title": "...", "item": 3716, "name": "Murloc Head", "have": 4, "need": 10, "done": false, "status": "incomplete"}]},
+   "equipment": {"t": 0, "slots": {"main_hand": {"id": 2489, "name": "...", "quality": 1, "suffix": null}}},
+   "skills": {"t": 0, "weapons": {"Swords": 95}}}}}
+```
+
+  - `inventory`：来自包裹读数（`bags_s`，默认每人 300 秒）的同一次 `inventory` 回复，**不多调用**。`items` 是每一叠（`container` 是 backpack / bag1..bag4 / keyring，`slot` 从 0 起；有随机后缀的带 `suffix`，原样照抄）；`containers` 是每个容器（背包和钥匙链没有 `id` / `name`），去掉了容器里重复的物品清单。回复里没有清单时是 `null`。形状按 orca `inv.json`（2026-12-05 真实的 `inventory` 回复）。
+  - `quests`：`quest_log` 里每个任务的 `collect` 目标（做满还没交的也在，`done: true`；杀怪、物体、探索目标不留）。
+  - `equipment`：`equipment` 的 `slots`，每个栏位 `{id, name, quality, suffix}`（空栏位没有）。
+  - `skills`：`skills` 里练过的武器技能（`value` > 0；名字表 `WEAPON_SKILLS` 取自 orca `gear_optimizer.py`：Axes、Two-Handed Axes、Bows、Guns、Maces、Two-Handed Maces、Polearms、Swords、Two-Handed Swords、Staves、Fist Weapons、Daggers、Thrown、Crossbows、Wands）。
+  - 还没读到过的人是 `{}`，某一节没读到过就没有那一节。
+- 新读数（`quest_log` / `equipment` / `skills`，`read_one` 的键 `qlog` / `equip` / `skills`，和只看 NPC 的 `quest` 分开）：每人每 `quests_s` / `equip_s` / `skills_s` 秒一次（0 = 不读，默认都是 0），规则照包裹读数（`items_due`）：
+  - 一轮最多读一次（三种里的一种、一个人）；几个人同时到期轮流来，三种都到期时也轮流（`qlog` → `equip` → `skills`）；提前半个 `poll_s` 也算到期。
+  - 不读：在打或可能在打的人（上一份记录里 `combat` / `attacked` / 读不到；采集刚启动时谁都不读）、上一次读还没回来的人、这一轮已经有别的额外读取的人（宽视野、只看 NPC、包裹；见上面"每轮读什么"：一人一轮最多一个）、上一轮比截止时间的一半还慢之后。
+  - 退避时和别的额外读取一起放慢；它们的 "Too many open files" / 502 也开始退避。
+  - 排在这个人的 `look` 和 `status` 后面。
+  - 读失败（出错、超时、回复不是工具给的那个列表、`ok: false`）：沿用上次的结果，按 N 秒后再试；记录、`look` 不受影响（这个人不算读取失败）。连续失败只在第一次记一行 `{"member", "items_error", "read": 工具名, "again_s"}`，之后第一次读到时记 `{"member", "items": 工具名, "recovered": true}`。
+  - 每分钟统计里有这些读数时加 `"items": {"reads", "failed", "write_failed"}`；`calls_per_s` 也算上它们。
+- 调用量（设计第 6 节）：`quest_log` 5 人 / 600 秒、`equipment` 5 / 1800 秒、`skills` 5 / 6 小时，约每天 980 次，0.011 次/秒。
+- 接口 `GET http://127.0.0.1:8771/api/party_items`（只读，只听本机，和别的接口一样）：`{ok, schema, every_s, written_ts（文件最后一次写入的时刻，还没写过是 null）, members: {角色: {inventory, quests, equipment, skills}}}`，内容和文件一样，每一节另带 `age_s`。
 
 ## 视野缓存（`sightings.py`、`sightings_http.py`、`sightings.html`）
 
@@ -321,11 +409,12 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
 - `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；每个会话复用一条 HTTPS 连接（见上面"MCP 客户端：复用连接"）；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
+- `party_items.py`：`data/party_items.json` 的格式，把 `inventory` / `quest_log` / `equipment` / `skills` 的回复变成文件里的各节（纯函数，见上面"队员物品"）。
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
 - `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
-- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过）
+- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过；`test_loot_window.py` / `test_party_items.py` 是 loot+ 第 0 阶段的，用 `loot_world.py` 的假世界，`window_off_records.jsonl` 是 1345a3a 的采集器对同一场景写的记录，窗口关时逐行对比。以后记录格式有意改动时，要重新生成这个文件并在提交里写明）
 
-运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`data/party_items.json`（队员物品，读到新数据时写）；采集器只读、由 loot+ 写的 `data/lootplus/corpse_request.json`（按请求开尸体窗口）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
 
 成员记录的 `transports`（2026-12-06 新增，只加不改）：这个成员自己的 look 列出的船、飞艇、地铁车、电梯，每个 {id, name, type, pos, state（docked / moving）, departs_in_sec, distance}；看不到时是空列表，这一轮读不到这个成员时是 null。长途移动（`longmove/`）用它上下车，不再自己调用游戏。
