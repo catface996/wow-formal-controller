@@ -3,9 +3,10 @@
   [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, instants between the legs only for someone in danger
-      (r_heal); held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.holding: a root / stun
-      debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: casting hold, C2_danger, C4_heal as
-      in a fight, cast bars included, walking
+      (r_heal); its own cast bar running (one it started before): self_save / casting first, as C0 (C, 2026-12-09);
+      held in place (Supervisor for the user 2026-12-08, msg_1f58903c6869, shared.holding: a root / stun
+      debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: self-save / casting hold, C2_danger,
+      C4_heal as in a fight, cast bars included, walking
       and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by default) ->
@@ -14,7 +15,10 @@
                      Owenblade), or Inner Fire on itself -> buff (mana >= 60 %, not drinking; 2026-12-08);
                      else follow the main
   [C] in combat
-      C0 casting (a cast bar is running)           -> nothing (moving would break it)
+      C0 casting (a cast bar is running)           -> nothing (moving would break it); only its own self-save
+                                                       cuts it (C0_self_save: Owenheal itself in danger by C2's line
+                                                       -> Desperate Prayer / Power Word: Shield on itself, after the
+                                                       global cooldown; C, Supervisor msg_93b5c09eaa35, 2026-12-09)
       C1 following someone out of sight (C2 / C4 start that follow after two sight failures on him, user
          2026-12-05 "看不到人，就跟随") -> stop_follow once its own look shows him, within 5 yd, after 10 s
       C2 someone in danger                          -> emergency heal (main -> self -> others); while the server
@@ -827,14 +831,41 @@ def busy(c):
     return c.now < c.memory.get("busy_until", 0)
 
 
+def c0_self_save(c):
+    """During its own cast bar only its self-save may cut it (C, Supervisor for the user msg_93b5c09eaa35, a bug fix:
+    "读条中只有 C2_danger 救自己（Desperate Prayer、Shield）可以在 GCD 过后顶掉读条，其他都等读条结束"): Owenheal itself in
+    danger by C2's line (dangers(): below DANGER_HP now or in DANGER_AHEAD_S at its loss rate) -> Desperate Prayer, else
+    Power Word: Shield on itself (no Weakened Soul), top ranks, one cast with the other as its fallback (C2_danger's
+    self order without its bars and Renew). The server takes a cast during the bar only after the global cooldown
+    and then cancels the bar (Southshore 2026-12-08), so the rows wrap this in no_cast_in_gcd(hold=False): inside the
+    global cooldown the casting row below holds. Else None: the casting row holds (no heal on anyone else, no Renew,
+    no walk, follow, stop_follow or potion while the bar runs)."""
+    me = next((p for p in dangers(c) if p["role"] == "self"), None)
+    if me is None:
+        return None
+    shield = top(c, PWS) if not weakened(c, me["id"]) else None
+    spells = [s for s in (top(c, DP), shield) if s]
+    if not spells:
+        return None
+    return cast(spells[0], None, spells[1:],
+                why=f"self-save during its cast bar: {me['hp']}% (3 s: {me['ahead']:.0f}%)")
+
+
+# its own cast bar (C, Supervisor msg_93b5c09eaa35): the self-save row first (an action after the global cooldown, else
+# None), then the hold; C_fight names them C0_self_save / C0_casting, R_retreat and ROOTED self_save / casting
+SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_self_save, hold=False)
+
+
 # Held in place in a retreat, rooted (shared.retreat_group(rooted=...); a stun sends nothing, before these rows;
 # Supervisor for the user 2026-12-08, msg_1f58903c6869 "治疗定身时照常读条治疗"): its fight heals with cast bars, as in
 # C_fight, walking to nobody (flags["no_walk"]: c2_danger / c4_heal go on to the next one in reach). The retreat's
 # "除非救急，否则不加血" (user 2026-12-07) is for the run: while rooted it cannot run. The first row that decides wins,
-# else the group's hold. Then-functions: HOLD (wait), the C_fight rules wrapped as there (no cast in the global
-# cooldown: HOLD; a cast bar while the server follow is on: stop_follow first).
+# else the group's hold. Then-functions: HOLD (wait), SELF_SAVE_IN_BAR (its self-save during its bar after the global
+# cooldown, else None), the C_fight rules wrapped as there (no cast in the global cooldown: HOLD; a cast bar while the
+# server follow is on: stop_follow first).
 ROOTED = (
     # row          condition        then
+    ("self_save",  busy,            SELF_SAVE_IN_BAR),   # 读条中只救自己（绝望祷言、盾），GCD 过后可顶掉读条（Supervisor 改动 C）
     ("casting",    busy,            lambda c: HOLD),                                           # 读条中：不打断
     ("C2_danger",  lambda c: True,  S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),     # 濒危救治（含自己的
                                                                                                # 绝望祷言、盾）
@@ -844,10 +875,14 @@ ROOTED = (
 
 TREE = Group(
     "Owenheal",
-    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
+    breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05); it wins over its own
+    #               cast bar too (drowning beats a heal; C, msg_93b5c09eaa35)
     # the party retreats (module 2 decides, user 2026-12-06): the way back, instant heals between the legs; held in
-    # place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869)
+    # place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869); its own cast bar (one started
+    # before the retreat): only its self-save cuts it, the walk and the instants wait for it (C, msg_93b5c09eaa35)
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
+                    before=(Rule("self_save", busy, SELF_SAVE_IN_BAR),      # 读条中只救自己（改动 C）
+                            Rule("casting", busy, lambda c: HOLD)),         # 其他都等读条结束：不走、不放瞬发
                     rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
@@ -863,6 +898,7 @@ TREE = Group(
           Rule("follow_main", lambda c: True, b_follow),
           when=lambda c: not fight(c)),
     Group("C_fight",
+          Rule("C0_self_save", busy, SELF_SAVE_IN_BAR),   # 读条中只救自己（绝望祷言、盾），GCD 过后可顶掉读条（改动 C）
           Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("C1_sight_follow", lambda c: True, c1_sight_follow),
           Rule("C2_danger", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(c2_danger, bar_s))),

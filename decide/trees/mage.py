@@ -19,7 +19,10 @@ teamfight frost guard). One action a pass (since 2026-12-06 the guard may run a 
   [W] a hand-off it started (W_handoff, before everything but surfacing): cancel (GIVE_CANCEL) / offer the water /
       accept after the check / confirm it closed / wait (handoff.py, docs/design-water-handoff-20261208.md)
   [C] in combat
-      C0 casting (a cast bar is running)           -> nothing
+      C0 casting (a cast bar is running)           -> nothing; only its own emergency cuts it (C0_self_save: C2
+                                                       survive's Frost Nova on a mob hitting it in melee, after the
+                                                       global cooldown; C, Supervisor msg_93b5c09eaa35, 2026-12-09;
+                                                       the same rows first in R_retreat and ROOTED)
       (C1, the fight-start back-off, was dropped 2026-12-04: user, v2 needs none)
       C2 保命: hp < 50 % (walking: < 60 %), out of Owenheal's 30 yd or sight
                                                     -> Frost Nova when a mob hits it in melee (next round: walk);
@@ -1084,6 +1087,34 @@ def rooted_casting(c):
     return c.now < c.memory.get("busy_until", 0)
 
 
+def c0_survive_nova(c):
+    """During its own cast bar (Frostbolt, Fireball, Polymorph, Flamestrike, Conjure Water) only its own emergency may
+    cut it (C, Supervisor for the user msg_93b5c09eaa35, the healer's principle "读条中只有 C2_danger 救自己 ... 可以在 GCD
+    过后顶掉读条，其他都等读条结束", "法师 ... 也按同样原则检查一遍"): C2_survive's Frost Nova, the part of its 保命 that
+    saves it at once. C2_survive's conditions (hp below SURVIVE_HP, SURVIVE_EXIT_HP while its survive walk is on;
+    Owenheal, else the main, farther than SAVE_MAX_YD or out of its sight; not right after its own Frost Nova, which
+    walks next) and a mob hitting it in melee with nothing Frost Nova would pull or wake (nova_ok need_on_me). The
+    survive walk and Fire Blast wait for the bar: a walk helps only seconds later and the bar ends within them, Fire
+    Blast is damage. Blink, Ice Block, Ice Barrier, Mana Shield: not in its skill file. Read-only: c2_survive keeps the
+    bookkeeping. The server takes it only after the global cooldown and then cancels the bar (Southshore 2026-12-08):
+    the rows wrap it in no_cast_in_gcd(hold=False), inside the global cooldown the casting row holds. None: it holds."""
+    m = c.memory
+    hp = c.my["hp_pct"] if c.my["hp_pct"] is not None else 100
+    if hp >= (SURVIVE_EXIT_HP if m.get("save") else SURVIVE_HP):
+        return None
+    _name, anchor, seen = heal_anchor(c)
+    if not anchor or (dist(c.my["pos"], anchor) <= SAVE_MAX_YD and seen is not False):
+        return None   # in Owenheal's reach and sight: no emergency of its own
+    if m.get("walk_off") or not nova_ok(c, need_on_me=True):
+        return None
+    return cast(top(c, NOVA), why=f"survive during its cast bar: hp {hp}%, freeze the mob on me")
+
+
+# its own cast bar (C, Supervisor msg_93b5c09eaa35): the self-save row first (Frost Nova after the global cooldown, else
+# None), then the hold; C_fight names them C0_self_save / C0_casting, R_retreat and ROOTED self_save / casting
+SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_survive_nova, hold=False)
+
+
 def c3_refresh(c):
     """Its held sheep in the last RESHEEP_LEFT_S (real end): extend the mark now, even if this round waits (GCD); walking:
     stop first (a cast bar); else Polymorph it again."""
@@ -2059,10 +2090,12 @@ def casts(rule, new_sheep=False):
 
 # Held in place in a retreat, rooted (shared.retreat_group(rooted=...); a stun sends nothing, before these rows;
 # Supervisor for the user 2026-12-08, msg_1f58903c6869; switch retreat_rooted, off by default): the first row that decides wins, else the group's hold.
-# Then-functions: HOLD (wait), r_nova (an instant; logs frost_nova; None in the global cooldown), casts(...) (no cast
-# in the global cooldown: HOLD; a cast bar while the server follow is on: stop_follow first).
+# Then-functions: HOLD (wait), SELF_SAVE_IN_BAR (its Frost Nova during its bar after the global cooldown, else None),
+# r_nova (an instant; logs frost_nova; None in the global cooldown), casts(...) (no cast in the global cooldown: HOLD;
+# a cast bar while the server follow is on: stop_follow first).
 ROOTED = (
     # row           condition         then
+    ("self_save",   rooted_casting,   SELF_SAVE_IN_BAR),       # 读条中只救自己：保命的冰霜新星，GCD 过后可顶掉读条（改动 C）
     ("casting",     rooted_casting,   lambda c: HOLD),         # 读条中：不打断（同 C0_casting）
     ("frost_nova",  lambda c: True,   r_nova),                 # 10 码内 2 只以上在打队伍的怪：先冰霜新星（r_nova 的条件）
     ("nuke",        lambda c: True,   casts(r_rooted_nuke)),   # 最近的在打它的怪：火焰冲击 > 寒冰箭 > 火球，原地读条也行
@@ -2075,8 +2108,12 @@ TREE = Group(
     # the water hand-off it started (2026-12-08, off by default): cancel / offer / accept / confirm / wait
     Group("W_handoff", *(Rule(n, w, t) for n, w, t in GIVE), when=give_active),
     # the party retreats (module 2 decides, user 2026-12-06): Frost Nova on 2+ melee mobs first, then the way back;
-    # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869)
-    S.retreat_group(before=(Rule("frost_nova", lambda c: True, r_nova),),
+    # held in place: the ROOTED rows (a stun: nothing; Supervisor 2026-12-08, msg_1f58903c6869); its own cast bar (one
+    # started before the retreat): only its survive Frost Nova cuts it, the retreat's Frost Nova and the walk wait (C,
+    # msg_93b5c09eaa35)
+    S.retreat_group(before=(Rule("self_save", rooted_casting, SELF_SAVE_IN_BAR),   # 读条中只救自己（改动 C）
+                            Rule("casting", rooted_casting, lambda c: HOLD),       # 其他都等读条结束：不走、不放冰环
+                            Rule("frost_nova", lambda c: True, r_nova)),
                     rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
@@ -2095,6 +2132,7 @@ TREE = Group(
           Rule("follow_main", lambda c: True, lambda c: S.b_follow(c, drink_hold=False)),
           when=lambda c: not fight(c)),
     Group("C_fight",
+          Rule("C0_self_save", rooted_casting, SELF_SAVE_IN_BAR),   # 读条中只救自己：保命的冰霜新星，GCD 过后可顶掉读条（改动 C）
           Rule("C0_casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
           Rule("C2_survive", lambda c: True, casts(c2_survive)),
           # at the walk-off spot without sight to the main or its target: void it, walk off less (2026-12-08)

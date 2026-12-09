@@ -6,6 +6,10 @@ follows the bar the teammates' looks show (c.me["cast"] / ["cast_seen"] / ["cast
 rounds in a row -> it ends early; nobody sees it -> its own timing as before; its own later cast the server accepted ->
 the server cancelled the bar (Southshore 2026-12-08), the wait ends (decide/trees/shared.py follow_cast_bar /
 cut_cast_bar). The members get a `cast` the way the collector would build it (collector/record.py _member_cast).
+C (the Supervisor's bug-fix ruling in the same message): during its own cast bar only its self-save may cut it (the
+healer's C2_danger self-save: Desperate Prayer / Power Word: Shield on itself; the mage's C2_survive Frost Nova), after
+the global cooldown; every other cast, walk and follow waits for the bar, in a fight, a retreat and out of combat; the
+paladin was checked (its rows unchanged).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
 import unittest
@@ -15,8 +19,10 @@ from decide import skills as skills_mod
 from decide.context import Context
 from decide.tests import test_mage as TM
 from decide.tests import test_paladin as TP
-from decide.tests.test_healer import HEAL, Sim, act, mob
-from decide.trees import mage
+from decide.tests import test_retreat as TR
+from decide.tests.party import IDS, SPELL, Party, mob as pmob
+from decide.tests.test_healer import DP, HEAL, PWS, Sim, act, mob
+from decide.trees import healer, mage
 from decide.trees import shared as S
 
 SPELLS = {2054: {"id": 2054, "name": "Heal", "rank": "Rank 1"}, 2050: {"id": 2050, "name": "Lesser Heal", "rank": "Rank 1"},
@@ -329,6 +335,283 @@ class PaladinGuard(unittest.TestCase):
             got[shown] = s.round()["by"]                       # t + 3
         self.assertEqual(got[True], "Owenlight/emergency_heal/casting")
         self.assertEqual(got[False], "Owenlight/buffs", "unseen: the bar is over at t + 2.5, as before")
+
+
+# ------------------------------------------------------------------------------------------------------------------- C
+# Supervisor for the user (msg_93b5c09eaa35, a bug fix): "读条中只有 C2_danger 救自己（Desperate Prayer、Shield）可以在 GCD
+# 过后顶掉读条，其他都等读条结束。法师（Frostbolt/Fireball 读条中插 Frost Nova 等）也按同样原则检查一遍".
+def sent_kinds(s):
+    return [(a[0], a[1].get("spell")) for a in s.sent]
+
+
+class HealerBar(unittest.TestCase):
+    """Owenheal's Heal on the tank at 1000 (2.5 s bar, the tree's global cooldown to 1001.5)."""
+
+    def heal(self, s, hp=50):
+        s.mobs = [mob("m1", (6, 0, 0), attacking="Owentank")]
+        s.set("Owentank", combat=True, hp=hp, pos=(5, 0, 0))
+        d = s.round()
+        self.assertEqual(act(d).get("spell"), HEAL)
+
+    def test_an_instant_for_someone_else_in_danger_waits_for_the_bar(self):
+        s = Sim()
+        self.heal(s)
+        s.set("Owentank", hp=15)                          # C2_danger would shield him (an instant)
+        for _ in range(2):                                # 1001 (in the global cooldown), 1002 (after it)
+            d = s.round()
+            self.assertEqual((d["by"], s.sent), ("Owenheal/C_fight/C0_casting", []))
+        d = s.round()                                     # 1003: the bar is over
+        self.assertEqual((d["by"], act(d).get("spell"), act(d).get("target")),
+                         ("Owenheal/C_fight/C2_danger", PWS, "2136"))
+
+    def test_its_self_save_cuts_the_bar_after_the_global_cooldown(self):
+        s = Sim()
+        self.heal(s)
+        s.set("Owenheal", hp=12, combat=True, attackers=["m1"])
+        d = s.round()                                     # 1001: inside the global cooldown: nothing, not even it
+        self.assertEqual((d["by"], s.sent), ("Owenheal/C_fight/C0_casting", []))
+        d = s.round()                                     # 1002: Desperate Prayer, the shield as its fallback
+        self.assertEqual((d["by"], act(d).get("spell"), act(d).get("target")),
+                         ("Owenheal/C_fight/C0_self_save", DP, None))
+        self.assertEqual([f["spell"] for f in act(d)["fallback"]], [PWS])
+        d = s.round()                                     # 1003: the server cancelled the Heal: no bar to wait for
+        self.assertNotEqual(d["by"], "Owenheal/C_fight/C0_casting")
+        self.assertEqual([(x["cast_bar"], x["spell"], x["by"]) for x in bar_lines(s)],
+                         [("cut", "Heal", "Desperate Prayer")])
+
+    def test_its_self_save_comes_before_the_main_in_danger(self):
+        """Both in danger during the bar (a Heal on the main): only its own save may cut the bar, so that one."""
+        s = Sim()
+        self.heal(s)
+        s.set("Owentank", hp=15)
+        s.set("Owenheal", hp=12, combat=True, attackers=["m1"])
+        s.round()
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("spell")), ("Owenheal/C_fight/C0_self_save", DP))
+
+    def test_no_self_save_when_it_is_not_in_danger(self):
+        s = Sim()
+        s.set("Owenheal", hp=40)                                  # low, not falling: no danger by C2's line
+        self.heal(s)
+        s.set("Owenheal", hp=40, combat=True, attackers=["m1"])   # hit, still not in danger
+        s.round()
+        d = s.round()
+        self.assertEqual((d["by"], s.sent), ("Owenheal/C_fight/C0_casting", []))
+
+    def test_a_walk_to_the_safe_spot_waits_for_the_bar(self):
+        s = Sim()
+        s.walk_in()                                       # trail x = 0 .. 55, following the main
+        s.set("Owentank", pos=(55, 0, 0), combat=True, hp=50)
+        s.mobs = [mob("m1", (60, 0, 0), attacking="Owentank")]
+        for _ in range(3):                                # the fight's first round leaves the follow
+            d = s.round()
+            if act(d).get("spell") == HEAL:
+                break
+        self.assertEqual(act(d).get("spell"), HEAL)
+        t = s.now[0] - 1.0
+        s.set("Owenheal", attackers=["m2"])
+        s.mobs.append(mob("m2", (56, 2, 0), attacking="Owenheal"))   # C3 would walk off at once
+        while s.now[0] < t + 2.5:
+            d = s.round()
+            self.assertEqual((d["by"], s.sent), ("Owenheal/C_fight/C0_casting", []))
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do")), ("Owenheal/C_fight/C3_safe_spot", "move"))
+
+    def test_out_of_combat_the_follow_waits_for_the_bar(self):
+        s = Sim()
+        s.set("Owentank", pos=(3, 0, 0))
+        s.set("Owenfrost", hp=60, pos=(10, 0, 0))
+        d = s.round()                                     # Lesser Heal (top rank: 2.5 s)
+        self.assertEqual(d["by"], "Owenheal/B_out_of_combat/heal_below_70")
+        s.set("Owenfrost", hp=100)
+        s.set("Owentank", pos=(30, 0, 0))                 # the main walks off: a follow is due
+        for _ in range(2):
+            d = s.round()
+            self.assertEqual((d["by"], s.sent), ("Owenheal/B_out_of_combat/casting", []))
+        self.assertEqual(act(s.round()).get("do"), "follow")
+
+    def test_the_tree_holds_a_second_pass_after_a_cast_bar(self):
+        """The second action of a round (decide/pairing.py): after a Heal nothing more, the tree's own C0 holds (the
+        pass is dropped as "nothing"; pairing's "cast_bar" is the backstop); after its self-save during a bar the
+        second pass casts nothing either (one global cooldown)."""
+        p = Party(who=("Owenheal",), gcd_s=1.5)
+        p.settings = {"Owenheal": {"second_action": True}}
+        p.set("Owentank", pos=(5, 0, 0), combat=True, hp=50, target="A", attackers=["A"])
+        p.set("Owenheal", pos=(-10, 0, 0), combat=True)
+        p.mobs = [pmob("A", (6, 0, 0), "Owentank")]
+        g = p.guards["Owenheal"]
+        d = p.round()["Owenheal"]
+        self.assertEqual((d["action"]["spell"], d["second"]), (HEAL, None))
+        self.assertEqual(g.stats["second_skip"], {"nothing": 1})
+        p.set("Owenheal", hp=12, combat=True, attackers=["A"])
+        d = p.round()["Owenheal"]                          # in the global cooldown: no first action, no second pass
+        self.assertEqual((d["action"], d["by"]), (None, "Owenheal/C_fight/C0_casting"))
+        d = p.round()["Owenheal"]
+        self.assertEqual((d["action"]["spell"], d["by"]), (DP, "Owenheal/C_fight/C0_self_save"))
+        self.assertTrue(d["second"] is None or d["second"]["action"]["do"] != "cast", d["second"])
+
+
+def retreat_back():
+    """The party walked east and stood; mobs come from the east until module 2 calls the retreat
+    (decide/tests/test_retreat.py)."""
+    b = TR.Back()
+    b.p.walkers = {n: 7.0 for n in IDS}
+    TR.retreating(b)
+    return b
+
+
+class HealerRetreatBar(unittest.TestCase):
+    """A retreat while its own bar runs (one it started before): only its self-save cuts it; the walk and the
+    retreat's instants (r_heal) wait for it."""
+
+    def test_the_walk_waits_for_the_bar(self):
+        b = retreat_back()
+        g = b.p.guards["Owenheal"]
+        g.memory["busy_until"] = b.p.now[0] + 1.6
+        b.place(Owentank={"hp": 15, "combat": True, "attackers": ["m0"]})   # r_heal would shield him between legs
+        for _ in range(2):
+            res = b.round()
+            self.assertEqual((res["Owenheal"]["by"], res["Owenheal"]["sent"]), ("Owenheal/R_retreat/casting", []))
+        res = b.round()
+        self.assertNotEqual(res["Owenheal"]["by"], "Owenheal/R_retreat/casting")
+        self.assertTrue(res["Owenheal"]["by"].startswith("Owenheal/R_retreat/"), res["Owenheal"]["by"])
+
+    def test_its_self_save_goes(self):
+        b = retreat_back()
+        g = b.p.guards["Owenheal"]
+        g.memory["busy_until"] = b.p.now[0] + 1.6
+        g.memory["gcd_until"] = 0.0
+        b.place(Owenheal={"hp": 14, "combat": True, "attackers": ["m0"]})
+        res = b.round()
+        a = act(res["Owenheal"])
+        self.assertEqual((res["Owenheal"]["by"], a.get("spell"), a.get("target")),
+                         ("Owenheal/R_retreat/self_save", SPELL["Owenheal"]["Desperate Prayer"], None))
+        res = b.round()                                   # the bar is cut: it walks on
+        self.assertEqual(act(res["Owenheal"]).get("do"), "move")
+
+
+class MageBar(unittest.TestCase):
+    """Owenfrost's Fireball on the tank's target (Fire Blast and Frostbolt kept out), Owenheal 60 yd off."""
+
+    def fireball(self, s):
+        s.ex.unavailable["Fire Blast"] = 1e12
+        s.ex.unavailable["Frostbolt"] = 1e12
+        s.set("Owenheal", pos=(-60, 0, 0))
+        s.fight([TM.mob("A", (1, 0, 0), "Owentank")], me=(0, 15, 0))
+        s.hold_threat()
+        t = s.now[0]
+        self.assertEqual(act(s.round()).get("spell"), TM.FBALL)
+        return t
+
+    def test_its_survive_frost_nova_cuts_the_bar_after_the_global_cooldown(self):
+        s = TM.Sim()
+        t = self.fireball(s)
+        s.mobs.append(TM.mob("X", (1, 15, 0), "Owenfrost"))
+        s.set("Owenfrost", hp=40, combat=True, attackers=["X"])
+        d = s.round()                                     # t + 1: inside the global cooldown
+        self.assertEqual((d["by"], s.sent), ("Owenfrost/C_fight/C0_casting", []))
+        d = s.round()                                     # t + 2: Frost Nova
+        self.assertEqual((d["by"], act(d).get("spell")), ("Owenfrost/C_fight/C0_self_save", TM.NOVA))
+        self.assertLess(s.now[0] - 1.0, t + 3.0, "inside the Fireball's bar")
+        d = s.round()
+        self.assertNotEqual(d["by"], "Owenfrost/C_fight/C0_casting", "the bar is cut: C2_survive walks / fights on")
+
+    def test_in_owenheals_reach_no_frost_nova_into_the_bar(self):
+        """Hit in melee and low, but Owenheal is 20 yd off and sees it: no emergency of its own (C2_survive's own
+        condition), the bar runs out."""
+        s = TM.Sim()
+        t = self.fireball(s)
+        s.set("Owenheal", pos=(-20, 15, 0), seen_by=["Owenfrost"])
+        s.mobs.append(TM.mob("X", (1, 15, 0), "Owenfrost"))
+        s.set("Owenfrost", hp=40, combat=True, attackers=["X"])
+        while s.now[0] < t + 3.0:
+            d = s.round()
+            self.assertEqual((d["by"], s.sent), ("Owenfrost/C_fight/C0_casting", []))
+
+    def test_the_survive_walk_and_fire_blast_wait_for_the_bar(self):
+        """Low and far from Owenheal but nothing on it in melee: C2_survive would walk (or Fire Blast): it waits."""
+        s = TM.Sim()
+        t = self.fireball(s)
+        s.walked("Owenfrost", [(x, 15, 0) for x in range(-40, 1, 5)])
+        s.mobs.append(TM.mob("X", (1, 35, 0), "Owenfrost"))   # a caster 20 yd off
+        s.set("Owenfrost", hp=40, combat=True, attackers=["X"])
+        s.ex.unavailable.pop("Fire Blast", None)
+        while s.now[0] < t + 3.0:
+            d = s.round()
+            self.assertEqual((d["by"], s.sent), ("Owenfrost/C_fight/C0_casting", []))
+        self.assertEqual(s.round()["by"], "Owenfrost/C_fight/C2_survive")
+
+    def test_a_retreat_waits_for_the_bar_but_its_frost_nova_goes(self):
+        b = retreat_back()
+        g = b.p.guards["Owenfrost"]
+        mx, my = b.p.pos("Owenfrost")[0], b.p.pos("Owenfrost")[1]
+        b.p.mobs += [pmob("a", (mx + 2, my, 0), "Owenfrost"), pmob("b", (mx + 1, my + 2, 0), "Owenfrost")]
+        b.p.set("Owenfrost", attackers=["a", "b"], combat=True)
+        g.memory["busy_until"] = b.p.now[0] + 1.6
+        res = b.round()                                   # r_nova would root them, the walk would go: both wait
+        self.assertEqual((res["Owenfrost"]["by"], res["Owenfrost"]["sent"]), ("Owenfrost/R_retreat/casting", []))
+        b.p.set("Owenfrost", hp=40, attackers=["a", "b"], combat=True)
+        b.p.set("Owenheal", pos=(b.p.pos("Owenheal")[0] - 60, 0, 0))   # out of Owenheal's reach: its own emergency
+        g.memory["gcd_until"] = 0.0
+        res = b.round()
+        self.assertEqual((res["Owenfrost"]["by"], act(res["Owenfrost"]).get("spell")),
+                         ("Owenfrost/R_retreat/self_save", SPELL["Owenfrost"]["Frost Nova"]))
+
+
+class PaladinBar(unittest.TestCase):
+    """Checked, unchanged (the same principle only where the same bug is): its self_save is the tree's first node
+    and cuts its own bar after the global cooldown (allowed); the rescue and the retreat break a bar on someone else
+    by an earlier Supervisor design (decide/README.md: "救治疗、大撤退、上浮在它前面，照常会打断读条")."""
+
+    def test_its_self_save_cuts_its_holy_light_and_the_wait_ends(self):
+        s = TP.Sim()
+        s.round()
+        s.set("Owenheal", alive=False)
+        s.set("Owenblade", hp=15, pos=(5, 0, 0))
+        self.assertEqual(act(s.round()).get("spell"), TP.HOLY_LIGHT)
+        s.set("Owenblade", hp=100)
+        s.mobs = [TP.mob("W", (1, 0, 0), "Owenlight")]
+        s.set("Owenlight", hp=12, combat=True, attackers=["W"])
+        d = s.round()                                     # in the global cooldown: the bar's hold
+        self.assertEqual(d["by"], "Owenlight/emergency_heal/casting")
+        d = s.round()
+        self.assertEqual(d["by"], "Owenlight/self_save")
+        d = s.round()
+        self.assertNotEqual(d["by"], "Owenlight/emergency_heal/casting", "cut: no wait for a bar that is gone")
+
+
+class Rows(unittest.TestCase):
+    """Where the self-save row sits: first, before the hold, in every place the bar is held in a fight or retreat."""
+
+    def test_healer(self):
+        fight = next(n for n in healer.TREE.children if n.name == "C_fight")
+        self.assertEqual([n.name for n in fight.children[:3]], ["C0_self_save", "C0_casting", "C1_sight_follow"])
+        r = next(n for n in healer.TREE.children if n.name == "R_retreat")
+        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "self_save", "casting", "walk",
+                                                         "instant_heal", "hold"])
+        self.assertEqual([n for n, _w, _t in healer.ROOTED][:2], ["self_save", "casting"])
+        self.assertIs(fight.children[0].then, healer.SELF_SAVE_IN_BAR)
+        self.assertIs(r.children[2].then, healer.SELF_SAVE_IN_BAR)
+        self.assertIs(healer.ROOTED[0][2], healer.SELF_SAVE_IN_BAR)
+        self.assertIs(healer.TREE.children[0].name, "A_breath", "surfacing wins over its own bar")
+
+    def test_mage(self):
+        fight = next(n for n in mage.TREE.children if n.name == "C_fight")
+        self.assertEqual([n.name for n in fight.children[:3]], ["C0_self_save", "C0_casting", "C2_survive"])
+        r = next(n for n in mage.TREE.children if n.name == "R_retreat")
+        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "self_save", "casting", "frost_nova",
+                                                         "walk", "hold"])
+        self.assertEqual([n for n, _w, _t in mage.ROOTED][:2], ["self_save", "casting"])
+        self.assertIs(fight.children[0].then, mage.SELF_SAVE_IN_BAR)
+        self.assertIs(r.children[2].then, mage.SELF_SAVE_IN_BAR)
+        self.assertIs(mage.ROOTED[0][2], mage.SELF_SAVE_IN_BAR)
+
+    def test_the_travel_hold_and_out_of_combat_hold_for_the_bar_first(self):
+        for tree in (healer.TREE, mage.TREE):
+            for g in ("T_travel", "B_out_of_combat"):
+                grp = next(n for n in tree.children if n.name == g)
+                names = [n.name for n in grp.children]
+                self.assertIn("casting", names[:2], (tree.name, g, names))   # T_travel: after its stop_attack
 
 
 if __name__ == "__main__":

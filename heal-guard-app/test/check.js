@@ -609,6 +609,15 @@ check('paladin rescue heal: holding for its cast bar', f.text.includes('解围�
 f = g({ action: { do: 'cast', spell: 5573, fallback: [{ spell: 633, target: '2135' }], why: 'save itself at 14%' }, by: 'Owenlight/self_save',
   result: { ok: true, tool: 'cast', spell: 'Divine Protection', spell_id: 5573, tried: [{ spell: 'Divine Protection', id: 5573, ok: true }] } }, 'paladin', 'Owenlight');
 check('paladin self save: node names and the danger key', f.label === '自救' && f.text.includes('自救') && f.key === 'danger' && !/undefined/.test(f.text), f);
+// only its own save cuts its cast bar (C, Supervisor msg_93b5c09eaa35): the healer's / mage's rows during the bar
+f = g({ action: { do: 'cast', spell: 19236, fallback: [{ spell: 600 }], why: 'self-save during its cast bar: 14% (3 s: 8%)' }, by: 'Owenheal/C_fight/C0_self_save',
+  result: { ok: true, tool: 'cast', spell: 'Desperate Prayer', spell_id: 19236, tried: [{ spell: 'Desperate Prayer', id: 19236, ok: true }] } });
+check('healer self-save during its cast bar: node name and the danger key', f.label === '读条中自救' && f.text.includes('战斗 › 读条中自救') && f.key === 'danger' && !/C0_self_save|undefined/.test(f.parts.map((p) => p.s).join('|')), f);
+f = g({ action: { do: 'cast', spell: 122, why: 'survive during its cast bar: hp 38%, freeze the mob on me' }, by: 'Owenfrost/R_retreat/self_save',
+  result: { ok: true, tool: 'cast', spell: 'Frost Nova', spell_id: 122, tried: [{ spell: 'Frost Nova', id: 122, ok: true }] } }, 'frost', 'Owenfrost');
+check('mage self-save during its cast bar in a retreat', f.label === '自救' && f.text.includes('大撤退 › 自救') && f.key === 'danger', f);
+f = g({ hold: 'Owenheal/R_retreat/casting', src: 3 });
+check('healer retreat holds for its cast bar', f.text === '大撤退 › 施法中：本轮不动作', f);
 // a party buff (shared.party_buff_verify, 2026-12-08): the teammate it was cast on
 f = g({ rotation: 'buff_missed', spell: 'Power Word: Fortitude', target: 'Owentank', misses: 1, retry_in_s: 10 });
 check('rotation: a party buff that did not land names him', f.text.includes('Power Word: Fortitude → Owentank') && f.text.includes('10 秒内不再放') && !/undefined/.test(f.text), f);

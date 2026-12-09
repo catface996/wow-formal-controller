@@ -453,8 +453,10 @@ class Mage(unittest.TestCase):
 
     def test_the_rows_in_order(self):
         rooted = M.TREE.children[2].children[0]
-        self.assertEqual([r.name for r in rooted.children], ["stunned", "unread", "casting", "frost_nova", "nuke", "hold"])
-        self.assertEqual([n for n, _w, _t in M.ROOTED], ["casting", "frost_nova", "nuke"])
+        self.assertEqual([r.name for r in rooted.children],
+                         ["stunned", "unread", "self_save", "casting", "frost_nova", "nuke", "hold"])
+        # self_save: its survive Frost Nova may cut its own cast bar (C, Supervisor msg_93b5c09eaa35)
+        self.assertEqual([n for n, _w, _t in M.ROOTED], ["self_save", "casting", "frost_nova", "nuke"])
 
 
 class Healer(unittest.TestCase):
@@ -561,7 +563,9 @@ class Healer(unittest.TestCase):
 
     def test_the_rows_in_order(self):
         rooted = H.TREE.children[1].children[0]
-        self.assertEqual([r.name for r in rooted.children], ["stunned", "unread", "casting", "C2_danger", "C4_heal", "hold"])
+        # self_save: its self-save may cut its own cast bar (C, Supervisor msg_93b5c09eaa35)
+        self.assertEqual([r.name for r in rooted.children],
+                         ["stunned", "unread", "self_save", "casting", "C2_danger", "C4_heal", "hold"])
 
 
 class Trees(unittest.TestCase):

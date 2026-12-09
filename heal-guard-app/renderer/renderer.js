@@ -42,6 +42,8 @@ const NODE = {
   drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
   buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',
   emergency_heal: '应急治疗', heal: '加血', heal_healer: '给治疗加血', self_save: '自救',
+  // its own cast bar: only its self-save may cut it (C, Supervisor msg_93b5c09eaa35, 2026-12-09)
+  C0_self_save: '读条中自救',
   // rogue
   C0_drop_controlled: '不打被控的怪', C1_survive: '保命', C2_interrupt: '打断', C3_protect_healer: '保护治疗', gouge: '凿击',
   walk_to_mob: '走向怪', C4_threat: '降仇恨', C5_assist: '协助主力', target_asleep: '目标被控', leash: '太远不追',
