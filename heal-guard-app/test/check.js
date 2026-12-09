@@ -557,6 +557,24 @@ check('cast failed: Shadow Word: Pain taken back', f.text.endsWith('取消 公�
 f = g({ cast_failed: 'Lay on Hands', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd', 'loh_cooldown'] }, 'light', 'Owenlight');
 check('cast failed: Lay on Hands cooldown record taken back', f.text.endsWith('技能冷却标记、公共冷却等待、Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）'), f);
 
+// its own cast bar as the teammates' looks show it (decide/trees/shared.py follow_cast_bar / cut_cast_bar, A,
+// Supervisor msg_93b5c09eaa35): pushed back, seen ended, nobody sees it, cut by its own later cast
+f = g({ cast_bar: 'pushed', spell: 'Heal', after_s: 1.9, left_ms: 1300, total_ms: 2500, viewer: 'Owentank', read_age_s: 0.1, by_s: 0.7, wait_s: 1.2, capped: false, src: 12 });
+check('cast bar pushed back', f.label === '读条' && f.type === 'event' && f.who === 'Owenheal'
+  && f.text === 'Heal 读条被推迟（施法后 1.9 秒）：Owentank 看到还剩 1300 毫秒（0.1 秒前读到），读条等待延长 0.7 秒，还要等 1.2 秒', f);
+f = g({ cast_bar: 'pushed', spell: 'Fireball', after_s: 2.9, left_ms: 3000, viewer: 'Owenheal', read_age_s: 0.1, by_s: 1.4, wait_s: 1.5, capped: true }, 'frost', 'Owenfrost');
+check('cast bar pushed back to the cap', f.text.endsWith('还要等 1.5 秒（到上限：施法时间 + 2 秒）') && f.who === 'Owenfrost', f);
+f = g({ cast_bar: 'ended', spell: 'Holy Light', after_s: 2.0, early_s: 1.1, how: ['idle', 'idle'], reads_s: [0.9, 1.9] }, 'light', 'Owenlight');
+check('cast bar seen ended', f.type === 'event' && f.text === 'Holy Light 读条已结束（施法后 2 秒）：连续两轮队友看到它没在读条，提前 1.1 秒不再等', f);
+f = g({ cast_bar: 'ended', spell: 'Heal', after_s: 2.0, early_s: 0.5, how: ['idle', 'other'], reads_s: [0.9, 1.9], other: 'Renew' });
+check('cast bar ended: another spell seen', f.text.includes('没在读条 / 在读别的技能（Renew）') && !/undefined/.test(f.text), f);
+f = g({ cast_bar: 'unseen', spell: 'Frostbolt', after_s: 0.9, left_s: 1.7, dry_run: true }, 'frost', 'Owenfrost');
+check('cast bar nobody sees', f.type === 'sys' && f.cls === 'c-tick' && f.text === '【演练】Frostbolt 读条（施法后 0.9 秒）：没有队友看得到它，按自己的计时等（还剩 1.7 秒）', f);
+f = g({ cast_bar: 'cut', spell: 'Heal', by: 'Desperate Prayer', left_s: 0.6, after_s: 1.9 });
+check('cast bar cut by its own cast', f.type === 'event' && f.text.startsWith('Heal 读条被自己的 Desperate Prayer 顶掉（施法后 1.9 秒）') && f.text.endsWith('原本还剩 0.6 秒）'), f);
+f = g({ cast_bar: 'cut', spell: null, by: 'Renew', left_s: 1.0 });
+check('cast bar cut, the bar not known (an older wait)', f.text.startsWith('读条被自己的 Renew 顶掉（公共冷却过后') && !/undefined|null/.test(f.text), f);
+
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');
 check('flee start, a mob ahead', f.key === 'flee' && f.label === '逃跑' && f.cls === 'c-incident' && f.text.includes('Defias Miner（12%）逃跑') && f.text.includes('Defias Overseer（离它的去路 12 码）') && f.text.includes('近战不追'), f);

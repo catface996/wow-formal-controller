@@ -751,6 +751,7 @@ def prepare(c):
         learn(c, c.last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     sheep_failed(c)  # ... and a failed Polymorph's sheep mark goes (Supervisor msg_5cce61623b71)
+    S.follow_cast_bar(c)  # its cast bar's wait follows the server's bar as the teammates see it (A, 2026-12-09)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     S.fleeing(c)  # every pass, so the mobs' tracks have no gaps

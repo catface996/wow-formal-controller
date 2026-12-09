@@ -143,7 +143,7 @@ Supervisor（替用户定）："敌对 NPC 进守护的怪物列表：做。每�
 
 ## 队员自己的读条（2026-12-08）
 
-Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 里看到的读条，守护按服务器读条等"。这里只做采集这一半；守护那一半（`busy_until` 跟着服务器的读条走）等改动 D 合进来以后再做。
+Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 里看到的读条，守护按服务器读条等"。这里只做采集这一半；守护那一半（`busy_until` 跟着服务器的读条走）2026-12-09 做了，见 decide/README.md"读条等待跟着服务器的读条"。
 
 **为什么**：一个角色自己的读条，既不在他自己 look 的 `self` 里，也不在他的 `status` 里，只在队友 look 里他那个实体的 `cast` 里，而且只在他在队友视线里的时候才有（look 只列看得见的单位）。2026-12-08 南海镇实测：Owentank 的 look 里，2.5 码外的 Owenheal 带着 `cast {name: Heal, spell_id 6063, left_ms 2269 → 1770 → 1200 → 707, total_ms 2500, target Owenheal}`（`left_ms` 是读条还剩多久，法术已经在飞时是 0）。守护现在从服务器回 "OK queued" 起按技能的施法时间给自己的读条计时（内存里的 `busy_until`，治疗的 `C0_casting` 这段时间一直等）。被打会推迟读条，读条实际结束得比这晚；而自己读条时、公共冷却过后再发一个施法，会把读条打断。
 
@@ -160,7 +160,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - 怪的 `cast` 不变（没有 `total_ms`、`viewer`、`read_ts`）。
 - 不多发调用：用的是每轮本来就有的 `look`。
 
-**守护在哪里读**：模块 2 把记录的 `members` 原样放进每个守护文件的 `collected.members`（`common/pipeline.py`），守护的 `Context.me`（`decide/context.py`）就是它自己那一条：自己的读条是 `c.me["cast"]`、`c.me["cast_seen"]`，队友的是 `c.collected[名字]["cast"]`。`c.my` 是模块 2 的指标（`indicators`），里面没有它。现在没有任何决策读它（测试 `common/tests/test_common.py` 的 `Pipeline.test_a_members_cast_bar_reaches_its_guard_as_me_cast`：采集的记录经模块 2 到守护的 `c.me["cast"]`）。
+**守护在哪里读**：模块 2 把记录的 `members` 原样放进每个守护文件的 `collected.members`（`common/pipeline.py`），守护的 `Context.me`（`decide/context.py`）就是它自己那一条：自己的读条是 `c.me["cast"]`、`c.me["cast_seen"]`，队友的是 `c.collected[名字]["cast"]`。`c.my` 是模块 2 的指标（`indicators`），里面没有它。2026-12-09 起治疗、法师、骑士的树读它自己的这三项（`decide/trees/shared.py` 的 `follow_cast_bar`）（测试 `common/tests/test_common.py` 的 `Pipeline.test_a_members_cast_bar_reaches_its_guard_as_me_cast`：采集的记录经模块 2 到守护的 `c.me["cast"]`）。
 
 **look 的格式是怎么核对的**：
 
@@ -169,7 +169,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 - 2026-12-08 23:50 UTC 的 `data\snapshot.json`（seq 168）里每个队员的字段是 `server, id, ok, error, level, map, zone, pos, hp, power, alive, life, combat, attacked, attackers, auras, status_age_s, target, seen_by, hostile_aoe, read_ts, flying, transport, swimming, breath, transports, bags`，没有 `cast`：以前的采集把它丢掉了。
 - 上线后第一次有人读条时核对：记录里他的 `cast` 每轮 `left_ms` 往下走、`total_ms` 不变、`viewer` 是看得见他的人，被打时 `left_ms` 往回跳。
 
-**还不知道**（守护那一半要用）：打的时候一个队员多久会不在任何人的视线里（`cast_seen: false`）。日志里不记 `seen_by`，量不出来；2026-12-08 23:51 UTC 在铁炉堡不打的时候读了 40 份记录，五个人每一份都有人看得见。
+**还不知道**（守护那一半要用）：打的时候一个队员多久会不在任何人的视线里（`cast_seen: false`）。日志里不记 `seen_by`，量不出来；2026-12-08 23:51 UTC 在铁炉堡不打的时候读了 40 份记录，五个人每一份都有人看得见。守护那一半上线后，每个没人看得见的读条在守护日志里有一行 `{"cast_bar": "unseen"}`，可以从那里数。
 
 ## 包裹空位（2026-12-07）
 

@@ -16,7 +16,8 @@
   bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
                  failures, mobs the server called dead); undo_failed_cast: an accepted cast the server reported failed
                  (events, decide/castwatch.py) gives its waits back, failed_cast / undo_note: what a tree takes back of
-                 its own for it
+                 its own for it; follow_cast_bar: the cast bar's wait follows the server's bar as the teammates' looks
+                 show it (pushed back / ended / unseen; 2026-12-09, A)
   rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
                  unfollow_first, no_cast_in_gcd (rule wrappers)
 The fight-start back-off along the trail (retreat_yd) was dropped on 2026-12-04 (user: v2 needs no back-off; the
@@ -1129,7 +1130,9 @@ def fight_clock(c):
 def learn_common(c, last, cast_time=lambda entry: 0.0):
     """Moves, follow, cast bars (memory["busy_until"]), the global cooldown (memory["gcd_until"], any accepted cast),
     sight failures (memory["los"][target]) and mobs the server called dead (memory["dead"]) from the previous action
-    and the server's answer; a dry run counts as accepted, so a dry run decides like a live one.
+    and the server's answer; a dry run counts as accepted, so a dry run decides like a live one. An accepted cast with
+    a bar also records it for follow_cast_bar (memory["cast_bar"]); an accepted cast while its own bar's wait still
+    ran ends that wait (the server cancelled the bar: cut_cast_bar).
     -> (do, ok, spell entry or {}, target id, t, result) for the tree's own bookkeeping."""
     m, a, r, t = c.memory, last.get("action") or {}, dict(last.get("result") or {}), last.get("t") or c.now
     if r.get("ok") is None and r.get("dry_run"):
@@ -1142,12 +1145,19 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             entry = c.spell(r.get("spell_id")) or {}
             tid = (r.get("args") or {}).get("target") or c.my["id"]
             bar = cast_time(entry)
+            # its own bar's wait still ran: the server took this cast after the global cooldown, so it cancelled that
+            # bar (Southshore 2026-12-08, "cast failed: Heal (interrupted)"; A, msg_93b5c09eaa35): that wait ends here
+            before = m.get("busy_until")
+            cut = before is not None and before > t
+            if cut:
+                cut_cast_bar(c, before, t, entry.get("name"))
             # what this cast's waits replace, so a failure the server reports later (events, undo_failed_cast) can
-            # give them back; "prev": the previous accepted cast of this spell on this target (the repeat rule)
+            # give them back; "prev": the previous accepted cast of this spell on this target (the repeat rule).
+            # An instant that cut a bar: its "busy" is the cut (t), so a failure of it gives the bar's wait back
             key = _cast_key(entry.get("name"), tid)
             last_ok = m.setdefault("cast_last", {})
             m["cast_wait"] = {"t": t, "spell": entry.get("name"), "target": tid, "gcd_before": m.get("gcd_until", 0.0),
-                              "busy_before": m.get("busy_until"), "busy": t + bar if bar else None,
+                              "busy_before": before, "busy": t + bar if bar else (t if cut else None),
                               "prev": last_ok.get(key)}
             last_ok[key] = t
             for k in [k for k, v in last_ok.items() if v < t - REPEAT_FAIL_S]:   # too old to make a repeat
@@ -1155,6 +1165,11 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # instants too (issue 4)
             if bar:
                 m["busy_until"] = t + bar
+                # the server's bar, as the teammates see it, may move this wait (follow_cast_bar)
+                m["cast_bar"] = {"t": t, "spell": entry.get("name"), "id": entry.get("id"), "own": t + bar,
+                                 "max": t + bar + BAR_PUSH_MAX_S, "until": t + bar}
+            elif cut:
+                m["busy_until"] = t
         for tr in r.get("tried") or []:
             if tr.get("why") == "target" and tr.get("detail") == "sight" and tr.get("target"):
                 m.setdefault("los", {}).setdefault(str(tr["target"]), []).append(t)
@@ -1275,6 +1290,137 @@ def repeat_wait(c, timers, tid, every_s, what):
     every round). Named for the runner's cast_failed line ("waited", with "wait_s")."""
     timers[tid] = c.now - every_s + REPEAT_WAIT_S
     c.flags.setdefault("cast_waited", []).append(what)
+
+
+# ---------- its own cast bar as the server shows it (A, 2026-12-09) ----------
+# Supervisor for the user (msg_93b5c09eaa35): "A：collector 记队友 look 里看到的读条，守护按服务器读条等". The guard times
+# its own bar from the spell's cast time after "OK queued" (learn_common: memory["busy_until"]; the trees' casting /
+# C0_casting rules hold meanwhile). Measured 2026-12-08 in Southshore: hits push a bar back, so a pushed-back bar was
+# believed over too early; and a cast sent after the global cooldown while its own bar runs CANCELS that bar ("cast
+# failed: Heal (interrupted)", no Heal mana spent) and goes off at once. Since 2026-12-09 01:00 UTC the collector
+# gives every member its own bar as the teammates' looks show it (collector/README.md "队员自己的读条": c.me["cast"]
+# {spell_id, name, left_ms, total_ms, viewer, read_ts, ...}, c.me["cast_seen"], c.me["cast_idle_ts"]). follow_cast_bar
+# (the healer's, mage's and paladin's prepare, right after undo_failed_cast; the tank and the rogue have no cast bars)
+# makes the wait follow it, once a round:
+#   pushed  a teammate sees the same spell still running and ending (read_ts + left_ms / 1000) more than
+#           BAR_PUSH_MIN_S after the wait: the wait goes to that end, never past the cast time + BAR_PUSH_MAX_S
+#   ended   two rounds in a row, each with a later reading, show it not running that bar: no bar seen and a look
+#           showing it idle (cast_idle_ts) more than BAR_START_GRACE_S after the cast, or another spell's bar, or this
+#           one read finished (left_ms 0): the wait ends now. One round is not enough: viewers disagree (old teamfight
+#           looks: 12 of 25 disagreeing pairs had the bar go on, 8 of them at its start); a round that sees the bar
+#           running, or sees nothing, starts the count again
+#   unseen  nobody sees it (cast_seen False): the guard's own timing, as before (one line a bar); a pushback seen
+#           earlier stays (the bar only ends later than seen)
+#   cut     learn_common: a cast of its own the server accepted while the wait ran (after the global cooldown: inside
+#           it the server refuses and nothing is cut): the server cancelled that bar, its wait ends there
+# A record without cast_seen (an older collector) changes nothing. Lines {"cast_bar": "pushed" / "ended" / "unseen" /
+# "cut", ...} go to flags["cast_bar_log"] (the runner writes them after the round's action; console 「读条」).
+BAR_PUSH_MAX_S = 2.0      # a seen bar holds the wait at most the cast time + this after the cast (the Supervisor's cap:
+                          # two more rounds; a reading gone wrong cannot hold the guard longer)
+BAR_PUSH_MIN_S = 0.2      # a seen end less than this after the wait is the reading's own lag (the reply's way back,
+                          # the cast's way out): no change
+BAR_START_GRACE_S = 0.5   # an idle look read this soon after the cast may predate its bar: it says nothing of its end
+
+
+def cast_bar_log(c, line):
+    c.flags.setdefault("cast_bar_log", []).append(line)
+
+
+def _same_bar(cast, b):
+    """The bar a teammate's look shows is the spell it cast (by spell id or by name; only one bar runs at a time)."""
+    sid, bid = cast.get("spell_id"), b.get("id")
+    if _num(sid) and _num(bid) and int(sid) == int(bid):
+        return True
+    name = str(cast.get("name") or "").strip().lower()
+    return bool(name) and name == str(b.get("spell") or "").strip().lower()
+
+
+def bar_reading(c, b):
+    """This round's word on bar b (memory["cast_bar"]) from c.me: ("running", read time, its end, the cast seen),
+    ("over", read time, None, the cast seen or None) with how ("idle" / "other" / "done"), ("unseen", ...) or
+    ("none", ...): nothing to judge (no field, or only looks from before the cast / too soon after it). -> (kind, at,
+    end, cast, how)"""
+    me = c.me
+    seen = me.get("cast_seen")
+    if seen is None:
+        return "none", None, None, None, None    # the record does not say (an older collector)
+    if seen is False:
+        return "unseen", None, None, None, None
+    cast = me.get("cast") if isinstance(me.get("cast"), dict) else None
+    rt = cast.get("read_ts") if cast else None
+    if cast is not None and _num(rt) and rt > b["t"]:
+        left = cast.get("left_ms")
+        if _same_bar(cast, b) and _num(left) and left > 0:
+            return "running", float(rt), float(rt) + float(left) / 1000.0, cast, None
+        if rt > b["t"] + BAR_START_GRACE_S:
+            return "over", float(rt), None, cast, "done" if _same_bar(cast, b) else "other"
+        return "none", None, None, None, None
+    idle = me.get("cast_idle_ts")
+    if _num(idle) and idle > b["t"] + BAR_START_GRACE_S:
+        return "over", float(idle), None, None, "idle"
+    return "none", None, None, None, None
+
+
+def _set_bar_wait(c, b, until):
+    """The bar's wait (memory["busy_until"]) moves to `until`; the cast's own record of it too (memory["cast_wait"]
+    "busy"), so a failure the events report later still gives it back (undo_failed_cast)."""
+    m = c.memory
+    b["until"] = m["busy_until"] = until
+    w = m.get("cast_wait")
+    if isinstance(w, dict) and w.get("t") == b["t"] and w.get("busy") is not None:
+        w["busy"] = until
+
+
+def follow_cast_bar(c):
+    """prepare, every tree with cast bars, right after undo_failed_cast (and the tree's own take-backs): its bar's wait
+    follows the server's bar as the teammates' looks show it (the section above). Once a round: the second pass of the
+    round (the same time) changes nothing. The record goes when the wait is over, was taken back (events) or another
+    cast replaced it. -> the reading's kind, or None."""
+    m, b = c.memory, c.memory.get("cast_bar")
+    if not isinstance(b, dict):
+        return None
+    if m.get("busy_until") != b.get("until"):
+        m.pop("cast_bar", None)   # undo_failed_cast gave the wait back, or a newer cast's wait replaced it
+        return None
+    if c.now <= b.get("checked", -math.inf):
+        return None
+    b["checked"] = c.now
+    kind, at, end, cast, how = bar_reading(c, b)
+    base = {"spell": b.get("spell"), "after_s": round(c.now - b["t"], 2)}
+    if kind == "running":
+        b["over"] = None
+        if end > b["until"] + BAR_PUSH_MIN_S and b["until"] < b["max"]:
+            new = min(end, b["max"])
+            cast_bar_log(c, {"cast_bar": "pushed", **base, "left_ms": cast.get("left_ms"),
+                             "total_ms": cast.get("total_ms"), "viewer": cast.get("viewer"),
+                             "read_age_s": round(c.now - at, 2), "by_s": round(new - b["until"], 2),
+                             "wait_s": round(new - c.now, 2), "capped": end > b["max"]})
+            _set_bar_wait(c, b, new)
+    elif kind == "over":
+        prev = b.get("over")
+        if prev is not None and at > prev["at"] and c.now < b["until"]:
+            cast_bar_log(c, {"cast_bar": "ended", **base, "early_s": round(b["until"] - c.now, 2),
+                             "how": [prev["how"], how], "reads_s": [round(prev["at"] - b["t"], 2), round(at - b["t"], 2)],
+                             **({"other": cast.get("name")} if how == "other" and cast else {})})
+            _set_bar_wait(c, b, c.now)
+        elif prev is None or at > prev["at"]:
+            b["over"] = {"at": at, "how": how}
+    else:
+        b["over"] = None
+        if kind == "unseen" and not b.get("unseen") and c.now < b["until"]:
+            b["unseen"] = True
+            cast_bar_log(c, {"cast_bar": "unseen", **base, "left_s": round(b["until"] - c.now, 2)})
+    if c.now >= m.get("busy_until", 0.0):
+        m.pop("cast_bar", None)
+    return kind
+
+
+def cut_cast_bar(c, before, t, by):
+    """learn_common: a cast of its own the server accepted at t while its bar's wait ran until `before`: the server
+    cancelled that bar (Southshore 2026-12-08); the bar's record goes, one {"cast_bar": "cut"} line."""
+    b = c.memory.pop("cast_bar", None) or {}
+    cast_bar_log(c, {"cast_bar": "cut", "spell": b.get("spell"), "by": by, "left_s": round(before - t, 2),
+                     **({"after_s": round(t - b["t"], 2)} if "t" in b else {})})
 
 
 def _cast_key(spell, target):

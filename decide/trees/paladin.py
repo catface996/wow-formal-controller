@@ -243,6 +243,7 @@ def prepare(c):
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     cast_failed_marks(c)   # ... and a failed Hammer of Justice's stun mark / Divine Protection's Forbearance / Lay on
     #                        Hands' cooldown record go
+    S.follow_cast_bar(c)   # its Holy Light / Flash of Light bar's wait follows the server's bar (A, 2026-12-09)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its

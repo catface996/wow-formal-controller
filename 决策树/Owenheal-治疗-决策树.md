@@ -14,7 +14,8 @@
 
 ### 1. 每轮准备（`prepare`，挂在树根上）
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记移动、跟随、读条到什么时候（`busy_until`，读条时间按施法用的那一级查技能文件）、公共冷却 1.5 秒、视线失败、服务器说死了的怪；喝药水被受理记 `potion_t`；Renew、Power Word: Shield 被受理记给谁、什么时候；Shadow Word: Pain 被受理记时间，并写 `dot` 标记（18 秒）。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记移动、跟随、读条到什么时候（`busy_until`，读条时间按施法用的那一级查技能文件）、公共冷却 1.5 秒、视线失败、服务器说死了的怪；喝药水被受理记 `potion_t`；Renew、Power Word: Shield 被受理记给谁、什么时候；Shadow Word: Pain 被受理记时间，并写 `dot` 标记（18 秒）。读条中自己又有施法被服务器受理（公共冷却过后才会受理）：读条已被服务器打断，等待到此结束（`cut`）。
+   - 读条等待跟着服务器的读条（`shared.follow_cast_bar`，2026-12-09，改动 A，在 `undo_failed_cast` 和 `hot_failed` / `dot_failed` 之后）：队友 look 里看到它的读条被推迟，就等到那时（最多施法时间 + 2 秒）；连续两轮看到读完，提前结束；谁都看不到它，按自己的计时。见 [通用-决策流程.md](通用-决策流程.md) 四、"读条等待"。
 2. `drop_dead`；`fight_clock`：战斗开始或结束的那一轮，清掉安全点和作废点；交水（`handoff.take_prepare`，2026-12-08）：Owenfrost 的文件里有给自己的新单子 → 记 `seen`，写一行；单子结束了 → `done`（法师说成交、自己已接受）或 `end`。
 3. `walk_state`：判断是不是真在走（发了移动后连续两轮位移 < 1 码就算没在走）。
 4. 安全点还没到：离点 ≤ 3 码、选点超过 12 秒、或这段路走不动，都算到了，记下到点时间。

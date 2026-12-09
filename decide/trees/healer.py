@@ -319,6 +319,7 @@ def prepare(c):
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     hot_failed(c)  # ... and a failed Renew / shield's timer on him goes (Supervisor msg_5cce61623b71)
     dot_failed(c)  # ... and a failed Shadow Word: Pain's dot mark and timer (Supervisor msg_777e679c135d)
+    S.follow_cast_bar(c)  # its cast bar's wait follows the server's bar as the teammates see it (A, 2026-12-09)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)
