@@ -18,7 +18,7 @@
 | 请求 | 作用 |
 |---|---|
 | `GET /` | 页面 |
-| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、rest_start（出发前等法师喝水，2026-12-08）、loot、group、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
+| `GET /api/longmove` | 状态：phase（idle 空闲 / moving 移动中 / arrived 已到达 / stopped 已停止）、wait / wait_key（在等什么：fight、grace、rest、rest_start（出发前等法师喝水，2026-12-08）、loot、group、water（有人在水下缺氧，2026-12-09）、gather、air、retreat、transport、stale、unread；坐地铁 / 坐船时 enter、car、ride、exit）、why（停下或到达的原因）、split（停下时有人已经在天上）、stopping（停止请求还没生效）、segment / segments、fly_stage、ride_stage（enter / station / dock / board / ride / leave / exit）、strikes、最近 20 条事件、warnings（规划的提示）、service（服务的 pid 和父进程）、notify（出发时要了通知才有：armed / pending / sent / failed）。`?brief=1`：只回约 400 字节的简报（见下） |
 | `GET /api/longmove/wait?since=<seq>&timeout=<1-300>` | 阻塞等待（用户 2026-12-07 经 Supervisor：“如果 longmove 可以计算出每一段跑动的时长，就可以让 AI Agent 减少轮询次数，降低 token 的消耗”）：编号 `since` 之后出现下面任一件事就立刻回答——到达 / 停下（含 split）、一段走完（`segment_done`）、开始打架或撤退的暂停、重新规划；否则到 `timeout` 秒回答。回答是完整状态加 `woke`（event / phase / timeout / cursor_old）和叫醒它的 `event`；下一次把回答里的 `seq` 当 `since`传回来就不会漏掉事件。`since` 不给就从现在算。不在移动中立刻回答（woke phase）。`&until=end`：只在整趟到达或停下时回答（同步模式，见下）；`&brief=1`：简报加去掉列表的 `event` |
 | `POST /api/longmove/plan` `{"to": ..., "from"?: ..., "avoid"?: [...], "walk_only"?: bool}` | 只规划，返回 route 的完整计划；from 默认是主力现在的位置，也可以写坐标、`node:` 或 `char:<角色>` |
 | `POST /api/longmove/start` `{"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool, "brief"?: bool, "wait_s"?: 0-300, "notify"?: {...}, "loot"?: bool}` | 规划并出发（总是从主力现在的位置）；正在移动时拒绝。`stop_short_yd`：在离终点这么多码（直线）的地方就算到达，主力停在那里，例如停在怪营的边上而不是中心。`brief` / `wait_s` / `notify` 见下面“简报、同步和通知”；都不给时回答和以前完全一样。`loot: false`：这一趟打完不拾取（见“战后拾取”） |
@@ -103,6 +103,8 @@ flowchart TD
     C -- "队伍在打（travel 是 released / fight，或有人在战斗而不是 hold）" --> F["不发命令，守护去打，等打完\n打完 3 秒后休息：有人血 < 70% 或治疗蓝 < 60%，或法师在喝水 / 脱战蓝 < 40%，最多 120 秒\n最后一段离终点 100 码内打过：打完就停下交还"]
     F --> P
     C -- "有人离主力 > 30 码" --> W["主力停下等他；等 40 秒还不来就停下"]
+    C -- "有人在水里、呼吸条在掉（主力自己也算）" --> WA["主力原地停下等他浮上来，不给他发 follow；75 秒还没好就停下交回"]
+    WA --> C
     C -- "这一轮有人读不到 / 数据不新鲜" --> U["这一轮不发命令；读不到超过 5 秒、数据断了超过 25 秒就停下"]
     U --> C
     W --> C
@@ -132,6 +134,7 @@ flowchart TD
 - **停下**：任何原因停止（死人、换主力、掉队、卡住、调用失败、停止请求），只要不在天上，都让主力停在原地（没有新数据时用最后知道的位置）。
 - **数据**：采集某一轮读不到某人（look 偶尔超时），这一轮不发命令，连续 5 秒读不到才停；快照或 module 2 的输出不新鲜，等待，超过 25 秒就停（模块被停了，不会等它回来又自己走）。
 - **服务器忙**（2026-12-07 12:49–12:58 UTC，游戏服务器每 3–8 秒拒绝一次调用，每次 1–2.5 秒："ERR server busy"，或 sidecar 的 "Too many open files"；以前一次被拒的 move_to 就让整趟停在离终点 116 码处）：只有"一次失败就会停掉整趟"的三种调用会等：主力的步进 move_to、步行的 path_plan、飞行点的 flight_map。被拒后等 1、2、3 秒各重发一次，四次都被拒才和以前一样停下；每次等待记一条 call_busy（在 GET /api/longmove 的 events 里），状态和简报里的 `busy_retries` 是这一趟等了几次（简报里为 0 时省掉）。请求停止以后（控制台退出时也是先请求停止）不再等：正在进行的等待在 0.25 秒内结束，这次调用不再重发，停止原因仍然是"停止（请求）"。flight_map 等过之后，这一轮不起飞，下一轮按新的读数（有没有请求停止、有没有人在战斗、是不是都在飞行管理员旁边）再起飞，不重复问 flight_map。其余调用都只发一次：坐车 / 坐船时给每个人发的 move_to、飞行点集合、战后拾取、follow（过 `follow_every_s` 秒会再发）、停下用的 move_to。原因是这些循环本来就容忍失败、几秒后再发，在里面等几秒会让排在后面的人收到按旧视图算出的命令（地铁换图后收到另一张地图的坐标）。fly、board_transport、leave_transport、loot 不重发：命令可能已经执行了。等待期间主力还在走向上一个步进点，重发的那一步是按等待之前的位置算的，最多晚约 6 秒（重新规划时约 13 秒），这期间开始的战斗要等下一轮才暂停。单独的 "sidecar transport error"（sidecar 断线、超时）不算忙。限流中走到飞行或上车时，第二个人以后的 fly / board_transport 被拒仍然会分队。采集器退避时只在 3 秒后重发一次，见下面"跟着采集器退避"。
+- **有人在水下缺氧**（2026-12-09，W5，Supervisor msg_9405d7109706 / msg_f6a3591e5bf6）：步行段里，有人在水里、呼吸条在掉（快照里的 `breath`，`state` 是 `draining`），主力自己也算，离主力多远都算，主力就原地停下（和等掉队的人一样发一次停下主力的 move_to），不再发新的一步，也不 path_plan；状态 `wait_key: water`，`wait` 写"等人浮上来：Owenheal 在水下（离主力 8 码，剩约 20 秒气）"，主力自己是"Owentank 在水下（主力自己，…）"（几个人都列出来，气最少的在前），开始时记一条 `wait` 事件。等到没人缺氧（呼吸条在回或没了）记一条 `resume`（`key: water`、`after_s`），接着走；等了 `water_max_s`（75 秒）还没好就照常停下交回执行者，原因里写谁在水下、等了多久。缺氧的人（骑士、盗贼）这期间也不发 follow：他的守护先停跟随再上浮（`decide/trees/breath.py` W1），这边的 follow 会把他拉回水下。来由：2026-12-09 12:10:36 希尔斯布莱德，这一趟从 (-780, -280, 20) 出发去 (-780, -340)，Owenheal、Owenfrost 在 8 码外水下、只剩 20 秒气，主力照走，走到 33 码才以 `group` 停下，两人淹死。Supervisor 第一版的条件是"离主力 > 5 码"；13:05–13:07 杜斯伍德那次五人都在主力 2 码内、主力自己也在掉气，长途移动沿河底一步步往前发（步进点 z 13–17，水面约 20），13:06:19 守护把人浮上去以后又带下去，有 5 码条件这一条一次都不会生效，所以改成谁缺氧都停（msg_f6a3591e5bf6："有人呼吸在掉时主力原地停下等、不再发新的一步"）。呼吸恢复后马上接着走，步进点仍按 path_plan 的检查点（可能在水底）。只看步行段；飞行集合、坐车坐船时不看。
 - **大撤退、有人在飞行 / 交通工具上**：暂停。**有人死了、主力换了人**：停止。暂停的时间不算进等人、集合的计时。
 - 打完以后从主力当时的位置重新 `path_plan`。卡住的次数在主力又走出 20 码后清零。
 
@@ -185,6 +188,7 @@ Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退�
 | `stuck_yd` / `stuck_s` / `noprog_s` / `max_strikes` / `stuck_reset_yd` / `stuck_progress_yd` | 2 / 6 / 15 / 3 / 20 / 10 | 卡住的判断和次数：6 秒内走不到 2 码，或者 15 秒既没经过下一个路点、离它也没近 2 码（2026-12-06 22:20 在暴风城，主力在两个点之间来回走了 100 秒，每次都超过 2 码，原来的判断发现不了）；每次卡住都重新 path_plan，第 3 次停下；走出 20 码清零；这次卡住时沿路线还要走的路比这一段以前卡住时最少的那次还少 10 码以上，也从头算（比最少的那次，不是比上一次：重新规划先往旁边绕、再撞上同一堵墙时，绕出去的那几码不算前进；一次规划只给到半路时，剩下的路按半路终点到目的地的直线算；打完架重新规划后，从新路线重新算最少）（2026-12-07 21:11 湿地陡坡：每次重新规划都往上走了 11–13 码又停住，连续 3 次就把一趟能走到的行程停掉了）。stuck 事件带 `route_left_yd`（沿路线还剩多少码）和 `gained_yd`（比以前最少的那次少了多少） |
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人 |
+| `water_max_s` | 75 | 有人在水下缺氧时主力停下等，最多 75 秒（W5，见上）。75 秒是一整条呼吸条（60 秒）加上守护上浮的时间，到那时他要么能呼吸了，要么死了（死了这一趟本来就停），要么是这里解决不了的事 |
 | `calm_s` / `hold_grace_s` | 3 / 2 | 战斗结束的判断；等 module 2 判 hold |
 | `rest_hp_pct` / `rest_mana_pct` / `rest_max_s` | 70 / 60 / 120 | 打完以后的休息（治疗守护脱战时 70% 以下会读条治疗）。蓝从 40 提到 60：实地报告 5。继续走时的 `resume` 事件记下当时每个人的血（`hp`）、治疗的蓝（`healer_mana`）、法师的蓝和是否在喝水（`mage_mana`、`mage_drinking`） |
 | `rest_mage_mana_pct` / `mage` | 40 / Owenfrost | 法师在喝水（状态里有喝水光环），或脱战（不在战斗、没被打）蓝低于这个数时也等它，打完以后（同一个 `rest_max_s` 上限）和出发前都等（Supervisor 2026-12-08 msg_91055706efa4："longmove 出发前和打完架以后，也等法师喝水"；法师守护从 40% 开始喝水 / 造水到满，`decide/trees/mage.py`）。出发前只等法师：`start` 之后状态是 `wait_key: rest_start`、`wait: 出发前休息：Owenfrost 蓝 25%`，主力不动；法师喝完（或到 `rest_max_s`）记一条 `resume`（`key: rest_start`、`rested_s`、`still_low`、`mage_mana`、`mage_drinking`）再走。0 = 只等它喝水的时候。开始等它以后一直等到蓝 ≥ `rest_mage_full_pct`（95）：两口水之间总有一轮没有喝水光环、蓝又过了 40%（审查 `reviews/review-mage-mana-20261208.md` 第 1 条：以前在这一轮就出发了，法师一个人在 30 码外喝到满）；休息中有一轮读不到 / 数据不新鲜，之后接着休息（第 6 条）；这个"等到 95%"在每次暂停（打架、撤退、交通工具）开始和每次出发时清掉，被打断或到时的休息不会带进下一次（复审 `reviews/review-mage-mana-followup-20261208.md` 建议 1） |

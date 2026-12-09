@@ -1,6 +1,7 @@
 """Owenheal (healer) decision tree: v2 of 决策树/Owenheal-治疗-决策树.md, part one. One action a pass (since 2026-12-06 the guard may run a second pass and send a second one, decide/pairing.py).
 
-  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
+  [A0] under water, 20 s of breath or less (30 s when stuck) -> stop_follow, then surface (breath.py TABLE; logs
+       提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   [R] the party retreats (shared.retreat_group): its way back, instants between the legs only for someone in danger
       (r_heal); someone within 40 yd with 3 or more mobs on him below 50 % (撤退 b, Supervisor msg_55b3a13596e0 for

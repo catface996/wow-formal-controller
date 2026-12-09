@@ -2,7 +2,8 @@
 (wow/teamfight/lib/paladinguard.py + watch/paladin_guard.py; 决策树/Owenlight-圣骑士-决策树.md part two), ported
 2026-12-04. Part one of that file (v2) is a proposal nobody has confirmed: not implemented. One action a round.
 
-  [A0] under water, 20 s of breath or less -> surface (breath.py; logs 提示 / 重要 / 警告)
+  [A0] under water, 20 s of breath or less (30 s when stuck) -> stop_follow, then surface (breath.py TABLE; logs
+       提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   drop_controlled   auto-attacking a sheep / a gouged mob -> stop_attack
   stop_chase        its attack order is on a fleeing mob with a hostile mob that has not started within 20 yd of its
@@ -531,9 +532,9 @@ def breath_urgent(c):
 
 
 def breath_acting(c):
-    """Under water with breath.WARN_S or less left: A_breath (the next node) decides this round, not the rescue."""
-    r = breath.reading(c)
-    return bool(r and r.get("draining") and isinstance(r.get("left_s"), (int, float)) and r["left_s"] <= breath.WARN_S)
+    """A_breath (the next node) surfaces this round, not the rescue: under water with breath.WARN_S or less left, or
+    from breath.IMPORTANT_S on when stuck under water or already surfacing (breath.due, W3 2026-12-09)."""
+    return breath.due(c) is not None
 
 
 def hp_falling(c):
@@ -615,7 +616,8 @@ def self_save_now(c):
         return False
     if S.stunned_in_retreat(c):
         return False  # stunned (switch retreat_rooted): the cast would be refused; the rooted group sends nothing
-    # in a retreat, a travel hold or while A_breath surfaces (WARN_S of breath or less) the rescue group never runs:
+    # in a retreat, a travel hold or while A_breath surfaces (breath_acting: WARN_S of breath or less, IMPORTANT_S when
+    # stuck under water or already surfacing) the rescue group never runs:
     # nothing to yield to (follow-up reviews 2 / 2-2)
     return S.retreat_on(c) or S.travel_hold(c) or breath_acting(c) or \
         not (c.flags.get("rescue") is not None and healer_saves(c))

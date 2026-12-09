@@ -40,6 +40,11 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - someone short of air under water (swimming, its breath bar draining: the snapshot's breath), the main itself
+    included, on a walk segment: the main is stopped where it stands, no new step (wait key water, "X 在水下") until
+    nobody is short of air, water_max_s at most -> stop and hand back; no follow from here to him meanwhile (W5,
+    Supervisor msg_9405d7109706 / msg_f6a3591e5bf6, after 2026-12-09 12:10:36 Hillsbrad: the walk set off from two
+    members drowning, and 13:05-13:07 Duskwood: it stepped all five along a river bed);
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
     (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
@@ -215,6 +220,14 @@ def node_ids(answer):
                 walk(v)
     walk(answer)
     return out
+
+
+def short_of_air(m):
+    """A member record (live.member_view) in water with its breath bar draining (the collector's status field breath,
+    as decide/trees/breath.py reads it): short of air. A bar recovering, no bar (it breathes) or a record without the
+    field: not. W5, Supervisor msg_9405d7109706."""
+    b = m.get("breath") if isinstance(m, dict) else None
+    return bool(m.get("swimming")) and isinstance(b, dict) and b.get("state") == "draining"
 
 
 class Walker:
@@ -2026,7 +2039,9 @@ class Walker:
             if n == self.main or p is None:
                 continue
             d = d3(p, mp)
-            if (d > c["follow_yd"] and mid and n not in c["follow_skip"]
+            # not one short of air under water (W5): its guard stops the server follow and surfaces (decide/trees/
+            # breath.py W1), a follow from here would pull it back down
+            if (d > c["follow_yd"] and mid and n not in c["follow_skip"] and not short_of_air(m)
                     and now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n)):
                 self.follow_t[n] = now
                 try:
@@ -2036,6 +2051,20 @@ class Walker:
             if d > c["group_yd"]:
                 far.append((n, d, p))
         return far
+
+    def _under_water(self, mem, mp):
+        """W5: the members short of air under water (short_of_air), the main itself included, wherever they are (the
+        Supervisor's first version waited only for one farther than 5 yd from the main; 2026-12-09 13:05-13:07
+        Duskwood all five were short of air within 2 yd of a main that was too, so that never held the walk)
+        -> [(name, yd from the main, seconds left as their status read it or None)], the least air first."""
+        out = []
+        for n, m in mem.items():
+            p = pt(m.get("pos"))
+            if p is None or not short_of_air(m):
+                continue
+            left = (m.get("breath") or {}).get("remaining_sec")
+            out.append((n, d3(p, mp), float(left) if num(left, None) is not None else None))
+        return sorted(out, key=lambda x: (x[2] if x[2] is not None else math.inf, x[0]))
 
     def _walk(self, v, mem, mp, seg, now):
         c, w = self.cfg, self.w
@@ -2054,6 +2083,26 @@ class Walker:
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             return self._next()
         far = self._follow(mem, mp, now)
+        # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
+        # 12-09 12:10:36 Hillsbrad: this walk set off from Owenheal and Owenfrost drowning 8 yd away; 13:05-13:07
+        # Duskwood: it stepped all five along the river bed, and again right after their guards had surfaced them): the
+        # main stops where it stands, no new step, until no one is short of air, at most water_max_s
+        wet = self._under_water(mem, mp)
+        if wet:
+            if w.get("water_since") is None:
+                w["water_since"] = now
+                self._halt_main(mp)                 # stop here, do not walk the step on
+                w["sent"] = None
+            who = "、".join(f"{n} 在水下（{'主力自己' if n == self.main else f'离主力 {d:.0f} 码'}"
+                           f"{f'，剩约 {left:.0f} 秒气' if left is not None else ''}）" for n, d, left in wet)
+            if now - w["water_since"] > c["water_max_s"]:
+                return self._stop(f"{who}，等了 {c['water_max_s']:.0f} 秒还没浮上来，停在 {r1(mp)}，交回执行者")
+            return self._wait("water", f"等人浮上来：{who}")
+        if w.get("water_since") is not None:
+            self.log("resume", key="water", after_s=round(now - w["water_since"], 1))
+            w["water_since"] = None
+            if self.wait and self.wait[0] == "water":
+                self.wait = None
         if far:
             n, d, p = max(far, key=lambda x: x[1])
             if self.far_since is None:

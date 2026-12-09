@@ -1673,9 +1673,15 @@ def b_follow(c, drink_hold=True):
     """[B] out of combat: never farther than FOLLOW_MAX_YD from the main (server follow; refused: walk there).
     While the follow is on and the character walks behind the main within FOLLOW_RESEND_YD, it is not sent again.
     drink_hold: drinking stops the follow and waits; False when the tree's own rule decides that (the mage's rest,
-    2026-12-08: it lets a drink go to follow a main 40 yd off once it has 70 % mana)."""
+    2026-12-08: it lets a drink go to follow a main 40 yd off once it has 70 % mana).
+    Stuck under water (breath.stuck: in water, the bar draining, moved < 1 yd in 10 s): HOLD, no follow and no walk
+    to the main (W3, Supervisor msg_9405d7109706: 2026-12-09 Hillsbrad, 15 follows in 75 s held Owenheal and Owenfrost
+    under water until they drowned); A_breath stops the follow and surfaces."""
+    from . import breath   # here, not at the top: breath imports this module
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
+    if breath.stuck(c):
+        return HOLD
     if not main or not main.get("pos") or main["name"] == c.name:
         return {"do": "stop_follow", "why": "no main"} if f else HOLD
     if drink_hold and drinking(c):

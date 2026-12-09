@@ -27,6 +27,10 @@ DEFAULTS_RANGED = {
     "follow_every_s": (5.0, 1.0, 30.0),
     "group_yd": (30.0, 10.0, 80.0),    # a member farther than this: the main stops and waits for him
     "straggle_max_s": (40.0, 5.0, 300.0),
+    # W5 (Supervisor msg_9405d7109706 / msg_f6a3591e5bf6): someone short of air under water, the main included: the
+    # main stops and waits, at most water_max_s, then the move stops. 75 s: a full bar (60 s) and the guard's surfacing
+    # after it; by then he breathes, died (the move stops for that) or something nobody here can fix holds him
+    "water_max_s": (75.0, 10.0, 600.0),
     "calm_s": (3.0, 1.0, 30.0),        # a fight is over after this long without a sign of one
     "hold_grace_s": (2.0, 0.0, 10.0),  # hit while module 2 still says travelling: no orders this long (its verdict)
     "rest_hp_pct": (70, 0, 100),       # after a fight: wait while a living member is below this hp (the healer guard
