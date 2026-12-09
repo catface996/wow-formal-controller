@@ -869,8 +869,8 @@ def bar_drop_mark(c, act, why=None):
             why = "retreat"
             since, f, cb = retreat(c).get("since"), c.memory.get("held_freed"), c.memory.get("cast_bar")
             if since is not None and isinstance(f, dict) and f.get("since") == since and isinstance(cb, dict) \
-                    and _num(cb.get("t")) and _num(f.get("t0")) and cb["t"] < f["t0"]:
-                why, held_kind = "root_end", f.get("kind")
+                    and _num(cb.get("t")) and _num(f.get("t0")) and cb["t"] < f["t0"] and not bar_busy(c, "root"):
+                why, held_kind = "root_end", f.get("kind")   # (a ROOTED row's bar of an earlier hold: "retreat")
         c.memory["bar_drop"] = {"t": c.now, "pos": [float(v) for v in act.get("pos") or ()], "why": why,
                                 **({"held": held_kind} if held_kind else {})}
     return act

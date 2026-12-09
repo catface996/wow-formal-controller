@@ -2553,7 +2553,10 @@ class Walker:
         land = r.get("land") or self._land_of(car)
         sent = []
         for n in early:
-            if now - r["early_left"].get(n, -1e9) < self.cfg["resend_s"] + 1:
+            gap = self.cfg["resend_s"] + 1
+            if self.bo is not None:                        # in the backoff at least pace_s apart (review-lows1 5)
+                gap = max(gap, num(self.bo.get("pace_s"), 3.0))
+            if now - r["early_left"].get(n, -1e9) < gap:
                 continue                                   # a leave goes at once, also in the backoff (msg_52ca00475b5e)
             r["early_left"][n] = now
             try:
@@ -2707,16 +2710,20 @@ class Walker:
                 r.update(stage="ride", t0=now)                 # nobody got off: ride on to the next stop here
                 return self._wait("ride", f"没下去，坐{what}等下一次到站")
             settle = 2.0 + 2.0 * float(v.get("status_s") or 1)
+            failed = r.setdefault("leave_fail_t", {})
             for n in alive:
                 if n in r["left"] and (tram or n not in on or now - r["left_t"].get(n, now) < max(settle,
                                                                                                    c["resend_s"] + 1)):
                     continue                                   # a ship: one still on after its OK is asked again
+                if n in failed and self.bo is not None and now - failed[n] < num(self.bo.get("pace_s"), 3.0):
+                    continue          # a failed one again in the backoff: pace_s after it (review-lows1-20261209 5)
                 try:                                           # at once, also in the backoff (msg_52ca00475b5e)
                     self._call(n, "leave_transport", now=True)
                     r["left"].add(n)
                     r.setdefault("left_t", {})[n] = now
+                    failed.pop(n, None)
                 except Exception:  # noqa: BLE001  logged: again next tick while it waits
-                    pass
+                    failed[n] = now
             if now - r["t0"] > c["leave_max_s"]:
                 return self._stop(f"{'、'.join(on) or '有人'} {c['leave_max_s']:.0f} 秒没下来", split=bool(r["left"]))
             return self._wait("ride", f"下{what}")

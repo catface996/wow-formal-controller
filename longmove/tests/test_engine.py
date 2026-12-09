@@ -4458,6 +4458,59 @@ class Backoff(unittest.TestCase):
             else:
                 self.assertEqual([b[4] for b in st["blocked"]], ["_halt_main", "_loot_end"], "the old way: both waited")
 
+    def test_a_failed_leave_is_tried_again_a_pace_later_in_the_backoff(self):
+        """review-lows1-20261209 item 5: the first leave on the far side goes at once (msg_52ca00475b5e), but one the
+        server refused is tried again pace_s later while the collector backs off (each tick before: 14 in 13 s);
+        without the backoff each tick as always. On deck too early with resend_s 1 (its re-leave every resend_s + 1 =
+        2 s): in the backoff pace_s apart."""
+        def ship():
+            pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+            segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                    {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                     "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                     "info": {"path": 293, "transport": "Bravery"}, "seconds": 120},
+                    walk_seg(3, pier_b, end, "终点")]
+            wd = World(segs)
+            wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), 0, wd.now, dock_s=30.0,
+                                 move_s=60.0, reach=40.0, seen_yd=5000.0)
+            return wd
+        for bo in (True, False):
+            wd = ship()
+            st = backing_off(wd, period=0, now=True) if bo else None
+            w = walker(wd)
+            w.start("0:650,0,0")
+            fail = {}
+
+            def poke(x, w=w, fail=fail):
+                if "t" not in fail and (w.r or {}).get("stage") == "ride":
+                    car, nxt = x.vehicle.view(x.now), x.vehicle.view(x.now + 1)
+                    if car["state"] != "docked" and nxt["state"] == "docked" and d3(nxt["pos"], w.r["origin"]) > 300:
+                        fail["t"] = x.now + 1                  # it docks next tick: the leaves fail from there
+                        x.no_leave = {"Owenblade"}
+                if "t" in fail and x.now - fail["t"] >= 9.0:
+                    x.no_leave = set()
+            wd.run(w, 900, each=poke)
+            self.assertEqual(w.phase, "arrived", (bo, w.why))
+            tries = [c[0] for c in wd.sent("leave_transport", "Owenblade") if fail["t"] - 1 <= c[0] <= fail["t"] + 9]
+            self.assertTrue(tries and tries[0] - fail["t"] <= 1.0, (bo, fail, tries))
+            gaps = [round(b - a, 2) for a, b in zip(tries, tries[1:])]
+            if bo:
+                self.assertTrue(gaps and min(gaps) >= 3.0 - 1e-6, (bo, gaps))
+                self.assertEqual(st["blocked"], [])
+            else:
+                self.assertTrue(gaps and max(gaps) <= 1.0 + 1e-6, (bo, gaps))
+        for bo in (True, False):
+            wd, deck, seen, end = Riding.deck_world(self, dock_s=20.0)
+            wd.no_leave = {"Owentank"}
+            st = backing_off(wd, period=0, now=True) if bo else None
+            w = walker(wd, resend_s=1.0)
+            w.start("0:650,0,0")
+            wd.run(w, 300, each=deck)
+            offs = [c[0] for c in wd.sent("leave_transport", "Owentank")]
+            gaps = [round(b - a, 2) for a, b in zip(offs, offs[1:])]
+            self.assertTrue(len(offs) >= 2, (bo, offs))
+            self.assertEqual(min(gaps) >= 3.0 - 1e-6, bo, (bo, gaps))
+
     def test_those_already_on_deck_hold_nobody_s_board(self):
         """Item 5 (mutation U): at the board those whose flag has said "on deck" for the settle time count as boarded
         and get no board_transport, so a call to one of them just now holds nobody: the others board in that tick

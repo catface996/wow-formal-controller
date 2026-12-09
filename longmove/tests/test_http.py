@@ -1089,11 +1089,16 @@ class Backoff(unittest.TestCase):
         from unittest import mock
         from longmove import live as live_mod
         live, clk, sent, slept, opened = self.live()
-        made, inits = {}, []
+        made, inits, paced = {}, [], []
 
         class FakeService:
             def __init__(self, cfg=None, links=None, prober=None, **k):
                 made["prober"], made["cfg"] = prober, cfg
+
+        class Recorded(live_mod.PacedClient):                 # the sessions make_route hands route (no Prober internals)
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                paced.append(self)
 
         class RouteSession:                                   # collector.mcp.Client as route's Prober opens it
             def __init__(self, server, config_path=None, timeout=None):
@@ -1107,7 +1112,8 @@ class Backoff(unittest.TestCase):
             def close(self, timeout=None):
                 inits.append(("closed", self.server))
         with mock.patch("route.service.RouteService", FakeService), \
-                mock.patch.object(live_mod.mcp, "Client", RouteSession):
+                mock.patch.object(live_mod.mcp, "Client", RouteSession), \
+                mock.patch.object(live_mod, "PacedClient", Recorded):
             live_mod.make_route(pace=live.route_pace)
             prober = made["prober"]
             self.assertEqual(prober.members["Owentank"], live.members["Owentank"])
@@ -1126,8 +1132,72 @@ class Backoff(unittest.TestCase):
             prober.call("Owentank", "path_plan", x=1, y=2, z=3)
             live.call("Owentank", "move_to", x=1, y=2, z=3)
             self.assertEqual(slept, [3.0, 3.0])
-            prober.clients["Owentank"].close(timeout=0.5)
+            [c for c in paced if c.member == "Owentank" and c.client is not None][0].close(timeout=0.5)
             self.assertEqual(inits[-1], ("closed", live.members["Owentank"]))
+
+    def test_no_pacing_wait_holds_a_member_s_lock(self):
+        """review-lows1-20261209 item 1: while the collector backs off, route's check (route_pace, POST /plan's thread)
+        and a paced call from another thread (call: a plan's path_plan) wait for the member's pace without its lock,
+        so the halt of the main (call_now) goes out at once meanwhile; the waiting one then waits pace_s from it.
+        (Before: route_pace slept under the lock and the halt waited for it, 2.9 s; one pace per check in line.)"""
+        import threading
+        for waiter in ("route_pace", "call"):
+            live, clk, sent, slept, _ = self.live()
+            self.publish(live, clk, True)
+            live.call("Owentank", "move_to", x=1, y=2, z=3)  # the main's step: the next call waits 3 s
+            entered, go, real = threading.Event(), threading.Event(), live.sleep
+
+            def sleep(s, entered=entered, go=go, real=real):
+                entered.set()
+                go.wait(5.0)
+                real(s)
+            live.sleep = sleep
+            if waiter == "route_pace":
+                w = threading.Thread(target=live.route_pace, args=("Owentank", "path_plan"), daemon=True)
+            else:
+                w = threading.Thread(target=live.call, args=("Owentank", "path_plan"), kwargs={"x": 1, "y": 2, "z": 3},
+                                     daemon=True)
+            w.start()
+            try:
+                self.assertTrue(entered.wait(5.0), waiter)
+                halt = threading.Thread(target=live.call_now, args=("Owentank", "move_to"),
+                                        kwargs={"x": 1, "y": 2, "z": 3}, daemon=True)
+                halt.start()
+                halt.join(2.0)
+                self.assertFalse(halt.is_alive(), f"{waiter}: the halt waited for the pace's lock")
+                self.assertEqual([t for _m, _s, t in sent], ["move_to", "move_to"], waiter)
+            finally:
+                go.set()
+                w.join(5.0)
+            self.assertFalse(w.is_alive(), waiter)
+            t_halt = sent[1][0]
+            self.assertGreaterEqual(live.sent_t["Owentank"] - t_halt, 3.0 - 1e-6, f"{waiter}: pace_s after the halt")
+            if waiter == "call":
+                self.assertEqual((sent[2][2], sent[2][0] - t_halt >= 3.0 - 1e-6), ("path_plan", True))
+
+    def test_make_route_passes_route_s_sessions_per_member_when_it_has_one(self):
+        """review-lows1-20261209 item 3: a route whose config has sessions_per_member (several sessions a member,
+        parallel checks) gets it in the Prober make_route builds; a route without it (HEAD's) gets nothing extra."""
+        from unittest import mock
+        from longmove import live as live_mod
+        from route import config as route_config
+        seen = []
+
+        class FakeProber:
+            def __init__(self, *a, **k):
+                seen.append(k)
+
+        class FakeService:
+            def __init__(self, **k):
+                pass
+        base = route_config.load()
+        for extra, want in (({"sessions_per_member": 2}, 2), ({}, None)):
+            cfg = dict({k: v for k, v in base.items() if k != "sessions_per_member"}, **extra)
+            with mock.patch("route.service.RouteService", FakeService), mock.patch("route.verify.Prober", FakeProber), \
+                    mock.patch.object(route_config, "load", lambda cfg=cfg: cfg):
+                live_mod.make_route(pace=lambda m, t: None)
+            self.assertEqual(seen[-1].get("sessions_per_member"), want, extra)
+            self.assertIsNotNone(seen[-1].get("client_factory"))
 
     def test_live_makes_route_with_its_pace(self):
         from unittest import mock

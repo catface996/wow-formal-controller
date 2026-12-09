@@ -1154,6 +1154,31 @@ class RootedBar(unittest.TestCase):
         self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(s.b, "Owenheal")],
                          [("dropped", "retreat", None)])
 
+    def test_a_rooted_bar_through_a_second_root_then_switched_off_is_no_root_end(self):
+        """review-lows1-20261209 item 4: a ROOTED row's Heal, the root over, rooted again before the bar is done (a
+        second hold, begun after the cast), over again, then the switch goes off: the walk drops it with why "retreat"
+        (the bar began in a hold, not before this one: bar_busy(c, "root")), as P1. Rounds 0.4 s apart here so the
+        2.5 s bar lasts through both holds."""
+        s, g, sent = self.heal_rooted()
+        got = []
+        for step in ("free", "root", "free", "off"):
+            if step == "free":
+                s.free("Owenheal")
+            elif step == "root":
+                s.root("Owenheal")
+            else:
+                s.b.p.settings = TRo.switched(False)
+            s.b.p.now[0] -= 0.6
+            res = s.round()
+            got.append((res["Owenheal"]["by"], act(res["Owenheal"]).get("do")))
+        self.assertEqual(got[0], ("Owenheal/R_retreat/rooted_bar/casting", None))
+        self.assertEqual(got[2], ("Owenheal/R_retreat/rooted_bar/casting", None))
+        self.assertGreater(g.memory["held_freed"]["t0"], sent, "the second hold began after the cast")
+        self.assertEqual(got[3], ("Owenheal/R_retreat/walk", "move"))
+        s.round()
+        self.assertEqual([(x["cast_bar"], x["why"], x.get("held")) for x in party_bar_lines(s.b, "Owenheal")],
+                         [("dropped", "retreat", None)])
+
     def test_a_bar_of_the_retreats_start_kept_by_a_stun_is_dropped_at_the_stuns_end(self):
         """Item 1, P2: stunned (Hammer of Justice) with the Heal of the retreat's start 0.2 s in: nothing is sent while
         stunned; at the stun's end the walk drops it, why "root_end" with "held": "stun" (the console: 昏迷结束)."""

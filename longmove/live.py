@@ -8,8 +8,9 @@ servers, the route planner, the log file.
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
   call_now(m, tool, a)  call, never held by the backoff pace below (the walker's stops: the halt of the main,
-                    Supervisor msg_931eb11493bf; the stop of a looter when the move ends, msg_9760a9a6f6b4); it
-                    still counts as m's last call, the next one is paced from it. A lost answer's resend: at once too.
+                    Supervisor msg_931eb11493bf; the stop of a looter when the move ends, msg_9760a9a6f6b4; a ride's
+                    leave_transport, msg_52ca00475b5e); it still counts as m's last call, the next one is paced from
+                    it. A lost answer's resend: at once too. No pacing wait ever holds m's lock (_pace_unlocked).
   call_patient(m, tool, on_busy, a)  call, but an answer the server refused as busy ("server busy", "Too many open
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
                     cancelled() ends one. While the collector backs off: once, after pace_s.
@@ -248,7 +249,11 @@ def make_route(links_path=LINKS, pace=None):
 
     def client(server):          # the session Prober would open itself (route/verify.Prober._client), paced
         return PacedClient(lambda: mcp.Client(server, mcp_config, timeout=timeout), member_of.get(server), pace)
-    prober = Prober(members, mcp_config, timeout_s=timeout, max_age_s=rcfg["snapshot_max_age_s"], client_factory=client)
+    more = {}                    # a route that opens several sessions a member (its config's sessions_per_member)
+    if "sessions_per_member" in rcfg:
+        more["sessions_per_member"] = rcfg["sessions_per_member"]
+    prober = Prober(members, mcp_config, timeout_s=timeout, max_age_s=rcfg["snapshot_max_age_s"],
+                    client_factory=client, **more)
     return RouteService(cfg=rcfg, links=links, prober=prober)
 
 
@@ -593,13 +598,29 @@ class Live:
     def route_pace(self, member, tool):
         """Before each game call of route's Prober (make_route's PacedClient; review-mcp-keepalive-final-20261209
         item 2: its path_plan checks while planning went out at once and left no mark): paced as the walker's calls
-        (Live._pace: while the collector backs off, pace_s after that member's last game call; it counts as the
-        member's last one, so the walker's next call waits pace_s from it). The member's lock only for the pacing:
-        route's call runs on its own session. A member Live does not know: not paced."""
+        (while the collector backs off, pace_s after that member's last game call; it counts as the member's last
+        one, so the walker's next call waits pace_s from it). The wait is outside the member's lock (review-lows1-
+        20261209 item 1: a check waiting there held the halt of the main, call_now, up to pace_s, or one pace per
+        check in line): under it only the check and the mark (_pace_unlocked). route's call runs on its own session.
+        A member Live does not know: not paced."""
         if member not in self.locks:
             return
-        with self.locks[member]:
-            self._pace(member, tool, None)
+        self._pace_unlocked(member, tool, None, mark=True)
+
+    def _pace_unlocked(self, member, tool, cancelled, mark=False):
+        """Wait for the member's pace without its lock: under the lock read pace_wait; 0 -> (mark: sent_t now) done;
+        else let go of it, pause that long (cancelled: a stop asked for meanwhile -> GameError, not sent) and look
+        again (another call may have gone out meanwhile: call_now is never held by this)."""
+        lock = self.locks[member]
+        while True:
+            with lock:
+                w = self.pace_wait(member)
+                if w <= 0:
+                    if mark:
+                        self.sent_t[member] = self.mono()
+                    return
+            if not self._pause(w, cancelled):
+                raise GameError(f"{tool}: not sent: a stop was asked for while it waited for the collector's backoff")
 
     def flight_masters(self, member):
         r = self._get("/api/sightings", role="flightmaster", near=member, alive=1, limit=5)
@@ -613,8 +634,9 @@ class Live:
 
     def call_now(self, member, tool, **args):
         """call, never held by the collector's backoff pace (Supervisor msg_931eb11493bf: "停下主力（stop）不受 3 秒限制，
-        立刻发"; msg_9760a9a6f6b4: "停止类命令都立刻发"): the walker's stops, the halt of the main and the stop of a
-        looter when the move ends, safety stops that must not wait up to pace_s while the member walks on (~20 yd).
+        立刻发"; msg_9760a9a6f6b4: "停止类命令都立刻发"; msg_52ca00475b5e: "leave_transport 要立刻发，和停止类命令一样"):
+        the walker's stops, the halt of the main and the stop of a looter when the move ends, safety stops that must
+        not wait up to pace_s while the member walks on (~20 yd), and a ride's leaves (a missed one rides back).
         A lost answer is sent again at once too (RETRY_TOOLS, a new session). It still counts as the member's last
         call for the next one's pace."""
         return self._send(member, tool, args, False, None, unpaced=True)
@@ -644,6 +666,8 @@ class Live:
     def _send(self, member, tool, args, patient, on_busy, cancelled=None, unpaced=False):
         if member not in self.members:
             raise GameError(f"unknown member {member}")
+        if not unpaced:            # the pace first, without the lock (a call from the HTTP thread, e.g. a plan's
+            self._pace_unlocked(member, tool, cancelled)   # path_plan, never holds call_now); _pace below marks it
         with self.locks[member]:
             attempt = busy = 0
             while True:
