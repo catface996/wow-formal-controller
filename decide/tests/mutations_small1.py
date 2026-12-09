@@ -10,8 +10,9 @@ every mutation that applied was killed.
 Items: 1 the cast bar's false pushback (Supervisor msg_4671cefcdf99); 2 follow hysteresis B (msg_1a21e54db47f; an
 equivalent mutant left out: FOLLOW_BACK_ROUNDS 1, since FOLLOW_BACK_S > 0 already needs a second round); 3 the
 position-flip alert D (same message; left out as equivalent: dropping "len(ch) < CHANGES" while CHANGES is 2, since
-one change cannot go back); 5 the bounded_run test (a test fix: what it still pins of longmove/live.py bounded_run).
-Item 4's mutations are in longmove/tests/mutations_danger.py (Z1-Z7)."""
+one change cannot go back); 5 the bounded_run test (a test fix: what it still pins of longmove/live.py bounded_run);
+6 snapshot.write's default retries (review-lootplus-p0-followup-20261209 low 1). Item 4's mutations are in
+longmove/tests/mutations_danger.py (Z1-Z7)."""
 import pathlib
 import sys
 
@@ -22,6 +23,7 @@ CB = ["decide.tests.test_castbar"]
 FF = ["decide.tests.test_follow_flip"]
 CM = ["common.tests.test_flips"]
 BR = ["longmove.tests.test_http.Live.test_bounded_run_passes_the_body_file_and_stops_at_the_limit_even_with_a_grandchild"]
+PI = ["collector.tests.test_party_items"]
 FL = "common/flips.py"
 S = "decide/trees/shared.py"
 
@@ -79,6 +81,14 @@ MUTS = [
     ("i5 the body file left behind", "longmove/live.py", "            os.unlink(path)\n", "            pass\n", BR),
     ("i5 the body file not UTF-8", "longmove/live.py", '            f.write(body.encode("utf-8"))',
      '            f.write(body.encode("cp1252", "replace"))', BR),
+    # item 6: snapshot.write's default retries (review-lootplus-p0-followup-20261209 low 1; its survivor N23 first)
+    ("i6 N23 the default one try", "collector/snapshot.py", "def write(rec, path=SNAPSHOT, tries=6):",
+     "def write(rec, path=SNAPSHOT, tries=1):", PI),
+    ("i6 the default five tries", "collector/snapshot.py", "def write(rec, path=SNAPSHOT, tries=6):",
+     "def write(rec, path=SNAPSHOT, tries=5):", PI),
+    ("i6 a flat sleep", "collector/snapshot.py", "time.sleep(0.03 * (i + 1))", "time.sleep(0.03)", PI),
+    ("i6 the temp file kept after a failure", "collector/snapshot.py", "        tmp.unlink(missing_ok=True)",
+     "        pass", PI),
 ]
 
 
