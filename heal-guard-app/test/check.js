@@ -733,6 +733,24 @@ check('cast bar dropped by the retreat walk', f.label === '读条' && f.type ===
   && f.text === 'Heal 读条丢掉（施法后 1.05 秒）：大撤退开始马上走，移动打断了读条，读条等待结束（原本还剩 1.45 秒）', f);
 f = g({ cast_bar: 'dropped', why: 'retreat', spell: null, left_s: 0.8 }, 'frost', 'Owenfrost');
 check('cast bar dropped, the bar not known (an older wait)', f.text.startsWith('读条丢掉：大撤退开始马上走') && f.who === 'Owenfrost' && !/undefined|null|dropped/.test(f.text), f);
+// a bar of the retreat's start that a root kept, dropped once the root is over; a bar on a mobbed teammate kept as
+// 撤退 b's (shared.bar_drop_mark why root_end / healer.b_adopt, Supervisor msg_b6ee00c67622)
+f = g({ cast_bar: 'dropped', why: 'root_end', spell: 'Heal', left_s: 0.7, after_s: 1.8, src: 31 });
+check('cast bar dropped at the root\'s end: not the retreat\'s start', f.label === '读条' && f.type === 'event'
+  && f.text === 'Heal 读条丢掉（施法后 1.8 秒）：定身结束马上走（撤退开始时就在读的条），移动打断了读条，读条等待结束（原本还剩 0.7 秒）'
+  && !/大撤退开始|root_end/.test(f.text), f);
+f = g({ cast_bar: 'adopted', spell: 'Heal', member: 'Owenlight', hp: 40, left_s: 0.9, after_s: 1.6, src: 32 });
+check('cast bar adopted by 撤退 b', f.label === '读条' && f.type === 'event' && f.cls === 'c-event' && f.who === 'Owenheal'
+  && f.text === 'Heal 读条（施法后 1.6 秒）：目标 Owenlight（40%）被围、治疗能站，当作撤退 b 的读条读完，不重读（还剩 0.9 秒，算进 8 秒站立）', f);
+f = g({ cast_bar: 'adopted', spell: null, member: 'Owenfrost', hp: 30, left_s: 2.1 });
+check('cast bar adopted, the bar not known', f.text.startsWith('读条：目标 Owenfrost（30%）被围') && !/undefined|null|adopted/.test(f.text), f);
+f = g({ hold: 'Owenheal/R_retreat/mobbed_heal/adopt_bar' }, 'heal', 'Owenheal');
+check('adopt bar hold node', f.type === 'hold' && f.text.includes('大撤退 › 有人被围：照常加血 › 撤退开始时的条给被围的人：接着读完') && !/adopt_bar/.test(f.text), f);
+f = g({ hold: 'Owenheal/R_retreat/rooted_bar/casting' }, 'heal', 'Owenheal');
+check('rooted bar hold node (healer)', f.type === 'hold' && f.text.includes('大撤退 › 定身时读的条：读完再走 › 施法中') && !/rooted_bar/.test(f.text), f);
+f = g({ action: { do: 'cast', spell: 122, why: 'survive during its cast bar: hp 38%, freeze the mob on me' }, by: 'Owenfrost/R_retreat/rooted_bar/self_save',
+  result: { ok: true, tool: 'cast', spell: 'Frost Nova', spell_id: 122, tried: [{ spell: 'Frost Nova', id: 122, ok: true }] } }, 'frost', 'Owenfrost');
+check('rooted bar self-save (mage): node names and the danger key', f.label === '自救' && f.text.includes('大撤退 › 定身时读的条：读完再走 › 自救') && f.key === 'danger' && !/rooted_bar/.test(f.text), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

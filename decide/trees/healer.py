@@ -12,13 +12,17 @@
       Owenheal itself mobbed or hit) instants on the mobbed between the legs (mobbed_instant, after instant_heal);
       its own cast bar running: one a MOBBED row started (b_busy) is read out, only its self-save cuts it
       (mobbed_heal's self_save / casting rows; instant_heal, self_guard and mobbed_instant never cast into it; C,
-      2026-12-09); any other (one started before the retreat) does not hold the walk: the walk's move drops it
-      (Supervisor msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉正在读的条"; shared.bar_drop_mark, 2026-12-09);
+      2026-12-09); one of the retreat's start on a mobbed teammate while it may stand is adopted as 撤退 b's
+      (adopt_bar, Supervisor msg_b6ee00c67622); any other (one started before the retreat) does not hold the walk:
+      the walk's move drops it (Supervisor msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉正在读的条";
+      shared.bar_drop_mark, 2026-12-09);
       held in place (Supervisor for the user 2026-12-08,
       msg_1f58903c6869, shared.holding: a root / stun
       debuff by name; switch retreat_rooted, off by default): rooted -> ROOTED: self-save / casting hold,
       C2_danger, C4_heal as in a fight, cast bars included, walking
-      and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing
+      and following nobody (flags["no_walk"]: the next one it can heal from where it stands); stunned -> nothing;
+      a bar a ROOTED row started is read out once the root is over, then the walk (rooted_bar, msg_b6ee00c67622
+      "定身结束时，按定身表读的条读完再走")
   [B] out of combat: someone < 70 % -> Lesser Heal (downranked) / Renew on the lowest (drinking: only < 40 %);
                      Owenfrost hands it water (its file offers some, handoff.py, 2026-12-08; off by default) ->
                      W_handoff: interact back / accept after the check / wait (no buff, no follow meanwhile);
@@ -388,6 +392,7 @@ def learn(c, last):
     Renew, the shield, its Shadow Word: Pain (also published as a dot mark, so the mage does not sheep that mob)."""
     do, ok, entry, tid, t, _r = S.learn_common(c, last, lambda e: cast_time(e, c))
     b_learn(c, last, do, ok, entry, t)  # 撤退 b: was it a MOBBED row's cast bar (b_busy)?
+    S.bar_learn(c, last, do, ok, entry, t, "root")  # ... or a ROOTED row's (rooted_bar, msg_b6ee00c67622)?
     H.take_learn(c, last)  # the water hand-off's trade actions (2026-12-08)
     if do == "use_item" and ok:
         c.memory["potion_t"] = t  # the potions' shared cooldown starts
@@ -900,7 +905,7 @@ def c0_self_save(c):
 
 # its own cast bar (C, Supervisor msg_93b5c09eaa35): the self-save row first (an action after the global cooldown, else
 # None), then the hold; C_fight names them C0_self_save / C0_casting, ROOTED and R_retreat's MOBBED (only for 撤退 b's
-# own bars there, b_busy) self_save / casting
+# own bars there, b_busy) and rooted_bar (only for a ROOTED row's bar once the root is over) self_save / casting
 SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_self_save, hold=False)
 
 
@@ -910,7 +915,9 @@ SELF_SAVE_IN_BAR = S.no_cast_in_gcd(c0_self_save, hold=False)
 # "除非救急，否则不加血" (user 2026-12-07) is for the run: while rooted it cannot run. The first row that decides wins,
 # else the group's hold. Then-functions: HOLD (wait), SELF_SAVE_IN_BAR (its self-save during its bar after the global
 # cooldown, else None), the C_fight rules wrapped as there (no cast in the global cooldown: HOLD; a cast bar while the
-# server follow is on: stop_follow first).
+# server follow is on: stop_follow first). The TREE builds every row's then with shared.bar_marked(kind "root"): a bar
+# one of them started, still running when the root is over, is read out before the walk (R_retreat/rooted_bar;
+# Supervisor msg_b6ee00c67622 "定身结束时，按定身表读的条读完再走").
 ROOTED = (
     # row          condition        then
     ("self_save",  busy,            SELF_SAVE_IN_BAR),   # 读条中只救自己（绝望祷言、盾），GCD 过后可顶掉读条（Supervisor 改动 C）
@@ -948,7 +955,8 @@ ROOTED = (
 # walking, the C4 row's instants wait for mobbed_instant after the walk, C2's emergency instant still goes out at once
 # (item 4); mobbed_cap only when the 8 s are really used up (item 5); a hold in place (retreat_rooted on) is no stand
 # (item 6); a bar a MOBBED row started before a mob turned on it runs out (casting row, as C0 in a fight), then it
-# walks; a bar of before the retreat holds nothing (msg_d1208f0117a9, b_busy below).
+# walks; a bar of before the retreat holds nothing (msg_d1208f0117a9, b_busy below), unless it is on a mobbed
+# teammate and it may stand: then it is adopted as 撤退 b's (msg_b6ee00c67622, adopt_bar).
 # Everybody else keeps the retreat's instant_heal (r_heal: only an emergency, only instants).
 MOBBED_STAND_MAX_S = 8.0     # decision 2: per retreat, 撤退 b stands to cast at most this long in all
 MOBBED_MAIN_YD = SAFE_ANCHOR_YD  # review item 2: it stands only while the main is this close (C3 / C4's 30 yd)
@@ -1117,49 +1125,65 @@ def stand_end(c):
 # 撤退 b's own cast bars (Supervisor msg_d1208f0117a9: "撤退例外——大撤退开始时马上走，丢掉正在读的条（撤退是保命，晚
 # 1.5-3 秒起步比丢一个读条代价大）；撤退 b 允许的站着读条照旧"; reviews/review-retreat-ab-final-20261208.md item 1: a
 # fight's bar running at the retreat's start was read out standing while Owenheal was hit, not counted in the 8 s).
-# Only a bar a MOBBED row started holds the retreat (its self_save / casting rows); any other bar the walk drops
-# (shared.bar_drop_mark). Known in two steps: b_mark (b_row, when the row casts: memory["b_cast"]) and b_learn (the
-# next learn: the server accepted that very cast and it has a bar, the cast's own record memory["cast_wait"] and the
-# wait busy_until agree: memory["b_bar"] = {"t", "spell", "since"}); b_busy then asks whether the bar whose wait runs
-# (memory["cast_bar"], follow_cast_bar's record of the running bar) is that one, in this retreat.
+# Only a bar a MOBBED row started (or adopted, b_adopt) holds the retreat in its self_save / casting rows; the ROOTED
+# rows' bars the rooted_bar group before it holds (msg_b6ee00c67622); any other bar the walk drops
+# (shared.bar_drop_mark). Kind "b" of shared.bar_mark / bar_learn / bar_busy: b_mark (b_row, when the row casts:
+# memory["b_cast"]), b_learn (the next learn: memory["b_bar"] = {"t", "spell", "since"}), b_busy.
 def b_mark(c, act):
-    """b_row: a MOBBED row casts `act` (a cast, its fallbacks included): marked for b_learn with the decision time,
-    the spell, the target and this retreat's since. A HOLD, a stop or None marks nothing (a mark of a cast not sent
-    goes with the next action learnt; a second pass that is not sent leaves none)."""
-    if isinstance(act, dict) and act.get("do") == "cast":
-        c.memory["b_cast"] = {"t": c.now, "spell": act.get("spell"), "target": act.get("target"),
-                              "since": S.retreat(c).get("since")}
+    """b_row: a MOBBED row casts `act` -> marked for b_learn (shared.bar_mark, kind "b")."""
+    S.bar_mark(c, act, "b")
 
 
 def b_learn(c, last, do, ok, entry, t):
-    """learn, right after shared.learn_common: the action learnt is the cast b_mark marked (same spell and target,
-    sent at or after the mark), the server accepted it (the spell it took may be a fallback: `entry`) and it has a
-    cast bar: learn_common's record of it (memory["cast_wait"]: this time, this spell, its bar's end) matches the wait
-    (memory["busy_until"]) -> memory["b_bar"]. The mark goes with every action learnt (refused, an instant, another
-    action: no b_bar)."""
-    mark = c.memory.pop("b_cast", None)
-    if not isinstance(mark, dict) or do != "cast" or not ok:
-        return
-    a = last.get("action") or {}
-    if a.get("spell") != mark.get("spell") or a.get("target") != mark.get("target") or t < mark.get("t", t):
-        return
-    m, w = c.memory, c.memory.get("cast_wait") or {}
-    end = w.get("busy")
-    if w.get("t") == t and w.get("spell") == entry.get("name") and end is not None and end > t \
-            and m.get("busy_until") == end:
-        m["b_bar"] = {"t": t, "spell": entry.get("name"), "since": mark.get("since")}
+    """learn, right after shared.learn_common: was it the cast b_mark marked, accepted, with a bar -> memory["b_bar"]
+    (shared.bar_learn, kind "b"); the mark goes with every action learnt."""
+    S.bar_learn(c, last, do, ok, entry, t, "b")
 
 
 def b_busy(c):
-    """Its cast bar runs (busy) and a MOBBED row started it in this retreat: memory["b_bar"] (b_learn) is the bar
-    follow_cast_bar keeps the wait of (memory["cast_bar"]: same cast time and spell; it goes once the wait is over, cut,
-    dropped or given back), and this retreat's since. Any other bar (one from before the retreat, a ROOTED row's)
-    is not 撤退 b's: the walk drops it."""
-    if not busy(c):
+    """Its cast bar runs and a MOBBED row started (or adopted) it in this retreat (shared.bar_busy, kind "b"). Any
+    other bar is not 撤退 b's: a ROOTED row's the rooted_bar group holds, one of the retreat's start the walk drops
+    unless adopt_bar takes it."""
+    return S.bar_busy(c, "b")
+
+
+# 撤退 b adopts a bar of the retreat's start (Supervisor msg_b6ee00c67622, review-castbar-retreat-exception-20261209
+# item 2: "撤退开始时治疗正在读、目标恰好被围且治疗能站，就把这个旧读条当作撤退 b 的读条读完，不重读"): its running bar
+# (not 撤退 b's: the casting row above did not hold it) is on a mobbed teammate and it may stand (stand_ok): instead of
+# the walk dropping it, or C4 cutting it with a new Heal on the same man (the first heal 1.6 s later), it is read out
+# as 撤退 b's (b_bar from follow_cast_bar's record), its stand begins now and its rest counts in the 8 s.
+def adopt_mate(c):
+    """The mobbed teammate (mobbed_mates) its running bar is on: its wait runs (busy), follow_cast_bar's record of it
+    (memory["cast_bar"]) and the cast's own record (memory["cast_wait"], learn_common: its target id) are of the same
+    cast. -> his entry of people(), else None."""
+    cb, w = c.memory.get("cast_bar"), c.memory.get("cast_wait")
+    if not busy(c) or not isinstance(cb, dict) or not isinstance(w, dict) or w.get("t") != cb.get("t"):
+        return None
+    tid = str(w.get("target"))
+    return next((p for p in mobbed_mates(c) if str(p["id"]) == tid), None)
+
+
+def adoptable(c):
+    """MOBBED's adopt_bar: it may stand (stand_ok), its bar is on a mobbed teammate (adopt_mate) and what is left of
+    it by the cast time (memory["cast_bar"]["own"]; a pushback is not counted, Supervisor msg_7f8ca3161ddc) fits in
+    what is left of the 8 s (room_s, as a new bar of 撤退 b would)."""
+    if adopt_mate(c) is None or not stand_ok(c):
         return False
-    bb, cb = c.memory.get("b_bar"), c.memory.get("cast_bar")
-    return isinstance(bb, dict) and isinstance(cb, dict) and cb.get("t") == bb.get("t") \
-        and cb.get("spell") == bb.get("spell") and bb.get("since") == S.retreat(c).get("since")
+    return max(0.0, c.memory["cast_bar"].get("own", c.now) - c.now) <= room_s(c, 0)
+
+
+def b_adopt(c):
+    """MOBBED's adopt_bar: the running bar becomes 撤退 b's (memory["b_bar"] = its cast time, spell and this retreat:
+    b_busy from now on, so the casting row holds it to its end and mobbed_track keeps the case on for it), its stand
+    begins now (stand_mark: its rest counts in the 8 s), one {"cast_bar": "adopted", "spell", "member", "hp",
+    "left_s", "after_s"} line (console 「读条」). -> HOLD (nothing sent: no new bar, no walk)."""
+    p, m = adopt_mate(c), c.memory
+    cb = m["cast_bar"]
+    m["b_bar"] = {"t": cb["t"], "spell": cb.get("spell"), "since": S.retreat(c).get("since")}
+    stand_mark(c, HOLD)
+    S.cast_bar_log(c, {"cast_bar": "adopted", "spell": cb.get("spell"), "member": p["name"], "hp": p["hp"],
+                       "left_s": round(m["busy_until"] - c.now, 2), "after_s": round(c.now - cb["t"], 2)})
+    return HOLD
 
 
 def mobbed_why(c, name):
@@ -1353,10 +1377,12 @@ def b_instant(c):
 
 # The case table of R_retreat/mobbed_heal (before the walk; when: flags["mobbed_on"], mobbed_track). The first row
 # that decides wins; none decides: the walk below goes on (then instant_heal, then mobbed_instant). Conditions: b_busy
-# (a bar a MOBBED row started runs; any other bar of its own does not hold: the walk drops it, msg_d1208f0117a9),
+# (a bar a MOBBED row started or adopted runs; any other bar of its own does not hold: the walk drops it,
+# msg_d1208f0117a9), adoptable (a bar of the retreat's start on a mobbed teammate, and it may stand: msg_b6ee00c67622),
 # stand_ok (it may stand: not itself mobbed nor hit, the main within 30 yd, 8 s a retreat not used up, nobody else
 # first in danger). Then-functions: SELF_SAVE_IN_BAR (its self-save during its own bar after the global
-# cooldown, else None: C, msg_93b5c09eaa35), HOLD (wait), b_row(...) (a C_fight heal judged standing on the mobbed
+# cooldown, else None: C, msg_93b5c09eaa35), HOLD (wait), b_adopt (that bar becomes 撤退 b's, its stand begins: HOLD),
+# b_row(...) (a C_fight heal judged standing on the mobbed
 # teammates: a stop first while it walks, only if the main is still within 30 yd next round; a bar only within the
 # 8 s; walking, an instant waits for mobbed_instant after the walk, but C2's emergency instant goes out at once
 # (urgent); in the global cooldown HOLD standing, only if the cast can still go out next round; None walking).
@@ -1364,6 +1390,7 @@ MOBBED = (
     # row          condition   then
     ("self_save",  b_busy,     SELF_SAVE_IN_BAR),   # 撤退 b 的读条中只救自己（绝望祷言、盾），GCD 过后可顶掉读条（改动 C）
     ("casting",    b_busy,     lambda c: HOLD),   # 撤退 b 读的条不打断，读完再走（评分表 #4）；撤退前的条不算，走路丢掉它
+    ("adopt_bar",  adoptable,  b_adopt),          # 撤退开始时正读给被围队友的条、能站：当撤退 b 的条读完，不重读（msg_b6ee00c67622）
     ("C2_danger",  stand_ok,   b_row(b_c2, urgent=True)),  # 被围的队友濒危：同战斗 C2，可停下读条，走路中救急瞬发照放
     ("C4_heal",    stand_ok,   b_row(b_c4)),      # 被围的队友：常规治疗停下读条，只治被围的人；走路中瞬发让给 walk（复查 4）
 )
@@ -1377,15 +1404,18 @@ TREE = Group(
     # mobbed (撤退 b, MOBBED): a mobbed teammate's heals standing first (not itself mobbed or hit, within 30 yd of the
     # main, 8 s a retreat), instants on the mobbed between the legs; held in place: the ROOTED rows (a stun: nothing;
     # Supervisor 2026-12-08, msg_1f58903c6869); its own cast bar: a MOBBED row's is read out, only its self-save cuts
-    # it (C, msg_93b5c09eaa35); any other (one from before the retreat) the walk drops at once (msg_d1208f0117a9)
+    # it (C, msg_93b5c09eaa35); a ROOTED row's is read out once the root is over (rooted_bar, msg_b6ee00c67622); one
+    # of the retreat's start on a mobbed teammate while it may stand is adopted as 撤退 b's (adopt_bar); any other the
+    # walk drops at once (msg_d1208f0117a9)
     S.retreat_group(Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(r_heal, hold=False)),
                     # hit itself: shield / renew itself early, between the legs (msg_06232534b4a9)
                     Rule("self_guard", self_hit, S.no_cast_in_gcd(r_self_guard, hold=False)),
                     Rule("mobbed_instant", lambda c: bool(c.flags.get("mobbed_on")),
                          S.no_cast_in_gcd(b_instant, hold=False)),
-                    before=(Group("mobbed_heal", *(Rule(n, w, t) for n, w, t in MOBBED),
-                                  when=lambda c: bool(c.flags.get("mobbed_on"))),),
-                    rooted=tuple(Rule(n, w, t) for n, w, t in ROOTED)),
+                    before=(S.rooted_bar_group(SELF_SAVE_IN_BAR),   # 定身时读的条，定身结束后读完再走
+                            Group("mobbed_heal", *(Rule(n, w, t) for n, w, t in MOBBED),
+                                  when=lambda c: bool(c.flags.get("mobbed_on")))),
+                    rooted=tuple(Rule(n, w, S.bar_marked(t, "root")) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): instant heals only, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),
                    Rule("instant_heal", lambda c: True, S.no_cast_in_gcd(t_heal, hold=False)),  # in the GCD: follow

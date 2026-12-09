@@ -39,7 +39,7 @@ flowchart TD
     A1 -- 否 --> W{"W_handoff：自己开始的交水还没结束？"}
     W -- 是 --> WY["cancel 有取消条件就 trade_cancel → offer 收方开了窗就放水 → accept 收方接受了就核对后接受 → confirm 再核对，窗口关了算成交 → wait 等"]
     W -- 否 --> R{"R_retreat：模块 2 要大撤退？"}
-    R -- 是 --> RY["stop_attack → frost_nova 冰住身边的怪 → walk 沿来路 → hold（读条没完也不等：冰霜新星顶掉它、移动丢掉它）"]
+    R -- 是 --> RY["stop_attack → rooted_bar 定身表读的条在定身结束后还没完：self_save 保命冰霜新星、否则 casting 读完再走 → frost_nova 冰住身边的怪 → walk 沿来路 → hold（撤退开始时的读条不等：冰霜新星顶掉它、移动丢掉它）"]
     R -- 否 --> T{"T_travel：赶路不还手？"}
     T -- 是 --> TY["stop_attack → casting 读条中不动 → follow_main → hold，不施法"]
     T -- 否 --> B{"不在战斗中？"}
@@ -82,7 +82,7 @@ flowchart TD
 |---|---|---|---|---|
 | 1 | `A_breath` | 在水下，气剩 20 秒以内 | 上浮（通用） | 用户 2026-12-05 |
 | 1a | `W_handoff` | 自己开始的交水还在进行（`opening` / `offered` / `accepted`） | 规则表 `GIVE`：`cancel`（`GIVE_CANCEL` 任一条：开关关了、开战、大撤退、赶路不还手、主力在走、收方不在、收方没接受、有人移动 ≥ 3 码、有人喝水、10 / 10 / 20 秒超时 → `trade_cancel`）→ `offer`（收方文件 `opened` → `trade_offer`）→ `accept`（收方 `accepted` → `trade_accept_if` 核对自己这边）→ `confirm`（自己已接受：再核对一次，窗口关了算成交）→ `wait`（不动） | Supervisor 2026-12-08 替用户定（msg_d1a875f0464e），设计批准 msg_91887208d47a |
-| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869））：昏迷什么都不发；定身按 `ROOTED` 表：`self_save`（读条中只救自己，同 5.0）→ `casting`（读条中不动）→ `frost_nova`（同下面的条件）→ `nuke`（离自己最近的在打自己的怪：火焰冲击 → 寒冰箭 → 火球，就绪、蓝够、射程够的，一个施法带后备，可以读条；公共冷却里等，跟随开着先 `stop_follow`）→ 不动；这段路不判卡住、不跳点，定身结束接着走。没被定住：`stop_attack` → `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold`；撤退前开始的读条（Frostbolt、Fireball……）不等：冰霜新星马上放、顶掉读条（`cast_bar` `cut`），或者 `walk` 马上走、移动打断读条，服务器受理后读条等待结束（`cast_bar` `dropped`）；Supervisor 代用户 2026-12-09（msg_d1208f0117a9）的撤退例外："大撤退开始时马上走，丢掉正在读的条"，取代了改动 C 在这里加的 `self_save` / `casting` | 用户 2026-12-06；撤退例外：msg_d1208f0117a9 |
+| 2 | `R_retreat` | 模块 2 要撤退、有自己的来路 | 被定住时先 `rooted`（开关 `retreat_rooted`，默认关）（Supervisor 代用户 2026-12-08（msg_1f58903c6869））：昏迷什么都不发；定身按 `ROOTED` 表：`self_save`（读条中只救自己，同 5.0）→ `casting`（读条中不动）→ `frost_nova`（同下面的条件）→ `nuke`（离自己最近的在打自己的怪：火焰冲击 → 寒冰箭 → 火球，就绪、蓝够、射程够的，一个施法带后备，可以读条；公共冷却里等，跟随开着先 `stop_follow`）→ 不动；这段路不判卡住、不跳点，定身结束接着走；定身结束时定身表读的条（`nuke` 的寒冰箭、火球）还没完：先读完再走（`rooted_bar`：`self_save` 读条中只救自己，同 5.0 → `casting` 不动，其间撤退的冰霜新星和走路都不发；只认 `ROOTED` 行开始、服务器受理了的读条：每行都包上 `shared.bar_marked`，`bar_learn` 确认、`bar_busy` 对照；Supervisor msg_b6ee00c67622："定身结束时，按定身表读的条读完再走（和 C 的原则一致，只有'大撤退开始那一刻'丢读条）"）。没被定住：`stop_attack` → `rooted_bar`（见上）→ `frost_nova`（不在公共冷却里、10 码内 ≥ 2 只在打队伍的怪、冰霜新星可放，见下面的 `nova_ok`；写一行 `frost_nova` 日志）→ `walk` → `hold`；撤退前开始的读条（Frostbolt、Fireball……）不等：冰霜新星马上放、顶掉读条（`cast_bar` `cut`），或者 `walk` 马上走、移动打断读条，服务器受理后读条等待结束（`cast_bar` `dropped`；撤退开始时就被定住、这个条由定身表的 `casting` 留着时，定身结束后丢掉，`why` `root_end`）；Supervisor 代用户 2026-12-09（msg_d1208f0117a9）的撤退例外："大撤退开始时马上走，丢掉正在读的条"，取代了改动 C 在这里加的 `self_save` / `casting` | 用户 2026-12-06；撤退例外：msg_d1208f0117a9；定身表的条读完：msg_b6ee00c67622 |
 | 3 | `T_travel` | 赶路不还手 | `stop_attack` → `casting` → `follow_main` → `hold`，不施法 | 用户 2026-12-06 |
 | 4 | `B_out_of_combat` | 不在战斗中 | `casting`：读条中不动；`rest`：回蓝（蓝 < 40% 或在喝水，见下面"回蓝"）；`buffs`：蓝 ≥ 70%、没在喝水时补缺的 buff（身上没有才补，不刷新）：先 Frost Armor（给自己，射程 0 不带目标），再 Arcane Intellect，按 Owenheal、Owenlight、Owenfrost（只给用蓝的人；活着、读到过状态、30 码内，带他的 id，给自己带自己的 id），一个施法，其余缺的作回退，公共冷却里这条不动；`restock`：不在回蓝、蓝 ≥ 90%、读到过包而且水 < 12 瓶、没在喝、离主力 5 码内而且主力站着、包里有地方 → 造一次水（跟随开着就先停）；`handoff`：开关开着时交水（见下面"交水"，条件表 `GIVE_START`）；`follow_main`：跟随主力（喝水由回蓝决定，跟随本身不再因喝水停下） | 跟随：用户 2026-12-04："减少重复跟随"；buff：Supervisor 替用户定（2026-12-08，审计 M1）；回蓝、备水：Supervisor 替用户定（2026-12-08，msg_d1a875f0464e、msg_91055706efa4） |
 | 5 | `C_fight` | 在战斗中 | | |
@@ -223,7 +223,7 @@ stateDiagram-v2
 | `flee` | 法师的 `prepare` 跑 `fleeing` | 「逃跑」 |
 | `retreat` `frost_nova` / `leg` / `stuck_skip` / `done` / `rooted` / `rooted_end` | 大撤退中 | 「大撤退」：「撤退前先放冰霜新星：怪名」「被定身（Frost Nova）：第 3/12 个点不跳、不换路，原地反击……」等 |
 | `breath` | 水下 | 「呼吸」 |
-| `cast_bar` `pushed` / `ended` / `unseen` / `cut` / `dropped` | 读条等待被服务器的读条改了：被推迟、连续两轮看到读完、谁都看不到它（每个读条一行）、被自己的施法顶掉（2026-12-09，改动 A）、被大撤退的走路丢掉（`why` `retreat`，2026-12-09，msg_d1208f0117a9） | 「读条」 |
+| `cast_bar` `pushed` / `ended` / `unseen` / `cut` / `dropped` | 读条等待被服务器的读条改了：被推迟、连续两轮看到读完、谁都看不到它（每个读条一行）、被自己的施法顶掉（2026-12-09，改动 A）、被大撤退的走路丢掉（`why` `retreat` 撤退开始那一刻，2026-12-09，msg_d1208f0117a9；`root_end` 撤退开始时的条被定身留着、定身结束后丢掉，msg_b6ee00c67622） | 「读条」 |
 
 动作的 `why`：`survive: to 名字 (own/trail)`、`survive: freeze the mob on me`、`survive: no clear spot, freeze the mob on me`、`walking: Fire Blast 怪`、`walk off after Frost Nova (own/trail)`、`walk off less: no sight from there (own/trail)`、`群控 怪, 怪`、`stop for 补羊 怪`、`补羊 怪`、`rescue Owenheal from 怪`、`变羊 怪`、`群攻 N mobs`、`fleeing 怪 (N %, N yd)`（前方有怪时加 `: a mob ahead, ranged only`）、`no sight on 怪: to where 队员 sees it`、`nuke 怪`、`nuke: step in`、`retreat: Frost Nova on 怪, 怪`。
 
@@ -239,7 +239,7 @@ stateDiagram-v2
 - 回蓝和魔杖（2026-12-08，Supervisor 替用户定，msg_d1a875f0464e、msg_91055706efa4）：脱战蓝 < 40% 喝水 / 造水 / 站着回，喝到满才停，期间不施法不跟随，主力 40 码外且蓝 ≥ 70% 才放下水去跟；造水造到 12 瓶；战斗中按蓝耗施法，没东西可放时用魔杖或站着等（见上面"回蓝"和"战斗中按蓝耗施法"）。v2 只写了"蓝不够就跳过"，靠服务器拒绝来跳过，一轮试四个技能。
 - v2 之后加的：打逃跑的怪 `C4_flee`（2026-12-05）、大撤退里先放冰霜新星、赶路不还手时不施法（2026-12-06）、脱战补 Frost Armor 和 Arcane Intellect（2026-12-08）、交水给 Owenheal 和 Owenlight（2026-12-08，默认关，上线前人工演练）。
 - 来路队列是模块 2 的（10 码一个点，每张地图最多 100 个），不是"每 2 码一个点、保留 200 码"；标记在 `data\marks`，不是 `sheep.json`、`tank_focus.json`、`dots.json`。
-- 读条中（2026-12-09，Supervisor 代用户（msg_93b5c09eaa35），改动 C："也按同样原则检查一遍"）：v2 的 [C0] 是读条中一律不动；现在只有自己的保命（`C2_survive` 的条件成立、有怪在近战打它）时，公共冷却过后放 Frost Nova 顶掉读条（`C0_self_save`），其余照旧等读条结束；大撤退开始时还在读的条不等（2026-12-09 撤退例外，Supervisor msg_d1208f0117a9）：撤退的冰霜新星、走路马上放 / 马上走，丢掉它；上浮换气（`A_breath`）照旧在最前面。读条等待多长跟着队友看到的服务器读条走（改动 A）。
+- 读条中（2026-12-09，Supervisor 代用户（msg_93b5c09eaa35），改动 C："也按同样原则检查一遍"）：v2 的 [C0] 是读条中一律不动；现在只有自己的保命（`C2_survive` 的条件成立、有怪在近战打它）时，公共冷却过后放 Frost Nova 顶掉读条（`C0_self_save`），其余照旧等读条结束；大撤退开始时还在读的条不等（2026-12-09 撤退例外，Supervisor msg_d1208f0117a9）：撤退的冰霜新星、走路马上放 / 马上走，丢掉它；定身表读的条在定身结束后读完再走（`rooted_bar`，Supervisor msg_b6ee00c67622："只有'大撤退开始那一刻'丢读条"）；上浮换气（`A_breath`）照旧在最前面。读条等待多长跟着队友看到的服务器读条走（改动 A）。
 
 ---
 
