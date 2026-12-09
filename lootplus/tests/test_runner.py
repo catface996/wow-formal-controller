@@ -1057,6 +1057,26 @@ class CodeReview(unittest.TestCase):
                 self.assertEqual(lines(lp, "manual"), [])
             self.assertEqual(lp.run_done(n)["how"], "done", answer)
 
+    def test_the_later_looters_check_the_cap_again(self):
+        """5.2 (followup item 4), the second guard behind item 1: what the first looter left passed the check at his
+        loot (Odd Stone common in the cache) and the cache says rare bind on pickup by the next record: the later
+        looters' step (after_looters) closes the corpse all the same, a manual line, nobody else loots it."""
+        from lootplus.tests.support import ITEMS
+        odd = {"id": 990777, "name": "Odd Stone", "quality": "common", "quality_id": 1, "bind": "none",
+               "class": "trade_goods", "sell_price": 5}
+        w, live, lp = make(items={**ITEMS, 990777: odd})
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"), after=("Owenheal",),
+                 loot={"Owentank": loot(remaining=[{"id": 990777, "name": "Odd Stone", "reason": "unique"}])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp)
+        self.assertEqual(lines(lp, "manual"), [])
+        lp.items[990777] = dict(odd, quality="rare", quality_id=3, bind="on_pickup")
+        step(w, lp, 3)
+        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot")])
+        self.assertEqual([x["item"] for x in lines(lp, "manual")], [990777])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
     def test_bags_full_sends_the_one_with_the_most_room(self):
         """5.3 bags_full item 3 (the review's gap 3): Linen Cloth (cloth, a kept kind) did not fit in Owentank's
         bags: Owenheal (most room, then the order) loots it."""
