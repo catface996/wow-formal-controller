@@ -8,7 +8,9 @@ segment by segment:
          healer's and the mage's guards follow the main themselves (follow_skip: a follow from here would cut their
          out-of-combat cast bars). The main's own walk: path_plan from where it stands to the segment's end, then
          move_to a point step_yd ahead along those checkpoints (swim_step_yd while it swims), the next one when it is
-         within reach_yd of the last. One move_to walks at most ~150 yd (server rule), so a short step also bounds how
+         within reach_yd of the last. While it swims a step's z is raised to a floor just under the water's surface,
+         x, y as they are (W6a, Supervisor msg_dc6439b3ec7c, not field-tested yet: _swim_floor). One move_to walks at
+         most ~150 yd (server rule), so a short step also bounds how
          far the main runs on. truncated: walk to its end and plan again; partial short of the end, portal, too_long,
          no_path, shortcut: stop and hand back (user principle: unknown terrain goes to the model).
   fly    a flight master seen near the main (collector sightings, role flightmaster) -> every member walks to it
@@ -143,7 +145,7 @@ WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wa
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
               "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "busy_retries",
-              "outbox_error", "error")
+              "outbox_error", "error", "swim")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
@@ -155,6 +157,10 @@ AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where
 # review-breath-w1-w5-followup-20261209 low 3)
 AIR_WALK_S, AIR_WALK_YD = 2.0, 4.0
 BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
+SURFACE_LOG_YD = 0.5    # W6a: a water surface raised by this much or more gets a swim_surface "set" line
+SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or higher still shows that surface: it is
+#                            kept from there on (else each forget would re-seed it from the main the floor holds 1 yd
+#                            under it, and the floor would sink a yard every surface_forget_yd)
 
 
 def d3(a, b):
@@ -998,6 +1004,7 @@ class Walker:
                     **({"outbox_error": self.outbox_error} if self.outbox_error else {}),
                     "looted": self.looted, "bag_full": sorted(self.bag_full),
                     "busy_retries": self.busy_retries,
+                    **({"swim": self._swim_text()} if self._swim_text() else {}),   # W6a: "按水面 z X 游"
                     "loot": bool((self.req or {}).get("loot", self.cfg.get("loot"))),
                     "events": list(self.events[-20:]), "warnings": (self.plan or {}).get("warnings") or []}
         except Exception as e:  # noqa: BLE001
@@ -2461,6 +2468,7 @@ class Walker:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             return self._next()
+        self._swim_floor(mem, mp)                   # W6a: the lowest z of its steps while the main swims
         # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
         # 12-09 12:10:36 Hillsbrad: this walk set off from Owenheal and Owenfrost drowning 8 yd away; 13:05-13:07
         # Duskwood: it stepped all five along the river bed, and again right after their guards had surfaced them): no
@@ -2525,6 +2533,10 @@ class Walker:
         if self.wait and self.wait[0] == "group":
             self.log("resume", key="group")
             self.wait = None
+        # W6a: from here on, while the main swims under a floor, the walk's own geometry (path index, step point,
+        # reached, stuck) takes its x, y at the depth of the path below it, so the steps' x, y come out as before; only
+        # the z sent is raised (_send_step). Not swimming: mp itself
+        mp = self._walk_pos(mp)
         if w["path"] is None:
             if self._held(self.main):
                 return                                # the collector backs off: path_plan once the main's spacing allows
@@ -2581,6 +2593,75 @@ class Walker:
     def _step(self, mem):
         return self.cfg["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else self.cfg["step_yd"]
 
+    # --- W6a: swim at the surface (Supervisor msg_dc6439b3ec7c, 2026-12-09; not field-tested yet) ----------------
+    # 13:05-13:07 Duskwood the steps followed path_plan's checkpoints along a river bed (z 6-17, the surface about z
+    # 20): the main swam the bottom and all five ran short of air. While the main swims, the z of its steps is raised to
+    # a floor below the water's surface; x, y stay as path_plan gives them.
+    def _swim_floor(self, mem, mp):
+        """Each walk tick -> w["swim_floor"]: the lowest z the main's steps may have, or None (it does not swim, or
+        the surface is not known). The surface (w["surf"]): the highest z seen of a member swimming within
+        surface_near_yd of the main whose breath bar does not drain (none, or recovering: it breathes, so it is at the
+        surface), the main itself included; the floor is that less surface_margin_yd. Before any is seen: the main's z
+        in the tick its swimming turned true (how "entry"), as the floor. Forgotten (a swim_surface "end" line) once the
+        main no longer swims or is farther than surface_forget_yd from where it was seen; someone breathing at the
+        floor less SURFACE_CONFIRM_YD or higher sees it again there (the distance counts from there). A surface found or
+        raised
+        by SURFACE_LOG_YD or more: a swim_surface "set" line."""
+        c, w = self.cfg, self.w
+        swim = bool((mem.get(self.main) or {}).get("swimming"))
+        was, w["swim_was"] = w.get("swim_was"), swim
+        s = w.get("surf")
+        if s is not None and (not swim or d3(mp, s["at"]) > c["surface_forget_yd"]):
+            self.log("swim_surface", state="end", why="ashore" if not swim else "far", z=round(s["z"], 1),
+                     how=s["how"], at=r1(mp))
+            s = None
+        if swim:
+            best = None
+            for n, m in mem.items():
+                p = pt(m.get("pos"))
+                if p is None or not m.get("swimming") or short_of_air(m) or d3(p, mp) > c["surface_near_yd"]:
+                    continue
+                if best is None or p[2] > best[1][2]:
+                    best = (n, p)
+            new = None
+            if best is not None and (s is None or s["how"] == "entry" or best[1][2] > s["z"]):
+                new = {"z": best[1][2], "at": list(best[1]), "how": "seen", "who": best[0]}
+            elif s is None and was is False:
+                new = {"z": mp[2], "at": list(mp), "how": "entry", "who": self.main}
+            elif (s is not None and s["how"] == "seen" and best is not None
+                  and best[1][2] >= s["z"] - c["surface_margin_yd"] - SURFACE_CONFIRM_YD):
+                s["at"] = list(best[1])   # someone breathes at about that surface here: the 150 yd count starts again
+            if new is not None:
+                if s is None or s["how"] != new["how"] or new["z"] - s["z"] >= SURFACE_LOG_YD:
+                    floor = new["z"] - c["surface_margin_yd"] if new["how"] == "seen" else new["z"]
+                    self.log("swim_surface", state="set", how=new["how"], who=new["who"], z=round(new["z"], 1),
+                             floor_z=round(floor, 1), at=r1(mp))
+                s = new
+        w["surf"] = s
+        w["swim_floor"] = None if s is None else (s["z"] - c["surface_margin_yd"] if s["how"] == "seen" else s["z"])
+        return w["swim_floor"]
+
+    def _walk_pos(self, mp):
+        """W6a: the main's position for the walk's own geometry. Under a swim floor: its x, y at the z of the path's
+        checkpoint nearest to it around the path index (never higher than it is), where the walk without the floor
+        would have it; else mp itself."""
+        w = self.w
+        path = w.get("path")
+        if w.get("swim_floor") is None or not path:
+            return mp
+        i = min(int(w.get("i") or 0), len(path) - 1)
+        near = min(path[max(0, i - 1):i + 2], key=lambda q: d2(q, mp))
+        return [mp[0], mp[1], min(mp[2], near[2])]
+
+    def _swim_text(self):
+        """W6a, for the state and the brief: "按水面 z X 游 (...)" while a swim floor holds, else None."""
+        w = self.w or {}
+        s, floor = w.get("surf"), w.get("swim_floor")
+        if floor is None or not s or self.phase != "moving":
+            return None
+        how = f"{s['who']} 在 z {s['z']:.1f} 能呼吸" if s["how"] == "seen" else f"{s['who']} 开始游泳时的 z"
+        return f"按水面 z {floor:.1f} 游（{how}）"
+
     def _strike(self, mem, mp, seg, how, text):
         """The main is stuck (how: still / no_progress): plan again from here, stop on the max_strikes-th.
         Strikes count only while the route does not get shorter: one with stuck_progress_yd less to walk along
@@ -2620,14 +2701,21 @@ class Walker:
         return d3(mp, path[i]) + sum(d3(path[k], path[k + 1]) for k in range(i, len(path) - 1)) + rest
 
     def _send_step(self, mp, carrot, again=False):
+        """move_to the step point. Under a swim floor (W6a) its z is raised to the floor, x, y as they are; the walk
+        keeps the point as computed (w["sent"]: its reached / resend checks stay in the frame of the path), the log
+        line says what was sent (to) and why (swim_z, path_z, at: where the main really is)."""
         w = self.w
+        floor = w.get("swim_floor")
+        out = carrot if floor is None or carrot[2] >= floor else [carrot[0], carrot[1], floor]
         try:
-            self._call(self.main, "move_to", patient=True, x=round(carrot[0], 2), y=round(carrot[1], 2),
-                       z=round(carrot[2], 2))
+            self._call(self.main, "move_to", patient=True, x=round(out[0], 2), y=round(out[1], 2),
+                       z=round(out[2], 2))
         except Exception as e:  # noqa: BLE001
             return self._stop(self.stop_req or f"move_to 失败：{str(e)[:160]}")   # a stop asked for in a pause
         w["sent"], w["sent_t"], w["sent_pos"] = carrot, self.deps.clock(), mp
-        self.log("step", to=r1(carrot), at=r1(mp), again=again, left_yd=round(d3(mp, w["target"])))
+        raised = {} if out is carrot else {"swim_z": round(floor, 1), "path_z": round(carrot[2], 1)}
+        at = mp if floor is None else (self.last_mp or mp)
+        self.log("step", to=r1(out), at=r1(at), again=again, left_yd=round(d3(mp, w["target"])), **raised)
 
     def _plan_walk(self, mem, mp, seg):
         w, t = self.w, self.w["target"]
@@ -2663,6 +2751,7 @@ class Walker:
         bad = self._danger_path(mp, path, seg)
         if bad:
             return self._stop(bad)
+        mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path's depth below the main
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
         if self._held(self.main):
             return                                  # ... or, while the collector backs off, once the spacing allows

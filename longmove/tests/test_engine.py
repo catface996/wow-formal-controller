@@ -3,6 +3,7 @@ longmove/tests -t ."""
 import math
 import sys
 import unittest
+from unittest import mock
 
 from longmove import config, danger
 from longmove.engine import AIR_WALK_S, AIR_WALK_YD, Walker, air_of, dry_again, node_ids, short_of_air
@@ -904,6 +905,231 @@ class WaterDuskwood(unittest.TestCase):
         dives = [e["n"] for e in wd.events if e["event"] == "dive"]
         self.assertEqual(dives[:2], [1, 1])
         self.assertEqual(w.phase, "moving", w.why)
+
+
+# W6a (Supervisor msg_dc6439b3ec7c): the step points of 13:05:39-13:06:21 and 13:07:07-13:07:17 (logs/longmove.jsonl
+# seq 1281-1323, 1332-1339: z 17.8 down to 13.4, then 7.5 down to 6.2; the surface about z 20, where they breathed
+# at 13:06:22 / 13:07:50, z 17.9-21.7), one river here, then the far bank (land) at z 26.
+DK_BED = [(-10999.8, 531.5, 16.1), (-11030.0, 498.7, 17.8), (-11059.0, 467.4, 14.3), (-11084.0, 440.3, 13.7),
+          (-11111.2, 410.9, 13.4), (-11160.0, 350.0, 10.0), (-11208.6, 291.5, 10.2), (-11232.1, 291.6, 6.2),
+          (-11253.7, 291.7, 8.6), (-11300.0, 291.7, 26.0)]
+DK_SWIM = [walk_seg(4, (-10999.8, 531.5, 20.5), DK_BED[-1])]
+
+
+def bed_plan(member, target):
+    pts = []
+    for a, b in zip(DK_BED, DK_BED[1:]):
+        pts += line(a, b, every=7.5)[(1 if pts else 0):]
+    return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", DK_BED[-1]))}
+
+
+def bed_river(wd):
+    """The river between the banks (x -10990 .. -11280): swimming below DK_SURFACE_Z + 1.5, the bar draining a second a
+    tick below DK_SURFACE_Z - 1; beyond it land."""
+    for m in wd.m.values():
+        x, z = m["pos"][0], m["pos"][2]
+        water = -11280.0 < x < -10990.0
+        m["swimming"] = water and z < DK_SURFACE_Z + 1.5
+        if water and z < DK_SURFACE_Z - 1.0:
+            m.setdefault("under_t", wd.now)
+            m["breath"] = {"remaining_sec": max(0.0, 60.0 - (wd.now - m["under_t"])), "max_sec": 60,
+                           "state": "draining"}
+        else:
+            m.pop("under_t", None)
+            m["breath"] = None
+
+
+def seg2(p, a, b):
+    """2D distance from p to the segment a-b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    u = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return math.hypot(p[0] - (a[0] + u * dx), p[1] - (a[1] + u * dy))
+
+
+def no_floor(self, mem, mp):
+    """W6a taken out (the walker as in 1fc9150)."""
+    self.w["swim_floor"] = None
+    return None
+
+
+class SwimSurface(unittest.TestCase):
+    """W6a (Supervisor msg_dc6439b3ec7c; not field-tested yet): while the main swims its steps' z is not lower than the
+    water's surface (the highest z of a member swimming near it who breathes, less 1 yd; before one is seen the main's z
+    when its swimming turned true); x, y as before; forgotten ashore or 150 yd from where it was seen; nothing changes
+    while the main does not swim."""
+
+    def river(self, patch=None):
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        if patch:
+            with mock.patch.object(Walker, "_swim_floor", patch):
+                wd.run(w, 150, each=bed_river)
+        else:
+            wd.run(w, 150, each=bed_river)
+        return wd, w
+
+    def test_duskwood_the_steps_swim_at_the_surface(self):
+        wd, w = self.river()
+        self.assertEqual(w.phase, "arrived", w.why)
+        swim = [e for e in wd.events if e["event"] == "step" and "swim_z" in e]
+        self.assertGreater(len(swim), 20, "the river crossing is done by raised steps")
+        moves = [c for c in wd.sent("move_to", "Owentank")]
+        in_water = [c for c in moves if -11280.0 < c[3]["x"] < -10995.0 and c[3]["z"] < 26.0]
+        self.assertTrue(in_water)
+        self.assertGreaterEqual(min(c[3]["z"] for c in in_water), 19.0, "never below the surface (about z 20) - 1")
+        for e in swim:
+            self.assertEqual((e["swim_z"], e["to"][2]), (19.5, 19.5), e)       # a member breathing at z 20.5, less 1
+            self.assertLess(e["path_z"], 19.5, e)
+            on_path = min(seg2(e["to"], a, b) for a, b in zip(DK_BED, DK_BED[1:]))
+            self.assertLess(on_path, 0.6, f"x, y as path_plan gives them: {e}")
+        self.assertFalse([e for e in wd.events if e["event"] == "wait" and e.get("key") == "water"], "nobody under")
+        self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
+        sets = [e for e in wd.events if e["event"] == "swim_surface"]
+        self.assertEqual([(e["state"], e.get("how"), e.get("why")) for e in sets],
+                         [("set", "seen", None), ("end", "seen", "ashore")])
+        self.assertEqual((sets[0]["z"], sets[0]["floor_z"]), (20.5, 19.5))
+
+    def test_duskwood_without_it_the_steps_go_down_the_river_bed(self):
+        """The reproduction: as on main 2ffe527 (no W6a, no W5) the steps follow the bed down to z 6-14 (13:05-13:07);
+        with W5 alone (1fc9150) the first step below the surface takes them under and W5 holds the walk."""
+        with mock.patch.object(Walker, "_under_water", lambda self_, mem, mp: []):
+            wd, w = self.river(patch=no_floor)
+        zs = [c[3]["z"] for c in wd.sent("move_to", "Owentank") if -11280.0 < c[3]["x"] < -10995.0]
+        self.assertLess(min(zs), 14.0, zs)
+        self.assertLess(min(zs), 7.0, "down to the 13:07:11 points (z 6.2)")
+        wd, w = self.river(patch=no_floor)
+        zs = [c[3]["z"] for c in wd.sent("move_to", "Owentank") if -11280.0 < c[3]["x"] < -10995.0]
+        self.assertLess(min(zs), 19.0, zs)
+        self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == "water"])
+        self.assertFalse([e for e in wd.events if e["event"] == "step" and "swim_z" in e])
+
+    def test_the_state_and_the_brief_say_so(self):
+        from longmove.engine import brief_of
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        wd.run(w, 6, each=bed_river)
+        want = "按水面 z 19.5 游（Owentank 在 z 20.5 能呼吸）"
+        self.assertEqual((w.state()["swim"], brief_of(w.state())["swim"]), (want, want))
+        wd.run(w, 150, each=bed_river)
+        self.assertEqual(w.phase, "arrived")
+        self.assertNotIn("swim", w.state())
+        self.assertNotIn("swim", brief_of(w.state()))
+
+    def test_not_swimming_nothing_changes(self):
+        """The same walks with W6a taken out: the same calls and events, word for word (a pond a follower swims in
+        included: only the main's swimming counts)."""
+        for setup in (None, "follower"):
+            runs = []
+            for patch in (None, no_floor):
+                wd = World(LONG)
+                if setup == "follower":
+                    wd.m["Owenblade"].update(swimming=True, breath=None)
+                w = walker(wd)
+                self.assertTrue(w.start("0:1,2,3")["ok"])
+                if patch:
+                    with mock.patch.object(Walker, "_swim_floor", patch):
+                        wd.run(w, 120)
+                else:
+                    wd.run(w, 120)
+                self.assertEqual(w.phase, "arrived", w.why)
+                runs.append((wd.calls, wd.events))
+            self.assertEqual(runs[0][0], runs[1][0], setup)
+            self.assertEqual(runs[0][1], runs[1][1], setup)
+
+    # ---- the surface itself (Walker._swim_floor) ----
+    def floor_walker(self):
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        return wd, w
+
+    def mem(self, wd, **who):
+        """The view's members with {name: (pos, swimming, breath state or None)}."""
+        out = {n: dict(m, swimming=False, breath=None) for n, m in wd.view()["members"].items()}
+        for n, (pos, swimming, state) in who.items():
+            out[n].update(pos=list(pos), swimming=swimming,
+                          breath={"remaining_sec": 40, "max_sec": 60, "state": state} if state else None)
+        return out
+
+    def test_before_a_breathing_swimmer_is_seen_the_main_s_entry_z(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 18.0]
+        self.assertIsNone(w._swim_floor(self.mem(wd, Owentank=(mp, False, None)), mp))
+        mp2 = [3.0, 0.0, 16.5]
+        got = w._swim_floor(self.mem(wd, Owentank=(mp2, True, "draining")), mp2)   # it dives as it goes in
+        self.assertEqual((got, w.w["surf"]["how"]), (16.5, "entry"))
+        got = w._swim_floor(self.mem(wd, Owentank=(mp2, True, "draining"), Owenheal=((5, 0, 20.4), True, "recovering")),
+                            mp2)
+        self.assertEqual((round(got, 1), w.w["surf"]["how"], w.w["surf"]["who"]), (19.4, "seen", "Owenheal"))
+
+    def test_a_walker_that_starts_in_the_water_has_no_entry_z(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 16.5]
+        self.assertIsNone(w._swim_floor(self.mem(wd, Owentank=(mp, True, "draining")), mp))
+
+    def test_who_counts_the_highest_who_breathes_near_the_main(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 15.0]
+        mem = self.mem(wd, Owentank=(mp, True, "draining"), Owenheal=((3, 0, 19.0), True, None),
+                       Owenfrost=((4, 0, 21.0), True, "draining"),        # under water: not the surface
+                       Owenlight=((60, 0, 25.0), True, None),             # 60 yd off: other water
+                       Owenblade=((2, 0, 23.0), False, None))             # ashore
+        self.assertEqual(w._swim_floor(mem, mp), 18.0)
+        mem["Owenfrost"]["breath"] = None                                 # it breathes at 21: the highest now
+        self.assertEqual(w._swim_floor(mem, mp), 20.0)
+        mem["Owenfrost"]["pos"] = [4.0, 0.0, 19.5]                        # a lower reading does not lower it
+        self.assertEqual(w._swim_floor(mem, mp), 20.0)
+
+    def test_forgotten_ashore_or_150_yd_on(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 15.0]
+        mem = self.mem(wd, Owentank=(mp, True, None), Owenheal=((3, 0, 21.0), True, None))
+        self.assertEqual(w._swim_floor(mem, mp), 20.0)
+        far = [160.0, 0.0, 12.0]
+        mem = self.mem(wd, Owentank=(far, True, None))
+        self.assertEqual(w._swim_floor(mem, far), 11.0, "150 yd on: the surface seen here (the main breathes at 12)")
+        ends = [e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "end"]
+        self.assertEqual([e["why"] for e in ends], ["far"])
+        land = [155.0, 0.0, 14.0]
+        self.assertIsNone(w._swim_floor(self.mem(wd, Owentank=(land, False, None)), land))
+        self.assertIsNone(w.w["surf"])
+        self.assertEqual(wd.events[-1]["why"], "ashore")
+
+    def test_someone_breathing_at_the_floor_keeps_the_surface_on(self):
+        """The main the floor holds 1 yd under the surface still breathes there: the surface goes with it, 300 yd on it
+        is the same (no forget-and-re-seed that would sink the floor a yard each time); one breathing 2 yd lower does
+        not keep it."""
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 20.0]
+        self.assertEqual(w._swim_floor(self.mem(wd, Owentank=(mp, True, None), Owenheal=((2, 0, 21.0), True, None)), mp),
+                         20.0)
+        for x in range(10, 310, 10):
+            p = [float(x), 0.0, 20.0]
+            self.assertEqual(w._swim_floor(self.mem(wd, Owentank=(p, True, None)), p), 20.0, x)
+        self.assertFalse([e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "end"])
+        for x in range(310, 480, 10):
+            p = [float(x), 0.0, 18.0]
+            got = w._swim_floor(self.mem(wd, Owentank=(p, True, None)), p)
+        self.assertEqual(got, 17.0, "lower water: forgotten 150 yd on, seen again at its own level")
+
+    def test_only_z_changes_in_the_step_sent(self):
+        wd, w = self.floor_walker()
+        w.w.update(target=[100.0, 0.0, 0.0], swim_floor=19.5)
+        w._send_step([0.0, 0.0, 19.5], [8.0, 1.5, 13.6])
+        self.assertEqual(wd.sent("move_to", "Owentank")[-1][3], {"x": 8.0, "y": 1.5, "z": 19.5})
+        self.assertEqual(w.w["sent"], [8.0, 1.5, 13.6], "the walk keeps the point in the path's frame")
+        w._send_step([0.0, 0.0, 19.5], [8.0, 1.5, 22.0])                  # above the floor: as it is
+        self.assertEqual(wd.sent("move_to", "Owentank")[-1][3], {"x": 8.0, "y": 1.5, "z": 22.0})
+        w.w["swim_floor"] = None
+        w._send_step([0.0, 0.0, 19.5], [8.0, 1.5, 13.6])
+        self.assertEqual(wd.sent("move_to", "Owentank")[-1][3], {"x": 8.0, "y": 1.5, "z": 13.6})
 
 
 class Water(unittest.TestCase):
