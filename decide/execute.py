@@ -59,7 +59,8 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
   anything else       -> 2 s
 An accepted cast ("OK queued") only means the server took it; whether it landed shows in the next rounds' data. A failure
 the server reports later in `events` ("cast failed: <spell> (<reason>)", read by the guard after its own accepted casts:
-decide/castwatch.py) takes back the marks the acceptance set (cancel_cast: cast_ok_t, the own-cooldown mark).
+decide/castwatch.py) takes back the marks the acceptance set (cancel_cast: cast_ok_t, the own-cooldown mark; an
+interrupted cast bar keeps cast_ok_t). The events read's timeout keeps the session (read_events).
 
 The guard reads the spellbook once at start (names -> ids; retried every 5 s while it is empty, e.g. out of the
 world), again at most once a minute when a tree names a spell it does not know (a new spell after a level), and
@@ -187,6 +188,12 @@ def _short(v, n=160):
     return s if len(s) <= n else s[:n] + "..."
 
 
+def _timed_out(e):
+    """A call that timed out (the answer did not come in time: socket.timeout = TimeoutError, or urllib's URLError
+    around one) rather than a broken connection or a bad answer."""
+    return isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+
+
 class Executor:
     def __init__(self, server, client_factory=None, clock=time.time, dry_run=False, mcp_config=mcp.DEFAULT_CONFIG,
                  party_ids=()):
@@ -213,10 +220,12 @@ class Executor:
         self.last_accept = None  # the last accepted cast: what it set and what was there before (cancel_cast)
 
     # ---- game calls --------------------------------------------------------------------------------------------
-    def _call(self, tool, args=None, timeout=None):
+    def _call(self, tool, args=None, timeout=None, keep_on_timeout=False):
         """-> (ok, reply or error text, transport). transport is True when the call itself failed (timeout, dropped
         connection, no session) rather than the tool refusing: the server may or may not have run it. The client
-        is then dropped (its session ended in the background) and a new one is opened on the next call."""
+        is then dropped (its session ended in the background) and a new one is opened on the next call;
+        keep_on_timeout (the events read): a timeout keeps the client (each request is its own HTTP connection, the
+        session is not broken by a late answer)."""
         try:
             if self.client is None:
                 self.client = self.client_factory(self.server)
@@ -231,9 +240,10 @@ class Executor:
         except mcp.ToolError as e:
             return False, str(e), False
         except Exception as e:  # noqa: BLE001
-            if self.client is not None:
-                mcp.discard(self.client)
-            self.client = None
+            if not (keep_on_timeout and _timed_out(e)):
+                if self.client is not None:
+                    mcp.discard(self.client)
+                self.client = None
             return False, f"{type(e).__name__}: {str(e)[:160]}", True
 
     def load_spellbook(self, force=False):
@@ -627,10 +637,12 @@ class Executor:
     def read_events(self, timeout=EVENTS_TIMEOUT_S):
         """One `events` call (the messages the character received since the last call: this guard is its only
         reader), short timeout. -> (True, [line, ...]) or (False, error text); None in a dry run (nothing is sent).
-        A failed call is only reported: nothing is marked."""
+        A failed call is only reported: nothing is marked. A timeout keeps the session (review-events-d item 2: the
+        answer only came late, the session is fine; dropping it cost the round's cast a new session, 3 more requests,
+        each time the backend was slow); any other transport error drops it as for every call."""
         if self.dry_run:
             return None
-        ok, reply, transport = self._call("events", {}, timeout=timeout)
+        ok, reply, transport = self._call("events", {}, timeout=timeout, keep_on_timeout=True)
         if not ok:
             return False, ("transport: " if transport else "") + _short(reply, 120)
         lines = reply.get("events") if isinstance(reply, dict) else None
@@ -638,16 +650,18 @@ class Executor:
             return False, f"unreadable reply: {_short(reply, 120)}"
         return True, [x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, default=str) for x in lines]
 
-    def cancel_cast(self, accept, now=None):
+    def cancel_cast(self, accept, now=None, keep_gcd=False):
         """The server reported that an accepted cast failed (decide/castwatch.py): take back what its acceptance set
         (accept: last_accept as it was then), where nothing newer replaced it: the backstop cast_ok_t, the own-cooldown
-        mark and the time it was cast at (the global cooldown and the cooldown did not start). -> names of what was
-        still running: "gcd_backstop" (cast_ok_t within GCD_S), "own_cooldown"."""
+        mark and the time it was cast at (the global cooldown and the cooldown did not start). keep_gcd (an
+        interrupted cast bar, review-events-d item 4: the bar began, the global cooldown ran from its start): the
+        backstop stays, only the cooldown mark and the cast time go (a cast bar's own cooldown starts at its end).
+        -> names of what was still running: "gcd_backstop" (cast_ok_t within GCD_S), "own_cooldown"."""
         if not isinstance(accept, dict) or not accept.get("spell"):
             return []
         now = self.clock() if now is None else now
         name, out = accept["spell"], []
-        if self.cast_ok_t is not None and self.cast_ok_t == accept.get("ok_t"):
+        if not keep_gcd and self.cast_ok_t is not None and self.cast_ok_t == accept.get("ok_t"):
             if now - self.cast_ok_t < GCD_S:
                 out.append("gcd_backstop")
             self.cast_ok_t = accept.get("ok_before")

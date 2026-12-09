@@ -28,9 +28,10 @@ When the guard exits while its character follows somebody (server-side follow), 
 takes part in a water hand-off, one trade_cancel (only that partner's trade) and its trade file says null.
 The guard calls the game only to act, plus its spellbook and, after its own accepted casts, its character's `events`
 (decide/castwatch.py, Supervisor msg_93b5c09eaa35 / msg_061f33073075: once in the next round, once more in the middle of a
-cast bar of 1.5 s or more; never in a dry run or a round the gate stops; the guard is the queue's only reader): a cast
-the server reports failed ("cast failed: <spell> (<reason>)") gives its waits back, in the executor here and in the
-tree's prepare (ctx.cast_failed). It never reads look / status itself.
+cast bar of 1.5 s or more; never in a dry run or a round the gate stops; the guard is the queue's only reader; one read
+that only clears the queue at its start and when a stop of the gate ends, msg_5cce61623b71; no read for a while after a
+failed one): a cast the server reports failed ("cast failed: <spell> (<reason>)") gives its waits back, in the executor
+here and in the tree's prepare (ctx.cast_failed). It never reads look / status itself.
 
 Log: logs/decide_<member>.jsonl: start / stop, every action chosen with its result, observe on / off (and forgetting
 after a long unreadable spell), rule errors, round errors (rate-limited, with the last three frames), a marks file
@@ -39,8 +40,9 @@ actions, failures, decide and execute time, latency from the collector's reads t
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
 breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water hand-off lines ({"trade": ...},
 decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once), and the events
-reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or an ignored one; {"events": "read_error"}
-rate-limited; their counts in the summary's "events", decide/castwatch.py)."""
+reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or an ignored one; {"events": "drained"} a
+clearing read that took lines; {"events": "read_error"} with its back-off; their counts in the summary's "events",
+decide/castwatch.py)."""
 import copy
 import json
 import os
@@ -247,6 +249,7 @@ class Guard:
         else:
             if self.observing is not None:
                 self.log({"observe": "end", "was": self.observing, "after_s": round(now0 - self.observe_since, 1)})
+                self.watch.stop_ended()   # this round's events read clears the lines of the stop (decide/castwatch.py)
             self.observing = None
             ex = self.executor
             if ex is not None:

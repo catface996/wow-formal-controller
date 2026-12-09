@@ -565,7 +565,12 @@ function formatTrade(r, t, member) {
 // ---------------------------------------------------------------- events reads after its own casts (decide/castwatch.py,
 // Supervisor msg_93b5c09eaa35): a cast the server accepted, then reported failed
 const CAST_FAIL_KIND = { bounced: '目标身上已有更强的效果（按 buff 已在处理，不立即重放）', interrupted: '读条被打断', other: '服务器报失败' };
-const CAST_CANCEL = { gcd: '公共冷却等待', cast_bar: '读条等待', gcd_backstop: '执行器的公共冷却兜底', own_cooldown: '技能冷却标记' };
+const CAST_CANCEL = { gcd: '公共冷却等待', cast_bar: '读条等待', gcd_backstop: '执行器的公共冷却兜底', own_cooldown: '技能冷却标记',
+  // what a tree takes back of its own (review-events-d item 3, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542)
+  sheep_mark: '羊标记（别的守护不再当它被羊）', stun_mark: '眩晕标记', forbearance: '自己 Divine Protection 的 60 秒 Forbearance 窗口',
+  renew_timer: '给他的 Renew 计时（可以马上再放）', shield_timer: '给他的盾计时（不再当他有虚弱灵魂）' };
+// why a read only cleared the queue (its lines are of unknown age: they match nothing)
+const DRAIN_WHY = { start: '守护刚启动', stop: '只观察结束', read_error: '上次读 events 失败', full: '上次清旧行读满了 30 行' };
 const CAST_IGNORED = { not_pending: '不是在等结果的那个技能', ambiguous: '同名技能上一次的读条也可能报这一行，不算', repeat: '同一次读到的第二行' };
 function formatCastFailed(r, t, member) {
   const read = r.read === 'mid' ? '（读条中途读到）' : '';
@@ -580,7 +585,7 @@ function formatCastFailed(r, t, member) {
 function eventsSummary(e) {
   if (!e) return '';
   const m = Object.entries(e.matched || {}).map(([k, v]) => `${k} ${v}`).join('、');
-  return `；读 events ${e.calls ?? 0} 次${e.errors ? `（失败 ${e.errors}）` : ''}${m ? `，施法失败 ${m}` : ''}${e.ignored ? `，没算的失败行 ${e.ignored}` : ''}${e.expired ? `，没来得及读 ${e.expired}` : ''}`;
+  return `；读 events ${e.calls ?? 0} 次${e.errors ? `（失败 ${e.errors}）` : ''}${e.drains ? `，其中清旧行 ${e.drains} 次` : ''}${m ? `，施法失败 ${m}` : ''}${e.ignored ? `，没算的失败行 ${e.ignored}` : ''}${e.expired ? `，没来得及读 ${e.expired}` : ''}${e.skipped ? `，读失败后暂停中没读 ${e.skipped}` : ''}`;
 }
 
 function formatGuard(r, t, member) {
@@ -592,7 +597,12 @@ function formatGuard(r, t, member) {
   if (r.retreat) return formatRetreat(r, t, member);
   if (r.cast_failed) return formatCastFailed(r, t, member);
   if (r.events === 'read_error') {
-    return { t, type: 'fail', cls: 'c-error', label: 'events', text: `读 events 失败（第 ${r.count ?? '?'} 次）：${r.error || '?'}；${r.pending ? r.pending + ' 的' : '这次施法的'}等待照旧`, who: member };
+    const what = r.read === 'drain' ? '这次是清旧行的读，下次再清' : `${r.pending ? r.pending + ' 的' : '这次施法的'}等待照旧`;
+    return { t, type: 'fail', cls: 'c-error', label: 'events', text: `读 events 失败（第 ${r.count ?? '?'} 次）：${r.error || '?'}；${what}${r.backoff_s != null ? `，${Math.round(r.backoff_s)} 秒内不再读` : ''}`, who: member };
+  }
+  if (r.events === 'drained') {
+    const fl = (r.failures || []).map((x) => `${x.spell}（${x.key}）`).join('、');
+    return { t, type: 'sys', cls: 'c-tick', label: 'events', text: `清掉 events 里的旧行（${DRAIN_WHY[r.why] || r.why || '?'}）：${r.lines ?? '?'} 行${fl ? `，其中施法失败 ${fl}${r.failures_n ? ` 等 ${r.failures_n} 条` : ''}` : ''}，都不算${r.pending ? `；${r.pending} 这次的结果不再读` : ''}`, who: member };
   }
   if (r.action) {
     const res = r.result;

@@ -317,6 +317,7 @@ def prepare(c):
         m["last_t"] = last.get("t")
         learn(c, last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
+    hot_failed(c)  # ... and a failed Renew / shield's timer on him goes (Supervisor msg_5cce61623b71)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # fight clock (in combat, a mob on a member, or a living member within 300 yd in combat; over after 3 s of none)
@@ -382,6 +383,22 @@ def learn(c, last):
     elif name == SWP:
         m.setdefault("swp", {})[tid] = t
         m.setdefault("marks", {}).setdefault("dot", {})[tid] = t + SWP_EVERY_S
+
+
+def hot_failed(c):
+    """prepare, right after shared.undo_failed_cast (Supervisor msg_5cce61623b71: "治疗 Renew/盾因射程外失败也一起修（15 秒
+    不再给这个人放，在硬仗里等于不救人）"): its accepted Renew / Power Word: Shield failed after all (events) for any reason
+    but a bounce (out of range, out of sight, ...): the timer the acceptance set on him (learn) goes, so the next rule
+    may give it to him again at once; for the shield that is also its Weakened Soul assumption (weakened: a shield of
+    ours within SHIELD_EVERY_S; no shield landed, so no debuff on him either). A bounce (a more powerful one on him):
+    the timer stays, he has one."""
+    f = S.failed_cast(c, RENEW, PWS)
+    if not f or f.get("target") is None:
+        return
+    key = "renew" if f["spell"] == RENEW else "shield"
+    # the timer learn set on him for this cast (the newest accepted one: nothing set it again since)
+    if (c.memory.get(key) or {}).pop(f["target"], None) is not None:
+        S.undo_note(c, f"{key}_timer")
 
 
 # ---------- [B] out of combat ----------

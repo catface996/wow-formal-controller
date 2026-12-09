@@ -197,6 +197,7 @@ class FakeGame:
     def __init__(self, book=BOOK):
         self.book, self.calls, self.fail, self.made, self.drop = book, [], {}, 0, 0
         self.lines = []
+        self.stall = 0   # the next this many calls time out (TimeoutError: the answer came too late)
 
     def client(self, server):
         self.made += 1
@@ -208,6 +209,9 @@ class FakeGame:
                 if game.drop:
                     game.drop -= 1
                     raise ConnectionError("reset")
+                if game.stall:
+                    game.stall -= 1
+                    raise TimeoutError("timed out")
                 if tool == "spellbook":
                     return game.book
                 err = game.fail.get((tool, args.get("spell"))) or game.fail.get((tool, args.get("item"))) \

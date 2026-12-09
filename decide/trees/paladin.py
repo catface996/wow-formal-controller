@@ -64,7 +64,9 @@ Bookkeeping (prepare, every pass):
     left; the seal: <= 1 s) -> it did not land: wait BUFF_VERIFY_S, twice as long each time, up to
     BUFF_BACKOFF_MAX_S (memory["buff_not_landed"], and the next cast of it says so in its why)
   - Hammer of Justice accepted -> memory["marks"]["stun"][mob] = t + duration - STUN_MARGIN_S (data/marks/
-    Owenlight.json; short rather than long, 2026-12-04 issue 1); withdrawn early when that mob casts or moves
+    Owenlight.json; short rather than long, 2026-12-04 issue 1); withdrawn early when that mob casts or moves, or when
+    the server reports the Hammer failed after all (events, cast_failed_marks; a Divine Protection that failed so also
+    gives its Forbearance window back)
 Out of combat the paladin follows nobody (v1).
 In a retreat (shared.retreat_group, after self_save): held in place (Supervisor for the user 2026-12-08,
 msg_1f58903c6869, shared.holding: a root / stun debuff by name; switch retreat_rooted, off by default), rooted: auto-attack the nearest mob attacking it within
@@ -239,6 +241,7 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
+    cast_failed_marks(c)   # ... and a failed Hammer of Justice's stun mark / Divine Protection's Forbearance go
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     S.drop_dead(c)
     # the fight clock: the paladin's rules run in and out of combat alike, but a fight's end must still forget its
@@ -274,6 +277,25 @@ def check_stuns(c):
                 where.pop(k, None)
     for k in [k for k in where if k not in stun]:
         where.pop(k)
+
+
+def cast_failed_marks(c):
+    """prepare, right after shared.undo_failed_cast: its accepted cast failed after all (events) for a reason other
+    than a bounce. Hammer of Justice (Supervisor msg_5cce61623b71 "制裁之锤失败清眩晕标记"): the stun mark on that mob goes
+    (data/marks: the others no longer take it for stunned, it may be stunned again). Divine Protection (msg_47c5b9dc2542):
+    the FORBEARANCE_S window its acceptance set goes, so its self save (Divine Protection, Lay on Hands on itself) is
+    there again when it falls below SELF_SAVE_HP (a Forbearance aura its status shows still counts)."""
+    f = S.failed_cast(c, HOJ, DIVINE_PROTECTION)
+    if not f:
+        return
+    m = c.memory
+    if f["spell"] == HOJ and f.get("target") is not None:
+        stun = (m.get("marks") or {}).get("stun") or {}
+        if stun.pop(str(f["target"]), None) is not None:   # the newest cast: no later Hammer set it again
+            m.get("stun_pos", {}).pop(str(f["target"]), None)
+            S.undo_note(c, "stun_mark")
+    elif f["spell"] == DIVINE_PROTECTION and m.pop("forbearance_until", None) is not None:   # learn set it just now
+        S.undo_note(c, "forbearance")
 
 
 def learn(c, last):

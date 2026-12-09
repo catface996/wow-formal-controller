@@ -504,6 +504,30 @@ f = g({ cast_failed: 'Heal', reason: 'out_of_range', ignored: 'ambiguous', pendi
 check('cast failed: an ambiguous line is ignored', f.text.includes('同名技能上一次的读条也可能报这一行'), f);
 f = g({ events: 'read_error', error: 'transport: TimeoutError', count: 10, read: 'first', pending: 'Heal', text: '读 events 失败：这次施法的等待照旧' });
 check('events read error', f.type === 'fail' && f.label === 'events' && f.text.includes('第 10 次') && f.text.includes('Heal 的等待照旧'), f);
+// review-events-d fixes (Supervisor msg_5cce61623b71 / msg_47c5b9dc2542): the back-off, the clearing reads, the trees' take-backs
+f = g({ events: 'read_error', error: 'transport: TimeoutError: timed out', count: 2, backoff_s: 60.0, read: 'first', pending: 'Renew', text: '读 events 失败：这次施法的等待照旧，60 秒内不再读' });
+check('events read error: its back-off', f.text.endsWith('Renew 的等待照旧，60 秒内不再读') && !/undefined/.test(f.text), f);
+f = g({ events: 'read_error', error: 'ERR not in world', count: 1, backoff_s: 30.0, read: 'drain', pending: null });
+check('events read error: a clearing read', f.text.includes('：ERR not in world；这次是清旧行的读，下次再清，30 秒内不再读') && !f.text.includes('等待照旧'), f);
+f = g({ events: 'drained', why: 'start', lines: 3, failures: [{ spell: 'Heal', key: 'interrupted' }, { spell: 'Renew', key: 'aura_bounced' }] }, 'heal', 'Owenheal');
+check('events drained at the start', f.type === 'sys' && f.label === 'events' && f.text === '清掉 events 里的旧行（守护刚启动）：3 行，其中施法失败 Heal（interrupted）、Renew（aura_bounced），都不算' && f.who === 'Owenheal', f);
+f = g({ events: 'drained', why: 'stop', lines: 1, failures: [] });
+check('events drained after a stop', f.text === '清掉 events 里的旧行（只观察结束）：1 行，都不算', f);
+f = g({ events: 'drained', why: 'full', lines: 30, failures: [{ spell: 'Heal', key: 'interrupted' }], failures_n: 7, pending: 'Heal' });
+check('events drained: a full answer, the cast it took', f.text.includes('上次清旧行读满了 30 行') && f.text.includes('等 7 条') && f.text.endsWith('；Heal 这次的结果不再读'), f);
+f = g({ summary: { seconds: 60, passes: 60, actions: 9, failed: 0, observe: 0, decide_ms_max: 0.2, exec_ms_max: 100, latency_ms_avg: 240, latency_ms_max: 300,
+  events: { calls: 4, errors: 1, matched: {}, ignored: 0, expired: 0, drains: 2, skipped: 5 } } });
+check('summary counts the clearing reads and the skipped ones', f.text.endsWith('；读 events 4 次（失败 1），其中清旧行 2 次，读失败后暂停中没读 5'), f);
+f = g({ cast_failed: 'Polymorph', reason: 'interrupted', kind: 'interrupted', key: 'interrupted', after_s: 1.0, read: 'first', cancelled: ['cast_bar', 'sheep_mark'] }, 'frost', 'Owenfrost');
+check('cast failed: the sheep mark taken back', f.text.endsWith('取消 读条等待、羊标记（别的守护不再当它被羊）'), f);
+f = g({ cast_failed: 'Hammer of Justice', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd', 'stun_mark'] }, 'light', 'Owenlight');
+check('cast failed: the stun mark taken back', f.text.endsWith('取消 公共冷却等待、眩晕标记'), f);
+f = g({ cast_failed: 'Divine Protection', reason: 'stunned', kind: 'other', key: 'stunned', after_s: 1.0, read: 'first', cancelled: ['own_cooldown', 'forbearance'] }, 'light', 'Owenlight');
+check('cast failed: Forbearance taken back', f.text.endsWith('取消 技能冷却标记、自己 Divine Protection 的 60 秒 Forbearance 窗口'), f);
+f = g({ cast_failed: 'Renew', reason: 'line of sight', kind: 'other', key: 'line_of_sight', after_s: 1.0, read: 'first', cancelled: ['gcd', 'renew_timer'] });
+check('cast failed: the Renew timer taken back', f.text.endsWith('取消 公共冷却等待、给他的 Renew 计时（可以马上再放）'), f);
+f = g({ cast_failed: 'Power Word: Shield', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['shield_timer'] });
+check('cast failed: the shield timer taken back', f.text.endsWith('取消 给他的盾计时（不再当他有虚弱灵魂）'), f);
 
 // the fleeing-mob lines (decide/trees/shared.py fleeing) and the stop_attack that comes with them
 f = g({ flee: 'start', mob: '1', name: 'Defias Miner', hp: 12, yd: 6, speed: 4, chase: false, ahead: [18, 0, 0], danger: [{ name: 'Defias Overseer', id: '2', yd: 12 }] }, 'tank', 'Owentank');

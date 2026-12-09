@@ -15,7 +15,8 @@
                  (common/travel.py, user 2026-12-06), one T_travel group per tree
   bookkeeping    learn_common: what the previous action did (moves, follow, cast bars, the global cooldown, sight
                  failures, mobs the server called dead); undo_failed_cast: an accepted cast the server reported failed
-                 (events, decide/castwatch.py) gives its waits back
+                 (events, decide/castwatch.py) gives its waits back, failed_cast / undo_note: what a tree takes back of
+                 its own for it
   rules          b_follow (out of combat: within FOLLOW_MAX_YD of the main), stop_follow (in a fight),
                  unfollow_first, no_cast_in_gcd (rule wrappers)
 The fight-start back-off along the trail (retreat_yd) was dropped on 2026-12-04 (user: v2 needs no back-off; the
@@ -1140,7 +1141,7 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             bar = cast_time(entry)
             # what this cast's waits replace, so a failure the server reports later (events, undo_failed_cast) can
             # give them back
-            m["cast_wait"] = {"t": t, "spell": entry.get("name"), "gcd_before": m.get("gcd_until", 0.0),
+            m["cast_wait"] = {"t": t, "spell": entry.get("name"), "target": tid, "gcd_before": m.get("gcd_until", 0.0),
                               "busy_before": m.get("busy_until"), "busy": t + bar if bar else None}
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # instants too (issue 4)
             if bar:
@@ -1199,8 +1200,11 @@ def undo_failed_cast(c):
     transport error, stays: memory["gcd_kept"]), its cast bar (busy_until) back to the one before. Only the cast
     learn_common recorded at that time (memory["cast_wait"]); nothing else is touched: whatever a tree keeps for "he has
     it" (Renew / shield timers, buff landing checks) stays as the acceptance set it, so a buff that bounced (a more
-    powerful one is on him) is not cast again at once. -> names of the waits that were still running ("gcd",
-    "cast_bar"), also in flags["cast_undone"]."""
+    powerful one is on him) is not cast again at once; what a tree must take back for a failed cast of its own (the
+    sheep / stun marks, Forbearance, the healer's Renew / shield timers) it reads from failed_cast in its prepare right
+    after this. An interrupted cast bar (kind "interrupted", review-events-d item 4): the bar began, the global cooldown
+    ran from its start: only the cast bar goes. -> names of the waits that were still running ("gcd", "cast_bar"), also
+    in flags["cast_undone"]; the cast itself in flags["cast_undo"] ({"spell", "target", "t", "kind"})."""
     f, m = getattr(c, "cast_failed", None), c.memory
     w = m.get("cast_wait")
     if not f or not isinstance(w, dict) or w.get("t") != f.get("t"):
@@ -1208,7 +1212,7 @@ def undo_failed_cast(c):
     m.pop("cast_wait")
     out = []
     gcd0 = max(float(w.get("gcd_before") or 0.0), float(m.get("gcd_kept") or 0.0))
-    if m.get("gcd_until", 0.0) > gcd0:
+    if f.get("kind") != "interrupted" and m.get("gcd_until", 0.0) > gcd0:
         if c.now < m["gcd_until"]:
             out.append("gcd")
         m["gcd_until"] = gcd0
@@ -1220,7 +1224,25 @@ def undo_failed_cast(c):
         else:
             m["busy_until"] = w["busy_before"]
     c.flags["cast_undone"] = out
+    c.flags["cast_undo"] = {"spell": w.get("spell") or f.get("spell"), "target": w.get("target"), "t": w["t"],
+                            "kind": f.get("kind")}
     return out
+
+
+def failed_cast(c, *names):
+    """In a tree's prepare after undo_failed_cast: its accepted cast of one of `names` failed after all (events), for
+    a reason other than a bounce (a more powerful one is on the target: it counts as on) -> {"spell", "target", "t"
+    (the cast's time), "kind"}, else None. The tree then takes back what the acceptance set for it (Supervisor
+    msg_5cce61623b71 / msg_47c5b9dc2542) and names it with undo_note."""
+    u = c.flags.get("cast_undo")
+    if not u or u.get("kind") == "bounced" or u.get("spell") not in names:
+        return None
+    return u
+
+
+def undo_note(c, what):
+    """One more thing a failed cast took back (failed_cast), for the runner's cast_failed line ("cancelled")."""
+    c.flags.setdefault("cast_undone", []).append(what)
 
 
 def _says_dead(err):

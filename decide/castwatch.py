@@ -10,16 +10,24 @@ cancelled that bar: "cast failed: Heal (interrupted)", no mana spent. Until now 
 global cooldown and cast bar for nothing (and kept a failed Desperate Prayer locked for its 10 minute cooldown).
 
 ONE READER per character: `events` answers {"events": [str, ...]}, the messages the character received since the last
-call of anyone (at most 30 lines a call, no timestamps). A second reader would take lines from this one. Only this guard
-reads its character's queue; no other module, script or agent may call it while the guard runs.
+call of anyone (at most MAX_LINES lines a call, no timestamps). A second reader would take lines from this one. Only this
+guard reads its character's queue; no other module, script or agent may call it, nor cast with this character, while the
+guard runs (a line of another hand's cast of the same spell would count as this guard's).
 
 When a guard reads (never in a dry run, never in a round the no-action gate stops, never otherwise):
+  drain   the queue holds lines of unknown age: at the guard's start and when a stop of the gate ends (dead / ghost /
+          unreadable / flying / transport / paused_legacy / no_position, then a round it lets through; review-events-d
+          item 1, Supervisor msg_5cce61623b71) one read in that round, its lines are only cleared (they match nothing,
+          the cast of before the stop is no longer watched). After a failed read, or a drain that came back full
+          (MAX_LINES: more may wait), the next read that is due anyway clears instead of matching (no extra call).
   first   once, in the next round after one of its own casts answered OK (the round's first or second action); a next
           round that comes later than FIRST_READ_WITHIN_S (the gate stopped the rounds between) reads nothing
   mid     a cast bar of MID_READ_BAR_S (1.5 s) or more: one more read, in the first later round in the bar's second half
           (from its middle to its end); an instant gets no second read. At most two reads a cast.
 A failure found ends the reads of that cast; a newer accepted cast replaces it. The call has a short timeout
-(EVENTS_TIMEOUT_S); a failed call changes nothing (the waits run on as before), it is logged rate-limited.
+(EVENTS_TIMEOUT_S; a timeout keeps the executor's session, Executor.read_events); a failed call changes nothing (the
+waits run on as before) and stops the reads for READ_BACKOFF_S, doubled with every failure in a row up to
+READ_BACKOFF_MAX_S, back to none after a read that answers (review item 2): a read due meanwhile is skipped (counted).
 
 Matching: only "cast failed: <spell> (<reason>)" lines count, every other line is skipped. A line counts for the pending
 cast when it names the same spell (the executor's spellbook name). Ignored (logged, at most IGNORED_LOG_MAX a read):
@@ -32,16 +40,20 @@ cast when it names the same spell (the executor's spellbook name). Ignored (logg
 A failure matched cancels THIS cast's waits (the executor's marks here, Executor.cancel_cast; the tree's in its prepare,
 shared.undo_failed_cast, from ctx.cast_failed): the tree's global cooldown back to what it was before this cast (a hold a
 refusal reported stays), its cast bar, the executor's backstop (cast_ok_t) and the own-cooldown mark set on acceptance
-(a failed Desperate Prayer is not locked 10 minutes). The next round may cast again. AURA_BOUNCED: the same, and the
-target counts as having it: the trees' own "he has it" bookkeeping (Renew / shield timers, buff landing checks, the
-self_buff checks) is left as the acceptance set it, so the guard does not cast it again at once. Any other reason: only the
-waits (the trees' bookkeeping stays too, see the README for which of it is then wrong).
+(a failed Desperate Prayer is not locked 10 minutes). The next round may cast again. "interrupted" (the bar had begun:
+the global cooldown ran from its start, review item 4): only the cast bar and the own-cooldown mark, the global cooldown
+(the tree's and the executor's backstop) stays. AURA_BOUNCED: the waits as any failure, and the target counts as having
+it: the trees' own "he has it" bookkeeping (Renew / shield timers, buff landing checks, the self_buff checks) is left as
+the acceptance set it, so the guard does not cast it again at once. Any other reason: the waits, and the trees take back
+what a failed cast of theirs must not leave (shared.failed_cast, Supervisor msg_5cce61623b71 / msg_47c5b9dc2542: the
+mage's sheep mark, the paladin's stun mark and Forbearance window, the healer's Renew / shield timer).
 
 Logs (the guard's log): {"cast_failed": spell, "reason", "kind" (bounced / interrupted / other), "key", "after_s",
 "read" (first / mid), "cancelled": [...]} once per matched failure (written by the runner after the tree ran);
-{"cast_failed": spell, "reason", "ignored": why, "pending", "read"} per ignored line; {"events": "read_error", "error",
-"count"} (1st, 10th, every 60th). The minute summary counts the calls: "events": {"calls", "errors", "matched": {key: n},
-"ignored", "expired"}."""
+{"cast_failed": spell, "reason", "ignored": why, "pending", "read"} per ignored line; {"events": "drained", "why"
+(start / stop / read_error / full), "lines", "failures": [{"spell", "key"}]} when a clearing read took any line;
+{"events": "read_error", "error", "count", "backoff_s"} per failed call. The minute summary counts the calls:
+"events": {"calls" (all, clearing ones too), "errors", "matched": {key: n}, "ignored", "expired", "drains", "skipped"}."""
 import re
 
 EVENTS_TIMEOUT_S = 1.0     # one events call waits at most this long (an action call takes ~70-150 ms)
@@ -50,6 +62,9 @@ MID_READ_BAR_S = 1.5       # a cast bar this long or longer gets one more read, 
 LINE_SLACK_S = 0.5         # a cast's failure line comes at most this long after its bar ends (an instant: after it)
 KEEP_CASTS = 20            # own casts remembered for the ambiguity check (each until a read after its last line)
 IGNORED_LOG_MAX = 5        # ignored failure lines logged per read (the rest only counted)
+MAX_LINES = 30             # the server answers at most this many lines a call (a full answer: more may be waiting)
+READ_BACKOFF_S = 30.0      # no read for this long after a failed one (review item 2) ...
+READ_BACKOFF_MAX_S = 300.0  # ... doubled with every failure in a row, up to this
 
 _FAILED = re.compile(r"^\s*cast failed:\s*(?P<spell>[^()]+?)\s*\((?P<reason>.*)\)\s*$", re.IGNORECASE)
 _CODE = re.compile(r"SPELL_FAILED_([A-Z_]+)")
@@ -89,7 +104,7 @@ def _same(a, b):
 
 
 def _new_stats():
-    return {"calls": 0, "errors": 0, "matched": {}, "ignored": 0, "expired": 0}
+    return {"calls": 0, "errors": 0, "matched": {}, "ignored": 0, "expired": 0, "drains": 0, "skipped": 0}
 
 
 class CastWatch:
@@ -100,7 +115,11 @@ class CastWatch:
         self.pending = None   # {"spell", "id", "t", "bar_s", "reads", "accept"}: the cast whose failure is looked for
         self.casts = []       # own casts the server may still report on: {"spell", "t", "bar_s"}
         self.read_t = None    # when the last events read answered (the next read's lines are those since); None: none
-        self.errors = 0       # failed events calls since the guard started (the log is rate-limited by it)
+        self.errors = 0       # failed events calls since the guard started
+        self.fails = 0        # failed events calls in a row (the back-off doubles with it; 0 after a read that answers)
+        self.backoff_until = None   # no read before this (a failed read); None: reads as due
+        self.unclean = "start"      # why the next read only clears the queue (start / stop / read_error / full); None: clean
+        self.drain_due = True       # that clearing read comes in the next round the gate lets through, cast or not
         self.stats = _new_stats()
 
     # ---- after every executed action -----------------------------------------------------------------------------
@@ -126,6 +145,13 @@ class CastWatch:
         """The guard forgot its memory (death): no more reads for the pending cast."""
         self.pending = None
 
+    def stop_ended(self):
+        """A stop of the no-action gate ended (dead / ghost / unreadable / flying / transport / paused_legacy /
+        no_position): meanwhile someone else may have cast with this character, and the lines of before are of
+        unknown age. The cast of before is no longer watched; this round reads once to clear the queue."""
+        self.pending = None
+        self.unclean, self.drain_due = "stop", True
+
     # ---- a round the gate let through ----------------------------------------------------------------------------
     def due(self, now):
         """-> "first" / "mid" when a read of the pending cast is due this round, else None (and the pending cast is
@@ -149,10 +175,17 @@ class CastWatch:
         """When a read is due: one events call -> the matched failure {"spell", "reason", "kind", "key", "t",
         "after_s", "read", "cancelled"} (the executor's marks already cancelled), else None."""
         which = self.due(now)
-        if which is None:
+        drain = self.unclean is not None
+        if which is None and not (drain and self.drain_due):
             return None
-        p = self.pending
-        p["reads"] += 1
+        p = self.pending if which is not None else None
+        if self.backoff_until is not None and now < self.backoff_until:
+            if p is not None:     # its read slot goes by unread
+                p["reads"] += 1
+                self.stats["skipped"] += 1
+            return None
+        if p is not None:
+            p["reads"] += 1
         self.stats["calls"] += 1
         got = ex.read_events(EVENTS_TIMEOUT_S)
         if got is None:          # a dry run (never reached: the runner does not ask then)
@@ -161,11 +194,22 @@ class CastWatch:
         if not ok:
             self.stats["errors"] += 1
             self.errors += 1
-            if self.errors in (1, 10) or self.errors % 60 == 0:
-                self.log({"events": "read_error", "error": str(lines)[:160], "count": self.errors, "read": which,
-                          "pending": p["spell"], "text": "读 events 失败：这次施法的等待照旧"})
+            self.fails += 1
+            wait = min(READ_BACKOFF_S * 2 ** (self.fails - 1), READ_BACKOFF_MAX_S)
+            self.backoff_until = now + wait
+            if self.unclean is None:   # the call may have taken lines, and more come meanwhile
+                self.unclean = "read_error"
+            self.log({"events": "read_error", "error": str(lines)[:160], "count": self.errors, "backoff_s": wait,
+                      "read": "drain" if drain else which, "pending": p["spell"] if p else None,
+                      "text": f"读 events 失败（清旧行的读）：{round(wait)} 秒内不再读" if drain
+                      else f"读 events 失败：这次施法的等待照旧，{round(wait)} 秒内不再读"})
             return None
+        self.fails, self.backoff_until = 0, None
         since, self.read_t = self.read_t, self.clock()
+        if drain:
+            self._drained(lines, p)
+            self._trim(p)
+            return None
         match, ignored = None, []
         for f in parse(lines):
             if not _same(f["spell"], p["spell"]):
@@ -180,16 +224,36 @@ class CastWatch:
         for f, why in ignored[:IGNORED_LOG_MAX]:
             self.log({"cast_failed": f["spell"], "reason": f["reason"], "ignored": why, "pending": p["spell"],
                       "read": which})
-        self.casts = [c for c in self.casts
-                      if c is p["cast"] or c["t"] + c["bar_s"] + LINE_SLACK_S > self.read_t]
+        self._trim(p)
         if match is None:
             return None
         self.pending = None   # it failed: nothing more to look for
         key = reason_key(match["reason"])
+        k = kind(match["reason"])
         self.stats["matched"][key] = self.stats["matched"].get(key, 0) + 1
-        cancelled = ex.cancel_cast(p["accept"], now) if p.get("accept") else []
-        return {"spell": p["spell"], "reason": match["reason"], "kind": kind(match["reason"]), "key": key,
+        cancelled = ex.cancel_cast(p["accept"], now, keep_gcd=k == "interrupted") if p.get("accept") else []
+        return {"spell": p["spell"], "reason": match["reason"], "kind": k, "key": key,
                 "t": p["t"], "after_s": round(self.read_t - p["t"], 2), "read": which, "cancelled": cancelled}
+
+    def _trim(self, p):
+        """After a read: the casts whose lines can no longer come (bar + LINE_SLACK_S over before it answered) go."""
+        self.casts = [c for c in self.casts
+                      if (p is not None and c is p["cast"]) or c["t"] + c["bar_s"] + LINE_SLACK_S > self.read_t]
+
+    def _drained(self, lines, p):
+        """A clearing read: its lines match nothing (logged when there were any). A full answer: the next read that is
+        due anyway clears too."""
+        why = self.unclean
+        self.stats["drains"] += 1
+        self.drain_due = False
+        self.unclean = "full" if len(lines) >= MAX_LINES else None
+        if lines:
+            failed = parse(lines)
+            self.log({"events": "drained", "why": why, "lines": len(lines),
+                      "failures": [{"spell": f["spell"], "key": reason_key(f["reason"])}
+                                   for f in failed[:IGNORED_LOG_MAX]],
+                      **({"failures_n": len(failed)} if len(failed) > IGNORED_LOG_MAX else {}),
+                      **({"pending": p["spell"]} if p is not None else {})})
 
     def _other_cast(self, spell, p, since):
         """An earlier cast of `spell` by this guard whose line could be in this read: its bar (+ LINE_SLACK_S) ran past
@@ -200,4 +264,4 @@ class CastWatch:
     def take_stats(self):
         """The counts since the last summary (then reset), or None when there were none."""
         s, self.stats = self.stats, _new_stats()
-        return s if (s["calls"] or s["matched"] or s["ignored"] or s["expired"]) else None
+        return s if (s["calls"] or s["matched"] or s["ignored"] or s["expired"] or s["skipped"]) else None
