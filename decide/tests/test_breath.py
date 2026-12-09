@@ -605,6 +605,86 @@ class Stuck(unittest.TestCase):
         self.assertEqual(len(times), 5)
 
 
+class MainAbove(unittest.TestCase):
+    """W6a item 4 (review-breath-w6a-20261209, Supervisor msg_73b10123f57e decision 4): longmove's W5 wait halts the
+    main on the water's surface; the healer / mage within 5 yd of it get no follow (shared.FOLLOW_MAX_YD) and stood
+    under water until stage 2 (30 s). Stuck (10 s still, W3) while the main breathes in the water above: surface from
+    stage 1 on ("main_up", early)."""
+
+    def stand(self, name=HEAL, main_swims=True, main_bar=None, main_z=-7.0, rounds=range(58, 30, -1), **kw):
+        p = Party(who=(name,))
+        got = []
+        for left in rounds:
+            under(p, name, left, pos=(0.0, 0.0, -10.0), **kw)
+            p.set(TANK, pos=(2.0, 0.0, main_z))
+            under(p, TANK, main_bar, swimming=main_swims)
+            d = p.round()[name]
+            got.append((left, case(d), act(d).get("do"), (act(d).get("pos") or [None] * 3)[2]))
+        return p, got
+
+    def test_stuck_under_a_main_breathing_above_surfaces_at_stage_1(self):
+        for name in (HEAL, FROST, "Owenlight", "Owenblade"):
+            p, got = self.stand(name)
+            first = next(g for g in got if g[1])
+            self.assertEqual(first[:3], (48, "unfollow", "stop_follow"), (name, got))
+            nxt = got[got.index(first) + 1]
+            self.assertEqual(nxt[1:], ("surface_first", "move", 20.0), (name, "straight up, z + 30"))
+            self.assertTrue(all(g[1] for g in got[got.index(first):]), (name, "it goes on at stage 1"))
+            u = next(r for r in lines(p, name) if r["breath"] == "unfollow")
+            self.assertEqual((u["early"], u.get("main_up")), (True, True), name)
+            s = next(r for r in lines(p, name) if r["breath"] == "surface")
+            self.assertEqual((s.get("early"), s.get("main_up")), (True, True), name)
+
+    def test_once_begun_it_goes_on_while_it_rises(self):
+        """Begun as main_up at stage 1, it goes on when it moves again (no longer stuck) until it breathes, as W3's
+        surfacing does at stage 2."""
+        p, got = self.stand(rounds=range(58, 46, -1))
+        self.assertEqual([g[1] for g in got][-2:], ["unfollow", "surface_first"], got)
+        for k, left in enumerate(range(46, 40, -1)):
+            under(p, HEAL, left, pos=(0.0, 0.0, -9.0 + 1.5 * k))     # rising 1.5 yd a round
+            p.set(TANK, pos=(2.0, 0.0, -2.0))
+            under(p, TANK, None)
+            self.assertIn(case(p.round()[HEAL]), ("surface_wait", "surface_on", "surface_unjudged"), left)
+
+    def test_it_ends_when_it_breathes_and_says_so(self):
+        p, got = self.stand(rounds=range(58, 44, -1))
+        under(p, HEAL, 50, state="recovering", pos=(0.0, 0.0, -6.0))
+        self.assertIsNone(case(p.round()[HEAL]))
+        ok = lines(p, HEAL)[-1]
+        self.assertEqual((ok["breath"], ok["early"], ok.get("main_up")), ("ok", True, True))
+
+    def test_not_without_a_main_breathing_above(self):
+        for kw, why in (({"main_swims": False}, "the main ashore: W2's shore way at stage 3"),
+                        ({"main_bar": 40}, "the main itself short of air"),
+                        ({"main_z": -9.5}, "not a yard above it"),
+                        ({"main_z": -12.0}, "below it")):
+            p, got = self.stand(rounds=range(58, 25, -1), **kw)
+            first = next((g for g in got if g[1]), None)
+            self.assertEqual(first[:2] if first else None, (30, "unfollow"), (why, got))
+
+    def test_moving_under_a_main_above_is_not_stuck(self):
+        p = Party(who=(HEAL,))
+        got = []
+        for k, left in enumerate(range(58, 18, -1)):
+            under(p, HEAL, left, pos=(2.0 * k, 0.0, -10.0))          # 2 yd a round
+            p.set(TANK, pos=(2.0 * k + 2.0, 0.0, -7.0))
+            under(p, TANK, None)
+            got.append((left, case(p.round()[HEAL])))
+        self.assertEqual(next(g for g in got if g[1]), (20, "unfollow"), got)
+
+    def test_not_in_a_standing_fight(self):
+        """The healer standing in a fight under water (a cast bar is no sign of being stuck): stage 3 as before."""
+        p = Party(who=(HEAL,))
+        got = []
+        for left in range(58, 18, -1):
+            p.mobs = [mob("m1", (3.0, 0.0, -7.0), attacking=TANK)]
+            under(p, HEAL, left, pos=(0.0, 0.0, -10.0), combat=True)
+            p.set(TANK, pos=(2.0, 0.0, -7.0), combat=True, attackers=["m1"])
+            under(p, TANK, None)
+            got.append((left, case(p.round()[HEAL])))
+        self.assertEqual(next(g for g in got if g[1]), (20, "unfollow"), got)
+
+
 class Shore(unittest.TestCase):
     """W2 (Supervisor msg_9405d7109706): a third way, out of the water: where the main stands (not in water, alive, this
     map, within SHORE_MAX_YD), else its own nearest dry point; up -> air -> shore -> up, a way without a point

@@ -585,7 +585,7 @@ function breathText(r) {
   const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
   const better = r.from && r.stage && r.from > r.stage ? `（从${BREATH_LEVEL[r.from] || r.from}好转，气变长了）` : '';
   const how = (h) => BREATH_HOW[h] || h || '?';
-  const early = r.early ? '（卡住提前）' : '';
+  const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : '（卡住提前）') : '';   // W6a item 4: main_up
   const ref = r.to_ref || {};
   const shore = ref.source === 'main' ? `（主力 ${ref.member || '?'} 站的位置，${ref.yd ?? '?'} 码）`
     : ref.source === 'own_dry' ? `（自己 ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码）` : '';
@@ -599,7 +599,7 @@ function breathText(r) {
       return `【警告】快溺水了：${left}${held}${where}，主动上浮`;
     // W3: stuck under water (in water, the bar draining, moved < 1 yd in 10 s); the line is not written while it stands
     // in a fight, it is in a travel hold (review-breath-w1-w5-followup-20261209 low 2)
-    case 'stuck': return `【水下卡住】${r.still_s ?? '?'} 秒只动了 ${r.moved_yd ?? '?'} 码：${left}${where}；不再重发跟随，剩 30 秒内就提前上浮（脱战或赶路不还手时）`;
+    case 'stuck': return `【水下卡住】${r.still_s ?? '?'} 秒只动了 ${r.moved_yd ?? '?'} 码：${left}${where}；不再重发跟随，剩 30 秒内就提前上浮（脱战或赶路不还手时；主力在它上面的水面能呼吸时不等 30 秒）`;
     // W1: the stop_follow before the first way up
     case 'unfollow': return `上浮前先停跟随${early}：${left}${where}${r.following ? '' : '（守护不知道有跟随，照样停）'}`;
     case 'surface':

@@ -2,8 +2,8 @@
 (wow/teamfight/lib/paladinguard.py + watch/paladin_guard.py; 决策树/Owenlight-圣骑士-决策树.md part two), ported
 2026-12-04. Part one of that file (v2) is a proposal nobody has confirmed: not implemented. One action a round.
 
-  [A0] under water, 20 s of breath or less (30 s when stuck out of a fight or in a travel hold) -> stop_follow,
-       then surface (breath.py TABLE; logs 提示 / 重要 / 警告)
+  [A0] under water, 20 s of breath or less (30 s when stuck out of a fight or in a travel hold; any time when
+       stuck under a main that breathes above it) -> stop_follow, then surface (breath.py TABLE; logs 提示 / 重要 / 警告)
   (no position, dead, unreadable, flying, aboard, stale data: the gate stops the round before this tree, decide/gate.py)
   drop_controlled   auto-attacking a sheep / a gouged mob -> stop_attack
   stop_chase        its attack order is on a fleeing mob with a hostile mob that has not started within 20 yd of its

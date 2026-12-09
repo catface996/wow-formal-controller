@@ -15,7 +15,9 @@ Each "fix" mutation breaks one line of one change of the fix round (the item num
 ones are the 8 of the review's 31 that no test killed on 3f4d9e6 (its %TEMP%/rev-breath-w/mutate.py), here against the
 new code. The "low" ones break the post-approval changes (the follow-up review's lows 1-3); "survivor2" are the 4 of
 the follow-up review's own 8 (its mutate_extra.py) that no test killed on 27f8c11 (the fifth of them, "a resume keeps
-water_air", is the low 1 fix itself: "low1 a resume clears water_air again" is its reverse)."""
+water_air", is the low 1 fix itself: "low1 a resume clears water_air again" is its reverse). The "w6a" ones (W6a, swim at
+the surface, reviews/review-breath-w6a-20261209.md): the reviewer's mutations that still apply (its survivors M10, M13,
+M16, M21 among them) and one or more for each item of its fix round (Supervisor msg_73b10123f57e)."""
 import os
 import pathlib
 import shutil
@@ -55,8 +57,8 @@ MUTS = [
     ("fix2 longmove dry while swimming", E, '    if not isinstance(m, dict) or m.get("swimming"):',
      "    if not isinstance(m, dict):", LE),
     # item 3: the main short of air goes back to its last point with air; the second dive stops
-    ("fix3 the main stops in the water", E, "                to = self._main_air_point(mm, mp)", "                to = None",
-     LE),
+    ("fix3 the main stops in the water", E, "        to = self._main_air_point(mm, mp)\n        return (to, \"air\")",
+     "        to = None\n        return (to, \"air\")", LE),
     ("fix3 no water_air_yd limit", E, 'return list(a["pos"]) if 2.0 < d <= self.cfg["water_air_yd"] else None',
      'return list(a["pos"]) if 2.0 < d else None', LE),
     ("fix3 an air point of another map", E,
@@ -67,10 +69,10 @@ MUTS = [
     ("fix3 a far dive still counts on", E,
      'n_dive = dive["n"] + 1 if dive and d3(dive["at"], mp) <= c["stuck_reset_yd"] else 1',
      'n_dive = dive["n"] + 1 if dive else 1', LE),
-    ("fix3 the stop halts in the water", E, "                                      halt_at=to, air_from=mp)",
-     "                                      halt_at=None, air_from=mp)", LE),
-    ("fix3(a) follows during the water wait", E, "        if wet:\n            if w.get(\"water_since\") is None:",
-     "        if wet:\n            self._follow(mem, mp, now)\n            if w.get(\"water_since\") is None:", LE),
+    ("fix3 the stop halts in the water", E, '                                      halt_at=to, air_from=mp, floor=how == "floor")',
+     '                                      halt_at=None, air_from=mp, floor=how == "floor")', LE),
+    ("fix3(a) follows during the water wait", E, "        if wet:\n            main_wet = any(",
+     "        if wet:\n            self._follow(mem, mp, now)\n            main_wet = any(", LE),
     # items 4, 5, 7, 8 (low)
     ("fix4 a fight keeps the water timer", E, '            self.w["water_since"] = None\n', "            pass\n", LE),
     ("fix5 the straggler timer counts the water wait", E,
@@ -85,7 +87,8 @@ MUTS = [
      'or age is None or age > DRY_FRESH_S or mp is None:', "or age is None or age > DRY_FRESH_S:", D),
     # item 6 (low; Supervisor: "卡住提前" only out of a fight); since low 2 the fight is left out in due() and the
     # stuck line, not in stuck()
-    ("fix6 early in a fight", B, "        if stuck(c, r) and not standing_fight(c):", "        if stuck(c, r):", D),
+    ("fix6 early in a fight", B, "    if stuck(c, r) and not standing_fight(c):\n        if st == 2:",
+     "    if stuck(c, r):\n        if st == 2:", D),
     ("fix6 the fight flag ignored", B, "    return bool(f) if f is not None else", "    return False if f is not None else",
      D),
     # the review's 8 survivors (item 9)
@@ -148,6 +151,84 @@ MUTS = [
     ("survivor2: an old status ends the follow delay", E,
      '            elif n in self.surfaced and a == "ok" and dry_again(m):',
      '            elif n in self.surfaced and a != "short" and dry_again(m):', LE),
+    # W6a (breath-w d2526c9 / 28bcfcf, cherry-picked): the reviewer's mutations (review-breath-w6a-20261209, its
+    # %TEMP%/2/w6a-review/mutate.py M01-M22) that still apply, the four survivors M10, M13, M16, M21 among them (item 11)
+    ("w6a M01 the step is not raised", E,
+     "out = carrot if floor is None or carrot[2] >= floor else [carrot[0], carrot[1], floor]", "out = carrot", LE),
+    ("w6a M02 walk_pos is mp", E, '        if w.get("swim_floor") is None or not path:\n            return mp',
+     "        if True:\n            return mp", LE),
+    ("w6a M05 no margin", E, 'seen = {"z": p[2], "floor": p[2] - c["surface_margin_yd"],', 'seen = {"z": p[2], "floor": p[2],', LE),
+    ("w6a M06 never forgotten far off", E, '(not swim or d3(mp, s["at"]) > c["surface_forget_yd"])', "(not swim)", LE),
+    ("w6a M07 no confirmation", E, 's["at"] = list(p)   # someone breathes', "pass   # someone breathes", LE),
+    ("w6a M10 the step's at is the path's depth", E, "at = mp if floor is None else (self.last_mp or mp)", "at = mp", LE),
+    ("w6a M11 at_floor is mp", E, "if mp is None or floor is None or mp[2] >= floor or swimming is False:", "if True:", LE),
+    ("w6a M13 the swim text in any phase", E, 'if floor is None or not s or self.phase != "moving":',
+     "if floor is None or not s:", LE),
+    ("w6a M16 a re-plan without walk_pos", E,
+     "mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path", "pass  # ", LE),
+    ("w6a M18 the walk without walk_pos", E, '        mp = self._walk_pos(mp)\n        if w["path"] is None:',
+     '        if w["path"] is None:', LE),
+    ("w6a M19 W5 halts the main short of air in the water", E, '        if up is not mp:\n            return up, "floor"',
+     '        if False:\n            return up, "floor"', LE),
+    ("w6a M21 a line for every raise", E, 'new["z"] - s["z"] >= SURFACE_LOG_YD', 'new["z"] - s["z"] >= 0.0', LE),
+    ("w6a M22 no swim key", E, '**({"swim": self._swim_text()} if self._swim_text() else {}),', "", LE),
+    # the W6a fix round (review-breath-w6a-20261209 items 1-10, Supervisor msg_73b10123f57e)
+    ("w6a fix1a the entry is the main's z", E,
+     'if d and d.get("map") == mm.get("map") and d2(d["pos"], mp) <= c["surface_near_yd"]:', "if False:", LE),
+    ("w6a fix1a the dry z without the margin", E, 's = {"z": z, "floor": z - c["surface_margin_yd"], "src": "dry"}',
+     's = {"z": z, "floor": z, "src": "dry"}', LE),
+    ("w6a fix1a the dry point is where it stands now", E,
+     "            at_read = [x for x in tr if x[0] <= ts - age]", "            at_read = list(tr)", LE),
+    ("w6a fix1a a dry point of another map", E, 'if d and d.get("map") == mm.get("map") and d2(',
+     "if d and d2(", LE),
+    ("w6a fix1b no lift", E, 'lift = bool(w.get("swim_start") and floor', 'lift = bool(False and floor', LE),
+    ("w6a fix1b the lift ignores the backoff", E,
+     "        if new or again or lift:\n            if self._held(self.main):",
+     '        if lift and not new:\n            return self._send_step(mp, w["sent"], again=True, lift=True)\n'
+     "        if new or again or lift:\n            if self._held(self.main):", LE),
+    ("w6a fix1b the lift again and again", E, '        if floor is not None:\n            w.pop("swim_start", None)',
+     '        if False:\n            w.pop("swim_start", None)', LE),
+    ("w6a fix2 old samples count", E,
+     "and not short_of_air(m) and age is not None and age <= SURFACE_FRESH_S", "and not short_of_air(m)", LE),
+    ("w6a fix2 no cap above the main", E, "cap = mp[2] + SURFACE_ABOVE_YD if fresh(mem.get(self.main) or {}) else None",
+     "cap = None", LE),
+    ("w6a fix2 a cap also over a main short of air", E,
+     "cap = mp[2] + SURFACE_ABOVE_YD if fresh(mem.get(self.main) or {}) else None",
+     "cap = mp[2] + SURFACE_ABOVE_YD", LE),
+    ("w6a fix8 a lower sample replaces the entry at once", E,
+     "if last and last[0] == n and abs(last[1] - p[2]) <= SURFACE_CONFIRM_YD:", "if True:", LE),
+    ("w6a fix8 any lower one twice", E, "if last and last[0] == n and abs(last[1] - p[2]) <= SURFACE_CONFIRM_YD:",
+     "if last:", LE),
+    ("w6a fix3 no raise in the wait", E, "                self._water_raise(mp, w, swims, main_wet)", "                pass", LE),
+    ("w6a fix3 a raise for every small rise", E,
+     "        if last is not None and floor < last + SURFACE_RAISE_YD:\n            return",
+     "        if False:\n            return", LE),
+    ("w6a fix5 other halts in the water", E, "                if up is not mp:\n                    mp, air_from, floor = up, mp, True",
+     "                if False:\n                    mp, air_from, floor = up, mp, True", LE),
+    ("w6a fix5 a floor halt for one ashore", E, "up = self._at_floor(mp, self.w, swimming=bool(swimming))",
+     "up = self._at_floor(mp, self.w, swimming=True)", LE),
+    ("w6a fix6 no deep-end stop", E, "        if deep:\n            return self._stop(deep)",
+     "        if False:\n            return self._stop(deep)", LE),
+    ("w6a fix7 stuck at the path's depth", E, 'self.log("stuck", at=r1(self._real(mp)),', 'self.log("stuck", at=r1(mp),', LE),
+    ("w6a fix7 the re-plan's path at the path's depth", E, "at=r1(self._real(mp)))                # W6a item 7",
+     "at=r1(mp))                # W6a item 7", LE),
+    ("w6a fix10 the swim text in pauses", E,
+     "        if (self.wait and self.wait[0] in SWIM_QUIET) or self.lt is not None or self.lp is not None:\n"
+     "            return None", "        if False:\n            return None", LE),
+    ("w6a fix4 no main_up", B, '        if main_above(c):\n            return "main_up"', '        if False:\n            return "main_up"',
+     D),
+    ("w6a fix4 main_up ends at stage 1", B, '    if began and (st == 2 or began == "main_up"):',
+     "    if began and st == 2:", D),
+    ("w6a fix4 the stage 1 reset ends main_up", B, '    if st == 1 and ep.get("surfacing") != "main_up":',
+     "    if st == 1:", D),
+    ("w6a fix4 a main below counts", B, "and mine is not None and its is not None and its - mine >= RISE_MIN_YD",
+     "and mine is not None and its is not None", D),
+    ("w6a fix4 a main short of air counts", B, '            and (col.get("breath") or {}).get("state") != "draining"\n',
+     "", D),
+    ("w6a fix4 a main ashore counts", B, '            and col.get("swimming") is True and age is not None',
+     "            and age is not None", D),
+    ("w6a fix4 main_up while it moves", B, "    if stuck(c, r) and not standing_fight(c):\n        if st == 2:",
+     "    if not standing_fight(c):\n        if st == 2 and stuck(c, r):", D),
 ]
 
 

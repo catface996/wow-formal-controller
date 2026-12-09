@@ -1,6 +1,7 @@
 """longmove.engine.Walker against a small simulated party (no game, no files): python -m unittest discover -s
 longmove/tests -t ."""
 import math
+import pathlib
 import sys
 import unittest
 from unittest import mock
@@ -1123,7 +1124,7 @@ class SwimSurface(unittest.TestCase):
 
     def test_forgotten_ashore_or_150_yd_on(self):
         wd, w = self.floor_walker()
-        mp = [0.0, 0.0, 15.0]
+        mp = [0.0, 0.0, 19.0]                         # it breathes 2 yd under Owenheal (within SURFACE_ABOVE_YD)
         mem = self.mem(wd, Owentank=(mp, True, None), Owenheal=((3, 0, 21.0), True, None))
         self.assertEqual(w._swim_floor(mem, mp), 20.0)
         far = [160.0, 0.0, 12.0]
@@ -1164,6 +1165,464 @@ class SwimSurface(unittest.TestCase):
         w.w["swim_floor"] = None
         w._send_step([0.0, 0.0, 19.5], [8.0, 1.5, 13.6])
         self.assertEqual(wd.sent("move_to", "Owentank")[-1][3], {"x": 8.0, "y": 1.5, "z": 13.6})
+
+
+# W6a fix round (reviews/review-breath-w6a-20261209.md item 1, Supervisor msg_73b10123f57e decision 1): the two times
+# the party went under at 13:05-13:07 Duskwood, each by the 40 yd step sent on the bank (logs/longmove.jsonl seq 1280:
+# (-10965.7, 533.2, 29.2) -> (-10999.8, 531.5, 16.1); seq 1331: (-11186.0, 287.0, 30.6) -> (-11208.6, 291.5, 10.2)).
+# The water there (decide_*.jsonl 13:06:22-35 / 13:07:45-50): the bar drains below z 19.3 / 17.9, swimmers float at
+# z 21.7 / 20.3; the main's first status saying "swimming" came with the bar already draining (z 16.9 / 17.2).
+BANKS = {
+    1280: dict(path=[(-10965.7, 533.2, 29.2), (-10985.0, 532.3, 23.0), (-10992.0, 532.0, 21.0)] + DK_BED,
+               water=(-11280.0, -10990.0), line=19.3, float_z=21.7),
+    1331: dict(path=[(-11186.0, 287.0, 30.6), (-11196.0, 289.0, 21.0), (-11208.6, 291.5, 10.2), (-11232.1, 291.6, 6.2),
+                     (-11253.7, 291.7, 8.6), (-11275.0, 291.7, 19.0), (-11300.0, 291.7, 26.0)],
+               water=(-11280.0, -11195.0), line=17.9, float_z=20.3),
+}
+
+
+class BankWorld(World):
+    """A walk from the bank across one river (BANKS): the server keeps a swimmer at the surface (float_z: no higher in
+    the water; a move_to above it ends once x, y are reached); each member's status (swimming, breath) is the one of a
+    tick before, status_age_s 1.0, as the collector reads it with the last round's look (the incident's first
+    "swimming" came 1 s deep); a guard stand-in surfaces one whose bar drains at 20 s left, or at 30 s after 10 s still
+    (W3). under[name]: seconds with the bar draining, low[name]: least seconds left, surfacings: stand-in surfacings."""
+
+    def __init__(self, site):
+        self.site = BANKS[site]
+        p = self.site["path"]
+        super().__init__([walk_seg(4, p[0], p[-1])], start=p[0])
+        self.path_plan = self.bank_plan
+        self.prev = {n: list(m["pos"]) for n, m in self.m.items()}
+        self.left = {n: 60.0 for n in self.m}
+        self.under, self.low = {n: 0 for n in self.m}, {n: 60.0 for n in self.m}
+        self.track, self.rising, self.surfacings = {n: [] for n in self.m}, set(), 0
+        self.status()
+
+    def bank_plan(self, member, target):
+        pts = []
+        for a, b in zip(self.site["path"], self.site["path"][1:]):
+            pts += line(a, b, every=7.5)[(1 if pts else 0):]
+        return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", self.site["path"][-1]))}
+
+    def wet(self, p):
+        return self.site["water"][0] < p[0] < self.site["water"][1]
+
+    def status(self):
+        for n, m in self.m.items():
+            p = self.prev[n]
+            swim = self.wet(p) and p[2] < self.site["float_z"] + 0.3
+            m["swimming"], m["status_age_s"] = swim, 1.0
+            if swim and p[2] < self.site["line"]:
+                self.left[n] = max(0.0, self.left[n] - 1.0)
+                self.under[n] += 1
+                self.low[n] = min(self.low[n], self.left[n])
+                m["breath"] = {"remaining_sec": self.left[n], "max_sec": 60, "state": "draining"}
+            else:
+                self.left[n] = min(60.0, self.left[n] + 10.0)
+                m["breath"] = None if self.left[n] >= 60 else {"remaining_sec": self.left[n], "max_sec": 60,
+                                                               "state": "recovering"}
+
+    def guards(self):
+        for n, m in self.m.items():
+            tr = self.track[n] = (self.track[n] + [list(m["pos"])])[-11:]
+            b = m.get("breath") or {}
+            if b.get("state") != "draining":
+                self.rising.discard(n)
+                continue
+            still = len(tr) >= 11 and max(d3(q, m["pos"]) for q in tr) < 1.0
+            if n in self.rising or b["remaining_sec"] <= 20 or (b["remaining_sec"] <= 30 and still):
+                self.surfacings += n not in self.rising
+                self.rising.add(n)
+                m["goal"], m["follow"] = [m["pos"][0], m["pos"][1], m["pos"][2] + 30.0], None
+
+    def advance(self, dt=1.0):
+        self.prev = {n: list(m["pos"]) for n, m in self.m.items()}
+        super().advance(dt)
+        top = self.site["float_z"]
+        for m in self.m.values():
+            if self.wet(m["pos"]) and m["pos"][2] > top:
+                m["pos"][2] = top
+                g = m.get("goal")
+                if g and g[2] > top and abs(g[0] - m["pos"][0]) + abs(g[1] - m["pos"][1]) < 0.5:
+                    m["goal"] = None
+        self.status()
+
+    def cross(self, w, ticks=200):
+        p = self.site["path"][-1]
+        assert w.start(f"0:{p[0]},{p[1]},{p[2]}")["ok"]
+        for _ in range(ticks):
+            w.tick()
+            self.guards()
+            if w.phase != "moving":
+                return
+            self.advance()
+
+
+class WaterBankEntry(unittest.TestCase):
+    """Item 1 (Supervisor msg_73b10123f57e decision 1): a) before anyone is seen breathing at the surface, the floor is
+    the main's z where its status last said "not swimming" less 1 yd (the bank's edge, above the surface's breath line,
+    not the main's z one tick deep); b) the tick the main starts to swim, the step it walks goes again at the floor. With
+    28bcfcf the review's replay of these two entries had all five under water 28-30 s each (their guards' surfacing at
+    30 s); here at most 2 s and nobody surfaced by a guard."""
+
+    def cross(self, site):
+        wd = BankWorld(site)
+        w = walker(wd)
+        wd.cross(w)
+        return wd, w
+
+    def check_crossing(self, wd, w, line):
+        self.assertEqual(w.phase, "arrived", w.why)
+        first = next(e for e in wd.events if e["event"] == "step")
+        self.assertLess(first["to"][2], line, "the bank's 40 yd step goes to the river bed: not this item")
+        self.assertNotIn("swim_z", first)
+        sets = [e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "set"]
+        self.assertEqual((sets[0]["how"], sets[0]["src"]), ("entry", "dry"), sets[0])
+        self.assertGreaterEqual(sets[0]["floor_z"], line + 0.5, "the entry floor is above the breath line")
+        self.assertAlmostEqual(sets[0]["floor_z"], sets[0]["z"] - 1.0, places=1)
+        self.assertLessEqual(max(wd.under.values()), 2, wd.under)
+        self.assertEqual(wd.surfacings, 0, "no guard had to surface anyone")
+        self.assertGreaterEqual(min(wd.low.values()), 57.0)
+        waits = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "water"]
+        self.assertLessEqual(sum(e["after_s"] for e in waits), 2.0, waits)
+        t_set = sets[0]["t"]
+        swim = [e for e in wd.events if e["event"] == "step" and e["t"] >= t_set and wd.wet(e["to"])]
+        self.assertTrue(swim)
+        self.assertGreaterEqual(min(e["to"][2] for e in swim), line + 0.5, "no step under the breath line")
+        return sets
+
+    def test_seq_1280_the_bank_step_into_the_river(self):
+        wd, w = self.cross(1280)
+        sets = self.check_crossing(wd, w, 19.3)
+        self.assertGreater(sets[0]["z"], 21.0, "where its status last said dry: the bank's edge")
+
+    def test_seq_1331_the_step_is_sent_again_at_the_floor(self):
+        wd, w = self.cross(1331)
+        sets = self.check_crossing(wd, w, 17.9)
+        lift = [e for e in wd.events if e["event"] == "step" and e.get("lift")]
+        self.assertEqual(len(lift), 1, "b): the step sent on the bank, again at the floor")
+        first = next(e for e in wd.events if e["event"] == "step")
+        self.assertEqual((lift[0]["t"], lift[0]["again"]), (sets[0]["t"], True))
+        self.assertEqual(lift[0]["to"][:2], first["to"][:2], "x, y of the step it walked")
+        self.assertEqual((lift[0]["to"][2], lift[0]["swim_z"]), (sets[0]["floor_z"], sets[0]["floor_z"]))
+        mv = [c for c in wd.sent("move_to", "Owentank") if c[0] == lift[0]["t"]]
+        self.assertEqual(len(mv), 1)
+        self.assertAlmostEqual(mv[0][3]["z"], sets[0]["floor_z"], delta=0.06)
+
+    def test_without_the_fix_the_entry_floor_is_under_the_breath_line(self):
+        """The reproduction (entry as in 28bcfcf: the main's z the tick its swimming turned true; no step sent again):
+        the floor lies under the breath line and the five wait under water for their guards."""
+        def old_entry(self_, mem, mp):
+            self_.main_dry = None                        # no dry point: the entry is the main's z (src here)
+            self_.w.pop("swim_start", None)
+            out = real(self_, mem, mp)
+            self_.w.pop("swim_start", None)
+            return out
+        real = Walker._swim_floor
+        with mock.patch.object(Walker, "_swim_floor", old_entry):
+            wd, w = self.cross(1331)
+        sets = [e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "set"]
+        self.assertLess(sets[0]["floor_z"], 17.9, sets[0])
+        self.assertGreaterEqual(max(wd.under.values()), 25, wd.under)
+        self.assertGreater(wd.surfacings, 0)
+
+    def test_the_lift_waits_for_the_backoff(self):
+        """b) while the collector backs off (_held): the step goes again on the first tick the spacing allows."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        for m in wd.m.values():
+            m["swimming"] = True                      # in water now; Owenheal breathes 3 yd above the path (z 0)
+        wd.m["Owenheal"]["pos"][2] = 3.0
+        with mock.patch.object(Walker, "_held", lambda self_, n: True):
+            w.tick()
+        self.assertEqual(w.w["swim_floor"], 2.0)
+        self.assertFalse([e for e in wd.events if e["event"] == "step" and e.get("lift")], "not while held")
+        self.assertTrue(w.w.get("swim_start"))
+        wd.advance()
+        w.tick()
+        lift = [e for e in wd.events if e["event"] == "step" and e.get("lift")]
+        self.assertEqual([(e["t"], e["to"][2]) for e in lift], [(wd.now, 2.0)])
+        self.assertNotIn("swim_start", w.w)
+
+
+class SwimFixRound(unittest.TestCase):
+    """The other items of reviews/review-breath-w6a-20261209.md (Supervisor msg_73b10123f57e)."""
+    floor_walker = SwimSurface.floor_walker
+    mem = SwimSurface.mem
+
+    # item 2: the samples
+    def test_a_sample_counts_only_with_a_status_at_most_1_5_s_older_than_its_position(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 15.0]
+        mem = self.mem(wd, Owentank=(mp, True, "draining"), Owenheal=((3, 0, 21.0), True, None))
+        mem["Owenheal"]["status_age_s"] = 2.0                 # a diver read with an old "no bar" status
+        self.assertIsNone(w._swim_floor(mem, mp))
+        mem["Owenheal"]["status_age_s"] = 1.5
+        self.assertEqual(w._swim_floor(mem, mp), 20.0)
+        mem["Owenheal"]["status_age_s"] = None                # never read
+        wd2, w2 = self.floor_walker()
+        self.assertIsNone(w2._swim_floor(mem, mp))
+
+    def test_while_the_main_swims_and_breathes_no_sample_more_than_3_yd_above_it(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 19.0]
+        mem = self.mem(wd, Owentank=(mp, True, None), Owenheal=((3, 0, 22.5), True, None),   # just ashore, say
+                       Owenfrost=((4, 0, 21.9), True, None))
+        self.assertEqual(w._swim_floor(mem, mp), 20.9, "Owenheal 3.5 yd above it does not count, Owenfrost does")
+        mem["Owentank"]["status_age_s"] = 2.0                 # the main's own air not known: no cap
+        wd2, w2 = self.floor_walker()
+        self.assertEqual(w2._swim_floor(mem, mp), 21.5)
+        mem["Owentank"].update(status_age_s=0.2, breath={"remaining_sec": 40, "max_sec": 60, "state": "draining"})
+        wd3, w3 = self.floor_walker()
+        self.assertEqual(w3._swim_floor(mem, mp), 21.5, "the main short of air: no cap either")
+
+    # item 1 a): the entry floor, item 8: a lower sample replaces it on two ticks in a row only
+    def test_the_entry_floor_is_the_last_dry_z_less_1(self):
+        wd, w = self.floor_walker()
+        w.main_dry = {"pos": [-2.0, 0.0, 22.2], "map": 0, "t": wd.now - 1.0}
+        mp = [0.0, 0.0, 18.0]
+        self.assertIsNone(w._swim_floor(self.mem(wd, Owentank=(mp, False, None)), mp))
+        mp = [3.0, 0.0, 16.5]
+        got = w._swim_floor(self.mem(wd, Owentank=(mp, True, "draining")), mp)
+        self.assertEqual((round(got, 1), w.w["surf"]["how"], w.w["surf"]["src"]), (21.2, "entry", "dry"))
+        self.assertTrue(w.w.get("swim_start"))
+        wd2, w2 = self.floor_walker()                         # a dry point on another map / 40 yd off: the main's z
+        w2.main_dry = {"pos": [-2.0, 0.0, 22.2], "map": 1, "t": wd.now}
+        w2._swim_floor(self.mem(wd2, Owentank=([0.0, 0.0, 18.0], False, None)), [0.0, 0.0, 18.0])
+        self.assertEqual(w2._swim_floor(self.mem(wd2, Owentank=(mp, True, "draining")), mp), 16.5)
+        self.assertEqual(w2.w["surf"]["src"], "here")
+
+    def test_air_track_keeps_where_the_status_said_dry(self):
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 4)
+        w.tick()
+        before = list(wd.m["Owentank"]["pos"])                 # what this tick read
+        wd.advance()
+        wd.m["Owentank"].update(swimming=False, status_age_s=1.0)   # read with the look of a tick before
+        w.tick()
+        self.assertLess(d3(w.main_dry["pos"], before), 0.01, (w.main_dry, before))
+
+    def test_a_lower_sample_replaces_the_entry_only_when_it_stays(self):
+        wd, w = self.floor_walker()
+        w.main_dry = {"pos": [-2.0, 0.0, 22.2], "map": 0, "t": wd.now}
+        w._swim_floor(self.mem(wd, Owentank=([0.0, 0.0, 22.0], False, None)), [0.0, 0.0, 22.0])
+        mp = [3.0, 0.0, 17.0]
+        dive = self.mem(wd, Owentank=(mp, True, "draining"), Owenfrost=((4, 0, 18.1), True, None))
+        self.assertEqual(round(w._swim_floor(dive, mp), 1), 21.2, "one diver read with a stale bar: entry stays")
+        dive2 = self.mem(wd, Owentank=(mp, True, "draining"), Owenblade=((4, 0, 19.0), True, None))
+        self.assertEqual(round(w._swim_floor(dive2, mp), 1), 21.2, "another one lower the next tick: still")
+        self.assertEqual(round(w._swim_floor(dive2, mp), 1), 18.0, "the same one at the same z again: it floats")
+        self.assertEqual(w.w["surf"]["how"], "seen")
+        wd2, w2 = self.floor_walker()
+        w2.main_dry = {"pos": [-2.0, 0.0, 22.2], "map": 0, "t": wd.now}
+        w2._swim_floor(self.mem(wd2, Owentank=([0.0, 0.0, 22.0], False, None)), [0.0, 0.0, 22.0])
+        up = self.mem(wd2, Owentank=(mp, True, "draining"), Owenheal=((4, 0, 22.6), True, None))
+        self.assertEqual(round(w2._swim_floor(up, mp), 1), 21.6, "a higher one at once")
+
+    # item 3: in the W5 wait the main goes up again to a floor found or raised
+    def test_the_w5_wait_raises_the_main_again_to_a_new_floor(self):
+        wd = World(LONG)
+        main = wd.m["Owentank"]
+        main.update(swimming=True, status_age_s=2.0)          # swimming from the start (no entry), not a sample
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        drowning(wd, "Owentank", left=40.0)
+        main["pos"][2] = -6.0
+        w.tick()
+        self.assertEqual((w.wait or ("",))[0], "water")
+        halts = [e for e in wd.events if e["event"] == "halt"]
+        self.assertFalse([h for h in halts if h.get("floor")], "no floor known yet")
+        h = wd.m["Owenheal"]
+        h.update(pos=[main["pos"][0] - 3.0, main["pos"][1], -1.0], swimming=True, breath=None, stuck=True)
+        for z, want in ((-1.0, -2.0), (-0.7, None), (-0.4, -1.4)):
+            h["pos"][2] = z
+            n = len([e for e in wd.events if e["event"] == "halt"])
+            w.tick()
+            new = [e for e in wd.events if e["event"] == "halt"][n:]
+            if want is None:
+                self.assertEqual(new, [], "raised by less than 0.5 yd: no halt")
+            else:
+                self.assertEqual([(e["at"][2], e.get("floor")) for e in new], [(want, True)])
+                self.assertEqual(new[0]["at"][:2], [round(main["pos"][0], 1), round(main["pos"][1], 1)])
+                self.assertIn(f"主力上浮到水面 z {want:.1f}", w.wait[1])
+
+    # item 5: the other halts under a floor
+    def swimming_main(self):
+        """A main swimming 4 yd under a known floor, breathing (between the breath line and the floor)."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        main = wd.m["Owentank"]
+        for n, m in wd.m.items():
+            m.update(swimming=True, breath=None)
+        main["pos"][2] = -2.5                       # 2.5 yd under the others, 3 under Owenheal (SURFACE_ABOVE_YD)
+        wd.m["Owenheal"]["pos"][2] = 0.5
+        w.tick()
+        self.assertEqual(w.w["swim_floor"], -0.5)
+        return wd, w
+
+    def test_a_fight_pause_halts_the_main_on_the_floor(self):
+        wd, w = self.swimming_main()
+        wd.m["Owenlight"]["attacked"] = True
+        w.tick()
+        self.assertEqual(w.wait[0], "fight")
+        halt = [e for e in wd.events if e["event"] == "halt"][-1]
+        self.assertEqual((halt["at"][2], halt.get("floor")), (-0.5, True))
+
+    def test_a_stop_and_an_abort_halt_the_main_on_the_floor(self):
+        wd, w = self.swimming_main()
+        w.stop()
+        w.tick()
+        self.assertEqual(w.phase, "stopped")
+        halt = [e for e in wd.events if e["event"] == "halt"][-1]
+        self.assertEqual((halt["at"][2], halt.get("floor")), (-0.5, True))
+        wd, w = self.swimming_main()
+        w.abort("x")
+        halt = [e for e in wd.events if e["event"] == "halt"][-1]
+        self.assertEqual((halt["at"][2], halt.get("floor")), (-0.5, True))
+        wd, w = self.swimming_main()
+        wd.m["Owentank"]["swimming"] = False                  # its status says it left the water: where it stands
+        w.stop()
+        w.tick()
+        halt = [e for e in wd.events if e["event"] == "halt"][-1]
+        self.assertNotIn("floor", halt)
+
+    # item 6: an end under the floor
+    def deep_end(self, z):
+        end = (-11150.0, 360.0, z)
+        pts = [(-10999.8, 531.5, 16.1), (-11030.0, 498.7, 17.8), (-11059.0, 467.4, 14.3), (-11111.2, 410.9, 13.4), end]
+        wd = World([walk_seg(1, (-10999.8, 531.5, 20.5), end)], start=(-10999.8, 531.5, 20.5))
+
+        def plan(member, target):
+            here = wd.m[member]["pos"]
+            k = min(range(len(pts)), key=lambda j: d3(pts[j], here))
+            seq = [tuple(here)] + pts[k:] if k < len(pts) - 1 else [tuple(here), pts[-1]]
+            out = []
+            for a, b in zip(seq, seq[1:]):
+                out += line(a, b, every=7.5)[(1 if out else 0):]
+            return {"status": "complete", "checkpoints": out, "actual_end": dict(zip("xyz", end))}
+        wd.path_plan = plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start(f"0:{end[0]},{end[1]},{end[2]}")["ok"])
+        wd.run(w, 200, each=bed_river)
+        return wd, w
+
+    def test_an_end_far_under_the_floor_stops_with_its_own_text(self):
+        wd, w = self.deep_end(2.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("在水面下 18 码", w.why)
+        self.assertIn("交回执行者", w.why)
+        self.assertNotIn("卡住", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "stuck"], "before 3 strikes (54 s in the review)")
+        wd, w = self.deep_end(8.0)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    # item 7: the positions in stuck / path / the stop text
+    def test_stuck_path_and_the_stop_say_where_the_main_really_is(self):
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        wd.run(w, 8, each=bed_river)
+        wd.m["Owentank"]["stuck"] = True
+        wd.run(w, 60, each=bed_river)
+        self.assertEqual(w.phase, "stopped", w.why)
+        stuck = [e for e in wd.events if e["event"] == "stuck"]
+        self.assertTrue(stuck)
+        z = round(wd.m["Owentank"]["pos"][2], 1)
+        self.assertTrue(all(e["at"][2] == z for e in stuck), (z, stuck))
+        paths = [e for e in wd.events if e["event"] == "path" and e["t"] >= stuck[0]["t"]]
+        self.assertTrue(paths and all(e["at"][2] == z for e in paths), paths)
+        self.assertIn(f"{z}]", w.why)
+
+    # item 10: the swim text in pauses; the page shows it
+    def test_no_swim_text_in_a_fight_pause_and_the_page_has_it(self):
+        wd, w = self.swimming_main()
+        self.assertIn("swim", w.state())
+        wd.m["Owenlight"]["attacked"] = True
+        w.tick()
+        self.assertNotIn("swim", w.state())
+        page = (pathlib.Path(__file__).resolve().parents[1] / "page.js").read_text(encoding="utf-8")
+        self.assertIn("st.swim", page)
+
+    # item 11: the survivors M10, M13, M16, M21
+    def test_m10_the_step_says_where_the_main_really_is(self):
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        zs = []
+
+        def each(x):
+            bed_river(x)
+            zs.append((x.now, round(x.m["Owentank"]["pos"][2], 1)))
+        wd.run(w, 30, each=each)
+        real = dict(zs)
+        swim = [e for e in wd.events if e["event"] == "step" and "swim_z" in e]
+        self.assertTrue(swim)
+        for e in swim:
+            self.assertEqual(e["at"][2], real[e["t"]], e)      # where the main is, not the path's depth
+            self.assertGreater(e["at"][2], e["path_z"], e)
+
+    def test_m13_no_swim_text_once_the_move_ended(self):
+        wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+        wd.path_plan = bed_plan
+        bed_river(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+        wd.run(w, 6, each=bed_river)
+        self.assertIn("swim", w.state())
+        w.stop()
+        w.tick()
+        self.assertEqual(w.phase, "stopped")
+        self.assertIsNotNone(w.w["swim_floor"], "the floor is still there")
+        self.assertNotIn("swim", w.state())
+
+    def test_m16_a_replan_under_the_floor_steps_where_it_would_without_it(self):
+        """The first step of a re-plan (a strike) from a main floating 7 yd above the path: x, y as from the path's
+        depth below it with no floor (the walk's frame, _walk_pos)."""
+        outs = []
+        for floor in (19.5, None):
+            wd = World(DK_SWIM, start=DK_SWIM[0]["from"]["pos"])
+            under = (-11062.0, 464.0, 14.2)                       # on the bed between DK_BED[2] and DK_BED[3]
+            mp = [under[0], under[1], 21.2 if floor else under[2]]
+
+            def plan(member, target):
+                pts = []
+                for a_, b_ in zip([under] + DK_BED[3:], DK_BED[3:]):
+                    pts += line(a_, b_, every=7.5)[(1 if pts else 0):]
+                return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", DK_BED[-1]))}
+            wd.path_plan = plan
+            w = walker(wd)
+            self.assertTrue(w.start("0:-11300,291.7,26")["ok"])
+            w.w["swim_floor"] = floor
+            mem = wd.view()["members"]
+            mem["Owentank"].update(pos=mp, swimming=True)
+            n = len(wd.calls)
+            w._plan_walk(mem, mp, DK_SWIM[0])
+            mv = [c[3] for c in wd.calls[n:] if c[2] == "move_to"]
+            outs.append((mv[0]["x"], mv[0]["y"], mv[0]["z"]))
+        self.assertEqual(outs[0][:2], outs[1][:2], outs)
+        self.assertEqual(outs[0][2], 19.5)
+
+    def test_m21_a_surface_raised_by_less_than_0_5_yd_gets_no_line(self):
+        wd, w = self.floor_walker()
+        mp = [0.0, 0.0, 15.0]
+        for z, lines in ((20.0, 1), (20.4, 1), (21.0, 2)):
+            w._swim_floor(self.mem(wd, Owentank=(mp, True, "draining"), Owenheal=((3, 0, z), True, None)), mp)
+            sets = [e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "set"]
+            self.assertEqual(len(sets), lines, z)
+        self.assertEqual(w.w["swim_floor"], 20.0)
 
 
 class Water(unittest.TestCase):
