@@ -30,10 +30,15 @@ class Defaults(unittest.TestCase):
         self.assertNotIn("min_gain_bop", c)          # review item 8: bind on pickup is > 0, min_gain is not for it
         self.assertTrue(c["stat_profiles"].endswith("stat_profiles.json"))
 
-    def test_package_config_json_is_off(self):
+    def test_package_config_json_is_never_live(self):
+        """The shipped lootplus/config.json: off, or dryrun once phase 1a runs on the live party (Supervisor
+        msg_2aae0b91473f: zero calls); never live, nothing automatic, no hand-off from longmove, no loot method or
+        roll answers, until the Supervisor turns them on for phase 1b and later."""
         c, bad = config.load(config.CONFIG)
         self.assertEqual(bad, [])
-        self.assertEqual(c["mode"], "off")
+        self.assertIn(c["mode"], ("off", "dryrun"))
+        self.assertEqual((c["auto"], c["longmove_delegate"], c["set_loot_method"], c["roll_answer"]),
+                         (False, False, False, False))
 
     def test_defaults_not_shared(self):
         a, _ = config.parse({})

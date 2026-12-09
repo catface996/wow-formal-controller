@@ -2,6 +2,8 @@
   "poll_s": 1,
   "status_s": 1,
   "range_yd": 100,
+  "loot_window_s": 90,
+  "quests_s": 600,
   "sightings_port": 8771,
   "members": {
     "Owentank": {"server": "wow_owenzb", "id": "2136"},
