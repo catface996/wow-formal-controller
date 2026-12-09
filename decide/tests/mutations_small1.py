@@ -12,7 +12,10 @@ equivalent mutant left out: FOLLOW_BACK_ROUNDS 1, since FOLLOW_BACK_S > 0 alread
 position-flip alert D (same message; left out as equivalent: dropping "len(ch) < CHANGES" while CHANGES is 2, since
 one change cannot go back); 5 the bounded_run test (a test fix: what it still pins of longmove/live.py bounded_run);
 6 snapshot.write's default retries (review-lootplus-p0-followup-20261209 low 1). Item 4's mutations are in
-longmove/tests/mutations_danger.py (Z1-Z7)."""
+longmove/tests/mutations_danger.py (Z1-Z7).
+The fix round for review-small1-20261210: f1 its item 1 (a main there, only not read this round, starts no wait;
+left out as equivalent: dropping `main["name"] == c.name` from the follow_lost condition, since no healer or mage is
+in the lead chain, so b_follow never has itself as the main), r4-r6 its low 3 (the reviewer's survivors)."""
 import pathlib
 import sys
 
@@ -45,8 +48,8 @@ MUTS = [
     # item 2: after a "no main" stop_follow, a follow only once the main has been here 2 rounds and 1.5 s
     ("i2 no wait after a no-main stop", S, '    if not f and "follow_lost" in m:', '    if False and "follow_lost" in m:', FF),
     ("i2 the no-main stop not remembered", S,
-     '        m["follow_lost"] = c.now\n        return {"do": "stop_follow", "why": "no main"}',
-     '        return {"do": "stop_follow", "why": "no main"}', FF),
+     '        if not main or main["name"] == c.name:\n            m["follow_lost"] = c.now',
+     '        if False:\n            m["follow_lost"] = c.now', FF),
     ("i2 three rounds", S, "FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.5", "FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 3, 1.5", FF),
     ("i2 1 s is enough", S, "FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.5", "FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.0", FF),
     ("i2 more than 1.5 s", S, 'and c.now - run["since"] >= FOLLOW_BACK_S)', 'and c.now - run["since"] > FOLLOW_BACK_S)', FF),
@@ -60,6 +63,24 @@ MUTS = [
     ("i2 the wait kept after the follow", S, '        m.pop("follow_lost")\n', "        pass\n", FF),
     ("i2 the healer does not track", "decide/trees/healer.py", "    S.main_track(c)  # the main's run", "    # the main's run", FF),
     ("i2 the mage does not track", "decide/trees/mage.py", "    S.main_track(c)  # the main's run", "    # the main's run", FF),
+    # review-small1-20261210 item 1: a main that is there, only not read this round, starts no wait
+    ("f1 an unread main starts the wait", S, '        if not main or main["name"] == c.name:\n            m["follow_lost"]',
+     '        if True:\n            m["follow_lost"]', FF),
+    ("f1 an unread round ends the run", S,
+     '    if run and main and not main.get("pos") and run["id"] == main["id"]:\n        return run',
+     '    if False:\n        return run', FF),
+    ("f1 an unread round counts", S,
+     '    if run and main and not main.get("pos") and run["id"] == main["id"]:\n        return run',
+     '    if run and main and not main.get("pos") and run["id"] == main["id"]:\n        run["n"] += 1\n        return run', FF),
+    ("f1 another unread main keeps the run", S,
+     '    if run and main and not main.get("pos") and run["id"] == main["id"]:', '    if run and main and not main.get("pos"):', FF),
+    # review-small1-20261210 low 3: the reviewer's survivors r4, r5, r6
+    ("r4 a no-main round without a follow also waits", S,
+     '        if not f:\n            return HOLD\n        if not main or main["name"] == c.name:\n            m["follow_lost"] = c.now',
+     '        if not main or main["name"] == c.name:\n            m["follow_lost"] = c.now\n        if not f:\n            return HOLD',
+     FF),
+    ("r5 the wait also with the follow on", S, '    if not f and "follow_lost" in m:', '    if "follow_lost" in m:', FF),
+    ("r6 back only to the window's first map", FL, "back = back or to in left", "back = back or to == ch[0][1]", CM),
     # item 3: one map_flip line an episode in module 2 (common/flips.py)
     ("i3 three changes", FL, "CHANGES = 2\n", "CHANGES = 3\n", CM),
     ("i3 any two changes (no back and forth)", FL, "            if not back:\n                continue",

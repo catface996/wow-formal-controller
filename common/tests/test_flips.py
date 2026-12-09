@@ -43,6 +43,12 @@ class Rule(unittest.TestCase):
         got = feed(flips.MapFlips(), [(0, 90), (10, 0), (20, 1), (30, 90)])
         self.assertEqual([(ts, x["maps"], x["changes"]) for ts, x in got], [(30, [90, 0, 1], 3)])
 
+    def test_back_to_any_map_left_in_the_window(self):
+        """review-small1-20261210 low 3 (r6): a real change first (into the instance), then B -> C -> B is a flip
+        too, at once: not only a return to the first map of the window."""
+        got = feed(flips.MapFlips(), [(0, 0), (10, 90), (20, 90), (21, 1), (22, 90)])
+        self.assertEqual([(ts, x["maps"], x["changes"], x["within_s"]) for ts, x in got], [(22, [0, 90, 1], 3, 12.0)])
+
     def test_the_60_s_window_on_both_sides(self):
         self.assertEqual(len(feed(flips.MapFlips(), [(0, 90), (100, 0), (160, 90)])), 1, "60 s apart: within")
         self.assertEqual(feed(flips.MapFlips(), [(0, 90), (100, 0), (160.5, 90)]), [], "60.5 s apart: not")

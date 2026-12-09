@@ -1693,12 +1693,18 @@ FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.5   # after a "no main" stop_follow: no
 def main_track(c):
     """prepare, the trees with b_follow (the healer's and the mage's), once a round (the second pass changes nothing):
     the main's unbroken run of rounds here, memory["main_run"] = {"id", "since" (the run's first round), "n" (its
-    rounds), "t" (its last round)}; a round without a main (none, itself, no position) ends it, another main starts
-    a new one. b_follow reads it after a "no main" stop_follow (main_steady). -> the run or None."""
+    rounds), "t" (its last round)}; a round without a main (none, itself, another main without a position) ends it,
+    another main starts a new one.
+    A round where the run's main is there but its position was not read (its look failed: common/lead.py keeps it
+    the main, the indicators give pos None) is not a round of the run and does not end it (review-small1-20261210
+    item 1: live 2026-12-09 33 of Owenheal's 35 "no main" were such rounds, "Too many open files"). b_follow reads
+    it after a "no main" stop_follow (main_steady). -> the run or None."""
     m, main = c.memory, c.main
     run = m.get("main_run")
     if run and c.now <= run["t"]:
         return run
+    if run and main and not main.get("pos") and run["id"] == main["id"]:
+        return run   # the main is there, only its look failed: no round of the run, not its end either
     if not main or not main.get("pos") or main["name"] == c.name:
         m.pop("main_run", None)
         return None
@@ -1744,7 +1750,10 @@ def b_follow(c, drink_hold=True):
     under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
     not while the main's own status says its bar drains (that leads back down).
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
-    here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD."""
+    here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
+    Only when there is really no main (none here, or the main is this character itself): a main that is there
+    but whose position was not read this round (its look failed) stops the follow without it, and the next round
+    with its position follows again at once, as before (review-small1-20261210 item 1)."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
@@ -1753,7 +1762,8 @@ def b_follow(c, drink_hold=True):
     if not main or not main.get("pos") or main["name"] == c.name:
         if not f:
             return HOLD
-        m["follow_lost"] = c.now
+        if not main or main["name"] == c.name:
+            m["follow_lost"] = c.now   # nobody to follow (its own map flipped away?): the main must stay first
         return {"do": "stop_follow", "why": "no main"}
     if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD

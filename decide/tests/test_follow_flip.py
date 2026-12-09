@@ -11,6 +11,7 @@ import unittest
 from decide.context import Context
 from decide.tests import test_healer as TH
 from decide.tests import test_mage as TM
+from decide.tests.party import Party
 from decide.tree import HOLD
 from decide.trees import shared as S
 
@@ -35,6 +36,12 @@ def healer_sim():
 def at(s, name, inside):
     """Its own reading this round: map 90 inside, or back at the exit with the others (map 0)."""
     s.party[name] = {**s.party[name], "map": 90 if inside else 0, "pos": list(INSIDE) if inside else list(EXIT)}
+
+
+def unread(s, name, yes=True):
+    """Its look failed this round (live 2026-12-09: the collector's "Too many open files"): module 2 keeps it the main
+    (common/lead.py, hold_s), the indicators give it no position."""
+    s.party[name] = {**s.party[name], "ok": not yes}
 
 
 def follow_acts(d):
@@ -125,15 +132,120 @@ class Others(unittest.TestCase):
         got = [follow_acts(s.round()) for _ in range(4)]
         self.assertIn(("follow", "Owentank 8 yd, not moving 3 s"), got)
 
+    def test_a_no_main_round_without_a_follow_on_does_not_wait(self):
+        """review-small1-20261210 low 3 (r4): nothing to stop, nothing remembered: once the main is here (the first
+        round after a fight, a fresh guard) the follow goes at once."""
+        s = mage_sim()
+        self.assertEqual(run(s, "Owenfrost", [True, True, False]), [None, None, ("follow", "Owentank 0 yd")])
+        self.assertNotIn("follow_lost", s.guard.memory)
+
+    def test_a_follow_still_on_is_re_sent_without_the_wait(self):
+        """review-small1-20261210 low 3 (r5): the wait is for a new follow only. A follow still on (here the server
+        refused the "no main" stop_follow once, STOP_FOLLOW_GIVE_UP 2) goes on as before: the main 20 yd off, the
+        follow sent 4 s ago: sent again at once."""
+        s = mage_sim()
+        self.assertEqual(run(s, "Owenfrost", [False, False, False])[0], ("follow", "Owentank 0 yd"))
+        s.game.fail["stop_follow"] = "ERR busy"
+        self.assertEqual(run(s, "Owenfrost", [True]), [("stop_follow", "no main")])
+        self.assertIsNotNone(s.guard.memory.get("follow"), "refused once: the follow counts as on")
+        self.assertIn("follow_lost", s.guard.memory)
+        del s.game.fail["stop_follow"]
+        s.set("Owentank", pos=(EXIT[0] + 20, EXIT[1], EXIT[2]))
+        self.assertEqual(run(s, "Owenfrost", [False]), [("follow", "Owentank 20 yd")])
+
+
+class UnreadMain(unittest.TestCase):
+    """review-small1-20261210 item 1: the main is there, only its look failed this round (common/lead.py keeps it the
+    main, the indicators give it pos None; live 2026-12-09 33 of Owenheal's 35 and 30 of Owenfrost's 35 "no main"
+    stop_follows were such rounds, "Too many open files"). The follow stops ("no main", as before), nothing starts
+    the hysteresis, and the next round with the main's position follows again."""
+
+    def walk(self, fails, rounds=10):
+        """The five guards (decide/tests/party.py); the tank walks off 7 yd a round, its look fails in `fails`.
+        -> the party, per round {member: its follow / stop_follow} of the healer and the mage. self.lost: the rounds
+        after which either had memory["follow_lost"]."""
+        p = Party()
+        got, self.lost = [], []
+        for r in range(rounds):
+            p.set("Owentank", ok=r not in fails)
+            if r not in fails:
+                p.set("Owentank", pos=(r * 7.0, 0, 0))
+            res = p.round()
+            got.append({n: follow_acts(res[n]) for n in ("Owenheal", "Owenfrost") if follow_acts(res[n])})
+            self.lost += [(r, n) for n in ("Owenheal", "Owenfrost") if "follow_lost" in p.guards[n].memory]
+        return p, got
+
+    def both(self, act):
+        return {"Owenheal": act, "Owenfrost": act}
+
+    def test_one_failed_read_follows_the_next_round(self):
+        _p, got = self.walk({2})
+        stop = self.both(("stop_follow", "no main"))
+        self.assertEqual(got[:4], [self.both(("follow", "Owentank 0 yd")), {}, stop,
+                                   self.both(("follow", "Owentank 21 yd"))],
+                         "21 yd as before 56d6eb0 (35 yd with the hysteresis)")
+        self.assertEqual(self.lost, [], "the failed read started no wait")
+
+    def test_one_failed_read_in_three(self):
+        _p, got = self.walk({2, 5, 8})
+        stop = self.both(("stop_follow", "no main"))
+        self.assertEqual([got[r] for r in (2, 3, 5, 6, 8, 9)],
+                         [stop, self.both(("follow", "Owentank 21 yd")), stop, self.both(("follow", "Owentank 42 yd")),
+                          stop, self.both(("follow", "Owentank 63 yd"))],
+                         "every time the round after (with the hysteresis: no follow from round 2 to 11)")
+        self.assertEqual(self.lost, [])
+
+    def test_two_failed_reads_in_a_row(self):
+        """The second one finds the follow off already: HOLD, nothing remembered; the round after it follows."""
+        _p, got = self.walk({2, 3}, rounds=5)
+        self.assertEqual(got[2:], [self.both(("stop_follow", "no main")), {}, self.both(("follow", "Owentank 28 yd"))])
+        self.assertEqual(self.lost, [])
+
+    def test_an_unread_round_does_not_restart_the_count(self):
+        """After a real "no main" (its own map flipped away) the main is back; one round its look fails: that round
+        is no round of the run, nor its end. Back at 0 s, unread at 1 s, read at 2 s: two rounds, 2 s: followed."""
+        s = mage_sim()
+        run(s, "Owenfrost", [False, True])                        # follow, then stop_follow no main (follow_lost)
+        self.assertIn("follow_lost", s.guard.memory)
+        got = run(s, "Owenfrost", [False])
+        unread(s, "Owentank")
+        got.append(follow_acts(s.round()))
+        unread(s, "Owentank", False)
+        got += run(s, "Owenfrost", [False])
+        self.assertEqual(got, [None, None, ("follow", "Owentank 0 yd")])
+
+    def test_the_flips_still_wait_with_unread_rounds_between(self):
+        """The 16:28-16:32 pattern with the tank's look failing in some rounds at the exit: still no follow pairs."""
+        s = mage_sim()
+        run(s, "Owenfrost", [False])
+        got = []
+        for k, inside in enumerate(FLIPS):
+            unread(s, "Owentank", not inside and k % 2 == 0)
+            at(s, "Owenfrost", inside)
+            got.append(follow_acts(s.round()))
+        self.assertEqual(got[0], ("stop_follow", "no main"))
+        self.assertEqual(got[1:], [None] * (len(FLIPS) - 1))
+
 
 class Track(unittest.TestCase):
-    def ctx(self, memory, now, main_map=0, main=("Owentank", "2136")):
+    def ctx(self, memory, now, main_map=0, main=("Owentank", "2136"), main_pos=(0.0, 0.0, 0.0)):
         ind = {n: {"id": i, "state": "alive", "pos": [0.0, 0.0, 0.0], "map": 0 if n == "Owenfrost" else main_map}
                for n, i in (("Owenfrost", "2138"), ("Owentank", "2136"), ("Owenlight", "2135"))}
         info = {"self": "Owenfrost", "indicators": {"members": ind},
-                "main": {"name": main[0], "id": main[1], "pos": [0.0, 0.0, 0.0], "since": None},
+                "main": {"name": main[0], "id": main[1], "pos": list(main_pos) if main_pos else None, "since": None},
                 "collected": {"members": {}, "mobs": []}}
         return Context(info, memory, now=now)
+
+    def test_an_unread_round_of_the_main_is_skipped(self):
+        """review-small1-20261210 item 1: the run's main there without a position: not counted, not ended."""
+        m = {}
+        S.main_track(self.ctx(m, 10.0))
+        self.assertEqual(S.main_track(self.ctx(m, 11.0, main_pos=None)), {"id": "2136", "since": 10.0, "n": 1, "t": 10.0})
+        S.main_track(self.ctx(m, 12.0))
+        self.assertEqual(m["main_run"], {"id": "2136", "since": 10.0, "n": 2, "t": 12.0})
+        self.assertTrue(S.main_steady(self.ctx(m, 12.0)))
+        S.main_track(self.ctx(m, 13.0, main=("Owenlight", "2135"), main_pos=None))
+        self.assertNotIn("main_run", m, "another main without a position ends it")
 
     def test_another_main_starts_a_new_run(self):
         m = {}
