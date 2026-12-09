@@ -181,6 +181,8 @@ class World:
         """A map from its id or (part of) its name: 0, 1, 'Kalimdor', 'Eastern Kingdoms', 'ek'."""
         t = str(text).strip().lower()
         if t.lstrip("-").isdigit():
+            if int(t) not in self.maps:
+                raise ValueError(f"unknown map id {t}")
             return int(t)
         alias = {"ek": 0, "eastern": 0, "azeroth": 0, "kal": 1, "kalimdor": 1}
         if t in alias:
