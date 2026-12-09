@@ -19,7 +19,7 @@
 
 | 键 | 默认 | 范围 | 说明 |
 |---|---|---|---|
-| `poll_s` | 1 | 1–60 整秒 | 两轮之间的间隔（后端报 "Too many open files" 或 502 时临时放慢到 3 秒，见下面"后端出错时自动退避"） |
+| `poll_s` | 1 | 1–60 整秒 | 两轮之间的间隔（后端报 "Too many open files" 或 502 时也不变，只有额外的读放慢，见下面"后端出错时自动退避"） |
 | `status_s` | 2 | 1–600 整秒 | 同一个角色两次 `status` 之间的间隔；不大于 `poll_s` 时每轮都读 |
 | `range_yd` | 100 | 1–500 码 | 离五个人都超过这个距离的怪不记录 |
 | `bags_s` | 300 | 0–3600 整秒 | 同一个角色两次看包裹（`inventory`）之间的间隔；0 = 不看（见下面"包裹空位"） |
@@ -44,30 +44,33 @@
 2026-12-09 起（Supervisor msg_e81509ec6635："MCP 客户端复用连接（keep-alive），每秒约 13 次新建 TCP+TLS 降到几乎 0……注意连接断了要能自动重连，不要卡住守护。"）。起因：游戏后端机器上的 sidecar 每隔几个小时文件句柄用完（"sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"），接着五个角色全都 "not in world"（2026-12-05 到 12-09），也出现过 502 Bad Gateway；那时每个请求都新建一条 TCP+TLS 连接，全队每秒约 13 条，其中采集约 12.5 条。
 
 - 每个 `mcp.Client`（一个会话）只开一条 HTTPS 连接（`http.client`），会话里的请求都走这条：`initialize`、`notifications/initialized`、每次 `tools/call`、关闭时的 `DELETE`。请求头和以前一样（凭据、`Mcp-Session-Id`、`MCP-Protocol-Version`、urllib 原来的 `User-Agent`），只是不再带 urllib 加的 `Connection: close`。仍然只接受 https、不跟随重定向（3xx 和以前一样报 `HTTPError`），JSON 和 `text/event-stream` 两种回答都整段读完。
-- 发请求之前发现连接不能用，就换一条新的，调用方看不出来：服务器上一个回答带了 `Connection: close`（或是 HTTP/1.0）；连接空闲时被服务器关了（发之前查一下套接字：读到 EOF、被重置、或有没人要的字节）；空闲了 `IDLE_REOPEN_S`（4 秒）以上（不少服务器空闲 5 秒就关连接，赶在它之前换，免得请求正好发在服务器关连接的那一刻；服务器回答里带 `Keep-Alive: timeout=N` 时改成 N−1 秒，只会更短；采集默认 1 秒一轮、退避时 3 秒一轮，都在 4 秒以内，`poll_s` 设到 4 秒以上时每轮都会换新连接）；上一个请求出错了（任何错误都会关掉那条连接，迟到的回答不会被下一个请求读到）。
+- 发请求之前发现连接不能用，就换一条新的，调用方看不出来：服务器上一个回答带了 `Connection: close`（或是 HTTP/1.0）；连接空闲时被服务器关了（发之前查一下套接字：读到 EOF、被重置、或有没人要的字节）；空闲了 `IDLE_REOPEN_S`（4 秒）以上（不少服务器空闲 5 秒就关连接，赶在它之前换，免得请求正好发在服务器关连接的那一刻；服务器回答里带 `Keep-Alive: timeout=N` 时改成 N−1 秒，只会更短；采集默认 1 秒一轮（退避时也是），在 4 秒以内，`poll_s` 设到 4 秒以上时每轮都会换新连接）；上一个请求出错了（任何错误都会关掉那条连接，迟到的回答不会被下一个请求读到）。
 - 只有一种情况自动重发一次：在保留下来的连接上**发送**就失败了（连接被重置、管道断了、写的时候 TLS 出错，`STALE_SEND`）。这时请求没有完整发出去，服务器手里没有完整的请求，不可能执行它；在新连接上重发一次，再失败就报错。请求完整发出之后的任何失败（超时、连接被重置、没有回答、回答读不懂）都不重发，哪怕回答的第一个字节都还没到：服务器可能已经执行了（施法、`move_to` 不能执行两次）。这时照旧报错，调用方照旧丢掉会话、下一次开新会话（守护记 `why: "transport"`；events 读超时保留会话）。在新连接上失败也不重发（服务器拒绝连接时不多敲一次）。
-- 超时：每个请求开始时按当时的 `Client.timeout` 设置套接字超时，连接、TLS 握手、每次发送、每次读取都受它限制，所以执行器给单次调用改的超时（events 读 1 秒、退出时的 `stop_follow` 1.5 秒）照样生效；`close()` 用自己的 1 秒。每个套接字操作都有上限，守护不会卡住。
+- 超时：每个请求开始时按当时的 `Client.timeout` 设置套接字超时，连接、TLS 握手、每次发送、每次读取都受它限制，所以执行器给单次调用改的超时（events 读 1 秒、退出时的 `stop_follow` 1.5 秒）照样生效；`close()` 用自己的 1 秒。上限是按每个套接字操作算的：DNS 解析没有上限，一个每隔不到超时就吐一个字节的服务器也能让一次调用一直拖下去，这两点和以前用 urllib 时一样（审查 review-mcp-keepalive-20261209 第 6 条）。
 - 错误类型和以前 urllib 的一样：连不上、发送失败是 `URLError`；读回答时的错误原样抛出（`TimeoutError`、`RemoteDisconnected` 等）；非 2xx 是 `HTTPError`（"HTTP Error 502: Bad Gateway"）。日志里的错误文字和各模块对错误的处理都不变。
 - 线程：一个 Client 同一时间只给一个线程用（采集：一个角色同时只有一个读取在路上；守护：单线程；长途移动：每个角色一把锁）。Client 里还是加了一把锁护住连接（`discard()` 在自己的线程里关闭）。
 - 代理：设了 `HTTPS_PROXY` / `https_proxy`（Windows 上还有 Internet 设置里的代理，urllib 原来就认这些；`NO_PROXY` 照样排除）时退回老办法：每个请求一个 urllib 请求、一条连接。这台机器现在没有代理。代理地址不保存、不显示。
-- 计数：每个进程记下发了多少个请求、新建了多少条连接、每条为什么新建（`first` 新会话的第一条、`idle` 空闲太久、`closed` 服务器已断开、`server_close` 服务器要求断开、`error` 上一个请求出错、`retry` 发送失败重发、`proxy` 走代理）。采集和守护的每分钟统计里是 `mcp_conn`：`{"requests", "connects", "reconnects"（不算新会话的第一条和走代理的）, "why"}`，这一分钟一个请求都没发就不写。控制台写成"新建 MCP 连接 N 次（R 个请求，重连 M；…）"。长途移动没有每分钟统计，不记。
+- 计数：每个进程记下发了多少个请求、新建了多少条连接、每条为什么新建（`first` 新会话的第一条、`idle` 空闲太久、`closed` 服务器已断开、`server_close` 服务器要求断开、`error` 上一个请求出错、`retry` 发送失败重发、`proxy` 走代理）。另外单独记 `closed_mid_request`：保持的连接上请求发出去以后一个字节的回答都没有（`RemoteDisconnected`、连接被重置；超时不算，新连接上的不算），多半是服务器在空闲超时到点时关了连接、请求正好在路上（审查第 4 条），连同那条连接当时空闲了几秒。采集和守护的每分钟统计里是 `mcp_conn`：`{"requests", "connects", "reconnects"（不算新会话的第一条和走代理的）, "why"}`，有这种情况时加 `"closed_mid_request": N, "mid_idle_s": [最短, 最长]`；这一分钟一个请求都没发就不写。控制台写成"新建 MCP 连接 N 次（R 个请求，重连 M；…；请求发出时连接正好被服务器断开 K 次，当时空闲 a–b 秒）"。上线后这个数不为 0、而且空闲秒数接近 4，就该把 `IDLE_REOPEN_S` 降到看到的值以下。长途移动没有每分钟统计，不记。
 - 还不知道服务器会不会保持连接（测试只能对本地的假服务器做）。如果它每次都回 `Connection: close`，客户端照样能用，只是每个请求一条连接，和以前一样；这时每分钟统计里 `server_close` 和请求数差不多。
 
 ## 后端出错时自动退避
 
-2026-12-09 起（Supervisor msg_e81509ec6635："采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，恢复正常 60 秒后回到 1 秒，日志和控制台各记一行。"）。
+2026-12-09 起（Supervisor msg_e81509ec6635："采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，恢复正常 60 秒后回到 1 秒，日志和控制台各记一行。"）。放慢什么，后来改了（Supervisor msg_06198deb6b23："选 b+c"，审查 review-mcp-keepalive-20261209 第 1、2 条）：第一版把整轮放慢到 3 秒，五个守护在战斗中也每 3 秒才看到一次新数据，截止时间也跟着变成 4.5 秒；现在每轮和每个人的 `look` 照常，只放慢额外的读，而且只在没人战斗时。
 
-- 一轮里任何一个调用（`look`、`status`、宽视野、只看 NPC 的 `look`、`inventory`，连同开会话时的 `initialize`）的错误里有 "Too many open files" / "os error 24"（后端 sidecar 文件句柄用完，以工具错误的形式回来：`look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)`），或者是 HTTP 502（"HTTP Error 502: Bad Gateway"），就开始退避：一轮的间隔变成 `BACKOFF_POLL_S`（3 秒，`runner.py`），但不会比配置的 `poll_s` 更快（配置 5 秒时还是 5 秒）。
-- 退避期间每次再出这种错都从头计时；最后一次之后满 `BACKOFF_CLEAR_S`（60 秒）没再出，就回到配置的 `poll_s`。`poll_s` 照样每轮重读，退避期间改了也算数（取两者里慢的那个）。
-- 退避期间一切按 3 秒一轮算，和把 `poll_s` 设成 3 一样：等下一轮、截止时间（`max(2, 1.5 × 3)` = 4.5 秒）、记录里的 `poll_s`（所以 `snapshot.is_stale` 允许记录老到 7.5 秒，守护不会因为轮次变慢而把记录当成过期）、"提前半个周期也算"的那些判断。
-- 日志各一行：开始 `{"backoff": "start", "why": "open_files" 或 "http_502", "poll_s": 3, "configured_s", "clear_s", "member", "call", "error"（第一个这样的错误）, "errors"（这一轮有几个）}`；结束 `{"backoff": "end", "after_s"（退避了多少秒）, "poll_s"（回到的周期）, "error_rounds"（其间几轮出这种错）, "clear_s"}`。控制台写成"后端出错（…），采集放慢到每 3 秒一轮……"（关键事件"错误"）和"后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 N 秒……）"。
-- 守护按采集的每条新记录决策，采集慢下来，守护的动作和动作后的 events 读也跟着少。守护读 events 失败（包括这种错误）本来就 30 秒内不再读、连续失败翻倍。长途移动跟着下面的共享退避状态放慢（2026-12-09 起）。
-
+- 什么时候开始：一轮里任何一个调用（`look`、`status`、宽视野、只看 NPC 的 `look`、`inventory`，连同开会话时的 `initialize`）的错误里有 "Too many open files" / "os error 24"（后端 sidecar 文件句柄用完，以工具错误的形式回来：`look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)`），或者是 HTTP 502（"HTTP Error 502: Bad Gateway"）。超过截止时间、在后台读完的那次读取（下一轮丢掉它的结果、重新读）里有这种错误也算（审查第 3 条）。别的错误（server busy、连接被重置或拒绝、超时）不算。
+- 退避期间每次再出这种错都从头计时；最后一次之后满 `BACKOFF_CLEAR_S`（60 秒）没再出就结束。
+- 放慢什么：额外的读（`EXTRA_READS`：`status`、宽视野、只看 NPC 的 `look`、包裹）最多每 `BACKOFF_POLL_S`（3 秒）一轮（差 0.25 秒以内也算到了），中间的轮只读每个人的 `look`。`poll_s` 是 1 时每三轮里一轮读额外的，2 时每两轮一轮（4 秒），3 秒以上每轮照常。
+- 不放慢什么：每轮的间隔（配置的 `poll_s`）、每个人每轮的 `look`、截止时间（`max(2, 1.5 × poll_s)`，默认 2 秒）、记录里的 `poll_s`（`snapshot.is_stale` 的过期线照旧，默认 3 秒）。守护的反应时间不变。
+- 只在没人战斗时放慢：上一条记录里有队员在战斗或被打（`combat` 或 `attacked`，按读到的算；读不到的人不算，他的读取本来就在出错），这一轮的额外读取照常；打完的下一轮又开始放慢。战斗中守护要的 `status`（谁都看不见的攻击者、光环、生死）照常每轮。
+- 放慢时 `status` 每 3 秒一次（`status_s` 小于 3 时），记录里的 `status_s` 也写成 3（长途移动按它算交通工具标志的稳定时间），每个人的 `status_age_s` 照实写多老。依赖它的地方都还能用：`breath.py` 只在 status 老于 10 秒时不用；`shared.py` 的定身 / 昏迷判断要 3 秒内的 status（`HELD_FRESH_S`），只在战斗中有用，而战斗中不放慢；法师喝水、自身增益的落地检查等的是施法之后的下一次 status，晚到最多 3 秒，不会误判成没喝到 / 没上；长途移动看到的飞行、交通工具标志晚最多 3 秒，它的稳定时间按 `status_s` 3 算是 8 秒；按 zone 判断主城的 `live.ZONE_MAX_AGE_S` 是 10 秒。宽视野每个人约 15 秒一次（平时约 5 秒），只看 NPC 的 `look` 每个人约 7 秒一次，敌对 NPC 的预警晚几秒（只在脱战时）。
+- 日志各一行：开始 `{"backoff": "start", "why": "open_files" 或 "http_502", "poll_s"（不变的周期）, "extra_s": 3, "slowed": ["status", "wide", "quest", "bags"], "combat"（开始时有没有人在战斗：有就先不放慢）, "configured_s", "clear_s", "member", "call", "error"（第一个这样的错误）, "errors"（这一轮有几个）, "late": true（是迟到的读取带来的）}`；结束 `{"backoff": "end", "after_s"（退避了多少秒）, "poll_s", "error_rounds"（其间几轮出这种错）, "held_rounds"（几轮只读了 look）, "clear_s"}`。控制台写成"后端出错（…），采集的额外读取（…）放慢到每 3 秒一次（有人在战斗时照常），每人的 look 照常……"（关键事件"错误"）和"后端 60 秒没再出这种错，采集的额外读取恢复照常（退避了 N 秒……）"。第一版的两行（"采集放慢到每 3 秒一轮"）也照样显示。
+- 每分钟统计：这一分钟有在退避里的轮时加 `"backoff": {"rounds"（这一分钟在退避里的轮数）, "held_rounds"（其中只读 look 的）, "extra_s", "since_s"（还在退避时，已经多久；这一分钟里结束了是 null）}`（审查第 7 条）。控制台的统计行加"，退避中（已 N 秒；这一分钟 M 轮，其中 K 轮只读 look……）"。
+- 守护读 events 失败（包括这种错误）本来就 30 秒内不再读、连续失败翻倍。长途移动跟着下面的共享退避状态放慢自己的调用（2026-12-09 起）。
 ### 共享的退避状态（记录里的 `backoff`）
 
 2026-12-09 起（Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担。"）。
 
-- 每条记录（`data/snapshot.json`）顶层多一个 `backoff`（只加不改，`schema` 仍是 1）：没在退避时是 `null`；退避期间是 `{"on": true, "since"（开始的时刻，epoch 秒，和 `ts` 一样）, "why"（`open_files` / `http_502`，第一个这种错误的）, "poll_s"（现在的周期）, "configured_s"（配置的 `poll_s`）, "pace_s"（`BACKOFF_POLL_S`，3：别的模块给同一个角色发自己的调用至少隔这么久）, "clear_s"（60）, "last"（最后一次这种错误的时刻：最早在它之后 `clear_s` 秒结束）, "error_rounds"（几轮出过这种错）}`（`runner.py` 的 `backoff_state`）。
+- 每条记录（`data/snapshot.json`）顶层多一个 `backoff`（只加不改，`schema` 仍是 1）：没在退避时是 `null`；退避期间是 `{"on": true, "since"（开始的时刻，epoch 秒，和 `ts` 一样）, "why"（`open_files` / `http_502`，第一个这种错误的）, "poll_s"（周期，就是配置的）, "configured_s"（配置的 `poll_s`）, "pace_s"（`BACKOFF_POLL_S`，3：别的模块给同一个角色发自己的调用至少隔这么久）, "extra_s"（3：额外的读最多这么久一次）, "slowed"（现在放慢的是哪些：`["status", "wide", "quest", "bags"]`，有人在战斗时是 `[]`）, "combat"（上一条记录里有没有人在战斗）, "clear_s"（60）, "last"（最后一次这种错误的时刻：最早在它之后 `clear_s` 秒结束）, "error_rounds"（几轮出过这种错）, "held_rounds"（几轮只读了 look）}`（`runner.py` 的 `backoff_state`）。有人在战斗、采集照常读时 `on` 仍是 true：后端还是在出错，长途移动照样放慢它自己的调用。
 - 为什么放在记录里：守护、模块 2、长途移动本来每轮都读这个文件，不用多读一个文件、多开一个接口（`sightings_port` 可以是 0）；记录在退避期间照样每轮都写；记录自己的新旧就说明采集还在不在跑：过期的记录（`snapshot.is_stale`）什么都不算，采集停了就没有退避，不用另外清理。
 - 谁跟着它：长途移动（`longmove/live.py` 的 `backoff_of`、`Live._pace`，见 longmove/README.md"跟着采集器退避"）。守护不读它，它们本来就按每条新记录决策。
 
@@ -323,6 +326,6 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过）
 
-运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
 
 成员记录的 `transports`（2026-12-06 新增，只加不改）：这个成员自己的 look 列出的船、飞艇、地铁车、电梯，每个 {id, name, type, pos, state（docked / moving）, departs_in_sec, distance}；看不到时是空列表，这一轮读不到这个成员时是 null。长途移动（`longmove/`）用它上下车，不再自己调用游戏。

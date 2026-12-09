@@ -156,8 +156,21 @@ const BACKOFF_WHY = { open_files: '服务器文件句柄用完：Too many open f
 function connText(c) {
   if (!c || typeof c !== 'object') return '';
   const why = Object.entries(c.why || {}).map(([k, v]) => `${CONN_WHY[k] || k} ${v}`).join('、');
-  return `新建 MCP 连接 ${c.connects ?? 0} 次（${c.requests ?? 0} 个请求${c.reconnects ? `，重连 ${c.reconnects}` : ''}${why ? `；${why}` : ''}）`;
+  // a kept connection that answered nothing at all (review item 4): the server closed it as the request came
+  const idle = Array.isArray(c.mid_idle_s) && c.mid_idle_s.length === 2
+    ? `，当时空闲 ${c.mid_idle_s[0] === c.mid_idle_s[1] ? c.mid_idle_s[0] : c.mid_idle_s.join('–')} 秒` : '';
+  const mid = c.closed_mid_request ? `；请求发出时连接正好被服务器断开 ${c.closed_mid_request} 次${idle}` : '';
+  return `新建 MCP 连接 ${c.connects ?? 0} 次（${c.requests ?? 0} 个请求${c.reconnects ? `，重连 ${c.reconnects}` : ''}${why ? `；${why}` : ''}${mid}）`;
 }
+// the minute summary's backoff (collector/runner.py backoff_summary, review item 7): rounds in it, how many read the
+// looks only, how long the one still on has lasted
+function backoffSummary(b) {
+  if (!b || typeof b !== 'object') return '';
+  const held = b.held_rounds ? `，其中 ${b.held_rounds} 轮只读 look（额外读取每 ${b.extra_s ?? '?'} 秒一次）` : '，没人脱战，额外读取照常';
+  return b.since_s != null ? `，退避中（已 ${Math.round(b.since_s)} 秒；这一分钟 ${b.rounds ?? '?'} 轮${held}）`
+    : `，退避了 ${b.rounds ?? '?'} 轮${held}，已结束`;
+}
+const EXTRA_ZH = { status: 'status', wide: '宽视野', quest: '只看 NPC 的 look', bags: '包裹' };
 
 function formatCollector(r, t) {
   if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
@@ -165,21 +178,28 @@ function formatCollector(r, t) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms`
-      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
   }
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
   if (r.sightings_http_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存网页开不了（端口 ${r.port}，可能被占用）：${r.sightings_http_error}；采集照常`, key: 'error' };
-  // the backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635): the backend's sidecar out of file
-  // handles ("Too many open files") or a 502 -> one round every 3 s until 60 s without one
+  // the backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635; what it slows: msg_06198deb6b23):
+  // the backend's sidecar out of file handles ("Too many open files") or a 502 -> the extra reads (status, the wide
+  // look, the NPC-only look, bags) at most every 3 s while nobody fights, the looks every round as always, until 60 s
+  // without one. A line without extra_s is from the first version (one round every 3 s)
   if (r.backoff === 'start') {
-    const at = r.member ? `：${r.member}${r.call ? ' ' + r.call : ''} 出错：${r.error || '?'}` : '';
-    return { t, type: 'event', cls: 'c-incident', label: '退避', key: 'error', who: r.member || null,
-      text: `后端出错（${BACKOFF_WHY[r.why] || r.why || '?'}），采集放慢到每 ${r.poll_s ?? '?'} 秒一轮，${r.clear_s ?? '?'} 秒不再出这种错就回到每 ${r.configured_s ?? '?'} 秒${at}` };
+    const at = r.member ? `：${r.member}${r.call ? ' ' + r.call : ''}${r.late ? '（超过截止时间后才回来的）' : ''} 出错：${r.error || '?'}` : '';
+    const what = (Array.isArray(r.slowed) ? r.slowed : []).map((k) => EXTRA_ZH[k] || k).join('、') || '额外读取';
+    const text = r.extra_s == null
+      ? `后端出错（${BACKOFF_WHY[r.why] || r.why || '?'}），采集放慢到每 ${r.poll_s ?? '?'} 秒一轮，${r.clear_s ?? '?'} 秒不再出这种错就回到每 ${r.configured_s ?? '?'} 秒${at}`
+      : `后端出错（${BACKOFF_WHY[r.why] || r.why || '?'}），采集的额外读取（${what}）放慢到每 ${r.extra_s} 秒一次（有人在战斗时照常${r.combat ? '，现在就有人在打，脱战后才放慢' : ''}），每人的 look 照常每 ${r.poll_s ?? '?'} 秒一轮；${r.clear_s ?? '?'} 秒不再出这种错就恢复${at}`;
+    return { t, type: 'event', cls: 'c-incident', label: '退避', key: 'error', who: r.member || null, text };
   }
   if (r.backoff === 'end') return { t, type: 'event', cls: 'c-event', label: '退避', key: null,
-    text: `后端 ${r.clear_s ?? '?'} 秒没再出这种错，采集回到每 ${r.poll_s ?? '?'} 秒一轮（放慢了 ${r.after_s ?? '?'} 秒，其间 ${r.error_rounds ?? '?'} 轮出错）` };
+    text: r.held_rounds == null
+      ? `后端 ${r.clear_s ?? '?'} 秒没再出这种错，采集回到每 ${r.poll_s ?? '?'} 秒一轮（放慢了 ${r.after_s ?? '?'} 秒，其间 ${r.error_rounds ?? '?'} 轮出错）`
+      : `后端 ${r.clear_s ?? '?'} 秒没再出这种错，采集的额外读取恢复照常（退避了 ${r.after_s ?? '?'} 秒，其间 ${r.error_rounds ?? '?'} 轮出错，${r.held_rounds} 轮只读了 look）` };
   if (r.member && r.life) return { t, type: 'event', cls: r.life === 'died' ? 'c-error' : 'c-event', label: '成员', text: `${r.member} ${r.life === 'died' ? '死亡' : '复活'}`, key: 'death', who: r.member };
   if (r.member && r.bags) {
     const low = r.bags === 'low';

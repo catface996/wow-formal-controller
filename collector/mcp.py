@@ -5,7 +5,9 @@ written anywhere; requests are never redirected (a 3xx answer is raised as an HT
 those headers to another host). Only https URLs are accepted.
 
 One request waits at most `timeout` per socket operation (connect, TLS handshake, each send, each read; a call answers
-in ~100 ms; a stuck server must not hold a round or an action for long). The timeout is read at every request, so a
+in ~100 ms; a stuck server must not hold a round or an action for long). There is no bound on the DNS lookup, and
+none on the whole request: a server that sends a byte now and then, each within `timeout`, keeps a call going (both
+as with urllib). The timeout is read at every request, so a
 caller may change Client.timeout for one call (decide/execute.py). A client that failed is dropped with discard(): its
 session is ended on the server in the background.
 
@@ -33,7 +35,9 @@ every tools/call, the DELETE at close.
 Threads: one Client is used by one thread at a time (the collector's pool: one read per member at a time; a guard:
 one thread; longmove: a lock per member); a lock guards the connection anyway (discard() closes in its own thread).
 Counts: COUNTS, for the whole process (conn_counts(), conn_summary()): requests sent, connections opened and why
-(WHY), for the modules' minute summaries."""
+(WHY), and closed_mid_request: requests a kept connection failed to answer at all (no byte of an answer: the server
+closed it as the request came, most likely at its idle timeout), with how long that connection had been idle, for
+the modules' minute summaries."""
 import http.client
 import io
 import json
@@ -60,6 +64,7 @@ STALE_SEND = (ConnectionError, ssl.SSLError)
 # closed it; the server's answer closed it; the request before failed; sending on the kept one failed (sent again);
 # a proxy is set (one connection per request, the old way)
 WHY = ("first", "idle", "closed", "server_close", "error", "retry", "proxy")
+NOTES_KEPT = 200         # _Counts: the values kept per key (the idle seconds of the last closed_mid_request ones)
 _KEEP_ALIVE_TIMEOUT = re.compile(r"timeout\s*=\s*(\d+)", re.IGNORECASE)
 
 
@@ -77,38 +82,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class _Counts:
-    """Totals of every Client of this process since it started (thread-safe)."""
+    """Totals of every Client of this process since it started (thread-safe); a key can also keep the values noted
+    with its last NOTES_KEPT counts (add(key, value): [(its count then, value)])."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._n = {}
+        self._notes = {}
 
-    def add(self, key):
+    def add(self, key, value=None):
         with self._lock:
             self._n[key] = self._n.get(key, 0) + 1
+            if value is not None:
+                kept = self._notes.setdefault(key, [])
+                kept.append((self._n[key], value))
+                del kept[:-NOTES_KEPT]
 
     def get(self):
         with self._lock:
             return dict(self._n)
+
+    def notes(self, key):
+        with self._lock:
+            return list(self._notes.get(key, ()))
 
 
 COUNTS = _Counts()
 
 
 def conn_counts():
-    """-> {"requests": HTTP requests sent, "connects": connections opened, <why>: connections opened for it (WHY)}."""
-    return COUNTS.get()
+    """-> {"requests": HTTP requests sent, "connects": connections opened, <why>: connections opened for it (WHY),
+    "closed_mid_request": requests a kept connection failed to answer at all, "mid_idle_s": [(n, idle s then)]}."""
+    return {**COUNTS.get(), "mid_idle_s": COUNTS.notes("closed_mid_request")}
 
 
 def conn_summary(now, before):
     """What happened between two conn_counts() -> {"requests", "connects", "reconnects" (connects that were not a
-    session's first, nor a proxied request), "why": {why: n}} for a minute summary; None when nothing was sent."""
-    d = {k: v - before.get(k, 0) for k, v in now.items()}
+    session's first, nor a proxied request), "why": {why: n}, and when there were any "closed_mid_request": n with
+    "mid_idle_s": [least, most] (how long those connections had been idle: is IDLE_REOPEN_S short enough?)} for a
+    minute summary; None when nothing was sent."""
+    d = {k: v - before.get(k, 0) for k, v in now.items() if isinstance(v, int)}
     req, con = d.get("requests", 0), d.get("connects", 0)
     if not req and not con:
         return None
-    return {"requests": req, "connects": con, "reconnects": con - d.get("first", 0) - d.get("proxy", 0),
-            "why": {k: d[k] for k in WHY if d.get(k)}}
+    out = {"requests": req, "connects": con, "reconnects": con - d.get("first", 0) - d.get("proxy", 0),
+           "why": {k: d[k] for k in WHY if d.get(k)}}
+    if d.get("closed_mid_request"):
+        lo, hi = before.get("closed_mid_request", 0), now.get("closed_mid_request", 0)
+        idle = [v for i, v in now.get("mid_idle_s") or [] if lo < i <= hi]
+        out["closed_mid_request"] = d["closed_mid_request"]
+        if idle:
+            out["mid_idle_s"] = [round(min(idle), 1), round(max(idle), 1)]
+    return out
 
 
 def load_server(name, config_path=DEFAULT_CONFIG):
@@ -202,9 +227,9 @@ class Client:
         return f"Client({self.server})"
 
     # ---- the connection ------------------------------------------------------------------------------------------
-    def _count(self, key):
+    def _count(self, key, value=None):
         self.counts[key] = self.counts.get(key, 0) + 1
-        COUNTS.add(key)
+        COUNTS.add(key, value)
 
     def _https(self, host, port, timeout):
         if self._context is None:   # as urllib's HTTPSHandler made it
@@ -269,6 +294,7 @@ class Client:
             return self._exchange_urllib(method, body, headers, timeout)
         for attempt in (1, 2):
             conn, kept = self._ready(timeout)
+            idle = self._now() - self._used_t     # how long a kept connection had been idle
             self._count("requests")
             try:
                 conn.request(method, self._path, body=body, headers=headers)
@@ -285,6 +311,15 @@ class Client:
                 raise
             try:
                 resp = conn.getresponse()
+            except BaseException as e:    # sent: the server may have run it, never sent again
+                if kept and isinstance(e, ConnectionError):
+                    # no answer at all on a kept connection (RemoteDisconnected, a reset): the server most likely
+                    # closed it as the request came, at its idle timeout (review item 4: is IDLE_REOPEN_S short
+                    # enough?); counted with how long the connection had been idle
+                    self._count("closed_mid_request", round(idle, 2))
+                self._drop()
+                raise
+            try:
                 data = resp.read()
             except BaseException:         # sent: the server may have run it, never sent again
                 self._drop()

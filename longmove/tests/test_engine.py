@@ -3894,9 +3894,10 @@ class BusyServer(unittest.TestCase):
         self.assertNotIn("busy_retries", brief_of(w.state()))
 
 
-def backing_off(wd, pace=3.0, period=3.0):
+def backing_off(wd, pace=3.0, period=1.0):
     """The collector backs off (Supervisor msg_c559a8784f0f) for World wd: deps.backoff() says so while st["on"] (else
-    off; st["stale"]: no fresh record), its rounds come every `period` s meanwhile (the view is the last round's), and
+    off; st["stale"]: no fresh record), its rounds come every `period` s (its configured period: they keep it while it
+    backs off; 0: a fresh view every tick; the view is the last round's), and
     pace_wait / call keep each member's calls `pace` s apart as live.Live does: a call that comes sooner waits there
     (the clock moves on, the world does not: a blocked tick) and is listed in st["blocked"] with the walker method
     that sent it. -> st."""
@@ -3907,8 +3908,8 @@ def backing_off(wd, pace=3.0, period=3.0):
     def backoff():
         if not st["on"]:
             return {"on": False, "stale": st["stale"]}
-        return {"on": True, "since": 990.0, "why": "open_files", "poll_s": 3, "configured_s": 1, "pace_s": pace,
-                "age_s": 7.5, "slower_x": 3.0}
+        return {"on": True, "since": 990.0, "why": "open_files", "poll_s": 1, "configured_s": 1, "pace_s": pace,
+                "slowed": ["status", "wide", "quest", "bags"]}
 
     def pace_wait(member):
         last = st["last"].get(member)
@@ -4088,32 +4089,10 @@ class Backoff(unittest.TestCase):
         self.assertLessEqual({b[4] for b in st["blocked"]}, {"_loot_begin", "_halt_main", "_loot_end"},
                              "only the one-shot calls wait inside a tick")
 
-    def test_data_waits_count_in_rounds_meanwhile(self):
-        """3 s rounds: a member unread for 12 s is 4 rounds (5 at 1 s rounds stop), a view 6 s old is 2 rounds."""
-        for on, stops in ((True, False), (False, True)):
-            wd = World(LONG)
-            st = backing_off(wd, period=0)
-            st["on"] = on
-            w = walker(wd)
-            self.assertTrue(w.start("0:400,0,0")["ok"])
-            wd.run(w, 6)
-            t0 = wd.now
-            wd.run(w, 300, each=lambda x: x.m["Owenblade"].update(life=None if x.now - t0 < 12 else "alive"))
-            self.assertEqual(w.phase, "stopped" if stops else "arrived", (on, w.why))
-            if stops:
-                self.assertIn("连续 5 秒读不到", w.why)
-        for on, stale in ((True, False), (False, True)):
-            wd = World(LONG)
-            st = backing_off(wd, period=0)
-            st["on"], wd.age = on, 6.0
-            w = walker(wd)
-            self.assertTrue(w.start("0:400,0,0")["ok"])
-            wd.run(w, 3)
-            self.assertEqual(bool(w.wait and w.wait[0] == "stale"), stale, on)
-
     def test_slower_rounds_resend_no_step_the_main_walks(self):
-        """Rounds of 3 s, or 5 s (the collector's own period 5 s): a step goes out again only when a reading taken
-        resend_s after it still shows the main where it stood (the clock alone would resend every step)."""
+        """Rounds of 3 s or 5 s (a collector configured that slow; it keeps its period while it backs off): a step goes
+        out again only when a reading taken resend_s after it still shows the main where it stood (the clock alone
+        would resend steps the main is walking)."""
         for period in (3.0, 5.0):
             wd = World(LONG)
             st = backing_off(wd, period=period)
@@ -4261,6 +4240,37 @@ class Backoff(unittest.TestCase):
                 boards = wd.sent("board_transport")
                 self.assertEqual(({c[1] for c in boards}, len({c[0] for c in boards})), (set(NAMES), 1), name)
 
+    def test_a_gathering_move_due_while_held_goes_on_a_later_tick(self):
+        """At the flight master: Owenblade stands 20 yd off (stuck for a while), its move_to is sent again every
+        resend_s + 1 s; each time one is due, a call to it just went out: it waits for a later tick."""
+        wd = Flying.flight_world(self)
+        st = backing_off(wd)
+        w = walker(wd)
+        w.start("0:5100,100,10")
+        held, gathered = [], {}
+
+        def poke(x):
+            f = w.f or {}
+            if f.get("stage") != "gather":
+                return
+            if "t" not in gathered:
+                gathered["t"] = x.now
+                x.m["Owenblade"]["pos"], x.m["Owenblade"]["stuck"] = [40.0, 0.0, 0.0], True
+            if x.now - gathered["t"] >= 16:
+                x.m["Owenblade"]["stuck"] = False
+            sent = f["sent"].get("Owenblade")
+            if sent is not None and len(held) < 3 and x.now + 1 - sent >= w.cfg["resend_s"] + 1 \
+                    and (not held or held[-1] < sent):
+                st["last"]["Owenblade"] = x.now
+                held.append(x.now)
+        wd.run(w, 300, each=poke)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(len(held), 3)
+        moves = [c[0] for c in wd.sent("move_to", "Owenblade") if c[0] > held[0]]
+        for h in held:
+            self.assertGreaterEqual(min(t for t in moves if t > h) - h, 3.0, h)
+        self.assertEqual((short_gaps(wd), st["blocked"]), ([], []))
+
     def test_on_deck_too_early_under_the_backoff(self):
         wd, deck, seen, end = Riding.deck_world(self, dock_s=18.0)
         st = backing_off(wd, period=0)
@@ -4290,7 +4300,7 @@ class Backoff(unittest.TestCase):
         wd.step(w)
         (start,) = lines()
         self.assertEqual({k: start[k] for k in ("backoff", "why", "pace_s", "poll_s", "configured_s", "phase")},
-                         {"backoff": "start", "why": "open_files", "pace_s": 3.0, "poll_s": 3, "configured_s": 1,
+                         {"backoff": "start", "why": "open_files", "pace_s": 3.0, "poll_s": 1, "configured_s": 1,
                           "phase": "idle"})
         self.assertEqual(start["since"], "1970-01-01T00:16:30Z")
         self.assertNotIn("flips", start)

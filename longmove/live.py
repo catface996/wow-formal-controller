@@ -3,8 +3,7 @@ servers, the route planner, the log file.
 
   view()            data/snapshot.json (members: pos, map, life, combat, attacked, flying, transport, swimming, hp %,
                     mana %, id) + module 2 through the collector's GET /api/party (main, travel state, retreat).
-                    None when either cannot be read (the walker then waits); while the collector backs off module
-                    2's output may be as old as the record may (backoff_of age_s).
+                    None when either cannot be read (the walker then waits).
   call(m, tool, a)  one MCP call for member m (its server from collector/config.json, one session each, reopened
                     once on a transport error). An isError answer, an {"ok": false} answer or an "ERR ..." text
                     raises GameError.
@@ -339,26 +338,21 @@ def record_stub(rec):
 
 def backoff_of(rec, now=None):
     """The collector's backoff as the long move follows it, from a snapshot record (or its record_stub):
-    {"on": True, "since", "why", "poll_s", "configured_s", "pace_s" (a member's game calls at least this far apart:
-    the published pace_s, BACKOFF_POLL_S at least), "age_s" (how old a view may be meanwhile: what snapshot.is_stale
-    allows the record's own period), "slower_x" (the record's period / the configured one: the rounds are this many
-    times slower)} while the record is fresh and its "backoff" is on; else {"on": False, "stale": True when there is
-    no fresh record (the collector stopped or is late: the long move paces as it always did)}."""
+    {"on": True, "since", "why", "poll_s", "configured_s", "slowed", "pace_s" (a member's game calls at least this far
+    apart: the published pace_s, BACKOFF_POLL_S at least)} while the record is fresh and its "backoff" is on; else
+    {"on": False, "stale": True when there is no fresh record (the collector stopped or is late: the long move paces
+    as it always did)}. The collector's rounds keep their period meanwhile (only its extra reads slow down), so the
+    long move judges its views as always."""
     if not isinstance(rec, dict) or snapshot.is_stale(rec, now):
         return {"on": False, "stale": True}
     b = rec.get("backoff")
     if not isinstance(b, dict) or b.get("on") is not True:
         return {"on": False, "stale": False}
-
-    def period(v, default):
-        ok = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= PACE_MAX_S
-        return float(v) if ok else default
-    pace = max(float(BACKOFF_POLL_S), period(b.get("pace_s"), BACKOFF_POLL_S))
-    own = period(rec.get("poll_s"), 1.0)
+    p = b.get("pace_s")
+    ok = isinstance(p, (int, float)) and not isinstance(p, bool) and 0 < p <= PACE_MAX_S
     return {"on": True, "since": b.get("since"), "why": b.get("why"), "poll_s": b.get("poll_s"),
-            "configured_s": b.get("configured_s"), "pace_s": pace,
-            "age_s": max(snapshot.STALE_MIN_S, snapshot.STALE_ROUNDS * own),
-            "slower_x": max(1.0, own / period(b.get("configured_s"), own))}
+            "configured_s": b.get("configured_s"), "slowed": b.get("slowed"),
+            "pace_s": max(float(BACKOFF_POLL_S), float(p) if ok else BACKOFF_POLL_S)}
 
 
 class Live:
@@ -522,9 +516,7 @@ class Live:
             party = self._get("/api/party")
         except (OSError, ValueError, http.client.HTTPException):
             return None
-        b = backoff_of(rec)
-        age = self.cfg["snapshot_max_age_s"]
-        return compose(rec, party, max(age, b["age_s"]) if b["on"] else age)   # module 2 writes once a round too
+        return compose(rec, party, self.cfg["snapshot_max_age_s"])
 
     def _note_record(self, rec):
         self.bo_rec, self.bo_read_t = record_stub(rec), self.mono()

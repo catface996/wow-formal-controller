@@ -161,6 +161,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, result, headers=[("Connection", "close")])
         if how == "keep_alive":
             return self.answer(200, result, headers=[("Keep-Alive", "timeout=2, max=100")])
+        if how == "partial":                      # the answer's head and part of its body, then the connection closes
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b'{"jsonrpc": "2.0", ')
+            self.wfile.flush()
+            self.close_connection = True
+            return None
+        if isinstance(how, tuple) and how[0] == "keep_alive":
+            return self.answer(200, result, headers=[("Keep-Alive", f"timeout={how[1]}")])
         self.answer(200, result)
         if how == "bye":
             self.close_connection = True
@@ -187,6 +198,21 @@ def flaky(host, port, timeout):
     return Flaky(host, port, timeout=timeout)
 
 
+class SlowSend(http.client.HTTPConnection):
+    """A connection whose next `fail` sends time out (the socket's timeout while writing: a full send buffer)."""
+    fail = 0
+
+    def send(self, data):
+        if SlowSend.fail:
+            SlowSend.fail -= 1
+            raise TimeoutError("timed out (test)")
+        super().send(data)
+
+
+def slow_send(host, port, timeout):
+    return SlowSend(host, port, timeout=timeout)
+
+
 class Base(unittest.TestCase):
     tls = None
 
@@ -195,10 +221,10 @@ class Base(unittest.TestCase):
         self.srv = FakeMcp(self.tls)
         self.cfg = self.write_cfg(self.srv.port)
         self.clients = []
-        Flaky.fail = 0
+        Flaky.fail = SlowSend.fail = 0
 
     def tearDown(self):
-        Flaky.fail = 0
+        Flaky.fail = SlowSend.fail = 0
         for c in self.clients:
             c.close()
         self.srv.stop()
@@ -325,14 +351,16 @@ class Reconnect(Base):
         self.assertEqual(c.counts["server_close"], 4)
 
     def test_an_idle_connection_is_reopened_before_sending(self):
+        """4 s (review item 5: the value itself, not the constant, is pinned)."""
+        self.assertEqual(mcp.IDLE_REOPEN_S, 4.0)
         t = [100.0]
         c = self.client()
         c._now = lambda: t[0]
         c.call("look")                       # stamps the kept connection with the fake time
-        t[0] += mcp.IDLE_REOPEN_S - 0.1
+        t[0] += 3.9
         c.call("look")
         self.assertEqual(self.srv.connections, 1)
-        t[0] += mcp.IDLE_REOPEN_S
+        t[0] += 4.0
         c.call("look")
         self.assertEqual((self.srv.connections, c.counts.get("idle")), (2, 1))
 
@@ -341,6 +369,61 @@ class Reconnect(Base):
         c = self.client()
         c.call("look")
         self.assertEqual(c._idle_s, 1.0)
+
+    def test_a_longer_keep_alive_timeout_never_raises_it(self):
+        """Keep-Alive: timeout=60: still 4 s (review item 5: min() with IDLE_REOPEN_S)."""
+        self.srv.tools["look"] = ("keep_alive", 60)
+        c = self.client()
+        c.call("look")
+        self.assertEqual(c._idle_s, 4.0)
+        t = [100.0]
+        c._now = lambda: t[0]
+        c.call("look")
+        t[0] += 4.0
+        c.call("look")
+        self.assertEqual(c.counts.get("idle"), 1)
+
+    def test_a_kept_connection_that_answers_nothing_is_counted_with_its_idle_time(self):
+        """Review item 4: the server closes a kept connection as the request comes (its idle timeout): no answer,
+        not sent again (it may have run), counted as closed_mid_request with how long it had been idle; a timeout or
+        a failure on a new connection is no such case."""
+        self.srv.tools["move_to"] = "drop"
+        t = [100.0]
+        c = self.client()
+        c._now = lambda: t[0]
+        c.call("look")
+        t[0] += 0.5
+        with self.assertRaises(ConnectionError):
+            c.call("move_to", x=0.0)                     # one before the minute below: not in its idle range
+        c.call("look")
+        before = mcp.conn_counts()
+        t[0] += 2.5
+        with self.assertRaises(ConnectionError):
+            c.call("move_to", x=1.0)
+        self.assertEqual((len(self.srv.calls("move_to")), c.counts.get("closed_mid_request")), (2, 2))
+        got = mcp.conn_summary(mcp.conn_counts(), before)
+        self.assertEqual((got["closed_mid_request"], got["mid_idle_s"]), (1, [2.5, 2.5]))
+        self.assertNotIn("closed_mid_request", got["why"], "an event, no why of a connection")
+        # on a new connection (the last answer closed the kept one): no such count
+        self.srv.tools["status"] = "conn_close"
+        c.call("status")
+        with self.assertRaises(ConnectionError):
+            c.call("move_to", x=2.0)
+        self.assertEqual(c.counts.get("closed_mid_request"), 2)
+        # a slow answer on a kept connection: a timeout, no such count
+        self.srv.tools["events"] = ("slow", 1.0)
+        c.call("look")
+        c.timeout = 0.3
+        with self.assertRaises(TimeoutError):
+            c.call("events")
+        self.assertEqual(c.counts.get("closed_mid_request"), 2)
+        # part of an answer came (its head, some body), then the connection closed: an answer began, no such count
+        c.timeout = 2.5
+        self.srv.tools["cast"] = "partial"
+        c.call("look")
+        with self.assertRaises(http.client.IncompleteRead):
+            c.call("cast")
+        self.assertEqual((c.counts.get("closed_mid_request"), c._conn), (2, None))
 
 
 class Resend(Base):
@@ -363,6 +446,21 @@ class Resend(Base):
         self.assertIsNone(c._conn)
         self.assertEqual(c.call("look"), {"tool": "look", "args": {}})   # the next call: a new connection
         self.assertEqual(c.counts["error"], 1)
+
+    def test_a_send_that_times_out_drops_the_connection_and_is_not_sent_again(self):
+        """Review item 5 (S1, S4): a timeout while writing is no stale connection: URLError, the connection gone (a
+        kept http.client connection in that state refuses the next request), the server got nothing, no resend."""
+        c = self.client(connect=slow_send)
+        c.call("look")
+        SlowSend.fail = 1
+        with self.assertRaises(urllib.error.URLError) as e:
+            c.call("cast", spell="Renew")
+        self.assertIsInstance(e.exception.reason, TimeoutError)
+        self.assertIsNone(c._conn)
+        self.assertEqual((self.srv.calls("cast"), c.counts.get("retry")), ([], None))
+        self.assertEqual(self.srv.connections, 1)
+        self.assertEqual(c.call("look", n=1), {"tool": "look", "args": {"n": 1}})
+        self.assertEqual((self.srv.connections, c.counts["error"]), (2, 1))
 
     def test_a_send_that_fails_on_a_new_connection_is_not_sent_again(self):
         Flaky.fail = 1
@@ -417,6 +515,24 @@ class Timeouts(Base):
         with mock.patch.object(c, "_exchange", wraps=c._exchange) as ex:
             c.close(timeout=0.4)
         self.assertEqual(ex.call_args[0], ("DELETE", None, 0.4))
+
+    def test_close_during_a_call_waits_for_its_answer(self):
+        """Review item 5 (S5): close() takes the client's lock: a call on its way gets its own answer, then the
+        session ends and the socket closes."""
+        self.srv.tools["events"] = ("slow", 0.5)
+        c = self.client()
+        c.call("look")
+        got = []
+        t = threading.Thread(target=lambda: got.append(c.call("events", n=7)))
+        t.start()
+        time.sleep(0.15)                      # the call is waiting for its answer
+        sock = c._conn.sock
+        c.close()
+        t.join(5)
+        self.assertEqual(got, [{"tool": "events", "args": {"n": 7}}])
+        self.assertEqual((c.session, c._conn, sock.fileno()), (None, None, -1))
+        self.assertEqual([r["method"] for r in self.srv.requests][-1], "DELETE")
+        self.assertEqual({r["conn"] for r in self.srv.requests}, {1}, "the DELETE after it, on the same connection")
 
 
 class Answers(Base):
@@ -590,6 +706,22 @@ class Tls(Base):
         with self.assertRaises(urllib.error.URLError) as e:
             mcp.Client("wow_test", self.cfg, ssl_context=ssl.create_default_context())
         self.assertIsInstance(e.exception.reason, ssl.SSLError)
+
+    def test_a_tls_connection_the_server_closed_while_idle_is_reopened(self):
+        """Review item 5 (S6): the production path is TLS; a connection the server closed while idle is seen before
+        sending (closed), the call goes on a new one in the same session."""
+        self.srv.tools["bye"] = "bye"
+        c = mcp.Client("wow_test", self.cfg, ssl_context=ssl.create_default_context(cafile=str(self.cert)))
+        self.clients.append(c)
+        c.call("bye")
+        self.assertTrue(self.srv.wait_closed(1))
+        end = time.monotonic() + 2
+        while not mcp._dropped(c._conn.sock) and time.monotonic() < end:   # its close_notify / FIN has arrived
+            time.sleep(0.01)
+        self.assertEqual(c.call("look"), {"tool": "look", "args": {}})
+        self.assertEqual((self.srv.connections, c.counts["connects"], c.counts["closed"]), (2, 2, 1))
+        self.assertEqual(self.srv.calls("look")[0]["headers"]["mcp-session-id"], "S1", "same session")
+        self.assertIsNone(c.counts.get("closed_mid_request"))
 
 
 if __name__ == "__main__":

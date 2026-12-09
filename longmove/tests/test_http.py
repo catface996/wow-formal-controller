@@ -980,48 +980,54 @@ class Backoff(unittest.TestCase):
             slept.append(round(s, 3))
             clk["t"] += s
             clk["m"] += s
+            if clk.get("pub"):                            # the collector writes a record every round meanwhile
+                self.publish(live, clk, *clk["pub"][0], keep_cache=True, **clk["pub"][1])
         live.sleep = sleep
         live.log = lambda e: self.fail(f"Live itself logs nothing here: {e}")
         return live, clk, sent, slept, opened
 
-    def publish(self, live, clk, backoff=None, age=0.5, poll_s=3, **rec):
-        """A collector record `age` s old, with this backoff; Live reads it at its next call."""
+    def publish(self, live, clk, backoff=None, age=0.5, poll_s=1, keep_cache=False, **rec):
+        """A collector record `age` s old, with this backoff; Live reads it at its next read (at once unless
+        keep_cache). The record stays `age` s old while the fake clock moves on (a collector that runs)."""
         from collector import snapshot
-        on = {"on": True, "since": clk["t"] - 10, "why": "open_files", "poll_s": poll_s, "configured_s": 1, "pace_s": 3,
-              "clear_s": 60.0, "last": clk["t"] - 10, "error_rounds": 1}
+        on = {"on": True, "since": clk["t"] - 10, "why": "open_files", "poll_s": poll_s, "configured_s": poll_s,
+              "pace_s": 3, "extra_s": 3, "slowed": ["status", "wide", "quest", "bags"], "combat": False,
+              "clear_s": 60.0, "last": clk["t"] - 10, "error_rounds": 1, "held_rounds": 6}
         snapshot.write(dict({"ts": clk["t"] - age, "poll_s": poll_s, "backoff": on if backoff is True else backoff},
                             **rec), live.snapshot_path)
-        live.bo_read_t = None
+        clk["pub"] = ((backoff, age, poll_s), rec)
+        if not keep_cache:
+            live.bo_read_t = None
 
     def test_backoff_of_the_record(self):
         from collector import snapshot
         from longmove.live import backoff_of, record_stub
         now = 1000.0
-        b = {"on": True, "since": 990.0, "why": "open_files", "poll_s": 3, "configured_s": 1, "pace_s": 3,
-             "clear_s": 60.0, "last": 995.0, "error_rounds": 2}
-        on = backoff_of({"ts": now - 1, "poll_s": 3, "backoff": b}, now)
-        self.assertEqual(on, {"on": True, "since": 990.0, "why": "open_files", "poll_s": 3, "configured_s": 1,
-                              "pace_s": 3.0, "age_s": 7.5, "slower_x": 3.0})
-        self.assertEqual(backoff_of(record_stub({"ts": now - 1, "poll_s": 3, "backoff": b, "members": {}}), now), on)
+        slowed = ["status", "wide", "quest", "bags"]
+        b = {"on": True, "since": 990.0, "why": "open_files", "poll_s": 1, "configured_s": 1, "pace_s": 3,
+             "extra_s": 3, "slowed": slowed, "combat": False, "clear_s": 60.0, "last": 995.0, "error_rounds": 2,
+             "held_rounds": 4}
+        on = backoff_of({"ts": now - 1, "poll_s": 1, "backoff": b}, now)
+        self.assertEqual(on, {"on": True, "since": 990.0, "why": "open_files", "poll_s": 1, "configured_s": 1,
+                              "slowed": slowed, "pace_s": 3.0})
+        self.assertEqual(backoff_of(record_stub({"ts": now - 1, "poll_s": 1, "backoff": b, "members": {}}), now), on)
+        fight = {"ts": now - 1, "poll_s": 1, "backoff": dict(b, slowed=[], combat=True)}
+        self.assertEqual(backoff_of(fight, now)["pace_s"], 3.0, "somebody fights: the collector reads, the pace stays")
         self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1, "backoff": None}, now), {"on": False, "stale": False})
         self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1}, now), {"on": False, "stale": False}, "an old one")
-        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 3, "backoff": dict(b, on="yes")}, now)["on"], False)
-        for old in (7.6, 60.0, -2.0):          # older than snapshot.is_stale allows a 3 s period, or from the future
-            self.assertTrue(snapshot.is_stale({"ts": now - old, "poll_s": 3}, now), old)
-            self.assertEqual(backoff_of({"ts": now - old, "poll_s": 3, "backoff": b}, now), {"on": False, "stale": True})
-        self.assertEqual(backoff_of({"ts": now - 7.4, "poll_s": 3, "backoff": b}, now)["on"], True)
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1, "backoff": dict(b, on="yes")}, now)["on"], False)
+        for old in (3.1, 60.0, -2.0):          # older than snapshot.is_stale allows a 1 s period, or from the future
+            self.assertTrue(snapshot.is_stale({"ts": now - old, "poll_s": 1}, now), old)
+            self.assertEqual(backoff_of({"ts": now - old, "poll_s": 1, "backoff": b}, now), {"on": False, "stale": True},
+                             old)
+        self.assertEqual(backoff_of({"ts": now - 2.9, "poll_s": 1, "backoff": b}, now)["on"], True)
         self.assertEqual((backoff_of(None, now), record_stub(None)), ({"on": False, "stale": True}, None))
-        five = backoff_of({"ts": now - 1, "poll_s": 5, "backoff": dict(b, poll_s=5, configured_s=5)}, now)
-        self.assertEqual((five["pace_s"], five["age_s"], five["slower_x"]), (3.0, 12.5, 1.0),
-                         "the collector's own 5 s period: its rounds no slower than configured, the pace still 3 s")
-        one = backoff_of({"ts": now - 1, "poll_s": 1, "backoff": dict(b, poll_s=1)}, now)
-        self.assertEqual((one["pace_s"], one["age_s"], one["slower_x"]), (3.0, 3.0, 1.0),
-                         "rounds at the configured 1 s (only the extra reads slowed): views judged as always")
-        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 3, "backoff": dict(b, pace_s=5)}, now)["pace_s"], 5.0)
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 5, "backoff": dict(b, poll_s=5)}, now)["pace_s"], 3.0,
+                         "the collector's own 5 s period: the pace still 3 s")
+        self.assertEqual(backoff_of({"ts": now - 1, "poll_s": 1, "backoff": dict(b, pace_s=5)}, now)["pace_s"], 5.0)
         for bad in (2, 0, -1, "3", None, True, 61, float("nan")):
-            rec = {"ts": now - 1, "poll_s": 3, "backoff": dict(b, pace_s=bad)}
+            rec = {"ts": now - 1, "poll_s": 1, "backoff": dict(b, pace_s=bad)}
             self.assertEqual(backoff_of(rec, now)["pace_s"], 3.0, bad)
-
     def test_each_member_s_calls_3_s_apart_while_the_collector_backs_off(self):
         live, clk, sent, slept, _ = self.live()
         self.publish(live, clk, True)
@@ -1074,17 +1080,6 @@ class Backoff(unittest.TestCase):
         live.bo_read_t = None
         self.assertIsNotNone(live.view())
         self.assertTrue(live.bo_read_t is not None and live.backoff()["on"], "view's read serves backoff()")
-
-    def test_view_takes_module_2_output_as_old_as_a_record_may_be_meanwhile(self):
-        import time as _time
-        live, clk, _, _, _ = self.live()
-        clk["t"] = _time.time()                               # view judges the record by the real clock
-        party = {"ok": True, "age_s": 6.0, "main": "Owentank", "travel": {"state": "travelling"}, "retreat": {}}
-        live._get = lambda path, **q: party
-        self.publish(live, clk, None, poll_s=1, members={}, mobs=[])
-        self.assertIsNone(live.view(), "6 s old: older than snapshot_max_age_s (5)")
-        self.publish(live, clk, True, members={}, mobs=[])
-        self.assertEqual(live.view()["main"], "Owentank", "3 s rounds: up to 7.5 s")
 
     def test_a_busy_refusal_is_sent_again_once_after_3_s(self):
         from collector import mcp

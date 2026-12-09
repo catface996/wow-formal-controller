@@ -46,7 +46,7 @@
 | 采集每 N 秒 | `collector/config.json` 的 `poll_s` | 1–60 整秒 |
 | status 每 N 秒 | `collector/config.json` 的 `status_s` | 1–600 整秒 |
 
-后端报 "Too many open files" 或 502 时，采集自己临时放慢到每 3 秒一轮，60 秒没再出这种错就回到这里设的周期（见 collector/README.md 的"后端出错时自动退避"），这里的数不变。控制台各记一行（"退避"）。长途移动跟着这个退避把自己的调用放慢到每人至少 3 秒一次，也记一行（来源「长途」）。
+后端报 "Too many open files" 或 502 时，采集每轮的间隔和每人的 look 都照常，只把额外的读（status、宽视野、只看 NPC 的 look、包裹）在没人战斗时放慢到每 3 秒一次，60 秒没再出这种错就恢复（见 collector/README.md 的"后端出错时自动退避"），这里的数不变。控制台各记一行（"退避"），每分钟统计也写出这一分钟退避了几轮。长途移动跟着这个退避把自己的调用放慢到每人至少 3 秒一次，也记一行（来源「长途」）。
 
 「设置」里是项目目录（默认就是本应用所在项目）和 Python 路径，保存在 `%APPDATA%\heal-guard-app\config.json`。保存时检查：项目目录里要有 collector 模块，Python 要填 python.exe 的完整路径并且文件存在。
 

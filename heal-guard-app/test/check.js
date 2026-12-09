@@ -229,15 +229,39 @@ check('collector summary counts the MCP connections', f.text.endsWith('，新建
 f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
   mcp_conn: { requests: 672, connects: 0, reconnects: 0, why: {} } } }, 'collector', null);
 check('collector summary: no new connection in a minute', f.text.endsWith('，新建 MCP 连接 0 次（672 个请求）'), f);
-// the collector's backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635)
-f = g({ backoff: 'start', why: 'open_files', poll_s: 3, configured_s: 1, clear_s: 60.0, member: 'Owenheal', call: 'look',
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
+  mcp_conn: { requests: 672, connects: 2, reconnects: 1, why: { first: 1, error: 1 }, closed_mid_request: 1, mid_idle_s: [3.6, 3.6] } } }, 'collector', null);
+check('collector summary: a kept connection closed as the request came (review item 4)',
+  f.text.endsWith('，新建 MCP 连接 2 次（672 个请求，重连 1；新会话 1、出错后 1；请求发出时连接正好被服务器断开 1 次，当时空闲 3.6 秒）'), f);
+f = g({ summary: { seconds: 60, rounds: 60, mcp_conn: { requests: 9, connects: 0, reconnects: 0, why: {}, closed_mid_request: 3, mid_idle_s: [0.4, 3.9] } } }, 'collector', null);
+check('... several, their idle range', f.text.includes('断开 3 次，当时空闲 0.4–3.9 秒）'), f);
+// the minute summary in the backoff (review item 7)
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 8.1, look: 300, status: 100, round_ms_avg: 150, round_ms_max: 170,
+  backoff: { rounds: 60, held_rounds: 40, extra_s: 3, since_s: 95.3 } } }, 'collector', null);
+check('collector summary in the backoff', f.text.endsWith('，退避中（已 95 秒；这一分钟 60 轮，其中 40 轮只读 look（额外读取每 3 秒一次））'), f);
+f = g({ summary: { seconds: 60, rounds: 60, backoff: { rounds: 12, held_rounds: 0, extra_s: 3, since_s: null } } }, 'collector', null);
+check('collector summary: a backoff that ended this minute, all of it in a fight', f.text.endsWith('，退避了 12 轮，没人脱战，额外读取照常，已结束'), f);
+f = g({ summary: { seconds: 60, rounds: 60 } }, 'collector', null);
+check('collector summary without a backoff says nothing of it', !f.text.includes('退避'), f);
+// the collector's backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635; what it slows: msg_06198deb6b23)
+f = g({ backoff: 'start', why: 'open_files', poll_s: 1, extra_s: 3, slowed: ['status', 'wide', 'quest', 'bags'], combat: false,
+  configured_s: 1, clear_s: 60.0, member: 'Owenheal', call: 'look',
   error: 'look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', errors: 3 }, 'collector', null);
 check('backoff start', f.key === 'error' && f.type === 'event' && f.label === '退避' && f.who === 'Owenheal'
-  && f.text === '后端出错（服务器文件句柄用完：Too many open files），采集放慢到每 3 秒一轮，60 秒不再出这种错就回到每 1 秒：Owenheal look 出错：look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', f);
-f = g({ backoff: 'start', why: 'http_502', poll_s: 5, configured_s: 5, clear_s: 60.0, member: 'Owentank', call: 'look', error: 'HTTPError: HTTP Error 502: Bad Gateway', errors: 5 }, 'collector', null);
-check('backoff start on a 502, the configured period already slower', f.text.startsWith('后端出错（502 Bad Gateway），采集放慢到每 5 秒一轮') && !/undefined/.test(f.text), f);
+  && f.text === '后端出错（服务器文件句柄用完：Too many open files），采集的额外读取（status、宽视野、只看 NPC 的 look、包裹）放慢到每 3 秒一次（有人在战斗时照常），'
+    + '每人的 look 照常每 1 秒一轮；60 秒不再出这种错就恢复：Owenheal look 出错：look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)', f);
+f = g({ backoff: 'start', why: 'http_502', poll_s: 1, extra_s: 3, slowed: ['status', 'wide', 'quest', 'bags'], combat: true, configured_s: 1,
+  clear_s: 60.0, member: 'Owentank', call: 'look', error: 'HTTPError: HTTP Error 502: Bad Gateway', errors: 1, late: true }, 'collector', null);
+check('backoff start on a late 502 during a fight', f.text.includes('（有人在战斗时照常，现在就有人在打，脱战后才放慢）')
+  && f.text.includes('：Owentank look（超过截止时间后才回来的） 出错：HTTPError') && !/undefined/.test(f.text), f);
+f = g({ backoff: 'end', after_s: 93.0, poll_s: 1, error_rounds: 2, held_rounds: 55, clear_s: 60.0 }, 'collector', null);
+check('backoff end', f.key === null && f.type === 'event' && f.text === '后端 60 秒没再出这种错，采集的额外读取恢复照常（退避了 93 秒，其间 2 轮出错，55 轮只读了 look）', f);
+// lines of the first version (ab1685d: one round every 3 s), should a log hold any
+f = g({ backoff: 'start', why: 'open_files', poll_s: 3, configured_s: 1, clear_s: 60.0, member: 'Owenheal', call: 'look',
+  error: 'look: x', errors: 3 }, 'collector', null);
+check('backoff start, first version', f.text === '后端出错（服务器文件句柄用完：Too many open files），采集放慢到每 3 秒一轮，60 秒不再出这种错就回到每 1 秒：Owenheal look 出错：look: x', f);
 f = g({ backoff: 'end', after_s: 93.0, poll_s: 1, error_rounds: 2, clear_s: 60.0 }, 'collector', null);
-check('backoff end', f.key === null && f.type === 'event' && f.text === '后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 93 秒，其间 2 轮出错）', f);
+check('backoff end, first version', f.text === '后端 60 秒没再出这种错，采集回到每 1 秒一轮（放慢了 93 秒，其间 2 轮出错）', f);
 // the long move follows the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f)
 f = g({ event: 'backoff', seq: 4, backoff: 'start', why: 'open_files', since: '2026-12-04T09:59:50Z', pace_s: 3.0, poll_s: 3,
   configured_s: 1, phase: 'moving' }, 'longmove', null);

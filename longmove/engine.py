@@ -84,7 +84,7 @@ plan(req), flight_masters(member), clock(), log(event); optional load_nodes() / 
 save_fights(samples) (what it learnt, kept across moves); notify(to, subject, body, reply_to=None) -> {ok, message_id,
 error, kind}: one Orca message (a start's notify, sent from a thread when the move ends); load_outbox() /
 save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
-notify target before a start); backoff() -> {"on", "pace_s", "age_s", "slower_x", ...} and pace_wait(member) -> s
+notify target before a start); backoff() -> {"on", "pace_s", ...} and pace_wait(member) -> s
 (the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before).
 
 The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
@@ -92,14 +92,15 @@ The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也�
 collector backs off (its "backoff"), every game call to a member goes out pace_s (3 s) after the last one to it
 (live.Live._pace: per member, as the collector reads each member once a round), and a call refused as busy is sent
 again once, pace_s later. The walker holds a call that may as well go on a later tick (_held): the main's path_plan
-and step (a held step clears the stuck history, a view up to a round old only resends a step from a reading taken
-resend_s after it), follow, the gathering moves, the flight's flight_map round and its fly round (each to all five in
-one tick, the flies at least pace_s after the flight_maps, on that tick's view), the rides' moves, the boards (all in
-one tick once nobody is held; the car's time left is judged again then: too little and the party waits for the next),
-the leaves (leave_max_s counts on), loot's moves and loot. Halts, the loot scan, a plan request and a stuck re-plan
-wait inside deps (at most pace_s). Data waits count in rounds meanwhile: a view may be age_s old (as snapshot.is_stale
-allows), a member unread for unread_max_s x slower_x. No fresh record (the collector stopped): no backoff, the pacing
-as before. One log line when following it starts / ends (_follow_backoff, at most one a minute)."""
+and step (a held step clears the stuck history; a step is resent only from a reading taken resend_s after it, so a
+late reading never resends one), follow, the gathering moves, the flight's flight_map round and its fly round (each
+to all five in one tick, the flies at least pace_s after the flight_maps, on that tick's view), the rides' moves, the
+boards (all in one tick once nobody is held; the car's time left is judged again then: too little and the party
+waits for the next), the leaves (leave_max_s counts on), loot's moves and loot. Halts, the loot scan, a plan request
+and a stuck re-plan wait inside deps (at most pace_s). The collector's rounds keep their period (only its extra reads
+slow down: collector/runner.py), so the data waits are as always. No fresh record (the collector stopped): no
+backoff, the pacing as before. One log line when following it starts / ends (_follow_backoff, at most one a
+minute)."""
 import hashlib
 import json
 import math
@@ -1052,11 +1053,7 @@ class Walker:
             return self._stop(why)
         c, now = self.cfg, self.deps.clock()
         v = self.deps.view()
-        # while the collector backs off its rounds are slower: a view may be as old as snapshot.is_stale allows then,
-        # and a member unread for as many rounds as unread_max_s is normally (live.backoff_of age_s / slower_x)
-        bo = self.bo or {}
-        age_max = max(c["snapshot_max_age_s"], num(bo.get("age_s"), 0.0))
-        if not v or now - float(v.get("ts") or 0) > age_max:
+        if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
             if self.stale_since is None:
                 self.stale_since = now
             if now - self.stale_since > c["stale_max_s"]:
@@ -1075,8 +1072,7 @@ class Walker:
         entering = (seg.get("kind") == "walk" and nxt is not None and nxt.get("kind") in ("boat", "link") and self.w
                     and self.last_mp is not None and self.w.get("target") is not None
                     and d3(self.last_mp, self.w["target"]) <= 30.0)   # about to walk into an entrance
-        limit = c["load_max_s"] if riding or entering else \
-            c["unread_max_s"] * max(1.0, num(bo.get("slower_x"), 1.0))   # a map change shows a loading screen
+        limit = c["load_max_s"] if riding or entering else c["unread_max_s"]   # a map change shows a loading screen
         unread = [n for n, m in mem.items() if m.get("life") != ALIVE]
         switched = not unread and v.get("main") != self.main and (riding or entering)
         if switched:
@@ -2092,8 +2088,9 @@ class Walker:
         elif now - p["t"] >= c["noprog_s"]:
             return self._strike(mem, mp, seg, "no_progress", f"{c['noprog_s']:.0f} 秒没有沿路线前进（来回走）")
         new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
-        # standing resend_s short of the step point: sent again. While the collector backs off the view is up to a
-        # round old, so the reading itself must be taken resend_s after the step (else every step went out twice)
+        # standing resend_s short of the step point: sent again. While the collector backs off the reading itself
+        # must be taken resend_s after the step: with the step held up to 3 s and the rounds of a slower configured
+        # period, a reading from before the step would resend a step the main is walking
         seen_t = num(v.get("ts"), now) if self.bo is not None else now
         again = (w["sent"] is not None and seen_t - w["sent_t"] >= c["resend_s"]
                  and d3(mp, w["sent_pos"]) < 1.0 and d3(mp, w["sent"]) > c["reach_yd"])

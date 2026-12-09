@@ -279,12 +279,14 @@ OPEN_FILES = "look: sidecar transport error (127.0.0.1:8889): Too many open file
 
 
 class Backoff(Base):
-    """Supervisor msg_e81509ec6635: "采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，恢复正常 60 秒后回到
-    1 秒，日志和控制台各记一行"."""
+    """Supervisor msg_e81509ec6635: "采集器看到 'Too many open files' 或 502 时自动退避……恢复正常 60 秒后回到 1 秒，日志和
+    控制台各记一行"; what it slows: msg_06198deb6b23 ("选 b+c", review-mcp-keepalive-20261209 items 1-3, 7): the rounds
+    and every look as configured, only the extra reads (status, wide, NPC-only look, bags) at most every 3 s, and only
+    while nobody fights; a late read's error counts; the minute summary shows it."""
 
     def setUp(self):
         super().setUp()
-        self.write_cfg(poll_s=1, status_s=2)
+        self.write_cfg(poll_s=1, status_s=1)
         self.c.reload_config()
 
     def lines(self, key="backoff"):
@@ -298,35 +300,53 @@ class Backoff(Base):
         self.clock.t += dt
         return self.c.round()
 
-    def test_too_many_open_files_slows_to_3_s_and_60_s_later_back_to_1_s(self):
-        self.assertEqual(self.c.round()["poll_s"], 1)
-        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
-        t_err = self.clock.t + 1
-        rec = self.step(1)
-        self.assertEqual((rec["poll_s"], self.c.poll_s, self.c.deadline_s), (3, 3, 4.5))
-        self.assertFalse(snapshot.is_stale(rec, now=rec["ts"] + 7.0), "a record may be 2.5 periods old now")
-        start = self.lines()
-        self.assertEqual(len(start), 1)
-        self.assertEqual({k: start[0][k] for k in ("backoff", "why", "poll_s", "configured_s", "member", "call")},
-                         {"backoff": "start", "why": "open_files", "poll_s": 3, "configured_s": 1,
-                          "member": "Owenheal", "call": "look"})
-        self.assertIn("Too many open files", start[0]["error"])
-        started = self.clock.t
-        self.c.wait_next(started)                         # the next round 3 s after this one started
-        self.assertAlmostEqual(self.clock.t - started, 3.0)
-        self.world["fail"].clear()
-        while self.clock.t + 3 - t_err < runner.BACKOFF_CLEAR_S:
-            self.assertEqual(self.step(3)["poll_s"], 3, "less than 60 s without the error: still 3 s")
-        self.assertEqual(len(self.lines()), 1, "no line while it stays")
-        rec = self.step(3)                               # 60 s after the last one
-        self.assertEqual((rec["poll_s"], self.c.poll_s, self.c.backoff), (1, 1, None))
-        end = self.lines()[1]
-        self.assertEqual((end["backoff"], end["after_s"], end["poll_s"], end["error_rounds"]), ("end", 60.0, 1, 1))
-        started = self.clock.t
-        self.c.wait_next(started)
-        self.assertAlmostEqual(self.clock.t - started, 1.0)
+    def statuses(self):
+        """The servers asked for status since the last call (and forget the calls)."""
+        return self.calls("status")
 
-    def test_the_loop_waits_3_s_between_rounds_while_backing_off(self):
+    def test_too_many_open_files_holds_the_extra_reads_for_60_s_the_looks_and_the_period_stay(self):
+        rec = self.c.round()
+        self.assertEqual((rec["poll_s"], self.statuses()), (1, ["wow_owenzb", "wow_owenzc"]))
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        rec = self.step(1)
+        t_err = self.clock.t
+        self.assertEqual((rec["poll_s"], self.c.poll_s, self.c.deadline_s, rec["deadline_s"]), (1, 1, 2.0, 2.0),
+                         "the period and the deadline as configured (review item 2)")
+        self.assertTrue(snapshot.is_stale(rec, now=rec["ts"] + 3.1), "a record as old as always (3 s), not 7.5")
+        (start,) = self.lines()
+        self.assertEqual({k: start[k] for k in ("backoff", "why", "poll_s", "extra_s", "slowed", "combat",
+                                                "configured_s", "member", "call")},
+                         {"backoff": "start", "why": "open_files", "poll_s": 1, "extra_s": 3,
+                          "slowed": ["status", "wide", "quest", "bags"], "combat": False, "configured_s": 1,
+                          "member": "Owenheal", "call": "look"})
+        self.assertIn("Too many open files", start["error"])
+        self.assertNotIn("late", start)
+        started = self.clock.t
+        self.c.wait_next(started)                         # the next round a period (1 s) later, as always
+        self.assertAlmostEqual(self.clock.t - started, 1.0)
+        self.world["fail"].clear()
+        self.calls("look")
+        self.statuses()                                   # the error round's (planned before it)
+        got = []
+        while self.clock.t + 1 - t_err < runner.BACKOFF_CLEAR_S:
+            rec = self.step(1)
+            got.append((self.statuses(), self.calls("look"), rec["status_s"]))
+        self.assertEqual({tuple(lk) for _, lk, _ in got}, {("wow_owenzb", "wow_owenzc")}, "both looks every round")
+        self.assertEqual([bool(s) for s, _, _ in got][:6], [False, True, False, False, True, False],
+                         "status in one round of three: 3 s apart (the first one 3 s after the error round's)")
+        self.assertEqual(sum(1 for s, _, _ in got if s), len(got) // 3)
+        self.assertEqual({st for _, _, st in got}, {3}, "the record says how often status comes now")
+        self.assertEqual(len(self.lines()), 1, "no line while it stays")
+        rec = self.step(1)                               # 60 s after the last one
+        self.assertEqual((rec["backoff"], self.c.backoff, rec["status_s"]), (None, None, 1))
+        end = self.lines()[1]
+        self.assertEqual((end["backoff"], end["after_s"], end["poll_s"], end["error_rounds"], end["held_rounds"]),
+                         ("end", 60.0, 1, 1, len(got) - len(got) // 3))
+        self.statuses()
+        self.step(1)
+        self.assertEqual(self.statuses(), ["wow_owenzb", "wow_owenzc"], "status every round again")
+
+    def test_the_loop_keeps_the_configured_period(self):
         self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
         ts, orig = [], self.c.round
 
@@ -335,8 +355,47 @@ class Backoff(Base):
             ts.append(rec["ts"])
             return rec
         self.c.round = recorded
-        self.c.run(rounds=3, quiet=True)
-        self.assertEqual([round(b - a, 2) for a, b in zip(ts, ts[1:])], [3.0, 3.0])
+        self.c.run(rounds=4, quiet=True)
+        self.assertIsNotNone(self.c.backoff)
+        self.assertEqual([round(b - a, 2) for a, b in zip(ts, ts[1:])], [1.0, 1.0, 1.0])
+
+    def test_nothing_is_held_while_somebody_fights(self):
+        """Review item 1: in a fight the guards' status reads (attackers nobody sees, auras, life) come as always."""
+        self.c.round()
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        self.step(1)
+        self.world["fail"].clear()
+        self.statuses()
+        fight = a_look()
+        fight["self"]["combat"] = True
+        self.world["look"]["wow_owenzb"] = fight          # Owentank fights from this round on
+        rec = self.step(1)                                # this round was planned on the last record: held
+        self.assertEqual((self.statuses(), rec["backoff"]["slowed"], rec["backoff"]["combat"]), ([], [], True))
+        self.assertEqual(rec["status_s"], 1, "status as configured while somebody fights")
+        for _ in range(4):
+            self.step(1)
+            self.assertEqual(self.statuses(), ["wow_owenzb", "wow_owenzc"], "every round while he fights")
+        attacked = a_look([{"id": "17", "kind": "creature", "reaction": "hostile", "name": "Boar", "level": 20,
+                            "alive": True, "pos": [1, 0, 0], "distance": 1.0, "target": {"id": "2137"}}])
+        self.world["look"]["wow_owenzb"] = attacked       # nobody in combat by its own look, Owenheal attacked
+        self.step(1)
+        self.assertEqual(len(self.statuses()), 2)
+        self.step(1)
+        self.assertEqual(len(self.statuses()), 2, "attacked counts as fighting")
+        del self.world["look"]["wow_owenzb"]              # over
+        rec = self.step(1)
+        self.assertEqual((rec["backoff"]["slowed"], rec["backoff"]["combat"]), (["status", "wide", "quest", "bags"],
+                                                                              False))
+        self.statuses()
+        held = []
+        for _ in range(6):
+            self.step(1)
+            held.append(not self.statuses())
+        self.assertEqual(held.count(True), 4, "held again: one round of three")
+        # an unread member is no fight: its own reads fail, that is what the backoff is for
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        self.step(1)
+        self.assertFalse(self.c.combat)
 
     def test_each_new_error_restarts_the_60_s(self):
         self.world["fail"][("wow_owenzb", "status")] = runner.mcp.ToolError(
@@ -349,9 +408,9 @@ class Backoff(Base):
         self.step(3)                                     # t0 + 33: the last error
         self.world["fail"].clear()
         self.step(56)                                    # t0 + 89: 56 s without one
-        self.assertEqual(self.c.poll_s, 3)
+        self.assertIsNotNone(self.c.backoff)
         self.step(4)                                     # t0 + 93: 60 s
-        self.assertEqual(self.c.poll_s, 1)
+        self.assertIsNone(self.c.backoff)
         self.assertEqual([(x["backoff"], x.get("after_s"), x.get("error_rounds")) for x in self.lines()],
                          [("start", None, None), ("end", 93.0, 2)])
         self.assertEqual(self.lines()[0]["call"], "status")
@@ -371,32 +430,78 @@ class Backoff(Base):
         self.c.clients.clear()
         self.c.client_factory = refused
         self.step(1)
-        self.assertEqual(self.c.poll_s, 3)
+        self.assertIsNotNone(self.c.backoff)
         self.assertTrue(self.lines()[-1]["error"].startswith("connect: HTTPError: HTTP Error 502"))
 
-    def test_never_faster_than_the_configured_poll_s(self):
-        self.write_cfg(poll_s=5, status_s=2)
+    def test_a_late_read_that_comes_back_with_one_backs_off(self):
+        """Review item 3: a read past the deadline that ends with a 502 / Too many open files; the next round drops
+        its reply, its error still starts the backoff (and keeps one going)."""
+        import threading
+        gate = threading.Event()
+        world = self.world
+
+        class Slow(FakeClient):
+            def call(self, tool, **args):
+                if self.server == "wow_owenzc" and tool == "look" and world.get("slow"):
+                    gate.wait(5)
+                    raise runner.mcp.ToolError(OPEN_FILES)
+                return super().call(tool, **args)
+        self.c.client_factory = lambda server: Slow(world, server)
+        self.c.clients.clear()
+        self.c.deadline_min_s, self.c.deadline_rounds = 0.2, 0.0   # the deadline passes quickly (real time)
+        world["slow"] = True
+        rec = self.c.round()
+        self.assertEqual((rec["waiting"].keys() >= {"Owenheal"}, self.c.backoff), (True, None), "late, not seen yet")
+        world["slow"] = False
+        gate.set()
+        self.c.inflight["Owenheal"][0].result(timeout=5)
+        self.step(1)
+        self.assertIsNotNone(self.c.backoff)
+        (start,) = self.lines()
+        self.assertEqual((start["member"], start["call"], start["late"]), ("Owenheal", "look", True))
+        # one going on: a late one moves its 60 s on as well
+        t_late = self.clock.t + 50
+        gate.clear()
+        world["slow"] = True
+        self.clock.t += 49
+        self.c.round()
+        world["slow"] = False
+        gate.set()
+        self.c.inflight["Owenheal"][0].result(timeout=5)
+        self.step(1)                                      # t_late: the late error counted now
+        self.step(59)
+        self.assertIsNotNone(self.c.backoff, "59 s after the late one")
+        self.step(1)
+        self.assertIsNone(self.c.backoff)
+        self.assertEqual(self.clock.t - t_late, 60)
+
+    def test_the_configured_period_is_kept_also_a_slower_one(self):
+        """Never slower or faster rounds than configured; with 5 s rounds nothing is held (3 s already passed), with
+        2 s rounds every second one reads the extras (4 s apart)."""
+        self.write_cfg(poll_s=5, status_s=1)
         self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
         rec = self.c.round()
-        self.assertEqual((rec["poll_s"], self.c.poll_s, self.lines()[0]["poll_s"]), (5, 5, 5))
-        self.write_cfg(poll_s=2, status_s=2)              # the app changes poll_s during the backoff
-        rec = self.step(5)
-        self.assertEqual((rec["poll_s"], self.c.tun["poll_s"]), (3, 2))
-        self.write_cfg(poll_s=4, status_s=2)
-        self.assertEqual(self.step(3)["poll_s"], 4)
+        self.assertEqual((rec["poll_s"], self.c.poll_s, self.lines()[0]["poll_s"], rec["deadline_s"]), (5, 5, 5, 7.5))
         self.world["fail"].clear()
-        self.write_cfg(poll_s=1, status_s=2)
-        self.step(4)
-        self.assertEqual(self.c.poll_s, 3, "the configured 1 s, but still backing off")
-        self.step(60)
-        self.assertEqual((self.c.poll_s, self.lines()[-1]["poll_s"]), (1, 1))
+        self.statuses()
+        for _ in range(3):
+            self.step(5)
+            self.assertEqual(len(self.statuses()), 2, "5 s rounds: the extras every round")
+        self.write_cfg(poll_s=2, status_s=1)              # the app changes poll_s during the backoff
+        got = []
+        for _ in range(4):
+            rec = self.step(2)
+            got.append(bool(self.statuses()))
+        self.assertEqual((rec["poll_s"], got.count(True)), (2, 2))
+        self.assertTrue(got[0] != got[1] and got[1] != got[2], got)
 
     def test_other_errors_do_not_back_off(self):
         for err in (runner.mcp.ToolError("look: server busy"), ConnectionError("reset"),
                     runner.mcp.ToolError("look: sidecar transport error (127.0.0.1:8889): connection refused"),
                     runner.mcp.McpError("wow_owenzc: no answer to tools/call"), TimeoutError("timed out")):
             self.world["fail"][("wow_owenzc", "look")] = err
-            self.assertEqual(self.step(1)["poll_s"], 1, err)
+            self.step(1)
+            self.assertIsNone(self.c.backoff, err)
         self.assertEqual(self.lines(), [])
         self.assertEqual(self.c.backoff_hits({"Owenheal": {"look": {"_error": runner.timeout_text(2.0)},
                                                            "status": None, "bags": {"free": 1}}}), [])
@@ -421,23 +526,48 @@ class Backoff(Base):
         self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
         rec = self.step(1)
         t1 = self.clock.t
-        want = {"on": True, "since": t1, "why": "open_files", "poll_s": 3, "configured_s": 1, "pace_s": 3,
-                "clear_s": 60.0, "last": t1, "error_rounds": 1}
+        want = {"on": True, "since": t1, "why": "open_files", "poll_s": 1, "configured_s": 1, "pace_s": 3,
+                "extra_s": 3, "slowed": ["status", "wide", "quest", "bags"], "combat": False, "clear_s": 60.0,
+                "last": t1, "error_rounds": 1, "held_rounds": 0}
         self.assertEqual(rec["backoff"], want)
         self.assertEqual(on_disk(), want)
         self.assertEqual(rec["backoff"]["poll_s"], rec["poll_s"], "the period the record itself was written with")
         self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError("look: HTTP Error 502: Bad Gateway")
-        rec = self.step(3)                                # a later error (another kind): keeps the first why
-        self.assertEqual(rec["backoff"], dict(want, last=t1 + 3, error_rounds=2))
+        rec = self.step(1)                                # a later error (another kind): keeps the first why
+        self.assertEqual(rec["backoff"], dict(want, last=t1 + 1, error_rounds=2, held_rounds=1))
         self.world["fail"].clear()
-        while self.clock.t + 3 - (t1 + 3) < runner.BACKOFF_CLEAR_S:
-            self.assertEqual(self.step(3)["backoff"], dict(want, last=t1 + 3, error_rounds=2))
-        rec = self.step(3)                               # 60 s after the last one: over
+        held = 1
+        while self.clock.t + 1 - (t1 + 1) < runner.BACKOFF_CLEAR_S:
+            rec = self.step(1)
+            held += not rec["status_read"]
+            self.assertEqual(rec["backoff"], dict(want, last=t1 + 1, error_rounds=2, held_rounds=held))
+        rec = self.step(1)                               # 60 s after the last one: over
         self.assertEqual((rec["poll_s"], rec["backoff"], on_disk()), (1, None, None))
-        self.write_cfg(poll_s=5, status_s=2)              # a slower configured period: the record says so
+
+    def test_the_minute_summary_says_so(self):
+        """Review item 7: rounds in the backoff this minute, how many read the looks only, for how long it is on."""
+        def summaries():
+            return [x["summary"] for x in self.lines("summary")]
+        self.c.round()
+        self.c.summary(force=True)
+        self.assertNotIn("backoff", summaries()[-1], "a minute without one")
         self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
-        rec = self.step(1)
-        self.assertEqual((rec["backoff"]["poll_s"], rec["backoff"]["configured_s"]), (5, 5))
+        self.step(1)
+        t_on = self.clock.t
+        self.world["fail"].clear()
+        for _ in range(9):
+            self.step(1)
+        self.c.summary(force=True)
+        self.assertEqual(summaries()[-1]["backoff"], {"rounds": 9, "held_rounds": 6, "extra_s": 3, "since_s": 9.0},
+                         "the error round itself was planned before it")
+        self.clock.t = t_on + 59
+        self.step(1)
+        self.c.summary(force=True)
+        self.assertEqual(summaries()[-1]["backoff"]["since_s"], None, "ended within the minute")
+        self.assertEqual(summaries()[-1]["poll_s"], 1)
+        self.step(1)
+        self.c.summary(force=True)
+        self.assertNotIn("backoff", summaries()[-1])
 
 
 class Parent(unittest.TestCase):
@@ -992,6 +1122,56 @@ class QuestLook(Base):
         self.assertEqual((line["quest_look"], line["quest_look_s"]), (6, 2))
         calls = line["look"] + line["status"] + line["wide_look"] + line["bags"] + line["quest_look"]
         self.assertAlmostEqual(line["calls_per_s"], calls / 100.0, places=2, msg="calls_per_s counts the NPC-only look")
+
+
+class BackoffExtras(Base):
+    """All the extra reads of five members (status, the wide look, the NPC-only look, bags) are held in the rounds
+    between, the five looks never (review-mcp-keepalive-20261209 item 1, Supervisor msg_06198deb6b23)."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.close()
+        self.world["npc"] = {}
+        self.world["inventory"] = {m["server"]: {"slots_free": 9, "slots_total": 16} for m in QUEST_MEMBERS.values()}
+        self.c = QuestLook.collector(self, status_s=1, bags_s=4)
+
+    def kinds(self):
+        """{call kind: servers} of the round just read; the calls forgotten."""
+        out = {}
+        for s, tool, _ in self.world["calls"]:
+            out.setdefault(tool, set()).add(s)
+        self.world["calls"] = []
+        return out
+
+    def test_held_rounds_read_the_five_looks_only(self):
+        normal = []
+        for _ in range(6):
+            self.c.round()
+            normal.append(self.kinds())
+            self.clock.t += 1
+        self.assertTrue(all(k.get("status") and k.get("wide_look") for k in normal), "every round as always")
+        self.assertTrue(sum(1 for k in normal if k.get("npc_look")) >= 5 and any(k.get("inventory") for k in normal))
+        self.world["fail"][("wow_owenzc", "look")] = runner.mcp.ToolError(OPEN_FILES)
+        self.c.round()
+        self.world["fail"].clear()
+        self.kinds()
+        got = []
+        for _ in range(12):
+            self.clock.t += 1
+            self.c.round()
+            got.append(self.kinds())
+        five = set(BY_SERVER)
+        self.assertTrue(all(k["look"] == five for k in got), "the five looks every round")
+        held = [k for k in got if set(k) == {"look"}]
+        extra = [k for k in got if set(k) != {"look"}]
+        self.assertEqual((len(held), len(extra)), (8, 4))
+        self.assertEqual([set(k) == {"look"} for k in got][:3], [True, True, False])
+        self.assertTrue(all(k.get("status") == five and k.get("wide_look") for k in extra), extra)
+        self.assertTrue(sum(1 for k in extra if k.get("npc_look")) >= 2 and any(k.get("inventory") for k in extra))
+        wide = [BY_SERVER[next(iter(k["wide_look"]))] for k in extra]
+        i0 = NAMES.index(wide[0])
+        self.assertEqual(wide, [NAMES[(i0 + j) % len(NAMES)] for j in range(4)],
+                         "the wide look goes to the next member at each extra-read round (a held round takes no turn)")
 
 
 class EveryRoundNpcs(Base):

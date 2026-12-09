@@ -53,18 +53,23 @@ in Shadowfang Keep while no guard attacked him: "敌对 NPC 进守护的怪物�
 (kind "npc", roles), so the guards treat one that hits or targets a member as any mob. Its NPCs of every reaction also
 reach the sightings cache every round, as the creatures do.
 
-Backoff (Supervisor msg_e81509ec6635, 2026-12-09): a round in which any call answered "Too many open files" (os error
-24: the backend's sidecar out of file handles) or an HTTP 502 makes the period BACKOFF_POLL_S (3 s; never faster than
-the configured poll_s) until BACKOFF_CLEAR_S (60 s) have passed without such an answer; then the configured poll_s
-(re-read every round) again. The guards decide on every new record, so they slow down with it. The backoff is
-published in every record (Supervisor msg_c559a8784f0f, 2026-12-09: "统一一个退避状态"): "backoff" null, or {"on": true,
-"since", "why", "poll_s", "configured_s", "pace_s", "clear_s", "last", "error_rounds"} (backoff_state); a stale record
-(the collector stopped) says nothing. The long move (longmove/live.py) spaces its own game calls by it.
+Backoff (Supervisor msg_e81509ec6635, 2026-12-09; what it slows changed by msg_06198deb6b23 "选 b+c" after
+review-mcp-keepalive-20261209 items 1 and 2): a round in which any call answered "Too many open files" (os error 24:
+the backend's sidecar out of file handles) or an HTTP 502, or a late read that came back with one, starts it; it ends
+BACKOFF_CLEAR_S (60 s) after the last such answer. Meanwhile the round stays at the configured poll_s and every
+member's look is read every round as always (the guards' reaction time, the deadline and the record's poll_s do not
+change); only the extra reads (EXTRA_READS: status, the wide look, the NPC-only look, bags) go out in at most one
+round every BACKOFF_POLL_S (3 s), the rounds between read the looks only, and only while nobody fights (a member in
+combat or attacked in the last record: the extra reads as always). The backoff is published in every record
+(Supervisor msg_c559a8784f0f, 2026-12-09: "统一一个退避状态"): "backoff" null, or {"on": true, "since", "why", "poll_s",
+"configured_s", "pace_s", "extra_s", "slowed", "combat", "clear_s", "last", "error_rounds", "held_rounds"}
+(backoff_state); a stale record (the collector stopped) says nothing. The long move (longmove/live.py) spaces its own
+game calls by it.
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, the backoff starting and ending, a summary a minute (its mcp_conn: the MCP requests this process sent
-and the new connections it opened, by why: collector/mcp.py keep-alive), round errors (rate-limited, with the last
-three frames). No line per round."""
+and the new connections it opened, by why: collector/mcp.py keep-alive; its backoff: rounds in it this minute), round
+errors (rate-limited, with the last three frames). No line per round."""
 import json
 import math
 import os
@@ -107,12 +112,17 @@ DEADLINE_ROUNDS = 1.5
 # Backoff (Supervisor msg_e81509ec6635, 2026-12-09: "采集器看到 'Too many open files' 或 502 时自动退避：轮询放慢到 3 秒，
 # 恢复正常 60 秒后回到 1 秒，日志和控制台各记一行"; the backend's sidecar, on the server machine, ran out of file handles
 # every few hours, "sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)", then all five were
-# "not in world"; 502 Bad Gateway seen too): a round with such an error in any call -> the period is BACKOFF_POLL_S
-# (never faster than the configured poll_s) until BACKOFF_CLEAR_S have passed without one, then poll_s again.
-BACKOFF_POLL_S = 3
+# "not in world"; 502 Bad Gateway seen too): a round with such an error in any call (or a late read that came back
+# with one) starts it, BACKOFF_CLEAR_S after the last one it ends. Supervisor msg_06198deb6b23 ("选 b+c",
+# review-mcp-keepalive-20261209 item 1: a 3 s period slowed the five guards in a fight too; item 2: the deadline and
+# the record's staleness grew with it): the rounds stay at the configured poll_s, the looks every round; only the
+# EXTRA_READS go out in at most one round every BACKOFF_POLL_S, and only while nobody fights (extras_held).
+BACKOFF_POLL_S = 3      # the extra reads' period while backing off; the others space their own calls by it (pace_s)
 BACKOFF_CLEAR_S = 60.0
 BACKOFF_ERRORS = (("open_files", re.compile(r"too many open files|os error 24", re.IGNORECASE)),
                   ("http_502", re.compile(r"HTTP Error 502|502 Bad Gateway", re.IGNORECASE)))
+EXTRA_READS = ("status", "wide", "quest", "bags")   # what the backoff slows (read_one's keys); never the look
+EXTRA_SLACK_S = 0.25    # extras_held: an extra-read round this much short of BACKOFF_POLL_S after the last still counts
 
 
 def utc(ts=None):
@@ -140,7 +150,9 @@ class Collector:
         self.mcp_config = cfg["mcp_config"]
         self.exclusive_with = cfg["exclusive_with"]
         self.tun = {k: cfg[k] for k in config.TUNABLES}
-        self.backoff = None   # backing off (BACKOFF_POLL_S): {"since", "why", "last" (the last such error), "rounds"}
+        self.backoff = None   # backing off: {"since", "why", "last" (the last such error), "rounds", "held"}
+        self.extra_t = None   # the last round that sent the extra reads (extras_held)
+        self.combat = False   # a member in combat or attacked in the last record: the extra reads as always
         self._cfg_key = self._file_key()
         self.snapshot_path = Path(snapshot_path)
         self.log_dir = Path(log_dir)
@@ -184,11 +196,10 @@ class Collector:
 
     @property
     def poll_s(self):
-        """The period now: poll_s from the config, BACKOFF_POLL_S while backing off (never faster than the config's).
-        Everything that follows the period follows it then: the wait, the deadline, the record's poll_s (how old a
-        record may get: snapshot.is_stale), the half-period early rules."""
-        p = self.tun["poll_s"]
-        return max(p, BACKOFF_POLL_S) if self.backoff is not None else p
+        """The period: poll_s from the config, also while backing off (only the extra reads slow down then:
+        extras_held), so the wait, the deadline, the record's poll_s (snapshot.is_stale) and the half-period early
+        rules are the configured ones."""
+        return self.tun["poll_s"]
 
     @property
     def deadline_s(self):
@@ -248,7 +259,8 @@ class Collector:
     def _new_stats():
         return {"t0": time.time(), "rounds": 0, "look": 0, "status": 0, "wide": 0, "bags": 0, "bags_failed": 0,
                 "quest": 0, "look_full": {}, "look_full_npcs_max": 0,
-                "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": []}
+                "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": [],
+                "backoff_rounds": 0, "held_rounds": 0}
 
     def count_full(self, looks):
         """The every-round looks that came back with LOOK_ARGS' limit of units (40: farther ones were cut, a party
@@ -417,26 +429,40 @@ class Collector:
             self.pool = ThreadPoolExecutor(max_workers=len(self.members))
         t0 = self.clock()
         deadline = self.deadline_s
-        due = self.status_due(t0)
+        held = self.extras_held(t0)     # backing off, nobody fights, an extra-read round less than 3 s ago: looks only
+        due = [] if held else self.status_due(t0)
         late = timeout_text(deadline)
         names = list(self.members)
-        wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
-        self.wide_turn += 1
+        wide = names[self.wide_turn % len(names)] if self.sightings_port and names and not held else None
+        if not held:
+            self.wide_turn += 1
         next_wide = names[self.wide_turn % len(names)] if self.sightings_port and names else None
         running = {n for n, b in self.inflight.items() if not b[0].done()}
-        quest = self.quest_due(t0, running, skip=(wide,), next_wide=next_wide)
-        bag = self.bags_due(t0, running, skip=(wide, *quest))
+        quest = [] if held else self.quest_due(t0, running, skip=(wide,), next_wide=next_wide)
+        bag = None if held else self.bags_due(t0, running, skip=(wide, *quest))
         if bag is None and quest and len(self.members) <= 1 + len(quest):
             # the wide look and the NPC-only looks take everyone (a party of two or three): a bag read that is due
             # goes first for one of them, its NPC-only look waits a round (with five members someone is always left)
             bag = self.bags_due(t0, running, skip=(wide,))
             quest = [n for n in quest if n != bag]
-        res, futs, waiting = {}, {}, {}
+        if not held:
+            self.extra_t = t0
+        if self.backoff is not None:
+            self.stats["backoff_rounds"] += 1
+            if held:
+                self.stats["held_rounds"] += 1
+                self.backoff["held"] += 1
+        res, futs, waiting, ended = {}, {}, {}, {}
         for n in self.members:
             busy = self.inflight.get(n)
             if busy is not None and not busy[0].done():
                 waiting[n] = busy[1]        # its last read is still running: no second call to that server
                 continue
+            if busy is not None:            # a late read that ended: dropped (this round reads it again), but its
+                try:                        # "Too many open files" / 502 still backs off (review item 3)
+                    ended[n] = busy[0].result()[1]
+                except Exception:  # noqa: BLE001  read_one catches its calls
+                    pass
             self.inflight.pop(n, None)      # a late reply is dropped: this round reads it again
             futs[n] = self.pool.submit(self.read_one, n, n in due, n == wide, n == bag, n in quest)
         if bag in futs:
@@ -466,7 +492,7 @@ class Collector:
             why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
             self.learn_bags(bag, res[bag].get("bags"), t0, why=why)
         now = self.clock()
-        self.update_backoff(now, self.backoff_hits(res))   # the period from this round on (the record's poll_s)
+        self.update_backoff(now, self.backoff_hits(res), self.backoff_hits(ended))
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
             s, st = self.slow[n], res[n]["status"]
@@ -499,11 +525,17 @@ class Collector:
         self.hidden = {n for n, m in body["members"].items() if any(not a["seen"] for a in m["attackers"])}
         self.fighting = {n for n, m in body["members"].items()
                          if not m.get("ok") or m.get("combat") or m.get("attacked")}   # unread: may be fighting
+        # the backoff's "nobody fights": a member read this round in combat or attacked (an unread one does not count:
+        # its own reads fail, and those errors are what the backoff is for)
+        self.combat = any(m.get("ok") and (m.get("combat") or m.get("attacked")) for m in body["members"].values())
         for n, m in body["members"].items():
             m["bags"] = self.bags_view(n, t0)
         self.seq += 1
+        # status_s: how often a member's status is read from now on (max(status_s, BACKOFF_POLL_S) while the backoff
+        # holds the extra reads back; status_age_s tells each one's real age)
+        status_s = max(self.status_s, BACKOFF_POLL_S) if self.backoff is not None and not self.combat else self.status_s
         rec = {"schema": record.SCHEMA, "seq": self.seq, "time": utc(t0), "ts": round(t0, 3), "pid": os.getpid(),
-               "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": self.status_s, "range_yd": self.range_yd,
+               "written_ts": round(now, 3), "poll_s": self.poll_s, "status_s": status_s, "range_yd": self.range_yd,
                "round_ms": round((now - t0) * 1000), "deadline_s": deadline, "status_read": asked,
                "waiting": {n: round(now - t, 1) for n, t in waiting.items()}, "backoff": self.backoff_state(), **body}
         self.last_round_ms = rec["round_ms"]
@@ -602,40 +634,55 @@ class Collector:
                         out.append((why, n, key, err))
         return out
 
-    def update_backoff(self, now, hits):
-        """After a round: the first such error starts the backoff (poll_s becomes BACKOFF_POLL_S, never faster than
-        the configured one), every later one keeps it, BACKOFF_CLEAR_S after the last one it ends. One log line when
-        it starts {"backoff": "start", "why", "poll_s", ...}, one when it ends {"backoff": "end", "after_s", ...}."""
+    def extras_held(self, t0):
+        """Does this round read the looks only? While backing off and nobody fights (self.combat: a member in combat
+        or attacked in the last record), the extra reads (EXTRA_READS) go out in at most one round every
+        BACKOFF_POLL_S (EXTRA_SLACK_S early counts: rounds start a little late): the rounds between hold them (1 s
+        rounds: every third; 2 s: every second, 4 s apart; 3 s or slower: every round). Never the looks."""
+        if self.backoff is None or self.combat or self.extra_t is None:
+            return False
+        return t0 - self.extra_t < BACKOFF_POLL_S - EXTRA_SLACK_S
+
+    def update_backoff(self, now, hits, late=()):
+        """After a round: the first such error (of this round's calls, then of the late reads that ended since the
+        last round) starts the backoff, every later one keeps it, BACKOFF_CLEAR_S after the last one it ends. One
+        log line when it starts {"backoff": "start", "why", "extra_s", "slowed", ...; "late": true when a late read
+        brought it}, one when it ends {"backoff": "end", "after_s", "error_rounds", "held_rounds", ...}."""
         b = self.backoff
+        hits = list(hits) + list(late)
         if hits:
             if b is None:
                 why, n, key, err = hits[0]
-                self.backoff = {"since": now, "why": why, "last": now, "rounds": 1}
-                self.log({"backoff": "start", "why": why, "poll_s": self.poll_s, "configured_s": self.tun["poll_s"],
+                self.backoff = {"since": now, "why": why, "last": now, "rounds": 1, "held": 0}
+                self.log({"backoff": "start", "why": why, "poll_s": self.poll_s, "extra_s": BACKOFF_POLL_S,
+                          "slowed": list(EXTRA_READS), "combat": self.combat, "configured_s": self.tun["poll_s"],
                           "clear_s": BACKOFF_CLEAR_S, "member": n, "call": key, "error": str(err)[:200],
-                          "errors": len(hits)})
+                          "errors": len(hits), **({"late": True} if len(hits) == len(late) else {})})
             else:
                 b["last"] = now
                 b["rounds"] += 1
         elif b is not None and now - b["last"] >= BACKOFF_CLEAR_S:
             self.backoff = None
             self.log({"backoff": "end", "after_s": round(now - b["since"], 1), "poll_s": self.poll_s,
-                      "error_rounds": b["rounds"], "clear_s": BACKOFF_CLEAR_S})
+                      "error_rounds": b["rounds"], "held_rounds": b["held"], "clear_s": BACKOFF_CLEAR_S})
 
     def backoff_state(self):
         """The backoff as every record publishes it ("backoff", Supervisor msg_c559a8784f0f: one backoff state for
         every module, the long move spaces its own game calls by it): None, or {"on": True, "since" (epoch s, like
-        ts), "why" (open_files / http_502: the first error's), "poll_s" (the period now), "configured_s", "pace_s"
-        (BACKOFF_POLL_S: how far apart the others space their own calls to one member), "clear_s", "last" (the last
-        such error: it ends clear_s after it at the earliest), "error_rounds"}. In the snapshot because everyone
-        already reads it every round and its own age tells whether the collector still runs: a stale record
-        (snapshot.is_stale) says nothing, so a stopped collector leaves no backoff behind."""
+        ts), "why" (open_files / http_502: the first error's), "poll_s" (the round's period: the configured one),
+        "configured_s", "pace_s" (BACKOFF_POLL_S: how far apart the others space their own calls to one member),
+        "extra_s" (BACKOFF_POLL_S: the extra reads at most once that often), "slowed" (what is slowed now:
+        EXTRA_READS, [] while somebody fights), "combat", "clear_s", "last" (the last such error: it ends clear_s
+        after it at the earliest), "error_rounds", "held_rounds" (rounds that read the looks only)}. In the snapshot
+        because everyone already reads it every round and its own age tells whether the collector still runs: a
+        stale record (snapshot.is_stale) says nothing, so a stopped collector leaves no backoff behind."""
         b = self.backoff
         if b is None:
             return None
         return {"on": True, "since": round(b["since"], 3), "why": b.get("why"), "poll_s": self.poll_s,
-                "configured_s": self.tun["poll_s"], "pace_s": BACKOFF_POLL_S, "clear_s": BACKOFF_CLEAR_S,
-                "last": round(b["last"], 3), "error_rounds": b["rounds"]}
+                "configured_s": self.tun["poll_s"], "pace_s": BACKOFF_POLL_S, "extra_s": BACKOFF_POLL_S,
+                "slowed": [] if self.combat else list(EXTRA_READS), "combat": self.combat, "clear_s": BACKOFF_CLEAR_S,
+                "last": round(b["last"], 3), "error_rounds": b["rounds"], "held_rounds": b.get("held", 0)}
 
     def summary(self, force=False):
         st = self.stats
@@ -656,8 +703,18 @@ class Collector:
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],
                               "errors": st["errors"], "round_ms_avg": round(sum(ms) / len(ms)), "round_ms_max": max(ms),
-                              **({"mcp_conn": conn} if conn else {})}})
+                              **({"mcp_conn": conn} if conn else {}), **self.backoff_summary()}})
         self.stats = self._new_stats()
+
+    def backoff_summary(self):
+        """The minute summary's "backoff" (review item 7: it showed only "60 s 60 rounds"): {"rounds" this minute in
+        the backoff, "held_rounds" of them that read the looks only, "extra_s", "since_s" (how long the one still on
+        has lasted; null when it ended within the minute)}; nothing when no round of the minute was in one."""
+        st, b = self.stats, self.backoff
+        if not st["backoff_rounds"]:
+            return {}
+        return {"backoff": {"rounds": st["backoff_rounds"], "held_rounds": st["held_rounds"], "extra_s": BACKOFF_POLL_S,
+                            "since_s": round(self.clock() - b["since"], 1) if b is not None else None}}
 
     # ---- the loop ----------------------------------------------------------------------------------------------
     def wait_next(self, started):
