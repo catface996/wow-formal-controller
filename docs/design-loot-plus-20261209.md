@@ -1,8 +1,8 @@
-# 设计：loot+（战后拾取增强版）——设计稿，等 Supervisor 审
+# 设计：loot+（战后拾取增强版）——Supervisor 已批准（msg_2dcfee364331，改动见第 11 节）
 
 - 日期：2026-12-09（文中日志时间都是 UTC）
 - 来源：Supervisor msg_6874e0192fff；用户 2026-12-09 05:30 UTC 批准（"是不是可以让蜥蜴脑开发一个loot工具的增强版本？" → "那就安排蜥蜴脑来开发一个"）。
-- 状态：**只有设计，没有代码**。分支 `lootplus-design`（从 main 44402d1）。Supervisor 审过才写代码；写完要单元测试 + 变异检查 + 独立审查；上线只在野外或城里、脱战、没有长途移动时。
+- 状态：**设计已批准（2026-12-09 06:05 UTC，msg_2dcfee364331），第 11 节的决定和改动覆盖前文**。分支 `lootplus-design`（从 main 44402d1）。Supervisor 审过才写代码；写完要单元测试 + 变异检查 + 独立审查；上线只在野外或城里、脱战、没有长途移动时。
 - 读过的（只读）：工具说明 `loot_tool_help.json`（loot、loot_assign、loot_roll、set_loot_method、destroy_item、item_info、quest_log、quest_detail、inventory、equipment、skills、use_object、move_item、party、look）；`longmove/engine.py` 的战后拾取（`_loot_begin` / `_loot_tick` / `loot_corpses` / `loot_result`）和 `longmove/live.py` 的退避跟随；`collector/runner.py`（包裹读数、退避、每轮 look 的参数）、`collector/record.py`、`collector/sightings.py`；`common/travel.py`、模块 2 的 retreat 输出；`decide/settings.py`、`decide/config.json`；`heal-guard-app` 的日志接入（`main.js` EXTRA_LOGS、`renderer.js` 格式函数）；orca 的 `stat_profiles.json`、`gear_optimizer.py`、`junk_audit.py`、`bagaudit.py`、`item_info_cache.json`、`issue-dm-loot-20261208.json`；wow-formal-control 的 `logs\`（含 archive）和 `data\snapshot.json`、`data\guards\*.json`。
 
 ## 0. 摘要（关键决定）
@@ -444,3 +444,42 @@ mode、auto、parts、状态（idle / waiting / running / yielded / held）、�
 | `destroy_max_run` / `destroy_max_day` | 4 / 30 | 每人删除上限 |
 | `keep_ids` | [] | Supervisor 额外保护的物品 id |
 | `min_gain` / `min_gain_bop` | 0.5 / 1.0 | 装备提升门槛 |
+
+## 11. Supervisor 的决定和改动（msg_2dcfee364331，2026-12-09 06:05 UTC，覆盖前文）
+
+Supervisor 审过，批准，按下面写代码。第 10 节的 12 个问题由 Supervisor 决定（用户规则："你自己选，不要我选"）。前文和这一节不一致的地方，以这一节为准。
+
+### 11.1 第 10 节 12 个问题的决定
+
+1. **放在 longmove 进程里**：同意。loot+ 的 tick 必须单独 try/except；**连续出错 3 次就自己变成 off**（内存里的级别，不改配置文件）并写 error 行，不能拖垮 longmove。（改 2.1 / 2.2。）
+2. **尸体来源**：用采集器窗口，加两条保护（守护看怪靠这个 look，不能被尸体挤掉）：
+   - a) 窗口只在**全队脱战**时生效；任何人进战斗 / 被打，**下一轮 look 立刻恢复 `alive: true`**。
+   - b) 窗口里某轮 look 满 40 个，下一轮恢复 `alive: true`，之后**隔一轮用一次窗口**（一轮去掉 alive、一轮带 alive，交替）。`count_full` 照记。
+   （改 3.6。）
+3. **舵手简报**改成"打完怪调 `/api/loot/run`，要手动先 hold"：是。到 1b 阶段由 Supervisor 改简报，现在不改。
+4. **拾取绑定装备"拿不准"**：前文两种做法都不要，改成（覆盖 5.5 第 5、7、8 条）：
+   - 有人能用（武器技能 / 护甲类型通过）且提升 > 0 → 给提升最大的人；两人的提升在 10 % 以内时，给**这个栏位现在装备分数更低的人**；再平，按 **Owenheal > Owenfrost > Owenlight > Owenblade > Owentank**。
+   - 随机后缀的拾取绑定：按 5.5 第 7 条的类型对照给能用的人，**不算拿不准**。
+   - 只有**没人能用 / 读不到数据**时才给 Owentank 并写 `unsure`。
+   - 理由（Supervisor）：拾取绑定给了坦克就只能卖，给一个能用的人至少是升级或备用；Supervisor 5 分钟才看一次消息，留在尸体上 60 秒等回答不现实。
+5. **只掉一份的任务材料**：have/need 最低的先（5.2 不变）。本体规则 wow:rule:loot 的同一条改成同样说法（由 lizard-brain 改，改完把规则 id 告诉 Supervisor 核对）。
+6. **喝水打断**：可以，只为任务物品（5.2 不变）。
+7. **值钱材料**：售价 **≥ 1 银（100 铜）** 的材料（Spider's Silk 3182、Thick Murloc Scale 5785 等）**不进普通允许名单**。只有同时满足这两条才删：为了捡**任务物品或蓝色及以上物品**腾格子；灰色和便宜材料（A1、A2、A3 里售价 < 1 银的）都删完了还不够。汇总里列成"可以卖"。理由：金币现在很紧（训练费）。（改 5.3 / 5.4 的 A3：售价按物品缓存的售价判断，不按名字。）
+8. **自动改拾取方式**：第三阶段，默认关。同意。
+9. **陪走时晚 3 秒放开**：接受；演练时统计次数（汇总 / stats 行里记"陪走中有人被打"的次数和延迟）。
+10. **白 / 绿非升级装备、已完成任务的剩余任务物品**：不删，只报告。同意。
+11. **控制台选择框**：先只改配置文件。
+12. **宝箱 / 蚌壳**：不在这次范围。
+
+### 11.2 其他改动
+
+- **1a 演练不跑满一天**：满 **50 场战斗或 3 小时**（先到哪个算哪个），计划和实际对得上就把数据发 Supervisor，批了进 1b。练级效率优先。（改第 8 节。）
+- **2 清理演练同理**：攒到 **30 条"会删"记录**就把名单发 Supervisor，不等一天。（改第 8 节、7.5。）
+- **5.6 roll id 是否五人通用**：放进 1b / 第三阶段的试验清单；没验证前 `roll_answer` 保持关。
+- **汇总行的任务进度**用"谁 Qxxx 名字 have→/need"格式（7.1 的例子：`Owenheal Murloc Head（Q559 4→5/10）`），舵手直接从 `/api/loot/run` 的回复里读，所以 `wait_s` > 0 时回复里要带这一行汇总文本。
+
+### 11.3 审查和顺序
+
+- 设计审查：现在派 semantic_reviewer 审这份设计（连同本节），审查意见在上线前并进代码。
+- 同时开始写**第 0 阶段（采集器）**和 lootplus 的**纯函数（plan / bags / gear）和测试**。runner、http、longmove 宿主等审查意见回来后再写。
+- 上线规矩不变：第 0 阶段要整台重启，先发消息给 Supervisor 等同意；只在野外 / 城里、脱战、没有长途移动、不在副本时。
