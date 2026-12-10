@@ -1423,7 +1423,12 @@ def repeat_wait(c, timers, tid, every_s, what):
 # (the healer's, mage's and paladin's prepare, right after undo_failed_cast; the tank and the rogue have no cast bars)
 # makes the wait follow it, once a round:
 #   pushed  a teammate sees the same spell still running and ending (read_ts + left_ms / 1000) more than
-#           BAR_PUSH_MIN_S after the wait: the wait goes to that end, never past the cast time + BAR_PUSH_MAX_S
+#           bar_slack after the wait: the wait goes to that end, never past the cast time + BAR_PUSH_MAX_S. The
+#           slack is that reading's look latency (bar_lag: read_ts minus the collector round's start, when it sent
+#           the looks) + BAR_LAG_PAD_S, at least BAR_PUSH_MIN_S (Supervisor msg_4671cefcdf99: 2026-12-09 03:47-09:01
+#           Owenfrost logged 238 pushbacks, 211 of them 0.2-0.4 s, the size of the look latency, median 0.26 s:
+#           left_ms counts from when the server built the reply, read_ts is when it arrived, so every reading ends
+#           late by about its own latency)
 #   ended   two rounds in a row, each with a later reading, show it not running that bar: no bar seen and a look
 #           showing it idle (cast_idle_ts) more than BAR_START_GRACE_S after the cast, or another spell's bar, or this
 #           one read finished (left_ms 0): the wait ends now. One round is not enough: viewers disagree (old teamfight
@@ -1443,12 +1448,31 @@ def repeat_wait(c, timers, tid, every_s, what):
 BAR_PUSH_MAX_S = 2.0      # a seen bar holds the wait at most the cast time + this after the cast (the Supervisor's cap:
                           # two more rounds; a reading gone wrong cannot hold the guard longer)
 BAR_PUSH_MIN_S = 0.2      # a seen end less than this after the wait is the reading's own lag (the reply's way back,
-                          # the cast's way out): no change
+                          # the cast's way out): no change, also when the reading's latency is shorter or not known
+BAR_LAG_PAD_S = 0.1       # a seen end up to the reading's look latency + this after the wait is that latency, not a
+                          # pushback (Supervisor msg_4671cefcdf99)
 BAR_START_GRACE_S = 0.5   # an idle look read this soon after the cast may predate its bar: it says nothing of its end
 
 
 def cast_bar_log(c, line):
     c.flags.setdefault("cast_bar_log", []).append(line)
+
+
+def bar_lag(c, at):
+    """The look latency of a reading of its bar that arrived at `at` (c.me["cast"]["read_ts"]): `at` minus the start
+    of the collector round this guard file was made from (source.ts: the collector sends every member's look at the
+    round's start and keeps only replies of that round, collector/runner.py read_one), never below 0; None when the
+    guard file does not say (no source.ts)."""
+    ts = (c.info.get("source") or {}).get("ts")
+    if not _num(ts) or not _num(at):
+        return None
+    return max(0.0, float(at) - float(ts))
+
+
+def bar_slack(lag):
+    """How much later than the wait a seen end must be to count as a pushback: the reading's latency + BAR_LAG_PAD_S,
+    at least BAR_PUSH_MIN_S (a latency not known: BAR_PUSH_MIN_S, as before msg_4671cefcdf99)."""
+    return BAR_PUSH_MIN_S if lag is None else max(BAR_PUSH_MIN_S, lag + BAR_LAG_PAD_S)
 
 
 def _same_bar(cast, b):
@@ -1514,12 +1538,14 @@ def follow_cast_bar(c):
     base = {"spell": b.get("spell"), "after_s": round(c.now - b["t"], 2)}
     if kind == "running":
         b["over"] = None
-        if end > b["until"] + BAR_PUSH_MIN_S and b["until"] < b["max"]:
+        lag = bar_lag(c, at)
+        if end > b["until"] + bar_slack(lag) and b["until"] < b["max"]:
             new = min(end, b["max"])
             cast_bar_log(c, {"cast_bar": "pushed", **base, "left_ms": cast.get("left_ms"),
                              "total_ms": cast.get("total_ms"), "viewer": cast.get("viewer"),
                              "read_age_s": round(c.now - at, 2), "by_s": round(new - b["until"], 2),
-                             "wait_s": round(new - c.now, 2), "capped": end > b["max"]})
+                             "wait_s": round(new - c.now, 2), "capped": end > b["max"],
+                             **({"lag_s": round(lag, 2)} if lag is not None else {})})
             _set_bar_wait(c, b, new)
     elif kind == "over":
         prev = b.get("over")
@@ -1660,6 +1686,45 @@ def dangers(c):
 
 
 # ---------- rules ----------
+FOLLOW_BACK_ROUNDS, FOLLOW_BACK_S = 2, 1.5   # after a "no main" stop_follow: no new follow until the main has been
+                                             # here this many rounds in a row, this long (Supervisor msg_1a21e54db47f B)
+
+
+def main_track(c):
+    """prepare, the trees with b_follow (the healer's and the mage's), once a round (the second pass changes nothing):
+    the main's unbroken run of rounds here, memory["main_run"] = {"id", "since" (the run's first round), "n" (its
+    rounds), "t" (its last round)}; a round without a main (none, itself, another main without a position) ends it,
+    another main starts a new one.
+    A round where the run's main is there but its position was not read (its look failed: common/lead.py keeps it
+    the main, the indicators give pos None) is not a round of the run and does not end it (review-small1-20261210
+    item 1: live 2026-12-09 33 of Owenheal's 35 "no main" were such rounds, "Too many open files"). b_follow reads
+    it after a "no main" stop_follow (main_steady). -> the run or None."""
+    m, main = c.memory, c.main
+    run = m.get("main_run")
+    if run and c.now <= run["t"]:
+        return run
+    if run and main and not main.get("pos") and run["id"] == main["id"]:
+        return run   # the main is there, only its look failed: no round of the run, not its end either
+    if not main or not main.get("pos") or main["name"] == c.name:
+        m.pop("main_run", None)
+        return None
+    if not run or run["id"] != main["id"]:
+        run = m["main_run"] = {"id": main["id"], "since": c.now, "n": 0, "t": c.now}
+    run["n"] += 1
+    run["t"] = c.now
+    return run
+
+
+def main_steady(c):
+    """The main of this round has been here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S since the first of
+    them (memory["main_run"], main_track). Supervisor msg_1a21e54db47f B: 2026-12-09 16:28-16:32 UTC Owenfrost's own
+    reported position flipped between map 90 (Gnomeregan) and map 0 (its exit, where the four others stood): every
+    one-round flip to map 0 sent "follow Owentank 0 yd", the next round "stop_follow no main"."""
+    run, main = c.memory.get("main_run"), c.main
+    return bool(run and main and run["id"] == main["id"] and run["n"] >= FOLLOW_BACK_ROUNDS
+                and c.now - run["since"] >= FOLLOW_BACK_S)
+
+
 def still_since(c):
     """Since when the character has stood (moved less than FOLLOW_STILL_YD), as far as the rounds that called this saw:
     memory["still"] = {"pos", "t"}, moved on whenever it is FOLLOW_STILL_YD or more from there."""
@@ -1683,14 +1748,23 @@ def b_follow(c, drink_hold=True):
     Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
     full yet; review-breath-w1-w5-20261209 item 2): no server follow, it would lead back to where the follow held it
     under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
-    not while the main's own status says its bar drains (that leads back down)."""
+    not while the main's own status says its bar drains (that leads back down).
+    After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
+    here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
+    Only when there is really no main (none here, or the main is this character itself): a main that is there
+    but whose position was not read this round (its look failed) stops the follow without it, and the next round
+    with its position follows again at once, as before (review-small1-20261210 item 1)."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f = c.memory, c.main, c.memory.get("follow")
     still = still_since(c)
     if breath.stuck(c):
         return HOLD
     if not main or not main.get("pos") or main["name"] == c.name:
-        return {"do": "stop_follow", "why": "no main"} if f else HOLD
+        if not f:
+            return HOLD
+        if not main or main["name"] == c.name:
+            m["follow_lost"] = c.now   # nobody to follow (its own map flipped away?): the main must stay first
+        return {"do": "stop_follow", "why": "no main"}
     if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD
     d = dist(c.my["pos"], main["pos"])
@@ -1703,6 +1777,10 @@ def b_follow(c, drink_hold=True):
         if act:
             after["walks"] = after.get("walks", 0) + 1
         return act or HOLD
+    if not f and "follow_lost" in m:
+        if not main_steady(c):
+            return HOLD   # the main may be a one-round flip of its own position: wait for it to stay
+        m.pop("follow_lost")
     if f and f["id"] == main["id"]:
         if d <= FOLLOW_MAX_YD or c.now - f["sent"] < REFOLLOW_S - TICK_SLACK_S:
             return HOLD  # the server keeps it trailing

@@ -286,6 +286,9 @@ function formatCommon(r, t) {
   if (r.stage_error || r.stage_ok) return stageText(r, t);
   if (r.retreat) return formatRetreat(r, t, null);
   if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
+  // a member's own map flips back and forth (common/flips.py, Supervisor msg_1a21e54db47f D): one line an episode, nothing stops
+  if (r.map_flip) return { t, type: 'event', cls: 'c-incident', label: '位置', key: 'error', who: r.map_flip,
+    text: `${r.map_flip} ${r.text || '位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）'}（${r.within_s ?? '?'} 秒内地图换了 ${r.changes ?? '?'} 次：${(r.maps || []).join(' ↔ ') || '?'}；现在地图 ${r.map ?? '?'} ${xyz(r.pos)}；守护照常决策）` };
   if (r.travel) return { t, type: 'event', cls: r.travel === 'release' ? 'c-incident' : 'c-event', label: '赶路', text: travelText(r), key: 'travel', who: r.main || null };
   return null;
 }
@@ -294,7 +297,7 @@ function formatCommon(r, t) {
 // switched off for that round, the five guard files written all the same; the first line of a run of failures, then one
 // a minute with the count (key events "错误"), and stage_ok when it works again (the full pane only, as the collector's
 // "恢复读取")
-const STAGE_ZH = { trail: '来路记录', travel: '赶路不还手', retreat: '大撤退' };
+const STAGE_ZH = { trail: '来路记录', map_flip: '地图来回跳检查', travel: '赶路不还手', retreat: '大撤退' };
 const STAGE_STATE = { travel: { idle: '没在赶路', travelling: '赶路中', hold: '不还手中', released: '已恢复开打', fight: '在打' },
   retreat: { idle: '没在撤', retreat: '撤退中', done: '这一波撤完了' } };
 function stageText(r, t) {
@@ -764,7 +767,8 @@ function castBarText(r) {
   const after = r.after_s != null ? `（施法后 ${r.after_s} 秒）` : '';
   switch (r.cast_bar) {
     case 'pushed':
-      return `${bar}被推迟${after}：${r.viewer || '队友'} 看到还剩 ${r.left_ms ?? '?'} 毫秒（${r.read_age_s ?? '?'} 秒前读到），读条等待延长 ${r.by_s ?? '?'} 秒，还要等 ${r.wait_s ?? '?'} 秒${r.capped ? '（到上限：施法时间 + 2 秒）' : ''}`;
+      // lag_s (Supervisor msg_4671cefcdf99): that reading's look latency; up to lag_s + 0.1 s is latency, not a pushback
+      return `${bar}被推迟${after}：${r.viewer || '队友'} 看到还剩 ${r.left_ms ?? '?'} 毫秒（${r.read_age_s ?? '?'} 秒前读到${r.lag_s != null ? `，读数延迟 ${r.lag_s} 秒` : ''}），读条等待延长 ${r.by_s ?? '?'} 秒，还要等 ${r.wait_s ?? '?'} 秒${r.capped ? '（到上限：施法时间 + 2 秒）' : ''}`;
     case 'ended': {
       const how = [...new Set((r.how || []).map((h) => BAR_HOW[h] || h))].join(' / ') || '没在读条';
       return `${bar}已结束${after}：连续两轮队友看到它${how}${r.other ? `（${r.other}）` : ''}，提前 ${r.early_s ?? '?'} 秒不再等`;

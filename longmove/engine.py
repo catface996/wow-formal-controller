@@ -684,9 +684,10 @@ class Walker:
         why = self._danger_text(where, hits, main, lv)
         return {"ok": False, "error": "没有出发：" + why, "danger": [dict(h, where=w) for w, hs in found for h in hs]}
 
-    def _danger_places(self, plan, v, main, ignore, short_yd=0.0, from_main=False, **age):
+    def _danger_places(self, plan, v, main, ignore, short_yd=0.0, from_main=False, main_walk=False, **age):
         """_danger_start's checks -> [(where, hits)]: the end within danger_end_yd, each walk's straight line within
-        danger_path_yd (from_main: the walk from the main too, the brief has no path_plan route yet); age: since /
+        danger_path_yd (from_main: the walk from the main too, the brief has no path_plan route yet; main_walk: only
+        the walk from the main, no end: POST /api/longmove/plan's first-walk note, _danger_first_walk); age: since /
         before / latest for danger.Memory.hits."""
         c, lv = self.cfg, self._level_of(v, main)
         mm = ((v or {}).get("members") or {}).get(main) or {}
@@ -700,7 +701,7 @@ class Walker:
             a = pt((segs[-1].get("from") or {}).get("pos"))
             if a is not None and d3(a, ep) > 0:
                 ep = short_end = lerp(ep, a, min(1.0, short_yd / d3(a, ep)))
-        if ep is not None:
+        if ep is not None and not main_walk:
             near = here if em == here_map else None
             hits = self.danger.hits(em, [ep], c["danger_end_yd"], lv, self._danger_levels(), ignore, near,
                                     c["danger_npc_yd"], self._danger_capitals(), **age)
@@ -715,8 +716,11 @@ class Walker:
             m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
             if a is None or b is None:
                 continue
-            if m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD and not from_main:
+            at_main = m == here_map and here is not None and d3(a, here) <= START_AT_MAIN_YD
+            if at_main and not from_main and not main_walk:
                 continue                          # the walk from the main: its path_plan route is checked
+            if main_walk and not at_main:
+                continue
             near = here if m == here_map else None
             hits = self.danger.hits(m, [a, b], c["danger_path_yd"], lv, self._danger_levels(), ignore, near,
                                     c["danger_npc_yd"], self._danger_capitals(), **age)
@@ -754,34 +758,60 @@ class Walker:
                     out.append(self._old_one(where, h))
         return out
 
+    def _danger_first_walk(self, plan, v, main, ignore, short_yd=0.0):
+        """POST /api/longmove/plan's note on the walk from the main (review-danger-fresh-followup-20261209 low 2,
+        option a): _danger_start leaves that walk to its path_plan route after the start (_danger_path), so a mob a
+        place that counts now (danger_fresh_s; a guard's and an elite / rare seed mob's however old) puts on it was
+        in neither the note nor the brief, and the start stopped after its first path_plan. Here its straight line
+        (as the brief judges it) -> (the stop text, the hits as in a refusal's danger) or None."""
+        lv = self._level_of(v, main)
+        if not self._danger_levels() or lv is None:
+            return None
+        found = self._danger_places(plan, v, main, ignore, short_yd, main_walk=True, since=self._fresh_since())
+        if not found:
+            return None
+        where, hits = found[0]
+        return self._danger_text(where, hits, main, lv), [dict(h, where=w) for w, hs in found for h in hs]
+
     def _with_danger_brief(self, plan, v, main, ignore=(), short_yd=0.0, note=False):
         """plan + its brief of old places (_danger_brief): the texts at the end of its warnings, the entries as
         danger_old; an earlier brief of it (make_plan's, before start read the sightings again) is replaced. note
         (POST /api/longmove/plan, Supervisor msg_fdda1f22866f): when the memory now refuses a start of this plan
         (_danger_start with the plan request's ignore_danger: a name in it is not "would refuse", Supervisor
-        msg_2aa2bbba7b6f), one more warning "按现在的危险记忆，出发会被拒（<why>）" before them, and
-        would_refuse {text, danger}; it changes nothing else (the start judges again). The brief is a help: an error
-        leaves the plan as it is (one danger_error line)."""
+        msg_2aa2bbba7b6f), one more warning "按现在的危险记忆，出发会被拒（<why>）" first of all, and
+        would_refuse {text, danger}; when it would not refuse but the walk from the main passes a place that counts
+        now (_danger_first_walk, by its straight line), the first warning is "出发后第一段路会停下（<why>）" and
+        would_stop {text, danger} (review-danger-fresh-followup-20261209 low 2 option a; first, before the route's
+        own warnings: low 3, as longmove/README.md says); it changes nothing else (the start judges again). The brief
+        is a help: an error leaves the plan as it is (one danger_error line)."""
         if not isinstance(plan, dict) or not plan.get("ok"):
             return plan
         try:
             old = self._danger_brief(plan, v, main, ignore, short_yd)
             refused = self._danger_start(plan, v, main, ignore, short_yd) if note else None
+            stop = self._danger_first_walk(plan, v, main, ignore, short_yd) if note and not refused else None
         except Exception as x:  # noqa: BLE001
             self.log("danger_error", error=f"brief: {type(x).__name__}: {str(x)[:160]}")
             return plan
         before = [o["text"] for o in plan.get("danger_old") or []]
         if isinstance(plan.get("would_refuse"), dict):
             before.append(plan["would_refuse"].get("text"))
-        if not old and not before and not refused:
+        if isinstance(plan.get("would_stop"), dict):
+            before.append(plan["would_stop"].get("text"))
+        if not old and not before and not refused and not stop:
             return plan
         say = ("按现在的危险记忆，出发会被拒（" + refused["error"].removeprefix("没有出发：") + "）") if refused else None
-        out = dict(plan, warnings=[w for w in plan.get("warnings") or [] if w not in before] + ([say] if say else [])
-                   + [o["text"] for o in old])
+        halt = ("出发后第一段路会停下（按现在的危险记忆、按直线判断，出发后按 path_plan 的路线再判断：" + stop[0] + "）"
+                if stop else None)
+        out = dict(plan, warnings=[x for x in (say, halt) if x]
+                   + [w for w in plan.get("warnings") or [] if w not in before] + [o["text"] for o in old])
         out.pop("danger_old", None)
         out.pop("would_refuse", None)
+        out.pop("would_stop", None)
         if refused:
             out["would_refuse"] = {"text": say, "danger": refused["danger"]}
+        if stop:
+            out["would_stop"] = {"text": halt, "danger": stop[1]}
         return dict(out, danger_old=old) if old else out
 
     def _danger_path(self, mp, path, seg=None):

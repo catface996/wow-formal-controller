@@ -64,10 +64,11 @@ def idle(ts):
 UNSEEN = {"cast": None, "cast_seen": False, "cast_idle_ts": None}
 
 
-def ctx(memory, now, me=None, failed=None):
+def ctx(memory, now, me=None, failed=None, source_ts=None):
     ind = {"id": "2137", "state": "alive", "pos": [0.0, 0.0, 0.0], "map": 0}
     info = {"self": "Owenheal", "indicators": {"members": {"Owenheal": ind}},
-            "collected": {"members": {"Owenheal": {"id": "2137", **(me or {})}}, "mobs": []}}
+            "collected": {"members": {"Owenheal": {"id": "2137", **(me or {})}}, "mobs": []},
+            **({"source": {"ts": source_ts}} if source_ts is not None else {})}
     return Context(info, memory, book=Book(), now=now, cast_failed=failed)
 
 
@@ -80,8 +81,8 @@ def learn(m, t, spell=2054, ok=True):
     return c
 
 
-def follow(m, now, me):
-    c = ctx(m, now, me)
+def follow(m, now, me, source_ts=None):
+    c = ctx(m, now, me, source_ts=source_ts)
     kind = S.follow_cast_bar(c)
     return kind, c.flags.get("cast_bar_log") or []
 
@@ -106,6 +107,53 @@ class Follow(unittest.TestCase):
     def test_a_small_difference_is_the_readings_own_lag(self):
         kind, lines = follow(self.m, 101.0, seen(1650, 100.95))     # ends 102.6: 0.1 s after its own timing
         self.assertEqual((kind, self.m["busy_until"], lines), ("running", 102.5, []))
+
+    # the reading's look latency (Supervisor msg_4671cefcdf99): read_ts minus the collector round's start (source.ts)
+    def test_a_pushback_the_size_of_the_look_latency_is_latency(self):
+        # the round's looks went at 101.70, this one came back at 101.96 (0.26 s, the median of 2026-12-09); it says
+        # the bar ends at 102.83, 0.33 s after its own timing: within 0.26 + 0.1, no pushback (before: 0.33 > 0.2)
+        kind, lines = follow(self.m, 102.0, seen(870, 101.96), source_ts=101.70)
+        self.assertEqual((kind, self.m["busy_until"], lines), ("running", 102.5, []))
+
+    def test_a_real_pushback_larger_than_the_latency_still_counts(self):
+        kind, lines = follow(self.m, 102.0, seen(1040, 101.96), source_ts=101.70)     # ends 103.0: 0.5 s later
+        self.assertEqual(kind, "running")
+        self.assertAlmostEqual(self.m["busy_until"], 103.0)
+        self.assertEqual({k: lines[0][k] for k in ("cast_bar", "by_s", "lag_s", "wait_s")},
+                         {"cast_bar": "pushed", "by_s": 0.5, "lag_s": 0.26, "wait_s": 1.0})
+
+    def test_the_latency_limit_on_both_sides(self):
+        # 0.30 s latency: the limit is 0.40 s after the wait (102.9)
+        kind, lines = follow(self.m, 102.0, seen(980, 101.90), source_ts=101.60)      # ends 102.88: 0.38 s
+        self.assertEqual((self.m["busy_until"], lines), (102.5, []), "0.38 <= 0.30 + 0.1: latency")
+        m = {}
+        learn(m, 100.0)
+        _k, lines = follow(m, 102.0, seen(1050, 101.90), source_ts=101.60)            # ends 102.95: 0.45 s
+        self.assertAlmostEqual(m["busy_until"], 102.95)
+        self.assertEqual([x["cast_bar"] for x in lines], ["pushed"], "0.45 > 0.30 + 0.1: a pushback")
+
+    def test_a_short_latency_keeps_the_old_floor(self):
+        # 0.02 s latency: latency + 0.1 = 0.12 s, but nothing below BAR_PUSH_MIN_S (0.2) counts, as before
+        _k, lines = follow(self.m, 102.0, seen(750, 101.90), source_ts=101.88)        # ends 102.65: 0.15 s
+        self.assertEqual((self.m["busy_until"], lines), (102.5, []))
+        _k, lines = follow(self.m, 103.0, seen(850, 102.40), source_ts=102.38)       # ends 103.25: 0.75 s
+        self.assertAlmostEqual(self.m["busy_until"], 103.25)
+        self.assertEqual(lines[0]["lag_s"], 0.02)
+
+    def test_without_the_rounds_start_the_old_limit(self):
+        # a guard file without source.ts: the latency is not known, 0.2 s as before (0.3 s later counts)
+        _k, lines = follow(self.m, 102.0, seen(900, 101.90))                        # ends 102.8
+        self.assertAlmostEqual(self.m["busy_until"], 102.8)
+        self.assertNotIn("lag_s", lines[0])
+
+    def test_bar_lag(self):
+        c = ctx({}, 102.0, source_ts=101.7)
+        self.assertAlmostEqual(S.bar_lag(c, 101.96), 0.26)
+        self.assertEqual(S.bar_lag(c, 101.5), 0.0, "a reading before the round's start: no negative latency")
+        self.assertIsNone(S.bar_lag(ctx({}, 102.0), 101.96), "no source.ts")
+        self.assertIsNone(S.bar_lag(c, None))
+        self.assertEqual((S.bar_slack(None), S.bar_slack(0.0)), (0.2, 0.2))
+        self.assertAlmostEqual(S.bar_slack(0.26), 0.36)
 
     def test_capped_at_the_cast_time_plus_2_s(self):
         _k, lines = follow(self.m, 103.0, seen(2400, 102.9))       # would end 105.3
@@ -464,6 +512,28 @@ class HealerGuard(unittest.TestCase):
         self.assertEqual(got[True], [("Owenheal/C_fight/C0_casting", None)] * 3, "1003: the bar still runs")
         self.assertEqual(got[False][:2], [("Owenheal/C_fight/C0_casting", None)] * 2)
         self.assertEqual(got[False][2], ("Owenheal/C_fight/C4_heal", HEAL), "unseen: its own timing, as before")
+
+    def test_a_pushback_the_size_of_the_look_latency_does_not_hold_it(self):
+        """Supervisor msg_4671cefcdf99: the collector sent its looks 0.4 s before the guard decides (record ts =
+        now - 0.4) and the viewer's look came back 0.3 s later (read_ts = now - 0.1): a bar seen ending 0.35 s after
+        its own timing is that latency (it acts at 1003, as with its own timing), one 0.6 s later a pushback (it
+        holds at 1003)."""
+        got = {}
+        for push in (0.35, 0.6):
+            s = Sim()
+            orig = s.pipe.process
+            s.pipe.process = lambda rec, now, orig=orig: orig({**rec, "ts": rec["ts"] - 0.4}, now)
+            self.heal(s)                                           # Heal at 1000: its own timing ends 1002.5
+            for _k in range(2):                                    # 1001, 1002
+                rt = s.now[0] - 0.1
+                s.party["Owenheal"].update(seen(round((1002.5 + push - rt) * 1000), rt))
+                self.assertEqual(s.round()["by"], "Owenheal/C_fight/C0_casting")
+            s.party["Owenheal"].update(UNSEEN)
+            d = s.round()                                          # 1003
+            got[push] = (d["by"], act(d).get("spell"), [(x["cast_bar"], x.get("lag_s")) for x in bar_lines(s)])
+        self.assertEqual(got[0.35], ("Owenheal/C_fight/C4_heal", HEAL, []), "latency: its own timing")
+        self.assertEqual(got[0.6], ("Owenheal/C_fight/C0_casting", None, [("pushed", 0.3), ("unseen", None)]),
+                         "a pushback holds")
 
     def test_seen_ended_it_acts_a_round_early(self):
         s = Sim()

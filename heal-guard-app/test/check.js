@@ -855,6 +855,10 @@ check('cast bar pushed back', f.label === '读条' && f.type === 'event' && f.wh
   && f.text === 'Heal 读条被推迟（施法后 1.9 秒）：Owentank 看到还剩 1300 毫秒（0.1 秒前读到），读条等待延长 0.7 秒，还要等 1.2 秒', f);
 f = g({ cast_bar: 'pushed', spell: 'Fireball', after_s: 2.9, left_ms: 3000, viewer: 'Owenheal', read_age_s: 0.1, by_s: 1.4, wait_s: 1.5, capped: true }, 'frost', 'Owenfrost');
 check('cast bar pushed back to the cap', f.text.endsWith('还要等 1.5 秒（到上限：施法时间 + 2 秒）') && f.who === 'Owenfrost', f);
+// the reading's look latency on a pushed line (Supervisor msg_4671cefcdf99, lag_s)
+f = g({ cast_bar: 'pushed', spell: 'Frostbolt', after_s: 1.0, left_ms: 1040, total_ms: 2500, viewer: 'Owenheal', read_age_s: 0.04, by_s: 0.5, wait_s: 1.0, capped: false, lag_s: 0.26 }, 'frost', 'Owenfrost');
+check('cast bar pushed back, with the reading latency', f.type === 'event'
+  && f.text === 'Frostbolt 读条被推迟（施法后 1 秒）：Owenheal 看到还剩 1040 毫秒（0.04 秒前读到，读数延迟 0.26 秒），读条等待延长 0.5 秒，还要等 1 秒', f);
 f = g({ cast_bar: 'ended', spell: 'Holy Light', after_s: 2.0, early_s: 1.1, how: ['idle', 'idle'], reads_s: [0.9, 1.9] }, 'light', 'Owenlight');
 check('cast bar seen ended', f.type === 'event' && f.text === 'Holy Light 读条已结束（施法后 2 秒）：连续两轮队友看到它没在读条，提前 1.1 秒不再等', f);
 f = g({ cast_bar: 'ended', spell: 'Heal', after_s: 2.0, early_s: 0.5, how: ['idle', 'other'], reads_s: [0.9, 1.9], other: 'Renew' });
@@ -1194,6 +1198,18 @@ check('stage error: trail, two members with their own errors', f.who === 'Owenhe
   && f.text === "来路记录出错：本轮没记 Owenheal、Owenfrost 的点（原来的点留着），其余照常写给五个守护：Owenheal KeyError: 'heal'；Owenfrost ValueError: bad point", f);
 f = g({ stage_ok: 'travel', count: 9, failing_s: 62, ts: 1067, seq: 15 }, 'common', null);
 check('stage ok: in the full pane, not a key event (as the collector\'s 恢复读取)', f.key === null && f.type === 'event' && f.label === '恢复' && f.text === '赶路不还手恢复正常（之前连续 9 轮出错、62 秒）', f);
+// stage 3b, a member's own map flipping back and forth (common/flips.py, Supervisor msg_1a21e54db47f D)
+f = g({ map_flip: 'Owenfrost', text: '位置在两地来回跳，像传送没走完，建议炉石', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: a key event with the Supervisor\'s text', f.key === 'error' && f.type === 'event' && f.label === '位置' && f.who === 'Owenfrost'
+  && f.text === 'Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（1 秒内地图换了 2 次：90 ↔ 0；现在地图 90 (-329, -3, -153)；守护照常决策）', f);
+// msg_41b8035e4b9a b: the shipped text (common/flips.py TEXT); the line above is an older line's text
+f = g({ map_flip: 'Owenfrost', text: '位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: the text says an instance in-and-out can be ignored', f.key === 'error' && f.label === '位置'
+  && f.text === 'Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）（1 秒内地图换了 2 次：90 ↔ 0；现在地图 90 (-329, -3, -153)；守护照常决策）', f);
+f = g({ map_flip: 'Owenfrost', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: a line without text gets the shipped text', f.text.startsWith('Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）（1 秒内'), f);
+f = g({ stage_error: 'map_flip', error: 'TypeError: boom', at: ['flips.py:40 step'], ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
+check('stage error: map_flip', f.key === 'error' && f.text === '地图来回跳检查出错：本轮关掉这一步，其余照常写给五个守护：TypeError: boom @ flips.py:40 step', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
   result: { ok: false, tool: 'cast', why: 'transport', error: 'transport: TimeoutError', tried: [{ spell: 'Heal', ok: false, why: 'transport' }] } });
 check('transport failure shown', f.key === 'failed' && f.text.includes('连接出错'), f);

@@ -353,6 +353,7 @@ def prepare(c):
         m.pop("safe", None)
         m.pop("safe_void", None)
     H.take_prepare(c)  # the water hand-off: Owenfrost's offer seen / over (2026-12-08)
+    S.main_track(c)  # the main's run of rounds here: b_follow after a "no main" stop_follow (msg_1a21e54db47f B)
     S.walk_state(c)  # walking: a move sent lately and not arrived (and the character really advances)
     s = m.get("safe")
     if s and not s["arrived"] and (dist(c.my["pos"], s["to"]) <= ARRIVE_YD or now - s["picked"] > WALK_MAX_S

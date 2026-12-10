@@ -904,6 +904,36 @@ class MainAboveSwitch(unittest.TestCase):
         ok = lines(p, HEAL)[-1]
         self.assertEqual((ok["breath"], ok["early"], ok.get("main_up")), ("ok", True, True))
 
+    def test_turned_off_at_stage_1_the_paladins_self_save_no_longer_sees_a_surfacing(self):
+        """review-breath-w6a-postapproval-20261209 item 3 (its mutant q1; small batch item 8): the paladin's self_save
+        is the tree's first node, before A_breath, whose prepare ends a stage-1 main_up surfacing once the switch is
+        off; it asks breath.due() (paladin.breath_acting) in the round the switch goes off: a main_up surfacing begun at
+        stage 1 is no surfacing there any more (the same round with the switch still on: it is)."""
+        from decide.trees import paladin
+        name = "Owenlight"
+        seen = {}
+        for on in (True, False):
+            p = Party(who=(name,))
+            p.settings = {name: {breath.MAIN_ABOVE_SWITCH: True}}
+            for left in range(58, 45, -1):                       # main_up at 48 s, the first way up at 47 s
+                under(p, name, left, pos=(0.0, 0.0, -10.0))
+                p.set(TANK, pos=(2.0, 0.0, -7.0))
+                under(p, TANK, None)
+                p.round()
+            self.assertEqual((p.guards[name].memory.get(breath.EPISODE) or {}).get("surfacing"), "main_up")
+            if not on:
+                p.settings = {name: {breath.MAIN_ABOVE_SWITCH: False}}
+            under(p, name, 45, pos=(0.0, 0.0, -10.0))            # stage 1, still stuck
+            p.set(TANK, pos=(2.0, 0.0, -7.0))
+            under(p, TANK, None)
+            asked, real = [], paladin.breath_acting
+            with mock.patch.object(paladin, "breath_acting", lambda c: asked.append(real(c)) or asked[-1]):
+                d = p.round()[name]
+            seen[on] = (asked[:1], case(d))
+        self.assertEqual(seen[True], ([True], "surface_wait"), "control: the switch still on, it goes on")
+        self.assertEqual(seen[False][0], [False], "switched off: the self_save sees no surfacing")
+        self.assertIsNone(seen[False][1], "and A_breath ends it: the tree decides")
+
 
 class Shore(unittest.TestCase):
     """W2 (Supervisor msg_9405d7109706): a third way, out of the water: where the main stands (not in water, alive, this

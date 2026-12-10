@@ -111,7 +111,7 @@ class Common:
         if res["main_change"]:
             self.log(res["main_change"])
         for line in (res.get("stage_lines") or []) + (res.get("travel_changes") or []) + (res.get("trail_cuts") or []) \
-                + (res.get("retreat_lines") or []):
+                + (res.get("flip_lines") or []) + (res.get("retreat_lines") or []):
             self.log(line)
         for name, data in res["outputs"].items():
             if not snapshot.write(data, guard_file(name, self.out_dir)):

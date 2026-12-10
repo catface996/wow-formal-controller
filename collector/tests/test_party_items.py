@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -534,6 +535,45 @@ class File(Base):
             self.assertEqual((rep.call_count, sleeps), (tries, want))
         self.assertTrue(snapshot.write({"a": 1}, path, tries=1))
         self.assertEqual(snapshot.read(path), {"a": 1})
+
+    def test_snapshot_write_default_retries(self):
+        """review-lootplus-p0-followup-20261209 low 1 (small batch item 6): the default every other writer uses
+        (snapshot.json, module 2's guard files, the guards' output, marks, trades) is 6 tries, a sleep of 0.03 s more
+        after each one but the last; a file held for two tries still lands, with two sleeps."""
+        path = self.tmp / "data" / "y.json"
+        sleeps = []
+        with mock.patch.object(snapshot.os, "replace", side_effect=PermissionError("in use")) as rep, \
+                mock.patch.object(snapshot.time, "sleep", side_effect=sleeps.append):
+            self.assertFalse(snapshot.write({"a": 1}, path))
+        self.assertEqual(rep.call_count, 6)
+        self.assertEqual([round(s, 3) for s in sleeps], [0.03, 0.06, 0.09, 0.12, 0.15])
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")], [], "the temp file goes")
+        real, calls, sleeps = snapshot.os.replace, [], []
+
+        def held_twice(src, dst):
+            calls.append(dst)
+            if len(calls) <= 2:
+                raise PermissionError("a reader has it open")
+            return real(src, dst)
+        with mock.patch.object(snapshot.os, "replace", side_effect=held_twice), \
+                mock.patch.object(snapshot.time, "sleep", side_effect=sleeps.append):
+            self.assertTrue(snapshot.write({"b": 2}, path))
+        self.assertEqual((len(calls), [round(s, 3) for s in sleeps]), (3, [0.03, 0.06]))
+        self.assertEqual(snapshot.read(path), {"b": 2})
+
+    @unittest.skipUnless(os.name == "nt", "Windows: an open file cannot be replaced")
+    def test_snapshot_write_default_retries_a_really_held_file(self):
+        """A reader holding the file open (Python's open(), as the guards and module 2 read it) for the whole call:
+        all 6 tries fail, about 0.45 s of sleeps, the old content stays, no temp file is left."""
+        path = self.tmp / "data" / "z.json"
+        self.assertTrue(snapshot.write({"old": 1}, path))
+        with open(path, encoding="utf-8"):
+            t0 = time.monotonic()
+            self.assertFalse(snapshot.write({"new": 2}, path))
+            took = time.monotonic() - t0
+        self.assertGreaterEqual(took, 0.4, "the default's five sleeps: 0.45 s")
+        self.assertEqual(snapshot.read(path), {"old": 1})
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")], [])
 
     def test_the_record_is_unchanged_with_every_read_on(self):
         """All the new reads on (window off): the scenario's records are byte for byte the window-off ones."""
