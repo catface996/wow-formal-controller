@@ -211,6 +211,11 @@ def _ratio(e):
     return have / need
 
 
+def need_ratio(e):
+    """One needs_of entry's have / need (1.0 when not known): the lowest goes first (5.2; runner._give_left)."""
+    return _ratio(e)
+
+
 def single_drops(drops, entry):
     """The item ids the learnt drop table (data/lootplus/drops.json: {entry: {item id: {"per_person": bool}}}) has
     seen this kind of mob drop once per corpse (not one per member)."""

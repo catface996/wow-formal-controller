@@ -1,7 +1,8 @@
 """lootplus.runner (Looter) in the fake world of tests/world.py: the switches (3.5), the starts (3.1, 3.2), the stops
 A / B (3.3), the yield signs (3.4), the backoff and the tick's budget (2.2), the escort in steps (3.7), the corpses
 (3.6, 5.2), space (5.3: a member without room skipped, nobody with room "需要卖店"; no clearing, loot+ never
-destroys an item: NeverDestroy), master loot (5.5), the logs (7.1). docs/design-loot-plus-20261209.md section 9.
+destroys an item: NeverDestroy, fail closed; NeverDestroyFollowup: review-lootplus-1b-neverdestroy-20261210), master
+loot (5.5), the logs (7.1). docs/design-loot-plus-20261209.md section 9.
 python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
@@ -2146,6 +2147,410 @@ class NeverDestroy(unittest.TestCase):
                 self.assertEqual([c for c in live.calls + live.now_calls
                                   if c[2] in (self.TOOL, "inventory", "quest_log")], [], mode)
                 self.assertEqual(lines(lp, "destroy"), [], mode)
+
+
+class NeverDestroyFollowup(unittest.TestCase):
+    """review-lootplus-1b-neverdestroy-20261210 (APPROVED, 4 low; Supervisor msg_6391c15f140f, msg_9dfc03ceb94a; rule
+    wow:team:owen-five:rule:loot-never-destroy:v1). Low 1: the send layer fails closed. Low 2: the need-a-vendor hint
+    is taken back when loot+ goes off or auto off. Low 3: a quest item bags_full left goes to one who needs it; a
+    share of what was left that finds no room is passed on. Low 4: the review's surviving mutants X1-X6, X12."""
+
+    TOOL = "destroy_item"
+    EAR = {"ok": True, "id": 4875, "name": "Ear-ish quest item", "class": "quest", "bind": "quest", "quality": 1,
+           "sell": 0, "stackable": 20}
+    EAR_LEFT = {"id": 4875, "name": "Ear-ish quest item", "reason": "bags_full"}
+    LINEN = {"id": 2589, "name": "Linen Cloth", "reason": "bags_full"}
+    FIN = [obj(1, 2000, 1, 5, "Murloc Fin")]
+
+    class Stub:
+        """A Live with every way to the game longmove/live.Live has: each send is noted, none is made."""
+
+        def __init__(self):
+            self.sent = []
+            self.sent_t = {"Owenlight": 1.0}
+            self.clients = {"Owenlight": "session"}
+            self.members = {"Owenlight": "wow_owenlight"}
+            self.client_factory = lambda server: self.sent.append(("client_factory", server, None))
+
+        def _note(self, how, m, tool):
+            self.sent.append((how, m, tool))
+            return {"ok": True}
+
+        def call(self, member, tool, **a):
+            return self._note("call", member, tool)
+
+        def call_patient(self, member, tool, on_busy=None, cancelled=None, **a):
+            return self._note("call_patient", member, tool)
+
+        def _send(self, member, tool, args, patient, on_busy, cancelled=None, unpaced=False):
+            return self._note("_send", member, tool)
+
+        def call_once(self, member, tool, **a):
+            return self._note("call_once", member, tool)
+
+        def call_now(self, member, tool, **a):
+            return self._note("call_now", member, tool)
+
+        def call_now_once(self, member, tool, limit_s=None, **a):
+            return self._note("call_now_once", member, tool)
+
+        def plan(self, req):
+            return self._note("plan", None, None)
+
+        def notify(self, to, subject, body, reply_to=None):
+            return self._note("notify", to, None)
+
+        def flight_masters(self, member):
+            return self._note("flight_masters", member, None)
+
+        def record(self):
+            return {"ts": 1.0}
+
+        def view(self):
+            return {"main": "Owentank"}
+
+        def pace_wait(self, member):
+            return 0.0
+
+        def mono(self):
+            return 5.0
+
+        def _get(self, path, **q):
+            self.sent.append(("_get", path, None))
+            return {"items": []}
+
+    # ---------------------------------------------------------------- low 1
+    def test_every_other_way_to_the_game_is_closed(self):
+        """Low 1, the review's probe D: call_patient and _send with the tool reach nothing (AttributeError: the names
+        are closed whatever the tool); so are call, clients, client_factory, members, plan, notify, flight_masters and
+        the wrapped Live itself. Through a Looter too (its Live given those paths): nothing sent, no error line."""
+        s = self.Stub()
+        told = []
+        nd = runner.NeverDestroy(s, lambda m, t: told.append((m, t)))
+        with self.assertRaises(AttributeError):
+            nd.call_patient("Owenlight", self.TOOL, item=878)
+        with self.assertRaises(AttributeError):
+            nd._send("Owenlight", self.TOOL, {"item": 878}, False, None)
+        closed = ("call", "call_patient", "_send", "clients", "client_factory", "members", "plan", "notify",
+                  "flight_masters", "_live", "live")
+        for name in closed:
+            self.assertFalse(hasattr(nd, name), name)
+        self.assertEqual((s.sent, told), ([], []))
+        w, live, lp = make()
+        live.call = lambda m, tool, **a: live.calls.append(("call", m, tool))
+        live.call_patient = lambda m, tool, **a: live.calls.append(("call_patient", m, tool))
+        live._send = lambda m, tool, args, *r, **k: live.calls.append(("_send", m, tool))
+        live.clients, live.client_factory = {"Owenlight": object()}, (lambda server: None)
+        for name in closed:
+            with self.assertRaises(AttributeError, msg=name):
+                getattr(lp.live, name)
+        self.assertEqual((live.calls, live.now_calls, lines(lp, "error")), ([], [], []))
+
+    def test_the_tool_is_looked_at_however_it_is_passed(self):
+        """Low 1: call_once, call_now and call_now_once refuse it by position or as tool= (the member as member= too),
+        in capitals, with blanks, behind a server's prefix; a send whose tool cannot be told (none, not a string) is
+        refused as well. Each: GameError refused, on_refuse told, nothing sent. move_to and loot go, either way."""
+        s = self.Stub()
+        told = []
+        nd = runner.NeverDestroy(s, lambda m, t: told.append((m, t)))
+        sends = [lambda: nd.call_once("Owenlight", self.TOOL, item=878),
+                 lambda: nd.call_once("Owenlight", tool=self.TOOL, item=878),
+                 lambda: nd.call_once(member="Owenlight", tool=self.TOOL, item=878),
+                 lambda: nd.call_now("Owenlight", " " + self.TOOL.upper() + " ", item=878),
+                 lambda: nd.call_now_once("Owenlight", "wow_owenlight::" + self.TOOL, limit_s=1.0),
+                 lambda: nd.call_once("Owenlight", "mcp__wow__" + self.TOOL),
+                 lambda: nd.call_once("Owenlight"),
+                 lambda: nd.call_once("Owenlight", None),
+                 lambda: nd.call_now("Owenlight", self.TOOL.encode())]
+        for i, send in enumerate(sends):
+            with self.assertRaises(GameError, msg=i) as cm:
+                send()
+            self.assertTrue(cm.exception.refused, i)
+        self.assertEqual(s.sent, [])
+        self.assertEqual([m for m, _ in told], ["Owenlight"] * len(sends))
+        nd.call_once("Owenlight", "move_to", x=1, y=2)
+        nd.call_now(member="Owenlight", tool="move_to", x=1, y=2)
+        nd.call_now_once("Owenlight", tool="loot", target="c1", limit_s=1.0)
+        self.assertEqual(s.sent, [("call_once", "Owenlight", "move_to"), ("call_now", "Owenlight", "move_to"),
+                                  ("call_now_once", "Owenlight", "loot")])
+
+    def test_the_reads_loot_plus_uses_pass_and_only_those(self):
+        """Low 1: record, view, pace_wait, mono and sent_t pass; _get only for the sightings (runner._sightings), any
+        other path is closed."""
+        s = self.Stub()
+        nd = runner.NeverDestroy(s)
+        self.assertEqual((nd.record(), nd.view(), nd.pace_wait("Owenlight"), nd.mono(), nd.sent_t),
+                         ({"ts": 1.0}, {"main": "Owentank"}, 0.0, 5.0, {"Owenlight": 1.0}))
+        self.assertEqual(nd._get("/api/sightings", category="corpse"), {"items": []})
+        with self.assertRaises(AttributeError):
+            nd._get("/api/party")
+        self.assertEqual(s.sent, [("_get", "/api/sightings", None)])
+
+    # ---------------------------------------------------------------- low 2
+    def test_off_and_auto_off_take_the_hint_back(self):
+        """Low 2, the review's probe C: the hint stands; loot+ turned off: the state has no hint at once (status off),
+        one end line (why off); Owenheal sells meanwhile: no second line (off reads nothing). Back to live, everyone
+        short again: the next loot given up for room says it again. Then three failing ticks (auto off): taken back in
+        the tick that turns it off (why auto_off), the state never shows it."""
+        w, live, lp = make({"auto": False})
+        for k in MEMBERS:
+            w.bags[k]["free"] = 0
+        w.corpse("c1", (2, 1, 0))
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 2)
+        self.assertIsNotNone(lp.state()["need_vendor"])
+        set_cfg(w, lp, mode="off")
+        step(w, lp)
+        st = lp.state()
+        self.assertEqual((st["status"], st["need_vendor"]), ("off", None))
+        end = lines(lp, "need_vendor")[-1]
+        self.assertEqual((end["end"], end["why"], end["need"], end["text"]),
+                         (True, "off", 2, "需要卖店的提示撤掉：loot+ 关了（off），不再看背包"))
+        w.bags["Owenheal"]["free"] = 8
+        step(w, lp, 3)
+        self.assertEqual(len(lines(lp, "need_vendor")), 2, "off: nothing read, no second end line")
+        w.bags["Owenheal"]["free"] = 0
+        set_cfg(w, lp, mode="live")
+        w.corpse("c2", (1, 2, 0))
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual([x.get("end") for x in lines(lp, "need_vendor")], [None, True, None])
+        self.assertIsNotNone(lp.state()["need_vendor"])
+        with mock.patch.object(lp, "_tick", side_effect=RuntimeError("boom")):
+            step(w, lp, 3)
+        st = lp.state()
+        self.assertEqual((st["status"], bool(st["auto_off"]), st["need_vendor"]), ("off", True, None))
+        end = lines(lp, "need_vendor")[-1]
+        self.assertEqual((end["end"], end["why"], end["text"]),
+                         (True, "auto_off", "需要卖店的提示撤掉：loot+ 自动变 off，不再看背包"))
+        self.assertEqual(len(lines(lp, "need_vendor")), 4)
+
+    # ---------------------------------------------------------------- low 3
+    def _quest_world(self, heal_free, frost_free=8, can_stays=False, stack=False):
+        """The review's probe A: Owentank's loot leaves a quest item (bags_full) only Owenheal (2 / 15) and Owenfrost
+        (10 / 15) need; Owenblade (13 free) needs a Murloc Fin only. Who still sees can after the first loot: Owenheal
+        and Owenblade."""
+        w, live, lp = make()
+        lp.items[4875] = dict(self.EAR)
+        ear = {"Owenheal": [obj(1387, 4875, 2, 15, "Ear-ish quest item")],
+               "Owenfrost": [obj(1387, 4875, 10, 15, "Ear-ish quest item")]}
+        by = {k: {"quests": ear.get(k, self.FIN)} for k in MEMBERS}
+        if stack:
+            by["Owenheal"]["inventory"] = [{"id": 4875, "name": "Ear-ish quest item", "count": 2, "quality": 1,
+                                            "container": "backpack", "slot": 3}]
+        party_items(w, **by)
+        w.bags["Owenheal"]["free"] = heal_free
+        w.bags["Owenfrost"]["free"] = frost_free
+        w.bags["Owenblade"]["free"] = 13
+        w.can_stays = can_stays
+        w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenheal", "Owenblade"),
+                 loot={"Owentank": loot(remaining=[self.EAR_LEFT])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 10)
+        return w, live, lp, n
+
+    def test_a_quest_item_bags_full_left_goes_to_one_who_needs_it(self):
+        """Low 3, the review's probe A: the quest item goes to Owenheal, who needs it (the lowest have / need of the
+        two who do, though Owenfrost has more room), not to Owenblade (the most room, no need of it); Owenblade loots
+        his own share after. Owenheal without room: to Owenfrost, who needs it too; Owenheal's own share is skipped.
+        Neither has room: as the design's 5.3, the one with the most room (Owenblade, "别人接了任务也能捡").
+        Owenheal without a slot but with a stack of it not full: he goes. A server that keeps everyone's can: each
+        loots c1 once (the one it went to is not judged again as a later looter)."""
+        heal_skip = [("Owenheal", "包满：跳过他这份（loot 不销毁物品）")]
+        for heal, frost, stack, want, skips in (
+                (3, 8, False, ["Owentank", "Owenheal", "Owenblade"], []),
+                (0, 8, False, ["Owentank", "Owenfrost", "Owenblade"], heal_skip),
+                (0, 0, False, ["Owentank", "Owenblade"], heal_skip),
+                (0, 8, True, ["Owentank", "Owenheal", "Owenblade"], [])):
+            w, live, lp, n = self._quest_world(heal, frost, stack=stack)
+            case = (heal, frost, stack)
+            self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], want, case)
+            self.assertEqual([(s.get("who"), s["why"]) for s in lines(lp, "skip")], skips, case)
+            self.assertEqual((lp.run_done(n)["how"], lines(lp, "need_vendor")), ("done", []), case)
+        w, live, lp, n = self._quest_world(3, can_stays=True)
+        loots = [c[1] for c in live.calls if c[2] == "loot"]
+        self.assertEqual((loots[:2], sorted(loots)), (["Owentank", "Owenheal"], sorted(MEMBERS)))
+
+    def test_a_share_of_what_was_left_without_room_is_passed_on(self):
+        """Low 3: Owentank's Linen Cloth (bags_full) goes to Owenblade (most room), who first loots c2; his next bag
+        read is full: on his way to c1 it is passed on once more by the same rule ("包满：剩下的东西换成 Owenlight"):
+        not to Owenheal (done with c1: he looted it as the later looter for the first looter's remaining), so to
+        Owenlight. Owenlight full too: it stays (LEFT_NOBODY_WHY), Owenheal's room means no need_vendor."""
+        for case in ("next", "nobody"):
+            w, live, lp = make()
+            party_items(w)                                  # everyone's needs known: none
+            w.bags["Owenblade"]["free"] = 13
+            w.bags["Owenheal"]["free"] = 12
+            if case == "nobody":
+                w.bags["Owenlight"]["free"] = 0
+            w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenblade", "Owenheal", "Owenlight"),
+                     after=("Owenblade", "Owenheal", "Owenlight"), loot={"Owentank": loot(remaining=[self.LINEN])})
+            w.corpse("c2", (14, 2, 0), can=("Owenblade",))
+            warm(w, lp)
+            n = started(w, lp)
+            self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[0]["tasks"]],
+                             [("c1", "Owentank"), ("c2", "Owenblade")], case)
+            step(w, lp)
+            w.bags["Owenblade"]["free"] = 0
+            step(w, lp, 8)
+            on = {cid: [c[1] for c in live.calls if c[2] == "loot" and c[3]["target"] == cid] for cid in ("c1", "c2")}
+            want = ["Owentank", "Owenheal"] + (["Owenlight"] if case == "next" else [])
+            self.assertEqual(on, {"c1": want, "c2": ["Owenblade"]}, case)
+            why = "包满：剩下的东西换成 Owenlight" if case == "next" else runner.Looter.LEFT_NOBODY_WHY
+            self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenblade"], [why], case)
+            self.assertEqual(lines(lp, "need_vendor"), [], case)
+            self.assertEqual(lp.run_done(n)["how"], "done", case)
+
+    def test_a_later_looter_s_rest_without_room_is_passed_on_too(self):
+        """Low 3, plan.after_looters' rest (the first looter's remaining, here a unique Linen Cloth, to the later
+        looter whose needs are known empty with the most room: Owenheal, 12): a record with a full look freezes his
+        start; his next bag read is full: passed on by the same rule to Owenlight ("包满：剩下的东西换成 Owenlight"),
+        not skipped as his own share."""
+        w, live, lp = make()
+        party_items(w)
+        w.bags["Owenheal"]["free"] = 12
+        w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenheal", "Owenlight"), after=("Owenheal", "Owenlight"),
+                 loot={"Owentank": loot(remaining=[dict(self.LINEN, reason="unique")])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp)
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank"])
+        w.look_full["Owentank"] = True
+        step(w, lp)
+        self.assertEqual([t["rule"] for t in lp.run["queues"].get("Owenheal", [])], ["rest"])
+        w.look_full["Owentank"] = False
+        w.bags["Owenheal"]["free"] = 0
+        step(w, lp, 4)
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank", "Owenlight"])
+        self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenheal"],
+                         ["包满：剩下的东西换成 Owenlight"])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    # ---------------------------------------------------------------- low 4: X1-X6, X12
+    def test_one_member_unread_no_hint_else_the_room_skip_says_it(self):
+        """X1 (Supervisor msg_9dfc03ceb94a: one whose free slots are not read may have room: no hint) and X5 (_room's
+        skip asks): Owentank's loot takes his last 2 slots, Owenlight's own share is skipped for room, the other three
+        are full. Owenheal's bag read 900 s old: no need_vendor line, no hint. All read: one line (need 1, everyone
+        0), the summary ends with it."""
+        for case in ("unread", "read"):
+            w, live, lp = make()
+            party_items(w, Owenlight={"quests": self.FIN})
+            for k in MEMBERS:
+                w.bags[k]["free"] = 0
+            w.bags["Owentank"]["free"] = 2
+            if case == "unread":
+                w.bags["Owenheal"]["age_s"] = 900
+            got = ({"id": 730, "name": "Murloc Eye"}, {"id": 1015, "name": "Lean Wolf Flank"})
+            w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenlight"), after=("Owenlight",),
+                     loot={"Owentank": loot(*got)})
+            warm(w, lp)
+            n = started(w, lp)
+            step(w, lp, 6)
+            self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenlight"],
+                             ["包满：跳过他这份（loot 不销毁物品）"], case)
+            if case == "unread":
+                self.assertEqual((lines(lp, "need_vendor"), lp.state()["need_vendor"]), ([], None))
+                continue
+            nv = lines(lp, "need_vendor")
+            self.assertEqual([(x["need"], x["free"]) for x in nv], [(1, {k: 0 for k in MEMBERS})])
+            self.assertTrue(lp.run_done(n)["summary"].endswith("；" + nv[0]["text"]), lp.run_done(n)["summary"])
+
+    def test_exactly_enough_room_is_room(self):
+        """X2 / X3: Owenlight has exactly the 2 a first looter needs (he does not see the corpse's can): the corpse is
+        given up, no hint. He has 1: the hint (need 2); Owenheal's next read has exactly 2: it ends ("不再需要卖店：
+        Owenheal 2 格空")."""
+        w, live, lp = make({"auto": False})
+        for k in MEMBERS:
+            w.bags[k]["free"] = 0
+        w.bags["Owenlight"]["free"] = 2
+        w.corpse("c1", (2, 1, 0), can=("Owentank",))
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual([(s["id"], s["why"]) for s in lines(lp, "skip")], [("c1", "包满：没有空格够的人能捡")])
+        self.assertEqual((lines(lp, "need_vendor"), lp.state()["need_vendor"]), ([], None))
+        w.bags["Owenlight"]["free"] = 1
+        w.corpse("c2", (1, 2, 0), can=("Owentank",))
+        started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual([(x["need"], x.get("end")) for x in lines(lp, "need_vendor")], [(2, None)])
+        w.bags["Owenheal"]["free"] = 2
+        step(w, lp)
+        end = lines(lp, "need_vendor")[-1]
+        self.assertEqual((end.get("end"), end["text"]), (True, "不再需要卖店：Owenheal 2 格空"))
+        self.assertIsNone(lp.state()["need_vendor"])
+
+    def test_a_first_looter_s_failed_loot_with_everyone_short_needs_a_vendor(self):
+        """X4 (_pick_first, nobody with room for a new first looter, asks): Owenlight (2 free) sets off for c1, his
+        next bag read is full, his loot fails: the next first looter would be Owentank (0): the corpse is given up
+        (FULL_WHY), everyone short: one need_vendor line (need 2)."""
+        w, live, lp = make({"auto": False})
+        for k in MEMBERS:
+            w.bags[k]["free"] = 0
+        w.bags["Owenlight"]["free"] = 2
+        w.corpse("c1", (8, 0, 0), can=("Owenlight", "Owentank"))
+        w.replies[("Owenlight", "loot")] = [GameError("loot: the server refused it")]
+        warm(w, lp)
+        n = started(w, lp)
+        self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], ["Owenlight"])
+        step(w, lp)
+        w.bags["Owenlight"]["free"] = 0
+        step(w, lp, 4)
+        self.assertEqual([c[1:3] for c in live.calls if c[2] == "loot"], [("Owenlight", "loot")])
+        self.assertEqual([(s["id"], s["why"]) for s in lines(lp, "skip")], [("c1", "包满：没有空格够的人能捡")])
+        nv = lines(lp, "need_vendor")
+        self.assertEqual([(x["need"], x["free"]) for x in nv], [(2, {k: 0 for k in MEMBERS})])
+        self.assertTrue(lp.run_done(n)["summary"].endswith("；" + nv[0]["text"]), lp.run_done(n)["summary"])
+
+    def test_at_the_corpse_an_owner_s_corpse_is_given_up_and_ffa_switches(self):
+        """X6, the review's probe E: the first looter's bag read is full only after the plan. Free for all: Owenheal is
+        switched for Owenfrost ("包满：换成 Owenfrost"), the main walks Owenfrost there and he loots. Master loot
+        (Owentank) and round robin (Owenheal the loot_owner): "包满：尸体归 X", nothing sent, the main not walked."""
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (30, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (25, 0, 0)}
+        want = {"free_for_all": ("Owenheal", "包满：换成 Owenfrost", [("Owenfrost", "loot")]),
+                "master": ("Owentank", "包满：尸体归 Owentank", []),
+                "round_robin": ("Owenheal", "包满：尸体归 Owenheal", [])}
+        for method, (first, why, loots) in want.items():
+            w, live, lp = make({"loot_method": {"continent": method, "instance": "master"}, "auto": False},
+                               positions=pos)
+            w.corpse("c1", (-12, 0, 0), can=("Owenheal", "Owenfrost") if method == "free_for_all" else MEMBERS,
+                     owner="Owenheal" if method == "round_robin" else None)
+            warm(w, lp)
+            n = started(w, lp)
+            self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], [first], method)
+            w.bags[first]["free"] = 0
+            step(w, lp, 8)
+            self.assertEqual([(s.get("who"), s["why"]) for s in lines(lp, "skip")], [(first, why)], method)
+            self.assertEqual([c[1:3] for c in live.calls if c[2] == "loot"], loots, method)
+            if method == "free_for_all":
+                self.assertIn(("Owentank", "move_to"), [c[1:3] for c in live.calls], "the main walks along")
+            else:
+                self.assertEqual(live.calls, [], method)
+            self.assertEqual((lp.run_done(n)["how"], lines(lp, "need_vendor")), ("done", []), method)
+
+    def test_a_later_run_that_gives_up_for_room_says_the_standing_hint(self):
+        """X12: the hint raised in run 1 still stands when run 2 gives up c2 for room: no second line, and run 2's
+        summary ends with it too."""
+        w, live, lp = make({"auto": False})
+        for k in MEMBERS:
+            w.bags[k]["free"] = 0
+        w.corpse("c1", (2, 1, 0))
+        warm(w, lp)
+        n1 = started(w, lp)
+        step(w, lp, 2)
+        text = lines(lp, "need_vendor")[0]["text"]
+        self.assertTrue(lp.run_done(n1)["summary"].endswith("；" + text))
+        w.corpse("c2", (1, 2, 0))
+        step(w, lp, 3)
+        n2 = started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual(len(lines(lp, "need_vendor")), 1)
+        self.assertIn("c2", [s["id"] for s in lines(lp, "skip") if s["run"] == n2])
+        self.assertTrue(lp.run_done(n2)["summary"].endswith("；" + text), lp.run_done(n2)["summary"])
 
 
 class Logs(unittest.TestCase):

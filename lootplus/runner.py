@@ -29,9 +29,10 @@ item never goes above dryrun.
 
 loot+ never destroys an item, in any mode (the user's decision, Supervisor msg_6391c15f140f; ontology rule
 wow:team:owen-five:rule:loot-never-destroy:v1): no clearing exists. Every send of loot+ goes through NeverDestroy,
-which refuses FORBIDDEN_TOOLS before anything reaches the game. A member short of room is skipped and his loot goes
-to one with room (_room, _bags_full); when nobody in the party has room, one need_vendor line and the state's hint
-"需要卖店" (_vendor, 5.3).
+which refuses FORBIDDEN_TOOLS before anything reaches the game and opens nothing else of Live (fail closed,
+review-lootplus-1b-neverdestroy-20261210 low 1). A member short of room is skipped and his loot goes to one with room
+(_room, _bags_full, _give_left: a quest item left to one who needs it first); when nobody in the party has room, one
+need_vendor line and the state's hint "需要卖店" (_vendor, 5.3), taken back when loot+ goes off (_vendor_off).
 
 Not done here (switches stay off): set_loot_method (3.8) and roll answers (5.6); a method warning is logged."""
 import json
@@ -133,34 +134,61 @@ def loot_reply(ans):
             "master_loot": lst("master_loot"), "rolling": lst("rolling"), "note": a.get("note")}
 
 
-class NeverDestroy:
-    """The layer every send of loot+ goes through (Looter.live): a tool in FORBIDDEN_TOOLS is refused with a GameError
-    before anything is sent (on_refuse(member, tool) is told first); the rest of Live (call_once, call_now,
-    call_now_once, record, view, pace_wait, ...) passes through unchanged."""
+def forbidden_tool(tool):
+    """A tool name NeverDestroy refuses: one of FORBIDDEN_TOOLS, in any case, with blanks around it or a server's
+    prefix before it ("wow_x::...", "mcp__wow__..."); not a string at all (what it sends cannot be told) counts too."""
+    if not isinstance(tool, str):
+        return True
+    t = tool.strip().lower()
+    return any(t.endswith(f) for f in FORBIDDEN_TOOLS)
 
-    SENDS = ("call", "call_once", "call_now", "call_now_once")
+
+class NeverDestroy:
+    """The layer every send of loot+ goes through (Looter.live). Fail closed (review-lootplus-1b-neverdestroy-20261210
+    low 1): only what loot+ uses of Live is open. SENDS (call_once, call_now, call_now_once) look at their tool first,
+    passed by position or as tool=: forbidden_tool -> a GameError (refused) before anything is sent, on_refuse(member,
+    tool) told first. READS pass through (none sends a game call); _get only for READ_PATHS (the collector's sightings,
+    a local HTTP read). Every other name (Live.call, call_patient, _send, clients, client_factory, members, plan,
+    notify, flight_masters, the wrapped Live itself ...) raises AttributeError: nothing reaches them through here."""
+
+    SENDS = ("call_once", "call_now", "call_now_once")
+    READS = ("record", "view", "pace_wait", "mono", "sent_t")
+    READ_PATHS = ("/api/sightings",)
 
     def __init__(self, live, on_refuse=None):
-        self._live = live
-        self._on_refuse = on_refuse
+        self.__live = live                    # the wrapped Live: never handed out (__getattr__ below)
+        self.__on_refuse = on_refuse
 
     def __getattr__(self, name):
-        attr = getattr(self._live, name)
-        if name not in self.SENDS:
-            return attr
+        if name in self.SENDS:
+            return self.__send(getattr(self.__live, name))
+        if name in self.READS:
+            return getattr(self.__live, name)
+        if name == "_get":
+            return self.__get
+        raise AttributeError(f"NeverDestroy: {name!r} is closed to loot+ (open: {', '.join(self.SENDS + self.READS)}, "
+                             f"_get {', '.join(self.READ_PATHS)}; {config.NEVER_DESTROY_RULE})")
 
-        def send(m, tool, *a, **k):
-            if tool in FORBIDDEN_TOOLS:
-                if self._on_refuse is not None:
+    def __send(self, attr):
+        def send(*a, **k):
+            tool = k["tool"] if "tool" in k else a[1] if len(a) > 1 else None
+            if forbidden_tool(tool):
+                m = k.get("member", a[0] if a else None)
+                if self.__on_refuse is not None:
                     try:
-                        self._on_refuse(m, tool)
+                        self.__on_refuse(m, tool if isinstance(tool, str) else repr(tool))
                     except Exception:  # noqa: BLE001  the refusal stands whatever the log does
                         pass
                 e = GameError(f"{tool}: refused, loot+ never destroys an item ({config.NEVER_DESTROY_RULE})")
                 e.refused = True
                 raise e
-            return attr(m, tool, *a, **k)
+            return attr(*a, **k)
         return send
+
+    def __get(self, path, **q):
+        if path not in self.READ_PATHS:
+            raise AttributeError(f"NeverDestroy: _get {path!r} is closed to loot+ (open: {', '.join(self.READ_PATHS)})")
+        return self.__live._get(path, **q)
 
 
 class Looter:
@@ -472,6 +500,7 @@ class Looter:
                 if self.run is not None:
                     self._end("off", "开关关了" if not self.auto_off else "自动变 off", halt=True)
                 self._flush_summary()
+                self._vendor_off("auto_off" if self.auto_off else "off")
                 return
             self._tick(now)
             self.errors, self.err_runs = 0, []
@@ -491,6 +520,7 @@ class Looter:
                 self._log("auto_off", error=self.auto_off["error"], count=self.errors,
                           runs=[x["run"] for x in self.err_runs] or None,          # 7.1: the runs it ended, whom
                           halted=sorted({n for x in self.err_runs for n in x["halted"]}) or None)
+                self._vendor_off("auto_off")
         finally:
             self._hourly(now)
 
@@ -1003,6 +1033,7 @@ class Looter:
     def _task(t, cs):
         return {"cid": cs["id"], "name": cs.get("name"), "entry": cs.get("entry"), "pos": cs["pos"], "who": t["who"],
                 "kind": t["kind"], "rule": t["rule"], "quest": t.get("quest"), "partial": t.get("partial"),
+                "left": t.get("left"),
                 "escort": t.get("escort"), "t0": None, "sent": None, "order": None, "esc": None, "retry": 0,
                 "drink_t": None}
 
@@ -1329,8 +1360,10 @@ class Looter:
         his loot goes to one with room. The first looter of a free for all: another one who sees can and has room (or
         whose room is not known) loots it ("包满：换成 X"); none: the corpse is given up (FULL_WHY). A corpse with an
         owner (another method: plan.corpse_owner) is given up ("包满：尸体归 X"). An own share is skipped (whoever
-        else sees can has his own task already). Nobody in the party with room for it: the need-a-vendor hint
-        (_vendor). -> go on."""
+        else sees can has his own task already). What was left on the corpse and given to him (rule "rest": _bags_full's
+        share, or plan.after_looters' rest of the first looter's remaining) is passed on once more by the same rule
+        (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY). Nobody in the party with room for it: the
+        need-a-vendor hint (_vendor). -> go on."""
         free = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
         if free is None or free >= need:
@@ -1351,6 +1384,15 @@ class Looter:
                 run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
                 self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
                 self._close(cs, why, log=False)
+        elif t.get("rule") == "rest" and cs is not None and not cs["closed"] \
+                and (t.get("left") or self._kept(cs["remaining"])):
+            # review-lootplus-1b-neverdestroy-20261210 low 3: what was left on the corpse and given to him (_bags_full's
+            # share, or plan.after_looters' rest of the first looter's remaining) is passed on once more by the same
+            # rule (_give_left), not skipped as his own share
+            k = self._give_left(n, cs, t.get("left") or self._kept(cs["remaining"]), rec, now)
+            self._task_skip(n, t, f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY, done=False)
+            if k:
+                return False
         else:
             self._task_skip(n, t, "包满：跳过他这份（loot 不销毁物品）", done=False)
         self._vendor(t["kind"], rec, now)
@@ -1384,6 +1426,21 @@ class Looter:
                       after_s=round(now - self.vendor["t"], 1),
                       text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空")
             self.vendor = None
+
+    VENDOR_OFF_TEXT = {"off": "需要卖店的提示撤掉：loot+ 关了（off），不再看背包",
+                       "auto_off": "需要卖店的提示撤掉：loot+ 自动变 off，不再看背包"}
+
+    def _vendor_off(self, why):
+        """review-lootplus-1b-neverdestroy-20261210 low 2: loot+ went off or auto off (why): it reads no record any more
+        (3.5), so _vendor_end could never end the hint and the state would keep a stale "需要卖店": it is taken back
+        now, one need_vendor end line with why. Back on, the next loot given up for room with everyone short says it
+        again."""
+        if self.vendor is None:
+            return
+        now = self.clock()
+        self._log("need_vendor", end=True, why=why, need=self.vendor["need"], after_s=round(now - self.vendor["t"], 1),
+                  text=self.VENDOR_OFF_TEXT[why])
+        self.vendor = None
 
     # ------------------------------------------------------------------------------------------- the escort (3.7)
     def _escort(self, n, t, members, rec, view, now):
@@ -1700,37 +1757,79 @@ class Looter:
         if changed:
             self._write_json(self.drops_path, self.drops)
 
+    LEFT_NOBODY_WHY = "包满：留在尸体上的东西没有空格够的人能捡"
+
+    def _kept(self, ids):
+        """The item ids of these worth a second looter (bags.kept_kind, the five quest logs' objectives as N8)."""
+        qids = bags.quest_item_ids(self._quests()) or set()
+        return [i for i in ids if i is not None and bags.kept_kind(i, self.items, qids)]
+
     def _bags_full(self, n, t, cs, full, rec, now):
         """5.3: what did not fit his bags (none of it capped: _leftover_check first). loot+ never destroys an item
         (Supervisor msg_6391c15f140f), so he does not loot it again: what is worth keeping (bags.kept_kind: a quest
-        item too, one dropped once a corpse can be someone else's) goes to one with room who sees the corpse's can,
-        the most free slots first (5.3 bags_full item 3, the first looter's order); none: it stays (a skip line, and
-        the party's room looked at: _vendor); gray items and plain materials: not worth a walk."""
-        ids = [x["id"] for x in full if x.get("id") is not None]
-        qids = bags.quest_item_ids(self._quests()) or set()
-        kept = [i for i in ids if bags.kept_kind(i, self.items, qids)]
+        item too, one dropped once a corpse can be someone else's) goes to another member (_give_left: a quest item
+        to one who needs it first); none: it stays (a skip line, and the party's room looked at: _vendor); gray
+        items and plain materials: not worth a walk."""
+        kept = self._kept([x.get("id") for x in full])
         if not kept:
             self.run["skipped"].append({"name": cs.get("name"), "who": n, "why": "包满，价值低", "id": cs["id"]})
             self._log("skip", run=self.run["n"], who=n, corpse=cs.get("name"), id=cs["id"], why="没拾取：包满，价值低")
             return
-        members = (rec or {}).get("members") or {}
-        x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
-        can = set((x or {}).get("can") or ())
-        room = [k for k in MEMBERS if k != n and k in can
-                and (self._free_now(k, members.get(k)) or 0) >= bags.need_free("own", self.cfg)
-                and plan.member_reason(members.get(k)) is None
-                and plan.reach_reason(members.get(k), cs, self.cfg) is None]
-        if room:
-            k = max(room, key=lambda k: (self._free_now(k, members.get(k)), -gear.ORDER.index(k)))
-            cs["planned"].add(k)
-            self.run["queues"].setdefault(k, []).append(
-                self._task({"who": k, "kind": "own", "rule": "rest", "quest": False,
-                            "escort": plan.escort_for(k, cs["pos"], self.run["main"], rec, self.cfg)}, cs))
+        if self._give_left(n, cs, kept, rec, now):
             return
-        why = "包满：留在尸体上的东西没有空格够的人能捡"
+        why = self.LEFT_NOBODY_WHY
         self.run["skipped"].append({"name": cs.get("name"), "who": n, "why": why, "id": cs["id"]})
         self._log("skip", run=self.run["n"], who=n, corpse=cs.get("name"), id=cs["id"], why=why)
         self._vendor("own", rec, now)
+
+    def _give_left(self, n, cs, kept, rec, now):
+        """What did not fit n's bags (kept: the item ids worth keeping; _bags_full), or the share of it given to n
+        that finds no room for it on arrival (_room): to one more member, by one rule (5.3 bags_full item 2; review-
+        lootplus-1b-neverdestroy-20261210 low 3). Never n nor one done with this corpse in this run (planned, no task on
+        it left, not a later looter still to be judged); only one who sees the corpse's can, can go (member_reason,
+        reach_reason) and has the free slots an own share needs.
+          1. A quest item of it that a member needs (needs_of: a collect objective not done): the one who needs it
+             (0 slots with a stack of it not full), the lowest have / need first, then the most free slots, then 5.5's
+             order.
+          2. Else (no such item, or none who needs one has room), as the design's 5.3: the one with the most free
+             slots (then 5.5's order), whatever his needs ("别人接了任务也能捡").
+        The one picked who already has a task on this corpse goes with it; one still to be judged as a later looter
+        (cs["after"]) is not judged again (one loot a corpse). -> his name, or None (nobody: the caller's skip line)."""
+        run = self.run
+        members = (rec or {}).get("members") or {}
+        x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
+        can = set((x or {}).get("can") or ())
+        pending = {k for k, q in run["queues"].items() if any(o["cid"] == cs["id"] for o in q)} | \
+                  {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}
+        done = (cs["planned"] - pending - cs["after"]) | {n}      # whose task on this corpse is over (n's too)
+        needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) or {} for k in MEMBERS}
+        free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        able = [k for k in MEMBERS if k not in done and k in can
+                and plan.member_reason(members.get(k)) is None
+                and plan.reach_reason(members.get(k), cs, self.cfg) is None]
+        picks = []
+        for k in able:
+            mine = [i for i in kept if i in needs[k]]
+            if not mine:
+                continue
+            partial = bags.partial_stack(self._inventories().get(k), mine, self.items)
+            if (free[k] or 0) >= bags.need_free("own", self.cfg, partial):
+                ratio = min(plan.need_ratio(e) for i in mine for e in needs[k][i])
+                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))
+        if not picks:
+            picks = [((-(free[k] or 0), gear.ORDER.index(k)), k, False, False) for k in able
+                     if (free[k] or 0) >= bags.need_free("own", self.cfg)]
+        if not picks:
+            return None
+        _, k, quest, partial = min(picks)
+        cs["after"].discard(k)
+        if k not in pending:
+            cs["planned"].add(k)
+            run["queues"].setdefault(k, []).append(
+                self._task({"who": k, "kind": "own", "rule": "rest", "quest": quest, "partial": partial or None,
+                            "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg)},
+                           cs))
+        return k
 
     # ------------------------------------------------------------------------------------------- item_info, gear
     def _infos(self, now):

@@ -354,6 +354,12 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('need_vendor without its text', L({ loot: 'need_vendor', need: 1 }), (f) => f.key === 'bags' && f.text === '需要卖店：五个人的空格都不够这次拾取（要 1 格）');
   ok('need_vendor end', L({ loot: 'need_vendor', end: true, need: 2, after_s: 310.5, text: '不再需要卖店：Owenheal 6 格空' }),
     (f) => f.key === null && f.label === '卖店' && f.text === '不再需要卖店：Owenheal 6 格空');
+  // review-lootplus-1b-neverdestroy-20261210 low 2: loot+ off / auto off takes the hint back (an end line with why)
+  ok('need_vendor end: loot+ off', L({ loot: 'need_vendor', end: true, why: 'off', need: 2, after_s: 12.0, text: '需要卖店的提示撤掉：loot+ 关了（off），不再看背包' }),
+    (f) => f.key === null && f.label === '卖店' && f.text === '需要卖店的提示撤掉：loot+ 关了（off），不再看背包');
+  // ... low 3: a share of what was left, passed on once more
+  ok('skip leftover passed on', L({ loot: 'skip', run: 3, who: 'Owenblade', corpse: 'Murloc', id: 'c1', why: '包满：剩下的东西换成 Owenlight' }),
+    (f) => f.key === 'bags' && f.text === 'Owenblade：Murloc 包满：剩下的东西换成 Owenlight');
   ok('manual unknown at the end', L({ loot: 'manual', run: 4, item: 990777, name: 'Odd Stone', corpse: 'c1', corpse_name: 'Bluegill Forager', reason: 'unique',
     why: '物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）' }),
   (f) => f.key === 'loot' && f.text === '待人工分配：Odd Stone（尸体 Bluegill Forager）：物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）');

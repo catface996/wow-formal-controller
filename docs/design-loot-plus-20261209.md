@@ -11,9 +11,9 @@
 
 - **删了什么**：清理功能整个删掉，不是只靠 dryrun 开关挡着，任何模式下 loot+ 都不调 `destroy_item`。删掉的有：`lootplus/bags.py` 的清理计划（允许名单 A1–A3、按售价分档、每人每轮 / 每天的上限、destroy 之前的核对、destroy 的参数和回复检查）和两张表 `materials.json`、`bag_sizes.json`；`runner.py` 的清理状态、清理前专门给这个人读背包和五份任务日志的步骤（连同"服务器忙"按人和调用计的重发次数）、`destroy` 行和 `plan_diff` 行、`dry_counted` 和"30 条"的计数、`stats` 行的 `dry_reads`；`config.py` 的 `parts.clear` 和清理用的键（`destroy_max_run`、`destroy_max_day`、`cheap_copper`、`quest_fresh_s`、`dryrun_fresh_s`、`recheck_max_s`、`keep_ids`），以及铁律上限里 destroy 那一项（上限现在只管蓝色及以上拾取绑定的分配）。旧配置文件里还有这些键时照常读，每个键写一条配置问题"已删除：loot 永远不销毁物品（msg_6391c15f140f），忽略"，什么都不做。
 - **保留的**：gear（master 分配、roll）不是销毁，照旧。原来禁止名单的类别还在，改成 `bags.kept_kind`，只用来判断尸体上剩下的东西值不值得派第二个人去捡（5.2 的剩余物品、5.3 的 bags_full）。采集器读任务日志（`data/party_items.json`，5.2 的"需要"）和背包空格（记录的 `bags.free`，5.3）照旧：这是拾取本身要用的；`collector/party_items.py` 的 `inventory` / `quests` 解析函数还在采集器里用。
-- **硬保证**：loot+ 发的每个调用都经过 `runner.NeverDestroy`（就是 `Looter.live`），收到 `destroy_item` 直接拒绝：抛 `GameError`，什么都不发、不算调用数，写一行 `error`（`refused`），`stats` 行的 `refused` 计数；`call_once`、`call_now`、`call_now_once` 都一样。测试扫 `lootplus/*.py` 和 `longmove/*.py`：这个工具名只出现在 `FORBIDDEN_TOOLS` 那一行。
+- **硬保证**：loot+ 发的每个调用都经过 `runner.NeverDestroy`（就是 `Looter.live`），收到 `destroy_item` 直接拒绝：抛 `GameError`，什么都不发、不算调用数，写一行 `error`（`refused`），`stats` 行的 `refused` 计数；`call_once`、`call_now`、`call_now_once` 都一样。测试扫 `lootplus/*.py` 和 `longmove/*.py`：这个工具名只出现在 `FORBIDDEN_TOOLS` 那一行。这一层是"只开放用到的"（审查 review-lootplus-1b-neverdestroy-20261210 低 1）：工具名不管按位置还是 `tool=` 传、大小写、前后空格、服务器前缀都查，工具不是字符串也拒绝；读取只开放 `record`、`view`、`pace_wait`、`mono`、`sent_t` 和 `_get("/api/sightings")`；Live 的其他发送路径（`call`、`call_patient`、`_send`、`clients`、`client_factory`……）和被包着的 Live 本身都拿不到（`AttributeError`）。
 - **背包满时改派**（5.3）：空格读得到、又不够这次拾取的人不派（第一拾取人要 `min_free` 2 格，自己那份 1 格，手上有一叠没满的同种物品时 0 格）。第一拾取人换成看得到 can、空格够（或读不到）的人（`skip`"包满：换成 X"）；没有这样的人，这具尸体放弃（"包满：没有空格够的人能捡"）；尸体归某人的拾取方式（master / group / round robin）下也放弃（"包满：尸体归 X"）。自己那份跳过（"包满：跳过他这份（loot 不销毁物品）"），别人那份照旧。loot 回复里因为包满留下的东西（bags_full）：回包满的人不再捡；值得捡的（`kept_kind`，任务物品也算）给看得到 can、空格最多的人；没人就留在尸体上（"包满：留在尸体上的东西没有空格够的人能捡"）；灰色和普通材料不派人。
-- **都满时提示卖店**：因为空格放弃一次拾取时，如果五个人的空格全都读得到、又都不够这次拾取，写一行 `need_vendor`（要几格、每人几格、文本"需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、…）"），`GET /api/loot` 的状态里 `need_vendor` 给出同样的提示，这一轮的汇总最后也加这句。提示一直留着，直到某份新记录里有人的空格够了，再写一行 `need_vendor`（`end: true`，"不再需要卖店：…"）。控制台把它显示成"需要卖店"（包裹事件），结束行是普通事件；旧日志里的 `destroy` / `plan_diff` 行照样显示。
+- **都满时提示卖店**：因为空格放弃一次拾取时，如果五个人的空格全都读得到、又都不够这次拾取，写一行 `need_vendor`（要几格、每人几格、文本"需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、…）"），`GET /api/loot` 的状态里 `need_vendor` 给出同样的提示，这一轮的汇总最后也加这句。提示一直留着，直到某份新记录里有人的空格够了，再写一行 `need_vendor`（`end: true`，"不再需要卖店：…"）；loot+ 变 off 或自动变 off 时（不再读记录，提示没法结束）当场撤掉（`end: true`、`why`，审查 review-lootplus-1b-neverdestroy-20261210 低 2）。控制台把它显示成"需要卖店"（包裹事件），结束行是普通事件；旧日志里的 `destroy` / `plan_diff` 行照样显示。
 
 ## 0. 摘要（关键决定）
 
@@ -308,12 +308,16 @@ loot+ 每个 tick 记下三样东西：
 - **空格读得到又不够的人不派**，他的那份改派给有空格的人（计划时就按这个选，到尸体前再看一次）：
   1. 第一拾取人（FFA）：换成看得到 can、空格够的人，再到空格读不到的人（5.2 的规则依次在这两档里找），`skip`"包满：换成 X"；都没有，这具尸体放弃（"包满：没有空格够的人能捡"，计划时就没人的也写这一行）。
   2. 尸体归某人（master 的 master looter、group / round robin 的 loot_owner）：他空格不够就放弃这具（"包满：尸体归 X"），别人捡不了。
-  3. 自己那份：跳过他这份（"包满：跳过他这份（loot 不销毁物品）"）。别人的那份是别人自己的任务，已经各自派了。
+  3. 自己那份：跳过他这份（"包满：跳过他这份（loot 不销毁物品）"）。别人的那份是别人自己的任务，已经各自派了。改派给他的剩下的东西（下面 bags_full 第 2 条的 `rule: rest`，或 5.2 里给"需要"为空、空格最多的之后的人的剩余物品）不算自己那份：按第 2 条的同一条规则再换一个人（"包满：剩下的东西换成 X"），没人就留在尸体上（"包满：留在尸体上的东西没有空格够的人能捡"）（审查 review-lootplus-1b-neverdestroy-20261210 低 3）。
 - 捡完回复里 remaining 有 `bags_full`（"他"是回 bags_full 的那个人）：他不再捡（不腾格子）。
   1. 已知蓝色及以上拾取绑定、或品质 / 绑定读不到的：这具尸体对所有人关闭（5.2），写 `manual`（待人工分配）。
-  2. 值得捡的（`bags.kept_kind`：任务物品、蓝色及以上的非拾取绑定、绿色装备、布、宝石、药水、食物、水、卷轴、配方、任何人任务日志里的物品……）：派给看得到这具尸体 can、空格够、能去的人里空格最多的（并列按 5.5 的顺序）；没人就留在尸体上（"包满：留在尸体上的东西没有空格够的人能捡"）。一具尸体只掉一个的任务物品（Centaur Ear 这种）别人接了任务也能捡。
+  2. 值得捡的（`bags.kept_kind`：任务物品、蓝色及以上的非拾取绑定、绿色装备、布、宝石、药水、食物、水、卷轴、配方、任何人任务日志里的物品……）：派一个人去（`runner._give_left`），只在看得到这具尸体 can、能去、空格够、这一轮还没捡完这具尸体的人里选（2026-12-10 审查 review-lootplus-1b-neverdestroy-20261210 低 3）：
+     - 里面有某人"需要"（5.2）的任务物品：先给需要它的人，have/need 最低的先，再按空格多、5.5 的顺序；他手上有一叠没满的同种物品时不用空格。
+     - 没有这样的物品，或者需要它的人都没空格：空格最多的人（并列按 5.5 的顺序），不看他需要什么；一具尸体只掉一个的任务物品（Centaur Ear 这种）别人接了任务也能捡。1.12 的任务物品只给接了任务的人看，所以派去的人可能什么都捡不到，这一趟白走（物品不会因此丢掉）。
+     - 被选中的人如果还没按"之后的人"判过，就不再判一次（一人一具尸体只捡一次）；已经有这具尸体任务的，带着那个任务去。
+     - 没人：留在尸体上（"包满：留在尸体上的东西没有空格够的人能捡"）。
   3. 剩下的是灰色或普通材料：不派人（"没拾取：包满，价值低"）。
-- **需要卖店**：因为空格放弃一次拾取（上面任何一种）时，如果五个人的空格都读得到、又都不够这次拾取（第一拾取人按 `min_free`，其余按 1 格），写一行 `need_vendor`（`need`、每人的 `free`、`text`"需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、Owenlight 1、…）"），`GET /api/loot` 的 `need_vendor` 给同样的提示（`since`、`need`、`free`、`text`），这一轮的汇总最后加这句。提示还在时不再写第二行；之后哪份记录里有人的空格够了，写一行 `need_vendor`（`end: true`、`after_s`、"不再需要卖店：Owenheal 6 格空"），提示清掉。有人的空格读不到时不提示（他可能有空格）。整轮演练（1a）也一样，零调用。
+- **需要卖店**：因为空格放弃一次拾取（上面任何一种）时，如果五个人的空格都读得到、又都不够这次拾取（第一拾取人按 `min_free`，其余按 1 格），写一行 `need_vendor`（`need`、每人的 `free`、`text`"需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、Owenlight 1、…）"），`GET /api/loot` 的 `need_vendor` 给同样的提示（`since`、`need`、`free`、`text`），这一轮的汇总最后加这句。提示还在时不再写第二行；之后哪份记录里有人的空格够了，写一行 `need_vendor`（`end: true`、`after_s`、"不再需要卖店：Owenheal 6 格空"），提示清掉。有人的空格读不到时不提示（他可能有空格）。loot+ 变 off 或自动变 off 时不再读记录，提示没法再结束：当场撤掉，写一行 `need_vendor`（`end: true`、`why` 是 `off` / `auto_off`、`after_s`、"需要卖店的提示撤掉：loot+ 关了（off），不再看背包"），状态里不留旧的提示；回到 live 后再有一次因为空格放弃、五个人都不够，重新提示（审查 review-lootplus-1b-neverdestroy-20261210 低 2）。整轮演练（1a）也一样，零调用。
 - loot+ 不读背包内容、不读任务日志来"腾格子"；进城卖东西是舵手 / Supervisor 的事。
 
 <details><summary>原来的 5.3（已删除，只作记录，不再适用）</summary>
@@ -514,8 +518,8 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | `refuse` | `start_run` / `run` 请求被拒：原因（held、yielding、backoff、off、auto_off、running、stale、main、fighting、retreat、travel、longmove）、谁请求的 |
 | `corpse` | 一个人捡一具：谁、尸体、ok、gold、items、对上的任务（Q、have→/need）、remaining（原因）、错误 |
 | `escort` | 分步陪走的每一步（1b 的试验用，8.1）：轮号、尸体、第几步 / 共几步、分步点 P_k、主力和被陪的人各自的发出时刻（被 `Deferred` 推迟的写推迟了几个 tick）、发出时两人离 P_k 的距离、之后两份记录里两人的位置、离 P_k 的距离和两人的距离、两人各自到点的时刻（3 秒没到写补发）、这一步里守护有没有发 follow（3.4 的动作历史）、有没有触发 Y2 (b) / Y3 (b)、服务器回的 partial / path 情况。不进控制台的 `only` 列表 |
-| `skip` | 没捡什么、为什么（远、别的楼层、有活怪、包满（"包满：换成 X"、"包满：没有空格够的人能捡"、"包满：尸体归 X"、"包满：跳过他这份（loot 不销毁物品）"、"包满：留在尸体上的东西没有空格够的人能捡"、"没拾取：包满，价值低"，5.3）、在喝水、在交水 `trading`、读不到、尸体不见了、没有 corpse_view、采集器没有给尸体数据、尸体关闭（剩余有蓝色拾取绑定）…） |
-| `need_vendor` | 五个人的空格都不够这次拾取（5.3）：`need`、每人的 `free`、`text`"需要卖店：…"；提示结束时一行 `end: true`、`after_s`、`text`"不再需要卖店：…" |
+| `skip` | 没捡什么、为什么（远、别的楼层、有活怪、包满（"包满：换成 X"、"包满：没有空格够的人能捡"、"包满：尸体归 X"、"包满：跳过他这份（loot 不销毁物品）"、"包满：剩下的东西换成 X"、"包满：留在尸体上的东西没有空格够的人能捡"、"没拾取：包满，价值低"，5.3）、在喝水、在交水 `trading`、读不到、尸体不见了、没有 corpse_view、采集器没有给尸体数据、尸体关闭（剩余有蓝色拾取绑定）…） |
+| `need_vendor` | 五个人的空格都不够这次拾取（5.3）：`need`、每人的 `free`、`text`"需要卖店：…"；提示结束时一行 `end: true`、`after_s`、`text`"不再需要卖店：…"；loot+ 变 off / 自动变 off 时撤掉提示也是一行 `end: true`，多一个 `why`（`off` / `auto_off`），`text`"需要卖店的提示撤掉：…" |
 | ~~`destroy`~~ | 已删除（msg_6391c15f140f），不再写；旧日志里的控制台照样显示。原来：谁、id、名字、数量、from / slot、规则（A1 / A2 / A3）、档、售价、purpose、`dry_run`、`capped`、`ages_s`、`stale_inputs`、`counted` |
 | ~~`plan_diff`~~ | 已删除（msg_6391c15f140f），不再写；旧日志照样显示 |
 | `assign` / `unsure` | 物品、给谁、规则（upgrade / spare / for_sale / suffix / 非装备 / 任务物品）、候选人表（提升、现分数）、`dry_run` |
