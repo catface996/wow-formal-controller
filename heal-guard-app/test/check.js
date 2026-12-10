@@ -250,6 +250,16 @@ f = g({ summary: { seconds: 60, rounds: 60, backoff: { rounds: 12, held_rounds: 
 check('collector summary: a backoff that ended this minute, all of it in a fight', f.text.endsWith('，退避了 12 轮，没人脱战，额外读取照常，已结束'), f);
 f = g({ summary: { seconds: 60, rounds: 60 } }, 'collector', null);
 check('collector summary without a backoff says nothing of it', !f.text.includes('退避'), f);
+// the round timing of the minute summary (collector/runner.py, small-11 D)
+f = g({ summary: { seconds: 60, rounds: 38, calls_per_s: 8.4, look: 190, status: 150, round_ms_avg: 268, round_ms_max: 342,
+  gap_ms_max: 2710, post_ms_avg: 590, post_ms_max: 1680 } }, 'collector', null);
+check('collector summary with the round timing',
+  f.text.includes('每轮平均 268 ms、最慢 342 ms，相邻两轮开始最多相隔 2710 ms，读完以后（写记录、整理、统计）每轮平均 590 ms、最慢 1680 ms') && !/undefined/.test(f.text), f);
+f = g({ summary: { seconds: 60, rounds: 1, round_ms_avg: 250, round_ms_max: 250 } }, 'collector', null);
+check('collector summary without the round timing (one round, or a collector before small-11) says nothing of it',
+  !f.text.includes('相隔') && !f.text.includes('读完以后') && f.text.includes('最慢 250 ms'), f);
+f = g({ summary: { seconds: 60, rounds: 2, round_ms_avg: 250, round_ms_max: 250, gap_ms_max: 1000 } }, 'collector', null);
+check('... the gap alone', f.text.includes('最慢 250 ms，相邻两轮开始最多相隔 1000 ms') && !f.text.includes('读完以后'), f);
 // the collector's backoff (collector/runner.py BACKOFF_POLL_S, Supervisor msg_e81509ec6635; what it slows: msg_06198deb6b23)
 f = g({ backoff: 'start', why: 'open_files', poll_s: 1, extra_s: 3, slowed: ['status', 'wide', 'quest', 'bags'], combat: false,
   configured_s: 1, clear_s: 60.0, member: 'Owenheal', call: 'look',
