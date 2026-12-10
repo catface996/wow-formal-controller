@@ -70,6 +70,15 @@ FOLLOW_WATCH_KEEP_S = 4.0
 # spot where move_to walked): stalled once more after FOLLOW_STALL_TRIES re-sends in a row without a step of
 # FOLLOW_STALL_ME_YD, the follow counts as refused and b_follow's refused branch walks to where the main stands
 FOLLOW_STALL_TRIES = 2
+# ... and once the follow was counted as refused so at a place, the next stall there walks at once, without the
+# FOLLOW_STALL_TRIES re-sends (Supervisor msg_19a5fe3bbf60 for review-small2-followup-20261210 item 3; the live
+# 12-10 follows that never moved Owenheal were all on one spot): within FOLLOW_REFUSED_HERE_YD of where the character
+# stood when the follow was counted as refused (on any main), for the rest of this out-of-combat stretch (a fight's
+# start forgets the places) or until a follow sent again elsewhere is seen to move the character (follow_watch);
+# memory["follow_refused_at"] keeps the last FOLLOW_REFUSED_KEEP places. 20 yd: longmove's first step at a walk's
+# start is 15 yd (start_step_yd), so a follower refused at the start that walked to where the main waits stands 15 yd
+# from that place
+FOLLOW_REFUSED_HERE_YD, FOLLOW_REFUSED_KEEP = 20.0, 8
 DRINK_AURAS = ("Drink", "Food", "Refreshment")
 GCD_S = 1.5                  # the global cooldown: no cast for this long after any accepted cast (instants too)
 # warrior and rogue: 1 s (classic; live 2026-12-04: the tank's casts 8 of 8 and the rogue's 86 of 87 were accepted
@@ -1754,11 +1763,17 @@ def follow_watch(c):
     [{"t", "me", "id", "main"}] of the last FOLLOW_WATCH_KEEP_S (positions None when not read; id / main None
     without a main). follow_stalled reads it. Also ends a stall seen before (memory["follow_stall"], refollow) once
     the follow is over (no follow memory, or on someone else: a stop_follow, a move, a refusal) or the character
-    moved FOLLOW_STALL_ME_YD from where it stood at the stall's first re-send (the follow works after all)."""
+    moved FOLLOW_STALL_ME_YD from where it stood at the stall's first re-send (the follow works after all); that step
+    under the same follow also forgets the places where the follow was counted as refused (memory
+    ["follow_refused_at"], refollow), and so does a fight (fight_clock ran before: memory["in_fight"])."""
     m, main, pos = c.memory, c.main, c.my.get("pos")
     k, f = m.get("follow_stall"), m.get("follow")
+    if m.get("in_fight"):
+        m.pop("follow_refused_at", None)   # this out-of-combat stretch is over
     if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= FOLLOW_STALL_ME_YD)):
         m.pop("follow_stall")
+        if f and f.get("id") == k["id"]:
+            m.pop("follow_refused_at", None)   # the follow sent again moved it: the server follow works again
     w = m.setdefault("follow_watch", [])
     if w and w[-1]["t"] >= c.now:
         return w
@@ -1830,6 +1845,18 @@ def _stall_goes_on(c, a, f, main, pos):
             "yd": d, "again": k["n"]}
 
 
+def refused_here(c):
+    """The nearest place within FOLLOW_REFUSED_HERE_YD of the character where the follow was counted as refused
+    (memory["follow_refused_at"], refollow; on whichever main: it is the place the server follow failed at): that
+    entry {"at", "t"} with "yd" (how far), else None."""
+    pos = c.my.get("pos")
+    if not pos:
+        return None
+    near = [dict(x, yd=dist(pos, x["at"])) for x in c.memory.get("follow_refused_at") or ()]
+    near = [x for x in near if x["yd"] <= FOLLOW_REFUSED_HERE_YD]
+    return min(near, key=lambda x: x["yd"]) if near else None
+
+
 def refollow(c):
     """[B] follow_stalled's row: the follow again, at once, FOLLOW_STALL_TRIES times in a row at most (memory
     ["follow_stall"] = {"id", "at", "n"}: the main's id, where the character stood at the first of them, how many;
@@ -1838,17 +1865,29 @@ def refollow(c):
     live 2026-12-10 00:39:42 / 00:39:55 / 00:41:35, Thunder Axe Fortress, three server follows never moved Owenheal
     from where move_to walked): memory["follow_refused"] now and the follow memory cleared, and b_follow's refused
     branch takes over, this round already (walk_to_main: a move to where the main stands, a real point, re-sent
-    every FOLLOW_MOVE_S) and for FOLLOW_REFUSED_S, then the follow again."""
+    every FOLLOW_MOVE_S) and for FOLLOW_REFUSED_S, then the follow again.
+    Where the character stood then goes to memory["follow_refused_at"]; a stall within FOLLOW_REFUSED_HERE_YD of
+    such a place (refused_here) counts as refused at once, without the re-sends (Supervisor msg_19a5fe3bbf60,
+    review-small2-followup-20261210 item 3: after FOLLOW_REFUSED_S the follow went again and needed two more re-sends,
+    about 6 s standing, before the next walk)."""
     st, main, m = follow_stalled(c), c.main, c.memory
     if st is None:
         return None
     k = m.get("follow_stall")
-    if k and k["n"] >= FOLLOW_STALL_TRIES:
-        m.pop("follow_stall")
+    before = refused_here(c)
+    if (k and k["n"] >= FOLLOW_STALL_TRIES) or before:
+        m.pop("follow_stall", None)
         m["follow"], m["follow_refused"] = None, c.now
-        return walk_to_main(c, main, st["yd"],
-                            f"{main['name']} {st['yd']:.0f} yd: the follow sent again {k['n']} times did not move it "
-                            f"({st['me_yd']:.1f} yd in {st['s']:.0f} s), as refused: walk to the main")
+        places = m.setdefault("follow_refused_at", [])
+        places.append({"at": list(c.my["pos"]), "t": c.now})
+        del places[:-FOLLOW_REFUSED_KEEP]
+        if before:
+            why = (f"{main['name']} {st['yd']:.0f} yd: it {st['me_yd']:.1f} yd in {st['s']:.0f} s, the follow was "
+                   f"refused {before['yd']:.0f} yd from here {c.now - before['t']:.0f} s ago, as refused: walk to the main")
+        else:
+            why = (f"{main['name']} {st['yd']:.0f} yd: the follow sent again {k['n']} times did not move it "
+                   f"({st['me_yd']:.1f} yd in {st['s']:.0f} s), as refused: walk to the main")
+        return walk_to_main(c, main, st["yd"], why)
     if not k:
         k = m["follow_stall"] = {"id": main["id"], "at": list(c.my["pos"]), "n": 0}
     k["n"] += 1

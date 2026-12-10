@@ -27,7 +27,9 @@ never moved).
 
 The fix round of reviews/review-small2-followup-20261210.md (Supervisor msg_19a5fe3bbf60): a22-a24 the walk to him
 ends at its point while he is farther on, and only the walk's own why makes a move its own (item 1); b32 the
-reviewer's surviving x5, the step that ends the stall's count (item 2)."""
+reviewer's surviving x5, the step that ends the stall's count (item 2); b33-b41 a stall within 20 yd of where the
+follow was counted as refused walks at once, the places forgotten by a fight or a re-sent follow that moves the
+character (item 3; b23 now keeps only that walk)."""
 import pathlib
 import sys
 
@@ -138,7 +140,7 @@ MUTS = [
      "    a = _sample_by(w, c.now - FOLLOW_STALL_S - TICK_SLACK_S)", FS),
     ("b22 the main not read a second ago counts", S, 'or not a["main"] or not b["main"] \\', 'or not a["main"] \\', FS),
     # B, review-small2-20261210 item 2 (Supervisor msg_533b728c48fc): two re-sends without a step -> as refused, walk
-    ("b23 no walk after the re-sends", S, '    if k and k["n"] >= FOLLOW_STALL_TRIES:', '    if False:', FS),
+    ("b23 no walk after the re-sends", S, '    if (k and k["n"] >= FOLLOW_STALL_TRIES) or before:', '    if before:', FS),
     ("b24 three re-sends", S, "FOLLOW_STALL_TRIES = 2", "FOLLOW_STALL_TRIES = 3", FS),
     ("b25 the stall needs a walking main again", S, "    on = _stall_goes_on(c, a, f, main, pos)\n    if on:\n        return on\n",
      "", FS),
@@ -161,6 +163,26 @@ MUTS = [
     ("b32 a bigger step needed to end the count", S,
      '    if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= FOLLOW_STALL_ME_YD)):',
      '    if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= 5.0)):', FS),
+    # review-small2-followup-20261210 item 3 (Supervisor msg_19a5fe3bbf60): a stall where the follow was refused before
+    ("b33 the re-sends again where it was refused", S, '    if (k and k["n"] >= FOLLOW_STALL_TRIES) or before:',
+     '    if k and k["n"] >= FOLLOW_STALL_TRIES:', FS),
+    ("b34 the place not remembered", S, '        places.append({"at": list(c.my["pos"]), "t": c.now})\n', '', FS),
+    ("b35 the place is the main's", S, '        places.append({"at": list(c.my["pos"]), "t": c.now})',
+     '        places.append({"at": list(main["pos"]), "t": c.now})', FS),
+    ("b36 any distance is the same place", S, '    near = [x for x in near if x["yd"] <= FOLLOW_REFUSED_HERE_YD]',
+     '    near = list(near)', FS),
+    ("b37 the radius 15 yd (the example)", S, "FOLLOW_REFUSED_HERE_YD, FOLLOW_REFUSED_KEEP = 20.0, 8",
+     "FOLLOW_REFUSED_HERE_YD, FOLLOW_REFUSED_KEEP = 15.0, 8", FS),
+    ("b38 one place kept", S, "FOLLOW_REFUSED_HERE_YD, FOLLOW_REFUSED_KEEP = 20.0, 8",
+     "FOLLOW_REFUSED_HERE_YD, FOLLOW_REFUSED_KEEP = 20.0, 1", FS),
+    ("b39 a fight does not forget the places", S, '    if m.get("in_fight"):\n        m.pop("follow_refused_at", None)',
+     '    if False:\n        m.pop("follow_refused_at", None)', FS),
+    ("b40 a follow that moves it again does not forget them", S,
+     '        if f and f.get("id") == k["id"]:\n            m.pop("follow_refused_at", None)',
+     '        if False:\n            m.pop("follow_refused_at", None)', FS),
+    ("b41 the follow's end forgets them too", S,
+     '        if f and f.get("id") == k["id"]:\n            m.pop("follow_refused_at", None)',
+     '        if True:\n            m.pop("follow_refused_at", None)', FS),
     # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
     ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
     ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',
