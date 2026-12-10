@@ -40,12 +40,8 @@ E, V = "longmove/engine.py", "longmove/live.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
-    # item 1: the main's place and its own dry points are two ways in turn
-    ("fix1 shore_own way dropped", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_main")', D),
-    ("fix1 own dry point before the main", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_own", "shore_main")', D),
-    ("fix1 shore_own answers the main's place", B, "    return shore_own(c, pos)\n", "    return shore_main(c, pos)\n", D),
+    # item 1 (the main's place and its own dry points as two ways, shore_main / shore_own): replaced by small-4 A's dry
+    # ways (decide/tests/mutations_small4.py, its a-rows), the three mutations of them taken out with the code
     # item 2: no follow after a surfacing until out of the water with the bar gone or full
     ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)',
      "            wait = False", D),
@@ -97,11 +93,8 @@ MUTS = [
     ("fix6 the fight flag ignored", B, "    return bool(f) if f is not None else", "    return False if f is not None else",
      D),
     # the review's 8 survivors (item 9)
-    ("survivor: main on another map", B, '                and same_map(i.get("map"), c.my.get("map"))\n', "", D),
-    ("survivor: a dead main", B, 'isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")',
-     'isinstance(i, dict) and i.get("pos")', D),
-    ("survivor: own dry point of another map", B, 'if p.get("map") != mymap or c.now - p["t"] > DRY_FORGET_S:',
-     'if c.now - p["t"] > DRY_FORGET_S:', D),
+    # (three of them were in shore_main / shore_own, which small-4 A replaced: their checks on a member's map, life and
+    # a dry point's map are mutations_small4.py's a-rows now)
     ("survivor: dry points never forgotten", B,
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0",
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 1e9", D),
