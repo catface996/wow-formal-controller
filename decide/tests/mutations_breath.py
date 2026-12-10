@@ -22,7 +22,8 @@ three lows of reviews/review-breath-w1-w5-postapproval-20261209.md (its survivor
 the W6a post-approval round (reviews/review-breath-w6a-followup-20261209.md): the switch breath_main_above (Supervisor
 msg_92a96be42322), its lows 1 and 2, and the 15 mutants of its item 4 that no test killed on e80213f (x26 there is
 low 1's fix itself; "fu low1 the entry forgotten far again" is its reverse). The "pa" ones: the four survivors of the
-W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8."""
+W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8. The
+"s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4)."""
 import os
 import pathlib
 import shutil
@@ -329,6 +330,14 @@ MUTS = [
     ("pa q1 a started main_up goes on with the switch off", B,
      'if began and (st == 2 or (began == "main_up" and main_above_on(c))):',
      'if began and (st == 2 or began == "main_up"):', D),
+    # "s3": small-3 fix round 4 (review-small3-followup3-20261210 item 4, Supervisor msg_314d55adc34e): a main aboard a
+    # transport (docked or sailing) is no shore for shore_main
+    ("s3 shore_main: a main aboard by the indicators is shore", B,
+     '                and not i.get("transport") and not col.get("transport")\n',
+     '                and not col.get("transport")\n', D),
+    ("s3 shore_main: a main aboard by its own status is shore", B,
+     '                and not i.get("transport") and not col.get("transport")\n',
+     '                and not i.get("transport")\n', D),
 ]
 
 
