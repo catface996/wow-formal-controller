@@ -77,6 +77,9 @@ MUTS = [
     ("a20 C1 re-sends the walk again (before C2 / C3)", H, '    else:\n        return None\n    end_sight_follow(c, why, p)',
      '    else:\n        act = go(c, walk_point(c, p["pos"]), f"{lf[\'name\']} out of sight: walk to him")\n'
      '        if act:\n            lf["to"] = act["pos"]\n        return act\n    end_sight_follow(c, why, p)', SW),
+    # review-small2-20261210 item 5: the reviewer's surviving r2 (a switch to another writes the first walk's end line)
+    ("a21 a switch writes no end line", H, '        end_sight_follow(c, f"switch to {p[\'name\']}")',
+     '        c.memory.pop("los_follow", None)', SW),
     # B: the follow believed on that does not move it, sent again at once
     ("b1 the healer has no row", H, "          S.FOLLOW_STALLED,\n", "", FS),
     ("b2 the mage has no row", M, "          S.FOLLOW_STALLED,\n", "", FS),
@@ -182,6 +185,9 @@ MUTS = [
     ("d25 the start's lift a step farther", E,
      '                self._send_step(mp, w["sent"], again=True, lift=True)\n            return',
      '                self._send_step(mp, carrot, again=True, lift=True)\n            return', LS),
+    # review-small2-20261210 item 5: the reviewer's surviving r8 (the start's wait names the farthest companion)
+    ("d26 the start's wait names the nearest", E, "        n, d, p = max(loose, key=lambda x: x[1])",
+     "        n, d, p = min(loose, key=lambda x: x[1])", LS),
 ]
 
 

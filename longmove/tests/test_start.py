@@ -250,6 +250,20 @@ class WhoIsWaitedFor(unittest.TestCase):
         self.assertIn("Owenblade", w.wait[1])
         self.assertTrue(w.w["path"], "the path is planned, its first step waits")
 
+    def test_the_wait_and_the_stop_name_the_farthest(self):
+        """review-small2-20261210 item 5 (the reviewer's r8): two companions beyond the radius, 12 and 20 yd (both
+        inside group_yd 30): the wait text and the straggler's stop name the farther one, with his distance."""
+        wd, w = thunder_axe(stuck=("Owenblade", "Owenlight"), straggle_max_s=10.0)
+        wd.m["Owenblade"]["pos"] = [S[0] - 12.0, S[1], S[2]]
+        wd.m["Owenlight"]["pos"] = [S[0] - 20.0, S[1], S[2]]
+        wd.run(w, 3)
+        self.assertEqual(w.wait[0], "start")
+        self.assertIn("等 Owenlight 跟上（离主力 20 码", w.wait[1])
+        self.assertNotIn("Owenblade", w.wait[1])
+        wd.run(w, 20)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Owenlight 掉队 20 码，等了 10 秒没跟上，停在 [-367.3, 1762.8, 138.4]", w.why)
+
 
 class TheRestAsBefore(unittest.TestCase):
     """Swimming steps, W5 / W6a under water, the straggler's wait: as before (msg_9399531c52e9 "照旧")."""

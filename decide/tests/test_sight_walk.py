@@ -175,6 +175,31 @@ class EndsAsTheFollowDid(unittest.TestCase):
         self.assertEqual((act(d)["do"], d["by"]), ("move", "Owenheal/C_fight/C2_danger"))
         self.assertIn("stop walking for", act(d)["why"])
 
+    def test_switching_to_another_ends_the_first_walk_with_a_line(self):
+        """review-small2-20261210 item 5 (the reviewer's r2): walking to Owenfrost out of sight, Owentank falls into
+        danger out of sight too: the walk switches to him, and the walk to Owenfrost ends with its own follow_end
+        line ("switch to Owentank") before his follow line."""
+        s = Sim()
+        s.walk_yd = 1.0
+        s.mobs = [mob("m1", (21, 0, 0), attacking="Owentank")]
+        s.set("Owentank", combat=True, pos=(20, 0, 0), hp=90, max_hp=654)
+        s.set("Owenfrost", combat=True, pos=(-20, 0, 0), hp=50, max_hp=372)
+        blocked(s, HEAL, LH3, RENEW, LH2, LH1, PWS)
+        s.round()                                        # Owenfrost: every spell fails for sight
+        d = s.round()
+        self.assertEqual((act(d)["do"], act(d)["pos"]), ("move", [-20.0, 0.0, 0.0]))
+        s.set("Owentank", combat=True, pos=(20, 0, 0), hp=15, max_hp=654)
+        out = [s.round() for _ in range(3)]              # his instants fail for sight, then the walk to him
+        moved = [d for d in out if act(d).get("do") == "move" and act(d)["pos"] == [20.0, 0.0, 0.0]]
+        self.assertTrue(moved, [d["by"] for d in out])
+        self.assertEqual(moved[0]["by"], "Owenheal/C_fight/C2_danger")
+        lines = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines() if '"spot"' in x]
+        seq = [(x["spot"], x["target"], x.get("why")) for x in lines if x["spot"] in ("follow", "follow_end")]
+        self.assertEqual([x[:2] for x in seq], [("follow", "Owenfrost"), ("follow_end", "Owenfrost"),
+                                                ("follow", "Owentank")])
+        self.assertEqual(seq[1][2], "switch to Owentank")
+        self.assertEqual(s.guard.memory["los_follow"]["name"], "Owentank")
+
 
 class HeKeepsMoving(unittest.TestCase):
     """review-small2-20261210 item 1: the walk's re-send is sight_follow's, in C2_danger's / C4_heal's place, no longer
