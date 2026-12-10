@@ -574,13 +574,19 @@ class Walker:
                 out.append((f"第 {s.get('n', i + 1)} 段步行路线", m, [a, b]))
         return out
 
-    def _water_text(self, where, h, main_yd=None):
+    def _water_text(self, where, h, main_yd=None, others=()):
         """The refusal / stop words (the Supervisor's text): '这段路线 X 分钟前因为在水下停过（在 [x, y, z] 附近，...），
-        换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发'."""
+        换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发', then which place it is and how to forget it
+        (review-small4-20261210 low 7: '（水下记忆第 N 处；确定那里能走可以 POST /api/longmove/water/forget {"id": N}）'),
+        with the other places it passes too (others: the hits, h's own left out)."""
         near = f"；主力现在离它 {main_yd:.0f} 码，先离开这片水或者带 ignore_water" if main_yd is not None and \
             main_yd <= self.cfg["water_memory_yd"] else ""
+        more = [str(x["id"]) for x in others if x["id"] != h["id"]]
+        also = f"；另外还经过第 {'、'.join(more)} 处" if more else ""
+        forget = json.dumps({"id": h["id"]})
         return (f"这段路线 {water_mod.describe(h, self.deps.clock())}，{where}离它 {h['yd']} 码{near}；"
-                f"换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发")
+                f"换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发"
+                f"（水下记忆第 {h['id']} 处{also}；确定那里能走可以 POST /api/longmove/water/forget {forget}）")
 
     def _water_start(self, plan, v, main):
         """-> an error answer when one of the plan's walks (_water_lines) passes within water_memory_yd (2-D) of a
@@ -600,7 +606,7 @@ class Walker:
             return None
         where, h = min(found, key=lambda x: x[1]["yd"])
         main_yd = danger_mod.d2(here, h["at"]) if here is not None and mm.get("map") == h["map"] else None
-        return {"ok": False, "error": "没有出发：" + self._water_text(where, h, main_yd),
+        return {"ok": False, "error": "没有出发：" + self._water_text(where, h, main_yd, [x for _w, x in found]),
                 "water": [dict(x, where=w) for w, x in found]}
 
     def _water_path(self, mp, path):
@@ -615,7 +621,7 @@ class Walker:
         if not hits:
             return None
         self.water_hit = {"where": "path", "hits": hits[:5]}
-        return "停下：规划的" + self._water_text("路线", hits[0], danger_mod.d2(mp, hits[0]["at"]))
+        return "停下：规划的" + self._water_text("路线", hits[0], danger_mod.d2(mp, hits[0]["at"]), hits[1:])
 
     def _with_water_note(self, plan, v, main):
         """POST /api/longmove/plan (refuse_note): when the water memory refuses a start of this plan now (_water_start),

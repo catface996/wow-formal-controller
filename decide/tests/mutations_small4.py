@@ -210,6 +210,13 @@ MUTS = [
      "            if True:\n                with self.water_lock:", LW),
     ("c forget outside the service lock (930baf1)", H, "            with lock:   # the tick writes the memory under it",
      "            if True:   # the tick writes the memory under it", LW),
+    # low 7: the refusal / stop text names the place and how to forget it
+    ("c the text without the place (930baf1)", E,
+     '                f"（水下记忆第 {h[\'id\']} 处{also}；确定那里能走可以 POST /api/longmove/water/forget {forget}）")',
+     '                "")', LW),
+    ("c the other places not named", E, "        also = f\"；另外还经过第 {'、'.join(more)} 处\" if more else \"\"",
+     '        also = ""', LW),
+    ("c the forget body names no id", E, '        forget = json.dumps({"id": h["id"]})', "        forget = '{}'", LW),
 ]
 
 

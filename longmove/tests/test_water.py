@@ -5,6 +5,7 @@ route that does stops, unless ignore_water; POST /plan says would_refuse; GET /a
 starts on the same route (logs/longmove.jsonl seq 511-536).
 Run from the project root: python -m unittest discover -s longmove/tests -t ."""
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -275,6 +276,8 @@ class Duskwood20261210(unittest.TestCase):
             "没有出发：这段路线 1 分钟前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近），第 1 段步行路线离它 0 码；"
             "主力现在离它 0 码，先离开这片水或者带 ignore_water；换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发"),
             ans["error"])
+        self.assertTrue(ans["error"].endswith(
+            '（水下记忆第 1 处；确定那里能走可以 POST /api/longmove/water/forget {"id": 1}）'), ans["error"])
         self.assertEqual((ans["water"][0]["id"], ans["water"][0]["where"]), (1, "第 1 段步行路线"))
         self.assertEqual(w.phase, "stopped", "nothing moves")
         ref = [e for e in wd.events if e["event"] == "water_refused"]
@@ -357,6 +360,8 @@ class Route(unittest.TestCase):
         wd.run(w, 3)
         self.assertEqual(w.phase, "stopped")
         self.assertTrue(w.why.startswith("停下：规划的这段路线 2 分钟前因为在水下停过（在 [0.0, 0.0, 0.0] 附近），路线离它 20 码"),
+                        w.why)
+        self.assertTrue(w.why.endswith('（水下记忆第 1 处；确定那里能走可以 POST /api/longmove/water/forget {"id": 1}）'),
                         w.why)
         self.assertEqual(w.state()["water"]["where"], "path")
 
@@ -496,6 +501,26 @@ class Api(unittest.TestCase):
             self.assertEqual([p["id"] for p in self.w.water.places], [1, 2])
         t.join(5)
         self.assertEqual((out["ans"][0], [p["id"] for p in out["ans"][1]["forgot"]]), (200, [1]))
+
+    def test_the_refusal_names_the_place_and_its_forget_works_as_written(self):
+        """review-small4-20261210 low 7: the refusal's text says which place and how to forget it; the request as the
+        text writes it forgets that place, and the start goes. Two places on the way: the nearest is named, the other
+        too."""
+        self.w.water.remember(0, [(-11100.0, 400.0, 19.0)], self.wd.now - 5.0, WHY)     # place 3, also on the way
+        code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
+        self.assertFalse(ans["ok"])
+        self.assertIn("（水下记忆第 1 处；另外还经过第 3 处；确定那里能走可以 POST /api/longmove/water/forget {\"id\": 1}）",
+                      ans["error"])
+        self.assertEqual(sorted(x["id"] for x in ans["water"]), [1, 3])
+        for k in (1, 3):
+            code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
+            self.assertFalse(ans["ok"], k)
+            body = json.loads(re.search(r"POST /api/longmove/water/forget (\{[^}]*\})", ans["error"]).group(1))
+            self.assertEqual(body, {"id": k})
+            code, f = self.post("/api/longmove/water/forget", body)
+            self.assertEqual((code, [p["id"] for p in f["forgot"]]), (200, [k]))
+        code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
+        self.assertTrue(ans["ok"], ans)
 
 
 if __name__ == "__main__":
