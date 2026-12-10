@@ -587,6 +587,18 @@ f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight'
 check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
 check('sight follow node translated', f.text.includes('跟过去看到人'), f);
+// since 2026-12-10 the sight follow walks to where he stands, re-sent as he moves (how "walk", Supervisor msg_e36503f2ceac A)
+f = g({ spot: 'follow', rule: 'C4_heal/los', target: 'Owentank', why: 'Owentank 58%: no line of sight', at: [-347.3, 1762.8, 138.4], yd: 31.0, trigger: { hit_by: [], hp: 100 }, how: 'walk', to: [-339.5, 1732.9, 140.1] });
+check('sight walk line', f.key === 'spot' && f.cls === 'c-incident' && f.text.startsWith('治疗看不到要加血的人：Owentank 58% 要加血，看不到他')
+  && f.text.includes('走到 Owentank 站的位置 (-339, 1733, 140)（相距 31 码）') && f.text.includes('不用服务器跟随') && !f.text.includes('服务器带过去') && !/undefined/.test(f.text), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'close', after_s: 6, yd: 4.2, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: close', f.cls === 'c-incident' && f.text.includes('不再走向 Owentank：已经到他身边 5 码内') && f.text.includes('走了 6 秒') && !f.text.includes('停止跟随'), f);
+f = g({ spot: 'follow_end', rule: 'C2_danger/los', target: 'Owenblade', why: 'refused', after_s: 1, yd: 6.6, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: refused is a warning', f.cls === 'c-error' && f.text.includes('服务器拒绝走过去') && !f.text.includes('拒绝跟随'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'timeout', after_s: 10, yd: 27.4, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: timeout', f.cls === 'c-error' && f.text.includes('走了 10 秒还看不到'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owenfrost', why: 'switch to Owentank', after_s: 3, yd: null, sees: null, at: [1, 2, 3], hp: 80, how: 'walk' });
+check('sight walk end: switch', f.text.includes('改去找 Owentank') && !/undefined|null/.test(f.text), f);
 // the mana potion (decide/trees/healer.py C2_mana_potion, executor use_item)
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });

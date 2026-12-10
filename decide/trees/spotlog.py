@@ -20,16 +20,18 @@ Every safe-spot decision of every guard becomes one line of its log, logs/decide
            end()); why says which.
   resume   a rule walks on to a spot it chose before (the healer's safe spot after a line-of-sight walk): tracked
            again, no new pick line.
-  follow   no walk point: the healer follows the person it cannot see (user 2026-12-05 "看不到人，就跟随"; rules
-           C2_danger/los and C4_heal/los): whom, why, how far, the trigger.
+  follow   no walk point picked: the healer goes after the person it cannot see (user 2026-12-05 "看不到人，就跟随";
+           rules C2_danger/los and C4_heal/los): whom, why, how far, the trigger. Since 2026-12-10 (Supervisor
+           msg_e36503f2ceac A) a walk to where he stands, re-sent as he moves: how "walk", to (his position); before,
+           the server follow on him (no how).
   follow_end  that follow is over: why (sees him, close, timeout, refused, broken by another walk, gone, fight over,
-           switch to someone else), after how long, how far he is, whether its look shows him.
+           switch to someone else), after how long, how far he is, whether its look shows him; how "walk" as above.
   log_error  one of these functions failed: the error, and the tracking is dropped. The log never changes a
            decision (review-spotlog-20261204.md item 1): every entry is guarded and track() runs last in prepare.
 
 Which rules: the safe spots, Owenheal C3_safe_spot, Owenfrost C2_survive and C3_walk_off, Owenblade C4_threat (to the
 tank); and the other positioning walks that pick a point: Owenheal C2_danger/approach, C4_heal/approach (to reach the
-one it heals; to see him it follows him since 2026-12-05: follow / follow_end lines), Owenfrost C4_los, C4_step_in, C3_rescue/step_in and
+one it heals; to see him it follows him since 2026-12-05, walking to where he stands since 2026-12-10: follow / follow_end lines), Owenfrost C4_los, C4_step_in, C3_rescue/step_in and
 C5_wand/step_in (to see / reach its target; the last one into wand range with no mana for a spell, 2026-12-08). Owentank and Owenlight never pick a point (they only attack; the server walks them into melee).
 Every point is a real one (decide/trees/realspots.py): source "own" (its own trail), "trail" (another member's
 trail), "member" (where a member stands); candidates["picked"] names whose point, the n-th of that trail. The trees call pick / none / void in the rule and track() in prepare (after
@@ -219,16 +221,19 @@ def end(c, rule, to, why):
 
 
 @_guarded
-def follow(c, rule, target, why, yd):
-    """`rule` follows `target` instead of walking to a point (the healer out of his sight)."""
-    emit(c, "follow", rule=rule, target=target, why=why, at=_p(c.my.get("pos")), yd=_r(yd), trigger=trigger(c))
+def follow(c, rule, target, why, yd, **extra):
+    """`rule` goes after `target` instead of walking to a point it picked (the healer out of his sight): since
+    2026-12-10 a walk to where he stands, how="walk" and to (his position it walks to); before, the server follow."""
+    emit(c, "follow", rule=rule, target=target, why=why, at=_p(c.my.get("pos")), yd=_r(yd), trigger=trigger(c),
+         **{k: (_p(v) if k == "to" else v) for k, v in extra.items()})
 
 
 @_guarded
-def follow_end(c, rule, target, why, after_s, yd=None, sees_him=None):
-    """That follow is over: why, after how long, how far he is now, whether its own look shows him."""
+def follow_end(c, rule, target, why, after_s, yd=None, sees_him=None, **extra):
+    """That follow is over: why, after how long, how far he is now, whether its own look shows him (how="walk": the
+    walk to him)."""
     emit(c, "follow_end", rule=rule, target=target, why=why, after_s=_r(after_s), yd=_r(yd), sees=sees_him,
-         at=_p(c.my.get("pos")), hp=c.my.get("hp_pct"))
+         at=_p(c.my.get("pos")), hp=c.my.get("hp_pct"), **extra)
 
 
 @_guarded

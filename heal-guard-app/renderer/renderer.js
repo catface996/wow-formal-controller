@@ -523,19 +523,25 @@ function spotState(r) {
 }
 const FOLLOW_END = { 'sees him': '看到他了，停下加血', close: '已经到他身边 5 码内', timeout: '跟了 10 秒还看不到，放弃，8 秒内不再跟他',
   refused: '服务器拒绝跟随，8 秒内不再跟他', broken: '被别的动作打断（安全点、停下读条）', gone: '他死了或不在附近', 'fight over': '战斗结束' };
-function followEnd(w) {
+// since 2026-12-10 the sight follow is a walk to where he stands, re-sent as he moves (how "walk", Supervisor
+// msg_e36503f2ceac A: the server follow did not move the healer); the texts above stay for the older lines
+const WALK_END = { ...FOLLOW_END, timeout: '走了 10 秒还看不到，放弃，8 秒内不再去找他', refused: '服务器拒绝走过去，8 秒内不再去找他' };
+function followEnd(w, walk) {
   const k = /^switch to (\S+)$/.exec(String(w || ''));
-  return k ? `改去跟 ${k[1]}` : FOLLOW_END[w] || w || '';
+  if (k) return walk ? `改去找 ${k[1]}` : `改去跟 ${k[1]}`;
+  return (walk ? WALK_END : FOLLOW_END)[w] || w || '';
 }
 function spotText(r) {
   const rule = SPOT_RULE[r.rule] || r.rule || '';
   const a = r.anchor || {};
   const mob = r.nearest_fight_mob;
+  const walk = r.how === 'walk';
   switch (r.spot) {
     case 'follow':
+      if (walk) return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 走到 ${r.target} 站的位置 ${xyz(r.to)}（相距 ${r.yd ?? '?'} 码），在 ${xyz(r.at)}；他走动就跟着重发，不用服务器跟随`;
       return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 跟随 ${r.target}（相距 ${r.yd ?? '?'} 码），在 ${xyz(r.at)}；不选点，服务器带过去`;
     case 'follow_end':
-      return `${rule}：停止跟随 ${r.target}：${followEnd(r.why)}（跟了 ${r.after_s ?? '?'} 秒${r.yd != null ? `，相距 ${r.yd} 码` : ''}`
+      return `${rule}：${walk ? '不再走向' : '停止跟随'} ${r.target}：${followEnd(r.why, walk)}（${walk ? '走' : '跟'}了 ${r.after_s ?? '?'} 秒${r.yd != null ? `，相距 ${r.yd} 码` : ''}`
         + `${r.sees === true ? '，看得到他' : r.sees === false ? '，看不到他' : ''}${r.hp != null ? `，自己血量 ${r.hp}%` : ''}），在 ${xyz(r.at)}`;
     case 'pick':
       return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 从 ${xyz(r.from)} 去 ${xyz(r.to)}，走 ${r.walk_yd} 码；`
