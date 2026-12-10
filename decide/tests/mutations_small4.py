@@ -17,7 +17,8 @@ so b_follow never has itself as the main); c: the first walk's start moved to wh
 the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there).
 Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there;
 low 4 the 4 yd height cap; low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8;
-Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40 / 15).
+Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40 / 15; medium 2 the main walks back
+beside one waiting ashore, Supervisor msg_ce1b1a40d89b).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -278,6 +279,32 @@ MUTS = [
      "                pass", LW),
     ("c the lines at 0", E, '        near_yd, route_yd = self.cfg["water_memory_yd"], self.cfg["water_route_yd"]',
      '        near_yd, route_yd = self.cfg["water_memory_yd"], 0.0', LW),
+    # medium 2 (Supervisor msg_ce1b1a40d89b, decision b): a member waiting ashore for the main: the main walks back
+    # beside him, stop, the place remembered; the guard publishes the wait in its decision record
+    ("c shore_back never (930baf1)", E, "        if self._shore_back(mm, mp, now, far):", "        if False:", LW),
+    ("c shore_back without the guard's word", E,
+     '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]',
+     "            ashore = list(far)", LW),
+    ("c shore_back for one still floating", E,
+     '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]',
+     "            ashore = [(n, d, p) for n, d, p in far if n in waits]", LW),
+    ("c shore_back with the main on land", E, '            if not far or mm.get("swimming") is not True:',
+     "            if not far:", LW),
+    ("c shore_back not remembered", E, "        place = self._water_learn(mp_map, [r1(q) for q in pts], why)",
+     "        place = None", LW),
+    ("c shore_back stops at once", E, "        there = d2(mp, to) <= SHORE_BACK_THERE_YD or", "        there = True or", LW),
+    ("c shore_back never sent again", E, 'now - sb["sent_t"] >= SHORE_BACK_RESEND_S) and not', 'False) and not', LW),
+    ("c shore_back's halt where it stands", E, '        self._stop(why, halt_at=list(sb["at"]))', "        self._stop(why)",
+     LW),
+    ("c shore_back without its timeout", E, '        if there or now - sb["t"] > c["straggle_max_s"]:',
+     "        if there:", LW),
+    ("c an old guard record counts", V, "0.0 <= now - ts <= SHORE_WAIT_FRESH_S", "0.0 <= now - ts", LW),
+    ("c a dry run's record counts", V, 'if not isinstance(rec, dict) or rec.get("dry_run") or rec.get("state")',
+     'if not isinstance(rec, dict) or rec.get("state")', LW),
+    ("b the wait not in the decision record", "decide/runner.py", '            rec["shore_wait"] = ctx.flags["shore_wait"]',
+     "            pass", D),
+    ("b the record says ashore while it floats", B, '"ashore": c.me.get("swimming") is False, "at": _p(pos)}',
+     '"ashore": True, "at": _p(pos)}', D),
 ]
 
 

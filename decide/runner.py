@@ -322,6 +322,10 @@ class Guard:
                "second": ({k: second[k] for k in ("action", "by", "result")} if second else None),
                "errors": res["errors"] + errors2, "decide_ms": res["ms"], "latency_ms": latency,
                "dry_run": self.dry_run}   # read by the other guards (the mage hands water only to a live guard)
+        if ctx is not None and isinstance(ctx.flags.get("shore_wait"), dict):
+            # breath.prepare: it waits for the main to leave the water (small-4 B); longmove reads it
+            # (live.Live.shore_waits; review-small4-20261210 medium 2)
+            rec["shore_wait"] = ctx.flags["shore_wait"]
         if self.dry_run:
             rec["marks"] = self.marks_written or {}   # what a live guard would have published
         snapshot.write(rec, self.out_path)

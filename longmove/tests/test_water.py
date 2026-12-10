@@ -5,6 +5,7 @@ route that does stops, unless ignore_water; POST /plan says would_refuse; GET /a
 starts on the same route (logs/longmove.jsonl seq 511-536).
 Run from the project root: python -m unittest discover -s longmove/tests -t ."""
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -338,6 +339,145 @@ class Duskwood20261210(unittest.TestCase):
         self.assertEqual(w.water.places, [])
         self.assertTrue([e for e in wd.events if e["event"] == "water_error" and "copied to" in e["error"]])
         self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"])
+
+
+class ShoreBack(unittest.TestCase):
+    """review-small4-20261210 medium 2 (Supervisor msg_ce1b1a40d89b, decision b), the reviewer's case: the healer and
+    the mage surfaced and wait ashore for the main to leave the water (their guards' small-4 B wait, published as the
+    shore_wait of their decision records: deps.shore_waits), the main swims on and gets farther than group_yd (30)
+    from them. 930baf1: the main halted in the water and waited for them, they waited for it, 40 s later the move
+    stopped "Owenheal 掉队 N 码". Now the main walks back beside the farthest of them (where he stands, dry ground)
+    and the move stops with the Supervisor's text; the place goes into the water memory and a later start from there
+    is refused. The bank from x RIVER_X east, the river west of it; the walk goes west into it."""
+
+    RIVER_X = -10.0
+    END_W = (-300.0, 0.0, 0.0)
+
+    def world(self, waits=True, ashore=True):
+        wd = WaterWorld([walk_seg(1, (0.0, 0.0, 0.0), self.END_W)], start=(0.0, 0.0, 0.0))
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(self.END_W)),
+                                "segments": [walk_seg(1, wd.m["Owentank"]["pos"], self.END_W)]}
+        for n in ("Owenheal", "Owenfrost"):
+            wd.m[n]["stuck"] = True                                   # their guards hold them ashore (small-4 B)
+
+        def shore_waits():
+            if not waits or not wd.m["Owentank"]["swimming"]:         # the guards publish it while the main swims
+                return {}
+            return {n: {"main": "Owentank", "since": wd.now - 5.0, "ashore": ashore, "at": list(wd.m[n]["pos"])}
+                    for n in ("Owenheal", "Owenfrost")}
+        wd.shore_waits = shore_waits
+        return wd
+
+    def water(self, wd):
+        for m in wd.m.values():
+            m["swimming"], m["breath"] = m["pos"][0] < self.RIVER_X, None
+
+    def test_the_main_walks_back_beside_the_healer_and_the_move_stops(self):
+        wd = self.world()
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 60, each=self.water)
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal 旁边，"
+                                         "交回执行者（记作水下记忆第 1 处；确定能游过去可以 POST /api/longmove/water/forget "
+                                         '{"id": 1}）'), w.why)
+        back = [e for e in wd.events if e["event"] == "shore_back"]
+        self.assertEqual((len(back), back[0]["to"], back[0]["who"], back[0]["at"]),
+                         (1, "Owenheal", ["Owenheal", "Owenfrost"], [-4.0, 0.0, 0.0]))
+        self.assertGreater(back[0]["yd"], 30.0)
+        self.assertFalse([e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"], "no straggler wait")
+        moves = [c[3] for c in wd.sent("move_to", "Owentank") if c[0] >= back[0]["t"]]
+        self.assertTrue(moves and all([a["x"], a["y"], a["z"]] == [-4.0, 0.0, 0.0] for a in moves), moves)
+        self.assertLessEqual(math.hypot(*(a - b for a, b in zip(wd.m["Owentank"]["pos"][:2], [-4.0, 0.0]))), 3.0)
+        self.assertLess(wd.now - back[0]["t"], 15.0, "back within seconds, not after 40")
+        learned = [e for e in wd.events if e["event"] == "water_learned"]
+        self.assertEqual(len(learned), 1)
+        entry, turn = learned[0]["dives"][0], learned[0]["dives"][-1]
+        self.assertGreaterEqual(entry[0], self.RIVER_X, "where the main went into the water (its last dry point)")
+        self.assertLess(turn[0], -30.0, "where it turned back, in the river")
+        self.assertEqual(w.state()["water"]["where"], "shore_back")
+        ans = w.start("0:-300,0,0", walk_only=True)
+        self.assertFalse(ans["ok"], "a later start from there is refused")
+        self.assertIn("因为在水下停过", ans["error"])
+
+    def test_930baf1_without_the_guards_word_the_straggler_wait_as_before(self):
+        """Control: the same walk, the guards publish no wait (an older guard, or one not running): the main halts in
+        the water and waits 40 s, then "掉队" (straggle_max_s)."""
+        for kw in ({"waits": False}, {"ashore": False}):              # also one still floating: not "ashore"
+            wd = self.world(**kw)
+            w = walker(wd)
+            self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+            wd.run(w, 70, each=self.water)
+            self.assertEqual(w.phase, "stopped", (kw, w.why))
+            self.assertIn("Owenheal 掉队", w.why, kw)
+            self.assertFalse([e for e in wd.events if e["event"] in ("shore_back", "water_learned")], kw)
+
+    def test_not_while_the_main_is_on_dry_ground(self):
+        """A straggler while the main walks on land: the straggler wait (the guards would not say they wait then)."""
+        wd = self.world()
+        wd.shore_waits = lambda: {n: {"main": "Owentank", "ashore": True} for n in ("Owenheal", "Owenfrost")}
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 70)                                                 # nobody swims
+        self.assertIn("Owenheal 掉队", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "shore_back"])
+
+    def test_the_main_cannot_get_back_it_stops_after_straggle_max_s(self):
+        wd = self.world()
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+
+        def each(wd):
+            self.water(wd)
+            if [e for e in wd.events if e["event"] == "shore_back"]:
+                wd.m["Owentank"]["stuck"] = True                      # it does not get back
+        wd.run(w, 70, each=each)
+        self.assertEqual(w.phase, "stopped")
+        self.assertRegex(w.why, r"^Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力往 Owenheal 那里走了 4\d 秒"
+                                r"还没到（离他 \d+ 码），交回执行者（记作水下记忆第 1 处；")
+        resent = [c for c in wd.sent("move_to", "Owentank") if [c[3]["x"], c[3]["y"]] == [-4.0, 0.0]]
+        self.assertGreaterEqual(len(resent), 8, "sent again every 5 s")
+        self.assertEqual(len([e for e in wd.events if e["event"] == "water_learned"]), 1)
+
+
+class LiveShoreWaits(unittest.TestCase):
+    """live.Live.shore_waits reads the guards' decision records (a temporary folder, never data/decisions)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.live = SimpleNamespace(decisions_dir=self.dir, members={"Owenheal": 1, "Owenfrost": 2, "Owenlight": 3,
+                                                                     "Owenblade": 4, "Owentank": 5},
+                                    clock=lambda: 2000.0)
+
+    def put(self, name, **rec):
+        (self.dir / f"{name}.json").write_text(json.dumps(dict({"state": "alive", "dry_run": False, "ts": 1999.0},
+                                                                **rec)), encoding="utf-8")
+
+    def test_fresh_live_records_with_a_wait_only(self):
+        sw = {"main": "Owentank", "since": 1950.0, "ashore": True, "at": [1.0, 2.0, 3.0]}
+        self.put("Owenheal", shore_wait=sw)
+        self.put("Owenfrost", shore_wait=dict(sw, ashore=False))
+        self.put("Owenlight", shore_wait=sw, ts=1994.9)                # 5.1 s old
+        self.put("Owenblade", shore_wait=sw, dry_run=True)
+        self.put("Owentank")                                           # no wait
+        got = live_mod.Live.shore_waits(self.live)
+        self.assertEqual(got, {"Owenheal": sw, "Owenfrost": dict(sw, ashore=False)})
+        self.put("Owenheal", shore_wait=sw, state="dead")
+        (self.dir / "Owenfrost.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(live_mod.Live.shore_waits(self.live), {})
+        self.assertEqual(live_mod.SHORE_WAIT_FRESH_S, 5.0)
+
+    def test_the_record_a_guard_writes(self):
+        """End to end with the record decide/runner.py writes while the healer waits ashore for a swimming main (the
+        decide tests' scene, decide/tests/test_breath.py MainWaitLine)."""
+        from decide.tests import test_breath as tb
+        t = tb.MainWaitLine("test_one_line_after_60_s_then_one_every_60_s")
+        p, _n0, _d = t.surfaced(main=(-2.0, 0.0, 0.0))
+        t.waits(p, 2)
+        self.live.decisions_dir, self.live.clock = p.tmp / "out", (lambda: p.now[0])
+        got = live_mod.Live.shore_waits(self.live)
+        self.assertEqual((list(got), got["Owenheal"]["ashore"], got["Owenheal"]["main"]), (["Owenheal"], True, "Owentank"))
 
 
 class Gaps(unittest.TestCase):

@@ -106,7 +106,10 @@ of its own dry points, else the nearest member on dry ground, more than ARRIVE_Y
 "ashore" line for each new point), on dry ground it waits (HOLD). The wait ends ("dry", with main_wait_s) when it is
 out of the water itself with the bar gone or full and the main is not in the water any more; then it follows as usual.
 Not changed: longmove's own follow of Owenlight / Owenblade (engine.py _follow); a main on dry ground across water
-(the 08:41 rock) is walked to as before.
+(the 08:41 rock) is walked to as before. Every pass of the wait for a main in the water it goes into the guard's
+decision record too (shore_wait {main, since, ashore, at}: decide/runner.py writes ctx.flags["shore_wait"]): longmove
+reads it (live.Live.shore_waits) and walks the main back beside one waiting ashore, then stops, instead of halting in
+the water for him (review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b).
 
 Log, logs/decide_<member>.jsonl, {"breath": event, ...} (decide/runner.py writes ctx.flags["breath_log"] after the
 pass; console key kind 「水下呼吸」):
@@ -520,6 +523,10 @@ def prepare(c):
     after = m.get(AFTER)     # (none any more when "dry" just ended it)
     if after and not ep and _main_wet(c) and (r is None or not r["draining"]):
         _main_wait(c, after, pos)   # not in the pass that ends an episode: its "ok" may start a new wait (below)
+        # what longmove reads of this wait (decide/runner.py: the decision record's shore_wait; review-small4-20261210
+        # medium 2): the main walks back beside one waiting ashore instead of halting in the water for him
+        c.flags["shore_wait"] = {"main": (c.main or {}).get("name"), "since": round(after["wet_t"], 1),
+                                 "ashore": c.me.get("swimming") is False, "at": _p(pos)}
     if r is None or not r["draining"]:
         if pos:
             m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}

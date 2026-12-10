@@ -1730,6 +1730,22 @@ class MainWaitLine(unittest.TestCase):
         self.assertNotIn("log_error", events(p, HEAL))
         self.assertEqual(got[-1][2][0]["wait_s"], 60.0)
 
+    def test_the_decision_record_says_it_waits_for_longmove(self):
+        """review-small4-20261210 medium 2: the wait goes into the guard's decision record (shore_wait; longmove's
+        Live.shore_waits reads it and walks the main back beside one waiting ashore): ashore true on dry ground, false
+        while it floats, none once the main is out of the water."""
+        def rec(p):
+            return json.loads((p.tmp / "out" / f"{HEAL}.json").read_text(encoding="utf-8"))
+        p, _n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0))
+        self.assertNotIn("shore_wait", rec(p), "the round of the ok: not yet")
+        t0 = p.now[0]
+        self.waits(p, 2)
+        self.assertEqual(rec(p)["shore_wait"], {"main": TANK, "since": t0, "ashore": True, "at": [20.0, 0.0, 2.0]})
+        self.waits(p, 1, heal=lambda p, k: under(p, HEAL, 40, state="recovering", pos=(8, 0, 0)))
+        self.assertEqual((rec(p)["shore_wait"]["ashore"], rec(p)["shore_wait"]["since"]), (False, t0))
+        self.waits(p, 2, main_wet=lambda k: False)
+        self.assertNotIn("shore_wait", rec(p))
+
 
 # ---------- the incident: 2026-12-09 12:09-12:11 UTC, Hillsbrad (Supervisor msg_65f987b845e3) ----------
 SPOT = (-777.6, -280.8, 12.6)      # Owenheal and Owenfrost from 12:09:50 until they died, under water

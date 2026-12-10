@@ -41,7 +41,10 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     hold_grace_s (its verdict comes a round later). Entering the pause, the main is stopped where it stands only
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
-  - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop); but one
+    whose guard waits ashore for a swimming main to leave the water (its decision record's shore_wait, small-4 B):
+    the main walks back beside him, then the move stops and hands back, the place goes into the water memory
+    (_shore_back; review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b);
   - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
     water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
     step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
@@ -105,7 +108,9 @@ error, kind}: one Orca message (a start's notify, sent from a thread when the mo
 save_outbox(entries) (the notifies not sent yet, kept across runs); check_terminal(handle) -> True / False / None (a
 notify target before a start); backoff() -> {"on", "pace_s", ...} and pace_wait(member) -> s
 (the collector's backoff, live.backoff_of / Live.pace_wait; without them the pacing is as before); call_now(member,
-tool, **a) (a stop or a ride's leave sent at once, never held by the backoff pace; without it: call).
+tool, **a) (a stop or a ride's leave sent at once, never held by the backoff pace; without it: call); shore_waits()
+-> {member: {"ashore", ...}} (the guards that wait ashore for the main to leave the water, Live.shore_waits; without
+it none: the straggler wait as before; review-small4-20261210 medium 2).
 
 The collector's backoff (Supervisor msg_c559a8784f0f, 2026-12-09: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令
 间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担"): while the latest snapshot record is fresh and says the
@@ -162,6 +167,10 @@ AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where
 # follow_every_s, 5 s, one swimming at the surface fell 35 yd behind and held the walk for him 4 times in 40 s:
 # review-breath-w1-w5-followup-20261209 low 3)
 AIR_WALK_S, AIR_WALK_YD = 2.0, 4.0
+# review-small4-20261210 medium 2 (_shore_back): the main's walk back to a member waiting ashore is sent again this
+# often (the server walks a move_to to its end; again in case one was lost or cut short), and it is there this close
+# across (else within reach_yd with its status saying it does not swim)
+SHORE_BACK_RESEND_S, SHORE_BACK_THERE_YD = 5.0, 3.0
 BACKOFF_LOG_S = 60.0    # at most one "backoff" line (following the collector's backoff starts / ends) this often
 SURFACE_LOG_YD = 0.5    # W6a: a water surface raised by this much or more gets a swim_surface "set" line
 SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or higher still shows that surface: it is
@@ -544,19 +553,21 @@ class Walker:
             self.log("water_error", error=f"save: {type(x).__name__}: {str(x)[:160]}")
 
     def _water_learn(self, map_, dives, why):
-        """W5 stopped this move for the main's dives: remember the place (its dive points, the map) and write the file;
-        one water_learned line."""
+        """W5 stopped this move for the main's dives (or _shore_stop for a member waiting ashore): remember the place
+        (its dive points, the map) and write the file; one water_learned line -> the place, or None."""
         try:
             with self.water_lock:
                 place, new = self.water.remember(map_, dives, self.deps.clock(), why, (self.req or {}).get("to"))
             if place is None:
                 self.log("water_error", error=f"not remembered: map {map_!r}, dives {dives!r}")
-                return
+                return None
             self._save_water()
             self.log("water_learned", id=place["id"], map=place["map"], at=place["at"], dives=place["dives"],
                      stops=place["stops"], new=new)
+            return place
         except Exception as x:  # noqa: BLE001
             self.log("water_error", error=f"learn: {type(x).__name__}: {str(x)[:160]}")
+            return None
 
     def _water_lines(self, plan, v, main):
         """The plan's walks as straight lines with their map and radius (review-small4-20261210 low 5, Supervisor
@@ -2638,6 +2649,79 @@ class Walker:
         last = self.air_walk_t.get(n)
         return last is None or now - last["t"] >= AIR_WALK_S or d3(last["to"], mp) > AIR_WALK_YD
 
+    # --- a member waits ashore for the main to leave the water (review-small4-20261210 medium 2) -------------------
+    def _shore_waits(self):
+        """The members whose guard says it waits for the main to leave the water (deps.shore_waits: the shore_wait of
+        each guard's last decision record, live.Live.shore_waits) -> {member: wait}; {} when not known."""
+        if not hasattr(self.deps, "shore_waits"):
+            return {}
+        try:
+            got = self.deps.shore_waits()
+        except Exception:  # noqa: BLE001  not known: the straggler wait as before
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def _shore_back(self, mm, mp, now, far):
+        """review-small4-20261210 medium 2 (Supervisor msg_ce1b1a40d89b, decision b): a member farther than group_yd
+        from a main that swims, whose guard says it waits ashore for the main to leave the water (small-4 B: the
+        guard's own word, the shore_wait of its decision record, _shore_waits; not a guess from positions: a member
+        whose guard does not run, or who stands for another reason, is none) gets no straggler wait (the main halted in
+        the water while he waits for it to leave: 40 s, then "掉队", the same again after a restart). The main walks
+        back to where that member stands (a real point, on dry ground), sent again every SHORE_BACK_RESEND_S; there (or
+        after straggle_max_s) the move stops and hands back, and the place (where the main went into the water, its
+        dives, where it turned back) goes into the water memory: a later start there is refused. -> True when it took
+        this tick."""
+        c, w = self.cfg, self.w
+        sb = w.get("shore_back")
+        if sb is None:
+            if not far or mm.get("swimming") is not True:
+                return False
+            waits = self._shore_waits()
+            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]
+            if not ashore:
+                return False
+            n, d, p = max(ashore, key=lambda x: x[1])
+            others = sorted(m for m, x in waits.items() if m not in (n, self.main) and (x or {}).get("ashore") is True)
+            sb = w["shore_back"] = {"to": n, "who": [n] + others,
+                                    "at": [round(float(v), 2) for v in p], "t": now, "sent_t": None,
+                                    "turn": [round(float(v), 2) for v in mp], "map": mm.get("map")}
+            self.far_since = None
+            self.log("shore_back", to=n, who=sb["who"], at=r1(p), yd=round(d, 1), main_at=r1(mp))
+        to, n = sb["at"], sb["to"]
+        there = d2(mp, to) <= SHORE_BACK_THERE_YD or (d3(mp, to) <= c["reach_yd"] and mm.get("swimming") is False)
+        if there or now - sb["t"] > c["straggle_max_s"]:
+            self._shore_stop(mm, mp, now, sb, there)
+            return True
+        if (sb["sent_t"] is None or now - sb["sent_t"] >= SHORE_BACK_RESEND_S) and not self._held(self.main):
+            sb["sent_t"] = now
+            try:
+                self._call(self.main, "move_to", x=to[0], y=to[1], z=to[2])
+            except Exception:  # noqa: BLE001  logged in _call; sent again in SHORE_BACK_RESEND_S
+                pass
+        self._wait("shore_back", f"主力回到 {n} 旁边：{'、'.join(sb['who'])} 在岸上等主力出水（离主力 {d3(mp, to):.0f} 码）")
+        return True
+
+    def _shore_stop(self, mm, mp, now, sb, there):
+        """_shore_back's end: the water memory gets the place (the main's last dry point before the water, self.main_dry
+        on this map, its dive points of this walk, where it turned back), then the stop (the Supervisor's text, the
+        place's id and how to forget it); the main's halt goes to the member's point."""
+        n, who = sb["to"], "、".join(sb["who"])
+        mp_map = sb.get("map")
+        dry = self.main_dry if self.main_dry and self.main_dry.get("map") == mp_map else None
+        pts = ([list(dry["pos"])] if dry else []) + list((self.w.get("dive") or {}).get("pts") or []) + [sb["turn"]]
+        why = (f"{who} 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 {n} 旁边，交回执行者" if there else
+               f"{who} 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力往 {n} 那里走了 "
+               f"{now - sb['t']:.0f} 秒还没到（离他 {d3(mp, sb['at']):.0f} 码），交回执行者")
+        place = self._water_learn(mp_map, [r1(q) for q in pts], why)
+        if place:
+            self.water_hit = {"where": "shore_back", "hits": [{"id": place["id"], "map": place["map"], "at": place["at"],
+                                                               "stops": place["stops"]}]}
+            why += f"（记作水下记忆第 {place['id']} 处；确定能游过去可以 POST /api/longmove/water/forget " \
+                   f"{json.dumps({'id': place['id']})}）"
+        self.log("shore_back_end", to=n, there=there, after_s=round(now - sb["t"], 1), main_at=r1(mp),
+                 **({"place": place["id"]} if place else {}))
+        self._stop(why, halt_at=list(sb["at"]))
+
     def _air(self, m):
         """air_of with this tick's view age and water_status_max_s (W5)."""
         return air_of(m, self.view_age_s, self.cfg["water_status_max_s"])
@@ -2826,6 +2910,8 @@ class Walker:
         if self._air(mm) == "ok":
             w["water_air"] = None
         far = self._follow(mem, mp, now)
+        if self._shore_back(mm, mp, now, far):       # review-small4-20261210 medium 2: not the straggler wait below
+            return
         if far:
             n, d, p = max(far, key=lambda x: x[1])
             if self.far_since is None:
