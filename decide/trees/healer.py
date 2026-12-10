@@ -99,6 +99,13 @@ LOS_FAILS, LOS_WINDOW_S, LOS_STAND_YD = 2, 8.0, 3.0
 # server follow did not move it at all; sight_follow)
 LOS_FOLLOW_CLOSE_YD, LOS_FOLLOW_MAX_S, LOS_FOLLOW_RETRY_S, LOS_FOLLOW_SEEN_S = LOS_STAND_YD + 2, 10.0, 8.0, 2.0
 SIGHT_WALK_WHY = "walk to him"   # how every move of that walk's why ends (sight_follow): its own moves (sight_walk_lost)
+# a cap on the walks to him one after another (Supervisor msg_7336a6783da6 (2), review-small2-followup2-20261210: a walk
+# ended "arrived" at its point while he went on, the next one began in the same round, each with its own 10 s, and the
+# reviewer's probe walked 59 s in a row without ever seeing him): LOS_CHASE_MAX_S since the chase began, carried into a
+# new walk to the same man that starts within LOS_CHASE_GAP_S of an "arrived" end, started again whenever Owenheal's own
+# look shows him; then C1 ends the walk "gave up", LOS_FOLLOW_RETRY_S without a walk to him as after a timeout. The
+# walks of C2_danger and of C4_heal alike
+LOS_CHASE_MAX_S, LOS_CHASE_GAP_S = 20.0, 3.0
 SAFE_ANCHOR_YD, SAFE_FIGHT_MOB_YD, SAFE_IDLE_MOB_YD = 30.0, 12.0, 15.0
 SAFE_VOID_YD, AOE_MARGIN_YD = 4.0, 2.0   # a spot without sight to the main voids its neighbours too
 SAFE_REPICK_S = 6.0
@@ -319,7 +326,10 @@ def sight_follow(c, rule, p, why):
     It was the server follow on his unit id until 2026-12-10 (Supervisor msg_e36503f2ceac A): live 2026-12-10
     00:39:55 (Thunder Axe Fortress) the follow on Owentank 31 yd off did not move Owenheal for 6 s, at 00:41:35 the
     one on Owenblade 6.6 yd off for 3 s, while move_to from the same spot walked (00:41:29 8 yd, 00:41:50 26 yd in
-    5 s). It ends as the follow did: C1 (sees him, close, timeout, gone), prepare (refused, broken, fight over).
+    5 s). It ends as the follow did: C1 (sees him, close, timeout, gone; since 2026-12-10 also arrived and gave up),
+    prepare (refused, broken, fight over). A walk to the same man that starts within LOS_CHASE_GAP_S of an "arrived"
+    end goes on with that chase's clock (lf["since"], memory["los_chase"]; LOS_CHASE_MAX_S, Supervisor
+    msg_7336a6783da6 (2)).
     Already walking to him: the walk keeps up with him, a move to where he stands now once he moved MOVE_SAME_YD from
     where it was sent, or every MOVE_RESEND_S (shared.go); HOLD in between (no cast bar now, it would stop the walk).
     The re-send is this rule's, in its own place of the tree (C2_danger's or C4_heal's), not C1's: in C1, before
@@ -338,8 +348,10 @@ def sight_follow(c, rule, p, why):
     to = walk_point(c, p["pos"])
     if lf:
         end_sight_follow(c, f"switch to {p['name']}")
+    chase = c.memory.pop("los_chase", None)   # the walk to him before ended "arrived" lately: the chase goes on
+    since = chase["since"] if chase and chase["id"] == p["id"] else c.now
     c.memory["los_follow"] = {"id": p["id"], "name": p["name"], "t": c.now, "rule": rule, "seen0": sees(c, p),
-                              "to": to}
+                              "to": to, "since": since}
     spotlog.follow(c, rule, p["name"], f"{why}: no line of sight", p["dist"], how="walk", to=to)
     return {"do": "move", "pos": to, "why": f"{why}: no line of sight, walk to him"}
 
@@ -367,19 +379,40 @@ def sight_walk_lost(c, lf):
 
 def end_sight_follow(c, why, p=None):
     """The walk to him out of sight is over (one positioning line). Seen / close: his sight failures were from where
-    it stood before, so they no longer count; refused / timed out: no new walk to him for LOS_FOLLOW_RETRY_S;
-    arrived (at the point it walked to, he farther on): neither, a new walk to him may start at once."""
+    it stood before, so they no longer count; refused / timed out / gave up: no new walk to him for
+    LOS_FOLLOW_RETRY_S; arrived (at the point it walked to, he farther on): neither, a new walk to him may start at
+    once, and one that starts within LOS_CHASE_GAP_S goes on with this chase's clock (memory["los_chase"] = {"id",
+    "name", "since", "t"}; any other end drops it). "gave up" (LOS_CHASE_MAX_S of the chase, c1_sight_follow): its
+    line has chase_s, how long the chase went."""
     m = c.memory
     lf = m.pop("los_follow", None)
     if not lf:
         return None
+    since = lf.get("since", lf["t"])
+    m.pop("los_chase", None)
+    if why == "arrived":
+        m["los_chase"] = {"id": lf["id"], "name": lf["name"], "since": since, "t": c.now}
     if why in ("sees him", "close"):
         (m.get("los") or {}).pop(lf["id"], None)
-    if why in ("refused", "timeout"):
+    if why in ("refused", "timeout", "gave up"):
         m.setdefault("los_follow_fail", {})[lf["id"]] = c.now
+    extra = {"chase_s": round(c.now - since, 1)} if why == "gave up" else {}
     spotlog.follow_end(c, lf["rule"], lf["name"], why, c.now - lf["t"], p["dist"] if p else None,
-                       sees(c, p) if p else None, how="walk")
+                       sees(c, p) if p else None, how="walk", **extra)
     return lf
+
+
+def chase_watch(c, ended):
+    """prepare, after the walk's own checks: Owenheal's own look shows the man it walks to (or, between an "arrived"
+    end and the next walk, the man it chased): the chase's clock starts again (los_follow["since"]; the hand-over
+    memory["los_chase"] is dropped, a new walk is a new chase). The hand-over is over after LOS_CHASE_GAP_S, or when
+    the fight is over."""
+    m = c.memory
+    lf, chase = m.get("los_follow"), m.get("los_chase")
+    if lf and sees(c, lf):
+        lf["since"] = c.now
+    if chase and (ended or sees(c, chase) or c.now - chase["t"] >= LOS_CHASE_GAP_S + S.TICK_SLACK_S):
+        m.pop("los_chase")
 
 
 # ---------- prepare: bookkeeping before the rules, every pass ----------
@@ -415,6 +448,7 @@ def prepare(c):
             end_sight_follow(c, lost)
         else:
             c.flags["walking"] = True  # it walks to him: no cast bar (C2 / C4 cast instants or stop)
+    chase_watch(c, ended)  # seen him: the cap on walks to him one after another counts again (msg_7336a6783da6 (2))
     # mobs on the main: since when (Shadow Word: Pain waits SWP_ON_MAIN_S)
     main = c.main["name"] if c.main else None
     on_main = m.setdefault("on_main", {})
@@ -895,14 +929,17 @@ def fight(c):
 
 def c1_sight_follow(c):
     """While walking to someone out of sight (sight_follow): it is over once Owenheal's own look shows him in cast
-    range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_FOLLOW_MAX_S, within ARRIVE_YD of the point
-    it walked to (lf["to"], the last one sent) while he is still beyond LOS_FOLLOW_CLOSE_YD ("arrived": he moved on and
-    nobody re-sent the walk, review-small2-followup-20261210 item 1, Supervisor msg_19a5fe3bbf60: C2_danger walks only
-    to whom it heals, C4_heal to nobody while someone is in danger or Owenheal is hit, so it stood there "walking" up to
-    LOS_FOLLOW_MAX_S), or when he is gone (dead, away): a stop where it stands (shared.stop_here, as the follow's
-    stop_follow before) while its walk still goes, else nothing (the rules below act at once; after "arrived" they may
-    start a new walk to him). Otherwise None: the rules below go on (they hold, cast instants, or re-send the walk as he
-    moves: sight_follow in C2_danger / C4_heal; review-small2-20261210 item 1)."""
+    range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_CHASE_MAX_S of walks to him one after
+    another without seeing him ("gave up", lf["since"]: Supervisor msg_7336a6783da6 (2), review-small2-followup2-
+    20261210; before the timeout, which a walk taken over at an "arrived" end may reach in the same round, and before
+    "arrived", which would let the rules below start the next walk at once), after LOS_FOLLOW_MAX_S, within ARRIVE_YD
+    of the point it walked to (lf["to"], the last one sent) while he is still beyond LOS_FOLLOW_CLOSE_YD ("arrived": he
+    moved on and nobody re-sent the walk, review-small2-followup-20261210 item 1, Supervisor msg_19a5fe3bbf60:
+    C2_danger walks only to whom it heals, C4_heal to nobody while someone is in danger or Owenheal is hit, so it stood
+    there "walking" up to LOS_FOLLOW_MAX_S), or when he is gone (dead, away): a stop where it stands (shared.stop_here,
+    as the follow's stop_follow before) while its walk still goes, else nothing (the rules below act at once; after
+    "arrived" they may start a new walk to him). Otherwise None: the rules below go on (they hold, cast instants, or
+    re-send the walk as he moves: sight_follow in C2_danger / C4_heal; review-small2-20261210 item 1)."""
     lf = los_following(c)
     if not lf:
         return None
@@ -913,6 +950,8 @@ def c1_sight_follow(c):
         why = "sees him"
     elif p["dist"] <= LOS_FOLLOW_CLOSE_YD:
         why = "close"
+    elif c.now - lf.get("since", lf["t"]) >= LOS_CHASE_MAX_S:
+        why = "gave up"
     elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:
         why = "timeout"
     elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:

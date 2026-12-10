@@ -33,7 +33,9 @@ follow was counted as refused walked at once (item 3; b23 now keeps only that wa
 The post-approval change after reviews/review-small2-followup2-20261210.md (Supervisor msg_7336a6783da6): b33-b42
 rewritten for (1), once refused in this out-of-combat stretch every later stall walks at once, wherever it is, and
 the refusal goes with a fight or once the follow moves the character from where it stood still under it (b36 the
-20 yd back, b37 the count from the follow's send that the rest of a move_to fooled, b40 the reviewer's y10). Left out
+20 yd back, b37 the count from the follow's send that the rest of a move_to fooled, b40 the reviewer's y10); a25-a37
+for (2), the cap on the walks to him one after another without seeing him (a27 / a28 the cap after "arrived" / the
+timeout, a29 the reviewer's y3, "arrived" before the timeout). Left out
 as equivalent in practice: the stand's window allowed to begin before the follow's send (a character that stood
 before it walks no rest of a move_to), and a smaller step than FOLLOW_STALL_ME_YD from the stand (a window that saw
 less than that is a stand itself and moves the stand along)."""
@@ -90,8 +92,8 @@ MUTS = [
     ("a17 the positioning line without how", H,
      '    spotlog.follow(c, rule, p["name"], f"{why}: no line of sight", p["dist"], how="walk", to=to)',
      '    spotlog.follow(c, rule, p["name"], f"{why}: no line of sight", p["dist"], to=to)', SW),
-    ("a18 the end line without how", H, '                       sees(c, p) if p else None, how="walk")',
-     '                       sees(c, p) if p else None)', SW),
+    ("a18 the end line without how", H, '                       sees(c, p) if p else None, how="walk", **extra)',
+     '                       sees(c, p) if p else None, **extra)', SW),
     ("a19 the walking hold dropped", H, '            lf["to"] = act["pos"]\n        return act or HOLD',
      '            lf["to"] = act["pos"]\n        return act', SW),
     # review-small2-20261210 item 1: the re-send is sight_follow's (C2_danger / C4_heal), C1 only ends the walk
@@ -106,8 +108,49 @@ MUTS = [
      '', SW),
     ("a23 any move to the walk's point is the walk's", H,
      ' \\\n        and str(a.get("why") or "").endswith(SIGHT_WALK_WHY)', '', SW),
-    ("a24 the end at its point blocks a new walk", H, '    if why in ("refused", "timeout"):',
-     '    if why in ("refused", "timeout", "arrived"):', SW),
+    ("a24 the end at its point blocks a new walk", H, '    if why in ("refused", "timeout", "gave up"):',
+     '    if why in ("refused", "timeout", "gave up", "arrived"):', SW),
+    # Supervisor msg_7336a6783da6 (2), review-small2-followup2-20261210: a cap on the walks to him one after another
+    ("a25 the chase's clock not carried into the next walk", H,
+     '    since = chase["since"] if chase and chase["id"] == p["id"] else c.now', '    since = c.now', SW),
+    ("a26 the clock carried after any end", H,
+     '    if why == "arrived":\n        m["los_chase"] = {', '    if True:\n        m["los_chase"] = {', SW),
+    ("a27 the cap after arrived", H,
+     '    elif c.now - lf.get("since", lf["t"]) >= LOS_CHASE_MAX_S:\n        why = "gave up"\n'
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n'
+     '    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:\n        why = "arrived"\n',
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n'
+     '    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:\n        why = "arrived"\n'
+     '    elif c.now - lf.get("since", lf["t"]) >= LOS_CHASE_MAX_S:\n        why = "gave up"\n', SW),
+    ("a28 the cap after the timeout", H,
+     '    elif c.now - lf.get("since", lf["t"]) >= LOS_CHASE_MAX_S:\n        why = "gave up"\n'
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n',
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n'
+     '    elif c.now - lf.get("since", lf["t"]) >= LOS_CHASE_MAX_S:\n        why = "gave up"\n', SW),
+    ("a29 the reviewer's y3: arrived before the timeout", H,
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n'
+     '    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:\n        why = "arrived"\n',
+     '    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:\n        why = "arrived"\n'
+     '    elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:\n        why = "timeout"\n', SW),
+    ("a30 no retry block after giving up", H, '    if why in ("refused", "timeout", "gave up"):',
+     '    if why in ("refused", "timeout"):', SW),
+    ("a31 seeing him does not start the clock again", H, '    if lf and sees(c, lf):\n        lf["since"] = c.now\n',
+     '', SW),
+    ("a32 seen between two walks the chase goes on", H,
+     '    if chase and (ended or sees(c, chase) or c.now - chase["t"] >=',
+     '    if chase and (ended or c.now - chase["t"] >=', SW),
+    ("a33 the hand-over never ends", H,
+     '    if chase and (ended or sees(c, chase) or c.now - chase["t"] >= LOS_CHASE_GAP_S + S.TICK_SLACK_S):',
+     '    if chase and (ended or sees(c, chase)):', SW),
+    ("a34 the gave-up line without the chase's length", H,
+     '    extra = {"chase_s": round(c.now - since, 1)} if why == "gave up" else {}', '    extra = {}', SW),
+    ("a35 a 30 s cap", H, "LOS_CHASE_MAX_S, LOS_CHASE_GAP_S = 20.0, 3.0", "LOS_CHASE_MAX_S, LOS_CHASE_GAP_S = 30.0, 3.0",
+     SW),
+    ("a36 no hand-over time", H, "LOS_CHASE_MAX_S, LOS_CHASE_GAP_S = 20.0, 3.0", "LOS_CHASE_MAX_S, LOS_CHASE_GAP_S = 20.0, -1.0",
+     SW),
+    ("a37 the chase carried to another man", H,
+     '    since = chase["since"] if chase and chase["id"] == p["id"] else c.now',
+     '    since = chase["since"] if chase else c.now', SW),
     # B: the follow believed on that does not move it, sent again at once
     ("b1 the healer has no row", H, "          S.FOLLOW_STALLED,\n", "", FS),
     ("b2 the mage has no row", M, "          S.FOLLOW_STALLED,\n", "", FS),

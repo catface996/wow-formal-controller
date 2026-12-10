@@ -278,15 +278,16 @@ class HeKeepsMoving(unittest.TestCase):
 
 
 class OnlyOn(dict):
-    """FakeGame.fail for these spells only when the cast is on tid (the call being answered is the game's last)."""
+    """FakeGame.fail for these spells only when the cast is on tid (one id, or several), the call being answered is
+    the game's last."""
 
     def __init__(self, game, tid, spells):
         super().__init__()
-        self.game, self.tid, self.spells = game, tid, set(spells)
+        self.game, self.tids, self.spells = game, {tid} if isinstance(tid, str) else set(tid), set(spells)
 
     def get(self, k, d=None):
         if isinstance(k, tuple) and k[0] == "cast" and k[1] in self.spells:
-            return SIGHT if str(self.game.calls[-1][1].get("target")) == self.tid else None
+            return SIGHT if str(self.game.calls[-1][1].get("target")) in self.tids else None
         return dict.get(self, k, d)
 
 
@@ -374,6 +375,135 @@ class AtThePointItWalkedTo(unittest.TestCase):
                  and act(d).get("do") == "move")
         self.assertIn("no line of sight, walk to him", act(out[k])["why"], "a new walk, not a re-send")
         self.assertEqual(act(out[k])["pos"][:2], [20.0, 9.0])
+
+
+class ACapOnTheChase(unittest.TestCase):
+    """Supervisor msg_7336a6783da6 (2) (review-small2-followup2-20261210): the walks to him one after another, each
+    taken over at an "arrived" end, had no cap (each walk its own LOS_FOLLOW_MAX_S): in the reviewer's probe
+    (%TEMP%/s2f2/probes/probe_chain.py) Owenheal walked 59 s in a row toward Owentank without ever seeing him. Now the
+    chase's clock (los_follow["since"]) goes on into a walk to him that starts within LOS_CHASE_GAP_S of an "arrived"
+    end, starts again whenever Owenheal's own look shows him, and after LOS_CHASE_MAX_S C1 ends the walk "gave up"
+    (before "timeout" and "arrived"), LOS_FOLLOW_RETRY_S without a walk to him and a red positioning line. The scene
+    is the probe's: nobody in danger, Owentank (60 %) out of sight keeps moving away along +y from round 2, only casts
+    on him fail for sight, Owenheal walks 5 yd a round."""
+
+    def run_rounds(self, n, v=5.0, x=20.0, walk=5.0, seen=(), blink=None, late=None, frost_falls=None):
+        s = Sim()
+        s.walk_yd = walk
+        s.set("Owenheal", pos=(0.0, 0.0, 0.0))
+        s.set("Owentank", combat=True, pos=(x, 0.0, 0.0), hp=60, max_hp=654)
+        for name in ("Owenlight", "Owenblade", "Owenfrost"):
+            s.set(name, combat=True, pos=(-5.0, 0.0, 0.0))
+        s.game.fail = OnlyOn(s.game, ("2136", "2138"), (HEAL, LH1, LH2, LH3, PWS, RENEW))
+        ty, out, t0, frost = 0.0, [], s.now[0], None
+        for k in range(n):
+            if k >= 2:
+                ty += v
+            dx = 45.0 if k == blink else 0.0
+            s.set("Owentank", combat=True, pos=(x + dx, ty, 0.0), hp=60, max_hp=654)
+            if k in seen:
+                s.party["Owentank"]["seen_by"] = ["Owenheal"]   # Owenheal's own look shows him this round
+            s.mobs = [mob("m1", (x + dx + 1.0, ty + 1.0, 0.0), attacking="Owentank")]
+            if frost_falls is not None and k >= frost_falls:   # Owenfrost, out of sight too, 15 % and running off
+                if frost is None:
+                    h = s.party["Owenheal"]["pos"]
+                    frost = [h[0] - 15.0, h[1], 0.0]
+                frost = [frost[0] - 5.0, frost[1], 0.0]
+                s.set("Owenfrost", combat=True, pos=tuple(frost), hp=15, max_hp=372)
+                s.mobs.append(mob("m2", (frost[0] - 1.0, frost[1], 0.0), attacking="Owenfrost"))
+            out.append(s.round(dt=4.0 if k == late else 1.0))
+        return s, out, t0
+
+    @staticmethod
+    def ends(s):
+        return [(e["why"], e["after_s"], e.get("chase_s")) for e in spots(s, "follow_end")]
+
+    @staticmethod
+    def walking(out):
+        return [i for i, d in enumerate(out) if (act(d).get("why") or "").endswith("walk to him")]
+
+    def test_the_chase_gives_up_after_20_s(self):
+        """Walks begin rounds 1, 11 and 20 (the last two taken over at an "arrived" end); round 21, 20 s after the
+        first, C1 ends the third "gave up" with a stop where it stands; no walk to him for 8 s after (6104c14: 59 s
+        of walking in 70)."""
+        s, out, t0 = self.run_rounds(32)
+        self.assertEqual(self.ends(s), [("arrived", 9.0, None), ("arrived", 9.0, None), ("gave up", 1.0, 20.0)])
+        self.assertEqual([i for i, d in enumerate(out) if act(d).get("why", "").endswith("no line of sight, walk to him")],
+                         [1, 11, 20])
+        self.assertEqual(out[21]["by"], "Owenheal/C_fight/C1_sight_follow")
+        self.assertEqual((act(out[21])["do"], act(out[21])["why"]), ("move", "walked to Owentank out of sight: gave up"))
+        (e,) = [x for x in spots(s, "follow_end") if x["why"] == "gave up"]
+        self.assertEqual((e["rule"], e["target"], e["how"], e["sees"]), ("C4_heal/los", "Owentank", "walk", False))
+        self.assertEqual(s.guard.memory["los_follow_fail"]["2136"], t0 + 21)
+        self.assertFalse([i for i in self.walking(out) if 21 <= i < 29], "no walk to him for LOS_FOLLOW_RETRY_S")
+        self.assertEqual(max(self.walking(out)), 20)
+
+    def test_seen_between_two_walks_the_next_is_a_new_chase(self):
+        """Owenheal's look shows him in round 11, between the "arrived" end (round 10) and the walk that takes over
+        (round 11): that walk is a new chase, three more walks, and it gives up 20 s after round 11."""
+        s, out, _t0 = self.run_rounds(34, seen=(11,))
+        self.assertEqual(self.ends(s)[-1], ("gave up", 2.0, 20.0))
+        self.assertEqual([i for i, d in enumerate(out) if d["by"] == "Owenheal/C_fight/C1_sight_follow"], [31])
+
+    def test_seen_beyond_cast_range_starts_the_clock_again(self):
+        """Round 13 Owentank is read 45 yd farther east (47 yd off) and Owenheal's own look shows him there: beyond
+        CAST_RANGE_YD that is no "sees him" end, the walk goes on, but the chase's clock starts again. The walk that
+        began round 11 ends round 21 by its own 10 s ("timeout"), not "gave up" 20 s after round 1."""
+        s, out, t0 = self.run_rounds(23, blink=13, seen=(13,))
+        self.assertEqual(s.guard.memory.get("los_follow_fail", {}).get("2136"), t0 + 21)
+        self.assertEqual(self.ends(s), [("arrived", 9.0, None), ("timeout", 10.0, None)])
+
+    def test_a_walk_after_a_late_round_is_a_new_chase(self):
+        """The round after the "arrived" end comes 4 s late (beyond LOS_CHASE_GAP_S): the walk then is a new chase,
+        its clock from its own start."""
+        s, out, t0 = self.run_rounds(13, late=10)
+        self.assertEqual(self.ends(s), [("arrived", 9.0, None)])
+        lf = s.guard.memory["los_follow"]
+        self.assertEqual((lf["t"], lf["since"]), (t0 + 14, t0 + 14))
+
+    def test_a_walk_to_another_man_is_a_new_chase(self):
+        """Owenfrost (out of sight too) falls to 15 % in round 10, 15 yd behind Owenheal and running off: the walk to
+        Owentank ends "arrived" that round, and round 11 C2_danger walks to Owenfrost, within LOS_CHASE_GAP_S but
+        another man: a new chase. It ends round 21 by its own 10 s ("timeout"), not "gave up" 20 s after round 1. The
+        cap is C2_danger's as well as C4_heal's."""
+        s, out, _t0 = self.run_rounds(23, frost_falls=10)
+        ends = [(e["target"], e["rule"], e["why"], e["after_s"]) for e in spots(s, "follow_end")]
+        self.assertEqual(ends, [("Owentank", "C4_heal/los", "arrived", 9.0), ("Owenfrost", "C2_danger/los", "timeout", 10.0)])
+        self.assertEqual(out[11]["by"], "Owenheal/C_fight/C2_danger")
+
+    def test_close_to_him_the_next_walk_is_a_new_chase(self):
+        """3 yd a round: the walks end "arrived" and "close" by turns (6104c14 as well); a walk after a "close" end,
+        2 s later, is a new chase: no "gave up" in 40 rounds."""
+        s, _out, _t0 = self.run_rounds(40, v=3.0)
+        whys = [e[0] for e in self.ends(s)]
+        self.assertEqual(whys[:4], ["arrived", "close", "arrived", "close"])
+        self.assertNotIn("gave up", whys)
+
+    def test_he_runs_faster_one_walk_ends_at_its_10_s(self):
+        """7 yd a round: Owenheal never gets to a point; the one walk ends "timeout" after LOS_FOLLOW_MAX_S, as before."""
+        s, _out, _t0 = self.run_rounds(14, v=7.0)
+        self.assertEqual(self.ends(s), [("timeout", 10.0, None)])
+
+    def test_at_its_point_when_its_10_s_are_over_timeout(self):
+        """The reviewer's y3 (arrived before timeout): 25 yd off, the first walk is on its point (he 10 yd on) in round
+        11, its 10th second: "timeout", no walk to him for 8 s; "arrived" there would start the next walk at once."""
+        s, out, _t0 = self.run_rounds(19, x=25.0)
+        self.assertEqual(self.ends(s), [("timeout", 10.0, None)])
+        (e,) = spots(s, "follow_end")
+        self.assertLessEqual(math.dist(e["at"][:2], [25.0, 35.0]), healer.ARRIVE_YD, "on the walk's last point")
+        self.assertEqual(self.walking(out), list(range(1, 9)))
+
+    def test_a_walk_taken_over_at_its_10_s_on_its_point_gives_up(self):
+        """Owenheal and he 4 yd a round, 12 yd off: walks rounds 1, 5, 7 and 11; the last one is on its point in
+        round 21, its own 10th second and the chase's 20th: "gave up", before the timeout and the "arrived" of the
+        same round (either would leave no gave-up line, "arrived" no retry block either)."""
+        s, _out, _t0 = self.run_rounds(24, v=4.0, x=12.0, walk=4.0)
+        self.assertEqual(self.ends(s), [("arrived", 4.0, None), ("arrived", 2.0, None), ("arrived", 2.0, None),
+                                        ("gave up", 10.0, 20.0)])
+        self.assertIn("2136", s.guard.memory["los_follow_fail"])
+
+    def test_the_numbers(self):
+        self.assertEqual((healer.LOS_CHASE_MAX_S, healer.LOS_CHASE_GAP_S), (20.0, 3.0))
 
 
 if __name__ == "__main__":

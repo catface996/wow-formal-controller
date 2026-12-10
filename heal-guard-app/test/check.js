@@ -602,6 +602,12 @@ check('sight walk end: switch', f.text.includes('改去找 Owentank') && !/undef
 // review-small2-followup-20261210 item 1: the walk got to its point while he went on (Supervisor msg_19a5fe3bbf60)
 f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'arrived', after_s: 1, yd: 5.5, sees: false, at: [18.2, 3.8, 0], hp: 15, how: 'walk' });
 check('sight walk end: arrived', f.cls === 'c-incident' && f.text.includes('不再走向 Owentank：走到了他刚才站的点') && f.text.includes('相距 5.5 码') && !/undefined|null/.test(f.text), f);
+// Supervisor msg_7336a6783da6 (2), review-small2-followup2-20261210: walks to him one after another, 20 s without seeing him
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'gave up', after_s: 2, yd: 21.3, sees: false, at: [20, 95, 0], hp: 100, how: 'walk', chase_s: 20 });
+check('sight walk end: gave up', f.cls === 'c-error' && f.text.includes('不再走向 Owentank：一次接一次走向他，连续 20 秒都没看到他，放弃，8 秒内不再去找他')
+  && f.text.includes('走了 2 秒，这一串共 20 秒，相距 21.3 码') && !/undefined|null/.test(f.text), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'arrived', after_s: 9, yd: 6.1, sees: false, at: [20, 45, 0], hp: 100, how: 'walk' });
+check('sight walk end: no chase length but on giving up', !f.text.includes('这一串'), f);
 // a follow believed on that does not move it while the main walks off: follow again at once (Supervisor msg_e36503f2ceac B)
 f = g({ action: { do: 'follow', target: '2136', why: 'Owentank 4 yd: walked 2.2 yd, it 0.0 yd in 2 s (the follow does not move it)' },
   by: 'Owenheal/B_out_of_combat/follow_stalled', result: { ok: true, tool: 'follow', ms: 30 } });

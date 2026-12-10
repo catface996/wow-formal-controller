@@ -530,7 +530,9 @@ const FOLLOW_END = { 'sees him': '看到他了，停下加血', close: '已经�
 // msg_e36503f2ceac A: the server follow did not move the healer); the texts above stay for the older lines
 const WALK_END = { ...FOLLOW_END, timeout: '走了 10 秒还看不到，放弃，8 秒内不再去找他', refused: '服务器拒绝走过去，8 秒内不再去找他',
   // review-small2-followup-20261210 item 1 (Supervisor msg_19a5fe3bbf60): at the point it walked to, he farther on
-  arrived: '走到了他刚才站的点，他已经走开（5 码外），这次结束，可以马上再走过去' };
+  arrived: '走到了他刚才站的点，他已经走开（5 码外），这次结束，可以马上再走过去',
+  // Supervisor msg_7336a6783da6 (2), review-small2-followup2-20261210: walks to him one after another, 20 s without seeing him
+  'gave up': '一次接一次走向他，连续 20 秒都没看到他，放弃，8 秒内不再去找他' };
 function followEnd(w, walk) {
   const k = /^switch to (\S+)$/.exec(String(w || ''));
   if (k) return walk ? `改去找 ${k[1]}` : `改去跟 ${k[1]}`;
@@ -546,7 +548,7 @@ function spotText(r) {
       if (walk) return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 走到 ${r.target} 站的位置 ${xyz(r.to)}（相距 ${r.yd ?? '?'} 码），在 ${xyz(r.at)}；他走动就跟着重发，不用服务器跟随`;
       return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 跟随 ${r.target}（相距 ${r.yd ?? '?'} 码），在 ${xyz(r.at)}；不选点，服务器带过去`;
     case 'follow_end':
-      return `${rule}：${walk ? '不再走向' : '停止跟随'} ${r.target}：${followEnd(r.why, walk)}（${walk ? '走' : '跟'}了 ${r.after_s ?? '?'} 秒${r.yd != null ? `，相距 ${r.yd} 码` : ''}`
+      return `${rule}：${walk ? '不再走向' : '停止跟随'} ${r.target}：${followEnd(r.why, walk)}（${walk ? '走' : '跟'}了 ${r.after_s ?? '?'} 秒${r.chase_s != null ? `，这一串共 ${r.chase_s} 秒` : ''}${r.yd != null ? `，相距 ${r.yd} 码` : ''}`
         + `${r.sees === true ? '，看得到他' : r.sees === false ? '，看不到他' : ''}${r.hp != null ? `，自己血量 ${r.hp}%` : ''}），在 ${xyz(r.at)}`;
     case 'pick':
       return `${rule}：${spotWhy(r.why)}（${spotTrigger(r.trigger)}）→ 从 ${xyz(r.from)} 去 ${xyz(r.to)}，走 ${r.walk_yd} 码；`
@@ -579,7 +581,7 @@ function spotText(r) {
 }
 function formatSpot(r, t, member) {
   const bad = r.spot === 'none' || r.spot === 'void' || r.spot === 'away' || r.spot === 'log_error' || (r.spot === 'check' && (r.hit_by || []).length > 0)
-    || (r.spot === 'follow_end' && ['timeout', 'refused'].includes(r.why));
+    || (r.spot === 'follow_end' && ['timeout', 'refused', 'gave up'].includes(r.why));
   return { t, type: 'event', cls: bad ? 'c-error' : 'c-incident', label: '站位', text: (r.dry_run ? '【演练】' : '') + spotText(r), key: 'spot', who: member };
 }
 
