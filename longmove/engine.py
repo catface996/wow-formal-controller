@@ -8,7 +8,8 @@ segment by segment:
          healer's and the mage's guards follow the main themselves (follow_skip: a follow from here would cut their
          out-of-combat cast bars). The main's own walk: path_plan from where it stands to the segment's end, then
          move_to a point step_yd ahead along those checkpoints (swim_step_yd while it swims), the next one when it is
-         within reach_yd of the last. The start of each walk segment (D', Supervisor msg_9399531c52e9): while the
+         within reach_yd of the last. The start of the move's first walk segment and of the walk after a ride (fly /
+         boat / link; not a walk after a walk: START_AFTER) (D', Supervisor msg_9399531c52e9): while the
          main is within start_yd of where the segment began and has walked less than start_s, its steps are at most
          start_step_yd, and before each step (the first one too) every companion here must be within
          start_group_yd of it (at least follow_yd: closer than that nobody is told to follow), else no step: it waits
@@ -152,6 +153,10 @@ DANGER_DROP_QUIET_S = 300.0  # a place dropped again within this of its last dro
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 START_AWAY_YD = 100.0   # D': a companion farther than this from the main is not waited for at the start (as the
                         # guards' "away", decide/context.py AREA_YD; the group_yd wait holds the walk anyway)
+# D' only for the move's first walk and the walk after a ride has landed (a flight; a ship / zeppelin; a tram or
+# elevator link), not for a walk that goes on from a walk (make_plan's two halves of a direct walk whose path_plan
+# was cut short: the party walks together already; review-small2-20261210 note, the Supervisor to be told)
+START_AFTER = ("fly", "boat", "link")
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
@@ -2352,8 +2357,9 @@ class Walker:
                       "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "strike_at": None, "hist": [],
                       "map": None, "zone": None,   # where the main walks it (the fight time sample)
                       # D': the start (_start_on): where the main stood at the segment's first tick, the seconds it
-                      # walked since (waits / pauses left out), its last walking tick, over; the start wait's since
-                      "start_at": None, "start_used_s": 0.0, "start_tick": None, "start_done": False,
+                      # walked since (waits / pauses left out), its last walking tick, over (from the beginning for a
+                      # walk that goes on from a walk: _start_due); the start wait's since
+                      "start_at": None, "start_used_s": 0.0, "start_tick": None, "start_done": not self._start_due(),
                       "start_wait": None}
         elif seg.get("kind") == "fly":
             self.f = {"stage": "find", "fm": None, "t0": None, "sent": {}, "flew_t": None, "air": set()}
@@ -2759,6 +2765,16 @@ class Walker:
     # 00:39:40 Thunder Axe Fortress (Desolace): the five stood on one point, the first step went to (-339.3, 1733.0)
     # 31 yd off; Owenheal's server follow had silently ended and it stood there. The start goes slower: short steps,
     # and none before every companion is with the main.
+    def _start_due(self):
+        """D' for the walk segment beginning now (_begin_segment): the move's first segment (also of a plan made again
+        at a flight master: the party gathered there), or the walk after a ride landed (START_AFTER: a flight, a ship /
+        zeppelin, a tram / elevator link). Not a walk after a walk: make_plan's second half of a direct walk whose
+        path_plan was cut short (D, "直接 path_plan 的终点"), where the party walks together already and the start's
+        15 yd steps and waits would only slow it down (review-small2-20261210, the reviewer's note)."""
+        if self.seg_i == 0:
+            return True
+        return (self.segments[self.seg_i - 1] or {}).get("kind") in START_AFTER
+
     def _start_on(self):
         """The walk segment's start: the main less than start_yd (straight line) from where it stood at the
         segment's first tick and less than start_s of walking since (_start_clock: waits and pauses left out, so the

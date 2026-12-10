@@ -28,8 +28,9 @@ DEFAULTS_RANGED = {
     "group_yd": (30.0, 10.0, 80.0),    # a member farther than this: the main stops and waits for him
     "straggle_max_s": (40.0, 5.0, 300.0),
     # D' (Supervisor msg_9399531c52e9, 2026-12-10 00:39:40 Thunder Axe Fortress: the five stood on one point, the
-    # first step went 31 yd off, Owenheal's server follow had silently ended and it stood): the start of each walk
-    # segment, until the main is start_yd (straight line) from where the segment began or has walked start_s
+    # first step went 31 yd off, Owenheal's server follow had silently ended and it stood): the start of the move's
+    # first walk segment and of the walk after a ride (engine.START_AFTER; not a walk after a walk), until the main
+    # is start_yd (straight line) from where the segment began or has walked start_s
     # (waits and pauses left out), whichever comes first: steps of at most start_step_yd, and no step (the first one
     # too) while a companion here is farther than start_group_yd from the main (at least follow_yd: closer than that
     # nobody is told to follow); straggle_max_s at most, then the straggler's stop. 8 yd, not 15: a member who never

@@ -15,7 +15,15 @@ config start_step_yd / start_group_yd / start_yd / start_s). Left out as equival
 B's `me_yd >= FOLLOW_STALL_ME_YD` as `>` and `main_yd < FOLLOW_STALL_MAIN_YD` as `<=` (float positions: the tests
 pin 0.45 / 0.55 and 1.95 / 2.05 yd); D's `d <= START_AWAY_YD` dropped (a companion that far is beyond group_yd 30:
 the straggler's wait comes first) and its `life != ALIVE` dropped (a dead member stops the move before the walk, an
-unread one makes it wait)."""
+unread one makes it wait).
+
+The fix round of reviews/review-small2-20261210.md: a2-a4 / a19 follow the walk's re-send into sight_follow, a20 puts
+it back into C1 (item 1); b23-b31 the walk after two re-sends that did not move it (item 2, Supervisor
+msg_533b728c48fc); d23-d25 W6a's lift during the start's wait (item 3); a21 / d26 the reviewer's surviving r2 / r8
+(item 5); d27-d30 D' only at the move's first walk and after a ride (the reviewer's note). Left out as equivalent in
+practice: the handover's `m["follow"] = None` dropped (the move it sends clears the follow memory once accepted; only
+a handover within FOLLOW_MAX_YD sends no move, which needs a main walking 2 yd a round for 6 s round a follower that
+never moved)."""
 import pathlib
 import sys
 
@@ -188,6 +196,13 @@ MUTS = [
     # review-small2-20261210 item 5: the reviewer's surviving r8 (the start's wait names the farthest companion)
     ("d26 the start's wait names the nearest", E, "        n, d, p = max(loose, key=lambda x: x[1])",
      "        n, d, p = min(loose, key=lambda x: x[1])", LS),
+    # review-small2-20261210, the reviewer's note: D' at the move's first walk and after a ride, not walk after walk
+    ("d27 a walk after a walk starts slow too", E, '"start_done": not self._start_due(),', '"start_done": False,', LS),
+    ("d28 no start after a ride", E,
+     '        return (self.segments[self.seg_i - 1] or {}).get("kind") in START_AFTER', '        return False', LS),
+    ("d29 no start at the move's first walk", E, "        if self.seg_i == 0:\n            return True\n        return (self",
+     "        if False:\n            return True\n        return (self", LS),
+    ("d30 a link is no ride", E, 'START_AFTER = ("fly", "boat", "link")', 'START_AFTER = ("fly", "boat")', LS),
 ]
 
 

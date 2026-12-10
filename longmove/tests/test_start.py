@@ -1,6 +1,7 @@
 """D': the start of a walk segment goes slower (Supervisor msg_9399531c52e9, 2026-12-10): steps of at most start_step_yd
 and no step while a companion is farther than start_group_yd (at least follow_yd) from the main, until the main is
-start_yd from where the segment began or has walked start_s (waits and pauses left out). Each 0: that part off.
+start_yd from where the segment began or has walked start_s (waits and pauses left out). Each 0: that part off. Only
+for the move's first walk and the walk after a ride, not a walk after a walk (OnlyAtTheStartOfAMove).
 
 Live 2026-12-10 00:39:40, Thunder Axe Fortress (Desolace), the live tree's logs/longmove.jsonl: the five stood on
 (-347.3, 1762.8, 138.4); path_plan complete, 41 checkpoints, 293.6 yd; the first step went to (-339.3, 1733.0, 140.1),
@@ -323,6 +324,93 @@ class OpenTerrain(unittest.TestCase):
         extra = took["new"] - took["old"]
         self.assertGreaterEqual(extra, 0.0, took)
         self.assertLessEqual(extra, 6.0, took)
+
+
+def by_segment(wd):
+    """The walker's events grouped by the segment they came in: {n: [event, ...]}."""
+    out, n = {}, None
+    for e in wd.events:
+        if e["event"] == "segment":
+            n = e["n"]
+        out.setdefault(n, []).append(e)
+    return out
+
+
+class OnlyAtTheStartOfAMove(unittest.TestCase):
+    """D' at the move's first walk and at the walk after a ride has landed (a flight, a ship / zeppelin, a tram /
+    elevator link), not at a walk that goes on from a walk (make_plan's second half of a direct walk whose path_plan
+    was cut short: the party walks together already). review-small2-20261210, the reviewer's note; the Supervisor to
+    be told (the rule is engine.START_AFTER / Walker._start_due, easy to revert)."""
+
+    def test_the_second_half_of_a_split_walk_is_no_start(self):
+        mid, end = (200.0, 0.0, 0.0), (400.0, 0.0, 0.0)
+        wd = World([walk_seg(1, (0, 0, 0), mid, "直接 path_plan 的终点"), walk_seg(2, mid, end)])
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        seg = by_segment(wd)
+        one = [e for e in seg[1] if e["event"] == "step"]
+        self.assertLessEqual(d3(one[0]["at"], one[0]["to"]), config.DEFAULTS["start_step_yd"] + 0.1,
+                             "the move's first walk: the start")
+        self.assertEqual(len([e for e in seg[1] if e["event"] == "start_end"]), 1)
+        two = [e for e in seg[2] if e["event"] == "step"]
+        self.assertGreater(d3(two[0]["at"], two[0]["to"]), 30.0, "the second half: step_yd from its first step")
+        self.assertFalse([e for e in seg[2] if e["event"] == "start_end" or e.get("key") == "start"])
+
+    def test_the_second_half_does_not_wait_for_one_8_to_30_yd_behind(self):
+        """The start's wait would hold the second half for a follower 8-30 yd back; the old group_yd 30 wait only
+        beyond 30 yd (as on any walk)."""
+        mid, end = (200.0, 0.0, 0.0), (400.0, 0.0, 0.0)
+        wd = World([walk_seg(1, (0, 0, 0), mid, "直接 path_plan 的终点"), walk_seg(2, mid, end)])
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+
+        def lag(x):
+            if w.seg_i == 1 and not x.m["Owenblade"]["stuck"]:
+                main = x.m["Owentank"]["pos"]
+                x.m["Owenblade"]["pos"] = [main[0] - 15.0, main[1], main[2]]
+                x.m["Owenblade"]["stuck"] = True
+        wd.run(w, 40, each=lag)
+        seg = by_segment(wd)
+        self.assertTrue(seg.get(2), "the second half began")
+        self.assertFalse([e for e in seg[2] if e.get("key") == "start"], "no start wait for Owenblade 15 yd back")
+        self.assertTrue([e for e in seg[2] if e["event"] == "step"])
+
+    def test_after_a_flight_the_walk_starts_slow_again(self):
+        wd = TE.Flying.flight_world(TE.Flying())
+        w = walker(wd)
+        w.start("0:5100,100,10")
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        seg = by_segment(wd)
+        three = [e for e in seg[3] if e["event"] == "step"]
+        self.assertTrue(three)
+        self.assertLessEqual(d3(three[0]["at"], three[0]["to"]), config.DEFAULTS["start_step_yd"] + 0.1,
+                             "landed: the walk on starts with a short step")
+        self.assertEqual(len([e for e in seg[3] if e["event"] == "start_end"]), 1)
+
+    def test_after_a_ship_the_walk_starts_slow_again(self):
+        wd, deck, seen, end = TE.Riding.deck_world(TE.Riding(), dock_s=18.0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        wd.run(w, 900, each=deck)
+        self.assertEqual(w.phase, "arrived", w.why)
+        seg = by_segment(wd)
+        three = [e for e in seg[3] if e["event"] == "step"]
+        self.assertTrue(three)
+        self.assertTrue(all(d3(e["at"], e["to"]) <= config.DEFAULTS["start_step_yd"] + 0.1 for e in three),
+                        "50 yd from the pier: start steps all the way")
+
+    def test_which_segments_get_a_start(self):
+        """Walker._start_due on its own: the first segment, after fly / boat / link; not after a walk."""
+        wd = World(LONG)
+        w = walker(wd)
+        for kinds, i, want in ((["walk"], 0, True), (["walk", "walk"], 1, False), (["fly", "walk"], 1, True),
+                               (["boat", "walk"], 1, True), (["link", "walk"], 1, True),
+                               (["walk", "fly", "walk", "walk"], 3, False)):
+            w.segments, w.seg_i = [{"kind": k} for k in kinds], i
+            self.assertEqual(w._start_due(), want, (kinds, i))
 
 
 class TheLiftAtTheStart(unittest.TestCase):
