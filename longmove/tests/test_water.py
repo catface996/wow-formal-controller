@@ -341,6 +341,10 @@ class Duskwood20261210(unittest.TestCase):
         self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"])
 
 
+# review-merge-s34-20261210: ShoreBack's scenes under the defaults (D' on) and, as merged in 8866109, D' off
+DOFF = (("D' on", {}), ("D' off", START_OFF))
+
+
 class ShoreBack(unittest.TestCase):
     """review-small4-20261210 medium 2 (Supervisor msg_ce1b1a40d89b, decision b), the reviewer's case: the healer and
     the mage surfaced and wait ashore for the main to leave the water (their guards' small-4 B wait, published as the
@@ -348,10 +352,12 @@ class ShoreBack(unittest.TestCase):
     from them. 930baf1: the main halted in the water and waited for them, they waited for it, 40 s later the move
     stopped "Owenheal 掉队 N 码". Now the main walks back beside the farthest of them (where he stands, dry ground)
     and the move stops with the Supervisor's text; the place goes into the water memory and a later start from there
-    is refused. The bank from x RIVER_X east, the river west of it; the walk goes west into it. D' off (START_OFF, as
-    test_engine's scenes about something else): its 8 yd at a walk's start would hold the main's steps a few yards
-    into the water while the healer and the mage stand ashore (the merge with small-2: the start's wait, not this
-    one)."""
+    is refused. The bank from x RIVER_X east, the river west of it; the walk goes west into it. D' on (the defaults;
+    review-merge-s34-20261210, Supervisor msg_f15b3db74045 (1)): at the walk's start the main is a few yards into the
+    water (x -15) when the healer, ashore at x -4, is 11 yd off, farther than start_group_yd (8): _start_hold hands it
+    to _shore_back before its own wait (8866109 ran these with D' off; with D' on the start's wait held the main there
+    and 40 s later stopped "Owenheal 掉队 11 码", nothing remembered). Each test runs D' off too (subTest, START_OFF:
+    group_yd, the main 31 yd off at x -35), small-4's scene as it was."""
 
     RIVER_X = -10.0
     END_W = (-300.0, 0.0, 0.0)
@@ -376,77 +382,96 @@ class ShoreBack(unittest.TestCase):
             m["swimming"], m["breath"] = m["pos"][0] < self.RIVER_X, None
 
     def test_the_main_walks_back_beside_the_healer_and_the_move_stops(self):
-        wd = self.world()
-        w = walker(wd, **START_OFF)
-        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
-        wd.run(w, 60, each=self.water)
-        self.assertEqual(w.phase, "stopped", w.why)
-        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal 旁边，"
-                                         "交回执行者（记作水下记忆第 1 处；确定能游过去可以 POST /api/longmove/water/forget "
-                                         '{"id": 1}）'), w.why)
-        back = [e for e in wd.events if e["event"] == "shore_back"]
-        self.assertEqual((len(back), back[0]["to"], back[0]["who"], back[0]["at"]),
-                         (1, "Owenheal", ["Owenheal", "Owenfrost"], [-4.0, 0.0, 0.0]))
-        self.assertGreater(back[0]["yd"], 30.0)
-        self.assertFalse([e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"], "no straggler wait")
-        moves = [c[3] for c in wd.sent("move_to", "Owentank") if c[0] >= back[0]["t"]]
-        self.assertTrue(moves and all([a["x"], a["y"], a["z"]] == [-4.0, 0.0, 0.0] for a in moves), moves)
-        self.assertLessEqual(math.hypot(*(a - b for a, b in zip(wd.m["Owentank"]["pos"][:2], [-4.0, 0.0]))), 3.0)
-        self.assertLess(wd.now - back[0]["t"], 15.0, "back within seconds, not after 40")
-        learned = [e for e in wd.events if e["event"] == "water_learned"]
-        self.assertEqual(len(learned), 1)
-        entry, turn = learned[0]["dives"][0], learned[0]["dives"][-1]
-        self.assertGreaterEqual(entry[0], self.RIVER_X, "where the main went into the water (its last dry point)")
-        self.assertLess(turn[0], -30.0, "where it turned back, in the river")
-        self.assertEqual(w.state()["water"]["where"], "shore_back")
-        ans = w.start("0:-300,0,0", walk_only=True)
-        self.assertFalse(ans["ok"], "a later start from there is refused")
-        self.assertIn("因为在水下停过", ans["error"])
+        for tag, kw in DOFF:
+            with self.subTest(tag):
+                wd = self.world()
+                w = walker(wd, **kw)
+                self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+                wd.run(w, 60, each=self.water)
+                self.assertEqual(w.phase, "stopped", w.why)
+                self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 "
+                                                 "Owenheal 旁边，交回执行者（记作水下记忆第 1 处；确定能游过去可以 POST "
+                                                 '/api/longmove/water/forget {"id": 1}）'), w.why)
+                back = [e for e in wd.events if e["event"] == "shore_back"]
+                self.assertEqual((len(back), back[0]["to"], back[0]["who"], back[0]["at"]),
+                                 (1, "Owenheal", ["Owenheal", "Owenfrost"], [-4.0, 0.0, 0.0]))
+                if kw:
+                    self.assertGreater(back[0]["yd"], 30.0, "D' off: beyond group_yd")
+                else:
+                    self.assertTrue(8.0 < back[0]["yd"] <= 30.0, f"D': beyond start_group_yd, within group_yd {back[0]}")
+                self.assertFalse([e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"],
+                                 "no straggler wait")
+                moves = [c[3] for c in wd.sent("move_to", "Owentank") if c[0] >= back[0]["t"]]
+                self.assertTrue(moves and all([a["x"], a["y"], a["z"]] == [-4.0, 0.0, 0.0] for a in moves), moves)
+                self.assertLessEqual(math.hypot(*(a - b for a, b in zip(wd.m["Owentank"]["pos"][:2], [-4.0, 0.0]))), 3.0)
+                self.assertLess(wd.now - back[0]["t"], 15.0, "back within seconds, not after 40")
+                learned = [e for e in wd.events if e["event"] == "water_learned"]
+                self.assertEqual(len(learned), 1)
+                entry, turn = learned[0]["dives"][0], learned[0]["dives"][-1]
+                self.assertGreaterEqual(entry[0], self.RIVER_X, "where the main went into the water (its last dry point)")
+                self.assertLess(turn[0], -30.0 if kw else self.RIVER_X, "where it turned back, in the river")
+                self.assertEqual(w.state()["water"]["where"], "shore_back")
+                ans = w.start("0:-300,0,0", walk_only=True)
+                self.assertFalse(ans["ok"], "a later start from there is refused")
+                self.assertIn("因为在水下停过", ans["error"])
 
     def test_930baf1_without_the_guards_word_the_straggler_wait_as_before(self):
         """Control: the same walk, the guards publish no wait (an older guard, or one not running): the main halts in
-        the water and waits 40 s, then "掉队" (straggle_max_s)."""
-        for kw in ({"waits": False}, {"ashore": False}):              # also one still floating: not "ashore"
-            wd = self.world(**kw)
-            w = walker(wd, **START_OFF)
-            self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
-            wd.run(w, 70, each=self.water)
-            self.assertEqual(w.phase, "stopped", (kw, w.why))
-            self.assertIn("Owenheal 掉队", w.why, kw)
-            self.assertFalse([e for e in wd.events if e["event"] in ("shore_back", "water_learned")], kw)
+        the water and waits 40 s, then "掉队" (straggle_max_s): D' on the start's wait (key start, 11 yd), D' off
+        group_yd's (key group, 31 yd)."""
+        for tag, kw in DOFF:
+            for k2 in ({"waits": False}, {"ashore": False}):          # also one still floating: not "ashore"
+                with self.subTest(tag, **k2):
+                    wd = self.world(**k2)
+                    w = walker(wd, **kw)
+                    self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+                    wd.run(w, 70, each=self.water)
+                    self.assertEqual(w.phase, "stopped", w.why)
+                    self.assertIn("Owenheal 掉队", w.why)
+                    self.assertFalse([e for e in wd.events if e["event"] in ("shore_back", "water_learned")])
+                    key = "group" if kw else "start"
+                    self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == key], key)
 
     def test_not_while_the_main_is_on_dry_ground(self):
         """A straggler while the main walks on land: the straggler wait (the guards would not say they wait then)."""
-        wd = self.world()
-        wd.shore_waits = lambda: {n: {"main": "Owentank", "ashore": True} for n in ("Owenheal", "Owenfrost")}
-        w = walker(wd, **START_OFF)
-        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
-        wd.run(w, 70)                                                 # nobody swims
-        self.assertIn("Owenheal 掉队", w.why)
-        self.assertFalse([e for e in wd.events if e["event"] == "shore_back"])
+        for tag, kw in DOFF:
+            with self.subTest(tag):
+                wd = self.world()
+                wd.shore_waits = lambda: {n: {"main": "Owentank", "ashore": True} for n in ("Owenheal", "Owenfrost")}
+                w = walker(wd, **kw)
+                self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+                wd.run(w, 70)                                         # nobody swims
+                self.assertIn("Owenheal 掉队", w.why)
+                self.assertFalse([e for e in wd.events if e["event"] == "shore_back"])
 
     def test_the_main_cannot_get_back_it_stops_after_straggle_max_s(self):
-        wd = self.world()
-        w = walker(wd, **START_OFF)
-        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        for tag, kw in DOFF:
+            with self.subTest(tag):
+                wd = self.world()
+                w = walker(wd, **kw)
+                self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
 
-        def each(wd):
-            self.water(wd)
-            if [e for e in wd.events if e["event"] == "shore_back"]:
-                wd.m["Owentank"]["stuck"] = True                      # it does not get back
-        wd.run(w, 70, each=each)
-        self.assertEqual(w.phase, "stopped")
-        self.assertRegex(w.why, r"^Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力往 Owenheal 那里走了 4\d 秒"
-                                r"还没到（离他 \d+ 码），交回执行者（记作水下记忆第 1 处；")
-        resent = [c for c in wd.sent("move_to", "Owentank") if [c[3]["x"], c[3]["y"]] == [-4.0, 0.0]]
-        self.assertGreaterEqual(len(resent), 8, "sent again every 5 s")
-        self.assertEqual(len([e for e in wd.events if e["event"] == "water_learned"]), 1)
+                def each(wd):
+                    self.water(wd)
+                    if [e for e in wd.events if e["event"] == "shore_back"]:
+                        wd.m["Owentank"]["stuck"] = True              # it does not get back
+                wd.run(w, 70, each=each)
+                self.assertEqual(w.phase, "stopped")
+                self.assertRegex(w.why, r"^Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力往 Owenheal 那里"
+                                        r"走了 4\d 秒还没到（离他 \d+ 码），交回执行者（记作水下记忆第 1 处；")
+                resent = [c for c in wd.sent("move_to", "Owentank") if [c[3]["x"], c[3]["y"]] == [-4.0, 0.0]]
+                self.assertGreaterEqual(len(resent), 8, "sent again every 5 s")
+                self.assertEqual(len([e for e in wd.events if e["event"] == "water_learned"]), 1)
 
-    def behind(self, who):
+    def behind(self, who, kw):
         """review-small4-followup-20261210 medium 1, the reviewer's probe (probe_shore.py): `who` alone stands on the
         east bank at x 5 (just out of a surfacing) with its guard's shore_wait {"ashore": true} while the main swims
-        west; a second after the main is 30.5 yd off he is let go (longmove's follow brings Owenlight / Owenblade;
-        nobody brings the healer or the mage, their guards hold them ashore) -> (walker, world)."""
+        west; a second after the main is farther than `away` from him he is let go (longmove's follow brings
+        Owenlight / Owenblade; nobody brings the healer or the mage, their guards hold them ashore) -> (walker, world).
+        `away`: D' on (kw {}) 8.5 yd, just past start_group_yd, where the start's wait holds the main (with small-4's
+        30.5 the main, held by the start at x -15 20 yd off, never got there: "Owenlight 掉队 20 码", a stop for
+        another reason; review-merge-s34-20261210); D' off (START_OFF) 30.5 yd, past group_yd, as small-4 had it."""
+        away = 30.5 if kw else 8.5
         wd = WaterWorld([walk_seg(1, (0.0, 0.0, 0.0), self.END_W)], start=(0.0, 0.0, 0.0))
         wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(self.END_W)),
                                 "segments": [walk_seg(1, wd.m["Owentank"]["pos"], self.END_W)]}
@@ -457,51 +482,233 @@ class ShoreBack(unittest.TestCase):
 
         def each(wd):
             self.water(wd)
-            if abs(wd.m["Owentank"]["pos"][0] - wd.m[who]["pos"][0]) > 30.5:
+            if abs(wd.m["Owentank"]["pos"][0] - wd.m[who]["pos"][0]) > away:
                 seen.setdefault("t", wd.now)
             if "t" in seen and wd.now - seen["t"] >= 1 and who not in ("Owenheal", "Owenfrost"):
                 wd.m[who]["stuck"] = False
-        w = walker(wd, **START_OFF)
+        w = walker(wd, **kw)
         self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
         wd.run(w, 120, each=each)
         return w, wd
 
     def test_a_wait_of_a_member_longmove_follows_itself_does_not_count(self):
         """b683005: stopped "Owenlight 在岸上等主力出水……" with a place in the water memory; now the straggler wait
-        of 930baf1: his follow brings him and the move arrives."""
-        for who in ("Owenlight", "Owenblade"):
-            w, wd = self.behind(who)
-            self.assertEqual((w.phase, w.why), ("arrived", "到达目的地"), who)
-            ev = [e["event"] for e in wd.events]
-            self.assertEqual((ev.count("shore_back"), ev.count("water_learned")), (0, 0), who)
-            self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"],
-                            f"{who}: the straggler wait meanwhile")
+        of 930baf1 (D' on: the start's, key start; D' off: group_yd's): his follow brings him and the move arrives."""
+        for tag, kw in DOFF:
+            for who in ("Owenlight", "Owenblade"):
+                with self.subTest(tag, who=who):
+                    w, wd = self.behind(who, kw)
+                    self.assertEqual((w.phase, w.why), ("arrived", "到达目的地"))
+                    ev = [e["event"] for e in wd.events]
+                    self.assertEqual((ev.count("shore_back"), ev.count("water_learned")), (0, 0))
+                    key = "group" if kw else "start"
+                    self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == key],
+                                    f"{who}: the straggler wait meanwhile ({key})")
 
     def test_the_healer_in_the_same_place_still_stops_it(self):
-        for who in ("Owenheal", "Owenfrost"):
-            w, wd = self.behind(who)
-            self.assertEqual(w.phase, "stopped", who)
-            self.assertTrue(w.why.startswith(f"{who} 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 {who} 旁边，"),
-                            w.why)
-            back = [e for e in wd.events if e["event"] == "shore_back"]
-            self.assertEqual([(b["to"], b["who"]) for b in back], [(who, [who])])
+        for tag, kw in DOFF:
+            for who in ("Owenheal", "Owenfrost"):
+                with self.subTest(tag, who=who):
+                    w, wd = self.behind(who, kw)
+                    self.assertEqual(w.phase, "stopped")
+                    self.assertTrue(w.why.startswith(f"{who} 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 {who} 旁边，"),
+                                    w.why)
+                    back = [e for e in wd.events if e["event"] == "shore_back"]
+                    self.assertEqual([(b["to"], b["who"]) for b in back], [(who, [who])])
 
     def test_only_follow_skip_members_among_the_others_named(self):
         """Owenheal (x -4) and Owenlight (x -6, nearer the main) both say they wait ashore: the main goes back to
         Owenheal, the stop names him only (b683005: "Owenheal、Owenlight 在岸上等主力出水……")."""
-        wd = self.world()
-        wd.m["Owenlight"]["pos"], wd.m["Owenlight"]["stuck"] = [-6.0, 1.0, 0.0], True
-        inner = wd.shore_waits
-        wd.shore_waits = lambda: {n: x for n, x in dict(inner(), **({"Owenlight": {"main": "Owentank", "ashore": True}}
-                                                                    if wd.m["Owentank"]["swimming"] else {})).items()
-                                  if n != "Owenfrost"}
-        w = walker(wd, **START_OFF)
+        for tag, kw in DOFF:
+            with self.subTest(tag):
+                wd = self.world()
+                wd.m["Owenlight"]["pos"], wd.m["Owenlight"]["stuck"] = [-6.0, 1.0, 0.0], True
+                inner = wd.shore_waits
+                wd.shore_waits = lambda: {n: x for n, x in dict(inner(), **(
+                    {"Owenlight": {"main": "Owentank", "ashore": True}} if wd.m["Owentank"]["swimming"] else {})).items()
+                    if n != "Owenfrost"}
+                w = walker(wd, **kw)
+                self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+                wd.run(w, 60, each=self.water)
+                back = [e for e in wd.events if e["event"] == "shore_back"]
+                self.assertEqual([(b["to"], b["who"]) for b in back], [("Owenheal", ["Owenheal"])])
+                self.assertTrue(w.why.startswith("Owenheal 在岸上等主力出水"), w.why)
+
+
+class ShoreBackAtTheStart(unittest.TestCase):
+    """review-merge-s34-20261210 (Supervisor msg_f15b3db74045 (1)): in the start of a walk segment (D': the first
+    start_yd 60 / start_s 20 s) the healer or the mage waiting ashore for a swimming main farther than start_group_yd
+    (8) and within group_yd (30) is handed to _shore_back by _start_hold before its wait (_walk's steps and _plan_walk's
+    first step): the main walks back beside him within seconds and the move stops, the place remembered. 8866109: the
+    start's wait held the main in the water, 40 s later "Owenheal 掉队 11 码", nothing remembered (small-4 medium 2's
+    case again, the merge with small-2). Never for a main aboard (the hard rule: a deck is no dry land)."""
+
+    RIVER_X, END_W = ShoreBack.RIVER_X, ShoreBack.END_W
+
+    def water(self, wd):
+        ShoreBack.water(self, wd)
+
+    def test_11_yd_off_at_the_start_the_main_goes_back_within_seconds(self):
+        """The implementer's numbers: the main at x -15 in the water, the healer ashore at x -4 (11 yd), the mage at
+        x -6 (9 yd)."""
+        wd = ShoreBack.world(self)
+        w = walker(wd)                                                # the defaults: D' on
         self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        t0 = wd.now
         wd.run(w, 60, each=self.water)
         back = [e for e in wd.events if e["event"] == "shore_back"]
-        self.assertEqual([(b["to"], b["who"]) for b in back], [("Owenheal", ["Owenheal"])])
-        self.assertTrue(w.why.startswith("Owenheal 在岸上等主力出水"), w.why)
+        self.assertEqual([(b["to"], b["who"], b["yd"], b["main_at"]) for b in back],
+                         [("Owenheal", ["Owenheal", "Owenfrost"], 11.0, [-15.0, 0.0, 0.0])])
+        self.assertFalse([e for e in wd.events if e["event"] == "start_end"], "in the start")
+        starts = [e for e in wd.events if e["event"] == "wait" and e.get("key") == "start"]
+        self.assertTrue(all(e["t"] >= back[0]["t"] - 1.0 for e in starts),
+                        "the start waited a tick at most (the main's status said swimming a tick later)")
+        self.assertLessEqual(back[0]["t"] - t0, 5.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertLessEqual(wd.now - t0, 8.0, "stopped within seconds (8866109: 43 s, 掉队)")
+        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal "
+                                         "旁边，交回执行者（记作水下记忆第 1 处；"), w.why)
+        moves = [[c[3]["x"], c[3]["y"], c[3]["z"]] for c in wd.sent("move_to", "Owentank") if c[0] >= back[0]["t"]]
+        self.assertEqual(set(map(tuple, moves)), {(-4.0, 0.0, 0.0)})
+        learned = [e for e in wd.events if e["event"] == "water_learned"]
+        self.assertEqual([x["dives"][-1] for x in learned], [[-15.0, 0.0, 0.0]], "where it turned back")
 
+    def test_control_after_the_start_8_to_30_yd_is_no_wait_and_beyond_30_shore_back(self):
+        """Control, small-4 as it was: the walk sets off 70 yd east of the bank, the start is over (start_end) before
+        the water. The healer and the mage walk along (their guards' follow) and step onto the bank (x -6 / -8) when
+        they reach it, where their guards hold them (small-4 B); the main swims on: 8-30 yd off nobody waits for them,
+        beyond group_yd (30) _shore_back."""
+        x0, bank = 70.0, {"Owenheal": [-6.0, 0.0, 0.0], "Owenfrost": [-8.0, 0.0, 0.0]}
+        wd = WaterWorld([walk_seg(1, (x0, 0.0, 0.0), self.END_W)], start=(x0, 0.0, 0.0))
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(self.END_W)),
+                                "segments": [walk_seg(1, wd.m["Owentank"]["pos"], self.END_W)]}
+        wd.shore_waits = lambda: ({n: {"main": "Owentank", "since": wd.now - 5.0, "ashore": True, "at": list(p)}
+                                   for n, p in bank.items() if wd.m[n]["stuck"]} if wd.m["Owentank"]["swimming"] else {})
+
+        def each(wd):
+            self.water(wd)
+            if wd.m["Owentank"]["swimming"] and all(m["stuck"] for n, m in wd.m.items() if n in bank):
+                seen.append(math.dist(wd.m["Owentank"]["pos"], bank["Owenheal"]))
+            for n, p in bank.items():
+                m = wd.m[n]
+                if not m["stuck"] and math.dist(m["pos"], p) < 0.5:
+                    m["stuck"] = True                                 # on the bank: held there
+                elif not m["stuck"] and m["pos"][0] <= p[0] + 8.0:
+                    m["goal"], m["follow"] = list(p), None            # its guard's step onto the bank
+        seen = []
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 60, each=each)
+        ev = wd.events
+        end = [e for e in ev if e["event"] == "start_end"]
+        back = [e for e in ev if e["event"] == "shore_back"]
+        self.assertEqual(len(end), 1)
+        self.assertLess(-10.0, x0 - end[0]["walked_yd"], "the start over before the water")
+        self.assertEqual([(b["to"], b["who"]) for b in back], [("Owenheal", ["Owenheal", "Owenfrost"])])
+        self.assertGreater(back[0]["yd"], 30.0)
+        self.assertTrue([d for d in seen if 8.0 < d <= 30.0], f"the main swam 8-30 yd from them held ashore {seen}")
+        self.assertFalse([e for e in ev if e["event"] in ("wait", "halt") and end[0]["t"] < e["t"] < back[0]["t"]],
+                         "no wait, no halt for them 8-30 yd off")
+        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal "
+                                         "旁边"), w.why)
+
+    def test_plan_walks_first_step_the_move_begins_in_the_water(self):
+        """_plan_walk's first step: the move begins with the main swimming at x -15 (a start after a stop in the
+        water), Owenlight / Owenblade beside it, the healer and the mage ashore at x -4 / -6 (11 / 9 yd): the first
+        tick plans the walk and hands it to _shore_back, no step goes. The place: where it set off (where it turned
+        back) and the last dry point the main stood on before the stop (on its way back)."""
+        wd = ShoreBack.world(self)
+        for n, x in (("Owentank", -15.0), ("Owenlight", -17.0), ("Owenblade", -19.0)):
+            wd.m[n]["pos"] = [x, 0.0, 0.0]
+        self.water(wd)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        t0 = wd.now
+        w.tick()
+        ev = wd.events
+        self.assertEqual([(e["to"], e["yd"], e["main_at"], e["t"]) for e in ev if e["event"] == "shore_back"],
+                         [("Owenheal", 11.0, [-15.0, 0.0, 0.0], t0)])
+        self.assertTrue([e for e in ev if e["event"] == "path"], "the first tick planned the walk (_plan_walk)")
+        self.assertFalse([e for e in ev if e["event"] == "step"], "no first step")
+        self.assertEqual([c[3] for c in wd.sent("move_to", "Owentank")], [{"x": -4.0, "y": 0.0, "z": 0.0}])
+        self.assertEqual(w.wait[0], "shore_back")
+        for _ in range(20):
+            if w.phase != "moving":
+                break
+            self.water(wd)
+            wd.advance()
+            w.tick()
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal "
+                                         "旁边"), w.why)
+        learned = [e for e in wd.events if e["event"] == "water_learned"]
+        self.assertEqual([x["dives"][-1] for x in learned], [[-15.0, 0.0, 0.0]])
+        ans = w.start("0:-300,0,0", walk_only=True)
+        self.assertFalse(ans["ok"], "a start from the bank again is refused (ignore_water / forget)")
+        self.assertIn("因为在水下停过", ans["error"])
+
+    def test_no_handover_for_a_main_aboard(self):
+        """The hard rule (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a): a main aboard a transport (its flag; one
+        swimming aboard is under a deck) is not handed over, the start's wait as before. A walk pauses while someone is
+        flagged aboard (_pause_reason "transport"), so _start_hold itself, in the start (D' on). Control: the flag off a
+        second later: handed over, the start's wait (its timer) cleared."""
+        wd = ShoreBack.world(self)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 1)                                                  # the segment's first tick: its start point
+        wd.m["Owentank"]["swimming"] = True                           # the guards publish their wait (ShoreBack.world)
+        w.last_mp = [-15.0, 0.0, 0.0]
+
+        def mem(transport):
+            out = {n: dict(m, pos=list(m["pos"])) for n, m in wd.m.items()}
+            out["Owentank"].update(pos=[-15.0, 0.0, 0.0], swimming=True, transport=transport)
+            out["Owenlight"]["pos"], out["Owenblade"]["pos"] = [-13.0, 0.0, 0.0], [-17.0, 0.0, 0.0]
+            return out
+        self.assertTrue(w._start_hold(mem(True), wd.now))
+        self.assertEqual(w.wait[0], "start")
+        self.assertIn("Owenheal", w.wait[1])
+        self.assertEqual(w.w["start_wait"], wd.now)
+        self.assertIsNone(w.w.get("shore_back"))
+        self.assertFalse([e for e in wd.events if e["event"] == "shore_back"])
+        self.assertFalse(wd.sent("move_to", "Owentank", since=wd.now))
+        self.assertTrue(w._start_hold(mem(False), wd.now + 1.0))
+        self.assertEqual(w.wait[0], "shore_back")
+        self.assertIsNone(w.w["start_wait"], "the start's timer cleared: _shore_back counts its own")
+        self.assertEqual([(e["to"], e["yd"]) for e in wd.events if e["event"] == "shore_back"], [("Owenheal", 11.0)])
+
+    def test_the_handover_tick_sends_no_lift(self):
+        """The tick the main starts to swim W6a sends the step it walks again at the floor (lift), also while the
+        start waits (review-small2-20261210 item 3, test_start.TheLiftAtTheStart, whose scene this is with Owenfrost
+        10 yd behind). When the start hands the main to _shore_back in that tick, its move_to back to him is the
+        main's only order: no lift. Control: without his guard's word the start waits and the lift goes."""
+        end = (400.0, 0.0, 0.0)
+        for guard in (True, False):
+            with self.subTest(guard=guard):
+                wd = WaterWorld([walk_seg(1, (0.0, 0.0, 0.0), end)])
+                wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(end)),
+                                        "segments": [walk_seg(1, wd.m["Owentank"]["pos"], end)]}
+                wd.shore_waits = (lambda: {"Owenfrost": {"main": "Owentank", "ashore": True}}) if guard else dict
+                w = walker(wd)
+                self.assertTrue(w.start("0:400,0,0", walk_only=True)["ok"])
+                wd.run(w, 3)
+                main = wd.m["Owentank"]["pos"]
+                for n, m in wd.m.items():
+                    m["swimming"] = n != "Owenfrost"          # in water now; Owenheal breathes 3 yd above the path
+                wd.m["Owenheal"]["pos"][2] = 3.0
+                frost = [main[0] - 10.0, main[1], main[2]]
+                wd.m["Owenfrost"]["pos"], wd.m["Owenfrost"]["stuck"] = list(frost), True
+                wd.advance()
+                n0 = len(wd.calls)
+                w.tick()
+                mine = [[c[3]["x"], c[3]["y"], c[3]["z"]] for c in wd.calls[n0:] if c[1] == "Owentank"]
+                lift = [e for e in wd.events if e["event"] == "step" and e.get("lift")]
+                if guard:
+                    self.assertEqual(w.wait[0], "shore_back")
+                    self.assertEqual(mine, [[round(v, 2) for v in frost]], "the walk back only")
+                    self.assertFalse(lift)
+                else:
+                    self.assertEqual(w.wait[0], "start")
+                    self.assertEqual((len(lift), len(mine)), (1, 1), "the lift (test_start)")
 
 
 # 2026-12-10 17:36 Menethil (Supervisor msg_d6a82e1f14ae; decide/tests/test_breath.py Menethil20261210 has the positions,

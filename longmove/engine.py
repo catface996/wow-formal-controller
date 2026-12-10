@@ -71,8 +71,11 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     medium 1): the main walks back beside him, then the move stops and hands back, the place goes into the water memory
     (_shore_back; review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b);
   - at a walk segment's start (D' above): a companion farther than start_group_yd: no step until he is within it
-    (the main is not stopped: it stands at its step point), straggle_max_s -> the same stop; W6a's lift (the step
-    it walks, sent again at the floor the tick it starts to swim) still goes (review-small2-20261210 item 3);
+    (the main is not stopped: it stands at its step point), straggle_max_s -> the same stop; one of them waiting
+    ashore for a swimming main (the healer's / the mage's shore_wait, as for group_yd above) goes to _shore_back
+    instead, the start's time waited not counted (Supervisor msg_f15b3db74045 (1), review-merge-s34-20261210); W6a's
+    lift (the step it walks, sent again at the floor the tick it starts to swim) still goes (review-small2-20261210
+    item 3), not when the start handed the main to _shore_back in that tick;
   - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
     water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
     step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
@@ -2813,7 +2816,9 @@ class Walker:
 
     def _shore_back(self, mm, mp, now, far):
         """review-small4-20261210 medium 2 (Supervisor msg_ce1b1a40d89b, decision b): a member farther than group_yd
-        from a main that swims, whose guard says it waits ashore for the main to leave the water (small-4 B: the
+        from a main that swims (at a walk segment's start, D': farther than start_group_yd, the start's own radius:
+        _start_hold hands him here before its wait; Supervisor msg_f15b3db74045 (1), review-merge-s34-20261210), whose
+        guard says it waits ashore for the main to leave the water (small-4 B: the
         guard's own word, the shore_wait of its decision record, _shore_waits; not a guess from positions: a member
         whose guard does not run, or who stands for another reason, is none) gets no straggler wait (the main halted in
         the water while he waits for it to leave: 40 s, then "掉队", the same again after a restart). The main walks
@@ -3152,7 +3157,10 @@ class Walker:
         if (new or again) and self._start_hold(mem, now):
             # D': a companion not with it yet at the start: no step on. W6a's lift goes all the same (review-small2-
             # 20261210 item 3: this return used to skip it, and the main walked on to the step sent on land, under
-            # the water line): the step it walks, again at the floor, not a step farther
+            # the water line): the step it walks, again at the floor, not a step farther. Not when the start handed it
+            # to _shore_back (msg_f15b3db74045 (1)): its move_to back to the one ashore went out this tick
+            if w.get("shore_back"):
+                return
             if lift and not self._held(self.main):
                 self._send_step(mp, w["sent"], again=True, lift=True)
             return
@@ -3224,7 +3232,9 @@ class Walker:
         aboard or more than START_AWAY_YD off) within max(start_group_yd, follow_yd) of the main (at least
         follow_yd: one closer than that is never told to follow, the start would wait for nobody). One farther: no
         step (wait key start, the farthest named; the main is not stopped), straggle_max_s at most, then the
-        straggler's stop as for group_yd. -> True when the step must not go now (waiting or stopped)."""
+        straggler's stop as for group_yd; but one of them waiting ashore for a swimming main goes to _shore_back
+        first (Supervisor msg_f15b3db74045 (1)). -> True when the step must not go now (waiting, walking back to the
+        shore or stopped)."""
         c, w, mp = self.cfg, self.w, self.last_mp
         if not c["start_group_yd"] or mp is None or not self._start_on():
             return self._start_resume(now)
@@ -3242,6 +3252,14 @@ class Walker:
                 loose.append((n, d, p))
         if not loose:
             return self._start_resume(now)
+        # Supervisor msg_f15b3db74045 (1), review-merge-s34-20261210: one of them waiting ashore for a swimming main
+        # (the healer's / the mage's guard says so: _shore_back's rule, its start_group_yd here instead of group_yd)
+        # goes to _shore_back, not to this wait (it held the main in the water while he waited for it to leave: 40 s,
+        # then "掉队", nothing remembered). The time waited here does not count toward _shore_back's straggle_max_s
+        # (its own clock from now). A main aboard: never (_shore_back's transport check), this wait as before
+        if self._shore_back(mem.get(self.main) or {}, mp, now, loose):
+            w["start_wait"] = None
+            return True
         n, d, p = max(loose, key=lambda x: x[1])
         if w.get("start_wait") is None:
             w["start_wait"] = now

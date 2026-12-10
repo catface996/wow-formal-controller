@@ -23,6 +23,8 @@ Fix round 2 of review-small4-followup-20261210 (the rows at the end): medium 1 o
 ashore counts (b_follow publishes it, longmove trusts only follow_skip members); medium 2 the air point out of reach
 is the last way (air_far), not dropped; low 3 (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d) the
 height cap by the point's source, a teammate's point 8 yd in every tier (the rows after low 4's).
+merge-s34 fix round of review-merge-s34-20261210 (Supervisor msg_f15b3db74045 (1), the last rows): the start of a walk
+segment (D') hands one waiting ashore for a swimming main to _shore_back, its wait cleared, no lift in that tick.
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -356,6 +358,15 @@ MUTS = [
      '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', D),
     ("a air_far takes a failed air point", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n',
      '        if how == "air" and _failed(ep, air["pos"]):\n            return None, "failed"\n', D),
+    # review-merge-s34-20261210 (Supervisor msg_f15b3db74045 (1)): at a walk's start (D') one waiting ashore for a
+    # swimming main goes to _shore_back before the start's wait (test_water.ShoreBack with D' on, ShoreBackAtTheStart)
+    ("c the start does not hand over (8866109)", E,
+     '        if self._shore_back(mem.get(self.main) or {}, mp, now, loose):\n            w["start_wait"] = None\n'
+     '            return True\n', "", LW),
+    ("c the start's wait kept at the handover", E,
+     '        if self._shore_back(mem.get(self.main) or {}, mp, now, loose):\n            w["start_wait"] = None\n',
+     '        if self._shore_back(mem.get(self.main) or {}, mp, now, loose):\n', LW),
+    ("c the lift over the start's handover", E, '            if w.get("shore_back"):\n                return\n', "", LW),
 ]
 
 
