@@ -136,8 +136,8 @@ MUTS = [
      '            how = "move" if st["tries"] % 2 and ref is not None and ref_n != n and not late else "board"',
      '            how = "board" if st["tries"] % 2 and ref is not None and ref_n != n and not late else "move"', DC),
     ("i2 a held one goes anyway", E,
-     "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and set(w) - {\"off\"}):",
-     "            if now - st[\"t\"] < DECK_FIX_S or (leaving and set(w) - {\"off\"}):", DC),
+     "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and under):",
+     "            if now - st[\"t\"] < DECK_FIX_S or (leaving and under):", DC),
     ("i2 the fix while it sails", E, "            if not at_origin:\n                coming =",
      "            if False:\n                coming =", DC),
     ("i2 a key line every tick", E, '                if "breath" in w and n not in r.setdefault("deck_breath", set()):',
@@ -296,8 +296,10 @@ MUTS = [
     ("f4 fixes in its time", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and under):",
      "            if now - st[\"t\"] < DECK_FIX_S or self._held(n):", DC),
     ("f4 the leave held in the backoff", E,
-     "                self._call(n, \"leave_transport\", now=True)\n                sent.append(n)",
-     "                self._call(n, \"leave_transport\")\n                sent.append(n)", DC),
+     "            try:\n                self._call(n, \"leave_transport\", now=True)\n                sent.append(n)\n"
+     "            except Exception:  # noqa: BLE001  logged; the dock stage asks again",
+     "            try:\n                self._call(n, \"leave_transport\")\n                sent.append(n)\n"
+     "            except Exception:  # noqa: BLE001  logged; the dock stage asks again", DC),
     ("f4 the next wait not at the dry point", E,
      "        if dry is not None:\n            self._to_dry(list(dry), \"all_off\",",
      "        if False:\n            self._to_dry(list(dry), \"all_off\",", DC),
