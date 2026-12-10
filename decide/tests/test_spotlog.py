@@ -140,18 +140,21 @@ class WalkInAndSight(unittest.TestCase):
         return s
 
     def test_a_sight_follow_is_logged(self):
+        """Since 2026-12-10 a walk to where he stands (Supervisor msg_e36503f2ceac A): the same follow / follow_end
+        lines, with how "walk" and the point it walks to (his position)."""
         s = self.sight_sim()
         d = s.round()
-        self.assertEqual(H.act(d)["do"], "follow")
+        self.assertEqual((H.act(d)["do"], H.act(d)["pos"]), ("move", [20.0, 0.0, 0.0]))
         (f,) = spots(s, "follow")
-        self.assertEqual((f["rule"], f["target"], f["yd"]), ("C4_heal/los", "Owenfrost", 20.0))
+        self.assertEqual((f["rule"], f["target"], f["yd"], f["how"], f["to"]),
+                         ("C4_heal/los", "Owenfrost", 20.0, "walk", [20.0, 0.0, 0.0]))
         self.assertIn("no line of sight", f["why"])
         self.assertEqual(spots(s, "pick"), [])
         s.set("Owenfrost", hp=50, max_hp=372, pos=(20, 0, 0))
         s.party["Owenfrost"]["seen_by"] = ["Owenheal"]
         s.round()
         (e,) = spots(s, "follow_end")
-        self.assertEqual((e["why"], e["target"], e["sees"]), ("sees him", "Owenfrost", True))
+        self.assertEqual((e["why"], e["target"], e["sees"], e["how"]), ("sees him", "Owenfrost", True, "walk"))
 
     def test_walking_away_from_the_spot_is_logged_once(self):
         s = H.Sim()

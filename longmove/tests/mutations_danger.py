@@ -64,8 +64,10 @@ MUTS = [
     ("S2", "seen", E, 'm.get("look_full") is not False', 'm.get("look_full") is True'),
     ("S3", "seen", E, 'm.get("look_ok") is not True or ', ""),
     ("S4", "seen", E, 'now - ts > self.cfg["snapshot_max_age_s"]', "False"),
-    ("S5", "seen", E, 'or m.get("life") != ALIVE or m.get("flying")', 'or m.get("flying")'),
-    ("S6", "seen", E, 'or m.get("life") != ALIVE or m.get("flying")', 'or m.get("life") != ALIVE'),
+    # S5 / S6 end with the colon: D''s _start_hold has the same words followed by "or m.get("transport")" (review-
+    # small2-20261210 item 4: the shorter snippet was found twice, SNIPPET x2)
+    ("S5", "seen", E, 'or m.get("life") != ALIVE or m.get("flying"):', 'or m.get("flying"):'),
+    ("S6", "seen", E, 'or m.get("life") != ALIVE or m.get("flying"):', 'or m.get("life") != ALIVE:'),
     ("S7", "seen", E, "yd = min(yd, cap) if cap is not None and cap > 0 else yd", "yd = yd"),
     ("S8", "seen", D, 'if e["map"] != map_ or e["name"].strip().lower() in seen:', 'if e["map"] != map_:'),
     ("S9", "seen", D, "by[0] <= seen_yd:", "by[0] <= 2 * seen_yd:"),

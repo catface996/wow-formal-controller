@@ -635,6 +635,33 @@ f = g({ spot: 'none', rule: 'C4_heal/los', why: 'Owentank 70%: no line of sight'
 check('sight follow not again yet', f.text.includes('暂不再跟') && f.text.includes('看下一个人') && !/undefined/.test(f.text), f);
 f = g({ hold: 'Owenheal/C_fight/C1_sight_follow' });
 check('sight follow node translated', f.text.includes('跟过去看到人'), f);
+// since 2026-12-10 the sight follow walks to where he stands, re-sent as he moves (how "walk", Supervisor msg_e36503f2ceac A)
+f = g({ spot: 'follow', rule: 'C4_heal/los', target: 'Owentank', why: 'Owentank 58%: no line of sight', at: [-347.3, 1762.8, 138.4], yd: 31.0, trigger: { hit_by: [], hp: 100 }, how: 'walk', to: [-339.5, 1732.9, 140.1] });
+check('sight walk line', f.key === 'spot' && f.cls === 'c-incident' && f.text.startsWith('治疗看不到要加血的人：Owentank 58% 要加血，看不到他')
+  && f.text.includes('走到 Owentank 站的位置 (-339, 1733, 140)（相距 31 码）') && f.text.includes('不用服务器跟随') && !f.text.includes('服务器带过去') && !/undefined/.test(f.text), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'close', after_s: 6, yd: 4.2, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: close', f.cls === 'c-incident' && f.text.includes('不再走向 Owentank：已经到他身边 5 码内') && f.text.includes('走了 6 秒') && !f.text.includes('停止跟随'), f);
+f = g({ spot: 'follow_end', rule: 'C2_danger/los', target: 'Owenblade', why: 'refused', after_s: 1, yd: 6.6, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: refused is a warning', f.cls === 'c-error' && f.text.includes('服务器拒绝走过去') && !f.text.includes('拒绝跟随'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'timeout', after_s: 10, yd: 27.4, sees: false, at: [1, 2, 3], hp: 100, how: 'walk' });
+check('sight walk end: timeout', f.cls === 'c-error' && f.text.includes('走了 10 秒还看不到'), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owenfrost', why: 'switch to Owentank', after_s: 3, yd: null, sees: null, at: [1, 2, 3], hp: 80, how: 'walk' });
+check('sight walk end: switch', f.text.includes('改去找 Owentank') && !/undefined|null/.test(f.text), f);
+// review-small2-followup-20261210 item 1: the walk got to its point while he went on (Supervisor msg_19a5fe3bbf60)
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'arrived', after_s: 1, yd: 5.5, sees: false, at: [18.2, 3.8, 0], hp: 15, how: 'walk' });
+check('sight walk end: arrived', f.cls === 'c-incident' && f.text.includes('不再走向 Owentank：走到了他刚才站的点') && f.text.includes('相距 5.5 码') && !/undefined|null/.test(f.text), f);
+// Supervisor msg_7336a6783da6 (2), review-small2-followup2-20261210: walks to him one after another, 20 s without seeing him
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'gave up', after_s: 2, yd: 21.3, sees: false, at: [20, 95, 0], hp: 100, how: 'walk', chase_s: 20 });
+check('sight walk end: gave up', f.cls === 'c-error' && f.text.includes('不再走向 Owentank：一次接一次走向他，连续 20 秒都没看到他，放弃，8 秒内不再去找他')
+  && f.text.includes('走了 2 秒，这一串共 20 秒，相距 21.3 码') && !/undefined|null/.test(f.text), f);
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'arrived', after_s: 9, yd: 6.1, sees: false, at: [20, 45, 0], hp: 100, how: 'walk' });
+check('sight walk end: no chase length but on giving up', !f.text.includes('这一串'), f);
+// a follow believed on that does not move it while the main walks off: follow again at once (Supervisor msg_e36503f2ceac B)
+f = g({ action: { do: 'follow', target: '2136', why: 'Owentank 4 yd: walked 2.2 yd, it 0.0 yd in 2 s (the follow does not move it)' },
+  by: 'Owenheal/B_out_of_combat/follow_stalled', result: { ok: true, tool: 'follow', ms: 30 } });
+check('stalled follow node translated', f.label === '跟随没带动：马上重发' && f.text.includes('跟随 #2136') && f.text.includes('脱战 › 跟随没带动') && !/undefined/.test(f.text), f);
+f = g({ hold: 'Owenfrost/B_out_of_combat/follow_stalled' }, 'frost', 'Owenfrost');
+check('stalled follow hold translated', f.text.includes('跟随没带动：马上重发'), f);
 // the mana potion (decide/trees/healer.py C2_mana_potion, executor use_item)
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });

@@ -27,6 +27,20 @@ DEFAULTS_RANGED = {
     "follow_every_s": (5.0, 1.0, 30.0),
     "group_yd": (30.0, 10.0, 80.0),    # a member farther than this: the main stops and waits for him
     "straggle_max_s": (40.0, 5.0, 300.0),
+    # D' (Supervisor msg_9399531c52e9, 2026-12-10 00:39:40 Thunder Axe Fortress: the five stood on one point, the
+    # first step went 31 yd off, Owenheal's server follow had silently ended and it stood): the start of the move's
+    # first walk segment and of the walk after a ride (engine.START_AFTER; not a walk after a walk), until the main
+    # is start_yd (straight line) from where the segment began or has walked start_s
+    # (waits and pauses left out), whichever comes first: steps of at most start_step_yd, and no step (the first one
+    # too) while a companion here is farther than start_group_yd from the main (at least follow_yd: closer than that
+    # nobody is told to follow); straggle_max_s at most, then the straggler's stop. 8 yd, not 15: a member who never
+    # moves is at most start_step_yd from the main when the second step is due (it is within reach_yd 6 of the first
+    # step point, 9-15 yd out), so only a radius under 9 yd holds the second step for him. Each 0: that part off
+    # (start_yd and start_s both 0: no start at all), as before
+    "start_step_yd": (15.0, 0.0, 140.0),
+    "start_group_yd": (8.0, 0.0, 80.0),
+    "start_yd": (60.0, 0.0, 1000.0),
+    "start_s": (20.0, 0.0, 300.0),
     # W5 (Supervisor msg_9405d7109706 / msg_f6a3591e5bf6): someone short of air under water, the main included: the
     # main stops and waits, at most water_max_s, then the move stops. 75 s: a full bar (60 s) and the guard's surfacing
     # after it; by then he breathes, died (the move stops for that) or something nobody here can fix holds him
