@@ -42,8 +42,9 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop); but one
-    whose guard waits ashore for a swimming main to leave the water (its decision record's shore_wait, small-4 B):
-    the main walks back beside him, then the move stops and hands back, the place goes into the water memory
+    whose guard waits ashore for a swimming main to leave the water (its decision record's shore_wait, small-4 B; only
+    a follow_skip member, the healer or the mage: the others longmove follows itself, review-small4-followup-20261210
+    medium 1): the main walks back beside him, then the move stops and hands back, the place goes into the water memory
     (_shore_back; review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b);
   - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
     water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
@@ -2669,14 +2670,17 @@ class Walker:
         the water while he waits for it to leave: 40 s, then "掉队", the same again after a restart). The main walks
         back to where that member stands (a real point, on dry ground), sent again every SHORE_BACK_RESEND_S; there (or
         after straggle_max_s) the move stops and hands back, and the place (where the main went into the water, its
-        dives, where it turned back) goes into the water memory: a later start there is refused. -> True when it took
-        this tick."""
+        dives, where it turned back) goes into the water memory: a later start there is refused. Only a follow_skip
+        member's word counts (the healer, the mage: their guards keep them out of the water while longmove sends them
+        nothing); Owenlight / Owenblade get longmove's own follow back to the main once they breathe, so a wait of theirs
+        would stop a trip that arrives (review-small4-followup-20261210 medium 1; their guards no longer publish one
+        either). -> True when it took this tick."""
         c, w = self.cfg, self.w
         sb = w.get("shore_back")
         if sb is None:
             if not far or mm.get("swimming") is not True:
                 return False
-            waits = self._shore_waits()
+            waits = {n: x for n, x in self._shore_waits().items() if n in c["follow_skip"]}
             ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]
             if not ashore:
                 return False

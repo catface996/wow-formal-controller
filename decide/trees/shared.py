@@ -1751,7 +1751,9 @@ def b_follow(c, drink_hold=True):
     While the main is in the water (breath.main_wet: its own status says it swims or its bar drains; small-4 B,
     Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49 "just surfaced: walk to Owentank 6 yd" took the healer and the
     mage back into the river) neither a follow nor that walk: still swimming itself it walks onto dry ground
-    (breath.ashore_point), on dry ground it waits (HOLD) until the main is out of the water; then as usual.
+    (breath.ashore_point), on dry ground it waits (HOLD) until the main is out of the water; then as usual. Every pass
+    of that branch publishes the wait for longmove (breath.publish_shore_wait: the decision record's shore_wait; only
+    here, the healer's and the mage's trees, review-small4-followup-20261210 medium 1).
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
     here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
     Only when there is really no main (none here, or the main is this character itself): a main that is there
@@ -1774,7 +1776,10 @@ def b_follow(c, drink_hold=True):
     after = breath.surfaced_lately(c)
     if after:
         if breath.main_wet(c, main["name"]):
-            # small-4 B: not toward a main in the water (a follow or the walk would lead back into it): onto dry ground
+            # small-4 B: not toward a main in the water (a follow or the walk would lead back into it): onto dry ground;
+            # the wait goes into the decision record for longmove from here only (review-small4-followup-20261210
+            # medium 1: not from the trees without b_follow, whose members longmove follows itself)
+            breath.publish_shore_wait(c)
             to, ref = breath.ashore_point(c) if c.me.get("swimming") is True else (None, None)
             act = go(c, to, f"just surfaced, {main['name']} in the water: onto dry ground ({ref['source']})") if to else None
             if act:

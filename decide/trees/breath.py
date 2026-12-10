@@ -106,10 +106,14 @@ of its own dry points, else the nearest member on dry ground, more than ARRIVE_Y
 "ashore" line for each new point), on dry ground it waits (HOLD). The wait ends ("dry", with main_wait_s) when it is
 out of the water itself with the bar gone or full and the main is not in the water any more; then it follows as usual.
 Not changed: longmove's own follow of Owenlight / Owenblade (engine.py _follow); a main on dry ground across water
-(the 08:41 rock) is walked to as before. Every pass of the wait for a main in the water it goes into the guard's
-decision record too (shore_wait {main, since, ashore, at}: decide/runner.py writes ctx.flags["shore_wait"]): longmove
-reads it (live.Live.shore_waits) and walks the main back beside one waiting ashore, then stops, instead of halting in
-the water for him (review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b).
+(the 08:41 rock) is walked to as before. Every pass of the wait for a main in the water that reaches b_follow's
+waiting branch it goes into the guard's decision record too (shore_wait {main, since, ashore, at}: prepare keeps it in
+flags["breath"], b_follow publishes it with publish_shore_wait, decide/runner.py writes ctx.flags["shore_wait"]):
+longmove reads it (live.Live.shore_waits) and walks the main back beside one waiting ashore, then stops, instead of
+halting in the water for him (review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b). Only the healer's and the
+mage's trees have b_follow, and only they are not followed by longmove (its follow_skip): the paladin, the rogue and
+the tank never publish it, longmove's own follow brings them (review-small4-followup-20261210 medium 1: an Owenlight
+just ashore 31 yd from the swimming main stopped a trip that would have arrived).
 
 Log, logs/decide_<member>.jsonl, {"breath": event, ...} (decide/runner.py writes ctx.flags["breath_log"] after the
 pass; console key kind 「水下呼吸」):
@@ -382,6 +386,20 @@ def note_ashore(c, after, to, ref):
         log(c, "ashore", lambda: {"to": _p(to), **ref, "main": (c.main or {}).get("name"), "at": _p(c.my.get("pos"))})
 
 
+def publish_shore_wait(c):
+    """b_follow's waiting branch (the main in the water: no follow, no walk to it) puts this pass's wait, as prepare
+    keeps it in flags["breath"]["shore_wait"] ({main, since, ashore, at}: a wait for a main in the water, no episode
+    open, its own bar not draining), into flags["shore_wait"]: decide/runner.py writes it into the decision record,
+    longmove (live.Live.shore_waits, engine._shore_back) walks the main back beside one waiting ashore. Only the
+    healer's and the mage's trees have b_follow, and only they are not followed by longmove (its follow_skip); the
+    paladin, the rogue and the tank surface the same way but longmove's own follow brings them once they breathe, so a
+    wait of theirs would stop a trip that arrives (review-small4-followup-20261210 medium 1: Owenlight just ashore 31
+    yd from the swimming main). Nothing when prepare kept none."""
+    rec = (c.flags.get("breath") or {}).get("shore_wait")
+    if isinstance(rec, dict):
+        c.flags["shore_wait"] = dict(rec)
+
+
 def _main_wait(c, after, pos):
     """Supervisor msg_a7f6798a3bf4 (2), the key event of small-4 B's wait: how long it has waited for a main in the
     water, counted from the first pass of this wait that saw the main in it (after["wet_t"]; also while it still floats
@@ -523,10 +541,11 @@ def prepare(c):
     after = m.get(AFTER)     # (none any more when "dry" just ended it)
     if after and not ep and _main_wet(c) and (r is None or not r["draining"]):
         _main_wait(c, after, pos)   # not in the pass that ends an episode: its "ok" may start a new wait (below)
-        # what longmove reads of this wait (decide/runner.py: the decision record's shore_wait; review-small4-20261210
-        # medium 2): the main walks back beside one waiting ashore instead of halting in the water for him
-        c.flags["shore_wait"] = {"main": (c.main or {}).get("name"), "since": round(after["wet_t"], 1),
-                                 "ashore": c.me.get("swimming") is False, "at": _p(pos)}
+        # what longmove reads of this wait (review-small4-20261210 medium 2): the main walks back beside one waiting
+        # ashore instead of halting in the water for him. Kept here, published only by b_follow's waiting branch
+        # (publish_shore_wait; review-small4-followup-20261210 medium 1)
+        c.flags["breath"]["shore_wait"] = {"main": (c.main or {}).get("name"), "since": round(after["wet_t"], 1),
+                                           "ashore": c.me.get("swimming") is False, "at": _p(pos)}
     if r is None or not r["draining"]:
         if pos:
             m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}

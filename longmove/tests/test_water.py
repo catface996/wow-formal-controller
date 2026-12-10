@@ -439,6 +439,66 @@ class ShoreBack(unittest.TestCase):
         self.assertGreaterEqual(len(resent), 8, "sent again every 5 s")
         self.assertEqual(len([e for e in wd.events if e["event"] == "water_learned"]), 1)
 
+    def behind(self, who):
+        """review-small4-followup-20261210 medium 1, the reviewer's probe (probe_shore.py): `who` alone stands on the
+        east bank at x 5 (just out of a surfacing) with its guard's shore_wait {"ashore": true} while the main swims
+        west; a second after the main is 30.5 yd off he is let go (longmove's follow brings Owenlight / Owenblade;
+        nobody brings the healer or the mage, their guards hold them ashore) -> (walker, world)."""
+        wd = WaterWorld([walk_seg(1, (0.0, 0.0, 0.0), self.END_W)], start=(0.0, 0.0, 0.0))
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(self.END_W)),
+                                "segments": [walk_seg(1, wd.m["Owentank"]["pos"], self.END_W)]}
+        wd.m[who]["pos"], wd.m[who]["stuck"] = [5.0, 0.0, 0.0], True
+        wd.shore_waits = lambda: ({who: {"main": "Owentank", "since": wd.now - 5.0, "ashore": True,
+                                         "at": list(wd.m[who]["pos"])}} if wd.m["Owentank"]["swimming"] else {})
+        seen = {}
+
+        def each(wd):
+            self.water(wd)
+            if abs(wd.m["Owentank"]["pos"][0] - wd.m[who]["pos"][0]) > 30.5:
+                seen.setdefault("t", wd.now)
+            if "t" in seen and wd.now - seen["t"] >= 1 and who not in ("Owenheal", "Owenfrost"):
+                wd.m[who]["stuck"] = False
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 120, each=each)
+        return w, wd
+
+    def test_a_wait_of_a_member_longmove_follows_itself_does_not_count(self):
+        """b683005: stopped "Owenlight 在岸上等主力出水……" with a place in the water memory; now the straggler wait
+        of 930baf1: his follow brings him and the move arrives."""
+        for who in ("Owenlight", "Owenblade"):
+            w, wd = self.behind(who)
+            self.assertEqual((w.phase, w.why), ("arrived", "到达目的地"), who)
+            ev = [e["event"] for e in wd.events]
+            self.assertEqual((ev.count("shore_back"), ev.count("water_learned")), (0, 0), who)
+            self.assertTrue([e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"],
+                            f"{who}: the straggler wait meanwhile")
+
+    def test_the_healer_in_the_same_place_still_stops_it(self):
+        for who in ("Owenheal", "Owenfrost"):
+            w, wd = self.behind(who)
+            self.assertEqual(w.phase, "stopped", who)
+            self.assertTrue(w.why.startswith(f"{who} 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 {who} 旁边，"),
+                            w.why)
+            back = [e for e in wd.events if e["event"] == "shore_back"]
+            self.assertEqual([(b["to"], b["who"]) for b in back], [(who, [who])])
+
+    def test_only_follow_skip_members_among_the_others_named(self):
+        """Owenheal (x -4) and Owenlight (x -6, nearer the main) both say they wait ashore: the main goes back to
+        Owenheal, the stop names him only (b683005: "Owenheal、Owenlight 在岸上等主力出水……")."""
+        wd = self.world()
+        wd.m["Owenlight"]["pos"], wd.m["Owenlight"]["stuck"] = [-6.0, 1.0, 0.0], True
+        inner = wd.shore_waits
+        wd.shore_waits = lambda: {n: x for n, x in dict(inner(), **({"Owenlight": {"main": "Owentank", "ashore": True}}
+                                                                    if wd.m["Owentank"]["swimming"] else {})).items()
+                                  if n != "Owenfrost"}
+        w = walker(wd)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.run(w, 60, each=self.water)
+        back = [e for e in wd.events if e["event"] == "shore_back"]
+        self.assertEqual([(b["to"], b["who"]) for b in back], [("Owenheal", ["Owenheal"])])
+        self.assertTrue(w.why.startswith("Owenheal 在岸上等主力出水"), w.why)
+
 
 class LiveShoreWaits(unittest.TestCase):
     """live.Live.shore_waits reads the guards' decision records (a temporary folder, never data/decisions)."""

@@ -19,6 +19,8 @@ Fix round of review-small4-20261210 (the rows below their item's: medium 1 the a
 low 4 the 4 yd height cap; low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8;
 Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40 / 15; medium 2 the main walks back
 beside one waiting ashore, Supervisor msg_ce1b1a40d89b).
+Fix round 2 of review-small4-followup-20261210 (the rows at the end): medium 1 only the healer's and the mage's wait
+ashore counts (b_follow publishes it, longmove trusts only follow_skip members).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -305,6 +307,20 @@ MUTS = [
      "            pass", D),
     ("b the record says ashore while it floats", B, '"ashore": c.me.get("swimming") is False, "at": _p(pos)}',
      '"ashore": True, "at": _p(pos)}', D),
+    # review-small4-followup-20261210 medium 1: only the healer and the mage (b_follow's waiting branch; longmove's
+    # follow_skip) say they wait ashore, and longmove trusts only them
+    ("b the wait published from every tree (b683005)", B, '        c.flags["breath"]["shore_wait"] = {"main":',
+     '        c.flags["shore_wait"] = c.flags["breath"]["shore_wait"] = {"main":', D),
+    ("b the wait never published", S, "            breath.publish_shore_wait(c)\n", "", D),
+    ("c shore_back trusts any member's wait (b683005)", E,
+     '            waits = {n: x for n, x in self._shore_waits().items() if n in c["follow_skip"]}',
+     "            waits = self._shore_waits()", LW),
+    ("c shore_back names a waiter it does not trust", E,
+     '            waits = {n: x for n, x in self._shore_waits().items() if n in c["follow_skip"]}\n'
+     '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]',
+     "            waits = self._shore_waits()\n"
+     '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True\n'
+     '                      and n in c["follow_skip"]]', LW),
 ]
 
 

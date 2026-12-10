@@ -1765,6 +1765,74 @@ class MainWaitLine(unittest.TestCase):
         self.assertNotIn("shore_wait", rec(p))
 
 
+class ShoreWaitPublisher(unittest.TestCase):
+    """review-small4-followup-20261210 medium 1, the reviewer's probe (probe_light.py): A_breath, the first node of all
+    five trees, keeps the wait for a main in the water after a surfacing, but only b_follow's waiting branch puts it
+    into the decision record (breath.publish_shore_wait): the healer's and the mage's trees, the members longmove does
+    not follow (its follow_skip). b683005: Owenlight and Owenblade, ashore 40 yd from the swimming main after a
+    surfacing, published shore_wait {"ashore": true} too (their nodes assist/idle, buffs, B_out_of_combat), and
+    longmove's _shore_back stopped a trip its own follow of them would have finished."""
+
+    def records(self, who, rounds=4):
+        """`who` walked in over two dry points, got stuck at (5, 0, -10), surfaced (stage 2, stuck), breathes at the
+        surface, then stands ashore at (38, 0, 2) for `rounds` rounds while the main swims at (-2, 0, 0) -> [(node,
+        the decision record's shore_wait or None)] of those rounds."""
+        p = Party(who=(who,))
+        p.set(who, auras=buffed(who))
+        p.set(TANK, auras=buffed(TANK))
+        main = (-2.0, 0.0, 0.0)
+        for pt in ((30.0, 0.0, 2.0), (12.0, 0.0, 1.0)):
+            on_land(p, who, pos=pt)
+            under(p, TANK, None, pos=main)
+            p.round()
+        for left in range(60, 28, -1):
+            under(p, who, left, pos=(5, 0, -10))
+            under(p, TANK, None, pos=main)
+            p.round()
+        self.assertIn("unfollow", events(p, who), who)
+        under(p, who, 29, state="recovering", pos=(8, 0, 0))
+        under(p, TANK, None, pos=main)
+        p.round()
+        ok = next(r for r in lines(p, who) if r["breath"] == "ok")
+        self.assertEqual((ok["follow_wait"], ok["main_wet"]), (True, True), f"{who}: its guard waits (A_breath)")
+        out = []
+        for _ in range(rounds):
+            on_land(p, who, pos=(38.0, 0.0, 2.0))
+            under(p, TANK, None, pos=main)
+            d = p.round()[who]
+            rec = json.loads((p.tmp / "out" / f"{who}.json").read_text(encoding="utf-8"))
+            out.append((d["by"], rec.get("shore_wait")))
+        return out
+
+    def test_the_healer_and_the_mage_publish_it_from_their_wait(self):
+        for who in (HEAL, FROST):
+            got = self.records(who)
+            for by, sw in got:
+                self.assertTrue(by.endswith("/follow_main"), (who, by))
+                self.assertEqual((sw or {}).get("ashore"), True, (who, by, sw))
+                self.assertEqual(((sw or {}).get("main"), (sw or {}).get("at")), (TANK, [38.0, 0.0, 2.0]), who)
+
+    def test_the_paladin_and_the_rogue_publish_none(self):
+        """b683005 published it from every tree's A_breath prepare (the reviewer's probe: all four rounds of both)."""
+        for who in ("Owenlight", "Owenblade"):
+            got = self.records(who)
+            self.assertEqual([sw for _by, sw in got], [None] * 4, (who, got))
+            self.assertFalse([by for by, _sw in got if by.endswith("/follow_main")], who)
+
+    def test_publish_copies_what_prepare_kept_and_nothing_else(self):
+        from types import SimpleNamespace
+        kept = {"main": TANK, "since": 990.0, "ashore": True, "at": [1.0, 2.0, 3.0]}
+        c = SimpleNamespace(flags={"breath": {"r": None, "due": None, "shore_wait": kept}})
+        breath.publish_shore_wait(c)
+        self.assertEqual(c.flags["shore_wait"], kept)
+        c.flags["shore_wait"]["ashore"] = False
+        self.assertIs(kept["ashore"], True, "a copy")
+        for flags in ({"breath": {"r": None, "due": None}}, {}, {"breath": None}):
+            c = SimpleNamespace(flags=dict(flags))
+            breath.publish_shore_wait(c)
+            self.assertNotIn("shore_wait", c.flags, flags)
+
+
 # ---------- the incident: 2026-12-09 12:09-12:11 UTC, Hillsbrad (Supervisor msg_65f987b845e3) ----------
 SPOT = (-777.6, -280.8, 12.6)      # Owenheal and Owenfrost from 12:09:50 until they died, under water
 # Owentank on land 7.8 yd from them (2.5 yd across, 7.4 yd above): "Owentank 8 yd" for 45 s, longmove's start point at
