@@ -355,6 +355,27 @@ class TheFollowNeverMovesIt(unittest.TestCase):
         self.assertFalse([moves(d) for d in out if moves(d)])
         self.assertNotIn("B_out_of_combat/follow_stalled", [follows(d) and follows(d)[0] for d in out[4:]])
 
+    def test_a_short_step_after_the_first_resend_ends_the_count(self):
+        """review-small2-followup-20261210 item 2 (the reviewer's x5, Supervisor msg_19a5fe3bbf60): after the first
+        re-send the character moves 1.2 yd (FOLLOW_STALL_ME_YD 0.5 yd from where it stood at the re-send: the follow
+        moved it after all, the count goes) and stops 7 yd from a main who stands: the old rule's 3 s stand-still
+        before the follow goes again (follow_main), not a second re-send 2 s later and the walk after it."""
+        s = standing_follower()
+        out = []
+        for yd in (0.0, 3.0, 6.0):
+            s.set("Owentank", pos=along(START, STEP, yd))
+            out.append(s.round())
+        self.assertEqual(follows(out[2])[0], "B_out_of_combat/follow_stalled")
+        self.assertEqual(s.guard.memory["follow_stall"]["n"], 1)
+        s.set("Owenheal", pos=along(START, STEP, 1.2))
+        for _ in range(4):
+            s.set("Owentank", pos=along(START, STEP, 8.2))
+            out.append(s.round())
+        self.assertNotIn("follow_stall", s.guard.memory)
+        self.assertEqual([follows(d) or moves(d) for d in out[3:6]], [None] * 3, "nothing for 3 s after the step")
+        self.assertEqual(follows(out[6])[0], "B_out_of_combat/follow_main")
+        self.assertIn("Owentank 7 yd, not moving 3 s", follows(out[6])[1])
+
     def test_within_5_yd_of_the_main_after_a_stall_no_resend(self):
         """The main stops 4 yd off after the first re-send: within FOLLOW_MAX_YD of a main who stands, never (the
         user's "减少重复跟随"), stalled or not."""

@@ -26,7 +26,8 @@ a handover within FOLLOW_MAX_YD sends no move, which needs a main walking 2 yd a
 never moved).
 
 The fix round of reviews/review-small2-followup-20261210.md (Supervisor msg_19a5fe3bbf60): a22-a24 the walk to him
-ends at its point while he is farther on, and only the walk's own why makes a move its own (item 1)."""
+ends at its point while he is farther on, and only the walk's own why makes a move its own (item 1); b32 the
+reviewer's surviving x5, the step that ends the stall's count (item 2)."""
 import pathlib
 import sys
 
@@ -156,6 +157,10 @@ MUTS = [
      '    if not k or k["id"] != main["id"] or a is None or not a["me"] \\', FS),
     ("b31 the walk goes to a point beside the main", S, '    return go(c, main["pos"], why, FOLLOW_MOVE_S) or HOLD',
      '    return go(c, [main["pos"][0] + 2.5, main["pos"][1], main["pos"][2]], why, FOLLOW_MOVE_S) or HOLD', FS),
+    # review-small2-followup-20261210 item 2: the reviewer's surviving x5 (a 5 yd step needed to end the count)
+    ("b32 a bigger step needed to end the count", S,
+     '    if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= FOLLOW_STALL_ME_YD)):',
+     '    if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= 5.0)):', FS),
     # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
     ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
     ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',
