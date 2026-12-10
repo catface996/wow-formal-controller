@@ -1126,7 +1126,7 @@ class Looter:
                                    quest_ids=bags.quest_item_ids(self._quests()) or (),
                                    inventories=self._inventories(), drops=self.drops, recent=run["recent"],
                                    pending=[i for i in cs["remaining"] if i not in self.info_failed],
-                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs))
+                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs), free=self._free_all(rec))
             if r["wait"]:
                 for i in r["wait"]:
                     if i not in self.info_q:
@@ -1384,11 +1384,17 @@ class Looter:
         own share's task, review-lootplus-1b-postapproval2-20261210 low 1) is passed on once more by the same rule
         (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY; on his own share's task the line starts
         "包满：跳过他这份，", review-lootplus-1b-postapproval3-20261210 1). Nobody in the party with room for it: the
-        need-a-vendor hint (_vendor). -> go on."""
-        free = self._free_now(n, m)
+        need-a-vendor hint (_vendor). The main's free slots here are his usable ones (plan.usable_free: free - 4,
+        Supervisor msg_33068adefa11) but for plan.RAW_FREE_RULES (a quest item's first looter, a corpse that is his);
+        short of usable slots only, the line says so ("包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）"). -> go
+        on."""
+        raw = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
+        main = self.run["main"]
+        free = raw if t.get("rule") in plan.RAW_FREE_RULES else plan.usable_free(n, main, raw)
         if free is None or free >= need:
             return True
+        kept = plan.main_free_text(n, raw, need) if n == main and raw >= need else None   # only his kept slots
         run = self.run
         cs = run["corpses"].get(t["cid"])
         first = t["kind"] == "first" and cs is not None and not cs["first_done"]
@@ -1397,10 +1403,12 @@ class Looter:
         if first and run["method"] == plan.FFA:
             cs.setdefault("tried", set()).add(n)
             if self._pick_first(cs, rec, now, switch=True):
-                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=f"包满：换成 {cs['first']}")
+                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"],
+                          why=f"包满：换成 {cs['first']}" + (f"（{kept}）" if kept else ""))
                 return False
         if first:
             why = plan.FULL_WHY if run["method"] == plan.FFA else f"包满：尸体归 {n}"
+            why += f"（{kept}）" if kept else ""
             if not cs["closed"]:
                 run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
                 self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
@@ -1414,41 +1422,57 @@ class Looter:
             k = self._give_left(n, cs, t.get("left") or self._kept(cs["remaining"]), rec, now)
             own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)
             why = f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY
+            why += f"（{kept}）" if kept else ""
             self._task_skip(n, t, ("包满：跳过他这份，" + why.removeprefix("包满：")) if own else why, done=False)
             if k:
                 return False
         else:
-            self._task_skip(n, t, "包满：跳过他这份（loot 不销毁物品）", done=False)
+            self._task_skip(n, t, f"包满：跳过他这份（{kept or 'loot 不销毁物品'}）", done=False)
         self._vendor(t["kind"], rec, now)
         return False
 
     def _vendor(self, kind, rec, now):
         """5.3 (Supervisor msg_6391c15f140f): a loot was given up for room; when nobody in the party has the free
-        slots it needs (every member's count known: _free_now), one need_vendor line and the state's hint "需要卖店"
-        (until a record shows one with room again: _vendor_end); the run's summary says it too. -> True then."""
+        slots it needs (every member's count known: _free_now; the run's main by his usable ones, plan.usable_free:
+        free - 4, Supervisor msg_33068adefa11, so his 4 kept slots are no room), one need_vendor line (need, each one's
+        free, the main's usable, text) and the state's hint "需要卖店" (until a record shows one with room again:
+        _vendor_end); the run's summary says it too. -> True then."""
         need = bags.need_free(kind, self.cfg)
         members = (rec or {}).get("members") or {}
+        main = self.run["main"] if self.run else None
         free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
-        if any(f is None or f >= need for f in free.values()):
+        usable = {k: plan.usable_free(k, main, f) for k, f in free.items()}
+        if any(u is None or u >= need for u in usable.values()):
             return False
         if self.vendor is None:
             text = (f"需要卖店：五个人的空格都不够这次拾取（要 {need} 格；"
-                    + "、".join(f"{k} {f}" for k, f in free.items()) + "）")
-            self.vendor = {"since": utc(now), "t": now, "need": need, "free": free, "text": text}
-            self._log("need_vendor", run=self.run["n"] if self.run else None, need=need, free=free, text=text)
+                    + "、".join(self._room_text(k, f, usable[k]) for k, f in free.items()) + "）")
+            self.vendor = {"since": utc(now), "t": now, "need": need, "free": free, "text": text, "main": main}
+            self._log("need_vendor", run=self.run["n"] if self.run else None, need=need, free=free,
+                      usable={k: u for k, u in usable.items() if u != free[k]} or None, text=text)
         if self.run is not None:
             self.run["vendor"] = self.vendor["text"]
         return True
 
+    @staticmethod
+    def _room_text(k, f, u):
+        """"Owenheal 6"; the main's "Owentank 6（可用 2）" (Supervisor msg_33068adefa11)."""
+        return f"{k} {f}" + (f"（可用 {u}）" if u != f else "")
+
     def _vendor_end(self, rec, now):
-        """A record shows a member with the free slots the hint was for again: the hint ends (one line)."""
+        """A record shows a member with the free slots the hint was for again (the main by his usable ones, as
+        _vendor): the hint ends (one line)."""
         members = (rec or {}).get("members") or {}
+        main = self.vendor.get("main")
         free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
-        room = [k for k, f in free.items() if f is not None and f >= self.vendor["need"]]
+        usable = {k: plan.usable_free(k, main, f) for k, f in free.items()}
+        room = [k for k, u in usable.items() if u is not None and u >= self.vendor["need"]]
         if room:
+            mu = f"（{main} 可用 {usable[main]}）" if main in room and usable[main] != free[main] else ""
             self._log("need_vendor", end=True, need=self.vendor["need"], free=free,
+                      usable={k: u for k, u in usable.items() if u != free[k]} or None,
                       after_s=round(now - self.vendor["t"], 1),
-                      text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空")
+                      text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空{mu}")
             self.vendor = None
 
     VENDOR_OFF_TEXT = {"off": "需要卖店的提示撤掉：loot+ 关了（off），不再看背包",
@@ -1848,6 +1872,8 @@ class Looter:
              order.
           2. Else (no such item, or none who needs one has room), as the design's 5.3: the one with the most free
              slots (then 5.5's order), whatever his needs ("别人接了任务也能捡").
+        The run's main counts with his usable free slots in both (plan.usable_free: free - 4, Supervisor
+        msg_33068adefa11), so his 4 kept slots never take what was left.
         The one picked who already has a task on this corpse (queued, or his now) goes with it, and what was left
         goes with that task ("left": short of room on arrival he passes it on by this rule, _room; review-lootplus-1b-
         postapproval2-20261210 low 1); one still to be judged as a later looter (cs["after"]) is not judged again (one
@@ -1860,7 +1886,8 @@ class Looter:
                   {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}
         done = (cs["planned"] - pending - cs["after"]) | {n}      # whose task on this corpse is over (n's too)
         needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) or {} for k in MEMBERS}
-        free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        # Supervisor msg_33068adefa11: the main by his usable free slots (free - 4), in both steps
+        free = {k: plan.usable_free(k, run["main"], self._free_now(k, members.get(k))) for k in MEMBERS}
         corpse, rec_t = dict(x or {}, id=cs["id"], pos=cs["pos"]), plan.with_trades(rec, self.trades)
         c = self._cfg_run()
         able = [k for k in MEMBERS if k not in done and k in can

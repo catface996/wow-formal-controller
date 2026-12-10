@@ -38,7 +38,9 @@ class World:
         self.travel, self.retreat, self.main = "idle", False, "Owentank"
         self.corpse_view = {n: True for n in MEMBERS}   # None: no key (an old collector)
         self.look_full = {}
-        self.bags = {n: {"free": 10, "total": 54} for n in MEMBERS}   # an "age_s" set here stays as it is
+        # an "age_s" set here stays as it is; Owentank (the main) 14: his usable 10 (free - 4, Supervisor
+        # msg_33068adefa11) as the others' 10, so a test's equal room is equal under the main's 4 kept slots too
+        self.bags = {n: {"free": 14 if n == "Owentank" else 10, "total": 54} for n in MEMBERS}
         self.bag_read = {n: T0 - 10.0 for n in MEMBERS}   # else age_s grows as the collector's does
         self.backoff = None                              # pace_s while the collector backs off
         self.view_ok, self.rec_ok = True, True

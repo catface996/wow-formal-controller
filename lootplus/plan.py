@@ -17,8 +17,9 @@ member known to be short of room is never picked; his loot goes to one with room
   not known to be short of room (5.3), one known to have room first: a single-drop quest item for the one with the
   lowest have / need, else the most free slots within NEAR_YD (15) of the corpse without an escort, and only when
   nobody is there the nearest of Owentank / Owenlight / Owenblade not drinking, then Owenheal / Owenfrost; the main
-  with MAIN_KEEP_FREE (4) free slots or fewer only for a quest item (Supervisor msg_06691eefe720); each pick with its
-  why ("选 Owenheal：空格 22 最多（15 码内）");
+  keeps MAIN_KEEP_FREE (4) free slots (Supervisor msg_06691eefe720, msg_33068adefa11): his usable free slots are free
+  - 4 (usable_free) in the gate and the ranking, a quest item aside (RAW_FREE_RULES); each pick with its
+  why ("选 Owenheal：空格 22 最多（15 码内）；Owentank 空格 6，可用 2");
   nobody with room: no pick ("包满", full); master: the master looter of the config (master_looter, default
   Owentank; review-lootplus-1b item 2), never the loot_owner; group / round robin: the loot_owner (corpse_owner),
   not picked when he is short of room. reply_method / method_conflict: the method a loot reply shows (3.8) and
@@ -410,7 +411,28 @@ def _looter_reason(name, corpse, record, main, cfg, recent):
 FULL_WHY = "包满：没有空格够的人能捡"      # 5.3: everyone who could loot it is known to be short of room
 # Supervisor msg_06691eefe720 (small-6, the free for all's first looter only):
 NEAR_YD = 15.0         # 1: among the members within this of the corpse (and no escort needed) the most free slots
-MAIN_KEEP_FREE = 4     # 2: the main with this many free slots or fewer is no first looter (a quest item aside)
+MAIN_KEEP_FREE = 4     # 2: the main keeps this many free slots (Supervisor msg_33068adefa11: usable_free)
+# Supervisor msg_33068adefa11: the rules whose loot takes the main's free slots as they are, his 4 kept ones too: the
+# first looter's quest rule (a single-drop quest item for the lowest have / need) and a corpse that is his anyway
+# (master / group / round robin: nobody else may loot it)
+RAW_FREE_RULES = ("drops", "master", "owner")
+
+
+def usable_free(n, main, f):
+    """Supervisor msg_33068adefa11: the free slots loot+ may fill for a member: the run's main keeps MAIN_KEEP_FREE
+    (4) of his, so his are f - 4 (0 at least); anyone else's are f; None (not known) stays None. Every loot loot+
+    gives the main goes by this (the first looter's gate and ranking, his own share, the rest, the hand-over of what
+    did not fit, the need for a vendor), but for RAW_FREE_RULES."""
+    if f is None or n != main:
+        return f
+    return max(0, f - MAIN_KEEP_FREE)
+
+
+def main_free_text(n, f, need=None):
+    """The why's words for the main's free slots: "Owentank 空格 10，可用 6"; with need and too few usable: "Owentank
+    空格 5，可用 1 < 2，主力不拾"."""
+    u = max(0, f - MAIN_KEEP_FREE)
+    return f"{n} 空格 {f}，可用 {u}" + (f" < {need}，主力不拾" if need is not None and u < need else "")
 
 
 def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False, method=None, free=None):
@@ -427,8 +449,12 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
     known; equal free: the rule of before, Owentank / Owenlight / Owenblade first, then the nearest), not drinking;
     only when that leaves nobody, the rule of before: the nearest of
     Owentank / Owenlight / Owenblade (not drinking), then Owenheal / Owenfrost, an escort as needed (rule "nearest").
-    The main with MAIN_KEEP_FREE free slots or fewer (known) is no first looter but for a quest item ("Owentank 空格
-    4 ≤ 4，主力不拾", added to the why; nobody else: no pick with that why). Room first (5.3): tier 0 free slots
+    The main keeps MAIN_KEEP_FREE (4) free slots (Supervisor msg_33068adefa11): his usable free slots (usable_free:
+    free - 4) are what the gate (min_free) and the ranking look at, but for a quest item (rule "drops": his free slots
+    as they are, the why says so: "（Owentank 空格 4，可用 0，任务物品不留 4 格）"); too few usable: no first looter
+    ("Owentank 空格 5，可用 1 < 2，主力不拾"); his free and usable slots are added to every other why ("；Owentank 空格 6，
+    可用 2"); nobody else: no pick with that why, full (the corpse is given up for room: the runner looks at the
+    party's room, need_vendor). Room first (5.3): tier 0 free slots
     known and enough, then 1 not known, each rule tried in tier order; one known to be short of room is never picked
     (loot+ never destroys an item, msg_6391c15f140f): when that leaves nobody, "why" is FULL_WHY and "full" True.
     free: {member: free slots now} over the record's (runner: what loot+ made him take since).
@@ -451,7 +477,7 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
                     why=f"选 {owner}：尸体归他（{method}）")
     can = set(corpse.get("can") or ())
     single = single_drops(drops, corpse.get("entry"))
-    picks, late, short, kept = [], [], False, None
+    picks, late, short, kept, note = [], [], False, None, None
     for n in MEMBERS:
         if n not in can or _looter_reason(n, corpse, record, main, cfg, recent) is not None:
             continue
@@ -459,37 +485,46 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
         if f is not None and f < need:
             short = True
             continue
+        u = usable_free(n, main, f)            # msg_33068adefa11: the main's free - 4
         tier = 1 if f is None else 0
         d = d3(pt(members[n]["pos"]), pt(corpse["pos"]))
         i = MEMBERS.index(n)
         nd = (needs or {}).get(n) or {}
-        # msg_adabd22f49ee (a): only who needs it, his quest not full (have < need)
+        # msg_adabd22f49ee (a): only who needs it, his quest not full (have < need); his free slots as they are, the
+        # main's 4 kept ones too (msg_33068adefa11: a quest item, RAW_FREE_RULES)
         hits = [e for iid in single if iid in nd for e in nd[iid] if open_need(e)]
         if hits:
             e = min(hits, key=_ratio)
             picks.append((tier, 0, _ratio(e), d, i, n, "drops",
-                          f"选 {n}：任务物品 Q{e.get('quest')} {e.get('have')}/{e.get('need')} 最低"))
+                          f"选 {n}：任务物品 Q{e.get('quest')} {e.get('have')}/{e.get('need')} 最低"
+                          + (f"（{main_free_text(n, f)}，任务物品不留 {MAIN_KEEP_FREE} 格）"
+                             if n == main and f is not None else "")))
         if drinking(members.get(n)):
             continue
-        if n == main and f is not None and f <= MAIN_KEEP_FREE:
-            kept = f"{n} 空格 {f} ≤ {MAIN_KEEP_FREE}，主力不拾"      # msg_06691eefe720 2
-            continue
+        if n == main and f is not None:
+            note = main_free_text(n, f, need)
+            if u < need:
+                kept = note                     # msg_06691eefe720 2, msg_33068adefa11: "可用 1 < 2，主力不拾"
+                continue
         esc = escort_for(n, corpse["pos"], main, record, cfg)
         if d <= NEAR_YD and esc is None:      # equal free: the rule of before (the tank side first, the nearest)
-            picks.append((tier, 1, -f if f is not None else 0, 0 if n in STILL else 1, d, i, n, "near_free",
-                          f"选 {n}：空格 {f} 最多（{NEAR_YD:.0f} 码内）" if f is not None
-                          else f"选 {n}：空格读不到（{NEAR_YD:.0f} 码内）"))
+            picks.append((tier, 1, -u if u is not None else 0, 0 if n in STILL else 1, d, i, n, "near_free",
+                          f"选 {n}：空格 {f}" + (f"，可用 {u}" if n == main else "") + f" 最多（{NEAR_YD:.0f} 码内）"
+                          if u is not None else f"选 {n}：空格读不到（{NEAR_YD:.0f} 码内）"))
         late.append((tier, 0 if n in STILL else 1, d, i, n, "nearest",
                      f"选 {n}：{NEAR_YD:.0f} 码内没有不用陪走的人能拾，选最近的（{d:.0f} 码"
                      + (f"，{esc} 陪走" if esc else "") + "）"))
     if not picks and not late:
-        if kept:
-            return {"who": None, "why": kept + (f"；{FULL_WHY}" if short else ""), **({"full": True} if short else {})}
+        if kept:          # msg_33068adefa11 item 4: the corpse is given up for room (his kept slots): full
+            return {"who": None, "why": kept + (f"；{FULL_WHY}" if short else ""), "full": True}
         return {"who": None, "why": FULL_WHY, "full": True} if short else {"who": None, "why": "没有能拾取的人"}
     best = min(picks) if picks else min(late)
     who, rule, why = best[-3], best[-2], best[-1]
-    return dict(_task_head(who, rule, "first", quest=rule == "drops", record=record),
-                why=why + (f"；{kept}" if kept and rule != "drops" else ""))
+    # the main's free and usable slots in every why but the quest rule's (msg_33068adefa11): who else was picked, or
+    # him by the rule of before; his near_free why has them already
+    if note and rule != "drops" and not (who == main and rule == "near_free"):
+        why += f"；{note}"
+    return dict(_task_head(who, rule, "first", quest=rule == "drops", record=record), why=why)
 
 
 def corpse_owner(corpse, method, cfg):
@@ -574,15 +609,18 @@ def forgone_shares(corpse, first, needs, done=(), remaining=(), drops=None):
 
 
 def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaining=(), items=None, quest_ids=(),
-                  inventories=None, drops=None, recent=False, pending=(), suggest=None):
+                  inventories=None, drops=None, recent=False, pending=(), suggest=None, free=None):
     """5.2, after the first looter is done (corpse: as the next record shows it, can from the corpse_view looks only).
     Supervisor msg_adabd22f49ee (b): seeing can is no longer enough; of those who still see it only these go for a
     share of their own: one who needs (open_need: have < need) an item the drop table has seen this kind of mob drop
     once per member (rule "per_person"), or, while this kind is still learnt (learning: no per-person item known, fewer
     than LEARN_CORPSES corpses in a row tried without one), one with an open collect objective (rule "learn"); nobody
-    else ("not_sent", each with why). Of those not sent, the one with the most free slots goes when what is left
+    else ("not_sent", each with why). Of those not sent, the one with the most usable free slots goes when what is left
     (remaining: item ids from the first looter's loot reply) is of a kind worth keeping (bags.kept_kind; rule "rest",
-    as before). A later looter's task is "quest" (a quest item: it cuts his drink, 5.2) when the drop table has seen
+    as before). The main's usable free slots are free - 4 (usable_free, Supervisor msg_33068adefa11): the rest's
+    ranking, and his own share's and the rest's why say them ("；Owentank 空格 6，可用 2"); free: {member: free slots
+    now} over the record's (runner: what loot+ made him take since); whether his share fits is the runner's _room.
+    A later looter's task is "quest" (a quest item: it cuts his drink, 5.2) when the drop table has seen
     this entry drop an item of his needs or the first looter's remaining holds one; "partial" when he has a stack not
     full of every item of his share (no slot needed). Each task has its why ("派 Owenheal：..."). A leftover not in
     the item cache whose item_info is still to come (pending): nobody goes yet ("wait"). When what is
@@ -615,6 +653,8 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
     per = per_person_ids(drops, entry)
     learn = learning(drops, entry)
     proof = drop_ids(drops, entry) | set(left)
+    fm = _free_of(main, members, cfg, free)              # msg_33068adefa11: the main's free and usable slots
+    mnote = f"；{main_free_text(main, fm)}" if fm is not None else ""
     idle = []                                            # [(member, why not sent)]
     for n in MEMBERS:
         if n not in (corpse.get("can") or []) or n == first or n in done:
@@ -630,14 +670,14 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             partial = bags.partial_stack((inventories or {}).get(n), mine, items)
             t = _task_head(n, "per_person", "own", quest=True, record=record, partial=partial)
             t["why"] = (f"派 {n}：掉落表记着这种怪按人掉 {e.get('name') or mine[0]}，他需要"
-                        f"（Q{e.get('quest')} {e.get('have')}/{e.get('need')}）")
+                        f"（Q{e.get('quest')} {e.get('have')}/{e.get('need')}）" + (mnote if n == main else ""))
             out["tasks"].append(t)
         elif learn and op:
             own = [iid for iid in op if iid not in single]
             partial = bool(own) and bags.partial_stack((inventories or {}).get(n), own, items)
             t = _task_head(n, "learn", "own", quest=any(i in proof for i in op), record=record, partial=partial)
             t["why"] = (f"派 {n}：学习期（这种怪还没学到按人掉的东西，已连续 {learn_misses(drops, entry)}/{LEARN_CORPSES}"
-                        f" 具没人拾到），他有没完成的收集任务")
+                        f" 具没人拾到），他有没完成的收集任务" + (mnote if n == main else ""))
             out["tasks"].append(t)
         elif op is None:
             idle.append((n, "不派：任务日志读不到"))
@@ -651,10 +691,11 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             idle.append((n, f"不派：这种怪没有按人掉的东西（连续 {LEARN_CORPSES} 具没人拾到，学习期已过）"))
     rest = None
     if idle and any(bags.kept_kind(i, items, quest_ids) for i in left):
-        free = {n: _free(members[n], cfg) for n, _ in idle}
-        rest = max(free, key=lambda k: (free[k] if free[k] is not None else -1, -MEMBERS.index(k)))
+        room = {n: usable_free(n, main, _free_of(n, members, cfg, free)) for n, _ in idle}
+        rest = max(room, key=lambda k: (room[k] if room[k] is not None else -1, -MEMBERS.index(k)))
         t = _task_head(rest, "rest", "own", quest=False, record=record)
-        t["why"] = f"派 {rest}：剩下的东西值得捡，他空格最多"
+        t["why"] = (f"派 {rest}：剩下的东西值得捡，他" + ("可用" if rest == main and fm is not None else "") + "空格最多"
+                    + (mnote if main in room else ""))
         out["tasks"].append(t)
     for n, why in idle:
         if n == rest:

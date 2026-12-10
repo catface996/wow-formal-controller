@@ -923,19 +923,21 @@ class Space(unittest.TestCase):
     def test_what_did_not_fit_goes_to_one_with_room_or_stays(self):
         """5.3 bags_full: Owentank's loot leaves Linen Cloth (bags_full, a kept kind): he does not loot it again (no
         clearing); Owenheal, who sees can and has the most room, loots it (rule rest). Nobody else with room: a skip
-        line ("包满：留在尸体上的东西没有空格够的人能捡") and, everyone full (his loot took his last 5 slots), need_vendor (need
+        line ("包满：留在尸体上的东西没有空格够的人能捡") and, everyone full (his loot left him 1 slot, one of the 4 the
+        main keeps: usable 0, Supervisor msg_33068adefa11), need_vendor (need
         1). Gray left: not worth a
-        walk ("没拾取：包满，价值低"). Owentank has the most free slots: the first looter (Supervisor msg_06691eefe720)."""
+        walk ("没拾取：包满，价值低"). Owentank has the most usable free slots: the first looter (Supervisor
+        msg_06691eefe720)."""
         linen = {"id": 2589, "name": "Linen Cloth", "reason": "bags_full"}
         gray = {"id": 878, "name": "Fist-sized Spinneret", "reason": "bags_full"}
         for case in ("room", "nobody", "gray"):
             w, live, lp = make()
             w.bags["Owenheal"]["free"] = 13
-            w.bags["Owentank"]["free"] = 14
+            w.bags["Owentank"]["free"] = 18                 # usable 14 (free - 4): the most
             if case == "nobody":
                 for k in MEMBERS:
-                    w.bags[k]["free"] = 5 if k == "Owentank" else 0
-            got = MAIN_LAST if case == "nobody" else ()     # five new ids: his last 5 slots (the runner's count)
+                    w.bags[k]["free"] = 6 if k == "Owentank" else 0     # 6: usable 2, a first looter's min_free
+            got = MAIN_LAST if case == "nobody" else ()     # five new ids: 1 left (the runner's count), usable 0
             w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"),
                      loot={"Owentank": loot(*got, remaining=[gray if case == "gray" else linen])})
             warm(w, lp)
@@ -950,7 +952,10 @@ class Space(unittest.TestCase):
             elif case == "nobody":
                 self.assertEqual(loots, ["Owentank"])
                 self.assertIn("包满：留在尸体上的东西没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")])
-                self.assertEqual([x["need"] for x in lines(lp, "need_vendor")], [1])
+                nv = lines(lp, "need_vendor")
+                self.assertEqual([(x["need"], x["free"]["Owentank"], x["usable"]) for x in nv],
+                                 [(1, 1, {"Owentank": 0})], "his 1 slot is one of the 4 he keeps: no room")
+                self.assertIn("Owentank 1（可用 0）", nv[0]["text"])
             else:
                 self.assertIn("没拾取：包满，价值低", [s["why"] for s in lines(lp, "skip")])
             self.assertEqual(lp.run_done(n)["how"], "done", case)
@@ -1143,11 +1148,11 @@ class CodeReview(unittest.TestCase):
 
     def test_bags_full_sends_the_one_with_the_most_room(self):
         """5.3 bags_full item 3 (the review's gap 3): Linen Cloth (cloth, a kept kind) did not fit in Owentank's
-        bags: Owenheal (most room, then the order) loots it. Owentank, with more still, is the first looter
-        (Supervisor msg_06691eefe720)."""
+        bags: Owenheal (most room, then the order) loots it. Owentank, with more still (usable 13: free - 4), is the
+        first looter (Supervisor msg_06691eefe720, msg_33068adefa11)."""
         w, live, lp = make()
         w.bags["Owenheal"]["free"] = 12
-        w.bags["Owentank"]["free"] = 13
+        w.bags["Owentank"]["free"] = 17
         w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenheal"), loot={"Owentank": loot(remaining=[self.LINEN])})
         warm(w, lp)
         started(w, lp)
@@ -1804,11 +1809,11 @@ class AfterReview1b(unittest.TestCase):
 
     def test_x3_a_free_for_all_s_switched_corpse_is_never_closed_by_its_loot_owner(self):
         """Review item 4 (X3): free for all, c1's loot_owner Owentank. The plan gives him c0 and c1 (he has room:
-        5, the most; Supervisor msg_06691eefe720); c0 gives him four new items (1 left), so at c1 he is switched to
-        Owenlight (one with room); Owenlight's
+        9, usable 5, the most; Supervisor msg_06691eefe720, msg_33068adefa11); c0 gives him four new items (5 left,
+        usable 1: the 4 he keeps), so at c1 he is switched to Owenlight (one with room); Owenlight's
         loot fails: c1 goes to a third one who sees can (Owenheal), it is not closed as Owentank's."""
         w, live, lp = make()
-        w.bags["Owentank"]["free"] = 5
+        w.bags["Owentank"]["free"] = 9
         w.bags["Owenlight"]["free"] = w.bags["Owenheal"]["free"] = 3
         w.corpse("c0", (0, 0.3, 0), can=("Owentank",), loot={"Owentank": loot(self.LINEN, *MAIN_LAST[:3])})
         w.corpse("c1", (-0.8, 0, 0), can=("Owentank", "Owenlight", "Owenheal"), owner="Owentank")
@@ -1820,18 +1825,20 @@ class AfterReview1b(unittest.TestCase):
         step(w, lp, 4)
         self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
                          [("Owentank", "c0"), ("Owenlight", "c1"), ("Owenheal", "c1")])
-        self.assertIn("包满：换成 Owenlight", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owentank"])
+        self.assertIn("包满：换成 Owenlight（Owentank 空格 5，可用 1 < 2，主力不拾）",
+                      [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owentank"])
         self.assertFalse([s for s in lines(lp, "skip") if "尸体归" in s["why"]])
         self.assertEqual(lp.run_done(n)["how"], "done")
         self.assertIn("c1", lp.run_done(n)["looted"])
 
     def test_x8_the_switch_counts_what_loot_plus_made_the_candidate_take(self):
-        """Review item 4 (X8): free for all; Owentank (5 free) and Owenlight (4 free) each loot a corpse that leaves
-        them 1 (four / three new items; by the runner's count; the record still says 5 / 4). At c1
-        Owentank (the most free at the plan, Supervisor msg_06691eefe720) is switched: not to
+        """Review item 4 (X8): free for all; Owentank (9 free, usable 5: Supervisor msg_33068adefa11) and Owenlight
+        (4 free) each loot a corpse that leaves them 5 / 1 (four / three new items; by the runner's count; the record
+        still says 9 / 4), Owentank usable 1 (the 4 he keeps). At c1
+        Owentank (the most usable at the plan, Supervisor msg_06691eefe720) is switched: not to
         Owenlight (4 by the record, the most; 1 now), to Owenheal (room): one switch, Owenlight never switched to."""
         w, live, lp = make()
-        w.bags["Owentank"]["free"] = 5
+        w.bags["Owentank"]["free"] = 9
         w.bags["Owenlight"]["free"] = 4
         w.bags["Owenheal"]["free"] = 3
         w.corpse("c0", (0, 0.3, 0), can=("Owentank",), loot={"Owentank": loot(self.LINEN, *MAIN_LAST[:3])})
@@ -1845,7 +1852,7 @@ class AfterReview1b(unittest.TestCase):
         self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
                          [("Owentank", "c0"), ("Owenlight", "c9"), ("Owenheal", "c1")])
         self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")],
-                         [("Owentank", "包满：换成 Owenheal")])
+                         [("Owentank", "包满：换成 Owenheal（Owentank 空格 5，可用 1 < 2，主力不拾）")])
         self.assertEqual(lp.run_done(n)["how"], "done")
 
 
@@ -2169,7 +2176,7 @@ class NeverDestroy(unittest.TestCase):
                 party_items(w, Owentank={"inventory": [{"id": 878, "name": "Fist-sized Spinneret", "count": 3,
                                                         "quality": 0, "container": "backpack", "slot": 4}]})
                 for k in MEMBERS:
-                    w.bags[k]["free"] = 5 if k == "Owentank" else 0       # 5: the main above 4 (msg_06691eefe720)
+                    w.bags[k]["free"] = 6 if k == "Owentank" else 0       # 6: usable 2 (msg_33068adefa11)
                 w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"),
                          loot={"Owentank": loot(remaining=[{"id": 2589, "name": "Linen Cloth", "reason": "bags_full"}])})
                 w.corpse("c2", (2, 1, 0), can=("Owenheal",))
@@ -2378,7 +2385,7 @@ class NeverDestroyFollowup(unittest.TestCase):
         w.bags["Owenheal"]["free"] = heal_free
         w.bags["Owenfrost"]["free"] = frost_free
         w.bags["Owenblade"]["free"] = 13
-        w.bags["Owentank"]["free"] = 14                  # the most: the first looter (Supervisor msg_06691eefe720)
+        w.bags["Owentank"]["free"] = 18                  # usable 14, the most: the first looter (msg_33068adefa11)
         w.can_stays = can_stays
         w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenheal", "Owenblade"),
                  loot={"Owentank": loot(remaining=[self.EAR_LEFT])})
@@ -2419,7 +2426,7 @@ class NeverDestroyFollowup(unittest.TestCase):
             party_items(w)                                  # everyone's needs known: none
             w.bags["Owenblade"]["free"] = 13
             w.bags["Owenheal"]["free"] = 12
-            w.bags["Owentank"]["free"] = 14                 # the most: c1's first looter (Supervisor msg_06691eefe720)
+            w.bags["Owentank"]["free"] = 18                 # usable 14, the most: c1's first looter (msg_33068adefa11)
             if case == "nobody":
                 w.bags["Owenlight"]["free"] = 0
             w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenblade", "Owenheal", "Owenlight"),
@@ -2448,7 +2455,7 @@ class NeverDestroyFollowup(unittest.TestCase):
         w, live, lp = make()
         party_items(w)
         w.bags["Owenheal"]["free"] = 12
-        w.bags["Owentank"]["free"] = 13                     # the most: the first looter (Supervisor msg_06691eefe720)
+        w.bags["Owentank"]["free"] = 17                     # usable 13, the most: the first looter (msg_33068adefa11)
         w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenheal", "Owenlight"), after=("Owenheal", "Owenlight"),
                  loot={"Owentank": loot(remaining=[dict(self.LINEN, reason="unique")])})
         warm(w, lp)
@@ -2469,16 +2476,17 @@ class NeverDestroyFollowup(unittest.TestCase):
     # ---------------------------------------------------------------- low 4: X1-X6, X12
     def test_one_member_unread_no_hint_else_the_room_skip_says_it(self):
         """X1 (Supervisor msg_9dfc03ceb94a: one whose free slots are not read may have room: no hint) and X5 (_room's
-        skip asks): Owentank's loot takes his last 5 slots (5: the main above 4, Supervisor msg_06691eefe720),
-        Owenlight's own share is skipped for room, the other three
+        skip asks): Owentank's loot takes five new items of his 6 free (6: usable 2, a first looter's min_free;
+        Supervisor msg_33068adefa11): 1 left, one of the 4 he keeps, so usable 0. Owenlight's own share is skipped
+        for room, the other three
         are full. Owenheal's bag read 900 s old: no need_vendor line, no hint. All read: one line (need 1, everyone
-        0), the summary ends with it."""
+        0, Owentank 1 with 0 usable), the summary ends with it."""
         for case in ("unread", "read"):
             w, live, lp = make()
             party_items(w, Owenlight={"quests": self.FIN})
             for k in MEMBERS:
                 w.bags[k]["free"] = 0
-            w.bags["Owentank"]["free"] = 5
+            w.bags["Owentank"]["free"] = 6
             if case == "unread":
                 w.bags["Owenheal"]["age_s"] = 900
             got = MAIN_LAST
@@ -2493,8 +2501,20 @@ class NeverDestroyFollowup(unittest.TestCase):
                 self.assertEqual((lines(lp, "need_vendor"), lp.state()["need_vendor"]), ([], None))
                 continue
             nv = lines(lp, "need_vendor")
-            self.assertEqual([(x["need"], x["free"]) for x in nv], [(1, {k: 0 for k in MEMBERS})])
+            self.assertEqual([(x["need"], x["free"], x.get("usable")) for x in nv],
+                             [(1, dict({k: 0 for k in MEMBERS}, Owentank=1), {"Owentank": 0})])
+            self.assertEqual(nv[0]["text"], "需要卖店：五个人的空格都不够这次拾取（要 1 格；Owentank 1（可用 0）、Owenlight 0、"
+                                            "Owenheal 0、Owenfrost 0、Owenblade 0）")
             self.assertTrue(lp.run_done(n)["summary"].endswith("；" + nv[0]["text"]), lp.run_done(n)["summary"])
+            step(w, lp, 2)
+            self.assertEqual((len(lines(lp, "need_vendor")), lp.state()["need_vendor"]["text"]), (1, nv[0]["text"]),
+                             "his 1 free slot is a kept one: the hint stands (_vendor_end by his usable 0)")
+            w.bags["Owentank"]["free"] = 6                  # he sold: usable 2 (a fresh bag read)
+            w.bag_read["Owentank"] = w.t
+            step(w, lp)
+            end = lines(lp, "need_vendor")[-1]
+            self.assertEqual((end.get("end"), end["text"], end.get("usable")),
+                             (True, "不再需要卖店：Owentank 6 格空（Owentank 可用 2）", {"Owentank": 2}))
 
     def test_exactly_enough_room_is_room(self):
         """X2 / X3: Owenlight has exactly the 2 a first looter needs (he does not see the corpse's can): the corpse is
@@ -2729,7 +2749,7 @@ class PostApproval2(unittest.TestCase):
             w, live, lp = make(positions=pos)
             party_items(w)
             w.bags["Owenheal"]["free"] = 12
-            w.bags["Owentank"]["free"] = 13             # the most: the first looter (msg_06691eefe720)
+            w.bags["Owentank"]["free"] = 17             # usable 13, the most: the first looter (msg_33068adefa11)
             if case == "mob":
                 w.mobs = [{"id": "m1", "name": "Murloc", "reaction": "hostile", "alive": True, "pos": [-24, -10, 0],
                            "rank": "normal"}]
@@ -2761,7 +2781,7 @@ class PostApproval2(unittest.TestCase):
             party_items(w, **{k: {"quests": ear if k in ("Owenheal", "Owenfrost") else self.FIN} for k in MEMBERS})
             w.bags["Owenheal"]["free"], w.bags["Owenfrost"]["free"] = heal, frost
             w.bags["Owenblade"]["free"] = 13
-            w.bags["Owentank"]["free"] = 14             # the most: the first looter (msg_06691eefe720)
+            w.bags["Owentank"]["free"] = 18             # usable 14, the most: the first looter (msg_33068adefa11)
             w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenheal", "Owenblade"),
                      loot={"Owentank": loot(remaining=[self.EAR_LEFT])})
             warm(w, lp)
@@ -2819,7 +2839,7 @@ class PostApproval2(unittest.TestCase):
         w, live, lp = make()
         party_items(w)
         w.bags["Owenblade"]["free"] = 13
-        w.bags["Owentank"]["free"] = 14                 # the most: the first looter (msg_06691eefe720)
+        w.bags["Owentank"]["free"] = 18                 # usable 14, the most: the first looter (msg_33068adefa11)
         w.bags["Owenheal"]["free"] = 2
         w.bags["Owenlight"]["free"] = 1
         w.can_stays = True
@@ -2871,7 +2891,7 @@ class PostApproval2(unittest.TestCase):
         spreads of free slots. In each of the 24 runs no member loots one corpse more than once, the run ends done by
         itself before run_max_s (no timeout), no error line."""
         spreads = ({"Owentank": 10, "Owenlight": 9, "Owenheal": 5, "Owenfrost": 2, "Owenblade": 13},
-                   {"Owentank": 5, "Owenlight": 1, "Owenheal": 1, "Owenfrost": 1, "Owenblade": 1},   # 5: small-6
+                   {"Owentank": 6, "Owenlight": 1, "Owenheal": 1, "Owenfrost": 1, "Owenblade": 1},   # 6: usable 2
                    {"Owentank": 0, "Owenlight": 0, "Owenheal": 0, "Owenfrost": 0, "Owenblade": 13},
                    {"Owentank": 2, "Owenlight": 13, "Owenheal": 1, "Owenfrost": 13, "Owenblade": 1})
         runs = 0
@@ -2968,8 +2988,8 @@ class Texts(unittest.TestCase):
                          "no call for the text: both items known")
         s = lp.run_done(n)["summary"]
         self.assertEqual(s.split("）：", 1)[1], "Owentank 拾 Worg (L10)：16 铜、Murloc Eye x2、[绿] Pagan Mitts"
-                                               "（选 Owentank：空格 10 最多（15 码内））；"
-                                               "Owentank 拾 Worg：[灰] Linked Chain Gloves（选 Owentank：空格 10 最多（15 码内））")
+                                               "（选 Owentank：空格 14，可用 10 最多（15 码内））；"
+                                               "Owentank 拾 Worg：[灰] Linked Chain Gloves（选 Owentank：空格 14，可用 10 最多（15 码内））")
         self.assertNotIn("(L?", s)
         c1, c2 = lines(lp, "corpse")
         self.assertEqual((c1["who"], c1["corpse"], c1["level"], c1["gold"]), ("Owentank", "Worg", 10, 16))
@@ -3046,7 +3066,7 @@ class Texts(unittest.TestCase):
         n = started(w, lp)
         step(w, lp, 5)
         self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1],
-                         "Owentank 拾 Murloc (L9)：37 铜、Murloc Eye（选 Owentank：空格 10 最多（15 码内））；"
+                         "Owentank 拾 Murloc (L9)：37 铜、Murloc Eye（选 Owentank：空格 14，可用 10 最多（15 码内））；"
                          "Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）")
         self.assertEqual([(x["who"], x["level"]) for x in lines(lp, "corpse")], [("Owentank", 9), ("Owenheal", 9)])
 
@@ -3073,7 +3093,7 @@ class Texts(unittest.TestCase):
         step(w, lp, 4)
         s = lp.run_done(n)["summary"]
         self.assertEqual(s.split("）：", 1)[1],
-                         "Owentank 拾 Worg (L18)：7 铜（选 Owentank：空格 10 最多（15 码内））；"
+                         "Owentank 拾 Worg (L18)：7 铜（选 Owentank：空格 14，可用 10 最多（15 码内））；"
                          "待人工分配：Emberstone Staff（尸体 Worg (L18)，建议给 Owentank）")
 
 
@@ -3094,7 +3114,7 @@ class PickRules(unittest.TestCase):
         warm(w, lp)
         n = started(w, lp)
         step(w, lp, 4)
-        why = "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2 ≤ 4，主力不拾"
+        why = "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2，可用 0 < 2，主力不拾"
         self.assertEqual([(t["who"], t["rule"], t["escort"], t["why"]) for t in lines(lp, "start")[0]["tasks"]],
                          [("Owenblade", "near_free", None, why)])
         self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owenblade"])
@@ -3103,27 +3123,131 @@ class PickRules(unittest.TestCase):
         self.assertEqual([c for c in live.calls + live.now_calls if c[2] == "destroy_item"], [])
 
     def test_the_main_keeps_4_slots_nobody_else_sees_can(self):
-        w, live, lp = make()
-        w.bags["Owentank"]["free"] = 4
-        w.corpse("c1", (1, 1, 0), can=("Owentank",))
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 2)
-        self.assertEqual(live.calls, [])
-        self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1],
-                         "没拾取：Bluegill Forager (L20)（Owentank 空格 4 ≤ 4，主力不拾）")
-        self.assertEqual((lines(lp, "need_vendor"), [s for s in lines(lp, "skip")]), ([], []), "no 包满, no 需要卖店")
+        """Supervisor msg_33068adefa11: the main alone sees can, 4 free (usable 0): the corpse is given up for room
+        (one skip line, the summary says why); the others have room: no need_vendor. The others full too: only the
+        main has room, within the 4 he keeps: need_vendor (item 4)."""
+        for others in (10, 0):
+            w, live, lp = make()
+            w.bags["Owentank"]["free"] = 4
+            for k in MEMBERS[1:]:
+                w.bags[k]["free"] = others
+            w.corpse("c1", (1, 1, 0), can=("Owentank",))
+            warm(w, lp)
+            n = started(w, lp)
+            step(w, lp, 2)
+            why = "Owentank 空格 4，可用 0 < 2，主力不拾"
+            self.assertEqual(live.calls, [])
+            self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1].split("；")[0],
+                             f"没拾取：Bluegill Forager (L20)（{why}）", others)
+            self.assertEqual([(s["id"], s["why"]) for s in lines(lp, "skip")], [("c1", why)], others)
+            nv = lines(lp, "need_vendor")
+            if others:
+                self.assertEqual((nv, lp.state()["need_vendor"]), ([], None))
+                continue
+            self.assertEqual([(x["need"], x["free"]["Owentank"], x["usable"]) for x in nv], [(2, 4, {"Owentank": 0})])
+            self.assertEqual(lp.state()["need_vendor"]["text"], nv[0]["text"])
+            self.assertTrue(lp.run_done(n)["summary"].endswith("；" + nv[0]["text"]))
 
     def test_the_main_keeps_4_slots_but_for_a_quest_item(self):
+        """The quest rule takes the main's free slots as they are (Supervisor msg_33068adefa11, the exception): 4
+        free, usable 0, he is the first looter for the quest item, the why says so, and _room lets him go."""
         drops = {"100": {"4875": {"per_person": False}}}
         w, live, lp = make(drops=drops)
         party_items(w, Owentank={"quests": [obj(1387, 4875, 3, 15, "Ear-ish quest item")]})
         w.bags["Owentank"]["free"] = 4
         w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"))
         warm(w, lp)
-        started(w, lp)
+        n = started(w, lp)
         self.assertEqual([(t["who"], t["rule"], t["why"]) for t in lines(lp, "start")[0]["tasks"]],
-                         [("Owentank", "drops", "选 Owentank：任务物品 Q1387 3/15 最低")])
+                         [("Owentank", "drops", "选 Owentank：任务物品 Q1387 3/15 最低（Owentank 空格 4，可用 0，任务物品不留 4 格）")])
+        step(w, lp, 3)
+        self.assertEqual(([c[1:3] for c in live.calls if c[2] == "loot"], lines(lp, "skip")), ([("Owentank", "loot")], []))
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_the_main_by_his_usable_slots(self):
+        """Supervisor msg_33068adefa11: the main 6 free (usable 2), Owenblade 5: Owenblade is the first looter, the why
+        has the main's slots; the main 10 (usable 6): he is."""
+        for main, who, why in ((6, "Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2"),
+                               (10, "Owentank", "选 Owentank：空格 10，可用 6 最多（15 码内）")):
+            w, live, lp = make()
+            for k, f in {"Owentank": main, "Owenlight": 3, "Owenheal": 3, "Owenfrost": 3, "Owenblade": 5}.items():
+                w.bags[k]["free"] = f
+            w.corpse("c1", (1, 1, 0))
+            warm(w, lp)
+            n = started(w, lp)
+            self.assertEqual([(t["who"], t["why"]) for t in lines(lp, "start")[0]["tasks"]], [(who, why)], main)
+            step(w, lp, 3)
+            self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], [who], main)
+            self.assertEqual(lp.run_done(n)["how"], "done", main)
+
+    def test_the_main_s_own_share_and_the_hand_over_by_his_usable_slots(self):
+        """Supervisor msg_33068adefa11 beyond the first looter: the main as a later looter for a per-person item he
+        needs, 4 free (usable 0): his share is skipped for room, the line says it is his kept slots; Owenblade's loot
+        leaves a Linen Cloth: its hand-over (_give_left) goes to Owenheal (3), not the main (5, usable 1)."""
+        fin = {"id": 2000, "name": "Murloc Fin", "count": 1}
+        w, live, lp = make(drops={"100": {"2000": {"per_person": True}}})
+        party_items(w, Owentank={"quests": [obj(1, 2000, 1, 5, "Murloc Fin")]})
+        for k, f in {"Owentank": 4, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
+            w.bags[k]["free"] = f
+        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank"), after=("Owentank",),
+                 loot={"Owenblade": loot(fin), "Owentank": loot(fin)})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 6)
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owenblade"])
+        a = lines(lp, "after")[0]
+        self.assertEqual([(x["who"], x["rule"], x["why"]) for x in a["sent"]],
+                         [("Owentank", "per_person", "派 Owentank：掉落表记着这种怪按人掉 Murloc Fin，他需要（Q1 1/5）；"
+                                                     "Owentank 空格 4，可用 0")])
+        self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")],
+                         [("Owentank", "包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）")])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+        w, live, lp = make()
+        party_items(w)
+        for k, f in {"Owentank": 5, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
+            w.bags[k]["free"] = f
+        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank", "Owenheal"))
+        warm(w, lp)
+        started(w, lp)                                       # the plan: Owenblade (9) first looter, nothing sent
+        cs = lp.run["corpses"]["c1"]
+        self.assertEqual((cs["first"], live.calls), ("Owenblade", []))
+        self.assertEqual(lp._give_left("Owenblade", cs, [2589], live.record(), w.t), "Owenheal",
+                         "Owenheal 3 before the main's 5 (usable 1)")
+        self.assertEqual([(t["cid"], t["rule"]) for t in lp.run["queues"]["Owenheal"]], [("c1", "rest")])
+
+    def test_the_rest_by_the_runner_s_count_of_the_main_s_slots(self):
+        """after_looters gets the runner's free slots (Supervisor msg_33068adefa11): the main's loot of c0 took five
+        new items (9 by the record, 4 now: usable 0), so the Linen Cloth Owenblade's loot of c1 left goes to Owenheal
+        (3), not to the main."""
+        w, live, lp = make()
+        party_items(w)
+        for k, f in {"Owentank": 9, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 12}.items():
+            w.bags[k]["free"] = f
+        w.corpse("c0", (0, 0.3, 0), can=("Owentank",), loot={"Owentank": loot(*MAIN_LAST)})
+        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owenheal"), after=("Owentank", "Owenheal"),
+                 loot={"Owenblade": loot(remaining=[dict(CodeReview.LINEN, reason="unique")])})
+        warm(w, lp)
+        n = started(w, lp)
+        self.assertEqual([(t["corpse"], t["who"]) for t in lines(lp, "start")[0]["tasks"]],
+                         [("c0", "Owentank"), ("c1", "Owenblade")])
+        step(w, lp, 8)
+        a = [x for x in lines(lp, "after") if x["id"] == "c1"]
+        self.assertEqual([(x["who"], x["rule"]) for x in a[0]["sent"]], [("Owenheal", "rest")])
+        self.assertTrue(a[0]["sent"][0]["why"].endswith("；Owentank 空格 4，可用 0"), a[0]["sent"][0]["why"])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_a_corpse_that_is_the_main_s_takes_his_free_slots_as_they_are(self):
+        """Round robin (the loot_owner's corpse) and master loot (the master looter's): nobody else may loot it, so
+        the main's 4 kept slots do not stop him (plan.RAW_FREE_RULES, Supervisor msg_33068adefa11)."""
+        for method in ("round_robin", "master"):
+            w, live, lp = make({"loot_method": {"continent": method, "instance": "master"}})
+            w.bags["Owentank"]["free"] = 3
+            w.corpse("c1", (1, 1, 0), owner="Owentank")
+            warm(w, lp)
+            n = started(w, lp)
+            step(w, lp, 3)
+            self.assertEqual([c[1:3] for c in live.calls if c[2] == "loot"], [("Owentank", "loot")], method)
+            self.assertEqual((lines(lp, "skip"), lp.run_done(n)["how"]), ([], "done"), method)
 
     def test_a_switch_for_room_picks_by_the_same_rule(self):
         """_room's switch (the first looter short of room at the corpse) asks first_looter again: the most free
