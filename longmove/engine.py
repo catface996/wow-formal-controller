@@ -248,6 +248,9 @@ DECK_MOVE_MARGIN_S = 2.0
 # last fix or accepted board_transport, says he is aboard and swims or his breath bar drains; DECK_LOW_YD below the
 # main alone never (a lower deck level, breathing)
 ALL_OFF_S = 10.0
+# small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d): the path index looks this far along the
+# path from path[i] for the leg the main stands on after a data gap (Walker._caught_up)
+CARROT_AHEAD_YD = 40.0
 
 
 def d3(a, b):
@@ -382,6 +385,14 @@ def route_rest(path, p):
         if best is None or off < best[1] - 1e-9:
             best = (suf[k + 1] + (1.0 - f) * math.sqrt(ll), off)
     return best
+
+
+def seg_near(p, a, b):
+    """p's nearest point on the segment a-b (3-D) -> (yards from p to it, yards from a to it along the segment)."""
+    ab = [b[i] - a[i] for i in range(3)]
+    ll = sum(x * x for x in ab)
+    f = 0.0 if ll <= 0.0 else max(0.0, min(1.0, sum((p[i] - a[i]) * ab[i] for i in range(3)) / ll))
+    return d3(p, [a[i] + ab[i] * f for i in range(3)]), f * math.sqrt(ll)
 
 
 class Walker:
@@ -3528,7 +3539,7 @@ class Walker:
         """The point `step` yd ahead of the main along the path (checkpoints it already reached skipped).
         -> (point, whether it is the path's last point)."""
         path, reach = w["path"], self.cfg["reach_yd"]
-        i = w["i"]
+        i = self._caught_up(mp, path, w["i"], reach)
         while i < len(path) - 1 and (d3(mp, path[i]) <= reach or d3(mp, path[i + 1]) < d3(path[i], path[i + 1])):
             i += 1
         w["i"] = i
@@ -3540,6 +3551,32 @@ class Walker:
             left -= d
             pos = path[j]
         return path[-1], True
+
+    @staticmethod
+    def _caught_up(mp, path, i, reach):
+        """small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d; the analyst's osc22 report): the
+        main ran past path[i] and the short leg after it between two readings (4 reads of one old record, then 3 s of
+        stale views): it never came within reach_yd of path[i] nor nearer to path[i + 1] than path[i] is, so the index
+        stayed behind it, every step went back through path[i] and landed 3 yd from the main, the next one 3 yd the
+        other way: 62 steps between two points 3.1 yd apart for 218 s. Here the main stands within reach_yd of neither
+        the leg to path[i] nor the leg after it: the index goes on to the first leg further along that it stands
+        within reach_yd of, its nearest point at most CARROT_AHEAD_YD along the path from path[i] (a leg further on
+        that only passes near it, a hairpin's way back, is not taken). Forward only; on either of those two legs (every
+        walk without a data gap) it stays where it is, as before. -> the index to go on from."""
+        if i >= len(path) - 1:
+            return i
+        for k in (i - 1, i):
+            if k >= 0 and seg_near(mp, path[k], path[k + 1])[0] <= reach:
+                return i
+        along = d3(path[i], path[i + 1])
+        for j in range(i + 1, len(path) - 1):
+            if along > CARROT_AHEAD_YD:
+                break
+            off, into = seg_near(mp, path[j], path[j + 1])
+            if off <= reach and along + into <= CARROT_AHEAD_YD:
+                return j
+            along += d3(path[j], path[j + 1])
+        return i
 
     def _fly(self, v, mem, mp, seg, now):
         c, f = self.cfg, self.f
