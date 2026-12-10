@@ -23,7 +23,10 @@ msg_533b728c48fc); d23-d25 W6a's lift during the start's wait (item 3); a21 / d2
 (item 5); d27-d30 D' only at the move's first walk and after a ride (the reviewer's note). Left out as equivalent in
 practice: the handover's `m["follow"] = None` dropped (the move it sends clears the follow memory once accepted; only
 a handover within FOLLOW_MAX_YD sends no move, which needs a main walking 2 yd a round for 6 s round a follower that
-never moved)."""
+never moved).
+
+The fix round of reviews/review-small2-followup-20261210.md (Supervisor msg_19a5fe3bbf60): a22-a24 the walk to him
+ends at its point while he is farther on, and only the walk's own why makes a move its own (item 1)."""
 import pathlib
 import sys
 
@@ -88,6 +91,13 @@ MUTS = [
     # review-small2-20261210 item 5: the reviewer's surviving r2 (a switch to another writes the first walk's end line)
     ("a21 a switch writes no end line", H, '        end_sight_follow(c, f"switch to {p[\'name\']}")',
      '        c.memory.pop("los_follow", None)', SW),
+    # review-small2-followup-20261210 item 1 (Supervisor msg_19a5fe3bbf60): the walk got to its point, he farther on
+    ("a22 no end at the walk's point", H, '    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:\n        why = "arrived"\n',
+     '', SW),
+    ("a23 any move to the walk's point is the walk's", H,
+     ' \\\n        and str(a.get("why") or "").endswith(SIGHT_WALK_WHY)', '', SW),
+    ("a24 the end at its point blocks a new walk", H, '    if why in ("refused", "timeout"):',
+     '    if why in ("refused", "timeout", "arrived"):', SW),
     # B: the follow believed on that does not move it, sent again at once
     ("b1 the healer has no row", H, "          S.FOLLOW_STALLED,\n", "", FS),
     ("b2 the mage has no row", M, "          S.FOLLOW_STALLED,\n", "", FS),

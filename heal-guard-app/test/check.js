@@ -599,6 +599,9 @@ f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'timeo
 check('sight walk end: timeout', f.cls === 'c-error' && f.text.includes('走了 10 秒还看不到'), f);
 f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owenfrost', why: 'switch to Owentank', after_s: 3, yd: null, sees: null, at: [1, 2, 3], hp: 80, how: 'walk' });
 check('sight walk end: switch', f.text.includes('改去找 Owentank') && !/undefined|null/.test(f.text), f);
+// review-small2-followup-20261210 item 1: the walk got to its point while he went on (Supervisor msg_19a5fe3bbf60)
+f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'arrived', after_s: 1, yd: 5.5, sees: false, at: [18.2, 3.8, 0], hp: 15, how: 'walk' });
+check('sight walk end: arrived', f.cls === 'c-incident' && f.text.includes('不再走向 Owentank：走到了他刚才站的点') && f.text.includes('相距 5.5 码') && !/undefined|null/.test(f.text), f);
 // a follow believed on that does not move it while the main walks off: follow again at once (Supervisor msg_e36503f2ceac B)
 f = g({ action: { do: 'follow', target: '2136', why: 'Owentank 4 yd: walked 2.2 yd, it 0.0 yd in 2 s (the follow does not move it)' },
   by: 'Owenheal/B_out_of_combat/follow_stalled', result: { ok: true, tool: 'follow', ms: 30 } });

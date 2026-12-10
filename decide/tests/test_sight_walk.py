@@ -144,8 +144,11 @@ class EndsAsTheFollowDid(unittest.TestCase):
         return healer.sight_walk_lost(c, {"t": 1000.0, "to": [20.0, 0.0, 0.0]})
 
     def test_what_ends_it(self):
-        mine, other = {"do": "move", "pos": [20.0, 0.0, 0.0]}, {"do": "move", "pos": [3.0, 0.0, 0.0]}
+        walk = "Owentank out of sight, 20 yd: walk to him"
+        mine, other = {"do": "move", "pos": [20.0, 0.0, 0.0], "why": walk}, {"do": "move", "pos": [3.0, 0.0, 0.0]}
         self.assertIsNone(self.lost(mine, {"ok": True}))
+        self.assertIsNone(self.lost(dict(mine, why="Owentank 60%: no line of sight, walk to him"), {"ok": True}),
+                          "the walk's first move")
         self.assertEqual(self.lost(mine, {"ok": False, "error": "x"}), "refused")
         self.assertEqual(self.lost(other, {"ok": True}), "broken")
         self.assertEqual(self.lost(other, {"ok": None, "dry_run": True}), "broken", "a dry run counts as accepted")
@@ -154,6 +157,15 @@ class EndsAsTheFollowDid(unittest.TestCase):
         self.assertIsNone(self.lost({"do": "cast", "spell": RENEW, "target": "2136"}, {"ok": True}))
         self.assertIsNone(self.lost({"do": "stop_follow"}, {"ok": True}))
         self.assertIsNone(self.lost(other, {"ok": True}, t=999.0), "an action from before the walk began")
+
+    def test_another_rules_stop_on_the_walks_point_is_not_the_walks(self):
+        """review-small2-followup-20261210 item 1 (b), Supervisor msg_19a5fe3bbf60: standing on the walk's point,
+        C2's stop where it stands is a move to that very point; it is another rule's move (its why is not the walk's)
+        and ends the walk ("broken") like any other; refused, it moved nothing."""
+        stop = {"do": "move", "pos": [20.0, 0.0, 0.0], "why": "danger Owenheal 15% (3 s: 15%): stop walking for Heal"}
+        self.assertEqual(self.lost(stop, {"ok": True}), "broken")
+        self.assertIsNone(self.lost(stop, {"ok": False, "error": "x"}))
+        self.assertEqual(self.lost({"do": "move", "pos": [20.0, 0.0, 0.0]}, {"ok": True}), "broken", "no why: not its")
 
     def test_no_cast_bar_while_walking_to_him_even_once_that_walk_stuck(self):
         """As while the follow was on: walking to him counts as walking for the rules below (instants only, or stop
@@ -263,6 +275,105 @@ class HeKeepsMoving(unittest.TestCase):
         (e,) = spots(s, "follow_end")
         self.assertEqual(e["why"], "broken")
         self.assertFalse([d for d in out[4:] if "walk to him" in (act(d).get("why") or "")])
+
+
+class OnlyOn(dict):
+    """FakeGame.fail for these spells only when the cast is on tid (the call being answered is the game's last)."""
+
+    def __init__(self, game, tid, spells):
+        super().__init__()
+        self.game, self.tid, self.spells = game, tid, set(spells)
+
+    def get(self, k, d=None):
+        if isinstance(k, tuple) and k[0] == "cast" and k[1] in self.spells:
+            return SIGHT if str(self.game.calls[-1][1].get("target")) == self.tid else None
+        return dict.get(self, k, d)
+
+
+class AtThePointItWalkedTo(unittest.TestCase):
+    """review-small2-followup-20261210 item 1 (Supervisor msg_19a5fe3bbf60): walking to Owentank out of sight, he moves
+    on 3 yd a round and nobody sends the walk again (C2_danger walks only to whom it heals, C4_heal to nobody while
+    someone is in danger or Owenheal is hit), so Owenheal gets to the point it walked to and stands there. c195e20 kept
+    that walk on (flags["walking"]: no cast bar) until LOS_FOLLOW_MAX_S: C2's stop where it stands was a move to the
+    walk's own point, which sight_walk_lost took for the walk's. Now C1 ends it "arrived" there (a), and that stop is
+    another rule's move (b). The reviewer's probe (%TEMP%/s2fu/probes/probe_arrive.py): 20 yd, only his casts fail for
+    sight, Owenheal walks 5 yd a round, he moves from round 5, the trouble from round 7."""
+
+    def scene(self, tank_z=0.0):
+        s = Sim()
+        s.walk_yd = 5.0
+        s.set("Owenheal", pos=(0.0, 0.0, 0.0))
+        s.set("Owentank", combat=True, pos=(20.0, 0.0, tank_z), hp=60, max_hp=654)
+        for n in ("Owenlight", "Owenblade", "Owenfrost"):
+            s.set(n, combat=True, pos=(-5.0, 0.0, 0.0))
+        s.game.fail = OnlyOn(s.game, "2136", (HEAL, LH1, LH2, LH3, PWS, RENEW))
+        return s
+
+    def run_rounds(self, s, at7, n=14, tank_z=0.0):
+        ty, out = 0.0, []
+        for k in range(n):
+            if k >= 5:
+                ty += 3.0
+                s.set("Owentank", combat=True, pos=(20.0, ty, tank_z), hp=60, max_hp=654)
+            s.mobs = [mob("m1", (21.0, ty, tank_z), attacking="Owentank")]
+            if k >= 7:
+                at7(s)
+            out.append(s.round())
+        return out
+
+    def test_itself_at_15_percent_heal_4_rounds_after_desperate_prayer(self):
+        """c195e20: Desperate Prayer round 7, then the shield and 8 stops on the walk's point, the Heal round 17 (after
+        the 10 s timeout); a090135 (C1 re-sent the walk): Desperate Prayer round 8, the Heal round 12. Now the Heal 4
+        rounds after Desperate Prayer, as on a090135; with his z 0.4 higher (the stop is not on the walk's point) it
+        was so on c195e20 already."""
+        for z in (0.0, 0.4):
+            with self.subTest(tank_z=z):
+                s = self.scene(z)
+                out = self.run_rounds(s, lambda s: s.set("Owenheal", hp=15), tank_z=z)
+                dp = next(i for i, d in enumerate(out) if act(d).get("spell") == DP)
+                heal = next(i for i, d in enumerate(out) if i > dp and act(d).get("spell") == HEAL)
+                self.assertEqual(out[dp]["by"], "Owenheal/C_fight/C2_danger")
+                self.assertEqual((out[heal]["by"], heal - dp), ("Owenheal/C_fight/C2_danger", 4))
+                self.assertNotEqual(act(out[heal]).get("target"), "2136", "on itself")
+                whys = [e["why"] for e in spots(s, "follow_end")]
+                self.assertNotIn("timeout", whys)
+                if z == 0.0:
+                    self.assertEqual(whys[-1], "arrived")
+                self.assertNotIn("los_follow", s.guard.memory)
+
+    def test_another_in_danger_out_of_reach_a_heal_for_the_next_one(self):
+        """(a) on its own: Owenfrost falls to 15 % 60 yd off beside a mob (no clear spot to walk in: C2 does nothing
+        for him), so C4 walks to nobody and nobody stops either; Owenlight in sight at 60 % (below the Heal line).
+        Without the "arrived" end Owenlight got one Renew and then nothing while the walk stayed on (C4 casts no bar
+        while walking); now his Heal comes 2 rounds after the walk is over."""
+        s = self.scene()
+        s.set("Owenlight", combat=True, pos=(10.0, 5.0, 0.0), hp=60)
+        s.set("Owenfrost", combat=True, pos=(0.0, -60.0, 0.0))
+
+        def frost_down(s):
+            s.set("Owenfrost", combat=True, pos=(0.0, -60.0, 0.0), hp=15)
+            s.mobs = s.mobs + [mob("m3", (1.0, -60.0, 0.0), attacking="Owenfrost")]
+        out = self.run_rounds(s, frost_down, n=11)
+        (e,) = [x for x in spots(s, "follow_end") if x["why"] == "arrived"]
+        self.assertGreater(e["yd"], healer.LOS_FOLLOW_CLOSE_YD, "he is still farther than 5 yd")
+        bars = [i for i, d in enumerate(out) if act(d).get("spell") == HEAL and act(d).get("target") == "2135"]
+        self.assertTrue(bars, [(d["by"], act(d).get("spell")) for d in out])
+        self.assertLessEqual(bars[0], 9)
+        self.assertEqual(out[bars[0]]["by"], "Owenheal/C_fight/C4_heal")
+
+    def test_not_in_danger_c4_walks_to_him_again_at_once(self):
+        """Nobody in danger: C4 walks to him; once it got to the point it walked to and he is still farther, that walk
+        ends "arrived" and C4 starts the next one to where he stands now, in the same round."""
+        s = self.scene()
+        out = self.run_rounds(s, lambda s: None, n=8)
+        lines = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines() if '"spot"' in x]
+        seq = [(x["spot"], x.get("why")) for x in lines if x["spot"] in ("follow", "follow_end")]
+        i = seq.index(("follow_end", "arrived"))
+        self.assertEqual(seq[i + 1][0], "follow")
+        k = next(k for k, d in enumerate(out) if d["by"] == "Owenheal/C_fight/C4_heal" and k > 6
+                 and act(d).get("do") == "move")
+        self.assertIn("no line of sight, walk to him", act(out[k])["why"], "a new walk, not a re-send")
+        self.assertEqual(act(out[k])["pos"][:2], [20.0, 9.0])
 
 
 if __name__ == "__main__":

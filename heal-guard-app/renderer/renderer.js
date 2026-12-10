@@ -528,7 +528,9 @@ const FOLLOW_END = { 'sees him': '看到他了，停下加血', close: '已经�
   refused: '服务器拒绝跟随，8 秒内不再跟他', broken: '被别的动作打断（安全点、停下读条）', gone: '他死了或不在附近', 'fight over': '战斗结束' };
 // since 2026-12-10 the sight follow is a walk to where he stands, re-sent as he moves (how "walk", Supervisor
 // msg_e36503f2ceac A: the server follow did not move the healer); the texts above stay for the older lines
-const WALK_END = { ...FOLLOW_END, timeout: '走了 10 秒还看不到，放弃，8 秒内不再去找他', refused: '服务器拒绝走过去，8 秒内不再去找他' };
+const WALK_END = { ...FOLLOW_END, timeout: '走了 10 秒还看不到，放弃，8 秒内不再去找他', refused: '服务器拒绝走过去，8 秒内不再去找他',
+  // review-small2-followup-20261210 item 1 (Supervisor msg_19a5fe3bbf60): at the point it walked to, he farther on
+  arrived: '走到了他刚才站的点，他已经走开（5 码外），这次结束，可以马上再走过去' };
 function followEnd(w, walk) {
   const k = /^switch to (\S+)$/.exec(String(w || ''));
   if (k) return walk ? `改去找 ${k[1]}` : `改去跟 ${k[1]}`;

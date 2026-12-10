@@ -98,6 +98,7 @@ LOS_FAILS, LOS_WINDOW_S, LOS_STAND_YD = 2, 8.0, 3.0
 # he moves), no longer the server follow on his unit id (Supervisor msg_e36503f2ceac A: live 00:39:55 and 00:41:35 the
 # server follow did not move it at all; sight_follow)
 LOS_FOLLOW_CLOSE_YD, LOS_FOLLOW_MAX_S, LOS_FOLLOW_RETRY_S, LOS_FOLLOW_SEEN_S = LOS_STAND_YD + 2, 10.0, 8.0, 2.0
+SIGHT_WALK_WHY = "walk to him"   # how every move of that walk's why ends (sight_follow): its own moves (sight_walk_lost)
 SAFE_ANCHOR_YD, SAFE_FIGHT_MOB_YD, SAFE_IDLE_MOB_YD = 30.0, 12.0, 15.0
 SAFE_VOID_YD, AOE_MARGIN_YD = 4.0, 2.0   # a spot without sight to the main voids its neighbours too
 SAFE_REPICK_S = 6.0
@@ -300,7 +301,8 @@ def sees(c, p):
 def los_following(c):
     """memory["los_follow"]: the walk to someone out of sight (sight_follow) is on, else None. prepare ends it when
     the server refused its move, another action moved Owenheal (sight_walk_lost) or the fight ended; C1 when it sees
-    him, is close, after LOS_FOLLOW_MAX_S, or he is gone."""
+    him, is close, after LOS_FOLLOW_MAX_S, has got to the point it walked to while he is still farther, or he is
+    gone."""
     return c.memory.get("los_follow")
 
 
@@ -346,13 +348,18 @@ def sight_walk_lost(c, lf):
     """Is the walk to him (memory["los_follow"]) over by the last action, learnt this pass? "refused": the server
     refused its own move (the one to lf["to"]); "broken": an action after the walk began moved Owenheal otherwise
     (another rule's accepted move: the safe spot, a stop to cast; or a follow), as another rule's move or stop_follow
-    ended the server follow before. None: it goes on (the last action is its own move, a cast, nothing new)."""
+    ended the server follow before. None: it goes on (the last action is its own move, a cast, nothing new).
+    Its own move is a move to lf["to"] whose why is the walk's (ends with SIGHT_WALK_WHY, sight_follow's): C2's stop
+    where it stands (shared.stop_here, "stop walking for Heal") is a move to the same point once Owenheal stands on
+    lf["to"], and kept the walk on before, flags["walking"] with it, so no Heal until LOS_FOLLOW_MAX_S
+    (review-small2-followup-20261210 item 1, Supervisor msg_19a5fe3bbf60)."""
     last = c.last or {}
     a, r, t = last.get("action") or {}, last.get("result") or {}, last.get("t")
     if not isinstance(t, (int, float)) or t < lf["t"] or a.get("do") not in ("move", "follow"):
         return None
     took = r.get("ok") is True or (r.get("ok") is None and bool(r.get("dry_run")))   # a dry run counts as accepted
-    mine = a.get("do") == "move" and a.get("pos") is not None and dist(a["pos"], lf["to"]) <= 0.01
+    mine = a.get("do") == "move" and a.get("pos") is not None and dist(a["pos"], lf["to"]) <= 0.01 \
+        and str(a.get("why") or "").endswith(SIGHT_WALK_WHY)
     if mine:
         return "refused" if r.get("ok") is False else None
     return "broken" if took else None
@@ -360,7 +367,8 @@ def sight_walk_lost(c, lf):
 
 def end_sight_follow(c, why, p=None):
     """The walk to him out of sight is over (one positioning line). Seen / close: his sight failures were from where
-    it stood before, so they no longer count; refused / timed out: no new walk to him for LOS_FOLLOW_RETRY_S."""
+    it stood before, so they no longer count; refused / timed out: no new walk to him for LOS_FOLLOW_RETRY_S;
+    arrived (at the point it walked to, he farther on): neither, a new walk to him may start at once."""
     m = c.memory
     lf = m.pop("los_follow", None)
     if not lf:
@@ -887,10 +895,14 @@ def fight(c):
 
 def c1_sight_follow(c):
     """While walking to someone out of sight (sight_follow): it is over once Owenheal's own look shows him in cast
-    range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_FOLLOW_MAX_S, or when he is gone (dead,
-    away): a stop where it stands (shared.stop_here, as the follow's stop_follow before) while its walk still goes,
-    else nothing (the rules below act at once). Otherwise None: the rules below go on (they hold, cast instants, or
-    re-send the walk as he moves: sight_follow in C2_danger / C4_heal; review-small2-20261210 item 1)."""
+    range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_FOLLOW_MAX_S, within ARRIVE_YD of the point
+    it walked to (lf["to"], the last one sent) while he is still beyond LOS_FOLLOW_CLOSE_YD ("arrived": he moved on and
+    nobody re-sent the walk, review-small2-followup-20261210 item 1, Supervisor msg_19a5fe3bbf60: C2_danger walks only
+    to whom it heals, C4_heal to nobody while someone is in danger or Owenheal is hit, so it stood there "walking" up to
+    LOS_FOLLOW_MAX_S), or when he is gone (dead, away): a stop where it stands (shared.stop_here, as the follow's
+    stop_follow before) while its walk still goes, else nothing (the rules below act at once; after "arrived" they may
+    start a new walk to him). Otherwise None: the rules below go on (they hold, cast instants, or re-send the walk as he
+    moves: sight_follow in C2_danger / C4_heal; review-small2-20261210 item 1)."""
     lf = los_following(c)
     if not lf:
         return None
@@ -903,6 +915,8 @@ def c1_sight_follow(c):
         why = "close"
     elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:
         why = "timeout"
+    elif dist(c.my["pos"], lf["to"]) <= ARRIVE_YD:
+        why = "arrived"
     else:
         return None
     end_sight_follow(c, why, p)
