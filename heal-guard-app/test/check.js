@@ -23,11 +23,11 @@ const fakeReq = (rec) => {
   httpCalls.push(rec);
   const ee = new (require('events'))();
   ee.destroy = () => {};
-  ee.end = () => { setImmediate(() => ee.emit('error', new Error('ECONNREFUSED (check.js)'))); };
+  ee.end = (body) => { if (body !== undefined) rec.body = String(body); setImmediate(() => ee.emit('error', new Error('ECONNREFUSED (check.js)'))); };
   return ee;
 };
 const fakeHttp = {
-  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET' }),
+  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET', at: Date.now() }),
   get: (u) => { const r = fakeReq({ path: String(u), method: 'GET' }); r.end(); return r; },
 };
 
@@ -288,10 +288,15 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   const L = (rec) => g(rec, 'lootplus', null);
   const ok = (name, f, cond) => check(`loot+ ${name}`, !!f && f.label !== '其他' && typeof f.text === 'string' && !/undefined|\[object/.test(f.text)
     && TYPES.includes(f.type) && cond(f), f);
-  ok('config', L({ loot: 'config', mode: 'live', auto: false, longmove_delegate: true, parts: { loot: 'live', clear: 'live', gear: 'dryrun' },
+  ok('config (an old line with the clear part)', L({ loot: 'config', mode: 'live', auto: false, longmove_delegate: true, parts: { loot: 'live', clear: 'live', gear: 'dryrun' },
     levels: { loot: { level: 'live' }, clear: { level: 'dryrun', capped: '铁律 irreversible-ops-human-approval 未改：只演练' }, gear: { level: 'dryrun' } } }),
   (f) => f.type === 'sys' && f.text === 'loot+ 开关：mode live，自动关，长途移动交给它开；拾取开 / 清理演练 / 装备演练（铁律 irreversible-ops-human-approval 未改：只演练）');
-  ok('config off', L({ loot: 'config', mode: 'off', levels: {} }), (f) => f.text.includes('mode off') && f.text.includes('拾取?'));
+  // Supervisor msg_6391c15f140f: no clear part any more (loot never destroys an item); an old file's parts.clear is a problem
+  ok('config', L({ loot: 'config', mode: 'live', auto: false, longmove_delegate: false, parts: { loot: 'live', gear: 'live' },
+    levels: { loot: { level: 'live' }, gear: { level: 'live' }, gear_bop_rare: { level: 'dryrun', capped: '铁律 irreversible-ops-human-approval 未改：只演练' } },
+    problems: ['parts.clear 已删除：loot 永远不销毁物品（msg_6391c15f140f），忽略'] }),
+  (f) => f.type === 'sys' && f.text === 'loot+ 开关：mode live，自动关，长途移动交给它关；拾取开 / 装备开（铁律 irreversible-ops-human-approval 未改：只演练）；配置问题：parts.clear 已删除：loot 永远不销毁物品（msg_6391c15f140f），忽略');
+  ok('config off', L({ loot: 'config', mode: 'off', levels: {} }), (f) => f.text.includes('mode off') && f.text.includes('拾取?') && !f.text.includes('清理'));
   ok('start', L({ loot: 'start', run: 12, why: 'auto', corpses: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], requested: true }),
     (f) => f.text === '拾取 #12 开始（自动）：3 具尸体，已请求采集器的尸体窗口' && f.label === '开始');
   ok('start dry, sightings', L({ loot: 'start', run: 3, why: 'api', dry_run: true, corpses: [], corpses_from: 'sightings', by: '舵手' }),
@@ -329,6 +334,38 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('manual bare', L({ loot: 'manual', item: 424242 }), (f) => f.text === '待人工分配：424242（尸体 ?）');
   ok('method', L({ loot: 'method', who: 'Owentank', why: 'round_robin', text: '拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）' }),
     (f) => f.key === 'loot' && f.text === 'Owentank 的 loot 回答里有 轮流拾取的剩余物品：拾取方式不是自由拾取（loot+ 不回 roll、不改拾取方式）');
+  // 1b (Supervisor msg_bba252347100): the config's method against a reply's, e.g. master_loot on a free for all
+  ok('method against the config', L({ loot: 'method', run: 3, who: 'Owentank', corpse: 'Defias Pirate', why: 'master_loot', method: 'master',
+    config: 'free_for_all', place: 'continent', text: '拾取方式和配置不一致：配置是 free_for_all（continent），loot 回复是 master：这一轮按 master 办（loot+ 不回 roll、不改拾取方式）' }),
+  (f) => f.key === 'loot' && f.text === 'Owentank 的 loot 回答里有 队长分配的物品（master_loot）：拾取方式和配置不一致：配置是 free_for_all（continent），loot 回复是 master：这一轮按 master 办（loot+ 不回 roll、不改拾取方式）');
+  ok('skip switched (an old line)', L({ loot: 'skip', run: 3, who: 'Owentank', corpse: 'Young Stranglethorn Tiger', id: 'c1', why: '包满：换成 Owenlight（先换人再清理）' }),
+    (f) => f.key === 'bags' && f.text === 'Owentank：Young Stranglethorn Tiger 包满：换成 Owenlight（先换人再清理）');
+  // 5.3 after Supervisor msg_6391c15f140f: one without room is skipped, his loot to one with room; nobody: 需要卖店
+  ok('skip switched', L({ loot: 'skip', run: 3, who: 'Owentank', corpse: 'Young Stranglethorn Tiger', id: 'c1', why: '包满：换成 Owenlight' }),
+    (f) => f.key === 'bags' && f.text === 'Owentank：Young Stranglethorn Tiger 包满：换成 Owenlight');
+  ok('skip own share', L({ loot: 'skip', run: 3, who: 'Owenlight', corpse: 'Murloc', id: 'c1', why: '包满：跳过他这份（loot 不销毁物品）' }),
+    (f) => f.key === 'bags' && f.text === 'Owenlight：Murloc 包满：跳过他这份（loot 不销毁物品）');
+  ok('skip nobody with room', L({ loot: 'skip', run: 3, corpse: 'Murloc', id: 'c1', why: '包满：没有空格够的人能捡' }),
+    (f) => f.key === 'bags' && f.text === 'Murloc 包满：没有空格够的人能捡');
+  ok('need_vendor', L({ loot: 'need_vendor', run: 7, need: 2, free: { Owentank: 0, Owenlight: 1, Owenheal: 0, Owenfrost: 0, Owenblade: 0 },
+    text: '需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、Owenlight 1、Owenheal 0、Owenfrost 0、Owenblade 0）' }),
+  (f) => f.key === 'bags' && f.label === '需要卖店' && f.cls === 'c-incident'
+    && f.text === '需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、Owenlight 1、Owenheal 0、Owenfrost 0、Owenblade 0）');
+  ok('need_vendor without its text', L({ loot: 'need_vendor', need: 1 }), (f) => f.key === 'bags' && f.text === '需要卖店：五个人的空格都不够这次拾取（要 1 格）');
+  ok('need_vendor end', L({ loot: 'need_vendor', end: true, need: 2, after_s: 310.5, text: '不再需要卖店：Owenheal 6 格空' }),
+    (f) => f.key === null && f.label === '卖店' && f.text === '不再需要卖店：Owenheal 6 格空');
+  // review-lootplus-1b-neverdestroy-20261210 low 2: loot+ off / auto off takes the hint back (an end line with why)
+  ok('need_vendor end: loot+ off', L({ loot: 'need_vendor', end: true, why: 'off', need: 2, after_s: 12.0, text: '需要卖店的提示撤掉：loot+ 关了（off），不再看背包' }),
+    (f) => f.key === null && f.label === '卖店' && f.text === '需要卖店的提示撤掉：loot+ 关了（off），不再看背包');
+  // ... low 3: a share of what was left, passed on once more
+  ok('skip leftover passed on', L({ loot: 'skip', run: 3, who: 'Owenblade', corpse: 'Murloc', id: 'c1', why: '包满：剩下的东西换成 Owenlight' }),
+    (f) => f.key === 'bags' && f.text === 'Owenblade：Murloc 包满：剩下的东西换成 Owenlight');
+  // review-lootplus-1b-postapproval3-20261210 1: his own share skipped as well, said in the same line
+  ok('skip own share and leftover passed on', L({ loot: 'skip', run: 3, who: 'Owenlight', corpse: 'Murloc', id: 'c1', why: '包满：跳过他这份，剩下的东西换成 Owenheal' }),
+    (f) => f.key === 'bags' && f.text === 'Owenlight：Murloc 包满：跳过他这份，剩下的东西换成 Owenheal');
+  ok('manual unknown at the end', L({ loot: 'manual', run: 4, item: 990777, name: 'Odd Stone', corpse: 'c1', corpse_name: 'Bluegill Forager', reason: 'unique',
+    why: '物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）' }),
+  (f) => f.key === 'loot' && f.text === '待人工分配：Odd Stone（尸体 Bluegill Forager）：物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）');
   ok('yield', L({ loot: 'yield', kind: 'Y3', who: 'Owenlight', why: 'Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码）', until: '2026-12-04T10:00:30.00Z' }),
     (f) => f.key === 'loot' && f.text.startsWith('给舵手让位（Y3）：Owenlight 被别人移动（脱战 3 秒内 ≥ 3 码），到 '));
   ok('yield end', L({ loot: 'yield', kind: 'Y2', who: 'Owentank', end: true }), (f) => f.key === null && f.text === 'Y2 让位结束（Owentank 站住了）');
@@ -337,6 +374,13 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('stop B', L({ loot: 'stop', run: 7, how: 'timeout', why: '超过 60 秒', kind: 'B', halted: ['Owenlight'] }),
     (f) => f.key === 'loot' && f.text === '拾取 #7 结束：超时（超过 60 秒），停下了 Owenlight');
   ok('stop done', L({ loot: 'stop', run: 7, how: 'done', why: '都捡完了', kind: 'A' }), (f) => f.key === null && f.text === '拾取 #7 结束：完成（都捡完了）');
+  // Supervisor msg_b3ad6ef05219: 一键停止全部 / 结束全部 stop loot+ as at the exit, the service going on; exit is the quit
+  ok('stop stop_all', L({ loot: 'stop', run: 8, how: 'stop_all', why: 'stop_all', kind: 'B', halted: ['Owenlight'] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #8 结束：一键停止（stop_all），停下了 Owenlight');
+  ok('stop kill_all', L({ loot: 'stop', run: 9, how: 'kill_all', why: 'kill_all', kind: 'B', halted: [] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #9 结束：结束全部（kill_all），停下了 没人');
+  ok('stop exit', L({ loot: 'stop', run: 10, how: 'exit', why: 'exit', kind: 'B', halted: ['Owenblade'] }),
+    (f) => f.key === 'loot' && f.text === '拾取 #10 结束：服务退出（exit），停下了 Owenblade');
   ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
     && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
   ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）' }),
@@ -344,9 +388,13 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('stats', L({ loot: 'stats', seconds: 3600, calls: { move_to: 12, loot: 9 }, held: 2, over_budget: 1, deferred: 0, lost: 1,
     escort: { steps: 6, resends: 1, deviations: 0, hit: 1, hit_max_s: 4.6 }, dry_counted: 3 }),
   (f) => f.type === 'sys' && f.text === 'loot+ 60 分钟：调用 move_to 12、loot 9；推到下一轮 退避 2、预算 1、推迟 0，回答丢了 1；陪走 6 步、补发 1、偏离 0、被打 1（最久 4.6 秒）；演练会删 3 条');
+  ok('stats with a refusal', L({ loot: 'stats', seconds: 3600, calls: { loot: 1 }, held: 0, over_budget: 0, deferred: 0, lost: 0, escort: {}, refused: 1 }),
+    (f) => f.text.endsWith('；拒绝了 1 次销毁调用（loot 永远不销毁物品）') && !f.text.includes('演练会删'));
   ok('error', L({ loot: 'error', error: 'TypeError: x', count: 2 }), (f) => f.key === 'error' && f.text === 'loot+ 出错（第 2 次）：TypeError: x');
+  ok('error refused', L({ loot: 'error', who: 'Owenlight', refused: 'destroy_item', error: 'destroy_item 被拒绝：loot 永远不销毁物品（wow:team:owen-five:rule:loot-never-destroy:v1）' }),
+    (f) => f.key === 'error' && f.text.includes('被拒绝：loot 永远不销毁物品'));
   for (const k of ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method', 'yield',
-    'hold', 'stop', 'auto_off', 'summary', 'stats', 'error']) ok(`bare ${k}`, L({ loot: k }), () => true);
+    'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor']) ok(`bare ${k}`, L({ loot: k }), () => true);
   check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
 }
 // main.js tails logs/longmove.jsonl too, but passes only its backoff lines
@@ -363,7 +411,7 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)
   const lpf = path.join(tmp, 'logs', 'lootplus.jsonl');
   const kinds = ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method',
-    'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error'];
+    'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor'];
   fs.writeFileSync(lpf, kinds.map((k, i) => JSON.stringify({ t: T(i % 60), loot: k })).join('\n') + '\n'
     + JSON.stringify({ t: T(20), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '包满，清理只演练：换人' }) + '\n'
     + JSON.stringify({ t: T(21), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '离主力 40 码' }) + '\n');
@@ -371,7 +419,7 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   check('the console tails logs/lootplus.jsonl', !!lsrc && lsrc.file === lpf, j(M.sources()));
   const lgot = j(M.readNew({ ...M.sources().find((x) => x.src === 'lootplus'), offset: 0, partial: '' }, true));
   check('... only its key lines, as module lootplus', lgot.every((l) => l.daemon === 'lootplus' && l.member === null)
-    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,skip', lgot.map((l) => l.rec.loot));
+    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,need_vendor,skip', lgot.map((l) => l.rec.loot));
   const bagLine = lgot.find((l) => l.rec.loot === 'skip');
   check('... and a "bags full" skip line, shown as the bags event (host review item 8)', !!bagLine && /包满/.test(bagLine.rec.why)
     && R.format(bagLine).key === 'bags', bagLine);
@@ -1300,6 +1348,7 @@ async function processChecks() {
     spawn(cmd, args) {
       const child = new EventEmitter();
       child.pid = st.nextPid++;
+      child.exitCode = null; // running (as a real ChildProcess until it exits)
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
       st.alive.add(child.pid);
@@ -1312,7 +1361,8 @@ async function processChecks() {
     kill(pid, sig) { if (sig !== 0) throw new Error('only signal 0'); if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } return true; } };
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
   const handlers = {};
-  const electron = { app: { on() {}, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() {} },
+  const appOn = {};
+  const electron = { app: { on(ev, f) { appOn[ev] = f; }, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() { st.quit = true; } },
     BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
   const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
   const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: fakeProcess, console, URL,
@@ -1344,6 +1394,7 @@ async function processChecks() {
   let r = j(await K['guard:kill'](null, undefined));
   check('kill all: modules only, never the old scripts', j(st.taskkill).join() === '101,102,103' && r.ok, [st.taskkill, r]);
   check('kill all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
+  check('kill all: that stop says exit, how kill_all (loot+ stops its walkers first, B; the service goes on)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true,"how":"kill_all"}'), httpCalls);
   for (const bad of [0, -3, 1.5, 'abc', '101', true, { pids: [] }, { pids: ['x'] }, { pids: [101, 0] }]) {
     reset(); live(both);
     const n = st.ps.length;
@@ -1406,6 +1457,7 @@ async function processChecks() {
   httpCalls.length = 0;
   r = j(await K['guard:stopAll']());
   check('stop all: the long move is told to stop first', httpCalls.some((c) => c.method === 'POST' && c.path === '/api/longmove/stop'), httpCalls);
+  check('stop all: that stop says exit, how stop_all (loot+ stops its walkers first, B; the service goes on)', httpCalls.some((c) => c.path === '/api/longmove/stop' && c.body === '{"exit":true,"how":"stop_all"}'), httpCalls);
   const stops = fs.readdirSync(path.join(proj, 'logs')).filter((f) => f.endsWith('.stop')).sort();
   check('stop all', r.ok && stops.join() === 'collector.stop,common.stop,decide_Owenfrost.stop,decide_Owenheal.stop', [r, stops]);
   for (const f of stops) fs.rmSync(path.join(proj, 'logs', f));
@@ -1434,6 +1486,25 @@ async function processChecks() {
   const good = j(K['config:save'](null, { projectDir: proj, python: process.execPath }));
   check('config:save checks python', bad1.ok === false && /找不到 Python/.test(bad1.error) && bad2.ok === false && good.ok === true
     && S.getConfig().python === process.execPath, [bad1, bad2, good]);
+
+  // G. quit with the long move's service running (review-lootplus-code-followup-20261209 item 1, Supervisor
+  // msg_bba252347100): its stop says exit (loot+ stops the members it sent walking first, B, then the move), and
+  // only after that answer its stop file is written; the service still not gone is killed
+  reset();
+  httpCalls.length = 0;
+  const mv = j(await K['longmove:open']()); // the fake http never answers: the service is spawned and stays "running"
+  const mover = st.kids.find((k) => /-m longmove serve/.test(k.cl));
+  check('quit: a long move service was started for it', mv.ok === false && !!mover, [mv, st.spawn]);
+  const stopFile = path.join(proj, 'logs', 'longmove.stop');
+  if (fs.existsSync(stopFile)) fs.rmSync(stopFile);
+  let prevented = false;
+  check('quit: the app has its before-quit handler', typeof appOn['before-quit'] === 'function', Object.keys(appOn));
+  appOn['before-quit']({ preventDefault() { prevented = true; } });
+  for (let i = 0; i < 400 && !st.quit; i++) await new Promise((r) => setTimeout(r, 5));
+  const quitStop = httpCalls.find((c) => c.method === 'POST' && c.path === '/api/longmove/stop');
+  check('quit: the long move is told to stop with exit first', prevented && st.quit && !!quitStop && quitStop.body === '{"exit":true}', [prevented, st.quit, httpCalls]);
+  check('quit: its stop file after that stop', !!quitStop && fs.existsSync(stopFile) && fs.statSync(stopFile).mtimeMs >= quitStop.at - 1, fs.existsSync(stopFile));
+  check('quit: the service still there is killed', !!mover && st.taskkill.includes(mover.pid), st.taskkill);
   fs.rmSync(proj, { recursive: true, force: true });
   fs.rmSync(userData, { recursive: true, force: true });
 }

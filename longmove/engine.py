@@ -172,6 +172,10 @@ SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or hi
 SURFACE_FRESH_S, SURFACE_ABOVE_YD = 1.5, 3.0
 SURFACE_RAISE_YD = 0.5   # W6a item 3: in a W5 wait the main goes up again to a floor found or raised by this much
 SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")   # no "swim" text in these waits
+# request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
+# "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
+EXIT_HOWS = ("exit", "stop_all", "kill_all")
+LOOT_SEEN_KEEP_S = 60.0  # the walker's loot times (recent_loots) are kept this long
 
 
 def d3(a, b):
@@ -304,6 +308,8 @@ class Walker:
         self.r = None                # the ride (tram / boat) segment's state
         self.aboard = False          # someone was on a transport at the last tick (no halt then)
         self.stop_req = None         # request_stop(): applied at the next tick
+        self.exit_req = None         # request_stop(exit=True): loot+'s exit stop (B) first, at the next tick / _stop /
+                                     # start; its how (EXIT_HOWS)
         self.last_mp = None          # the main's last known position (a halt without fresh data)
         self.replans = 0
         self.eta_s = None            # walk_eta_s + fight_eta_s + the rest as planned (module docstring)
@@ -350,6 +356,8 @@ class Walker:
         self.loot_retreat = False    # ... and it was (or followed) a big retreat: wider enemy margin
         self.looted = 0              # corpses looted this move (state / brief): len(looted_ids)
         self.looted_ids = set()      # their ids (a scan after an interrupted stage does not loot or count them again)
+        self.loot_seen = {}          # corpse id -> when this walker last sent a loot for it (loot+ leaves those of
+                                     # the last 10 s out of its plan: recent_loots; Supervisor msg_37f4bd51eda8)
         self.busy_retries = 0        # pauses of patient calls this move (call_busy; state)
         self.bag_full = set()        # members whose bags were full this move (their corpses are skipped)
         self.nodes = self._load_nodes()   # {"discovered": {member: set}, "undiscovered": {member: set}}
@@ -1223,6 +1231,10 @@ class Walker:
         an Orca message when the move ends (_notify). loot: False = no loot after fights this move (None: config).
         ignore_danger: mob names this move does not refuse or stop for when remembered (danger.py; the executor
         knows the risk); ignore_danger_in_view: also not when one of them is in view on the way."""
+        if self.exit_req:
+            # review-lootplus-1b item 1: a stop all / quit asked for since the last tick stops loot+'s run as asked (B)
+            # now, and is done with: neither the A stop below takes its place nor a later stop of this move repeats it
+            self._lp_exit()
         bad = self.check_start()
         if bad:
             return bad
@@ -1296,8 +1308,15 @@ class Walker:
                         "stops, a segment is done, a fight / retreat pause begins or it plans again, else at the "
                         "timeout; pass the answer's seq as the next since. Or GET /api/longmove after next_check_in_s"}
 
-    def request_stop(self, why="停止（请求）"):
-        """Thread-safe: the next tick stops the move (and the main)."""
+    def request_stop(self, why="停止（请求）", exit=False, how="exit"):
+        """Thread-safe: the next tick stops the move (and the main). exit (the console's quit / stop all / kill all,
+        POST /api/longmove/stop {"exit": true}; Supervisor msg_bba252347100): loot+ stops first as at the service's
+        exit (B: the members it sent walking stopped once each), then the move; while the walker is not moving, loot+'s
+        own run is stopped so at the next tick (or at a start before it). how (EXIT_HOWS, Supervisor msg_b3ad6ef05219):
+        what loot+'s stop line says, "exit" only when the service exits. Without exit the stop is as always (A for
+        loot+)."""
+        if exit:
+            self.exit_req = how
         if self.phase == "moving":
             self.stop_req = why
             return {"ok": True, "phase": "stopping"}
@@ -1321,6 +1340,8 @@ class Walker:
             self.log("outbox_error", error=f"{type(x).__name__}: {str(x)[:160]}")
         if self.phase != "moving":
             self.stop_req = None
+            if self.exit_req:
+                self._lp_exit()
             if self._danger_levels() and self.tick_t - (self.danger_seen_t or 0.0) >= 2.0:
                 self.danger_seen_t = self.tick_t      # idle: the memory learns every 2 s (a view reads two sources)
                 self._learn_danger(self.deps.view(), self.tick_t)
@@ -1652,6 +1673,18 @@ class Walker:
         except Exception:  # noqa: BLE001
             pass
 
+    def _lp_exit(self):
+        """The console's quit / stop all / kill all (request_stop(exit=True, how)): loot+ stops as at the service's
+        exit, before the walker's own stop (shutdown's order: B, each member loot+ sent walking stopped once, 1 s in
+        all; never the main), its stop line's how the request's; never raises."""
+        how, self.exit_req = self.exit_req or "exit", None
+        if self.looter is None:
+            return
+        try:
+            self.looter.stop(how, halt=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _lp_end(self, now, why):
         """The walker pauses / stops / aborts while it waits for loot+: loot+ ends sending nothing; the walker's own
         halt of the main is as always (the pause branch, _stop)."""
@@ -1721,12 +1754,27 @@ class Walker:
             ans = self._call(cur["who"], "loot", target=cur["id"])
         except Exception as e:  # noqa: BLE001  one corpse failed: the next one
             return self._loot_log(cur, ok=False, error=str(e)[:160])
+        finally:
+            self._loot_seen(cur["id"])
         r = loot_result(ans)
         if r.get("bag_full"):
             self.bag_full.add(cur["who"])     # its bags are full: skip its corpses for this move, destroy nothing
         self.looted_ids.add(cur["id"])
         self.looted = len(self.looted_ids)
         self._loot_log(cur, ok=True, **r)
+
+    def _loot_seen(self, cid):
+        """Each loot this walker sends (answered or not): its corpse id and the time (recent_loots)."""
+        now = self.deps.clock()
+        self.loot_seen = {k: t for k, t in self.loot_seen.items() if now - t <= LOOT_SEEN_KEEP_S}
+        self.loot_seen[str(cid)] = now
+
+    def recent_loots(self, within_s=10.0):
+        """Supervisor msg_37f4bd51eda8 item 2: the corpses this walker sent a loot for within within_s -> {id: seconds
+        ago} (its own clock); loot+ leaves them out of its plan (the 1a run 1 at 13:25:23.06 planned the corpse the
+        walker had looted at 13:25:22.23)."""
+        now = self.deps.clock()
+        return {k: round(now - t, 2) for k, t in self.loot_seen.items() if now - t <= within_s}
 
     def _loot_log(self, cur, ok, **kw):
         if self.lt is not None:
@@ -1881,6 +1929,8 @@ class Walker:
     def _stop(self, why, split=False, halt_at=None, air_from=None, floor=False):
         """halt_at: the main stops there instead of where it stands (W5: its last point with air, from air_from; floor:
         its x, y on the W6a floor)."""
+        if self.exit_req:
+            self._lp_exit()             # the console's quit: loot+'s B stop first, then the main (msg_bba252347100)
         on_board = bool(self.r and (self.r["boarded"] - self.r["left"]))
         if not (self.f and self.f.get("stage") == "air") and not self.aboard and not on_board and self.r is None:
             self._halt_main(halt_at, air_from=air_from if halt_at else None, floor=bool(halt_at) and floor)   # a ride

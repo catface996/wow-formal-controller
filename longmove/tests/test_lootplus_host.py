@@ -368,5 +368,193 @@ class Service(unittest.TestCase):
             srv.server_close()
 
 
+class ConsoleExit(unittest.TestCase):
+    """review-lootplus-code-followup-20261209 item 1 (Supervisor msg_bba252347100): the console's quit / stop all
+    posts its stop with {"exit": true} (request_stop(exit=True)): the walker's next tick stops loot+ first as at the
+    service's exit (looter.stop("exit", halt=True): B), then itself; the console then writes the stop file and the
+    service's shutdown finds no run. A stop without the flag is as always (A for loot+)."""
+
+    def test_the_console_s_exit_stop_is_lootplus_s_b_first_then_the_main(self):
+        for exit_ in (True, False):
+            lp = FakeLooter()
+            wd, w, _ = scenario(lp)
+            step(wd, w, 8, lp)
+            self.assertEqual(w.wait[0], "loot")
+            seen, real = [], lp.stop
+
+            def stop(why, halt=False, real=real, seen=seen, wd=wd):
+                seen.append((why, halt, len(wd.sent("move_to", "Owentank"))))
+                return real(why, halt)
+            lp.stop = stop
+            n0 = len(wd.sent("move_to", "Owentank"))
+            self.assertEqual(w.request_stop(exit=exit_)["phase"], "stopping")
+            step(wd, w, 1, lp)                                   # the walker's tick
+            service.shutdown(w, lp, "长途移动程序退出（stop_file）")   # the stop file
+            first = [("exit", True, n0)] if exit_ else []
+            self.assertEqual(seen, first + [("longmove stop", False, n0 + 1), ("exit", True, n0 + 1)], exit_)
+            self.assertEqual(w.phase, "stopped")
+
+    def test_an_exit_stop_while_the_walker_is_idle_stops_lootplus_s_own_run(self):
+        """Stop all while no move runs (loot+ may run its own run: api / auto): the next tick stops loot+ as at the
+        exit, once; a plain stop then does nothing to loot+."""
+        lp = FakeLooter()
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        self.assertEqual(w.request_stop()["phase"], "idle")
+        step(wd, w, 1, lp)
+        self.assertEqual([c for c in lp.calls if c[0] == "stop"], [])
+        self.assertEqual(w.request_stop(exit=True)["phase"], "idle")
+        step(wd, w, 3, lp)
+        self.assertEqual([c for c in lp.calls if c[0] == "stop"], [("stop", "exit", True)])
+
+    def test_the_console_s_order_with_a_real_looter(self):
+        """The console's real order, request_stop(exit) -> one tick -> shutdown, with loot+ itself in its fake world
+        (lootplus/tests/world.py): the handed-over run has sent Owenlight walking to a corpse 20 yd away; he is
+        stopped once (call_now_once at his position, the stop line B, how exit, halted Owenlight), the main never by
+        loot+. 一键停止全部 / 结束全部 (how stop_all / kill_all, Supervisor msg_b3ad6ef05219): the same stop, its line
+        says so. A plain request_stop: loot+ ends A (how longmove), nobody stopped by it."""
+        from lootplus.tests import world as lw
+        for exit_ in ("exit", "stop_all", "kill_all", None):
+            lwd, llive, lp = lw.make({"longmove_delegate": True, "auto": False})
+            lwd.speed["Owenlight"] = 1.0
+            lwd.corpse("c1", (0, 20, 0), can=("Owenlight",))
+            lw.step(lwd, lp, 6)
+            wd = World(LONG)
+            w = walker(wd)
+            w.looter, lp.walker = lp, w
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            fight(wd, w, [(3, 0, "Owentank")], looter=lp)
+            for _ in range(12):
+                wd.advance()
+                lwd.advance()
+                service.tick_both(w, lp, wd.log)
+                if llive.calls:
+                    break
+            self.assertEqual((w.wait[0], [c[1:3] for c in llive.calls]), ("loot", [("Owenlight", "move_to")]), exit_)
+            wd.advance()
+            lwd.advance()
+            if exit_:
+                w.request_stop(exit=True, how=exit_)
+            else:
+                w.request_stop()
+            service.tick_both(w, lp, wd.log)
+            service.shutdown(w, lp, "长途移动程序退出（stop_file）")
+            stops = lw.lines(lp, "stop")
+            if exit_:
+                self.assertEqual([c[1:3] for c in llive.now_calls], [("Owenlight", "move_to")], exit_)
+                self.assertEqual(llive.once_limits[0] is not None, True, "call_now_once, the exit's 1 s")
+                self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in stops],
+                                 [(exit_, "B", ["Owenlight"])])
+            else:
+                self.assertEqual(llive.now_calls, [])
+                self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in stops], [("longmove", "A", None)])
+            self.assertEqual(w.phase, "stopped")
+            self.assertEqual(len([c for c in llive.calls if c[1] == "Owentank"]), 0, "loot+ never moved the main")
+
+    def test_a_start_right_after_an_idle_stop_all_does_that_stop_first_and_once(self):
+        """review-lootplus-1b item 1: stop all while the walker is idle and loot+ runs its own run (api), a start
+        before the walker's next tick: loot+'s run is stopped as at the exit (B, how stop_all, Owenlight stopped
+        once), not ended A by the start; a plain stop later in that move stops nobody of loot+'s again."""
+        from lootplus.tests import world as lw
+        lwd, llive, lp = lw.make({"auto": False})
+        lwd.speed["Owenlight"] = 1.0
+        lwd.corpse("c1", (0, 20, 0), can=("Owenlight",))
+        lw.step(lwd, lp, 6)
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter, lp.walker = lp, w
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        lw.step(lwd, lp, 2)
+        self.assertEqual([c[1:3] for c in llive.calls], [("Owenlight", "move_to")])
+        self.assertEqual(w.request_stop(exit=True, how="stop_all")["phase"], "idle")
+        self.assertTrue(w.start("0:1,2,3")["ok"])                  # before the walker's next tick
+        self.assertEqual(w.exit_req, None)
+        self.assertEqual([c[1:3] for c in llive.now_calls], [("Owenlight", "move_to")])
+        self.assertEqual([(s["how"], s["kind"], s.get("halted")) for s in lw.lines(lp, "stop")],
+                         [("stop_all", "B", ["Owenlight"])])
+        step(wd, w, 5, lp)
+        self.assertEqual(w.request_stop()["phase"], "stopping")
+        step(wd, w, 1, lp)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual(len(llive.now_calls), 1, "the move's own stop: nothing of loot+'s again")
+        self.assertEqual(len(lw.lines(lp, "stop")), 1)
+
+    def test_a_start_after_an_idle_exit_stop_tells_lootplus_once(self):
+        """The same with the fake looter: stop("stop_all", halt=True), then the start's "longmove start" (A, no run
+        left); the move's plain stop later: no exit-like stop of loot+ again."""
+        lp = FakeLooter()
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        self.assertEqual(w.request_stop(exit=True, how="stop_all")["phase"], "idle")
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        step(wd, w, 5, lp)
+        w.request_stop()
+        step(wd, w, 1, lp)
+        self.assertEqual(w.phase, "stopped")
+        self.assertEqual([c for c in lp.calls if c[0] == "stop"],
+                         [("stop", "stop_all", True), ("stop", "longmove start", False)])
+
+
+class WalkerLoots(unittest.TestCase):
+    """Supervisor msg_37f4bd51eda8 item 2: the walker notes each corpse it sends a loot for (id, time); loot+ leaves
+    those of the last 10 s out of its plan (the 1a run 1 at 13:25:23.06 planned the corpse the walker had looted at
+    13:25:22.23)."""
+
+    def test_the_walker_s_loots_are_left_out_of_loot_plus_s_plan_for_10_s(self):
+        """The real walker loots a fight's three corpses itself (loot+ not delegating); recent_loots gives them with
+        their age by its own clock. loot+ (its fake world showing the same corpse ids and one more) plans only the
+        other one within 10 s, the start line names the three; once 10 s have passed on the walker's clock it plans
+        them. The walker keeps its loot times 60 s."""
+        from lootplus.tests import world as lw
+        wd, w, fake = scenario(FakeLooter(delegating=False))
+        for _ in range(200):
+            if len(wd.loots) == 3:
+                break
+            run(wd, w, 1, fake)
+        ids = sorted(cid for _, _, cid in wd.loots)
+        self.assertEqual(len(ids), 3)
+        ages = w.recent_loots(10.0)
+        self.assertEqual(sorted(ages), ids)
+        self.assertTrue(all(0.0 <= a <= 10.0 for a in ages.values()), ages)
+        w.request_stop()
+        step(wd, w, 1, fake)                                  # stopped: loot+ may run
+        lwd, llive, lp = lw.make({"auto": False})
+        lp.walker = w
+        for i, cid in enumerate(ids + ["c9"]):
+            lwd.corpse(cid, (2, 1 + 0.5 * i, 0), can=("Owenlight",))
+        lw.step(lwd, lp, 6)
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        start = lw.lines(lp, "start")[-1]
+        self.assertEqual(([t["corpse"] for t in start["tasks"]], start["longmove_looted"]), (["c9"], ids))
+        lw.step(lwd, lp, 4)
+        self.assertIsNone(lp.run)
+        wd.now += 10.5                                        # the walker's clock
+        self.assertEqual(w.recent_loots(10.0), {})
+        self.assertTrue(lp.start_run("api", by="舵手")["accepted"])
+        start = lw.lines(lp, "start")[-1]
+        self.assertEqual((sorted(t["corpse"] for t in start["tasks"]), start.get("longmove_looted")), (ids, None))
+        wd.now += 50.0
+        w._loot_seen("x")
+        self.assertEqual(list(w.loot_seen), ["x"], "kept 60 s")
+
+    def test_a_loot_that_fails_is_noted_too(self):
+        """review-lootplus-1b-postapproval item 5 (its mutant Y4): the walker's loot of one corpse answers an error;
+        it is in recent_loots all the same (each loot sent, answered or not: the server may have looted it)."""
+        wd, w, fake = scenario(FakeLooter(delegating=False))
+        bad = sorted(c["id"] for c in wd.corpses)[1]
+        wd.loot_answers[bad] = RuntimeError("loot: ERR something went wrong")
+        for _ in range(200):
+            if len([c for c in wd.calls if c[2] == "loot"]) == 3:
+                break
+            run(wd, w, 1, fake)
+        sent = sorted(c[3]["target"] for c in wd.calls if c[2] == "loot")
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn(bad, [cid for _, _, cid in wd.loots], "its loot failed")
+        self.assertEqual(sorted(w.recent_loots(10.0)), sent)
+        self.assertIn(bad, w.recent_loots(10.0))
+
+
 if __name__ == "__main__":
     unittest.main()

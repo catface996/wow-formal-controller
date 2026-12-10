@@ -45,8 +45,9 @@ class Api(unittest.TestCase):
 
     def test_state(self):
         code, st = self.get("/api/loot")
-        self.assertEqual((code, st["status"], st["mode"], st["levels"]["clear"]["level"]), (200, "idle", "live",
-                                                                                           "dryrun"))
+        self.assertEqual((code, st["status"], st["mode"], st["levels"]["gear"]["level"]), (200, "idle", "live",
+                                                                                          "dryrun"))
+        self.assertEqual((st["need_vendor"], "clear" in st["levels"], "dry_counted" in st), (None, False, False))
 
     def test_state_is_read_under_the_lock(self):
         """review-lootplus-code-20261209 item 10: GET /api/loot waits for the service's lock (a tick holds it)."""

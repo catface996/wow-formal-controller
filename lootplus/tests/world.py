@@ -51,7 +51,11 @@ class World:
         self.items = {}                                  # item_info replies
         self.assign_fail = {}                            # player -> error text
         self.replies = {}                                # (member, tool) -> [replies / exceptions], popped
+        self.inv_items = {}                              # member -> what his inventory read answers (else empty bags)
+        self.quest_logs = {}                             # member -> his quest_log reply (else no quests)
         self.sightings = []
+        self.can_stays = False                           # True: a loot takes nobody out of can (a server that
+        #                                                  keeps showing it; review-lootplus-1b-fixround low 3)
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
 
     # --- the world
@@ -166,6 +170,9 @@ class World:
                 raise GameError("loot: you are not next to it")
             reply = c["loot"].get(m) or {"gold": 0, "items": [], "remaining": []}
             c["looted"].add(m)
+            if self.can_stays:
+                c["first_done"] = True
+                return reply
             c["can"].discard(m)
             if not c["first_done"]:
                 c["first_done"] = True
@@ -179,6 +186,13 @@ class World:
             if a["player"] in self.assign_fail:
                 raise GameError(f"loot_assign: {self.assign_fail[a['player']]}")
             return {"ok": True, "item": a["item"], "to": a["player"]}
+        if tool == "inventory":                          # his bags as the record has them, inv_items in them
+            b = self.bags[m]
+            return {"slots_free": b["free"], "slots_total": b["total"],
+                    "items": [dict(x) for x in self.inv_items.get(m, [])],
+                    "containers": [{"container": c, "id": 5573, "size": 8} for c in ("bag1", "bag2", "bag3", "bag4")]}
+        if tool == "quest_log":
+            return self.quest_logs.get(m, {"quests": []})
         return {"ok": True}
 
 
