@@ -359,7 +359,7 @@ class TheFollowNeverMovesIt(unittest.TestCase):
         self.assertNotIn("B_out_of_combat/follow_stalled", [follows(d) and follows(d)[0] for d in out[4:]])
 
     def test_a_short_step_after_the_first_resend_ends_the_count(self):
-        """review-small2-followup-20261210 item 2 (the reviewer's x5, Supervisor msg_19a5fe3bbf60): after the first
+        """review-small2-followup-20261210 item 3 (the reviewer's x5, Supervisor msg_19a5fe3bbf60): after the first
         re-send the character moves 1.2 yd (FOLLOW_STALL_ME_YD 0.5 yd from where it stood at the re-send: the follow
         moved it after all, the count goes) and stops 7 yd from a main who stands: the old rule's 3 s stand-still
         before the follow goes again (follow_main), not a second re-send 2 s later and the walk after it."""
