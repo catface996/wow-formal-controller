@@ -31,7 +31,9 @@ segment by segment:
   boat   at the planned pier: a ship / zeppelin docked within ship_near_yd of it with min_board_ship_s or more left
          -> all board in one tick -> when it is docked within ship_far_yd of the destination pier, all leave.
          The walk to a ship's pier ends at the land wait point, ship_wait_yd back along its route, not at the pier
-         point on the water; the wait moves to the walk's last dry checkpoint when that point is in the water, and
+         point on the water; the wait moves to the walk's last dry checkpoint when that point is in the water (fix
+         round: within DRY_MAX_YD of the pier and walked back in less than half the stop's docked time, ship_dock_s;
+         one ship missed from there: the next wait at the wait point again), and
          those a ship docked around are boarded with board_transport once it docked (small-3 item 1: _ship_wait_cut,
          _land_check, _carried). Before it sails each member counted aboard is checked (swimming, breath draining,
          more than DECK_LOW_YD below the main): board_transport again, then move_to the main on deck (only with time left
@@ -182,9 +184,12 @@ SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transp
 # small-3 item 1 (Supervisor msg_e1fbdb931e51 / msg_62793c5505ad): the walk before a ship ends within SHIP_WAIT_TOL_YD of
 # its land wait point (route's 5 yd point tolerance); the last dry checkpoint of that walk (where the main's status said
 # it was not swimming: within reach_yd across and DRY_DZ_YD up or down) becomes the wait point instead when the wait
-# point lies in the water or is not known, if it is within DRY_MAX_WAITS x ship_wait_yd (80 yd) of the pier: farther,
-# the ship docked there may be out of the looks and the walk up to it too long for the time it waits
-SHIP_WAIT_TOL_YD, DRY_DZ_YD, DRY_MAX_WAITS = 5.0, 3.0, 2.0
+# point lies in the water or is not known. Fix round (Supervisor msg_09bdbef6c2cc, review-small3-20261210 item 2): if
+# it is within DRY_MAX_YD (2-D) of the pier point and the walk from it back to the pier point along the walk's route
+# takes less than half the time the ship waits docked there (longmove config ship_dock_s; on land at RUN_YD_S, in the
+# water at SWIM_YD_S: 2026-12-10 02:07:30-02:08:05 the main swam 152 yd of the Auberdine shore in 35 s)
+SHIP_WAIT_TOL_YD, DRY_DZ_YD = 5.0, 3.0
+DRY_MAX_YD, SWIM_YD_S = 250.0, 4.35
 # small-3 item 2: before the ship sails (docked where they boarded) a member counted aboard who is swimming, whose
 # breath drains, or who stands more than DECK_LOW_YD below the main (12-10: Owenlight and Owenblade at z -2.2 under the
 # deck, the main on it) gets board_transport again, then, while it still does not show right DECK_FIX_S later, move_to
@@ -306,6 +311,28 @@ def dry_again(m):
         return True
     left, full = num(b.get("remaining_sec"), None), num(b.get("max_sec"), None)
     return left is not None and full is not None and left >= full
+
+
+def route_rest(path, p):
+    """p's nearest point on the route `path` (point to point, 3-D) -> (yards along the route from that point to its
+    end, yards from p to that point); (None, None) without a route. Ties: the earlier leg."""
+    if not path:
+        return None, None
+    if len(path) == 1:
+        return 0.0, d3(p, path[0])
+    suf = [0.0] * len(path)
+    for k in range(len(path) - 2, -1, -1):
+        suf[k] = suf[k + 1] + d3(path[k], path[k + 1])
+    best = None
+    for k in range(len(path) - 1):
+        a, b = path[k], path[k + 1]
+        ab = [b[i] - a[i] for i in range(3)]
+        ll = sum(x * x for x in ab)
+        f = 0.0 if ll <= 0.0 else max(0.0, min(1.0, sum((p[i] - a[i]) * ab[i] for i in range(3)) / ll))
+        off = d3(p, [a[i] + ab[i] * f for i in range(3)])
+        if best is None or off < best[1] - 1e-9:
+            best = (suf[k + 1] + (1.0 - f) * math.sqrt(ll), off)
+    return best
 
 
 class Walker:
@@ -2361,7 +2388,12 @@ class Walker:
                       # was checked for water (a zeppelin: never), whom the ship docked around (_carried)
                       "land_how": "route" if sw.get("at") is not None else "old" if land is not None else None,
                       "dry": (prev_w or {}).get("dry_pt"), "land_checked": not self._ship_seg(seg), "carried": {},
-                      "docked_t": {}}
+                      "docked_t": {},
+                      # fix round item 2: the walk's route there and its rest from the wait point to the pier point
+                      # (_ship_wait_cut), for the walk back from a dry checkpoint (_dry_walk)
+                      "walk_path": [list(q) for q in ((prev_w or {}).get("path") or (prev_w or {}).get("last_path")
+                                                      or [])],
+                      "pier_rest": sw.get("rest_yd")}
         if seg.get("kind") == "walk":
             chk = seg.get("check") or {}
             target = pt(chk.get("actual_end")) if chk.get("state") == "verified" else None
@@ -3249,10 +3281,13 @@ class Walker:
         keep = len(path) - 1 - k                       # path[keep]: the crossing leg's end away from the pier
         cut = list(path) if k == 0 else path[:keep + 1] + [wp]
         wp = list(cut[-1])
+        # the route's rest from the wait point to the pier point (fix round item 2: the walk back from a dry point)
+        rest = [wp] + [list(q) for q in path[keep + 1:]] if k else [wp]
+        rest_yd = sum(d3(a, b) for a, b in zip(rest, rest[1:])) + d3(path[-1], pier)
         w.update(path=cut, target=wp, tol=SHIP_WAIT_TOL_YD, last_path=cut, i=min(int(w.get("i") or 0), len(cut) - 1))
-        w["ship_wait"] = {"at": wp, "how": "route"}
+        w["ship_wait"] = {"at": wp, "how": "route", "rest_yd": round(rest_yd, 1)}
         self.log("ship_wait", how="route", at=r1(wp), pier=r1(pier), pier_yd=round(d2(wp, pier), 1), yd=yd,
-                 main=r1(self._real(mp)))
+                 main=r1(self._real(mp)), rest_yd=round(rest_yd, 1))
 
     def _track_dry(self, mm):
         """small-3 item 1: on the walk to a ship's pier, the last checkpoint of its path_plan route where the main was
@@ -3277,10 +3312,13 @@ class Walker:
         the water (a fresh status, read since the dock stage began, says swimming: a route along the shore water, as
         2026-12-10 02:07:30-02:08:08 Auberdine, where the wait point lay too), or no wait point known (_wait_point
         None) -> the last dry route point of the walk there (r["dry"], _track_dry) becomes the wait point when it is
-        within DRY_MAX_WAITS x ship_wait_yd of the pier (farther, the ship may be out of the looks and the walk up too
-        long): the main walks there, the others gather on the main as before (_stay_on_land). No such point: as
-        before (the wait point in the water, or where the walk ended). One ship_wait line says which."""
-        r, c = self.r, self.cfg
+        within DRY_MAX_YD (2-D) of the pier and the walk from it back to the pier point takes less than half the time
+        the ship waits docked there (_dry_walk, _dock_s; Supervisor msg_09bdbef6c2cc: farther or slower, the party
+        would miss every ship from there): the main walks there, the others gather on the main as before
+        (_stay_on_land). No such point: as before (the wait point in the water, or where the walk ended), the deck
+        check (_deck_check) is what fixes a ship that docks around them. One ship_wait line says which, with the
+        walk's yards and seconds and the docked time used (dock_s, dock_from)."""
+        r = self.r
         if r.get("land_checked"):
             return
         mm = mem.get(self.main) or {}
@@ -3297,17 +3335,83 @@ class Walker:
         else:
             r["land_checked"] = True
             why = "unknown"
-        pier = pt((self.segments[self.seg_i].get("from") or {}).get("pos"))
+        seg = self.segments[self.seg_i]
+        pier = pt((seg.get("from") or {}).get("pos"))
         dry = (r.get("dry") or {}).get("at")
-        cap = DRY_MAX_WAITS * c["ship_wait_yd"]
         dry_yd = round(d2(dry, pier)) if dry is not None and pier is not None else None
-        if dry_yd is not None and dry_yd <= cap:
-            r["land"], r["land_how"] = list(dry), "dry"  # the main walks there (_stay_on_land, this tick)
-            self.log("ship_wait", how="dry", why=why, at=r1(dry), pier=r1(pier), pier_yd=dry_yd, was=r1(land),
-                     main=r1(mp))
+        dock_s, dock_from = self._dock_s(seg)
+        walk = self._dry_walk(dry, pier, mm) if dry_yd is not None else {}
+        no = ("none" if dry_yd is None else "far" if dry_yd > DRY_MAX_YD
+              else "slow" if walk["walk_s"] >= dock_s / 2.0 else None)
+        info = dict(pier=r1(pier), dry_yd=dry_yd, cap_yd=DRY_MAX_YD, dock_s=dock_s, dock_from=dock_from, **walk)
+        if no is None:
+            self._to_dry(list(dry), "dry", land if land is not None else list(mp), why=why, main=r1(mp), **info)
         else:
-            self.log("ship_wait", how="wet" if why == "wet" else "none", why=why, at=r1(land), pier=r1(pier),
-                     dry=r1(dry), dry_yd=dry_yd, cap_yd=cap, main=r1(mp))
+            self.log("ship_wait", how="wet" if why == "wet" else "none", why=why, no=no, at=r1(land), dry=r1(dry),
+                     main=r1(mp), **info)
+
+    def _to_dry(self, at, how, was, **log):
+        """The wait point moves to `at`, a dry route point of the walk (how "dry": _land_check; "all_off": after the
+        last resort): the main walks there (_stay_on_land), the others gather on it. was: where the party waited
+        (the wait point, or where the main stood): the next wait after one ship missed from there (_dry_miss)."""
+        r = self.r
+        r.update(land=list(at), land_how="dry", land_was=list(was), dock_prev=None, dry_ship=None)
+        self.log("ship_wait", how=how, at=r1(at), was=r1(was), **log)
+
+    def _dry_walk(self, dry, pier, mm):
+        """The walk from a dry route point back to the pier point (Supervisor msg_09bdbef6c2cc): from it to its nearest
+        point on the walk's route there (r["walk_path"]), along that route to its end, then the route's rest from the
+        wait point to the pier point (r["pier_rest"], _ship_wait_cut; else the straight line from the route's end);
+        the straight line when no route is known (route false). On land at RUN_YD_S up to where the main last stood
+        not swimming (self.main_dry on its map, within reach_yd of the route), the rest at SWIM_YD_S (the water, or
+        not known: past the wait point nobody walked) -> {walk_yd, land_yd, walk_s, route}."""
+        r = self.r
+        path = r.get("walk_path") or []
+        land = 0.0
+        if not path:
+            walk = d3(dry, pier)
+        else:
+            rest, off = route_rest(path, dry)
+            tail = r.get("pier_rest")
+            walk = off + rest + (d3(path[-1], pier) if tail is None else float(tail))
+            d = self.main_dry
+            if d and d.get("map") is not None and d.get("map") == mm.get("map"):
+                rest_d, off_d = route_rest(path, d["pos"])
+                if off_d <= self.cfg["reach_yd"] and rest_d < rest:
+                    land = off + rest - rest_d
+        return {"walk_yd": round(walk, 1), "land_yd": round(land, 1),
+                "walk_s": round(land / RUN_YD_S + (walk - land) / SWIM_YD_S, 1), "route": bool(path)}
+
+    def _dock_s(self, seg):
+        """How long a ship waits docked at this boat segment's pier (Supervisor msg_09bdbef6c2cc): the ship_dock_s
+        entry for its stop (its at within ship_near_yd, 2-D, of the pier point; one of the segment's path, route's
+        info.path, first, then the nearest), else ship_dock_default_s (the shortest known) -> (seconds, from:
+        "<path> <name>" or "default")."""
+        pier = pt((seg.get("from") or {}).get("pos"))
+        path = (seg.get("info") or {}).get("path")
+        near = [e for e in self.cfg.get("ship_dock_s") or []
+                if pier is not None and d2(e["at"], pier) <= self.cfg["ship_near_yd"]]
+        if near:
+            e = min(near, key=lambda e: (e.get("path") != path, d2(e["at"], pier)))
+            return float(e["s"]), f"{e.get('path')} {e.get('name') or ''}".strip()
+        return float(self.cfg["ship_dock_default_s"]), "default"
+
+    def _dry_miss(self, car, docked):
+        """Waiting at a dry route point (land_how "dry"): a ship of ours that docked since the party moved there (seen
+        docking: not docked the tick before) and left (not docked, or out of sight) without them is one missed from
+        there: the next wait is where the party waited before (r["land_was"]; Supervisor msg_09bdbef6c2cc / the fix
+        round's item 2: not a second miss from the far point), the main walks back there (land_how "back")."""
+        r = self.r
+        if r.get("land_how") != "dry":
+            return
+        before, r["dock_prev"] = r.get("dock_prev"), docked
+        if docked and before is False:
+            r["dry_ship"] = str(car["id"])
+        elif not docked and r.get("dry_ship") and not r["boarded"]:
+            dry, back = r.get("land"), r.get("land_was")
+            r.update(land=back, land_how="back", dry_ship=None)
+            self.log("ship_wait", how="back", why="missed", at=r1(back), dry=r1(dry),
+                     car=str(car["id"]) if car else None)
 
     def _carried(self, car, docked, flagged, flags, settle, now):
         """small-3 item 1: whom a ship docked around (2026-12-10 02:09:31-36 Auberdine: it came in over the party
@@ -3459,6 +3563,7 @@ class Walker:
         stable = [n for n in flagged if now - flags[n][1] >= settle and now - r["early_left"].get(n, -1e9) >= settle]
         r["early"], r["shaky"] = stable, [n for n in flagged if n not in stable]
         docked = car is not None and car.get("state") == "docked"
+        self._dry_miss(car, docked)                    # fix round item 2: a ship missed from a dry wait point
         arriving = self._carried(car, docked, flagged, flags, settle, now)
         if arriving:                                   # small-3 item 1: it docks around them: wait until it docked
             if r.get("around") != arriving:
@@ -3565,12 +3670,14 @@ class Walker:
         """Ship, waiting (no ship, or not this one): the others stay together where the walk ended (on the jetty;
         the pier point is on the water), never on a deck: once the main was on deck, or when its spot is within
         ship_wait_yd of a docked ship (its flag may not show yet), at the wait point on land. A wait point moved to
-        the walk's last dry checkpoint (_land_check, small-3 item 1): the main walks there first (again resend_s + 1
-        after its move while it is more than 3 yd off)."""
+        the walk's last dry checkpoint (_land_check, small-3 item 1), or back from there after a ship missed from it
+        (_dry_miss, fix round item 2): the main walks there first (again resend_s + 1 after its move while it is more
+        than 3 yd off)."""
         r = self.r
         flags = r.get("flags") or {}
         main_deck = (flags.get(self.main) or (False, 0))[0] or self.main in r["early_left"]
-        if r.get("land_how") == "dry" and not main_deck and r.get("land") is not None and d3(mp, r["land"]) > 3.0:
+        if r.get("land_how") in ("dry", "back") and not main_deck and r.get("land") is not None \
+                and d3(mp, r["land"]) > 3.0:
             self._resend(self.main, r["land"], now)
         land = (r.get("land") or self._land_of(car)) if main_deck else mp
         if land is not None and car is not None and d3(land, car["pos"]) < self.cfg["ship_wait_yd"]:

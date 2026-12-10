@@ -4937,6 +4937,10 @@ def d2(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def lerp(a, b, f):
+    return [a[i] + (b[i] - a[i]) * f for i in range(3)]
+
+
 class SlowDock(Shuttle):
     """A Shuttle whose last SLOW_YD into its first stop (a) take SLOW_S: a ship slows to dock (12-10 02:09:31-36 the
     five were flagged aboard while it still moved in, 5 s before the walk counted them aboard): 1 yd/s."""
@@ -5181,7 +5185,9 @@ class ShipWaitPoint(unittest.TestCase):
         dry = sws[1]
         self.assertEqual(dry["why"], "wet")
         self.assertLessEqual(dry["at"][1], 765.0, "a checkpoint where it was not swimming")
-        self.assertLessEqual(dry["pier_yd"], 80)
+        self.assertLessEqual(dry["dry_yd"], 250)
+        self.assertEqual((dry["dock_s"], dry["dock_from"]), (60.0, "295 Auberdine (Menethil - Auberdine)"))
+        self.assertLess(dry["walk_s"], 30.0, "back to the pier point in less than half its 60 s")
         on_route = min(seg2(dry["at"], a, b) for a, b in zip(AUB_ROUTE, AUB_ROUTE[1:]))
         self.assertLess(on_route, 0.1, "a point of the route (the line rounds to 0.1 yd)")
         mv = [c for c in wd.sent("move_to", "Owentank") if c[0] >= dry["t"]][0]
@@ -5196,16 +5202,20 @@ class ShipWaitPoint(unittest.TestCase):
         self.assertLess(d3(seen["tank"][t_board - 9], dry["at"]), 1.0, "at the dry checkpoint")
 
     def test_a_wet_wait_point_without_a_dry_one_near_stays_and_the_docked_around_board(self):
-        """As the live route: the shore swum from y 620, the last dry checkpoint about 200 yd from the pier (more than
-        80): the party waits at the wait point in the water (logged "wet"); the ship docks over it (AUB_DOCK_LIVE) and
-        comes in over them: the walk waits until it docked (no ride, no split while it comes in), then all five
-        board_transport."""
+        """As the live route: the shore swum from y 620, the last dry checkpoint about 200 yd from the pier: swum back
+        at SWIM_YD_S that is 47 s, more than half the 60 s Serenity's Shore waits at Auberdine (Supervisor
+        msg_09bdbef6c2cc): the party waits at the wait point in the water (logged "wet", no "slow"); the ship docks
+        over it (AUB_DOCK_LIVE) and comes in over them: the walk waits until it docked (no ride, no split while it
+        comes in), then all five board_transport."""
         wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
         w, seen = self.go(wd)
         self.assertEqual(w.phase, "arrived", w.why)
         sws = [e for e in wd.events if e["event"] == "ship_wait"]
         self.assertEqual([e["how"] for e in sws], ["route", "wet"])
-        self.assertGreater(sws[1]["dry_yd"], 80)
+        self.assertEqual((sws[1]["no"], sws[1]["dock_s"], sws[1]["land_yd"]), ("slow", 60.0, 0.0))
+        self.assertGreater(sws[1]["dry_yd"], 200)
+        self.assertAlmostEqual(sws[1]["walk_s"], sws[1]["walk_yd"] / 4.35, delta=0.1)
+        self.assertGreater(sws[1]["walk_s"], 30.0)
         self.assertEqual(sorted(wd.carried), sorted(NAMES), "it docked around all five")
         around = next(e for e in wd.events if e["event"] == "docked_around")
         self.assertEqual(around["state"], "moving")
@@ -5268,6 +5278,134 @@ class ShipWaitPoint(unittest.TestCase):
             else:
                 self.assertEqual((sw[0]["how"], w.r["land"]), ("none", None))
                 self.assertLess(d3(wd.m["Owentank"]["pos"], tank0), 0.5, "nobody moved the main")
+
+    def land_check(self, dry, main_dry=None, path=None, **over):
+        """_land_check alone on the live Auberdine route (12-10): the walk's route up to its wait point 40 yd (2-D)
+        back from the pier point (or `path`, ending there), the main standing there swimming (a fresh status), r's last
+        dry checkpoint `dry`, the main's last dry spot main_dry (default: dry itself, it swam from there) -> (the
+        ship_wait line, the walker)."""
+        wd = AubWorld()
+        w = walker(wd, **over)
+        w.segments, w.seg_i, w.main, w.view_age_s = wd.segments, 1, "Owentank", 0.0
+        wp, k = Walker._ring(list(AUB_PIER), [list(AUB_PIER)] + [list(q) for q in reversed(AUB_ROUTE)], 40.0)
+        if path is None:
+            path = [list(q) for q in AUB_ROUTE[:len(AUB_ROUTE) - k]] + [wp]
+        else:
+            path = [list(q) for q in path] + [wp]
+        rest = d3(wp, AUB_ROUTE[len(AUB_ROUTE) - k]) + sum(d3(a, b) for a, b in zip(AUB_ROUTE[len(AUB_ROUTE) - k:],
+                                                                                AUB_ROUTE[len(AUB_ROUTE) - k + 1:]))
+        now = wd.now
+        w.r = {"kind": "boat", "stage": "dock", "t0": now - 10.0, "land": list(wp), "land_how": "route",
+               "land_checked": False, "dry": {"at": list(dry), "t": now - 30.0}, "walk_path": path,
+               "pier_rest": round(rest, 1), "boarded": set()}
+        w.main_dry = {"pos": list(main_dry or dry), "map": 0, "t": now - 20.0}
+        mem = {"Owentank": {"pos": list(wp), "map": 0, "swimming": True, "status_age_s": 0.5, "breath": None}}
+        w._land_check({"ts": now}, mem, list(wp), now)
+        (sw,) = [e for e in wd.events if e["event"] == "ship_wait"]
+        return sw, w
+
+    def test_the_dry_point_rule_with_12_10_s_numbers(self):
+        """Supervisor msg_09bdbef6c2cc on 12-10: the last dry checkpoint (6371.1, 620.5) is 205.6 yd (2-D) from the pier
+        point (within 250); the main swam from there (02:07:30 on), so the way back is swum, about 205 yd at 4.35 yd/s:
+        47 s, not less than half the 60 s Serenity's Shore waits at Auberdine (295): the party stays at the wait point
+        (how wet, no slow) and the deck check is what helps there. Run on land up to near the wait point, the same
+        walk is about 33 s: still slow (the 40 yd past the wait point to the pier point are in the water)."""
+        sw, w = self.land_check([6371.1, 620.5, 0.0])
+        self.assertEqual((sw["how"], sw["why"], sw["no"], sw["dry_yd"]), ("wet", "wet", "slow", 206))
+        self.assertAlmostEqual(d2([6371.1, 620.5], AUB_PIER), 205.6, delta=0.05)
+        self.assertEqual((sw["dock_s"], sw["dock_from"], sw["cap_yd"], sw["land_yd"], sw["route"]),
+                         (60.0, "295 Auberdine (Menethil - Auberdine)", 250.0, 0.0, True))
+        self.assertGreater(sw["walk_yd"], 205.0, "along the route, not the straight line")
+        self.assertLess(sw["walk_yd"], 212.0)
+        self.assertAlmostEqual(sw["walk_s"], sw["walk_yd"] / 4.35, delta=0.1)
+        self.assertEqual((w.r["land_how"], w.r["land_checked"]), ("route", True), "the wait point stays")
+        near_wp = lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9)
+        sw, w = self.land_check([6371.1, 620.5, 0.0], main_dry=near_wp)
+        self.assertEqual(sw["no"], "slow")
+        self.assertGreater(sw["land_yd"], 150.0, "on land up to where the main last stood dry")
+        self.assertAlmostEqual(sw["walk_s"], sw["land_yd"] / 7.0 + (sw["walk_yd"] - sw["land_yd"]) / 4.35, delta=0.1)
+        self.assertGreater(sw["walk_s"], 30.0)
+
+    def test_the_dry_point_rule_speeds_cap_and_docked_time(self):
+        """The same rule elsewhere on that route: 141 yd back swum (32.5 s) is slow, run on land to near the wait point
+        (about 24 s) is not, the party waits there (how dry, the main walks there); 253 yd is too far however long it
+        waits; 106 yd swum (24.4 s) is in time for a 60 s stop, not for a stop not in ship_dock_s (30 s: default)."""
+        sw, w = self.land_check(AUB_ROUTE[3])
+        self.assertEqual((sw["how"], sw["no"], sw["dry_yd"]), ("wet", "slow", 141))
+        sw, w = self.land_check(AUB_ROUTE[3], main_dry=lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9))
+        self.assertEqual((sw["how"], sw["why"]), ("dry", "wet"))
+        self.assertLess(sw["walk_s"], 30.0)
+        self.assertEqual((w.r["land"], w.r["land_how"], [round(v, 1) for v in w.r["land_was"]]),
+                         (list(AUB_ROUTE[3]), "dry", sw["was"]))
+        sw, w = self.land_check(AUB_ROUTE[1], main_dry=lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9),
+                                ship_dock_s=[{"path": 295, "at": [6406.2, 823.1], "s": 600}])
+        self.assertEqual((sw["how"], sw["no"], sw["dry_yd"], sw["dock_s"]), ("wet", "far", 253, 600.0))
+        mid = [6390.0, 718.0, 0.0]
+        sw, w = self.land_check(mid)
+        self.assertEqual((sw["how"], sw["dry_yd"], sw["dock_s"]), ("dry", 106, 60.0))
+        self.assertAlmostEqual(sw["walk_s"], 24.4, delta=0.3)
+        sw, w = self.land_check(mid, ship_dock_s=[])
+        self.assertEqual((sw["how"], sw["no"], sw["dock_s"], sw["dock_from"]), ("wet", "slow", 30.0, "default"))
+        bend = [AUB_ROUTE[0], mid, [6300.0, 718.0, 0.0], [6300.0, 783.0, 0.0]]   # 90 yd west and back: the route
+        sw, w = self.land_check(mid, path=bend)
+        self.assertEqual((sw["how"], sw["no"]), ("wet", "slow"))
+        self.assertGreater(sw["walk_yd"], 290.0, "along the route back, not the 106 yd straight line")
+
+    def test_the_docked_time_of_a_stop(self):
+        """ship_dock_s: the stop within ship_near_yd of the pier point, the segment's path first; Feathermoon 30 s, the
+        ferry's other stop and the other ships 60 s; a stop not in it: ship_dock_default_s (30); a bad table entry in
+        longmove/config.json keeps the default table."""
+        w = walker(World([]))
+
+        def seg(pos, path):
+            return {"kind": "boat", "from": {"pos": list(pos)}, "info": {"path": path}}
+        self.assertEqual(w._dock_s(seg([-4197.3, 3286.6, 0.0], 303)), (30.0, "303 Feathermoon Stronghold (Feathermoon ferry)"))
+        self.assertEqual(w._dock_s(seg([-4340.0, 2450.0, 0.0], 303))[0], 60.0)
+        self.assertEqual(w._dock_s(seg([-3709.47, -575.1, 0.0], 295)), (60.0, "295 Menethil Harbor (Menethil - Auberdine)"))
+        self.assertEqual(w._dock_s(seg([-14277.8, 582.9, 0.0], None))[0], 60.0, "no path: by the place")
+        self.assertEqual(w._dock_s(seg([100.0, 0.0, 0.0], 293)), (30.0, "default"))
+        self.assertEqual(w._dock_s(seg([-4197.3, 3200.0, 0.0], 303)), (30.0, "default"), "86 yd off: not that stop")
+        w = walker(World([]), ship_dock_s=[{"path": 1, "at": [0.0, 0.0], "s": 40}, {"path": 2, "at": [30.0, 0.0], "s": 50}])
+        self.assertEqual(w._dock_s(seg([5.0, 0.0, 0.0], 2)), (50.0, "2"), "the segment's path first")
+        self.assertEqual(w._dock_s(seg([5.0, 0.0, 0.0], 3)), (40.0, "1"), "else the nearest")
+        import json
+        import tempfile
+        from pathlib import Path
+        p = Path(tempfile.mkdtemp()) / "c.json"
+        for bad in ([{"path": 295, "at": [1.0], "s": 60}], [{"at": [1.0, 2.0], "s": 2}], [{"at": [1.0, 2.0], "s": True}],
+                    {"x": 1}, [{"path": "295", "at": [1.0, 2.0], "s": 60}]):
+            p.write_text(json.dumps({"ship_dock_s": bad, "ship_dock_default_s": 1}), encoding="utf-8")
+            cfg, errs = config.load(p)
+            self.assertEqual((cfg["ship_dock_s"], cfg["ship_dock_default_s"], len(errs)),
+                             (config.DEFAULTS["ship_dock_s"], 30.0, 2), bad)
+        p.write_text(json.dumps({"ship_dock_s": [{"at": [1.0, 2.0], "s": 45}]}), encoding="utf-8")
+        self.assertEqual(config.load(p), ({**config.DEFAULTS, "ship_dock_s": [{"at": [1.0, 2.0], "s": 45}]}, []))
+
+    def test_a_ship_missed_from_the_dry_point_the_next_wait_is_at_the_wait_point(self):
+        """The dry checkpoint 59 yd from the pier point qualifies (13.6 s swum, the table's 60 s), but the ship waits 14 s
+        here: no time to walk up from it, the ship leaves without them: the next wait is at the wait point again (how
+        back, why missed; the main walks there), not a second ship missed from the far point; the next ship boards
+        them all."""
+        wd = AubWorld(water_y=765.0, dock_s=14.0)
+        wd.keep_departs = True
+        w, seen = self.go(wd, ticks=900)
+        self.assertEqual(w.phase, "arrived", w.why)
+        sws = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual([e["how"] for e in sws], ["route", "dry", "back"])
+        route, dry, back = sws
+        self.assertEqual((back["why"], back["at"], back["dry"]), ("missed", dry["was"], dry["at"]))
+        self.assertEqual(back["at"], route["at"])
+        sails = [t for t in range(int(dry["t"]), int(back["t"]) + 1) if wd.vehicle.view(t)["state"] == "docked"
+                 and d2(wd.vehicle.view(t)["pos"], AUB_DOCK) < 1.0]
+        self.assertTrue(sails and back["t"] - max(sails) <= 2.0, "when the ship it missed left")
+        self.assertEqual([c for c in wd.sent("board_transport") if c[0] < back["t"]], [])
+        mv = [c for c in wd.sent("move_to", "Owentank") if c[0] >= back["t"]][0]
+        self.assertEqual(mv[0], back["t"], "the main walks back to the wait point at once")
+        self.assertLess(d2([mv[3]["x"], mv[3]["y"]], route["at"]), 0.1)
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES))
+        self.assertLess(d3(seen["tank"][boards[0][0]], route["at"]), 6.0, "from the wait point")
+        self.assertFalse(w.split)
 
     def test_a_zeppelin_keeps_the_walk_as_before(self):
         """A zeppelin (Horde, its pier point beside a tower top, no water): no wait point cut, the walk's tolerance

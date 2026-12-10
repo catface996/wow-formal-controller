@@ -104,6 +104,9 @@ DEFAULTS_RANGED = {
     "ship_wait_yd": (40.0, 10.0, 60.0),     # on deck too early: back to land this far back along the walk from the
     #                                         pier point (2026-12-08 Menethil: a deck step 32 yd from it, the walk's
     #                                         end on the jetty 40 yd)
+    # fix round of small-3 (Supervisor msg_09bdbef6c2cc): a ship stop not in ship_dock_s (below) waits docked this long
+    # (the shortest known: Feathermoon's 30 s)
+    "ship_dock_default_s": (30.0, 5.0, 600.0),
     "events_kept": (60, 10, 1000),
     "notify_timeout_s": (10.0, 2.0, 60.0),   # one orca call (start notify) at most this long
     # the notify is kept in data/longmove/notify_outbox.json until it is sent (user 2026-12-07: "如果longmove过程中
@@ -174,10 +177,37 @@ DEFAULTS["danger_capitals"] = list(CAPITALS)
 DEFAULTS["tram_exits"] = [[76.03, 10.5, -4.3], [80.16, 2490.88, -1.86]]
 # where the cars stop (points of the executor's trail on the platforms, 2026-12-06 18:31 / 18:40 UTC)
 DEFAULTS["tram_platforms"] = [[-12.6, 9.7, -3.6], [-5.1, 2502.9, -3.7]]
+# how long each ship waits docked at its stops (fix round of small-3, Supervisor msg_09bdbef6c2cc: a dry wait point is
+# used only when the walk from it to the pier point takes less than half of this): the client's TaxiPathNode delay of
+# the transport paths' stops (data/coords-1.12.1/coords/out/coords.json flight_paths[].waypoints[].delay; the 1.12
+# ships; path: route's info.path, at: the stop's x, y). A stop is the entry within ship_near_yd (2-D) of the pier point,
+# one of the segment's path first; none: ship_dock_default_s
+DEFAULTS["ship_dock_s"] = [
+    {"path": 295, "at": [-3709.5, -575.1], "s": 60, "name": "Menethil Harbor (Menethil - Auberdine)"},
+    {"path": 295, "at": [6406.2, 823.1], "s": 60, "name": "Auberdine (Menethil - Auberdine)"},
+    {"path": 292, "at": [-3905.2, -585.8], "s": 60, "name": "Menethil Harbor (Menethil - Theramore)"},
+    {"path": 292, "at": [-4016.4, -4740.6], "s": 60, "name": "Theramore (Menethil - Theramore)"},
+    {"path": 293, "at": [8533.6, 1025.0], "s": 60, "name": "Rut'theran Village (Rut'theran - Auberdine)"},
+    {"path": 293, "at": [6594.4, 759.8], "s": 60, "name": "Auberdine (Rut'theran - Auberdine)"},
+    {"path": 241, "at": [-1005.6, -3841.7], "s": 60, "name": "Ratchet (Booty Bay - Ratchet)"},
+    {"path": 241, "at": [-14277.8, 582.9], "s": 60, "name": "Booty Bay (Booty Bay - Ratchet)"},
+    {"path": 303, "at": [-4197.3, 3286.6], "s": 30, "name": "Feathermoon Stronghold (Feathermoon ferry)"},
+    {"path": 303, "at": [-4347.8, 2444.4], "s": 60, "name": "Feralas coast (Feathermoon ferry)"},
+]
+
+
+def _dock_entry(e):
+    return (isinstance(e, dict) and isinstance(e.get("s"), (int, float)) and not isinstance(e.get("s"), bool)
+            and 5 <= e["s"] <= 600 and isinstance(e.get("at"), list) and len(e["at"]) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in e["at"])
+            and (e.get("path") is None or (isinstance(e["path"], int) and not isinstance(e["path"], bool)))
+            and (e.get("name") is None or isinstance(e["name"], str)))
 
 
 def _ok(k, v):
     d = DEFAULTS[k]
+    if k == "ship_dock_s":
+        return isinstance(v, list) and all(_dock_entry(e) for e in v)
     if k in ("tram_exits", "tram_platforms"):
         return isinstance(v, list) and bool(v) and all(
             isinstance(e, list) and len(e) == 3 and all(isinstance(x, (int, float)) for x in e) for e in v)
