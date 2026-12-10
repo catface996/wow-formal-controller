@@ -29,7 +29,15 @@ deck_all_off only once a status read after the leave shows all five off (_all_of
 again, also the move after a failed leave: _off_deck); x2 the move_to to
 the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry checkpoint known: still
 leave, wait on the pier where they got off (land_how "pier"), only a failed one walks off the deck; x5 the review's
-surviving mutants q2 q4 q8 q9 with today's lines."""
+surviving mutants q2 q4 q8 q9 with today's lines.
+
+Follow-up 2 (review-small3-followup2-20261210, Supervisor msg_0c11013bce27 / msg_e1df68322981): y1 no dry checkpoint
+known, the pier wait is off_to (ship_wait_yd off the ship towards the walk's start): all five go there and gather
+there, nobody is called back to the ship's side (x4 since); y2 deck_all_off ok only once the ship they left sailed
+settle s with nobody back on it, one the hull takes back logged (deck_leave_still retaken, ok false), the review's
+surviving mutants p1 p5 p6 p7 (p10 p11 in y1); y3 the fallback: one in the water beside the ship whose two
+board_transport fail while his breath drains is handed to the guards (_handoff: one move_to to the shore, nothing more
+from longmove there, the dock stage leaves him alone while wet), the others leave in the last resort's time."""
 import pathlib
 import sys
 
@@ -80,8 +88,8 @@ MUTS = [
     ("i1 a dry spot moves too", E, '            if not mm.get("swimming"):\n                return',
      '            if False:\n                return', SW),
     ("i1 no walk back to a dry wait point", E,
-     '        if r.get("land_how") in ("dry", "back") and not (flags.get(self.main) or (False, 0))[0] \\\n'
-     '                and r.get("land") is not None and d3(mp, r["land"]) > 3.0:',
+     '        if r.get("land_how") in ("dry", "back", "pier") and not (flags.get(self.main) or (False, 0))[0] \\\n'
+     '                and r.get("land") is not None and d3(mp, r["land"]) > 3.0 and not self._wet(self.main):',
      "        if False:", SW),
     # docked around: wait until it docked, then all board
     ("i1 no wait while it comes in", E, "        if arriving:                                   # small-3",
@@ -140,15 +148,16 @@ MUTS = [
      "            if now - st[\"t\"] < DECK_FIX_S or (leaving and under):", DC),
     ("i2 the fix while it sails", E, "            if not at_origin:\n                coming =",
      "            if False:\n                coming =", DC),
-    ("i2 a key line every tick", E, '                if "breath" in w and n not in r.setdefault("deck_breath", set()):',
-     '                if "breath" in w:', DC),
+    ("i2 a key line every tick", E,
+     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) and n not in (r.get("handoff") or {}):',
+     '                if "breath" in w and n not in (r.get("handoff") or {}):', DC),
     ("i2 a key line while it comes in", E, "                if coming:\n                    continue",
      "                if False:\n                    continue", DC),
     ("i2 seconds left not counted down", E,
      "                    self.log(\"deck_breath\", member=n, left_s=round(max(0.0, left - age)) if left is not None else None,",
      "                    self.log(\"deck_breath\", member=n, left_s=round(left) if left is not None else None,", DC),
-    ("i2 no deck_ok", E, '                    deck.pop(n)\n                    self.log("deck_ok",',
-     '                    deck.pop(n)\n                    (lambda *a, **k: None)("deck_ok",', DC),
+    ("i2 no deck_ok", E, '                    self.log("deck_ok", member=n,',
+     '                    (lambda *a, **k: None)("deck_ok", member=n,', DC),
     ("i2 a zeppelin checked", E, '        if r.get("car_type") != "ship":\n            return []',
      "        if False:\n            return []", DC),
     ("i2 a split while fixed on deck", E,
@@ -266,10 +275,12 @@ MUTS = [
      "        key = stop.why if note else None", GT),
     # fix round item 4 (Supervisor msg_cd24e1ad16cd, a): all five off the ship before it sails, once a trip
     ("f4 no last resort in the ride", E,
-     "                wrong = self._last_resort(v, alive, car, now, self._sails_in(car, age)) if fixing and docked_here else []",
+     "                wrong = (self._last_resort(v, alive, car, now, self._sails_in(car, age))   # (or a handoff)\n"
+     "                         if (fixing or self._handed(car)) and docked_here else [])",
      "                wrong = []", DC),
     ("f4 no last resort in the board stage", E,
-     "                wrong = self._last_resort(v, alive, car, now, self._sails_in(car, age)) if fixing else []",
+     "                wrong = (self._last_resort(v, alive, car, now, self._sails_in(car, age))   # (or a handoff)\n"
+     "                         if fixing or self._handed(car) else [])",
      "                wrong = []", DC),
     ("f4 no last resort in the dock stage", E,
      "        wrong = self._last_resort(v, alive, car, now, left) if fixing else []   # fix round item 4",
@@ -307,8 +318,8 @@ MUTS = [
      '        skip = docked and r.get("skip_dock") == str(car["id"])   # fix round item 4',
      "        skip = False   # fix round item 4", DC),
     ("f4 the main not walked to the dry point", E,
-     '        if r.get("land_how") in ("dry", "back") and not (flags.get(self.main) or (False, 0))[0] \\',
-     '        if r.get("land_how") in ("dry", "back") and not main_deck \\', DC),
+     '        if r.get("land_how") in ("dry", "back", "pier") and not (flags.get(self.main) or (False, 0))[0] \\',
+     '        if r.get("land_how") in ("dry", "back", "pier") and not main_deck \\', DC),
     # extra fix round (review-small3-followup-20261210, Supervisor msg_2269fa712ca3): x1 the last resort only for one
     # under the deck by a fresh status of this tick, never for low alone; x3 that status read after his last fix
     ("x1 low alone counts again", E,
@@ -339,28 +350,25 @@ MUTS = [
     ("x3 the read time without the status's age", E, '            st["read_t"] = num(v.get("ts"), now) - age if age is not None else None',
      '            st["read_t"] = num(v.get("ts"), now) if age is not None else None', DC),
     # x2 the move_to to the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry
-    # checkpoint known: still leave, wait on the pier where they got off, only a failed one walks off the deck
+    # checkpoint known: still leave and wait on the pier (follow-up 2 item 1: at off_to, all five)
     ("x2 the move only for those whose leave went", E,
-     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
-     "        to, movers = (list(dry), sent) if dry is not None else (off_to, failed)", DC),
-    ("x4 no dry point: back to the wait point", E,
-     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
-     "        to, movers = (list(dry), list(alive)) if dry is not None else (land0, sent)", DC),
-    ("x4 no dry point: the failed one stays on the deck", E,
-     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
-     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, [])", DC),
+     "            if to is not None and n not in hand:\n                r[\"sent\"].pop(n, None)",
+     "            if to is not None and n not in hand and n in sent:\n                r[\"sent\"].pop(n, None)",
+     DC),
+    ("x4 no dry point: back to the wait point", E, "        to = list(dry) if dry is not None else off_to",
+     "        to = list(dry) if dry is not None else land0", DC),
     ("x4 no dry point: no leave", E, "        if not wrong:\n            return []\n        r[\"all_off\"] = now",
      "        if not wrong or (self.r.get(\"dry\") or {}).get(\"at\") is None:\n            return []\n"
      "        r[\"all_off\"] = now", DC),
-    ("x4 no dry point: the others gathered as before", E,
-     '        if r.get("land_how") == "pier":                # extra fix round item 4',
-     '        if False:                # extra fix round item 4', DC),
+    ("x4 no dry point, no off_to: the others gathered as before", E,
+     '        if r.get("land_how") == "pier" and r.get("land") is None:   # no dry point, no off_to either (item 4)',
+     '        if False:   # no dry point, no off_to either (item 4)', DC),
     ("x4 no dry point: the wait point kept", E,
-     '            r.update(land=None, land_how="pier", land_was=None, dock_prev=None, dry_ship=None)',
-     '            r.update(land_how="pier", land_was=None, dock_prev=None, dry_ship=None)', DC),
-    # x3 (the second half, Supervisor point 3): the key event deck_all_off only once a status read after the leave shows
-    # all five off; one still aboard asked again (leave and move, also after a failed leave), a line; the ship gone
-    # without that: ok false
+     '            r.update(land=list(off_to) if off_to is not None else None, land_how="pier", land_was=None, dock_prev=None,',
+     '            r.update(land_how="pier", land_was=None, dock_prev=None,', DC),
+    # x3 (the second half, Supervisor point 3): the key event deck_all_off only once the statuses show all five off;
+    # one still aboard asked again (leave and move, also after a failed leave), a line; the ship gone without that: ok
+    # false (follow-up 2 item 2: judged settle s after it sailed, y2)
     ("x3 the watch not run in the dock stage", E,
      "        self._all_off_watch(v, alive, mem, car, now)   # extra fix round item 3: off it by a status read after it?",
      "        pass", DC),
@@ -370,13 +378,16 @@ MUTS = [
     ("x3 the watch takes any old status read after it", E,
      '            if age is not None and age + self.view_age_s <= fresh_s and ts - age > w["t"]:',
      '            if age is not None and ts - age > w["t"]:', DC),
-    ("x3 the key event while some statuses did not come", E, "        if not on and not unseen:\n            r[\"all_off_check\"] = None",
-     "        if not on:\n            r[\"all_off_check\"] = None", DC),
-    ("x3 no line for one still aboard", E, '        if on and on != w["still"]:', "        if False:", DC),
+    ("x3 the key event while some statuses did not come", E,
+     '            if not on and not unseen:\n                self.log("deck_all_off", ok=True,',
+     '            if not on:\n                self.log("deck_all_off", ok=True,', DC),
+    ("x3 no line for one still aboard", E, '            if on:\n                self.log("deck_leave_still",',
+     '            if False:\n                self.log("deck_leave_still",', DC),
     ("x3 no ok false once it sailed", E,
-     '        if final or (w["sail_t"] is not None and now - w["sail_t"] >= settle):', "        if final:", DC),
+     '        if not final and (w["sail_t"] is None or now - w["sail_t"] < settle):\n            return',
+     "        if not final:\n            return", DC),
     ("x3 no ok false before the split stop", E,
-     "                self._all_off_watch(v, alive, mem, car, now, final=True)\n"
+     "                self._all_off_watch(v, alive, mem, car, now, final=True, aboard=stable)\n"
      "                self._stop(f\"{'、'.join(stable)} 走上了船，",
      "                self._stop(f\"{'、'.join(stable)} 走上了船，", DC),
     ("x3 no move after a failed leave", E, "                failed.append(n)\n                if not watch:\n                    continue",
@@ -394,6 +405,120 @@ MUTS = [
     ("x5 q9 the wait's clock not restarted after the last resort", E,
      '        r.update(stage="dock", t0=now, car=None, origin=None, t_board=None, off_since=None, boarded=set(), deck={},',
      '        r.update(stage="dock", car=None, origin=None, t_board=None, off_since=None, boarded=set(), deck={},', DC),
+    # follow-up 2 (review-small3-followup2-20261210, Supervisor msg_0c11013bce27 / msg_e1df68322981): y1 no dry point:
+    # the pier wait at off_to, all five go there, nobody called back to the ship's side (its p10 p11 on the fallback
+    # without off_to)
+    ("y1 pier: only the failed ones move to off_to", E,
+     "            if to is not None and n not in hand:\n                r[\"sent\"].pop(n, None)",
+     "            if to is not None and n not in hand and (dry is not None or n in failed):\n"
+     "                r[\"sent\"].pop(n, None)", DC),
+    ("y1 pier: the main not walked to off_to", E,
+     '        if r.get("land_how") in ("dry", "back", "pier") and not (flags',
+     '        if r.get("land_how") in ("dry", "back") and not (flags', DC),
+    ("y1 pier: the others gathered on the main again", E,
+     '        if r.get("land_how") == "pier" and r.get("land") is None:   # no dry point',
+     '        if r.get("land_how") == "pier":   # no dry point', DC),
+    ("y1 p10 no off_to: the others not gathered on the main", E,
+     "            land = mp                                  # the others stay with the main where it got off (on the pier)",
+     "            return                                     # the others stay with the main where it got off (on the pier)",
+     DC),
+    ("y1 p11 no off_to: gathered while the main still shows aboard", E,
+     "            if (flags.get(self.main) or (False, 0))[0]:\n"
+     "                return                                 # the main still shows aboard: not on it",
+     "            if False:\n                return                                 # the main still shows aboard: not on it", DC),
+    # y2 the watch until the ship they left sailed settle s, nobody back on it (its p1 p5 p6 p7)
+    ("y2 ok at the first reading all off, as before", E,
+     '        if not final and (w["sail_t"] is None or now - w["sail_t"] < settle):\n            return\n'
+     '        r["all_off_check"] = None\n        if not final:\n'
+     '            unseen = sorted(n for n in alive if n not in w["seen"] or w["seen"][n][1] <= w["sail_t"])',
+     '        if not final and (on or unseen):\n            return\n'
+     '        r["all_off_check"] = None\n        if not final:\n'
+     '            unseen = sorted(n for n in alive if n not in w["seen"])', DC),
+    ("y2 judged as it sails", E, '        if not final and (w["sail_t"] is None or now - w["sail_t"] < settle):',
+     '        if not final and (w["sail_t"] is None or now - w["sail_t"] < 0):', DC),
+    ("y2 a status from before it sailed counts", E,
+     '            unseen = sorted(n for n in alive if n not in w["seen"] or w["seen"][n][1] <= w["sail_t"])',
+     '            unseen = sorted(n for n in alive if n not in w["seen"])', DC),
+    ("y2 one the hull takes back with the set as before: no line", E,
+     '        if on != w["still"]:\n            w["still"] = on\n            if on:',
+     '        if on and on != w["still"]:\n            w["still"] = on\n            if on:', DC),
+    ("y2 no retaken in the still line", E, '                         sailed=w["sail_t"] is not None, retaken=sorted(set(on) & w["off"]) or None)',
+     '                         sailed=w["sail_t"] is not None, retaken=None)', DC),
+    ("y2 no retaken in ok false", E, '                 unseen=unseen or None, retaken=sorted(set(held) & w["off"]) or None, **w["line"])',
+     '                 unseen=unseen or None, retaken=None, **w["line"])', DC),
+    ("y2 the dock stage's aboard not counted", E, "        held = sorted(set(on) | set(aboard))", "        held = on", DC),
+    ("y2 p1 the watch's freshness without the view's own age", E,
+     '            if age is not None and age + self.view_age_s <= fresh_s and ts - age > w["t"]:',
+     '            if age is not None and age <= fresh_s and ts - age > w["t"]:', DC),
+    ("y2 p5 no ok false when all five ride the ship they left", E,
+     "            self._all_off_watch(v, alive, mem, car, now, final=True, aboard=stable)\n"
+     "            r[\"boarded\"] |= set(alive)                         # all five on board: ride it",
+     "            r[\"boarded\"] |= set(alive)                         # all five on board: ride it", DC),
+    ("y2 p6 no ok false before the split stop out of sight", E,
+     "            if rest:\n                self._all_off_watch(v, alive, mem, car, now, final=True, aboard=stable)\n"
+     "                self._stop(f\"{'、'.join(stable)} 在船上，",
+     "            if rest:\n                self._stop(f\"{'、'.join(stable)} 在船上，", DC),
+    ("y2 p7 no ok false when all five ride it out of sight", E,
+     "            if ship is not None:\n                self._all_off_watch(v, alive, mem, car, now, final=True, aboard=stable)\n",
+     "            if ship is not None:\n", DC),
+    # y3 the fallback: two failed board_transport in the water beside the ship, the breath draining: handed to the
+    # guards (one move_to to the shore, nothing more from longmove there), the others leave in the last resort's time
+    ("y3 the count takes a status read before the board", E,
+     '        if bt is not None and not st.get("board_seen") and fresh and st["read_t"] > bt:',
+     '        if bt is not None and not st.get("board_seen") and fresh:', DC),
+    ("y3 every status after a board counts", E,
+     '        if bt is not None and not st.get("board_seen") and fresh and st["read_t"] > bt:',
+     '        if bt is not None and fresh and st["read_t"] > bt:', DC),
+    ("y3 an old status counts", E,
+     '        fresh = st["age"] is not None and st["age"] <= status_s + 1.0 and st["read_t"] is not None',
+     '        fresh = st["age"] is not None and st["read_t"] is not None', DC),
+    ("y3 aboard after a board does not clear", E, '            st["miss"] = 0 if st["aboard"] else st.get("miss", 0) + 1',
+     '            st["miss"] = st.get("miss", 0) if st["aboard"] else st.get("miss", 0) + 1', DC),
+    ("y3 a move counts as a board", E, '            if how == "board":                           # follow-up 2 item 3',
+     '            if True:                           # follow-up 2 item 3', DC),
+    ("y3 one failed board is enough", E, '        if st.get("miss", 0) < 2 or st["aboard"]',
+     '        if st.get("miss", 0) < 1 or st["aboard"]', DC),
+    ("y3 no breath needed", E, '        if st.get("miss", 0) < 2 or st["aboard"] or not fresh or "breath" not in w:',
+     '        if st.get("miss", 0) < 2 or st["aboard"] or not fresh:', DC),
+    ("y3 one aboard handed too", E, '        if st.get("miss", 0) < 2 or st["aboard"] or not fresh',
+     '        if st.get("miss", 0) < 2 or not fresh', DC),
+    ("y3 handed: still fixed", E,
+     "            if self._handoff(n, st, w, v, mem, car, now, sails_in, p):\n                continue",
+     "            if self._handoff(n, st, w, v, mem, car, now, sails_in, p):\n                pass", DC),
+    ("y3 handed again every tick", E, '        if mark is not None and mark.get("car") == cid:', "        if False:", DC),
+    ("y3 no move to the shore", E, "            moved = self._resend(n, to, now)", "            moved = False", DC),
+    ("y3 a held move to the shore never sent", E, '            if not mark["moved"] and mark["to"] is not None:',
+     "            if False:", DC),
+    ("y3 the handed one not the last resort's trigger", E,
+     '        wrong.update({n: ["handoff"] for n in hand})', "        pass", DC),
+    ("y3 the handed one gets the leave", E,
+     "            if n in hand:\n                continue                                   # not aboard, the guards'",
+     "            if False:\n                continue                                   # not aboard, the guards'", DC),
+    ("y3 the handed one gets the last resort's move", E,
+     "            if to is not None and n not in hand:\n                r[\"sent\"].pop(n, None)",
+     "            if to is not None:\n                r[\"sent\"].pop(n, None)", DC),
+    ("y3 the dock stage does not leave him alone", E,
+     '        return bool((((self.r or {}).get("handoff") or {}).get(n) or {}).get("wet"))', "        return False", DC),
+    ("y3 never out of the water for longmove", E, '            mark["wet"] = False\n            self.log("deck_handoff_dry",',
+     '            pass\n            self.log("deck_handoff_dry",', DC),
+    ("y3 out of the water by an old status", E,
+     '            if not mark.get("wet") or n not in alive or age is None or age + self.view_age_s > fresh_s \\',
+     '            if not mark.get("wet") or n not in alive or age is None \\', DC),
+    ("y3 out of the water by a status from before", E, '                    or ts - age <= mark["t"] or m.get("swimming") is not False:',
+     '                    or m.get("swimming") is not False:', DC),
+    ("y3 the mark kept after deck_ok", E, '                    (r.get("handoff") or {}).pop(n, None)   # back on deck',
+     '                    pass   # back on deck', DC),
+    ("y3 the dock stage's board for him", E, '            if n in r["boarded"] or self._wet(n):        # (the guards',
+     '            if n in r["boarded"]:        # (the guards', DC),
+    ("y3 the dock stage's approach for him", E, "            if p is not None and d3(p, cp) > to_yd and not self._wet(n):",
+     "            if p is not None and d3(p, cp) > to_yd:", DC),
+    ("y3 the dock stage's leave for him", E, '            if now - r["early_left"].get(n, -1e9) < gap or self._wet(n):',
+     '            if now - r["early_left"].get(n, -1e9) < gap:', DC),
+    ("y3 a deck_breath line for the handed one", E,
+     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) and n not in (r.get("handoff") or {}):',
+     '                if "breath" in w and n not in r.setdefault("deck_breath", set()):', DC),
+    ("y3 the gathering for him", E, "                    and n not in r.get(\"shaky\", ()) and d3(p, land) > 12.0 and not self._wet(n):",
+     "                    and n not in r.get(\"shaky\", ()) and d3(p, land) > 12.0:", DC),
 ]
 
 

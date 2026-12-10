@@ -266,27 +266,49 @@ function formatCollector(r, t) {
 // lines (engine.py _all_off_watch, extra fix round item 3, Supervisor msg_2269fa712ca3): someone was still under the
 // deck just before it sailed, so all five were told to get off it to wait for the next one (fix round item 4, once a
 // trip), and a status read after that shows them all off (ok) or the ship left without that (ok false: who still
-// showed aboard), a key event 水下呼吸; the "deck_leave" line of the order itself stays on the long move's page
-const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上', breath: '呼吸条在掉' };
+// showed aboard), a key event 水下呼吸; the "deck_leave" line of the order itself stays on the long move's page; follow-up
+// 2 (review-small3-followup2-20261210, Supervisor msg_0c11013bce27 / msg_e1df68322981): ok only once the ship sailed
+// settle s with nobody back on it (sail_s), retaken: shown off, then aboard again; a wait on the pier ship_wait_yd off
+// the ship (to, off_yd); and its "deck_handoff" lines (engine.py _handoff): one in the water beside the docked ship whose
+// board_transport did not take him back twice, his breath draining, handed to the guards (handoff in deck_all_off:
+// the others left the ship for him), a key event 水下呼吸
+const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上', breath: '呼吸条在掉',
+  handoff: '在船边水下上不了船，交给了守护' };
 function formatLongmove(r, t) {
   if (r.event === 'deck_all_off') {
     const list = (x) => (Array.isArray(x) && x.length ? x.join('、') : '');
-    const who = list(r.members) || '?';
+    const hand = Array.isArray(r.handoff) ? r.handoff : [];
+    const under = (Array.isArray(r.members) ? r.members : []).filter((n) => !hand.includes(n));
+    const lead = [under.length ? `船上 ${under.join('、')} 在甲板下掉气` : '', hand.length ? `${hand.join('、')} 在船边水下上不了船（交给了守护）` : '']
+      .filter(Boolean).join('，') || '船上 ? 在甲板下掉气';
+    const all = hand.length && !under.length ? '其余的人' : '全员';
     const why = Object.entries(r.why && typeof r.why === 'object' ? r.why : {})
       .map(([n, w]) => `${n} ${(Array.isArray(w) ? w : []).map((x) => DECK_WHY[x] || x).join('、')}`).join('；');
     const failed = list(r.failed) ? `；${list(r.failed)} 的 leave_transport 第一次没成功，又发了` : '';
     if (r.ok === false) {
-      const parts = [list(r.aboard) ? `${list(r.aboard)} 还在船上` : '', list(r.unseen) ? `${list(r.unseen)} 下船后没有新的状态` : '']
+      const parts = [list(r.aboard) ? `${list(r.aboard)} 还在船上${list(r.retaken) ? `（${list(r.retaken)} 下来以后又被带回了船上）` : ''}` : '',
+        list(r.unseen) ? `${list(r.unseen)} 下船后没有新的状态` : '']
         .filter(Boolean).join('，');
       return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: (r.aboard || r.members || [])[0] || null,
-        text: `船上 ${who} 在甲板下掉气，开船前叫了全员下船，没能确认都下来了：${parts || '?'}`
+        text: `${lead}，开船前叫了${all}下船，没能确认都下来了：${parts || '?'}`
           + `（叫下船时还有 ${r.sails_in ?? '?'} 秒开船，过了 ${r.after_s ?? '?'} 秒${r.sailed ? '，船已经开了' : ''}${why ? `；${why}` : ''}）${failed}` };
     }
-    const where = r.how === 'pier' ? '不知道岸上的点，在码头原地等下一班'
+    const where = r.how === 'pier'
+      ? (r.to ? `不知道岸上的点，在码头离船 ${r.off_yd ?? '?'} 码的地方 ${xyz(r.to)} 等下一班` : '不知道岸上的点，在码头原地等下一班')
       : r.to ? `下一班在岸上 ${xyz(r.to)} 等${r.dry_yd != null ? `（离码头 ${r.dry_yd} 码）` : ''}` : '等下一班';
+    const seen = r.sail_s != null ? `船开走 ${r.sail_s} 秒后的状态显示都不在船上、没人被带回船上` : `${r.after_s ?? '?'} 秒后的状态显示都不在船上`;
     return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: (r.members || [])[0] || null,
-      text: `船上 ${who} 在甲板下掉气，开船前全员下船了（还有 ${r.sails_in ?? '?'} 秒开船时叫的，${r.after_s ?? '?'} 秒后的状态显示都不在船上`
+      text: `${lead}，开船前${all}下船了（还有 ${r.sails_in ?? '?'} 秒开船时叫的，${seen}`
         + `${why ? `；${why}` : ''}），${where}${failed}；这一趟只做这一次` };
+  }
+  if (r.event === 'deck_handoff') {
+    const then = r.then === 'all_off' ? '；开船前其余的人下船，等下一班'
+      : r.then === 'split' ? '；这一趟已经叫过全员下船或不知道什么时候开船：船开走就按分开停下' : '';
+    const move = r.moved ? `（这一轮叫他 move_to 去岸上 ${xyz(r.to)}）`
+      : r.to ? `（去岸上 ${xyz(r.to)} 的 move_to 还没发出去，下一轮再发）` : '';
+    return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: r.member || null,
+      text: `${r.member || '?'} 在船边水下，${r.boards ?? '?'} 次 board_transport 都没让他上船，呼吸条在掉（剩 ${r.left_s ?? '?'} 秒）：`
+        + `交给守护上浮，这一班长途移动不再给他发命令${move}${then}${r.sails_in != null ? `（离开船还有 ${r.sails_in} 秒）` : ''}` };
   }
   if (r.event === 'deck_breath') {
     const also = (Array.isArray(r.why) ? r.why : []).filter((x) => x !== 'breath').map((x) => DECK_WHY[x] || x).join('、');
