@@ -24,7 +24,9 @@ resort, all five off the ship before it sails, once a trip (_last_resort, skip_d
 
 Extra fix round (review-small3-followup-20261210, Supervisor msg_2269fa712ca3): x1 the last resort only for one under
 the deck by a fresh status of this tick (aboard, swimming or the breath draining; low alone or off the deck never:
-_under_deck, _deck_check's under); x3 that status read after his last fix and his board_transport."""
+_under_deck, _deck_check's under); x3 that status read after his last fix and his board_transport; x2 the move_to to
+the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry checkpoint known: still
+leave, wait on the pier where they got off (land_how "pier"), only a failed one walks off the deck."""
 import pathlib
 import sys
 
@@ -331,6 +333,26 @@ MUTS = [
      '                    and read_t > st["t"] and now - st["t"] >= 1.0 + status_s)', DC),
     ("x3 the read time without the status's age", E, '            st["read_t"] = num(v.get("ts"), now) - age if age is not None else None',
      '            st["read_t"] = num(v.get("ts"), now) if age is not None else None', DC),
+    # x2 the move_to to the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry
+    # checkpoint known: still leave, wait on the pier where they got off, only a failed one walks off the deck
+    ("x2 the move only for those whose leave went", E,
+     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
+     "        to, movers = (list(dry), sent) if dry is not None else (off_to, failed)", DC),
+    ("x4 no dry point: back to the wait point", E,
+     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
+     "        to, movers = (list(dry), list(alive)) if dry is not None else (land0, sent)", DC),
+    ("x4 no dry point: the failed one stays on the deck", E,
+     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, failed)",
+     "        to, movers = (list(dry), list(alive)) if dry is not None else (off_to, [])", DC),
+    ("x4 no dry point: no leave", E, "        if not wrong:\n            return []\n        r[\"all_off\"] = now",
+     "        if not wrong or (self.r.get(\"dry\") or {}).get(\"at\") is None:\n            return []\n"
+     "        r[\"all_off\"] = now", DC),
+    ("x4 no dry point: the others gathered as before", E,
+     '        if r.get("land_how") == "pier":                # extra fix round item 4',
+     '        if False:                # extra fix round item 4', DC),
+    ("x4 no dry point: the wait point kept", E,
+     '            r.update(land=None, land_how="pier", land_was=None, dock_prev=None, dry_ship=None)',
+     '            r.update(land_how="pier", land_was=None, dock_prev=None, dry_ship=None)', DC),
 ]
 
 
