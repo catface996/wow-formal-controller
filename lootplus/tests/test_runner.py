@@ -3322,6 +3322,72 @@ class LaterLooters(unittest.TestCase):
         self.assertEqual((a["id"], a.get("sent"), a.get("learning"), [x["why"] for x in a["not_sent"]]),
                          ("c4", None, None, ["不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）"] * 2))
 
+    def test_five_corpses_of_a_new_kind_in_one_run_send_for_three(self):
+        """review-small5-small6-20261210 low 4: one run, five corpses of a kind not learnt yet (no misses): the
+        learning period's later looter goes to the first 3 (this run's sent ones count), the 4th and 5th say why
+        not; at the run's end the misses are 3. Two misses before: only the first corpse. (33eeb04: all five.)"""
+        for misses, sent in ((0, 3), (2, 1)):
+            w, live, lp = make(drops={"100": {"_learn": {"misses": misses}}} if misses else {})
+            party_items(w, Owenheal={"quests": self.FIN})
+            warm(w, lp)
+            for k in range(5):
+                w.corpse(f"c{k}", (0.5 * k, 0.5, 0), can=("Owentank", "Owenheal"), after=("Owenheal",))
+            n = started(w, lp)
+            for _ in range(60):
+                step(w, lp)
+                if lp.run is None:
+                    break
+            self.assertEqual(lp.run_done(n)["how"], "done", misses)
+            heal = [c[3]["target"] for c in live.calls if c[2] == "loot" and c[1] == "Owenheal"]
+            self.assertEqual(len(heal), sent, (misses, heal))
+            a = lines(lp, "after")
+            self.assertEqual([[x["rule"] for x in (y.get("sent") or [])] for y in a],
+                             [["learn"]] * sent + [[]] * (5 - sent), misses)
+            self.assertEqual([y["learning"] for y in a[:sent]],
+                             [dict({"misses": misses, "of": 3}, **({"sent": k} if k else {})) for k in range(sent)])
+            self.assertEqual([y.get("learning") for y in a[sent:]], [None] * (5 - sent), "no longer learnt this run")
+            self.assertEqual(a[-1]["not_sent"], [{"who": "Owenheal", "why": f"不派：学习期的 3 具这一轮已派满（连续 {misses} 具"
+                                                                          f"没人拾到，这一轮又派了 {sent} 具）"}], misses)
+            self.assertEqual(lp.drops["100"]["_learn"]["misses"], 3, misses)
+
+    def test_this_run_s_count_is_per_kind(self):
+        """Low 4's count is per kind of mob: two kinds with two misses each, one corpse of each in one run: both get
+        their learning later looter (the first one's does not count against the second kind)."""
+        w, live, lp = make(drops={"100": {"_learn": {"misses": 2}}, "200": {"_learn": {"misses": 2}}})
+        party_items(w, Owenheal={"quests": self.FIN})
+        warm(w, lp)
+        w.corpse("c1", (0, 0.5, 0), can=("Owentank", "Owenheal"), after=("Owenheal",))
+        w.corpse("c2", (0.5, 0.5, 0), can=("Owentank", "Owenheal"), after=("Owenheal",), entry=200, name="Worg")
+        n = started(w, lp)
+        for _ in range(30):
+            step(w, lp)
+            if lp.run is None:
+                break
+        self.assertEqual(sorted(c[3]["target"] for c in live.calls if c[2] == "loot" and c[1] == "Owenheal"),
+                         ["c1", "c2"])
+        self.assertEqual((lp.run_done(n)["how"], lp.drops["100"]["_learn"]["misses"],
+                          lp.drops["200"]["_learn"]["misses"]), ("done", 3, 3))
+
+    def test_one_corpse_judged_in_two_records_counts_once(self):
+        """Low 4's count is of corpses: two misses before, Owenheal and Owenfrost both with an open collect
+        objective, Owenfrost's look without corpse_view for a few records: both go to c1 for learning, each when his
+        record comes (c1 itself is not counted against its second later looter)."""
+        w, live, lp = make(drops={"100": {"_learn": {"misses": 2}}})
+        party_items(w, Owenheal={"quests": self.FIN}, Owenfrost={"quests": self.FIN})
+        warm(w, lp)
+        w.corpse("c1", (0, 0.5, 0), can=("Owentank", "Owenheal", "Owenfrost"), after=("Owenheal", "Owenfrost"))
+        w.corpse_view["Owenfrost"] = False
+        n = started(w, lp)
+        step(w, lp, 3)
+        w.corpse_view["Owenfrost"] = True
+        for _ in range(20):
+            step(w, lp)
+            if lp.run is None:
+                break
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank", "Owenheal", "Owenfrost"])
+        self.assertEqual([[x["who"] for x in y["sent"]] for y in lines(lp, "after")], [["Owenheal"], ["Owenfrost"]])
+        self.assertEqual((lp.run_done(n)["how"], lp.drops["100"]["_learn"]["misses"]), ("done", 3))
+
     def test_a_per_person_item_found_then_only_who_needs_it(self):
         """Owenheal and Owenfrost both get a Murloc Fin from one corpse: per person (the drop table), the count of
         misses back to 0; on the next corpse only who still needs it goes (Owenfrost's quest full now: 5 / 5)."""

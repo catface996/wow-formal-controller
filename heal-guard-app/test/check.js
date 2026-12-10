@@ -339,6 +339,12 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
     + 'Owenfrost 不派：没有没完成的收集任务（学习期，已连续 1/3 具没人拾到按人掉的东西）');
   ok('after, nobody sent', L({ loot: 'after', corpse: 'Worg', not_sent: [{ who: 'Owenheal', why: '不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）' }] }),
     (f) => f.text === 'Worg 之后的人：Owenheal 不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）');
+  // review-small5-small6-20261210 low 4: this run's corpses already sent for learning count
+  ok('after, learning with this run\'s count', L({ loot: 'after', corpse: 'Worg', sent: [{ who: 'Owenheal', rule: 'learn',
+    why: '派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 0/3 具没人拾到，这一轮已派 2 具），他有没完成的收集任务' }],
+  learning: { misses: 0, of: 3, sent: 2 } }),
+  (f) => f.text === 'Worg 之后的人：派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 0/3 具没人拾到，这一轮已派 2 具），他有没完成的收集任务'
+    + '（学习期，已连续 0/3 具没人拾到按人掉的东西，这一轮已派 2 具）');
   ok('escort step', L({ loot: 'escort', run: 2, who: 'Owenheal', corpse: 'Murloc', step: 2, of: 3, point: [10.4, 2, 0], resent: ['Owenheal'],
     guard_follow: false, y: null, main_off_yd: 0.8 }), (f) => f.text === '陪 Owenheal 去 Murloc：第 2/3 步 → (10, 2, 0)，补发 Owenheal，主力离点 0.8 码');
   ok('escort hit', L({ loot: 'escort', run: 2, hit: true, release_s: 4.6 }), (f) => f.text === '陪走中有人被打：模块 2 过了 4.6 秒才放开');

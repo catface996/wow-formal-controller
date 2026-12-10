@@ -564,6 +564,16 @@ class AfterLooters(unittest.TestCase):
                          [{"who": "Owenheal", "why": "不派：不知道是哪种怪（没有 entry），学不了掉落表"}])
         self.assertEqual((plan.learning({}, 100), plan.learning(two, 100), plan.learning(over, 100),
                           plan.learning(per, 100), plan.learning({}, None)), (True, True, False, False, False))
+        # review-small5-small6-20261210 low 4: this run's corpses already sent for learning count too
+        self.assertEqual([plan.learning({}, 100, k) for k in range(4)] + [plan.learning(two, 100, 1)],
+                         [True, True, True, False, False])
+        one = {"100": {"3716": {"per_person": False}, "_learn": {"misses": 1}}}
+        r = self.after(c, nd=nd, drops=one, items=ITEMS, learn_sent=1)
+        self.assertEqual([(t["rule"], t["why"]) for t in r["tasks"]],
+                         [("learn", "派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 1/3 具没人拾到，这一轮已派 1 具），"
+                                    "他有没完成的收集任务")])
+        self.assertEqual(self.after(c, nd=nd, drops=one, items=ITEMS, learn_sent=2)["not_sent"],
+                         [{"who": "Owenheal", "why": "不派：学习期的 3 具这一轮已派满（连续 1 具没人拾到，这一轮又派了 2 具）"}])
         self.assertEqual((plan.learn_misses(over, 100), plan.per_person_ids(other, 100), plan.single_drops(over, 100),
                           plan.drop_ids(over, 100)), (3, {730}, {3716}, {3716}), "the _learn key is no item")
 

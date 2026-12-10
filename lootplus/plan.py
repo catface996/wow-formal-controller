@@ -252,10 +252,13 @@ def learn_misses(drops, entry):
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
-def learning(drops, entry):
+def learning(drops, entry, sent=0):
     """(b): this kind of mob is still learnt: an entry known, no per-person item in the drop table, fewer than
-    LEARN_CORPSES corpses in a row tried without one."""
-    return entry is not None and not per_person_ids(drops, entry) and learn_misses(drops, entry) < LEARN_CORPSES
+    LEARN_CORPSES corpses in a row tried without one, counting the corpses of this kind already sent for learning in
+    this run (sent: the runner's count, review-small5-small6-20261210 low 4: a run with 5 corpses of a new kind sends
+    for 3 of them at most, fewer by the misses so far)."""
+    return entry is not None and not per_person_ids(drops, entry) \
+        and learn_misses(drops, entry) + sent < LEARN_CORPSES
 
 
 def open_need(e):
@@ -617,12 +620,13 @@ def forgone_shares(corpse, first, needs, done=(), remaining=(), drops=None):
 
 
 def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaining=(), items=None, quest_ids=(),
-                  inventories=None, drops=None, recent=False, pending=(), suggest=None, free=None):
+                  inventories=None, drops=None, recent=False, pending=(), suggest=None, free=None, learn_sent=0):
     """5.2, after the first looter is done (corpse: as the next record shows it, can from the corpse_view looks only).
     Supervisor msg_adabd22f49ee (b): seeing can is no longer enough; of those who still see it only these go for a
     share of their own: one who needs (open_need: have < need) an item the drop table has seen this kind of mob drop
     once per member (rule "per_person"), or, while this kind is still learnt (learning: no per-person item known, fewer
-    than LEARN_CORPSES corpses in a row tried without one), one with an open collect objective (rule "learn"); nobody
+    than LEARN_CORPSES corpses in a row tried without one, learn_sent: this run's corpses of this kind already sent for
+    learning counted too, review-small5-small6-20261210 low 4), one with an open collect objective (rule "learn"); nobody
     else ("not_sent", each with why). Of those not sent, the one with the most usable free slots goes when what is left
     (remaining: item ids from the first looter's loot reply) is of a kind worth keeping (bags.kept_kind; rule "rest",
     as before). The main's usable free slots are free - 4 (usable_free, Supervisor msg_33068adefa11): the rest's
@@ -659,7 +663,7 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
     entry = corpse.get("entry")
     single = single_drops(drops, entry)
     per = per_person_ids(drops, entry)
-    learn = learning(drops, entry)
+    learn = learning(drops, entry, learn_sent)
     proof = drop_ids(drops, entry) | set(left)
     fm = _free_of(main, members, cfg, free)              # msg_33068adefa11: the main's free and usable slots
     mnote = f"；{main_free_text(main, fm)}" if fm is not None else ""
@@ -685,7 +689,8 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             partial = bool(own) and bags.partial_stack((inventories or {}).get(n), own, items)
             t = _task_head(n, "learn", "own", quest=any(i in proof for i in op), record=record, partial=partial)
             t["why"] = (f"派 {n}：学习期（这种怪还没学到按人掉的东西，已连续 {learn_misses(drops, entry)}/{LEARN_CORPSES}"
-                        f" 具没人拾到），他有没完成的收集任务" + (mnote if n == main else ""))
+                        " 具没人拾到" + (f"，这一轮已派 {learn_sent} 具" if learn_sent else "")
+                        + "），他有没完成的收集任务" + (mnote if n == main else ""))
             out["tasks"].append(t)
         elif op is None:
             idle.append((n, "不派：任务日志读不到"))
@@ -695,6 +700,9 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             idle.append((n, "不派：掉落表里这种怪按人掉的东西他都不需要"))
         elif entry is None:
             idle.append((n, "不派：不知道是哪种怪（没有 entry），学不了掉落表"))
+        elif learn_misses(drops, entry) < LEARN_CORPSES:     # review low 4: this run's corpses used the period up
+            idle.append((n, f"不派：学习期的 {LEARN_CORPSES} 具这一轮已派满（连续 {learn_misses(drops, entry)} 具没人拾到，"
+                            f"这一轮又派了 {learn_sent} 具）"))
         else:
             idle.append((n, f"不派：这种怪没有按人掉的东西（连续 {LEARN_CORPSES} 具没人拾到，学习期已过）"))
     rest = None

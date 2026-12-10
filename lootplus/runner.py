@@ -1121,12 +1121,17 @@ class Looter:
             corpse = dict(x, id=cid, pos=cs["pos"], can=[n for n in x.get("can") or [] if n in ready])
             done = set(MEMBERS) - ready
             needs = {n: plan.needs_of(self.party, n, now, c["quests_max_age_s"]) for n in MEMBERS}
+            # review-small5-small6-20261210 low 4: this run's corpses of this kind already sent for learning count
+            # toward the learning period's LEARN_CORPSES now (the misses are counted at the run's end)
+            sent = sum(1 for o in run["corpses"].values() if o is not cs and o.get("learn_sent")
+                       and o.get("entry") is not None and o.get("entry") == cs.get("entry"))
             r = plan.after_looters(corpse, cs["first"], plan.with_trades(rec, self.trades), run["main"], c, needs,
                                    done=done, remaining=cs["remaining"], items=self.items,
                                    quest_ids=bags.quest_item_ids(self._quests()) or (),
                                    inventories=self._inventories(), drops=self.drops, recent=run["recent"],
                                    pending=[i for i in cs["remaining"] if i not in self.info_failed],
-                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs), free=self._free_all(rec))
+                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs), free=self._free_all(rec),
+                                   learn_sent=sent)
             if r["wait"]:
                 for i in r["wait"]:
                     if i not in self.info_q:
@@ -1141,6 +1146,8 @@ class Looter:
             for t in r["tasks"]:
                 cs["planned"].add(t["who"])
                 run["queues"].setdefault(t["who"], []).append(self._task(t, cs))
+                if t["rule"] == "learn":
+                    cs["learn_sent"] = True                  # review low 4: counted for this run's next corpses
             for s in r["skipped"]:
                 run["skipped"].append({"name": cs.get("name"), "who": s["who"], "why": s["why"], "id": cid})
             # Supervisor msg_adabd22f49ee (b): who is sent for a share of his own and who not, each with why
@@ -1149,8 +1156,9 @@ class Looter:
                           entry=cs.get("entry"), sent=[{"who": t["who"], "rule": t["rule"], "why": t.get("why")}
                                                        for t in r["tasks"]] or None,
                           not_sent=r["not_sent"] or None,
-                          learning={"misses": plan.learn_misses(self.drops, cs.get("entry")),
-                                    "of": plan.LEARN_CORPSES} if plan.learning(self.drops, cs.get("entry")) else None)
+                          learning=dict({"misses": plan.learn_misses(self.drops, cs.get("entry")),
+                                         "of": plan.LEARN_CORPSES}, **({"sent": sent} if sent else {}))
+                          if plan.learning(self.drops, cs.get("entry"), sent) else None)
 
     def _close(self, cs, why, log=True):
         run = self.run

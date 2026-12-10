@@ -860,7 +860,7 @@ function formatLoot(r, t) {
       const sent = (r.sent || []).map((x) => x.why || `派 ${x.who}`);
       const not = (r.not_sent || []).map((x) => `${x.who} ${x.why || '不派'}`);
       return { t, type: 'event', cls: 'c-tick', label: '之后的人', key: null, who,
-        text: `${lootCorpse(r, corpse)} 之后的人：${[...sent, ...not].join('；') || '没有'}${r.learning ? `（学习期，已连续 ${r.learning.misses ?? '?'}/${r.learning.of ?? '?'} 具没人拾到按人掉的东西）` : ''}` };
+        text: `${lootCorpse(r, corpse)} 之后的人：${[...sent, ...not].join('；') || '没有'}${r.learning ? `（学习期，已连续 ${r.learning.misses ?? '?'}/${r.learning.of ?? '?'} 具没人拾到按人掉的东西${r.learning.sent ? `，这一轮已派 ${r.learning.sent} 具` : ''}）` : ''}` };
     }
     case 'escort': {
       if (r.hit) return { t, type: 'event', cls: 'c-incident', label: '陪走', key: null, text: `陪走中有人被打：模块 2 过了 ${r.release_s ?? '?'} 秒才放开` };
