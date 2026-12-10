@@ -815,11 +815,17 @@ const LOOT_HOW = { done: '完成', nodata: '采集器没有给尸体数据', loo
   fighting: '有人开打', retreat: '大撤退', travel: '赶路状态变了', held: '手动锁', yield: '让位', stale: '数据不新鲜', unread: '读不到', main: '主力换人', stop: '停止' };
 const LOOT_LEVEL = { off: '关', dryrun: '演练', live: '开' };
 const LOOT_RULE = { A1: '灰', A2: '空包', A3: '材料' };
+// Supervisor msg_beb3531da368: equipment (class armor / weapon) with its quality, a corpse with its level, as the
+// summary's text (lootplus/plan.py quality_tag / corpse_text); not known: left out (no "[?]", no "(L?)")
+const LOOT_QUALITY = { 0: '灰', 1: '白', 2: '绿', 3: '蓝', 4: '紫' };
+const lootTag = (i) => (i && ['armor', 'weapon'].includes(i.class) && Number.isInteger(i.quality) && LOOT_QUALITY[i.quality]
+  ? `[${LOOT_QUALITY[i.quality]}] ` : '');
+const lootCorpse = (r, name) => (Number.isInteger(r.level) && r.level > 0 ? `${name} (L${r.level})` : name);
 const lootItems = (xs) => (Array.isArray(xs) ? xs : []).map((i) => {
   const n = (i && (i.name || i.id)) ?? '?';
   const q = i && i.quest;
-  if (q) return `${n}（Q${q.quest} ${q.have}→${Math.min((q.have ?? 0) + (i.count || 1), q.need ?? Infinity)}/${q.need}）`;
-  return i && i.count > 1 ? `${n} x${i.count}` : String(n);
+  if (q) return `${lootTag(i)}${n}（Q${q.quest} ${q.have}→${Math.min((q.have ?? 0) + (i.count || 1), q.need ?? Infinity)}/${q.need}）`;
+  return lootTag(i) + (i && i.count > 1 ? `${n} x${i.count}` : String(n));
 }).join('、');
 const lootMoney = (c) => { if (!(c > 0)) return ''; const g = Math.floor(c / 10000), s = Math.floor(c / 100) % 100, k = c % 100;
   return [[g, '金'], [s, '银'], [k, '铜']].filter(([v]) => v).map(([v, u]) => `${v} ${u}`).join(' '); };
@@ -842,11 +848,12 @@ function formatLoot(r, t) {
     case 'refuse': return { t, type: 'event', cls: 'c-tick', label: '拒绝', key: null,
       text: `${LOOT_WHY[r.reason] || r.reason || ''}拾取没开始：${LOOT_REFUSE[r.why] || r.why || '?'}${r.by ? `（${r.by} 请求的）` : ''}` };
     case 'corpse': {
-      if (r.dry_run) return { t, type: 'act', cls: 'c-tick', label: '拾取', who, text: `演练：${q(r.who)} 会去捡 ${corpse}${r.escort ? `（${r.escort} 陪走）` : ''}` };
-      if (r.ok === false) return { t, type: 'fail', cls: 'c-error', label: '拾取', who, text: `${q(r.who)} 捡 ${corpse} 失败：${r.error || '?'}${r.lost ? '（回答丢了，没重发）' : ''}` };
+      const body = lootCorpse(r, corpse);
+      if (r.dry_run) return { t, type: 'act', cls: 'c-tick', label: '拾取', who, text: `演练：${q(r.who)} 会去捡 ${body}${r.escort ? `（${r.escort} 陪走）` : ''}` };
+      if (r.ok === false) return { t, type: 'fail', cls: 'c-error', label: '拾取', who, text: `${q(r.who)} 捡 ${body} 失败：${r.error || '?'}${r.lost ? '（回答丢了，没重发）' : ''}` };
       const got = [lootMoney(r.gold), lootItems(r.items)].filter(Boolean).join('、');
       const left = (r.remaining || []).map((x) => `${x.name || x.id}${x.reason ? `（${x.reason === 'bags_full' ? '包满' : x.reason}）` : ''}`).join('、');
-      return { t, type: 'act', cls: 'c-event', label: '拾取', who, text: `${q(r.who)} 捡了 ${corpse}：${got || '没东西'}${left ? `；留在尸体上：${left}` : ''}${(r.master_loot || []).length ? `；待分配 ${r.master_loot.length} 件` : ''}` };
+      return { t, type: 'act', cls: 'c-event', label: '拾取', who, text: `${q(r.who)} 拾 ${body}：${got || '没东西'}${left ? `；留在尸体上：${left}` : ''}${(r.master_loot || []).length ? `；待分配 ${r.master_loot.length} 件` : ''}` };
     }
     case 'escort': {
       if (r.hit) return { t, type: 'event', cls: 'c-incident', label: '陪走', key: null, text: `陪走中有人被打：模块 2 过了 ${r.release_s ?? '?'} 秒才放开` };

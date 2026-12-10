@@ -33,12 +33,14 @@ member known to be short of room is never picked; his loot goes to one with room
 - drink_step: a drinking member goes last and his drink is only cut for a quest item (11.1 item 6).
 - escort_for: Owenheal / Owenfrost loot a corpse more than escort_yd from the main: the main walks along (3.7).
 - plan_run: the corpses and the first looters' tasks of one run, drinkers last; summary_text: the run's summary line
-  with quest progress as "Murloc Head（Q559 4→5/10）" (11.2), the "待人工分配" items and the need for a vendor."""
+  with quest progress as "Murloc Head（Q559 4→5/10）" (11.2), the "待人工分配" items and the need for a vendor; one part
+  per corpse looted, "Owenblade 拾 Worg (L18)：Worg Fang x2、[绿] Feral Leggings" (who, the corpse with its level, the
+  items with their counts, equipment with its quality; what is not known is left out: Supervisor msg_beb3531da368)."""
 import math
 
 from lootplus import bags
 from lootplus.gear import capped_item
-from lootplus.items import info_of, item_id
+from lootplus.items import info_of, item_id, quality_of
 
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 STILL = ("Owentank", "Owenlight", "Owenblade")   # their guards do not move them out of combat: no escort needed
@@ -681,16 +683,90 @@ def _item_text(it):
     cnt = it.get("count") if isinstance(it.get("count"), int) else 1
     q = it.get("quest")
     if q:
-        return quest_text(name, q.get("quest"), q.get("have"), q.get("need"), cnt)
-    return f"{name} x{cnt}" if cnt > 1 else name
+        return quality_tag(it) + quest_text(name, q.get("quest"), q.get("have"), q.get("need"), cnt)
+    return quality_tag(it) + (f"{name} x{cnt}" if cnt > 1 else name)
+
+
+# Supervisor msg_beb3531da368 (display only): each looted corpse says who looted it, the corpse with its level and the
+# items with their counts, equipment with its quality: "Owenblade 拾 Worg (L18)：Worg Fang x2、[绿] Feral Leggings".
+# A value not known is left out (no "(L?)", no "[?]").
+QUALITY_TAG = {0: "灰", 1: "白", 2: "绿", 3: "蓝", 4: "紫"}     # poor / common / uncommon / rare / epic
+GEAR_CLASSES = ("armor", "weapon")                             # equipment (item_info's class): its quality is said
+
+
+def level_of(v):
+    """A mob's level as the record (corpses[].level, from the look) or the sightings cache gives it -> an int above
+    0, else None (not known)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+
+def corpse_text(name, level=None, cid=None):
+    """Which corpse, for the text: its mob name with its level when known, "Worg (L18)"; the level not known: "Worg"
+    (never "(L?)"); no name: its id."""
+    n = name if name else (cid if cid is not None else "?")
+    lv = level_of(level)
+    return f"{n} (L{lv})" if lv is not None else str(n)
+
+
+def item_marks(it, items):
+    """What is known of a looted item beyond its name and count, for the text and the corpse line -> {"quality": 0-6,
+    "class": item_info's class} with the keys known only ({} when nothing is). The quality: the item's own (a loot
+    reply's, should it carry one; the tool's description lists none) else the item cache's (items: data/lootplus/
+    items.json, the orca import and the item_info replies loot+ already asks for each item it has not seen); the
+    class: the item's own else the cache's. No game call here."""
+    it = it if isinstance(it, dict) else {}
+    info = info_of(items, it.get("id"))
+    q = quality_of(it)
+    if q is None:
+        q = quality_of(info)
+    c = it.get("class") if isinstance(it.get("class"), str) and it.get("class") else (info or {}).get("class")
+    out = {}
+    if q is not None:
+        out["quality"] = q
+    if isinstance(c, str) and c:
+        out["class"] = c
+    return out
+
+
+def quality_tag(it):
+    """"[绿] " for a piece of equipment (class armor / weapon) whose quality is known and one of poor .. epic; "" for
+    anything else (not equipment, or its quality not known: no "[?]")."""
+    q = (it or {}).get("quality")
+    if (it or {}).get("class") not in GEAR_CLASSES or not isinstance(q, int) or isinstance(q, bool) \
+            or q not in QUALITY_TAG:
+        return ""
+    return f"[{QUALITY_TAG[q]}] "
+
+
+def merged_items(items):
+    """One corpse's items, those of the same id (and name) put together with their counts added (how many)."""
+    out, at = [], {}
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        cnt = it.get("count") if isinstance(it.get("count"), int) and not isinstance(it.get("count"), bool) else 1
+        key = (it.get("id"), it.get("name")) if it.get("id") is not None else None
+        if key is not None and key in at:
+            at[key]["count"] += cnt
+            continue
+        e = dict(it, count=cnt)
+        out.append(e)
+        if key is not None:
+            at[key] = e
+    return out
 
 
 def summary_text(run):
-    """7.1 / 11.2: one run's summary line, e.g. "拾取 #12（自动，3 具，8.4 秒）：Owentank 37 铜、Murloc Eye x2；Owenheal
-    Murloc Head（Q559 4→5/10）；没拾取：Bluegill Forager（Owenblade：20 码内有活着的敌人）；需要卖店：五个人的背包都满了".
-    run: {"n", "why", "corpses", "secs", "dry_run", "got": [{"who", "gold", "items": [{"id", "name", "count",
-    "quest"?}]}], "unsure": [{"name", "to", "why"}], "manual": [gear.manual_entry / after_looters' entries],
-    "skipped": [{"name", "who", "why"}], "vendor": the need-a-vendor text or None (5.3)}."""
+    """7.1 / 11.2: one run's summary line, e.g. "拾取 #12（自动，3 具，8.4 秒）：Owentank 拾 Murloc (L10)：37 铜、Murloc Eye x2；
+    Owenheal 拾 Murloc (L10)：Murloc Head（Q559 4→5/10）；没拾取：Bluegill Forager (L9)（Owenblade：20 码内有活着的敌人）；
+    需要卖店：五个人的背包都满了".
+    run: {"n", "why", "corpses", "secs", "dry_run", "got": [{"who", "corpse" (its name), "id", "level", "gold",
+    "items": [{"id", "name", "count", "quest"?, "quality"?, "class"?}]}] (one per member and corpse looted, in loot
+    order; an entry without corpse and id: the older form "Owentank 37 铜、..."), "unsure": [{"name", "to", "why"}],
+    "manual": [gear.manual_entry / after_looters' entries, "corpse_name" and "level" when known], "skipped": [{"name",
+    "level", "who", "why"}], "vendor": the need-a-vendor text or None (5.3)}. Supervisor msg_beb3531da368: one part per
+    corpse looted, "<who> 拾 <corpse_text>：<money>、<items>", the items of one id together (merged_items), equipment
+    with its quality (quality_tag)."""
     head = [WHY_LABEL.get(run.get("why"), str(run.get("why") or ""))]
     if run.get("dry_run"):
         head.insert(0, "演练")
@@ -699,19 +775,25 @@ def summary_text(run):
         head.append(f"{run['secs']:.1f} 秒")
     parts = []
     for g in run.get("got") or []:
-        bits = [money_text(g.get("gold"))] + [_item_text(i) for i in g.get("items") or []]
+        bits = [money_text(g.get("gold"))] + [_item_text(i) for i in merged_items(g.get("items"))]
         bits = [b for b in bits if b]
-        if bits:
+        if not bits:
+            continue
+        if g.get("corpse") or g.get("id") is not None:
+            parts.append(f"{g.get('who')} 拾 {corpse_text(g.get('corpse'), g.get('level'), g.get('id'))}："
+                         + "、".join(bits))
+        else:
             parts.append(f"{g.get('who')} " + "、".join(bits))
     for u in run.get("unsure") or []:
         parts.append(f"拿不准：{u.get('name')} 给 {u.get('to')}（{u.get('why')}）")
     for m in run.get("manual") or []:
-        where = [f"尸体 {m['corpse']}" if m.get("corpse") else None,
+        body = m.get("corpse_name") or m.get("corpse")
+        where = [f"尸体 {corpse_text(body, m.get('level'))}" if body else None,
                  f"建议给 {m['suggest']}" if m.get("suggest") else None]
         where = "，".join(w for w in where if w)
         parts.append(f"待人工分配：{m.get('name') or m.get('item')}" + (f"（{where}）" if where else ""))
-    sk = [f"{s.get('name')}（" + (f"{s['who']}：" if s.get("who") else "") + f"{s.get('why')}）"
-          for s in run.get("skipped") or []]
+    sk = [f"{corpse_text(s.get('name'), s.get('level'), s.get('id'))}（" + (f"{s['who']}：" if s.get("who") else "")
+          + f"{s.get('why')}）" for s in run.get("skipped") or []]
     if sk:
         parts.append("没拾取：" + "、".join(sk))
     if run.get("vendor"):

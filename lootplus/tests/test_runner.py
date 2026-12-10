@@ -738,8 +738,8 @@ class Corpses(unittest.TestCase):
         self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot"), ("Owenheal", "move_to"),
                                                         ("Owenheal", "loot")])
         s = lp.run_done(n)["summary"]
-        self.assertIn("Owentank 37 铜、Murloc Eye x2", s)
-        self.assertIn("Owenheal Murloc Head（Q559 4→5/10）", s)
+        self.assertIn("Owentank 拾 Bluegill Forager (L20)：37 铜、Murloc Eye x2", s)
+        self.assertIn("Owenheal 拾 Bluegill Forager (L20)：Murloc Head（Q559 4→5/10）", s)
 
     def test_a_capped_leftover_closes_the_corpse(self):
         """5.2 (followup item 4): the first looter's remaining holds a rare bind-on-pickup item: nobody else goes,
@@ -837,7 +837,7 @@ class Space(unittest.TestCase):
                 continue
             self.assertEqual(live.calls, [], "nobody with room: nothing sent, nothing read")
             self.assertEqual([(s["id"], s["why"]) for s in lines(lp, "skip")], [("c1", "包满：没有空格够的人能捡")])
-            self.assertIn("没拾取：Bluegill Forager（包满：没有空格够的人能捡）", lp.run_done(n)["summary"])
+            self.assertIn("没拾取：Bluegill Forager (L20)（包满：没有空格够的人能捡）", lp.run_done(n)["summary"])
             self.assertIsNone(lp.state()["need_vendor"])
 
     def test_everyone_full_needs_a_vendor_until_one_has_room(self):
@@ -1196,7 +1196,7 @@ class CodeReview(unittest.TestCase):
         w.unread.discard("Owenheal")
         step(w, lp, 4)
         self.assertIn(("Owenheal", "loot"), [c[1:3] for c in live.calls])
-        self.assertIn("Owenheal Murloc Head（Q559 4→5/10）", lp.run_done(n)["summary"])
+        self.assertIn("Owenheal 拾 Bluegill Forager (L20)：Murloc Head（Q559 4→5/10）", lp.run_done(n)["summary"])
 
     def test_a_walker_on_another_map_is_dropped(self):
         """3.3 A (the review's gap 2): both maps read and not the same: his queue stops, nothing more to him; the
@@ -1901,7 +1901,7 @@ class Supervisor37f4(unittest.TestCase):
                          [("Owenlight", "loot"), ("Owenheal", "move_to"), ("Owenheal", "loot")])
         self.assertEqual([(x["who"], x.get("nothing")) for x in lines(lp, "corpse")],
                          [("Owenlight", True), ("Owenheal", None)])
-        self.assertIn("Owenheal Murloc Fin（Q1 1→2/5）", lp.run_done(n)["summary"])
+        self.assertIn("Owenheal 拾 Bluegill Forager (L20)：Murloc Fin（Q1 1→2/5）", lp.run_done(n)["summary"])
         self.assertEqual((lines(lp, "error"), lp.errors, lp.run_done(n)["how"]), ([], 0, "done"))
 
     def test_a_later_looter_s_nothing_to_loot_ends_only_his_share(self):
@@ -1925,8 +1925,9 @@ class Supervisor37f4(unittest.TestCase):
         """Item 1's bound (the review's mutants Y2, Y3): a reply with the note "nothing to loot" that has money, an
         item or a leftover is a loot as any other: the corpse line has them and no nothing."""
         eye = {"id": 730, "name": "Murloc Eye", "count": 2}
+        logged = dict(eye, quality=1, **{"class": "trade_goods"})     # the item cache's (msg_beb3531da368)
         for reply, want in ((dict(loot(gold=37), note="nothing to loot"), {"gold": 37}),
-                            (dict(loot(eye), note="nothing to loot"), {"items": [eye]}),
+                            (dict(loot(eye), note="nothing to loot"), {"items": [logged]}),
                             (dict(loot(remaining=[dict(eye, reason="bags_full")]), note="nothing to loot"),
                              {"remaining": [dict(eye, reason="bags_full")]})):
             w, live, lp = make()
@@ -2901,6 +2902,133 @@ class Logs(unittest.TestCase):
         self.assertEqual((st["need_vendor"], sorted(st["levels"]), "dry_counted" in st),
                          (None, ["gear", "gear_bop_rare", "loot"], False))
         self.assertEqual(make({"mode": "off"})[2].state()["status"], "off")
+
+
+class Texts(unittest.TestCase):
+    """Supervisor msg_beb3531da368 (display / log text only, nothing loot+ does changes): the summary says, one part
+    per corpse looted, who looted it, the corpse with its level when known ("Worg (L18)"), the items with their
+    counts and equipment's quality ("[绿] Feral Leggings"); not looted: the reasons as before, the corpse with its
+    level; the corpse lines carry level and items[].quality / class. What is not known is left out (no "(L?)", no
+    "[?]"), and nothing is read from the game for it (the item_info loot+ already sends for a new item only)."""
+
+    def test_two_corpses_of_one_member_levels_money_and_gear_quality(self):
+        """Run 10's form (two corpses, one member) with money (run 2) and gear: one part per corpse joined with "；",
+        one level known and one not, armor of uncommon and of poor quality; a material is no equipment (no tag)."""
+        w, live, lp = make()
+        w.corpse("c1", (1, 0, 0), can=("Owentank",), name="Worg", level=10,
+                 loot={"Owentank": loot({"id": 730, "name": "Murloc Eye", "count": 2},
+                                        {"id": 14162, "name": "Pagan Mitts", "count": 1}, gold=16)})
+        w.corpse("c2", (2, 1, 0), can=("Owentank",), name="Worg", level=None,
+                 loot={"Owentank": loot({"id": 1750, "name": "Linked Chain Gloves", "count": 1})})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 8)
+        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot"), ("Owentank", "loot")],
+                         "no call for the text: both items known")
+        s = lp.run_done(n)["summary"]
+        self.assertEqual(s.split("）：", 1)[1], "Owentank 拾 Worg (L10)：16 铜、Murloc Eye x2、[绿] Pagan Mitts；"
+                                               "Owentank 拾 Worg：[灰] Linked Chain Gloves")
+        self.assertNotIn("(L?", s)
+        c1, c2 = lines(lp, "corpse")
+        self.assertEqual((c1["who"], c1["corpse"], c1["level"], c1["gold"]), ("Owentank", "Worg", 10, 16))
+        self.assertEqual(c1["items"], [
+            {"id": 730, "name": "Murloc Eye", "count": 2, "quality": 1, "class": "trade_goods"},
+            {"id": 14162, "name": "Pagan Mitts", "count": 1, "quality": 2, "class": "armor"}])
+        self.assertNotIn("level", c2, "not known: no level key")
+        self.assertEqual(c2["items"], [{"id": 1750, "name": "Linked Chain Gloves", "count": 1, "quality": 0,
+                                        "class": "armor"}])
+
+    LEGS = {"ok": True, "id": 990901, "name": "Feral Leggings", "class": "armor", "subclass_id": 2, "slot": "legs",
+            "quality": "uncommon", "quality_id": 2, "bind": "on_equip", "required_level": 15, "sell_price": 300}
+
+    def _legs_run(self, info_ok):
+        w, live, lp = make()
+        if info_ok:
+            w.items[990901] = dict(self.LEGS)
+        w.corpse("c1", (2, 1, 0), can=("Owenlight",), name="Worg", level=18,
+                 loot={"Owenlight": loot({"id": 730, "name": "Murloc Eye", "count": 2},
+                                         {"id": 990901, "name": "Feral Leggings", "count": 1})})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 4)
+        return w, live, lp, n
+
+    def test_an_item_not_seen_before_gets_its_quality_from_the_item_info_loot_plus_already_sends(self):
+        """Not in the item cache at the loot: the corpse line has no quality for it (none known then); loot+'s one
+        item_info for a new item (as before) comes back within the run, so the summary has "[绿]"."""
+        w, live, lp, n = self._legs_run(True)
+        self.assertEqual([c[2] for c in live.calls], ["loot", "item_info"], "the one item_info loot+ always sent")
+        legs = lines(lp, "corpse")[0]["items"][1]
+        self.assertEqual(legs, {"id": 990901, "name": "Feral Leggings", "count": 1})
+        self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1],
+                         "Owenlight 拾 Worg (L18)：Murloc Eye x2、[绿] Feral Leggings")
+
+    def test_an_item_whose_quality_stays_unknown_has_no_tag(self):
+        """item_info failed: the quality is not known: the item without a tag (no "[?]")."""
+        w, live, lp, n = self._legs_run(False)
+        s = lp.run_done(n)["summary"]
+        self.assertEqual(s.split("）：", 1)[1], "Owenlight 拾 Worg (L18)：Murloc Eye x2、Feral Leggings")
+        self.assertNotIn("[", s)
+
+    def test_nothing_looted_keeps_the_reasons_with_the_corpse_s_level(self):
+        """Run 11's form: a living Worg within 20 yd: nothing looted, the reason as before, the corpse with its
+        level; without a level the old text."""
+        for level, want in ((10, "没拾取：Worg (L10)（20 码内有活着的敌人 Worg）"), (None, "没拾取：Worg（20 码内有活着的敌人 Worg）")):
+            w, live, lp = make()
+            w.corpse("c1", (2, 1, 0), name="Worg", level=level)
+            w.mobs = [{"id": "m1", "name": "Worg", "pos": [12, 1, 0], "reaction": "hostile", "alive": True}]
+            warm(w, lp, 62)                              # past the service start's 60 s of doubled margins (3.2)
+            n = started(w, lp)
+            step(w, lp, 2)
+            self.assertEqual(live.calls, [])
+            self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1], want)
+
+    def test_a_dry_run_corpse_line_and_a_later_looter_s_part(self):
+        """The dry run's corpse line has the level too; a second member's own share is a part of its own, the
+        corpse named again with its level."""
+        w, live, lp = make({"mode": "dryrun", "auto": False})
+        w.corpse("c1", (8, 0, 0), level=12)
+        warm(w, lp)
+        calm(w, lp, 7)
+        step(w, lp, 4)
+        x = lines(lp, "corpse")[0]
+        self.assertEqual((x.get("dry_run"), x["level"]), (True, 12))
+        w, live, lp = make(drops={"100": {"3716": {"per_person": True}}})
+        party_items(w, Owenheal={"quests": [obj(559, 3716, 4, 10, "Murloc Head")]})
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"), after=("Owenheal",), name="Murloc", level=9,
+                 loot={"Owentank": loot({"id": 730, "name": "Murloc Eye", "count": 1}, gold=37),
+                       "Owenheal": loot({"id": 3716, "name": "Murloc Head"})})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 5)
+        self.assertEqual(lp.run_done(n)["summary"].split("）：", 1)[1],
+                         "Owentank 拾 Murloc (L9)：37 铜、Murloc Eye；Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）")
+        self.assertEqual([(x["who"], x["level"]) for x in lines(lp, "corpse")], [("Owentank", 9), ("Owenheal", 9)])
+
+    def test_the_failed_and_the_nothing_corpse_lines_have_the_level(self):
+        w, live, lp = make()
+        w.corpse("c1", (2, 1, 0), can=("Owenlight", "Owenblade"), name="Worg", level=11,
+                 loot={"Owenblade": {"note": "nothing to loot"}})
+        w.replies[("Owenlight", "loot")] = [GameError("loot: it is locked")]
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 6)
+        self.assertEqual([(x["who"], x["ok"], x.get("nothing"), x["level"]) for x in lines(lp, "corpse")],
+                         [("Owenlight", False, None, 11), ("Owenblade", True, True, 11)])
+
+    def test_manual_names_the_corpse_with_its_level(self):
+        """A capped leftover (as test_a_capped_leftover_closes_the_corpse): the summary's 待人工分配 names the corpse
+        (its name and level, not its id); the money looted is the first looter's part."""
+        w, live, lp = make()
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"), after=("Owenheal",), name="Worg", level=18,
+                 loot={"Owentank": loot(gold=7, remaining=[{"id": 5201, "name": "Emberstone Staff",
+                                                            "reason": "round_robin"}])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 4)
+        s = lp.run_done(n)["summary"]
+        self.assertEqual(s.split("）：", 1)[1],
+                         "Owentank 拾 Worg (L18)：7 铜；待人工分配：Emberstone Staff（尸体 Worg (L18)，建议给 Owentank）")
 
 
 if __name__ == "__main__":

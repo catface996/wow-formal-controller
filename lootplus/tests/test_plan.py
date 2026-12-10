@@ -549,6 +549,141 @@ class Summary(unittest.TestCase):
         self.assertNotIn("quest", got[1])
 
 
+# the live item cache's fields (data/lootplus/items.json of 2026-12-10, read only) of the items in the live examples
+LIVE_ITEMS = {2589: {"id": 2589, "name": "Linen Cloth", "class": "trade_goods", "quality": "common", "quality_id": 1},
+              2672: {"id": 2672, "name": "Stringy Wolf Meat", "class": "trade_goods", "quality": "common",
+                     "quality_id": 1},
+              3299: {"id": 3299, "name": "Fractured Canine", "class": "misc", "quality": "poor", "quality_id": 0},
+              6549: {"id": 6549, "name": "Soldier's Cloak", "class": "armor", "quality": "common", "quality_id": 1,
+                     "slot": "back"}}
+
+
+def marked(items, cache=LIVE_ITEMS):
+    """A corpse line's items as the runner gives them to the summary (plan.item_marks from the item cache)."""
+    return [dict(i, **plan.item_marks(i, cache)) for i in items]
+
+
+class SummaryPerCorpse(unittest.TestCase):
+    """Supervisor msg_beb3531da368 (display only): one part per corpse looted, "<who> 拾 <mob> (L<level>)：<money>、
+    <items with counts>", equipment with its quality "[灰] / [白] / [绿] / [蓝] / [紫]"; parts joined with "；"; not
+    looted: the reasons as before with the corpse's level; what is not known is left out (no "(L?)", no "[?]")."""
+
+    def test_the_request_s_example(self):
+        run = {"n": 5, "why": "auto", "corpses": 1, "secs": 2.0,
+               "got": [{"who": "Owenblade", "corpse": "Worg", "id": "c1", "level": 18,
+                        "items": [{"id": 1, "name": "Worg Fang", "count": 2},
+                                  {"id": 2, "name": "Feral Leggings", "count": 1, "quality": 2, "class": "armor"}]}]}
+        self.assertEqual(plan.summary_text(run),
+                         "拾取 #5（自动，1 具，2.0 秒）：Owenblade 拾 Worg (L18)：Worg Fang x2、[绿] Feral Leggings")
+
+    def test_with_and_without_level(self):
+        for level, want in ((18, "Worg (L18)"), (None, "Worg"), (0, "Worg"), (True, "Worg"), ("18", "Worg"),
+                            (-3, "Worg"), (60, "Worg (L60)")):
+            run = {"n": 1, "why": "api", "corpses": 1,
+                   "got": [{"who": "Owentank", "corpse": "Worg", "id": "c1", "level": level, "gold": 5}]}
+            self.assertEqual(plan.summary_text(run), f"拾取 #1（按请求，1 具）：Owentank 拾 {want}：5 铜", level)
+        self.assertEqual(plan.corpse_text(None, 7, "1737"), "1737 (L7)", "no name: its id")
+        self.assertEqual(plan.corpse_text(None), "?")
+
+    def test_equipment_with_and_without_quality(self):
+        tags = {0: "[灰] ", 1: "[白] ", 2: "[绿] ", 3: "[蓝] ", 4: "[紫] "}
+        for cls in ("armor", "weapon"):
+            for q, tag in tags.items():
+                self.assertEqual(plan.quality_tag({"class": cls, "quality": q}), tag, (cls, q))
+            for q in (None, 5, 6, -1, True, "2", 2.5, [2]):
+                self.assertEqual(plan.quality_tag({"class": cls, "quality": q}), "", (cls, q))
+        for cls in ("trade_goods", "misc", "quest", "consumable", None):
+            self.assertEqual(plan.quality_tag({"class": cls, "quality": 2}), "", cls)
+        run = {"n": 1, "why": "api", "corpses": 1,
+               "got": [{"who": "Owentank", "corpse": "Worg", "id": "c1",
+                        "items": [{"id": 3, "name": "Rusty Axe", "count": 1, "quality": 0, "class": "weapon"},
+                                  {"id": 4, "name": "Odd Boots", "count": 1, "class": "armor"},
+                                  {"id": 5, "name": "Epic Blade", "count": 1, "quality": 4, "class": "weapon"},
+                                  {"id": 6, "name": "Ring", "count": 2, "quality": 3, "class": "armor"},
+                                  {"id": 7, "name": "Fractured Canine", "count": 1, "quality": 0, "class": "misc"}]}]}
+        self.assertEqual(plan.summary_text(run), "拾取 #1（按请求，1 具）：Owentank 拾 Worg：[灰] Rusty Axe、Odd Boots、"
+                                                 "[紫] Epic Blade、[蓝] Ring x2、Fractured Canine")
+
+    def test_item_marks_from_the_reply_or_the_cache(self):
+        self.assertEqual(plan.item_marks({"id": 6549, "name": "Soldier's Cloak"}, LIVE_ITEMS),
+                         {"quality": 1, "class": "armor"})
+        self.assertEqual(plan.item_marks({"id": 6549, "quality": 3}, LIVE_ITEMS), {"quality": 3, "class": "armor"},
+                         "the reply's own quality first")
+        self.assertEqual(plan.item_marks({"id": 6549, "quality": "uncommon"}, {}), {"quality": 2})
+        self.assertEqual(plan.item_marks({"id": 999999, "name": "New"}, LIVE_ITEMS), {}, "not in the cache: nothing")
+        self.assertEqual(plan.item_marks({"id": 6549}, None), {})
+        self.assertEqual(plan.item_marks(None, LIVE_ITEMS), {})
+        self.assertEqual(plan.item_marks({"id": 7230}, ITEMS), {"quality": 3, "class": "weapon"})
+
+    def test_money_and_several_corpses(self):
+        run = {"n": 8, "why": "longmove", "corpses": 2, "secs": 3.0,
+               "got": [{"who": "Owentank", "corpse": "Vile Fin Tidehunter", "id": "a", "level": 14, "gold": 24,
+                        "items": []},
+                       {"who": "Owentank", "corpse": "Vile Fin Shredder", "id": "b", "level": 12, "gold": 12345,
+                        "items": [{"id": 5523, "name": "Small Barnacled Clam", "count": 1}]},
+                       {"who": "Owenheal", "corpse": "Vile Fin Shredder", "id": "b", "level": 12, "items": []}],
+               "skipped": [{"name": "Vile Fin Shredder", "id": "c", "level": 13, "who": None, "why": "离主力 57 码"}]}
+        self.assertEqual(plan.summary_text(run),
+                         "拾取 #8（长途移动，2 具，3.0 秒）：Owentank 拾 Vile Fin Tidehunter (L14)：24 铜；"
+                         "Owentank 拾 Vile Fin Shredder (L12)：1 金 23 银 45 铜、Small Barnacled Clam；"
+                         "没拾取：Vile Fin Shredder (L13)（离主力 57 码）")
+
+    def test_nothing_looted(self):
+        for level, want in ((18, "Worg (L18)"), (None, "Worg")):
+            run = {"n": 11, "why": "longmove", "corpses": 0, "secs": 0.0,
+                   "skipped": [{"name": "Worg", "id": "c1", "level": level, "who": None,
+                                "why": "20 码内有活着的敌人 Worg"},
+                               {"name": "Worg", "id": "c2", "level": level, "who": "Owenblade",
+                                "why": "离他 70 码"}]}
+            self.assertEqual(plan.summary_text(run), f"拾取 #11（长途移动，0 具，0.0 秒）：没拾取：{want}（20 码内有活着的敌人 Worg）、"
+                                                     f"{want}（Owenblade：离他 70 码）")
+        self.assertEqual(plan.summary_text({"n": 4, "why": "longmove", "corpses": 1}), "拾取 #4（长途移动，1 具）：没捡到东西")
+
+    def test_items_of_one_id_together_and_quest_progress(self):
+        self.assertEqual(plan.merged_items([{"id": 1, "name": "Worg Fang", "count": 1}, {"id": 2, "name": "B"},
+                                            {"id": 1, "name": "Worg Fang", "count": 2}, {"id": None, "name": "C"},
+                                            {"id": None, "name": "C"}, "x"]),
+                         [{"id": 1, "name": "Worg Fang", "count": 3}, {"id": 2, "name": "B", "count": 1},
+                          {"id": None, "name": "C", "count": 1}, {"id": None, "name": "C", "count": 1}])
+        q = {"quest": 559, "have": 4, "need": 10}
+        run = {"n": 3, "why": "api", "corpses": 1,
+               "got": [{"who": "Owenheal", "corpse": "Murloc", "id": "c1", "level": 9,
+                        "items": [{"id": 3716, "name": "Murloc Head", "count": 1, "quest": q, "quality": 1,
+                                   "class": "quest"},
+                                  {"id": 3716, "name": "Murloc Head", "count": 1, "quest": q}]}]}
+        self.assertEqual(plan.summary_text(run), "拾取 #3（按请求，1 具）：Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→6/10）")
+
+    def test_manual_names_the_corpse_with_its_level(self):
+        run = {"n": 5, "why": "api", "corpses": 1,
+               "manual": [{"item": 5201, "name": "Emberstone Staff", "corpse": "1737", "corpse_name": "Defias Pirate",
+                           "level": 16, "suggest": "Owenheal"},
+                          {"item": 5202, "name": "X", "corpse": "1738", "suggest": None}]}
+        self.assertEqual(plan.summary_text(run), "拾取 #5（按请求，1 具）：待人工分配：Emberstone Staff（尸体 Defias Pirate (L16)，"
+                                                 "建议给 Owenheal）；待人工分配：X（尸体 1738）")
+
+    def test_the_live_examples(self):
+        """logs/lootplus.jsonl 2026-12-10 (live, read only): run 10 (12:11:58-12:12:00), run 2 (12:05:54), run 11
+        (12:12:24), the levels as the record has them (Worg 10, Ravenclaw Servant 14: logs/common.jsonl's retreat
+        assessments of those fights; the loot+ lines of that time carry none)."""
+        run10 = {"n": 10, "why": "longmove", "corpses": 2, "secs": 2.0,
+                 "got": [{"who": "Owentank", "corpse": "Worg", "id": "17379390991634574746", "level": 10,
+                          "items": marked([{"id": 2672, "name": "Stringy Wolf Meat", "count": 1},
+                                           {"id": 3299, "name": "Fractured Canine", "count": 1}])},
+                         {"who": "Owentank", "corpse": "Worg", "id": "17379390991634548410", "level": 10,
+                          "items": marked([{"id": 2672, "name": "Stringy Wolf Meat", "count": 1}])}]}
+        self.assertEqual(plan.summary_text(run10), "拾取 #10（长途移动，2 具，2.0 秒）：Owentank 拾 Worg (L10)：Stringy Wolf Meat、"
+                                                   "Fractured Canine；Owentank 拾 Worg (L10)：Stringy Wolf Meat")
+        run2 = {"n": 2, "why": "longmove", "corpses": 1, "secs": 1.9,
+                "got": [{"who": "Owenlight", "corpse": "Ravenclaw Servant", "id": "17379390993362610903", "level": 14,
+                         "gold": 16, "items": marked([{"id": 2589, "name": "Linen Cloth", "count": 1},
+                                                      {"id": 6549, "name": "Soldier's Cloak", "count": 1}])}]}
+        self.assertEqual(plan.summary_text(run2), "拾取 #2（长途移动，1 具，1.9 秒）：Owenlight 拾 Ravenclaw Servant (L14)：16 铜、"
+                                                  "Linen Cloth、[白] Soldier's Cloak")
+        run11 = {"n": 11, "why": "longmove", "corpses": 0, "secs": 0.0,
+                 "skipped": [{"name": "Worg", "id": "x", "level": 10, "who": None, "why": "20 码内有活着的敌人 Worg"}]}
+        self.assertEqual(plan.summary_text(run11), "拾取 #11（长途移动，0 具，0.0 秒）：没拾取：Worg (L10)（20 码内有活着的敌人 Worg）")
+
+
 class Trades(unittest.TestCase):
     """Review items 5 / 20: a member in a water hand-off (data/trade/<m>.json state still running) is not sent."""
 

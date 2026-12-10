@@ -306,7 +306,28 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('corpse', L({ loot: 'corpse', run: 1, who: 'Owenheal', corpse: 'Murloc', ok: true, gold: 37,
     items: [{ id: 3716, name: 'Murloc Head', count: 1, quest: { quest: 559, have: 4, need: 10 } }, { id: 730, name: 'Murloc Eye', count: 2 }],
     remaining: [{ id: 2589, name: 'Linen Cloth', reason: 'bags_full' }], master_loot: [{ slot: 0 }] }),
-  (f) => f.type === 'act' && f.text === 'Owenheal 捡了 Murloc：37 铜、Murloc Head（Q559 4→5/10）、Murloc Eye x2；留在尸体上：Linen Cloth（包满）；待分配 1 件');
+  (f) => f.type === 'act' && f.text === 'Owenheal 拾 Murloc：37 铜、Murloc Head（Q559 4→5/10）、Murloc Eye x2；留在尸体上：Linen Cloth（包满）；待分配 1 件');
+  // Supervisor msg_beb3531da368: who, the corpse with its level, the items with their counts, equipment with its quality;
+  // not known: left out (no "(L?)", no "[?]"), as the summary's text (lootplus/plan.py)
+  ok('corpse with level and quality', L({ loot: 'corpse', run: 10, who: 'Owenblade', corpse: 'Worg', id: 'c1', level: 18, ok: true, gold: 16,
+    items: [{ id: 1, name: 'Worg Fang', count: 2 }, { id: 2, name: 'Feral Leggings', count: 1, quality: 2, class: 'armor' },
+      { id: 3, name: 'Fractured Canine', count: 1, quality: 0, class: 'misc' }, { id: 4, name: 'Odd Boots', count: 1, class: 'armor' },
+      { id: 5, name: 'Rusty Axe', count: 1, quality: 0, class: 'weapon' }, { id: 6, name: 'Epic Blade', count: 1, quality: 4, class: 'weapon' },
+      { id: 7, name: 'Odd Ring', count: 1, quality: 5, class: 'armor' }] }),
+  (f) => f.text === 'Owenblade 拾 Worg (L18)：16 铜、Worg Fang x2、[绿] Feral Leggings、Fractured Canine、Odd Boots、[灰] Rusty Axe、[紫] Epic Blade、Odd Ring');
+  ok('corpse, the live run 2 (a cloak is equipment)', L({ loot: 'corpse', run: 2, who: 'Owenlight', corpse: 'Ravenclaw Servant', id: '17379390993362610903', level: 14,
+    ok: true, gold: 16, items: [{ id: 2589, name: 'Linen Cloth', count: 1, quality: 1, class: 'trade_goods' },
+      { id: 6549, name: "Soldier's Cloak", count: 1, quality: 1, class: 'armor' }] }),
+  (f) => f.text === "Owenlight 拾 Ravenclaw Servant (L14)：16 铜、Linen Cloth、[白] Soldier's Cloak");
+  for (const level of [0, '18', null, true, -2]) {
+    ok(`corpse, a level not known (${JSON.stringify(level)})`, L({ loot: 'corpse', who: 'Owentank', corpse: 'Worg', level, ok: true, items: [{ id: 2672, name: 'Stringy Wolf Meat', count: 1 }] }),
+      (f) => f.text === 'Owentank 拾 Worg：Stringy Wolf Meat');
+  }
+  ok('corpse nothing, with level', L({ loot: 'corpse', who: 'Owenlight', corpse: 'Worg', level: 10, ok: true, nothing: true, note: 'nothing to loot' }),
+    (f) => f.text === 'Owenlight 拾 Worg (L10)：没东西');
+  ok('corpse dry, with level', L({ loot: 'corpse', dry_run: true, who: 'Owenblade', corpse: 'Wolf', level: 12, escort: null }), (f) => f.text === '演练：Owenblade 会去捡 Wolf (L12)');
+  ok('corpse failed, with level', L({ loot: 'corpse', who: 'Owenblade', corpse: 'Wolf', level: 12, ok: false, error: 'loot: too far' }),
+    (f) => f.type === 'fail' && f.text === 'Owenblade 捡 Wolf (L12) 失败：loot: too far');
   ok('corpse dry', L({ loot: 'corpse', dry_run: true, who: 'Owenblade', corpse: 'Wolf', escort: null }), (f) => f.text === '演练：Owenblade 会去捡 Wolf');
   ok('corpse failed', L({ loot: 'corpse', who: 'Owenblade', corpse: 'Wolf', ok: false, error: 'loot: too far', lost: true }),
     (f) => f.type === 'fail' && f.text === 'Owenblade 捡 Wolf 失败：loot: too far（回答丢了，没重发）');
@@ -383,8 +404,14 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
     (f) => f.key === 'loot' && f.text === '拾取 #10 结束：服务退出（exit），停下了 Owenblade');
   ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
     && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
-  ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）' }),
-    (f) => f.key === 'loot' && f.label === '汇总' && f.text === '拾取 #12（自动，3 具，8.4 秒）：Owenheal Murloc Head（Q559 4→5/10）');
+  ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）' }),
+    (f) => f.key === 'loot' && f.label === '汇总' && f.text === '拾取 #12（自动，3 具，8.4 秒）：Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）');
+  // Supervisor msg_beb3531da368: the live runs 10, 2 and 11 of 2026-12-10 as the new text has them (shown as written)
+  for (const text of ['拾取 #10（长途移动，2 具，2.0 秒）：Owentank 拾 Worg (L10)：Stringy Wolf Meat、Fractured Canine；Owentank 拾 Worg (L10)：Stringy Wolf Meat',
+    "拾取 #2（长途移动，1 具，1.9 秒）：Owenlight 拾 Ravenclaw Servant (L14)：16 铜、Linen Cloth、[白] Soldier's Cloak",
+    '拾取 #11（长途移动，0 具，0.0 秒）：没拾取：Worg (L10)（20 码内有活着的敌人 Worg）']) {
+    ok(`summary ${text.slice(0, 6)}`, L({ loot: 'summary', run: 1, how: 'done', text }), (f) => f.label === '汇总' && f.text === text);
+  }
   ok('stats', L({ loot: 'stats', seconds: 3600, calls: { move_to: 12, loot: 9 }, held: 2, over_budget: 1, deferred: 0, lost: 1,
     escort: { steps: 6, resends: 1, deviations: 0, hit: 1, hit_max_s: 4.6 }, dry_counted: 3 }),
   (f) => f.type === 'sys' && f.text === 'loot+ 60 分钟：调用 move_to 12、loot 9；推到下一轮 退避 2、预算 1、推迟 0，回答丢了 1；陪走 6 步、补发 1、偏离 0、被打 1（最久 4.6 秒）；演练会删 3 条');

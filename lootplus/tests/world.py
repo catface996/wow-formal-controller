@@ -60,11 +60,12 @@ class World:
 
     # --- the world
     def corpse(self, cid, pos, can=MEMBERS, entry=100, name="Bluegill Forager", owner=None, loot=None, after=(),
-               rank="normal"):
-        """loot: {member: loot reply}; after: who still sees can once the first loot is done (their own share)."""
+               rank="normal", level=20):
+        """loot: {member: loot reply}; after: who still sees can once the first loot is done (their own share); level:
+        the record's (None: the look gave none)."""
         self.corpses[cid] = {"id": cid, "entry": entry, "name": name, "pos": list(pos), "can": set(can),
                              "looted": set(), "loot": dict(loot or {}), "after": set(after), "owner": owner,
-                             "rank": rank, "first_done": False}
+                             "rank": rank, "level": level, "first_done": False}
         return self.corpses[cid]
 
     def advance(self, dt=1.0):
@@ -134,7 +135,7 @@ class World:
             if not seen:
                 continue
             corpses.append({"id": c["id"], "entry": c["entry"], "name": c["name"], "pos": list(c["pos"]), "map": 0,
-                            "level": 20, "rank": c["rank"], "loot_owner": c["owner"],
+                            "level": c["level"], "rank": c["rank"], "loot_owner": c["owner"],
                             "can": sorted(n for n in seen if n in c["can"]),
                             "looted": sorted(n for n in seen if n in c["looted"]), "seen_by": seen})
         ok = [n for n in MEMBERS if n not in self.unread]

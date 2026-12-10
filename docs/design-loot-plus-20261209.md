@@ -516,7 +516,7 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | `config` | 启动和开关变化：mode、auto、parts、每个部分的实际级别（含 `capped` 铁律原因、`auto_off`）、阈值 |
 | `start` | 轮号、原因（auto / longmove / api）、各部分实际级别、尸体来源 `corpses: "record" / "sightings"`、写没写 corpse_request、尸体表（名字、id、entry、距离、owner、谁看到 can）、每人空格、拾取方式（`method` 配置的方式、`method_from`、`method_place`，12.6） |
 | `refuse` | `start_run` / `run` 请求被拒：原因（held、yielding、backoff、off、auto_off、running、stale、main、fighting、retreat、travel、longmove）、谁请求的 |
-| `corpse` | 一个人捡一具：谁、尸体、ok、gold、items、对上的任务（Q、have→/need）、remaining（原因）、错误 |
+| `corpse` | 一个人捡一具：谁（`who`）、尸体（`corpse` 怪名、`id`、`level` 等级：记录读得到时才有）、ok、gold、items（每件 id、name、count，对上的任务（Q、have→/need），loot 那一刻物品缓存里有的再加 `quality` 数字 0–6 和 `class`；Supervisor msg_beb3531da368）、remaining（原因）、错误 |
 | `escort` | 分步陪走的每一步（1b 的试验用，8.1）：轮号、尸体、第几步 / 共几步、分步点 P_k、主力和被陪的人各自的发出时刻（被 `Deferred` 推迟的写推迟了几个 tick）、发出时两人离 P_k 的距离、之后两份记录里两人的位置、离 P_k 的距离和两人的距离、两人各自到点的时刻（3 秒没到写补发）、这一步里守护有没有发 follow（3.4 的动作历史）、有没有触发 Y2 (b) / Y3 (b)、服务器回的 partial / path 情况。不进控制台的 `only` 列表 |
 | `skip` | 没捡什么、为什么（远、别的楼层、有活怪、包满（"包满：换成 X"、"包满：没有空格够的人能捡"、"包满：尸体归 X"、"包满：跳过他这份（loot 不销毁物品）"、"包满：剩下的东西换成 X"、"包满：留在尸体上的东西没有空格够的人能捡"、"包满：跳过他这份，剩下的东西换成 X"、"包满：跳过他这份，留在尸体上的东西没有空格够的人能捡"、"没拾取：包满，价值低"，5.3）、在喝水、在交水 `trading`、读不到、尸体不见了、没有 corpse_view、采集器没有给尸体数据、尸体关闭（剩余有蓝色拾取绑定）…） |
 | `need_vendor` | 五个人的空格都不够这次拾取（5.3）：`need`、每人的 `free`、`text`"需要卖店：…"；提示结束时一行 `end: true`、`after_s`、`text`"不再需要卖店：…"；loot+ 变 off / 自动变 off 时撤掉提示也是一行 `end: true`，多一个 `why`（`off` / `auto_off`），`text`"需要卖店的提示撤掉：…" |
@@ -531,12 +531,13 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | `stats` | 每小时一行：按工具、按人的调用数；推到下一个 tick 的次数（退避 `held`、预算 `over_budget`、`call_once` 的 `deferred`）；回答丢了没重发的次数（`lost`）；陪走中有人被打的次数和延迟；陪走的步数、补发数和偏离数（8.1 的判据）；`NeverDestroy` 拒绝的次数 `refused`（正常没有） |
 | `error` | tick 出错（截短的 traceback）、连续第几次；`NeverDestroy` 拒绝的调用（`refused`：工具名、规则 id，正常不会有） |
 
-汇总行（日志字段 + 中文文本，控制台、终端和 `wait_s` > 0 的 `/api/loot/run` 回复都显示这句；任务进度用"谁 名字（Qxxx have→/need）"）：
+汇总行（日志字段 + 中文文本，控制台、终端和 `wait_s` > 0 的 `/api/loot/run` 回复都显示这句；任务进度用"谁 名字（Qxxx have→/need）"）。Supervisor msg_beb3531da368（只改文字）之后**每拾一具尸体一段**："谁 拾 怪名 (L等级)：钱、物品 x数量"，装备（`class` 是 armor / weapon）名字前写品质 `[灰]` / `[白]` / `[绿]` / `[蓝]` / `[紫]`，几段之间用"；"；没拾取的照旧写原因，尸体带等级；等级、品质读不到就不写（没有 `(L?)`、`[?]`）。等级取记录的 `corpses[].level`，品质取 loot 回复（工具说明里没有这个字段）或物品缓存（orca 导入 + loot+ 原来就为新物品发的那一次 `item_info`），不为文字多发调用（`lootplus/README.md` 的"汇总行"）：
 
 ```
-拾取 #12（自动，3 具，8.4 秒）：Owentank 37 铜、Murloc Eye x2；Owenheal Murloc Head（Q559 4→5/10）；
-Owenfrost Murloc Head（Q559 6→7/10）；没拾取：Bluegill Forager（Owenblade：20 码内有活着的敌人）
-拾取 #13（自动，2 具，0.9 秒）：没拾取：Murloc（包满：没有空格够的人能捡）；需要卖店：五个人的空格都不够这次拾取
+拾取 #12（自动，3 具，8.4 秒）：Owentank 拾 Murloc (L10)：37 铜、Murloc Eye x2；Owenheal 拾 Murloc (L10)：Murloc Head（Q559 4→5/10）；
+Owenfrost 拾 Murloc (L10)：Murloc Head（Q559 6→7/10）；没拾取：Bluegill Forager (L9)（Owenblade：20 码内有活着的敌人）
+拾取 #2（长途移动，1 具，1.9 秒）：Owenlight 拾 Ravenclaw Servant (L14)：16 铜、Linen Cloth、[白] Soldier's Cloak
+拾取 #13（自动，2 具，0.9 秒）：没拾取：Murloc (L10)（包满：没有空格够的人能捡）；需要卖店：五个人的空格都不够这次拾取
 （要 2 格；Owentank 0、Owenlight 1、Owenheal 0、Owenfrost 0、Owenblade 0）
 ```
 

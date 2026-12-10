@@ -23,6 +23,7 @@ TARGETS = {
     "api": ["-m", "unittest", "longmove.tests.test_http.Api"],     # the long move's own API (its stop's exit field)
 }
 R, E, L, M, H = "lootplus/runner.py", "longmove/engine.py", "longmove/live.py", "longmove/__main__.py", "longmove/http.py"
+P = "lootplus/plan.py"
 
 # (label, file, old text (exactly once), new text, target)
 MUTATIONS = [
@@ -508,8 +509,8 @@ MUTATIONS = [
     ("V3 vendor: what did not fit asks too", R, '        self._vendor("own", rec, now)', "        pass", "lp"),
     ("V3 vendor: in the state", R, '"need_vendor": None if self.vendor is None else',
      '"need_vendor": None if True else', "lp"),
-    ("V3 vendor: in the summary", R, '"skipped": run["skipped"], "vendor": run["vendor"]})',
-     '"skipped": run["skipped"], "vendor": None})', "lp"),
+    ("V3 vendor: in the summary", R, '"skipped": skipped, "vendor": run["vendor"]})',
+     '"skipped": skipped, "vendor": None})', "lp"),
     # review-lootplus-1b-neverdestroy-20261210 (APPROVED, 4 low; Supervisor msg_6391c15f140f, msg_9dfc03ceb94a):
     # low 4, the review's own mutants that survived (X1-X6, X12; X8 and X10 were killed already)
     ("X1 (neverdestroy) vendor: one unread member counts as full", R,
@@ -625,6 +626,73 @@ MUTATIONS = [
      '                "left": t.get("left"),', '                "left": None,', "lp"),
     ("Y7 (postapproval2) NeverDestroy _get: the query is dropped", R, "        return self.__live._get(path, **q)",
      "        return self.__live._get(path)", "lp"),
+    # Supervisor msg_beb3531da368 (display / log text only): one summary part per corpse with who, the corpse's level,
+    # the items with their counts and equipment's quality; the corpse lines' level and items[].quality / class
+    ("T1 (text) the corpse's level left out", P, '    return f"{n} (L{lv})" if lv is not None else str(n)',
+     "    return str(n)", "lp"),
+    ("T2 (text) a level not known written as (L?)", P, '    return f"{n} (L{lv})" if lv is not None else str(n)',
+     '    return f"{n} (L{lv})"', "lp"),
+    ("T3 (text) a bool or 0 counts as a level", P,
+     "    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None",
+     "    return v if isinstance(v, int) and v >= 0 else None", "lp"),
+    ("T4 (text) equipment's quality left out", P, '    return f"[{QUALITY_TAG[q]}] "', '    return ""', "lp"),
+    ("T5 (text) a quality tag on what is no equipment", P,
+     '    if (it or {}).get("class") not in GEAR_CLASSES or not isinstance(q, int) or isinstance(q, bool) \\',
+     '    if not isinstance(q, int) or isinstance(q, bool) \\', "lp"),
+    ("T6 (text) the colours shifted", P, 'QUALITY_TAG = {0: "灰", 1: "白", 2: "绿", 3: "蓝", 4: "紫"}',
+     'QUALITY_TAG = {0: "灰", 1: "绿", 2: "白", 3: "蓝", 4: "紫"}', "lp"),
+    ("T7 (text) no quality from the item cache", P, "    if q is None:\n        q = quality_of(info)",
+     "    if False:\n        q = quality_of(info)", "lp"),
+    ("T8 (text) the reply's own quality not first", P, "    q = quality_of(it)\n", "    q = None\n", "lp"),
+    ("T9 (text) the items of one id not put together", P, "        if key is not None and key in at:",
+     "        if False:", "lp"),
+    ("T10 (text) one part per member (the old form), not per corpse", P,
+     '        if g.get("corpse") or g.get("id") is not None:', "        if False:", "lp"),
+    ("T11 (text) a corpse not looted without its level", P,
+     "    sk = [f\"{corpse_text(s.get('name'), s.get('level'), s.get('id'))}（\"",
+     "    sk = [f\"{corpse_text(s.get('name'), None, s.get('id'))}（\"", "lp"),
+    ("T12 (text) 待人工分配 names the corpse's id", P, '        body = m.get("corpse_name") or m.get("corpse")',
+     '        body = m.get("corpse")', "lp"),
+    ("T13 (text) who looted left out", P, "            parts.append(f\"{g.get('who')} 拾 {corpse_text(",
+     "            parts.append(f\"拾 {corpse_text(", "lp"),
+    ("T14 (text) runner: the record's levels not kept", R, '                run["levels"][str(x["id"])] = lv',
+     "                pass", "lp"),
+    ("T15 (text) runner: the corpse line without its level", R,
+     '        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),\n'
+     '                  ok=True, gold=r["gold"] or None,',
+     '        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=None,\n'
+     '                  ok=True, gold=r["gold"] or None,', "lp"),
+    ("T16 (text) runner: the corpse line's items without quality / class", R,
+     '                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest", "quality", "class")',
+     '                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest")', "lp"),
+    ("T17 (text) runner: no marks at the loot", R, "                                      **plan.item_marks(i, self.items)) for i in r[\"items\"]], needs)",
+     "                                      ) for i in r[\"items\"]], needs)", "lp"),
+    ("T18 (text) runner: the summary not refreshed from the cache at the end", R,
+     '                    items=[dict(i, **plan.item_marks(i, self.items)) for i in g["items"]]) for g in run["got"].values()]',
+     '                    items=list(g["items"])) for g in run["got"].values()]', "lp"),
+    ("T19 (text) runner: a looted corpse's part without its level", R, '        got = [dict(g, level=lv.get(g.get("id")),',
+     "        got = [dict(g, level=None,", "lp"),
+    ("T20 (text) runner: a corpse not looted without its level", R,
+     '        skipped = [dict(s, level=lv.get(str(s.get("id")))) for s in run["skipped"]]',
+     '        skipped = list(run["skipped"])', "lp"),
+    ("T21 (text) runner: one part per member (two corpses run together)", R,
+     '        g = run["got"].setdefault((n, t["cid"]),', '        g = run["got"].setdefault(n,', "lp"),
+    ("T22 (text) runner: the dry run's corpse line without its level", R,
+     '                          level=run["levels"].get(t["corpse"]), rule=t["rule"],',
+     "                          level=None, rule=t[\"rule\"],", "lp"),
+    ("T23 (text) runner: the nothing corpse line without its level", R,
+     '        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),\n'
+     '                  ok=True, nothing=True,',
+     '        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=None,\n'
+     '                  ok=True, nothing=True,', "lp"),
+    ("T24 (text) runner: the failed corpse line without its level", R,
+     '            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),\n'
+     '                      ok=False, error=ans,',
+     '            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=None,\n'
+     '                      ok=False, error=ans,', "lp"),
+    ("T25 (text) runner: 待人工分配 without the corpse's level", R,
+     '        manual = [dict(m, level=lv.get(str(m.get("corpse")))) for m in run["manual"]]',
+     '        manual = list(run["manual"])', "lp"),
 ]
 
 

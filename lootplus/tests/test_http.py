@@ -105,7 +105,7 @@ class Api(unittest.TestCase):
             stop.set()
             t.join(2)
         self.assertEqual((code, r["accepted"], r["done"]["how"]), (200, True, "done"))
-        self.assertIn("Owenlight 37 铜、Murloc Eye", r["summary"])
+        self.assertIn("Owenlight 拾 Bluegill Forager (L20)：37 铜、Murloc Eye", r["summary"])
 
 
 class NoLooter(unittest.TestCase):

@@ -918,7 +918,7 @@ class Looter:
                "loot_yd": float(loot_yd) if loot_yd else c["loot_yd"], "enemy_yd": enemy_yd,
                "recent": self._recent(now), "requested": False, "corpses": {}, "queues": {}, "cur": {},
                "got": {}, "skipped": [], "manual": [], "unsure": [], "assigned": [], "vendor": None,
-               "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
+               "levels": {}, "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
         self.run = run
         if lv == "live" and source == "record":
             until = now + min(cap, 120.0)
@@ -997,6 +997,12 @@ class Looter:
         p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
                           done_ids=set(self.done_ids) | set(lm), recent=run["recent"], trades=self.trades,
                           method=run["method"], free=free)
+        # Supervisor msg_beb3531da368 (text only): each corpse's level as this record has it (the look's), for the
+        # corpse lines and the summary; one not known is left out
+        for x in rec2.get("corpses") or []:
+            lv = plan.level_of((x or {}).get("level")) if isinstance(x, dict) else None
+            if lv is not None and x.get("id") is not None:
+                run["levels"][str(x["id"])] = lv
         for cp in p["corpses"]:
             run["corpses"][cp["id"]] = {"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"),
                                         "pos": cp["pos"], "first": None, "first_done": False, "after": set(),
@@ -1029,7 +1035,7 @@ class Looter:
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
-                          rule=t["rule"], escort=t["escort"], would="loot")
+                          level=run["levels"].get(t["corpse"]), rule=t["rule"], escort=t["escort"], would="loot")
             return self._end("done", "演练：只计划")
         if not run["corpses"]:
             return self._end("done", "没有尸体")
@@ -1602,8 +1608,8 @@ class Looter:
                     t["retry"] += 1
                     t["order"], t["sent"], t["again"] = None, None, True   # 7.4: walk once more, then loot
                     return
-            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=False, error=ans,
-                      lost=st == "lost" or None)
+            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                      ok=False, error=ans, lost=st == "lost" or None)
             self._escort_done(t)
             run["cur"].pop(n, None)
             if t["kind"] == "first" and not cs["first_done"]:
@@ -1614,9 +1620,12 @@ class Looter:
                 and NOTHING_RE.search(str(r["note"] or "")):
             return self._nothing(n, t, cs, rec, now, str(r["note"])[:160])
         needs = plan.needs_of(self.party, n, now, self.cfg["quests_max_age_s"]) or {}
-        got = plan.match_quests([{"id": i["id"], "name": i.get("name"), "count": i.get("count") or 1}
-                                 for i in r["items"]], needs)
-        g = run["got"].setdefault(n, {"who": n, "gold": 0, "items": []})
+        # Supervisor msg_beb3531da368: each item's quality / class as far as known now (plan.item_marks: the reply's,
+        # else the item cache's; no call for it), and one summary part per member and corpse
+        got = plan.match_quests([dict({"id": i["id"], "name": i.get("name"), "count": i.get("count") or 1},
+                                      **plan.item_marks(i, self.items)) for i in r["items"]], needs)
+        g = run["got"].setdefault((n, t["cid"]), {"who": n, "corpse": t["name"], "id": t["cid"], "gold": 0,
+                                                  "items": []})
         g["gold"] += r["gold"]
         g["items"] += got
         self.gained[n] |= {i["id"] for i in r["items"] if i["id"] is not None}
@@ -1628,8 +1637,10 @@ class Looter:
         # review-lootplus-1b item 2: the config's master looter counts as checked only once a live loot reply of his
         # has master_loot (true); master_loot in someone else's reply: false
         checked = n == self.cfg["master_looter"] if r["master_loot"] else None
-        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, gold=r["gold"] or None,
-                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest") if i.get(k) is not None} for i in got],
+        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                  ok=True, gold=r["gold"] or None,
+                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest", "quality", "class")
+                          if i.get(k) is not None} for i in got],
                   remaining=[{k: i.get(k) for k in ("id", "name", "count", "reason")} for i in r["remaining"]] or None,
                   master_loot=r["master_loot"] or None, master_checked=checked, note=r["note"])
         shown = plan.reply_method(r)
@@ -1671,8 +1682,8 @@ class Looter:
         has a need (or one not known) goes for his own share. A later looter's such answer ends his own share. No
         error either way (nothing counts toward auto_off); run_done names the corpse looted."""
         run = self.run
-        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, nothing=True, note=note,
-                  as_error=as_error or None)
+        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                  ok=True, nothing=True, note=note, as_error=as_error or None)
         self._escort_done(t)
         run["cur"].pop(n, None)
         cs["looted"] = True
@@ -2041,9 +2052,17 @@ class Looter:
         if run["requested"]:
             self._write_request(now, f"run {run['n']} {how}", run["n"])
         secs = round(now - run["t0"], 1)
+        # Supervisor msg_beb3531da368 (text only): the corpses' levels (the record's at the plan) and each item's
+        # quality / class as the item cache has it by now (the item_info loot+ sent for a new item may have come back
+        # since the loot); not known: left out of the text
+        lv = run.get("levels") or {}
+        got = [dict(g, level=lv.get(g.get("id")),
+                    items=[dict(i, **plan.item_marks(i, self.items)) for i in g["items"]]) for g in run["got"].values()]
+        skipped = [dict(s, level=lv.get(str(s.get("id")))) for s in run["skipped"]]
+        manual = [dict(m, level=lv.get(str(m.get("corpse")))) for m in run["manual"]]
         text = plan.summary_text({"n": run["n"], "why": run["why"], "corpses": len(run["corpses"]), "secs": secs,
-                                  "dry_run": run["dry"], "got": list(run["got"].values()), "unsure": run["unsure"],
-                                  "manual": run["manual"], "skipped": run["skipped"], "vendor": run["vendor"]})
+                                  "dry_run": run["dry"], "got": got, "unsure": run["unsure"],
+                                  "manual": manual, "skipped": skipped, "vendor": run["vendor"]})
         if how not in ("done",):
             text += f"（{why}）"
         self._log("stop", run=run["n"], how=how, why=why, kind="B" if halt else "A", halted=stopped or None,
