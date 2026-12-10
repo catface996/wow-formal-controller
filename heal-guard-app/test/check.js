@@ -1115,6 +1115,12 @@ f = g({ breath: 'notice', level: '提示', stage: 1, from: 3, left_s: 169.8, max
 check('breath stage going down, dry run', f.text.startsWith('【演练】【提示】') && f.text.includes('从警告好转'), f);
 f = g({ breath: 'log_error', event: 'ok', error: 'TypeError: x' });
 check('breath log error', f.cls === 'c-error' && f.text.includes('不影响决策'), f);
+// small-3 item 3 (decide/gate.py transport's note): its own bar draining aboard a transport, once an episode, nothing done
+f = g({ breath: 'aboard', gate: 'transport', level: '提示', stage: 1, left_s: 48.5, max_s: 60, age_s: 0.5, swimming: true, at: [6401.2, 783.9, -2.2], src: 5800 }, 'paladin', 'Owenlight');
+check('breath aboard: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenlight' && f.label === '呼吸' && f.cls === 'c-error', f);
+check('breath aboard text', f.text === '【船上】在交通工具上无法呼吸（提示）：剩 48.5 秒（满 60 秒），在 (6401, 784, -2)；在船、电车上守护只观察、不动作（不能移动），这一次只记这一条', f);
+f = g({ breath: 'aboard', dry_run: true }, 'rogue', 'Owenblade');
+check('breath aboard without its numbers, dry run', f.text.startsWith('【演练】【船上】在交通工具上无法呼吸：') && !/undefined|null/.test(f.text), f);
 f = g({ hold: 'Owenheal/A_breath' });
 check('breath hold node translated', f.text.includes('上浮换气'), f);
 f = g({ action: { do: 'move', pos: [10, 0, 15], why: 'breath 15 s left: surface (up)' }, by: 'Owenheal/A_breath', result: { ok: true, tool: 'move_to', ms: 40 } });

@@ -11,7 +11,9 @@ Items: i1 the walk to a ship's pier ends at the land wait point, the wait moves 
 when that point is in the water, and those the ship docked around board with board_transport once it docked
 (longmove/engine.py _ship_wait_cut, _track_dry, _land_check, _carried); i2 before the ship sails every member counted
 aboard who swims, whose breath drains or who stands 1.5 yd below the main gets board_transport again, then move_to the
-main, and while it sails one deck_breath line a member (engine.py _deck_check)."""
+main, and while it sails one deck_breath line a member (engine.py _deck_check); i3 a guard gated on a transport whose
+own breath drains logs one {"breath": "aboard"} line an episode, nothing done (decide/gate.py aboard_breath, runner.py
+gate_note, trees/breath.py bar)."""
 import pathlib
 import sys
 
@@ -22,6 +24,8 @@ E = "longmove/engine.py"
 SW = ["longmove.tests.test_engine.ShipWaitPoint"]
 RD = ["longmove.tests.test_engine.ShipWaitPoint", "longmove.tests.test_engine.Riding"]   # and the rules from before
 DC = ["longmove.tests.test_engine.DeckCheck"]
+G, RN, BR = "decide/gate.py", "decide/runner.py", "decide/trees/breath.py"
+GT = ["decide.tests.test_gate"]
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -135,6 +139,25 @@ MUTS = [
     ("i2 off the deck under a fix is no fault", E,
      '            if n in deck and not m.get("transport"):\n                w.append("off")',
      '            if False:\n                w.append("off")', DC),
+    # item 3: the transport stop's note, one breath line an episode
+    ("i3 no note", G, '        return Stop("transport", "keep", {}, note)', '        return Stop("transport", "keep", {})', GT),
+    ("i3 a failing note fails the round", G, "        except Exception as e:  # noqa: BLE001  a note never changes the stop",
+     "        except ZeroDivisionError as e:  # noqa: BLE001  a note never changes the stop", GT),
+    ("i3 a recovering bar noted", G, '    if not r or not r.get("draining"):', "    if not r:", GT),
+    ("i3 the bar's own seconds", BR, "    return {\"left_s\": round(max(0.0, raw - age_s) if draining else raw, 1), \"raw_s\": raw,",
+     "    return {\"left_s\": round(raw, 1), \"raw_s\": raw,", GT),
+    ("i3 the age without the round's", BR,
+     "    age_s = float(age) + (max(0.0, now - float(src)) if _num(src) else 0.0)", "    age_s = float(age)", GT),
+    ("i3 any status age", BR, "    if age_s > STALE_S:\n        return {\"stale\": True, \"age_s\": round(age_s, 1)}\n    b = me",
+     "    if False:\n        return {\"stale\": True, \"age_s\": round(age_s, 1)}\n    b = me", GT),
+    ("i3 a line every round", RN, "        if key is not None and key != self.noted:", "        if key is not None:", GT),
+    ("i3 the episode never ends", RN, "        self.noted = key\n", "        self.noted = key or self.noted\n", GT),
+    ("i3 a round of the tree does not end it", RN, "        else:\n            self.gate_note(None, info)",
+     "        else:\n            pass", GT),
+    ("i3 the note before the stop's line", RN, "            self.observe(stop, now0)\n            self.gate_note(stop, info)",
+     "            self.gate_note(stop, info)\n            self.observe(stop, now0)", GT),
+    ("i3 the note as an observe line", RN, '            self.log({**note, "src": (info.get("source") or {}).get("seq"),',
+     '            self.log({**note, "observe": stop.why, "src": (info.get("source") or {}).get("seq"),', GT),
 ]
 
 

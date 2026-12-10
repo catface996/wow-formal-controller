@@ -96,6 +96,10 @@ pass; console key kind 「水下呼吸」):
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
   dry       the follow wait is over (out of the water, the bar gone or full): how long it lasted, how many walks to
             the main b_follow sent meanwhile.
+  aboard    (written by the no-action gate's transport check, decide/gate.py, not by this tree; small-3 item 3) its
+            bar drains while it is aboard a ship / zeppelin / tram / elevator, where the guard never moves: one line
+            an episode (the bar draining again later, or the next ride, is a new one), no action: seconds left, the
+            bar's length, the status age, swimming, where it is, gate "transport".
   log_error a log line failed; never changes the decision."""
 from decide.tree import HOLD, Group, Rule
 from .shared import ARRIVE_YD, TICK_SLACK_S, dist, same_map, travel_hold
@@ -167,10 +171,17 @@ def reading(c):
     """The breath bar now: {"left_s", "raw_s", "max_s", "draining", "swimming", "age_s", "read_t"} (read_t: about when
     the status was read); None when the bar is not shown (it breathes); {"stale": True, "age_s"} when the status is
     older than STALE_S or was never read."""
-    me = c.me
-    age_s = status_age(c)
-    if age_s is None:
+    return bar(c.me, c.info, c.now)
+
+
+def bar(me, info, now):
+    """reading() for a member as collected (me) in this round's guard file (info) at now: also for the no-action gate,
+    before any Context (decide/gate.py transport, small-3 item 3)."""
+    age = me.get("status_age_s")
+    if not _num(age):
         return {"stale": True, "age_s": None}
+    src = (info.get("source") or {}).get("ts")
+    age_s = float(age) + (max(0.0, now - float(src)) if _num(src) else 0.0)
     if age_s > STALE_S:
         return {"stale": True, "age_s": round(age_s, 1)}
     b = me.get("breath")
@@ -180,7 +191,7 @@ def reading(c):
     draining = b.get("state") == "draining"
     return {"left_s": round(max(0.0, raw - age_s) if draining else raw, 1), "raw_s": raw,
             "max_s": b.get("max_sec"), "draining": draining, "swimming": me.get("swimming"),
-            "age_s": round(age_s, 1), "read_t": c.now - age_s}
+            "age_s": round(age_s, 1), "read_t": now - age_s}
 
 
 def fighting(c):

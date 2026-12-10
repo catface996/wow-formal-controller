@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from decide import gate, runner
 from decide.execute import Executor
@@ -67,6 +68,37 @@ class Chain(unittest.TestCase):
         stop = gate.first_stop(g, self.info(), 1000.0)
         self.assertEqual((stop.why, stop.extra["legacy"][0]["pid"]), ("paused_legacy", 42))
 
+    @staticmethod
+    def aboard(bar=None, age=0.5, swimming=True, transport=True):
+        m = member("Owenheal")
+        m["transport"], m["swimming"], m["status_age_s"], m["breath"] = transport, swimming, age, bar
+        return m
+
+    def test_the_transport_stop_notes_its_own_breath_draining(self):
+        """small-3 item 3: the stop stays (memory kept, nothing done); its note is the bar draining aboard, the seconds
+        left counted down by the status's age (0.5 s + 1 s since the collector round)."""
+        g = self.guard()
+        drain = {"remaining_sec": 40.0, "max_sec": 60, "state": "draining"}
+        stop = gate.first_stop(g, self.info(Owenheal=self.aboard(drain)), 1001.0)
+        self.assertEqual((stop.why, stop.memory, stop.extra), ("transport", "keep", {}))
+        n = stop.note
+        self.assertEqual((n["breath"], n["gate"], n["left_s"], n["max_s"], n["age_s"], n["swimming"], n["stage"], n["level"]),
+                         ("aboard", "transport", 38.5, 60, 1.5, True, 1, "提示"))
+        self.assertEqual(n["at"], [0.0, 0.0, 0.0])
+        warn = gate.first_stop(g, self.info(Owenheal=self.aboard(dict(drain, remaining_sec=21.0))), 1001.0).note
+        self.assertEqual((warn["left_s"], warn["stage"], warn["level"]), (19.5, 3, "警告"))
+        for bar, age in (({"remaining_sec": 40.0, "max_sec": 60, "state": "recovering"}, 0.5), (None, 0.5),
+                         (drain, 9.5)):
+            stop = gate.first_stop(g, self.info(Owenheal=self.aboard(bar, age=age)), 1001.0)
+            self.assertEqual((stop.why, stop.note), ("transport", None), (bar, age))
+        self.assertIsNone(gate.first_stop(g, self.info(Owenheal=self.aboard(drain, transport=False)), 1001.0),
+                          "under water on foot: the tree runs (breath.py), no gate stop")
+        self.assertIsNone(gate.Stop("x", "keep", {}).note, "the other stops carry no note")
+        with mock.patch.object(gate.breath, "bar", side_effect=ValueError("bad bar")):
+            stop = gate.first_stop(g, self.info(Owenheal=self.aboard(drain)), 1001.0)
+        self.assertEqual((stop.why, stop.memory, stop.note["breath"], stop.note["error"]),
+                         ("transport", "keep", "log_error", "ValueError: bad bar"), "a note that fails is a log_error")
+
 
 class InTheGuard(unittest.TestCase):
     def setUp(self):
@@ -110,6 +142,30 @@ class InTheGuard(unittest.TestCase):
         self.g.memory["kept"] = 1
         self.step(Owenheal=member("Owenheal", alive=False))
         self.assertNotIn("kept", self.g.memory, "dead: forgotten at once")
+
+    def test_one_breath_line_an_episode_aboard_and_nothing_done(self):
+        """small-3 item 3 (2026-12-10 02:09:31-02:12:03: all five in the transport stop, two under the ship's deck with
+        their breath draining, no line): one {"breath": "aboard"} line an episode, no action, memory kept; the bar
+        recovering ends the episode, so does a round the tree runs; the transport stop is logged once as before."""
+        drain = {"remaining_sec": 49.0, "max_sec": 60, "state": "draining"}
+        rec = {"remaining_sec": 50.0, "max_sec": 60, "state": "recovering"}
+        self.g.memory["kept"] = 1
+        rounds = [drain] * 4 + [rec, drain, drain, None, drain]
+        got = []
+        for bar in rounds:
+            d = self.step() if bar is None else self.step(Owenheal=Chain.aboard(bar))
+            got.append((d["observe"], (d["action"] or {}).get("do")))
+        self.assertEqual(got, [("transport", None)] * 7 + [(None, "follow"), ("transport", None)])
+        self.assertEqual(self.g.memory.get("kept"), 1)
+        log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
+        lines = [x for x in log if x.get("breath") == "aboard"]
+        self.assertEqual([x["left_s"] for x in lines], [48.5, 48.5, 48.5], "rounds 1, 6 and 9 (a status 0.5 s old)")
+        self.assertEqual([x.get("src") for x in lines], [1, 1, 1])
+        self.assertTrue(all("observe" not in x and x["gate"] == "transport" for x in lines))
+        self.assertEqual([x["observe"] for x in log if "observe" in x], ["transport", "end", "transport"])
+        self.assertEqual([x["action"]["do"] for x in log if "action" in x], ["follow"], "nothing sent aboard")
+        order = [x.get("observe") or x.get("breath") for x in log if "observe" in x or "breath" in x]
+        self.assertEqual(order[:2], ["transport", "aboard"], "the stop's line first, then its note")
 
 
 if __name__ == "__main__":

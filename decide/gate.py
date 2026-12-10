@@ -15,22 +15,31 @@ a dead character is never asked whether it flies). Only when every check passes 
   4 unreadable     its read failed this round (timeout, loading): memory kept, forgotten after UNREADABLE_FORGET_S
   5 flying         on a flight path (status, or the server refused the last action for one less than
                    FLYING_PROBE_S ago; user 2026-12-04 "在飞行模式，就不要做决策了")
-  6 transport      aboard a ship, zeppelin, tram or elevator (user 2026-12-04 "坐船，坐电梯等都不需要决策")
+  6 transport      aboard a ship, zeppelin, tram or elevator (user 2026-12-04 "坐船，坐电梯等都不需要决策"); its note: its own
+                   breath bar draining there, one {"breath": "aboard"} line an episode (small-3 item 3)
   7 no_position    its own position is unknown this round (was each tree's A_no_pos node)
 
 A Stop says what happens to the tree's memory: "now" (forgotten at once), "after" (forgotten once the same stop has
 lasted UNREADABLE_FORGET_S), "keep" (never). decide/runner.py carries it out and logs {"observe": why} once when the
-stop begins and {"observe": "end"} when the rounds go on again (no line for a stale round).
+stop begins and {"observe": "end"} when the rounds go on again (no line for a stale round). A Stop may carry a note:
+one log line the runner writes once an episode while that stop lasts (it never changes what is done: nothing); the
+transport check's note is its own breath bar draining aboard (small-3 item 3, Supervisor msg_e1fbdb931e51 /
+msg_62793c5505ad: 2026-12-10 02:09:31-02:12:03 all five guards were in this stop while Owenlight and Owenblade rode
+under the ship's deck, their breath draining, and nothing said so).
 
 To add a case: write a check (guard, info, now) -> Stop or None and put it into CHAIN where it belongs."""
 from collections import namedtuple
 
 from collector import snapshot
 
+from .trees import breath
+
 UNREADABLE_FORGET_S = 6.0      # unreadable this long without a break: forgotten as after a death
 FLYING_PROBE_S = 5.0           # a refusal that names the flight path counts as flying this long (the flag can lag)
 
-Stop = namedtuple("Stop", "why memory extra")   # why: the stop's name; memory: now / after / keep; extra: log fields
+# why: the stop's name; memory: now / after / keep; extra: log fields of its line; note: None or one log line for the
+# runner to write once an episode of this stop (Guard.gate_note), never an action
+Stop = namedtuple("Stop", "why memory extra note", defaults=(None,))
 
 
 def _me(info, guard):
@@ -81,8 +90,26 @@ def flying(guard, info, now):
 
 def transport(guard, info, now):
     if _me(info, guard).get("transport"):
-        return Stop("transport", "keep", {})
+        try:
+            note = aboard_breath(guard, info, now)
+        except Exception as e:  # noqa: BLE001  a note never changes the stop
+            note = {"breath": "log_error", "event": "aboard", "error": f"{type(e).__name__}: {str(e)[:160]}"}
+        return Stop("transport", "keep", {}, note)
     return None
+
+
+def aboard_breath(guard, info, now):
+    """The transport stop's note (small-3 item 3): its own breath bar draining (decide/trees/breath.py bar: a status at
+    most breath.STALE_S old, the seconds left counted down by its age) -> {"breath": "aboard", ...}, else None. The
+    stop stays: aboard, no move (move_to is refused while it sails); the line only says so, once an episode."""
+    col = ((info.get("collected") or {}).get("members") or {}).get(guard.name) or {}
+    r = breath.bar(col, info, now)
+    if not r or not r.get("draining"):                 # no bar, recovering, or a status too old ({"stale": True})
+        return None
+    pos = _me(info, guard).get("pos")
+    return {"breath": "aboard", "gate": "transport", "level": breath.LEVEL[breath.stage_of(r["left_s"])][1],
+            "stage": breath.stage_of(r["left_s"]), "left_s": r["left_s"], "max_s": r["max_s"], "age_s": r["age_s"],
+            "swimming": r["swimming"], "at": [round(float(v), 1) for v in pos[:3]] if pos else None}
 
 
 def no_position(guard, info, now):
