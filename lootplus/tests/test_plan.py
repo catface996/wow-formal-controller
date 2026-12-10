@@ -386,6 +386,28 @@ class FirstLooterMostFree(unittest.TestCase):
         h = self.pick(rec)
         self.assertEqual((h["who"], h["rule"], h["why"]), ("Owenheal", "near_free", "选 Owenheal：空格读不到（15 码内）"))
 
+    def test_free_not_known_within_15_yd_after_known_room_outside_it(self):
+        """review-small5-small6-20261210 low 2 (its probe): the corpse 14 yd from the main; Owenlight 12 yd from it,
+        his bag read 900 s old; Owenblade 26 yd, 19 free; Owenheal / Owenfrost 22 / 21 free but they need an escort
+        there. The free-slot tier comes first across the rules: Owenblade (known room, the rule of before), not
+        Owenlight (33eeb04: "选 Owenlight：空格读不到（15 码内）"). Nobody's room known: Owenlight as before."""
+        pos = dict(POS, Owenlight=(2, 0, 0), Owenblade=(-12, 0, 0))
+        can = ("Owenlight", "Owenheal", "Owenfrost", "Owenblade")
+        ms = {n: member(pos[n], free=f) for n, f in {"Owenheal": 22, "Owenfrost": 21, "Owenblade": 19}.items()}
+        rec = record(corpses=[corpse("a", (14, 0, 0), can=can)], Owenlight=member(pos["Owenlight"], age=900), **ms)
+        h = self.pick(rec)
+        self.assertEqual((h["who"], h["rule"], h["why"]),
+                         ("Owenblade", "nearest", "选 Owenblade：15 码内不用陪走的人空格都读不到，选空格读得到的里最近的（26 码）"))
+        stale = {n: member(pos[n], age=900) for n in plan.MEMBERS}
+        rec = record(corpses=[corpse("a", (14, 0, 0), can=can)], **stale)
+        h = self.pick(rec)
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owenlight", "near_free", "选 Owenlight：空格读不到（15 码内）"))
+        drops = {"100": {"4875": {"per_person": False}}}
+        nd = needs(Owenlight=[objective(1387, 4875, 3, 15)])
+        rec = record(corpses=[corpse("a", (14, 0, 0), can=can)], Owenlight=member(pos["Owenlight"], age=900), **ms)
+        self.assertEqual(self.pick(rec, needs=nd, drops=drops)["who"], "Owenblade",
+                         "the quest rule with his room not known: after known room too (as 5.3 before small-6)")
+
     def test_15_yd_and_no_escort(self):
         """Within 15 yd counts (15.0 does, 15.1 not); Owenheal / Owenfrost on a corpse more than escort_yd (4) from
         the main need an escort: not in this rule (the most free of the others goes)."""

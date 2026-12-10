@@ -455,7 +455,10 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
     ("Owentank 空格 5，可用 1 < 2，主力不拾"); his free and usable slots are added to every other why ("；Owentank 空格 6，
     可用 2"); nobody else: no pick with that why, full (the corpse is given up for room: the runner looks at the
     party's room, need_vendor). Room first (5.3): tier 0 free slots
-    known and enough, then 1 not known, each rule tried in tier order; one known to be short of room is never picked
+    known and enough, then 1 not known, each rule tried in tier order, the rule of before ("nearest") included: one
+    within NEAR_YD whose free slots are not known comes after one known to have room outside it or needing an escort
+    (review-small5-small6-20261210 low 2; "选 Owenblade：15 码内不用陪走的人空格都读不到，选空格读得到的里最近的（26 码）");
+    one known to be short of room is never picked
     (loot+ never destroys an item, msg_6391c15f140f): when that leaves nobody, "why" is FULL_WHY and "full" True.
     free: {member: free slots now} over the record's (runner: what loot+ made him take since).
     Another method: the corpse's owner (corpse_owner) is the first looter (the corpse is his), can or not: on master
@@ -511,15 +514,20 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
             picks.append((tier, 1, -u if u is not None else 0, 0 if n in STILL else 1, d, i, n, "near_free",
                           f"选 {n}：空格 {f}" + (f"，可用 {u}" if n == main else "") + f" 最多（{NEAR_YD:.0f} 码内）"
                           if u is not None else f"选 {n}：空格读不到（{NEAR_YD:.0f} 码内）"))
-        late.append((tier, 0 if n in STILL else 1, d, i, n, "nearest",
-                     f"选 {n}：{NEAR_YD:.0f} 码内没有不用陪走的人能拾，选最近的（{d:.0f} 码"
-                     + (f"，{esc} 陪走" if esc else "") + "）"))
+        late.append((tier, 2, 0 if n in STILL else 1, d, i, n, "nearest", (d, esc)))
     if not picks and not late:
         if kept:          # msg_33068adefa11 item 4: the corpse is given up for room (his kept slots): full
             return {"who": None, "why": kept + (f"；{FULL_WHY}" if short else ""), "full": True}
         return {"who": None, "why": FULL_WHY, "full": True} if short else {"who": None, "why": "没有能拾取的人"}
-    best = min(picks) if picks else min(late)
+    # the free-slot tier first across all three (review-small5-small6 low 2): one within 15 yd whose free slots are
+    # not known never beats one known to have room outside it or needing an escort
+    best = min(picks + late)
     who, rule, why = best[-3], best[-2], best[-1]
+    if rule == "nearest":
+        d, esc = why
+        why = (f"选 {who}：" + (f"{NEAR_YD:.0f} 码内不用陪走的人空格都读不到，选空格读得到的里最近的"
+                               if any(p[1] == 1 for p in picks) else f"{NEAR_YD:.0f} 码内没有不用陪走的人能拾，选最近的")
+               + f"（{d:.0f} 码" + (f"，{esc} 陪走" if esc else "") + "）")
     # the main's free and usable slots in every why but the quest rule's (msg_33068adefa11): who else was picked, or
     # him by the rule of before; his near_free why has them already
     if note and rule != "drops" and not (who == main and rule == "near_free"):
