@@ -163,6 +163,58 @@ class Delegated(unittest.TestCase):
             self.assertEqual(loot[0].get("why"), "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 6，可用 2"
                              if who == "Owenblade" else None, (method, deleg))
 
+    def test_a_refusal_s_own_loot_counts_what_each_loot_took(self):
+        """Review-small5-small6-followup-20261210 low 2 (as loot+'s running count and _room): loot+ declined; the main
+        10 free (usable 6), everyone else 1: the scan gives him all three corpses (10, 8, 6 by its count); before each
+        one the walker counts what this stage's loots gave him (one slot per item, against the scan's read): after 4
+        and 3 items he has 3 (usable 0 < 2), so the third is not looted into his kept slots (bea88af: looted): skipped
+        when nobody else has room, given to Owenblade when he has 2. A newer bag read (6 after the first loot) is not
+        counted against: the scan's 10 less 4. Group loot, his own corpses (no why): looted at 3 free as before."""
+        def items(n, k):
+            return [{"id": 9000 + 10 * n + i, "name": f"thing {n}{i}", "count": 1} for i in range(k)]
+        scan = "选 Owentank：空格 6，可用 2 最多（15 码内；读到 10 格，这次扫描已派他 2 具，每具按 2 格算）"
+        kept = "Owentank 空格 3，可用 0 < 2，主力不拾（扫描时读到 10 格，这次已拾 7 件）"
+        skip = ("Owentank", False, scan, f"Owentank 包满：{kept}；包满：没有空格够的人能捡")
+        for blade, refresh, third in ((1, False, skip), (1, True, skip),
+                                      (2, False, ("Owenblade", True,
+                                                  f"Owentank 包满，换人：选 Owenblade：空格 2 最多（15 码内）；{kept}", None))):
+            lp = FakeLooter(delegating=True, accept=False, why="yielding")
+            wd = World(LONG)
+            w = walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n in wd.m:
+                wd.m[n]["bags"] = {"free": 1, "total": 54, "age_s": 10}
+            wd.m["Owentank"]["bags"]["free"] = 10
+            wd.m["Owenblade"]["bags"]["free"] = blade
+            fight(wd, w, [(3, 0, None), (4, 1, None), (5, -1, None)], looter=lp)
+            x, y, z = wd.m["Owentank"]["pos"]
+            wd.m["Owenblade"]["pos"] = [x + 3.0, y + 9.0, z]
+            for i, k in enumerate((4, 3, 2)):
+                wd.loot_answers[wd.corpses[i]["id"]] = {"gold": 1, "items": items(i, k), "remaining": [], "all_stored": True}
+            for _ in range(80):
+                run(wd, w, 1, lp)
+                if refresh and len(wd.loots) == 1:
+                    wd.m["Owentank"]["bags"] = {"free": 6, "total": 54, "age_s": 1}
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            case = (blade, refresh)
+            self.assertEqual([(e["who"], e["ok"]) for e in loot[:2]], [("Owentank", True)] * 2, case)
+            self.assertEqual([(e["who"], e["ok"], e.get("why"), e.get("error")) for e in loot[2:]], [third], case)
+            self.assertEqual([m for _, m, _ in wd.loots], ["Owentank", "Owentank"] + (["Owenblade"] if blade == 2 else []))
+        from lootplus import config as lp_config
+        lp = FakeLooter(delegating=True, accept=False, why="yielding")
+        lp.cfg = dict(lp_config.DEFAULTS, loot_method={"continent": "group", "instance": "master"})
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        assert w.start("0:1,2,3")["ok"]
+        for n in wd.m:
+            wd.m[n]["bags"] = {"free": 3 if n == "Owentank" else 1, "total": 54, "age_s": 10}
+        fight(wd, w, [(3, 0, "Owentank"), (4, 1, "Owentank"), (5, -1, "Owentank")], looter=lp)
+        run(wd, w, 80, lp)
+        self.assertEqual([(e["who"], e["ok"], e.get("why")) for e in wd.events if e["event"] == "loot"],
+                         [("Owentank", True, None)] * 3, "his own corpses: no count, as before")
+
     def test_the_walker_waits_loot_max_s_plus_5_at_most(self):
         lp = FakeLooter()
         wd, w, _ = scenario(lp)

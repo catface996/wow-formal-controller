@@ -5393,14 +5393,59 @@ class Loot(unittest.TestCase):
         todo, skipped = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank", pick=ffa)
         self.assertEqual([(t["who"], t.get("why"), t.get("level")) for t in todo],
                          [("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2", 18),
-                          ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2", None)])
+                          ("Owenblade", "选 Owenblade：空格 3 最多（15 码内；读到 5 格，这次扫描已派他 1 具，每具按 2 格算）；"
+                                        "Owentank 空格 6，可用 2", None)],
+                         "the scan's count (review-small5-small6-followup low 2): his 5 less 2 for the first; equal 3:"
+                         " the tank side, the nearest")
         self.assertEqual(skipped, [{"name": f"{self.PC} 1", "why": "拾取者 Stranger 不在队伍里", "who": "Stranger"}])
         todo, _ = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank", pick={"method": "group"})
         self.assertEqual([(t["who"], t.get("why")) for t in todo],
-                         [("Owentank", None), ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2")])
+                         [("Owentank", None), ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 4，可用 0 < 2，"
+                                                           "主力不拾（读到 6 格，这次扫描已派他 1 具，每具按 2 格算）")],
+                         "the owner's corpse counts too")
         todo, _ = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank")
         self.assertEqual([(t["who"], t.get("why")) for t in todo], [("Owentank", None), ("Owenblade", None)],
                          "no pick: exactly as before (the owner; the nearest)")
+
+    def test_loot_took_counts_one_slot_per_item(self):
+        """The walker's count of what a loot took (review-small5-small6-followup-20261210 low 2): one slot per
+        distinct item (its id, else its name), counted high; nothing for an answer without items."""
+        from longmove.engine import loot_took
+        self.assertEqual(loot_took({"items": [{"id": 1, "count": 2}, {"id": 1}, {"name": "Spider Leg", "count": 2},
+                                              {"name": None}, "x"]}), 2)
+        self.assertEqual((loot_took({"gold": 3}), loot_took("OK"), loot_took(None), loot_took({"items": None})),
+                         (0, 0, 0, 0))
+
+    def test_one_scan_counts_what_it_gave_each_member(self):
+        """Review-small5-small6-followup-20261210 low 2, its probe: the main 6 free (usable 2), everyone else 1, three
+        corpses within 15 yd: the scan gives the main the nearest one and counts it (min_free 2 of his slots), so the
+        other two are skipped for his kept slots instead of all three going to him (bea88af: Owentank x3). The count
+        follows the loot order (nearest the main first, whatever the look's order); the nearest of 3 for Owenblade
+        (5 free): him twice, then nobody. No pick: no count, exactly as before."""
+        from longmove.engine import loot_corpses
+        from longmove import config as cfgmod
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (1, 2, 0)}
+
+        def mem(free):
+            return {n: {"life": "alive", "pos": [float(v) for v in pos[n]], "map": 0, "bags": {"free": f, "age_s": 10}}
+                    for n, f in free.items()}
+        ffa = {"method": "free_for_all"}
+        look = {"entities": [self.corpse(2, (3, 3, 0)), self.corpse(0, (1, 1, 0)), self.corpse(1, (2, 1, 0))]}
+        todo, skipped = loot_corpses(look, mem(dict({n: 1 for n in pos}, Owentank=6)), [0.0, 0.0, 0.0],
+                                     cfgmod.DEFAULTS, main="Owentank", pick=ffa)
+        self.assertEqual([(t["name"], t["who"], t["why"]) for t in todo],
+                         [(f"{self.PC} 0", "Owentank", "选 Owentank：空格 6，可用 2 最多（15 码内）")])
+        kept = "Owentank 空格 4，可用 0 < 2，主力不拾（读到 6 格，这次扫描已派他 1 具，每具按 2 格算）；包满：没有空格够的人能捡"
+        self.assertEqual(skipped, [{"name": f"{self.PC} 1", "why": kept}, {"name": f"{self.PC} 2", "why": kept}])
+        todo, skipped = loot_corpses(look, mem(dict({n: 1 for n in pos}, Owentank=4, Owenblade=5)), [0.0, 0.0, 0.0],
+                                     cfgmod.DEFAULTS, main="Owentank", pick=ffa)
+        self.assertEqual([(t["name"], t["who"]) for t in todo], [(f"{self.PC} 0", "Owenblade"), (f"{self.PC} 1", "Owenblade")])
+        self.assertEqual(skipped, [{"name": f"{self.PC} 2", "why": "Owentank 空格 4，可用 0 < 2，主力不拾；包满：没有空格够的人能捡"}])
+        todo, _ = loot_corpses(look, mem(dict({n: 1 for n in pos}, Owentank=6)), [0.0, 0.0, 0.0], cfgmod.DEFAULTS,
+                               main="Owentank")
+        self.assertEqual([t["who"] for t in todo], ["Owenblade", "Owenlight", "Owenblade"],
+                         "no pick: the nearest member of each, as before")
 
     # --- loot review 2026-12-07 (review-longmove-loot-20261207.md) ------------------------------------------------
     def test_no_loot_at_a_pier_the_boat_still_takes_everyone(self):

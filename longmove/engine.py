@@ -346,7 +346,8 @@ class Walker:
         self.tick_t = None                     # the last tick began then (the watchdog's stall check)
         self.stall_for = None                  # the move (t0) a stall notice went out for
         self.closing = False         # the service exits: no new move (a start waiting for the lock is refused)
-        self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick)
+        self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick); by
+        #                              loot+'s rule also {pick, free0, took} (_loot_room)
         self.looter = None           # loot+ (lootplus/runner.py Looter) when the service hosts it (longmove/__main__.py)
         self.lp = None               # the loot step handed to loot+ (method 2): {run, t0} (_lp_tick)
         self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
@@ -1623,13 +1624,16 @@ class Walker:
         except Exception as e:  # noqa: BLE001  no loot this time, the walk goes on
             self.log("loot_scan", error=str(e)[:160], **extra)
             return
+        pick = self._lp_pick(mem) if refused else None
         todo, skipped = loot_corpses(ans, mem, mp, c, self.bag_full, enemy_yd=enemy_yd, done_ids=self.looted_ids,
-                                     main=self.main, pick=self._lp_pick(mem) if refused else None)
+                                     main=self.main, pick=pick)
         if todo or skipped or refused:
             self.log("loot_scan", corpses=[f"{t['name']} ({t['who']}, {t['yd']} yd)" for t in todo],
                      skipped=skipped or None, enemy_yd=enemy_yd, **extra)
         if todo:
             self.lt = {"t0": now, "queue": todo, "cur": None, "done": 0, "failed": 0}
+            if pick is not None:              # loot+'s rule: the scan's bag read, what this stage's loots took
+                self.lt.update(pick=pick, free0=loot_free(mem, pick), took={})
             self.wait = ("loot", f"战后拾取：{len(todo)} 具")
 
     def _lp_delegating(self):
@@ -1746,6 +1750,8 @@ class Walker:
             if cur["who"] in self.bag_full:
                 self._loot_log(cur, ok=False, error="bag_full", bag_full=True)
                 cur = None
+            elif not self._loot_room(cur, mem):
+                cur = None
         if cur is None:
             self._loot_end(now, "done")
             return True
@@ -1776,6 +1782,34 @@ class Walker:
         lt["cur"] = None
         return False
 
+    def _loot_room(self, cur, mem):
+        """Before the looter of a corpse loot_pick gave walks to it (loot+'s rule, review-small5-small6-followup-
+        20261210 low 2; as loot+'s _room): his free slots now = the scan's bag read - what this stage's loots gave him
+        (lt["took"]: one slot per item of each reply, loot_took); enough (min_free; the main by his usable ones, free
+        - 4), or not known: he goes. Short: loot_pick again on that count for everyone (the scan's read, not a newer
+        one, so nothing counts twice): another one loots it, the loot line's why "Owentank 包满，换人：选 …"; nobody:
+        the corpse is skipped, error "Owentank 包满：…". An owner's corpse (no why), or no pick: as before. -> True
+        when somebody goes."""
+        lt = self.lt
+        pick = lt.get("pick")
+        if pick is None or cur.get("why") is None:
+            return True
+        took = lt["took"]
+        free = {n: f - took.get(n, 0) if f is not None else None for n, f in lt["free0"].items()}
+        who, need = cur["who"], loot_pick_cfg(pick)["min_free"]
+        u = lp_plan.usable_free(who, self.main, free.get(who))
+        if u is None or u >= need:
+            return True
+        held = {n: f"扫描时读到 {lt['free0'][n]} 格，这次已拾 {k} 件" for n, k in took.items()
+                if k and lt["free0"].get(n) is not None}
+        mp = pt(((mem or {}).get(self.main) or {}).get("pos"))
+        new, why = loot_pick(mem, cur["pos"], mp, self.main, self.bag_full, pick, free=free, held=held)
+        if new is None:
+            self._loot_log(cur, ok=False, error=f"{who} 包满：{why}")
+            return False
+        cur["who"], cur["why"] = new, f"{who} 包满，换人：{why}"
+        return True
+
     def _loot_one(self, cur):
         try:
             ans = self._call(cur["who"], "loot", target=cur["id"])
@@ -1783,6 +1817,8 @@ class Walker:
             return self._loot_log(cur, ok=False, error=str(e)[:160])
         finally:
             self._loot_seen(cur["id"])
+        if self.lt is not None and "took" in self.lt:   # loot+'s rule: what this loot gave him (_loot_room)
+            self.lt["took"][cur["who"]] = self.lt["took"].get(cur["who"], 0) + loot_took(ans)
         r = loot_result(ans)
         if r.get("bag_full"):
             self.bag_full.add(cur["who"])     # its bags are full: skip its corpses for this move, destroy nothing
@@ -3613,7 +3649,20 @@ def wakes(e, until="event"):
     return ev in WAIT_EVENTS or (ev == "pause" and (e or {}).get("key") in ("fight", "retreat", "transport"))
 
 
-def loot_pick(mem, p, mp, main, bag_full=(), pick=None):
+def loot_pick_cfg(pick):
+    """loot_pick's settings: pick's min_free, escort_yd, bags_max_age_s (loot+'s config), loot+'s defaults for the
+    ones it lacks."""
+    return dict({k: lp_config.DEFAULTS[k] for k in ("min_free", "escort_yd", "bags_max_age_s")}, **(pick or {}))
+
+
+def loot_free(mem, pick):
+    """Each member's free slots by the view's bag read (lootplus.bags.free_slots, bags_max_age_s old at most; None:
+    not known): the loot stage's read at its scan (Walker._loot_room counts this stage's loots against it)."""
+    age = loot_pick_cfg(pick)["bags_max_age_s"]
+    return {n: lp_bags.free_slots((m or {}).get("bags"), age) for n, m in (mem or {}).items()}
+
+
+def loot_pick(mem, p, mp, main, bag_full=(), pick=None, free=None, held=None):
     """Supervisor msg_32f5906e5ee8 B (msg_499b7a04d9e2): who loots a corpse that is nobody's (free for all) in the
     walker's own loot stage (loot+ declined, or is not delegated to): loot+'s first-looter rule (lootplus.plan.
     first_looter's near_free and its rule of before) on the walker's view. Of the living members with a position, not
@@ -3623,23 +3672,28 @@ def loot_pick(mem, p, mp, main, bag_full=(), pick=None):
     2，主力不拾") within lootplus.plan.NEAR_YD of the corpse, Owenheal / Owenfrost only when the corpse is within
     escort_yd of the main (no walk along), equal free: Owentank / Owenlight / Owenblade first, then the nearest; else
     the nearest (the walker's rule of before); known room before not known all through. pick: {"min_free",
-    "escort_yd", "bags_max_age_s"} (loot+'s config; None: its defaults). -> (who, why): why "选 X：…" with the main's
-    free and usable slots as loot+'s; nobody: (None, why)."""
-    pc = dict({k: lp_config.DEFAULTS[k] for k in ("min_free", "escort_yd", "bags_max_age_s")}, **(pick or {}))
+    "escort_yd", "bags_max_age_s"} (loot+'s config; None: its defaults). free: {member: free slots now} over the bag
+    read (review-small5-small6-followup-20261210 low 2, as loot+'s first_looter free: loot_corpses' running count of
+    the corpses it gave him in this scan, Walker._loot_room's of what this stage's loots gave him; None in it: not
+    known); held: {member: words saying where that count comes from, put with his slots in the why ("选 Owenblade：
+    空格 3 最多（15 码内；读到 5 格，这次扫描已派他 1 具，每具按 2 格算）")}. -> (who, why): why "选 X：…"
+    with the main's free and usable slots as loot+'s; nobody: (None, why)."""
+    pc = loot_pick_cfg(pick)
     need, ent = pc["min_free"], []
     short, kept, note = False, None, None
+    held = held or {}
     order = lambda n: lp_plan.MEMBERS.index(n) if n in lp_plan.MEMBERS else len(lp_plan.MEMBERS)  # noqa: E731
     for n, m in mem.items():
         q = pt(m.get("pos"))
         if m.get("life") != ALIVE or q is None or m.get("drinking") or n in bag_full:
             continue
-        f = lp_bags.free_slots(m.get("bags"), pc["bags_max_age_s"])
+        f = free[n] if free is not None and n in free else lp_bags.free_slots(m.get("bags"), pc["bags_max_age_s"])
         if f is not None and f < need:
             short = True
             continue
         u = lp_plan.usable_free(n, main, f)
         if n == main and f is not None:
-            note = lp_plan.main_free_text(n, f, need)
+            note = lp_plan.main_free_text(n, f, need) + (f"（{held[n]}）" if held.get(n) else "")
             if u < need:
                 kept = note
                 continue
@@ -3647,7 +3701,8 @@ def loot_pick(mem, p, mp, main, bag_full=(), pick=None):
         esc = n != main and n in lp_plan.FOLLOWERS and mp is not None and d3(mp, p) > pc["escort_yd"]
         if d <= lp_plan.NEAR_YD and not esc:
             ent.append((tier, 1, -u if u is not None else 0, 0 if n in lp_plan.STILL else 1, d, order(n), n,
-                        f"选 {n}：空格 {f}" + (f"，可用 {u}" if n == main else "") + f" 最多（{lp_plan.NEAR_YD:.0f} 码内）"
+                        f"选 {n}：空格 {f}" + (f"，可用 {u}" if n == main else "") + f" 最多（{lp_plan.NEAR_YD:.0f} 码内"
+                        + (f"；{held[n]}" if held.get(n) else "") + "）"
                         if u is not None else f"选 {n}：空格读不到（{lp_plan.NEAR_YD:.0f} 码内）"))
         ent.append((tier, 2, d, order(n), n, None))
     if not ent:
@@ -3659,7 +3714,7 @@ def loot_pick(mem, p, mp, main, bag_full=(), pick=None):
     if why is None:
         why = (f"选 {who}：" + (f"{lp_plan.NEAR_YD:.0f} 码内不用陪走的人空格都读不到，选空格读得到的里最近的"
                                if any(x[1] == 1 for x in ent) else f"{lp_plan.NEAR_YD:.0f} 码内没有不用陪走的人能拾，选最近的")
-               + f"（{best[2]:.0f} 码）")
+               + f"（{best[2]:.0f} 码" + (f"；{held[who]}" if held.get(who) else "") + "）")
     if note and not (who == main and best[1] == 1):
         why += f"；{note}"
     return who, why
@@ -3676,11 +3731,20 @@ def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=(), ma
     loot step: loot+'s config, "method" where the main is, "min_free", "escort_yd", "bags_max_age_s"; None: exactly
     as before): a corpse without an owner goes by loot_pick (loot+'s first-looter rule), and on a free for all a
     loot_owner in the party is no owner (as loot+'s plan.corpse_owner: the record's loot_owner is the first to hit),
-    so loot_pick picks there too; one outside the party stays a skip. Skipped: the owner outside the party, dead,
-    drinking or with full bags; nobody to pick (its why)."""
+    so loot_pick picks there too; one outside the party stays a skip. With pick the scan counts what it gave each
+    member (review-small5-small6-followup-20261210 low 2, as loot+'s running count): the corpses are taken nearest
+    the main first (the order they are looted in) and each one given to a member counts min_free of his slots for
+    the next ones (loot_pick's free; its why says it: "读到 6 格，这次扫描已派他 1 具，每具按 2 格算"), so the main's
+    4 kept slots are not given away by a run of corpses (main 6, everyone else 1, 3 corpses: the main 1, the other
+    two skipped "Owentank 空格 4，可用 0 < 2，主力不拾（…）；包满：没有空格够的人能捡"); what the loots really took is
+    looked at before each one (Walker._loot_room). Skipped: the owner outside the party, dead, drinking or with
+    full bags; nobody to pick (its why)."""
     enemy_yd = cfg["loot_enemy_yd"] if enemy_yd is None else enemy_yd
     ffa = (pick or {}).get("method") == lp_plan.FFA
     ents = [e for e in ((look or {}).get("entities") or []) if isinstance(e, dict)]
+    if pick is not None:                               # nearest the main first: the room goes to the first looted
+        ents.sort(key=lambda e: d3(pt(e.get("pos")), mp) if pt(e.get("pos")) and mp is not None else math.inf)
+        pc, reads, given = loot_pick_cfg(pick), loot_free(mem, pick), {}
     living = [(p, e.get("rank") in BIG_RANKS) for e in ents
               if e.get("kind") == "creature" and e.get("alive") is not False and e.get("reaction") == "hostile"
               for p in [pt(e.get("pos"))] if p]
@@ -3708,7 +3772,9 @@ def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=(), ma
             who = min(ok, key=lambda n: d3(pt(mem[n]["pos"]), p)) if ok else None
             why = None if ok else "没有能拾取的人"
         elif why is None and not owner:
-            who, pick_why = loot_pick(mem, p, mp, main, bag_full, pick)
+            free = {n: reads[n] - pc["min_free"] * k for n, k in given.items() if reads.get(n) is not None}
+            held = {n: f"读到 {reads[n]} 格，这次扫描已派他 {given[n]} 具，每具按 {pc['min_free']} 格算" for n in free}
+            who, pick_why = loot_pick(mem, p, mp, main, bag_full, pick, free=free, held=held)
             why = None if who else pick_why
         if why is None:
             m = mem.get(who)
@@ -3720,8 +3786,18 @@ def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=(), ma
             out.append({"id": str(e["id"]), "name": name, "pos": p, "who": who, "yd": round(d, 1),
                         **({"why": pick_why} if pick_why else {}),
                         **({"level": lp_plan.level_of(e.get("level"))} if lp_plan.level_of(e.get("level")) else {})})
+            if pick is not None:
+                given[who] = given.get(who, 0) + 1     # an owner's corpse takes his slots too
     out.sort(key=lambda t: t["yd"])
     return out, skipped
+
+
+def loot_took(ans):
+    """The free slots a loot answer took, counted high: one per distinct item (id, else name) it gave (a stack it
+    added to may have taken none); the walker knows no inventory (loot+ counts new ids against the member's)."""
+    xs = ans.get("items") if isinstance(ans, dict) else None
+    return len({x.get("id") if x.get("id") is not None else x.get("name") for x in xs or [] if isinstance(x, dict)}
+               - {None})
 
 
 def loot_quality(ans, items=None):
