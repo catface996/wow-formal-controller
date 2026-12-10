@@ -48,7 +48,14 @@ stand forgets the refusal).
 
 The commit after reviews/review-small2-postapproval2-20261210.md: b46 / b47, on the refusal only the stall needs a
 main who stands since the FOLLOW_REACT_S sample (b46 the condition dropped, b47 its 1 yd as 10 yd); b44 follows the
-lines it sits between."""
+lines it sits between.
+
+The commit after reviews/review-small2-postapproval3-20261210.md (F3): b48 / b49, once refused a re-send of the follow
+to the same one keeps the first send's time as the window's start (b48 that undone, b49 kept for a follow on someone
+else too); b14, b22 and b30 follow the lines it changed. Left out as equivalent in practice: the window from the
+previous send instead of the first (old["sent"] for old.get("window", old["sent"])): with a refusal held only
+b_follow sends the follow again to the same one, at least REFOLLOW_S less TICK_SLACK_S apart, so the window's first
+sample (FOLLOW_STALL_S less TICK_SLACK_S old) is never older than the previous send."""
 import pathlib
 import sys
 
@@ -190,8 +197,9 @@ MUTS = [
      '    if False:\n        return None   # within', FS),
     ("b13 never within 5 yd", S, '    if d <= FOLLOW_MAX_YD and dist(b["main"], main["pos"]) < FOLLOW_STILL_YD:',
      '    if d <= FOLLOW_MAX_YD:', FS),
-    ("b14 a follow sent inside the window counts", S, 'if a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"]',
-     'if a is None or not a["me"]', FS),
+    ("b14 a follow sent inside the window counts", S,
+     'if a is None or a["t"] < f.get("window", f["sent"]) - TICK_SLACK_S or not a["me"]', 'if a is None or not a["me"]',
+     FS),
     ("b15 another main at the window's start", S, 'or a["id"] != main["id"] or b["id"] != main["id"]:',
      'or b["id"] != main["id"]:', FS),
     ("b16 another main a second ago", S, 'or a["id"] != main["id"] or b["id"] != main["id"]:', 'or a["id"] != main["id"]:', FS),
@@ -203,7 +211,8 @@ MUTS = [
      'or main["name"] == c.name:', FS),
     ("b21 a 2.5 s window", S, "    a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)\n    on = _stall_goes_on",
      "    a = _sample_by(w, c.now - FOLLOW_STALL_S - TICK_SLACK_S)\n    on = _stall_goes_on", FS),
-    ("b22 the main not read a second ago counts", S, 'or not a["main"] or not b["main"] \\', 'or not a["main"] \\', FS),
+    ("b22 the main not read a second ago counts", S, 'or not a["main"] \\\n            or not b["main"] or a["id"]',
+     'or not a["main"] \\\n            or a["id"]', FS),
     # B, review-small2-20261210 item 2 (Supervisor msg_533b728c48fc): two re-sends without a step -> as refused, walk
     ("b23 no walk after the re-sends", S, '    if (k and k["n"] >= FOLLOW_STALL_TRIES) or before:', '    if before:', FS),
     ("b24 three re-sends", S, "FOLLOW_STALL_TRIES = 2", "FOLLOW_STALL_TRIES = 3", FS),
@@ -220,8 +229,8 @@ MUTS = [
     ("b29 the walk without the refused mark", S, '        m["follow"], m["follow_refused"] = None, c.now\n',
      '        m["follow"] = None\n', FS),
     ("b30 the re-sent follow's window not waited for", S,
-     '    if (not k and not c.memory.get("follow_refused_once")) or a is None or a["t"] < f["sent"] - TICK_SLACK_S \\\n'
-     '            or not a["me"] or a["id"] != main["id"]:',
+     '    if (not k and not c.memory.get("follow_refused_once")) or a is None \\\n'
+     '            or a["t"] < f.get("window", f["sent"]) - TICK_SLACK_S or not a["me"] or a["id"] != main["id"]:',
      '    if (not k and not c.memory.get("follow_refused_once")) or a is None \\\n'
      '            or not a["me"] or a["id"] != main["id"]:', FS),
     ("b31 the walk goes to a point beside the main", S, '    return go(c, main["pos"], why, FOLLOW_MOVE_S) or HOLD',
@@ -278,6 +287,14 @@ MUTS = [
     ("b47 after a refusal a main who set off under 10 yd stands", S,
      '        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= FOLLOW_STILL_YD:',
      '        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= 10.0:', FS),
+    # review-small2-postapproval3-20261210 F3: once refused, a re-send of the follow to the same one keeps the first
+    # send's time as the window's start (learn_common, memory["follow"]["window"])
+    ("b48 once refused a re-send restarts the window (F3 undone)", S,
+     '            if old and old.get("id") == a.get("target") and m.get("follow_refused_once"):\n'
+     '                m["follow"]["window"] = old.get("window", old["sent"])\n', '', FS),
+    ("b49 the kept window goes over to a follow on someone else", S,
+     '            if old and old.get("id") == a.get("target") and m.get("follow_refused_once"):',
+     '            if old and m.get("follow_refused_once"):', FS),
     # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
     ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
     ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',

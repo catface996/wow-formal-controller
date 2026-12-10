@@ -19,7 +19,9 @@ was counted so in this out-of-combat stretch, every later stall walks at once, w
 (Supervisor msg_7336a6783da6 (1), review-small2-followup2-20261210; within 20 yd of where it was refused before,
 msg_19a5fe3bbf60 for review-small2-followup-20261210 item 2: RefusedBefore, A600YdWalk); after a refusal also while
 the main stands beyond 5 yd (review-small2-postapproval-20261210 item 1), stood since FOLLOW_REACT_S ago: a main
-who just set off is the first rule's, with its 1 s for a working follow (review-small2-postapproval2-20261210).
+who just set off is the first rule's, with its 1 s for a working follow (review-small2-postapproval2-20261210); a
+re-send to the same main then keeps the first send's time as the window's start (review-small2-postapproval3-20261210
+F3: TheKeptWindow).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import math
 import unittest
@@ -292,6 +294,57 @@ class TheWindow(unittest.TestCase):
         self.assertEqual([x["t"] for x in c.memory["follow_watch"]], [101.0, 102.0, 103.0, 104.0, 105.0])
 
 
+class TheKeptWindow(unittest.TestCase):
+    """review-small2-postapproval3-20261210 F3 on its own: learn_common keeps the first send's time as the window's
+    start (memory["follow"]["window"]) for a re-send of the follow to the same one while the refusal of this
+    out-of-combat stretch is held, and follow_stalled reads it. TheWindow's watch: the main 2136 walked 3 yd by 102.0,
+    the follower stood; judged at 103.0, so a window from 102.0 has not had its time and one from 100.0 has."""
+
+    def judged(self, learnt, refused=True):
+        """learnt: (t, action, ok) learnt in turn by learn_common -> (follow_stalled at 103.0, memory["follow"])."""
+        tw = TheWindow()
+        c = tw.ctx(tw.watch())
+        c.memory.pop("follow")
+        if refused:
+            c.memory["follow_refused_once"] = {"at": [0.0, 0.0, 0.0], "t": 90.0}
+        for t, a, ok in learnt:
+            S.learn_common(c, {"t": t, "action": a, "result": {"ok": ok}})
+        return tw.stalled(c), c.memory.get("follow")
+
+    @staticmethod
+    def on(mid="2136"):
+        return {"do": "follow", "target": mid}
+
+    def test_a_resend_to_the_same_main_keeps_the_first_send(self):
+        st, f = self.judged([(98.0, self.on(), True), (100.0, self.on(), True), (102.0, self.on(), True)])
+        self.assertEqual((f["sent"], f["window"]), (102.0, 98.0))
+        self.assertEqual((st["main_yd"], st["me_yd"], st["yd"]), (3.0, 0.0, 9.0))
+        st, f = self.judged([(100.0, self.on(), True), (102.0, self.on(), True)])
+        self.assertIsNotNone(st, "the re-send at 102.0 does not restart it (fd6a4a1: None)")
+
+    def test_a_follow_on_someone_else_before_it_starts_fresh(self):
+        """Per main: the first send was on 2135 (another main then); the follow on 2136 at 102.0 has its own time."""
+        st, f = self.judged([(100.0, self.on("2135"), True), (102.0, self.on(), True)])
+        self.assertIsNone(st)
+        self.assertNotIn("window", f)
+
+    def test_without_the_refusal_fresh(self):
+        """No refusal held (none in this stretch, or forgotten: a fight, the follow moving it again): each send its own
+        time, as before F3."""
+        st, f = self.judged([(100.0, self.on(), True), (102.0, self.on(), True)], refused=False)
+        self.assertIsNone(st)
+        self.assertNotIn("window", f)
+
+    def test_a_follow_over_in_between_starts_fresh(self):
+        """A move (any move_to ends the server follow), a stop_follow or a refused follow between the sends."""
+        for a, ok in (({"do": "move", "pos": [1.0, 0.0, 0.0]}, True), ({"do": "stop_follow"}, True),
+                      (self.on(), False)):
+            with self.subTest(between=a["do"], ok=ok):
+                st, f = self.judged([(100.0, self.on(), True), (101.0, a, ok), (102.0, self.on(), True)])
+                self.assertIsNone(st)
+                self.assertNotIn("window", f)
+
+
 class TheMage(unittest.TestCase):
     def test_the_mage_follows_again_too(self):
         s = standing_follower(sim=TM.Sim)
@@ -469,7 +522,8 @@ class RefusedBefore(unittest.TestCase):
     (review-small2-postapproval-20261210 item 1: longmove waiting for Owenheal, the follow sent every 3 s without a
     step until the move stopped after 40 s), within FOLLOW_MAX_YD of a main who stands still never. That main stands
     since the FOLLOW_REACT_S sample (review-small2-postapproval2-20261210): one who just set off is the first rule's,
-    and a working follow that moves it a round late is no refusal."""
+    and a working follow that moves it a round late is no refusal. A re-send of the follow to the same main keeps the
+    first send's time as the window's start while the refusal is held (review-small2-postapproval3-20261210 F3)."""
 
     @staticmethod
     def walks(out):
@@ -501,16 +555,17 @@ class RefusedBefore(unittest.TestCase):
     def east(p, yd):
         return [p[0] + yd, p[1], p[2]]
 
-    def far_away(self):
+    def far_away(self, sim=Sim):
         """... then the main goes 92 yd farther east (rounds 7-10) and stands; the refused walk (12 yd a round) gets
         Owenheal to him before FOLLOW_REFUSED_S is over (round 15), the follow again round 16 (0 yd), and Owenheal
-        stands under it from then on: the place it stands is noted 2 s on (follow_still)."""
-        s, out = self.refused_at_the_start(walk_yd=12.0)
+        stands under it from then on: the place it stands is noted 2 s on (follow_still). sim: the mage's, Owenfrost
+        the same way."""
+        s, out = self.refused_at_the_start(walk_yd=12.0, sim=sim)
         p = along(START, STEP, 9.0)
         far = self.east(p, 92.0)
         self.on(s, out, [self.east(p, 23.0 * k) for k in range(1, 5)] + [far] * 6)
         self.assertEqual(follows(out[16]), ("B_out_of_combat/follow_main", "Owentank 0 yd"))
-        self.assertGreater(math.dist(s.party["Owenheal"]["pos"], START), 90.0)
+        self.assertGreater(math.dist(s.party["Owenfrost" if sim is TM.Sim else "Owenheal"]["pos"], START), 90.0)
         self.on(s, out, [far] * 3)
         self.assertEqual(s.guard.memory["follow_still"]["at"][:2], [round(v, 2) for v in far[:2]])
         return s, out, far
@@ -729,15 +784,53 @@ class RefusedBefore(unittest.TestCase):
 
     def test_after_b_follows_resend_at_the_start_the_walk_after_its_window(self):
         """The long stand of the first test, the follow never moving Owenheal, the main walking on: b_follow re-sends
-        the follow the round he sets off (24, 3 s since the last), and that follow has its FOLLOW_STALL_S (a follow
-        sent inside the window had no time): nothing round 25, the walk round 26, as refused at once, no re-send of
-        follow_stalled (as 244c214; 8eb6c37 walked round 24)."""
+        the follow the round he sets off (24, 3 s since the last). Once refused, a re-send to the same main keeps the
+        first send's time (round 16) as the window's start (review-small2-postapproval3-20261210 F3): the walk round
+        25, the round after he set off, as refused at once, no re-send of follow_stalled (ad58008: round 26, the
+        re-send's own FOLLOW_STALL_S first; 8eb6c37 walked round 24)."""
         s, out, t0, before = self.set_off()
         self.assertEqual(follows(out[24]), ("B_out_of_combat/follow_main", "Owentank 9 yd, not moving 8 s"))
-        self.assertIsNone(follows(out[25]) or moves(out[25]))
-        self.assertEqual((self.resends(out), self.walks(out)), ([2, 4], [6, 26]))
-        self.assertIn("Owentank 23 yd: it 0.0 yd in 2 s, the follow was refused 20 s ago in this out-of-combat stretch",
-                      moves(out[26])[2])
+        self.assertEqual((self.resends(out), self.walks(out)), ([2, 4], [6, 25]))
+        self.assertIn("Owentank 16 yd: it 0.0 yd in 2 s, the follow was refused 19 s ago in this out-of-combat stretch",
+                      moves(out[25])[2])
+
+    def test_after_a_long_stand_the_walk_the_round_after_he_set_off(self):
+        """review-small2-postapproval3-20261210 F3: the refusal kept, the follower under the follow on the main (sent
+        round 16, far_away), the main 2 yd off stands 20 s (rounds 20-39: within 5 yd, nothing), sets off round 40 and
+        walks on; the follow never moves it. b_follow re-sends the follow round 40 (24 s since the last; 7 yd a round:
+        9 yd off, standing over 3 s; 12 yd: beyond 10 yd), and the walk comes round 41, the round after he set off
+        (fd6a4a1: round 42, the re-send's own FOLLOW_STALL_S first). The mage the same."""
+        for sim, who, step in ((Sim, "Owenheal", 7.0), (Sim, "Owenheal", 12.0), (TM.Sim, "Owenfrost", 7.0)):
+            with self.subTest(who=who, step=step):
+                s, out, far = self.far_away(sim=sim)
+                base = self.east(far, 2.0)
+                self.on(s, out, [base] * 20 + [self.east(base, step * k) for k in range(1, 5)])
+                self.assertEqual([follows(d) or moves(d) for d in out[20:40]], [None] * 20, "he stands within 5 yd")
+                self.assertEqual(follows(out[40])[0], "B_out_of_combat/follow_main")
+                self.assertEqual(out[41]["by"], f"{who}/B_out_of_combat/follow_stalled")
+                self.assertEqual((self.resends(out), self.walks(out)), ([2, 4], [6, 41]))
+                by, pos, why = moves(out[41])
+                self.assertEqual(pos, [round(v, 2) for v in self.east(base, 2 * step)], "to where he stands")
+                self.assertIn("the follow was refused 35 s ago in this out-of-combat stretch", why)
+
+    def test_the_kept_window_goes_with_the_refusal(self):
+        """F3 only while the refusal is held: the follow moves Owenheal again (0.4 yd, then 1.2 yd: round 21, as in
+        test_the_follow_moving_it_again_forgets_it) and the refusal goes; the main stands, then sets off 13 yd in one
+        round (26) and walks on. b_follow's re-send that round has its own window again (sent round 26, not the first
+        send of round 16): the first re-send of follow_stalled round 28, the second round 30, the walk after them
+        round 32 (with round 16's time kept: re-sends rounds 27 and 28, the walk round 29)."""
+        s, out, far = self.far_away()
+        s.set("Owenheal", pos=self.east(s.party["Owenheal"]["pos"], 0.4))
+        self.on(s, out, [far])
+        s.set("Owenheal", pos=self.east(s.party["Owenheal"]["pos"], 1.2))
+        self.on(s, out, [far])
+        self.assertNotIn("follow_refused_once", s.guard.memory)
+        self.on(s, out, [far] * 4 + [self.east(far, 13.0 + 7.0 * k) for k in range(2)])
+        self.assertEqual(follows(out[26]), ("B_out_of_combat/follow_main", "Owentank 11 yd"))
+        self.assertNotIn("window", s.guard.memory["follow"], "its own send's time")
+        self.on(s, out, [self.east(far, 13.0 + 7.0 * k) for k in range(2, 7)])
+        self.assertEqual((self.resends(out), self.walks(out)), ([2, 4, 28, 30], [6, 32]))
+        self.assertIn("the follow sent again 2 times did not move it", moves(out[32])[2])
 
     def recorded_start(self, sim, who, rows):
         """rows (ts, Owentank, the follower) of data/observe/rounds-1312.jsonl, the follower under its follow on
@@ -786,7 +879,9 @@ class A600YdWalk(unittest.TestCase):
     time, and longmove waits for Owenheal 5 times about 2 s (6104c14: 125 s, two re-sends before every walk and 6
     waits of 4-6 s; each refusal 71-91 yd from the last, beyond its 20 yd). A follow that works, starting 0-3 s after
     the call (a re-sent one does not restart it): 86-88 s, no walk, as before. With group_yd 24 (the reviewer's
-    cycle_trace.py, review-small2-postapproval-20261210 item 1) 107 s; a68cb8a stopped at 74 s ("Owenheal 掉队 28 码，
+    cycle_trace.py, review-small2-postapproval-20261210 item 1) 102 s (107 s before review-small2-postapproval3-20261210
+    F3: once refused, follow_main's re-send in the round the main set off restarted the stall's window); a68cb8a
+    stopped at 74 s ("Owenheal 掉队 28 码，
     等了 40 秒没跟上"): follow_main's 3 s re-send came in the round longmove stood the main to wait for Owenheal, and
     with the main standing no stall was seen after the refusal."""
 
@@ -833,7 +928,7 @@ class A600YdWalk(unittest.TestCase):
     def test_the_follow_never_moves_it_group_yd_24(self):
         phase, secs, by, _waits = self.run_walk(False, group_yd=24.0)
         self.assertEqual(phase, "arrived")
-        self.assertLessEqual(abs(secs - 107), 2, secs)
+        self.assertLessEqual(abs(secs - 102), 2, secs)
         self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 2, by)
         self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 7, by)
 
