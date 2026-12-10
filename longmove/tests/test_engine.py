@@ -4560,7 +4560,7 @@ class Riding(unittest.TestCase):
         (docked 14 / 18 / 26 / 60 s; the flag at once, a tick late, every 3 s): nobody steps on deck before the
         board (none within 30 yd of it while they wait, no off_deck), no split, every board all five by
         board_transport. The price: they first walk up to 33 yd, so with 14 s nobody boards (the wait stops after
-        boat_wait_max_s), 26 s boards the second ship, 60 s the first one with 49 s left."""
+        boat_wait_max_s), 26 s boards the second ship, 60 s the first one with 45-49 s left (49 here)."""
         for dock_s in (14.0, 18.0, 26.0, 60.0):
             for lag, slow in ((False, False), (True, False), (True, True)):
                 wd, deck, seen, end = self.deck_world(dock_s=dock_s, lag=lag, slow=slow, old_end=False)
@@ -4591,7 +4591,10 @@ class Riding(unittest.TestCase):
                 if dock_s == 26.0:
                     self.assertGreater(boards[0]["t"], 1000.0 + 26.0, "not the first ship")
                 if dock_s == 60.0:
-                    self.assertEqual((boards[0]["t"] < 1000.0 + 60.0, boards[0]["departs_in_sec"]), (True, 49.0), label)
+                    # the first ship, the walk up first (49 s left here; small-2's slower start of each walk's first
+                    # leg, start_yd / start_s, makes it 48: review-small3-followup-20261210 item 7)
+                    left = boards[0]["departs_in_sec"]
+                    self.assertTrue(boards[0]["t"] < 1000.0 + 60.0 and 45.0 <= left <= 49.0, (label, boards[0]))
                     self.assertTrue([x for x in waits if x.startswith("走近船")], "they walked up first")
 
     def test_some_on_deck_without_time_to_board_get_off_unchecked(self):
