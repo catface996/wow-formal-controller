@@ -56,7 +56,9 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     in the last episode the only dry point known lay straight above at (-11020, 504.5, 21.7), the guards sent "up"
     eleven times until 0 s were left and Owenheal and Owenfrost drowned). The first real step walks to a DRY point (a
     real point where somebody's own fresh status said "not swimming") at least MIN_AWAY_YD in 2-D away (a dry point
-    straight above, at the same x, y, does not count) that it can reach (reach_yd: its 3-D distance x REACH_DETOUR
+    straight above, at the same x, y, does not count), at most DRY_MAX_UP_YD (4) above where it is (a bridge deck does
+    not count either: review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; every source and dry_any alike), that
+    it can reach (reach_yd: its 3-D distance x REACH_DETOUR
     within what it swims, SWIM_YD_S, in the seconds left less REACH_SPARE_S), from the first source that has one:
       "dry_own"     its own dry trail, newest first (memory["breath_dry"], kept by prepare: where its own status, at most
                     DRY_FRESH_S old, said not swimming; one every DRY_SPACING_YD, on this map, none recorded while the
@@ -74,9 +76,10 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
     point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
-    of reach). A way's point that made no progress (rose / came closer less than RISE_MIN_YD in RESEND_S; arriving
-    there without air is none either, judged on a status read after it first got there: review-small4-20261210 low 3,
-    the row surface_there holds until then) or that the server refused is failed for the episode; the next pick is the first
+    of reach, never one more than DRY_MAX_UP_YD above it). A way's point that made no progress (rose / came closer
+    less than RISE_MIN_YD in RESEND_S; arriving there without air is none either, judged on a status read after it
+    first got there: review-small4-20261210 low 3, the row surface_there holds until then) or that the server refused
+    is failed for the episode; the next pick is the first
     way (dry ways first again) with a point that did not fail. When every known point has failed they count again
     (the line says again); when nothing is known at all it sends nothing (HOLD, one "surface" line with how "none") and
     looks again every RESEND_S (a member may reach land). Progress is judged only on a status read RESEND_S after the
@@ -119,7 +122,8 @@ pass; console key kind 「水下呼吸」):
             dry_main / up / air / dry_any / none; older lines: shore, shore_main, shore_own), why (first / refused /
             no_progress / found), from, to, reach_yd; early on the first one of a stuck episode; to_ref for the dry
             ways (source own_dry / member / main_dry, member, yd, yd_2d, age_s); skipped (a way with no point now and
-            why: none / near (all nearer than MIN_AWAY_YD in 2-D) / far (out of reach) / failed / here / tried);
+            why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it) / far (out
+            of reach) / failed / here / tried);
             again (every known point had failed: they count again).
   ok        it breathes again: how long it had no air, the lowest seconds left, whether it surfaced, the last way,
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
@@ -163,6 +167,11 @@ SHORE_MAX_YD = 40.0
 # With 29.5 s left (W3, stuck at stage 2) that is 89 yd, with 20 s 54 yd, with 10 s 18 yd: 08:42:02's way in, 42 yd
 # off, fits, the 40 yd of SHORE_MAX_YD did not.
 MIN_AWAY_YD = 8.0
+# review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most this much higher than where it is
+# now counts, from every source and for dry_any (a bridge deck over the river does not: the reviewer's probe tried seven
+# deck points from under the bridge and drowned; on 2026-12-10 the rock was 2.5 yd up, the bank point that got them out
+# 1.2 yd)
+DRY_MAX_UP_YD = 4.0
 SWIM_YD_S, REACH_DETOUR, REACH_SPARE_S = 4.7, 1.3, 5.0
 # another member stands on dry ground: its own status at most this old says swimming false (the collector's default
 # status_s 2 plus a round; live status_s is 1)
@@ -638,29 +647,42 @@ def _ref(ref, pos, p):
     return {"to_ref": dict(ref, yd=round(dist(pos, p), 1), yd_2d=round(_d2(pos, p), 1))}
 
 
+def _high(pos, p):
+    """More than DRY_MAX_UP_YD above where it is now (a bridge deck over the river): no dry point it climbs out at
+    (review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; every source and dry_any alike)."""
+    me, its = _z(pos), _z(p)
+    return me is not None and its is not None and its - me > DRY_MAX_UP_YD
+
+
 def _dry(c, way, pos, r, ep):
     """A dry way's point: the first of its source's points (in the source's order) at least MIN_AWAY_YD away in 2-D,
-    within reach_yd of the seconds left, not failed this episode -> (point, {"to_ref"}) or (None, why: none (no point) /
-    near (only points straight above) / far (out of reach) / failed)."""
+    at most DRY_MAX_UP_YD above it, within reach_yd of the seconds left, not failed this episode -> (point, {"to_ref"})
+    or (None, why: none (no point) / near (only points straight above) / high (more than 4 yd up) / far (out of reach) /
+    failed)."""
     reach, seen = reach_yd(r["left_s"]), set()
     for p, ref in SOURCES[way](c, pos):
         if _d2(pos, p) < MIN_AWAY_YD:
             seen.add("near")
+        elif _high(pos, p):
+            seen.add("high")
         elif dist(pos, p) > reach:
             seen.add("far")
         elif _failed(ep, p):
             seen.add("failed")
         else:
             return list(p), _ref(ref, pos, p)
-    return None, next((w for w in ("failed", "far", "near") if w in seen), "none")
+    return None, next((w for w in ("failed", "far", "high", "near") if w in seen), "none")
 
 
 def _any_dry(c, pos, ep):
-    """"dry_any": the nearest known dry point of the three sources at another x, y (more than ARRIVE_YD in 2-D), also
-    one nearer than MIN_AWAY_YD or out of reach, not failed -> (point, {"to_ref"}) or (None, "none")."""
+    """"dry_any": the nearest known dry point of the three sources at another x, y (more than ARRIVE_YD in 2-D) and at
+    most DRY_MAX_UP_YD above it, also one nearer than MIN_AWAY_YD or out of reach, not failed -> (point, {"to_ref"}) or
+    (None, "none")."""
     best = None
     for way in DRY_WAYS:
         for p, ref in SOURCES[way](c, pos):
+            if _high(pos, p):
+                continue                       # a bridge deck above it: not even as the last resort (low 4)
             if _d2(pos, p) > ARRIVE_YD and not _failed(ep, p) and (best is None or dist(pos, p) < best[0]):
                 best = (dist(pos, p), p, ref)
     return (list(best[1]), _ref(best[2], pos, best[1])) if best else (None, "none")

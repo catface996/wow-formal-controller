@@ -16,8 +16,8 @@ under a yard of reach); _keep_main_dry after the own stale-status return (only w
 so b_follow never has itself as the main); c: the first walk's start moved to where the main stands (_water_lines:
 the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there).
 Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there;
-low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8; Supervisor msg_a7f6798a3bf4
-(2) the main_wait key line).
+low 4 the 4 yd height cap; low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8;
+Supervisor msg_a7f6798a3bf4 (2) the main_wait key line).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -101,6 +101,16 @@ MUTS = [
     ("a a failed air point again", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n', "", D),
     # the fix round of review-small4-20261210 (medium 1): the air point out of reach is skipped like a dry point
     ("a air out of reach taken", B, '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', "        if False:\n", D),
+    # low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most 4 yd above it, every source and dry_any
+    ("a no height cap (930baf1)", B, "    return me is not None and its is not None and its - me > DRY_MAX_UP_YD\n",
+     "    return False\n", D),
+    ("a a 5 yd cap", B, "DRY_MAX_UP_YD = 4.0\n", "DRY_MAX_UP_YD = 5.0\n", D),
+    ("a 4 yd up itself is too high", B, "its - me > DRY_MAX_UP_YD\n", "its - me >= DRY_MAX_UP_YD\n", D),
+    ("a the cap in 3-D", B, "    return me is not None and its is not None and its - me > DRY_MAX_UP_YD\n",
+     "    return me is not None and its is not None and dist(pos, p) > DRY_MAX_UP_YD * 7\n", D),
+    ("a dry_any without the cap", B, "            if _high(pos, p):\n                continue", "            pass", D),
+    ("a high reported as near", B, '        elif _high(pos, p):\n            seen.add("high")',
+     '        elif _high(pos, p):\n            seen.add("near")', D),
     # low 3: "there without air" only on a status read after it first got there (the row surface_there)
     ("a there judged on a status from before (930baf1)", B, '    ("surface_there",    w_there_unread, t_hold),',
      '    ("surface_there",    lambda c: False, t_hold),', D),
