@@ -1,5 +1,5 @@
 """Stage 3b: a member's own map flipping back and forth (common/flips.py; Supervisor msg_1a21e54db47f D): one
-{"map_flip": member, ...} line an episode with "位置在两地来回跳，像传送没走完，建议炉石", nothing else changes.
+{"map_flip": member, ...} line an episode with "位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）", nothing else changes.
 A flip needs the other map held at most STAY_MAX_S 5 s (Supervisor msg_69aed679c9ad a, review-small1-20261210 issue
 2): a real exit and re-entry within 60 s is none.
 Repro: logs/decide_Owenfrost.jsonl 2026-12-09 16:28-16:32 UTC, its own reading at map 90 (-329.1, -3.2, -152.9)
@@ -34,7 +34,7 @@ class Rule(unittest.TestCase):
         self.assertEqual(len(got), 1)
         ts, line = got[0]
         self.assertEqual(ts, 3, "the second change, back to map 90")
-        self.assertEqual(line, {"map_flip": "Owenfrost", "text": "位置在两地来回跳，像传送没走完，建议炉石", "maps": [90, 0],
+        self.assertEqual(line, {"map_flip": "Owenfrost", "text": "位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）", "maps": [90, 0],
                                 "changes": 2, "within_s": 1.0, "window_s": 60.0, "map": 90, "pos": [1.0, 2.0, 3.0]})
 
     def test_one_change_or_a_chain_is_no_flip(self):
@@ -52,6 +52,14 @@ class Rule(unittest.TestCase):
         too, at once: not only a return to the first map of the window."""
         got = feed(flips.MapFlips(), [(0, 0), (10, 90), (20, 90), (21, 1), (22, 90)])
         self.assertEqual([(ts, x["maps"], x["changes"], x["within_s"]) for ts, x in got], [(22, [0, 90, 1], 3, 12.0)])
+
+    def test_a_quick_step_into_an_instance_and_out_alerts_with_the_hint(self):
+        """review-small1-followup-20261210 issue 1: a portal shows no loading screen, so in at 10 s and out at 13 s is
+        a flip by the rule; accepted, the text says so (Supervisor msg_41b8035e4b9a b: "刚进出副本可忽略")."""
+        got = feed(flips.MapFlips(), [(0, 1), (10, 90), (13, 1)])
+        self.assertEqual([(ts, x["maps"]) for ts, x in got], [(13, [1, 90])])
+        self.assertTrue(got[0][1]["text"].endswith("（刚进出副本可忽略）"))
+        self.assertEqual(flips.TEXT, "位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）")
 
     def test_the_60_s_window_on_both_sides(self):
         """The episode lasts while its last change is at most WINDOW_S old (the stay is STAY_MAX_S at most anyway)."""
@@ -114,7 +122,7 @@ class Rule(unittest.TestCase):
 
     def test_limits(self):
         self.assertEqual((flips.WINDOW_S, flips.CHANGES, flips.STAY_MAX_S, flips.TEXT),
-                         (60.0, 2, 5.0, "位置在两地来回跳，像传送没走完，建议炉石"))
+                         (60.0, 2, 5.0, "位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）"))
 
 
 def flip_record(seq, ts, inside):

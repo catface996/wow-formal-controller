@@ -1202,6 +1202,12 @@ check('stage ok: in the full pane, not a key event (as the collector\'s 恢复�
 f = g({ map_flip: 'Owenfrost', text: '位置在两地来回跳，像传送没走完，建议炉石', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
 check('map flip: a key event with the Supervisor\'s text', f.key === 'error' && f.type === 'event' && f.label === '位置' && f.who === 'Owenfrost'
   && f.text === 'Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（1 秒内地图换了 2 次：90 ↔ 0；现在地图 90 (-329, -3, -153)；守护照常决策）', f);
+// msg_41b8035e4b9a b: the shipped text (common/flips.py TEXT); the line above is an older line's text
+f = g({ map_flip: 'Owenfrost', text: '位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: the text says an instance in-and-out can be ignored', f.key === 'error' && f.label === '位置'
+  && f.text === 'Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）（1 秒内地图换了 2 次：90 ↔ 0；现在地图 90 (-329, -3, -153)；守护照常决策）', f);
+f = g({ map_flip: 'Owenfrost', maps: [90, 0], changes: 2, within_s: 1.0, window_s: 60, map: 90, pos: [-329.1, -3.2, -152.9] }, 'common', null);
+check('map flip: a line without text gets the shipped text', f.text.startsWith('Owenfrost 位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）（1 秒内'), f);
 f = g({ stage_error: 'map_flip', error: 'TypeError: boom', at: ['flips.py:40 step'], ts: 1005, seq: 6, count: 1, failing_s: 0 }, 'common', null);
 check('stage error: map_flip', f.key === 'error' && f.text === '地图来回跳检查出错：本轮关掉这一步，其余照常写给五个守护：TypeError: boom @ flips.py:40 step', f);
 f = g({ action: { do: 'cast', spell: 'Heal', target: '2136' }, by: 'Owenheal/C_fight/C4_heal',
