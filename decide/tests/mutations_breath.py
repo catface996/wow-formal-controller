@@ -25,7 +25,8 @@ low 1's fix itself; "fu low1 the entry forgotten far again" is its reverse). The
 W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8. The
 "s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4;
 after the merge with small-4 the rule is on_dry_ground's). The "deck" ones: no dry or air point on a deck, docked or
-sailing (merge-s34 item 2, Supervisor msg_314d55adc34e / msg_3cd1b82ea22a)."""
+sailing (merge-s34 item 2, Supervisor msg_314d55adc34e / msg_3cd1b82ea22a); the "map" ones: the air point carries its
+map and counts on its own map only (Supervisor msg_8cbe952e2525)."""
 import os
 import pathlib
 import shutil
@@ -365,6 +366,18 @@ MUTS = [
     ("deck group5 a member aboard is here", "decide/context.py",
      'elif n != self.name and isinstance(i, dict) and (i.get("flying") or i.get("transport")):',
      'elif n != self.name and isinstance(i, dict) and i.get("flying"):', D),
+    # "map" (Supervisor msg_8cbe952e2525, test_breath.AirPointMap): the air point carries its map, air / air_far and the
+    # dry trails take only a point of the member's current map, both known
+    ("map the air point without its map", B, '"map": c.my.get("map"), "t": c.now}', '"t": c.now}', D),
+    ("map an air point of another map counts", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n', '        if False:\n', D),
+    ("map an air point without a map counts", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n',
+     '        if air.get("map") is not None and air["map"] != c.my.get("map"):\n', D),
+    ("map an air point counts while this map is not known", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n',
+     '        if air.get("map") is None or (c.my.get("map") is not None and air["map"] != c.my.get("map")):\n', D),
+    ("map a dry trail while this map is not known", B, "    if mymap is None:\n        return []\n", "", D),
     # ... longmove's side (merge-s34 item 3; test_water.DeckIsNoPoint / ShoreBackAboard): W5's main_air and W6a's
     # main_dry take no reading aboard, _shore_back neither starts for nor arrives with a main aboard
     ("deck longmove main_air read aboard", E, 'if self._air(mm) == "ok" and age is not None and not aboard:',

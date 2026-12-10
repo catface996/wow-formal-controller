@@ -76,7 +76,11 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     Only when none of them has a point: "up" (move_to its own x, y with z + UP_YD, the game server's tool
     documentation's way up; the guards' one computed walk point), at most UP_TRIES (1) window an episode; then "air"
     (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
-    point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
+    point: review-small4-20261210 medium 1, one out of reach is skipped "far"; on its current map only: the point
+    carries the map it was taken on, one of another map, or of a map not known (an older point without "map", or the
+    map not known then or now), is skipped "map", for air_far too: Supervisor msg_8cbe952e2525, the reviewer's probe
+    in review-small4-followup2-20261210 low 3, the tank's last air in Theramore (map 1), at Menethil (map 0) air_far
+    sent a move_to every 3 s toward Theramore, 3,954 yd off); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
     of reach, never one higher above it than its source's cap); last "air_far" (the same last point with air without the
     reach check: "far" only orders the ways, review-small4-followup-20261210 medium 2; with nothing else known
@@ -136,7 +140,8 @@ pass; console key kind 「水下呼吸」):
             no_progress / found), from, to, reach_yd; early on the first one of a stuck episode; to_ref for the dry
             ways (source own_dry / member / main_dry, member, yd, yd_2d, age_s); skipped (a way with no point now and
             why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it, a
-            teammate's point more than DRY_MEMBER_MAX_UP_YD) / far (out of reach) / failed / here / tried);
+            teammate's point more than DRY_MEMBER_MAX_UP_YD) / far (out of reach) / failed / here / tried / map (the
+            air point is of another map or of one not known));
             again (every known point had failed: they count again).
   ok        it breathes again: how long it had no air, the lowest seconds left, whether it surfaced, the last way,
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
@@ -588,7 +593,7 @@ def prepare(c):
                                            "ashore": c.me.get("swimming") is False and not aboard(c), "at": _p(pos)}
     if r is None or not r["draining"]:
         if pos and not aboard(c):     # no air point on a deck (the gate keeps the tree from running there)
-            m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}
+            m[AIR] = {"pos": [round(float(v), 2) for v in pos], "map": c.my.get("map"), "t": c.now}
         if ep:
             m[EPISODE] = None
             # A_breath took over (stop_follow, surfacing): no server follow until it is out of the water with the bar
@@ -680,8 +685,11 @@ def on_dry_ground(c, name):
 
 def _trail(c, key, ref, who=None):
     """A dry trail (memory[key], newest first) on this map, none older than DRY_FORGET_S (who: only its points) ->
-    [(point, ref + age_s)]."""
+    [(point, ref + age_s)]. This map known and the point's the same (a point without "map" or with the map not known
+    now: none; Supervisor msg_8cbe952e2525)."""
     mymap = c.my.get("map")
+    if mymap is None:
+        return []
     return [(list(p["pos"]), dict(ref, age_s=round(c.now - p["t"], 1))) for p in reversed(c.memory.get(key) or [])
             if p.get("map") == mymap and c.now - p["t"] <= DRY_FORGET_S and (who is None or p.get("who") == who)]
 
@@ -780,6 +788,10 @@ def _target(c, how, pos, r, ep):
         air = c.memory.get(AIR) or {}
         if not air.get("pos"):
             return None, "none"
+        if air.get("map") is None or air["map"] != c.my.get("map"):
+            # another map's (a ride, a portal) or one not known: never a point to swim to (Supervisor msg_8cbe952e2525;
+            # an older point without "map" too)
+            return None, "map"
         if dist(pos, air["pos"]) <= ARRIVE_YD:
             return None, "here"
         if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):

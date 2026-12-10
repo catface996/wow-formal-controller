@@ -2972,5 +2972,109 @@ class BesideTheShip(unittest.TestCase):
                             (who, sent))
 
 
+class AirPointMap(unittest.TestCase):
+    """Supervisor msg_8cbe952e2525 (review-small4-followup2-20261210 low 3, the reviewer's probe_airmap.py): the last
+    point with air carries the map it was taken on, and air / air_far (and every dry way) take only a point of the
+    member's current map, both known. An older point without "map" (or one taken while the map was not known) counts
+    as of a map not known and is never taken: it cannot be told apart from one of another map. The probe: the five
+    on map 1 at Theramore, aboard (the gate keeps the memory), then Owentank in deep water under the Menethil pier
+    (map 0) with 60 s of air, the four more than 100 yd off: up once, then air_far every 3 s toward the Theramore
+    point 3,954 yd off. Now: up once, then nothing known (HOLD; with that day's data no way is left, as b683005)."""
+
+    FAR = (-3760.0, -700.0, 5.0)                      # the four on the road, more than AREA_YD (100) off on map 0
+
+    def menethil(self, until_left=1):
+        p = Party(who=(TANK,))
+        for n in IDS_FIVE:
+            p.set(n, auras=buffed(n))
+        for pt in MN_THERAMORE:
+            for n in IDS_FIVE:
+                on_land(p, n, pos=pt)
+                p.party[n]["map"] = 1
+            p.round()
+        for n in IDS_FIVE:
+            p.set(n, pos=MN_SHIP)
+            p.party[n].update(transport=True, swimming=False, breath=None, status_age_s=0.2)
+        p.round()
+        p.now[0] += 160.0
+        for n in IDS_FIVE:
+            p.party[n].update(transport=False, map=0)
+        for left in range(60, until_left - 1, -1):
+            under(p, TANK, float(left), pos=MN_FELL)
+            p.party[TANK]["map"] = 0
+            for n in IDS_FIVE[1:]:
+                on_land(p, n, pos=self.FAR)
+                p.party[n]["map"] = 0
+            p.round()
+        return p
+
+    def test_the_theramore_air_point_is_no_way_at_menethil(self):
+        p = self.menethil()
+        mem = p.guards[TANK].memory
+        self.assertEqual((mem[breath.AIR]["pos"], mem[breath.AIR]["map"]), (list(MN_THERAMORE[-1]), 1))
+        moves = [c[2] for c in p.games[TANK].acts() if c[1] == "move_to"]
+        self.assertEqual(moves, [{"x": MN_FELL[0], "y": MN_FELL[1], "z": round(MN_FELL[2] + breath.UP_YD, 2)}],
+                         "one up, no move_to toward Theramore (c9f5b8c..6e7d36c: air_far every 3 s, 3,954 yd)")
+        surf = [r for r in lines(p, TANK) if r["breath"] == "surface"]
+        self.assertEqual([(r["how"], r["why"]) for r in surf], [("up", "first"), ("none", "no_progress")])
+        self.assertEqual((surf[1]["skipped"]["air"], surf[1]["skipped"]["air_far"]), ("map", "map"))
+
+    def test_on_its_own_map_the_air_point_counts(self):
+        """Control: the same rounds with the last air on map 0 (the Theramore points read as map 0): air_far to it."""
+        p = Party(who=(TANK,))
+        for n in IDS_FIVE:
+            p.set(n, auras=buffed(n))
+        under(p, TANK, None, pos=(MN_FELL[0] + 60.0, MN_FELL[1], 0.5))  # breathed 60 yd east, map 0
+        p.round()
+        for left in range(29, 9, -1):
+            under(p, TANK, float(left), pos=MN_FELL)
+            for n in IDS_FIVE[1:]:
+                on_land(p, n, pos=self.FAR)
+            p.round()
+        surf = [r for r in lines(p, TANK) if r["breath"] == "surface"]
+        self.assertEqual([(r["how"], r["to"]) for r in surf if r["how"] in ("air", "air_far")][:1],
+                         [("air_far", [-3865.3, -576.9, 0.5])], surf)                     # the line rounds to 0.1
+
+    def test_target_asks_both_maps(self):
+        from types import SimpleNamespace
+
+        def target(how, air_map="none", my_map=0):
+            air = {"pos": [40.0, 0.0, 0.0], "t": 990.0}
+            if air_map != "none":
+                air["map"] = air_map                                  # "none": an older point without "map"
+            c = SimpleNamespace(name=TANK, my={"pos": [0.0, 0.0, 0.0], "map": my_map}, now=1000.0,
+                                memory={breath.AIR: air})
+            return breath._target(c, how, [0.0, 0.0, 0.0], {"left_s": 25.0}, {})
+        for how in ("air", "air_far"):
+            self.assertEqual(target(how, 0)[0], [40.0, 0.0, 0.0], (how, "control: the same map"))
+            for air_map, my_map in ((1, 0), ("none", 0), (None, 0), (0, None), (None, None), ("none", None)):
+                self.assertEqual(target(how, air_map, my_map), (None, "map"), (how, air_map, my_map))
+
+    def test_the_air_point_is_kept_with_its_map(self):
+        p = Party(who=(HEAL,))
+        under(p, HEAL, None, pos=(5.0, 0.0, 0.5))
+        p.round()
+        self.assertEqual(p.guards[HEAL].memory[breath.AIR]["map"], 0)
+        under(p, HEAL, None, pos=(6.0, 0.0, 0.5))
+        p.party[HEAL]["map"] = 1
+        p.round()
+        self.assertEqual((p.guards[HEAL].memory[breath.AIR]["pos"], p.guards[HEAL].memory[breath.AIR]["map"]),
+                         ([6.0, 0.0, 0.5], 1))
+
+    def test_a_dry_trail_needs_this_map_known(self):
+        from types import SimpleNamespace
+
+        def own(points, my_map=0):
+            c = SimpleNamespace(name=HEAL, my={"pos": [0.0, 0.0, 0.0], "map": my_map}, now=1000.0,
+                                memory={breath.DRY: points})
+            return [q for q, _r in breath.dry_own(c, [0.0, 0.0, 0.0])]
+        pt = {"pos": [20.0, 0.0, 1.0], "map": 0, "t": 990.0}
+        self.assertEqual(own([pt]), [[20.0, 0.0, 1.0]], "control")
+        self.assertEqual(own([pt], my_map=1), [], "another map")
+        self.assertEqual(own([pt], my_map=None), [], "this map not known")
+        self.assertEqual(own([{"pos": [20.0, 0.0, 1.0], "t": 990.0}], my_map=None), [], "neither known")
+        self.assertEqual(own([{"pos": [20.0, 0.0, 1.0], "t": 990.0}]), [], "an older point without map")
+
+
 if __name__ == "__main__":
     unittest.main()

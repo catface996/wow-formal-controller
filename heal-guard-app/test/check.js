@@ -1369,6 +1369,11 @@ f = g({ breath: 'surface', how: 'air_far', why: 'no_progress', from: [62, 0, 19.
   progress_yd: 0, air_age_s: 4.2, skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'far', dry_any: 'none' } });
 check('breath surface: the air point out of reach, last (air_far)', f.text.includes('3 秒没往上走、也没靠近 → 回到最后能呼吸的点（算着游不到，但没有别的点了），从 (62, 0, 19) 到 (2, 0, 20)')
   && f.text.includes('回到最后能呼吸的点（剩的气游不到）') && !/undefined|null/.test(f.text), f);
+// Supervisor msg_8cbe952e2525: the air point of another map (or of one not known) is skipped "map"
+f = g({ breath: 'surface', how: 'none', why: 'no_progress', from: [-3925.3, -576.9, -11.7], left_s: 25.8,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'map', dry_any: 'none', air_far: 'map' } });
+check('breath surface: the air point of another map', f.text.includes('回到最后能呼吸的点（在别的地图上（或不知道是哪张图））')
+  && f.text.includes('（在别的地图上（或不知道是哪张图））') && !/undefined|null|NaN/.test(f.text), f);
 f = g({ breath: 'ok', no_air_s: 22, low_s: 4, surfaced: true, sends: 5, how: 'air_far', early: false, risen_yd: 0.4, left_s: null, at: [2, 0, 19.6] });
 check('breath ok after air_far', f.text.includes('最后是回到最后能呼吸的点（算着游不到，但没有别的点了）'), f);
 check('the breath key tip: the air point out of reach last', R.KEY_TIP.breath.includes('任何一个不在正上方的干地，最后才是游不到的回气点'), R.KEY_TIP.breath);

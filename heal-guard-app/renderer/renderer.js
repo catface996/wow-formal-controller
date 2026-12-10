@@ -663,7 +663,7 @@ const BREATH_HOW = { up: '原地垂直往上（高 30 码）', air: '回到最�
   dry_any: '去知道的任何一个干地（不在正上方）', air_far: '回到最后能呼吸的点（算着游不到，但没有别的点了）', none: '没有知道的出水点' };
 const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一步', no_progress: '3 秒没往上走、也没靠近', found: '找到了出水点' };
 const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上方，水平不到 8 码', high: '比自己高 4 码以上（桥面这种）', far: '剩的气游不到', failed: '试过不行',
-  tried: '已经试过一次' };
+  tried: '已经试过一次', map: '在别的地图上（或不知道是哪张图）' };   // map: Supervisor msg_8cbe952e2525, the air point's map
 // the height cap follows the point's source (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d,
 // review-small4-followup-20261210 low 3): a teammate's point 8 yd, the trails 4 yd
 const breathSkip = (h, w) => (w === 'high' && h === 'dry_member' ? '队友站的点比自己高 8 码以上' : BREATH_SKIP[w] || w);
