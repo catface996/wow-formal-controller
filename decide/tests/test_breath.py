@@ -1226,6 +1226,24 @@ class Dry(unittest.TestCase):
         self.assertEqual((act(d)["pos"], s["how"], s["skipped"]["air"], s["to_ref"]["yd"]),
                          ([9.5, 0.0, 1.0], "dry_any", "here", 5.4))
 
+    def test_dry_any_does_not_take_a_failed_point_again(self):
+        """Two members on dry ground under 8 yd across: dry_any takes the nearer (Owenblade, 5.0 yd); it makes no
+        progress there: the next pick is the other (Owenlight, 6.7 yd), not the failed one again. (The Hillsbrad
+        rebuild checked this until review-small4-20261210 low 4 left it no dry point within 4 yd up.)"""
+        p = self.p
+        on_land(p, "Owenblade", pos=(9, 0, 1))
+        on_land(p, "Owenlight", pos=(5, 6, 1))
+        under(p, HEAL, None, pos=(5, 0, -2))                           # breathed here: the air "here"
+        p.round()
+        a, s = self.first_way(p, 19, (5, 0, -2))
+        self.assertEqual((s["how"], s["skipped"]["dry_member"]), ("up", "near"))
+        d = self.stall(p, 17, (5, 0, -2))
+        self.assertEqual((act(d)["pos"], lines(p, HEAL)[-1]["how"]), ([9.0, 0.0, 1.0], "dry_any"))
+        d = self.stall(p, 14, (5, 0, -2))
+        s = lines(p, HEAL)[-1]
+        self.assertEqual((act(d)["pos"], s["how"], s["to_ref"]["member"], s.get("again")),
+                         ([5.0, 6.0, 1.0], "dry_any", "Owenlight", None))
+
     def test_a_dry_point_needs_a_fresh_status(self):
         p = self.p
         on_land(p, HEAL, pos=(22, 0, 1), age=breath.DRY_FRESH_S + 0.5)
