@@ -188,24 +188,26 @@ class Surfacing(unittest.TestCase):
         self.assertEqual(events(p, HEAL), ["warning", "unfollow", "surface"])  # the same way: no new surface line
 
     def test_no_rise_switches_to_the_last_point_with_air_then_air_again_not_up(self):
+        """(review-small4-20261210 medium 1: the air point within reach_yd, 21.9 yd off with 15.8 and 11.8 s left; one
+        out of reach is skipped, AirOutOfReach)"""
         p = self.p
-        under(p, HEAL, None, pos=(30, 0, 1))                           # at the surface: air
+        under(p, HEAL, None, pos=(25, 0, 1))                           # at the surface: air
         p.round()
-        self.assertEqual(surface_start(self, p, HEAL, 15, (10, 0, -15))["pos"], [10.0, 0.0, 15.0])
+        self.assertEqual(surface_start(self, p, HEAL, 20, (10, 0, -15))["pos"], [10.0, 0.0, 15.0])
         for _ in range(2):
-            under(p, HEAL, 13, pos=(10, 0, -15))                       # a ceiling: it does not rise
+            under(p, HEAL, 18, pos=(10, 0, -15))                       # a ceiling: it does not rise
             p.round()
-        under(p, HEAL, 11, pos=(10, 0, -15))
+        under(p, HEAL, 16, pos=(10, 0, -15))
         d = p.round()[HEAL]
-        self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [30.0, 0.0, 1.0]))   # where it last breathed
+        self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [25.0, 0.0, 1.0]))   # where it last breathed
         sw = lines(p, HEAL)[-1]
         self.assertEqual((sw["breath"], sw["how"], sw["why"], sw["progress_yd"]), ("surface", "air", "no_progress", 0.0))
         for _ in range(2):
-            under(p, HEAL, 9, pos=(10, 0, -15))
+            under(p, HEAL, 14, pos=(10, 0, -15))
             p.round()
-        under(p, HEAL, 7, pos=(10, 0, -15))                            # stuck on that way too; no dry point
+        under(p, HEAL, 12, pos=(10, 0, -15))                           # stuck on that way too; no dry point
         d = p.round()[HEAL]
-        self.assertEqual(act(d)["pos"], [30.0, 0.0, 1.0], "small-4 A: up only once, the failed air point again")
+        self.assertEqual(act(d)["pos"], [25.0, 0.0, 1.0], "small-4 A: up only once, the failed air point again")
         last = lines(p, HEAL)[-1]
         self.assertEqual((last["how"], last["again"], last["skipped"]),
                          ("air", True, {"dry_own": "none", "dry_member": "none", "dry_main": "none", "up": "tried"}))
@@ -396,11 +398,11 @@ class Table(unittest.TestCase):
         p = self.p
         under(p, HEAL, None, pos=(30, 0, 1))
         p.round()
-        surface_start(self, p, HEAL, 16, (10, 0, -15))
+        surface_start(self, p, HEAL, 20, (10, 0, -15))
         for _ in range(2):
-            under(p, HEAL, 14, pos=(10, 0, -15))
+            under(p, HEAL, 18, pos=(10, 0, -15))
             p.round()
-        under(p, HEAL, 12, pos=(10, 0, -14.5))                         # 0.5 yd: less than RISE_MIN_YD
+        under(p, HEAL, 16, pos=(10, 0, -14.5))                         # 0.5 yd: less than RISE_MIN_YD
         d = p.round()[HEAL]
         self.assertEqual((d["by"], act(d)["pos"]), ("Owenheal/A_breath/surface_stalled", [30.0, 0.0, 1.0]))
         self.assertEqual(lines(p, HEAL)[-1]["progress_yd"], 0.5)
@@ -1865,6 +1867,74 @@ class Duskwood20261210(unittest.TestCase):
             self.assertGreaterEqual(dry["main_wait_s"], 35.0, n)
             self.assertIn("follow", tools(p, n, n0[n]), f"{n}: then it follows as usual")
             self.assertEqual(list(self.river.bar), [], "nobody under water again")
+
+
+# ---------- the fix round of review-small4-20261210 ----------
+class Strip(DuskRiver):
+    """DuskRiver's server on a straight bank: dry ground from y STRIP_BANK_Y north, deep water south of it (z
+    DK_SWIM_Z, the bar draining a second a round)."""
+
+    @staticmethod
+    def zone(pos):
+        return "bank" if pos[1] >= STRIP_BANK_Y else "deep"
+
+
+STRIP_BANK_Y = 3.0
+
+
+class AirOutOfReach(unittest.TestCase):
+    """review-small4-20261210 medium 1: the last point with air ("air") lies farther than the air left swims
+    (reach_yd, as for the dry points): skipped "far", so dry_any's near point is next. The reviewer's probe: its way in
+    and its last breath 60 yd off, Owenlight on the bank 6 yd off; 930baf1 sent it 15 s toward the air point (it kept
+    coming closer, so it was never judged without progress) and it drowned with Owenlight never tried."""
+
+    def setUp(self):
+        p = self.p = Party(who=(HEAL,))
+        on_land(p, HEAL, pos=(2, 0, 21))                              # its way in: 60 yd west
+        p.round()
+        under(p, HEAL, None, pos=(2, 0, 19.6))                        # its last breath, at the surface there
+        p.round()
+        on_land(p, "Owenlight", pos=(62, 6, 20))                      # on the bank, 6 yd across
+        under(p, TANK, None, pos=(80, -30, 19.5))                     # the main swims (no dry trail of it)
+        self.river = Strip(p, (HEAL,))
+        self.river.bar[HEAL] = 22.0
+        self.river.status(HEAL, [62.0, 0.0, 19.2])                    # 21 s left, 6 yd off the bank
+
+    def test_the_air_point_out_of_reach_is_skipped_the_member_6_yd_off_is_next(self):
+        p = self.p
+        for _ in range(30):
+            p.round()
+            self.river.tick()
+            if any(r["breath"] == "ok" for r in lines(p, HEAL)):
+                break
+        surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
+        self.assertEqual([(r["how"], r["why"]) for r in surf], [("up", "first"), ("dry_any", "no_progress")])
+        self.assertEqual((surf[0]["left_s"], surf[0]["skipped"]),
+                         (18.8, {"dry_own": "far", "dry_member": "near", "dry_main": "none"}))
+        self.assertEqual((surf[1]["left_s"], surf[1]["skipped"]["air"], surf[1]["to"], surf[1]["to_ref"]["member"]),
+                         (15.8, "far", [62.0, 6.0, 20.0], "Owenlight"))
+        self.assertLess(surf[1]["reach_yd"], 60.0)
+        ok = [r for r in lines(p, HEAL) if r["breath"] == "ok"]
+        self.assertTrue(ok and ok[0]["surfaced"], "it breathes again (930baf1: 0 s left, drowned)")
+        self.assertGreater(self.river.low[HEAL], 10.0)
+        self.assertEqual(self.river.zone(p.party[HEAL]["pos"]), "bank")
+
+    def test_air_within_reach_is_still_taken_before_dry_any(self):
+        """Control: the same, the air point 30 yd off (within the 39 yd of 15.8 s): air, as before."""
+        p = Party(who=(HEAL,))
+        under(p, HEAL, None, pos=(32, 0, 19.6))
+        p.round()
+        on_land(p, "Owenlight", pos=(62, 6, 20))
+        under(p, TANK, None, pos=(80, -30, 19.5))
+        river = Strip(p, (HEAL,))
+        river.bar[HEAL] = 22.0
+        river.status(HEAL, [62.0, 0.0, 19.2])
+        for _ in range(8):
+            p.round()
+            river.tick()
+        surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
+        self.assertEqual([r["how"] for r in surf[:2]], ["up", "air"])
+        self.assertEqual(surf[1]["to"], [32.0, 0.0, 19.6])
 
 
 

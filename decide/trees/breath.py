@@ -71,7 +71,8 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
                     point, so that a last point straight above leaves the older ones.
     Only when none of them has a point: "up" (move_to its own x, y with z + UP_YD, the game server's tool
     documentation's way up; the guards' one computed walk point), at most UP_TRIES (1) window an episode; then "air"
-    (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away); then "dry_any" (the nearest
+    (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
+    point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
     of reach). A way's point that made no progress (rose / came closer less than RISE_MIN_YD in RESEND_S; arriving
     there without air is none either) or that the server refused is failed for the episode; the next pick is the first
@@ -633,6 +634,10 @@ def _target(c, how, pos, r, ep):
             return None, "none"
         if dist(pos, air["pos"]) <= ARRIVE_YD:
             return None, "here"
+        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):
+            # out of reach as a dry point would be (review-small4-20261210 medium 1): one it cannot swim to in the air
+            # left keeps making progress all the way and stood before dry_any's near points until it drowned
+            return None, "far"
         if _failed(ep, air["pos"]):
             return None, "failed"
         return list(air["pos"]), {"air_age_s": round(c.now - air["t"], 1)}

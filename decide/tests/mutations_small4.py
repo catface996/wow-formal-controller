@@ -93,6 +93,8 @@ MUTS = [
      "        if True:", D),
     ("a found after none not said", B, '        why = "found"\n', "        pass\n", D),
     ("a a failed air point again", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n', "", D),
+    # the fix round of review-small4-20261210 (medium 1): the air point out of reach is skipped like a dry point
+    ("a air out of reach taken", B, '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', "        if False:\n", D),
     ("a the resend picks again", B, '    to = _up_point(c.my["pos"]) if up["how"] == "up" else up["to"]\n',
      '    return _go(c, None)\n', D),
     # item b: just surfaced, no follow / walk back into the water while the main swims; ashore, then wait
