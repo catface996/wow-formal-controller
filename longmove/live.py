@@ -557,19 +557,27 @@ class Live:
         raise ValueError(f"{self.water_path.name} {why}; copied to {bad.name}")
 
     def save_water(self, d, tries=6):
-        """water.json written at once (temp file, then a replace, retried a few times: WinError 32 / 5 while a reader
-        has it open); the last failure is raised (the walker logs water_error and keeps the memory)."""
+        """water.json written at once (a temp file of this writer: water.<pid>-<thread>.tmp, never one another writer
+        shares, review-small4-20261210 low 6; then a replace, retried a few times: WinError 32 / 5 while a reader has it
+        open); the last failure is raised (the walker logs water_error and keeps the memory) and the temp file goes."""
         self.water_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.water_path.with_suffix(".tmp")
+        tmp = self.water_path.with_name(f"{self.water_path.stem}.{os.getpid()}-{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        for i in range(tries):
+        try:
+            for i in range(tries):
+                try:
+                    os.replace(tmp, self.water_path)
+                    return
+                except PermissionError:
+                    if i == tries - 1:
+                        raise
+                    time.sleep(0.05 * (i + 1))
+        except BaseException:
             try:
-                os.replace(tmp, self.water_path)
-                return
-            except PermissionError:
-                if i == tries - 1:
-                    raise
-                time.sleep(0.05 * (i + 1))
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def load_outbox(self):
         """[] when there is no file; an unreadable one is kept as notify_outbox.bad-<time>.json and raises (the

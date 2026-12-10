@@ -365,6 +365,8 @@ class Walker:
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
         self.water_lock = threading.Lock()    # the water memory (small-4 C): the tick / a start / forget write it, the
         #                                       plan's note and GET /api/longmove/water read it outside the service lock
+        self.water_save_lock = threading.Lock()   # water.json: one write at a time, in the order of the snapshots
+        #                                           (_save_water; review-small4-20261210 low 6)
         self.water = self._load_water()       # where W5 stopped a move for water (water.py): a start near one is refused
         self.water_hit = None        # {where, hits}: this move stopped (or its start was refused) for a water place
         self.view_now = None         # the tick's view (the danger checks read its mobs)
@@ -525,12 +527,18 @@ class Walker:
             return water_mod.Memory(None)
 
     def _save_water(self):
-        """Written at once after every change (deps.save_water: a temp file, then a replace); a failure is one
-        water_error line, the memory stays as it is (the next change writes it again)."""
+        """Written at once after every change (deps.save_water: a temp file of this writer, then a replace); the
+        snapshot (to_json) is taken under water_lock, and snapshot and write under water_save_lock, so two writers (the
+        tick's W5 stop, POST water/forget) write whole snapshots in the order they took them (review-small4-20261210
+        low 6: to_json outside the lock and one shared water.tmp could leave an older snapshot, or none, on disk); a
+        failure is one water_error line, the memory stays as it is (the next change writes it again)."""
         if not hasattr(self.deps, "save_water"):
             return
         try:
-            self.deps.save_water(self.water.to_json())
+            with self.water_save_lock:
+                with self.water_lock:
+                    d = self.water.to_json()
+                self.deps.save_water(d)
         except Exception as x:  # noqa: BLE001  the memory never stops a move
             self.log("water_error", error=f"save: {type(x).__name__}: {str(x)[:160]}")
 

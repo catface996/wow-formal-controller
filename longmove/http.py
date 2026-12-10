@@ -49,6 +49,7 @@ An unexpected error answers 500 with {"ok": false, "error"} (never an empty repl
                                 stops, why, to, ago_s, first_ago_s}]}, the newest stop first
   POST /api/longmove/water/forget  {"id": n} or {"at": [x, y, z] | "x,y,z", "map"?: n, "yd"?: 0-200 (default 10)}:
                                 forget that place / every place with a dive point within yd of at -> {forgot, left}
+                                (under the walker's lock, as the tick that remembers: it answers after a tick)
   GET  /api/loot, POST /api/loot/run | hold | release   loot+ (lootplus/http.py: its state, a run on request, the
                                 helmsman's hold), the same checks as every request here
   POST /api/longmove/nodes      {"discovered"?: [ids / names], "undiscovered"?: [...]}: what all five have (not)
@@ -396,8 +397,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._send(400, {"ok": False, "error": "'map' must be a map id"})
             if isinstance(yd, bool) or not isinstance(yd, (int, float)) or not 0 <= yd <= MAX_FORGET_YD:
                 return self._send(400, {"ok": False, "error": f"'yd' must be yards 0-{MAX_FORGET_YD}"})
-            return self._send(200, walker.water_forget(at=[float(v) for v in at] if ok_pt else None, map_=mp,
-                                                       yd=float(yd), place_id=pid))
+            with lock:   # the tick writes the memory under it too (W5's stop; review-small4-20261210 low 6)
+                ans = walker.water_forget(at=[float(v) for v in at] if ok_pt else None, map_=mp, yd=float(yd),
+                                          place_id=pid)
+            return self._send(200, ans)
 
         def log_message(self, fmt, *args):  # quiet
             pass

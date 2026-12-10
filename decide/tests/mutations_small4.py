@@ -190,9 +190,26 @@ MUTS = [
     ("c plan does not take ignore_water", H, ',\n                                                        **({"ignore_water": True} '
      'if ignore_water else {})))', "))", LW),
     ("c forget's yd not checked", H, "or not 0 <= yd <= MAX_FORGET_YD:", "or False:", LW),
-    ("c water.json written in place", V, '        tmp = self.water_path.with_suffix(".tmp")', "        tmp = self.water_path", LW),
-    ("c one try", V, "        for i in range(tries):\n            try:\n                os.replace(tmp, self.water_path)",
-     "        for i in range(1):\n            try:\n                os.replace(tmp, self.water_path)", LW),
+    ("c water.json written in place", V,
+     '        tmp = self.water_path.with_name(f"{self.water_path.stem}.{os.getpid()}-{threading.get_ident()}.tmp")',
+     "        tmp = self.water_path", LW),
+    ("c one try", V, "            for i in range(tries):\n                try:\n                    os.replace(tmp, self.water_path)",
+     "            for i in range(1):\n                try:\n                    os.replace(tmp, self.water_path)", LW),
+    # the fix round of review-small4-20261210 (low 6): one writer's temp file, the snapshot under the lock, forget
+    # under the service lock
+    ("c one shared water.tmp (930baf1)", V,
+     '        tmp = self.water_path.with_name(f"{self.water_path.stem}.{os.getpid()}-{threading.get_ident()}.tmp")',
+     '        tmp = self.water_path.with_suffix(".tmp")', LW),
+    ("c a failed write leaves its temp file", V,
+     "            try:\n                tmp.unlink()\n            except OSError:\n                pass\n            raise",
+     "            raise", LW),
+    ("c the snapshot outside the lock (930baf1)", E,
+     "                with self.water_lock:\n                    d = self.water.to_json()\n",
+     "                d = self.water.to_json()\n", LW),
+    ("c the write without the save lock", E, "            with self.water_save_lock:\n                with self.water_lock:",
+     "            if True:\n                with self.water_lock:", LW),
+    ("c forget outside the service lock (930baf1)", H, "            with lock:   # the tick writes the memory under it",
+     "            if True:   # the tick writes the memory under it", LW),
 ]
 
 

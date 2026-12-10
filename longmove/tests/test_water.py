@@ -148,7 +148,8 @@ class LiveFile(unittest.TestCase):
         live_mod.Live.save_water(self.live, d)
         self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8")), d)
         self.assertEqual(live_mod.Live.load_water(self.live), d)
-        self.assertFalse(self.live.water_path.with_suffix(".tmp").exists(), "the temp file was replaced into place")
+        self.assertEqual([p.name for p in self.live.water_path.parent.iterdir()], ["water.json"],
+                         "the temp file was replaced into place")
 
     def test_a_bad_file_is_set_aside(self):
         self.live.water_path.parent.mkdir(parents=True)
@@ -178,6 +179,53 @@ class LiveFile(unittest.TestCase):
                 live_mod.Live.save_water(self.live, {"places": [], "next_id": 2})
         self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8"))["next_id"], 1,
                          "a write that could not be replaced into place leaves the file as it was")
+        self.assertEqual([p.name for p in self.live.water_path.parent.iterdir()], ["water.json"],
+                         "and no temp file behind")
+
+    def test_two_writers_never_share_a_temp_file(self):
+        """review-small4-20261210 low 6: the tick's write (W5's stop) and a forget's at the same time. Writer A's
+        replace waits while writer B (another thread) writes and replaces whole, then A's goes on: with one shared
+        water.tmp (930baf1) B's replace took A's temp file away (FileNotFoundError: A's newer snapshot never on disk)."""
+        from unittest import mock
+        real, used = live_mod.os.replace, []
+
+        def slow(a, b):
+            used.append(Path(a).name)
+            if len(used) == 1:
+                t = threading.Thread(target=live_mod.Live.save_water, args=(self.live, {"places": [], "next_id": 2}))
+                t.start()
+                t.join()
+            return real(a, b)
+        with mock.patch.object(live_mod.os, "replace", slow):
+            live_mod.Live.save_water(self.live, {"places": [], "next_id": 3})
+        self.assertEqual(len(set(used)), 2, used)
+        self.assertTrue(all(n.startswith("water.") and n.endswith(".tmp") for n in used), used)
+        self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8"))["next_id"], 3, "A's, whole")
+        self.assertEqual([p.name for p in self.live.water_path.parent.iterdir()], ["water.json"])
+
+
+class Writes(unittest.TestCase):
+    """review-small4-20261210 low 6: the walker's snapshot of the memory (to_json) is taken under water_lock, and
+    snapshot and write under water_save_lock (one write at a time, in the order of the snapshots); the memory's
+    readers (the plan's note, GET water) do not wait for the file."""
+
+    def test_the_snapshot_under_the_lock_the_write_after_it_in_order(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        w = walker(wd)
+        seen, real = [], w.water.to_json
+
+        def snap():
+            seen.append(("to_json", w.water_lock.locked(), w.water_save_lock.locked()))
+            return real()
+
+        def save(d):
+            seen.append(("save", w.water_lock.locked(), w.water_save_lock.locked(), len(d["places"])))
+        w.water.to_json, wd.save_water = snap, save
+        w._water_learn(0, [DIVE2], WHY)
+        w.water_forget(place_id=1)
+        self.assertEqual(seen, [("to_json", True, True), ("save", False, True, 1),
+                                ("to_json", True, True), ("save", False, True, 0)])
+        self.assertFalse(w.water_lock.locked() or w.water_save_lock.locked())
 
 
 class Duskwood20261210(unittest.TestCase):
@@ -374,7 +422,8 @@ class Api(unittest.TestCase):
         self.wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
         self.wd.water_in = remembered(self.wd.now - 10.0, (0, [DIVE1, DIVE2]), (1, [(5.0, 5.0, 5.0)]))
         self.w = walker(self.wd)
-        self.srv = make_server(self.w, threading.Lock(), 0)
+        self.lock = threading.Lock()
+        self.srv = make_server(self.w, self.lock, 0)
         serve_in_thread(self.srv)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
 
@@ -434,6 +483,19 @@ class Api(unittest.TestCase):
             code, ans = self.post("/api/longmove/water/forget", bad)
             self.assertEqual(code, 400, bad)
             self.assertIn(why, ans["error"], bad)
+
+    def test_forget_waits_for_the_service_lock(self):
+        """review-small4-20261210 low 6: forget runs under the walker's lock, as the tick that remembers (W5's stop):
+        while a tick holds it the forget waits, then answers."""
+        out = {}
+        t = threading.Thread(target=lambda: out.update(ans=self.post("/api/longmove/water/forget", {"id": 1})))
+        with self.lock:                                                # a tick is running
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive(), "it waits for the tick")
+            self.assertEqual([p["id"] for p in self.w.water.places], [1, 2])
+        t.join(5)
+        self.assertEqual((out["ans"][0], [p["id"] for p in out["ans"][1]["forgot"]]), (200, [1]))
 
 
 if __name__ == "__main__":
