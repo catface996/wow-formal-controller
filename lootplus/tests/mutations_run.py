@@ -600,6 +600,9 @@ MUTATIONS = [
     ("PA3 (postapproval3) skip text: names his own share for a rest task too", R,
      '            own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)',
      '            own = True', "lp"),
+    ("PA4 (postapproval4) skip text: nobody to pass on drops the own-share words", R,
+     '            self._task_skip(n, t, ("包满：跳过他这份，" + why.removeprefix("包满：")) if own else why, done=False)',
+     '            self._task_skip(n, t, ("包满：跳过他这份，" + why.removeprefix("包满：")) if own and k else why, done=False)', "lp"),
     # low 3: the review's surviving mutants of _give_left's bookkeeping (mut_pa2.py Y1-Y7)
     ("Y1 (postapproval2) give_left tier 1: the fewest free first among equal have / need", R,
      "                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))",

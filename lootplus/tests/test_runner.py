@@ -2607,6 +2607,27 @@ class PostApproval2(unittest.TestCase):
                                                 + "剩下的东西换成 Owenheal")], case)
             self.assertEqual((lp.run_done(n)["how"], lines(lp, "need_vendor")), ("done", []), case)
 
+    def test_his_own_share_with_nobody_to_pass_the_rest_on_says_both(self):
+        """review-lootplus-1b-postapproval4-20261210 low 1: as the "queued" case above, but Owenheal has no room either:
+        nobody takes the Linen, and the line still says his own share is skipped ("包满：跳过他这份，留在尸体上的
+        东西没有空格够的人能捡")."""
+        w, live, lp = make()
+        party_items(w, Owenblade={"quests": self.FIN}, Owenlight={"quests": self.FIN})
+        w.bags["Owenlight"]["free"] = 9
+        w.bags["Owenheal"]["free"] = 0
+        w.corpse("c1", (0, 0.5, 0), can=("Owentank",), after=("Owenblade", "Owenlight", "Owenheal"),
+                 loot={"Owentank": loot(), "Owenblade": loot(remaining=[self.LINEN])})
+        w.corpse("c2", (22, 0, 0), can=("Owenlight",))
+        warm(w, lp)
+        started(w, lp)
+        for _ in range(16):
+            step(w, lp)
+            if "Owenblade" in self.loots(live, "c1") and w.bags["Owenlight"]["free"] != 0:
+                w.bags["Owenlight"]["free"] = 0
+                w.bag_read["Owenlight"] = w.t
+        self.assertIn(("Owenlight", "包满：跳过他这份，" + lp.LEFT_NOBODY_WHY.removeprefix("包满：")), self.skips(lp))
+        self.assertNotIn("Owenlight", self.loots(live, "c1"))
+
     def test_a_quest_item_given_to_one_already_going_there_cuts_his_drink(self):
         """Low 1: Owenheal (drinking) waits on c1 for his own share (quest false: nothing proves his quest item drops
         here). Owenblade's later loot leaves that quest item (bags_full); Owenheal needs it: it goes with his task,

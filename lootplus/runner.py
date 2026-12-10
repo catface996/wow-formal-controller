@@ -1368,7 +1368,8 @@ class Looter:
         else sees can has his own task already). What was left on the corpse and given to him (rule "rest": _bags_full's
         share, or plan.after_looters' rest of the first looter's remaining; or t["left"]: _bags_full's share put on his
         own share's task, review-lootplus-1b-postapproval2-20261210 low 1) is passed on once more by the same rule
-        (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY). Nobody in the party with room for it: the
+        (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY; on his own share's task the line starts
+        "包满：跳过他这份，", review-lootplus-1b-postapproval3-20261210 1). Nobody in the party with room for it: the
         need-a-vendor hint (_vendor). -> go on."""
         free = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
