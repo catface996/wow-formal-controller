@@ -5902,6 +5902,8 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual(sorted(dl["why"]), sorted(UNDER))
         self.assertTrue(all({"swimming", "breath", "low"} <= set(x) for x in dl["why"].values()))
         self.assertEqual(sorted(c[1] for c in wd.sent("leave_transport") if c[0] == dl["t"]), sorted(NAMES))
+        self.assertEqual([c for c in wd.sent("leave_transport") if dl["t"] < c[0] <= dl["t"] + 3.0], [],
+                         "q2: their flags off a tick late, no second leave (early_left)")
         fixes = [e for e in wd.events if e["event"] == "deck_fix"]
         self.assertTrue(fixes and all(not e["ok"] for e in fixes if e["t"] < dl["t"]), "nothing the fix sent worked")
         self.assertTrue({"board", "move"} <= {e["how"] for e in fixes if e["t"] < dl["t"]})
@@ -6011,6 +6013,66 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual(watch(1004.0, 5.0, car_=gone), [], "settle s after it left")
         (ao,) = watch(1005.0, 5.0, car_=gone)
         self.assertEqual((ao["ok"], ao["aboard"], ao["unseen"], ao["sailed"]), (False, None, sorted(NAMES), True))
+
+    def test_the_last_resort_s_bookkeeping(self):
+        """review-small3-followup-20261210's surviving mutants (extra fix round item 5): q8 all five's last moves went
+        1 s before (gathering): the move_to to the dry checkpoint still goes to all five in the leave's tick; q2 all
+        five marked as just told to leave (early_left: their flags count again settle s later, no second leave a tick
+        later); q9 the wait's clock starts again at the leave."""
+        wd, w, mem, car, aboard = self.deck_walker({})
+        w.segments, w.seg_i = wd.segments, 1
+        now = 1000.0
+        w.r.update(car_type="ship", early_left={}, sent={n: now - 1.0 for n in NAMES}, land=[0.0, -40.0, 0.0],
+                   dry={"at": [0.0, -200.0, 0.0], "t": 900.0}, all_off=None, on_t={}, t0=800.0,
+                   deck={"Owenblade": {"since": 990.0, "t": -math.inf, "tries": 1, "why": ["swimming"], "seen": now,
+                                       "aboard": True, "age": 1.0, "read_t": now - 1.0}})
+        self.assertEqual(w._last_resort({"status_s": 1}, list(NAMES), car, now, 9.0), ["Owenblade"])
+        moves = [c for c in wd.calls if c[2] == "move_to"]
+        self.assertEqual([c[1] for c in moves], list(NAMES), "q8: in the leave's tick")
+        self.assertTrue(all([c[3][k] for k in "xyz"] == [0.0, -200.0, 0.0] for c in moves))
+        self.assertEqual(w.r["early_left"], {n: now for n in NAMES}, "q2")
+        self.assertEqual((w.r["stage"], w.r["t0"]), ("dock", now), "q9")
+
+    def test_after_the_last_resort_the_wait_may_last_boat_wait_max_s_again(self):
+        """q9 in a run: boat_wait_max_s 200; on 12-10's ship they boarded at 1090, left it at 1141, the next one docks
+        at 1330 (240 s after the board, 189 s after the leave): they wait for it and board it, no stop."""
+        w, wd, aboard = self.twelve_ten(over={"boat_wait_max_s": 200.0})
+        self.assertEqual(w.phase, "arrived", w.why)
+        boards = [e["t"] for e in wd.events if e["event"] == "board"]
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual(len(boards), 2)
+        self.assertGreater(boards[1] - boards[0], 200.0, "longer than boat_wait_max_s after the first board")
+        self.assertLess(boards[1] - dl["t"], 230.0)
+
+    def test_a_second_docking_of_the_same_ship_starts_its_carried_window_again(self):
+        """review-small3-followup-20261210 q4 (extra fix round item 5): the same ship docks here a second time after a
+        round trip, coming in over Owenlight; Owenblade's flag shows 2 s after its second first docked reading: carried
+        too (that docking's first reading, not the one of its first stop)."""
+        wd, w, mem, car, aboard = self.deck_walker({})
+        w.r = {}
+        flags, moving = {}, dict(car, state="moving")
+
+        def tick(now, car_, flagged):
+            for n in list(flags):
+                if n not in flagged:
+                    flags.pop(n)
+            for n in flagged:
+                flags.setdefault(n, (True, now))
+            return w._carried(car_, car_["state"] == "docked", flagged, flags, 4.0, now)
+        self.assertEqual(tick(1000.0, moving, ["Owentank"]), ["Owentank"])
+        tick(1001.0, car, ["Owentank"])
+        tick(1010.0, car, ["Owentank"])
+        tick(1100.0, moving, [])                      # it sails, nobody aboard
+        self.assertEqual(w.r["carried"], {})
+        self.assertEqual(tick(1200.0, moving, ["Owenlight"]), ["Owenlight"])   # back, over Owenlight
+        tick(1201.0, car, ["Owenlight"])
+        self.assertEqual(w.r["dock_from"][AUB_SHIP], 1201.0, "its first docked reading of this stop")
+        tick(1203.0, car, ["Owenlight", "Owenblade"])
+        self.assertEqual(sorted(w.r["carried"]), ["Owenblade", "Owenlight"])
+        for t in range(1204, 1210):
+            tick(float(t), car, ["Owenlight", "Owenblade"])
+        tick(1210.0, car, ["Owenlight", "Owenblade", "Owenheal"])
+        self.assertNotIn("Owenheal", w.r["carried"], "more than settle s after it docked: walked on")
 
     def test_the_last_resort_once_a_trip(self):
         """The next ship's board_transport puts Owenblade under its deck again and nothing fixes it: no second leave

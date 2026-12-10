@@ -28,7 +28,8 @@ _under_deck, _deck_check's under); x3 that status read after his last fix and hi
 deck_all_off only once a status read after the leave shows all five off (_all_off_watch; one still aboard asked
 again, also the move after a failed leave: _off_deck); x2 the move_to to
 the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry checkpoint known: still
-leave, wait on the pier where they got off (land_how "pier"), only a failed one walks off the deck."""
+leave, wait on the pier where they got off (land_how "pier"), only a failed one walks off the deck; x5 the review's
+surviving mutants q2 q4 q8 q9 with today's lines."""
 import pathlib
 import sys
 
@@ -378,6 +379,19 @@ MUTS = [
      "                self._stop(f\"{'、'.join(stable)} 走上了船，", DC),
     ("x3 no move after a failed leave", E, "                failed.append(n)\n                if not watch:\n                    continue",
      "                failed.append(n)\n                continue", DC),
+    # x5 the review's surviving mutants (review-small3-followup-20261210, its mine.py) with today's lines
+    ("x5 q2 the last resort does not mark them as just told to leave", E,
+     "        for n in alive:\n            r[\"early_left\"][n] = now                       # their flags count again",
+     "        for n in alive:\n            pass                       # their flags count again", DC),
+    ("x5 q4 the first docked reading never renewed", E,
+     "        if docked and now - last > settle:\n            first[cid] = now",
+     "        if docked and cid not in first:\n            first[cid] = now", DC),
+    ("x5 q8 the move to the next wait point not at once", E,
+     "                r[\"sent\"].pop(n, None)\n                if self._resend(n, to, now):",
+     "                if self._resend(n, to, now):", DC),
+    ("x5 q9 the wait's clock not restarted after the last resort", E,
+     '        r.update(stage="dock", t0=now, car=None, origin=None, t_board=None, off_since=None, boarded=set(), deck={},',
+     '        r.update(stage="dock", car=None, origin=None, t_board=None, off_since=None, boarded=set(), deck={},', DC),
 ]
 
 
