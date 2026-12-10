@@ -1045,6 +1045,24 @@ class Shore(unittest.TestCase):
                    {"age": breath.STALE_S + 0.5}, {"age": None}):
             self.assertEqual(breath.shore_main(ctx(**kw)), (None, "none"), kw)
 
+    def test_a_main_aboard_a_ship_is_no_shore(self):
+        """review-small3-followup3-20261210 item 4 (Supervisor msg_314d55adc34e: a ship's deck, docked or sailing, is no
+        dry land): a main on a deck (alive, this map, swimming false by a fresh status of its own) whose transport flag
+        is on, by the indicators or by its own status, is not taken; the same main with the flag off or unknown is
+        (control). Through module 2 such a main is away, so the function itself is asked."""
+        from types import SimpleNamespace
+
+        def ctx(ind=None, col=None):
+            me, main = {"state": "alive", "pos": [5.0, 0.0, -10.0], "map": 0}, [30.0, 0.0, 2.0]
+            return SimpleNamespace(name=HEAL, my=me, main={"name": TANK, "pos": main}, now=1000.0, memory={},
+                                   members={HEAL: me, TANK: {"state": "alive", "pos": main, "map": 0, "transport": ind}},
+                                   collected={HEAL: {}, TANK: {"swimming": False, "status_age_s": 0.2, "transport": col}},
+                                   info={"source": {"ts": 1000.0}}, flags={})
+        for ind, col in ((None, None), (False, False), (False, None), (None, False)):
+            self.assertEqual(breath.shore_main(ctx(ind, col))[0], [30.0, 0.0, 2.0], ("control", ind, col))
+        for ind, col in ((True, None), (None, True), (True, True), (True, False), (False, True)):   # docked / sailing:
+            self.assertEqual(breath.shore_main(ctx(ind, col)), (None, "none"), (ind, col))   # the same flag
+
     def test_own_dry_points_only_on_their_known_map_and_for_10_minutes(self):
         """Review items 8 and 9: a dry point of another map, one taken while the map was not known, one older than
         DRY_FORGET_S (10 minutes): none is used (up again); a fresh one on this map is, also 9 minutes old (control)."""

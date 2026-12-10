@@ -417,14 +417,18 @@ def prepare(c):
 def shore_main(c, pos=None):
     """W2 "shore_main": where the main stands -> (point, {"to_ref": ...}) or (None, "none"), when it is another member,
     alive, on this map, not in water by its own status (swimming false, at most STALE_S old), more than ARRIVE_YD and
-    at most SHORE_MAX_YD away (a real point: the main stands there)."""
+    at most SHORE_MAX_YD away (a real point: the main stands there). Not a main aboard a transport, docked or sailing
+    (its transport flag, the indicators' or its status's: review-small3-followup3-20261210 item 4, Supervisor
+    msg_314d55adc34e: a ship's deck is no dry land; Context counts such a main away, this says it here too)."""
     pos = pos or c.my.get("pos")
     name = (c.main or {}).get("name")
     if name and name != c.name:
         i = c.members.get(name) or {}
+        col = c.collected.get(name) or {}
         age = status_age(c, name)
         if (isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")
                 and same_map(i.get("map"), c.my.get("map"))
+                and not i.get("transport") and not col.get("transport")
                 and (c.collected.get(name) or {}).get("swimming") is False and age is not None and age <= STALE_S):
             d = dist(pos, i["pos"])
             if ARRIVE_YD < d <= SHORE_MAX_YD:

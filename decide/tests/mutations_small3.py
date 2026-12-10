@@ -37,7 +37,13 @@ there, nobody is called back to the ship's side (x4 since); y2 deck_all_off ok o
 settle s with nobody back on it, one the hull takes back logged (deck_leave_still retaken, ok false), the review's
 surviving mutants p1 p5 p6 p7 (p10 p11 in y1); y3 the fallback: one in the water beside the ship whose two
 board_transport fail while his breath drains is handed to the guards (_handoff: one move_to to the shore, nothing more
-from longmove there, the dock stage leaves him alone while wet), the others leave in the last resort's time."""
+from longmove there, the dock stage leaves him alone while wet), the others leave in the last resort's time.
+
+Fix round 4 (review-small3-followup3-20261210, Supervisor msg_b375513bad02): z1 the handoff ends once a fresh status
+read after it says he is aboard again (_handoff_back: in the deck check and in the dock stage, _handoff_dry); z2 the
+handoff's move_to held by the backoff goes from the dock stage too (_handoff_move); z3 the mark is for one stop of the
+ship (_ship_stops, _stop_of), deck_breath kept back only for one handed off at this stop and not aboard (_handed_here).
+The shore_main transport check (item 4) is in mutations_breath.py ("s3")."""
 import pathlib
 import sys
 
@@ -149,8 +155,10 @@ MUTS = [
     ("i2 the fix while it sails", E, "            if not at_origin:\n                coming =",
      "            if False:\n                coming =", DC),
     ("i2 a key line every tick", E,
-     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) and n not in (r.get("handoff") or {}):',
-     '                if "breath" in w and n not in (r.get("handoff") or {}):', DC),
+     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) \\\n'
+     "                        and not self._handed_here(n, cid, mem[n]):",
+     '                if "breath" in w \\\n'
+     "                        and not self._handed_here(n, cid, mem[n]):", DC),
     ("i2 a key line while it comes in", E, "                if coming:\n                    continue",
      "                if False:\n                    continue", DC),
     ("i2 seconds left not counted down", E,
@@ -487,8 +495,8 @@ MUTS = [
      "            if self._handoff(n, st, w, v, mem, car, now, sails_in, p):\n                pass", DC),
     ("y3 handed again every tick", E, '        if mark is not None and mark.get("car") == cid:', "        if False:", DC),
     ("y3 no move to the shore", E, "            moved = self._resend(n, to, now)", "            moved = False", DC),
-    ("y3 a held move to the shore never sent", E, '            if not mark["moved"] and mark["to"] is not None:',
-     "            if False:", DC),
+    ("y3 a held move to the shore never sent", E, '        if not mark["moved"] and mark["to"] is not None:',
+     "        if False:", DC),
     ("y3 the handed one not the last resort's trigger", E,
      '        wrong.update({n: ["handoff"] for n in hand})', "        pass", DC),
     ("y3 the handed one gets the leave", E,
@@ -515,10 +523,72 @@ MUTS = [
     ("y3 the dock stage's leave for him", E, '            if now - r["early_left"].get(n, -1e9) < gap or self._wet(n):',
      '            if now - r["early_left"].get(n, -1e9) < gap:', DC),
     ("y3 a deck_breath line for the handed one", E,
-     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) and n not in (r.get("handoff") or {}):',
+     '                if "breath" in w and n not in r.setdefault("deck_breath", set()) \\\n'
+     "                        and not self._handed_here(n, cid, mem[n]):",
      '                if "breath" in w and n not in r.setdefault("deck_breath", set()):', DC),
     ("y3 the gathering for him", E, "                    and n not in r.get(\"shaky\", ()) and d3(p, land) > 12.0 and not self._wet(n):",
      "                    and n not in r.get(\"shaky\", ()) and d3(p, land) > 12.0:", DC),
+    # z1-z3 fix round 4 (review-small3-followup3-20261210, Supervisor msg_b375513bad02): z1 the handoff ends once a
+    # fresh status read after it says he is aboard (the deck check, the dock stage); z2 its held move_to goes from the
+    # dock stage too; z3 the mark is for one stop of the ship (_ship_stops), deck_breath only for one aboard or handed
+    # off at another stop
+    ("z1 aboard again: still the guards'", E,
+     '            if self._handoff_back(n, st["aboard"], st["age"], st["read_t"], v, now, p, w):', "            if False:",
+     DC),
+    ("z1 aboard again: the count of failed boards kept", E,
+     '                st["miss"] = 0\n                return False', "                return False", DC),
+    ("z1 the end on an old status", E,
+     '        if mark is None or not aboard or age is None or age > float(v.get("status_s") or 1) + 1.0 \\',
+     "        if mark is None or not aboard or age is None \\", DC),
+    ("z1 the end on a status read before the handoff", E,
+     '                or read_t is None or read_t <= mark["t"]:\n            return False\n        hand.pop(n)',
+     "                or read_t is None:\n            return False\n        hand.pop(n)", DC),
+    ("z1 the end while not aboard", E,
+     '        if mark is None or not aboard or age is None or age > float(v.get("status_s") or 1) + 1.0 \\',
+     '        if mark is None or age is None or age > float(v.get("status_s") or 1) + 1.0 \\', DC),
+    ("z1 the end keeps the mark", E, "        hand.pop(n)\n        self.log(\"deck_handoff_back\",",
+     "        self.log(\"deck_handoff_back\",", DC),
+    ("z1 no end in the dock stage", E,
+     "            if n in alive and age is not None and self._handoff_back(n, bool(m.get(\"transport\")), "
+     "age + self.view_age_s,",
+     "            if False and self._handoff_back(n, bool(m.get(\"transport\")), age + self.view_age_s,", DC),
+    ("z1 the dock stage's end without the view's age", E,
+     "            if n in alive and age is not None and self._handoff_back(n, bool(m.get(\"transport\")), "
+     "age + self.view_age_s,",
+     "            if n in alive and age is not None and self._handoff_back(n, bool(m.get(\"transport\")), age,", DC),
+    ("z2 no move from the dock stage", E,
+     "                self._handoff_move(n, mark, now)               # held in the last resort's tick goes from here",
+     "                pass                                           # held in the last resort's tick goes from here",
+     DC),
+    ("z2 the move again every tick", E, '        if not mark["moved"] and mark["to"] is not None:',
+     '        if mark["to"] is not None:', DC),
+    ("z3 no stops counted in the ride", E,
+     "            self._ship_stops(v, cars, now)                     # fix round 4 item 3",
+     "            pass                                               # fix round 4 item 3", DC),
+    ("z3 the mark's ship kept once it left", E,
+     '                mark["car"] = None\n                self.log("deck_handoff_end",',
+     '                pass\n                self.log("deck_handoff_end",', DC),
+    ("z3 one stop for ever", E, '                if now - s["t"] > settle:\n                    s["n"] += 1',
+     '                if now - s["t"] > settle:\n                    pass', DC),
+    ("z3 a new stop at every docked reading", E, '                if now - s["t"] > settle:\n                    s["n"] += 1',
+     '                if True:\n                    s["n"] += 1', DC),
+    ("z3 moving is no end", E,
+     '            if (car is not None and car.get("state") != "docked") or now - s.get("t", -math.inf) > settle \\',
+     '            if now - s.get("t", -math.inf) > settle \\', DC),
+    ("z3 out of sight is no end", E,
+     '            if (car is not None and car.get("state") != "docked") or now - s.get("t", -math.inf) > settle \\',
+     '            if (car is not None and car.get("state") != "docked") \\', DC),
+    ("z3 a later stop is no end", E,
+     '                    or mark.get("stop") != (cid, s.get("n")):\n                mark["car"] = None',
+     '                    or False:\n                mark["car"] = None', DC),
+    ("z3 the mark without its stop", E, '"car": cid, "stop": self._stop_of(cid), "wet": True,',
+     '"car": cid, "stop": None, "wet": True,', DC),
+    ("z3 no deck_breath for any handed one", E,
+     '        return mark is not None and mark.get("stop") == self._stop_of(cid) and not m.get("transport")',
+     '        return mark is not None and not m.get("transport")', DC),
+    ("z3 no deck_breath for a handed one aboard", E,
+     '        return mark is not None and mark.get("stop") == self._stop_of(cid) and not m.get("transport")',
+     '        return mark is not None and mark.get("stop") == self._stop_of(cid)', DC),
 ]
 
 

@@ -348,7 +348,8 @@ check('longmove deck_handoff, the move held, the split way', f.text.includes('�
   && f.text.endsWith('船开走就按分开停下') && !/undefined|null|NaN/.test(f.text), f);
 f = g({ event: 'deck_handoff' }, 'longmove', null);
 check('longmove deck_handoff bare', f.key === 'breath' && f.who === null && !/undefined|null|NaN/.test(f.text), f);
-for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_leave', 'deck_leave_still', 'deck_handoff_dry']) {
+for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_leave', 'deck_leave_still', 'deck_handoff_dry',
+  'deck_handoff_back', 'deck_handoff_end']) {
   check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
 }
 {
