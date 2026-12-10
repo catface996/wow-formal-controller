@@ -29,8 +29,9 @@ item never goes above dryrun.
 
 loot+ never destroys an item, in any mode (the user's decision, Supervisor msg_6391c15f140f; ontology rule
 wow:team:owen-five:rule:loot-never-destroy:v1): no clearing exists. Every send of loot+ goes through NeverDestroy,
-which refuses FORBIDDEN_TOOLS before anything reaches the game and opens nothing else of Live (fail closed,
-review-lootplus-1b-neverdestroy-20261210 low 1). A member short of room is skipped and his loot goes to one with room
+which refuses FORBIDDEN_TOOLS before anything reaches the game and opens nothing else of Live by name (fail closed,
+review-lootplus-1b-neverdestroy-20261210 low 1; review-lootplus-1b-postapproval2-20261210 low 4: by name only, loot+'s
+code never reaches the wrapped Live another way). A member short of room is skipped and his loot goes to one with room
 (_room, _bags_full, _give_left: a quest item left to one who needs it first); when nobody in the party has room, one
 need_vendor line and the state's hint "需要卖店" (_vendor, 5.3), taken back when loot+ goes off (_vendor_off).
 
@@ -149,14 +150,18 @@ class NeverDestroy:
     passed by position or as tool=: forbidden_tool -> a GameError (refused) before anything is sent, on_refuse(member,
     tool) told first. READS pass through (none sends a game call); _get only for READ_PATHS (the collector's sightings,
     a local HTTP read). Every other name (Live.call, call_patient, _send, clients, client_factory, members, plan,
-    notify, flight_masters, the wrapped Live itself ...) raises AttributeError: nothing reaches them through here."""
+    notify, flight_masters ...) raises AttributeError: nothing reaches them through here by name. By name only
+    (review-lootplus-1b-postapproval2-20261210 low 4): Python's introspection still reaches the wrapped Live (a read
+    is Live's bound method, so record.__self__ is it; the mangled _NeverDestroy__live; Looter.walker is the long
+    move's Walker, whose deps is the raw Live). loot+'s code never goes that way (of the walker it reads phase and
+    recent_loots only); the source scan (tests: NeverDestroy.test_no_source_sends_it) guards the tool's name."""
 
     SENDS = ("call_once", "call_now", "call_now_once")
     READS = ("record", "view", "pace_wait", "mono", "sent_t")
     READ_PATHS = ("/api/sightings",)
 
     def __init__(self, live, on_refuse=None):
-        self.__live = live                    # the wrapped Live: never handed out (__getattr__ below)
+        self.__live = live                    # the wrapped Live: not handed out by name (__getattr__ below; low 4)
         self.__on_refuse = on_refuse
 
     def __getattr__(self, name):
@@ -1361,7 +1366,8 @@ class Looter:
         whose room is not known) loots it ("包满：换成 X"); none: the corpse is given up (FULL_WHY). A corpse with an
         owner (another method: plan.corpse_owner) is given up ("包满：尸体归 X"). An own share is skipped (whoever
         else sees can has his own task already). What was left on the corpse and given to him (rule "rest": _bags_full's
-        share, or plan.after_looters' rest of the first looter's remaining) is passed on once more by the same rule
+        share, or plan.after_looters' rest of the first looter's remaining; or t["left"]: _bags_full's share put on his
+        own share's task, review-lootplus-1b-postapproval2-20261210 low 1) is passed on once more by the same rule
         (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY). Nobody in the party with room for it: the
         need-a-vendor hint (_vendor). -> go on."""
         free = self._free_now(n, m)
@@ -1384,11 +1390,12 @@ class Looter:
                 run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
                 self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
                 self._close(cs, why, log=False)
-        elif t.get("rule") == "rest" and cs is not None and not cs["closed"] \
+        elif (t.get("rule") == "rest" or t.get("left")) and cs is not None and not cs["closed"] \
                 and (t.get("left") or self._kept(cs["remaining"])):
             # review-lootplus-1b-neverdestroy-20261210 low 3: what was left on the corpse and given to him (_bags_full's
             # share, or plan.after_looters' rest of the first looter's remaining) is passed on once more by the same
-            # rule (_give_left), not skipped as his own share
+            # rule (_give_left), not skipped as his own share; so is _bags_full's share put on his own share's task
+            # (t["left"], review-lootplus-1b-postapproval2-20261210 low 1)
             k = self._give_left(n, cs, t.get("left") or self._kept(cs["remaining"]), rec, now)
             self._task_skip(n, t, f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY, done=False)
             if k:
@@ -1786,15 +1793,19 @@ class Looter:
         """What did not fit n's bags (kept: the item ids worth keeping; _bags_full), or the share of it given to n
         that finds no room for it on arrival (_room): to one more member, by one rule (5.3 bags_full item 2; review-
         lootplus-1b-neverdestroy-20261210 low 3). Never n nor one done with this corpse in this run (planned, no task on
-        it left, not a later looter still to be judged); only one who sees the corpse's can, can go (member_reason,
-        reach_reason) and has the free slots an own share needs.
+        it left, not a later looter still to be judged); only one who sees the corpse's can, can go and has the free
+        slots an own share needs. "Can go" is the first and the later looters' judgement (plan._looter_reason, on the
+        record with the water hand-offs: member state, reach, no living hostile within line_yd of his straight walk
+        to the corpse, nor of the main's when it walks along; review-lootplus-1b-postapproval2-20261210 low 2).
           1. A quest item of it that a member needs (needs_of: a collect objective not done): the one who needs it
              (0 slots with a stack of it not full), the lowest have / need first, then the most free slots, then 5.5's
              order.
           2. Else (no such item, or none who needs one has room), as the design's 5.3: the one with the most free
              slots (then 5.5's order), whatever his needs ("别人接了任务也能捡").
-        The one picked who already has a task on this corpse goes with it; one still to be judged as a later looter
-        (cs["after"]) is not judged again (one loot a corpse). -> his name, or None (nobody: the caller's skip line)."""
+        The one picked who already has a task on this corpse (queued, or his now) goes with it, and what was left
+        goes with that task ("left": short of room on arrival he passes it on by this rule, _room; review-lootplus-1b-
+        postapproval2-20261210 low 1); one still to be judged as a later looter (cs["after"]) is not judged again (one
+        loot a corpse). -> his name, or None (nobody: the caller's skip line)."""
         run = self.run
         members = (rec or {}).get("members") or {}
         x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
@@ -1804,9 +1815,10 @@ class Looter:
         done = (cs["planned"] - pending - cs["after"]) | {n}      # whose task on this corpse is over (n's too)
         needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) or {} for k in MEMBERS}
         free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        corpse, rec_t = dict(x or {}, id=cs["id"], pos=cs["pos"]), plan.with_trades(rec, self.trades)
+        c = self._cfg_run()
         able = [k for k in MEMBERS if k not in done and k in can
-                and plan.member_reason(members.get(k)) is None
-                and plan.reach_reason(members.get(k), cs, self.cfg) is None]
+                and plan._looter_reason(k, corpse, rec_t, run["main"], c, run["recent"]) is None]
         picks = []
         for k in able:
             mine = [i for i in kept if i in needs[k]]
@@ -1829,6 +1841,13 @@ class Looter:
                 self._task({"who": k, "kind": "own", "rule": "rest", "quest": quest, "partial": partial or None,
                             "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg)},
                            cs))
+            return k
+        # review-lootplus-1b-postapproval2-20261210 low 1: already going there (his own share): what was left goes
+        # with that task, so that short of room on arrival he passes it on (_room), not skips it as his own share
+        for o in [run["cur"].get(k)] + run["queues"].get(k, []):
+            if o is not None and o["cid"] == cs["id"] and o.get("kind") != "escort":
+                o["left"] = list(dict.fromkeys(list(o.get("left") or ()) + list(kept)))
+                o["quest"] = bool(o.get("quest") or quest)
         return k
 
     # ------------------------------------------------------------------------------------------- item_info, gear

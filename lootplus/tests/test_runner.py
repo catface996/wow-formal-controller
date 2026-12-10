@@ -1,8 +1,9 @@
 """lootplus.runner (Looter) in the fake world of tests/world.py: the switches (3.5), the starts (3.1, 3.2), the stops
 A / B (3.3), the yield signs (3.4), the backoff and the tick's budget (2.2), the escort in steps (3.7), the corpses
 (3.6, 5.2), space (5.3: a member without room skipped, nobody with room "需要卖店"; no clearing, loot+ never
-destroys an item: NeverDestroy, fail closed; NeverDestroyFollowup: review-lootplus-1b-neverdestroy-20261210), master
-loot (5.5), the logs (7.1). docs/design-loot-plus-20261209.md section 9.
+destroys an item: NeverDestroy, fail closed; NeverDestroyFollowup: review-lootplus-1b-neverdestroy-20261210;
+PostApproval2: review-lootplus-1b-postapproval2-20261210), master loot (5.5), the logs (7.1).
+docs/design-loot-plus-20261209.md section 9.
 python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
@@ -2551,6 +2552,294 @@ class NeverDestroyFollowup(unittest.TestCase):
         self.assertEqual(len(lines(lp, "need_vendor")), 1)
         self.assertIn("c2", [s["id"] for s in lines(lp, "skip") if s["run"] == n2])
         self.assertTrue(lp.run_done(n2)["summary"].endswith("；" + text), lp.run_done(n2)["summary"])
+
+
+class PostApproval2(unittest.TestCase):
+    """review-lootplus-1b-postapproval2-20261210 (APPROVED, 4 low). Low 1: _give_left's pick already going to the
+    corpse takes what was left with his task, so that short of room on arrival he passes it on. Low 2: _give_left
+    judges a candidate as the first and the later looters (plan._looter_reason: no living hostile within line_yd of
+    his straight walk). Low 3: the tests that kill the review's surviving mutants Y1-Y7 of _give_left's bookkeeping,
+    and a guard against loops (nobody loots a corpse twice in a run, every run ends by itself)."""
+
+    EAR, EAR_LEFT = NeverDestroyFollowup.EAR, NeverDestroyFollowup.EAR_LEFT
+    LINEN, FIN = NeverDestroyFollowup.LINEN, NeverDestroyFollowup.FIN
+
+    @staticmethod
+    def loots(live, cid=None):
+        return [c[1] for c in live.calls if c[2] == "loot" and (cid is None or c[3]["target"] == cid)]
+
+    @staticmethod
+    def skips(lp):
+        return [(s.get("who"), s["why"]) for s in lines(lp, "skip")]
+
+    # ---------------------------------------------------------------- low 1
+    def test_a_share_given_to_one_already_going_there_is_passed_on_without_room(self):
+        """Low 1, the review's probe Q: Owentank loots c1 (nothing left); Owenblade loots it as a later looter and
+        leaves a Linen Cloth (bags_full). _give_left gives it to Owenlight (9 free, the most), who first walks to c2.
+        "queued": Owenlight is already queued on c1 for his own share (a Murloc Fin): no second task, the Linen goes
+        with that task (left). "new": he needs nothing: a new task (rule rest, left). Either way his next bag read is
+        full before c1: the Linen is passed on by the same rule to Owenheal (5 free; "包满：剩下的东西换成 Owenheal"),
+        not skipped as his own share ("new" pins the review's mutant Y6: what is passed on is the task's left, not the
+        first looter's remaining, here empty)."""
+        for case in ("queued", "new"):
+            w, live, lp = make()
+            party_items(w, Owenblade={"quests": self.FIN}, Owenlight={"quests": self.FIN if case == "queued" else []})
+            w.bags["Owenlight"]["free"] = 9
+            w.bags["Owenheal"]["free"] = 5
+            w.corpse("c1", (0, 0.5, 0), can=("Owentank",), after=("Owenblade", "Owenlight", "Owenheal"),
+                     loot={"Owentank": loot(), "Owenblade": loot(remaining=[self.LINEN])})
+            w.corpse("c2", (22, 0, 0), can=("Owenlight",))
+            warm(w, lp)
+            n = started(w, lp)
+            for _ in range(16):
+                step(w, lp)
+                if "Owenblade" in self.loots(live, "c1") and w.bags["Owenlight"]["free"] != 0:
+                    mine = [t for t in lp.run["queues"].get("Owenlight", []) if t["cid"] == "c1"]
+                    self.assertEqual([(t["rule"], t["left"]) for t in mine],
+                                     [("can" if case == "queued" else "rest", [2589])], case)
+                    w.bags["Owenlight"]["free"] = 0
+                    w.bag_read["Owenlight"] = w.t
+            self.assertEqual((self.loots(live, "c1"), self.loots(live, "c2")),
+                             (["Owentank", "Owenblade", "Owenheal"], ["Owenlight"]), case)
+            self.assertEqual(self.skips(lp), [("Owenlight", "包满：剩下的东西换成 Owenheal")], case)
+            self.assertEqual((lp.run_done(n)["how"], lines(lp, "need_vendor")), ("done", []), case)
+
+    def test_a_quest_item_given_to_one_already_going_there_cuts_his_drink(self):
+        """Low 1: Owenheal (drinking) waits on c1 for his own share (quest false: nothing proves his quest item drops
+        here). Owenblade's later loot leaves that quest item (bags_full); Owenheal needs it: it goes with his task,
+        which now counts as a quest item, so after drink_wait_s he goes and loots c1 (no "在喝水" skip)."""
+        w, live, lp = make()
+        lp.items[4875] = dict(self.EAR)
+        party_items(w, Owenheal={"quests": [obj(1387, 4875, 2, 15, "Ear-ish quest item")]},
+                    Owenblade={"quests": self.FIN})
+        w.auras["Owenheal"] = ["Drink"]
+        w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenblade", "Owenheal"),
+                 loot={"Owentank": loot(), "Owenblade": loot(remaining=[self.EAR_LEFT])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual(self.loots(live, "c1"), ["Owentank", "Owenblade"])
+        t = lp.run["cur"]["Owenheal"]
+        self.assertEqual((t["cid"], t["rule"], t["left"], t["quest"]), ("c1", "can", [4875], True))
+        step(w, lp, int(lp.cfg["drink_wait_s"]) + 4)
+        self.assertEqual((self.loots(live, "c1"), self.skips(lp), lp.run_done(n)["how"]),
+                         (["Owentank", "Owenblade", "Owenheal"], [], "done"))
+
+    # ---------------------------------------------------------------- low 2
+    def test_a_walk_past_a_live_mob_is_never_picked(self):
+        """Low 2, the review's probe G: Owentank's loot of c1 leaves a Linen Cloth (bags_full); the only one with room
+        who sees can is Owenblade (13 free, 26 yd off), and a living Murloc stands 10 yd from his straight walk to c1
+        (line_yd 12; 26 yd from c1, so the corpse is planned). He is not sent: no move_to, the Linen stays
+        (LEFT_NOBODY_WHY), as after_looters would judge him. The Murloc 25 yd from his walk: he loots it; unless he is
+        in a water hand-off (the record the first and the later looters are judged on): not picked either."""
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (26, 0, 0)}
+        for case, mob in (("near", [24, -10, 0]), ("far", [24, -25, 0]), ("trading", [24, -25, 0])):
+            w, live, lp = make(positions=pos)
+            party_items(w)
+            for k in ("Owenlight", "Owenheal", "Owenfrost"):
+                w.bags[k]["free"] = 0
+            w.bags["Owenblade"]["free"] = 13
+            w.mobs = [{"id": "m1", "name": "Murloc", "reaction": "hostile", "alive": True, "pos": mob,
+                       "rank": "normal"}]
+            w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenblade"), loot={"Owentank": loot(remaining=[self.LINEN])})
+            warm(w, lp, 62)                      # past the start-up "recent retreat" (60 s: every distance doubled)
+            if case == "trading":
+                t = w.root / "data" / "trade" / "Owenblade.json"
+                t.parent.mkdir(parents=True, exist_ok=True)
+                t.write_text(json.dumps({"schema": 1, "self": "Owenblade",
+                                         "trade": {"to": "Owenheal", "state": "offered"}}), encoding="utf-8")
+                step(w, lp)
+            n = started(w, lp)
+            step(w, lp, 10)
+            sent = case == "far"
+            self.assertEqual(self.loots(live, "c1"), ["Owentank"] + (["Owenblade"] if sent else []), case)
+            self.assertEqual(any(c[1:3] == ("Owenblade", "move_to") for c in live.calls), sent, case)
+            self.assertEqual(self.skips(lp), [] if sent else [("Owentank", runner.Looter.LEFT_NOBODY_WHY)], case)
+            self.assertEqual(lp.run_done(n)["how"], "done", case)
+
+    def test_a_share_passed_on_for_room_skips_a_walk_past_a_live_mob(self):
+        """Low 2 on _room's pass-on: plan.after_looters gives the first looter's unique Linen Cloth to Owenheal (12
+        free, rule rest); his next bag read is full: passed on to Owenlight (26 yd off), unless a living Murloc stands
+        10 yd from Owenlight's straight walk to c1: then it stays (LEFT_NOBODY_WHY)."""
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (-26, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (1, 2, 0)}
+        for case in ("mob", "none"):
+            w, live, lp = make(positions=pos)
+            party_items(w)
+            w.bags["Owenheal"]["free"] = 12
+            if case == "mob":
+                w.mobs = [{"id": "m1", "name": "Murloc", "reaction": "hostile", "alive": True, "pos": [-24, -10, 0],
+                           "rank": "normal"}]
+            w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenheal", "Owenlight"), after=("Owenheal", "Owenlight"),
+                     loot={"Owentank": loot(remaining=[dict(self.LINEN, reason="unique")])})
+            warm(w, lp, 62)
+            n = started(w, lp)
+            step(w, lp)
+            w.look_full["Owentank"] = True                   # Owenheal's start waits one record
+            step(w, lp)
+            self.assertEqual([t["rule"] for t in lp.run["queues"].get("Owenheal", [])], ["rest"], case)
+            w.look_full["Owentank"] = False
+            w.bags["Owenheal"]["free"] = 0
+            step(w, lp, 8)
+            why = "包满：剩下的东西换成 Owenlight" if case == "none" else runner.Looter.LEFT_NOBODY_WHY
+            self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenheal"], [why], case)
+            self.assertEqual(self.loots(live), ["Owentank"] + (["Owenlight"] if case == "none" else []), case)
+            self.assertEqual(lp.run_done(n)["how"], "done", case)
+
+    # ---------------------------------------------------------------- low 3: Y1-Y7, a loop guard
+    def test_y1_equal_have_need_the_most_free_first(self):
+        """Y1: Owenheal and Owenfrost both need the quest item at 2 / 15: the one with more free slots gets it, the
+        other still loots his own share as a later looter."""
+        for heal, frost, want in ((3, 8, ["Owentank", "Owenfrost", "Owenheal", "Owenblade"]),
+                                  (8, 3, ["Owentank", "Owenheal", "Owenblade"])):
+            w, live, lp = make()
+            lp.items[4875] = dict(self.EAR)
+            ear = [obj(1387, 4875, 2, 15, "Ear-ish quest item")]
+            party_items(w, **{k: {"quests": ear if k in ("Owenheal", "Owenfrost") else self.FIN} for k in MEMBERS})
+            w.bags["Owenheal"]["free"], w.bags["Owenfrost"]["free"] = heal, frost
+            w.bags["Owenblade"]["free"] = 13
+            w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenheal", "Owenblade"),
+                     loot={"Owentank": loot(remaining=[self.EAR_LEFT])})
+            warm(w, lp)
+            n = started(w, lp)
+            step(w, lp, 10)
+            self.assertEqual(self.loots(live, "c1"), want, (heal, frost))
+            self.assertEqual((self.skips(lp), lp.run_done(n)["how"]), ([], "done"), (heal, frost))
+
+    def test_y2_the_main_walking_along_is_not_going_there_himself(self):
+        """Y2: the main walks Owenheal to c1 (its escort entry in run["cur"]) when Owenblade's loot of c1 leaves a Linen
+        Cloth: the main, the one with the most room who sees can, gets a task of his own for it (he had none there)."""
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (9, 1, 0)}
+        w, live, lp = make(positions=pos)
+        party_items(w)
+        w.bags["Owentank"]["free"] = 20
+        w.corpse("c1", (10, 0, 0), can=("Owenblade", "Owentank"))
+        warm(w, lp)
+        started(w, lp)                                       # the plan: Owenblade first looter of c1, nothing sent
+        cs = lp.run["corpses"]["c1"]
+        self.assertEqual((cs["first"], cs["planned"], live.calls), ("Owenblade", {"Owenblade"}, []))
+        lp.run["cur"]["Owentank"] = {"cid": "c1", "name": cs["name"], "who": "Owentank", "kind": "escort",
+                                     "escort_of": {"cid": "c1", "who": "Owenheal"}, "order": None, "esc": None}
+        self.assertEqual(lp._give_left("Owenblade", cs, [2589], live.record(), w.t), "Owentank")
+        self.assertEqual([(t["cid"], t["rule"], t["left"]) for t in lp.run["queues"]["Owentank"]],
+                         [("c1", "rest", [2589])])
+        self.assertEqual(cs["planned"], {"Owenblade", "Owentank"})
+
+    def test_y3_y4_y5_each_loots_a_corpse_once(self):
+        """Y3 / Y4 / Y5, the review's p_y34 scenes (Y3 and Y4 on a server that keeps everyone's can).
+        Y3: Owenlight, queued on c1 for his own share, gets Owenblade's left Linen Cloth: one loot of c1, not two.
+        Y4: every loot of c1 leaves a Linen Cloth: it goes Owenblade, then on; the one it went to counts as planned
+        (done once he looted), so nobody loots c1 twice and the run ends by itself (not Owenblade and Owenheal back
+        and forth until run_max_s).
+        Y5: Owenlight is walking to c1 (his own share) when Owenblade's loot leaves the Linen: he is already going
+        there, it goes with his task (left), nobody else is sent."""
+        w, live, lp = make()
+        party_items(w, Owenblade={"quests": self.FIN}, Owenlight={"quests": self.FIN})
+        w.bags["Owenlight"]["free"] = 9
+        w.bags["Owenheal"]["free"] = 5
+        w.can_stays = True
+        w.corpse("c1", (0, 0.5, 0), can=("Owentank", "Owenblade", "Owenlight", "Owenheal"),
+                 after=("Owenblade", "Owenlight", "Owenheal"),
+                 loot={"Owentank": loot(), "Owenblade": loot(remaining=[self.LINEN])})
+        w.corpse("c2", (22, 0, 0), can=("Owenlight",))
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 16)
+        self.assertEqual((self.loots(live, "c1"), self.loots(live, "c2")),
+                         (["Owentank", "Owenblade", "Owenlight"], ["Owenlight"]), "Y3")
+        self.assertEqual((self.skips(lp), lp.run_done(n)["how"]), ([], "done"), "Y3")
+
+        w, live, lp = make()
+        party_items(w)
+        w.bags["Owenblade"]["free"] = 13
+        w.bags["Owenheal"]["free"] = 2
+        w.bags["Owenlight"]["free"] = 1
+        w.can_stays = True
+        w.corpse("c1", (0, 1, 0), can=("Owentank", "Owenblade", "Owenheal", "Owenlight"),
+                 after=("Owenblade", "Owenheal", "Owenlight"),
+                 loot={k: loot(remaining=[self.LINEN]) for k in ("Owentank", "Owenblade", "Owenheal")})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 16)
+        self.assertEqual(self.loots(live, "c1"), ["Owentank", "Owenblade", "Owenlight", "Owenheal"], "Y4")
+        self.assertEqual(self.skips(lp), [("Owenheal", runner.Looter.LEFT_NOBODY_WHY)], "Y4")
+        self.assertEqual((lp.run, lp.run_done(n)["how"]), (None, "done"), "Y4")
+
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (-20, 0.5, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (1, 2, 0)}
+        w, live, lp = make(positions=pos)
+        party_items(w, Owenblade={"quests": self.FIN}, Owenlight={"quests": self.FIN})
+        w.bags["Owenlight"]["free"] = 9
+        w.bags["Owenheal"]["free"] = 5
+        w.corpse("c1", (0, 0.5, 0), can=MEMBERS, after=("Owenblade", "Owenlight", "Owenheal"),
+                 loot={"Owentank": loot(), "Owenblade": loot(remaining=[self.LINEN])})
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 2)
+        self.assertEqual(self.loots(live, "c1"), ["Owentank", "Owenblade"], "Y5")
+        t = lp.run["cur"]["Owenlight"]
+        self.assertEqual((t["cid"], t["rule"], t["left"], t["order"] is not None), ("c1", "can", [2589], True), "Y5")
+        step(w, lp, 6)
+        self.assertEqual((self.loots(live, "c1"), self.skips(lp), lp.run_done(n)["how"]),
+                         (["Owentank", "Owenblade", "Owenlight"], [], "done"), "Y5")
+
+    def test_y7_the_sightings_read_keeps_its_query(self):
+        """Y7: NeverDestroy._get passes the query on (runner._sightings: category, near, limit)."""
+        s = NeverDestroyFollowup.Stub()
+        got = []
+        s._get = lambda path, **q: got.append((path, q)) or {"items": []}
+        nd = runner.NeverDestroy(s)
+        self.assertEqual(nd._get("/api/sightings", category="corpse", near="Owentank", limit=60), {"items": []})
+        self.assertEqual(got, [("/api/sightings", {"category": "corpse", "near": "Owentank", "limit": 60})])
+        w, live, lp = make()
+        seen = []
+        live._get = lambda path, **q: seen.append((path, q)) or {"items": []}
+        self.assertEqual(lp._sightings({"main": "Owentank"}), [])
+        self.assertEqual(seen, [("/api/sightings", {"category": "corpse", "near": "Owentank", "limit": 60})])
+
+    def test_no_member_loots_a_corpse_twice_and_every_run_ends_by_itself(self):
+        """Low 3's loop guard: two corpses, every loot by anyone leaves the same things for bags_full (a Linen Cloth, a
+        quest item Owenheal and Owenfrost need, or both), a server that drops can after a loot or keeps it, four
+        spreads of free slots. In each of the 24 runs no member loots one corpse more than once, the run ends done by
+        itself before run_max_s (no timeout), no error line."""
+        spreads = ({"Owentank": 10, "Owenlight": 9, "Owenheal": 5, "Owenfrost": 2, "Owenblade": 13},
+                   {"Owentank": 2, "Owenlight": 1, "Owenheal": 1, "Owenfrost": 1, "Owenblade": 1},
+                   {"Owentank": 0, "Owenlight": 0, "Owenheal": 0, "Owenfrost": 0, "Owenblade": 13},
+                   {"Owentank": 2, "Owenlight": 13, "Owenheal": 1, "Owenfrost": 13, "Owenblade": 1})
+        runs = 0
+        for can_stays in (False, True):
+            for frees in spreads:
+                for left in ([self.LINEN], [self.EAR_LEFT], [self.LINEN, self.EAR_LEFT]):
+                    case = (can_stays, tuple(frees.values()), [x["id"] for x in left])
+                    w, live, lp = make()
+                    lp.items[4875] = dict(self.EAR)
+                    party_items(w, Owenheal={"quests": [obj(1387, 4875, 2, 15, "Ear-ish quest item")]},
+                                Owenfrost={"quests": [obj(1387, 4875, 10, 15, "Ear-ish quest item")]},
+                                Owenlight={"quests": self.FIN})
+                    for k, f in frees.items():
+                        w.bags[k]["free"] = f
+                    w.can_stays = can_stays
+                    for cid, p in (("c1", (0, 0.5, 0)), ("c2", (6, 1, 0))):
+                        w.corpse(cid, p, can=MEMBERS, after=MEMBERS, loot={k: loot(remaining=left) for k in MEMBERS})
+                    warm(w, lp)
+                    n = started(w, lp)
+                    for _ in range(int(lp.cfg["run_max_s"]) - 1):
+                        if lp.run is None:
+                            break
+                        step(w, lp)
+                    self.assertIsNone(lp.run, case)
+                    self.assertEqual(lp.run_done(n)["how"], "done", case)
+                    per = {}
+                    for c in live.calls:
+                        if c[2] == "loot":
+                            per[(c[1], c[3]["target"])] = per.get((c[1], c[3]["target"]), 0) + 1
+                    self.assertTrue(per, case)
+                    self.assertEqual({k: v for k, v in per.items() if v > 1}, {}, case)
+                    self.assertEqual(lines(lp, "error"), [], case)
+                    runs += 1
+        self.assertEqual(runs, 24)
 
 
 class Logs(unittest.TestCase):

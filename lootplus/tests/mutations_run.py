@@ -565,8 +565,9 @@ MUTATIONS = [
      "            partial = bags.partial_stack(self._inventories().get(k), mine, self.items)",
      "            partial = False", "lp"),
     ("L3 room: a share of what was left is passed on", R,
-     '        elif t.get("rule") == "rest" and cs is not None and not cs["closed"] \\',
-     '        elif False and t.get("rule") == "rest" and cs is not None and not cs["closed"] \\', "lp"),
+     '        elif (t.get("rule") == "rest" or t.get("left")) and cs is not None and not cs["closed"] \\',
+     '        elif False and (t.get("rule") == "rest" or t.get("left")) and cs is not None and not cs["closed"] \\',
+     "lp"),
     ("L3 room: so is a later looter's rest of the first looter's remaining", R,
      '                and (t.get("left") or self._kept(cs["remaining"])):', '                and t.get("left"):', "lp"),
     ("L3 pass on: never one done with the corpse", R,
@@ -575,6 +576,45 @@ MUTATIONS = [
     ("L3 pass on: the one it goes to is not judged again", R,
      '        _, k, quest, partial = min(picks)\n        cs["after"].discard(k)',
      "        _, k, quest, partial = min(picks)\n        pass", "lp"),
+    # review-lootplus-1b-postapproval2-20261210 low 1: a share given to one already going there goes with his task
+    ("P1 (postapproval2) give_left: what was left goes with the task of one already going there", R,
+     '                o["left"] = list(dict.fromkeys(list(o.get("left") or ()) + list(kept)))',
+     "                pass", "lp"),
+    ("P1 (postapproval2) give_left: a quest item put on his task cuts his drink", R,
+     '                o["quest"] = bool(o.get("quest") or quest)', "                pass", "lp"),
+    ("P1 (postapproval2) room: an own share's task with left passes it on", R,
+     '        elif (t.get("rule") == "rest" or t.get("left")) and cs is not None and not cs["closed"] \\',
+     '        elif t.get("rule") == "rest" and cs is not None and not cs["closed"] \\', "lp"),
+    # low 2: the pass-on judges a candidate as the first and the later looters (the walk past a living mob)
+    ("P2 (postapproval2) give_left: no line check (member state and reach only)", R,
+     '                and plan._looter_reason(k, corpse, rec_t, run["main"], c, run["recent"]) is None]',
+     '                and plan.member_reason(members.get(k)) is None\n'
+     '                and plan.reach_reason(members.get(k), cs, self.cfg) is None]', "lp"),
+    ("P2 (postapproval2) give_left: the record without the water hand-offs", R,
+     "        corpse, rec_t = dict(x or {}, id=cs[\"id\"], pos=cs[\"pos\"]), plan.with_trades(rec, self.trades)",
+     "        corpse, rec_t = dict(x or {}, id=cs[\"id\"], pos=cs[\"pos\"]), rec", "lp"),
+    # low 3: the review's surviving mutants of _give_left's bookkeeping (mut_pa2.py Y1-Y7)
+    ("Y1 (postapproval2) give_left tier 1: the fewest free first among equal have / need", R,
+     "                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))",
+     "                picks.append(((ratio, (free[k] or 0), gear.ORDER.index(k)), k, True, partial))", "lp"),
+    ("Y2 (postapproval2) give_left: the main walking along (escort entry) counts as pending", R,
+     '                  {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}',
+     '                  {k for k, o in run["cur"].items() if o["cid"] == cs["id"]}', "lp"),
+    ("Y3 (postapproval2) give_left: one already queued on the corpse gets a second task", R,
+     "        if k not in pending:\n            cs[\"planned\"].add(k)",
+     "        if True:\n            cs[\"planned\"].add(k)", "lp"),
+    ("Y4 (postapproval2) give_left: the one it goes to is not marked planned", R,
+     "        if k not in pending:\n            cs[\"planned\"].add(k)",
+     "        if k not in pending:\n            pass", "lp"),
+    ("Y5 (postapproval2) give_left: one walking to the corpse now (cur) is not pending", R,
+     '        pending = {k for k, q in run["queues"].items() if any(o["cid"] == cs["id"] for o in q)} | \\\n'
+     '                  {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}',
+     '        pending = {k for k, q in run["queues"].items() if any(o["cid"] == cs["id"] for o in q)} | \\\n'
+     "                  set()", "lp"),
+    ("Y6 (postapproval2) task: the left ids are dropped (the pass-on falls back to the first looter's remaining)", R,
+     '                "left": t.get("left"),', '                "left": None,', "lp"),
+    ("Y7 (postapproval2) NeverDestroy _get: the query is dropped", R, "        return self.__live._get(path, **q)",
+     "        return self.__live._get(path)", "lp"),
 ]
 
 
