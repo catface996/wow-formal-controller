@@ -38,6 +38,7 @@ D = ["decide.tests.test_breath", "decide.tests.test_paladin", "decide.tests.test
      "decide.tests.test_follow_resend", "decide.tests.test_second", "decide.tests.test_travel"]
 LE = ["longmove.tests.test_engine"]
 LH = ["longmove.tests.test_engine", "longmove.tests.test_http"]
+LW = ["longmove.tests.test_water", "longmove.tests.test_engine"]
 B, S = "decide/trees/breath.py", "decide/trees/shared.py"
 E, V = "longmove/engine.py", "longmove/live.py"
 
@@ -279,8 +280,9 @@ MUTS = [
      '        w["seen_low"] = low or w.get("seen_low")\n', LE),
     ("fu x2 lift also when the walked step is above the floor", E,
      'w["sent"] is not None and w["sent"][2] < floor)', 'w["sent"] is not None)', LE),
-    ("fu x4 main_dry also when swimming is unknown", E, 'if mm.get("swimming") is False and age is not None:',
-     'if not mm.get("swimming") and age is not None:', LE),
+    ("fu x4 main_dry also when swimming is unknown", E,   # merge-s34: the aboard check after it
+     'if mm.get("swimming") is False and age is not None and not aboard:',
+     'if not mm.get("swimming") and age is not None and not aboard:', LE),
     ("fu x5 entry dry point at any distance", E,
      'if d and d.get("map") == mm.get("map") and d2(d["pos"], mp) <= c["surface_near_yd"]:',
      'if d and d.get("map") == mm.get("map"):', LE),
@@ -358,6 +360,22 @@ MUTS = [
     ("deck aboard: not a member's indicators", B,
      'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
      'return bool((c.collected.get(name) or {}).get("transport"))', D),
+    # ... longmove's side (merge-s34 item 3; test_water.DeckIsNoPoint / ShoreBackAboard): W5's main_air and W6a's
+    # main_dry take no reading aboard, _shore_back neither starts for nor arrives with a main aboard
+    ("deck longmove main_air read aboard", E, 'if self._air(mm) == "ok" and age is not None and not aboard:',
+     'if self._air(mm) == "ok" and age is not None:', LW),
+    ("deck longmove main_air at a position seen aboard", E,
+     "if seen and seen[-1][2] is not None and not seen[-1][3]:", "if seen and seen[-1][2] is not None:", LW),
+    ("deck longmove main_dry read aboard", E, 'if mm.get("swimming") is False and age is not None and not aboard:',
+     'if mm.get("swimming") is False and age is not None:', LW),
+    ("deck longmove main_dry at a position seen aboard", E,
+     "if at_read and at_read[-1][2] is not None and not at_read[-1][3]:", "if at_read and at_read[-1][2] is not None:",
+     LW),
+    ("deck longmove shore_back for a main aboard", E,
+     'if not far or mm.get("swimming") is not True or mm.get("transport"):',
+     'if not far or mm.get("swimming") is not True:', LW),
+    ("deck longmove aboard is there", E, '        there = not mm.get("transport") and (d2(mp, to)',
+     '        there = (d2(mp, to)', LW),
 ]
 
 

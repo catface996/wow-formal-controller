@@ -313,11 +313,14 @@ MUTS = [
     ("c shore_back for one still floating", E,
      '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]',
      "            ashore = [(n, d, p) for n, d, p in far if n in waits]", LW),
-    ("c shore_back with the main on land", E, '            if not far or mm.get("swimming") is not True:',
-     "            if not far:", LW),
+    ("c shore_back with the main on land", E,   # merge-s34: the transport check after it
+     '            if not far or mm.get("swimming") is not True or mm.get("transport"):',
+     '            if not far or mm.get("transport"):', LW),
     ("c shore_back not remembered", E, "        place = self._water_learn(mp_map, [r1(q) for q in pts], why)",
      "        place = None", LW),
-    ("c shore_back stops at once", E, "        there = d2(mp, to) <= SHORE_BACK_THERE_YD or", "        there = True or", LW),
+    ("c shore_back stops at once", E,   # merge-s34: the transport check before it
+     '        there = not mm.get("transport") and (d2(mp, to) <= SHORE_BACK_THERE_YD',
+     '        there = not mm.get("transport") and (True', LW),
     ("c shore_back never sent again", E, 'now - sb["sent_t"] >= SHORE_BACK_RESEND_S) and not', 'False) and not', LW),
     ("c shore_back's halt where it stands", E, '        self._stop(why, halt_at=list(sb["at"]))', "        self._stop(why)",
      LW),

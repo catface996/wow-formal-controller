@@ -503,6 +503,136 @@ class ShoreBack(unittest.TestCase):
         self.assertTrue(w.why.startswith("Owenheal 在岸上等主力出水"), w.why)
 
 
+
+# 2026-12-10 17:36 Menethil (Supervisor msg_d6a82e1f14ae; decide/tests/test_breath.py Menethil20261210 has the positions,
+# review-small3-followup4-20261210 Details): logs/longmove.jsonl 17:36:22.59 ride_stage leave (the ship at
+# [-3905.2, -585.8, 0.0]); the first read off the ship had Owentank in the water under the pier at MN_FELL, the other
+# four on the pier (MN_PIER); 17:36:27.52 W5 dive n=1 with air [-3915.6, -576.9, 3.1] (MN_DECK, 17.7 yd off: where he
+# had breathed aboard, 2.5 yd below the pier's top), its halt went there and reached only the surface.
+MN_DECK = (-3915.6, -576.9, 3.1)
+MN_FELL = (-3925.33, -576.89, -11.73)
+MN_PIER = (-3897.6, -597.33, 5.56)
+MN_ROAD = (-3804.0, -782.0, 9.0)                   # Owenblade's trail at 17:37:02, the way the walk went
+
+
+class DeckIsNoPoint(unittest.TestCase):
+    """The hard rule after small-3 and small-4 (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a): a ship's deck, docked
+    or sailing, never counts as dry land and no dry / air point is recorded while aboard. longmove's W5 main_air and
+    W6a main_dry (_air_track) take no reading while the main's transport flag is on (review-small4-followup2-20261210
+    merge item 4, review-small3-followup4-20261210 item 3): after the landing the first dive has no deck point to go
+    back to (it halts where it is: the last point with air before the ship lies elsewhere, on 12-10 on map 1)."""
+
+    def landing(self, aboard=True, ticks_aboard=5):
+        """The five on the docked ship at Menethil (the tank at MN_DECK, breathing, swimming false; the walk pauses
+        while they are flagged aboard), then off: the tank in the water at MN_FELL, short of air, the four on the
+        pier. aboard False: the same places with the flag off (control: then MN_DECK is a point with air)."""
+        wd = WaterWorld([walk_seg(3, MN_DECK, MN_ROAD)], start=MN_DECK)
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(MN_ROAD)),
+                                "segments": [walk_seg(3, wd.m["Owentank"]["pos"], MN_ROAD)]}
+        for n, m in wd.m.items():
+            m["stuck"] = True
+            m["pos"] = list(MN_DECK) if n == "Owentank" else list(MN_PIER)
+            m["transport"] = aboard
+
+        w = walker(wd, **START_OFF)
+        self.assertTrue(w.start("0:-3804,-782,9", walk_only=True)["ok"])
+        k = [0]
+
+        def each(wd):
+            k[0] += 1
+            if k[0] >= ticks_aboard:                                  # leave_transport: off the ship
+                for n, m in wd.m.items():
+                    m["transport"] = False
+                short_of_air(wd, MN_FELL, left=59.7)
+        wd.run(w, ticks_aboard + 6, each=each)
+        return w, wd
+
+    def test_the_first_dive_after_the_landing_does_not_go_back_to_the_deck(self):
+        w, wd = self.landing()
+        dive = [e for e in wd.events if e["event"] == "dive"]
+        self.assertEqual((len(dive), dive[0]["n"], dive[0]["air"]), (1, 1, None), dive)
+        self.assertIsNone(w.main_air, "nothing read aboard")
+        self.assertIsNone(w.main_dry, "nor a dry point (W6a's entry floor, _shore_stop's first water point)")
+        self.assertFalse([c for c in wd.sent("move_to", "Owentank") if [c[3]["x"], c[3]["y"]] == [-3915.6, -576.9]],
+                         "no halt to the deck (live: move_to MN_DECK)")
+        self.assertTrue([e for e in wd.events if e["event"] == "pause" and e.get("key") == "transport"],
+                        "the walk paused while they were aboard: _air_track ran on those ticks")
+
+    def test_control_the_same_place_off_the_flag_is_a_point_with_air(self):
+        """The deck's place with the flag off: the last point with air (live 17:36:27.52, f297c2b before W6a's floor:
+        the halt went there, 17.7 yd) and the last dry point, whose height less surface_margin_yd W6a takes as the
+        floor over the main (its halt to [x, y, 2.1] at MN_FELL: the deck's z, 3.1, less 1)."""
+        w, wd = self.landing(aboard=False)
+        dive = [e for e in wd.events if e["event"] == "dive"]
+        self.assertEqual((w.main_air["pos"], w.main_dry["pos"]), (list(MN_DECK), list(MN_DECK)))
+        self.assertEqual(round(math.dist(MN_FELL, MN_DECK), 1), 17.7)
+        self.assertEqual((dive[0]["n"], dive[0]["air"], dive[0].get("floor")), (1, [-3925.3, -576.9, 2.1], True))
+
+    def test_air_track_reads_each_flag_of_the_reading_and_of_the_position(self):
+        """_air_track itself: a reading with the transport flag on records nothing; one off, whose position (the newest
+        at or before the status read) came from a view with the flag on, records nothing either; the next one does."""
+        wd = WaterWorld([walk_seg(1, (0.0, 0.0, 0.0), (300.0, 0.0, 0.0))])
+        w = walker(wd, **START_OFF)
+        self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"], w.why)
+        self.assertEqual((w.main, w.main_air, w.main_dry), ("Owentank", None, None))
+        w.view_now, w.view_age_s = {"ts": 100.0}, 0.0
+
+        def read(ts, pos, transport, age=0.5):
+            w.view_now = {"ts": ts}
+            mm = {"pos": list(pos), "map": 0, "swimming": False, "breath": None, "status_age_s": age,
+                  "transport": transport}
+            w._air_track({"Owentank": mm}, list(pos), ts)
+        read(100.0, (1.0, 0.0, 3.0), True)
+        read(101.0, (2.0, 0.0, 3.0), True)
+        self.assertEqual((w.main_air, w.main_dry), (None, None))
+        read(102.0, (3.0, 0.0, 0.0), False)          # off now; the position at the read (101.5) was the deck's
+        self.assertEqual((w.main_air, w.main_dry), (None, None))
+        read(103.0, (4.0, 0.0, 0.0), False)          # the position at 102.5: off the ship
+        self.assertEqual((w.main_air["pos"], w.main_dry["pos"]), ([3.0, 0.0, 0.0], [3.0, 0.0, 0.0]))
+        read(104.0, (5.0, 0.0, 0.0), True)           # aboard again: kept as it was
+        read(105.0, (6.0, 0.0, 0.0), True)
+        self.assertEqual((w.main_air["pos"], w.main_dry["pos"]), ([3.0, 0.0, 0.0], [3.0, 0.0, 0.0]),
+                         "a reading aboard records nothing, also with a position from before it boarded")
+
+
+class ShoreBackAboard(unittest.TestCase):
+    """_shore_back with the main aboard (its transport flag; review-small4-followup2-20261210 merge item 4): it does not
+    start for a main swimming aboard (under a deck), and the main is not "there" while aboard. A walk pauses while a
+    member is flagged aboard (_pause_reason "transport"), so _shore_back never runs then: the function itself."""
+
+    RIVER_X, END_W = ShoreBack.RIVER_X, ShoreBack.END_W
+
+    def started(self):
+        wd = ShoreBack.world(self)
+        w = walker(wd, **START_OFF)
+        self.assertTrue(w.start("0:-300,0,0", walk_only=True)["ok"])
+        wd.m["Owentank"]["swimming"] = True                           # the guards publish their wait (ShoreBack.world)
+        return w, wd
+
+    def test_no_shore_back_for_a_main_aboard(self):
+        far = [("Owenheal", 36.0, [-4.0, 0.0, 0.0])]
+        w, wd = self.started()
+        mm = {"swimming": True, "transport": True, "map": 0}
+        self.assertFalse(w._shore_back(mm, [-40.0, 0.0, 0.0], wd.now, far))
+        self.assertFalse([e for e in wd.events if e["event"] == "shore_back"])
+        w, wd = self.started()
+        mm = {"swimming": True, "transport": False, "map": 0}
+        self.assertTrue(w._shore_back(mm, [-40.0, 0.0, 0.0], wd.now, far), "control: off the flag")
+        self.assertEqual([e["to"] for e in wd.events if e["event"] == "shore_back"], ["Owenheal"])
+
+    def test_aboard_is_not_there(self):
+        far = [("Owenheal", 36.0, [-4.0, 0.0, 0.0])]
+        w, wd = self.started()
+        self.assertTrue(w._shore_back({"swimming": True, "transport": False, "map": 0}, [-40.0, 0.0, 0.0], wd.now, far))
+        beside = [-4.5, 0.5, 0.0]                                    # within SHORE_BACK_THERE_YD of his point
+        self.assertTrue(w._shore_back({"swimming": False, "transport": True, "map": 0}, beside, wd.now + 5.0, far))
+        self.assertEqual(w.phase, "moving", "aboard beside him: not there")
+        self.assertFalse([e for e in wd.events if e["event"] == "shore_back_end"])
+        self.assertTrue(w._shore_back({"swimming": False, "transport": False, "map": 0}, beside, wd.now + 6.0, far))
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.why.startswith("Owenheal、Owenfrost 在岸上等主力出水，这段是水路（这个队伍不游泳过河），主力回到 Owenheal 旁边"),
+                        w.why)
+
 class LiveShoreWaits(unittest.TestCase):
     """live.Live.shore_waits reads the guards' decision records (a temporary folder, never data/decisions)."""
 

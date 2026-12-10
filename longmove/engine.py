@@ -2823,11 +2823,13 @@ class Walker:
         member's word counts (the healer, the mage: their guards keep them out of the water while longmove sends them
         nothing); Owenlight / Owenblade get longmove's own follow back to the main once they breathe, so a wait of theirs
         would stop a trip that arrives (review-small4-followup-20261210 medium 1; their guards no longer publish one
-        either). -> True when it took this tick."""
+        either). Never for a main aboard a transport (its transport flag; one swimming aboard is under a deck), and a
+        main aboard is not "there" (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a: a ship's deck, docked or sailing,
+        is no dry land; review-small4-followup2-20261210 merge item 4). -> True when it took this tick."""
         c, w = self.cfg, self.w
         sb = w.get("shore_back")
         if sb is None:
-            if not far or mm.get("swimming") is not True:
+            if not far or mm.get("swimming") is not True or mm.get("transport"):
                 return False
             waits = {n: x for n, x in self._shore_waits().items() if n in c["follow_skip"]}
             ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True]
@@ -2841,7 +2843,8 @@ class Walker:
             self.far_since = None
             self.log("shore_back", to=n, who=sb["who"], at=r1(p), yd=round(d, 1), main_at=r1(mp))
         to, n = sb["at"], sb["to"]
-        there = d2(mp, to) <= SHORE_BACK_THERE_YD or (d3(mp, to) <= c["reach_yd"] and mm.get("swimming") is False)
+        there = not mm.get("transport") and (d2(mp, to) <= SHORE_BACK_THERE_YD
+                                             or (d3(mp, to) <= c["reach_yd"] and mm.get("swimming") is False))
         if there or now - sb["t"] > c["straggle_max_s"]:
             self._shore_stop(mm, mp, now, sb, there)
             return True
@@ -2856,8 +2859,9 @@ class Walker:
 
     def _shore_stop(self, mm, mp, now, sb, there):
         """_shore_back's end: the water memory gets the place (the main's last dry point before the water, self.main_dry
-        on this map, its dive points of this walk, where it turned back), then the stop (the Supervisor's text, the
-        place's id and how to forget it); the main's halt goes to the member's point."""
+        on this map, never a deck's: _air_track keeps none while the main is aboard; its dive points of this walk,
+        where it turned back), then the stop (the Supervisor's text, the place's id and how to forget it); the main's
+        halt goes to the member's point."""
         n, who = sb["to"], "、".join(sb["who"])
         mp_map = sb.get("map")
         dry = self.main_dry if self.main_dry and self.main_dry.get("map") == mp_map else None
@@ -2887,21 +2891,25 @@ class Walker:
         bar" one step into the water); review-breath-w1-w5-20261209 item 3; none while its map is not known) and the
         members
         who were short of air and are not out of the water with the bar gone or full yet (self.surfaced; item 2), one
-        "air_ok" event when one is."""
+        "air_ok" event when one is. Neither point from a reading while the main is aboard a transport (its transport
+        flag in that read, or in the view the position came from): a ship's deck, docked or sailing, is no dry land and
+        no point to swim back to for air (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a; 2026-12-10 17:36 Menethil:
+        the first dive after the landing went back to [-3915.6, -576.9, 3.1], where he stood on the deck)."""
         mm = mem.get(self.main) or {}
         ts = num((self.view_now or {}).get("ts"), now)
         tr = self.main_track
-        tr[:] = [x for x in tr if ts - x[0] <= AIR_TRACK_S and x[0] < ts] + [(ts, list(mp), mm.get("map"))]
+        aboard = bool(mm.get("transport"))
+        tr[:] = [x for x in tr if ts - x[0] <= AIR_TRACK_S and x[0] < ts] + [(ts, list(mp), mm.get("map"), aboard)]
         age = num(mm.get("status_age_s"), None)
-        if self._air(mm) == "ok" and age is not None:
+        if self._air(mm) == "ok" and age is not None and not aboard:
             seen = [x for x in tr if x[0] <= ts - age]
-            if seen and seen[-1][2] is not None:
+            if seen and seen[-1][2] is not None and not seen[-1][3]:
                 self.main_air = {"pos": list(seen[-1][1]), "map": seen[-1][2], "t": seen[-1][0]}
         # W6a fix round item 1 a) (Supervisor msg_73b10123f57e decision 1): where the main stood when a status said it
-        # was not swimming, its position at that read as above (the entry floor: _swim_floor)
-        if mm.get("swimming") is False and age is not None:
+        # was not swimming, its position at that read as above (the entry floor: _swim_floor); not aboard (above)
+        if mm.get("swimming") is False and age is not None and not aboard:
             at_read = [x for x in tr if x[0] <= ts - age]
-            if at_read and at_read[-1][2] is not None:
+            if at_read and at_read[-1][2] is not None and not at_read[-1][3]:
                 self.main_dry = {"pos": list(at_read[-1][1]), "map": at_read[-1][2], "t": at_read[-1][0]}
         for n, m in mem.items():
             a = self._air(m)
