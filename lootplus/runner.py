@@ -1860,8 +1860,9 @@ class Looter:
     def _learn_reopen(self, entry, needs):
         """Supervisor msg_32f5906e5ee8 A (msg_499b7a04d9e2: the default, reopen with 3 more corpses): this kind's
         learning period closed by its misses, and a member has an open collect objective now that was not open when it
-        closed (plan.learn_new): it opens again, misses 0 and the new ones kept as "reopened" (drops.json written; local
-        file, no call). -> the new ones, or None."""
+        closed, for an item this kind's drop table has already shown (plan.learn_new; Supervisor msg_73237288b14f: a
+        mob with no record of the item does not reopen): it opens again, misses 0 and the new ones kept as "reopened"
+        (drops.json written; local file, no call). -> the new ones, or None."""
         new = plan.learn_new(self.drops, entry, needs)
         if not new:
             return None

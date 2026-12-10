@@ -289,14 +289,17 @@ def learn_new(drops, entry, needs):
     misses (LEARN_CORPSES in a row, no per-person item known) opens again when a member has taken a new collection
     quest since: "new" is an open collect objective "member:quest:item" (open_set: a quest id or an objective item he
     did not have open then, the same quest taken by another member too) that is not in the set recorded when it closed
-    (drops.json _learn "open"). -> the new ones, sorted; [] when the period is not closed by misses, nothing is new,
-    or no set was recorded (closed before this rule: it stays closed)."""
+    (drops.json _learn "open"), and only for an item this kind's drop table has already shown (drop_ids; Supervisor
+    msg_73237288b14f, review-small5-small6-followup-20261210 low 4: a mob with no record of the item does not
+    reopen). -> the new ones, sorted; [] when the period is not closed by misses, nothing is new for an item this
+    kind has dropped, or no set was recorded (closed before this rule: it stays closed)."""
     if entry is None or per_person_ids(drops, entry) or learn_misses(drops, entry) < LEARN_CORPSES:
         return []
     was = (((drops or {}).get(str(entry)) or {}).get(LEARN_KEY) or {}).get("open")
     if not isinstance(was, list):
         return []
-    return sorted(set(open_set(needs)) - set(was))
+    seen = drop_ids(drops, entry)                    # the items this kind has dropped ("member:quest:item")
+    return sorted(o for o in set(open_set(needs)) - set(was) if item_id(o.rsplit(":", 1)[-1]) in seen)
 
 
 def learn_reopened(drops, entry):
