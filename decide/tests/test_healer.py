@@ -1160,7 +1160,8 @@ class PartyBuffs(unittest.TestCase):
 
     def test_the_rule_sits_after_the_heal_and_before_the_follow(self):
         b = next(n for n in healer.TREE.children if n.name == "B_out_of_combat")
-        self.assertEqual([n.name for n in b.children], ["casting", "heal_below_70", "W_handoff", "buffs", "follow_main"],
+        self.assertEqual([n.name for n in b.children], ["casting", "heal_below_70", "W_handoff", "buffs", "follow_stalled",
+                                                         "follow_main"],
                          "the water hand-off (2026-12-08) after the heal, before the buffs")
         t = next(n for n in healer.TREE.children if n.name == "T_travel")
         self.assertNotIn("buffs", [n.name for n in t.children], "travelling, hold fire is a fight: no buffs")

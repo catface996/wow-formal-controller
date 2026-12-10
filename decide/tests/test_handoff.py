@@ -437,7 +437,7 @@ class Start(unittest.TestCase):
                           "moving", "distance", "party_hp", "receiver_bags", "item", "spare", "split", "receiver_live"])
         b = next(n for n in mage.TREE.children if n.name == "B_out_of_combat")
         names = [n.name for n in b.children]
-        self.assertEqual(names[names.index("restock") + 1:], ["handoff", "follow_main"])
+        self.assertEqual(names[names.index("restock") + 1:], ["handoff", "follow_stalled", "follow_main"])
 
 
 class Cancel(unittest.TestCase):
@@ -737,7 +737,8 @@ class Receiver(unittest.TestCase):
         self.assertEqual([r for r, *_ in H.RECEIVE], ["open", "accept", "wait"])
         b = next(n for n in healer.TREE.children if n.name == "B_out_of_combat")
         names = [n.name for n in b.children]
-        self.assertEqual(names[names.index("heal_below_70"):], ["heal_below_70", "W_handoff", "buffs", "follow_main"])
+        self.assertEqual(names[names.index("heal_below_70"):],
+                         ["heal_below_70", "W_handoff", "buffs", "follow_stalled", "follow_main"])
 
 
 if __name__ == "__main__":

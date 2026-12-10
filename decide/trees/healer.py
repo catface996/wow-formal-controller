@@ -387,6 +387,7 @@ def prepare(c):
         m.pop("safe_void", None)
     H.take_prepare(c)  # the water hand-off: Owenfrost's offer seen / over (2026-12-08)
     S.main_track(c)  # the main's run of rounds here: b_follow after a "no main" stop_follow (msg_1a21e54db47f B)
+    S.follow_watch(c)  # where it and the main stood the last seconds: B_out_of_combat/follow_stalled (msg_e36503f2ceac B)
     S.walk_state(c)  # walking: a move sent lately and not arrived (and the character really advances)
     s = m.get("safe")
     if s and not s["arrived"] and (dist(c.my["pos"], s["to"]) <= ARRIVE_YD or now - s["picked"] > WALK_MAX_S
@@ -1473,6 +1474,8 @@ TREE = Group(
           H.take_group(),
           # missing Fortitude / Inner Fire (2026-12-08); in the global cooldown: the follow below goes on
           Rule("buffs", lambda c: True, S.no_cast_in_gcd(b_buffs, hold=False)),
+          # the follow believed on does not move it while the main walks off: follow again at once (msg_e36503f2ceac B)
+          S.FOLLOW_STALLED,
           Rule("follow_main", lambda c: True, b_follow),
           when=lambda c: not fight(c)),
     Group("C_fight",

@@ -56,6 +56,15 @@ STOP_FOLLOW_GIVE_UP = 2      # stop_follow refused this many times in a row: cou
 # walking main (live: each follower re-sent follow ~4.4 times a minute). Within FOLLOW_RESEND_YD it is sent again only
 # when the character has not moved FOLLOW_STILL_YD for REFOLLOW_S (the follow broke); farther, every REFOLLOW_S as before.
 FOLLOW_RESEND_YD, FOLLOW_STILL_YD = 10.0, 1.0
+# a server follow the guard believes on that does not move the character (Supervisor msg_e36503f2ceac B; live
+# 2026-12-10 00:39:42 "Owentank 6 yd, not moving 447 s": the follow had ended without a word): the main walked
+# FOLLOW_STALL_MAIN_YD in the last FOLLOW_STALL_S and the character less than FOLLOW_STALL_ME_YD -> follow again at once
+# (follow_stalled), not only after the REFOLLOW_S stand within FOLLOW_RESEND_YD. The main must have walked that far
+# FOLLOW_REACT_S before now already: a working server follow starts the follower within about a second, so a main who
+# set off only just now proves nothing yet (the replay of a normal walk, see follow_stalled). Samples of the last
+# FOLLOW_WATCH_KEEP_S (follow_watch).
+FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0
+FOLLOW_WATCH_KEEP_S = 4.0
 DRINK_AURAS = ("Drink", "Food", "Refreshment")
 GCD_S = 1.5                  # the global cooldown: no cast for this long after any accepted cast (instants too)
 # warrior and rogue: 1 s (classic; live 2026-12-04: the tank's casts 8 of 8 and the rogue's 86 of 87 were accepted
@@ -1732,6 +1741,71 @@ def still_since(c):
     if pos and (not st or dist(st["pos"], pos) >= FOLLOW_STILL_YD):
         st = c.memory["still"] = {"pos": list(pos), "t": c.now}
     return st["t"] if st else c.now
+
+
+def follow_watch(c):
+    """prepare, the trees with b_follow (the healer's and the mage's), every round, fights too (the second pass has
+    the same time and adds nothing): where this character and its main stood, memory["follow_watch"] =
+    [{"t", "me", "id", "main"}] of the last FOLLOW_WATCH_KEEP_S (positions None when not read; id / main None
+    without a main). follow_stalled reads it."""
+    m, main, pos = c.memory, c.main, c.my.get("pos")
+    w = m.setdefault("follow_watch", [])
+    if w and w[-1]["t"] >= c.now:
+        return w
+    w.append({"t": c.now, "me": list(pos) if pos else None, "id": main["id"] if main else None,
+              "main": list(main["pos"]) if main and main.get("pos") else None})
+    w[:] = [x for x in w if c.now - x["t"] <= FOLLOW_WATCH_KEEP_S]
+    return w
+
+
+def _sample_by(w, t):
+    """The latest follow_watch sample taken at t or before, else None."""
+    return next((x for x in reversed(w) if x["t"] <= t), None)
+
+
+def follow_stalled(c):
+    """[B] out of combat, the row before follow_main (Supervisor msg_e36503f2ceac B): the guard believes its server
+    follow on the main (memory["follow"] on the main's id since the window's start, so a follow sent inside it had
+    its time), yet the main walked at least FOLLOW_STALL_MAIN_YD within the last FOLLOW_STALL_S, FOLLOW_REACT_S before
+    now already, while this character moved less than FOLLOW_STALL_ME_YD in those FOLLOW_STALL_S (memory
+    ["follow_watch"]): the follow does not work (live 2026-12-10 00:39:42, Thunder Axe Fortress: it had silently
+    ended, 447 s without a step). Not while drinking / eating, stuck under water or just surfaced (b_follow's own
+    cases), nor within FOLLOW_MAX_YD of a main that stands (moved less than FOLLOW_STILL_YD since FOLLOW_REACT_S ago:
+    the user's "no re-send within 5 yd"). -> {"main_yd", "me_yd", "s", "yd"} or None. The window's samples are the
+    rounds' (about once a second): "within the last 2 s" is the sample at least 1.5 s old, FOLLOW_REACT_S the one at
+    least 0.5 s old (TICK_SLACK_S)."""
+    from . import breath   # here, not at the top: breath imports this module
+    m, main, f, pos = c.memory, c.main, c.memory.get("follow"), c.my.get("pos")
+    if not f or not pos or not main or not main.get("pos") or main["name"] == c.name or f.get("id") != main["id"]:
+        return None
+    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c):
+        return None
+    w = m.get("follow_watch") or []
+    a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)
+    b = _sample_by(w, c.now - FOLLOW_REACT_S + TICK_SLACK_S) if FOLLOW_REACT_S > 0 else None
+    b = b or {"t": c.now, "me": list(pos), "id": main["id"], "main": list(main["pos"])}
+    if a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] or not a["main"] or not b["main"] \
+            or a["id"] != main["id"] or b["id"] != main["id"]:
+        return None
+    me_yd, main_yd, d = dist(a["me"], pos), dist(a["main"], b["main"]), dist(pos, main["pos"])
+    if me_yd >= FOLLOW_STALL_ME_YD or main_yd < FOLLOW_STALL_MAIN_YD:
+        return None
+    if d <= FOLLOW_MAX_YD and dist(b["main"], main["pos"]) < FOLLOW_STILL_YD:
+        return None   # within 5 yd of a main that stands: never (user 2026-12-04 "减少重复跟随")
+    return {"main_yd": main_yd, "me_yd": me_yd, "s": c.now - a["t"], "yd": d}
+
+
+def refollow(c):
+    """[B] follow_stalled's row: the follow again, at once."""
+    st, main = follow_stalled(c), c.main
+    if st is None:
+        return None
+    return {"do": "follow", "target": main["id"],
+            "why": f"{main['name']} {st['yd']:.0f} yd: walked {st['main_yd']:.1f} yd, it {st['me_yd']:.1f} yd in "
+                   f"{st['s']:.0f} s (the follow does not move it)"}
+
+
+FOLLOW_STALLED = Rule("follow_stalled", lambda c: follow_stalled(c) is not None, refollow)   # the healer's / mage's B row
 
 
 def b_follow(c, drink_hold=True):

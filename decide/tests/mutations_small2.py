@@ -7,7 +7,11 @@ PYTHONDONTWRITEBYTECODE=1; a mutation is killed when its test modules fail. Exit
 every mutation that applied was killed.
 
 Items: A, in a fight the healer walks to where someone out of its sight stands instead of the server follow on him
-(decide/trees/healer.py sight_follow / c1_sight_follow / sight_walk_lost)."""
+(decide/trees/healer.py sight_follow / c1_sight_follow / sight_walk_lost); B, out of combat a server follow the guard
+believes on that does not move the character while the main walks off is sent again at once (decide/trees/shared.py
+follow_watch / follow_stalled, the healer's and the mage's B_out_of_combat/follow_stalled row). Left out as equivalent:
+B's `me_yd >= FOLLOW_STALL_ME_YD` as `>` and `main_yd < FOLLOW_STALL_MAIN_YD` as `<=` (float positions: the tests
+pin 0.45 / 0.55 and 1.95 / 2.05 yd)."""
 import pathlib
 import sys
 
@@ -15,7 +19,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from decide.tests import mutations_breath as MB  # noqa: E402
 
 SW = ["decide.tests.test_sight_walk", "decide.tests.test_healer", "decide.tests.test_spotlog"]
+FS = ["decide.tests.test_follow_stalled", "decide.tests.test_follow_resend", "decide.tests.test_shared_follow"]
 H = "decide/trees/healer.py"
+M = "decide/trees/mage.py"
+S = "decide/trees/shared.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -59,6 +66,44 @@ MUTS = [
      '                       sees(c, p) if p else None)', SW),
     ("a19 the walking hold dropped", H, '    if lf and lf["id"] == p["id"]:\n        return HOLD',
      '    if False:\n        return HOLD', SW),
+    # B: the follow believed on that does not move it, sent again at once
+    ("b1 the healer has no row", H, "          S.FOLLOW_STALLED,\n", "", FS),
+    ("b2 the mage has no row", M, "          S.FOLLOW_STALLED,\n", "", FS),
+    ("b3 the healer keeps no watch", H, "    S.follow_watch(c)  # where it", "    pass  # where it", FS),
+    ("b4 the mage keeps no watch", M, "    S.follow_watch(c)  # where it", "    pass  # where it", FS),
+    ("b5 no reaction time (the literal 2 s)", S, "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0",
+     "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 0.0", FS),
+    ("b6 a 3 s window", S, "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0",
+     "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 3.0, 2.0, 0.5, 1.0", FS),
+    ("b7 the main 3 yd", S, "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0",
+     "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 3.0, 0.5, 1.0", FS),
+    ("b8 the follower 1 yd", S, "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0",
+     "FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 1.0, 1.0", FS),
+    ("b9 also while drinking", S, "    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c):\n        return None\n    w = m",
+     "    if breath.stuck(c) or breath.surfaced_lately(c):\n        return None\n    w = m", FS),
+    ("b10 also stuck under water", S, "    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c):\n        return None\n    w = m",
+     "    if drinking(c) or breath.surfaced_lately(c):\n        return None\n    w = m", FS),
+    ("b11 also just surfaced", S, "    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c):\n        return None\n    w = m",
+     "    if drinking(c) or breath.stuck(c):\n        return None\n    w = m", FS),
+    ("b12 also within 5 yd of a main that stands", S,
+     '    if d <= FOLLOW_MAX_YD and dist(b["main"], main["pos"]) < FOLLOW_STILL_YD:\n        return None   # within',
+     '    if False:\n        return None   # within', FS),
+    ("b13 never within 5 yd", S, '    if d <= FOLLOW_MAX_YD and dist(b["main"], main["pos"]) < FOLLOW_STILL_YD:',
+     '    if d <= FOLLOW_MAX_YD:', FS),
+    ("b14 a follow sent inside the window counts", S, 'if a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"]',
+     'if a is None or not a["me"]', FS),
+    ("b15 another main at the window's start", S, 'or a["id"] != main["id"] or b["id"] != main["id"]:',
+     'or b["id"] != main["id"]:', FS),
+    ("b16 another main a second ago", S, 'or a["id"] != main["id"] or b["id"] != main["id"]:', 'or a["id"] != main["id"]:', FS),
+    ("b17 the main's walk up to now (no reaction time)", S, 'dist(a["main"], b["main"]), dist(pos, main["pos"])',
+     'dist(a["main"], main["pos"]), dist(pos, main["pos"])', FS),
+    ("b18 the watch keeps 2 s", S, "FOLLOW_WATCH_KEEP_S = 4.0", "FOLLOW_WATCH_KEEP_S = 2.0", FS),
+    ("b19 two samples a round", S, '    if w and w[-1]["t"] >= c.now:\n        return w\n', "", FS),
+    ("b20 a follow on someone else counts", S, 'or main["name"] == c.name or f.get("id") != main["id"]:',
+     'or main["name"] == c.name:', FS),
+    ("b21 a 2.5 s window", S, "    a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)",
+     "    a = _sample_by(w, c.now - FOLLOW_STALL_S - TICK_SLACK_S)", FS),
+    ("b22 the main not read a second ago counts", S, 'or not a["main"] or not b["main"] \\', 'or not a["main"] \\', FS),
 ]
 
 

@@ -1187,7 +1187,8 @@ class Buffs(unittest.TestCase):
 
     def test_the_rule_sits_before_the_follow(self):
         b = next(n for n in mage.TREE.children if n.name == "B_out_of_combat")
-        self.assertEqual([n.name for n in b.children], ["casting", "rest", "buffs", "restock", "handoff", "follow_main"],
+        self.assertEqual([n.name for n in b.children], ["casting", "rest", "buffs", "restock", "handoff",
+                                                         "follow_stalled", "follow_main"],
                          "the water hand-off (2026-12-08) after the restock")
 
     def test_frost_armor_not_landed_backs_off_30_s(self):

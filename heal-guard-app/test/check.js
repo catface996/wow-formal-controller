@@ -599,6 +599,12 @@ f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owentank', why: 'timeo
 check('sight walk end: timeout', f.cls === 'c-error' && f.text.includes('走了 10 秒还看不到'), f);
 f = g({ spot: 'follow_end', rule: 'C4_heal/los', target: 'Owenfrost', why: 'switch to Owentank', after_s: 3, yd: null, sees: null, at: [1, 2, 3], hp: 80, how: 'walk' });
 check('sight walk end: switch', f.text.includes('改去找 Owentank') && !/undefined|null/.test(f.text), f);
+// a follow believed on that does not move it while the main walks off: follow again at once (Supervisor msg_e36503f2ceac B)
+f = g({ action: { do: 'follow', target: '2136', why: 'Owentank 4 yd: walked 2.2 yd, it 0.0 yd in 2 s (the follow does not move it)' },
+  by: 'Owenheal/B_out_of_combat/follow_stalled', result: { ok: true, tool: 'follow', ms: 30 } });
+check('stalled follow node translated', f.label === '跟随没带动：马上重发' && f.text.includes('跟随 #2136') && f.text.includes('脱战 › 跟随没带动') && !/undefined/.test(f.text), f);
+f = g({ hold: 'Owenfrost/B_out_of_combat/follow_stalled' }, 'frost', 'Owenfrost');
+check('stalled follow hold translated', f.text.includes('跟随没带动：马上重发'), f);
 // the mana potion (decide/trees/healer.py C2_mana_potion, executor use_item)
 f = g({ action: { do: 'use_item', item: 'Mana Potion', fallback: [{ item: 'Lesser Mana Potion' }], why: 'mana 25% (250/1000): Mana Potion' }, by: 'Owenheal/C_fight/C2_mana_potion',
   result: { ok: true, tool: 'use_item', item: 'Lesser Mana Potion', tried: [{ item: 'Mana Potion', ok: false, why: 'other', error: "use_item: ERR you don't have that item" }, { item: 'Lesser Mana Potion', ok: true }] } });

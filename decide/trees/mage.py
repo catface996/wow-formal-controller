@@ -770,6 +770,7 @@ def prepare(c):
     rest_update(c)  # out of combat: the rest (drink / conjure / stand), its start and end lines (2026-12-08)
     give_prepare(c)  # the water hand-off: where each stood the round before, the receiver's "opened" (2026-12-08)
     S.main_track(c)  # the main's run of rounds here: b_follow after a "no main" stop_follow (msg_1a21e54db47f B)
+    S.follow_watch(c)  # where it and the main stood the last seconds: B_out_of_combat/follow_stalled (msg_e36503f2ceac B)
     S.walk_state(c)
     walk_off_end(c)  # the walk-off is over once another walk / a follow / a travel hold or retreat takes over
     sheep_update(c)
@@ -2140,6 +2141,8 @@ TREE = Group(
           Rule("restock", lambda c: True, S.no_cast_in_gcd(S.unfollow_first(restock, cast_time), hold=False)),
           # Owenheal / Owenlight below 2 drinks: hand him 4 (2026-12-08; decide/config.json water_handoff, off by default)
           Rule("handoff", H.switch_on, give_start),
+          # the follow believed on does not move it while the main walks off: follow again at once (msg_e36503f2ceac B)
+          S.FOLLOW_STALLED,
           # the rest above decides about drinking (it lets a drink go when the main is 40 yd off at 70 % mana)
           Rule("follow_main", lambda c: True, lambda c: S.b_follow(c, drink_hold=False)),
           when=lambda c: not fight(c)),
