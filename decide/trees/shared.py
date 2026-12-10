@@ -65,6 +65,11 @@ FOLLOW_RESEND_YD, FOLLOW_STILL_YD = 10.0, 1.0
 # FOLLOW_WATCH_KEEP_S (follow_watch).
 FOLLOW_STALL_S, FOLLOW_STALL_MAIN_YD, FOLLOW_STALL_ME_YD, FOLLOW_REACT_S = 2.0, 2.0, 0.5, 1.0
 FOLLOW_WATCH_KEEP_S = 4.0
+# ... and when those re-sends do not move it either (Supervisor msg_533b728c48fc; review-small2-20261210 item 2: live
+# 2026-12-10 00:39:42, 00:39:55 and 00:41:35 at Thunder Axe Fortress three server follows never moved Owenheal from a
+# spot where move_to walked): stalled once more after FOLLOW_STALL_TRIES re-sends in a row without a step of
+# FOLLOW_STALL_ME_YD, the follow counts as refused and b_follow's refused branch walks to where the main stands
+FOLLOW_STALL_TRIES = 2
 DRINK_AURAS = ("Drink", "Food", "Refreshment")
 GCD_S = 1.5                  # the global cooldown: no cast for this long after any accepted cast (instants too)
 # warrior and rogue: 1 s (classic; live 2026-12-04: the tank's casts 8 of 8 and the rogue's 86 of 87 were accepted
@@ -1747,8 +1752,13 @@ def follow_watch(c):
     """prepare, the trees with b_follow (the healer's and the mage's), every round, fights too (the second pass has
     the same time and adds nothing): where this character and its main stood, memory["follow_watch"] =
     [{"t", "me", "id", "main"}] of the last FOLLOW_WATCH_KEEP_S (positions None when not read; id / main None
-    without a main). follow_stalled reads it."""
+    without a main). follow_stalled reads it. Also ends a stall seen before (memory["follow_stall"], refollow) once
+    the follow is over (no follow memory, or on someone else: a stop_follow, a move, a refusal) or the character
+    moved FOLLOW_STALL_ME_YD from where it stood at the stall's first re-send (the follow works after all)."""
     m, main, pos = c.memory, c.main, c.my.get("pos")
+    k, f = m.get("follow_stall"), m.get("follow")
+    if k and (not f or f.get("id") != k["id"] or (pos and dist(pos, k["at"]) >= FOLLOW_STALL_ME_YD)):
+        m.pop("follow_stall")
     w = m.setdefault("follow_watch", [])
     if w and w[-1]["t"] >= c.now:
         return w
@@ -1773,7 +1783,9 @@ def follow_stalled(c):
     cases), nor within FOLLOW_MAX_YD of a main that stands (moved less than FOLLOW_STILL_YD since FOLLOW_REACT_S ago:
     the user's "no re-send within 5 yd"). -> {"main_yd", "me_yd", "s", "yd"} or None. The window's samples are the
     rounds' (about once a second): "within the last 2 s" is the sample at least 1.5 s old, FOLLOW_REACT_S the one at
-    least 0.5 s old (TICK_SLACK_S)."""
+    least 0.5 s old (TICK_SLACK_S). Once refollow sent it again and the character has not moved since, the stall goes
+    on also while the main stands beyond FOLLOW_MAX_YD (_stall_goes_on; review-small2-20261210 item 2), so the
+    FOLLOW_STALL_TRIES re-sends and then the walk come there too."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f, pos = c.memory, c.main, c.memory.get("follow"), c.my.get("pos")
     if not f or not pos or not main or not main.get("pos") or main["name"] == c.name or f.get("id") != main["id"]:
@@ -1782,6 +1794,9 @@ def follow_stalled(c):
         return None
     w = m.get("follow_watch") or []
     a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)
+    on = _stall_goes_on(c, a, f, main, pos)
+    if on:
+        return on
     b = _sample_by(w, c.now - FOLLOW_REACT_S + TICK_SLACK_S) if FOLLOW_REACT_S > 0 else None
     b = b or {"t": c.now, "me": list(pos), "id": main["id"], "main": list(main["pos"])}
     if a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] or not a["main"] or not b["main"] \
@@ -1795,17 +1810,67 @@ def follow_stalled(c):
     return {"main_yd": main_yd, "me_yd": me_yd, "s": c.now - a["t"], "yd": d}
 
 
+def _stall_goes_on(c, a, f, main, pos):
+    """follow_stalled once a stall was seen (memory["follow_stall"] on this main: refollow sent the follow again, and
+    the character has not moved FOLLOW_STALL_ME_YD since, follow_watch): still stalled while the follow sent again
+    has had its FOLLOW_STALL_S (the window's first sample a no older than it), the character moved less than
+    FOLLOW_STALL_ME_YD in that window and the main is farther than FOLLOW_MAX_YD, whether he still walks or stands now
+    (review-small2-20261210 item 2: longmove's start stands the main at its first 15 yd step and waits for the
+    follower; a stall that needed a walking main never came again there, and the follow went every REFOLLOW_S for
+    the start's whole 40 s). Within FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main
+    who stands). -> follow_stalled's dict (with "again": the re-sends so far) or None."""
+    k = c.memory.get("follow_stall")
+    if not k or k["id"] != main["id"] or a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] \
+            or a["id"] != main["id"]:
+        return None
+    me_yd, d = dist(a["me"], pos), dist(pos, main["pos"])
+    if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:
+        return None
+    return {"main_yd": dist(a["main"], main["pos"]) if a["main"] else 0.0, "me_yd": me_yd, "s": c.now - a["t"],
+            "yd": d, "again": k["n"]}
+
+
 def refollow(c):
-    """[B] follow_stalled's row: the follow again, at once."""
-    st, main = follow_stalled(c), c.main
+    """[B] follow_stalled's row: the follow again, at once, FOLLOW_STALL_TRIES times in a row at most (memory
+    ["follow_stall"] = {"id", "at", "n"}: the main's id, where the character stood at the first of them, how many;
+    follow_watch drops it once the character moved FOLLOW_STALL_ME_YD from there or the follow is over). Stalled
+    once more after those: the follow counts as refused (Supervisor msg_533b728c48fc; review-small2-20261210 item 2:
+    live 2026-12-10 00:39:42 / 00:39:55 / 00:41:35, Thunder Axe Fortress, three server follows never moved Owenheal
+    from where move_to walked): memory["follow_refused"] now and the follow memory cleared, and b_follow's refused
+    branch takes over, this round already (walk_to_main: a move to where the main stands, a real point, re-sent
+    every FOLLOW_MOVE_S) and for FOLLOW_REFUSED_S, then the follow again."""
+    st, main, m = follow_stalled(c), c.main, c.memory
     if st is None:
         return None
-    return {"do": "follow", "target": main["id"],
-            "why": f"{main['name']} {st['yd']:.0f} yd: walked {st['main_yd']:.1f} yd, it {st['me_yd']:.1f} yd in "
-                   f"{st['s']:.0f} s (the follow does not move it)"}
+    k = m.get("follow_stall")
+    if k and k["n"] >= FOLLOW_STALL_TRIES:
+        m.pop("follow_stall")
+        m["follow"], m["follow_refused"] = None, c.now
+        return walk_to_main(c, main, st["yd"],
+                            f"{main['name']} {st['yd']:.0f} yd: the follow sent again {k['n']} times did not move it "
+                            f"({st['me_yd']:.1f} yd in {st['s']:.0f} s), as refused: walk to the main")
+    if not k:
+        k = m["follow_stall"] = {"id": main["id"], "at": list(c.my["pos"]), "n": 0}
+    k["n"] += 1
+    if "again" in st:
+        why = (f"{main['name']} {st['yd']:.0f} yd: it {st['me_yd']:.1f} yd in {st['s']:.0f} s since the follow went "
+               f"again (the follow does not move it)")
+    else:
+        why = (f"{main['name']} {st['yd']:.0f} yd: walked {st['main_yd']:.1f} yd, it {st['me_yd']:.1f} yd in "
+               f"{st['s']:.0f} s (the follow does not move it)")
+    return {"do": "follow", "target": main["id"], "why": why}
 
 
 FOLLOW_STALLED = Rule("follow_stalled", lambda c: follow_stalled(c) is not None, refollow)   # the healer's / mage's B row
+
+
+def walk_to_main(c, main, d, why):
+    """b_follow's walk after a refused follow (and refollow's, the follow counted as refused): to where the main
+    stands (a real point; user 2026-12-04 "不要自己算", not a point computed beside it), re-sent every FOLLOW_MOVE_S
+    (shared.go); within FOLLOW_MAX_YD of him nothing (HOLD). d: how far the main is."""
+    if d <= FOLLOW_MAX_YD:
+        return HOLD
+    return go(c, main["pos"], why, FOLLOW_MOVE_S) or HOLD
 
 
 def b_follow(c, drink_hold=True):
@@ -1864,10 +1929,7 @@ def b_follow(c, drink_hold=True):
         if d <= FOLLOW_RESEND_YD:
             return {"do": "follow", "target": main["id"], "why": f"{main['name']} {d:.0f} yd, not moving {stood:.0f} s"}
     if c.now - m.get("follow_refused", -1e9) < FOLLOW_REFUSED_S:
-        if d <= FOLLOW_MAX_YD:
-            return HOLD
-        # to where the main stands (a real point; user 2026-12-04 "不要自己算"), not a point computed beside it
-        return go(c, main["pos"], "follow refused: walk to the main", FOLLOW_MOVE_S) or HOLD
+        return walk_to_main(c, main, d, "follow refused: walk to the main")
     return {"do": "follow", "target": main["id"], "why": f"{main['name']} {d:.0f} yd"}
 
 
