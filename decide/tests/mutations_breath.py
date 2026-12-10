@@ -23,7 +23,8 @@ the W6a post-approval round (reviews/review-breath-w6a-followup-20261209.md): th
 msg_92a96be42322), its lows 1 and 2, and the 15 mutants of its item 4 that no test killed on e80213f (x26 there is
 low 1's fix itself; "fu low1 the entry forgotten far again" is its reverse). The "pa" ones: the four survivors of the
 W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8. The
-"s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4)."""
+"s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4;
+after the merge with small-4 the rule is on_dry_ground's)."""
 import os
 import pathlib
 import shutil
@@ -41,18 +42,16 @@ E, V = "longmove/engine.py", "longmove/live.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
-    # item 1: the main's place and its own dry points are two ways in turn
-    ("fix1 shore_own way dropped", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_main")', D),
-    ("fix1 own dry point before the main", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_own", "shore_main")', D),
-    ("fix1 shore_own answers the main's place", B, "    return shore_own(c, pos)\n", "    return shore_main(c, pos)\n", D),
+    # item 1 (the main's place and its own dry points as two ways, shore_main / shore_own): replaced by small-4 A's dry
+    # ways (decide/tests/mutations_small4.py, its a-rows), the three mutations of them taken out with the code
     # item 2: no follow after a surfacing until out of the water with the bar gone or full
-    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)',
+    # (small-4 B moved these three lines: the wait's start also asks whether the main is in the water, b_follow's
+    # branch begins with it, and "a main without air" is part of breath.main_wet now)
+    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)',
      "            wait = False", D),
-    ("fix2 b_follow ignores the wait", S, "    if after:\n        if d <= FOLLOW_MAX_YD", "    if False:\n        if d <= FOLLOW_MAX_YD", D),
-    ("fix2 walks to a main without air", S, 'if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):',
-     "if d <= FOLLOW_MAX_YD:", D),
+    ("fix2 b_follow ignores the wait", S, "    if after:\n        if breath.main_wet(", "    if False:\n        if breath.main_wet(", D),
+    ("fix2 walks to a main without air", B, '(col.get("swimming") is True or drains(c, name))',
+     '(col.get("swimming") is True)', D),
     ("fix2 dry while still swimming", B, '    return c.me.get("swimming") is False and (r is None or',
      "    return (r is None or", D),
     ("fix2 a full bar is not dry", B, 'and r["raw_s"] >= float(r["max_s"])))', 'and r["raw_s"] > float(r["max_s"])))', D),
@@ -98,11 +97,8 @@ MUTS = [
     ("fix6 the fight flag ignored", B, "    return bool(f) if f is not None else", "    return False if f is not None else",
      D),
     # the review's 8 survivors (item 9)
-    ("survivor: main on another map", B, '                and same_map(i.get("map"), c.my.get("map"))\n', "", D),
-    ("survivor: a dead main", B, 'isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")',
-     'isinstance(i, dict) and i.get("pos")', D),
-    ("survivor: own dry point of another map", B, 'if p.get("map") != mymap or c.now - p["t"] > DRY_FORGET_S:',
-     'if c.now - p["t"] > DRY_FORGET_S:', D),
+    # (three of them were in shore_main / shore_own, which small-4 A replaced: their checks on a member's map, life and
+    # a dry point's map are mutations_small4.py's a-rows now)
     ("survivor: dry points never forgotten", B,
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0",
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 1e9", D),
@@ -331,13 +327,14 @@ MUTS = [
      'if began and (st == 2 or (began == "main_up" and main_above_on(c))):',
      'if began and (st == 2 or began == "main_up"):', D),
     # "s3": small-3 fix round 4 (review-small3-followup3-20261210 item 4, Supervisor msg_314d55adc34e): a main aboard a
-    # transport (docked or sailing) is no shore for shore_main
-    ("s3 shore_main: a main aboard by the indicators is shore", B,
-     '                and not i.get("transport") and not col.get("transport")\n',
-     '                and not col.get("transport")\n', D),
-    ("s3 shore_main: a main aboard by its own status is shore", B,
-     '                and not i.get("transport") and not col.get("transport")\n',
-     '                and not i.get("transport")\n', D),
+    # transport (docked or sailing) is no shore for shore_main; after the merge with small-4 (its dry ways replaced
+    # shore_main) the rule is on_dry_ground's (dry_member: the main's place is a member's)
+    ("s3 on_dry_ground: a main aboard by the indicators is dry ground", B,
+     'and not i.get("transport") and not col.get("transport")\n            and col.get("swimming") is False',
+     'and not col.get("transport")\n            and col.get("swimming") is False', D),
+    ("s3 on_dry_ground: a main aboard by its own status is dry ground", B,
+     'and not i.get("transport") and not col.get("transport")\n            and col.get("swimming") is False',
+     'and not i.get("transport")\n            and col.get("swimming") is False', D),
 ]
 
 

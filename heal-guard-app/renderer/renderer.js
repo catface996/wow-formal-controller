@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（垂直往上 / 回到最后能呼吸的点 / 去主力站的位置 / 去自己待过的岸边点）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；在船、电车上（守护只观察）气在掉：每次一条；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条；在船、电车上（守护只观察）气在掉：每次一条；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -28,7 +28,7 @@ const NODE = {
   // A_breath's case table (decide/trees/breath.py TABLE, 2026-12-09 W1-W3, Supervisor msg_9405d7109706); the bare
   // A_breath above stays for older log lines
   unfollow: '上浮前先停跟随', surface_first: '开始上浮', surface_refused: '被拒：换下一种', surface_wait: '上浮中：等 3 秒',
-  surface_unjudged: '上浮中：读数太旧，照原样重发', surface_stalled: '没进展：换下一种', surface_on: '上浮中：照原样重发',
+  surface_unjudged: '上浮中：读数太旧，照原样重发', surface_there: '到了那个点：等到了以后读的呼吸条再判', surface_stalled: '没进展：换下一种', surface_on: '上浮中：照原样重发',
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C2_mana_potion: '法力药水', C3_safe_spot: '安全站位',
   // a follow believed on that does not move it while the main walks off (decide/trees/shared.py follow_stalled,
   // Supervisor msg_e36503f2ceac B)
@@ -644,14 +644,23 @@ function formatSpot(r, t, member) {
 // ---------------------------------------------------------------- under-water breath lines (decide/trees/breath.py)
 const BREATH_LEVEL = { 1: '提示', 2: '重要', 3: '警告' };
 // W2 (Supervisor msg_9405d7109706, 2026-12-09): a third way, out of the water; since review-breath-w1-w5-20261209
-// item 1 two ways (shore_main, shore_own); the one "shore" stays for older log lines
+// item 1 two ways (shore_main, shore_own); the one "shore" stays for older log lines. small-4 A (Supervisor
+// msg_5486c43a8f97, 2026-12-10 Duskwood): a dry point 8 yd off first (dry_own / dry_member / dry_main), up at most once,
+// then air, then any dry point at another x, y (dry_any), last the air point out of reach (air_far,
+// review-small4-followup-20261210 medium 2); none: no way known (shore_main / shore_own stay for old lines)
 const BREATH_HOW = { up: '原地垂直往上（高 30 码）', air: '回到最后能呼吸的点', shore: '去岸上（不在水里的点）',
-  shore_main: '去主力站的位置（不在水里）', shore_own: '去自己待过的岸边点（不在水里）' };
-const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一步', no_progress: '3 秒没往上走、也没靠近' };
-const BREATH_SKIP = { here: '就在脚下', none: '没有' };
+  shore_main: '去主力站的位置（不在水里）', shore_own: '去自己待过的岸边点（不在水里）',
+  dry_own: '去自己来路上的干地', dry_member: '去站在干地上的队友那里', dry_main: '去主力来路上的干地',
+  dry_any: '去知道的任何一个干地（不在正上方）', air_far: '回到最后能呼吸的点（算着游不到，但没有别的点了）', none: '没有知道的出水点' };
+const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一步', no_progress: '3 秒没往上走、也没靠近', found: '找到了出水点' };
+const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上方，水平不到 8 码', high: '比自己高 4 码以上（桥面这种）', far: '剩的气游不到', failed: '试过不行',
+  tried: '已经试过一次' };
+// the height cap follows the point's source (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d,
+// review-small4-followup-20261210 low 3): a teammate's point 8 yd, the trails 4 yd
+const breathSkip = (h, w) => (w === 'high' && h === 'dry_member' ? '队友站的点比自己高 8 码以上' : BREATH_SKIP[w] || w);
 const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error',
-  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', aboard: 'c-error' };
-function breathText(r) {
+  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', aboard: 'c-error', ashore: 'c-event', shore_wait: 'c-event', main_wait: 'c-incident' };
+function breathText(r, member) {
   const left = r.left_s != null ? `剩 ${r.left_s} 秒${r.max_s ? `（满 ${r.max_s} 秒）` : ''}` : '';
   const where = r.at ? `，在 ${xyz(r.at)}` : '';
   const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
@@ -659,10 +668,13 @@ function breathText(r) {
   const how = (h) => BREATH_HOW[h] || h || '?';
   const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : '（卡住提前）') : '';   // W6a item 4: main_up (switch breath_main_above, default off)
   const ref = r.to_ref || {};
+  const across = ref.yd_2d != null ? `，水平 ${ref.yd_2d} 码` : '';
   const shore = ref.source === 'main' ? `（主力 ${ref.member || '?'} 站的位置，${ref.yd ?? '?'} 码）`
-    : ref.source === 'own_dry' ? `（自己 ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码）` : '';
+    : ref.source === 'own_dry' ? `（自己 ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码${across}）`
+    : ref.source === 'member' ? `（${ref.member || '?'} 站在干地上，${ref.yd ?? '?'} 码${across}）`
+    : ref.source === 'main_dry' ? `（主力 ${ref.member || '?'} ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码${across}）` : '';
   const skipped = r.skipped && typeof r.skipped === 'object' && Object.keys(r.skipped).length
-    ? `；跳过 ${Object.entries(r.skipped).map(([h, w]) => `${how(h)}（${BREATH_SKIP[w] || w}）`).join('、')}` : '';
+    ? `；跳过 ${Object.entries(r.skipped).map(([h, w]) => `${how(h)}（${breathSkip(h, w)}）`).join('、')}` : '';
   switch (r.breath) {
     case 'notice': return `【提示】在水下，无法呼吸：${left}${where}${better}`;
     case 'important': return `【重要】气不多了：${left}${held}${where}${better}`;
@@ -675,12 +687,24 @@ function breathText(r) {
     // W1: the stop_follow before the first way up
     case 'unfollow': return `上浮前先停跟随${early}：${left}${where}${r.following ? '' : '（守护不知道有跟随，照样停）'}`;
     case 'surface':
+      if (r.how === 'none') {
+        return `上浮：${BREATH_WHY[r.why] || '再找一次'}${early} → 没有知道的出水点（8 码外够得着的干地、能呼吸的点都没有，正上方已试过），先不动，每 3 秒再找（${left}）${skipped}`;
+      }
       return `上浮：${BREATH_WHY[r.why] || '再发一次'}${early} → ${how(r.how)}${shore}，从 ${xyz(r.from)} 到 ${xyz(r.to)}（${left}）`
-        + `${r.progress_yd != null ? `；上一段只走了 ${r.progress_yd} 码` : ''}${r.error ? `；服务器：${r.error}` : ''}${r.air_age_s != null ? `；那个点是 ${r.air_age_s} 秒前待过的` : ''}${skipped}`;
+        + `${r.progress_yd != null ? `；上一段只走了 ${r.progress_yd} 码` : ''}${r.error ? `；服务器：${r.error}` : ''}${r.air_age_s != null ? `；那个点是 ${r.air_age_s} 秒前待过的` : ''}${skipped}`
+        + `${r.again ? '；知道的点都试过了，再试一遍' : ''}${r.reach_yd != null ? `；剩的气够游 ${r.reach_yd} 码` : ''}`;
     case 'ok': return `能呼吸了：憋气 ${r.no_air_s ?? '?'} 秒，最少剩 ${r.low_s ?? '?'} 秒${r.surfaced ? `，主动上浮${early}（${r.how ? `最后是${how(r.how)}，` : ''}发了 ${r.sends ?? '?'} 次，升了 ${r.risen_yd ?? '?'} 码）` : '，没用上浮'}${where}`
-      + `${r.follow_wait ? '；出水之前不发服务器跟随，离主力远了就走到主力站的位置' : ''}`;
-    // review-breath-w1-w5-20261209 item 2: the follow wait after a surfacing is over
-    case 'dry': return `出水了（不在水里，呼吸条没了或满了）：恢复服务器跟随；等了 ${r.after_s ?? '?'} 秒，期间走向主力 ${r.walks ?? 0} 次${where}`;
+      + `${r.follow_wait ? (r.main_wet ? '；主力还在水里：不跟随、不走向主力，先上岸等它出水' : '；出水之前不发服务器跟随，离主力远了就走到主力站的位置') : ''}`;
+    // review-breath-w1-w5-20261209 item 2: the follow wait after a surfacing is over; small-4 B: main_wait_s, the wait
+    // ashore for a main in the water
+    case 'dry': return `出水了（不在水里，呼吸条没了或满了${r.main_wait_s != null ? '，主力也出水了' : ''}）：恢复服务器跟随；等了 ${r.after_s ?? '?'} 秒，期间走向主力 ${r.walks ?? 0} 次`
+      + `${r.main_wait_s != null ? `，在岸上等主力出水 ${r.main_wait_s} 秒` : ''}${r.ashore_walks ? `，上岸走了 ${r.ashore_walks} 次` : ''}${where}`;
+    // small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, the main still in the water
+    case 'ashore': return `浮上来了，主力 ${r.main || '?'} 还在水里：不跟随、不走向主力，先上岸：走到${r.source === 'member' ? `站在干地上的 ${r.member || '?'} 那里` : '自己待过的干地'} ${xyz(r.to)}（${r.yd ?? '?'} 码）${where}`;
+    case 'shore_wait': return `上岸了，主力 ${r.main || '?'} 还在水里：在岸上等它出水再跟随（浮上来 ${r.after_s ?? '?'} 秒）${where}`;
+    // Supervisor msg_a7f6798a3bf4 (2): the key event of that wait, after 60 s, then at most one every 60 s
+    case 'main_wait': return `【等主力出水】${member || '?'} ${r.ashore ? '在岸上' : '浮在水面（没有上岸的点）'}等主力 ${r.main || '?'} 出水，已等 ${r.wait_s ?? '?'} 秒`
+      + `${r.main_yd != null ? `（离主力 ${r.main_yd} 码）` : ''}：不跟随、不走向主力，主力出水才跟（第 ${r.n ?? '?'} 次提醒，每 60 秒最多一次）${where}`;
     // small-3 item 3 (decide/gate.py transport's note): aboard a transport the guard only watches; its own bar drains
     case 'aboard': return `【船上】在交通工具上无法呼吸${r.level ? `（${r.level}）` : ''}：${left}${where}；在船、电车上守护只观察、不动作（不能移动），这一次只记这一条`;
     case 'log_error': return `呼吸日志出错（不影响决策）：${r.error || ''}`;
@@ -688,7 +712,7 @@ function breathText(r) {
   }
 }
 function formatBreath(r, t, member) {
-  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r), key: 'breath', who: member };
+  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r, member), key: 'breath', who: member };
 }
 
 // ---------------------------------------------------------------- rotation lines (decide/trees/shared.py self_buff_check,

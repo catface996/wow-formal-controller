@@ -1281,7 +1281,8 @@ check('breath surface: a way skipped', f.text.includes('跳过 去岸上（不�
 f = g({ breath: 'ok', no_air_s: 45, low_s: 21.8, surfaced: true, sends: 3, how: 'shore', early: true, risen_yd: 3.4, left_s: 22, at: [-764, -311, 16] });
 check('breath ok after an early surfacing', f.text.includes('主动上浮（卡住提前）') && f.text.includes('最后是去岸上'), f);
 for (const [row, text] of [['unfollow', '上浮前先停跟随'], ['surface_first', '开始上浮'], ['surface_refused', '被拒：换下一种'],
-  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'], ['surface_stalled', '没进展：换下一种'],
+  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'],
+  ['surface_there', '到了那个点：等到了以后读的呼吸条再判'], ['surface_stalled', '没进展：换下一种'],
   ['surface_on', '上浮中：照原样重发']]) {
   f = g({ hold: `Owenheal/A_breath/${row}` });
   check(`breath row ${row} named`, f.text.includes(`上浮换气 › ${text}`), f);
@@ -1326,6 +1327,83 @@ check('breath ok after a main_up surfacing', f.text.includes('主动上浮（卡
 f = g({ action: { do: 'move', pos: [-780, -300, 20], why: 'just surfaced: walk to Owentank 20 yd (no follow until out of the water)' },
   by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
 check('the walk to the main after surfacing', f.text.includes('移动到 (-780, -300, 20)') && f.text.includes('脱战'), f);
+// small-4 A (decide/trees/breath.py, Supervisor msg_5486c43a8f97, 2026-12-10 Duskwood): a dry point 8 yd off first, up at
+// most once, then air and any dry point; none: no way known
+f = g({ breath: 'surface', how: 'dry_own', why: 'first', early: true, from: [-10999.7, 531.5, 19.2], to: [-10985.8, 533.3, 20.4], left_s: 28.5,
+  reach_yd: 85, to_ref: { source: 'own_dry', yd: 14.1, yd_2d: 14, age_s: 35.2 } });
+check('breath surface: its own way in first (dry_own)', f.text.includes('开始上浮（卡住提前） → 去自己来路上的干地（自己 35.2 秒前待过、不在水里的点，14.1 码，水平 14 码）')
+  && f.text.includes('剩的气够游 85 码') && !/undefined|null/.test(f.text), f);
+f = g({ breath: 'surface', how: 'dry_member', why: 'refused', from: [5, 0, -10], to: [-20, 0, 2], left_s: 16.8, reach_yd: 42.6,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 27.7, yd_2d: 25 }, skipped: { dry_own: 'failed' }, error: 'ERR move: no route' });
+check('breath surface: a member on dry ground (dry_member)', f.text.includes('去站在干地上的队友那里（Owenlight 站在干地上，27.7 码，水平 25 码）')
+  && f.text.includes('跳过 去自己来路上的干地（试过不行）'), f);
+f = g({ breath: 'surface', how: 'dry_main', why: 'first', from: [5, 0, -10], to: [30, 0, 1], left_s: 17.8, reach_yd: 46.3,
+  to_ref: { source: 'main_dry', member: 'Owentank', yd: 27.3, yd_2d: 25, age_s: 3 }, skipped: { dry_own: 'none', dry_member: 'none' } });
+check('breath surface: the main\'s way in (dry_main)', f.text.includes('去主力来路上的干地（主力 Owentank 3 秒前待过、不在水里的点，27.3 码，水平 25 码）')
+  && f.text.includes('跳过 去自己来路上的干地（没有）、去站在干地上的队友那里（没有）'), f);
+f = g({ breath: 'surface', how: 'up', why: 'first', from: [0, 0, -10], to: [0, 0, 20], left_s: 17.8, reach_yd: 46.3,
+  skipped: { dry_own: 'near', dry_member: 'far', dry_main: 'none' } });
+check('breath surface: up only when no dry point qualifies', f.text.includes('原地垂直往上') && f.text.includes('都在正上方，水平不到 8 码')
+  && f.text.includes('剩的气游不到'), f);
+f = g({ breath: 'surface', how: 'air', why: 'no_progress', from: [10, 0, -15], to: [30, 0, 1], left_s: 6.8, progress_yd: 0, again: true,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried' } });
+check('breath surface: all failed, again; up tried once', f.text.includes('知道的点都试过了，再试一遍') && f.text.includes('原地垂直往上（高 30 码）（已经试过一次）'), f);
+f = g({ breath: 'surface', how: 'dry_any', why: 'no_progress', from: [5, 0, -10], to: [10, 0, 1], left_s: 15.8, reach_yd: 39,
+  to_ref: { source: 'main_dry', member: 'Owentank', yd: 12.1, yd_2d: 5, age_s: 4 } });
+check('breath surface: any dry point at another x, y (dry_any)', f.text.includes('去知道的任何一个干地（不在正上方）（主力 Owentank 4 秒前待过'), f);
+// review-small4-followup-20261210 medium 2: the air point out of reach, the last way when nothing else is known
+f = g({ breath: 'surface', how: 'air_far', why: 'no_progress', from: [62, 0, 19.2], to: [2, 0, 19.6], left_s: 15.8, reach_yd: 39.4,
+  progress_yd: 0, air_age_s: 4.2, skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'far', dry_any: 'none' } });
+check('breath surface: the air point out of reach, last (air_far)', f.text.includes('3 秒没往上走、也没靠近 → 回到最后能呼吸的点（算着游不到，但没有别的点了），从 (62, 0, 19) 到 (2, 0, 20)')
+  && f.text.includes('回到最后能呼吸的点（剩的气游不到）') && !/undefined|null/.test(f.text), f);
+f = g({ breath: 'ok', no_air_s: 22, low_s: 4, surfaced: true, sends: 5, how: 'air_far', early: false, risen_yd: 0.4, left_s: null, at: [2, 0, 19.6] });
+check('breath ok after air_far', f.text.includes('最后是回到最后能呼吸的点（算着游不到，但没有别的点了）'), f);
+check('the breath key tip: the air point out of reach last', R.KEY_TIP.breath.includes('任何一个不在正上方的干地，最后才是游不到的回气点'), R.KEY_TIP.breath);
+f = g({ breath: 'surface', how: 'none', why: 'no_progress', from: [0, 0, -10], to: null, left_s: 15.8, reach_yd: 39,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'none', dry_any: 'none' } });
+check('breath surface: no way known, it waits and looks again', f.cls === 'c-incident' && f.text.includes('没有知道的出水点') && f.text.includes('每 3 秒再找')
+  && !/undefined|null|\(\)/.test(f.text), f);
+f = g({ breath: 'surface', how: 'dry_member', why: 'found', from: [0, 0, -10], to: [10, 0, -6], left_s: 9.8, reach_yd: 17.4,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 10.8, yd_2d: 10 } });
+check('breath surface: a way found after none', f.text.includes('找到了出水点 → 去站在干地上的队友那里'), f);
+f = g({ breath: 'ok', no_air_s: 34, low_s: 25.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null, at: [-10985.8, 533.3, 20] });
+check('breath ok after a dry way', f.text.includes('最后是去自己来路上的干地'), f);
+check('the breath key tip: a dry point first, up at most once', R.KEY_TIP.breath.includes('先去水平 8 码外、剩的气游得到的干地') && R.KEY_TIP.breath.includes('一次憋气最多试一次'), R.KEY_TIP.breath);
+// small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, no follow back into the water while the main swims
+f = g({ breath: 'ok', no_air_s: 33, low_s: 26.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null,
+  at: [-10985.8, 533.3, 20], follow_wait: true, main_wet: true });
+check('breath ok while the main is in the water', f.text.includes('主力还在水里：不跟随、不走向主力，先上岸等它出水') && !f.text.includes('离主力远了'), f);
+f = g({ breath: 'ashore', to: [-10977, 534.5, 24], source: 'own_dry', yd: 9.7, main: 'Owentank', at: [-10985.8, 533.3, 20] });
+check('breath ashore: onto its own dry point', f.key === 'breath' && f.cls === 'c-event'
+  && f.text.startsWith('浮上来了，主力 Owentank 还在水里：不跟随、不走向主力，先上岸：走到自己待过的干地 (-10977, 535, 24)（9.7 码）'), f);
+f = g({ breath: 'ashore', to: [25, 5, 3], source: 'member', member: 'Owenlight', yd: 18, main: 'Owentank', at: [8, 0, 0] });
+check('breath ashore: to a member on dry ground', f.text.includes('走到站在干地上的 Owenlight 那里 (25, 5, 3)（18 码）'), f);
+f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
+check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
+f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });
+check('breath dry after a wait ashore', f.text.startsWith('出水了（不在水里，呼吸条没了或满了，主力也出水了）') && f.text.includes('在岸上等主力出水 38 秒')
+  && f.text.includes('上岸走了 1 次'), f);
+f = g({ action: { do: 'move', pos: [-10977, 534.5, 24], why: 'just surfaced, Owentank in the water: onto dry ground (own_dry)' },
+  by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
+check('the step ashore', f.text.includes('移动到 (-10977, 535, 24)') && f.text.includes('脱战'), f);
+check('the breath key tip: wait ashore for a main in the water', R.KEY_TIP.breath.includes('主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟'), R.KEY_TIP.breath);
+// Supervisor msg_a7f6798a3bf4 (2): the wait's key event after 60 s (decide/trees/breath.py _main_wait)
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 60, main_yd: 22.1, main_at: [-2, 0, 0], at: [20, 0, 2], ashore: true, n: 1 });
+check('breath main_wait ashore: a key event', f.key === 'breath' && f.cls === 'c-incident' && f.who === 'Owenheal'
+  && f.text.startsWith('【等主力出水】Owenheal 在岸上等主力 Owentank 出水，已等 60 秒（离主力 22.1 码）') && f.text.includes('第 1 次提醒'), f);
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 120, main_yd: null, main_at: null, at: null, ashore: false, n: 2 }, 'frost', 'Owenfrost');
+check('breath main_wait floating, no main position', f.text.startsWith('【等主力出水】Owenfrost 浮在水面（没有上岸的点）等主力 Owentank 出水，已等 120 秒：')
+  && !/undefined|null/.test(f.text), f);
+// review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point more than 4 yd above it does not count; a point
+// where a teammate stands now 8 yd (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d, review-small4-followup-20261210 low 3)
+f = g({ breath: 'surface', how: 'dry_member', why: 'first', from: [30, -2, 19.2], to: [30, 30, 20], left_s: 18.8, reach_yd: 49.9,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 32, yd_2d: 32 }, skipped: { dry_own: 'high' } });
+check('breath surface: a dry point too high skipped', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））'), f);
+f = g({ breath: 'surface', how: 'up', why: 'first', from: [5, 0, -2], to: [5, 0, 28], left_s: 18.8, reach_yd: 49.9,
+  skipped: { dry_own: 'high', dry_member: 'high', dry_main: 'high' } });
+check('breath surface: a teammate\'s point more than 8 yd up', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））、去站在干地上的队友那里（队友站的点比自己高 8 码以上）、去主力来路上的干地（比自己高 4 码以上（桥面这种））'), f);
+check('the breath key tip: at most 4 yd up, a teammate\'s point 8', R.KEY_TIP.breath.includes('剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）'), R.KEY_TIP.breath);
+check('the breath key tip: the wait\'s key event every 60 s', R.KEY_TIP.breath.includes('等满 60 秒记一条关键事件，之后每 60 秒最多再记一条'), R.KEY_TIP.breath);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });
