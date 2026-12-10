@@ -313,17 +313,24 @@ def walk_point(c, pos):
 
 def sight_follow(c, rule, p, why):
     """p is out of sight (LOS_FAILS sight failures): walk to where he stands, a move_to to his position (a member's
-    position, a real point), which C1 re-sends while he moves (shared.go: he moved MOVE_SAME_YD from where it was
-    sent, or every MOVE_RESEND_S), until it sees him (user 2026-12-05 "看不到人，就跟随，不就过去了吗").
+    position, a real point), re-sent here while he moves, until it sees him (user 2026-12-05 "看不到人，就跟随，不就过去了吗").
     It was the server follow on his unit id until 2026-12-10 (Supervisor msg_e36503f2ceac A): live 2026-12-10
     00:39:55 (Thunder Axe Fortress) the follow on Owentank 31 yd off did not move Owenheal for 6 s, at 00:41:35 the
     one on Owenblade 6.6 yd off for 3 s, while move_to from the same spot walked (00:41:29 8 yd, 00:41:50 26 yd in
     5 s). It ends as the follow did: C1 (sees him, close, timeout, gone), prepare (refused, broken, fight over).
-    Already walking to him: HOLD (no cast bar now, it would stop the walk; C1 ends it once Owenheal sees him).
-    None: not again yet (a walk to him was refused or timed out less than LOS_FOLLOW_RETRY_S ago)."""
+    Already walking to him: the walk keeps up with him, a move to where he stands now once he moved MOVE_SAME_YD from
+    where it was sent, or every MOVE_RESEND_S (shared.go); HOLD in between (no cast bar now, it would stop the walk).
+    The re-send is this rule's, in its own place of the tree (C2_danger's or C4_heal's), not C1's: in C1, before
+    C2_danger and C3_safe_spot, a target who kept moving took their rounds for up to LOS_FOLLOW_MAX_S (review-small2-
+    20261210 item 1: no Desperate Prayer for a healer at 15 %, no safe spot for a hit one); C4 does not walk to anyone
+    while someone is in danger or Owenheal is hit (stay), so C3's move ends the walk the next round, as it ended the
+    follow. None: not again yet (a walk to him was refused or timed out less than LOS_FOLLOW_RETRY_S ago)."""
     lf = los_following(c)
     if lf and lf["id"] == p["id"]:
-        return HOLD
+        act = go(c, walk_point(c, p["pos"]), f"{p['name']} out of sight, {p['dist']:.0f} yd: walk to him")
+        if act:
+            lf["to"] = act["pos"]
+        return act or HOLD
     if c.now - (c.memory.get("los_follow_fail") or {}).get(p["id"], -1e9) < LOS_FOLLOW_RETRY_S:
         return None
     to = walk_point(c, p["pos"])
@@ -882,9 +889,8 @@ def c1_sight_follow(c):
     """While walking to someone out of sight (sight_follow): it is over once Owenheal's own look shows him in cast
     range (it heals him next round), within LOS_FOLLOW_CLOSE_YD, after LOS_FOLLOW_MAX_S, or when he is gone (dead,
     away): a stop where it stands (shared.stop_here, as the follow's stop_follow before) while its walk still goes,
-    else nothing (the rules below act at once). Otherwise the walk keeps up with him: a move to where he stands now
-    once he moved MOVE_SAME_YD from where it was sent, or every MOVE_RESEND_S (shared.go); in between, and while that
-    walk is found stuck, None: the rules below go on (they hold, or cast instants, while it walks)."""
+    else nothing (the rules below act at once). Otherwise None: the rules below go on (they hold, cast instants, or
+    re-send the walk as he moves: sight_follow in C2_danger / C4_heal; review-small2-20261210 item 1)."""
     lf = los_following(c)
     if not lf:
         return None
@@ -898,10 +904,7 @@ def c1_sight_follow(c):
     elif c.now - lf["t"] >= LOS_FOLLOW_MAX_S:
         why = "timeout"
     else:
-        act = go(c, walk_point(c, p["pos"]), f"{lf['name']} out of sight, {p['dist']:.0f} yd: walk to him")
-        if act:
-            lf["to"] = act["pos"]
-        return act
+        return None
     end_sight_follow(c, why, p)
     mv = c.memory.get("move")
     if mv and dist(mv["to"], lf["to"]) <= 0.01:

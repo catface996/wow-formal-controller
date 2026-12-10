@@ -471,7 +471,7 @@ class RegularHeal(unittest.TestCase):
     def test_the_walk_keeps_up_with_him_as_he_moves(self):
         """He moves: the walk goes to where he stands now once he is MOVE_SAME_YD from where it was sent, as
         shared.go re-sends any walk (re-sent while the target moves); a small step of his changes nothing before
-        MOVE_RESEND_S."""
+        MOVE_RESEND_S. The re-send is the walking rule's own (here C4_heal), not C1's (review-small2-20261210 item 1)."""
         s = Sim()
         self.fight(s)
         s.walk_yd = 3.0
@@ -484,7 +484,7 @@ class RegularHeal(unittest.TestCase):
         self.assertIsNone(s.round()["action"])
         s.set("Owenfrost", hp=50, max_hp=372, pos=(32, 6, 0))        # 6 yd from where it was sent: after him
         d = s.round()
-        self.assertEqual((act(d)["do"], act(d)["pos"], d["by"]), ("move", [32.0, 6.0, 0.0], "Owenheal/C_fight/C1_sight_follow"))
+        self.assertEqual((act(d)["do"], act(d)["pos"], d["by"]), ("move", [32.0, 6.0, 0.0], "Owenheal/C_fight/C4_heal"))
         self.assertEqual(s.guard.memory["los_follow"]["to"], [32.0, 6.0, 0.0])
         self.assertIsNone(s.round()["action"])                        # walking to him: the rules below hold
         self.assertIsNone(s.round()["action"])
