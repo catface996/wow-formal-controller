@@ -505,7 +505,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - 5 码内、不在公共冷却里，放一个施法动作，按顺序第一个能放、并且上次读到的能量付得起的：
   - Slice and Dice（2026-12-05 起）：连击点 2–3、目标是精英 / 稀有 / 首领（rank 为 elite、rare、rare_elite、boss）、血量 ≥ 25%、身上没有 Slice and Dice、上一次的还没判定完或没上身后的等待期内都不放。目标填怪的 id（连击点在怪身上）：不带目标时服务器回 OK 但从不生效（13:08 打 Rhahk'Zor 受理 9 次，状态里没有光环，能量也没扣），和 2026-12-03 骑士给自己上 Blessing of Might 是同一回事；改成填盗贼自己的 id 后也没生效（13:43–13:58 打精英 Goblin Craftsman 受理 8 次，次次没上身）。普通怪不放：普通怪死得比 buff 回本快，连击点留给 Eviscerate；
   - 连击点 ≥ 4，或 ≥ 2 且怪血量 < 25% → Eviscerate；
-  - 在背后 → Backstab（技能文件打开时；2026-12-08 起关掉：主手是锤 Skeletal Club，Backstab 要主手匕首，服务器回 OK queued 但不生效；换主手匕首后在 `skills/Owenblade.json` 改回 true 并重启守护）；
+  - 在背后 → Backstab（技能文件打开时；Backstab 要主手匕首。2026-12-08 主手是锤 Skeletal Club，服务器回 OK queued 但不生效，关掉过；2026-12-10 主手换成匕首 Meteor Shard，`skills/Owenblade.json` 改回 true。主手再换成非匕首时改回 false 并重启守护）；
   - Sinister Strike。
 - 其他情况不动。
 

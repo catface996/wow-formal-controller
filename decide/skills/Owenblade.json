@@ -11,8 +11,8 @@
     "Backstab": {
       "use": "builder",
       "target": "enemy",
-      "enabled": false,
-      "note": "要在怪背后，要主手匕首。2026-12-08 主手是锤（Skeletal Club），放不出来，关掉（服务器回 OK queued 但不生效）；主手换成匕首后改回 true 并重启守护"
+      "enabled": true,
+      "note": "要在怪背后，要主手匕首。2026-12-08 主手是锤（Skeletal Club），放不出来，关掉过（服务器回 OK queued 但不生效）；2026-12-10 主手换成 Meteor Shard（6220，匕首，item_info subclass 15），改回 true（Supervisor 2026-12-10）。主手再换成非匕首时改回 false 并重启守护"
     },
     "Eviscerate": {
       "use": "finisher",

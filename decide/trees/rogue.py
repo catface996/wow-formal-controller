@@ -32,7 +32,8 @@
   [hit] (C3 and C5): attack it when not engaged on it (the server walks into melee; still out of melee 4 s later:
         attack again) > one combo cast: Slice and Dice at 2-3 cp on an elite / rare / boss mob without its aura,
         Eviscerate at 4 cp (2+ cp on a mob < 25 %), Backstab when it happens to stand behind (only while its skill
-        file enables it: off since 2026-12-08, the main hand is a mace and Backstab needs a dagger), Sinister
+        file enables it: Backstab needs a dagger in the main hand; off 2026-12-08 for a mace, on again 2026-12-10
+        with Meteor Shard, a dagger), Sinister
         Strike, as ONE cast with that fallback order, only the spells the energy pays > nothing. It no longer walks behind the mob
         (user 2026-12-04 "盗贼不再绕背": that point was computed, and walk destinations are real points only).
 
