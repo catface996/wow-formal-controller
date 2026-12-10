@@ -14,7 +14,10 @@ Left out as equivalent or not worth a test: reach_yd from the raw bar instead of
 under a yard of reach); _keep_main_dry after the own stale-status return (only while its own status is older than
 10 s); b: _main_wet without its "not itself" (only b_follow reads the wait, and no healer or mage is in the lead chain,
 so b_follow never has itself as the main); c: the first walk's start moved to where the main stands (_water_lines:
-the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there)."""
+the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there).
+Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there).
+Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
+also kept for "up" (w_there_unread leaves "up" out itself)."""
 import pathlib
 import sys
 
@@ -95,6 +98,13 @@ MUTS = [
     ("a a failed air point again", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n', "", D),
     # the fix round of review-small4-20261210 (medium 1): the air point out of reach is skipped like a dry point
     ("a air out of reach taken", B, '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', "        if False:\n", D),
+    # low 3: "there without air" only on a status read after it first got there (the row surface_there)
+    ("a there judged on a status from before (930baf1)", B, '    ("surface_there",    w_there_unread, t_hold),',
+     '    ("surface_there",    lambda c: False, t_hold),', D),
+    ("a there_t never set", B, '        up["there_t"] = _seen_t(c)\n', "        pass\n", D),
+    ("a there_t renewed every round", B, 'and up.get("to") and pos and up.get("there_t") is None\n',
+     'and up.get("to") and pos\n', D),
+    ("a there_t not kept on a resend", B, '        ep["up"]["there_t"] = old["there_t"]', "        pass", D),
     ("a the resend picks again", B, '    to = _up_point(c.my["pos"]) if up["how"] == "up" else up["to"]\n',
      '    return _go(c, None)\n', D),
     # item b: just surfaced, no follow / walk back into the water while the main swims; ashore, then wait

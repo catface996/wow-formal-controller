@@ -28,7 +28,7 @@ const NODE = {
   // A_breath's case table (decide/trees/breath.py TABLE, 2026-12-09 W1-W3, Supervisor msg_9405d7109706); the bare
   // A_breath above stays for older log lines
   unfollow: '上浮前先停跟随', surface_first: '开始上浮', surface_refused: '被拒：换下一种', surface_wait: '上浮中：等 3 秒',
-  surface_unjudged: '上浮中：读数太旧，照原样重发', surface_stalled: '没进展：换下一种', surface_on: '上浮中：照原样重发',
+  surface_unjudged: '上浮中：读数太旧，照原样重发', surface_there: '到了那个点：等到了以后读的呼吸条再判', surface_stalled: '没进展：换下一种', surface_on: '上浮中：照原样重发',
   heal_below_70: '补血', follow_main: '跟随主力', C1_retreat: '开打退后（已去掉）', C2_danger: '极速治疗', C2_mana_potion: '法力药水', C3_safe_spot: '安全站位',
   stop_follow: '停止跟随', C1_sight_follow: '跟过去看到人', C4_heal: '常规治疗', C5_shadow_word_pain: '负面状态', C6_nothing: '无事可做',
   C2_survive: '保命', C3_group: '群体', walk_off: '离开近战', frost_nova: '冰霜新星', refresh_sheep: '续羊', polymorph: '变羊',

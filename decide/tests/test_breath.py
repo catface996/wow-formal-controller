@@ -393,6 +393,22 @@ class Table(unittest.TestCase):
         d = p.round()[HEAL]
         self.assertEqual((d["by"], act(d)["pos"]), ("Owenheal/A_breath/surface_unjudged", [10.0, 0.0, 15.0]))
 
+    def test_row_surface_there(self):
+        """At the point (within 3 yd in 2-D) with a status read before it first got there (0.4 s older than the look):
+        hold, no verdict (without the row: "there without air" on that old status, the next point at once;
+        review-small4-20261210 low 3)."""
+        p = self.p
+        for pt in ((40, 0, 1), (30, 0, 1)):
+            on_land(p, HEAL, pos=pt)
+            p.round()
+        surface_start(self, p, HEAL, 19, (10, 0, -10))
+        for x in (16, 22):
+            under(p, HEAL, 17, pos=(x, 0, -10))
+            p.round()
+        under(p, HEAL, 16, pos=(29, 0, -10), age=0.4)
+        d = p.round()[HEAL]
+        self.assertEqual((d["by"], d["action"]), ("Owenheal/A_breath/surface_there", None))
+
     def test_row_surface_stalled(self):
         """3 s without a yard up: the next way (without the row it would send the same way again)."""
         p = self.p
@@ -428,7 +444,7 @@ class Table(unittest.TestCase):
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in breath.TABLE],
                          ["unfollow", "surface_first", "surface_refused", "surface_wait", "surface_unjudged",
-                          "surface_stalled", "surface_on"])
+                          "surface_there", "surface_stalled", "surface_on"])
         self.assertEqual(breath.RULE.name, "A_breath")
         self.assertEqual([r.name for r in breath.RULE.children], [row[0] for row in breath.TABLE], "the tree is the table")
         self.assertEqual([r.then for r in breath.RULE.children], [row[2] for row in breath.TABLE])
@@ -1935,6 +1951,110 @@ class AirOutOfReach(unittest.TestCase):
         surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
         self.assertEqual([r["how"] for r in surf[:2]], ["up", "air"])
         self.assertEqual(surf[1]["to"], [32.0, 0.0, 19.6])
+
+
+class LateStatusAtTheBank(unittest.TestCase):
+    """review-small4-20261210 low 3, the reviewer's probe: deep water west of x -3, 3 yd of shallows (swimming,
+    breathing), the bank from x 0; its way in ends at the bank edge (BANK_EDGE), the point before it 12 yd inland; it
+    is stuck in deep water d yd west of BANK_EDGE; every round's status is read `age` s before the look (where it was
+    then: it swims 4.7 yd a second toward its move). 930baf1: within 3 yd of the bank point with a status still read in
+    deep water, the point was judged "there without air" and the next one sent (0.3 s late: 6 of 73 distances 9-45
+    yd, 0.6 s: 5, 0.9 s: 8); now the verdict waits for a status read after it got there (surface_there): 0 of 73 (the
+    whole sweep was run by hand; here the distances that failed)."""
+
+    BANK_EDGE, INLAND = (0.5, 0.0, 20.4), (12.5, 0.0, 20.4)
+
+    @staticmethod
+    def zone(x):
+        return "bank" if x >= 0.0 else "shallows" if x >= -3.0 else "deep"
+
+    @staticmethod
+    def step(pos, to, s):
+        d2 = math.hypot(to[0] - pos[0], to[1] - pos[1])
+        if d2 < 0.5:
+            return list(pos), False
+        f = min(1.0, s / d2)
+        return [pos[0] + (to[0] - pos[0]) * f, pos[1] + (to[1] - pos[1]) * f, pos[2]], d2 <= s
+
+    def run_at(self, d, age):
+        p = Party(who=(HEAL,))
+        under(p, TANK, None, pos=(-60, 20, 19.5))
+        for pt in (self.INLAND, self.BANK_EDGE):
+            on_land(p, HEAL, pos=pt)
+            p.round()
+        pos, bar = [self.BANK_EDGE[0] - d, 0.0, 19.2], 21.0
+        under(p, HEAL, bar, pos=tuple(pos), age=age)
+        for _ in range(40):
+            p.round()
+            to, prev, seen = p.dest.get(HEAL), list(pos), list(pos)
+            if to is not None:
+                pos, done = self.step(pos, to, DK_SWIM_YD)
+                seen, _ = self.step(prev, to, DK_SWIM_YD * (1.0 - age))    # where the status was read
+                if done:
+                    p.dest.pop(HEAL, None)
+            pos[2] = {"deep": 19.2, "shallows": 20.0, "bank": 20.4}[self.zone(pos[0])]
+            z = self.zone(seen[0])
+            if z == "deep":
+                bar -= 1.0
+                under(p, HEAL, max(bar, 0.0), pos=tuple(pos), age=age)
+            elif z == "shallows":
+                under(p, HEAL, None, pos=tuple(pos), age=age)
+            else:
+                on_land(p, HEAL, pos=tuple(pos), age=age)
+            if bar <= 0 or any(r["breath"] == "ok" for r in lines(p, HEAL)):
+                break
+        return p, bar
+
+    def test_the_bank_point_is_not_judged_on_a_status_from_before(self):
+        for age, d in ((0.6, 29.0), (0.6, 30.0), (0.6, 31.0), (0.3, 16.5), (0.3, 30.5), (0.3, 44.5)):
+            p, bar = self.run_at(d, age)
+            surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
+            self.assertEqual([(r["how"], r["to"]) for r in surf], [("dry_own", [0.5, 0.0, 20.4])], (age, d))
+            ok = [r for r in lines(p, HEAL) if r["breath"] == "ok"]
+            self.assertTrue(ok and ok[0]["surfaced"] and bar > 0, (age, d))
+            self.assertIn("surface_there", [json.loads(x).get("hold", "").split("/")[-1] for x in
+                                            (p.tmp / "logs" / f"decide_{HEAL}.jsonl").read_text("utf-8").splitlines()],
+                          (age, d))
+
+    def test_there_without_air_on_a_status_read_after_it_got_there_is_still_no_progress(self):
+        """Control (the 12-10 rock): at the point, a status read after it got there still drains: the next point."""
+        p = Party(who=(HEAL,))
+        for pt in ((40, 0, 1), (30, 0, 1)):
+            on_land(p, HEAL, pos=pt)
+            p.round()
+        surface_start(self, p, HEAL, 19, (10, 0, -10))
+        for x in (16, 22):
+            under(p, HEAL, 17, pos=(x, 0, -10))
+            p.round()
+        under(p, HEAL, 16, pos=(29, 0, -10), age=0.4)                  # there, the status 0.4 s older than the look
+        d = p.round()[HEAL]
+        self.assertEqual((case(d), d["action"]), ("surface_there", None))
+        under(p, HEAL, 15, pos=(29, 0, -10))                           # read after it got there: still no air
+        d = p.round()[HEAL]
+        self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [40.0, 0.0, 1.0]))
+
+    def test_a_resend_of_the_same_point_keeps_when_it_got_there(self):
+        """A slow status (2.2 s): the round it gets there the status predates the window (surface_unjudged: the same
+        point again); that resend keeps there_t, so the verdict comes 3 s later on a status read after it."""
+        p = Party(who=(HEAL,))
+        for pt in ((40, 0, 1), (30, 0, 1)):
+            on_land(p, HEAL, pos=pt)
+            p.round()
+        surface_start(self, p, HEAL, 19, (10, 0, -10))
+        for x in (16, 22):
+            under(p, HEAL, 17, pos=(x, 0, -10))
+            p.round()
+        under(p, HEAL, 17, pos=(29, 0, -10), age=2.2)
+        t_there = p.now[0]
+        d = p.round()[HEAL]
+        self.assertEqual((case(d), act(d)["pos"]), ("surface_unjudged", [30.0, 0.0, 1.0]))
+        self.assertEqual(p.guards[HEAL].memory[breath.EPISODE]["up"]["there_t"], t_there)
+        for _ in range(2):
+            under(p, HEAL, 15, pos=(29, 0, -10), age=2.2)
+            self.assertEqual(case(p.round()[HEAL]), "surface_wait")
+        under(p, HEAL, 14, pos=(29, 0, -10), age=2.2)                  # read 0.8 s after it got there
+        d = p.round()[HEAL]
+        self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [40.0, 0.0, 1.0]))
 
 
 

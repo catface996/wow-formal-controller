@@ -1123,7 +1123,8 @@ check('breath surface: a way skipped', f.text.includes('跳过 去岸上（不�
 f = g({ breath: 'ok', no_air_s: 45, low_s: 21.8, surfaced: true, sends: 3, how: 'shore', early: true, risen_yd: 3.4, left_s: 22, at: [-764, -311, 16] });
 check('breath ok after an early surfacing', f.text.includes('主动上浮（卡住提前）') && f.text.includes('最后是去岸上'), f);
 for (const [row, text] of [['unfollow', '上浮前先停跟随'], ['surface_first', '开始上浮'], ['surface_refused', '被拒：换下一种'],
-  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'], ['surface_stalled', '没进展：换下一种'],
+  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'],
+  ['surface_there', '到了那个点：等到了以后读的呼吸条再判'], ['surface_stalled', '没进展：换下一种'],
   ['surface_on', '上浮中：照原样重发']]) {
   f = g({ hold: `Owenheal/A_breath/${row}` });
   check(`breath row ${row} named`, f.text.includes(`上浮换气 › ${text}`), f);

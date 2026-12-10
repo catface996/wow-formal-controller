@@ -75,7 +75,8 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
     of reach). A way's point that made no progress (rose / came closer less than RISE_MIN_YD in RESEND_S; arriving
-    there without air is none either) or that the server refused is failed for the episode; the next pick is the first
+    there without air is none either, judged on a status read after it first got there: review-small4-20261210 low 3,
+    the row surface_there holds until then) or that the server refused is failed for the episode; the next pick is the first
     way (dry ways first again) with a point that did not fail. When every known point has failed they count again
     (the line says again); when nothing is known at all it sends nothing (HOLD, one "surface" line with how "none") and
     looks again every RESEND_S (a member may reach land). Progress is judged only on a status read RESEND_S after the
@@ -526,7 +527,24 @@ def prepare(c):
         ep["stuck_t"] = c.now
         log(c, "stuck", lambda: {"still_s": s["still_s"], "moved_yd": s["moved_yd"], "left_s": left, "stage": st,
                                  "at": _p(pos)})
+    _note_there(c, ep, pos)
     c.flags["breath"]["due"] = due(c, r)
+
+
+def _seen_t(c):
+    """When this round's position was seen: the collector round's time (source ts), else now."""
+    src = (c.info.get("source") or {}).get("ts")
+    return min(float(src), c.now) if _num(src) else c.now
+
+
+def _note_there(c, ep, pos):
+    """The first time this way's point (a dry way, air, dry_any; not up) is seen within ARRIVE_YD in 2-D: up["there_t"]
+    (review-small4-20261210 low 3: the position is this round's look, the bar a status read 0.3-1.3 s before it; one
+    read before it got there still says draining, so "there without air" waits for a status read after there_t)."""
+    up = ep.get("up")
+    if (up and up.get("how") not in (None, "up", "none") and up.get("to") and pos and up.get("there_t") is None
+            and _d2(pos, up["to"]) <= ARRIVE_YD):
+        up["there_t"] = _seen_t(c)
 
 
 # ---------- the ways out (small-4 A: dry points first) ----------
@@ -692,6 +710,8 @@ def _move(c, how, to, why, keep=False, **kw):
                                    "reach_yd": round(reach_yd(r["left_s"]), 1), **kw})
     ep["up"] = {"how": shown, "to": to, "t": c.now, "since": old["since"] if same else c.now,
                 "from": old["from"] if same else here}
+    if old is not None and old["how"] == shown and old.get("to") == to and old.get("there_t") is not None:
+        ep["up"]["there_t"] = old["there_t"]     # the same point again: when it first got there stays (low 3)
     if how is None:
         return HOLD    # nothing known to swim to: nothing else either (a follow, a cast bar); looked at again in RESEND_S
     ep["sends"] = ep.get("sends", 0) + 1
@@ -733,7 +753,8 @@ def _due(c):
 def progress(c):
     """Yards of progress in the current window: risen (up), or come closer to the point (the dry ways, air); arrived
     there (within ARRIVE_YD in 2-D: the server keeps a swimmer's z) with the bar still draining is none (the point is no
-    way out); "none" (no way known) none."""
+    way out; judged only on a status read after it first got there: the row surface_there holds before, review-small4-
+    20261210 low 3); "none" (no way known) none."""
     up, pos = _ep(c)["up"], c.my["pos"]
     if up["how"] == "none":
         return 0.0
@@ -772,6 +793,17 @@ def w_wait(c):
 def w_unjudged(c):
     """The status predates RESEND_S of this way: no verdict on its progress yet."""
     return bool(_due(c)) and _r(c)["read_t"] < _ep(c)["up"]["since"] + RESEND_S - TICK_SLACK_S
+
+
+def w_there_unread(c):
+    """At this way's point (within ARRIVE_YD in 2-D; there_t: _note_there) with a status read before it first got
+    there: no "there without air" verdict yet (review-small4-20261210 low 3: such a status still says draining)."""
+    if not _due(c):
+        return False
+    up = _ep(c)["up"]
+    t = up.get("there_t")
+    return (t is not None and up["how"] not in ("up", "none") and _d2(c.my["pos"], up["to"]) <= ARRIVE_YD
+            and _r(c)["read_t"] < t)
 
 
 def w_stalled(c):
@@ -847,6 +879,9 @@ TABLE = (
                                                        # 水下 (用户 2026-12-05 surface-before-drowning)
     ("surface_unjudged", w_unjudged,  t_resend_keep),  # status 是这一种开始前读的，还判不了有没有进展：照原样重发
                                                        # (用户 2026-12-05 surface-before-drowning)
+    ("surface_there",    w_there_unread, t_hold),      # 到了那个点（水平 3 码内），status 却是到之前读的（比位置旧
+                                                       # 0.3–1.3 秒）：先不动，等到了以后读的 status 再判有没有气，不把
+                                                       # 岸边点误判成没进展 (审查 review-small4-20261210 低 3)
     ("surface_stalled",  w_stalled,   t_stalled),      # 3 秒没上升 / 没靠近 1 码（到了还没气也算）：这个点作废，重新从干地
                                                        # 挑起，正上方只试一次 (Supervisor msg_9405d7109706 W2、
                                                        # msg_5486c43a8f97 A)
