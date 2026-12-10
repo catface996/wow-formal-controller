@@ -3180,28 +3180,65 @@ class PickRules(unittest.TestCase):
             self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], [who], main)
             self.assertEqual(lp.run_done(n)["how"], "done", main)
 
-    def test_the_main_s_own_share_and_the_hand_over_by_his_usable_slots(self):
-        """Supervisor msg_33068adefa11 beyond the first looter: the main as a later looter for a per-person item he
-        needs, 4 free (usable 0): his share is skipped for room, the line says it is his kept slots; Owenblade's loot
-        leaves a Linen Cloth: its hand-over (_give_left) goes to Owenheal (3), not the main (5, usable 1)."""
+    def test_the_main_s_own_quest_share_takes_his_free_slots_as_they_are(self):
+        """Supervisor (review-small5-small6-followup-20261210 medium 1, the reviewer's reading of msg_33068adefa11's
+        "quest items exempt": every loot loot+ sends the main because he himself needs a quest item), the review's
+        probe: the main as a later looter for a per-person quest item he needs, 4 free (usable 0): that share is his
+        alone, so he loots it by his free slots as they are (rule per_person in plan.RAW_FREE_RULES), the why says
+        so. A learning-period share (rule learn) keeps free - 4: skipped for his kept slots, the line says so.
+        (eab1464: the per-person share skipped as the learning one.)"""
         fin = {"id": 2000, "name": "Murloc Fin", "count": 1}
-        w, live, lp = make(drops={"100": {"2000": {"per_person": True}}})
-        party_items(w, Owentank={"quests": [obj(1, 2000, 1, 5, "Murloc Fin")]})
-        for k, f in {"Owentank": 4, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
-            w.bags[k]["free"] = f
-        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank"), after=("Owentank",),
-                 loot={"Owenblade": loot(fin), "Owentank": loot(fin)})
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 6)
-        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owenblade"])
-        a = lines(lp, "after")[0]
-        self.assertEqual([(x["who"], x["rule"], x["why"]) for x in a["sent"]],
-                         [("Owentank", "per_person", "派 Owentank：掉落表记着这种怪按人掉 Murloc Fin，他需要（Q1 1/5）；"
-                                                     "Owentank 空格 4，可用 0")])
-        self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")],
-                         [("Owentank", "包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）")])
-        self.assertEqual(lp.run_done(n)["how"], "done")
+        for drops, rule, why, loots, skips in (
+                ({"100": {"2000": {"per_person": True}}}, "per_person",
+                 "派 Owentank：掉落表记着这种怪按人掉 Murloc Fin，他需要（Q1 1/5）；Owentank 空格 4，可用 0，任务物品不留 4 格",
+                 ["Owenblade", "Owentank"], []),
+                ({}, "learn", "派 Owentank：学习期（这种怪还没学到按人掉的东西，已连续 0/3 具没人拾到），他有没完成的收集任务；"
+                              "Owentank 空格 4，可用 0",
+                 ["Owenblade"], [("Owentank", "包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）")])):
+            w, live, lp = make(drops=drops)
+            party_items(w, Owentank={"quests": [obj(1, 2000, 1, 5, "Murloc Fin")]})
+            for k, f in {"Owentank": 4, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
+                w.bags[k]["free"] = f
+            w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank"), after=("Owentank",),
+                     loot={"Owenblade": loot(fin), "Owentank": loot(fin)})
+            warm(w, lp)
+            n = started(w, lp)
+            step(w, lp, 6)
+            self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], loots, rule)
+            a = lines(lp, "after")[0]
+            self.assertEqual([(x["who"], x["rule"], x["why"]) for x in a["sent"]], [("Owentank", rule, why)])
+            self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")], skips, rule)
+            self.assertEqual(lp.run_done(n)["how"], "done", rule)
+
+    def test_the_hand_over_s_quest_step_takes_the_main_s_free_slots_as_they_are(self):
+        """Supervisor (review-small5-small6-followup-20261210 medium 1), the review's second probe: what did not fit
+        Owenblade's bags holds a quest item only the main needs (4875), the main 4 free (usable 0): _give_left's step
+        1 (a quest item he himself needs) gives it to him by his free slots as they are, the task says so (for_quest)
+        and _room lets him loot it on arrival (eab1464: Owenheal, who does not need it); 0 free: step 2, the most free
+        (Owenheal). A Linen Cloth (nobody's need, step 2): Owenheal (3), not the main (5, usable 1)."""
+        ear = dict(NeverDestroyFollowup.EAR)
+        for main, want, loots in ((4, "Owentank", ["Owenblade", "Owentank"]), (0, "Owenheal", ["Owenblade", "Owenheal"])):
+            w, live, lp = make()
+            lp.items[4875] = dict(ear)
+            party_items(w, Owentank={"quests": [obj(1387, 4875, 2, 15, "Ear-ish quest item")]})
+            for k, f in {"Owentank": main, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
+                w.bags[k]["free"] = f
+            w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank", "Owenheal"),
+                     loot={"Owenblade": loot(remaining=[NeverDestroyFollowup.EAR_LEFT])})
+            warm(w, lp)
+            n = started(w, lp)
+            self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], ["Owenblade"], main)
+            for _ in range(6):
+                step(w, lp)
+                if any(c[1] == "Owenblade" and c[2] == "loot" for c in live.calls):
+                    break
+            given = [o for o in [o for q in lp.run["queues"].values() for o in q] + list(lp.run["cur"].values())
+                     if o["who"] != "Owenblade" and o.get("kind") != "escort"]
+            self.assertEqual([(o["who"], o["rule"], o.get("for_quest")) for o in given],
+                             [(want, "rest", True if main else None)], main)
+            step(w, lp, 6)
+            self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], loots, main)
+            self.assertEqual((lines(lp, "skip"), lines(lp, "need_vendor"), lp.run_done(n)["how"]), ([], [], "done"), main)
         w, live, lp = make()
         party_items(w)
         for k, f in {"Owentank": 5, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
@@ -3213,7 +3250,63 @@ class PickRules(unittest.TestCase):
         self.assertEqual((cs["first"], live.calls), ("Owenblade", []))
         self.assertEqual(lp._give_left("Owenblade", cs, [2589], live.record(), w.t), "Owenheal",
                          "Owenheal 3 before the main's 5 (usable 1)")
-        self.assertEqual([(t["cid"], t["rule"]) for t in lp.run["queues"]["Owenheal"]], [("c1", "rest")])
+        self.assertEqual([(t["cid"], t["rule"], t.get("for_quest")) for t in lp.run["queues"]["Owenheal"]],
+                         [("c1", "rest", None)])
+
+    def test_the_hand_over_s_quest_step_ranks_the_main_by_his_free_slots_and_marks_his_own_task(self):
+        """Step 1 ranks the ones who need the quest item by have / need, then the most free slots: the main's as they
+        are (6 before Owenheal's 5; by usable 2 Owenheal would go). The main already going to this corpse for his own
+        learning-period share: what was left joins that task, which now takes his free slots as they are
+        (for_quest)."""
+        ear = dict(NeverDestroyFollowup.EAR)
+        w, live, lp = make()
+        lp.items[4875] = dict(ear)
+        q = [obj(1387, 4875, 2, 15, "Ear-ish quest item")]
+        party_items(w, Owentank={"quests": q}, Owenheal={"quests": q})
+        for k, f in {"Owentank": 6, "Owenlight": 0, "Owenheal": 5, "Owenfrost": 0, "Owenblade": 9}.items():
+            w.bags[k]["free"] = f
+        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank", "Owenheal"))
+        warm(w, lp)
+        started(w, lp)
+        cs = lp.run["corpses"]["c1"]
+        self.assertEqual(lp._give_left("Owenblade", cs, [4875], live.record(), w.t), "Owentank")
+        self.assertEqual([(t["rule"], t.get("for_quest")) for t in lp.run["queues"]["Owentank"]], [("rest", True)])
+        w, live, lp = make()
+        lp.items[4875] = dict(ear)
+        party_items(w, Owentank={"quests": q})
+        w.bags["Owentank"]["free"] = 4
+        w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank"))
+        warm(w, lp)
+        started(w, lp)
+        cs = lp.run["corpses"]["c1"]
+        own = lp._task({"who": "Owentank", "kind": "own", "rule": "learn", "quest": True}, cs)
+        lp.run["queues"].setdefault("Owentank", []).append(own)
+        self.assertIsNone(own.get("for_quest"))
+        self.assertEqual(lp._give_left("Owenblade", cs, [4875], live.record(), w.t), "Owentank")
+        self.assertEqual((len(lp.run["queues"]["Owentank"]), own["left"], own.get("for_quest")), (1, [4875], True))
+
+    def test_room_keeps_free_minus_4_for_the_rest_not_for_the_hand_over_s_quest_step(self):
+        """_room on arrival (review-small5-small6-followup-20261210 medium 1): the main's rest task (what was left,
+        for nobody's need) keeps his free - 4: 4 free, usable 0 < 1: passed on (to Owenblade, the most free, whose
+        first looter's task takes it along), the line says it is his kept slots; the same task from the hand-over's
+        quest step (for_quest: a quest item he needs) takes his 4 as they are: he goes on to loot it."""
+        for mark, want, skips in (
+                (None, False, [("Owentank", "包满：剩下的东西换成 Owenblade（Owentank 空格 4，可用 0 < 1，主力不拾）")]),
+                (True, True, [])):
+            w, live, lp = make()
+            party_items(w)
+            for k, f in {"Owentank": 4, "Owenlight": 0, "Owenheal": 3, "Owenfrost": 0, "Owenblade": 9}.items():
+                w.bags[k]["free"] = f
+            w.corpse("c1", (1, 1.5, 0), can=("Owenblade", "Owentank", "Owenheal"))
+            warm(w, lp)
+            started(w, lp)
+            cs = lp.run["corpses"]["c1"]
+            t = lp._task({"who": "Owentank", "kind": "own", "rule": "rest", "quest": bool(mark), "left": [2589],
+                          "for_quest": mark}, cs)
+            rec = live.record()
+            self.assertEqual(lp._room("Owentank", t, rec["members"]["Owentank"], rec, None, w.t), want, mark)
+            self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")], skips, mark)
+            self.assertEqual([o.get("left") for o in lp.run["queues"]["Owenblade"]], [None if mark else [2589]], mark)
 
     def test_the_rest_by_the_runner_s_count_of_the_main_s_slots(self):
         """after_looters gets the runner's free slots (Supervisor msg_33068adefa11): the main's loot of c0 took five

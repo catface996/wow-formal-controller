@@ -1044,7 +1044,7 @@ class Looter:
     def _task(t, cs):
         return {"cid": cs["id"], "name": cs.get("name"), "entry": cs.get("entry"), "pos": cs["pos"], "who": t["who"],
                 "kind": t["kind"], "rule": t["rule"], "quest": t.get("quest"), "partial": t.get("partial"),
-                "left": t.get("left"), "why": t.get("why"),
+                "left": t.get("left"), "why": t.get("why"), "for_quest": t.get("for_quest"),
                 "escort": t.get("escort"), "t0": None, "sent": None, "order": None, "esc": None, "retry": 0,
                 "drink_t": None}
 
@@ -1396,13 +1396,15 @@ class Looter:
         (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY; on his own share's task the line starts
         "包满：跳过他这份，", review-lootplus-1b-postapproval3-20261210 1). Nobody in the party with room for it: the
         need-a-vendor hint (_vendor). The main's free slots here are his usable ones (plan.usable_free: free - 4,
-        Supervisor msg_33068adefa11) but for plan.RAW_FREE_RULES (a quest item's first looter, a corpse that is his);
+        Supervisor msg_33068adefa11) but where he goes because he himself needs a quest item ("quest items exempt"):
+        plan.RAW_FREE_RULES (a quest item's first looter, his per-person quest share, a corpse that is his) and a
+        hand-over's quest step (t["for_quest"]: _give_left step 1 picked him for a quest item of it he needs);
         short of usable slots only, the line says so ("包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）"). -> go
         on."""
         raw = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
         main = self.run["main"]
-        free = raw if t.get("rule") in plan.RAW_FREE_RULES else plan.usable_free(n, main, raw)
+        free = raw if t.get("rule") in plan.RAW_FREE_RULES or t.get("for_quest") else plan.usable_free(n, main, raw)
         if free is None or free >= need:
             return True
         kept = plan.main_free_text(n, raw, need) if n == main and raw >= need else None   # only his kept slots
@@ -1905,8 +1907,11 @@ class Looter:
              order.
           2. Else (no such item, or none who needs one has room), as the design's 5.3: the one with the most free
              slots (then 5.5's order), whatever his needs ("别人接了任务也能捡").
-        The run's main counts with his usable free slots in both (plan.usable_free: free - 4, Supervisor
-        msg_33068adefa11), so his 4 kept slots never take what was left.
+        The run's main counts with his usable free slots in step 2 (plan.usable_free: free - 4, Supervisor
+        msg_33068adefa11), so his 4 kept slots never take what was left for nobody's need; in step 1 with his free
+        slots as they are (a quest item he himself needs: "quest items exempt", the reviewer's reading the
+        Supervisor took), and the task it gives him (or the task of his it joins) says so ("for_quest": _room
+        then takes his free slots as they are too).
         The one picked who already has a task on this corpse (queued, or his now) goes with it, and what was left
         goes with that task ("left": short of room on arrival he passes it on by this rule, _room; review-lootplus-1b-
         postapproval2-20261210 low 1); one still to be judged as a later looter (cs["after"]) is not judged again (one
@@ -1919,8 +1924,10 @@ class Looter:
                   {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}
         done = (cs["planned"] - pending - cs["after"]) | {n}      # whose task on this corpse is over (n's too)
         needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) or {} for k in MEMBERS}
-        # Supervisor msg_33068adefa11: the main by his usable free slots (free - 4), in both steps
-        free = {k: plan.usable_free(k, run["main"], self._free_now(k, members.get(k))) for k in MEMBERS}
+        # Supervisor msg_33068adefa11: the main by his usable free slots (free - 4) in step 2; step 1 (a quest item he
+        # himself needs, "quest items exempt") by his free slots as they are
+        raw = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        free = {k: plan.usable_free(k, run["main"], raw[k]) for k in MEMBERS}
         corpse, rec_t = dict(x or {}, id=cs["id"], pos=cs["pos"]), plan.with_trades(rec, self.trades)
         c = self._cfg_run()
         able = [k for k in MEMBERS if k not in done and k in can
@@ -1931,9 +1938,9 @@ class Looter:
             if not mine:
                 continue
             partial = bags.partial_stack(self._inventories().get(k), mine, self.items)
-            if (free[k] or 0) >= bags.need_free("own", self.cfg, partial):
+            if (raw[k] or 0) >= bags.need_free("own", self.cfg, partial):
                 ratio = min(plan.need_ratio(e) for i in mine for e in needs[k][i])
-                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))
+                picks.append(((ratio, -(raw[k] or 0), gear.ORDER.index(k)), k, True, partial))
         if not picks:
             picks = [((-(free[k] or 0), gear.ORDER.index(k)), k, False, False) for k in able
                      if (free[k] or 0) >= bags.need_free("own", self.cfg)]
@@ -1945,8 +1952,8 @@ class Looter:
             cs["planned"].add(k)
             run["queues"].setdefault(k, []).append(
                 self._task({"who": k, "kind": "own", "rule": "rest", "quest": quest, "partial": partial or None,
-                            "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg)},
-                           cs))
+                            "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg),
+                            "for_quest": quest or None}, cs))
             return k
         # review-lootplus-1b-postapproval2-20261210 low 1: already going there (his own share): what was left goes
         # with that task, so that short of room on arrival he passes it on (_room), not skips it as his own share
@@ -1954,6 +1961,7 @@ class Looter:
             if o is not None and o["cid"] == cs["id"] and o.get("kind") != "escort":
                 o["left"] = list(dict.fromkeys(list(o.get("left") or ()) + list(kept)))
                 o["quest"] = bool(o.get("quest") or quest)
+                o["for_quest"] = True if quest else o.get("for_quest")   # step 1: his raw free slots at _room
         return k
 
     # ------------------------------------------------------------------------------------------- item_info, gear

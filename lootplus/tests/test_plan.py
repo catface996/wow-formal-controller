@@ -630,7 +630,8 @@ class AfterLooters(unittest.TestCase):
     def test_the_main_s_usable_slots_for_the_rest_and_his_own_share(self):
         """Supervisor msg_33068adefa11: the rest goes to the most usable free slots, the main's being free - 4 (the
         review's probe: the main 3, the others 1-2: not the main); free given: over the record's; his own share's why
-        has his free and usable slots (whether it fits is the runner's _room)."""
+        has his free and usable slots (whether it fits is the runner's _room), his per-person quest share's says it
+        takes them as they are (review-small5-small6-followup-20261210 medium 1: RAW_FREE_RULES)."""
         nd = needs(Owenheal=[], Owenfrost=[], Owenlight=[], Owenblade=[], Owentank=[])
         c = corpse("a", (1, 0, 0), can=("Owentank", "Owenheal", "Owenfrost"))
         rec = record(Owentank=member(POS["Owentank"], free=3), Owenheal=member(POS["Owenheal"], free=1),
@@ -648,7 +649,10 @@ class AfterLooters(unittest.TestCase):
         r = plan.after_looters(c, "Owenblade", rec, "Owentank", CFG, nd, items=ITEMS, drops=per)
         self.assertEqual([(t["who"], t["rule"], t["why"]) for t in r["tasks"]],
                          [("Owentank", "per_person",
-                           "派 Owentank：掉落表记着这种怪按人掉 Murloc Head，他需要（Q559 4/10）；Owentank 空格 3，可用 0")])
+                           "派 Owentank：掉落表记着这种怪按人掉 Murloc Head，他需要（Q559 4/10）；Owentank 空格 3，可用 0，"
+                           "任务物品不留 4 格")])
+        self.assertEqual((plan.RAW_FREE_RULES, plan.usable_free("Owentank", "Owentank", 3)),
+                         (("drops", "per_person", "master", "owner"), 0), "learn and rest keep free - 4")
         r = plan.after_looters(c, "Owenblade", rec, "Owentank", CFG, nd, items=ITEMS)
         self.assertEqual([(t["who"], t["rule"], t["why"]) for t in r["tasks"]],
                          [("Owentank", "learn", "派 Owentank：学习期（这种怪还没学到按人掉的东西，已连续 0/3 具没人拾到），"

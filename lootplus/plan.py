@@ -446,17 +446,22 @@ FULL_WHY = "包满：没有空格够的人能捡"      # 5.3: everyone who could
 # Supervisor msg_06691eefe720 (small-6, the free for all's first looter only):
 NEAR_YD = 15.0         # 1: among the members within this of the corpse (and no escort needed) the most free slots
 MAIN_KEEP_FREE = 4     # 2: the main keeps this many free slots (Supervisor msg_33068adefa11: usable_free)
-# Supervisor msg_33068adefa11: the rules whose loot takes the main's free slots as they are, his 4 kept ones too: the
-# first looter's quest rule (a single-drop quest item for the lowest have / need) and a corpse that is his anyway
-# (master / group / round robin: nobody else may loot it)
-RAW_FREE_RULES = ("drops", "master", "owner")
+# Supervisor msg_33068adefa11 ("quest items exempt"; the reviewer's reading, Supervisor: every loot loot+ sends the
+# main because he himself needs a quest item): the rules whose loot takes the main's free slots as they are, his 4
+# kept ones too: the first looter's quest rule (a single-drop quest item for the lowest have / need), a later
+# looter's per-person quest item he needs (his own share: nobody else can take it), and a corpse that is his anyway
+# (master / group / round robin: nobody else may loot it). The runner's hand-over of what did not fit (_give_left)
+# marks its step 1 task the same way when it picks one who needs a quest item of it (for_quest). learn, rest and the
+# hand-over's step 2 keep free - 4.
+RAW_FREE_RULES = ("drops", "per_person", "master", "owner")
 
 
 def usable_free(n, main, f):
     """Supervisor msg_33068adefa11: the free slots loot+ may fill for a member: the run's main keeps MAIN_KEEP_FREE
     (4) of his, so his are f - 4 (0 at least); anyone else's are f; None (not known) stays None. Every loot loot+
-    gives the main goes by this (the first looter's gate and ranking, his own share, the rest, the hand-over of what
-    did not fit, the need for a vendor), but for RAW_FREE_RULES."""
+    gives the main goes by this (the first looter's gate and ranking, his learning-period share, the rest, the
+    hand-over of what did not fit by the most free slots, the need for a vendor), but for RAW_FREE_RULES and the
+    hand-over's quest step (the main sent because he himself needs a quest item: his free slots as they are)."""
     if f is None or n != main:
         return f
     return max(0, f - MAIN_KEEP_FREE)
@@ -661,7 +666,9 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
     else ("not_sent", each with why). Of those not sent, the one with the most usable free slots goes when what is left
     (remaining: item ids from the first looter's loot reply) is of a kind worth keeping (bags.kept_kind; rule "rest",
     as before). The main's usable free slots are free - 4 (usable_free, Supervisor msg_33068adefa11): the rest's
-    ranking, and his own share's and the rest's why say them ("；Owentank 空格 6，可用 2"); free: {member: free slots
+    ranking, and his own share's and the rest's why say them ("；Owentank 空格 6，可用 2"); his per-person quest share
+    takes his free slots as they are (RAW_FREE_RULES: a quest item he himself needs), its why says so ("；Owentank 空格
+    4，可用 0，任务物品不留 4 格"); free: {member: free slots
     now} over the record's (runner: what loot+ made him take since); whether his share fits is the runner's _room.
     A later looter's task is "quest" (a quest item: it cuts his drink, 5.2) when the drop table has seen
     this entry drop an item of his needs or the first looter's remaining holds one; "partial" when he has a stack not
@@ -713,7 +720,8 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             partial = bags.partial_stack((inventories or {}).get(n), mine, items)
             t = _task_head(n, "per_person", "own", quest=True, record=record, partial=partial)
             t["why"] = (f"派 {n}：掉落表记着这种怪按人掉 {e.get('name') or mine[0]}，他需要"
-                        f"（Q{e.get('quest')} {e.get('have')}/{e.get('need')}）" + (mnote if n == main else ""))
+                        f"（Q{e.get('quest')} {e.get('have')}/{e.get('need')}）"
+                        + (f"{mnote}，任务物品不留 {MAIN_KEEP_FREE} 格" if n == main and mnote else ""))
             out["tasks"].append(t)
         elif learn and op:
             own = [iid for iid in op if iid not in single]
