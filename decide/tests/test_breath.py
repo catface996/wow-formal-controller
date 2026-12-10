@@ -2464,6 +2464,174 @@ class LateStatusAtTheBank(unittest.TestCase):
         self.assertEqual((case(d), act(d)["pos"]), ("surface_stalled", [40.0, 0.0, 1.0]))
 
 
+# ---------- the incident: 2026-12-10 17:36-17:37 UTC, Menethil Harbor's north pier (Supervisor msg_d6a82e1f14ae) ----------
+# Rebuilt from the live logs (read-only copies): logs/decide_Owen*.jsonl, logs/longmove.jsonl and the trails of
+# data/guards/<member>.json. The ship Proudmore's Treasure docked at the north pier; longmove's ride_stage "leave" at
+# 17:36:22.59 ([-3905.2, -585.8, 0.0]); all five guards' "observe end transport" at 17:36:23.57 (164 s aboard).
+# Owentank was under water at once (MN_FELL; notice 59.7 s at 17:36:23.61), longmove's W5 halt took him to the surface
+# where he breathed (MN_SURF, "ok" at 17:36:30.56), at 17:36:32.49 he drained again at MN_STUCK and never moved again:
+# "stuck" at 17:36:42.59 (stage 1), stop_follow at 30 s left (17:37:02.59), then the live tree (main f297c2b) sent
+# "surface (up)" 14 times and he drowned at 17:37:43. The other four: the first trail points after the ship (module 2
+# records none aboard) put Owenheal and Owenblade at MN_PIER (17:36:23.28), 27.9 yd across and 7.5 yd above MN_STUCK; no
+# breath line for any of them before 17:37:45 (dry; their swimming is not logged: dry ground at pier height assumed).
+# Owenblade's trail (MN_ROAD) walks south-east off the pier from 17:36:32-34, 95.7 yd off at 17:36:42, 234 yd at
+# 17:37:02. Owenheal / Owenfrost: "follow Owentank 39 / 50 / 62 / 75 / 96 yd" 17:36:23.69-17:36:35.64, then Owenlight
+# as their main (Owentank away); Owenfrost's trail from 17:36:53 is on Owenblade's road 169-212 yd off. Owenlight's
+# trail of that time is gone (the newest 100 points start at 17:53): taken with Owenblade (both at (-3752, -943) at
+# 17:37:55). Owentank's own dry points before the ship are on map 1 (Theramore; MN_THERAMORE stands for them).
+MN_FELL = (-3925.33, -576.89, -11.73)
+MN_MID = (-3918.26, -576.25, -2.85)                # 17:36:29.29, his trail
+MN_SURF = (-3915.6, -576.0, 0.5)
+MN_STUCK = (-3915.6, -576.0, -1.9)
+MN_PIER = (-3897.6, -597.33, 5.56)
+MN_SHIP = (-3905.2, -585.8, 3.0)                   # aboard (the ride's "leave" point; the deck's height is not known)
+MN_THERAMORE = [(-3830.0, -4520.0, 10.0), (-3840.0, -4530.0, 10.0)]
+# Owenblade's trail, seconds after 17:36:00 (at MN_PIER until he left its 10 yd, between 32.3 and 34.3)
+MN_ROAD = [(23.28, MN_PIER), (32.3, MN_PIER), (34.29, (-3897.45, -613.25, 5.25)), (36.29, (-3897.2, -627.21, 4.89)),
+           (38.29, (-3891.46, -638.04, 6.75)), (40.29, (-3884.21, -650.69, 8.2)), (42.29, (-3877.12, -663.05, 8.25)),
+           (44.3, (-3869.95, -675.55, 8.13)), (46.3, (-3862.71, -687.84, 8.3)), (48.3, (-3855.49, -699.76, 8.19)),
+           (50.3, (-3849.14, -710.09, 8.4)), (52.3, (-3841.76, -722.4, 8.69)), (54.3, (-3835.16, -735.09, 8.75)),
+           (56.3, (-3828.53, -748.32, 8.47)), (58.3, (-3822.16, -761.04, 8.25)), (60.31, (-3814.01, -772.36, 8.22)),
+           (62.31, (-3804.1, -781.63, 9.01)), (64.31, (-3795.17, -791.62, 10.03)), (66.31, (-3792.72, -801.36, 10.12)),
+           (69.31, (-3790.15, -815.15, 9.97)), (72.31, (-3787.55, -829.14, 10.21))]
+# Owenheal / Owenfrost: yd from MN_STUCK on that road (their follow lines' distances to Owentank, Owenfrost's trail)
+MN_HEAL_YD = [(23.28, 28.9), (35.6, 96.0), (38.6, 96.0), (53.3, 168.8), (59.31, 211.5), (72.31, 280.0)]
+
+
+def _lerp(table, s):
+    """Linear in s over [(s, value or point)], held at both ends."""
+    if s <= table[0][0]:
+        return table[0][1]
+    for (s0, a), (s1, b) in zip(table, table[1:]):
+        if s <= s1:
+            f = (s - s0) / (s1 - s0)
+            return a + (b - a) * f if isinstance(a, float) else tuple(x + (y - x) * f for x, y in zip(a, b))
+    return table[-1][1]
+
+
+def _road_at(yd):
+    """The point of Owenblade's road MN_ROAD that lies `yd` from MN_STUCK (the road heads away from it)."""
+    pts = [p for _s, p in MN_ROAD]
+    for a, b in zip(pts, pts[1:]):
+        da, db = math.dist(a, MN_STUCK), math.dist(b, MN_STUCK)
+        if da <= yd <= db and db > da:
+            f = (yd - da) / (db - da)
+            return tuple(x + (y - x) * f for x, y in zip(a, b))
+    return pts[0] if yd <= math.dist(pts[0], MN_STUCK) else pts[-1]
+
+
+class Menethil20261210(unittest.TestCase):
+    """Supervisor msg_d6a82e1f14ae: what small-4's tree does for Owentank with that day's data, one round a second from
+    17:36:20.5. As it happened: nothing until 17:37:02 (stage 1, then stuck at stage 1: surfacing is due at 30 s left,
+    W3), when every teammate is more than 100 yd off ("away", not "here": no dry_member point), he is the main himself
+    (no dry_main trail), his own dry points are on map 1 (none on this map: from the deck he went straight into the
+    water, and the tree does not run aboard), his last air is straight above (MN_SURF: "here"): up once, then none
+    (HOLD). With the four still standing on the pier (as at 17:36:23-17:36:32) the first way is dry_member to them:
+    7.5 yd up is within DRY_MEMBER_MAX_UP_YD (8; with 77c5a1d's 4 yd it was "high", then up); still aboard the docked
+    ship (transport on) they are away and never a dry point (the merge rule: a ship's deck is not dry land)."""
+
+    def replay(self, mates="as_happened", until=93.5):
+        """-> (party, {s: Owentank's decision}); self.mate_yd {s: {teammate: yd from MN_STUCK}}. mates: "as_happened" (MN_ROAD, MN_HEAL_YD), "pier" (all four stay on
+        dry ground at MN_PIER), "aboard" (all four stay at MN_PIER but aboard the ship)."""
+        p = Party(who=(TANK,))
+        for n in IDS_FIVE:
+            p.set(n, auras=buffed(n))
+        for pt in MN_THERAMORE:                                       # before the ship: dry ground on map 1
+            for n in IDS_FIVE:
+                on_land(p, n, pos=pt)
+                p.party[n]["map"] = 1
+            p.round()
+        for n in IDS_FIVE:                                            # the crossing: aboard (the gate keeps memory)
+            p.set(n, pos=MN_SHIP)
+            p.party[n].update(transport=True, swimming=False, breath=None, status_age_s=0.2)
+        p.round()
+        p.now[0] += 160.0
+        got, self.mate_yd = {}, {}
+        s = 20.5
+        while s <= until:
+            if s < 23.5:                                              # still aboard
+                for n in IDS_FIVE:
+                    p.set(n, pos=MN_SHIP)
+                    p.party[n].update(transport=True, swimming=False, breath=None, status_age_s=0.2)
+            elif s < 30.5:                                            # under water, longmove's W5 halt to the surface
+                under(p, TANK, 60.0 - (s - 23.5), pos=_lerp([(23.5, MN_FELL), (29.3, MN_MID), (30.5, MN_SURF)], s),
+                      age=0.3)
+            elif s < 32.5:
+                under(p, TANK, None, pos=MN_SURF)                     # 17:36:30.56 "ok": it breathes at the surface
+            else:
+                under(p, TANK, max(0.0, 60.0 - (s - 32.5)), pos=MN_STUCK)
+            if s >= 23.5:
+                for n in ("Owenlight", "Owenblade", HEAL, FROST):
+                    if mates == "as_happened":
+                        at = (_road_at(_lerp(MN_HEAL_YD, s)) if n in (HEAL, FROST) else _lerp(MN_ROAD, s))
+                        if n == "Owenlight":
+                            at = (at[0] + 1.0, at[1], at[2])
+                    else:
+                        at = MN_PIER
+                    on_land(p, n, pos=at)
+                    if mates == "aboard":
+                        p.party[n]["transport"] = True
+                self.mate_yd[s] = {n: round(math.dist(p.party[n]["pos"], MN_STUCK), 1)
+                                   for n in ("Owenlight", "Owenblade", HEAL, FROST)}
+            got[s] = p.round()[TANK]
+            s += 1.0
+        return p, got
+
+    def surface_lines(self, p):
+        return [r for r in lines(p, TANK) if r["breath"] == "surface"]
+
+    def test_as_it_happened_nothing_before_17_37_02_then_up_once_and_no_dry_point_known(self):
+        p, got = self.replay()
+        self.assertFalse([s for s, d in got.items() if s < 62.5 and case(d)], "stage 1 (and stuck at stage 1): no row")
+        st = next(r for r in lines(p, TANK) if r["breath"] == "stuck")
+        self.assertEqual((st["stage"], st["at"]), (1, list(MN_STUCK)))
+        self.assertAlmostEqual(st["left_s"], 50.7, delta=1.0, msg="live 17:36:42.59: 50.7 s")
+        self.assertEqual((case(got[62.5]), act(got[62.5])["do"]), ("unfollow", "stop_follow"),
+                         "17:37:02: 30 s left, stuck (live: the same round)")
+        self.assertTrue(all(yd > 100.0 for yd in self.mate_yd[62.5].values()), self.mate_yd[62.5])
+        self.assertTrue(all(self.mate_yd[30.5][n] < 30.0 for n in ("Owenlight", "Owenblade")),
+                        "Owenblade on the pier until ~17:36:32 (Owenheal / Owenfrost left from 17:36:24: 50 yd at 26.7)")
+        self.assertEqual(min(s for s, yd in self.mate_yd.items() if all(v > 100.0 for v in yd.values())), 43.5,
+                         "all four away from 17:36:43 (Owenblade's trail: 95.7 yd at 17:36:42.29, 110 at 17:36:44.30)")
+        surf = self.surface_lines(p)
+        self.assertEqual([(r["how"], r["why"]) for r in surf], [("up", "first"), ("none", "no_progress")])
+        self.assertEqual(surf[0]["skipped"], {"dry_own": "none", "dry_member": "none", "dry_main": "none"})
+        self.assertEqual(surf[1]["skipped"], {"dry_own": "none", "dry_member": "none", "dry_main": "none", "up": "tried",
+                                              "air": "here", "dry_any": "none", "air_far": "here"})
+        self.assertEqual(round(surf[0]["left_s"]), 29, "17:37:03: the first way (live: up too)")
+        moves = [c[2] for c in p.games[TANK].acts() if c[1] == "move_to"]
+        self.assertEqual(moves, [{"x": -3915.6, "y": -576.0, "z": 28.1}], "one up, then HOLD (live: 14 ups)")
+        mem = p.guards[TANK].memory
+        self.assertEqual({d["map"] for d in mem.get(breath.DRY) or []}, {1}, "its own dry points: map 1 only")
+        self.assertEqual(mem[breath.AIR]["pos"], list(MN_SURF), "its last air straight above")
+
+    def test_the_four_still_on_the_pier_dry_member_7_5_yd_up(self):
+        """As at 17:36:23-17:36:32, the four on dry ground at MN_PIER when his surfacing is due: the first way is the
+        point where they stand, not up."""
+        p, got = self.replay(mates="pier", until=64.5)
+        self.assertEqual(case(got[62.5]), "unfollow")
+        self.assertEqual((case(got[63.5]), act(got[63.5])["pos"]), ("surface_first", list(MN_PIER)))
+        first = self.surface_lines(p)[0]
+        self.assertEqual((first["how"], first["to_ref"]["source"], first["to_ref"]["yd"], first["to_ref"]["yd_2d"],
+                          first["skipped"]), ("dry_member", "member", 28.9, 27.9, {"dry_own": "none"}))
+        self.assertGreater(first["reach_yd"], 28.9)
+        self.assertAlmostEqual(MN_PIER[2] - MN_STUCK[2], 7.46, places=2)
+        with mock.patch.object(breath, "DRY_MEMBER_MAX_UP_YD", breath.DRY_MAX_UP_YD):    # 77c5a1d's 4 yd for them
+            p, got = self.replay(mates="pier", until=64.5)
+        first = self.surface_lines(p)[0]
+        self.assertEqual((first["how"], first["skipped"]["dry_member"]), ("up", "high"))
+
+    def test_the_four_aboard_the_docked_ship_are_no_dry_point(self):
+        """The same place, but still aboard (transport on): away for his guard, never a dry point (a ship's deck is not
+        dry land, Supervisor msg_d6a82e1f14ae / msg_314d55adc34e)."""
+        p, got = self.replay(mates="aboard", until=64.5)
+        first = self.surface_lines(p)[0]
+        self.assertEqual((first["how"], first["skipped"]["dry_member"]), ("up", "none"))
+
+
+IDS_FIVE = (TANK, HEAL, FROST, "Owenlight", "Owenblade")
+
+
 
 if __name__ == "__main__":
     unittest.main()
