@@ -507,7 +507,8 @@ function send(lines, reset = false) {
 // the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f); the rest stays on its page
 // loot+ (lootplus/runner.py, docs/design-loot-plus-20261209.md 7.2): its key lines only (an escort step is not one),
 // and a skip line whose reason says the bags are full (renderer: the bags event; review-lootplus-host-20261209 item 8)
-const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error'];
+// destroy: old logs only (loot+ never destroys an item: Supervisor msg_6391c15f140f); need_vendor: nobody has room
+const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error', 'need_vendor'];
 const lootKey = (rec) => !!rec && (LOOT_ONLY.includes(rec.loot) || (rec.loot === 'skip' && /包满/.test(String(rec.why || ''))));
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && rec.event === 'backoff' },
   { src: 'lootplus', base: 'lootplus', only: lootKey }];

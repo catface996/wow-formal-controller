@@ -4,21 +4,27 @@ no files.
 
 The record's corpses (3.6): [{id, entry, name, pos, map, level, rank, loot_owner, can: [members who see "can loot"],
 looted: [members who see looted: true], seen_by: [members]}]. can is per viewer: after the first looter took the money
-and the shared items, whoever still sees can has his own share (a quest item dropped once per member) or what is
-left.
+and the shared items, whoever still sees can is sent (5.2): he may have his own share (a quest item dropped once per
+member) or what is left, or nothing (a single-drop item, Centaur Ear: one a corpse, the first looter's, Supervisor
+msg_59bd0d12fb76).
+
+loot+ never destroys an item (Supervisor msg_6391c15f140f, rule wow:team:owen-five:rule:loot-never-destroy:v1): a
+member known to be short of room is never picked; his loot goes to one with room, or nobody (runner.py).
 
 - filter_corpses: 3.6 (near the main, the party's, not done) and 3.7 around the corpse (enemy_reason).
 - first_looter: 5.2's rules by the run's loot method (config.loot_method, Supervisor msg_bba252347100): a free for
-  all never looks at the loot_owner (phase 1a: the first to hit) and picks among the members who see can only, one
-  with room first ("switch before clearing", 5.3): a single-drop quest item for the one with the lowest have / need,
-  else the nearest of Owentank / Owenlight / Owenblade not drinking, then Owenheal / Owenfrost; clearing only for a
-  pick when nobody who sees can has room; master: the master looter of the config (master_looter, default Owentank;
-  review-lootplus-1b item 2), never the loot_owner; group / round robin: the loot_owner (corpse_owner). reply_method /
-  method_conflict: the method a loot reply shows (3.8) and whether it differs from the run's.
-- after_looters: once the first looter is done, who still sees can goes (5.2), purpose "quest" only with proof (the
-  drop table or the first looter's remaining); a leftover whose item_info is still to come: wait; a leftover that
-  would bind irreversibly (a known rare+ bind-on-pickup item, or one of unknown quality / binding) closes the corpse
-  to everyone: manual entries with the suggested receiver and the quest shares given up (followup item 4).
+  all never looks at the loot_owner (phase 1a: the first to hit) and picks among the members who see can and are
+  not known to be short of room (5.3), one known to have room first: a single-drop quest item for the one with the
+  lowest have / need, else the nearest of Owentank / Owenlight / Owenblade not drinking, then Owenheal / Owenfrost;
+  nobody with room: no pick ("包满", full); master: the master looter of the config (master_looter, default
+  Owentank; review-lootplus-1b item 2), never the loot_owner; group / round robin: the loot_owner (corpse_owner),
+  not picked when he is short of room. reply_method / method_conflict: the method a loot reply shows (3.8) and
+  whether it differs from the run's.
+- after_looters: once the first looter is done, who still sees can goes (5.2), a quest task (it cuts a drink) only
+  with proof (the drop table or the first looter's remaining); a leftover whose item_info is still to come: wait; a
+  leftover that would bind irreversibly (a known rare+ bind-on-pickup item, or one of unknown quality / binding)
+  closes the corpse to everyone: manual entries with the suggested receiver and the quest shares given up (followup
+  item 4).
 - step_point / steps_of / at_point: the escort's step points (3.7); deviation: Y2 (b) / Y3 (b) by the target of the
   member's last move_to (3.4); gone_count: "the corpse is gone" counted on records with a viewer near it (3.6);
   saw_can / hand_looted: the "saw can" baseline and Y4 (3.4).
@@ -27,7 +33,7 @@ left.
 - drink_step: a drinking member goes last and his drink is only cut for a quest item (11.1 item 6).
 - escort_for: Owenheal / Owenfrost loot a corpse more than escort_yd from the main: the main walks along (3.7).
 - plan_run: the corpses and the first looters' tasks of one run, drinkers last; summary_text: the run's summary line
-  with quest progress as "Murloc Head（Q559 4→5/10）" (11.2), the sellable stacks and the "待人工分配" items."""
+  with quest progress as "Murloc Head（Q559 4→5/10）" (11.2), the "待人工分配" items and the need for a vendor."""
 import math
 
 from lootplus import bags
@@ -114,7 +120,7 @@ def trading_members(trades):
 
 def with_trades(record, trades):
     """The record with members[m]["trading"] = True for each member in a hand-off (trading_members): they are not
-    sent to loot (member_reason) nor cleared."""
+    sent to loot (member_reason)."""
     busy = trading_members(trades)
     if not busy:
         return record
@@ -349,22 +355,26 @@ def _looter_reason(name, corpse, record, main, cfg, recent):
     return None
 
 
-def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False, method=None, free=None,
-                 max_tier=None):
+FULL_WHY = "包满：没有空格够的人能捡"      # 5.3: everyone who could loot it is known to be short of room
+
+
+def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False, method=None, free=None):
     """5.2: the first looter of a corpse (takes the money and the shared items).
-    -> {"who", "rule" ("master" / "owner" / "drops" / "nearest"), "clear": slots to free first (None: not known),
-    "quest", "purpose"} or {"who": None, "why"}. needs: {member: needs_of(...)}.
+    -> {"who", "rule" ("master" / "owner" / "drops" / "nearest"), "quest"} or {"who": None, "why", "full"?}. needs:
+    {member: needs_of(...)}.
     method (the run's loot method, config.loot_method; Supervisor msg_bba252347100): on a free for all (the default)
     the corpse's loot_owner is not looked at (phase 1a: it is the first to hit, on a free for all too); only a member
     who sees its "can loot" (corpse["can"]: from his own corpse_view looks, 3.6) is picked (one who does not see can
     has nothing to take there, review-lootplus-design-followup item 3): a single-drop quest item's lowest have / need,
-    else the nearest of Owentank / Owenlight / Owenblade (not drinking), then Owenheal / Owenfrost; and first of all
-    one with room (5.3, "switch before clearing"): tier 0 free slots known and enough, 1 not known (no clearing
-    either), 2 known short (clearing for him), each rule tried in tier order. max_tier: no one past that tier (the
-    switch of _room). free: {member: free slots now} over the record's (runner: what loot+ made him take since).
+    else the nearest of Owentank / Owenlight / Owenblade (not drinking), then Owenheal / Owenfrost. Room first (5.3):
+    tier 0 free slots known and enough, then 1 not known, each rule tried in tier order; one known to be short of
+    room is never picked (loot+ never destroys an item, msg_6391c15f140f): when that leaves nobody, "why" is FULL_WHY
+    and "full" True. free: {member: free slots now} over the record's (runner: what loot+ made him take since).
     Another method: the corpse's owner (corpse_owner) is the first looter (the corpse is his), can or not: on master
-    loot the config's master looter (rule "master"), on group / round robin its loot_owner (rule "owner")."""
+    loot the config's master looter (rule "master"), on group / round robin its loot_owner (rule "owner"); known to
+    be short of room: nobody ("包满：尸体归 X", full)."""
     members = (record or {}).get("members") or {}
+    need = bags.need_free("first", cfg)
     owner = corpse_owner(corpse, method, cfg)
     if owner:
         if owner not in MEMBERS:
@@ -372,17 +382,21 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
         why = _looter_reason(owner, corpse, record, main, cfg, recent)
         if why:
             return {"who": None, "why": f"{owner}：{why}"}
-        return _task_head(owner, "master" if method == MASTER else "owner", "first", corpse, record, cfg, quest=False,
-                          free=free)
+        f = _free_of(owner, members, cfg, free)
+        if f is not None and f < need:
+            return {"who": None, "why": f"包满：尸体归 {owner}", "full": True}
+        return _task_head(owner, "master" if method == MASTER else "owner", "first", quest=False, record=record)
     can = set(corpse.get("can") or ())
     single = single_drops(drops, corpse.get("entry"))
-    need = bags.need_free("first", cfg)
-    picks = []
+    picks, short = [], False
     for n in MEMBERS:
         if n not in can or _looter_reason(n, corpse, record, main, cfg, recent) is not None:
             continue
         f = _free_of(n, members, cfg, free)
-        tier = 1 if f is None else 0 if f >= need else 2
+        if f is not None and f < need:
+            short = True
+            continue
+        tier = 1 if f is None else 0
         d = d3(pt(members[n]["pos"]), pt(corpse["pos"]))
         nd = (needs or {}).get(n) or {}
         hits = [e for iid in single if iid in nd for e in nd[iid]]
@@ -390,13 +404,11 @@ def first_looter(corpse, record, main, cfg, needs=None, drops=None, recent=False
             picks.append((tier, 0, min(_ratio(e) for e in hits), d, MEMBERS.index(n), n))
         if not drinking(members.get(n)):
             picks.append((tier, 1, 0 if n in STILL else 1, d, MEMBERS.index(n), n))
-    if max_tier is not None:
-        picks = [p for p in picks if p[0] <= max_tier]
     if not picks:
-        return {"who": None, "why": "没有能拾取的人" if max_tier is None else "没有空格够的人"}
+        return {"who": None, "why": FULL_WHY, "full": True} if short else {"who": None, "why": "没有能拾取的人"}
     best = min(picks)
     rule = "drops" if best[1] == 0 else "nearest"
-    return _task_head(best[5], rule, "first", corpse, record, cfg, quest=rule == "drops", free=free)
+    return _task_head(best[5], rule, "first", quest=rule == "drops", record=record)
 
 
 def corpse_owner(corpse, method, cfg):
@@ -421,12 +433,11 @@ def _free_of(n, members, cfg, free=None):
     return _free(members.get(n), cfg)
 
 
-def _task_head(who, rule, kind, corpse, record, cfg, quest, partial=False, free=None):
+def _task_head(who, rule, kind, quest, record=None, partial=False):
+    """A task: partial (an own share with a stack of it not full) needs no free slot (5.3)."""
     m = ((record or {}).get("members") or {}).get(who) or {}
-    f = _free_of(who, {who: m}, cfg, free)
-    need = bags.need_free(kind, cfg, partial)
-    return {"who": who, "rule": rule, "kind": kind, "quest": quest, "purpose": "quest" if quest else "other",
-            "drinking": drinking(m), "clear": None if f is None else max(0, need - f)}
+    return {"who": who, "rule": rule, "kind": kind, "quest": quest, "partial": partial or None,
+            "drinking": drinking(m)}
 
 
 def reply_method(reply):
@@ -486,9 +497,9 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
     """5.2, after the first looter is done (corpse: as the next record shows it, can from the corpse_view looks only):
     who still sees can goes when his needs are not empty (his own share) or not known; of those whose needs are known
     to be empty, only the one with the most free slots goes, and only when what is left (remaining: item ids from the
-    first looter's loot reply) falls under the forbidden list's kinds (bags.kept_kind). A later looter's purpose
-    (5.3): "quest" when the drop table has seen this entry drop an item of his needs or the first looter's remaining
-    holds one, else "other".
+    first looter's loot reply) is of a kind worth keeping (bags.kept_kind). A later looter's task is "quest" (a quest
+    item: it cuts his drink, 5.2) when the drop table has seen this entry drop an item of his needs or the first
+    looter's remaining holds one; "partial" when he has a stack not full of every item of his needs (no slot needed).
     A leftover not in the item cache whose item_info is still to come (pending): nobody goes yet ("wait"). When what is
     left holds a capped item (capped_left: a known rare+ bind-on-pickup one, or one of unknown quality / binding),
     the corpse is closed to everyone (review-lootplus-design-followup item 4, msg_7de0ed53b6b9): nobody else loots it,
@@ -528,13 +539,13 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             own = [iid for iid in (nd or {}) if iid not in single]
             partial = bool(own) and bags.partial_stack((inventories or {}).get(n), own, items)
             quest = any(i in proof for i in (nd or {}))
-            out["tasks"].append(_task_head(n, "can", "own", corpse, record, cfg, quest=quest, partial=partial))
+            out["tasks"].append(_task_head(n, "can", "own", quest=quest, record=record, partial=partial))
         else:
             idle.append(n)
     if idle and any(bags.kept_kind(i, items, quest_ids) for i in left):
         free = {n: _free(members[n], cfg) for n in idle}
         n = max(idle, key=lambda k: (free[k] if free[k] is not None else -1, -MEMBERS.index(k)))
-        out["tasks"].append(_task_head(n, "rest", "own", corpse, record, cfg, quest=False))
+        out["tasks"].append(_task_head(n, "rest", "own", quest=False, record=record))
         idle.remove(n)
     for n in idle:
         out["skipped"].append({"who": n, "why": "不需要（剩下的东西不在禁止名单的类别里）"})
@@ -598,7 +609,8 @@ def filter_corpses(record, main, cfg, done_ids=(), recent=False):
 def plan_run(record, main, cfg, party_items=None, now=0.0, drops=None, done_ids=(), recent=False, trades=None,
              method=None, free=None):
     """5.1: one run's plan. -> {"corpses": [...], "tasks": [{"corpse", "name", "entry", "pos", "who", "rule", "kind",
-    "quest", "drinking", "clear", "escort"}], "skipped": [...]}; tasks nearest the main first, a drinking member's last.
+    "quest", "drinking", "escort"}], "skipped": [{"id", "name", "why", "full"?}]}; tasks nearest the main first, a
+    drinking member's last. full: nobody who could loot that corpse has room (5.3).
     The second looters of a corpse come later from after_looters, once its first looter is done. trades: the guards'
     data/trade/<member>.json files (with_trades: a member in a water hand-off is not sent). method / free: as
     first_looter (the run's loot method; each member's free slots now)."""
@@ -609,7 +621,8 @@ def plan_run(record, main, cfg, party_items=None, now=0.0, drops=None, done_ids=
     for c in corpses:
         h = first_looter(c, record, main, cfg, needs, drops, recent, method=method, free=free)
         if h.get("who") is None:
-            skipped.append({"id": c["id"], "name": c.get("name"), "why": h["why"]})
+            skipped.append({"id": c["id"], "name": c.get("name"), "why": h["why"], **({"full": True} if h.get("full")
+                                                                                     else {})})
             continue
         tasks.append(dict(h, corpse=c["id"], name=c.get("name"), entry=c.get("entry"), pos=c["pos"],
                           escort=escort_for(h["who"], c["pos"], main, record, cfg)))
@@ -669,11 +682,10 @@ def _item_text(it):
 
 def summary_text(run):
     """7.1 / 11.2: one run's summary line, e.g. "拾取 #12（自动，3 具，8.4 秒）：Owentank 37 铜、Murloc Eye x2；Owenheal
-    Murloc Head（Q559 4→5/10）；清理 Owentank：Fist-sized Spinneret x3（灰）；没拾取：Bluegill Forager（Owenblade：20 码内有活着
-    的敌人）". run: {"n", "why", "corpses", "secs", "dry_run", "got": [{"who", "gold", "items": [{"id", "name",
-    "count", "quest"?}]}], "destroyed": [{"who", "name", "count", "rule", "tier"}], "sell": [{"who", "name", "count"}],
-    "unsure": [{"name", "to", "why"}], "manual": [gear.manual_entry / after_looters' entries], "skipped": [{"name",
-    "who", "why"}]}."""
+    Murloc Head（Q559 4→5/10）；没拾取：Bluegill Forager（Owenblade：20 码内有活着的敌人）；需要卖店：五个人的背包都满了".
+    run: {"n", "why", "corpses", "secs", "dry_run", "got": [{"who", "gold", "items": [{"id", "name", "count",
+    "quest"?}]}], "unsure": [{"name", "to", "why"}], "manual": [gear.manual_entry / after_looters' entries],
+    "skipped": [{"name", "who", "why"}], "vendor": the need-a-vendor text or None (5.3)}."""
     head = [WHY_LABEL.get(run.get("why"), str(run.get("why") or ""))]
     if run.get("dry_run"):
         head.insert(0, "演练")
@@ -686,21 +698,6 @@ def summary_text(run):
         bits = [b for b in bits if b]
         if bits:
             parts.append(f"{g.get('who')} " + "、".join(bits))
-    verb = "会清理" if run.get("dry_run") else "清理"
-    by = {}
-    for d in run.get("destroyed") or []:
-        label = bags.KIND_LABEL.get(d.get("rule"), d.get("rule")) + ("，值钱" if d.get("tier") == "sell" else "")
-        dry = bool(d.get("dry_run")) and not run.get("dry_run")
-        by.setdefault((d.get("who"), dry, bool(d.get("capped"))), []).append(f"{_item_text(d)}（{label}）")
-    for (w, dry, capped), xs in by.items():
-        if dry:      # a live run whose clearing is a dry run (5.3: the iron rule's cap, 11.4)
-            parts.append(f"清理 {w}（只演练{'：铁律未改' if capped else ''}）：会删 " + "、".join(xs))
-        else:
-            parts.append(f"{verb} {w}：" + "、".join(xs))
-    sell = {}
-    for s in run.get("sell") or []:
-        sell.setdefault(s.get("who"), []).append(_item_text(s))
-    parts += [f"可以卖 {w}：" + "、".join(xs) for w, xs in sell.items()]
     for u in run.get("unsure") or []:
         parts.append(f"拿不准：{u.get('name')} 给 {u.get('to')}（{u.get('why')}）")
     for m in run.get("manual") or []:
@@ -712,4 +709,6 @@ def summary_text(run):
           for s in run.get("skipped") or []]
     if sk:
         parts.append("没拾取：" + "、".join(sk))
+    if run.get("vendor"):
+        parts.append(str(run["vendor"]))
     return f"拾取 #{run.get('n')}（{'，'.join(head)}）：" + ("；".join(parts) if parts else "没捡到东西")

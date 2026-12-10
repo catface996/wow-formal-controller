@@ -54,6 +54,8 @@ class World:
         self.inv_items = {}                              # member -> what his inventory read answers (else empty bags)
         self.quest_logs = {}                             # member -> his quest_log reply (else no quests)
         self.sightings = []
+        self.can_stays = False                           # True: a loot takes nobody out of can (a server that
+        #                                                  keeps showing it; review-lootplus-1b-fixround low 3)
         (self.root / "logs").mkdir(parents=True, exist_ok=True)
 
     # --- the world
@@ -168,6 +170,9 @@ class World:
                 raise GameError("loot: you are not next to it")
             reply = c["loot"].get(m) or {"gold": 0, "items": [], "remaining": []}
             c["looted"].add(m)
+            if self.can_stays:
+                c["first_done"] = True
+                return reply
             c["can"].discard(m)
             if not c["first_done"]:
                 c["first_done"] = True

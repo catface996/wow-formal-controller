@@ -35,20 +35,3 @@ def inventory(*stacks, bags=FOUR_BAGS, free=0, t=T0):
 def objective(quest, item, have, need, done=False, name="x", title="t"):
     return {"quest": quest, "title": title, "item": item, "name": name, "have": have, "need": need, "done": done,
             "status": "complete" if done else "incomplete"}
-
-
-def quests(t=T0, ages=None, **by_member):
-    """The five members' quest data read at t (each empty unless given; a value None leaves that member out; ages:
-    {member: seconds before t})."""
-    out = {n: {"t": t - (ages or {}).get(n, 0), "collect": []} for n in NAMES}
-    for n, coll in by_member.items():
-        if coll is None:
-            out.pop(n)
-        else:
-            out[n]["collect"] = list(coll)
-    return out
-
-
-def permissive():
-    """A materials table holding every fixture id: the forbidden list alone must keep things out."""
-    return {i: {"name": v.get("name"), "sell": 1} for i, v in ITEMS.items()}

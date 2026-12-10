@@ -1,13 +1,16 @@
 """lootplus.runner (Looter) in the fake world of tests/world.py: the switches (3.5), the starts (3.1, 3.2), the stops
 A / B (3.3), the yield signs (3.4), the backoff and the tick's budget (2.2), the escort in steps (3.7), the corpses
-(3.6, 5.2), space and clearing (5.3, 5.4, 11.4), master loot (5.5), the logs (7.1). docs/design-loot-plus-20261209.md
-section 9. python -m unittest discover -s lootplus/tests -t ."""
+(3.6, 5.2), space (5.3: a member without room skipped, nobody with room "需要卖店"; no clearing, loot+ never
+destroys an item: NeverDestroy), master loot (5.5), the logs (7.1). docs/design-loot-plus-20261209.md section 9.
+python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
 from unittest import mock
 
 from longmove.live import GameError
-from lootplus import config
+from pathlib import Path
+
+from lootplus import config, runner
 from lootplus.tests.world import MEMBERS, calm, lines, make, set_cfg, step
 
 GENERIC = {"started", "stopped", "exit", "interrupted", "round_error", "summary"}
@@ -133,15 +136,19 @@ class Switches(unittest.TestCase):
         w2, _, lp2 = make()
         self.assertIsNone(lp2.auto_off, "a restart: back")
 
-    def test_iron_rule_caps_clearing_and_rare_bop_even_when_configured_live(self):
-        """11.4: parts.clear / parts.gear live: destroy and a rare+ bind-on-pickup hand-out still dryrun, the reason
-        in the config line; green hand-outs and ordinary loot are not capped."""
+    def test_iron_rule_caps_rare_bop_even_when_configured_live(self):
+        """11.4: parts.gear live: a rare+ bind-on-pickup hand-out still dryrun, the reason in the config line; green
+        hand-outs and ordinary loot are not capped. An old parts.clear live (Supervisor msg_6391c15f140f: loot+ never
+        destroys an item) is no level at all: a problem line in the config line, nothing more."""
         w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "live"}})
         lv = lp.levels()
-        self.assertEqual(lv["clear"], {"level": "dryrun", "capped": config.IRREVERSIBLE_REASON})
+        self.assertNotIn("clear", lv)
         self.assertEqual(lv["gear_bop_rare"], {"level": "dryrun", "capped": config.IRREVERSIBLE_REASON})
         self.assertEqual((lv["gear"], lv["loot"]), ({"level": "live"}, {"level": "live"}))
-        self.assertEqual(lines(lp, "config")[0]["levels"]["clear"]["capped"], config.IRREVERSIBLE_REASON)
+        c = lines(lp, "config")[0]
+        self.assertEqual(c["levels"]["gear_bop_rare"]["capped"], config.IRREVERSIBLE_REASON)
+        self.assertEqual((c["parts"], c["problems"]), ({"loot": "live", "gear": "live"},
+                                                       [f"parts.clear {config.REMOVED_WHY}"]))
 
 
 class Stops(unittest.TestCase):
@@ -798,12 +805,15 @@ class Corpses(unittest.TestCase):
 
 
 class Space(unittest.TestCase):
-    def test_full_bags_a_dry_clearing_and_another_first_looter(self):
-        """5.3 / 11.4 (Supervisor msg_bba252347100: switch before clearing): the nearest first looter (Owenlight) has
-        no room, Owentank's room is not known (his bag read too old: no clearing either): Owentank loots it,
-        nothing is cleared. Nobody who sees can has room (both full): clearing for the one picked (Owenlight, the
-        nearest), dryrun under the cap (parts.clear live): destroy lines with dry_run and the reason, no slot
-        counted, and the corpse is given up (a dry clearing frees nothing)."""
+    """5.3 after Supervisor msg_6391c15f140f (rule wow:team:owen-five:rule:loot-never-destroy:v1): loot+ never
+    destroys an item, in any mode. A member short of room is skipped and his loot goes to one with room; when nobody
+    in the party has room, one need_vendor line, the state's need_vendor and the summary say "需要卖店"."""
+
+    def test_full_bags_another_first_looter_or_none_and_nothing_read(self):
+        """The nearest first looter (Owenlight) has no room, Owentank's room is not known (his bag read too old):
+        Owentank loots it. Nobody who sees can has room (Owentank 1 free, min_free 2): the corpse is skipped at the
+        plan ("包满：没有空格够的人能捡"), nothing is sent (no inventory or quest_log read, no destroy line); the other
+        three have room, so no need_vendor. An old parts.clear live changes nothing."""
         for tank in ("unknown", "full"):
             w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}})
             if tank == "unknown":
@@ -817,62 +827,124 @@ class Space(unittest.TestCase):
             warm(w, lp)
             n = started(w, lp)
             step(w, lp, 3)
-            d = lines(lp, "destroy")
-            self.assertEqual([c[1:3] for c in live.calls if c[2] == "destroy_item"], [])
             self.assertEqual(lp.run_done(n)["how"], "done")
+            self.assertEqual((lines(lp, "destroy"), lines(lp, "need_vendor")), ([], []), tank)
             if tank == "unknown":
-                self.assertEqual(d, [], "switch before clearing: no clearing at all")
                 self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], ["Owentank"])
-                self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank"])
+                self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot")])
                 continue
-            self.assertEqual([(x["id"], x["dry_run"], x["capped"], x["counted"], x["from"], x["slot"]) for x in d],
-                             [(878, True, config.IRREVERSIBLE_REASON, True, "backpack", 4)])
-            self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "inventory")],
-                             "nobody with room: the corpse is not looted (his bags read for the plan)")
-            self.assertIn("包满，清理只演练：没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")])
-            self.assertIn("清理 Owenlight（只演练：铁律未改）：会删 Fist-sized Spinneret x3（灰）",
-                          lp.run_done(n)["summary"])
+            self.assertEqual(live.calls, [], "nobody with room: nothing sent, nothing read")
+            self.assertEqual([(s["id"], s["why"]) for s in lines(lp, "skip")], [("c1", "包满：没有空格够的人能捡")])
+            self.assertIn("没拾取：Bluegill Forager（包满：没有空格够的人能捡）", lp.run_done(n)["summary"])
+            self.assertIsNone(lp.state()["need_vendor"])
 
-    def test_live_clearing_once_the_cap_is_lifted(self):
-        """5.4 live (a test lifts the cap): the five quest logs within 120 s, his inventory, then per stack the
-        check read and destroy_item in the same tick, never an id alone; backoff: not started (skip backoff)."""
-        with mock.patch.object(config, "IRREVERSIBLE_CAP", "live"):
-            w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}})
-            party_items(w)
-            w.bags["Owenlight"]["free"] = 0
-            inv = {"slots_free": 0, "slots_total": 54,
-                   "items": [{"id": 878, "name": "Fist-sized Spinneret", "count": 3, "quality": 0,
-                              "container": "backpack", "slot": 4}, {"id": 6948, "count": 1, "quality": 1,
-                                                                    "container": "backpack", "slot": 0}],
-                   "containers": [{"container": c, "id": 5573, "size": 8, "free": 0}
-                                  for c in ("bag1", "bag2", "bag3", "bag4")]}
-            inv["items"].append({"id": 990008, "count": 1, "quality": 0, "container": "bag1", "slot": 2})
-            w.replies[("Owenlight", "inventory")] = [inv, inv, inv]
-            w.replies[("Owenlight", "destroy_item")] = [{"ok": True, "item": 990008}, {"ok": True, "item": 878}]
-            w.corpse("c1", (0, 6, 0), can=("Owenlight",))
+    def test_everyone_full_needs_a_vendor_until_one_has_room(self):
+        """All five without room: the corpse is skipped, one need_vendor line (need 2, everyone's free, the text),
+        the state's need_vendor until a record shows one with room again (one end line), the summary ends with it. A
+        second corpse and a second run while it stands write no second line. mode dryrun (1a) the same: zero calls."""
+        for mode in ("live", "dryrun"):
+            w, live, lp = make({"mode": mode, "auto": False})
+            for k in MEMBERS:
+                w.bags[k]["free"] = 0 if k != "Owenlight" else 1
+            w.corpse("c1", (2, 1, 0))
+            w.corpse("c2", (1, 2, 0))
+            warm(w, lp)
+            if mode == "live":
+                n = started(w, lp)
+            else:
+                calm(w, lp, 7)                               # 1a: a dry run after each fight
+                n = 1
+            step(w, lp, 2)
+            text = ("需要卖店：五个人的空格都不够这次拾取（要 2 格；Owentank 0、Owenlight 1、Owenheal 0、Owenfrost 0、"
+                    "Owenblade 0）")
+            self.assertEqual(live.calls, [], mode)
+            self.assertEqual([(x["need"], x["free"], x["text"], x.get("end")) for x in lines(lp, "need_vendor")],
+                             [(2, {"Owentank": 0, "Owenlight": 1, "Owenheal": 0, "Owenfrost": 0, "Owenblade": 0}, text,
+                               None)], mode)
+            self.assertEqual(lp.state()["need_vendor"]["text"], text, mode)
+            self.assertTrue(lp.run_done(n)["summary"].endswith("；" + text), lp.run_done(n)["summary"])
+            self.assertEqual(sorted(s["id"] for s in lines(lp, "skip")), ["c1", "c2"], mode)
+            if mode == "live":
+                started(w, lp)
+            else:
+                calm(w, lp, 7)
+            step(w, lp, 2)
+            self.assertEqual(len(lines(lp, "start")), 2, mode)
+            self.assertEqual(len(lines(lp, "need_vendor")), 1, "one line while the hint stands")
+            w.bags["Owenheal"]["free"] = 6                   # he sold: the collector's next bag read shows it
+            step(w, lp)
+            end = lines(lp, "need_vendor")[-1]
+            self.assertEqual((end["end"], end["need"], end["text"]), (True, 2, "不再需要卖店：Owenheal 6 格空"), mode)
+            self.assertIsNone(lp.state()["need_vendor"], mode)
+            self.assertEqual(lines(lp, "destroy"), [], mode)
+
+    def test_an_own_share_without_room_is_skipped_the_others_loot(self):
+        """A later looter without room: his own share is skipped ("包满：跳过他这份（loot 不销毁物品）"), nothing is
+        read for him; the other later looter loots his."""
+        fin = [obj(1, 2000, 1, 5, "Murloc Fin")]
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (10, 1, 0)}
+        w, live, lp = make(positions=pos)
+        party_items(w, Owenlight={"quests": fin}, Owenblade={"quests": fin})
+        w.bags["Owenlight"]["free"] = 0
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenlight", "Owenblade"), after=("Owenlight", "Owenblade"))
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 6)
+        self.assertEqual([c[1:3] for c in live.calls if c[2] != "move_to"], [("Owentank", "loot"), ("Owenblade", "loot")])
+        self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenlight"],
+                         ["包满：跳过他这份（loot 不销毁物品）"])
+        self.assertEqual((lines(lp, "destroy"), lines(lp, "need_vendor")), ([], []))
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_an_own_share_with_a_stack_not_full_needs_no_slot(self):
+        """5.3: a later looter without a free slot but with a stack of his Murloc Head not full (4 / 20) goes."""
+        heads = [obj(559, 3716, 4, 10, "Murloc Head")]
+        w, live, lp = make()
+        party_items(w, Owenlight={"quests": heads, "inventory": [{"id": 3716, "name": "Murloc Head", "count": 4,
+                                                                  "quality": 1, "container": "backpack", "slot": 2}]})
+        w.bags["Owenlight"]["free"] = 0
+        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenlight"), after=("Owenlight",))
+        warm(w, lp)
+        n = started(w, lp)
+        step(w, lp, 5)
+        self.assertEqual([c[1:3] for c in live.calls if c[2] == "loot"], [("Owentank", "loot"), ("Owenlight", "loot")])
+        self.assertEqual(lp.run_done(n)["how"], "done")
+
+    def test_what_did_not_fit_goes_to_one_with_room_or_stays(self):
+        """5.3 bags_full: Owentank's loot leaves Linen Cloth (bags_full, a kept kind): he does not loot it again (no
+        clearing); Owenheal, who sees can and has the most room, loots it (rule rest). Nobody else with room: a skip
+        line ("包满：留在尸体上的东西没有空格够的人能捡") and, everyone full (his loot took his last 2 slots), need_vendor (need
+        1). Gray left: not worth a
+        walk ("没拾取：包满，价值低")."""
+        linen = {"id": 2589, "name": "Linen Cloth", "reason": "bags_full"}
+        gray = {"id": 878, "name": "Fist-sized Spinneret", "reason": "bags_full"}
+        for case in ("room", "nobody", "gray"):
+            w, live, lp = make()
+            w.bags["Owenheal"]["free"] = 13
+            if case == "nobody":
+                for k in MEMBERS:
+                    w.bags[k]["free"] = 2 if k == "Owentank" else 0
+            got = (({"id": 730, "name": "Murloc Eye"}, {"id": 1015, "name": "Lean Wolf Flank"})
+                   if case == "nobody" else ())             # two new ids: his last 2 slots (the runner's count)
+            w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"),
+                     loot={"Owentank": loot(*got, remaining=[gray if case == "gray" else linen])})
             warm(w, lp)
             n = started(w, lp)
             step(w, lp, 6)
-            tools = [c[2] for c in live.calls if c[1] == "Owenlight"]
-            self.assertEqual(tools, ["inventory", "destroy_item", "inventory", "destroy_item", "move_to", "loot"],
-                             "each stack: the check read and destroy_item in one tick; then the loot")
-            ticks = [c[0] for c in live.calls if c[1] == "Owenlight"]
-            self.assertEqual((ticks[0] == ticks[1], ticks[2] == ticks[3], ticks[1] < ticks[2]), (True, True, True))
-            de = [c[3] for c in live.calls if c[2] == "destroy_item"]
-            self.assertEqual(de, [{"item": 990008, "from": "bag1", "slot": 2}, {"item": 878, "from": "backpack", "slot": 4}])
-            self.assertEqual(len(lines(lp, "destroy")), 2)
-            self.assertEqual(lp.run_done(n)["how"], "done")
-            self.assertEqual(lp.stats["dry_reads"], {}, "a live clearing's reads are no dry run's")
-            w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}})
-            party_items(w)
-            w.bags["Owenlight"]["free"] = 0
-            w.backoff = 3.0
-            w.corpse("c1", (0, 6, 0), can=("Owenlight",))
-            warm(w, lp)
-            started(w, lp)
-            step(w, lp, 2)
-            self.assertEqual([c for c in live.calls if c[2] in ("inventory", "destroy_item", "quest_log")], [])
-            self.assertTrue(any(x.get("key") == "backoff" for x in lines(lp, "skip")))
+            loots = [c[1] for c in live.calls if c[2] == "loot"]
+            self.assertEqual(loots.count("Owentank"), 1, f"{case}: never again for him")
+            self.assertEqual(lines(lp, "destroy"), [], case)
+            if case == "room":
+                self.assertEqual(loots, ["Owentank", "Owenheal"])
+                self.assertEqual(lines(lp, "need_vendor"), [])
+            elif case == "nobody":
+                self.assertEqual(loots, ["Owentank"])
+                self.assertIn("包满：留在尸体上的东西没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")])
+                self.assertEqual([x["need"] for x in lines(lp, "need_vendor")], [1])
+            else:
+                self.assertIn("没拾取：包满，价值低", [s["why"] for s in lines(lp, "skip")])
+            self.assertEqual(lp.run_done(n)["how"], "done", case)
 
 
 class Gear(unittest.TestCase):
@@ -987,48 +1059,6 @@ class More(unittest.TestCase):
         step(w, lp, 3)
         self.assertEqual({c[1] for c in live.calls}, {"Owentank"})
 
-    def test_live_clearing_ends_on_a_deferred_destroy_quests_unread_slot_changed_and_backoff(self):
-        """5.4 live (the cap lifted in the test): destroy Deferred after its check -> the clearing ends (backoff), the
-        destroy not sent; a quest log that cannot be read -> nothing (quests_unread); the check read showing another
-        item at that slot -> slot_changed, that stack kept; the backoff starting mid-way -> it ends (backoff)."""
-        from longmove.live import Deferred
-        two = [{"id": 878, "count": 3, "quality": 0, "container": "backpack", "slot": 4},
-               {"id": 990008, "count": 1, "quality": 0, "container": "bag1", "slot": 2}]
-
-        def inv(items):
-            return {"slots_free": 0, "slots_total": 54, "items": items,
-                    "containers": [{"container": c, "id": 5573, "size": 8, "free": 0}
-                                   for c in ("bag1", "bag2", "bag3", "bag4")]}
-        want = {"deferred": (["inventory"], "backoff", 0), "unread": (["inventory", "quest_log"], "quests_unread", 0),
-                "slot": (["inventory", "destroy_item", "inventory"], "slot_changed", 1),
-                "backoff_mid": (["inventory", "destroy_item"], "backoff", 1)}
-        with mock.patch.object(config, "IRREVERSIBLE_CAP", "live"):
-            for case, (tools, key, destroyed) in want.items():
-                w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}})
-                party_items(w)
-                w.bags["Owenlight"]["free"] = 0
-                w.corpse("c1", (0, 6, 0), can=("Owenlight",))
-                moved = [dict(two[0], id=2251), two[1]]                      # slot 4 holds another item now
-                w.replies[("Owenlight", "inventory")] = [inv(two), inv(moved if case == "slot" else two)]
-                w.replies[("Owenlight", "destroy_item")] = (
-                    [Deferred("Owenlight", "destroy_item", "pace", 3.0)] if case == "deferred"
-                    else [{"ok": True, "item": 990008}, {"ok": True, "item": 878}])
-                warm(w, lp)
-                if case == "unread":
-                    p = w.root / "data" / "party_items.json"
-                    d = json.loads(p.read_text(encoding="utf-8"))
-                    d["members"]["Owenfrost"]["quests"]["t"] -= 500
-                    p.write_text(json.dumps(d), encoding="utf-8")
-                    w.replies[("Owenfrost", "quest_log")] = [GameError("quest_log: timeout", lost=True)]
-                started(w, lp)
-                step(w, lp, 2)
-                if case == "backoff_mid":
-                    w.backoff = 3.0
-                step(w, lp, 2)
-                self.assertEqual([c[2] for c in live.calls if c[2] in ("inventory", "destroy_item", "quest_log")],
-                                 tools, case)
-                self.assertIn(key, [x.get("key") for x in lines(lp, "skip")], case)
-                self.assertEqual(len([x for x in lines(lp, "destroy") if not x.get("dry_run")]), destroyed, case)
 
 
 class CodeReview(unittest.TestCase):
@@ -1376,29 +1406,6 @@ class CodeReview(unittest.TestCase):
         self.assertEqual([x[1] for x in tank][:3], ["loot", "loot_assign", "move_to"])
         self.assertEqual(len({t for t, _ in tank[:3]}), 3, tank)
 
-    def test_clearing_looks_at_its_level_again_right_before_destroy(self):
-        """Item 13 (the cap lifted in the test): parts.clear lowered between two stacks: the check read of the
-        second, then no destroy_item (skip key level)."""
-        inv = {"slots_free": 0, "slots_total": 54,
-               "items": [{"id": 878, "count": 3, "quality": 0, "container": "backpack", "slot": 4},
-                         {"id": 990008, "count": 1, "quality": 0, "container": "bag1", "slot": 2}],
-               "containers": [{"container": c, "id": 5573, "size": 8, "free": 0} for c in ("bag1", "bag2", "bag3", "bag4")]}
-        with mock.patch.object(config, "IRREVERSIBLE_CAP", "live"):
-            w, live, lp = make({"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}})
-            party_items(w)
-            w.bags["Owenlight"]["free"] = 0
-            w.replies[("Owenlight", "inventory")] = [inv, inv, inv]
-            w.replies[("Owenlight", "destroy_item")] = [{"ok": True, "item": 990008}, {"ok": True, "item": 878}]
-            w.corpse("c1", (0, 6, 0), can=("Owenlight",))
-            warm(w, lp)
-            started(w, lp)
-            step(w, lp, 2)
-            set_cfg(w, lp, parts={"loot": "live", "clear": "dryrun", "gear": "dryrun"})
-            step(w, lp, 2)
-        self.assertEqual([c[2] for c in live.calls if c[2] in ("inventory", "destroy_item")],
-                         ["inventory", "destroy_item", "inventory"])
-        self.assertIn("level", [x.get("key") for x in lines(lp, "skip")])
-
     def test_the_summary_waits_for_the_escort_hit_s_delay(self):
         """Item 12: a hit during an escort step ends the run (A) at once; its summary line is written once module 2
         lets the party fight (escort_hit with max_s, the delay), run_done has the result at once."""
@@ -1523,28 +1530,31 @@ class Before1b(unittest.TestCase):
             self.assertEqual(lines(lp, "destroy"), [], f"{mode}: Owentank's bags are not cleared")
             self.assertFalse([s for s in lines(lp, "skip") if s.get("who") == "Owentank"], mode)
 
-    def test_stv_on_master_loot_the_owner_is_first_and_cleared_for(self):
+    def test_stv_on_master_loot_the_owner_s_full_bags_leave_it(self):
         """The same corpse with master loot configured where the main is: the corpse is the master looter's
-        (Owentank, the config's; review-lootplus-1b item 2), he is the first looter, the slots are cleared for him
-        alone (a dry run under the cap) and nobody else loots it; the start line names him."""
+        (Owentank, the config's; review-lootplus-1b item 2) and his bags are full: nobody loots it, nothing is
+        cleared or read (loot+ never destroys an item, Supervisor msg_6391c15f140f): a skip line "包满：尸体归
+        Owentank"; the start line names him. With 2 free he is the first looter as before."""
         w, live, lp = self.stv({"loot_method": {"continent": "master"}})
         warm(w, lp)
         n = started(w, lp)
         step(w, lp, 3)
         start = lines(lp, "start")[0]
-        self.assertEqual((start["method"], start["master_looter"], [(t["who"], t["rule"]) for t in start["tasks"]]),
-                         ("master", "Owentank", [("Owentank", "master")]))
-        self.assertEqual([(x["who"], x["id"], x["dry_run"], x["read"]) for x in lines(lp, "destroy")],
-                         [("Owentank", 878, True, True)])
-        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "inventory")],
-                         "msg_37f4bd51eda8 item 3: his bags read first (the quest logs are fresh), no loot")
-        self.assertIn("包满，清理只演练：尸体归 Owentank", [s["why"] for s in lines(lp, "skip")])
+        self.assertEqual((start["method"], start["master_looter"], start["tasks"]), ("master", "Owentank", []))
+        self.assertEqual((live.calls, lines(lp, "destroy")), ([], []))
+        self.assertEqual([s["why"] for s in lines(lp, "skip")], ["包满：尸体归 Owentank"])
         self.assertEqual(lp.run_done(n)["how"], "done")
+        w, live, lp = self.stv({"loot_method": {"continent": "master"}})
+        w.bags["Owentank"]["free"] = 2
+        warm(w, lp)
+        started(w, lp)
+        step(w, lp, 3)
+        self.assertEqual([(t["who"], t["rule"]) for t in lines(lp, "start")[0]["tasks"]], [("Owentank", "master")])
+        self.assertEqual([c[1:3] for c in live.calls], [("Owentank", "loot")])
 
     def test_the_room_gone_at_the_corpse_another_one_with_room_loots_it(self):
-        """5.3 (switch before clearing) at the corpse: Owenlight had 2 free at the plan, his first corpse gave him a
-        new item (1 left): his second corpse goes to Owenblade (sees can, room), no clearing planned for him (the
-        dry run would have listed his gray spinneret)."""
+        """5.3 at the corpse: Owenlight had 2 free at the plan, his first corpse gave him a new item (1 left): his
+        second corpse goes to Owenblade (sees can, room); nothing is cleared for him (loot+ never destroys an item)."""
         w, live, lp = make()
         w.bags["Owenlight"]["free"] = 2
         w.bags["Owentank"]["free"] = 0
@@ -1557,7 +1567,7 @@ class Before1b(unittest.TestCase):
         self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], ["Owenlight", "Owenlight"])
         step(w, lp, 4)
         self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "loot"), ("Owenblade", "loot")])
-        self.assertIn("包满：换成 Owenblade（先换人再清理）", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenlight"])
+        self.assertIn("包满：换成 Owenblade", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenlight"])
         self.assertEqual(lines(lp, "destroy"), [])
         self.assertEqual(lp.run_done(n)["how"], "done")
 
@@ -1772,7 +1782,7 @@ class AfterReview1b(unittest.TestCase):
 
     def test_x3_a_free_for_all_s_switched_corpse_is_never_closed_by_its_loot_owner(self):
         """Review item 4 (X3): free for all, c1's loot_owner Owentank. The plan gives him c0 and c1 (he has room:
-        2); c0 gives him Linen (1 left), so at c1 he is switched to Owenlight (switch before clearing); Owenlight's
+        2); c0 gives him Linen (1 left), so at c1 he is switched to Owenlight (one with room); Owenlight's
         loot fails: c1 goes to a third one who sees can (Owenheal), it is not closed as Owentank's."""
         w, live, lp = make()
         w.bags["Owentank"]["free"] = 2
@@ -1786,7 +1796,7 @@ class AfterReview1b(unittest.TestCase):
         step(w, lp, 4)
         self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
                          [("Owentank", "c0"), ("Owenlight", "c1"), ("Owenheal", "c1")])
-        self.assertIn("包满：换成 Owenlight（先换人再清理）", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owentank"])
+        self.assertIn("包满：换成 Owenlight", [s["why"] for s in lines(lp, "skip") if s.get("who") == "Owentank"])
         self.assertFalse([s for s in lines(lp, "skip") if "尸体归" in s["why"]])
         self.assertEqual(lp.run_done(n)["how"], "done")
         self.assertIn("c1", lp.run_done(n)["looted"])
@@ -1809,7 +1819,7 @@ class AfterReview1b(unittest.TestCase):
         self.assertEqual([(c[1], c[3].get("target")) for c in live.calls if c[2] == "loot"],
                          [("Owentank", "c0"), ("Owenlight", "c9"), ("Owenheal", "c1")])
         self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")],
-                         [("Owentank", "包满：换成 Owenheal（先换人再清理）")])
+                         [("Owentank", "包满：换成 Owenheal")])
         self.assertEqual(lp.run_done(n)["how"], "done")
 
 
@@ -1840,33 +1850,11 @@ class Supervisor37f4(unittest.TestCase):
     """Supervisor msg_37f4bd51eda8: a loot answer "nothing to loot" (or "already looted") ends the corpse for the one
     who answered, no error (item 1, as review-lootplus-1b-postapproval item 1 left it: the others who still see can
     and have a need go on); the corpses the long move's walker looted within 10 s are left out of the plan and of the
-    automatic run's start (item 2, the 1a run 1 at 13:25:23.06); a clearing reads his bags first, then the quest logs
-    not read within quest_fresh_s, and plans from what it read, a dry run too (item 3)."""
+    automatic run's start (item 2, the 1a run 1 at 13:25:23.06). Item 3 (the clearing's reads) went with the clearing
+    (Supervisor msg_6391c15f140f: loot+ never destroys an item)."""
 
-    SPINNERET = {"id": 878, "name": "Fist-sized Spinneret", "count": 3, "quality": 0, "container": "backpack",
-                 "slot": 4}
     # the loot tool's answer (logs/longmove.jsonl 2026-12-09T02:42:01, Owenfrost on Cursed Marine: ok, a note only)
     NOTHING = {"gold": 0, "items": [], "remaining": [], "all_stored": True, "note": "nothing to loot"}
-    CLEAR = {"parts": {"loot": "live", "clear": "live", "gear": "dryrun"}}     # clearing capped at dryrun
-
-    @staticmethod
-    def age_quests(w, who, s):
-        """The collector's quest reads of these members s seconds older (data/party_items.json)."""
-        p = w.root / "data" / "party_items.json"
-        d = json.loads(p.read_text(encoding="utf-8"))
-        for k in who:
-            d["members"][k]["quests"]["t"] -= s
-        p.write_text(json.dumps(d), encoding="utf-8")
-
-    def full(self, cfg=None, **inv):
-        """Owenlight with no room is the only one who sees c1's can; inv: what his fresh inventory read answers."""
-        w, live, lp = make(dict(self.CLEAR, **(cfg or {})))
-        party_items(w, Owenlight={"inventory": [self.SPINNERET]})
-        if "slot" in inv:
-            w.inv_items["Owenlight"] = [dict(self.SPINNERET, slot=inv["slot"])]
-        w.bags["Owenlight"]["free"] = 0
-        w.corpse("c1", (2, 1, 0), can=("Owenlight",))
-        return w, live, lp
 
     # --- item 1 (review-lootplus-1b-postapproval item 1: the answer ends the corpse for the one who answered)
     def test_the_first_looter_s_nothing_to_loot_is_an_empty_reply(self):
@@ -2051,212 +2039,113 @@ class Supervisor37f4(unittest.TestCase):
         self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "loot")])
         self.assertEqual(lp.run_done(1)["how"], "done")
 
-    # --- item 3
-    def test_a_dry_clearing_reads_his_bags_then_the_old_quest_logs_and_plans_from_them(self):
-        """Item 3 (parts.clear live under the iron rule's cap: dryrun): his bags are read first (the spinneret is at
-        slot 7 now, the collector's read says 4), then the quest logs older than quest_fresh_s (Owenheal's,
-        Owenfrost's; the collector read the other three seconds ago: not again); the dry plan is made from these
-        (slot 7; every input fresh: counted, no stale input) and the corpse is given up as before; nothing
-        destroyed, nothing looted; the reads in stats dry_reads and the hourly stats line."""
-        w, live, lp = self.full(slot=7)
-        self.age_quests(w, ("Owenheal", "Owenfrost"), 500)
+
+class FixRound1b(unittest.TestCase):
+    """review-lootplus-1b-fixround-20261209 low 3 (Supervisor msg_d99ac460c2b6): the tests that kill the review's
+    surviving mutants Z9 and Z13 (Z5, busy counted per member and tool, went with the clearing's reads: Supervisor
+    msg_6391c15f140f). Its low 1 (a dry clearing for a single drop already taken) went with the clearing too."""
+
+    NOTHING = Supervisor37f4.NOTHING
+
+    def test_can_that_never_goes_away_is_looted_once_by_each(self):
+        """Low 3, the review's mutant Z9 (a later looter's "nothing to loot" reopening the later looters): a server
+        that keeps showing everyone's can after every loot (World.can_stays), every loot answers "nothing to loot",
+        nobody's needs known: each of the five loots c1 once (the later looters only ever get fewer), the run ends
+        done in seconds (its stop line: done), far from its 60 s timeout; no error."""
+        w, live, lp = make({"auto": False})
+        w.can_stays = True
+        w.corpse("c1", (2, 1, 0), loot={k: self.NOTHING for k in MEMBERS})
         warm(w, lp)
         n = started(w, lp)
-        step(w, lp, 3)
-        self.assertEqual([c[1:3] for c in live.calls],
-                         [("Owenlight", "inventory"), ("Owenheal", "quest_log"), ("Owenfrost", "quest_log")])
-        self.assertEqual([(x["id"], x["slot"], x["dry_run"], x["read"], x["counted"], x.get("stale_inputs"))
-                          for x in lines(lp, "destroy")], [(878, 7, True, True, True, None)])
-        self.assertIn("包满，清理只演练：没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")])
-        self.assertEqual(lp.run_done(n)["how"], "done")
-        self.assertEqual(lp.stats["dry_reads"], {"inventory": 1, "quest_log": 2})
-        w.t += 3600
-        lp.tick()
-        self.assertEqual(lines(lp, "stats")[-1]["dry_reads"], {"inventory": 1, "quest_log": 2})
-
-    def test_one_clearing_at_a_time_and_a_quest_log_read_within_120_s_is_not_read_again(self):
-        """Item 3: Owenlight (c1) and Owenblade (c2) both without room, each the only one who sees his corpse's can:
-        one clearing at a time (Owenblade's after Owenlight's), each one's bags read; Owenheal's old quest log is read
-        for Owenlight's clearing and not again for Owenblade's (loot+'s own read counts as the collector's)."""
-        w, live, lp = self.full()
-        party_items(w, Owenlight={"inventory": [self.SPINNERET]},
-                    Owenblade={"inventory": [dict(self.SPINNERET, slot=5)]})
-        self.age_quests(w, ("Owenheal",), 500)
-        w.bags["Owenblade"]["free"] = 0
-        w.corpse("c2", (1, 3, 0), can=("Owenblade",))
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 5)
-        self.assertEqual([c[1:3] for c in live.calls],
-                         [("Owenlight", "inventory"), ("Owenheal", "quest_log"), ("Owenblade", "inventory")])
-        self.assertEqual([(x["who"], x["slot"]) for x in lines(lp, "destroy")], [("Owenlight", 4), ("Owenblade", 5)])
-        self.assertEqual(lp.stats["dry_reads"], {"inventory": 2, "quest_log": 1})
-        self.assertEqual(lp.run_done(n)["how"], "done")
-
-    def test_the_reads_never_wait_and_a_busy_one_is_read_again_later(self):
-        """Item 3 / 2.2: his inventory read Deferred (his lock): not sent, a later tick; Owenheal's quest_log refused
-        as busy ("ERR server busy") twice: sent again at the next two ticks, then read, the plan follows. Refused
-        more than CLEAR_BUSY_TRIES (3) times: nothing (fail closed: quests_unread), the corpse given up."""
-        from longmove.live import Deferred
-        for busy, planned in ((2, True), (4, False)):
-            w, live, lp = self.full()
-            self.age_quests(w, ("Owenheal",), 500)
-            w.replies[("Owenlight", "inventory")] = [Deferred("Owenlight", "inventory", "lock")]
-            w.replies[("Owenheal", "quest_log")] = [GameError("quest_log: ERR server busy")] * busy
-            warm(w, lp)
-            n = started(w, lp)
-            step(w, lp, 8)
-            ql = [c[0] for c in live.calls if c[2] == "quest_log"]
-            self.assertEqual(len([c for c in live.calls if c[2] == "inventory"]), 1, busy)
-            self.assertEqual(lp.stats["deferred"], 1, busy)
-            self.assertEqual(len(ql), min(busy, 3) + 1, busy)
-            self.assertEqual(len(set(ql)), len(ql), "one send a tick")
-            self.assertEqual(len(lines(lp, "destroy")), 1 if planned else 0, busy)
-            self.assertEqual("quests_unread" in [x.get("key") for x in lines(lp, "skip")], not planned, busy)
-            self.assertIn("包满，清理只演练：没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")], busy)
-            self.assertEqual(lp.run_done(n)["how"], "done", busy)
-            self.assertEqual([c for c in live.calls if c[2] == "loot"], [], busy)
-
-    def test_no_reads_in_the_backoff_nor_in_a_dry_run_of_the_whole_run(self):
-        """Item 3: the collector backs off: a dry clearing reads nothing (退避中不清理, key backoff), the corpse is given
-        up; mode dryrun (1a: the whole run a plan, zero calls): the dry clearing plans from data/party_items.json
-        without a read (read null)."""
-        w, live, lp = self.full()
-        warm(w, lp)
-        n = started(w, lp)
-        w.backoff = 3.0
-        step(w, lp, 3)
-        self.assertEqual(live.calls, [])
-        self.assertIn(("backoff", True), [(x.get("key"), x.get("dry_run")) for x in lines(lp, "skip")])
-        self.assertIn("包满，清理只演练：没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")])
-        self.assertEqual(lines(lp, "destroy"), [])
-        self.assertEqual(lp.run_done(n)["how"], "done")
-        w, live, lp = self.full({"mode": "dryrun", "auto": False}, slot=7)
-        warm(w, lp)
-        calm(w, lp, 7)
-        step(w, lp, 3)
-        self.assertEqual(live.calls, [])
-        self.assertEqual([(x["slot"], x.get("read")) for x in lines(lp, "destroy")], [(4, None)])
-
-    def test_a_clearing_whose_task_is_gone_reads_nothing_more(self):
-        """Item 3: his inventory read is Deferred twice, he dies meanwhile (his task dropped): the clearing ends with
-        no read and no plan."""
-        from longmove.live import Deferred
-        w, live, lp = self.full()
-        w.replies[("Owenlight", "inventory")] = [Deferred("Owenlight", "inventory", "lock")] * 2
-        warm(w, lp)
-        started(w, lp)
-        step(w, lp, 2)
-        w.life["Owenlight"] = "dead"
-        step(w, lp, 3)
-        self.assertEqual([c for c in live.calls if c[1] == "Owenlight"], [])
-        self.assertEqual(lines(lp, "destroy"), [])
+        step(w, lp, 10)
+        self.assertEqual(sorted(c[1] for c in live.calls if c[2] == "loot"), sorted(MEMBERS))
         self.assertIsNone(lp.run)
+        self.assertEqual((lp.run_done(n)["how"], lp.run_done(n)["looted"]), ("done", ["c1"]))
+        self.assertEqual((lines(lp, "error"), lp.errors, [x.get("how") for x in lines(lp, "stop")]), ([], 0, ["done"]))
 
-    # --- review-lootplus-1b-postapproval items 3-5: the clearing's reads
-    def test_four_busy_quest_logs_in_one_tick_each_keep_their_resends(self):
-        """Item 3 (review-lootplus-1b-postapproval item 3, the review's probe P6): every quest log older than
-        quest_fresh_s; the server answers busy to the first quest_log of Owentank, Owenlight, Owenheal and Owenfrost,
-        all in one tick. Each read has its own CLEAR_BUSY_TRIES (a burst does not spend them at once): the four are
-        sent again at the next tick and read, the dry plan follows (no quests_unread)."""
-        w, live, lp = self.full()
-        self.age_quests(w, MEMBERS, 300)
-        for k in MEMBERS[:4]:
-            w.replies[(k, "quest_log")] = [GameError("quest_log: ERR server busy (sidecar)")]
+    def test_corpses_from_the_sightings_end_at_the_first_looter_s_nothing(self):
+        """Low 3, the review's mutant Z13: corpses from the sightings cache (an old collector: no corpse_view, so no
+        record ever shows a later looter's view) and the first looter's loot answers "nothing to loot": no later
+        looter is waited for, the run ends done at once (not hung to its 60 s timeout)."""
+        w, live, lp = make({"auto": False})
+        w.corpse_view = {k: None for k in MEMBERS}
+        w.sightings = [{"id": "c9", "entry": 100, "pos": [2, 1, 0], "map": 0, "viewer": "Owenlight", "age_s": 1.0,
+                        "state": {"name": "Wolf", "can": ["loot"], "looted": False}}]
+        w.corpse("c9", (2, 1, 0), can=("Owenlight",), loot={"Owenlight": self.NOTHING})
         warm(w, lp)
         n = started(w, lp)
-        ticks = []
-        for _ in range(5):
-            k0 = len(live.calls)
-            step(w, lp)
-            ticks.append([c[1] for c in live.calls[k0:] if c[2] == "quest_log"])
-        self.assertEqual([t for t in ticks if t], [list(MEMBERS), list(MEMBERS[:4])])
-        self.assertNotIn("quests_unread", [x.get("key") for x in lines(lp, "skip")])
-        self.assertEqual([(x["who"], x["read"]) for x in lines(lp, "destroy")], [("Owenlight", True)])
-        self.assertEqual(lp.run_done(n)["how"], "done")
-
-    def test_a_bags_reply_without_slot_counts_or_an_error_fails_closed(self):
-        """Item 3's bags read (review-lootplus-1b-postapproval item 4, the review's probe P7, mutant Y1): his
-        inventory read answers without slot counts (a dict without them, a bare text) or with an error: nothing is
-        planned from data/party_items.json's old bags: no destroy line, the clearing ends (inv_unread, the dry run's
-        skip line says why), no quest log is read, the corpse is given up as before."""
-        for ans, why in (({"items": []}, "背包读不到：回复里没有格子数（{'items': []}）"),
-                         ("inventory: 54 slots", "背包读不到：回复里没有格子数（inventory: 54 slots）"),
-                         (GameError("inventory: ERR bags locked"), "背包读不到：inventory: ERR bags locked")):
-            w, live, lp = self.full()
-            self.age_quests(w, MEMBERS, 500)
-            w.replies[("Owenlight", "inventory")] = [ans]
-            warm(w, lp)
-            n = started(w, lp)
-            step(w, lp, 4)
-            self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "inventory")], ans)
-            self.assertEqual(lines(lp, "destroy"), [], ans)
-            self.assertIn((why, "inv_unread", True),
-                          [(x["why"], x.get("key"), x.get("dry_run")) for x in lines(lp, "skip")], ans)
-            self.assertIn("包满，清理只演练：没有空格够的人能捡", [s["why"] for s in lines(lp, "skip")], ans)
-            self.assertEqual(lp.run_done(n)["how"], "done", ans)
-
-    def test_a_later_looter_s_dry_clearing_skips_his_share_only(self):
-        """Item 3 for a later looter (the review's mutant Y7): Owentank loots c1 first; Owenlight (no room) and
-        Owenblade (9 yd off) still see its can and need its Murloc Fin. Owenlight's dry clearing reads his bags and
-        skips his own share ("包满，清理只演练"); the corpse stays open: Owenblade walks there and loots his."""
-        fin = [obj(1, 2000, 1, 5, "Murloc Fin")]
-        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
-               "Owenblade": (10, 1, 0)}
-        w, live, lp = make(self.CLEAR, positions=pos)
-        party_items(w, Owenlight={"inventory": [self.SPINNERET], "quests": fin}, Owenblade={"quests": fin})
-        w.bags["Owenlight"]["free"] = 0
-        w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenlight", "Owenblade"), after=("Owenlight", "Owenblade"))
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 6)
-        self.assertEqual([c[1:3] for c in live.calls if c[2] in ("loot", "inventory")],
-                         [("Owentank", "loot"), ("Owenlight", "inventory"), ("Owenblade", "loot")])
-        self.assertEqual([(x["who"], x["dry_run"]) for x in lines(lp, "destroy")], [("Owenlight", True)])
-        self.assertEqual([s["why"] for s in lines(lp, "skip") if s.get("who") == "Owenlight" and not s.get("key")],
-                         ["包满，清理只演练"])
-        self.assertEqual(lp.run_done(n)["how"], "done")
-
-    def test_a_member_s_bags_are_read_for_one_dry_clearing_a_run(self):
-        """Item 3 (the review's mutant Y8): Owenlight without room is the only one who sees the can of c1 and of c2:
-        his dry clearing for c1 reads his bags and plans; for c2 nothing is read again (one dry plan a member a run)
-        and the corpse is given up at once."""
-        w, live, lp = self.full()
-        w.corpse("c2", (2, 3, 0), can=("Owenlight",))
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 6)
-        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "inventory")])
-        self.assertEqual(len(lines(lp, "destroy")), 1)
-        self.assertEqual(sorted(s["id"] for s in lines(lp, "skip")
-                                if s.get("why") == "包满，清理只演练：没有空格够的人能捡"), ["c1", "c2"])
-        self.assertEqual(lp.run_done(n)["how"], "done")
-
-    def test_a_quest_log_200_s_old_is_read_again(self):
-        """Item 3 (the review's mutant Y9): quest_fresh_s (120 s) is the window: Owenheal's quest read 200 s ago is
-        read again, Owenfrost's 100 s ago is not."""
-        w, live, lp = self.full()
-        self.age_quests(w, ("Owenheal",), 200)
-        self.age_quests(w, ("Owenfrost",), 100)
-        warm(w, lp)
-        started(w, lp)
+        self.assertEqual(lines(lp, "start")[0]["corpses_from"], "sightings")
         step(w, lp, 3)
-        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "inventory"), ("Owenheal", "quest_log")])
-        self.assertEqual(len(lines(lp, "destroy")), 1)
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "loot")])
+        self.assertIsNone(lp.run)
+        self.assertEqual((lp.run_done(n)["how"], lp.run_done(n)["looted"]), ("done", ["c9"]))
 
-    def test_a_quest_log_error_that_is_not_busy_fails_closed_at_once(self):
-        """Item 3 (the review's mutant Y14): Owenheal's old quest log answers an error that is not busy: not sent
-        again, the clearing ends in that tick (quests_unread), nothing planned, the corpse given up."""
-        w, live, lp = self.full()
-        self.age_quests(w, ("Owenheal",), 500)
-        w.replies[("Owenheal", "quest_log")] = [GameError("quest_log: ERR no such player")] * 4
-        warm(w, lp)
-        n = started(w, lp)
-        step(w, lp, 6)
-        self.assertEqual([c[1:3] for c in live.calls], [("Owenlight", "inventory"), ("Owenheal", "quest_log")])
-        self.assertIn(("quests_unread", True), [(x.get("key"), x.get("dry_run")) for x in lines(lp, "skip")])
-        self.assertEqual(lines(lp, "destroy"), [])
-        self.assertEqual(lp.run_done(n)["how"], "done")
+
+class NeverDestroy(unittest.TestCase):
+    """Supervisor msg_6391c15f140f (the user's decision; ontology rule wow:team:owen-five:rule:loot-never-destroy:v1):
+    loot+ never destroys an item, in any mode. No source of lootplus/ or of the long move's loot+ host names the tool
+    except the one refusal; the layer every send of loot+ goes through (runner.NeverDestroy, Looter.live) refuses it
+    before anything reaches the game, whichever way it is sent."""
+
+    TOOL = "destroy_item"
+
+    def test_no_source_sends_it(self):
+        """lootplus/*.py and longmove/*.py (tests aside): the tool's name only in runner.FORBIDDEN_TOOLS; and no clearing
+        call (clear_plan, destroy_args, a dry clearing) left anywhere."""
+        root = Path(__file__).resolve().parents[2]
+        hits = []
+        for d in ("lootplus", "longmove"):
+            for f in sorted((root / d).glob("*.py")):
+                for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+                    if self.TOOL in line or any(k in line for k in ("clear_plan", "destroy_args", "_clear_dry",
+                                                                    "_clear_step", "dry_counted")):
+                        hits.append((f"{d}/{f.name}", i, line.strip()))
+        self.assertEqual([(f, line) for f, _, line in hits],
+                         [("lootplus/runner.py", 'FORBIDDEN_TOOLS = frozenset({"destroy_item"})')])
+        self.assertEqual(runner.FORBIDDEN_TOOLS, frozenset({self.TOOL}))
+
+    def test_the_send_layer_refuses_it(self):
+        """call_once (via _call), call_now and call_now_once: refused with a GameError, nothing reaches the fake game,
+        one error line each names the rule; move_to still goes."""
+        w, live, lp = make()
+        st, why = lp._call("Owenlight", self.TOOL, item=878, **{"from": "backpack", "slot": 4})
+        self.assertEqual(st, "error")
+        self.assertIn("loot+ never destroys an item (wow:team:owen-five:rule:loot-never-destroy:v1)", why)
+        for send in (lp.live.call_now, lp.live.call_now_once, lp.live.call_once):
+            with self.assertRaises(GameError):
+                send("Owenlight", self.TOOL, item=878)
+        self.assertEqual((live.calls, live.now_calls), ([], []))
+        errs = lines(lp, "error")
+        self.assertEqual([(x["who"], x["refused"]) for x in errs], [("Owenlight", self.TOOL)] * 4)
+        self.assertIn("loot 永远不销毁物品（wow:team:owen-five:rule:loot-never-destroy:v1）", errs[0]["error"])
+        self.assertEqual((lp.stats["refused"], lp.stats["calls"].get(self.TOOL, 0), lp.day_calls.get(self.TOOL, 0)),
+                         (4, 0, 0), "a refusal is no call")
+        self.assertEqual(lp._call("Owenlight", "move_to", x=1, y=2, z=0)[0], "ok")
+        self.assertEqual([c[2] for c in live.calls], ["move_to"])
+
+    def test_full_bags_in_every_mode_send_no_destroy(self):
+        """Every member full, a corpse left for bags_full, an old config asking for a live clearing (parts.clear
+        live, the iron rule's cap lifted in the test): no destroy, no inventory or quest_log read in off, dryrun or
+        live."""
+        with mock.patch.object(config, "IRREVERSIBLE_CAP", "live"):
+            for mode in ("off", "dryrun", "live"):
+                w, live, lp = make({"mode": mode, "auto": mode != "off",
+                                    "parts": {"loot": "live", "clear": "live", "gear": "live"}})
+                party_items(w, Owentank={"inventory": [{"id": 878, "name": "Fist-sized Spinneret", "count": 3,
+                                                        "quality": 0, "container": "backpack", "slot": 4}]})
+                for k in MEMBERS:
+                    w.bags[k]["free"] = 2 if k == "Owentank" else 0
+                w.corpse("c1", (1, 1, 0), can=("Owentank", "Owenheal"),
+                         loot={"Owentank": loot(remaining=[{"id": 2589, "name": "Linen Cloth", "reason": "bags_full"}])})
+                w.corpse("c2", (2, 1, 0), can=("Owenheal",))
+                warm(w, lp)
+                calm(w, lp, 8)                               # an automatic run (live) or the 1a dry run
+                step(w, lp, 6)
+                if mode == "live":
+                    self.assertIn(("Owentank", "loot"), [c[1:3] for c in live.calls])
+                self.assertEqual([c for c in live.calls + live.now_calls
+                                  if c[2] in (self.TOOL, "inventory", "quest_log")], [], mode)
+                self.assertEqual(lines(lp, "destroy"), [], mode)
 
 
 class Logs(unittest.TestCase):
@@ -2290,7 +2179,9 @@ class Logs(unittest.TestCase):
     def test_state(self):
         w, live, lp = make()
         st = lp.state()
-        self.assertEqual((st["status"], st["mode"], st["levels"]["clear"]["level"]), ("idle", "live", "dryrun"))
+        self.assertEqual((st["status"], st["mode"], st["levels"]["gear"]["level"]), ("idle", "live", "dryrun"))
+        self.assertEqual((st["need_vendor"], sorted(st["levels"]), "dry_counted" in st),
+                         (None, ["gear", "gear_bop_rare", "loot"], False))
         self.assertEqual(make({"mode": "off"})[2].state()["status"], "off")
 
 

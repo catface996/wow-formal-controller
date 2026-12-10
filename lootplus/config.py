@@ -2,11 +2,15 @@
 section 11). Every key is optional; a missing key takes its default, a bad value (wrong type or out of range) falls
 back to its default and is reported, an unknown level reads as "off" (3.5).
 
-Levels: off < dryrun < live. A part's level is the lower of "mode" and that part's own level (parts.loot / clear /
-gear). On top of that, until the iron rule wow:rule:irreversible-ops-human-approval:v1 is changed (Supervisor
-msg_3df0b54b540b), the irreversible actions are capped at dryrun whatever the file says: clearing (destroy_item) and
-handing out a bind-on-pickup item of rare quality or better (loot_assign / loot_roll). effective() gives the level
-and, when the cap lowered it, the reason text IRREVERSIBLE_REASON.
+Levels: off < dryrun < live. A part's level is the lower of "mode" and that part's own level (parts.loot / gear).
+On top of that, until the iron rule wow:rule:irreversible-ops-human-approval:v1 is changed (Supervisor
+msg_3df0b54b540b), handing out a bind-on-pickup item of rare quality or better (loot_assign / loot_roll) is capped at
+dryrun whatever the file says. effective() gives the level and, when the cap lowered it, the reason text
+IRREVERSIBLE_REASON.
+
+loot+ never destroys an item (the user's decision, Supervisor msg_6391c15f140f; ontology rule
+wow:team:owen-five:rule:loot-never-destroy:v1): the part "clear" and its keys (REMOVED_KEYS) are gone; a file that
+still has them is read as before with one problem line each ("removed"), nothing of them is used.
 
 loot_method (Supervisor msg_bba252347100, design 12.6): the party's loot method by where the main is, {"continent":
 <method on maps 0 / 1>, "instance": <method elsewhere>}; the record's loot_owner is not one (phase 1a: it is the first
@@ -22,14 +26,19 @@ CONFIG = Path(__file__).resolve().parent / "config.json"
 ORCA = Path(r"C:\Users\Administrator\Desktop\orca")
 
 LEVELS = ("off", "dryrun", "live")
-PARTS = ("loot", "clear", "gear")
+PARTS = ("loot", "gear")
 
-# Supervisor msg_3df0b54b540b: hard-coded, not a config key. Until the iron rule changes, destroy_item and the
-# assignment / roll of a bind-on-pickup rare-or-better item never go above dryrun.
+# Supervisor msg_3df0b54b540b: hard-coded, not a config key. Until the iron rule changes, the assignment / roll of a
+# bind-on-pickup rare-or-better item never goes above dryrun.
 HUMAN_APPROVAL_RULE = "wow:rule:irreversible-ops-human-approval:v1"
 IRREVERSIBLE_CAP = "dryrun"
 IRREVERSIBLE_REASON = "铁律 irreversible-ops-human-approval 未改：只演练"
-IRREVERSIBLE_PARTS = ("clear",)   # every action of these parts is irreversible
+# Supervisor msg_6391c15f140f: loot+ never destroys an item, in any mode (no part, no key, no level turns it on)
+NEVER_DESTROY_RULE = "wow:team:owen-five:rule:loot-never-destroy:v1"
+REMOVED_PARTS = ("clear",)
+REMOVED_KEYS = ("destroy_max_run", "destroy_max_day", "cheap_copper", "quest_fresh_s", "dryrun_fresh_s",
+                "recheck_max_s", "keep_ids")
+REMOVED_WHY = "已删除：loot 永远不销毁物品（msg_6391c15f140f），忽略"
 
 # key: (default, min, max)
 DEFAULTS_RANGED = {
@@ -58,15 +67,7 @@ DEFAULTS_RANGED = {
     "yield_s": (30.0, 0.0, 600.0),
     "hand_yield_s": (120.0, 0.0, 900.0),
     "hold_max_s": (900.0, 0.0, 3600.0),
-    "destroy_max_run": (4, 0, 20),         # stacks per member per run (5.4)
-    "destroy_max_day": (30, 0, 200),       # stacks per member per day
-    "cheap_copper": (100, 1, 100000),      # an allowed stack whose unit sells for this much or more is in the "sell"
-                                           # tier (5.4; 11.1 item 7; review item 4: gray items and bags too)
-    "quest_fresh_s": (120.0, 10.0, 3600.0),  # 5.4: an older quest log / inventory: no clearing in live, a dry-run
-                                             # plan marked stale_inputs
-    "dryrun_fresh_s": (600.0, 10.0, 7200.0),  # 5.4 / 7.5 (msg_14ef9eec177f item 1): a dry-run "would destroy" line
-                                              # counts toward the Supervisor's 30 when every input is this fresh
-    "recheck_max_s": (1.5, 0.1, 10.0),     # review item 5: the inventory a destroy is re-checked on is this fresh
+
     "min_gain": (0.5, 0.0, 100.0),         # gear (5.5 item 5): an item not bound on pickup gaining more than this is an
                                            # "upgrade", else a "spare"; it never changes who gets it (min_gain_bop is gone)
     "tie_pct": (10.0, 0.0, 100.0),         # gains within this % of the first one's tie (5.5 items 3-5, 2 decimals)
@@ -80,8 +81,7 @@ DEFAULTS = {k: v[0] for k, v in DEFAULTS_RANGED.items()}
 DEFAULTS.update(DEFAULTS_BOOL)
 DEFAULTS.update(DEFAULTS_PATH)
 DEFAULTS["mode"] = "off"
-DEFAULTS["parts"] = {"loot": "live", "clear": "dryrun", "gear": "dryrun"}
-DEFAULTS["keep_ids"] = []                  # item ids the Supervisor keeps for quests still to take (N8)
+DEFAULTS["parts"] = {"loot": "live", "gear": "dryrun"}
 # the loot methods set_loot_method knows; a loot reply shows three of them (runner.py: master_loot -> master,
 # rolling -> group, a round_robin leftover -> round_robin)
 LOOT_METHODS = ("free_for_all", "round_robin", "master", "group", "need_before_greed")
@@ -143,17 +143,17 @@ def parse(raw):
                 bad.append(f"bad value for parts: {v!r}")
                 continue
             for p, lv in v.items():
+                if p in REMOVED_PARTS:
+                    bad.append(f"parts.{p} {REMOVED_WHY}")
+                    continue
                 if p not in PARTS:
                     bad.append(f"unknown part {p}")
                     continue
                 cfg["parts"][p] = level_of(lv)
                 if lv not in LEVELS:
                     bad.append(f"unknown level for parts.{p}: {lv!r}: off")
-        elif k == "keep_ids":
-            if isinstance(v, list) and all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in v):
-                cfg["keep_ids"] = list(v)
-            else:
-                bad.append(f"bad value for keep_ids: {v!r}")
+        elif k in REMOVED_KEYS:
+            bad.append(f"{k} {REMOVED_WHY}")
         elif k == "loot_method":
             if not isinstance(v, dict):
                 bad.append(f"bad value for loot_method: {v!r}")
@@ -214,10 +214,10 @@ def part_level(cfg, part):
 
 
 def effective(cfg, part, irreversible=False):
-    """-> (level, reason): the level an action of this part runs at. irreversible (or a part in IRREVERSIBLE_PARTS):
-    at most IRREVERSIBLE_CAP; reason is IRREVERSIBLE_REASON when the cap lowered the level, else None."""
+    """-> (level, reason): the level an action of this part runs at. irreversible: at most IRREVERSIBLE_CAP; reason
+    is IRREVERSIBLE_REASON when the cap lowered the level, else None."""
     lv = part_level(cfg, part)
-    if irreversible or part in IRREVERSIBLE_PARTS:
+    if irreversible:
         capped = lower(lv, IRREVERSIBLE_CAP)
         if capped != lv:
             return capped, IRREVERSIBLE_REASON

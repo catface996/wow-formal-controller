@@ -7,8 +7,8 @@ lock). It shares the long move's Live: one set of MCP sessions, one pace per mem
                          game call), judge the stops (3.3: A first), the yield signs (3.4), and run a run's tick or
                          start an automatic one (3.2). Never waits inside a call: every call is Live.call_once (no
                          second send, no wait: Deferred -> a later tick), pace_wait(m) > 0 -> a later tick, the tick's
-                         budget (tick_budget_s 1.5 s) is looked at before each call (a pair of the escort and the
-                         check + destroy of a clearing go together). Never raises: an error is logged and counted;
+                         budget (tick_budget_s 1.5 s) is looked at before each call (the escort's pair goes
+                         together). Never raises: an error is logged and counted;
                          three in a row and loot+ turns itself off (in memory; a restart or a change of the "mode"
                          key brings it back, 3.5).
   start_run(reason, **k) -> {"accepted", "why", "run"}: "api" (POST /api/loot/run, 3.1 item 1) or "longmove" (the
@@ -22,11 +22,16 @@ lock). It shares the long move's Live: one set of MCP sessions, one pace per mem
                          "kill_all" so too, the service going on (msg_b3ad6ef05219).
   hold(by, s, why) / release(by)   Y1 (3.4); state()   GET /api/loot (7.3).
 
-Calls: move_to, loot, loot_assign, destroy_item; the reads that go with them: item_info (a new item), inventory /
-quest_log (a clearing, its dry run under the iron rule's cap too: Supervisor msg_37f4bd51eda8), equipment (master
-loot, older than 10 minutes). Never events, never look. A dry run (mode or parts.loot dryrun) plans and logs what it
-would do and calls nothing. Until the iron rule changes
-(config.IRREVERSIBLE_CAP) destroy_item and the hand-out of a rare+ bind-on-pickup item never go above dryrun.
+Calls: move_to, loot, loot_assign; the reads that go with them: item_info (a new item), equipment (master loot,
+older than 10 minutes). Never events, never look. A dry run (mode or parts.loot dryrun) plans and logs what it would
+do and calls nothing. Until the iron rule changes (config.IRREVERSIBLE_CAP) the hand-out of a rare+ bind-on-pickup
+item never goes above dryrun.
+
+loot+ never destroys an item, in any mode (the user's decision, Supervisor msg_6391c15f140f; ontology rule
+wow:team:owen-five:rule:loot-never-destroy:v1): no clearing exists. Every send of loot+ goes through NeverDestroy,
+which refuses FORBIDDEN_TOOLS before anything reaches the game. A member short of room is skipped and his loot goes
+to one with room (_room, _bags_full); when nobody in the party has room, one need_vendor line and the state's hint
+"需要卖店" (_vendor, 5.3).
 
 Not done here (switches stay off): set_loot_method (3.8) and roll answers (5.6); a method warning is logged."""
 import json
@@ -39,7 +44,7 @@ from pathlib import Path
 
 from collector import logfile
 from collector import party_items as pitems
-from longmove.live import BUSY_RE, Deferred, GameError
+from longmove.live import Deferred, GameError
 from lootplus import bags, config, gear, plan
 from lootplus import items as items_mod
 from lootplus.items import info_of, item_id
@@ -69,15 +74,15 @@ EXIT_HALT_S = 1.0        # the exit's B stop: one send a member, nothing sent ag
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
 # Supervisor msg_37f4bd51eda8:
 LONGMOVE_LOOT_S = 10.0   # item 2: a corpse the long move's walker looted this recently is left out of loot+'s plan
-CLEAR_BUSY_TRIES = 3     # item 3: a clearing's read refused as busy is sent again at a later tick, this often at most
-                         # for each read (member and tool: review-lootplus-1b-postapproval item 3; as
-                         # live.BUSY_WAITS_S's three resends of one call)
 # item 1: a loot answer that says the corpse has nothing (left) for him: the game's loot tool answers a plain reply
 # with note "nothing to loot" (logs/longmove.jsonl 2026-12-07 / 12-09; the orca report on the Cursed corpses: all
 # five got it); "already looted" / "been looted" count the same, as the reply's note or as an error's text. It ends
 # the corpse for him only (review-lootplus-1b-postapproval item 1: a quest item shows only to those on the quest)
 NOTHING_RE = re.compile(r"nothing to loot|already looted|been looted", re.I)
 GUARD_MOVES = ("move", "move_to", "follow")
+# Supervisor msg_6391c15f140f (rule wow:team:owen-five:rule:loot-never-destroy:v1): loot+ never destroys an item; a
+# send of one of these is refused by NeverDestroy, in every mode
+FORBIDDEN_TOOLS = frozenset({"destroy_item"})
 RESULTS_KEPT = 30
 MANUAL_KEPT = 20
 UTC = timezone.utc
@@ -128,10 +133,40 @@ def loot_reply(ans):
             "master_loot": lst("master_loot"), "rolling": lst("rolling"), "note": a.get("note")}
 
 
+class NeverDestroy:
+    """The layer every send of loot+ goes through (Looter.live): a tool in FORBIDDEN_TOOLS is refused with a GameError
+    before anything is sent (on_refuse(member, tool) is told first); the rest of Live (call_once, call_now,
+    call_now_once, record, view, pace_wait, ...) passes through unchanged."""
+
+    SENDS = ("call", "call_once", "call_now", "call_now_once")
+
+    def __init__(self, live, on_refuse=None):
+        self._live = live
+        self._on_refuse = on_refuse
+
+    def __getattr__(self, name):
+        attr = getattr(self._live, name)
+        if name not in self.SENDS:
+            return attr
+
+        def send(m, tool, *a, **k):
+            if tool in FORBIDDEN_TOOLS:
+                if self._on_refuse is not None:
+                    try:
+                        self._on_refuse(m, tool)
+                    except Exception:  # noqa: BLE001  the refusal stands whatever the log does
+                        pass
+                e = GameError(f"{tool}: refused, loot+ never destroys an item ({config.NEVER_DESTROY_RULE})")
+                e.refused = True
+                raise e
+            return attr(m, tool, *a, **k)
+        return send
+
+
 class Looter:
     def __init__(self, live, walker=None, cfg_path=None, root=None, clock=None, mono=None, items=None, profiles=None,
                  drops=None):
-        self.live, self.walker = live, walker
+        self.live, self.walker = NeverDestroy(live, self._refused), walker
         self.root = Path(root) if root else ROOT
         self.cfg_path = Path(cfg_path) if cfg_path else config.CONFIG
         self.clock = clock or time.time
@@ -177,11 +212,8 @@ class Looter:
         self.fighting = True
         self.retreat_on, self.retreat_end_t = False, now   # 3.2 item 4: the service start counts as a retreat
         self.gained = {n: set() for n in MEMBERS}          # 5.3: new item ids loot+ made him take since his bag read
-        self.destroyed = {n: 0 for n in MEMBERS}           # ... and stacks really destroyed since
         self.bag_read_t = {}
-        self.qlog = {}                # member -> the quest data of loot+'s own last quest_log read (a clearing's)
-        self.day_destroyed = {}       # (day, member) -> stacks
-        self.skip_ids = {}            # item id -> until (a failed destroy keeps it out 24 h)
+        self.vendor = None            # 5.3: {"since", "t", "need", "free", "text"} while nobody has room (需要卖店)
         self.info_q, self.info_failed = [], set()
         self.escort_watch = None      # {"t", "run"}: someone was hit during an escort step: the delay is watched
         self.tick_m0 = self.mono()
@@ -191,7 +223,6 @@ class Looter:
         self.day_calls = {}
         self.hour_t = now
         self.stats = self._new_stats()
-        self.dry_counted = 0          # 7.5: dry-run "would destroy" lines within dryrun_fresh_s (the Supervisor's 30)
         if self.cfg["mode"] != "off":
             self._start_logs()
         self._log("config", **self._config_line(bad))
@@ -226,6 +257,12 @@ class Looter:
             if out:
                 self._write_json(self.items_path, {str(k): v for k, v in out.items()})
         return out
+
+    def _refused(self, m, tool):
+        """NeverDestroy refused a send (never happens unless a bug asks for it): an error line, counted in stats."""
+        self.stats["refused"] = self.stats.get("refused", 0) + 1
+        self._log("error", error=f"{tool} 被拒绝：loot 永远不销毁物品（{config.NEVER_DESTROY_RULE}）", who=m,
+                  refused=tool)
 
     def _log(self, what, **kw):
         line = {"t": utc(self.clock()), "loot": what, **{k: v for k, v in kw.items() if v is not None}}
@@ -395,6 +432,12 @@ class Looter:
             self.stats["deferred"] += 1
             return "deferred", None
         except GameError as e:
+            if getattr(e, "refused", False):             # NeverDestroy: nothing was sent, no call to count
+                self.calls_tick -= 1
+                self.stats["calls"][tool] -= 1
+                self.stats["by_member"][m] -= 1
+                self.day_calls[tool] -= 1
+                return "error", str(e)[:200]
             if getattr(e, "lost", False):
                 self.stats["lost"] += 1
                 return "lost", str(e)[:200]
@@ -509,7 +552,7 @@ class Looter:
                 read_t = ts - age
                 last = self.bag_read_t.get(n)
                 if last is not None and read_t - last > 2.0:
-                    self.gained[n], self.destroyed[n] = set(), 0
+                    self.gained[n] = set()
                 self.bag_read_t[n] = read_t if last is None or read_t - last > 2.0 else last
         fight = fight_of(rec, view)
         if fight:
@@ -527,6 +570,8 @@ class Looter:
                 self._respawned(str(x["id"]))
         for cid, n in plan.saw_can(rec):
             self.can_seen.setdefault((cid, n), ts)
+        if self.vendor is not None:
+            self._vendor_end(rec, now)
         if self.run is not None:
             for n, t in list(self.run["cur"].items()):
                 o = t.get("order")
@@ -837,8 +882,8 @@ class Looter:
                "method": method, "method_from": "config", "method_config": method, "method_place": place,
                "loot_yd": float(loot_yd) if loot_yd else c["loot_yd"], "enemy_yd": enemy_yd,
                "recent": self._recent(now), "requested": False, "corpses": {}, "queues": {}, "cur": {},
-               "got": {}, "skipped": [], "manual": [], "destroyed": [], "sell": [], "unsure": [], "assigned": [],
-               "escort_hit": 0, "clear": None, "gear_q": [], "ts0": (rec or {}).get("ts")}
+               "got": {}, "skipped": [], "manual": [], "unsure": [], "assigned": [], "vendor": None,
+               "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
         self.run = run
         if lv == "live" and source == "record":
             until = now + min(cap, 120.0)
@@ -941,12 +986,15 @@ class Looter:
                   master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None,
                   longmove_looted=sorted(i for i in lm if i in {str((x or {}).get("id"))
                                                                 for x in rec2.get("corpses") or []}) or None)
+        if any(s.get("full") for s in p["skipped"]):
+            for s in p["skipped"]:
+                if s.get("full"):           # 5.3: no first looter with room: the console's bags event (main.js)
+                    self._log("skip", run=run["n"], corpse=s.get("name"), id=s.get("id"), why=s["why"])
+            self._vendor("first", rec2, now)            # 5.3: nobody with room for a corpse: the whole party?
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
                           rule=t["rule"], escort=t["escort"], would="loot")
-                if t.get("clear"):
-                    self._clear_dry(t["who"], t["clear"], t["purpose"], now, run)
             return self._end("done", "演练：只计划")
         if not run["corpses"]:
             return self._end("done", "没有尸体")
@@ -954,9 +1002,9 @@ class Looter:
     @staticmethod
     def _task(t, cs):
         return {"cid": cs["id"], "name": cs.get("name"), "entry": cs.get("entry"), "pos": cs["pos"], "who": t["who"],
-                "kind": t["kind"], "rule": t["rule"], "purpose": t.get("purpose", "other"), "quest": t.get("quest"),
+                "kind": t["kind"], "rule": t["rule"], "quest": t.get("quest"), "partial": t.get("partial"),
                 "escort": t.get("escort"), "t0": None, "sent": None, "order": None, "esc": None, "retry": 0,
-                "bag_retry": False, "drink_t": None}
+                "drink_t": None}
 
     # ------------------------------------------------------------------------------------------- the run's tick
     def _run_tick(self, rec, view, now, new):
@@ -978,16 +1026,12 @@ class Looter:
         for cs in list(run["corpses"].values()):            # what a loot left, once its item_info is back
             if cs.get("rem_wait") and not cs["closed"]:
                 self._leftover_check(cs, rec, now)
-        if run["clear"]:
-            self._clear_step(rec, view, now)
-            if run is not self.run:
-                return
         self._gear_step(rec, view, now)
         for n in MEMBERS:
             if self.run is not run:
                 return
             self._member_step(n, members, rec, view, now)
-        if self.run is run and not run["clear"] and not run["gear_q"] and not any(run["queues"].values()) \
+        if self.run is run and not run["gear_q"] and not any(run["queues"].values()) \
                 and not run["cur"] and not any(cs["after"] or (cs["first_done"] is False and cs["first"])
                                                or cs.get("rem_wait")
                                                for cs in run["corpses"].values() if not cs["closed"]):
@@ -1202,19 +1246,20 @@ class Looter:
         tried |= {t["who"]} | set(exclude)
         self._pick_first(cs, self.live.record() or {}, self.clock())
 
-    def _pick_first(self, cs, rec, now, max_tier=None):
+    def _pick_first(self, cs, rec, now, switch=False):
         """The next first looter of a corpse from a record that shows it (its can: the corpse_view looks); a record
         that does not show it keeps the corpse open (3.6: not seen is not gone; review-lootplus-code-20261209 item 7)
         until one does, gone_count or corpse_s without it (or run_max_s) end it. By the run's loot method (12.6): a
-        free for all picks among who sees can and has not been tried, never by the loot_owner; another method: the
-        corpse is its owner's (plan.corpse_owner: master loot the config's master looter, never the loot_owner;
-        group / round robin the loot_owner), so once he was tried nobody else can loot it. max_tier (_room's switch
-        before clearing): only one who needs no clearing, and the corpse is neither closed nor waited for. -> True
+        free for all picks among who sees can, has not been tried and is not known to be short of room (5.3), never by
+        the loot_owner; another method: the corpse is its owner's (plan.corpse_owner: master loot the config's master
+        looter, never the loot_owner; group / round robin the loot_owner), so once he was tried nobody else can loot
+        it. switch (_room: the first looter has no room): the corpse is neither closed nor waited for here (_room
+        gives it up). Nobody with room for it: the corpse is closed and the party's room looked at (_vendor). -> True
         when a new first looter is queued."""
         run = self.run
         x = next((c for c in rec.get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
         if x is None:
-            if max_tier is not None:
+            if switch:
                 return False
             cs.setdefault("refirst_t", now)
             if now - cs["refirst_t"] >= self.cfg["corpse_s"]:
@@ -1232,15 +1277,20 @@ class Looter:
             h = plan.first_looter(corpse, plan.with_trades(rec, self.trades), run["main"], self._cfg_run(),
                                   {k: plan.needs_of(self.party, k, self.clock(), self.cfg["quests_max_age_s"])
                                    for k in MEMBERS}, self.drops, run["recent"], method=run["method"],
-                                  free=self._free_all(rec), max_tier=max_tier)
+                                  free=self._free_all(rec))
         if h.get("who"):
             cs["first"] = h["who"]
             cs["planned"].add(h["who"])
             run["queues"].setdefault(h["who"], []).append(
                 self._task(dict(h, escort=plan.escort_for(h["who"], cs["pos"], run["main"], rec, self.cfg)), cs))
             return True
-        if max_tier is None:
-            why = h.get("why")
+        if switch:
+            return False
+        why = h.get("why")
+        if h.get("full"):
+            self._close(cs, why)
+            self._vendor("first", rec, now)
+        else:
             self._close(cs, "没有能拾取的人" + (f"（{why}）" if why and why != "没有能拾取的人" else ""))
         return False
 
@@ -1267,247 +1317,73 @@ class Looter:
         return {k: self._free_now(k, members.get(k)) for k in MEMBERS}
 
     def _free_now(self, n, m):
-        """5.3: the record's free slots - the new ids loot+ made him take since that read + the stacks really
-        destroyed since."""
+        """5.3: the record's free slots - the new ids loot+ made him take since that read."""
         b = (m or {}).get("bags")
         inv = ((self.party.get("members") or {}).get(n) or {}).get("inventory") or {}
         had = [x.get("id") for x in inv.get("items") or [] if isinstance(x, dict)] if inv.get("items") else None
-        return bags.free_slots(b, self.cfg["bags_max_age_s"], self.gained[n], had, self.destroyed[n])
+        return bags.free_slots(b, self.cfg["bags_max_age_s"], self.gained[n], had)
 
     def _room(self, n, t, m, rec, view, now):
-        """Before a member walks to a corpse: enough free slots (5.3), else clearing (5.4: under the iron rule's cap a
-        dry run only, which frees nothing). The first looter of a free for all is switched first (Supervisor
-        msg_bba252347100: "switch before clearing"): another one who sees can and needs no clearing loots it; only
-        when there is none is it cleared for him (purpose as the task's), and a corpse with an owner (another method:
-        plan.corpse_owner) only ever for him. A dry clearing gives the first looter's corpse up (nobody with room);
-        an own share is skipped. -> go on."""
+        """Before a member walks to a corpse: the free slots the loot needs (5.3; an own share with a stack of it not
+        full needs none). loot+ never destroys an item (Supervisor msg_6391c15f140f): one short of room is skipped and
+        his loot goes to one with room. The first looter of a free for all: another one who sees can and has room (or
+        whose room is not known) loots it ("包满：换成 X"); none: the corpse is given up (FULL_WHY). A corpse with an
+        owner (another method: plan.corpse_owner) is given up ("包满：尸体归 X"). An own share is skipped (whoever
+        else sees can has his own task already). Nobody in the party with room for it: the need-a-vendor hint
+        (_vendor). -> go on."""
         free = self._free_now(n, m)
-        need = bags.need_free(t["kind"], self.cfg)
-        run = self.run
-        cl = run["clear"]
-        if cl is not None and cl["who"] == n:
-            return False                                     # 5.4 step 5: nothing else to him while clearing
+        need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
         if free is None or free >= need:
             return True
+        run = self.run
         cs = run["corpses"].get(t["cid"])
         first = t["kind"] == "first" and cs is not None and not cs["first_done"]
+        run["cur"].pop(n, None)
+        self._escort_done(t)
         if first and run["method"] == plan.FFA:
             cs.setdefault("tried", set()).add(n)
-            if self._pick_first(cs, rec, now, max_tier=1):
-                run["cur"].pop(n, None)
-                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"],
-                          why=f"包满：换成 {cs['first']}（先换人再清理）")
+            if self._pick_first(cs, rec, now, switch=True):
+                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=f"包满：换成 {cs['first']}")
                 return False
-        short = need - free
-        lv, capped = config.effective(self.cfg, "clear")
-        if lv != "off" and not (lv != "live" and n in run.get("dry_cleared", ())):
-            if run["clear"] is None:
-                # 5.4 (Supervisor msg_37f4bd51eda8 item 3): his inventory read now, then the five quest logs, the
-                # plan from them (_clear_step); a dry run (the iron rule's cap) reads too, then gives the corpse up
-                run["clear"] = {"who": n, "need": short, "purpose": t["purpose"], "task": t, "stage": "inv",
-                                "inv": None, "quests": {}, "busy": {}, "plan": None, "i": 0, "freed": 0, "t0": now,
-                                "dry": lv != "live", "capped": capped, "first": first}
-                return False
-            if lv != "live":
-                return False                                 # one clearing at a time: his reads after this one
-            self._clear_dry(n, short, t["purpose"], now, run, capped)
-        return self._short(n, t, cs, first, lv)
-
-    def _short(self, n, t, cs, first, lv):
-        """No room and no (more) clearing for him (_room, or a dry clearing done): a dry run (or none) gives the first
-        looter's corpse up; else another first looter, or his own share skipped. -> False."""
-        run = self.run
-        why = "包满，清理只演练" if lv != "live" else "包满，能删的都删了"
-        if first and lv != "live":
-            run["cur"].pop(n, None)
-            if cs is None or cs["closed"]:
-                return False
-            why += "：没有空格够的人能捡" if run["method"] == plan.FFA else f"：尸体归 {n}"
-            run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
-            self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
-            self._close(cs, why, log=False)
-        elif t["kind"] == "first":
-            run["cur"].pop(n, None)
-            self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why + "：换人")
-            self._refirst(t)
+        if first:
+            why = plan.FULL_WHY if run["method"] == plan.FFA else f"包满：尸体归 {n}"
+            if not cs["closed"]:
+                run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
+                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
+                self._close(cs, why, log=False)
         else:
-            self._task_skip(n, t, why, done=False)
+            self._task_skip(n, t, "包满：跳过他这份（loot 不销毁物品）", done=False)
+        self._vendor(t["kind"], rec, now)
         return False
 
-    def _clear_dry(self, n, need, purpose, now, run, capped=None, inv=None, quests=None):
-        """5.4's dry run: the plan from what was read for it (_clear_step: inv, quests; Supervisor msg_37f4bd51eda8),
-        else (zero calls: a dry run of the whole run, or another one clearing) from data/party_items.json; each stack
-        a destroy line with the rule, the tier, purpose, the inputs' ages and whether it counts toward the
-        Supervisor's 30 (7.5). One plan a member a run."""
-        if run.get("dry_cleared", set()) and n in run["dry_cleared"]:
-            return
-        run.setdefault("dry_cleared", set()).add(n)
-        mem = (self.party.get("members") or {}).get(n) or {}
-        p = bags.clear_plan(n, mem.get("inventory") if inv is None else inv,
-                            self._quests() if quests is None else quests, self.items, need, self.cfg, purpose=purpose,
-                            now=now, dry_run=True, used_run=0, used_day=self.day_destroyed.get((self.day, n), 0),
-                            skip_ids=[i for i, u in self.skip_ids.items() if u > now],
-                            trading=n in plan.trading_members(self.trades))
-        capped = capped or config.effective(self.cfg, "clear")[1]
-        read = None if inv is None else True
-        if p["why"] and not p["destroy"]:
-            self._log("skip", run=run["n"], who=n, why=p["why"], key="clear", dry_run=True, capped=capped,
-                      ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None, read=read)
-        for e in p["destroy"]:
-            self._log("destroy", run=run["n"], who=n, id=e["id"], name=e["name"], count=e["count"], **{"from": e["from"]},
-                      slot=e["slot"], rule=e["rule"], tier=e["tier"], sell=e["sell"], purpose=purpose, dry_run=True,
-                      capped=capped, ages_s=p["ages"], stale_inputs=p["stale_inputs"] or None, counted=p["counted"],
-                      read=read)
-            run["destroyed"].append(dict(e, who=n, dry_run=True, capped=bool(capped)))
-            self.dry_counted += 1 if p["counted"] else 0
-        run["sell"] += [dict(s, who=n) for s in p["sell"] if s["why"] == "值钱"]
-        run["clear_dry_plans"] = run.get("clear_dry_plans", {})
-        run["clear_dry_plans"][n] = p
+    def _vendor(self, kind, rec, now):
+        """5.3 (Supervisor msg_6391c15f140f): a loot was given up for room; when nobody in the party has the free
+        slots it needs (every member's count known: _free_now), one need_vendor line and the state's hint "需要卖店"
+        (until a record shows one with room again: _vendor_end); the run's summary says it too. -> True then."""
+        need = bags.need_free(kind, self.cfg)
+        members = (rec or {}).get("members") or {}
+        free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        if any(f is None or f >= need for f in free.values()):
+            return False
+        if self.vendor is None:
+            text = (f"需要卖店：五个人的空格都不够这次拾取（要 {need} 格；"
+                    + "、".join(f"{k} {f}" for k, f in free.items()) + "）")
+            self.vendor = {"since": utc(now), "t": now, "need": need, "free": free, "text": text}
+            self._log("need_vendor", run=self.run["n"] if self.run else None, need=need, free=free, text=text)
+        if self.run is not None:
+            self.run["vendor"] = self.vendor["text"]
+        return True
 
-    def _clear_read(self, k, tool, cl):
-        """One read of a clearing (call_once: never waits). -> ("ok", reply); ("wait", None): not sent this tick
-        (Deferred, held by the pace, over the tick's budget) or refused as busy (live.BUSY_RE: sent again at a later
-        tick, CLEAR_BUSY_TRIES times at most for this read, his and this tool's: review-lootplus-1b-postapproval
-        item 3, a burst of busy answers in one tick does not spend the others' resends; 2.2 / Supervisor
-        msg_37f4bd51eda8); ("fail", text). A dry run's sends are counted in stats dry_reads."""
-        st, ans = self._call(k, tool)
-        if st in ("over", "held", "deferred"):
-            return "wait", None
-        if cl["dry"]:
-            self.stats["dry_reads"][tool] = self.stats["dry_reads"].get(tool, 0) + 1
-        if st == "error" and BUSY_RE.search(str(ans)) and cl["busy"].get((k, tool), 0) < CLEAR_BUSY_TRIES:
-            cl["busy"][(k, tool)] = cl["busy"].get((k, tool), 0) + 1
-            return "wait", None
-        return ("ok", ans) if st == "ok" else ("fail", ans)
-
-    def _fresh_quests(self, k, now):
-        """His quest data read within quest_fresh_s (the collector's data/party_items.json or loot+'s own last
-        quest_log), the newer of the two; None when neither is."""
-        qs = [q for q in (self._quests().get(k), self.qlog.get(k))
-              if isinstance(q, dict) and _num(q.get("t")) is not None and now - q["t"] <= self.cfg["quest_fresh_s"]]
-        return max(qs, key=lambda q: q["t"]) if qs else None
-
-    def _clear_step(self, rec, view, now):
-        """5.4 (Supervisor msg_37f4bd51eda8 item 3): his inventory read now, then the five quest logs (one read within
-        quest_fresh_s, the collector's or loot+'s own, is not read again), the plan from what was read. The reads
-        never wait (_clear_read: call_once, Deferred / held / over budget a later tick, busy sent again at a later
-        tick); any other failure: nothing (fail closed). A dry run (the iron rule's cap) reads the same, logs its plan
-        (_clear_dry) and gives the corpse up as before. Live (only once the cap is removed): per stack the check read
-        and destroy_item in the same tick. No other call to him meanwhile; the backoff ends it (a dry one too: no
-        reads then), a Deferred in a pair too."""
-        run, cl = self.run, self.run["clear"]
-        n, c = cl["who"], self.cfg
-        if run["cur"].get(n) is not cl["task"]:
-            run["clear"] = None             # his task is gone (the corpse closed, he was dropped): nothing to clear for
-            return
-
-        def end(why, key=None, err=False):
-            run["clear"] = None
-            self._log("error" if err else "skip", run=run["n"], who=n, why=why, key=key, dry_run=cl["dry"] or None)
-            t = cl["task"]
-            if cl["dry"]:
-                return self._short(n, t, run["corpses"].get(t["cid"]), cl["first"], "dryrun")
-            if cl["freed"] >= cl["need"]:
-                return
-            if t["kind"] == "first":
-                run["cur"].pop(n, None)
-                self._refirst(t)
-            else:
-                self._task_skip(n, t, "包满，能删的都删了", done=False)
-        if (rec or {}).get("backoff") is not None:
-            return end("退避中不清理", "backoff")
-        inv_now = None
-        if cl["stage"] == "inv":
-            st, ans = self._clear_read(n, "inventory", cl)
-            if st == "wait":
-                return
-            if st == "fail":
-                return end(f"背包读不到：{ans}", "inv_unread")
-            inv_now = pitems.inventory(ans, now)
-            if inv_now is None:          # review-lootplus-1b-postapproval item 4: no slot counts in the reply: fail
-                #                          closed as a quest log's (never the old bags of data/party_items.json)
-                return end(f"背包读不到：回复里没有格子数（{str(ans)[:80]}）", "inv_unread")
-            cl["inv"] = inv_now
-            cl["stage"] = "quests"
-        if cl["stage"] == "quests":
-            for k in MEMBERS:
-                if k in cl["quests"]:
-                    continue
-                q = self._fresh_quests(k, now)
-                if q is not None:
-                    cl["quests"][k] = q
-                    continue
-                st, ans = self._clear_read(k, "quest_log", cl)
-                if st == "ok":
-                    q = pitems.quests(ans, now)
-                    if q is None:
-                        return end(f"{k} 的任务日志读不到", "quests_unread")
-                    cl["quests"][k] = self.qlog[k] = q
-                elif st == "fail":
-                    return end(f"{k} 的任务日志读不到：{ans}", "quests_unread")
-            if len(cl["quests"]) < len(MEMBERS):
-                return
-            cl["stage"] = "plan"
-        if cl["stage"] == "plan":
-            t = cl["task"]
-            if cl["dry"]:
-                run["clear"] = None
-                self._clear_dry(n, cl["need"], cl["purpose"], now, run, cl["capped"], inv=cl["inv"],
-                                quests=cl["quests"])
-                return self._short(n, t, run["corpses"].get(t["cid"]), cl["first"], "dryrun")
-            p = bags.clear_plan(n, cl["inv"], cl["quests"], self.items, cl["need"], c, purpose=cl["purpose"], now=now,
-                                used_run=run.get("destroy_run", {}).get(n, 0),
-                                used_day=self.day_destroyed.get((self.day, n), 0),
-                                skip_ids=[i for i, u in self.skip_ids.items() if u > now],
-                                trading=n in plan.trading_members(self.trades))
-            dry = (run.get("clear_dry_plans") or {}).get(n)
-            if dry is not None and [(e["id"], e["from"], e["slot"]) for e in dry["destroy"]] != \
-                    [(e["id"], e["from"], e["slot"]) for e in p["destroy"]]:
-                self._log("plan_diff", run=run["n"], who=n, dry_run_plan=dry["destroy"], live_plan=p["destroy"])
-            if not p["destroy"]:
-                return end(p["why"] or "没有能删的")
-            cl["plan"], cl["stage"] = p, "destroy"
-        while cl["stage"] == "destroy" and cl["i"] < len(cl["plan"]["destroy"]):
-            e = cl["plan"]["destroy"][cl["i"]]
-            if inv_now is None:
-                st, ans = self._call(n, "inventory")
-                if st == "deferred":
-                    return end("退避中不清理（核对被推迟）", "backoff")
-                if st != "ok":
-                    return None if st in ("over", "held") else end(f"背包读不到：{ans}")
-                inv_now = pitems.inventory(ans, now)
-            why = bags.recheck(e, inv_now, now, now, cl["quests"], self.items, c)
-            if why:
-                return end(f"格子变了：{why}", "slot_changed")
-            if config.effective(self.cfg, "clear")[0] != "live":
-                return end("清理不是 live 了：不删", "level")    # review item 13: the level again, right before it
-            st, ans = self._call(n, "destroy_item", budget=False, **bags.destroy_args(e))
-            if st != "ok":
-                if st in ("deferred", "held"):
-                    return end("退避中不清理（destroy 被推迟）", "backoff")
-                self.skip_ids[e["id"]] = now + 86400
-                return end(f"destroy_item 失败：{ans}", err=True)
-            bad = bags.check_destroy_reply(e, ans)
-            if bad:
-                self.skip_ids[e["id"]] = now + 86400
-                return end(bad, err=True)
-            self.acted.add(n)
-            self._log("destroy", run=run["n"], who=n, id=e["id"], name=e["name"], count=e["count"],
-                      **{"from": e["from"]}, slot=e["slot"], rule=e["rule"], tier=e["tier"], sell=e["sell"],
-                      purpose=cl["purpose"])
-            run["destroyed"].append(dict(e, who=n))
-            run.setdefault("destroy_run", {})[n] = run.get("destroy_run", {}).get(n, 0) + 1
-            self.day_destroyed[(self.day, n)] = self.day_destroyed.get((self.day, n), 0) + 1
-            self.destroyed[n] += 1
-            cl["freed"] += 1
-            cl["i"] += 1
-            inv_now = None
-            return None                                    # one destroy a tick (one action a member a tick)
-        if cl["i"] >= len(cl["plan"]["destroy"]):
-            if cl["freed"] >= cl["need"]:
-                run["clear"] = None
-            else:
-                end("能删的都删了")
+    def _vendor_end(self, rec, now):
+        """A record shows a member with the free slots the hint was for again: the hint ends (one line)."""
+        members = (rec or {}).get("members") or {}
+        free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        room = [k for k, f in free.items() if f is not None and f >= self.vendor["need"]]
+        if room:
+            self._log("need_vendor", end=True, need=self.vendor["need"], free=free,
+                      after_s=round(now - self.vendor["t"], 1),
+                      text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空")
+            self.vendor = None
 
     # ------------------------------------------------------------------------------------------- the escort (3.7)
     def _escort(self, n, t, members, rec, view, now):
@@ -1589,7 +1465,7 @@ class Looter:
         if mt is None or mt.get("escort_of") is not t:
             mt = {"cid": t["cid"], "name": t["name"], "who": main, "kind": "escort", "escort_of": t, "order": None,
                   "esc": None, "t0": t["t0"], "sent": None, "pos": t["pos"], "escort": None, "retry": 0,
-                  "drink_t": None, "purpose": "other", "quest": False, "entry": t.get("entry"), "rule": "escort"}
+                  "drink_t": None, "quest": False, "entry": t.get("entry"), "rule": "escort"}
             if self.run["cur"].get(main) is None:
                 self.run["cur"][main] = mt
         return mt
@@ -1825,43 +1701,36 @@ class Looter:
             self._write_json(self.drops_path, self.drops)
 
     def _bags_full(self, n, t, cs, full, rec, now):
-        """5.3: what did not fit (none of it capped: _leftover_check first). A quest item: slots for him (quest) and
-        once more; other kept kinds: someone with room, else slots for him (blue / other); gray / materials: no."""
+        """5.3: what did not fit his bags (none of it capped: _leftover_check first). loot+ never destroys an item
+        (Supervisor msg_6391c15f140f), so he does not loot it again: what is worth keeping (bags.kept_kind: a quest
+        item too, one dropped once a corpse can be someone else's) goes to one with room who sees the corpse's can,
+        the most free slots first (5.3 bags_full item 3, the first looter's order); none: it stays (a skip line, and
+        the party's room looked at: _vendor); gray items and plain materials: not worth a walk."""
         ids = [x["id"] for x in full if x.get("id") is not None]
-        needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) for k in MEMBERS}
         qids = bags.quest_item_ids(self._quests()) or set()
-        mine = [i for i in ids if i in (needs.get(n) or {})]
-        quest_item = mine or [i for i in ids if (info_of(self.items, i) or {}).get("class") == "quest"]
         kept = [i for i in ids if bags.kept_kind(i, self.items, qids)]
-        if not quest_item and not kept:
+        if not kept:
             self.run["skipped"].append({"name": cs.get("name"), "who": n, "why": "包满，价值低", "id": cs["id"]})
             self._log("skip", run=self.run["n"], who=n, corpse=cs.get("name"), id=cs["id"], why="没拾取：包满，价值低")
             return
-        if t["bag_retry"]:
-            return self._log("skip", run=self.run["n"], who=n, corpse=cs.get("name"), id=cs["id"],
-                             why="包满：腾过格子还是放不下")
-        purpose = "quest" if quest_item else bags.purpose_of(ids, self.items, qids)
-        if not quest_item:
-            # 5.3 bags_full item 3, the same order as the first looter's (Supervisor msg_bba252347100): first one who
-            # sees its can and has room; only when there is none, slots for him
-            members = (rec or {}).get("members") or {}
-            x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
-            can = set((x or {}).get("can") or ())
-            room = [k for k in MEMBERS if k != n and k in can
-                    and (self._free_now(k, members.get(k)) or 0) >= bags.need_free("own", self.cfg)
-                    and plan.member_reason(members.get(k)) is None
-                    and plan.reach_reason(members.get(k), cs, self.cfg) is None]
-            if room:
-                k = max(room, key=lambda k: (self._free_now(k, members.get(k)), -gear.ORDER.index(k)))
-                cs["planned"].add(k)
-                self.run["queues"].setdefault(k, []).append(
-                    self._task({"who": k, "kind": "own", "rule": "rest", "purpose": "other", "quest": False,
-                                "escort": plan.escort_for(k, cs["pos"], self.run["main"], rec, self.cfg)}, cs))
-                return
-        again = self._task({"who": n, "kind": "own", "rule": "bags_full", "purpose": purpose,
-                            "quest": purpose == "quest", "escort": None}, cs)
-        again["bag_retry"] = True
-        self.run["queues"].setdefault(n, []).insert(0, again)
+        members = (rec or {}).get("members") or {}
+        x = next((c for c in (rec or {}).get("corpses") or [] if str((c or {}).get("id")) == cs["id"]), None)
+        can = set((x or {}).get("can") or ())
+        room = [k for k in MEMBERS if k != n and k in can
+                and (self._free_now(k, members.get(k)) or 0) >= bags.need_free("own", self.cfg)
+                and plan.member_reason(members.get(k)) is None
+                and plan.reach_reason(members.get(k), cs, self.cfg) is None]
+        if room:
+            k = max(room, key=lambda k: (self._free_now(k, members.get(k)), -gear.ORDER.index(k)))
+            cs["planned"].add(k)
+            self.run["queues"].setdefault(k, []).append(
+                self._task({"who": k, "kind": "own", "rule": "rest", "quest": False,
+                            "escort": plan.escort_for(k, cs["pos"], self.run["main"], rec, self.cfg)}, cs))
+            return
+        why = "包满：留在尸体上的东西没有空格够的人能捡"
+        self.run["skipped"].append({"name": cs.get("name"), "who": n, "why": why, "id": cs["id"]})
+        self._log("skip", run=self.run["n"], who=n, corpse=cs.get("name"), id=cs["id"], why=why)
+        self._vendor("own", rec, now)
 
     # ------------------------------------------------------------------------------------------- item_info, gear
     def _infos(self, now):
@@ -2052,9 +1921,8 @@ class Looter:
             self._write_request(now, f"run {run['n']} {how}", run["n"])
         secs = round(now - run["t0"], 1)
         text = plan.summary_text({"n": run["n"], "why": run["why"], "corpses": len(run["corpses"]), "secs": secs,
-                                  "dry_run": run["dry"], "got": list(run["got"].values()),
-                                  "destroyed": run["destroyed"], "sell": run["sell"], "unsure": run["unsure"],
-                                  "manual": run["manual"], "skipped": run["skipped"]})
+                                  "dry_run": run["dry"], "got": list(run["got"].values()), "unsure": run["unsure"],
+                                  "manual": run["manual"], "skipped": run["skipped"], "vendor": run["vendor"]})
         if how not in ("done",):
             text += f"（{why}）"
         self._log("stop", run=run["n"], how=how, why=why, kind="B" if halt else "A", halted=stopped or None,
@@ -2062,7 +1930,7 @@ class Looter:
         progress = [dict(i, who=g["who"]) for g in run["got"].values() for i in g["items"] if i.get("quest")]
         summary = {"run": run["n"], "why": run["why"], "how": how, "text": text, "secs": secs,
                    "dry_run": run["dry"] or None, "corpses": len(run["corpses"]), "quests": progress or None,
-                   "for_sale": run["sell"] or None, "manual": run["manual"] or None,
+                   "need_vendor": run["vendor"], "manual": run["manual"] or None,
                    "escort_hit": {"n": run["escort_hit"], "max_s": None} if run["escort_hit"] else None,
                    "corpses_from": run["source"]}
         w = self.escort_watch
@@ -2131,7 +1999,10 @@ class Looter:
                 "last_refuse": self.last_refuse,
                 "hold": None if h is None else {"by": h["by"], "until": utc(h["until"]), "why": h.get("why")},
                 "yield": None if y is None else {"kind": y["kind"], "who": y["who"]},
-                "calls_today": dict(self.day_calls), "dry_counted": self.dry_counted}
+                "calls_today": dict(self.day_calls),
+                # 5.3 (Supervisor msg_6391c15f140f): nobody has room: "需要卖店" until a record shows room again
+                "need_vendor": None if self.vendor is None else {k: self.vendor[k] for k in ("since", "need", "free",
+                                                                                           "text")}}
 
     @staticmethod
     def _day(ts):
@@ -2141,7 +2012,7 @@ class Looter:
     def _new_stats():
         return {"calls": {}, "by_member": {}, "held": 0, "over_budget": 0, "deferred": 0, "lost": 0,
                 "escort": {"steps": 0, "resends": 0, "deviations": 0, "hit": 0, "hit_max_s": None},
-                "dry_reads": {}}     # Supervisor msg_37f4bd51eda8: the reads of dry-run clearings, by tool
+                "refused": 0}        # NeverDestroy's refusals (msg_6391c15f140f: never, unless a bug)
 
     def _hourly(self, now):
         if self._day(now) != self.day:
@@ -2153,5 +2024,5 @@ class Looter:
             self._log("stats", seconds=round(now - self.hour_t), calls={k: v for k, v in st["calls"].items() if v},
                       by_member={k: v for k, v in st["by_member"].items() if v}, held=st["held"],
                       over_budget=st["over_budget"], deferred=st["deferred"], lost=st["lost"], escort=st["escort"],
-                      dry_counted=self.dry_counted, dry_reads={k: v for k, v in st["dry_reads"].items() if v} or None)
+                      refused=st["refused"] or None)
         self.hour_t, self.stats = now, self._new_stats()

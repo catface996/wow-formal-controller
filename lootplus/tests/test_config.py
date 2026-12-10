@@ -1,5 +1,6 @@
-"""lootplus.config: defaults, bad values, the off < dryrun < live composition and the irreversible-ops cap
-(Supervisor msg_3df0b54b540b). python -m unittest discover -s lootplus/tests -t ."""
+"""lootplus.config: defaults, bad values, the off < dryrun < live composition, the irreversible-ops cap
+(Supervisor msg_3df0b54b540b) and the clearing's part and keys gone (loot+ never destroys an item: Supervisor
+msg_6391c15f140f). python -m unittest discover -s lootplus/tests -t ."""
 import json
 import tempfile
 import unittest
@@ -13,20 +14,20 @@ class Defaults(unittest.TestCase):
         c, bad = config.parse({})
         self.assertEqual(bad, [])
         self.assertEqual(c["mode"], "off")
-        self.assertEqual(c["parts"], {"loot": "live", "clear": "dryrun", "gear": "dryrun"})
+        self.assertEqual(c["parts"], {"loot": "live", "gear": "dryrun"})
         self.assertFalse(c["auto"] or c["longmove_delegate"] or c["set_loot_method"] or c["roll_answer"])
         for k, v in {"calm_s": 5, "loot_yd": 30, "walk_yd": 30, "max_dz_yd": 5, "enemy_yd": 20,
                      "enemy_retreat_yd": 40, "line_yd": 12, "reach_yd": 4, "resend_s": 3, "corpse_s": 12,
                      "run_max_s": 60, "min_free": 2, "drink_wait_s": 20, "yield_s": 30, "hand_yield_s": 120,
-                     "hold_max_s": 900, "destroy_max_run": 4, "destroy_max_day": 30, "min_gain": 0.5,
-                     "cheap_copper": 100, "escort_yd": 4, "tie_pct": 10, "quest_fresh_s": 120,
-                     "recheck_max_s": 1.5, "escort_step_yd": 10, "tick_budget_s": 1.5, "corpse_wait_s": 5,
-                     "dryrun_fresh_s": 600, "quests_max_age_s": 1200, "bags_max_age_s": 300}.items():
+                     "hold_max_s": 900, "min_gain": 0.5, "escort_yd": 4, "tie_pct": 10, "escort_step_yd": 10,
+                     "tick_budget_s": 1.5, "corpse_wait_s": 5, "quests_max_age_s": 1200,
+                     "bags_max_age_s": 300}.items():
             self.assertEqual(c[k], v, k)
         for old in ("valuable_copper", "clear_inputs_max_age_s"):   # 12.4: appendix B's names
             self.assertNotIn(old, c)
         self.assertIn("unknown key valuable_copper", config.parse({"valuable_copper": 100})[1])
-        self.assertEqual(c["keep_ids"], [])
+        for gone in config.REMOVED_KEYS:             # msg_6391c15f140f: the clearing's keys
+            self.assertNotIn(gone, c)
         self.assertNotIn("min_gain_bop", c)          # review item 8: bind on pickup is > 0, min_gain is not for it
         self.assertTrue(c["stat_profiles"].endswith("stat_profiles.json"))
 
@@ -74,36 +75,32 @@ class Defaults(unittest.TestCase):
 
     def test_defaults_not_shared(self):
         a, _ = config.parse({})
-        a["parts"]["clear"] = "live"
-        a["keep_ids"].append(1)
+        a["parts"]["gear"] = "live"
         b, _ = config.parse({})
-        self.assertEqual(b["parts"]["clear"], "dryrun")
-        self.assertEqual(b["keep_ids"], [])
+        self.assertEqual(b["parts"]["gear"], "dryrun")
 
 
 class BadValues(unittest.TestCase):
     def test_bad_values_fall_back(self):
-        c, bad = config.parse({"loot_yd": 999, "min_free": 1.5, "auto": "yes", "keep_ids": [3, "x"],
-                               "stat_profiles": "", "nope": 1, "_comment": "ignored"})
+        c, bad = config.parse({"loot_yd": 999, "min_free": 1.5, "auto": "yes", "stat_profiles": "", "nope": 1,
+                               "_comment": "ignored"})
         self.assertEqual(c["loot_yd"], 30)
         self.assertEqual(c["min_free"], 2)
         self.assertFalse(c["auto"])
-        self.assertEqual(c["keep_ids"], [])
         self.assertIn("unknown key nope", bad)
-        self.assertEqual(len(bad), 6)
+        self.assertEqual(len(bad), 5)
 
     def test_good_values(self):
-        c, bad = config.parse({"loot_yd": 25, "min_free": 3, "auto": True, "keep_ids": [1080], "mode": "live"})
+        c, bad = config.parse({"loot_yd": 25, "min_free": 3, "auto": True, "mode": "live"})
         self.assertEqual(bad, [])
-        self.assertEqual((c["loot_yd"], c["min_free"], c["auto"], c["keep_ids"], c["mode"]),
-                         (25.0, 3, True, [1080], "live"))
+        self.assertEqual((c["loot_yd"], c["min_free"], c["auto"], c["mode"]), (25.0, 3, True, "live"))
         self.assertIsInstance(c["min_free"], int)
 
     def test_unknown_levels_read_as_off(self):
-        c, bad = config.parse({"mode": "on", "parts": {"loot": "maybe", "clear": "live", "other": "live"}})
+        c, bad = config.parse({"mode": "on", "parts": {"loot": "maybe", "gear": "live", "other": "live"}})
         self.assertEqual(c["mode"], "off")
         self.assertEqual(c["parts"]["loot"], "off")
-        self.assertEqual(c["parts"]["clear"], "live")
+        self.assertEqual(c["parts"]["gear"], "live")
         self.assertEqual(len(bad), 3)
 
     def test_not_an_object(self):
@@ -154,20 +151,39 @@ class Levels(unittest.TestCase):
             self.assertEqual(config.effective(c, "loot"), (want, None))
 
 
+class NoClearing(unittest.TestCase):
+    """Supervisor msg_6391c15f140f (rule wow:team:owen-five:rule:loot-never-destroy:v1): no part, key or level turns
+    a clearing on. A file that still has parts.clear or a clearing key is read as before (the other values kept),
+    one problem line each says it is gone; nothing of it is used."""
+
+    def test_the_part_and_its_keys_are_gone(self):
+        self.assertEqual(config.PARTS, ("loot", "gear"))
+        self.assertNotIn("clear", config.DEFAULTS["parts"])
+        self.assertFalse(hasattr(config, "IRREVERSIBLE_PARTS"))
+        self.assertEqual(config.NEVER_DESTROY_RULE, "wow:team:owen-five:rule:loot-never-destroy:v1")
+
+    def test_an_old_file_reads_with_a_problem_line_each(self):
+        old = {"mode": "live", "parts": {"loot": "live", "clear": "live", "gear": "dryrun"}, "destroy_max_run": 4,
+               "destroy_max_day": 30, "cheap_copper": 100, "quest_fresh_s": 120, "dryrun_fresh_s": 600,
+               "recheck_max_s": 1.5, "keep_ids": [1080]}
+        c, bad = config.parse(old)
+        self.assertEqual((c["mode"], c["parts"]), ("live", {"loot": "live", "gear": "dryrun"}))
+        self.assertEqual(bad, [f"parts.clear {config.REMOVED_WHY}"] + [f"{k} {config.REMOVED_WHY}" for k in
+                                                                      ("destroy_max_run", "destroy_max_day",
+                                                                       "cheap_copper", "quest_fresh_s",
+                                                                       "dryrun_fresh_s", "recheck_max_s", "keep_ids")])
+        self.assertIn("loot 永远不销毁物品（msg_6391c15f140f）", config.REMOVED_WHY)
+        self.assertFalse(any(k in c for k in config.REMOVED_KEYS))
+        self.assertEqual(config.effective(c, "clear"), ("off", None), "an unknown part is off")
+
+
 class IrreversibleCap(unittest.TestCase):
-    """Supervisor msg_3df0b54b540b: destroy_item and the assignment of bind-on-pickup rare+ items stay dryrun until
-    the iron rule wow:rule:irreversible-ops-human-approval:v1 changes, whatever the config says."""
+    """Supervisor msg_3df0b54b540b: the assignment of bind-on-pickup rare+ items stays dryrun until the iron rule
+    wow:rule:irreversible-ops-human-approval:v1 changes, whatever the config says."""
 
     def setUp(self):
-        self.live, bad = config.parse({"mode": "live", "parts": {"loot": "live", "clear": "live", "gear": "live"}})
+        self.live, bad = config.parse({"mode": "live", "parts": {"loot": "live", "gear": "live"}})
         self.assertEqual(bad, [])
-
-    def test_clear_live_runs_dryrun_with_reason(self):
-        self.assertEqual(config.part_level(self.live, "clear"), "live")
-        lv, why = config.effective(self.live, "clear")
-        self.assertEqual(lv, "dryrun")
-        self.assertEqual(why, config.IRREVERSIBLE_REASON)
-        self.assertIn("铁律 irreversible-ops-human-approval 未改：只演练", why)
 
     def test_bop_rare_assignment_live_runs_dryrun(self):
         lv, why = config.assign_level(self.live, {"irreversible": True})
@@ -181,16 +197,15 @@ class IrreversibleCap(unittest.TestCase):
         self.assertEqual(config.effective(self.live, "gear"), ("live", None))
 
     def test_cap_only_lowers(self):
-        c, _ = config.parse({"mode": "dryrun", "parts": {"clear": "live"}})
-        self.assertEqual(config.effective(c, "clear"), ("dryrun", None))
-        c, _ = config.parse({"mode": "off", "parts": {"clear": "live"}})
-        self.assertEqual(config.effective(c, "clear"), ("off", None))
+        c, _ = config.parse({"mode": "dryrun", "parts": {"gear": "live"}})
+        self.assertEqual(config.effective(c, "gear", irreversible=True), ("dryrun", None))
+        c, _ = config.parse({"mode": "off", "parts": {"gear": "live"}})
         self.assertEqual(config.effective(c, "gear", irreversible=True), ("off", None))
 
     def test_cap_is_not_a_config_key(self):
         c, bad = config.parse({"irreversible_cap": "live"})
         self.assertIn("unknown key irreversible_cap", bad)
-        self.assertEqual(config.effective(self.live, "clear")[0], "dryrun")
+        self.assertEqual(config.effective(self.live, "gear", irreversible=True)[0], "dryrun")
 
 
 if __name__ == "__main__":

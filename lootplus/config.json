@@ -2,7 +2,7 @@
   "mode": "dryrun",
   "auto": false,
   "longmove_delegate": false,
-  "parts": {"loot": "live", "clear": "dryrun", "gear": "dryrun"},
+  "parts": {"loot": "live", "gear": "dryrun"},
   "loot_method": {"continent": "free_for_all", "instance": "master"},
   "master_looter": "Owentank",
   "set_loot_method": false,
