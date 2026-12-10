@@ -2656,6 +2656,158 @@ class Menethil20261210(unittest.TestCase):
 IDS_FIVE = (TANK, HEAL, FROST, "Owenlight", "Owenblade")
 
 
+def _gate_without_transport():
+    """The gate missing a transport flag: its transport check left out of the chain (decide/gate.py first_stop), so
+    the tree runs aboard and the bookkeeping's own aboard checks are what keeps the deck out."""
+    from decide import gate
+    real = gate.first_stop
+    chain = tuple(x for x in gate.CHAIN if x is not gate.transport)
+    return mock.patch.object(gate, "first_stop", lambda guard, info, now: real(guard, info, now, chain=chain))
+
+
+class DeckNoDryLand(unittest.TestCase):
+    """The hard rule after small-3 and small-4 (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a): a ship's deck, docked
+    or sailing, never counts as dry land, and no dry or air point is kept while aboard (review-small4-followup2-20261210
+    merge items 3 and 6). A member aboard is away for every other guard (decide/context.py _area: the indicators'
+    transport flag), so it is no dry_member point, no main (another one is the main here) and leaves no dry_main trail;
+    the guard's own tree does not run aboard (decide/gate.py transport), so it keeps no own dry or air point there.
+    breath.aboard says the same in the bookkeeping itself (the indicators' flag or the member's own status's)."""
+
+    DECK, PIER, LAND = (100.0, 0.0, 5.0), (95.0, -6.0, 5.0), (60.0, 0.0, 1.0)
+
+    def contexts(self, p):
+        """-> (the round's decisions, the Contexts the guards built in it)."""
+        from decide import context, runner
+        seen, real = [], context.Context
+
+        def grab(*a, **kw):
+            seen.append(real(*a, **kw))
+            return seen[-1]
+        with mock.patch.object(runner, "Context", grab):
+            got = p.round()
+        return got, seen
+
+    def test_a_main_aboard_the_docked_ship_is_away_no_main_and_leaves_no_trail_point(self):
+        p = Party(who=(HEAL,))
+        p.set(HEAL, auras=buffed(HEAL))
+        for n in ("Owenlight", "Owenblade", FROST):
+            on_land(p, n, pos=(55.0, 5.0, 1.0))
+        for _ in range(4):
+            on_land(p, HEAL, pos=self.LAND)
+            on_land(p, TANK, pos=self.DECK)                            # on the deck: swimming false, a fresh status
+            p.party[TANK]["transport"] = True                          # docked: the flag is on all the same
+            _d, seen = self.contexts(p)
+            c = seen[-1]
+            self.assertIn(TANK, c.away, "context.py _area: aboard = not here")
+            self.assertEqual(c.members[TANK]["state"], "away")
+            self.assertNotEqual((c.main or {}).get("name"), TANK, "another one is the main here")
+            self.assertNotIn(TANK, [r["member"] for _q, r in breath.dry_member(c, list(self.LAND))])
+        mem = p.guards[HEAL].memory
+        self.assertFalse([q for q in mem.get(breath.MAIN_DRY) or [] if q.get("who") == TANK], "no point of the deck")
+        self.assertFalse([q for q in mem.get(breath.MAIN_DRY) or [] if math.dist(q["pos"], self.DECK) < 1.0])
+        for _ in range(2):                                             # off the ship onto the pier: the trail goes on
+            on_land(p, HEAL, pos=self.LAND)
+            on_land(p, TANK, pos=self.PIER)
+            p.party[TANK]["transport"] = False
+            _d, seen = self.contexts(p)
+        self.assertEqual(seen[-1].main["name"], TANK, "control: the main again")
+        self.assertEqual([(q["pos"], q["who"]) for q in mem[breath.MAIN_DRY] if q.get("who") == TANK],
+                         [(list(self.PIER), TANK)])
+
+    def test_keep_main_dry_asks_both_flags(self):
+        """The function itself (through module 2 a main aboard is away): the indicators' flag or its own status's."""
+        from types import SimpleNamespace
+
+        def ctx(ind=None, col=None):
+            me = {"state": "alive", "pos": [5.0, 0.0, 1.0], "map": 0}
+            return SimpleNamespace(name=HEAL, my=me, main={"name": TANK, "pos": list(self.DECK)}, now=1000.0, memory={},
+                                   members={HEAL: me, TANK: {"state": "alive", "pos": list(self.DECK), "map": 0,
+                                                             "transport": ind}},
+                                   collected={HEAL: {}, TANK: {"swimming": False, "status_age_s": 0.2, "transport": col}},
+                                   info={"source": {"ts": 1000.0}}, flags={})
+        for ind, col in ((None, None), (False, False), (False, None), (None, False)):
+            c = ctx(ind, col)
+            breath._keep_main_dry(c)
+            self.assertEqual([q["pos"] for q in c.memory[breath.MAIN_DRY]], [list(self.DECK)], ("control", ind, col))
+        for ind, col in ((True, None), (None, True), (True, True), (True, False), (False, True)):
+            c = ctx(ind, col)
+            breath._keep_main_dry(c)
+            self.assertEqual(c.memory.get(breath.MAIN_DRY) or [], [], (ind, col))
+
+    def test_no_own_dry_or_air_point_on_a_deck_also_when_the_gate_misses_the_flag(self):
+        for missed in (False, True):
+            p = Party(who=(HEAL,))
+            p.set(HEAL, auras=buffed(HEAL))
+            on_land(p, HEAL, pos=self.LAND)
+            p.round()
+            mem = p.guards[HEAL].memory
+            self.assertEqual(([q["pos"] for q in mem[breath.DRY]], mem[breath.AIR]["pos"]),
+                             ([list(self.LAND)], list(self.LAND)), "control: on land")
+            with (_gate_without_transport() if missed else contextlib.nullcontext()):
+                for _ in range(3):
+                    on_land(p, HEAL, pos=self.DECK)
+                    p.party[HEAL]["transport"] = True
+                    d = p.round()[HEAL]
+                    if not missed:
+                        self.assertEqual((d["by"], d["observe"]), ("observe", "transport"))
+            self.assertEqual(([q["pos"] for q in mem[breath.DRY]], mem[breath.AIR]["pos"]),
+                             ([list(self.LAND)], list(self.LAND)), ("no point on the deck", missed))
+            on_land(p, HEAL, pos=self.PIER)                            # off the ship: points again
+            p.party[HEAL]["transport"] = False
+            p.round()
+            self.assertEqual(([q["pos"] for q in mem[breath.DRY]][-1], mem[breath.AIR]["pos"]),
+                             (list(self.PIER), list(self.PIER)), ("control: off the ship", missed))
+
+    def test_aboard_asks_both_flags(self):
+        """breath.aboard: this character (its indicators' flag or its own status's) or a member (the same two)."""
+        from types import SimpleNamespace
+        for my, me in ((None, None), (False, False), (True, None), (None, True), (True, True)):
+            c = SimpleNamespace(name=HEAL, my={"transport": my}, me={"transport": me}, members={}, collected={})
+            self.assertIs(breath.aboard(c), bool(my or me), (my, me))
+        for ind, col in ((None, None), (False, False), (True, None), (None, True), (True, True)):
+            c = SimpleNamespace(name=HEAL, my={}, me={}, members={TANK: {"transport": ind}},
+                                collected={TANK: {"transport": col}})
+            self.assertIs(breath.aboard(c, TANK), bool(ind or col), (ind, col))
+        c = SimpleNamespace(name=HEAL, my={}, me={}, members={}, collected={})
+        self.assertIs(breath.aboard(c, TANK), False, "a member not known")
+
+    def test_the_wait_is_not_ashore_on_a_deck(self):
+        """small-4 B's wait (its decision record's shore_wait, what longmove's _shore_back trusts): "ashore" only out of
+        the water and not aboard. With the gate the tree does not run on the deck (no record of a wait at all); a gate
+        that missed the flag gets ashore false; the same rounds on land: true (control)."""
+        for deck, missed in ((False, False), (True, True), (True, False)):
+            p = Party(who=(HEAL,))
+            p.set(HEAL, auras=buffed(HEAL))
+            p.set(TANK, auras=buffed(TANK))
+            main = (-2.0, 0.0, 0.0)
+            for pt in ((30.0, 0.0, 2.0), (12.0, 0.0, 1.0)):
+                on_land(p, HEAL, pos=pt)
+                under(p, TANK, None, pos=main)
+                p.round()
+            for left in range(60, 28, -1):
+                under(p, HEAL, left, pos=(5, 0, -10))
+                under(p, TANK, None, pos=main)
+                p.round()
+            under(p, HEAL, 29, state="recovering", pos=(8, 0, 0))
+            under(p, TANK, None, pos=main)
+            p.round()
+            got = []
+            with (_gate_without_transport() if missed else contextlib.nullcontext()):
+                for _ in range(3):
+                    on_land(p, HEAL, pos=(38.0, 0.0, 2.0))
+                    p.party[HEAL]["transport"] = deck                  # a docked ship's deck beside the bank
+                    under(p, TANK, None, pos=main)
+                    d = p.round()[HEAL]
+                    rec = json.loads((p.tmp / "out" / f"{HEAL}.json").read_text(encoding="utf-8"))
+                    got.append((d["by"], (rec.get("shore_wait") or {}).get("ashore")))
+            if not deck:
+                self.assertEqual(got, [(f"{HEAL}/B_out_of_combat/follow_main", True)] * 3, "control: ashore")
+            elif missed:
+                self.assertEqual(got, [(f"{HEAL}/B_out_of_combat/follow_main", False)] * 3, "on the deck: not ashore")
+            else:
+                self.assertEqual(got, [("observe", None)] * 3, "the gate: the tree does not run")
+
+
 
 if __name__ == "__main__":
     unittest.main()

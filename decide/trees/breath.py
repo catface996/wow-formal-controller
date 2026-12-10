@@ -495,12 +495,23 @@ def _keep_dry(c, pos):
     """W2: where its own status, at most DRY_FRESH_S old, says it is not in water: memory["breath_dry"] [{"pos", "map",
     "t"}], newest last, one every DRY_SPACING_YD (still near the newest: only its time is renewed), at most DRY_KEEP,
     none older than DRY_FORGET_S. None while its map is not known (review-breath-w1-w5-20261209 item 8: such a point
-    would count on any map)."""
+    would count on any map), none while it is aboard a transport (aboard; the gate keeps the tree from running there,
+    this says it here too)."""
     age = status_age(c)
     mp = c.my.get("map")
-    if not pos or c.me.get("swimming") is not False or age is None or age > DRY_FRESH_S or mp is None:
+    if not pos or c.me.get("swimming") is not False or age is None or age > DRY_FRESH_S or mp is None or aboard(c):
         return
     _add_dry(c, DRY, pos, mp)
+
+
+def aboard(c, name=None):
+    """This character (name None) or member `name` is aboard a transport, docked or sailing: the indicators' transport
+    flag or its own status's (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a, the hard rule after small-3 and small-4:
+    a ship's deck is no dry land, and no dry or air point is kept while aboard)."""
+    if name is None:
+        return bool((getattr(c, "my", None) or {}).get("transport") or (getattr(c, "me", None) or {}).get("transport"))
+    i = c.members.get(name) or {}
+    return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))
 
 
 def _add_dry(c, key, pos, mp, **tag):
@@ -520,12 +531,16 @@ def _keep_main_dry(c):
     """small-4 A "dry_main": where the main (another member, alive, here, its map known) stood when its own status, at
     most DRY_FRESH_S old, said it was not in water: memory["breath_main_dry"], kept as its own dry points (_add_dry),
     every point with who = the main's name (another main starts a new list). The guard's own copy of longmove's
-    main_dry (that one lives in the longmove process): the same collector data."""
+    main_dry (that one lives in the longmove process): the same collector data. None while the main is aboard a
+    transport, docked or sailing (aboard: a deck is no dry land; Context counts such a main away, so another one is
+    the main here, decide/context.py _area)."""
     name = (c.main or {}).get("name")
     if not name or name == c.name:
         return
     i = c.members.get(name) or {}
     if not isinstance(i, dict) or i.get("state") != "alive" or not i.get("pos") or i.get("map") is None:
+        return
+    if aboard(c, name):
         return
     age = status_age(c, name)
     if (c.collected.get(name) or {}).get("swimming") is not False or age is None or age > DRY_FRESH_S:
@@ -567,10 +582,12 @@ def prepare(c):
         # what longmove reads of this wait (review-small4-20261210 medium 2): the main walks back beside one waiting
         # ashore instead of halting in the water for him. Kept here, published only by b_follow's waiting branch
         # (publish_shore_wait; review-small4-followup-20261210 medium 1)
+        # ashore: out of the water and not on a deck (aboard: Supervisor msg_314d55adc34e; the gate keeps the tree from
+        # running aboard, this says it here too)
         c.flags["breath"]["shore_wait"] = {"main": (c.main or {}).get("name"), "since": round(after["wet_t"], 1),
-                                           "ashore": c.me.get("swimming") is False, "at": _p(pos)}
+                                           "ashore": c.me.get("swimming") is False and not aboard(c), "at": _p(pos)}
     if r is None or not r["draining"]:
-        if pos:
+        if pos and not aboard(c):     # no air point on a deck (the gate keeps the tree from running there)
             m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}
         if ep:
             m[EPISODE] = None

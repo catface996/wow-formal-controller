@@ -328,7 +328,7 @@ MUTS = [
      'if not isinstance(rec, dict) or rec.get("state")', LW),
     ("b the wait not in the decision record", "decide/runner.py", '            rec["shore_wait"] = ctx.flags["shore_wait"]',
      "            pass", D),
-    ("b the record says ashore while it floats", B, '"ashore": c.me.get("swimming") is False, "at": _p(pos)}',
+    ("b the record says ashore while it floats", B, '"ashore": c.me.get("swimming") is False and not aboard(c), "at": _p(pos)}',   # merge-s34: the deck check
      '"ashore": True, "at": _p(pos)}', D),
     # review-small4-followup-20261210 medium 1: only the healer and the mage (b_follow's waiting branch; longmove's
     # follow_skip) say they wait ashore, and longmove trusts only them

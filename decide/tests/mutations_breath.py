@@ -24,7 +24,8 @@ msg_92a96be42322), its lows 1 and 2, and the 15 mutants of its item 4 that no te
 low 1's fix itself; "fu low1 the entry forgotten far again" is its reverse). The "pa" ones: the four survivors of the
 W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8. The
 "s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4;
-after the merge with small-4 the rule is on_dry_ground's)."""
+after the merge with small-4 the rule is on_dry_ground's). The "deck" ones: no dry or air point on a deck, docked or
+sailing (merge-s34 item 2, Supervisor msg_314d55adc34e / msg_3cd1b82ea22a)."""
 import os
 import pathlib
 import shutil
@@ -89,7 +90,8 @@ MUTS = [
     ("fix7 member_view drops the status age", V, '            "status_age_s": m.get("status_age_s"),',
      '            "status_age_s": 0.0,', LH),
     ("fix8 a dry point without its map", B,
-     'or age is None or age > DRY_FRESH_S or mp is None:', "or age is None or age > DRY_FRESH_S:", D),
+     'or age is None or age > DRY_FRESH_S or mp is None or aboard(c):',   # the deck check after it (merge-s34)
+     "or age is None or age > DRY_FRESH_S or aboard(c):", D),
     # item 6 (low; Supervisor: "卡住提前" only out of a fight); since low 2 the fight is left out in due() and the
     # stuck line, not in stuck()
     ("fix6 early in a fight", B, "    if stuck(c, r) and not standing_fight(c):\n        if st == 2:",
@@ -335,6 +337,27 @@ MUTS = [
     ("s3 on_dry_ground: a main aboard by its own status is dry ground", B,
      'and not i.get("transport") and not col.get("transport")\n            and col.get("swimming") is False',
      'and not i.get("transport")\n            and col.get("swimming") is False', D),
+    # "deck": the hard rule after the merge of small-3 and small-4 (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a): a
+    # ship's deck never counts as dry land, no dry or air point is kept while aboard (test_breath.DeckNoDryLand)
+    ("deck its own dry point on a deck", B, " or mp is None or aboard(c):\n        return\n    _add_dry(c, DRY,",
+     " or mp is None:\n        return\n    _add_dry(c, DRY,", D),
+    ("deck its air point on a deck", B, "        if pos and not aboard(c):     # no air point on a deck",
+     "        if pos:     # no air point on a deck", D),
+    ("deck the main's trail on a deck", B, "    if aboard(c, name):\n        return\n    age = status_age(c, name)\n",
+     "    age = status_age(c, name)\n", D),
+    ("deck the wait ashore on a deck", B, '"ashore": c.me.get("swimming") is False and not aboard(c), "at"',
+     '"ashore": c.me.get("swimming") is False, "at"', D),
+    ("deck aboard: not its own status", B,
+     '.get("transport") or (getattr(c, "me", None) or {}).get("transport"))', '.get("transport"))', D),
+    ("deck aboard: not its indicators", B,
+     'return bool((getattr(c, "my", None) or {}).get("transport") or (getattr(c, "me", None)',
+     'return bool((getattr(c, "me", None)', D),
+    ("deck aboard: not a member's status", B,
+     'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
+     'return bool(isinstance(i, dict) and i.get("transport"))', D),
+    ("deck aboard: not a member's indicators", B,
+     'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
+     'return bool((c.collected.get(name) or {}).get("transport"))', D),
 ]
 
 
