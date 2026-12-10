@@ -360,6 +360,9 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   // ... low 3: a share of what was left, passed on once more
   ok('skip leftover passed on', L({ loot: 'skip', run: 3, who: 'Owenblade', corpse: 'Murloc', id: 'c1', why: '包满：剩下的东西换成 Owenlight' }),
     (f) => f.key === 'bags' && f.text === 'Owenblade：Murloc 包满：剩下的东西换成 Owenlight');
+  // review-lootplus-1b-postapproval3-20261210 1: his own share skipped as well, said in the same line
+  ok('skip own share and leftover passed on', L({ loot: 'skip', run: 3, who: 'Owenlight', corpse: 'Murloc', id: 'c1', why: '包满：跳过他这份，剩下的东西换成 Owenheal' }),
+    (f) => f.key === 'bags' && f.text === 'Owenlight：Murloc 包满：跳过他这份，剩下的东西换成 Owenheal');
   ok('manual unknown at the end', L({ loot: 'manual', run: 4, item: 990777, name: 'Odd Stone', corpse: 'c1', corpse_name: 'Bluegill Forager', reason: 'unique',
     why: '物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）' }),
   (f) => f.key === 'loot' && f.text === '待人工分配：Odd Stone（尸体 Bluegill Forager）：物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）');

@@ -2578,7 +2578,9 @@ class PostApproval2(unittest.TestCase):
         leaves a Linen Cloth (bags_full). _give_left gives it to Owenlight (9 free, the most), who first walks to c2.
         "queued": Owenlight is already queued on c1 for his own share (a Murloc Fin): no second task, the Linen goes
         with that task (left). "new": he needs nothing: a new task (rule rest, left). Either way his next bag read is
-        full before c1: the Linen is passed on by the same rule to Owenheal (5 free; "包满：剩下的东西换成 Owenheal"),
+        full before c1: the Linen is passed on by the same rule to Owenheal (5 free; "包满：剩下的东西换成 Owenheal";
+        "queued": "包满：跳过他这份，剩下的东西换成 Owenheal", his own share is skipped too and the line says so,
+        review-lootplus-1b-postapproval3-20261210 1),
         not skipped as his own share ("new" pins the review's mutant Y6: what is passed on is the task's left, not the
         first looter's remaining, here empty)."""
         for case in ("queued", "new"):
@@ -2601,7 +2603,8 @@ class PostApproval2(unittest.TestCase):
                     w.bag_read["Owenlight"] = w.t
             self.assertEqual((self.loots(live, "c1"), self.loots(live, "c2")),
                              (["Owentank", "Owenblade", "Owenheal"], ["Owenlight"]), case)
-            self.assertEqual(self.skips(lp), [("Owenlight", "包满：剩下的东西换成 Owenheal")], case)
+            self.assertEqual(self.skips(lp), [("Owenlight", ("包满：跳过他这份，" if case == "queued" else "包满：")
+                                                + "剩下的东西换成 Owenheal")], case)
             self.assertEqual((lp.run_done(n)["how"], lines(lp, "need_vendor")), ("done", []), case)
 
     def test_a_quest_item_given_to_one_already_going_there_cuts_his_drink(self):

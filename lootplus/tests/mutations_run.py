@@ -593,6 +593,13 @@ MUTATIONS = [
     ("P2 (postapproval2) give_left: the record without the water hand-offs", R,
      "        corpse, rec_t = dict(x or {}, id=cs[\"id\"], pos=cs[\"pos\"]), plan.with_trades(rec, self.trades)",
      "        corpse, rec_t = dict(x or {}, id=cs[\"id\"], pos=cs[\"pos\"]), rec", "lp"),
+    # review-lootplus-1b-postapproval3-20261210 1: the skip line says his own share is skipped too
+    ("PA3 (postapproval3) skip text: never names his own share", R,
+     '            own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)',
+     '            own = False', "lp"),
+    ("PA3 (postapproval3) skip text: names his own share for a rest task too", R,
+     '            own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)',
+     '            own = True', "lp"),
     # low 3: the review's surviving mutants of _give_left's bookkeeping (mut_pa2.py Y1-Y7)
     ("Y1 (postapproval2) give_left tier 1: the fewest free first among equal have / need", R,
      "                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))",

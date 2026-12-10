@@ -1397,7 +1397,9 @@ class Looter:
             # rule (_give_left), not skipped as his own share; so is _bags_full's share put on his own share's task
             # (t["left"], review-lootplus-1b-postapproval2-20261210 low 1)
             k = self._give_left(n, cs, t.get("left") or self._kept(cs["remaining"]), rec, now)
-            self._task_skip(n, t, f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY, done=False)
+            own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)
+            why = f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY
+            self._task_skip(n, t, ("包满：跳过他这份，" + why.removeprefix("包满：")) if own else why, done=False)
             if k:
                 return False
         else:
