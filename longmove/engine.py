@@ -251,6 +251,7 @@ ALL_OFF_S = 10.0
 # small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d): the path index looks this far along the
 # path from path[i] for the leg the main stands on after a data gap (Walker._caught_up)
 CARROT_AHEAD_YD = 40.0
+GAP_KEYS = ("stale", "unread")   # small-11 B: the waits for data, which pause the no-progress clock (_restart_progress)
 
 
 def d3(a, b):
@@ -1723,6 +1724,7 @@ class Walker:
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
+                self._restart_progress()
             return
         if self.wait and self.wait[0] == "grace":
             self.wait = None                      # module 2 called it a hold (or it is over): go on
@@ -1824,6 +1826,7 @@ class Walker:
         fields for the resume event (the pre-start rest's)."""
         if replan or (self.lt is None and self.lp is None):
             self._pause_close(now)    # a stale / unread wait inside the loot stage keeps the fight time open
+        gap = bool(self.wait and self.wait[0] in GAP_KEYS)
         if self.wait:
             self.log("resume", key=self.wait[0], **extra)
         self.wait, self.far_since, self.hit_since = None, None, None
@@ -1833,6 +1836,11 @@ class Walker:
             self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
+            gap_t = self.w.pop("gap_t", None)
+            if gap and not replan and gap_t is not None:
+                self.w["gap_s"] = self.w.get("gap_s", 0.0) + max(0.0, now - gap_t)   # small-11 B
+            else:
+                self._restart_progress()
             self.w["start_wait"] = None     # D': the start's wait for a companion starts again too (as far_since)
             # the water wait starts again too (review-breath-w1-w5-20261209 item 4: a fight / rest while someone was
             # short of air counted for water_max_s; as the straggler's far_since above). Not water_air: it says this
@@ -2104,6 +2112,21 @@ class Walker:
         self.wait = (key, text)
         if self.w:
             self.w["hist"] = []        # standing while it waits is no sign of being stuck
+            if key in GAP_KEYS:
+                self.w.setdefault("gap_t", self.deps.clock())   # small-11 B: the no-progress clock pauses
+            else:
+                self._restart_progress()
+
+    def _restart_progress(self):
+        """The no-progress clock (w["prog"], noprog_s) starts again at the next walking tick: every wait, pause, plan
+        and the held step's stand. Not a data gap (small-11 B, GAP_KEYS): _wait notes when it began, _resumed adds its
+        seconds to w["gap_s"], and the next walking tick moves the clock on by them, so the seconds before the gap
+        still count (22:11-22:14 Silverpine: 31 stale waits restarted it, the longest stretch without one was 15.8 s,
+        and the swing went on for 218 s)."""
+        if self.w:
+            self.w["prog"] = None
+            self.w.pop("gap_t", None)
+            self.w.pop("gap_s", None)
 
     def _call(self, member, tool, patient=False, now=False, **args):
         """patient (only where one failure stops the whole move): deps.call_patient, which sends a call the server
@@ -3123,8 +3146,12 @@ class Walker:
         fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
         self._start_clock(now, fresh)
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
+        gap = w.pop("gap_s", None)
         if fresh:
-            w["prog"] = None
+            if gap is not None and w.get("prog") is not None:
+                w["prog"]["t"] += gap             # small-11 B: after a data gap the clock goes on, less the gap
+            else:
+                w["prog"] = None
         if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"]:
             w["strikes"], w["strike_at"] = 0, None   # it got going again: earlier stops do not add up
         if w["sent"] is not None and now - w["hist"][0][0] >= c["stuck_s"] and \
@@ -3174,6 +3201,7 @@ class Walker:
                 # main is still judged stuck (review-mcp-keepalive-final-20261209 item 1: each held resend cleared it)
                 if new:
                     w["hist"] = []
+                    self._restart_progress()
                 return
             if lift and not new:
                 return self._send_step(mp, w["sent"], again=True, lift=True)
@@ -3523,6 +3551,7 @@ class Walker:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[],
                  last_path=path)                       # kept when a pause clears the path (a boat's wait point)
+        self._restart_progress()
         self._ship_wait_cut(seg, mp)                # small-3 item 1: a ship's pier: the walk ends at the wait point
         bad = self._danger_path(mp, w["path"], seg) or self._water_path(mp, w["path"])   # small-4 C: water on it
         if bad:

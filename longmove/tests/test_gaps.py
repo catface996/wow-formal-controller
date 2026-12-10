@@ -235,5 +235,84 @@ class TheIndexCatchesUp(unittest.TestCase):
             self.assertEqual(out["old"], out["new"], name)
 
 
+class Dark(World):
+    """World with ticks that have no fresh view (self.dark: the clock times)."""
+
+    def __init__(self, segments, **kw):
+        super().__init__(segments, **kw)
+        self.dark = set()
+
+    def view(self):
+        return None if round(self.now) in self.dark else super().view()
+
+
+def swinging(dark_from=None, dark=()):
+    """LONG, the main swings between x 96 and 100 once it gets there (test_engine's Stormwind swing, 4 yd: more than
+    stuck_yd); `dark`: offsets from the swing's first tick (+ dark_from) with no fresh view. -> (world, walker, run,
+    the swing's first tick in a list once it began)."""
+    wd = Dark(LONG)
+    w = walker(wd)
+    assert w.start("0:1,2,3")["ok"]
+    began = []
+
+    def swing(x):
+        m = x.m["Owentank"]
+        if m["pos"][0] >= 96.0:
+            if not began:
+                began.append(round(x.now))
+                x.dark = {began[0] + (dark_from or 0) + k for k in dark}
+            x.flip = not getattr(x, "flip", False)
+            m["pos"], m["goal"] = ([100.0, 0.0, 0.0] if x.flip else [96.0, 0.0, 0.0]), None
+    return wd, w, (lambda ticks: wd.run(w, ticks, each=swing)), began
+
+
+def strikes(wd):
+    """The stuck events: (the clock rounded, how)."""
+    return [(round(e["t"]), e["how"]) for e in wd.events if e["event"] == "stuck"]
+
+
+class TheNoProgressClockAcrossGaps(unittest.TestCase):
+    """B: a data gap ("stale" / "unread" waits) pauses the noprog_s clock instead of restarting it."""
+
+    def test_the_22_11_replay_with_the_old_index_ends_the_swing_within_20_s(self):
+        """The swing itself (old_carrot): before, every stale wait restarted the clock and it went on until a strike
+        at 192 s; now no_progress 14 s after the first step back (tick 8), a plan from where the main stands, and on."""
+        wd, w, ys = replay(70, carrot=old_carrot)
+        back = [(k, p) for k, p in steps(wd) if k >= 8]
+        self.assertEqual(back[0][0], 8)
+        self.assertLess(back[0][1][1], C0[1], "the first step after the gap goes back")
+        stuck = [e for e in wd.events if e["event"] == "stuck"]
+        self.assertTrue(stuck, steps(wd)[:12])
+        self.assertEqual(stuck[0]["how"], "no_progress")
+        at = round(stuck[0]["t"] - wd.t0) if isinstance(stuck[0]["t"], (int, float)) else None
+        self.assertIsNotNone(at, stuck[0])
+        self.assertLessEqual(at - 8, 20, stuck[0])
+        self.assertGreaterEqual(at - 8, 5, "not at once either")
+        self.assertGreater(ys[-1], C0[1] + 100.0, "after the strike's plan it walks on")
+
+    def test_a_swing_with_three_tick_gaps_still_strikes(self):
+        """The swing with 3 ticks of no fresh view out of every 6 (each one a stale wait, also with C's tolerance):
+        before, each wait restarted the clock (no strike in 60 s); now the 3 fresh seconds of each 6 add up."""
+        wd, w, run, began = swinging(dark_from=2, dark=[k for k in range(0, 80) if k % 6 < 3])
+        run(80)
+        self.assertTrue(began)
+        st = strikes(wd)
+        self.assertTrue(st and st[0][1] == "no_progress", st)
+        self.assertLessEqual(st[0][0] - began[0], 2 + 2 * config.DEFAULTS["noprog_s"] + 6, st)
+
+    def test_the_seconds_of_a_gap_are_not_counted(self):
+        """The swing 5 s, then 12 s without a fresh view (the main swings on, unseen), then fresh again: the strike
+        comes about noprog_s of fresh time after the swing began, not at the first tick after the gap (that would
+        count the 12 s) and not noprog_s after the gap (before: the gap restarted the clock)."""
+        wd, w, run, began = swinging(dark_from=5, dark=range(12))
+        run(70)
+        st = strikes(wd)
+        self.assertTrue(st, wd.events[-5:])
+        gap_end = began[0] + 5 + 12
+        self.assertEqual(st[0][1], "no_progress")
+        self.assertGreater(st[0][0], gap_end + 3, (st, began))
+        self.assertLess(st[0][0], gap_end + config.DEFAULTS["noprog_s"] - 2, (st, began))
+
+
 if __name__ == "__main__":
     unittest.main()
