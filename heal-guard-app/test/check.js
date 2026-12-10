@@ -300,6 +300,20 @@ check('longmove deck_breath bare', f.key === 'breath' && f.who === null && !/und
 f = g({ event: 'deck_breath', member: 'Owenlight', left_s: 30, why: ['breath'], state: null }, 'longmove', null);
 check('longmove deck_breath, the ship not seen', f.text.startsWith('船上 Owenlight 在水下掉气（剩 30 秒）：看不到船（换了大陆地图以后），动不了他')
   && !f.text.includes('码头'), f);
+// fix round item 4 (longmove/engine.py _last_resort, Supervisor msg_cd24e1ad16cd): all five off the ship before it sails
+f = g({ event: 'deck_leave', seq: 310, members: ['Owenblade', 'Owenlight'], why: { Owenblade: ['swimming', 'breath', 'low'], Owenlight: ['low'] },
+  sails_in: 9.0, car: '9223372036854952118', sent: ['Owentank', 'Owenlight', 'Owenheal', 'Owenfrost', 'Owenblade'], failed: null,
+  to: [6372.0, 621.9, 0.1], dry_yd: 204 }, 'longmove', null);
+check('longmove deck_leave: a 水下呼吸 key event', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-error' && f.type === 'event'
+  && f.who === 'Owenblade', f);
+check('longmove deck_leave text', f.text.startsWith('船上 Owenblade、Owenlight 在甲板下掉气，开船前全员下船，等下一班（还有 9 秒开船；')
+  && f.text.includes('Owenblade 在游泳、呼吸条在掉、比主力低 1.5 码以上（甲板下）') && f.text.includes('下一班在岸上 (6372, 622, 0) 等（离码头 204 码）')
+  && f.text.endsWith('这一趟只做这一次') && !f.text.includes('没成功'), f);
+f = g({ event: 'deck_leave', members: ['Owenlight'], failed: ['Owenheal'] }, 'longmove', null);
+check('longmove deck_leave without its numbers, a leave failed', f.text.startsWith('船上 Owenlight 在甲板下掉气，开船前全员下船，等下一班（还有 ? 秒开船）')
+  && f.text.includes('Owenheal 的 leave_transport 没成功') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_leave' }, 'longmove', null);
+check('longmove deck_leave bare', f.key === 'breath' && f.who === null && !/undefined|null/.test(f.text), f);
 for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around']) {
   check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
 }
@@ -374,13 +388,15 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around']) {
   const lm = path.join(tmp, 'logs', 'longmove.jsonl');
   fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' },
     { t: T(3), event: 'deck_fix', member: 'Owenlight', how: 'board' }, { t: T(3), event: 'deck_breath', member: 'Owenlight', left_s: 20 },
-    { t: T(3), event: 'deck_ok', member: 'Owenlight' }, { t: T(3), event: 'ship_wait', how: 'route' }]
+    { t: T(3), event: 'deck_ok', member: 'Owenlight' }, { t: T(3), event: 'ship_wait', how: 'route' },
+    { t: T(3), event: 'deck_leave', members: ['Owenlight'], sails_in: 9 }]
     .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
   const src = j(M.sources()).find((x) => x.src === 'longmove');
   check('the console tails logs/longmove.jsonl', !!src && src.file === lm, j(M.sources()));
   const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
-  check('... only its backoff and deck_breath lines, as module longmove', got.length === 3 && got.every((l) => l.daemon === 'longmove' && l.member === null)
-    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,end', got);
+  check('... only its backoff, deck_breath and deck_leave lines, as module longmove', got.length === 4
+    && got.every((l) => l.daemon === 'longmove' && l.member === null)
+    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_leave,end', got);
   check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
     && j(M.sources()).length === 9, j(M.sources()));
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)

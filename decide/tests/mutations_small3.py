@@ -13,7 +13,14 @@ when that point is in the water, and those the ship docked around board with boa
 aboard who swims, whose breath drains or who stands 1.5 yd below the main gets board_transport again, then move_to the
 main, and while it sails one deck_breath line a member (engine.py _deck_check); i3 a guard gated on a transport whose
 own breath drains logs one {"breath": "aboard"} line an episode, nothing done (decide/gate.py aboard_breath, runner.py
-gate_note, trees/breath.py bar)."""
+gate_note, trees/breath.py bar).
+
+Fix round (review-small3-20261210, Supervisor msg_09bdbef6c2cc / msg_cd24e1ad16cd): f1 no move_to in the deck fix
+without time for the way back before it sails (_deck_check's late, _sails_in); f2 a dry wait point up to DRY_MAX_YD
+only when the walk back along the route takes less than half the stop's docked time (_land_check, _dry_walk, _dock_s,
+config ship_dock_s), one ship missed from there: back to the wait point (_dry_miss); f3 the review's lows (a flag shown
+once it docked counts as carried; its surviving mutants r1 r7 r8 r23 r24 r25 r15 with today's lines); f4 the last
+resort, all five off the ship before it sails, once a trip (_last_resort, skip_dock)."""
 import pathlib
 import sys
 
@@ -64,8 +71,8 @@ MUTS = [
     ("i1 a dry spot moves too", E, '            if not mm.get("swimming"):\n                return',
      '            if False:\n                return', SW),
     ("i1 no walk back to a dry wait point", E,
-     '        if r.get("land_how") in ("dry", "back") and not main_deck and r.get("land") is not None \\\n'
-     '                and d3(mp, r["land"]) > 3.0:',
+     '        if r.get("land_how") in ("dry", "back") and not (flags.get(self.main) or (False, 0))[0] \\\n'
+     '                and r.get("land") is not None and d3(mp, r["land"]) > 3.0:',
      "        if False:", SW),
     # docked around: wait until it docked, then all board
     ("i1 no wait while it comes in", E, "        if arriving:                                   # small-3",
@@ -119,8 +126,9 @@ MUTS = [
     ("i2 move first", E,
      '            how = "move" if st["tries"] % 2 and ref is not None and ref_n != n and not late else "board"',
      '            how = "board" if st["tries"] % 2 and ref is not None and ref_n != n and not late else "move"', DC),
-    ("i2 a held one goes anyway", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n):",
-     "            if now - st[\"t\"] < DECK_FIX_S:", DC),
+    ("i2 a held one goes anyway", E,
+     "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and set(w) - {\"off\"}):",
+     "            if now - st[\"t\"] < DECK_FIX_S or (leaving and set(w) - {\"off\"}):", DC),
     ("i2 the fix while it sails", E, "            if not at_origin:\n                coming =",
      "            if False:\n                coming =", DC),
     ("i2 a key line every tick", E, '                if "breath" in w and n not in r.setdefault("deck_breath", set()):',
@@ -238,8 +246,8 @@ MUTS = [
      'fixing = self._deck_check(v, mem, car, now, sorted(r["boarded"]), at_origin=car is not None and car.get("state") == "docked",',
      DC),
     ("r23 dock stage: the check also when only some are on deck", E,
-     "                  if docked and flagged and set(flagged) == set(alive) else [])",
-     "                  if docked and flagged else [])", RD),
+     "                  if docked and not skip and flagged and set(flagged) == set(alive) else [])",
+     "                  if docked and not skip and flagged else [])", RD),
     ("r24 the water check while someone is on deck", E, '        if not flagged and not r["boarded"] and not back:',
      '        if not r["boarded"] and not back:', SW),
     ("r25 higher than the reference also counts as low", E,
@@ -247,6 +255,49 @@ MUTS = [
      "and n != ref_n and abs(p[2] - ref[2]) > DECK_LOW_YD else [])", DC),
     ("r15 the note key without its kind", RN, "        key = (stop.why, next(iter(note.items()))) if note else None",
      "        key = stop.why if note else None", GT),
+    # fix round item 4 (Supervisor msg_cd24e1ad16cd, a): all five off the ship before it sails, once a trip
+    ("f4 no last resort in the ride", E,
+     "                wrong = self._last_resort(v, alive, car, now, self._sails_in(car, age)) if fixing and docked_here else []",
+     "                wrong = []", DC),
+    ("f4 no last resort in the board stage", E,
+     "                wrong = self._last_resort(v, alive, car, now, self._sails_in(car, age)) if fixing else []",
+     "                wrong = []", DC),
+    ("f4 no last resort in the dock stage", E,
+     "        wrong = self._last_resort(v, alive, car, now, left) if fixing else []   # fix round item 4",
+     "        wrong = []   # fix round item 4", DC),
+    ("f4 twice a trip", E,
+     '        if r.get("all_off") is not None or sails_in is None or car is None or r.get("car_type") != "ship":',
+     '        if sails_in is None or car is None or r.get("car_type") != "ship":', DC),
+    ("f4 without departs_in_sec too", E,
+     '        if r.get("all_off") is not None or sails_in is None or car is None or r.get("car_type") != "ship":',
+     '        if r.get("all_off") is not None or car is None or r.get("car_type") != "ship":', DC),
+    ("f4 20 s before it sails", E, "ALL_OFF_S = 10.0", "ALL_OFF_S = 20.0", DC),
+    ("f4 10 s only, not the time a fix needs", E,
+     "        if sails_in > ALL_OFF_S and sails_in >= DECK_FIX_S + settle + DECK_MOVE_MARGIN_S:",
+     "        if sails_in > ALL_OFF_S:", DC),
+    ("f4 one only off the deck counts", E,
+     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
+     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) and now - st[\"t\"] >= shows}", DC),
+    ("f4 a fix just sent counts", E,
+     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
+     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"}}", DC),
+    ("f4 judged before this tick counts", E,
+     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
+     "                 if set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}", DC),
+    ("f4 fixes in its time", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and set(w) - {\"off\"}):",
+     "            if now - st[\"t\"] < DECK_FIX_S or self._held(n):", DC),
+    ("f4 the leave held in the backoff", E,
+     "                self._call(n, \"leave_transport\", now=True)\n                sent.append(n)",
+     "                self._call(n, \"leave_transport\")\n                sent.append(n)", DC),
+    ("f4 the next wait not at the dry point", E,
+     "        if dry is not None:\n            self._to_dry(list(dry), \"all_off\",",
+     "        if False:\n            self._to_dry(list(dry), \"all_off\",", DC),
+    ("f4 the ship they left boarded again", E,
+     '        skip = docked and r.get("skip_dock") == str(car["id"])   # fix round item 4',
+     "        skip = False   # fix round item 4", DC),
+    ("f4 the main not walked to the dry point", E,
+     '        if r.get("land_how") in ("dry", "back") and not (flags.get(self.main) or (False, 0))[0] \\',
+     '        if r.get("land_how") in ("dry", "back") and not main_deck \\', DC),
 ]
 
 

@@ -505,12 +505,14 @@ function send(lines, reset = false) {
 // the long move's log (longmove/ is no module of DAEMONS): only its "backoff" lines, when it starts / stops following
 // the collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f), and its "deck_breath"
 // lines, a member under a sailing ship's deck whose breath drains (engine.py _deck_check, small-3 item 2: one a member a
-// ride, a key event 水下呼吸); the rest stays on its page
+// ride, a key event 水下呼吸), and its "deck_leave" lines, all five off the ship before it sails because someone is still
+// under its deck (engine.py _last_resort, fix round item 4, Supervisor msg_cd24e1ad16cd: once a trip, a key event
+// 水下呼吸); the rest stays on its page
 // loot+ (lootplus/runner.py, docs/design-loot-plus-20261209.md 7.2): its key lines only (an escort step is not one),
 // and a skip line whose reason says the bags are full (renderer: the bags event; review-lootplus-host-20261209 item 8)
 const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error'];
 const lootKey = (rec) => !!rec && (LOOT_ONLY.includes(rec.loot) || (rec.loot === 'skip' && /包满/.test(String(rec.why || ''))));
-const LONGMOVE_ONLY = ['backoff', 'deck_breath'];
+const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_leave'];
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
   { src: 'lootplus', base: 'lootplus', only: lootKey }];
 function sources() {
