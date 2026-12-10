@@ -38,7 +38,9 @@ class World:
         self.travel, self.retreat, self.main = "idle", False, "Owentank"
         self.corpse_view = {n: True for n in MEMBERS}   # None: no key (an old collector)
         self.look_full = {}
-        self.bags = {n: {"free": 10, "total": 54} for n in MEMBERS}   # an "age_s" set here stays as it is
+        # an "age_s" set here stays as it is; Owentank (the main) 14: his usable 10 (free - 4, Supervisor
+        # msg_33068adefa11) as the others' 10, so a test's equal room is equal under the main's 4 kept slots too
+        self.bags = {n: {"free": 14 if n == "Owentank" else 10, "total": 54} for n in MEMBERS}
         self.bag_read = {n: T0 - 10.0 for n in MEMBERS}   # else age_s grows as the collector's does
         self.backoff = None                              # pace_s while the collector backs off
         self.view_ok, self.rec_ok = True, True
@@ -60,11 +62,12 @@ class World:
 
     # --- the world
     def corpse(self, cid, pos, can=MEMBERS, entry=100, name="Bluegill Forager", owner=None, loot=None, after=(),
-               rank="normal"):
-        """loot: {member: loot reply}; after: who still sees can once the first loot is done (their own share)."""
+               rank="normal", level=20):
+        """loot: {member: loot reply}; after: who still sees can once the first loot is done (their own share); level:
+        the record's (None: the look gave none)."""
         self.corpses[cid] = {"id": cid, "entry": entry, "name": name, "pos": list(pos), "can": set(can),
                              "looted": set(), "loot": dict(loot or {}), "after": set(after), "owner": owner,
-                             "rank": rank, "first_done": False}
+                             "rank": rank, "level": level, "first_done": False}
         return self.corpses[cid]
 
     def advance(self, dt=1.0):
@@ -134,7 +137,7 @@ class World:
             if not seen:
                 continue
             corpses.append({"id": c["id"], "entry": c["entry"], "name": c["name"], "pos": list(c["pos"]), "map": 0,
-                            "level": 20, "rank": c["rank"], "loot_owner": c["owner"],
+                            "level": c["level"], "rank": c["rank"], "loot_owner": c["owner"],
                             "can": sorted(n for n in seen if n in c["can"]),
                             "looted": sorted(n for n in seen if n in c["looted"]), "seen_by": seen})
         ok = [n for n in MEMBERS if n not in self.unread]

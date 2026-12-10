@@ -130,6 +130,137 @@ class Delegated(unittest.TestCase):
             scan = [e for e in wd.events if e["event"] == "loot_scan"]
             self.assertEqual(scan[0]["lootplus_refused"], why)
 
+    def test_a_refusal_s_own_loot_picks_by_loot_plus_rule_with_level_and_quality(self):
+        """Supervisor msg_32f5906e5ee8 B (msg_499b7a04d9e2): loot+ declined (yielding): the walker's own loot picks as
+        loot+ would (its config: a free for all on the continent, so Owentank's loot_owner is no owner; the most usable
+        free slots within 15 yd, the main's free - 4): Owenblade (19), not Owentank (6, usable 2); the loot line says
+        why, the corpse's level and the item's quality (loot+'s item cache, no call). loot+'s config on group loot:
+        the owner as before. Not handed over at all (the switch off): exactly as before, the owner. (33eeb04: the
+        owner, no why / level / quality.)"""
+        from lootplus import config as lp_config
+        bat = {"id": 6293, "name": "Dried Bat Blood", "count": 1}
+        for method, deleg, who in (("free_for_all", True, "Owenblade"), ("group", True, "Owentank"),
+                                   ("free_for_all", False, "Owentank")):
+            lp = FakeLooter(delegating=deleg, accept=False, why="yielding")
+            lp.cfg = dict(lp_config.DEFAULTS, loot_method={"continent": method, "instance": "master"})
+            lp.items = {6293: {"id": 6293, "name": "Dried Bat Blood", "class": "trade_goods", "quality_id": 1}}
+            wd = World(LONG)
+            w = walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n, f in {"Owentank": 6, "Owenlight": 3, "Owenheal": 3, "Owenfrost": 3, "Owenblade": 19}.items():
+                wd.m[n]["bags"] = {"free": f, "total": 54, "age_s": 10}
+            fight(wd, w, [(3, 0, "Owentank")], looter=lp)
+            x, y, z = wd.m["Owentank"]["pos"]
+            wd.m["Owenblade"]["pos"] = [x + 1.0, y + 1.0, z]
+            wd.corpses[0]["level"] = 11
+            wd.loot_answers[wd.corpses[0]["id"]] = {"gold": 3, "items": [dict(bat)], "remaining": [], "all_stored": True}
+            run(wd, w, 60, lp)
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            self.assertEqual([(e["who"], e["ok"]) for e in loot], [(who, True)], (method, deleg))
+            self.assertEqual((loot[0]["level"], loot[0]["quality"]),
+                             (11, [{"id": 6293, "name": "Dried Bat Blood", "quality": 1, "class": "trade_goods"}]))
+            self.assertEqual(loot[0].get("why"), "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 6，可用 2"
+                             if who == "Owenblade" else None, (method, deleg))
+
+    def test_a_refusal_s_own_loot_counts_what_each_loot_took(self):
+        """Review-small5-small6-followup-20261210 low 2 (as loot+'s running count and _room): loot+ declined; the main
+        10 free (usable 6), everyone else 1: the scan gives him all three corpses (10, 8, 6 by its count); before each
+        one the walker counts what this stage's loots gave him (one slot per item, against the scan's read): after 4
+        and 3 items he has 3 (usable 0 < 2), so the third is not looted into his kept slots (bea88af: looted): skipped
+        when nobody else has room, given to Owenblade when he has 2. A newer bag read (6 after the first loot) is not
+        counted against: the scan's 10 less 4. Group loot, his own corpses (no why): looted at 3 free as before."""
+        def items(n, k):
+            return [{"id": 9000 + 10 * n + i, "name": f"thing {n}{i}", "count": 1} for i in range(k)]
+        scan = "选 Owentank：空格 6，可用 2 最多（15 码内；读到 10 格，这次扫描已派他 2 具，每具按 2 格算）"
+        kept = "Owentank 空格 3，可用 0 < 2，主力不拾（扫描时读到 10 格，这次已拾 7 件）"
+        skip = ("Owentank", False, scan, f"Owentank 包满：{kept}；包满：没有空格够的人能捡")
+        for blade, refresh, third in ((1, False, skip), (1, True, skip),
+                                      (2, False, ("Owenblade", True,
+                                                  f"Owentank 包满，换人：选 Owenblade：空格 2 最多（15 码内）；{kept}", None))):
+            lp = FakeLooter(delegating=True, accept=False, why="yielding")
+            wd = World(LONG)
+            w = walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n in wd.m:
+                wd.m[n]["bags"] = {"free": 1, "total": 54, "age_s": 10}
+            wd.m["Owentank"]["bags"]["free"] = 10
+            wd.m["Owenblade"]["bags"]["free"] = blade
+            fight(wd, w, [(3, 0, None), (4, 1, None), (5, -1, None)], looter=lp)
+            x, y, z = wd.m["Owentank"]["pos"]
+            wd.m["Owenblade"]["pos"] = [x + 3.0, y + 9.0, z]
+            for i, k in enumerate((4, 3, 2)):
+                wd.loot_answers[wd.corpses[i]["id"]] = {"gold": 1, "items": items(i, k), "remaining": [], "all_stored": True}
+            for _ in range(80):
+                run(wd, w, 1, lp)
+                if refresh and len(wd.loots) == 1:
+                    wd.m["Owentank"]["bags"] = {"free": 6, "total": 54, "age_s": 1}
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            case = (blade, refresh)
+            self.assertEqual([(e["who"], e["ok"]) for e in loot[:2]], [("Owentank", True)] * 2, case)
+            self.assertEqual([(e["who"], e["ok"], e.get("why"), e.get("error")) for e in loot[2:]], [third], case)
+            self.assertEqual([m for _, m, _ in wd.loots], ["Owentank", "Owentank"] + (["Owenblade"] if blade == 2 else []))
+        from lootplus import config as lp_config
+        lp = FakeLooter(delegating=True, accept=False, why="yielding")
+        lp.cfg = dict(lp_config.DEFAULTS, loot_method={"continent": "group", "instance": "master"})
+        wd = World(LONG)
+        w = walker(wd)
+        w.looter = lp
+        assert w.start("0:1,2,3")["ok"]
+        for n in wd.m:
+            wd.m[n]["bags"] = {"free": 3 if n == "Owentank" else 1, "total": 54, "age_s": 10}
+        fight(wd, w, [(3, 0, "Owentank"), (4, 1, "Owentank"), (5, -1, "Owentank")], looter=lp)
+        run(wd, w, 80, lp)
+        self.assertEqual([(e["who"], e["ok"], e.get("why")) for e in wd.events if e["event"] == "loot"],
+                         [("Owentank", True, None)] * 3, "his own corpses: no count, as before")
+
+    def test_without_loot_plus_rules_the_walker_starts_and_loots_as_before(self):
+        """Review-small5-small6-followup-20261210 low 3: lootplus failing to import (bags / config / plan; here the
+        package itself) leaves longmove.engine loadable (LP_RULES_ERROR); loot+ declines (yielding): the walker loots by
+        its rule of before, the loot_owner of each corpse (as with loot+ not hosted at all, here with lootplus
+        there), no why / level / quality; its first loot_scan line says loot+'s rules are unavailable, the next
+        fight's does not. (bea88af: the engine does not import.)"""
+        import importlib.util
+        import sys
+        from longmove import config as cfgmod
+        from longmove import engine
+        with mock.patch.dict(sys.modules, {"lootplus": None}):
+            spec = importlib.util.spec_from_file_location("longmove.engine_without_lootplus", engine.__file__)
+            eng = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(eng)
+        self.assertEqual((eng.lp_bags, eng.lp_config, eng.lp_plan), (None, None, None))
+        self.assertEqual(eng.LP_RULES_ERROR, "ModuleNotFoundError: import of lootplus halted; None in sys.modules")
+        picks = []
+        for lp in (FakeLooter(accept=False, why="yielding"), None):
+            wd = World(LONG)
+            w = eng.Walker(wd, dict(cfgmod.DEFAULTS)) if lp is not None else walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n in wd.m:
+                wd.m[n]["bags"] = {"free": 20, "total": 54, "age_s": 10}
+            fight(wd, w, [(3, 0, "Owentank"), (0, 12, "Owenheal"), (0, -14, "Owenblade")], looter=lp)
+            wd.corpses[0]["level"] = 11
+            for _ in range(120):
+                run(wd, w, 1, lp)
+                if len(wd.loots) == 3 and w.lt is None:
+                    break
+            fight(wd, w, [(2, 1, "Owenlight")], walk=2, looter=lp)
+            wd.corpses[0]["id"] = "17379391005022799999"           # another corpse (fight() numbers them from 0)
+            run(wd, w, 60, lp)
+            picks.append(sorted((m, c) for _, m, c in wd.loots))
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            self.assertEqual(len(loot), 4, lp)
+            scans = [e for e in wd.events if e["event"] == "loot_scan"]
+            self.assertEqual(len(scans), 2, lp)
+            if lp is not None:
+                self.assertFalse(any("level" in e or "quality" in e or "why" in e for e in loot), loot)
+                self.assertEqual([e["lootplus_refused"] for e in scans], ["yielding", "yielding"])
+                self.assertEqual([e.get("lootplus_rules") for e in scans],
+                                 [f"loot+ 的拾取规则读不到（{eng.LP_RULES_ERROR}），自己捡按原来的规则：归属的人，没有归属就最近的人",
+                                  None])
+        self.assertEqual(picks[0], picks[1], "the owners, as without loot+")
+
     def test_the_walker_waits_loot_max_s_plus_5_at_most(self):
         lp = FakeLooter()
         wd, w, _ = scenario(lp)

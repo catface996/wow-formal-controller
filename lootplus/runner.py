@@ -918,7 +918,7 @@ class Looter:
                "loot_yd": float(loot_yd) if loot_yd else c["loot_yd"], "enemy_yd": enemy_yd,
                "recent": self._recent(now), "requested": False, "corpses": {}, "queues": {}, "cur": {},
                "got": {}, "skipped": [], "manual": [], "unsure": [], "assigned": [], "vendor": None,
-               "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
+               "levels": {}, "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
         self.run = run
         if lv == "live" and source == "record":
             until = now + min(cap, 120.0)
@@ -997,6 +997,12 @@ class Looter:
         p = plan.plan_run(rec2, run["main"], c, party_items=self.party, now=now, drops=self.drops,
                           done_ids=set(self.done_ids) | set(lm), recent=run["recent"], trades=self.trades,
                           method=run["method"], free=free)
+        # Supervisor msg_beb3531da368 (text only): each corpse's level as this record has it (the look's), for the
+        # corpse lines and the summary; one not known is left out
+        for x in rec2.get("corpses") or []:
+            lv = plan.level_of((x or {}).get("level")) if isinstance(x, dict) else None
+            if lv is not None and x.get("id") is not None:
+                run["levels"][str(x["id"])] = lv
         for cp in p["corpses"]:
             run["corpses"][cp["id"]] = {"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"),
                                         "pos": cp["pos"], "first": None, "first_done": False, "after": set(),
@@ -1014,8 +1020,8 @@ class Looter:
                   main=run["main"], loot_yd=run["loot_yd"], enemy_yd=run["enemy_yd"],
                   corpses=[{"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"), "yd": cp.get("yd"),
                             "owner": cp.get("loot_owner"), "can": cp.get("can")} for cp in p["corpses"]],
-                  tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"]}
-                         for t in p["tasks"]],
+                  tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"],
+                          "why": t.get("why")} for t in p["tasks"]],
                   free=free, method=run["method"],
                   method_from=run["method_from"], method_place=run["method_place"],
                   master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None,
@@ -1029,7 +1035,7 @@ class Looter:
         if run["dry"]:
             for t in p["tasks"]:
                 self._log("corpse", run=run["n"], dry_run=True, who=t["who"], corpse=t.get("name"), id=t["corpse"],
-                          rule=t["rule"], escort=t["escort"], would="loot")
+                          level=run["levels"].get(t["corpse"]), rule=t["rule"], escort=t["escort"], would="loot")
             return self._end("done", "演练：只计划")
         if not run["corpses"]:
             return self._end("done", "没有尸体")
@@ -1038,7 +1044,7 @@ class Looter:
     def _task(t, cs):
         return {"cid": cs["id"], "name": cs.get("name"), "entry": cs.get("entry"), "pos": cs["pos"], "who": t["who"],
                 "kind": t["kind"], "rule": t["rule"], "quest": t.get("quest"), "partial": t.get("partial"),
-                "left": t.get("left"),
+                "left": t.get("left"), "why": t.get("why"), "for_quest": t.get("for_quest"),
                 "escort": t.get("escort"), "t0": None, "sent": None, "order": None, "esc": None, "retry": 0,
                 "drink_t": None}
 
@@ -1115,16 +1121,24 @@ class Looter:
             corpse = dict(x, id=cid, pos=cs["pos"], can=[n for n in x.get("can") or [] if n in ready])
             done = set(MEMBERS) - ready
             needs = {n: plan.needs_of(self.party, n, now, c["quests_max_age_s"]) for n in MEMBERS}
+            reopened = self._learn_reopen(cs.get("entry"), needs) or cs.pop("reopened", None)  # msg_32f5906e5ee8 A
+            # review-small5-small6-20261210 low 4: this run's corpses of this kind already sent for learning count
+            # toward the learning period's LEARN_CORPSES now (the misses are counted at the run's end)
+            sent = sum(1 for o in run["corpses"].values() if o is not cs and o.get("learn_sent")
+                       and o.get("entry") is not None and o.get("entry") == cs.get("entry"))
             r = plan.after_looters(corpse, cs["first"], plan.with_trades(rec, self.trades), run["main"], c, needs,
                                    done=done, remaining=cs["remaining"], items=self.items,
                                    quest_ids=bags.quest_item_ids(self._quests()) or (),
                                    inventories=self._inventories(), drops=self.drops, recent=run["recent"],
                                    pending=[i for i in cs["remaining"] if i not in self.info_failed],
-                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs))
+                                   suggest=lambda i, cs=cs: self._suggest(i, rec, cs), free=self._free_all(rec),
+                                   learn_sent=sent)
             if r["wait"]:
                 for i in r["wait"]:
                     if i not in self.info_q:
                         self.info_q.append(i)
+                if reopened:
+                    cs["reopened"] = reopened                # said on its after line once it is judged
                 continue
             cs["after"] -= ready
             if r["closed"]:
@@ -1135,8 +1149,19 @@ class Looter:
             for t in r["tasks"]:
                 cs["planned"].add(t["who"])
                 run["queues"].setdefault(t["who"], []).append(self._task(t, cs))
+                if t["rule"] == "learn":
+                    cs["learn_sent"] = True                  # review low 4: counted for this run's next corpses
             for s in r["skipped"]:
                 run["skipped"].append({"name": cs.get("name"), "who": s["who"], "why": s["why"], "id": cid})
+            # Supervisor msg_adabd22f49ee (b): who is sent for a share of his own and who not, each with why
+            if r["tasks"] or r["not_sent"]:
+                self._log("after", run=run["n"], corpse=cs.get("name"), id=cid, level=run["levels"].get(cid),
+                          entry=cs.get("entry"), sent=[{"who": t["who"], "rule": t["rule"], "why": t.get("why")}
+                                                       for t in r["tasks"]] or None,
+                          not_sent=r["not_sent"] or None, reopened=reopened,
+                          learning=dict({"misses": plan.learn_misses(self.drops, cs.get("entry")),
+                                         "of": plan.LEARN_CORPSES}, **({"sent": sent} if sent else {}))
+                          if plan.learning(self.drops, cs.get("entry"), sent) else None)
 
     def _close(self, cs, why, log=True):
         run = self.run
@@ -1370,11 +1395,19 @@ class Looter:
         own share's task, review-lootplus-1b-postapproval2-20261210 low 1) is passed on once more by the same rule
         (_give_left: "包满：剩下的东西换成 X"; nobody: LEFT_NOBODY_WHY; on his own share's task the line starts
         "包满：跳过他这份，", review-lootplus-1b-postapproval3-20261210 1). Nobody in the party with room for it: the
-        need-a-vendor hint (_vendor). -> go on."""
-        free = self._free_now(n, m)
+        need-a-vendor hint (_vendor). The main's free slots here are his usable ones (plan.usable_free: free - 4,
+        Supervisor msg_33068adefa11) but where he goes because he himself needs a quest item ("quest items exempt"):
+        plan.RAW_FREE_RULES (a quest item's first looter, his per-person quest share, a corpse that is his) and a
+        hand-over's quest step (t["for_quest"]: _give_left step 1 picked him for a quest item of it he needs);
+        short of usable slots only, the line says so ("包满：跳过他这份（Owentank 空格 4，可用 0 < 1，主力不拾）"). -> go
+        on."""
+        raw = self._free_now(n, m)
         need = bags.need_free(t["kind"], self.cfg, bool(t.get("partial")))
+        main = self.run["main"]
+        free = raw if t.get("rule") in plan.RAW_FREE_RULES or t.get("for_quest") else plan.usable_free(n, main, raw)
         if free is None or free >= need:
             return True
+        kept = plan.main_free_text(n, raw, need) if n == main and raw >= need else None   # only his kept slots
         run = self.run
         cs = run["corpses"].get(t["cid"])
         first = t["kind"] == "first" and cs is not None and not cs["first_done"]
@@ -1383,10 +1416,12 @@ class Looter:
         if first and run["method"] == plan.FFA:
             cs.setdefault("tried", set()).add(n)
             if self._pick_first(cs, rec, now, switch=True):
-                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=f"包满：换成 {cs['first']}")
+                self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"],
+                          why=f"包满：换成 {cs['first']}" + (f"（{kept}）" if kept else ""))
                 return False
         if first:
             why = plan.FULL_WHY if run["method"] == plan.FFA else f"包满：尸体归 {n}"
+            why += f"（{kept}）" if kept else ""
             if not cs["closed"]:
                 run["skipped"].append({"name": t["name"], "who": n, "why": why, "id": t["cid"]})
                 self._log("skip", run=run["n"], who=n, corpse=t["name"], id=t["cid"], why=why)
@@ -1400,41 +1435,57 @@ class Looter:
             k = self._give_left(n, cs, t.get("left") or self._kept(cs["remaining"]), rec, now)
             own = t.get("rule") != "rest"   # his own share on this task too (review-lootplus-1b-postapproval3 1)
             why = f"包满：剩下的东西换成 {k}" if k else self.LEFT_NOBODY_WHY
+            why += f"（{kept}）" if kept else ""
             self._task_skip(n, t, ("包满：跳过他这份，" + why.removeprefix("包满：")) if own else why, done=False)
             if k:
                 return False
         else:
-            self._task_skip(n, t, "包满：跳过他这份（loot 不销毁物品）", done=False)
+            self._task_skip(n, t, f"包满：跳过他这份（{kept or 'loot 不销毁物品'}）", done=False)
         self._vendor(t["kind"], rec, now)
         return False
 
     def _vendor(self, kind, rec, now):
         """5.3 (Supervisor msg_6391c15f140f): a loot was given up for room; when nobody in the party has the free
-        slots it needs (every member's count known: _free_now), one need_vendor line and the state's hint "需要卖店"
-        (until a record shows one with room again: _vendor_end); the run's summary says it too. -> True then."""
+        slots it needs (every member's count known: _free_now; the run's main by his usable ones, plan.usable_free:
+        free - 4, Supervisor msg_33068adefa11, so his 4 kept slots are no room), one need_vendor line (need, each one's
+        free, the main's usable, text) and the state's hint "需要卖店" (until a record shows one with room again:
+        _vendor_end); the run's summary says it too. -> True then."""
         need = bags.need_free(kind, self.cfg)
         members = (rec or {}).get("members") or {}
+        main = self.run["main"] if self.run else None
         free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
-        if any(f is None or f >= need for f in free.values()):
+        usable = {k: plan.usable_free(k, main, f) for k, f in free.items()}
+        if any(u is None or u >= need for u in usable.values()):
             return False
         if self.vendor is None:
             text = (f"需要卖店：五个人的空格都不够这次拾取（要 {need} 格；"
-                    + "、".join(f"{k} {f}" for k, f in free.items()) + "）")
-            self.vendor = {"since": utc(now), "t": now, "need": need, "free": free, "text": text}
-            self._log("need_vendor", run=self.run["n"] if self.run else None, need=need, free=free, text=text)
+                    + "、".join(self._room_text(k, f, usable[k]) for k, f in free.items()) + "）")
+            self.vendor = {"since": utc(now), "t": now, "need": need, "free": free, "text": text, "main": main}
+            self._log("need_vendor", run=self.run["n"] if self.run else None, need=need, free=free,
+                      usable={k: u for k, u in usable.items() if u != free[k]} or None, text=text)
         if self.run is not None:
             self.run["vendor"] = self.vendor["text"]
         return True
 
+    @staticmethod
+    def _room_text(k, f, u):
+        """"Owenheal 6"; the main's "Owentank 6（可用 2）" (Supervisor msg_33068adefa11)."""
+        return f"{k} {f}" + (f"（可用 {u}）" if u != f else "")
+
     def _vendor_end(self, rec, now):
-        """A record shows a member with the free slots the hint was for again: the hint ends (one line)."""
+        """A record shows a member with the free slots the hint was for again (the main by his usable ones, as
+        _vendor): the hint ends (one line)."""
         members = (rec or {}).get("members") or {}
+        main = self.vendor.get("main")
         free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
-        room = [k for k, f in free.items() if f is not None and f >= self.vendor["need"]]
+        usable = {k: plan.usable_free(k, main, f) for k, f in free.items()}
+        room = [k for k, u in usable.items() if u is not None and u >= self.vendor["need"]]
         if room:
+            mu = f"（{main} 可用 {usable[main]}）" if main in room and usable[main] != free[main] else ""
             self._log("need_vendor", end=True, need=self.vendor["need"], free=free,
+                      usable={k: u for k, u in usable.items() if u != free[k]} or None,
                       after_s=round(now - self.vendor["t"], 1),
-                      text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空")
+                      text=f"不再需要卖店：{'、'.join(f'{k} {free[k]}' for k in room)} 格空{mu}")
             self.vendor = None
 
     VENDOR_OFF_TEXT = {"off": "需要卖店的提示撤掉：loot+ 关了（off），不再看背包",
@@ -1602,8 +1653,8 @@ class Looter:
                     t["retry"] += 1
                     t["order"], t["sent"], t["again"] = None, None, True   # 7.4: walk once more, then loot
                     return
-            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=False, error=ans,
-                      lost=st == "lost" or None)
+            self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                      ok=False, error=ans, lost=st == "lost" or None)
             self._escort_done(t)
             run["cur"].pop(n, None)
             if t["kind"] == "first" and not cs["first_done"]:
@@ -1614,9 +1665,14 @@ class Looter:
                 and NOTHING_RE.search(str(r["note"] or "")):
             return self._nothing(n, t, cs, rec, now, str(r["note"])[:160])
         needs = plan.needs_of(self.party, n, now, self.cfg["quests_max_age_s"]) or {}
-        got = plan.match_quests([{"id": i["id"], "name": i.get("name"), "count": i.get("count") or 1}
-                                 for i in r["items"]], needs)
-        g = run["got"].setdefault(n, {"who": n, "gold": 0, "items": []})
+        # Supervisor msg_beb3531da368: each item's quality / class as far as known now (plan.item_marks: the reply's,
+        # else the item cache's; no call for it), and one summary part per member and corpse
+        got = plan.match_quests([dict({"id": i["id"], "name": i.get("name"), "count": i.get("count") or 1},
+                                      **plan.item_marks(i, self.items)) for i in r["items"]], needs)
+        g = run["got"].setdefault((n, t["cid"]), {"who": n, "corpse": t["name"], "id": t["cid"], "gold": 0,
+                                                  "items": []})
+        if t["kind"] == "first" and t.get("why"):
+            g["pick"] = t["why"]          # Supervisor msg_06691eefe720 3: why he was its first looter, in the summary
         g["gold"] += r["gold"]
         g["items"] += got
         self.gained[n] |= {i["id"] for i in r["items"] if i["id"] is not None}
@@ -1625,11 +1681,15 @@ class Looter:
                     and i["id"] not in self.info_failed:
                 self.info_q.append(i["id"])
         self._learn(cs, n, r)
+        if t.get("rule") == "learn":
+            cs["learn_tried"] = True      # msg_adabd22f49ee (b): a learning period's try on this corpse (_learn_end)
         # review-lootplus-1b item 2: the config's master looter counts as checked only once a live loot reply of his
         # has master_loot (true); master_loot in someone else's reply: false
         checked = n == self.cfg["master_looter"] if r["master_loot"] else None
-        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, gold=r["gold"] or None,
-                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest") if i.get(k) is not None} for i in got],
+        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                  ok=True, gold=r["gold"] or None,
+                  items=[{k: i.get(k) for k in ("id", "name", "count", "quest", "quality", "class")
+                          if i.get(k) is not None} for i in got],
                   remaining=[{k: i.get(k) for k in ("id", "name", "count", "reason")} for i in r["remaining"]] or None,
                   master_loot=r["master_loot"] or None, master_checked=checked, note=r["note"])
         shown = plan.reply_method(r)
@@ -1671,8 +1731,10 @@ class Looter:
         has a need (or one not known) goes for his own share. A later looter's such answer ends his own share. No
         error either way (nothing counts toward auto_off); run_done names the corpse looted."""
         run = self.run
-        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], ok=True, nothing=True, note=note,
-                  as_error=as_error or None)
+        self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
+                  ok=True, nothing=True, note=note, as_error=as_error or None)
+        if t.get("rule") == "learn":
+            cs["learn_tried"] = True      # msg_adabd22f49ee (b): tried, nothing for him (_learn_end)
         self._escort_done(t)
         run["cur"].pop(n, None)
         cs["looted"] = True
@@ -1761,11 +1823,52 @@ class Looter:
             who.add(n)
             row = tab.get(str(iid))
             per = len(who) > 1 or bool((row or {}).get("per_person"))
+            if len(who) > 1:
+                cs["pp_found"] = True     # msg_adabd22f49ee (b): two members got it from this corpse: per person
             if row is None or row.get("per_person") != per:
                 tab[str(iid)] = {"per_person": per}
                 changed = True
         if changed:
             self._write_json(self.drops_path, self.drops)
+
+    def _learn_end(self, run):
+        """Supervisor msg_adabd22f49ee (b), at a run's end: each corpse a learning period's later looter tried (rule
+        "learn"): nobody got a per-person item from it -> its kind's misses + 1 (plan.LEARN_CORPSES in a row end the
+        learning period), somebody did -> 0; drops.json written once (local file, no call). The period closing
+        (misses reach LEARN_CORPSES) records the party's open collect objectives then ("open": plan.open_set; Supervisor
+        msg_32f5906e5ee8 A, _learn_reopen) and drops a "reopened" (a period runs from a reopening, without "open",
+        until it closes again)."""
+        changed = False
+        needs = None
+        for cs in run["corpses"].values():
+            if not cs.get("learn_tried") or cs.get("entry") is None:
+                continue
+            tab = self.drops.setdefault(str(cs["entry"]), {})
+            was = tab.get(plan.LEARN_KEY) if isinstance(tab.get(plan.LEARN_KEY), dict) else {}
+            row = dict(was, misses=0 if cs.get("pp_found") else plan.learn_misses(self.drops, cs["entry"]) + 1)
+            if row["misses"] >= plan.LEARN_CORPSES:
+                if needs is None:
+                    needs = {n: plan.needs_of(self.party, n, self.clock(), self.cfg["quests_max_age_s"])
+                             for n in MEMBERS}
+                row["open"] = plan.open_set(needs)
+                row.pop("reopened", None)
+            tab[plan.LEARN_KEY] = row
+            changed = True
+        if changed:
+            self._write_json(self.drops_path, self.drops)
+
+    def _learn_reopen(self, entry, needs):
+        """Supervisor msg_32f5906e5ee8 A (msg_499b7a04d9e2: the default, reopen with 3 more corpses): this kind's
+        learning period closed by its misses, and a member has an open collect objective now that was not open when it
+        closed, for an item this kind's drop table has already shown (plan.learn_new; Supervisor msg_73237288b14f: a
+        mob with no record of the item does not reopen): it opens again, misses 0 and the new ones kept as "reopened"
+        (drops.json written; local file, no call). -> the new ones, or None."""
+        new = plan.learn_new(self.drops, entry, needs)
+        if not new:
+            return None
+        self.drops[str(entry)][plan.LEARN_KEY] = {"misses": 0, "reopened": new}
+        self._write_json(self.drops_path, self.drops)
+        return new
 
     LEFT_NOBODY_WHY = "包满：留在尸体上的东西没有空格够的人能捡"
 
@@ -1805,6 +1908,11 @@ class Looter:
              order.
           2. Else (no such item, or none who needs one has room), as the design's 5.3: the one with the most free
              slots (then 5.5's order), whatever his needs ("别人接了任务也能捡").
+        The run's main counts with his usable free slots in step 2 (plan.usable_free: free - 4, Supervisor
+        msg_33068adefa11), so his 4 kept slots never take what was left for nobody's need; in step 1 with his free
+        slots as they are (a quest item he himself needs: "quest items exempt", the reviewer's reading the
+        Supervisor took), and the task it gives him (or the task of his it joins) says so ("for_quest": _room
+        then takes his free slots as they are too).
         The one picked who already has a task on this corpse (queued, or his now) goes with it, and what was left
         goes with that task ("left": short of room on arrival he passes it on by this rule, _room; review-lootplus-1b-
         postapproval2-20261210 low 1); one still to be judged as a later looter (cs["after"]) is not judged again (one
@@ -1817,7 +1925,10 @@ class Looter:
                   {k for k, o in run["cur"].items() if o["cid"] == cs["id"] and o.get("kind") != "escort"}
         done = (cs["planned"] - pending - cs["after"]) | {n}      # whose task on this corpse is over (n's too)
         needs = {k: plan.needs_of(self.party, k, now, self.cfg["quests_max_age_s"]) or {} for k in MEMBERS}
-        free = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        # Supervisor msg_33068adefa11: the main by his usable free slots (free - 4) in step 2; step 1 (a quest item he
+        # himself needs, "quest items exempt") by his free slots as they are
+        raw = {k: self._free_now(k, members.get(k)) for k in MEMBERS}
+        free = {k: plan.usable_free(k, run["main"], raw[k]) for k in MEMBERS}
         corpse, rec_t = dict(x or {}, id=cs["id"], pos=cs["pos"]), plan.with_trades(rec, self.trades)
         c = self._cfg_run()
         able = [k for k in MEMBERS if k not in done and k in can
@@ -1828,9 +1939,9 @@ class Looter:
             if not mine:
                 continue
             partial = bags.partial_stack(self._inventories().get(k), mine, self.items)
-            if (free[k] or 0) >= bags.need_free("own", self.cfg, partial):
+            if (raw[k] or 0) >= bags.need_free("own", self.cfg, partial):
                 ratio = min(plan.need_ratio(e) for i in mine for e in needs[k][i])
-                picks.append(((ratio, -(free[k] or 0), gear.ORDER.index(k)), k, True, partial))
+                picks.append(((ratio, -(raw[k] or 0), gear.ORDER.index(k)), k, True, partial))
         if not picks:
             picks = [((-(free[k] or 0), gear.ORDER.index(k)), k, False, False) for k in able
                      if (free[k] or 0) >= bags.need_free("own", self.cfg)]
@@ -1842,8 +1953,8 @@ class Looter:
             cs["planned"].add(k)
             run["queues"].setdefault(k, []).append(
                 self._task({"who": k, "kind": "own", "rule": "rest", "quest": quest, "partial": partial or None,
-                            "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg)},
-                           cs))
+                            "left": list(kept), "escort": plan.escort_for(k, cs["pos"], run["main"], rec, self.cfg),
+                            "for_quest": quest or None}, cs))
             return k
         # review-lootplus-1b-postapproval2-20261210 low 1: already going there (his own share): what was left goes
         # with that task, so that short of room on arrival he passes it on (_room), not skips it as his own share
@@ -1851,6 +1962,7 @@ class Looter:
             if o is not None and o["cid"] == cs["id"] and o.get("kind") != "escort":
                 o["left"] = list(dict.fromkeys(list(o.get("left") or ()) + list(kept)))
                 o["quest"] = bool(o.get("quest") or quest)
+                o["for_quest"] = True if quest else o.get("for_quest")   # step 1: his raw free slots at _room
         return k
 
     # ------------------------------------------------------------------------------------------- item_info, gear
@@ -2041,9 +2153,18 @@ class Looter:
         if run["requested"]:
             self._write_request(now, f"run {run['n']} {how}", run["n"])
         secs = round(now - run["t0"], 1)
+        self._learn_end(run)
+        # Supervisor msg_beb3531da368 (text only): the corpses' levels (the record's at the plan) and each item's
+        # quality / class as the item cache has it by now (the item_info loot+ sent for a new item may have come back
+        # since the loot); not known: left out of the text
+        lv = run.get("levels") or {}
+        got = [dict(g, level=lv.get(g.get("id")),
+                    items=[dict(i, **plan.item_marks(i, self.items)) for i in g["items"]]) for g in run["got"].values()]
+        skipped = [dict(s, level=lv.get(str(s.get("id")))) for s in run["skipped"]]
+        manual = [dict(m, level=lv.get(str(m.get("corpse")))) for m in run["manual"]]
         text = plan.summary_text({"n": run["n"], "why": run["why"], "corpses": len(run["corpses"]), "secs": secs,
-                                  "dry_run": run["dry"], "got": list(run["got"].values()), "unsure": run["unsure"],
-                                  "manual": run["manual"], "skipped": run["skipped"], "vendor": run["vendor"]})
+                                  "dry_run": run["dry"], "got": got, "unsure": run["unsure"],
+                                  "manual": manual, "skipped": skipped, "vendor": run["vendor"]})
         if how not in ("done",):
             text += f"（{why}）"
         self._log("stop", run=run["n"], how=how, why=why, kind="B" if halt else "A", halted=stopped or None,
