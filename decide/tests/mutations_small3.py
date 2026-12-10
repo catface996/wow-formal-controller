@@ -24,7 +24,9 @@ resort, all five off the ship before it sails, once a trip (_last_resort, skip_d
 
 Extra fix round (review-small3-followup-20261210, Supervisor msg_2269fa712ca3): x1 the last resort only for one under
 the deck by a fresh status of this tick (aboard, swimming or the breath draining; low alone or off the deck never:
-_under_deck, _deck_check's under); x3 that status read after his last fix and his board_transport; x2 the move_to to
+_under_deck, _deck_check's under); x3 that status read after his last fix and his board_transport, and the key event
+deck_all_off only once a status read after the leave shows all five off (_all_off_watch; one still aboard asked
+again, also the move after a failed leave: _off_deck); x2 the move_to to
 the next wait to all five in the leave's tick, also to one whose leave failed; x4 no dry checkpoint known: still
 leave, wait on the pier where they got off (land_how "pier"), only a failed one walks off the deck."""
 import pathlib
@@ -353,6 +355,29 @@ MUTS = [
     ("x4 no dry point: the wait point kept", E,
      '            r.update(land=None, land_how="pier", land_was=None, dock_prev=None, dry_ship=None)',
      '            r.update(land_how="pier", land_was=None, dock_prev=None, dry_ship=None)', DC),
+    # x3 (the second half, Supervisor point 3): the key event deck_all_off only once a status read after the leave shows
+    # all five off; one still aboard asked again (leave and move, also after a failed leave), a line; the ship gone
+    # without that: ok false
+    ("x3 the watch not run in the dock stage", E,
+     "        self._all_off_watch(v, alive, mem, car, now)   # extra fix round item 3: off it by a status read after it?",
+     "        pass", DC),
+    ("x3 the watch takes a status read as the leave went", E,
+     '            if age is not None and age + self.view_age_s <= fresh_s and ts - age > w["t"]:',
+     '            if age is not None and age + self.view_age_s <= fresh_s and ts - age >= w["t"]:', DC),
+    ("x3 the watch takes any old status read after it", E,
+     '            if age is not None and age + self.view_age_s <= fresh_s and ts - age > w["t"]:',
+     '            if age is not None and ts - age > w["t"]:', DC),
+    ("x3 the key event while some statuses did not come", E, "        if not on and not unseen:\n            r[\"all_off_check\"] = None",
+     "        if not on:\n            r[\"all_off_check\"] = None", DC),
+    ("x3 no line for one still aboard", E, '        if on and on != w["still"]:', "        if False:", DC),
+    ("x3 no ok false once it sailed", E,
+     '        if final or (w["sail_t"] is not None and now - w["sail_t"] >= settle):', "        if final:", DC),
+    ("x3 no ok false before the split stop", E,
+     "                self._all_off_watch(v, alive, mem, car, now, final=True)\n"
+     "                self._stop(f\"{'、'.join(stable)} 走上了船，",
+     "                self._stop(f\"{'、'.join(stable)} 走上了船，", DC),
+    ("x3 no move after a failed leave", E, "                failed.append(n)\n                if not watch:\n                    continue",
+     "                failed.append(n)\n                continue", DC),
 ]
 
 

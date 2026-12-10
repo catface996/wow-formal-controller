@@ -1,6 +1,6 @@
 // Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
 // textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, the
-// "backoff", "deck_breath" and "deck_leave" lines of logs/longmove.jsonl (main.js LONGMOVE_ONLY: no other line of it) and loot+'s key lines of
+// "backoff", "deck_breath" and "deck_all_off" lines of logs/longmove.jsonl (main.js LONGMOVE_ONLY: no other line of it) and loot+'s key lines of
 // logs/lootplus.jsonl (main.js LOOT_ONLY).
 const $ = (s) => document.querySelector(s);
 const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
@@ -262,19 +262,31 @@ function formatCollector(r, t) {
 // collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f): its own game calls each
 // member's at least pace_s apart meanwhile; one line a minute at most (flips: changes in between, late_s: how late);
 // and its "deck_breath" lines (engine.py _deck_check, small-3 item 2): a member counted aboard a ship whose breath
-// drains while it sails (nothing can move him then), one a member a ride, a key event 水下呼吸; and its "deck_leave"
-// lines (engine.py _last_resort, fix round item 4, Supervisor msg_cd24e1ad16cd): someone still under the deck just
-// before it sails, so all five got off it to wait for the next one, once a trip, a key event 水下呼吸
+// drains while it sails (nothing can move him then), one a member a ride, a key event 水下呼吸; and its "deck_all_off"
+// lines (engine.py _all_off_watch, extra fix round item 3, Supervisor msg_2269fa712ca3): someone was still under the
+// deck just before it sailed, so all five were told to get off it to wait for the next one (fix round item 4, once a
+// trip), and a status read after that shows them all off (ok) or the ship left without that (ok false: who still
+// showed aboard), a key event 水下呼吸; the "deck_leave" line of the order itself stays on the long move's page
 const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上', breath: '呼吸条在掉' };
 function formatLongmove(r, t) {
-  if (r.event === 'deck_leave') {
-    const who = Array.isArray(r.members) && r.members.length ? r.members.join('、') : '?';
+  if (r.event === 'deck_all_off') {
+    const list = (x) => (Array.isArray(x) && x.length ? x.join('、') : '');
+    const who = list(r.members) || '?';
     const why = Object.entries(r.why && typeof r.why === 'object' ? r.why : {})
       .map(([n, w]) => `${n} ${(Array.isArray(w) ? w : []).map((x) => DECK_WHY[x] || x).join('、')}`).join('；');
-    const failed = Array.isArray(r.failed) && r.failed.length ? `；${r.failed.join('、')} 的 leave_transport 没成功，船停着时再发` : '';
+    const failed = list(r.failed) ? `；${list(r.failed)} 的 leave_transport 第一次没成功，又发了` : '';
+    if (r.ok === false) {
+      const parts = [list(r.aboard) ? `${list(r.aboard)} 还在船上` : '', list(r.unseen) ? `${list(r.unseen)} 下船后没有新的状态` : '']
+        .filter(Boolean).join('，');
+      return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: (r.aboard || r.members || [])[0] || null,
+        text: `船上 ${who} 在甲板下掉气，开船前叫了全员下船，没能确认都下来了：${parts || '?'}`
+          + `（叫下船时还有 ${r.sails_in ?? '?'} 秒开船，过了 ${r.after_s ?? '?'} 秒${r.sailed ? '，船已经开了' : ''}${why ? `；${why}` : ''}）${failed}` };
+    }
+    const where = r.how === 'pier' ? '不知道岸上的点，在码头原地等下一班'
+      : r.to ? `下一班在岸上 ${xyz(r.to)} 等${r.dry_yd != null ? `（离码头 ${r.dry_yd} 码）` : ''}` : '等下一班';
     return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: (r.members || [])[0] || null,
-      text: `船上 ${who} 在甲板下掉气，开船前全员下船，等下一班（还有 ${r.sails_in ?? '?'} 秒开船${why ? `；${why}` : ''}）`
-        + `${r.to ? `，下一班在岸上 ${xyz(r.to)} 等${r.dry_yd != null ? `（离码头 ${r.dry_yd} 码）` : ''}` : ''}${failed}；这一趟只做这一次` };
+      text: `船上 ${who} 在甲板下掉气，开船前全员下船了（还有 ${r.sails_in ?? '?'} 秒开船时叫的，${r.after_s ?? '?'} 秒后的状态显示都不在船上`
+        + `${why ? `；${why}` : ''}），${where}${failed}；这一趟只做这一次` };
   }
   if (r.event === 'deck_breath') {
     const also = (Array.isArray(r.why) ? r.why : []).filter((x) => x !== 'breath').map((x) => DECK_WHY[x] || x).join('、');
