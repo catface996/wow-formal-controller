@@ -1221,6 +1221,14 @@ f = g({ action: { do: 'move', pos: [-10977, 534.5, 24], why: 'just surfaced, Owe
   by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
 check('the step ashore', f.text.includes('移动到 (-10977, 535, 24)') && f.text.includes('脱战'), f);
 check('the breath key tip: wait ashore for a main in the water', R.KEY_TIP.breath.includes('主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟'), R.KEY_TIP.breath);
+// Supervisor msg_a7f6798a3bf4 (2): the wait's key event after 60 s (decide/trees/breath.py _main_wait)
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 60, main_yd: 22.1, main_at: [-2, 0, 0], at: [20, 0, 2], ashore: true, n: 1 });
+check('breath main_wait ashore: a key event', f.key === 'breath' && f.cls === 'c-incident' && f.who === 'Owenheal'
+  && f.text.startsWith('【等主力出水】Owenheal 在岸上等主力 Owentank 出水，已等 60 秒（离主力 22.1 码）') && f.text.includes('第 1 次提醒'), f);
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 120, main_yd: null, main_at: null, at: null, ashore: false, n: 2 }, 'frost', 'Owenfrost');
+check('breath main_wait floating, no main position', f.text.startsWith('【等主力出水】Owenfrost 浮在水面（没有上岸的点）等主力 Owentank 出水，已等 120 秒：')
+  && !/undefined|null/.test(f.text), f);
+check('the breath key tip: the wait\'s key event every 60 s', R.KEY_TIP.breath.includes('等满 60 秒记一条关键事件，之后每 60 秒最多再记一条'), R.KEY_TIP.breath);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });

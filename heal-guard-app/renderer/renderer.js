@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -586,8 +586,8 @@ const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一�
 const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上方，水平不到 8 码', far: '剩的气游不到', failed: '试过不行',
   tried: '已经试过一次' };
 const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error',
-  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', ashore: 'c-event', shore_wait: 'c-event' };
-function breathText(r) {
+  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', ashore: 'c-event', shore_wait: 'c-event', main_wait: 'c-incident' };
+function breathText(r, member) {
   const left = r.left_s != null ? `剩 ${r.left_s} 秒${r.max_s ? `（满 ${r.max_s} 秒）` : ''}` : '';
   const where = r.at ? `，在 ${xyz(r.at)}` : '';
   const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
@@ -629,12 +629,15 @@ function breathText(r) {
     // small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, the main still in the water
     case 'ashore': return `浮上来了，主力 ${r.main || '?'} 还在水里：不跟随、不走向主力，先上岸：走到${r.source === 'member' ? `站在干地上的 ${r.member || '?'} 那里` : '自己待过的干地'} ${xyz(r.to)}（${r.yd ?? '?'} 码）${where}`;
     case 'shore_wait': return `上岸了，主力 ${r.main || '?'} 还在水里：在岸上等它出水再跟随（浮上来 ${r.after_s ?? '?'} 秒）${where}`;
+    // Supervisor msg_a7f6798a3bf4 (2): the key event of that wait, after 60 s, then at most one every 60 s
+    case 'main_wait': return `【等主力出水】${member || '?'} ${r.ashore ? '在岸上' : '浮在水面（没有上岸的点）'}等主力 ${r.main || '?'} 出水，已等 ${r.wait_s ?? '?'} 秒`
+      + `${r.main_yd != null ? `（离主力 ${r.main_yd} 码）` : ''}：不跟随、不走向主力，主力出水才跟（第 ${r.n ?? '?'} 次提醒，每 60 秒最多一次）${where}`;
     case 'log_error': return `呼吸日志出错（不影响决策）：${r.error || ''}`;
     default: return `呼吸：${r.breath}`;
   }
 }
 function formatBreath(r, t, member) {
-  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r), key: 'breath', who: member };
+  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r, member), key: 'breath', who: member };
 }
 
 // ---------------------------------------------------------------- rotation lines (decide/trees/shared.py self_buff_check,

@@ -15,9 +15,12 @@ under a yard of reach); _keep_main_dry after the own stale-status return (only w
 10 s); b: _main_wet without its "not itself" (only b_follow reads the wait, and no healer or mage is in the lead chain,
 so b_follow never has itself as the main); c: the first walk's start moved to where the main stands (_water_lines:
 the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there).
-Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there).
+Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there;
+low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8; Supervisor msg_a7f6798a3bf4
+(2) the main_wait key line).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
-also kept for "up" (w_there_unread leaves "up" out itself)."""
+also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
+same pass as wet_t, never before: the shore wait also needs the main in the water)."""
 import pathlib
 import sys
 
@@ -139,6 +142,24 @@ MUTS = [
     ("b the ashore step re-sent every 1.5 s", S,
      """onto dry ground ({ref['source']})") if to else None""",
      """onto dry ground ({ref['source']})", FOLLOW_MOVE_S) if to else None""", DB),
+    # Supervisor msg_a7f6798a3bf4 (2): the wait's key event "main_wait" after 60 s, then at most one every 60 s
+    ("b main_wait every round", B,
+     '    if waited < MAIN_WAIT_EVERY_S or c.now - after.get("long_t", -1e9) < MAIN_WAIT_EVERY_S:',
+     "    if waited < MAIN_WAIT_EVERY_S:", D),
+    ("b main_wait counted from the ok", B, '    waited = c.now - after["wet_t"]\n', '    waited = c.now - after["t"]\n', D),
+    ("b main_wait only the first", B,
+     '    if waited < MAIN_WAIT_EVERY_S or c.now - after.get("long_t", -1e9) < MAIN_WAIT_EVERY_S:',
+     '    if waited < MAIN_WAIT_EVERY_S or after.get("long_t") is not None:', D),
+    ("b main_wait never", B, '    log(c, "main_wait", lambda:', '    (lambda *a: None)(c, "main_wait", lambda:', D),
+    ("b main_wait again in the same pass's time (a slack)", B,
+     '    if waited < MAIN_WAIT_EVERY_S or c.now - after.get("long_t", -1e9) < MAIN_WAIT_EVERY_S:',
+     '    if waited < MAIN_WAIT_EVERY_S - TICK_SLACK_S or c.now - after.get("long_t", -1e9) < 0.0:', D),
+    ("b main_wait while its own bar drains", B,
+     '    if after and not ep and _main_wet(c) and (r is None or not r["draining"]):',
+     "    if after and _main_wet(c):", D),
+    ("b main_wait without the main in the water", B,
+     '    if after and not ep and _main_wet(c) and (r is None or not r["draining"]):',
+     '    if after and not ep and (r is None or not r["draining"]):', D),
     # item c: longmove's water memory (longmove/water.py, engine.py, http.py, live.py)
     ("c the stop not remembered", E, '                    self._water_learn(mm.get("map"), [r1(q) for q in pts],',
      '                    (lambda *a: None)(mm.get("map"), [r1(q) for q in pts],', LW),

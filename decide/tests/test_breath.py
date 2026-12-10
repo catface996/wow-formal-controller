@@ -5,6 +5,7 @@ small-4 A (Supervisor msg_5486c43a8f97; incident 2026-12-10 08:39-08:43 UTC Dusk
 once (Dry, Duskwood20261210); small-4 B: just surfaced, no follow back into the water while the main swims (ShoreWait,
 Duskwood20261210 08:40).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import contextlib
 import json
 import math
 import unittest
@@ -1614,6 +1615,120 @@ class ShoreWait(unittest.TestCase):
         self.assertEqual((to, ref), ([30.0, 0.0, 0.0], {"source": "own_dry", "yd": 30.0}), "its own first")
         to, ref = breath.ashore_point(ctx(own=[(2, 0, 0)], members=[("Owenlight", (5, 0, 0))]))
         self.assertEqual((to, ref), ([5.0, 0.0, 0.0], {"source": "member", "member": "Owenlight", "yd": 5.0}))
+
+
+class MainWaitLine(unittest.TestCase):
+    """Supervisor msg_a7f6798a3bf4 (2): small-4 B's wait for a main in the water logs one key line ("main_wait":
+    "X 在岸上等主力出水，已等 N 秒") after 60 s, then at most one more every 60 s; counted from the first pass of the
+    wait that saw the main in the water (also while it floats with no point ashore); it changes no decision."""
+
+    surfaced = ShoreWait.surfaced
+
+    def waits(self, p, rounds, heal=lambda p, k: on_land(p, HEAL, pos=(20.0, 0.0, 2.0)), main_wet=lambda k: True):
+        """`rounds` rounds of the wait: the healer as heal(p, k) puts it, the main swimming at (-2, 0, 0) (or on land
+        there where main_wet(k) is false) -> [(k, decision, main_wait lines so far)]."""
+        out = []
+        for k in range(rounds):
+            heal(p, k)
+            if main_wet(k):
+                under(p, TANK, None, pos=(-2.0, 0.0, 0.0))
+            else:
+                on_land(p, TANK, pos=(-2.0, 0.0, 0.0))
+            d = p.round()[HEAL]
+            out.append((k, d, [r for r in lines(p, HEAL) if r["breath"] == "main_wait"]))
+        return out
+
+    def test_one_line_after_60_s_then_one_every_60_s(self):
+        p, _n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0))
+        got = self.waits(p, 121)
+        self.assertEqual([k for k, _d, ln in got if len(ln) != (0 if k < 60 else 1 if k < 120 else 2)], [])
+        first, second = got[-1][2]
+        self.assertEqual((first["main"], first["wait_s"], first["main_yd"], first["main_at"], first["at"], first["ashore"],
+                          first["n"]), (TANK, 60.0, 22.1, [-2.0, 0.0, 0.0], [20.0, 0.0, 2.0], True, 1))
+        self.assertEqual((second["wait_s"], second["n"]), (120.0, 2))
+
+    def test_the_main_out_at_70_s_the_wait_ends_and_no_more_lines(self):
+        p, n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0))
+        got = self.waits(p, 140, main_wet=lambda k: k < 70)
+        self.assertEqual(len(got[-1][2]), 1)
+        dry = next(r for r in lines(p, HEAL) if r["breath"] == "dry")
+        self.assertEqual(dry["main_wait_s"], 70.0)
+        self.assertIn("follow", tools(p, HEAL, n0), "then it follows as usual")
+
+    def test_floating_with_no_point_ashore_counts_too_from_the_main_in_the_water(self):
+        """Its only dry point 1 yd off (no step ashore: it holds at the surface); the main on land at first, in the
+        water from 10 s on: the line 60 s after that (not 60 s after the ok, not from a wait ashore it never had)."""
+        p, n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0), dry=((9.0, 1.0, 1.0),))
+        float_ = lambda p, k: under(p, HEAL, 40, state="recovering", pos=(8, 0, 0))   # noqa: E731
+        got = self.waits(p, 75, heal=float_, main_wet=lambda k: k >= 10)
+        self.assertEqual([k for k, _d, ln in got if ln][:1], [70])
+        w = got[-1][2][0]
+        self.assertEqual((w["wait_s"], w["ashore"], w["main_yd"]), (60.0, False, 10.0))
+        self.assertNotIn("shore_wait", events(p, HEAL))
+        self.assertNotIn("follow", tools(p, HEAL, n0))
+        self.assertEqual([d["action"] for k, d, _ln in got if k >= 10], [None] * 65, "it holds while the main swims")
+
+    def test_two_passes_of_a_round_one_line(self):
+        """The second action's pass runs prepare again at the same time: no second line (no TICK_SLACK_S)."""
+        from types import SimpleNamespace
+        me = {"state": "alive", "pos": [20.0, 0.0, 2.0], "map": 0}
+        col = {"swimming": False, "breath": None, "status_age_s": 0.2}
+        c = SimpleNamespace(name=HEAL, my=me, me=col, now=1000.0, info={"source": {"ts": 1000.0}}, flags={},
+                            memory={breath.AFTER: {"t": 939.0, "walks": 0, "wet_t": 940.0}},
+                            main={"name": TANK, "pos": [-2.0, 0.0, 0.0]},
+                            members={HEAL: me, TANK: {"state": "alive", "pos": [-2.0, 0.0, 0.0], "map": 0}},
+                            collected={HEAL: col, TANK: {"swimming": True, "breath": None, "status_age_s": 0.2}})
+        for _ in range(2):
+            breath.prepare(c)
+        self.assertEqual([r["breath"] for r in c.flags["breath_log"]].count("main_wait"), 1)
+        c.now = c.info["source"]["ts"] = 1059.9
+        breath.prepare(c)
+        self.assertEqual([r["breath"] for r in c.flags["breath_log"]].count("main_wait"), 1, "59.9 s later: none")
+        c.now = c.info["source"]["ts"] = 1060.0
+        breath.prepare(c)
+        self.assertEqual([r["breath"] for r in c.flags["breath_log"]].count("main_wait"), 2)
+
+    def test_a_new_wait_counts_from_0_and_none_while_its_own_bar_drains(self):
+        p, _n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0))
+        self.waits(p, 30)
+        for left in range(60, 26, -1):                                 # under water again (the old wait at 30-63 s)
+            under(p, HEAL, left, pos=(5, 0, -10))
+            under(p, TANK, None, pos=(-2.0, 0.0, 0.0))
+            p.round()
+        self.assertEqual([r for r in lines(p, HEAL) if r["breath"] == "main_wait"], [], "not while its bar drains")
+        oks = [r for r in lines(p, HEAL) if r["breath"] == "ok"]
+        got = self.waits(p, 63)                                       # ashore again: a new wait
+        self.assertEqual(len([r for r in lines(p, HEAL) if r["breath"] == "ok"]), len(oks) + 1)
+        self.assertEqual([k for k, _d, ln in got if ln][:1], [61], "60 s after the pass after its ok (k 0)")
+        self.assertEqual((got[-1][2][0]["wait_s"], got[-1][2][0]["n"]), (60.0, 1))
+
+    def test_the_line_changes_no_decision(self):
+        """The same rounds (floating 40 s with a point ashore 6 yd off, then ashore, the main out at 125 s) with the
+        line and with _main_wait taken out: the same decisions and game calls, word for word."""
+        def heal(p, k):
+            if k < 40:
+                under(p, HEAL, 40, state="recovering", pos=(8, 0, 0))
+            else:
+                on_land(p, HEAL, pos=(14.0, 0.0, 1.0))
+
+        def run(off):
+            p, _n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0), dry=((30.0, 0.0, 2.0), (14.0, 0.0, 1.0)))
+            with mock.patch.object(breath, "_main_wait", lambda *a: None) if off else contextlib.nullcontext():
+                out = [(d["by"], d["action"]) for _k, d, _ln in self.waits(p, 130, heal=heal, main_wet=lambda k: k < 125)]
+            return out, [c[1:] for c in p.games[HEAL].acts()], [r["breath"] for r in lines(p, HEAL)].count("main_wait")
+        on, off = run(False), run(True)
+        self.assertEqual((on[2], off[2]), (2, 0))
+        self.assertEqual(on[:2], off[:2], "the same decisions and game calls")
+        self.assertIn("move_to", [c[0] for c in on[1]])
+
+    def test_a_stale_status_meanwhile(self):
+        """Its own status older than 10 s for 20 rounds (prepare returns early): no error, the count goes on."""
+        p, _n0, _d = self.surfaced(main=(-2.0, 0.0, 0.0))
+        stale = lambda p, k: on_land(p, HEAL, pos=(20.0, 0.0, 2.0), age=breath.STALE_S + 1)   # noqa: E731
+        got = self.waits(p, 30) + self.waits(p, 20, heal=stale) + self.waits(p, 15)
+        self.assertEqual([k for k, (_k, _d, ln) in enumerate(got) if ln][:1], [60])
+        self.assertNotIn("log_error", events(p, HEAL))
+        self.assertEqual(got[-1][2][0]["wait_s"], 60.0)
 
 
 # ---------- the incident: 2026-12-09 12:09-12:11 UTC, Hillsbrad (Supervisor msg_65f987b845e3) ----------

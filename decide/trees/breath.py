@@ -129,6 +129,10 @@ pass; console key kind 「水下呼吸」):
   ashore    small-4 B: just surfaced, still swimming, the main in the water: the dry point b_follow walks it to (to,
             source own_dry / member, member, yd), once a point.
   shore_wait  small-4 B: out of the water itself, the main still in it: it waits ashore (main, at), once a wait.
+  main_wait  small-4 B, the key event (Supervisor msg_a7f6798a3bf4 (2)): it has waited MAIN_WAIT_EVERY_S (60 s) or more
+            for a main in the water (counted from the first pass of the wait that saw the main in it, also while it
+            still floats with no point ashore), then at most one every 60 s: main, wait_s, main_yd, main_at, at,
+            ashore (its own status says not swimming), n. Not while its own bar drains or its status is stale.
   log_error a log line failed; never changes the decision."""
 import math
 
@@ -178,6 +182,9 @@ MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for t
 EPISODE, AIR, TRACK, DRY = "breath", "breath_air", "breath_track", "breath_dry"     # memory keys
 AFTER = "breath_after"   # memory key: the follow wait after a surfacing (review-breath-w1-w5-20261209 item 2)
 MAIN_DRY = "breath_main_dry"   # memory key: the main's dry trail (small-4 A, the "dry_main" way)
+# small-4 B's wait for a main in the water: one key line after this long, then at most one this often (Supervisor
+# msg_a7f6798a3bf4 (2): "在岸上等主力出水，已等 N 秒")
+MAIN_WAIT_EVERY_S = 60.0
 
 
 def _num(v):
@@ -363,6 +370,27 @@ def note_ashore(c, after, to, ref):
         log(c, "ashore", lambda: {"to": _p(to), **ref, "main": (c.main or {}).get("name"), "at": _p(c.my.get("pos"))})
 
 
+def _main_wait(c, after, pos):
+    """Supervisor msg_a7f6798a3bf4 (2), the key event of small-4 B's wait: how long it has waited for a main in the
+    water, counted from the first pass of this wait that saw the main in it (after["wet_t"]; also while it still floats
+    with no point ashore, not only once ashore: "ashore_t" would miss that); from MAIN_WAIT_EVERY_S on one "main_wait"
+    line, then at most one a MAIN_WAIT_EVERY_S (after["long_t"]; no TICK_SLACK_S: a second pass at the same time adds
+    none). Only while its own bar does not drain and no episode is open (the pass whose "ok" ends one may start a new
+    wait: counted from 0 again); nothing while its own status is stale (prepare returns before). Never changes a
+    decision."""
+    after.setdefault("wet_t", c.now)
+    waited = c.now - after["wet_t"]
+    if waited < MAIN_WAIT_EVERY_S or c.now - after.get("long_t", -1e9) < MAIN_WAIT_EVERY_S:
+        return
+    after["long_t"], after["long_n"] = c.now, after.get("long_n", 0) + 1
+    name = (c.main or {}).get("name")
+    i = c.members.get(name) if name else None
+    mpos = i.get("pos") if isinstance(i, dict) else None
+    log(c, "main_wait", lambda: {"main": name, "wait_s": round(waited, 1),
+                                 "main_yd": round(dist(pos, mpos), 1) if pos and mpos else None, "main_at": _p(mpos),
+                                 "at": _p(pos), "ashore": c.me.get("swimming") is False, "n": after["long_n"]})
+
+
 def surfaced_lately(c):
     """After a surfacing (A_breath took over this episode) until its own fresh status says it is out of the water with
     the bar gone or full (memory["breath_after"], kept by prepare): shared.b_follow sends no server follow (review-
@@ -480,6 +508,9 @@ def prepare(c):
                                    **({"main_wait_s": round(c.now - aft["ashore_t"], 1)}
                                       if aft.get("ashore_t") is not None else {}),
                                    **({"ashore_walks": aft["ashore_walks"]} if aft.get("ashore_walks") else {})})
+    after = m.get(AFTER)     # (none any more when "dry" just ended it)
+    if after and not ep and _main_wet(c) and (r is None or not r["draining"]):
+        _main_wait(c, after, pos)   # not in the pass that ends an episode: its "ok" may start a new wait (below)
     if r is None or not r["draining"]:
         if pos:
             m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}
