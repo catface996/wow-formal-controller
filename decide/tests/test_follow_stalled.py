@@ -17,7 +17,8 @@ review-small2-20261210 item 2): after FOLLOW_STALL_TRIES re-sends without a step
 b_follow's refused branch walks to where the main stands (TheFollowNeverMovesIt, AtLongmovesStart). Once the follow
 was counted so in this out-of-combat stretch, every later stall walks at once, wherever it is, without the re-sends
 (Supervisor msg_7336a6783da6 (1), review-small2-followup2-20261210; within 20 yd of where it was refused before,
-msg_19a5fe3bbf60 for review-small2-followup-20261210 item 2: RefusedBefore, A600YdWalk).
+msg_19a5fe3bbf60 for review-small2-followup-20261210 item 2: RefusedBefore, A600YdWalk); after a refusal also while
+the main stands beyond 5 yd (review-small2-postapproval-20261210 item 1).
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import math
 import unittest
@@ -53,6 +54,26 @@ def standing_follower(sim=Sim, at=START, stood_s=440):
         d = s.round()
         assert d["action"] is None, d["by"]
     return s
+
+
+def turn(s):
+    """One round. The healer's Sim walks Owenheal s.walk_yd a round toward its last accepted move; the mage's does not
+    move Owenfrost at all, so here it walks the same way (s.walk_yd, s.dest; nothing while walk_yd is unset)."""
+    d = s.round()
+    if not isinstance(s, TM.Sim):
+        return d
+    a = d["action"] or {}
+    if a.get("do") == "move" and (d["result"] or {}).get("ok"):
+        s.dest = a["pos"]
+    yd, to = getattr(s, "walk_yd", 0.0), getattr(s, "dest", None)
+    if yd and to:
+        p = s.party["Owenfrost"]["pos"]
+        gap = math.dist(p[:2], to[:2])
+        k = 1.0 if gap <= yd else yd / gap
+        s.set("Owenfrost", pos=(p[0] + (to[0] - p[0]) * k, p[1] + (to[1] - p[1]) * k, p[2]))
+        if gap <= yd:
+            s.dest = None
+    return d
 
 
 class TheStart_00_39_40(unittest.TestCase):
@@ -442,7 +463,10 @@ class RefusedBefore(unittest.TestCase):
     it was refused), for the rest of this out-of-combat stretch: a fight forgets it, and so does the server follow seen
     to move the character again, counted from where it stood FOLLOW_STALL_S still under that follow (the rest of an
     earlier move_to is not the follow's). The follow never moves Owenheal (the Sim moves it only toward its last
-    accepted move_to, and on after a follow: the server's move_to is not stopped by it either)."""
+    accepted move_to, and on after a follow: the server's move_to is not stopped by it either). After a refusal a
+    follow that has not moved it is a stall also while the main stands beyond FOLLOW_MAX_YD
+    (review-small2-postapproval-20261210 item 1: longmove waiting for Owenheal, the follow sent every 3 s without a
+    step until the move stopped after 40 s), within FOLLOW_MAX_YD of a main who stands still never."""
 
     @staticmethod
     def walks(out):
@@ -452,14 +476,14 @@ class RefusedBefore(unittest.TestCase):
     def resends(out):
         return [i for i, d in enumerate(out) if follows(d) and follows(d)[0] == "B_out_of_combat/follow_stalled"]
 
-    def refused_at_the_start(self, walk_yd=7.2):
+    def refused_at_the_start(self, walk_yd=7.2, sim=Sim):
         """The main walks 9 yd off and stands: two re-sends (rounds 2, 4), the walk to him (round 6)."""
-        s = standing_follower()
+        s = standing_follower(sim=sim)
         s.walk_yd = walk_yd
         out = []
         for yd in (0.0, 3.0, 6.0, 9.0, 9.0, 9.0, 9.0):
             s.set("Owentank", pos=along(START, STEP, yd))
-            out.append(s.round())
+            out.append(turn(s))
         self.assertEqual((self.resends(out), self.walks(out)), ([2, 4], [6]))
         self.assertEqual(s.guard.memory["follow_refused_once"]["at"], list(START))
         return s, out
@@ -467,7 +491,7 @@ class RefusedBefore(unittest.TestCase):
     def on(self, s, out, path):
         for p in path:
             s.set("Owentank", pos=tuple(p))
-            out.append(s.round())
+            out.append(turn(s))
         return out
 
     @staticmethod
@@ -547,6 +571,52 @@ class RefusedBefore(unittest.TestCase):
         self.assertIn("(the follow does not move it)", follows(out[23])[1])
         self.assertIn("the follow sent again 2 times did not move it", moves(out[27])[2])
 
+    def test_a_step_of_0_6_yd_forgets_it(self):
+        """The reviewer's z8 (review-small2-postapproval-20261210 item 3): FOLLOW_STALL_ME_YD 0.5 yd from where it stood
+        is the follow's step, so one of 0.6 yd forgets the refusal already (the test above: 0.4 yd and 1.2 yd)."""
+        s, out, far = self.far_away()
+        s.set("Owenheal", pos=self.east(s.party["Owenheal"]["pos"], 0.6))
+        self.on(s, out, [far])
+        self.assertNotIn("follow_refused_once", s.guard.memory)
+
+    def main_stands_beyond_5_yd(self, sim=Sim, rounds=36):
+        """Refused at the start (it walks 5 yd a round); the main walks on east 7 yd a round from round 7 while the
+        refused walk goes, and stands from round 16 on, the round the follow goes again (27 yd): it walks the rest
+        of its last move_to (to where he stood round 15) under the follow and stops 7 yd short of him round 20."""
+        s, out = self.refused_at_the_start(walk_yd=5.0, sim=sim)
+        p = along(START, STEP, 9.0)
+        self.on(s, out, [self.east(p, 7.0 * min(k, 10)) for k in range(1, rounds - 6)])
+        return s, out, self.east(p, 70.0)
+
+    def test_a_main_who_stands_beyond_5_yd_walks_at_once(self):
+        """review-small2-postapproval-20261210 item 1: the follow again (round 16) and follow_main's re-send 3 s later
+        (round 19, 12 yd) find the main standing; it stands 7 yd short of him from round 20. Round 22, FOLLOW_STALL_S
+        after that re-send without a step, it walks to him; the follow again FOLLOW_REFUSED_S later, 0 yd. a68cb8a:
+        the stall needed a walking main, and follow_main sent the follow every 3 s ("Owentank 7 yd, not moving 3 s",
+        rounds 23, 26, ...) without a step, as while longmove waits for it until straggle_max_s 40 s stop the move."""
+        s, out, stop = self.main_stands_beyond_5_yd()
+        self.assertEqual(self.walks(out), [6, 22])
+        self.assertEqual([i for i, d in enumerate(out) if i > 6 and follows(d)], [16, 19, 32])
+        self.assertEqual(follows(out[19]), ("B_out_of_combat/follow_main", "Owentank 12 yd"))
+        by, pos, why = moves(out[22])
+        self.assertEqual(pos, [round(v, 2) for v in stop], "to where the main stands")
+        self.assertIn("Owentank 7 yd: it 0.0 yd in 2 s, the follow was refused 16 s ago in this out-of-combat stretch",
+                      why)
+        self.assertEqual(follows(out[32]), ("B_out_of_combat/follow_main", "Owentank 0 yd"))
+        self.assertLessEqual(math.dist(s.party["Owenheal"]["pos"], stop), S.FOLLOW_MAX_YD)
+
+    def test_within_5_yd_of_a_main_who_stands_never_after_a_refusal_too(self):
+        """The user's "no re-send within 5 yd" of a main who stands holds after a refusal too: it stands under the
+        follow (far_away), the main steps 4 yd off and stands: no follow, no walk, no follow_stalled round, the follow
+        sent round 16 stays on (a stall there cleared it and sent it again after FOLLOW_REFUSED_S)."""
+        s, out, far = self.far_away()
+        sent = s.guard.memory["follow"]["sent"]
+        self.on(s, out, [self.east(far, 4.0)] * 14)
+        self.assertEqual([follows(d) or moves(d) for d in out[20:]], [None] * 14)
+        self.assertNotIn("Owenheal/B_out_of_combat/follow_stalled", [d["by"] for d in out[20:]])
+        self.assertEqual(s.guard.memory["follow"]["sent"], sent)
+        self.assertIn("follow_refused_once", s.guard.memory)
+
     def test_a_follow_over_keeps_it(self):
         """A follow that is over (here a drink's stop_follow) says nothing of the server follow moving it."""
         s, out, far = self.far_away()
@@ -583,19 +653,18 @@ class RefusedBefore(unittest.TestCase):
         self.assertNotIn("follow_refused_once", s.guard.memory)
 
     def test_the_mage_too(self):
-        """The mage's B row is the same (its Sim does not move it at all: the walks do not either)."""
-        s = standing_follower(sim=TM.Sim)
-        out = []
-        for yd in (0.0, 3.0, 6.0) + (9.0,) * 15 + (12.0, 15.0, 18.0, 21.0):
-            s.set("Owentank", pos=along(START, STEP, yd))
-            out.append(s.round())
-        walks = [i for i, d in enumerate(out) if (d["action"] or {}).get("do") == "move"
-                 and d["by"] == "Owenfrost/B_out_of_combat/follow_stalled"]
-        self.assertEqual(len(walks), 2, [(d["by"], (d["action"] or {}).get("do")) for d in out])
-        self.assertIn("the follow was refused 13 s ago in this out-of-combat stretch (0 yd from here)",
-                      out[walks[1]]["action"]["why"])
-        self.assertFalse([d for d in out[walks[0] + 1:walks[1]] if follows(d)
-                          and follows(d)[0] == "B_out_of_combat/follow_stalled"], "no re-send there")
+        """The mage's B row is the same: test_a_main_who_stands_beyond_5_yd_walks_at_once's scene, Owenfrost walking
+        5 yd a round toward its last accepted move (turn). a68cb8a's version let it stand (its Sim does not move it)
+        9 yd from the main who stood after the refused walk, and counted on the stall waiting for him to walk on."""
+        s, out, stop = self.main_stands_beyond_5_yd(sim=TM.Sim)
+        self.assertEqual(self.walks(out), [6, 22])
+        self.assertEqual([i for i, d in enumerate(out) if i > 6 and follows(d)], [16, 19, 32])
+        self.assertEqual(out[22]["by"], "Owenfrost/B_out_of_combat/follow_stalled")
+        by, pos, why = moves(out[22])
+        self.assertEqual(pos, [round(v, 2) for v in stop])
+        self.assertIn("Owentank 7 yd: it 0.0 yd in 2 s, the follow was refused 16 s ago in this out-of-combat stretch",
+                      why)
+        self.assertLessEqual(math.dist(s.party["Owenfrost"]["pos"], stop), S.FOLLOW_MAX_YD)
 
 
 class A600YdWalk(unittest.TestCase):
@@ -604,15 +673,18 @@ class A600YdWalk(unittest.TestCase):
     Its server follow never moves it: 101 s, the two re-sends only at the start, then a walk at the first stall each
     time, and longmove waits for Owenheal 5 times about 2 s (6104c14: 125 s, two re-sends before every walk and 6
     waits of 4-6 s; each refusal 71-91 yd from the last, beyond its 20 yd). A follow that works, starting 0-3 s after
-    the call (a re-sent one does not restart it): 86-88 s, no walk, as before."""
+    the call (a re-sent one does not restart it): 86-88 s, no walk, as before. With group_yd 24 (the reviewer's
+    cycle_trace.py, review-small2-postapproval-20261210 item 1) 107 s; a68cb8a stopped at 74 s ("Owenheal 掉队 28 码，
+    等了 40 秒没跟上"): follow_main's 3 s re-send came in the round longmove stood the main to wait for Owenheal, and
+    with the main standing no stall was seen after the refusal."""
 
-    def run_walk(self, works, react=0.0, yd=600.0):
+    def run_walk(self, works, react=0.0, yd=600.0, **over):
         from longmove.tests import test_engine as TE
         with mock.patch.object(TE, "GUARD_FOLLOW", ("Owenfrost",)):   # Owenheal: only its tree's follow / move
             wd = TE.World([TE.walk_seg(1, (0, 0, 0), (yd, 0.0, 0.0))])
             for m in wd.m.values():
                 m["pos"] = [0.0, 0.0, 0.0]
-            w = TE.walker(wd)
+            w = TE.walker(wd, **over)
             self.assertTrue(w.start(f"0:{yd},0,0")["ok"])
             s = standing_follower(at=(0.0, 0.0, 0.0))
             pending, by, t0 = None, {}, wd.now
@@ -645,6 +717,13 @@ class A600YdWalk(unittest.TestCase):
         self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 2, by)
         self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 7, by)
         self.assertEqual(len(waits), 5, waits)
+
+    def test_the_follow_never_moves_it_group_yd_24(self):
+        phase, secs, by, _waits = self.run_walk(False, group_yd=24.0)
+        self.assertEqual(phase, "arrived")
+        self.assertLessEqual(abs(secs - 107), 2, secs)
+        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 2, by)
+        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 7, by)
 
     def test_a_follow_that_works(self):
         for react in (0.0, 1.0, 2.0, 3.0):

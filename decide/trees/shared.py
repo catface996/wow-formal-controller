@@ -1823,7 +1823,8 @@ def follow_stalled(c):
     rounds' (about once a second): "within the last 2 s" is the sample at least 1.5 s old, FOLLOW_REACT_S the one at
     least 0.5 s old (TICK_SLACK_S). Once refollow sent it again and the character has not moved since, the stall goes
     on also while the main stands beyond FOLLOW_MAX_YD (_stall_goes_on; review-small2-20261210 item 2), so the
-    FOLLOW_STALL_TRIES re-sends and then the walk come there too."""
+    FOLLOW_STALL_TRIES re-sends and then the walk come there too; so does the walk at the first stall once the follow
+    was refused in this out-of-combat stretch (review-small2-postapproval-20261210 item 1)."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f, pos = c.memory, c.main, c.memory.get("follow"), c.my.get("pos")
     if not f or not pos or not main or not main.get("pos") or main["name"] == c.name or f.get("id") != main["id"]:
@@ -1850,22 +1851,31 @@ def follow_stalled(c):
 
 def _stall_goes_on(c, a, f, main, pos):
     """follow_stalled once a stall was seen (memory["follow_stall"] on this main: refollow sent the follow again, and
-    the character has not moved FOLLOW_STALL_ME_YD since, follow_watch): still stalled while the follow sent again
-    has had its FOLLOW_STALL_S (the window's first sample a no older than it), the character moved less than
-    FOLLOW_STALL_ME_YD in that window and the main is farther than FOLLOW_MAX_YD, whether he still walks or stands now
-    (review-small2-20261210 item 2: longmove's start stands the main at its first 15 yd step and waits for the
-    follower; a stall that needed a walking main never came again there, and the follow went every REFOLLOW_S for
-    the start's whole 40 s). Within FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main
-    who stands). -> follow_stalled's dict (with "again": the re-sends so far) or None."""
+    the character has not moved FOLLOW_STALL_ME_YD since, follow_watch), or once the follow was counted as refused in
+    this out-of-combat stretch (memory["follow_refused_once"], refollow; on whichever main): still stalled while the
+    follow (sent again) has had its FOLLOW_STALL_S (the window's first sample a no older than it), the character moved
+    less than FOLLOW_STALL_ME_YD in that window and the main is farther than FOLLOW_MAX_YD, whether he still walks or
+    stands now (review-small2-20261210 item 2: longmove's start stands the main at its first 15 yd step and waits for
+    the follower; a stall that needed a walking main never came again there, and the follow went every REFOLLOW_S for
+    the start's whole 40 s). After a refusal the same (review-small2-postapproval-20261210 item 1): refollow walks at
+    the first stall, so no follow_stall count is built, and a follow that found the main standing (longmove waiting
+    for this character: group_yd, or D' with its 8 yd at a walk's start) was sent again every REFOLLOW_S without a
+    step until longmove stopped the move after straggle_max_s 40 s; now it walks after FOLLOW_STALL_S. Within
+    FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main who stands). -> follow_stalled's dict
+    (with "again": the re-sends so far, only with a follow_stall count) or None."""
     k = c.memory.get("follow_stall")
-    if not k or k["id"] != main["id"] or a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] \
-            or a["id"] != main["id"]:
+    k = k if k and k["id"] == main["id"] else None
+    if (not k and not c.memory.get("follow_refused_once")) or a is None or a["t"] < f["sent"] - TICK_SLACK_S \
+            or not a["me"] or a["id"] != main["id"]:
         return None
     me_yd, d = dist(a["me"], pos), dist(pos, main["pos"])
     if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:
         return None
-    return {"main_yd": dist(a["main"], main["pos"]) if a["main"] else 0.0, "me_yd": me_yd, "s": c.now - a["t"],
-            "yd": d, "again": k["n"]}
+    out = {"main_yd": dist(a["main"], main["pos"]) if a["main"] else 0.0, "me_yd": me_yd, "s": c.now - a["t"],
+           "yd": d}
+    if k:
+        out["again"] = k["n"]
+    return out
 
 
 def refused_before(c):
@@ -1890,7 +1900,9 @@ def refollow(c):
     follow_watch forgets it in a fight or once the follow moves the character again): every later stall counts as
     refused at once, wherever it is, without the re-sends (refused_before; Supervisor msg_7336a6783da6 (1) for
     review-small2-followup2-20261210, after msg_19a5fe3bbf60 for review-small2-followup-20261210 item 2: after
-    FOLLOW_REFUSED_S the follow went again and needed two more re-sends, about 6 s standing, before the next walk)."""
+    FOLLOW_REFUSED_S the follow went again and needed two more re-sends, about 6 s standing, before the next walk),
+    also a follow that has not moved it while the main stands beyond FOLLOW_MAX_YD (_stall_goes_on;
+    review-small2-postapproval-20261210 item 1)."""
     st, main, m = follow_stalled(c), c.main, c.memory
     if st is None:
         return None

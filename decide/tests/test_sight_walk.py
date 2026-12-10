@@ -387,11 +387,11 @@ class ACapOnTheChase(unittest.TestCase):
     is the probe's: nobody in danger, Owentank (60 %) out of sight keeps moving away along +y from round 2, only casts
     on him fail for sight, Owenheal walks 5 yd a round."""
 
-    def run_rounds(self, n, v=5.0, x=20.0, walk=5.0, seen=(), blink=None, late=None, frost_falls=None):
+    def run_rounds(self, n, v=5.0, x=20.0, walk=5.0, seen=(), blink=None, late=None, frost_falls=None, hp=60):
         s = Sim()
         s.walk_yd = walk
         s.set("Owenheal", pos=(0.0, 0.0, 0.0))
-        s.set("Owentank", combat=True, pos=(x, 0.0, 0.0), hp=60, max_hp=654)
+        s.set("Owentank", combat=True, pos=(x, 0.0, 0.0), hp=hp, max_hp=654)
         for name in ("Owenlight", "Owenblade", "Owenfrost"):
             s.set(name, combat=True, pos=(-5.0, 0.0, 0.0))
         s.game.fail = OnlyOn(s.game, ("2136", "2138"), (HEAL, LH1, LH2, LH3, PWS, RENEW))
@@ -400,7 +400,7 @@ class ACapOnTheChase(unittest.TestCase):
             if k >= 2:
                 ty += v
             dx = 45.0 if k == blink else 0.0
-            s.set("Owentank", combat=True, pos=(x + dx, ty, 0.0), hp=60, max_hp=654)
+            s.set("Owentank", combat=True, pos=(x + dx, ty, 0.0), hp=hp, max_hp=654)
             if k in seen:
                 s.party["Owentank"]["seen_by"] = ["Owenheal"]   # Owenheal's own look shows him this round
             s.mobs = [mob("m1", (x + dx + 1.0, ty + 1.0, 0.0), attacking="Owentank")]
@@ -437,6 +437,24 @@ class ACapOnTheChase(unittest.TestCase):
         self.assertEqual(s.guard.memory["los_follow_fail"]["2136"], t0 + 21)
         self.assertFalse([i for i in self.walking(out) if 21 <= i < 29], "no walk to him for LOS_FOLLOW_RETRY_S")
         self.assertEqual(max(self.walking(out)), 20)
+
+    def test_c2_dangers_walks_to_the_main_give_up_after_20_s_too(self):
+        """The reviewer's z1 (review-small2-postapproval-20261210 item 2; Supervisor msg_7336a6783da6 (2): the main has
+        no exception): Owentank, the main, at 15 % out of sight: C2_danger walks to him, rounds 1, 10 and 19 (the
+        last two taken over at an "arrived" end); round 21, 20 s after the first, C1 ends the third "gave up", and no
+        walk to him for LOS_FOLLOW_RETRY_S after (C2_danger's "out of range" approach from round 27 is the older rule
+        for a man beyond 40 yd)."""
+        s, out, t0 = self.run_rounds(32, hp=15)
+        self.assertEqual([(e["rule"], e["why"], e["after_s"], e.get("chase_s")) for e in spots(s, "follow_end")],
+                         [("C2_danger/los", "arrived", 9.0, None), ("C2_danger/los", "arrived", 9.0, None),
+                          ("C2_danger/los", "gave up", 2.0, 20.0)])
+        starts = [i for i, d in enumerate(out) if act(d).get("why", "").endswith("no line of sight, walk to him")]
+        self.assertEqual(starts, [1, 10, 19])
+        self.assertTrue(all(out[i]["by"] == "Owenheal/C_fight/C2_danger" for i in self.walking(out)))
+        self.assertEqual((out[21]["by"], act(out[21])["why"]),
+                         ("Owenheal/C_fight/C1_sight_follow", "walked to Owentank out of sight: gave up"))
+        self.assertEqual(s.guard.memory["los_follow_fail"]["2136"], t0 + 21)
+        self.assertFalse([i for i in self.walking(out) if 21 <= i < 29], "no walk to him for LOS_FOLLOW_RETRY_S")
 
     def test_seen_between_two_walks_the_next_is_a_new_chase(self):
         """Owenheal's look shows him in round 11, between the "arrived" end (round 10) and the walk that takes over
