@@ -8,7 +8,13 @@ segment by segment:
          healer's and the mage's guards follow the main themselves (follow_skip: a follow from here would cut their
          out-of-combat cast bars). The main's own walk: path_plan from where it stands to the segment's end, then
          move_to a point step_yd ahead along those checkpoints (swim_step_yd while it swims), the next one when it is
-         within reach_yd of the last. While it swims a step's z is raised to a floor just under the water's surface,
+         within reach_yd of the last. The start of each walk segment (D', Supervisor msg_9399531c52e9): while the
+         main is within start_yd of where the segment began and has walked less than start_s, its steps are at most
+         start_step_yd, and before each step (the first one too) every companion here must be within
+         start_group_yd of it (at least follow_yd: closer than that nobody is told to follow), else no step: it waits
+         for him (wait key start), straggle_max_s at most -> the straggler's stop. 2026-12-10 00:39:40 Thunder Axe
+         Fortress the first step went 31 yd off while Owenheal, whose server follow had silently ended, stood.
+         While it swims a step's z is raised to a floor just under the water's surface,
          x, y as they are (W6a, Supervisor msg_dc6439b3ec7c, not field-tested yet: _swim_floor). One move_to walks at
          most ~150 yd (server rule), so a short step also bounds how
          far the main runs on. truncated: walk to its end and plan again; partial short of the end, portal, too_long,
@@ -42,6 +48,8 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
+  - at a walk segment's start (D' above): a companion farther than start_group_yd: no step until he is within it
+    (the main is not stopped: it stands at its step point), straggle_max_s -> the same stop;
   - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
     water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
     step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
@@ -141,6 +149,8 @@ DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count
 DANGER_DROP_QUIET_S = 300.0  # a place dropped again within this of its last drop there: no second danger_dropped line
 #                              (review-danger-fresh 4: an NPC only an NPC-only look sees now and then)
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
+START_AWAY_YD = 100.0   # D': a companion farther than this from the main is not waited for at the start (as the
+                        # guards' "away", decide/context.py AREA_YD; the group_yd wait holds the walk anyway)
 RUN_YD_S = 7.0          # run speed when a plan has no walk to read it from (route's speeds.run_yd_s)
 WALK_LEFT_DETOUR = 1.25  # timing: the yards still to walk on the ground are the straight line x this
 WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wait wakes on these (and fight pauses)
@@ -1522,6 +1532,7 @@ class Walker:
             self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
+            self.w["start_wait"] = None     # D': the start's wait for a companion starts again too (as far_since)
             # the water wait starts again too (review-breath-w1-w5-20261209 item 4: a fight / rest while someone was
             # short of air counted for water_max_s; as the straggler's far_since above). Not water_air: it says this
             # dive of the main is counted (and sent it back to its last point with air); cleared here, one stale
@@ -2338,7 +2349,11 @@ class Walker:
             target = target or pt((seg.get("to") or {}).get("pos"))
             self.w = {"target": target, "tol": self._tol(seg), "path": None, "i": 0, "final": False, "partial": None,
                       "sent": None, "sent_t": None, "sent_pos": None, "strikes": 0, "strike_at": None, "hist": [],
-                      "map": None, "zone": None}   # where the main walks it (the fight time sample)
+                      "map": None, "zone": None,   # where the main walks it (the fight time sample)
+                      # D': the start (_start_on): where the main stood at the segment's first tick, the seconds it
+                      # walked since (waits / pauses left out), its last walking tick, over; the start wait's since
+                      "start_at": None, "start_used_s": 0.0, "start_tick": None, "start_done": False,
+                      "start_wait": None}
         elif seg.get("kind") == "fly":
             self.f = {"stage": "find", "fm": None, "t0": None, "sent": {}, "flew_t": None, "air": set()}
         self.log("segment", **seg_brief(seg, self.seg_i))
@@ -2544,6 +2559,8 @@ class Walker:
         c, w = self.cfg, self.w
         if w["target"] is None:
             return self._stop(f"第 {seg.get('n')} 段步行没有终点坐标")
+        if w.get("start_at") is None:
+            w["start_at"] = list(mp)              # D': the segment's start
         nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
         mm = mem.get(self.main) or {}
         here_map = mm.get("map")
@@ -2573,6 +2590,7 @@ class Walker:
                 #                                     resume cut this wait short: review-breath-w1-w5-followup-20261209
                 #                                     low 1); else None since the last wait ended (below)
                 self.far_since = None               # the straggler timer does not count the water wait (item 5): it
+                w["start_wait"] = None              # (D': nor the start's wait for a companion)
                 #                                     starts again once nobody is short of air (_walk's far below)
                 w["sent"] = None
                 w["water_up"] = None                # W6a item 3: the floor z of this wait's last halt there
@@ -2668,6 +2686,7 @@ class Walker:
         if ahead:
             return self._stop(ahead)
         fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
+        self._start_clock(now, fresh)
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
         if fresh:
             w["prog"] = None
@@ -2706,6 +2725,8 @@ class Walker:
         lift = bool(w.get("swim_start") and floor is not None and w["sent"] is not None and w["sent"][2] < floor)
         if not lift:
             w.pop("swim_start", None)
+        if (new or again) and self._start_hold(mem, now):
+            return                                 # D': a companion not with it yet at the start: no step
         if new or again or lift:
             if self._held(self.main):
                 # held for the backoff. At its step point waiting for the next step (new): standing there is no sign
@@ -2719,7 +2740,87 @@ class Walker:
             self._send_step(mp, carrot, again=bool(again and not new))
 
     def _step(self, mem):
-        return self.cfg["swim_step_yd"] if (mem.get(self.main) or {}).get("swimming") else self.cfg["step_yd"]
+        """The step's length: swim_step_yd while the main swims; at a walk segment's start (D', _start_on) at most
+        start_step_yd; else step_yd."""
+        c = self.cfg
+        if (mem.get(self.main) or {}).get("swimming"):
+            return c["swim_step_yd"]
+        if c["start_step_yd"] and self._start_on():
+            return min(c["step_yd"], c["start_step_yd"])
+        return c["step_yd"]
+
+    # --- D': the start of a walk segment (Supervisor msg_9399531c52e9, 2026-12-10) -----------------------------
+    # 00:39:40 Thunder Axe Fortress (Desolace): the five stood on one point, the first step went to (-339.3, 1733.0)
+    # 31 yd off; Owenheal's server follow had silently ended and it stood there. The start goes slower: short steps,
+    # and none before every companion is with the main.
+    def _start_on(self):
+        """The walk segment's start: the main less than start_yd (straight line) from where it stood at the
+        segment's first tick and less than start_s of walking since (_start_clock: waits and pauses left out, so the
+        start's own wait can last straggle_max_s); whichever comes first ends it (one start_end line). A limit of 0
+        does not count; both 0: no start. Before the segment's first tick (its first step's plan): on."""
+        c, w = self.cfg, self.w
+        if not w or w.get("start_done") or not (c["start_yd"] or c["start_s"]):
+            return False
+        at, mp = w.get("start_at"), self.last_mp
+        if at is None or mp is None:
+            return True
+        yd, used = d3(mp, at), w.get("start_used_s", 0.0)
+        if (c["start_yd"] and yd >= c["start_yd"]) or (c["start_s"] and used >= c["start_s"]):
+            w["start_done"] = True
+            self.log("start_end", walked_yd=round(yd, 1), walked_s=round(used, 1),
+                     why="yd" if c["start_yd"] and yd >= c["start_yd"] else "s")
+            return False
+        return True
+
+    def _start_clock(self, now, fresh):
+        """Each walking tick of the segment: the seconds since the last one go into w["start_used_s"], unless a wait,
+        pause or plan came between (fresh: they empty w["hist"])."""
+        w = self.w
+        if not fresh and w.get("start_tick") is not None:
+            w["start_used_s"] = w.get("start_used_s", 0.0) + max(0.0, now - w["start_tick"])
+        w["start_tick"] = now
+
+    def _start_hold(self, mem, now):
+        """D' before a step at the start (_start_on): every companion alive and here (not on another map, flying,
+        aboard or more than START_AWAY_YD off) within max(start_group_yd, follow_yd) of the main (at least
+        follow_yd: one closer than that is never told to follow, the start would wait for nobody). One farther: no
+        step (wait key start, the farthest named; the main is not stopped), straggle_max_s at most, then the
+        straggler's stop as for group_yd. -> True when the step must not go now (waiting or stopped)."""
+        c, w, mp = self.cfg, self.w, self.last_mp
+        if not c["start_group_yd"] or mp is None or not self._start_on():
+            return self._start_resume(now)
+        r = max(c["start_group_yd"], c["follow_yd"])
+        here = (mem.get(self.main) or {}).get("map")
+        loose = []
+        for n, m in mem.items():
+            p = pt(m.get("pos"))
+            if n == self.main or p is None or m.get("life") != ALIVE or m.get("flying") or m.get("transport"):
+                continue
+            if here is not None and m.get("map") is not None and m["map"] != here:
+                continue
+            d = d3(p, mp)
+            if r < d <= START_AWAY_YD:
+                loose.append((n, d, p))
+        if not loose:
+            return self._start_resume(now)
+        n, d, p = max(loose, key=lambda x: x[1])
+        if w.get("start_wait") is None:
+            w["start_wait"] = now
+        if now - w["start_wait"] > c["straggle_max_s"]:
+            self._stop(f"{n} 掉队 {d:.0f} 码，等了 {c['straggle_max_s']:.0f} 秒没跟上，停在 {r1(p)}")
+            return True
+        self._wait("start", f"刚出发，等 {n} 跟上（离主力 {d:.0f} 码，出发这一段要 {r:.0f} 码内）")
+        return True
+
+    def _start_resume(self, now):
+        """The start's wait is over (everyone with the main, or the start over): one resume line. -> False."""
+        w = self.w
+        if w and w.get("start_wait") is not None:
+            self.log("resume", key="start", after_s=round(now - w["start_wait"], 1))
+            w["start_wait"] = None
+            if self.wait and self.wait[0] == "start":
+                self.wait = None
+        return False
 
     # --- W6a: swim at the surface (Supervisor msg_dc6439b3ec7c, 2026-12-09; not field-tested yet) ----------------
     # 13:05-13:07 Duskwood the steps followed path_plan's checkpoints along a river bed (z 6-17, the surface about z
@@ -2977,6 +3078,8 @@ class Walker:
             return self._stop(bad)
         mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path's depth below the main
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
+        if self._start_hold(mem, self.deps.clock()):
+            return                                  # ... unless a companion is not with it yet (D')
         if self._held(self.main):
             return                                  # ... or, while the collector backs off, once the spacing allows
         return self._send_step(mp, carrot)

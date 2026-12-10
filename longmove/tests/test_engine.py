@@ -14,6 +14,10 @@ NAMES = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
 GUARD_FOLLOW = ("Owenheal", "Owenfrost")   # their guards follow the main out of combat (decide/trees/shared.b_follow)
 RUN = 7.0
+# D' off (Supervisor msg_9399531c52e9: each 0 = that part off, as before): the tests whose scene is about something
+# else and pins the walk's old step geometry / timing at a segment's start (their members stand 2-8 yd behind, or
+# one lags on purpose). The start itself: StartOfWalk below
+START_OFF = {"start_step_yd": 0.0, "start_group_yd": 0.0, "start_yd": 0.0, "start_s": 0.0}
 
 
 def d3(a, b):
@@ -740,7 +744,7 @@ class Pauses(unittest.TestCase):
 
     def test_paused_time_does_not_count_for_the_straggler(self):
         """review item 7: a 45 s fight while a member lags must not end the move right after it."""
-        wd, w = started(LONG, 4, straggle_max_s=20.0)
+        wd, w = started(LONG, 4, straggle_max_s=20.0, **START_OFF)
         wd.m["Owenblade"]["stuck"] = True
         wd.step(w, 6)
         self.assertEqual(w.wait[0], "group")
@@ -845,7 +849,7 @@ class WaterDuskwood(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.wd = World(DK, start=DK_RIVER[0])
         self.wd.path_plan = river_plan
-        self.w = walker(self.wd)
+        self.w = walker(self.wd, **START_OFF)
         self.assertTrue(self.w.start("0:-11186,287,30.6")["ok"])
 
     def test_the_main_goes_back_to_where_it_last_breathed_and_nobody_steps_on(self):
@@ -1269,7 +1273,7 @@ class WaterBankEntry(unittest.TestCase):
 
     def cross(self, site):
         wd = BankWorld(site)
-        w = walker(wd)
+        w = walker(wd, **START_OFF)
         wd.cross(w)
         return wd, w
 
@@ -1331,7 +1335,7 @@ class WaterBankEntry(unittest.TestCase):
     def test_the_lift_waits_for_the_backoff(self):
         """b) while the collector backs off (_held): the step goes again on the first tick the spacing allows."""
         wd = World(LONG)
-        w = walker(wd)
+        w = walker(wd, **START_OFF)
         self.assertTrue(w.start("0:400,0,0")["ok"])
         wd.run(w, 3)
         for m in wd.m.values():
@@ -1939,7 +1943,7 @@ class Water(unittest.TestCase):
                                        ("Owenlight", SPOT, "draining", "water")):
             wd = World(HB, start=HB_START)
             drowning(wd, name, pos=pos, state=state)
-            w = walker(wd)
+            w = walker(wd, **START_OFF)
             self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
             wd.run(w, 3)
             self.assertEqual((w.wait or (None,))[0], want, (name, pos, state))
@@ -2080,7 +2084,7 @@ class Water(unittest.TestCase):
             drowning(wd, "Owenheal", pos=SPOT)
             wd.m["Owenheal"]["status_age_s"] = status_age
             wd.age = view_age
-            w = walker(wd)
+            w = walker(wd, **START_OFF)
             self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
             wd.run(w, 3)
             self.assertEqual((w.wait or (None,))[0], want, (status_age, view_age))
@@ -5489,7 +5493,7 @@ class Loot(unittest.TestCase):
 
     def test_the_rest_comes_first_then_the_loot(self):
         """Review 8: looting moved the healer while it healed after the fight; after the rest nobody needs it."""
-        wd, w = started(LONG, 0)
+        wd, w = started(LONG, 0, **START_OFF)
         self.fight(wd, w, [(0, 12, "Owenheal")])
         wd.m["Owenlight"]["hp_pct"] = 50
         wd.step(w, 8)
@@ -6770,7 +6774,7 @@ class Backoff(unittest.TestCase):
         nothing waits inside a tick."""
         wd, deck, seen, end = Riding.deck_world(self, dock_s=18.0)
         st = backing_off(wd, period=0, now=True)
-        w = walker(wd)
+        w = walker(wd, **START_OFF)
         w.start("0:650,0,0")
         on_t = {}
 

@@ -9,9 +9,13 @@ every mutation that applied was killed.
 Items: A, in a fight the healer walks to where someone out of its sight stands instead of the server follow on him
 (decide/trees/healer.py sight_follow / c1_sight_follow / sight_walk_lost); B, out of combat a server follow the guard
 believes on that does not move the character while the main walks off is sent again at once (decide/trees/shared.py
-follow_watch / follow_stalled, the healer's and the mage's B_out_of_combat/follow_stalled row). Left out as equivalent:
+follow_watch / follow_stalled, the healer's and the mage's B_out_of_combat/follow_stalled row); D', the start of a
+longmove walk segment (Supervisor msg_9399531c52e9: longmove/engine.py _step / _start_on / _start_clock / _start_hold,
+config start_step_yd / start_group_yd / start_yd / start_s). Left out as equivalent:
 B's `me_yd >= FOLLOW_STALL_ME_YD` as `>` and `main_yd < FOLLOW_STALL_MAIN_YD` as `<=` (float positions: the tests
-pin 0.45 / 0.55 and 1.95 / 2.05 yd)."""
+pin 0.45 / 0.55 and 1.95 / 2.05 yd); D's `d <= START_AWAY_YD` dropped (a companion that far is beyond group_yd 30:
+the straggler's wait comes first) and its `life != ALIVE` dropped (a dead member stops the move before the walk, an
+unread one makes it wait)."""
 import pathlib
 import sys
 
@@ -20,9 +24,12 @@ from decide.tests import mutations_breath as MB  # noqa: E402
 
 SW = ["decide.tests.test_sight_walk", "decide.tests.test_healer", "decide.tests.test_spotlog"]
 FS = ["decide.tests.test_follow_stalled", "decide.tests.test_follow_resend", "decide.tests.test_shared_follow"]
+LS = ["longmove.tests.test_start"]
 H = "decide/trees/healer.py"
 M = "decide/trees/mage.py"
 S = "decide/trees/shared.py"
+E = "longmove/engine.py"
+C = "longmove/config.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -104,6 +111,44 @@ MUTS = [
     ("b21 a 2.5 s window", S, "    a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)",
      "    a = _sample_by(w, c.now - FOLLOW_STALL_S - TICK_SLACK_S)", FS),
     ("b22 the main not read a second ago counts", S, 'or not a["main"] or not b["main"] \\', 'or not a["main"] \\', FS),
+    # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
+    ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
+    ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',
+     '            return c["start_step_yd"]', LS),
+    ("d3 the start step also swimming", E,
+     '        if (mem.get(self.main) or {}).get("swimming"):\n            return c["swim_step_yd"]\n'
+     '        if c["start_step_yd"] and self._start_on():\n            return min(c["step_yd"], c["start_step_yd"])\n',
+     '        if c["start_step_yd"] and self._start_on():\n            return min(c["step_yd"], c["start_step_yd"])\n'
+     '        if (mem.get(self.main) or {}).get("swimming"):\n            return c["swim_step_yd"]\n', LS),
+    ("d4 no wait before a step", E, '        if (new or again) and self._start_hold(mem, now):', '        if False:', LS),
+    ("d5 the first step not waited for", E,
+     '        if self._start_hold(mem, self.deps.clock()):\n            return                                  # ... unless',
+     '        if False:\n            return                                  # ... unless', LS),
+    ("d6 the radius below follow_yd", E, '        r = max(c["start_group_yd"], c["follow_yd"])', '        r = c["start_group_yd"]', LS),
+    ("d7 the radius 15 yd (the example)", C, '    "start_group_yd": (8.0, 0.0, 80.0),', '    "start_group_yd": (15.0, 0.0, 80.0),', LS),
+    ("d8 another map counts", E,
+     '            if here is not None and m.get("map") is not None and m["map"] != here:\n                continue\n', '', LS),
+    ("d9 the wait never ends", E, '        if now - w["start_wait"] > c["straggle_max_s"]:', '        if False:', LS),
+    ("d10 the wait's clock restarts every tick", E, '        if w.get("start_wait") is None:\n            w["start_wait"] = now',
+     '        if True:\n            w["start_wait"] = now', LS),
+    ("d11 a fight does not start the wait again", E,
+     '            self.w["start_wait"] = None     # D\': the start\'s wait', '            pass     # D\': the start\'s wait', LS),
+    ("d12 a water wait does not start it again", E, '                w["start_wait"] = None              # (D\': nor',
+     '                pass              # (D\': nor', LS),
+    ("d13 no end by distance", E, '        if (c["start_yd"] and yd >= c["start_yd"]) or (c["start_s"] and used >= c["start_s"]):',
+     '        if (c["start_s"] and used >= c["start_s"]):', LS),
+    ("d14 no end by time", E, '        if (c["start_yd"] and yd >= c["start_yd"]) or (c["start_s"] and used >= c["start_s"]):',
+     '        if (c["start_yd"] and yd >= c["start_yd"]):', LS),
+    ("d15 waiting counts as walking", E, '        if not fresh and w.get("start_tick") is not None:',
+     '        if w.get("start_tick") is not None:', LS),
+    ("d16 both limits 0 still a start", E,
+     '        if not w or w.get("start_done") or not (c["start_yd"] or c["start_s"]):', '        if not w or w.get("start_done"):', LS),
+    ("d17 the end not latched", E, '            w["start_done"] = True\n', '', LS),
+    ("d18 no resume line", E, '            self.log("resume", key="start", after_s=round(now - w["start_wait"], 1))\n', '', LS),
+    ("d19 the wait under the group key", E, '        self._wait("start", f"刚出发', '        self._wait("group", f"刚出发', LS),
+    ("d20 no start point", E, '        if w.get("start_at") is None:\n            w["start_at"] = list(mp)', '        if False:\n            pass', LS),
+    ("d21 the clock never runs", E, '        self._start_clock(now, fresh)\n', '', LS),
+    ("d22 the default step 40", C, '    "start_step_yd": (15.0, 0.0, 140.0),', '    "start_step_yd": (40.0, 0.0, 140.0),', LS),
 ]
 
 

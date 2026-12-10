@@ -1,0 +1,313 @@
+"""D': the start of a walk segment goes slower (Supervisor msg_9399531c52e9, 2026-12-10): steps of at most start_step_yd
+and no step while a companion is farther than start_group_yd (at least follow_yd) from the main, until the main is
+start_yd from where the segment began or has walked start_s (waits and pauses left out). Each 0: that part off.
+
+Live 2026-12-10 00:39:40, Thunder Axe Fortress (Desolace), the live tree's logs/longmove.jsonl: the five stood on
+(-347.3, 1762.8, 138.4); path_plan complete, 41 checkpoints, 293.6 yd; the first step went to (-339.3, 1733.0, 140.1),
+31 yd off (40 yd along the path). Owenheal's server follow had silently ended: it stood there. 00:39:43 a fight,
+00:40:01 Owentank died at (-339.5, 1732.9, 140.1). Run from the project root: python -m unittest discover -s
+longmove/tests -t ."""
+import math
+import unittest
+
+from longmove import config
+from longmove.tests.test_engine import (LONG, START_OFF, World, d3, drowning, line, started, walk_seg, walker)
+
+S = (-347.3, 1762.8, 138.4)          # where the five stood
+A = (-339.3, 1733.0, 140.1)          # the first step 00:39:40.82, 31 yd straight, 40 yd along the path
+END = (-305.9, 1709.5, 127.4)
+
+
+def bend():
+    """The path's corner B with |SB| = |BA| = 20 yd: the point 40 yd along S -> B -> A is A, as live."""
+    m = [(s + a) / 2 for s, a in zip(S, A)]
+    dx, dy = A[0] - S[0], A[1] - S[1]
+    n = math.hypot(dx, dy)
+    h = math.sqrt(20.0 ** 2 - (d3(S, A) / 2) ** 2)
+    return (m[0] - dy / n * h, m[1] + dx / n * h, m[2])
+
+
+B = bend()
+
+
+def thunder_axe(stuck=("Owenheal",), **over):
+    """The 00:39:40 start: the five on S, the walk to END along S -> B -> A -> END; `stuck` never moves."""
+    wd = World([walk_seg(1, S, END)], start=S)
+    for m in wd.m.values():
+        m["pos"] = list(S)
+    for n in stuck:
+        wd.m[n]["stuck"] = True
+
+    def plan(member, target):
+        here = wd.m[member]["pos"]
+        if d3(here, S) < 1.0:
+            return {"status": "complete", "checkpoints": [dict(zip("xyz", p)) for p in (S, B, A)] + line(A, target)[1:],
+                    "actual_end": dict(zip("xyz", target))}
+        return {"status": "complete", "checkpoints": line(here, target), "actual_end": dict(zip("xyz", target))}
+    wd.path_plan = plan
+    w = walker(wd, **over)
+    assert w.start("0:-305.9,1709.5,127.4")["ok"]
+    return wd, w
+
+
+def steps(wd):
+    return [e for e in wd.events if e["event"] == "step"]
+
+
+class ThunderAxe_00_39_40(unittest.TestCase):
+    def test_as_it_was_the_first_step_went_31_yd_off(self):
+        wd, w = thunder_axe(**START_OFF)
+        wd.run(w, 1)
+        first = steps(wd)[0]
+        self.assertLess(d3(first["to"], A), 0.2)
+        self.assertAlmostEqual(d3(S, first["to"]), 30.9, delta=0.2)
+
+    def test_now_15_yd_and_no_second_step_before_owenheal_is_with_it(self):
+        wd, w = thunder_axe()
+        wd.run(w, 1)
+        (first,) = steps(wd)
+        self.assertLessEqual(d3(S, first["to"]), 15.0 + 0.1)
+        self.assertLess(d3(first["to"], B), d3(S, B), "along the path, toward its corner")
+        wd.run(w, 12)
+        self.assertEqual(len(steps(wd)), 1, "Owenheal stands 15 yd back: no second step")
+        self.assertEqual(w.wait[0], "start")
+        self.assertIn("等 Owenheal 跟上", w.wait[1])
+        self.assertLess(d3(wd.m["Owentank"]["pos"], first["to"]), 1.0, "the main stands at its step point")
+        self.assertTrue(all(d3(wd.m[n]["pos"], wd.m["Owentank"]["pos"]) <= 8.0 for n in ("Owenlight", "Owenblade",
+                                                                                        "Owenfrost")))
+
+    def test_he_never_comes_the_stragglers_stop(self):
+        wd, w = thunder_axe()
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn(f"Owenheal 掉队 15 码，等了 {config.DEFAULTS['straggle_max_s']:.0f} 秒没跟上，停在 [-347.3, 1762.8, 138.4]",
+                      w.why)
+        self.assertEqual(len(steps(wd)), 1)
+
+    def test_he_comes_the_walk_goes_on(self):
+        wd, w = thunder_axe()
+        wd.run(w, 6)
+        self.assertEqual(w.wait[0], "start")
+        wd.m["Owenheal"]["stuck"] = False                 # his follow again (decide B): he walks up
+        wd.run(w, 6)
+        self.assertGreaterEqual(len(steps(wd)), 2)
+        second = steps(wd)[1]
+        self.assertLessEqual(d3(wd.m["Owenheal"]["pos"], wd.m["Owentank"]["pos"]), 15.0)
+        resume = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "start"]
+        self.assertEqual(len(resume), 1)
+        self.assertLessEqual(resume[0]["t"], second["t"])
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+
+class TheStartEnds(unittest.TestCase):
+    def test_after_start_yd_the_steps_are_step_yd_again(self):
+        wd, w = started(LONG, 0)
+        wd.run(w, 30)
+        end = [e for e in wd.events if e["event"] == "start_end"]
+        self.assertEqual(len(end), 1)
+        self.assertEqual(end[0]["why"], "yd")
+        self.assertGreaterEqual(end[0]["walked_yd"], config.DEFAULTS["start_yd"])
+        self.assertLess(end[0]["walked_yd"], config.DEFAULTS["start_yd"] + 8.0, "the tick it got there")
+        self.assertLess(end[0]["walked_s"], config.DEFAULTS["start_s"] - 5.0, "60 yd come before 20 s here")
+        st = steps(wd)
+        before = [e for e in st if e["t"] < end[0]["t"]]
+        after = [e for e in st if e["t"] > end[0]["t"]]
+        self.assertTrue(before and after)
+        self.assertTrue(all(d3(e["at"], e["to"]) <= config.DEFAULTS["start_step_yd"] + 0.1 for e in before))
+        self.assertTrue(any(d3(e["at"], e["to"]) > 30.0 for e in after), "40 yd steps again")
+
+    def test_after_start_s_of_walking(self):
+        wd, w = started(LONG, 0, start_yd=0.0, start_s=5.0)
+        wd.run(w, 20)
+        (end,) = [e for e in wd.events if e["event"] == "start_end"]
+        self.assertEqual(end["why"], "s")
+        self.assertGreaterEqual(end["walked_s"], 5.0)
+        self.assertLess(end["walked_s"], 7.0)
+
+    def test_the_wait_at_the_start_is_not_walking_time(self):
+        """The start's own wait can last straggle_max_s: it does not count for start_s."""
+        wd, w = thunder_axe(start_s=10.0)
+        wd.run(w, 25)                                     # 25 s, nearly all of them waiting for Owenheal
+        self.assertEqual(w.wait[0], "start")
+        self.assertFalse([e for e in wd.events if e["event"] == "start_end"])
+        self.assertLess(w.w["start_used_s"], 5.0)
+        wd.m["Owenheal"]["stuck"] = False
+        wd.run(w, 6)
+        self.assertLessEqual(d3(steps(wd)[1]["at"], steps(wd)[1]["to"]), config.DEFAULTS["start_step_yd"] + 0.1,
+                             "still the start: a short step")
+
+    def test_a_fight_starts_the_wait_again(self):
+        """As the straggler's far_since (review item 7): a fight while it waits at the start does not count."""
+        wd, w = thunder_axe(straggle_max_s=20.0, near_fight_yd=0.0)
+        wd.run(w, 15)
+        self.assertEqual(w.wait[0], "start")
+        wd.m["Owenlight"]["attacked"], wd.travel = True, "fight"
+        wd.step(w, 30)
+        wd.m["Owenlight"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, 8)                                     # calm, rest: nobody low; the wait at the start again
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertEqual(w.wait[0], "start")
+        wd.run(w, 25)
+        self.assertEqual(w.phase, "stopped")
+
+    def test_a_water_wait_starts_the_wait_again(self):
+        """As far_since (W5 item 5): nobody short of air any more, the wait at the start counts from then."""
+        wd, w = thunder_axe(straggle_max_s=20.0)
+        wd.run(w, 15)
+        self.assertEqual(w.wait[0], "start")
+        drowning(wd, "Owenfrost")
+        wd.run(w, 15)
+        self.assertEqual(w.wait[0], "water")
+        wd.m["Owenfrost"]["swimming"], wd.m["Owenfrost"]["breath"] = False, None
+        wd.m["Owenfrost"]["stuck"] = False
+        wd.run(w, 10)
+        self.assertEqual((w.phase, w.wait[0]), ("moving", "start"), w.why)
+        wd.run(w, 15)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Owenheal 掉队", w.why)
+
+
+class OffIsAsBefore(unittest.TestCase):
+    """Each 0 turns its part off (Supervisor msg_9399531c52e9 "每个设成 0 就是关掉这部分，回到原来的做法")."""
+
+    def test_no_start_at_all_is_start_off(self):
+        a_wd, a = thunder_axe(**START_OFF)
+        b_wd, b = thunder_axe(start_yd=0.0, start_s=0.0)
+        a_wd.run(a, 50)
+        b_wd.run(b, 50)
+        self.assertEqual(a_wd.calls, b_wd.calls)
+        self.assertEqual([{k: v for k, v in e.items()} for e in a_wd.events],
+                         [{k: v for k, v in e.items()} for e in b_wd.events])
+        self.assertFalse([e for e in b_wd.events if e["event"] in ("start_end",) or e.get("key") == "start"])
+        self.assertEqual(a.why, b.why)
+
+    def test_off_steps_are_step_yd_and_nobody_is_waited_for_short_of_group_yd(self):
+        wd, w = thunder_axe(**START_OFF)
+        wd.run(w, 4)
+        self.assertGreaterEqual(len(steps(wd)), 1)
+        self.assertNotEqual((w.wait or ("",))[0], "start")
+        wd.run(w, 3)
+        self.assertEqual(w.wait[0], "group", "the old straggler wait, beyond group_yd")
+
+    def test_start_step_off_the_wait_stays(self):
+        wd, w = thunder_axe(start_step_yd=0.0)
+        wd.run(w, 1)
+        self.assertLess(d3(steps(wd)[0]["to"], A), 0.2, "a step_yd step")
+        wd.run(w, 4)
+        self.assertTrue([e for e in wd.events if e["event"] == "wait" and e["key"] == "start"])
+        self.assertEqual(len(steps(wd)), 1)
+
+    def test_start_group_off_short_steps_no_wait(self):
+        wd, w = thunder_axe(start_group_yd=0.0)
+        wd.run(w, 8)
+        self.assertGreaterEqual(len(steps(wd)), 2)
+        self.assertTrue(all(d3(e["at"], e["to"]) <= 15.1 for e in steps(wd)))
+        self.assertFalse([e for e in wd.events if e.get("key") == "start"])
+
+    def test_a_shorter_step_yd_wins(self):
+        wd, w = thunder_axe(stuck=(), step_yd=10.0)
+        wd.run(w, 1)
+        self.assertAlmostEqual(d3(S, steps(wd)[0]["to"]), 10.0, delta=0.1)
+
+    def test_the_numbers(self):
+        self.assertEqual({k: config.DEFAULTS[k] for k in ("start_step_yd", "start_group_yd", "start_yd", "start_s")},
+                         {"start_step_yd": 15.0, "start_group_yd": 8.0, "start_yd": 60.0, "start_s": 20.0})
+        cfg, bad = config.load(path="no such file")
+        self.assertEqual(bad, [])
+        for k in ("start_step_yd", "start_group_yd", "start_yd", "start_s"):
+            self.assertTrue(config._ok(k, 0), k)
+
+
+class WhoIsWaitedFor(unittest.TestCase):
+    def test_the_radius_is_at_least_follow_yd(self):
+        """Closer than follow_yd nobody is told to follow: a smaller radius would wait for one who never moves."""
+        wd, w = thunder_axe(stuck=(), start_group_yd=3.0)
+        wd.m["Owenblade"]["pos"] = [S[0] - 7.0, S[1], S[2]]
+        wd.m["Owenblade"]["stuck"] = True
+        wd.run(w, 2)
+        self.assertNotEqual((w.wait or ("",))[0], "start")
+        self.assertEqual(len(steps(wd)), 1)
+
+    def test_one_on_another_map_is_not_waited_for(self):
+        for key, value in (("map", 1),):   # flying / aboard outside a fly segment: a pause before any of this
+            wd, w = thunder_axe(stuck=())
+            wd.m["Owenblade"]["pos"] = [S[0] - 12.0, S[1], S[2]]
+            wd.m["Owenblade"][key] = value
+            wd.m["Owenblade"]["stuck"] = True
+            wd.run(w, 1)
+            self.assertEqual(len(steps(wd)), 1, key)
+            self.assertNotEqual((w.wait or ("",))[0], "start", key)
+
+    def test_the_first_step_waits_too(self):
+        wd, w = thunder_axe(stuck=("Owenblade",))
+        wd.m["Owenblade"]["pos"] = [S[0] - 12.0, S[1], S[2]]
+        wd.run(w, 3)
+        self.assertEqual(steps(wd), [], "12 yd off at the start: not even the first step")
+        self.assertEqual(w.wait[0], "start")
+        self.assertIn("Owenblade", w.wait[1])
+        self.assertTrue(w.w["path"], "the path is planned, its first step waits")
+
+
+class TheRestAsBefore(unittest.TestCase):
+    """Swimming steps, W5 / W6a under water, the straggler's wait: as before (msg_9399531c52e9 "照旧")."""
+
+    def test_swimming_at_the_start_steps_are_swim_step_yd(self):
+        wd = World(LONG)
+        for m in wd.m.values():
+            m["swimming"] = True
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 1)
+        first = steps(wd)[0]
+        self.assertAlmostEqual(math.dist(first["at"][:2], first["to"][:2]), config.DEFAULTS["swim_step_yd"], delta=0.2)
+
+    def test_short_of_air_at_the_start_is_the_water_wait(self):
+        texts = []
+        for over in ({}, START_OFF):
+            wd = World(LONG)
+            drowning(wd, "Owenheal", pos=(-3.0, 0.0, -2.0))
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            wd.run(w, 3)
+            self.assertEqual(w.wait[0], "water", over)
+            self.assertEqual(steps(wd), [], over)
+            texts.append(w.wait[1])
+        self.assertEqual(texts[0], texts[1])
+
+    def test_a_straggler_beyond_group_yd_is_the_old_wait_and_stop(self):
+        out = []
+        for over in ({}, START_OFF):
+            wd = World(LONG)
+            wd.m["Owenblade"]["pos"] = [-40.0, 0.0, 0.0]
+            wd.m["Owenblade"]["stuck"] = True
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            wd.run(w, 3)
+            first_wait = w.wait
+            wd.run(w, 60)
+            out.append((first_wait, w.phase, w.why))
+        self.assertEqual(out[0], out[1])
+        self.assertEqual(out[0][0][0], "group")
+        self.assertIn("Owenblade 掉队", out[0][2])
+
+
+class OpenTerrain(unittest.TestCase):
+    def test_a_long_walk_takes_only_the_start_longer(self):
+        """400 yd on open ground: the slower start costs a few seconds, the rest walks as before."""
+        took = {}
+        for name, over in (("new", {}), ("old", START_OFF)):
+            wd = World([walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))])
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            t0 = wd.now
+            wd.run(w, 200)
+            self.assertEqual(w.phase, "arrived", (name, w.why))
+            took[name] = wd.now - t0
+        extra = took["new"] - took["old"]
+        self.assertGreaterEqual(extra, 0.0, took)
+        self.assertLessEqual(extra, 6.0, took)
+
+
+if __name__ == "__main__":
+    unittest.main()
