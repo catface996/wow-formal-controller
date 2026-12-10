@@ -44,7 +44,11 @@ less than that is a stand itself and moves the stand along).
 The commit after reviews/review-small2-postapproval-20261210.md: b43 / b44 for item 1, after a refusal a follow that
 has not moved it is a stall also while the main stands beyond FOLLOW_MAX_YD, within it never (b30 rewritten for the
 line it changed); a38 the reviewer's z1 (item 2, C2_danger's walks capped too) and b45 its z8 (item 3, 0.6 yd from the
-stand forgets the refusal)."""
+stand forgets the refusal).
+
+The commit after reviews/review-small2-postapproval2-20261210.md: b46 / b47, on the refusal only the stall needs a
+main who stands since the FOLLOW_REACT_S sample (b46 the condition dropped, b47 its 1 yd as 10 yd); b44 follows the
+lines it sits between."""
 import pathlib
 import sys
 
@@ -261,11 +265,19 @@ MUTS = [
     ("b43 after a refusal the stall needs a walking main (the leftover)", S,
      '    if (not k and not c.memory.get("follow_refused_once")) or a is None', '    if not k or a is None', FS),
     ("b44 after a refusal the stall goes on within 5 yd", S,
-     '    if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:\n        return None\n    out = {',
-     '    if me_yd >= FOLLOW_STALL_ME_YD or (k and d <= FOLLOW_MAX_YD):\n        return None\n    out = {', FS),
+     '    if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:\n        return None\n    if not k:',
+     '    if me_yd >= FOLLOW_STALL_ME_YD or (k and d <= FOLLOW_MAX_YD):\n        return None\n    if not k:', FS),
     # review-small2-postapproval-20261210 item 3: the reviewer's surviving z8 (a 1 yd step to forget the refusal)
     ("b45 the reviewer's z8: a 1 yd step forgets the refusal", S,
      '    elif st and dist(pos, st["at"]) >= FOLLOW_STALL_ME_YD:', '    elif st and dist(pos, st["at"]) >= 1.0:', FS),
+    # review-small2-postapproval2-20261210: on the refusal only, the stall needs a main who stands since the
+    # FOLLOW_REACT_S sample; one who just set off is the first rule's (its 1 s for a follow a round late)
+    ("b46 after a refusal a main who just set off counts (the condition dropped)", S,
+     '    if not k:   # on the refusal only: a main who stands (review-small2-postapproval2-20261210)\n',
+     '    if False:\n', FS),
+    ("b47 after a refusal a main who set off under 10 yd stands", S,
+     '        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= FOLLOW_STILL_YD:',
+     '        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= 10.0:', FS),
     # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
     ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
     ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',

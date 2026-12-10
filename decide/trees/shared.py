@@ -1860,7 +1860,12 @@ def _stall_goes_on(c, a, f, main, pos):
     the start's whole 40 s). After a refusal the same (review-small2-postapproval-20261210 item 1): refollow walks at
     the first stall, so no follow_stall count is built, and a follow that found the main standing (longmove waiting
     for this character: group_yd, or D' with its 8 yd at a walk's start) was sent again every REFOLLOW_S without a
-    step until longmove stopped the move after straggle_max_s 40 s; now it walks after FOLLOW_STALL_S. Within
+    step until longmove stopped the move after straggle_max_s 40 s; now it walks after FOLLOW_STALL_S. Only on the
+    refusal (no follow_stall count) the main also stands since the FOLLOW_REACT_S sample (moved less than
+    FOLLOW_STILL_YD, follow_stalled's stand within 5 yd; review-small2-postapproval2-20261210): a main who just set
+    off is the first rule's, whose FOLLOW_REACT_S gives a working follow its round to start (8eb6c37 took a follow
+    that moved the character a round after the main set off for refused, walked, and noted the refusal again; once
+    he walked on FOLLOW_REACT_S and it still stood, the first rule walks at once all the same). Within
     FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main who stands). -> follow_stalled's dict
     (with "again": the re-sends so far, only with a follow_stall count) or None."""
     k = c.memory.get("follow_stall")
@@ -1871,6 +1876,10 @@ def _stall_goes_on(c, a, f, main, pos):
     me_yd, d = dist(a["me"], pos), dist(pos, main["pos"])
     if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:
         return None
+    if not k:   # on the refusal only: a main who stands (review-small2-postapproval2-20261210)
+        b = _sample_by(c.memory.get("follow_watch") or [], c.now - FOLLOW_REACT_S + TICK_SLACK_S)
+        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= FOLLOW_STILL_YD:
+            return None   # he just set off: the first rule's, with its FOLLOW_REACT_S for a follow a round late
     out = {"main_yd": dist(a["main"], main["pos"]) if a["main"] else 0.0, "me_yd": me_yd, "s": c.now - a["t"],
            "yd": d}
     if k:
