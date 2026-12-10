@@ -39,6 +39,13 @@ DEFAULTS_RANGED = {
     # ... and the main short of air for the water_dives_max-th time within stuck_reset_yd of where it was the time
     # before (the route goes under water: back up and on again dives again): the move stops there and hands back
     "water_dives_max": (2, 1, 10),
+    # small-4 C (Supervisor msg_5486c43a8f97, 2026-12-10 Duskwood: after W5's stop "这段路线在水下" the same route was
+    # started again twice into the same river): such a stop is remembered (data/longmove/water.json, longmove/water.py);
+    # a later start whose walks (their straight lines, the walk from the main from where it stands) pass within this many
+    # yards of a remembered place is refused, a planned path_plan route that does stops (ignore_water: true on the
+    # start goes anyway). 40 yd: the Duskwood restarts set off 0 and 38 yd from the stop; the guards' and longmove's
+    # other water distances (water_air_yd, the guard's SHORE_MAX_YD) are 40 too. 0: off
+    "water_memory_yd": (40.0, 0.0, 300.0),
     # W6a (Supervisor msg_dc6439b3ec7c; not field-tested yet): while the main swims its steps are not lower than the
     # water's surface less surface_margin_yd (the surface: the highest z of a member swimming within surface_near_yd
     # of the main who breathes); forgotten surface_forget_yd from where that was seen. 40 yd: a party member in the

@@ -1,0 +1,440 @@
+"""The water memory (small-4 C, Supervisor msg_5486c43a8f97; longmove/water.py): W5's stop for the main's second dive
+("这段路线在水下") is remembered; a later start whose walks pass within water_memory_yd (40) of it is refused, a planned
+route that does stops, unless ignore_water; POST /plan says would_refuse; GET /api/longmove/water lists, POST
+/api/longmove/water/forget forgets. The repro: 2026-12-10 Duskwood, the 08:40:11 stop and the 08:40:21 / 08:41:13
+starts on the same route (logs/longmove.jsonl seq 511-536).
+Run from the project root: python -m unittest discover -s longmove/tests -t ."""
+import json
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from longmove import config, water
+from longmove import live as live_mod
+from longmove.engine import Walker
+from longmove.http import make_server, serve_in_thread
+from longmove.tests.test_engine import World, walk_seg, walker
+
+# logs/longmove.jsonl 2026-12-10: dive 1 at 08:39:21.95 (seq 511), dive 2 at 08:40:11.00 and the stop (seq 518-520)
+DIVE1, DIVE2 = (-10998.0, 533.3, 16.0), (-10995.1, 533.0, 19.3)
+BANK = (-10985.0, 533.0, 20.4)                    # where that walk came from (the east bank)
+END = (-11628.0, -54.0, 11.0)                     # "to": "0:-11628,-54,11"
+MAIN_0841 = (-11020.0, 504.5, 18.6)               # 08:41:13: the third start set off from here (37.8 yd from DIVE2)
+WHY = "主力第 2 次在 [-10995.1, 533.0, 19.3] 附近潜到水下没气（这段路线在水下）"
+END_PLACE = {"key": "E", "kind": "end", "name": "-11628.0,-54.0,11.0", "map": 0, "pos": list(END)}
+
+
+class WaterWorld(World):
+    """test_engine's World with the water file (load_water / save_water) and a plan from the main's own position."""
+
+    def __init__(self, segments, start=(0.0, 0.0, 0.0)):
+        super().__init__(segments, start=start)
+        self.water_in, self.saved_water, self.water_saves = None, None, 0
+        self.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": END_PLACE,
+                                  "segments": [walk_seg(1, self.m[self.main]["pos"], END)]}
+
+    def load_water(self):
+        return self.water_in
+
+    def save_water(self, d):
+        self.water_saves += 1
+        self.saved_water = json.loads(json.dumps(d))
+
+
+def short_of_air(wd, pos, left=58.0):
+    m = wd.m["Owentank"]
+    m["pos"], m["swimming"], m["breath"] = list(pos), True, {"remaining_sec": left, "max_sec": 60, "state": "draining"}
+
+
+def breathes(wd, pos):
+    m = wd.m["Owentank"]
+    m["pos"], m["swimming"], m["breath"] = list(pos), True, None
+
+
+def remembered(t, *places):
+    """water.json as the memory writes it: places [(map, [dive points])], all stopped at t."""
+    return {"places": [{"id": i + 1, "map": mp, "at": list(d[-1]), "dives": [list(q) for q in d], "t": t,
+                        "last_t": t, "stops": 1, "why": WHY, "to": "0:-11628,-54,11"}
+                       for i, (mp, d) in enumerate(places)], "next_id": len(places) + 1}
+
+
+class Memory(unittest.TestCase):
+    def test_remember_merge_and_new(self):
+        m = water.Memory()
+        p, new = m.remember(0, [DIVE1, DIVE2], 1000.0, WHY, "0:-11628,-54,11")
+        self.assertTrue(new)
+        self.assertEqual((p["id"], p["map"], p["at"], p["dives"], p["stops"]), (1, 0, list(DIVE2), [list(DIVE1), list(DIVE2)], 1))
+        q, new = m.remember(0, [DIVE2, (-10998.8, 529.4, 19.3)], 1041.0, "second")   # 08:40:52, 5.1 yd from DIVE2
+        self.assertEqual((new, q["id"], q["stops"], q["last_t"], q["t"]), (False, 1, 2, 1041.0, 1000.0))
+        self.assertEqual(q["dives"][-1], [-10998.8, 529.4, 19.3], "a new dive point is added, the same one is not")
+        self.assertEqual(len(q["dives"]), 3)
+        r, new = m.remember(0, [(-10900.0, 533.0, 19.0)], 1100.0)                    # 95 yd off: another place
+        self.assertEqual((new, r["id"]), (True, 2))
+        s, new = m.remember(1, [DIVE2], 1100.0)                                       # another map
+        self.assertEqual((new, s["id"]), (True, 3))
+        self.assertEqual(m.remember(None, [DIVE2], 1100.0), (None, False))
+        self.assertEqual(m.remember(0, [None, "x"], 1100.0), (None, False))
+
+    def test_merge_distance(self):
+        for d, merged in ((9.9, True), (10.1, False)):
+            m = water.Memory()
+            m.remember(0, [(0.0, 0.0, 0.0)], 1.0)
+            _p, new = m.remember(0, [(d, 0.0, 0.0)], 2.0)
+            self.assertEqual(new, not merged, d)
+
+    def test_hits_by_2d_distance_to_the_lines_nearest_first(self):
+        m = water.Memory(remembered(1000.0, (0, [DIVE1, DIVE2]), (0, [(-10900.0, 533.0, 19.0)]), (1, [DIVE2])))
+        h = m.hits(0, [[(-10995.1, 494.0, 60.0), (-10995.1, 493.0, 60.0)]], 40.0)      # 39 yd south, 41 up
+        self.assertEqual([(x["id"], x["yd"], x["at"]) for x in h], [(1, 39, list(DIVE2))], "2-D: the height left out")
+        self.assertEqual(m.hits(0, [[(-10995.1, 492.5, 19.0)]], 40.0), [], "40.5 yd")
+        line = [(-10890.0, 533.0, 20.0), (-11100.0, 533.0, 20.0)]
+        self.assertEqual([x["id"] for x in m.hits(0, [line], 40.0)], [1, 2])
+        self.assertEqual([x["id"] for x in m.hits(1, [line], 40.0)], [3])
+        self.assertEqual(m.hits(None, [line], 40.0), [])
+        self.assertEqual(m.hits(0, [[None, (-10995.1, 540.0, 19.0)]], 40.0)[0]["id"], 1, "a line end not known")
+
+    def test_forget_by_id_or_place(self):
+        m = water.Memory(remembered(1000.0, (0, [DIVE1, DIVE2]), (0, [(-10900.0, 533.0, 19.0)]), (1, [DIVE2])))
+        self.assertEqual([p["id"] for p in m.forget(place_id=2)], [2])
+        self.assertEqual([p["id"] for p in m.forget(0, [-10998.0, 540.0, 16.0], 10.0)], [1], "a dive within 10 yd")
+        self.assertEqual(m.forget(0, [-10998.0, 545.0, 16.0], 10.0), [])
+        self.assertEqual([p["id"] for p in m.places], [3])
+        self.assertEqual([p["id"] for p in m.forget(None, list(DIVE2), 1.0)], [3], "any map without one")
+
+    def test_the_file_round_trip_and_bad_entries(self):
+        m = water.Memory()
+        m.remember(0, [DIVE1, DIVE2], 1000.0, WHY, "0:-11628,-54,11")
+        raw = json.loads(json.dumps(m.to_json()))
+        n = water.Memory(raw)
+        self.assertEqual((n.places, n.next_id, n.bad), (m.places, 2, 0))
+        raw["places"] += [{"id": "x"}, 5, {"id": 7, "map": 0, "t": 1.0}, {"id": 8, "map": True, "at": [1, 2, 3], "t": 1}]
+        n = water.Memory(raw)
+        self.assertEqual(([p["id"] for p in n.places], n.bad), ([1], 4))
+        self.assertEqual(water.Memory({"places": [{"id": 9, "map": 0, "dives": [[1, 2, 3]], "t": 5}]}).next_id, 10)
+        self.assertEqual(water.Memory("not a dict").places, [])
+
+    def test_places_never_expire_only_a_size_bound(self):
+        m = water.Memory(keep=3)
+        for k in range(5):
+            m.remember(0, [(100.0 * k, 0.0, 0.0)], 1000.0 + k)
+        self.assertEqual([p["id"] for p in m.places], [3, 4, 5], "the least recently stopped at go first")
+        self.assertEqual(water.KEEP, 200)
+        old = water.Memory(remembered(0.0, (0, [DIVE2])))
+        self.assertEqual(len(old.hits(0, [[DIVE2]], 40.0)), 1, "a place stopped at epoch 0 still counts")
+
+    def test_describe(self):
+        h = {"last_t": 1000.0, "at": [-10995.1, 533.0, 19.3]}
+        self.assertEqual(water.describe(h, 1010.0), "1 分钟前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近）")
+        self.assertEqual(water.describe(h, 1000.0 + 600), "10 分钟前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近）")
+        self.assertEqual(water.describe(h, 1000.0 + 3 * 3600), "3 小时前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近）")
+
+
+class LiveFile(unittest.TestCase):
+    """live.Live.load_water / save_water on a temporary folder (never the project's data/longmove/water.json)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.live = SimpleNamespace(water_path=self.dir / "data" / "longmove" / "water.json")
+
+    def test_missing_file_is_no_memory_and_a_save_writes_it_whole(self):
+        self.assertIsNone(live_mod.Live.load_water(self.live))
+        d = remembered(1000.0, (0, [DIVE1, DIVE2]))
+        live_mod.Live.save_water(self.live, d)
+        self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8")), d)
+        self.assertEqual(live_mod.Live.load_water(self.live), d)
+        self.assertFalse(self.live.water_path.with_suffix(".tmp").exists(), "the temp file was replaced into place")
+
+    def test_a_bad_file_is_set_aside(self):
+        self.live.water_path.parent.mkdir(parents=True)
+        self.live.water_path.write_text("[1, 2", encoding="utf-8")
+        with self.assertRaises(ValueError) as cm:
+            live_mod.Live.load_water(self.live)
+        self.assertIn("copied to water.bad-", str(cm.exception))
+        self.assertEqual([p.name.startswith("water.bad-") for p in self.live.water_path.parent.iterdir()].count(True), 1)
+
+    def test_a_replace_refused_a_few_times_is_retried(self):
+        calls = []
+        real = live_mod.os.replace
+
+        def flaky(a, b):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError(32, "in use")
+            return real(a, b)
+        from unittest import mock
+        with mock.patch.object(live_mod.os, "replace", flaky), mock.patch.object(live_mod.time, "sleep", lambda s: None):
+            live_mod.Live.save_water(self.live, {"places": [], "next_id": 1})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8"))["next_id"], 1)
+        with mock.patch.object(live_mod.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(32, "x"))), \
+                mock.patch.object(live_mod.time, "sleep", lambda s: None):
+            with self.assertRaises(PermissionError):
+                live_mod.Live.save_water(self.live, {"places": [], "next_id": 2})
+        self.assertEqual(json.loads(self.live.water_path.read_text(encoding="utf-8"))["next_id"], 1,
+                         "a write that could not be replaced into place leaves the file as it was")
+
+
+class Duskwood20261210(unittest.TestCase):
+    """08:39:21 the main dived (dive 1) at DIVE1 and went back up; 08:40:11 it dived again at DIVE2 (4.1 yd off) and W5
+    stopped the move "主力第 2 次 ... 这段路线在水下". Then the helmsman started the same route again at 08:40:21 (from
+    DIVE2) and 08:41:13 (from MAIN_0841): both walked into the same river. Now both are refused."""
+
+    def stopped(self):
+        """The walk from the bank, W5's two dives, the stop -> (world, walker)."""
+        wd = WaterWorld([walk_seg(1, BANK, END)], start=BANK)
+        w = walker(wd)
+        self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"])
+        wd.run(w, 2)
+        short_of_air(wd, DIVE1)
+        w.tick()                                                       # dive 1: back up to its last air
+        breathes(wd, (-10998.0, 533.3, 21.0))
+        for _ in range(3):
+            wd.advance()
+            breathes(wd, (-10998.0, 533.3, 21.0))
+            w.tick()
+        self.assertEqual(w.phase, "moving", w.why)
+        short_of_air(wd, DIVE2)
+        w.tick()                                                       # dive 2 near dive 1: the stop
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("这段路线在水下", w.why)
+        return wd, w
+
+    def test_the_stop_is_remembered_with_its_dive_points_and_written(self):
+        wd, w = self.stopped()
+        learned = [e for e in wd.events if e["event"] == "water_learned"]
+        self.assertEqual(len(learned), 1)
+        e = learned[0]
+        self.assertEqual((e["map"], e["at"], e["dives"], e["new"], e["stops"]), (0, list(DIVE2), [list(DIVE1), list(DIVE2)],
+                                                                             True, 1))
+        self.assertEqual(wd.water_saves, 1, "written at once")
+        place = wd.saved_water["places"][0]
+        self.assertEqual((place["at"], place["dives"], place["map"], place["to"]),
+                         (list(DIVE2), [list(DIVE1), list(DIVE2)], 0, "0:-11628,-54,11"))
+        self.assertIn("这段路线在水下", place["why"])
+
+    def test_08_40_21_the_same_route_again_is_refused(self):
+        wd, w = self.stopped()
+        wd.advance(10.0)                                               # 08:40:11 -> 08:40:21
+        ans = w.start("0:-11628,-54,11", walk_only=True)
+        self.assertFalse(ans["ok"])
+        self.assertTrue(ans["error"].startswith(
+            "没有出发：这段路线 1 分钟前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近），第 1 段步行路线离它 0 码；"
+            "主力现在离它 0 码，先离开这片水或者带 ignore_water；换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发"),
+            ans["error"])
+        self.assertEqual((ans["water"][0]["id"], ans["water"][0]["where"]), (1, "第 1 段步行路线"))
+        self.assertEqual(w.phase, "stopped", "nothing moves")
+        ref = [e for e in wd.events if e["event"] == "water_refused"]
+        self.assertEqual(len(ref), 1)
+        self.assertEqual(w.state()["water"]["where"], "start")
+
+    def test_08_41_13_from_38_yd_off_is_refused_too_and_45_yd_is_not(self):
+        wd, w = self.stopped()
+        wd.advance(60.0)
+        wd.m["Owentank"].update(pos=list(MAIN_0841), swimming=True, breath=None)
+        ans = w.start("0:-11628,-54,11", walk_only=True)
+        self.assertFalse(ans["ok"])
+        self.assertIn("在 [-10998.0, 533.3, 16.0] 附近），第 1 段步行路线离它 36 码；主力现在离它 36 码", ans["error"],
+                      "the nearest dive point: dive 1, 36 yd from where the walk starts")
+        far = (-10995.1, 533.0 + 45.0, 20.0)                           # a start 45 yd north, walking north
+        wd.m["Owentank"].update(pos=list(far), swimming=False)
+        north = (far[0], far[1] + 300.0, 20.0)
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(north)),
+                                "segments": [walk_seg(1, far, north)]}
+        self.assertTrue(w.start("0:-10995.1,878,20", walk_only=True)["ok"], "45 yd away, walking away")
+
+    def test_ignore_water_goes_and_the_route_is_not_stopped_for_it(self):
+        wd, w = self.stopped()
+        wd.advance(10.0)
+        wd.m["Owentank"].update(swimming=False, breath=None)
+        ans = w.start("0:-11628,-54,11", walk_only=True, ignore_water=True)
+        self.assertTrue(ans["ok"], ans)
+        start = [e for e in wd.events if e["event"] == "start"][-1]
+        self.assertTrue(start["ignore_water"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertTrue([e for e in wd.events if e["event"] == "path"][-1:], "its route planned and walked")
+
+    def test_a_new_service_reads_the_file_and_refuses_too(self):
+        wd, _w = self.stopped()
+        wd2 = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd2.now = wd.now + 3600.0                                      # an hour later, a restarted service
+        wd2.water_in = wd.saved_water
+        w2 = walker(wd2)
+        ans = w2.start("0:-11628,-54,11", walk_only=True)
+        self.assertFalse(ans["ok"])
+        self.assertIn("这段路线 60 分钟前因为在水下停过", ans["error"])
+
+    def test_off_with_water_memory_yd_0(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE1, DIVE2]))
+        self.assertFalse(walker(wd).start("0:-11628,-54,11", walk_only=True)["ok"])
+        self.assertTrue(walker(wd, water_memory_yd=0.0).start("0:-11628,-54,11", walk_only=True)["ok"])
+        self.assertEqual(config.DEFAULTS["water_memory_yd"], 40.0)
+
+    def test_a_bad_file_starts_empty_with_a_line(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+
+        def bad():
+            raise ValueError("water.json not JSON; copied to water.bad-x.json")
+        wd.load_water = bad
+        w = walker(wd)
+        self.assertEqual(w.water.places, [])
+        self.assertTrue([e for e in wd.events if e["event"] == "water_error" and "copied to" in e["error"]])
+        self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"])
+
+
+class Route(unittest.TestCase):
+    """A start whose straight lines pass farther than 40 yd from a place, but whose path_plan route passes it: the walk
+    stops at its first plan (as the danger memory's _danger_path does)."""
+
+    def world(self):
+        wd = WaterWorld([walk_seg(1, (100.0, 0.0, 0.0), (100.0, 200.0, 0.0))], start=(100.0, 0.0, 0.0))
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [],
+                                "segments": [walk_seg(1, (100.0, 0.0, 0.0), (100.0, 200.0, 0.0))]}
+        wd.water_in = remembered(wd.now - 120.0, (0, [(0.0, 0.0, 0.0)]))
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [[20.0, 0.0, 0.0], list(target)],
+                                               "actual_end": dict(zip("xyz", target))}
+        return wd
+
+    def test_the_route_passing_it_stops(self):
+        wd = self.world()
+        w = walker(wd)
+        self.assertTrue(w.start("0:100,200,0")["ok"], "the straight line is 100 yd off")
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.why.startswith("停下：规划的这段路线 2 分钟前因为在水下停过（在 [0.0, 0.0, 0.0] 附近），路线离它 20 码"),
+                        w.why)
+        self.assertEqual(w.state()["water"]["where"], "path")
+
+    def test_with_ignore_water_it_walks_that_route(self):
+        wd = self.world()
+        w = walker(wd)
+        self.assertTrue(w.start("0:100,200,0", ignore_water=True)["ok"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+
+    def test_a_route_farther_than_40_yd_walks(self):
+        wd = self.world()
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [[41.0, 0.0, 0.0], list(target)],
+                                               "actual_end": dict(zip("xyz", target))}
+        w = walker(wd)
+        self.assertTrue(w.start("0:100,200,0")["ok"])
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+
+
+class PlanNote(unittest.TestCase):
+    """POST /api/longmove/plan's note (make_plan refuse_note): like the danger memory's would_refuse."""
+
+    def test_the_note_and_would_refuse(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE1, DIVE2]))
+        w = walker(wd)
+        p = w.make_plan("0:-11628,-54,11", walk_only=True, refuse_note=True)
+        self.assertTrue(p["ok"], p)
+        self.assertTrue(p["warnings"][0].startswith("按现在的水下记忆，出发会被拒（这段路线 1 分钟前因为在水下停过（在 [-10995.1, 533.0, 19.3] 附近）"),
+                        p["warnings"])
+        self.assertEqual((p["would_refuse"]["text"], p["would_refuse"]["water"][0]["id"]), (p["warnings"][0], 1))
+        q = w.make_plan("0:-11628,-54,11", walk_only=True, refuse_note=True, ignore_water=True)
+        self.assertNotIn("would_refuse", q)
+        self.assertFalse([x for x in q["warnings"] if "水下记忆" in x])
+        self.assertNotIn("would_refuse", w.make_plan("0:-11628,-54,11", walk_only=True), "only POST /plan's note")
+        self.assertNotIn("would_refuse", w.make_plan("0:-11628,-54,11", frm="0:5,5,5", refuse_note=True),
+                         "not from somewhere else than the main")
+
+    def test_with_the_danger_checks_off_too(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE2]))
+        w = walker(wd, danger_levels=0, danger_levels_elite=0, danger_guards_all=0)
+        self.assertIn("would_refuse", w.make_plan("0:-11628,-54,11", walk_only=True, refuse_note=True))
+
+    def test_both_memories_refuse(self):
+        from longmove.tests.test_engine import sam_entry
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE2]))
+        wd.danger_in = {"entries": [sam_entry((END[0], END[1], END[2], wd.now - 30.0))]}
+        w = walker(wd)
+        p = w.make_plan("0:-11628,-54,11", walk_only=True, refuse_note=True)
+        self.assertTrue(p["warnings"][0].startswith("按现在的危险记忆，出发会被拒"), p["warnings"])
+        self.assertTrue(p["warnings"][1].startswith("按现在的水下记忆，出发会被拒"), p["warnings"])
+        self.assertEqual((p["would_refuse"]["text"], p["would_refuse"]["water_text"]), (p["warnings"][0], p["warnings"][1]))
+        self.assertEqual(p["would_refuse"]["water"][0]["id"], 1)
+
+
+class Api(unittest.TestCase):
+    """GET /api/longmove/water, POST /api/longmove/water/forget, ignore_water on start / plan (port 0, 127.0.0.1)."""
+
+    def setUp(self):
+        self.wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        self.wd.water_in = remembered(self.wd.now - 10.0, (0, [DIVE1, DIVE2]), (1, [(5.0, 5.0, 5.0)]))
+        self.w = walker(self.wd)
+        self.srv = make_server(self.w, threading.Lock(), 0)
+        serve_in_thread(self.srv)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=5) as r:
+            return json.loads(r.read())
+
+    def test_get_lists_the_places(self):
+        st = self.get("/api/longmove/water")
+        self.assertEqual((st["ok"], st["yd"], [p["id"] for p in st["places"]]), (True, 40.0, [1, 2]))
+        self.assertEqual((st["places"][0]["ago_s"], st["places"][0]["dives"]), (10, [list(DIVE1), list(DIVE2)]))
+
+    def test_start_is_refused_and_ignore_water_goes(self):
+        code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
+        self.assertEqual((code, ans["ok"]), (200, False))
+        self.assertIn("因为在水下停过", ans["error"])
+        code, ans = self.post("/api/longmove/plan", {"to": "0:-11628,-54,11", "walk_only": True})
+        self.assertIn("would_refuse", ans)
+        code, ans = self.post("/api/longmove/plan", {"to": "0:-11628,-54,11", "walk_only": True, "ignore_water": True})
+        self.assertNotIn("would_refuse", ans)
+        for bad in (1, "true", None):
+            code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "ignore_water": bad})
+            if bad is None:
+                continue
+            self.assertEqual((code, ans["error"]), (400, "'ignore_water' must be true or false"), bad)
+        code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True, "ignore_water": True})
+        self.assertEqual((code, ans["ok"]), (200, True), ans)
+
+    def test_forget(self):
+        code, ans = self.post("/api/longmove/water/forget", {"at": "-10998,540,16", "map": 0})
+        self.assertEqual((code, [p["id"] for p in ans["forgot"]], ans["left"]), (200, [1], 1))
+        self.assertEqual(self.wd.saved_water["next_id"], 3)
+        self.assertEqual([p["id"] for p in self.wd.saved_water["places"]], [2], "written at once")
+        self.assertTrue([e for e in self.wd.events if e["event"] == "water_forgot" and e["ids"] == [1]])
+        code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
+        self.assertTrue(ans["ok"], "forgotten: the start goes")
+        code, ans = self.post("/api/longmove/water/forget", {"id": 2})
+        self.assertEqual(([p["id"] for p in ans["forgot"]], ans["left"]), ([2], 0))
+        code, ans = self.post("/api/longmove/water/forget", {"id": 2})
+        self.assertEqual((code, ans["forgot"]), (200, []))
+        for bad, why in (({}, "give 'id' or 'at'"), ({"at": [1, 2]}, "give 'id' or 'at'"), ({"at": "a,b,c"}, "give"),
+                         ({"id": True}, "'id' must be"), ({"at": [1, 2, 3], "map": "0"}, "'map' must be"),
+                         ({"at": [1, 2, 3], "yd": 500}, "'yd' must be"), ({"at": [1, 2, 3], "yd": True}, "'yd' must be")):
+            code, ans = self.post("/api/longmove/water/forget", bad)
+            self.assertEqual(code, 400, bad)
+            self.assertIn(why, ans["error"], bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

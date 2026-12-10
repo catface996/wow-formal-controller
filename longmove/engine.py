@@ -55,7 +55,9 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     air gets no follow until he is out of the water with the bar gone or full (he walks to where the main stands
     instead: air_walk, again once the main is AIR_WALK_YD on or after AIR_WALK_S: low 3); with a W6a floor known
     above the swimming main, every halt (this one, a fight pause, a straggler, a stop) is at its x, y on that floor,
-    again when the floor rises in the wait (review-breath-w6a-20261209 items 3, 5);
+    again when the floor rises in the wait (review-breath-w6a-20261209 items 3, 5); the stop for the dives is
+    remembered (small-4 C, water.py: its dive points and map in data/longmove/water.json) and a later start whose walks
+    pass within water_memory_yd of such a place is refused, a planned route that does stops, unless ignore_water;
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
     (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
@@ -129,6 +131,7 @@ import threading
 import time
 
 from longmove import danger as danger_mod
+from longmove import water as water_mod
 
 ALIVE = "alive"
 GONE = ("dead", "ghost")
@@ -360,6 +363,10 @@ class Walker:
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
+        self.water_lock = threading.Lock()    # the water memory (small-4 C): the tick / a start / forget write it, the
+        #                                       plan's note and GET /api/longmove/water read it outside the service lock
+        self.water = self._load_water()       # where W5 stopped a move for water (water.py): a start near one is refused
+        self.water_hit = None        # {where, hits}: this move stopped (or its start was refused) for a water place
         self.view_now = None         # the tick's view (the danger checks read its mobs)
         self.bo = None               # the collector's backoff this tick (deps.backoff, live.backoff_of) while it is on
         self.bo_log = {"on": False, "seen": False, "t": None, "t_on": None, "flips": 0}   # _follow_backoff's lines
@@ -502,6 +509,145 @@ class Walker:
                 self.danger_dirty = False
             except Exception as x:  # noqa: BLE001
                 self.log("danger_error", error=f"save at exit: {type(x).__name__}: {str(x)[:160]}")
+
+    # --- water (small-4 C, water.py) ---------------------------------------------------------------------------
+    def _load_water(self):
+        """The memory from data/longmove/water.json; a file that cannot be read gives an empty memory and a water_error
+        line (live.load_water set the file aside first), never a service that cannot start."""
+        try:
+            raw = self.deps.load_water() if hasattr(self.deps, "load_water") else None
+            mem = water_mod.Memory(raw)
+            if mem.bad:
+                self.log("water_error", error=f"load: {mem.bad} entries that are not places left out")
+            return mem
+        except Exception as x:  # noqa: BLE001
+            self.log("water_error", error=f"load: {type(x).__name__}: {str(x)[:200]}")
+            return water_mod.Memory(None)
+
+    def _save_water(self):
+        """Written at once after every change (deps.save_water: a temp file, then a replace); a failure is one
+        water_error line, the memory stays as it is (the next change writes it again)."""
+        if not hasattr(self.deps, "save_water"):
+            return
+        try:
+            self.deps.save_water(self.water.to_json())
+        except Exception as x:  # noqa: BLE001  the memory never stops a move
+            self.log("water_error", error=f"save: {type(x).__name__}: {str(x)[:160]}")
+
+    def _water_learn(self, map_, dives, why):
+        """W5 stopped this move for the main's dives: remember the place (its dive points, the map) and write the file;
+        one water_learned line."""
+        try:
+            with self.water_lock:
+                place, new = self.water.remember(map_, dives, self.deps.clock(), why, (self.req or {}).get("to"))
+            if place is None:
+                self.log("water_error", error=f"not remembered: map {map_!r}, dives {dives!r}")
+                return
+            self._save_water()
+            self.log("water_learned", id=place["id"], map=place["map"], at=place["at"], dives=place["dives"],
+                     stops=place["stops"], new=new)
+        except Exception as x:  # noqa: BLE001
+            self.log("water_error", error=f"learn: {type(x).__name__}: {str(x)[:160]}")
+
+    def _water_lines(self, plan, v, main):
+        """The plan's walks as straight lines with their map (the walk from the main from where it stands: its start is
+        the main) -> [(where, map, [a, b])]."""
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        here_map, here = mm.get("map"), pt(mm.get("pos"))
+        out = []
+        for i, s in enumerate(plan.get("segments") or []):
+            if s.get("kind") != "walk":
+                continue
+            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))
+            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
+            if i == 0 and here is not None and m == here_map and (a is None or d3(a, here) <= START_AT_MAIN_YD):
+                a = here
+            if a is not None or b is not None:
+                out.append((f"第 {s.get('n', i + 1)} 段步行路线", m, [a, b]))
+        return out
+
+    def _water_text(self, where, h, main_yd=None):
+        """The refusal / stop words (the Supervisor's text): '这段路线 X 分钟前因为在水下停过（在 [x, y, z] 附近，...），
+        换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发'."""
+        near = f"；主力现在离它 {main_yd:.0f} 码，先离开这片水或者带 ignore_water" if main_yd is not None and \
+            main_yd <= self.cfg["water_memory_yd"] else ""
+        return (f"这段路线 {water_mod.describe(h, self.deps.clock())}，{where}离它 {h['yd']} 码{near}；"
+                f"换路线（桥 / 别的路 / 飞行点）或带 ignore_water: true 重新出发")
+
+    def _water_start(self, plan, v, main):
+        """-> an error answer when one of the plan's walks (_water_lines) passes within water_memory_yd (2-D) of a
+        remembered water place on its map, else None (water_memory_yd 0: off)."""
+        yd = self.cfg["water_memory_yd"]
+        if not yd or not isinstance(plan, dict):
+            return None
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        here = pt(mm.get("pos"))
+        found = []
+        with self.water_lock:
+            for where, m, line in self._water_lines(plan, v, main):
+                for h in self.water.hits(m, [line], yd):
+                    if h["id"] not in {x["id"] for _w, x in found}:
+                        found.append((where, h))
+        if not found:
+            return None
+        where, h = min(found, key=lambda x: x[1]["yd"])
+        main_yd = danger_mod.d2(here, h["at"]) if here is not None and mm.get("map") == h["map"] else None
+        return {"ok": False, "error": "没有出发：" + self._water_text(where, h, main_yd),
+                "water": [dict(x, where=w) for w, x in found]}
+
+    def _water_path(self, mp, path):
+        """A planned walk (path_plan's route from mp) within water_memory_yd (2-D) of a remembered water place on the
+        main's map -> the stop text, else None (ignore_water or water_memory_yd 0: None)."""
+        yd = self.cfg["water_memory_yd"]
+        if not yd or (self.req or {}).get("ignore_water") or not path:
+            return None
+        m = (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map")
+        with self.water_lock:
+            hits = self.water.hits(m, [[mp] + list(path)], yd)
+        if not hits:
+            return None
+        self.water_hit = {"where": "path", "hits": hits[:5]}
+        return "停下：规划的" + self._water_text("路线", hits[0], danger_mod.d2(mp, hits[0]["at"]))
+
+    def _with_water_note(self, plan, v, main):
+        """POST /api/longmove/plan (refuse_note): when the water memory refuses a start of this plan now (_water_start),
+        "按现在的水下记忆，出发会被拒（<why>）" goes first of the warnings (after a danger refusal's own note) and into
+        would_refuse: {text, water} when only the water refuses, else the danger's would_refuse gets water and
+        water_text. An error leaves the plan as it is (one water_error line)."""
+        if not isinstance(plan, dict) or not plan.get("ok"):
+            return plan
+        try:
+            refused = self._water_start(plan, v, main)
+        except Exception as x:  # noqa: BLE001
+            self.log("water_error", error=f"note: {type(x).__name__}: {str(x)[:160]}")
+            return plan
+        if not refused:
+            return plan
+        say = "按现在的水下记忆，出发会被拒（" + refused["error"].removeprefix("没有出发：") + "）"
+        warns = [w for w in plan.get("warnings") or [] if w != say]
+        wr = plan.get("would_refuse")
+        if isinstance(wr, dict):
+            k = 1 if warns and warns[0] == wr.get("text") else 0
+            return dict(plan, warnings=warns[:k] + [say] + warns[k:],
+                        would_refuse=dict(wr, water=refused["water"], water_text=say))
+        return dict(plan, warnings=[say] + warns, would_refuse={"text": say, "water": refused["water"]})
+
+    def water_state(self):
+        """GET /api/longmove/water: the remembered places (newest stop first) and the radius."""
+        with self.water_lock:
+            places = self.water.state(self.deps.clock())
+        return {"ok": True, "yd": self.cfg["water_memory_yd"], "places": places}
+
+    def water_forget(self, at=None, map_=None, yd=10.0, place_id=None):
+        """POST /api/longmove/water/forget: drop the place with this id, or every place (on map_ when given) with a dive
+        point within yd of at; writes the file; one water_forgot line -> {ok, forgot: [places], left}."""
+        with self.water_lock:
+            gone = self.water.forget(map_, at, yd, place_id)
+            left = len(self.water.places)
+        if gone:
+            self._save_water()
+            self.log("water_forgot", ids=[p["id"] for p in gone], at=at, map=map_, yd=yd)
+        return {"ok": True, "forgot": gone, "left": left}
 
     @staticmethod
     def _level_of(v, name):
@@ -1043,6 +1189,7 @@ class Walker:
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                 **({"danger": self.danger_hit} if self.danger_hit else {}),
+                    **({"water": self.water_hit} if self.water_hit else {}),
                     **({"outbox_error": self.outbox_error} if self.outbox_error else {}),
                     "looted": self.looted, "bag_full": sorted(self.bag_full),
                     "busy_retries": self.busy_retries,
@@ -1065,24 +1212,31 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
-    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None):
+    def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None,
+                  ignore_water=False):
         """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
         _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
         memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
         (POST /api/longmove/plan's, as a start would take it): those mobs are left out of the brief and the note
-        (Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "出发会被拒" for them).
+        (Supervisor msg_2aa2bbba7b6f: a plan with ignore_danger does not say "出发会被拒" for them). With refuse_note
+        the water memory's note too (small-4 C, _with_water_note), also while the danger check is off; ignore_water
+        (as a start would take it): none.
         One view for both (review-danger-fresh 5: no second read, no second GET /api/party); the memory is read under
         danger_lock (the HTTP side plans outside the service's lock while a tick may be learning)."""
         v = self.deps.view()
         plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow)
-        if not isinstance(plan, dict) or not plan.get("ok") or not self._danger_levels():
+        if not isinstance(plan, dict) or not plan.get("ok"):
             return plan
         main = (v or {}).get("main")
         if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):
             return plan
-        ignore = [str(x) for x in ignore_danger or []]
-        with self.danger_lock:
-            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)
+        if self._danger_levels():
+            ignore = [str(x) for x in ignore_danger or []]
+            with self.danger_lock:
+                plan = self._with_danger_brief(plan, v, main, ignore, note=refuse_note)
+        if refuse_note and not ignore_water:    # small-4 C: "按现在的水下记忆，出发会被拒"
+            plan = self._with_water_note(plan, v, main)
+        return plan
 
     def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
@@ -1216,13 +1370,14 @@ class Walker:
         return None
 
     def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None, notify=None,
-              loot=None, ignore_danger=None, ignore_danger_in_view=False):
+              loot=None, ignore_danger=None, ignore_danger_in_view=False, ignore_water=False):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
         walk_only: one walk (make_plan). notify: {to, reply_to?, subject_prefix?, cc?} (checked by the HTTP side):
         an Orca message when the move ends (_notify). loot: False = no loot after fights this move (None: config).
         ignore_danger: mob names this move does not refuse or stop for when remembered (danger.py; the executor
-        knows the risk); ignore_danger_in_view: also not when one of them is in view on the way."""
+        knows the risk); ignore_danger_in_view: also not when one of them is in view on the way. ignore_water (small-4
+        C): a remembered water place (water.py) neither refuses the start nor stops a planned route."""
         bad = self.check_start()
         if bad:
             return bad
@@ -1246,6 +1401,11 @@ class Walker:
             self.danger_hit = {"where": "start", "hits": refused["danger"][:5]}
             self.log("danger_refused", to=to, main=main, why=refused["error"], hits=refused["danger"][:5])
             return refused
+        wet = None if ignore_water else self._water_start(plan, v0, main)     # small-4 C
+        if wet:
+            self.water_hit = {"where": "start", "hits": wet["water"][:5]}
+            self.log("water_refused", to=to, main=main, why=wet["error"], hits=wet["water"][:5])
+            return wet
         self._lp_stop("longmove start")   # loot+ ends its run, sending nothing (3.3 A): the long move leads now
         t0 = self.deps.clock()
         self.req, self.plan, self.main = {"to": to, "avoid": list(avoid or []), "walk_only": bool(walk_only),
@@ -1254,7 +1414,8 @@ class Walker:
                                           "notify": dict(notify) if notify else None,
                                           "loot": bool(self.cfg["loot"]) if loot is None else bool(loot),
                                           "ignore_danger": ignore,
-                                          "ignore_danger_in_view": bool(ignore_danger_in_view)}, plan, main
+                                          "ignore_danger_in_view": bool(ignore_danger_in_view),
+                                          "ignore_water": bool(ignore_water)}, plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
         self.mage_wait, self.rest_saved = False, None
@@ -1269,7 +1430,7 @@ class Walker:
         self.replans, self.t0 = 0, t0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
-        self.danger_hit = None
+        self.danger_hit = self.water_hit = None
         self.retreat_seen = self.retreated = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
@@ -1277,7 +1438,8 @@ class Walker:
                  total_s=plan.get("total_s"), eta_s=self.eta_s, walk_eta_s=self.walk_eta_s,
                  fight_eta_s=self.fight_eta_s, fight_rate=self.fight_rate, warnings=plan.get("warnings"),
                  walk_only=bool(walk_only) or None, walk_cost=plan.get("walk_cost"), direct=plan.get("direct"),
-                 **({"notify": dict(notify)} if notify else {}), **({} if self.req["loot"] else {"loot": False}))
+                 **({"notify": dict(notify)} if notify else {}), **({} if self.req["loot"] else {"loot": False}),
+                 **({"ignore_water": True} if ignore_water else {}))
         if notify:
             self.beat_t, self.stall_for = t0, None
             self._outbox_arm(notify, t0)
@@ -2603,9 +2765,13 @@ class Walker:
                 # water_dives_max-th; one stuck_reset_yd on counts again from 1
                 dive = w.get("dive")
                 n_dive = dive["n"] + 1 if dive and d3(dive["at"], mp) <= c["stuck_reset_yd"] else 1
-                w["dive"] = {"at": list(mp), "n": n_dive}
+                pts = (list(dive.get("pts") or [dive["at"]]) if n_dive > 1 else []) + [list(mp)]   # small-4 C
+                w["dive"] = {"at": list(mp), "n": n_dive, "pts": pts}
                 self.log("dive", at=r1(mp), n=n_dive, air=r1(to), **({"floor": True} if how == "floor" else {}))
                 if n_dive >= c["water_dives_max"]:
+                    # small-4 C: the route lies under water here; a later start near it is refused (water.py)
+                    self._water_learn(mm.get("map"), [r1(q) for q in pts],
+                                      f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下）")
                     return self._stop(f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下，长途移动走不过去），"
                                       f"{self._up_text(to, how) + ' ' if to else '原地'}停下，交回执行者",
                                       halt_at=to, air_from=mp, floor=how == "floor")
@@ -2972,7 +3138,7 @@ class Walker:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[],
                  last_path=path)                       # kept when a pause clears the path (a boat's wait point)
-        bad = self._danger_path(mp, path, seg)
+        bad = self._danger_path(mp, path, seg) or self._water_path(mp, path)   # small-4 C: a water place on it
         if bad:
             return self._stop(bad)
         mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path's depth below the main

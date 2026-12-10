@@ -7,11 +7,14 @@ PYTHONDONTWRITEBYTECODE=1; a mutation is killed when its test modules fail. Exit
 every mutation that applied was killed.
 
 Items: a the guards' surfacing walks to a dry point 8 yd off first, "up" at most once (decide/trees/breath.py); b just
-surfaced, no follow or walk back into the water while the main swims: ashore, then wait (breath.py, shared.b_follow).
+surfaced, no follow or walk back into the water while the main swims: ashore, then wait (breath.py, shared.b_follow);
+c longmove's water memory: W5's "这段路线在水下" stop remembered, a later start near it refused (longmove/water.py,
+engine.py, http.py, live.py).
 Left out as equivalent or not worth a test: reach_yd from the raw bar instead of the counted-down one (0.2 s of age,
 under a yard of reach); _keep_main_dry after the own stale-status return (only while its own status is older than
 10 s); b: _main_wet without its "not itself" (only b_follow reads the wait, and no healer or mage is in the lead chain,
-so b_follow never has itself as the main)."""
+so b_follow never has itself as the main); c: the first walk's start moved to where the main stands (_water_lines:
+the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there)."""
 import pathlib
 import sys
 
@@ -20,7 +23,9 @@ from decide.tests import mutations_breath as MB  # noqa: E402
 
 D = ["decide.tests.test_breath"]
 DB = ["decide.tests.test_breath", "decide.tests.test_shared_follow", "decide.tests.test_follow_resend"]
+LW = ["longmove.tests.test_water"]
 B, S = "decide/trees/breath.py", "decide/trees/shared.py"
+E, WM, H, V = "longmove/engine.py", "longmove/water.py", "longmove/http.py", "longmove/live.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -122,6 +127,60 @@ MUTS = [
     ("b the ashore step re-sent every 1.5 s", S,
      """onto dry ground ({ref['source']})") if to else None""",
      """onto dry ground ({ref['source']})", FOLLOW_MOVE_S) if to else None""", DB),
+    # item c: longmove's water memory (longmove/water.py, engine.py, http.py, live.py)
+    ("c the stop not remembered", E, '                    self._water_learn(mm.get("map"), [r1(q) for q in pts],',
+     '                    (lambda *a: None)(mm.get("map"), [r1(q) for q in pts],', LW),
+    ("c only the last dive point", E,
+     '                pts = (list(dive.get("pts") or [dive["at"]]) if n_dive > 1 else []) + [list(mp)]',
+     "                pts = [list(mp)]", LW),
+    ("c the start not refused", E, "        wet = None if ignore_water else self._water_start(plan, v0, main)",
+     "        wet = None", LW),
+    ("c ignore_water not heard at the start", E, "        wet = None if ignore_water else self._water_start(plan, v0, main)",
+     "        wet = self._water_start(plan, v0, main)", LW),
+    ("c any distance refuses", E, "                for h in self.water.hits(m, [line], yd):",
+     "                for h in self.water.hits(m, [line], 1e9):", LW),
+    ("c water_memory_yd 0 not off", E, "        if not yd or not isinstance(plan, dict):", "        if not isinstance(plan, dict):",
+     LW),
+    ("c the route not checked", E, "        bad = self._danger_path(mp, path, seg) or self._water_path(mp, path)",
+     "        bad = self._danger_path(mp, path, seg)", LW),
+    ("c the route check without ignore_water", E,
+     '        if not yd or (self.req or {}).get("ignore_water") or not path:', "        if not yd or not path:", LW),
+    ("c ignore_water not kept for the move", E, '                                          "ignore_water": bool(ignore_water)}',
+     '                                          "ignore_water": False}', LW),
+    ("c no plan note", E, "        if refuse_note and not ignore_water:", "        if False:", LW),
+    ("c a plan note despite ignore_water", E, "        if refuse_note and not ignore_water:", "        if refuse_note:", LW),
+    ("c no plan note while the danger check is off", E,
+     "        if self._danger_levels():\n            ignore = [str(x) for x in ignore_danger or []]",
+     "        if not self._danger_levels():\n            return plan\n        if True:\n"
+     "            ignore = [str(x) for x in ignore_danger or []]", LW),
+    ("c the water note before the danger's", E, '            k = 1 if warns and warns[0] == wr.get("text") else 0',
+     "            k = 0", LW),
+    ("c a stop not written", E, '            self._save_water()\n            self.log("water_learned"',
+     '            self.log("water_learned"', LW),
+    ("c a forget not written", E, "        if gone:\n            self._save_water()", "        if gone:\n            pass", LW),
+    ("c merge within 20 yd", WM, "MERGE_YD = 10.0 ", "MERGE_YD = 20.0 ", LW),
+    ("c never merged", WM, '            if p["map"] == map_ and any(math.dist(a, b) <= self.merge_yd',
+     '            if False and any(math.dist(a, b) <= self.merge_yd', LW),
+    ("c merged across maps", WM, '            if p["map"] == map_ and any(math.dist(a, b) <= self.merge_yd',
+     "            if any(math.dist(a, b) <= self.merge_yd", LW),
+    ("c hits across maps", WM, '            if p["map"] != map_:\n                continue\n            best = None',
+     "            best = None", LW),
+    ("c the bound drops the newest", WM, '            self.places.sort(key=lambda x: x["last_t"])',
+     '            self.places.sort(key=lambda x: -x["last_t"])', LW),
+    ("c forget on every map", WM, '(map_ is None or p["map"] == map_)', "True", LW),
+    ("c bad entries kept", WM, "            if p is None:\n                bad.append(e)\n                continue",
+     "            if p is None:\n                bad.append(e)\n                p = dict(e) if isinstance(e, dict) else {}", LW),
+    ("c hours from one hour", WM, 'if s >= 7200 else', 'if s >= 3600 else', LW),
+    ("c 0 minutes", WM, 'f"{max(1.0, s / 60):.0f} 分钟"', 'f"{s / 60:.0f} 分钟"', LW),
+    ("c ignore_water not passed on", H,
+     ',\n                                   **({"ignore_water": True} if ignore_water else {}))', ")", LW),
+    ("c ignore_water's type not checked", H, "            if not isinstance(ignore_water, bool):", "            if False:", LW),
+    ("c plan does not take ignore_water", H, ',\n                                                        **({"ignore_water": True} '
+     'if ignore_water else {})))', "))", LW),
+    ("c forget's yd not checked", H, "or not 0 <= yd <= MAX_FORGET_YD:", "or False:", LW),
+    ("c water.json written in place", V, '        tmp = self.water_path.with_suffix(".tmp")', "        tmp = self.water_path", LW),
+    ("c one try", V, "        for i in range(tries):\n            try:\n                os.replace(tmp, self.water_path)",
+     "        for i in range(1):\n            try:\n                os.replace(tmp, self.water_path)", LW),
 ]
 
 

@@ -87,8 +87,8 @@ MUTS = [
     ("B1", "brief", E, 'if h["name"] not in fresh and h["name"] not in {o["name"] for o in out}:',
      'if h["name"] not in {o["name"] for o in out}:'),
     ("B2", "brief", E, '[w for w in plan.get("warnings") or [] if w not in before]', 'list(plan.get("warnings") or [])'),
-    ("B3", "brief", E, "            return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)\n",
-     "            return plan\n"),
+    ("B3", "brief", E, "                plan = self._with_danger_brief(plan, v, main, ignore, note=refuse_note)\n",
+     "                plan = plan\n"),   # small-4 C moved the line (make_plan adds the water note after it)
     ("B4", "brief", E, "plan = self._with_danger_brief(plan, v0, main, ignore, float(stop_short_yd or 0.0))",
      "plan = plan"),
     ("B5", "brief", E, '            if plan.get("danger_old"):\n                refused = dict(',
@@ -146,11 +146,11 @@ MUTS = [
     ("X19", "note", E, "refused = self._danger_start(plan, v, main, ignore, short_yd) if note else None", "refused = None"),
     ("X20", "note", E, 'before.append(plan["would_refuse"].get("text"))', "pass"),
     ("X21", "note", E, 'out["would_refuse"] = {"text": say, "danger": refused["danger"]}', "pass"),
-    ("X22", "note", E, "return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
-     "return self._with_danger_brief(plan, v, main, ignore, note=False)"),
+    ("X22", "note", E, "plan = self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
+     "plan = self._with_danger_brief(plan, v, main, ignore, note=False)"),
     ("X23", "note", H, "refuse_note=True, **wo,", "**wo,"),
     ("X24", "note", E, '("按现在的危险记忆，出发会被拒（"', '("出发会被拒（"'),
-    ("X25", "note", E, '.removeprefix("没有出发：")', ""),
+    ("X25", "note", E, 'refused["error"].removeprefix("没有出发：") + "）") if refused', 'refused["error"] + "）") if refused'),
     # review 3: danger_fresh_s 0 and danger_seen_yd 0 are the way before W-D
     ("X26", "rollback", E, 'gone=bool(self.cfg["danger_seen_yd"])):', "gone=True):"),
     ("X27", "rollback", D, "if gone and e is not None and self._buried(e, p, t):",
@@ -163,8 +163,8 @@ MUTS = [
     # review 5: one view, the memory under danger_lock
     ("X31", "lock", E, "plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow)",
      "plan = self._make_plan(self.deps.view(), to, frm, avoid=avoid, walk_only=walk_only, allow=allow)"),
-    ("X32", "lock", E, "        with self.danger_lock:\n            return self._with_danger_brief(",
-     "        if True:\n            return self._with_danger_brief("),
+    ("X32", "lock", E, "            with self.danger_lock:\n                plan = self._with_danger_brief(",
+     "            if True:\n                plan = self._with_danger_brief("),
     ("X33", "lock", E, "        with self.danger_lock:          # read outside the service's lock (http.py)",
      "        if True:"),
     ("X34", "lock", E, "            with self.danger_lock:     # the record's mobs carry no",
@@ -184,11 +184,11 @@ MUTS = [
     ("Y4", "plan-ignore", H, 'ignore = req.get("ignore_danger")   # start, and plan',
      'ignore = req.get("ignore_danger") if path.endswith("/start") else None  #'),
     ("Y5", "plan-ignore", H, '**({"ignore_danger": [x.strip() for x in ignore]}\n'
-     '                                                           if ignore else {})))', "))"),
-    ("Y6", "plan-ignore", E, "return self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
-     "return self._with_danger_brief(plan, v, main, note=refuse_note)"),
-    ("Y7", "plan-ignore", E, "        ignore = [str(x) for x in ignore_danger or []]\n        with self.danger_lock:",
-     "        ignore = []\n        with self.danger_lock:"),
+     '                                                           if ignore else {}),\n', ""),   # small-4 C: ignore_water after it
+    ("Y6", "plan-ignore", E, "plan = self._with_danger_brief(plan, v, main, ignore, note=refuse_note)",
+     "plan = self._with_danger_brief(plan, v, main, note=refuse_note)"),
+    ("Y7", "plan-ignore", E, "            ignore = [str(x) for x in ignore_danger or []]\n            with self.danger_lock:",
+     "            ignore = []\n            with self.danger_lock:"),
     ("X38", "latest", D, 'h = max(found, key=lambda h: h["seen_t"]) if latest else min(found, key=lambda h: h["yd"])',
      'h = min(found, key=lambda h: h["yd"])'),
     # review-danger-fresh-followup-20261209 (small batch item 4, Supervisor msg_63e20558edd1): low 1 the seed flag only
