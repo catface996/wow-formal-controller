@@ -360,6 +360,11 @@ MUTS = [
     ("deck aboard: not a member's indicators", B,
      'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
      'return bool((c.collected.get(name) or {}).get("transport"))', D),
+    # small-3's group 5 (test_breath.BesideTheShip): what keeps the deck out for the one beside the ship is Context's
+    # away (decide/context.py _area); without it the main on the deck leads him back to the ship
+    ("deck group5 a member aboard is here", "decide/context.py",
+     'elif n != self.name and isinstance(i, dict) and (i.get("flying") or i.get("transport")):',
+     'elif n != self.name and isinstance(i, dict) and i.get("flying"):', D),
     # ... longmove's side (merge-s34 item 3; test_water.DeckIsNoPoint / ShoreBackAboard): W5's main_air and W6a's
     # main_dry take no reading aboard, _shore_back neither starts for nor arrives with a main aboard
     ("deck longmove main_air read aboard", E, 'if self._air(mm) == "ok" and age is not None and not aboard:',

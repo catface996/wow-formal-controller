@@ -2809,5 +2809,168 @@ class DeckNoDryLand(unittest.TestCase):
 
 
 
+
+# small-3's group 5 (review-small3-followup2-20261210 Details, "要哪些测试" 5; review-small3-followup4-20261210 merge
+# item 4), with small-4's breath.due() and dry ways: one handed to the guards by longmove (deck_handoff: in the water
+# beside the docked ship, his transport flag off, swimming, his bar draining) while the other four stand on its deck
+# (their flag on). The ship as on 2026-12-10 02:09 at Auberdine (longmove/tests/test_engine.py AUB_DOCK, DECK_DZ 3,
+# UNDER_Z -2.2); the pier's boards he walked in on are made up (the live route swam the shore).
+SHIP_AT = (6400.7, 805.6, 0.0)
+SHIP_DECK = [(SHIP_AT[0] + dx, SHIP_AT[1], SHIP_AT[2] + 3.0) for dx in (-3.0, -1.5, 0.0, 1.5)]
+SHIP_BESIDE = (6392.0, 806.0, -2.2)                 # in the water under the hull's side: 8.7 yd across, 5.2 below a deck
+SHIP_PIER = [(6395.0, 770.0, 1.0), (6397.0, 780.0, 1.0), (6398.0, 788.0, 1.0)]   # his way in, dry
+
+
+class BesideTheShip(unittest.TestCase):
+    """small-3's group 5 after the merge with small-4. In the water beside the docked ship, the four on its deck: it
+    surfaces at 30 s left once stuck 10 s, else at 20 s (breath.due), to real dry ground (its own way in on the pier:
+    dry_own), never to the deck or anyone on it (they are away, decide/context.py _area: dry_member none; the main
+    aboard is no main here: dry_main none). Ashore with the main on the deck, small-4 B's "the main is still in the
+    water: wait ashore" does not hold (the main is not in the water: no shore_wait), the follow wait ends ("dry"), and
+    the healer's and the mage's b_follow do not take it back into the water beside the ship: with the three of the lead
+    chain (common/config.json lead_order) aboard there is no main here at all ("no main": nothing sent); with
+    Owenlight ashore he is the main and it follows him on dry ground."""
+
+    def party(self, who, walked_in=True, aboard=True):
+        """`who` walked in along the pier (or not), then the four board: on the deck with their flag on (aboard False:
+        the same places, the flag off). -> the party."""
+        p = Party(who=(who,))
+        for n in IDS_FIVE:
+            p.set(n, auras=buffed(n))
+        for k, pt in enumerate(SHIP_PIER if walked_in else ()):
+            for j, n in enumerate([who] + [n for n in IDS_FIVE if n != who]):
+                on_land(p, n, pos=(pt[0] + 1.5 * j, pt[1], pt[2]))      # `who` on the boards' points themselves
+            p.round()
+        self.deck(p, who, aboard)
+        return p
+
+    def deck(self, p, who, aboard=True):
+        for n, at in zip([n for n in IDS_FIVE if n != who], SHIP_DECK):
+            on_land(p, n, pos=at)
+            p.party[n]["transport"] = aboard
+
+    def hold_under(self, p, who, frm, to, pos=lambda k: SHIP_BESIDE):
+        """Rounds with `left` from frm down to `to` + 1 beside the hull (pos(k): where, k from 0); -> the decisions."""
+        out = []
+        for k, left in enumerate(range(frm, to, -1)):
+            under(p, who, left, pos=pos(k))
+            self.deck(p, who)
+            out.append(p.round()[who])
+        return out
+
+    def no_deck_move(self, p, who):
+        deck = [c[2] for c in p.games[who].acts() if c[1] == "move_to"
+                and any(math.dist((c[2]["x"], c[2]["y"], c[2]["z"]), q) < 2.0 for q in SHIP_DECK)]
+        self.assertEqual(deck, [], f"{who}: no move onto the deck")
+
+    def test_stuck_at_30_s_left_it_walks_its_way_in_never_to_the_deck(self):
+        for who in (HEAL, FROST, "Owenblade"):
+            p = self.party(who)
+            before = self.hold_under(p, who, 60, 30)                 # 60 .. 31 s left: stage 1, the tree as usual
+            self.assertFalse([d for d in before if case(d)], who)
+            under(p, who, 30, pos=SHIP_BESIDE)
+            self.deck(p, who)
+            d = p.round()[who]
+            self.assertEqual((case(d), act(d).get("do")), ("unfollow", "stop_follow"), (who, "30 s left, stuck 10 s"))
+            under(p, who, 29, pos=SHIP_BESIDE)
+            self.deck(p, who)
+            d = p.round()[who]
+            s = lines(p, who)[-1]
+            self.assertEqual((case(d), act(d)["pos"], s["how"], s["to_ref"]["source"]),
+                             ("surface_first", list(SHIP_PIER[-1]), "dry_own", "own_dry"), who)
+            self.assertNotIn("skipped", s, who)
+            self.no_deck_move(p, who)
+
+    def test_swimming_about_it_surfaces_at_20_s_left(self):
+        for who in (HEAL, "Owenblade"):
+            p = self.party(who)
+            zig = lambda k: (SHIP_BESIDE[0] - 2.0 * (k % 3), SHIP_BESIDE[1], SHIP_BESIDE[2])   # noqa: E731  not stuck
+            before = self.hold_under(p, who, 60, 20, pos=zig)
+            self.assertFalse([d for d in before if case(d)], (who, "not stuck: nothing at 30 s"))
+            under(p, who, 20, pos=SHIP_BESIDE)
+            self.deck(p, who)
+            self.assertEqual(case(p.round()[who]), "unfollow", who)
+            under(p, who, 19, pos=SHIP_BESIDE)
+            self.deck(p, who)
+            d = p.round()[who]
+            self.assertEqual((case(d), act(d)["pos"], lines(p, who)[-1]["how"]),
+                             ("surface_first", list(SHIP_PIER[-1]), "dry_own"), who)
+            self.no_deck_move(p, who)
+
+    def test_no_way_in_of_its_own_the_deck_is_no_dry_member(self):
+        """Without its own dry points (it swam in): the four on the deck are no dry_member point and the main aboard
+        leaves no dry_main trail: up first. Control: the same places with the flag off: the deck is taken
+        (dry_member, 5.2 yd up is within DRY_MEMBER_MAX_UP_YD); the four ashore on the pier: their point."""
+        for aboard, want in ((True, ("up", {"dry_own": "none", "dry_member": "none", "dry_main": "none"})),
+                             (False, ("dry_member", {"dry_own": "none"}))):
+            p = self.party(HEAL, walked_in=False, aboard=aboard)
+            for left in range(60, 19, -1):
+                under(p, HEAL, left, pos=SHIP_BESIDE)
+                self.deck(p, HEAL, aboard)
+                p.round()
+            s = next(r for r in lines(p, HEAL) if r["breath"] == "surface")
+            self.assertEqual((s["how"], s["skipped"]), want, aboard)
+            if aboard:
+                self.no_deck_move(p, HEAL)
+            else:
+                self.assertEqual((s["to"][2], s["to_ref"]["source"]), (3.0, "member"), "control: the deck")
+        p = self.party(HEAL, walked_in=False)
+        for left in range(60, 19, -1):
+            under(p, HEAL, left, pos=SHIP_BESIDE)
+            for n in ("Owenlight", "Owenblade", FROST, TANK):
+                on_land(p, n, pos=SHIP_PIER[-1])                      # all four ashore on the pier
+                p.party[n]["transport"] = False
+            p.round()
+        s = next(r for r in lines(p, HEAL) if r["breath"] == "surface")
+        self.assertEqual((s["how"], s["to"], s["to_ref"]["source"]), ("dry_member", list(SHIP_PIER[-1]), "member"),
+                         "control: the four ashore")
+
+    def ashore(self, who, lead_ashore=False):
+        """Surfaced to the pier (as in the stuck test), then on the pier, its bar gone; the main on the deck. ->
+        (party, the call count when it stood ashore, the decisions of 10 rounds ashore)."""
+        p = self.party(who)
+        self.hold_under(p, who, 60, 30)
+        for left in (30, 29):
+            under(p, who, left, pos=SHIP_BESIDE)
+            self.deck(p, who)
+            p.round()
+        under(p, who, 35, state="recovering", pos=(6397.5, 792.0, 0.0))   # at the surface by the pier
+        self.deck(p, who)
+        p.round()
+        ok = lines(p, who)[-1]
+        self.assertEqual((ok["breath"], ok["follow_wait"]), ("ok", True), who)
+        self.assertNotIn("main_wet", ok, f"{who}: the main on the deck is not in the water")
+        n0 = len(p.games[who].acts())
+        out = []
+        for k in range(10):
+            on_land(p, who, pos=SHIP_PIER[-1])
+            self.deck(p, who)
+            if lead_ashore:
+                on_land(p, "Owenlight", pos=SHIP_PIER[0])
+                p.party["Owenlight"]["transport"] = False
+            out.append(p.round()[who])
+        return p, n0, out
+
+    def test_ashore_with_the_main_on_the_deck_no_wait_and_no_way_back_into_the_water(self):
+        for who in (HEAL, FROST):
+            p, n0, _out = self.ashore(who)
+            ev = [r["breath"] for r in lines(p, who)]
+            self.assertNotIn("shore_wait", ev, f"{who}: the main on the deck is not in the water")
+            self.assertEqual(ev[-1], "dry", f"{who}: the follow wait is over on the pier")
+            self.assertNotIn("main_wait_s", lines(p, who)[-1], who)
+            self.assertFalse([c for c in p.games[who].acts()[n0:] if c[1] in ("follow", "move_to")],
+                             f"{who}: no main here (Owentank, Owenlight, Owenblade aboard): nothing sent")
+            rec = json.loads((p.tmp / "out" / f"{who}.json").read_text(encoding="utf-8"))
+            self.assertNotIn("shore_wait", rec, who)
+
+    def test_ashore_with_owenlight_on_the_pier_it_follows_him_on_dry_ground(self):
+        for who in (HEAL, FROST):
+            p, n0, _out = self.ashore(who, lead_ashore=True)
+            sent = [c for c in p.games[who].acts()[n0:] if c[1] in ("follow", "move_to")]
+            self.assertTrue(sent, who)
+            self.assertTrue(all(c[1] == "follow" and c[2]["target"] == p.party["Owenlight"]["id"] for c in sent),
+                            (who, sent))
+
+
 if __name__ == "__main__":
     unittest.main()
