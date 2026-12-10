@@ -234,7 +234,8 @@ def single_drops(drops, entry):
 
 # Supervisor msg_adabd22f49ee (b): a later looter only with the drop table's proof, or while the kind of mob is learnt
 LEARN_CORPSES = 3      # the learning period ends after this many corpses in a row tried without a per-person item
-LEARN_KEY = "_learn"   # drops.json {entry: {..., "_learn": {"misses": n}}}: no item id, single_drops / drop_ids skip it
+LEARN_KEY = "_learn"   # drops.json {entry: {..., "_learn": {"misses": n, "open"?: [...], "reopened"?: [...]}}}: no item
+#                        id, single_drops / drop_ids skip it; "open": open_set when it closed, "reopened": learn_new
 
 
 def per_person_ids(drops, entry):
@@ -273,6 +274,36 @@ def open_needs(nd):
     if nd is None:
         return None
     return {i: es for i, es in ((i, [e for e in es if open_need(e)]) for i, es in nd.items()) if es}
+
+
+def open_set(needs):
+    """The party's open collect objectives now, {member: needs_of(...)} -> sorted ["member:quest:item"] (a member
+    whose quest log is not known adds none). drops.json's _learn "open" holds this set from the time a learning period
+    closed (runner._learn_end)."""
+    return sorted({f"{n}:{e.get('quest')}:{iid}" for n in MEMBERS
+                   for iid, es in (open_needs((needs or {}).get(n)) or {}).items() for e in es})
+
+
+def learn_new(drops, entry, needs):
+    """Supervisor msg_32f5906e5ee8 A (msg_499b7a04d9e2: reopen, 3 more corpses): a learning period closed by its
+    misses (LEARN_CORPSES in a row, no per-person item known) opens again when a member has taken a new collection
+    quest since: "new" is an open collect objective "member:quest:item" (open_set: a quest id or an objective item he
+    did not have open then, the same quest taken by another member too) that is not in the set recorded when it closed
+    (drops.json _learn "open"). -> the new ones, sorted; [] when the period is not closed by misses, nothing is new,
+    or no set was recorded (closed before this rule: it stays closed)."""
+    if entry is None or per_person_ids(drops, entry) or learn_misses(drops, entry) < LEARN_CORPSES:
+        return []
+    was = (((drops or {}).get(str(entry)) or {}).get(LEARN_KEY) or {}).get("open")
+    if not isinstance(was, list):
+        return []
+    return sorted(set(open_set(needs)) - set(was))
+
+
+def learn_reopened(drops, entry):
+    """The new objectives the learning period of this kind was opened again for (drops.json _learn "reopened"), while
+    that period runs; else None."""
+    v = (((drops or {}).get(str(entry)) or {}).get(LEARN_KEY) or {}).get("reopened")
+    return v if isinstance(v, list) and v else None
 
 
 def escort_for(who, corpse_pos, main, record, cfg):
@@ -688,7 +719,8 @@ def after_looters(corpse, first, record, main, cfg, needs=None, done=(), remaini
             own = [iid for iid in op if iid not in single]
             partial = bool(own) and bags.partial_stack((inventories or {}).get(n), own, items)
             t = _task_head(n, "learn", "own", quest=any(i in proof for i in op), record=record, partial=partial)
-            t["why"] = (f"派 {n}：学习期（这种怪还没学到按人掉的东西，已连续 {learn_misses(drops, entry)}/{LEARN_CORPSES}"
+            t["why"] = (f"派 {n}：学习期（" + ("重开（有人接了新的收集任务），" if learn_reopened(drops, entry) else "")
+                        + f"这种怪还没学到按人掉的东西，已连续 {learn_misses(drops, entry)}/{LEARN_CORPSES}"
                         " 具没人拾到" + (f"，这一轮已派 {learn_sent} 具" if learn_sent else "")
                         + "），他有没完成的收集任务" + (mnote if n == main else ""))
             out["tasks"].append(t)

@@ -3312,9 +3312,11 @@ class LaterLooters(unittest.TestCase):
                 for m in ("Owenheal", "Owenfrost"):
                     w.replies[(m, "loot")] = [dict(Supervisor37f4.NOTHING)]
             self.run_one(w, lp, f"c{k}", {})
-            self.assertEqual(lp.drops["100"]["_learn"], {"misses": k}, k)
+            want = {"misses": k} if k < 3 else {"misses": 3, "open": ["Owenfrost:1:2000", "Owenheal:1:2000"]}
+            self.assertEqual(lp.drops["100"]["_learn"], want, k)
         self.assertEqual(json.loads((w.root / "data" / "lootplus" / "drops.json").read_text(encoding="utf-8"))
-                         ["100"]["_learn"], {"misses": 3})
+                         ["100"]["_learn"], {"misses": 3, "open": ["Owenfrost:1:2000", "Owenheal:1:2000"]},
+                         "closed: the open collect objectives then recorded (Supervisor msg_32f5906e5ee8 A)")
         self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank", "Owenheal", "Owenfrost"] * 3)
         self.run_one(w, lp, "c4", {})
         self.assertEqual([c[1] for c in live.calls if c[2] == "loot"][9:], ["Owentank"], "the 4th: nobody after him")
@@ -3387,6 +3389,52 @@ class LaterLooters(unittest.TestCase):
         self.assertEqual([c[1] for c in live.calls if c[2] == "loot"], ["Owentank", "Owenheal", "Owenfrost"])
         self.assertEqual([[x["who"] for x in y["sent"]] for y in lines(lp, "after")], [["Owenheal"], ["Owenfrost"]])
         self.assertEqual((lp.run_done(n)["how"], lp.drops["100"]["_learn"]["misses"]), ("done", 3))
+
+    def test_a_new_collection_quest_reopens_the_learning_period(self):
+        """Supervisor msg_32f5906e5ee8 A (msg_499b7a04d9e2: reopen, 3 more corpses): closed with Owenheal's and
+        Owenfrost's Q1 open; the same quests: nobody after the first looter (as before). Owenblade takes Q2: the
+        next corpse reopens it (misses 0, "reopened" in drops.json and on the after line, the learn whys say so) and
+        all three with an open objective go; 3 more corpses tried without a per-person item close it again with the
+        objectives then; nothing new: closed. (33eeb04: never reopens.)"""
+        closed = {"misses": 3, "open": ["Owenfrost:1:2000", "Owenheal:1:2000"]}
+        w, live, lp = make(drops={"100": {"_learn": dict(closed)}})
+        party_items(w, Owenheal={"quests": self.FIN}, Owenfrost={"quests": self.FIN})
+        warm(w, lp)
+        can = ("Owentank", "Owenheal", "Owenfrost", "Owenblade")
+        self.run_one(w, lp, "c1", {}, can=can)
+        self.assertEqual(([c[1] for c in live.calls if c[2] == "loot"], lp.drops["100"]["_learn"]), (["Owentank"], closed))
+        horn = [obj(2, 2001, 0, 3, "Kodo Horn")]
+        party_items(w, Owenheal={"quests": self.FIN}, Owenfrost={"quests": self.FIN}, Owenblade={"quests": horn})
+        self.run_one(w, lp, "c2", {}, can=can)
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"][1:],
+                         ["Owentank", "Owenheal", "Owenfrost", "Owenblade"])
+        a = lines(lp, "after")[-1]
+        self.assertEqual((a["id"], a["reopened"], [x["rule"] for x in a["sent"]], a["learning"]),
+                         ("c2", ["Owenblade:2:2001"], ["learn"] * 3, {"misses": 0, "of": 3}))
+        self.assertEqual(a["sent"][0]["why"], "派 Owenheal：学习期（重开（有人接了新的收集任务），这种怪还没学到按人掉的东西，"
+                                              "已连续 0/3 具没人拾到），他有没完成的收集任务")
+        self.assertEqual(lp.drops["100"]["_learn"], {"misses": 1, "reopened": ["Owenblade:2:2001"]})
+        for k in (3, 4):
+            self.run_one(w, lp, f"c{k}", {}, can=can)
+            self.assertNotIn("reopened", lines(lp, "after")[-1], "said once, where it reopened")
+        self.assertEqual(lp.drops["100"]["_learn"],
+                         {"misses": 3, "open": ["Owenblade:2:2001", "Owenfrost:1:2000", "Owenheal:1:2000"]})
+        self.run_one(w, lp, "c5", {}, can=can)
+        self.assertEqual(lines(lp, "after")[-1]["not_sent"][0]["why"], "不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）")
+        self.assertEqual([c[1] for c in live.calls if c[2] == "loot"][-1:], ["Owentank"], "closed again: nobody after")
+
+    def test_a_reopening_is_written_at_once(self):
+        """The reopening is in drops.json at once (_learn_reopen), not only at the run's end: here its only learner
+        (Owenblade, the new quest) has no room, nobody tries the corpse, so _learn_end writes nothing."""
+        w, live, lp = make(drops={"100": {"_learn": {"misses": 3, "open": ["Owenheal:1:2000"]}}})
+        party_items(w, Owenheal={"quests": [obj(1, 2000, 5, 5, "Murloc Fin")]},
+                    Owenblade={"quests": [obj(2, 2001, 0, 3, "Kodo Horn")]})
+        w.bags["Owenblade"]["free"] = 0
+        warm(w, lp)
+        self.run_one(w, lp, "c1", {}, can=("Owentank", "Owenblade"))
+        self.assertEqual([(s["who"], s["why"]) for s in lines(lp, "skip")], [("Owenblade", "包满：跳过他这份（loot 不销毁物品）")])
+        self.assertEqual(json.loads((w.root / "data" / "lootplus" / "drops.json").read_text(encoding="utf-8"))
+                         ["100"]["_learn"], {"misses": 0, "reopened": ["Owenblade:2:2001"]})
 
     def test_a_per_person_item_found_then_only_who_needs_it(self):
         """Owenheal and Owenfrost both get a Murloc Fin from one corpse: per person (the drop table), the count of

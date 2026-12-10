@@ -577,6 +577,29 @@ class AfterLooters(unittest.TestCase):
         self.assertEqual((plan.learn_misses(over, 100), plan.per_person_ids(other, 100), plan.single_drops(over, 100),
                           plan.drop_ids(over, 100)), (3, {730}, {3716}, {3716}), "the _learn key is no item")
 
+    def test_a_new_collection_quest_after_the_period_closed(self):
+        """Supervisor msg_32f5906e5ee8 A: open_set is the party's open collect objectives ("member:quest:item", a
+        quest log not known adds none, a full one is not open); learn_new: the ones not in the set recorded when the
+        period closed by its misses: a new quest, a new item, the same quest taken by another member; nothing new,
+        the period not closed, a per-person item known, or no set recorded (closed before this rule): none."""
+        nd = needs(Owenheal=[objective(1, 2000, 1, 5)], Owenfrost=[objective(1, 2000, 5, 5)])
+        self.assertEqual(plan.open_set(nd), ["Owenheal:1:2000"], "Owenfrost's is full, the others not known")
+        closed = {"100": {"_learn": {"misses": 3, "open": ["Owenheal:1:2000"]}}}
+        self.assertEqual(plan.learn_new(closed, 100, nd), [])
+        for more, want in (([objective(7, 3000, 0, 2)], ["Owenblade:7:3000"]),
+                           ([objective(1, 2000, 0, 5)], ["Owenblade:1:2000"])):
+            nd2 = needs(Owenheal=[objective(1, 2000, 1, 5)], Owenblade=more)
+            self.assertEqual(plan.learn_new(closed, 100, nd2), want, want)
+            self.assertEqual(plan.learn_new({"100": {"_learn": {"misses": 2, "open": []}}}, 100, nd2), [], "not closed")
+            self.assertEqual(plan.learn_new({"100": {"_learn": {"misses": 3}}}, 100, nd2), [], "no set recorded")
+            per = {"100": {"2000": {"per_person": True}, "_learn": {"misses": 3, "open": []}}}
+            self.assertEqual(plan.learn_new(per, 100, nd2), [], "learnt: a per-person item known")
+            self.assertEqual(plan.learn_new(closed, None, nd2), [])
+        nd3 = needs(Owenheal=[objective(1, 2001, 1, 5)])
+        self.assertEqual(plan.learn_new(closed, 100, nd3), ["Owenheal:1:2001"], "a new objective item of a quest")
+        self.assertEqual((plan.learn_reopened({"100": {"_learn": {"misses": 0, "reopened": ["x"]}}}, 100),
+                          plan.learn_reopened(closed, 100)), (["x"], None))
+
     def test_quest_only_with_proof(self):
         """5.2 (review-lootplus-design-followup item 11): a later looter's task is a quest one (it cuts his drink)
         only when the drop table has seen this entry drop an item of his needs or the first looter's remaining holds

@@ -1121,6 +1121,7 @@ class Looter:
             corpse = dict(x, id=cid, pos=cs["pos"], can=[n for n in x.get("can") or [] if n in ready])
             done = set(MEMBERS) - ready
             needs = {n: plan.needs_of(self.party, n, now, c["quests_max_age_s"]) for n in MEMBERS}
+            reopened = self._learn_reopen(cs.get("entry"), needs) or cs.pop("reopened", None)  # msg_32f5906e5ee8 A
             # review-small5-small6-20261210 low 4: this run's corpses of this kind already sent for learning count
             # toward the learning period's LEARN_CORPSES now (the misses are counted at the run's end)
             sent = sum(1 for o in run["corpses"].values() if o is not cs and o.get("learn_sent")
@@ -1136,6 +1137,8 @@ class Looter:
                 for i in r["wait"]:
                     if i not in self.info_q:
                         self.info_q.append(i)
+                if reopened:
+                    cs["reopened"] = reopened                # said on its after line once it is judged
                 continue
             cs["after"] -= ready
             if r["closed"]:
@@ -1155,7 +1158,7 @@ class Looter:
                 self._log("after", run=run["n"], corpse=cs.get("name"), id=cid, level=run["levels"].get(cid),
                           entry=cs.get("entry"), sent=[{"who": t["who"], "rule": t["rule"], "why": t.get("why")}
                                                        for t in r["tasks"]] or None,
-                          not_sent=r["not_sent"] or None,
+                          not_sent=r["not_sent"] or None, reopened=reopened,
                           learning=dict({"misses": plan.learn_misses(self.drops, cs.get("entry")),
                                          "of": plan.LEARN_CORPSES}, **({"sent": sent} if sent else {}))
                           if plan.learning(self.drops, cs.get("entry"), sent) else None)
@@ -1829,18 +1832,40 @@ class Looter:
     def _learn_end(self, run):
         """Supervisor msg_adabd22f49ee (b), at a run's end: each corpse a learning period's later looter tried (rule
         "learn"): nobody got a per-person item from it -> its kind's misses + 1 (plan.LEARN_CORPSES in a row end the
-        learning period), somebody did -> 0; drops.json written once (local file, no call)."""
+        learning period), somebody did -> 0; drops.json written once (local file, no call). The period closing
+        (misses reach LEARN_CORPSES) records the party's open collect objectives then ("open": plan.open_set; Supervisor
+        msg_32f5906e5ee8 A, _learn_reopen) and drops a "reopened" (a period runs from a reopening, without "open",
+        until it closes again)."""
         changed = False
+        needs = None
         for cs in run["corpses"].values():
             if not cs.get("learn_tried") or cs.get("entry") is None:
                 continue
             tab = self.drops.setdefault(str(cs["entry"]), {})
             was = tab.get(plan.LEARN_KEY) if isinstance(tab.get(plan.LEARN_KEY), dict) else {}
-            tab[plan.LEARN_KEY] = dict(was, misses=0 if cs.get("pp_found")
-                                       else plan.learn_misses(self.drops, cs["entry"]) + 1)
+            row = dict(was, misses=0 if cs.get("pp_found") else plan.learn_misses(self.drops, cs["entry"]) + 1)
+            if row["misses"] >= plan.LEARN_CORPSES:
+                if needs is None:
+                    needs = {n: plan.needs_of(self.party, n, self.clock(), self.cfg["quests_max_age_s"])
+                             for n in MEMBERS}
+                row["open"] = plan.open_set(needs)
+                row.pop("reopened", None)
+            tab[plan.LEARN_KEY] = row
             changed = True
         if changed:
             self._write_json(self.drops_path, self.drops)
+
+    def _learn_reopen(self, entry, needs):
+        """Supervisor msg_32f5906e5ee8 A (msg_499b7a04d9e2: the default, reopen with 3 more corpses): this kind's
+        learning period closed by its misses, and a member has an open collect objective now that was not open when it
+        closed (plan.learn_new): it opens again, misses 0 and the new ones kept as "reopened" (drops.json written; local
+        file, no call). -> the new ones, or None."""
+        new = plan.learn_new(self.drops, entry, needs)
+        if not new:
+            return None
+        self.drops[str(entry)][plan.LEARN_KEY] = {"misses": 0, "reopened": new}
+        self._write_json(self.drops_path, self.drops)
+        return new
 
     LEFT_NOBODY_WHY = "包满：留在尸体上的东西没有空格够的人能捡"
 
