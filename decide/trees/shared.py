@@ -1747,8 +1747,11 @@ def b_follow(c, drink_hold=True):
     under water until they drowned); A_breath stops the follow and surfaces.
     Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
     full yet; review-breath-w1-w5-20261209 item 2): no server follow, it would lead back to where the follow held it
-    under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
-    not while the main's own status says its bar drains (that leads back down).
+    under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow).
+    While the main is in the water (breath.main_wet: its own status says it swims or its bar drains; small-4 B,
+    Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49 "just surfaced: walk to Owentank 6 yd" took the healer and the
+    mage back into the river) neither a follow nor that walk: still swimming itself it walks onto dry ground
+    (breath.ashore_point), on dry ground it waits (HOLD) until the main is out of the water; then as usual.
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
     here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
     Only when there is really no main (none here, or the main is this character itself): a main that is there
@@ -1770,7 +1773,14 @@ def b_follow(c, drink_hold=True):
     d = dist(c.my["pos"], main["pos"])
     after = breath.surfaced_lately(c)
     if after:
-        if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):
+        if breath.main_wet(c, main["name"]):
+            # small-4 B: not toward a main in the water (a follow or the walk would lead back into it): onto dry ground
+            to, ref = breath.ashore_point(c) if c.me.get("swimming") is True else (None, None)
+            act = go(c, to, f"just surfaced, {main['name']} in the water: onto dry ground ({ref['source']})") if to else None
+            if act:
+                breath.note_ashore(c, after, to, ref)
+            return act or HOLD
+        if d <= FOLLOW_MAX_YD:
             return HOLD
         act = go(c, main["pos"], f"just surfaced: walk to {main['name']} {d:.0f} yd (no follow until out of the water)",
                  FOLLOW_MOVE_S)

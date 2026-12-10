@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点、任何一个不在正上方的干地；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点、任何一个不在正上方的干地；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -586,7 +586,7 @@ const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一�
 const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上方，水平不到 8 码', far: '剩的气游不到', failed: '试过不行',
   tried: '已经试过一次' };
 const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error',
-  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event' };
+  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', ashore: 'c-event', shore_wait: 'c-event' };
 function breathText(r) {
   const left = r.left_s != null ? `剩 ${r.left_s} 秒${r.max_s ? `（满 ${r.max_s} 秒）` : ''}` : '';
   const where = r.at ? `，在 ${xyz(r.at)}` : '';
@@ -621,9 +621,14 @@ function breathText(r) {
         + `${r.progress_yd != null ? `；上一段只走了 ${r.progress_yd} 码` : ''}${r.error ? `；服务器：${r.error}` : ''}${r.air_age_s != null ? `；那个点是 ${r.air_age_s} 秒前待过的` : ''}${skipped}`
         + `${r.again ? '；知道的点都试过了，再试一遍' : ''}${r.reach_yd != null ? `；剩的气够游 ${r.reach_yd} 码` : ''}`;
     case 'ok': return `能呼吸了：憋气 ${r.no_air_s ?? '?'} 秒，最少剩 ${r.low_s ?? '?'} 秒${r.surfaced ? `，主动上浮${early}（${r.how ? `最后是${how(r.how)}，` : ''}发了 ${r.sends ?? '?'} 次，升了 ${r.risen_yd ?? '?'} 码）` : '，没用上浮'}${where}`
-      + `${r.follow_wait ? '；出水之前不发服务器跟随，离主力远了就走到主力站的位置' : ''}`;
-    // review-breath-w1-w5-20261209 item 2: the follow wait after a surfacing is over
-    case 'dry': return `出水了（不在水里，呼吸条没了或满了）：恢复服务器跟随；等了 ${r.after_s ?? '?'} 秒，期间走向主力 ${r.walks ?? 0} 次${where}`;
+      + `${r.follow_wait ? (r.main_wet ? '；主力还在水里：不跟随、不走向主力，先上岸等它出水' : '；出水之前不发服务器跟随，离主力远了就走到主力站的位置') : ''}`;
+    // review-breath-w1-w5-20261209 item 2: the follow wait after a surfacing is over; small-4 B: main_wait_s, the wait
+    // ashore for a main in the water
+    case 'dry': return `出水了（不在水里，呼吸条没了或满了${r.main_wait_s != null ? '，主力也出水了' : ''}）：恢复服务器跟随；等了 ${r.after_s ?? '?'} 秒，期间走向主力 ${r.walks ?? 0} 次`
+      + `${r.main_wait_s != null ? `，在岸上等主力出水 ${r.main_wait_s} 秒` : ''}${r.ashore_walks ? `，上岸走了 ${r.ashore_walks} 次` : ''}${where}`;
+    // small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, the main still in the water
+    case 'ashore': return `浮上来了，主力 ${r.main || '?'} 还在水里：不跟随、不走向主力，先上岸：走到${r.source === 'member' ? `站在干地上的 ${r.member || '?'} 那里` : '自己待过的干地'} ${xyz(r.to)}（${r.yd ?? '?'} 码）${where}`;
+    case 'shore_wait': return `上岸了，主力 ${r.main || '?'} 还在水里：在岸上等它出水再跟随（浮上来 ${r.after_s ?? '?'} 秒）${where}`;
     case 'log_error': return `呼吸日志出错（不影响决策）：${r.error || ''}`;
     default: return `呼吸：${r.breath}`;
   }

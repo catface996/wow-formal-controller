@@ -6,10 +6,12 @@ mutations' test modules first (a failure there stops with exit code 2), then eac
 PYTHONDONTWRITEBYTECODE=1; a mutation is killed when its test modules fail. Exit code 0 when the baseline passed and
 every mutation that applied was killed.
 
-Items: a the guards' surfacing walks to a dry point 8 yd off first, "up" at most once (decide/trees/breath.py).
+Items: a the guards' surfacing walks to a dry point 8 yd off first, "up" at most once (decide/trees/breath.py); b just
+surfaced, no follow or walk back into the water while the main swims: ashore, then wait (breath.py, shared.b_follow).
 Left out as equivalent or not worth a test: reach_yd from the raw bar instead of the counted-down one (0.2 s of age,
 under a yard of reach); _keep_main_dry after the own stale-status return (only while its own status is older than
-10 s)."""
+10 s); b: _main_wet without its "not itself" (only b_follow reads the wait, and no healer or mage is in the lead chain,
+so b_follow never has itself as the main)."""
 import pathlib
 import sys
 
@@ -17,7 +19,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from decide.tests import mutations_breath as MB  # noqa: E402
 
 D = ["decide.tests.test_breath"]
-B = "decide/trees/breath.py"
+DB = ["decide.tests.test_breath", "decide.tests.test_shared_follow", "decide.tests.test_follow_resend"]
+B, S = "decide/trees/breath.py", "decide/trees/shared.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -87,6 +90,38 @@ MUTS = [
     ("a a failed air point again", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n', "", D),
     ("a the resend picks again", B, '    to = _up_point(c.my["pos"]) if up["how"] == "up" else up["to"]\n',
      '    return _go(c, None)\n', D),
+    # item b: just surfaced, no follow / walk back into the water while the main swims; ashore, then wait
+    ("b the main in the water ignored", S, '        if breath.main_wet(c, main["name"]):', "        if False:", DB),
+    ("b only a draining main counts (8d24529)", B,
+     '    return age is not None and age <= STALE_S and (col.get("swimming") is True or drains(c, name))',
+     "    return drains(c, name)", DB),
+    ("b an old status says the main swims", B,
+     '    return age is not None and age <= STALE_S and (col.get("swimming") is True or drains(c, name))',
+     '    return age is not None and (col.get("swimming") is True or drains(c, name))', DB),
+    ("b no step ashore", S, '            to, ref = breath.ashore_point(c) if c.me.get("swimming") is True else (None, None)',
+     "            to, ref = None, None", DB),
+    ("b a step ashore also on dry ground", S,
+     '            to, ref = breath.ashore_point(c) if c.me.get("swimming") is True else (None, None)',
+     "            to, ref = breath.ashore_point(c)", DB),
+    ("b ashore to where it stands", B, "if ARRIVE_YD < dist(pos, p) <= SHORE_MAX_YD)", "if 0 < dist(pos, p) <= SHORE_MAX_YD)", DB),
+    ("b ashore however far", B, "if ARRIVE_YD < dist(pos, p) <= SHORE_MAX_YD)", "if ARRIVE_YD < dist(pos, p))", DB),
+    ("b ashore to a member first", B, "    for pts in (dry_own(c, pos), dry_member(c, pos)):",
+     "    for pts in (dry_member(c, pos), dry_own(c, pos)):", DB),
+    ("b ashore the farthest", B, "            d, k = near[0]\n", "            d, k = near[-1]\n", DB),
+    ("b no wait ashore once dry", B, "        if _main_wet(c):\n            # out of the water itself",
+     "        if False:\n            # out of the water itself", DB),
+    ("b ok ashore with the main in the water: no wait", B,
+     '            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)',
+     '            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)', DB),
+    ("b a shore_wait line every round", B, '            if aft.get("ashore_t") is None:', "            if True:", DB),
+    ("b the wait ashore counted from the ok", B, '{"main_wait_s": round(c.now - aft["ashore_t"], 1)}',
+     '{"main_wait_s": round(c.now - aft["t"], 1)}', DB),
+    ("b no ashore line", B, '        after["ashore_to"] = list(to)\n        log(c, "ashore",',
+     '        after["ashore_to"] = list(to)\n        (lambda *a: None)(c, "ashore",', DB),
+    ("b an ashore line every send", B, '    if after.get("ashore_to") != to:', "    if True:", DB),
+    ("b the ashore step re-sent every 1.5 s", S,
+     """onto dry ground ({ref['source']})") if to else None""",
+     """onto dry ground ({ref['source']})", FOLLOW_MOVE_S) if to else None""", DB),
 ]
 
 

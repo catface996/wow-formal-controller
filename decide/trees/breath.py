@@ -90,8 +90,18 @@ After surfacing (review-breath-w1-w5-20261209 item 2): when A_breath took over i
 out) and it is not yet out of the water with the bar gone or full, memory["breath_after"] holds until its own fresh
 status says swimming false and the bar is gone or full (surfaced_lately()): shared.b_follow sends no server follow
 meanwhile (on 12-09 the follow is what held the two under water at the main's feet; a follow at once would lead them
-back) and walks to where the main stands instead (a real point, as after a refused follow), not while the main's own
-status says its bar drains. longmove does the same for Owenlight / Owenblade (engine.py _follow).
+back) and walks to where the main stands instead (a real point, as after a refused follow). longmove does the same for
+Owenlight / Owenblade (engine.py _follow).
+While the main is in the water (small-4 B, Supervisor msg_5486c43a8f97: 2026-12-10 08:40:49 the healer and the mage,
+just surfaced at the bank, were sent "just surfaced: walk to the main" 6 yd into the river where the main still swam;
+both were under water again 2 s later): main_wet() (the main's own status, at most STALE_S old, says swimming or its
+bar drains) keeps the wait on also once it is out of the water itself (a "shore_wait" line, once), and b_follow sends
+neither a follow nor the walk to the main: still swimming itself, it walks onto dry ground (ashore_point: the nearest
+of its own dry points, else the nearest member on dry ground, more than ARRIVE_YD and at most SHORE_MAX_YD away; an
+"ashore" line for each new point), on dry ground it waits (HOLD). The wait ends ("dry", with main_wait_s) when it is
+out of the water itself with the bar gone or full and the main is not in the water any more; then it follows as usual.
+Not changed: longmove's own follow of Owenlight / Owenblade (engine.py _follow); a main on dry ground across water
+(the 08:41 rock) is walked to as before.
 
 Log, logs/decide_<member>.jsonl, {"breath": event, ...} (decide/runner.py writes ctx.flags["breath_log"] after the
 pass; console key kind 「水下呼吸」):
@@ -111,8 +121,12 @@ pass; console key kind 「水下呼吸」):
             again (every known point had failed: they count again).
   ok        it breathes again: how long it had no air, the lowest seconds left, whether it surfaced, the last way,
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
-  dry       the follow wait is over (out of the water, the bar gone or full): how long it lasted, how many walks to
-            the main b_follow sent meanwhile.
+  dry       the follow wait is over (out of the water, the bar gone or full, the main not in the water): how long it
+            lasted, how many walks to the main b_follow sent meanwhile; main_wait_s: how long of it it waited ashore for
+            the main (small-4 B), ashore_walks: its walks onto dry ground.
+  ashore    small-4 B: just surfaced, still swimming, the main in the water: the dry point b_follow walks it to (to,
+            source own_dry / member, member, yd), once a point.
+  shore_wait  small-4 B: out of the water itself, the main still in it: it waits ashore (main, at), once a wait.
   log_error a log line failed; never changes the decision."""
 import math
 
@@ -307,11 +321,52 @@ def drains(c, name):
     return age is not None and age <= STALE_S and isinstance(b, dict) and b.get("state") == "draining"
 
 
+def main_wet(c, name):
+    """small-4 B: the main's own status, at most STALE_S old, says it swims or its bar drains (it is in the water)."""
+    if not name:
+        return False
+    col = c.collected.get(name) or {}
+    age = status_age(c, name)
+    return age is not None and age <= STALE_S and (col.get("swimming") is True or drains(c, name))
+
+
+def _main_wet(c):
+    name = (c.main or {}).get("name")
+    return bool(name) and name != c.name and main_wet(c, name)
+
+
+def ashore_point(c):
+    """small-4 B: where it walks onto dry ground while the main is in the water: the nearest of its own dry points
+    (memory["breath_dry"], this map, not older than DRY_FORGET_S), else the nearest other member on dry ground
+    (on_dry_ground), more than ARRIVE_YD (one it stands at is no step out) and at most SHORE_MAX_YD away ->
+    (point, {"source", "member"?, "yd"}) or (None, None)."""
+    pos = c.my.get("pos")
+    if not pos:
+        return None, None
+    for pts in (dry_own(c, pos), dry_member(c, pos)):
+        near = sorted((dist(pos, p), k) for k, (p, _ref) in enumerate(pts) if ARRIVE_YD < dist(pos, p) <= SHORE_MAX_YD)
+        if near:
+            d, k = near[0]
+            p, ref = pts[k]
+            return list(p), {"source": ref["source"], **({"member": ref["member"]} if "member" in ref else {}),
+                             "yd": round(d, 1)}
+    return None, None
+
+
+def note_ashore(c, after, to, ref):
+    """b_follow's walk onto dry ground: one "ashore" line a new point, counted in the wait's memory."""
+    after["ashore_walks"] = after.get("ashore_walks", 0) + 1
+    if after.get("ashore_to") != to:
+        after["ashore_to"] = list(to)
+        log(c, "ashore", lambda: {"to": _p(to), **ref, "main": (c.main or {}).get("name"), "at": _p(c.my.get("pos"))})
+
+
 def surfaced_lately(c):
     """After a surfacing (A_breath took over this episode) until its own fresh status says it is out of the water with
     the bar gone or full (memory["breath_after"], kept by prepare): shared.b_follow sends no server follow (review-
     breath-w1-w5-20261209 item 2: the follow that held it under water would lead it back there) and walks to where the
-    main stands instead. -> that memory or None."""
+    main stands instead; while the main is in the water (main_wet, small-4 B) it stays on, also out of the water, and
+    b_follow walks it onto dry ground and waits. -> that memory or None."""
     return c.memory.get(AFTER) or None
 
 
@@ -411,16 +466,28 @@ def prepare(c):
     ep = m.get(EPISODE)
     aft = m.get(AFTER)
     if aft and _dry_again(c, r):
-        m[AFTER] = None
-        log(c, "dry", lambda: {"after_s": round(c.now - aft["t"], 1), "walks": aft.get("walks", 0), "at": _p(pos)})
+        if _main_wet(c):
+            # out of the water itself, the main still in it (small-4 B): it waits ashore, no follow back into the water
+            if aft.get("ashore_t") is None:
+                aft["ashore_t"] = c.now
+                log(c, "shore_wait", lambda: {"main": (c.main or {}).get("name"), "after_s": round(c.now - aft["t"], 1),
+                                              "at": _p(pos)})
+        else:
+            m[AFTER] = None
+            log(c, "dry", lambda: {"after_s": round(c.now - aft["t"], 1), "walks": aft.get("walks", 0), "at": _p(pos),
+                                   **({"main_wait_s": round(c.now - aft["ashore_t"], 1)}
+                                      if aft.get("ashore_t") is not None else {}),
+                                   **({"ashore_walks": aft["ashore_walks"]} if aft.get("ashore_walks") else {})})
     if r is None or not r["draining"]:
         if pos:
             m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}
         if ep:
             m[EPISODE] = None
             # A_breath took over (stop_follow, surfacing): no server follow until it is out of the water with the bar
-            # gone or full (surfaced_lately, review-breath-w1-w5-20261209 item 2)
-            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)
+            # gone or full (surfaced_lately, review-breath-w1-w5-20261209 item 2) and the main is not in the water
+            # (small-4 B: out of the water already, it waits ashore from here on)
+            wet = _main_wet(c)
+            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)
             if wait:
                 m[AFTER] = {"t": c.now, "walks": 0}
             log(c, "ok", lambda: {"no_air_s": round(c.now - ep["since"], 1), "low_s": ep["low"],
@@ -428,7 +495,7 @@ def prepare(c):
                                   "how": (ep.get("up") or {}).get("how"), "early": ep.get("surfacing") in EARLY,
                                   **({"main_up": True} if ep.get("surfacing") == "main_up" else {}),
                                   "risen_yd": _risen(pos, ep), "left_s": r["left_s"] if r else None, "at": _p(pos),
-                                  "follow_wait": wait})
+                                  "follow_wait": wait, **({"main_wet": True} if wait and wet else {})})
         return
     left, st = r["left_s"], stage_of(r["left_s"])
     if not ep:

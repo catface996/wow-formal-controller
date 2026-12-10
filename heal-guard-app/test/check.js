@@ -1202,6 +1202,24 @@ check('breath surface: a way found after none', f.text.includes('找到了出水
 f = g({ breath: 'ok', no_air_s: 34, low_s: 25.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null, at: [-10985.8, 533.3, 20] });
 check('breath ok after a dry way', f.text.includes('最后是去自己来路上的干地'), f);
 check('the breath key tip: a dry point first, up at most once', R.KEY_TIP.breath.includes('先去水平 8 码外、剩的气游得到的干地') && R.KEY_TIP.breath.includes('一次憋气最多试一次'), R.KEY_TIP.breath);
+// small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, no follow back into the water while the main swims
+f = g({ breath: 'ok', no_air_s: 33, low_s: 26.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null,
+  at: [-10985.8, 533.3, 20], follow_wait: true, main_wet: true });
+check('breath ok while the main is in the water', f.text.includes('主力还在水里：不跟随、不走向主力，先上岸等它出水') && !f.text.includes('离主力远了'), f);
+f = g({ breath: 'ashore', to: [-10977, 534.5, 24], source: 'own_dry', yd: 9.7, main: 'Owentank', at: [-10985.8, 533.3, 20] });
+check('breath ashore: onto its own dry point', f.key === 'breath' && f.cls === 'c-event'
+  && f.text.startsWith('浮上来了，主力 Owentank 还在水里：不跟随、不走向主力，先上岸：走到自己待过的干地 (-10977, 535, 24)（9.7 码）'), f);
+f = g({ breath: 'ashore', to: [25, 5, 3], source: 'member', member: 'Owenlight', yd: 18, main: 'Owentank', at: [8, 0, 0] });
+check('breath ashore: to a member on dry ground', f.text.includes('走到站在干地上的 Owenlight 那里 (25, 5, 3)（18 码）'), f);
+f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
+check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
+f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });
+check('breath dry after a wait ashore', f.text.startsWith('出水了（不在水里，呼吸条没了或满了，主力也出水了）') && f.text.includes('在岸上等主力出水 38 秒')
+  && f.text.includes('上岸走了 1 次'), f);
+f = g({ action: { do: 'move', pos: [-10977, 534.5, 24], why: 'just surfaced, Owentank in the water: onto dry ground (own_dry)' },
+  by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
+check('the step ashore', f.text.includes('移动到 (-10977, 535, 24)') && f.text.includes('脱战'), f);
+check('the breath key tip: wait ashore for a main in the water', R.KEY_TIP.breath.includes('主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟'), R.KEY_TIP.breath);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });

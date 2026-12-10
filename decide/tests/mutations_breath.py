@@ -43,11 +43,13 @@ MUTS = [
     # item 1 (the main's place and its own dry points as two ways, shore_main / shore_own): replaced by small-4 A's dry
     # ways (decide/tests/mutations_small4.py, its a-rows), the three mutations of them taken out with the code
     # item 2: no follow after a surfacing until out of the water with the bar gone or full
-    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)',
+    # (small-4 B moved these three lines: the wait's start also asks whether the main is in the water, b_follow's
+    # branch begins with it, and "a main without air" is part of breath.main_wet now)
+    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)',
      "            wait = False", D),
-    ("fix2 b_follow ignores the wait", S, "    if after:\n        if d <= FOLLOW_MAX_YD", "    if False:\n        if d <= FOLLOW_MAX_YD", D),
-    ("fix2 walks to a main without air", S, 'if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):',
-     "if d <= FOLLOW_MAX_YD:", D),
+    ("fix2 b_follow ignores the wait", S, "    if after:\n        if breath.main_wet(", "    if False:\n        if breath.main_wet(", D),
+    ("fix2 walks to a main without air", B, '(col.get("swimming") is True or drains(c, name))',
+     '(col.get("swimming") is True)', D),
     ("fix2 dry while still swimming", B, '    return c.me.get("swimming") is False and (r is None or',
      "    return (r is None or", D),
     ("fix2 a full bar is not dry", B, 'and r["raw_s"] >= float(r["max_s"])))', 'and r["raw_s"] > float(r["max_s"])))', D),
