@@ -17,7 +17,7 @@ so b_follow never has itself as the main); c: the first walk's start moved to wh
 the plans start their first walk at the main anyway), the 2-D distance (line_d2 is danger.py's, tested there).
 Fix round of review-small4-20261210 (the rows below their item's: medium 1 the air point's reach; low 3 surface_there;
 low 4 the 4 yd height cap; low 6 the water.json writes; low 7 the text's place id; low 8 the reviewer's m3, m6, m7, m8;
-Supervisor msg_a7f6798a3bf4 (2) the main_wait key line).
+Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40 / 15).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -180,7 +180,7 @@ MUTS = [
      "        wet = None", LW),
     ("c ignore_water not heard at the start", E, "        wet = None if ignore_water else self._water_start(plan, v0, main)",
      "        wet = self._water_start(plan, v0, main)", LW),
-    ("c any distance refuses", E, "                for h in self.water.hits(m, [line], yd):",
+    ("c any distance refuses", E, "                for h in self.water.hits(m, [line], line_yd):",
      "                for h in self.water.hits(m, [line], 1e9):", LW),
     ("c water_memory_yd 0 not off", E, "        if not yd or not isinstance(plan, dict):", "        if not isinstance(plan, dict):",
      LW),
@@ -262,6 +262,22 @@ MUTS = [
      '            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))',
      '            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))\n'
      '            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))', LW),
+    # low 5 (Supervisor msg_ce1b1a40d89b): 40 yd where the main sets off, 15 yd for the lines and the routes
+    ("c the lines at 40 (930baf1)", E,
+     '        near_yd, route_yd = self.cfg["water_memory_yd"], self.cfg["water_route_yd"]',
+     '        near_yd = route_yd = self.cfg["water_memory_yd"]', LW),
+    ("c the routes at 40 (930baf1)", E,
+     '        yd = self.cfg["water_route_yd"] if self.cfg["water_memory_yd"] else 0.0',
+     '        yd = self.cfg["water_memory_yd"]', LW),
+    ("c the routes on with water_memory_yd 0", E,
+     '        yd = self.cfg["water_route_yd"] if self.cfg["water_memory_yd"] else 0.0',
+     '        yd = self.cfg["water_route_yd"]', LW),
+    ("c where it sets off at 15", E, "                out.append((where, m, [here], near_yd))",
+     "                out.append((where, m, [here], route_yd))", LW),
+    ("c where it sets off not checked", E, "                out.append((where, m, [here], near_yd))",
+     "                pass", LW),
+    ("c the lines at 0", E, '        near_yd, route_yd = self.cfg["water_memory_yd"], self.cfg["water_route_yd"]',
+     '        near_yd, route_yd = self.cfg["water_memory_yd"], 0.0', LW),
 ]
 
 

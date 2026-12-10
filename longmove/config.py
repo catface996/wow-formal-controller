@@ -46,6 +46,11 @@ DEFAULTS_RANGED = {
     # start goes anyway). 40 yd: the Duskwood restarts set off 0 and 38 yd from the stop; the guards' and longmove's
     # other water distances (water_air_yd, the guard's SHORE_MAX_YD) are 40 too. 0: off
     "water_memory_yd": (40.0, 0.0, 300.0),
+    # ... review-small4-20261210 low 5 (Supervisor msg_ce1b1a40d89b): water_memory_yd counts only where the main sets
+    # off (the walk from the main, from where it stands to its first point); the plan's straight lines otherwise and
+    # path_plan's routes after the start count within this many yards (the reviewer's probe: a bridge 26 yd and a road
+    # along the river 35 yd from the dive points were refused or stopped at 40). 0: only where the main sets off
+    "water_route_yd": (15.0, 0.0, 300.0),
     # W6a (Supervisor msg_dc6439b3ec7c; not field-tested yet): while the main swims its steps are not lower than the
     # water's surface less surface_margin_yd (the surface: the highest z of a member swimming within surface_near_yd
     # of the main who breathes); forgotten surface_forget_yd from where that was seen. 40 yd: a party member in the

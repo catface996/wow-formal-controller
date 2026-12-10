@@ -388,15 +388,15 @@ class Gaps(unittest.TestCase):
 
 
 class Route(unittest.TestCase):
-    """A start whose straight lines pass farther than 40 yd from a place, but whose path_plan route passes it: the walk
-    stops at its first plan (as the danger memory's _danger_path does)."""
+    """A start whose straight lines pass farther than water_route_yd (15) from a place, but whose path_plan route passes
+    within it: the walk stops at its first plan (as the danger memory's _danger_path does)."""
 
     def world(self):
         wd = WaterWorld([walk_seg(1, (100.0, 0.0, 0.0), (100.0, 200.0, 0.0))], start=(100.0, 0.0, 0.0))
         wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [],
                                 "segments": [walk_seg(1, (100.0, 0.0, 0.0), (100.0, 200.0, 0.0))]}
         wd.water_in = remembered(wd.now - 120.0, (0, [(0.0, 0.0, 0.0)]))
-        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [[20.0, 0.0, 0.0], list(target)],
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [[10.0, 0.0, 0.0], list(target)],
                                                "actual_end": dict(zip("xyz", target))}
         return wd
 
@@ -406,7 +406,7 @@ class Route(unittest.TestCase):
         self.assertTrue(w.start("0:100,200,0")["ok"], "the straight line is 100 yd off")
         wd.run(w, 3)
         self.assertEqual(w.phase, "stopped")
-        self.assertTrue(w.why.startswith("停下：规划的这段路线 2 分钟前因为在水下停过（在 [0.0, 0.0, 0.0] 附近），路线离它 20 码"),
+        self.assertTrue(w.why.startswith("停下：规划的这段路线 2 分钟前因为在水下停过（在 [0.0, 0.0, 0.0] 附近），路线离它 10 码"),
                         w.why)
         self.assertTrue(w.why.endswith('（水下记忆第 1 处；确定那里能走可以 POST /api/longmove/water/forget {"id": 1}）'),
                         w.why)
@@ -419,14 +419,108 @@ class Route(unittest.TestCase):
         wd.run(w, 3)
         self.assertEqual(w.phase, "moving", w.why)
 
-    def test_a_route_farther_than_40_yd_walks(self):
-        wd = self.world()
-        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [[41.0, 0.0, 0.0], list(target)],
+    def test_a_route_farther_than_15_yd_walks(self):
+        """review-small4-20261210 low 5 (Supervisor msg_ce1b1a40d89b): path_plan's route counts within water_route_yd
+        (15); 930baf1 stopped this 20 yd route at its 40 yd. With water_memory_yd 0 (off) not even at 10 yd."""
+        for x, over in ((16.0, {}), (20.0, {}), (10.0, {"water_memory_yd": 0.0})):
+            wd = self.world()
+            wd.path_plan = lambda member, target, x=x: {"status": "complete", "checkpoints": [[x, 0.0, 0.0], list(target)],
+                                                        "actual_end": dict(zip("xyz", target))}
+            w = walker(wd, **over)
+            self.assertTrue(w.start("0:100,200,0")["ok"])
+            wd.run(w, 3)
+            self.assertEqual(w.phase, "moving", (x, over, w.why))
+        self.assertEqual(config.DEFAULTS["water_route_yd"], 15.0)
+
+
+class Radius(unittest.TestCase):
+    """review-small4-20261210 low 5 (Supervisor msg_ce1b1a40d89b): water_memory_yd (40) counts where the main sets off,
+    the plan's straight lines otherwise and path_plan's routes water_route_yd (15). The reviewer's examples, on the
+    place the 08:40:11 and 08:40:52 stops made (three dive points, DIVE3 the 08:40:52 one): a bridge across the river
+    26 yd from the nearest dive point and a road along it 35 yd off are no longer refused or stopped (930baf1 did both),
+    the two restarts are still refused: 08:40:21 from the stop (0 yd), 08:41:13 from 32.7 yd. The river's way down: u
+    (from the dive points toward MAIN_0841), across it: v; DIVE3 lies farthest down, DIVE1 1.96 yd and DIVE2 0.42 yd
+    across from it on either side."""
+
+    DIVE3 = (-10998.8, 529.4, 19.3)
+
+    def setUp(self):
+        dx, dy = MAIN_0841[0] - DIVE2[0], MAIN_0841[1] - DIVE2[1]
+        n = (dx * dx + dy * dy) ** 0.5
+        self.u, self.v = (dx / n, dy / n), (-dy / n, dx / n)
+
+    def at(self, down, across, z=20.0):
+        """DIVE3 + down along the river + across it."""
+        p, u, v = self.DIVE3, self.u, self.v
+        return (round(p[0] + down * u[0] + across * v[0], 2), round(p[1] + down * u[1] + across * v[1], 2), z)
+
+    def nearest(self, line):
+        return min(water.line_d2(d, list(line)) for d in (DIVE1, DIVE2, self.DIVE3))
+
+    def start_on(self, a, b, path=None, **over):
+        """The main at a, a walk_only plan a -> b, path_plan's route straight along it (or `path`) -> (world, walker,
+        the start's answer)."""
+        wd = WaterWorld([walk_seg(1, a, b)], start=a)
+        wd.water_in = remembered(wd.now - 60.0, (0, [DIVE1, DIVE2, self.DIVE3]))
+        wd.m["Owentank"].update(pos=list(a), swimming=False, breath=None)
+        wd.plans = lambda req: {"ok": True, "total_s": 60, "warnings": [], "to": dict(END_PLACE, pos=list(b)),
+                                "segments": [walk_seg(1, a, b)]}
+        pts = path or [list(a), [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 20.0], list(b)]
+        wd.path_plan = lambda member, target: {"status": "complete", "checkpoints": [list(q) for q in pts],
                                                "actual_end": dict(zip("xyz", target))}
-        w = walker(wd)
-        self.assertTrue(w.start("0:100,200,0")["ok"])
-        wd.run(w, 3)
+        w = walker(wd, **over)
+        return wd, w, w.start(f"0:{b[0]},{b[1]},{b[2]}", walk_only=True)
+
+    def test_the_bridge_26_yd_off_is_walked(self):
+        a, b = self.at(26, -45), self.at(26, 45)                      # across the river 26 yd down from DIVE3
+        self.assertEqual(round(self.nearest([a, b])), 26)
+        self.assertGreater(self.nearest([a]), 40.0, "it sets off more than 40 yd away")
+        wd, w, ans = self.start_on(a, b)
+        self.assertTrue(ans["ok"], ans)
+        wd.run(w, 4)
         self.assertEqual(w.phase, "moving", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] in ("water_refused",)])
+        self.assertFalse(self.start_on(a, b, water_route_yd=40.0)[2]["ok"], "930baf1's 40 yd for its lines: refused")
+
+    def test_the_road_along_the_river_35_yd_off_is_walked(self):
+        a, b = self.at(-80, 35), self.at(80, 35)
+        self.assertEqual(round(self.nearest([a, b])), 35)
+        wd, w, ans = self.start_on(a, b)
+        self.assertTrue(ans["ok"], ans)
+        wd.run(w, 4)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertFalse(self.start_on(a, b, water_route_yd=40.0)[2]["ok"], "930baf1: refused")
+
+    def test_the_two_restarts_are_still_refused(self):
+        for at, yd in ((DIVE2, 0), (MAIN_0841, 33)):
+            _wd, _w, ans = self.start_on(at, END)
+            self.assertFalse(ans["ok"], at)
+            self.assertIn(f"第 1 段步行路线离它 {yd} 码；主力现在离它 {yd} 码", ans["error"], at)
+        self.assertIn("在 [-10998.8, 529.4, 19.3] 附近", ans["error"], "08:41:13: 32.7 yd from the 08:40:52 dive")
+
+    def test_where_it_sets_off_counts_40_its_lines_15(self):
+        """The main 39 yd down from the dive points walking on down: refused; 41 yd: goes. A walk from 60 yd off whose
+        straight line passes 14 yd from the nearest dive point: refused; 16 yd: goes."""
+        for down, ok in ((39.0, False), (41.0, True)):
+            a, b = self.at(down, 0), self.at(down + 200, 0)
+            self.assertAlmostEqual(self.nearest([a]), down, delta=0.05)
+            self.assertEqual(self.start_on(a, b)[2]["ok"], ok, down)
+        for across, ok in ((14.42, False), (16.42, True)):             # DIVE2 0.42 yd nearer: 14.0 / 16.0
+            a, b = self.at(-60, across), self.at(60, across)
+            self.assertAlmostEqual(self.nearest([a, b]), across - 0.42, delta=0.05)
+            ans = self.start_on(a, b)[2]
+            self.assertEqual(ans["ok"], ok, (across, ans))
+
+    def test_the_route_into_the_river_still_stops(self):
+        """After the start: path_plan's route through the water within 15 yd of a dive point stops the walk (the
+        straight line 18 yd off does not refuse the start)."""
+        a, b = self.at(-60, -20), self.at(60, -20)
+        self.assertGreater(self.nearest([a, b]), 15.0)
+        wd, w, ans = self.start_on(a, b, path=[list(a), list(self.DIVE3), list(b)])
+        self.assertTrue(ans["ok"], ans)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("路线离它 0 码", w.why)
 
 
 class PlanNote(unittest.TestCase):
@@ -498,7 +592,7 @@ class Api(unittest.TestCase):
 
     def test_get_lists_the_places(self):
         st = self.get("/api/longmove/water")
-        self.assertEqual((st["ok"], st["yd"], [p["id"] for p in st["places"]]), (True, 40.0, [1, 2]))
+        self.assertEqual((st["ok"], st["yd"], st["route_yd"], [p["id"] for p in st["places"]]), (True, 40.0, 15.0, [1, 2]))
         self.assertEqual((st["places"][0]["ago_s"], st["places"][0]["dives"]), (10, [list(DIVE1), list(DIVE2)]))
 
     def test_start_is_refused_and_ignore_water_goes(self):
@@ -553,7 +647,7 @@ class Api(unittest.TestCase):
         """review-small4-20261210 low 7: the refusal's text says which place and how to forget it; the request as the
         text writes it forgets that place, and the start goes. Two places on the way: the nearest is named, the other
         too."""
-        self.w.water.remember(0, [(-11100.0, 400.0, 19.0)], self.wd.now - 5.0, WHY)     # place 3, also on the way
+        self.w.water.remember(0, [(-11121.7, 415.6, 19.0)], self.wd.now - 5.0, WHY)     # place 3, on the way too
         code, ans = self.post("/api/longmove/start", {"to": "0:-11628,-54,11", "walk_only": True})
         self.assertFalse(ans["ok"])
         self.assertIn("（水下记忆第 1 处；另外还经过第 3 处；确定那里能走可以 POST /api/longmove/water/forget {\"id\": 1}）",

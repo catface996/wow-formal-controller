@@ -56,8 +56,9 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     instead: air_walk, again once the main is AIR_WALK_YD on or after AIR_WALK_S: low 3); with a W6a floor known
     above the swimming main, every halt (this one, a fight pause, a straggler, a stop) is at its x, y on that floor,
     again when the floor rises in the wait (review-breath-w6a-20261209 items 3, 5); the stop for the dives is
-    remembered (small-4 C, water.py: its dive points and map in data/longmove/water.json) and a later start whose walks
-    pass within water_memory_yd of such a place is refused, a planned route that does stops, unless ignore_water;
+    remembered (small-4 C, water.py: its dive points and map in data/longmove/water.json) and a later start that sets
+    off within water_memory_yd of such a place, or whose walks pass within water_route_yd of one, is refused, a
+    planned route within water_route_yd stops, unless ignore_water (review-small4-20261210 low 5);
   - after a fight / retreat / transport: calm_s without one, then rest while a living member is below rest_hp_pct
     or the healer below rest_mana_pct, or the mage (Owenfrost) drinks or is below rest_mage_mana_pct out of combat
     (its guard drinks / conjures from 40 % until full, decide/trees/mage.py), at most rest_max_s; then the walk is
@@ -558,20 +559,26 @@ class Walker:
             self.log("water_error", error=f"learn: {type(x).__name__}: {str(x)[:160]}")
 
     def _water_lines(self, plan, v, main):
-        """The plan's walks as straight lines with their map (the walk from the main from where it stands: its start is
-        the main) -> [(where, map, [a, b])]."""
+        """The plan's walks as straight lines with their map and radius (review-small4-20261210 low 5, Supervisor
+        msg_ce1b1a40d89b: the walk from the main from where it stands to its first point with water_memory_yd, the rest
+        of the plan with water_route_yd). At the start the plan has only straight lines; the first point of a path_plan
+        route lies about 7.5 yd from the main (live median of 182 path events), so that first leg is where the main
+        stands -> [(where, map, [a, b] or [the main], yd)]."""
         mm = ((v or {}).get("members") or {}).get(main) or {}
         here_map, here = mm.get("map"), pt(mm.get("pos"))
+        near_yd, route_yd = self.cfg["water_memory_yd"], self.cfg["water_route_yd"]
         out = []
         for i, s in enumerate(plan.get("segments") or []):
             if s.get("kind") != "walk":
                 continue
             a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))
             m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
+            where = f"第 {s.get('n', i + 1)} 段步行路线"
             if i == 0 and here is not None and m == here_map and (a is None or d3(a, here) <= START_AT_MAIN_YD):
                 a = here
+                out.append((where, m, [here], near_yd))       # the walk from the main: where it sets off
             if a is not None or b is not None:
-                out.append((f"第 {s.get('n', i + 1)} 段步行路线", m, [a, b]))
+                out.append((where, m, [a, b], route_yd))
         return out
 
     def _water_text(self, where, h, main_yd=None, others=()):
@@ -589,8 +596,9 @@ class Walker:
                 f"（水下记忆第 {h['id']} 处{also}；确定那里能走可以 POST /api/longmove/water/forget {forget}）")
 
     def _water_start(self, plan, v, main):
-        """-> an error answer when one of the plan's walks (_water_lines) passes within water_memory_yd (2-D) of a
-        remembered water place on its map, else None (water_memory_yd 0: off)."""
+        """-> an error answer when the main sets off within water_memory_yd (2-D) of a remembered water place on its
+        map, or one of the plan's walks (_water_lines) passes within water_route_yd of one, else None (water_memory_yd 0:
+        off; water_route_yd 0: only where the main sets off)."""
         yd = self.cfg["water_memory_yd"]
         if not yd or not isinstance(plan, dict):
             return None
@@ -598,8 +606,10 @@ class Walker:
         here = pt(mm.get("pos"))
         found = []
         with self.water_lock:
-            for where, m, line in self._water_lines(plan, v, main):
-                for h in self.water.hits(m, [line], yd):
+            for where, m, line, line_yd in self._water_lines(plan, v, main):
+                if not line_yd:
+                    continue
+                for h in self.water.hits(m, [line], line_yd):
                     if h["id"] not in {x["id"] for _w, x in found}:
                         found.append((where, h))
         if not found:
@@ -610,9 +620,10 @@ class Walker:
                 "water": [dict(x, where=w) for w, x in found]}
 
     def _water_path(self, mp, path):
-        """A planned walk (path_plan's route from mp) within water_memory_yd (2-D) of a remembered water place on the
-        main's map -> the stop text, else None (ignore_water or water_memory_yd 0: None)."""
-        yd = self.cfg["water_memory_yd"]
+        """A planned walk (path_plan's route from mp) within water_route_yd (2-D) of a remembered water place on the
+        main's map -> the stop text, else None (ignore_water, water_memory_yd 0 or water_route_yd 0: None;
+        review-small4-20261210 low 5: 15 yd, a bridge or a road along the river that W5's 40 yd stopped is walked)."""
+        yd = self.cfg["water_route_yd"] if self.cfg["water_memory_yd"] else 0.0
         if not yd or (self.req or {}).get("ignore_water") or not path:
             return None
         m = (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map")
@@ -650,7 +661,7 @@ class Walker:
         """GET /api/longmove/water: the remembered places (newest stop first) and the radius."""
         with self.water_lock:
             places = self.water.state(self.deps.clock())
-        return {"ok": True, "yd": self.cfg["water_memory_yd"], "places": places}
+        return {"ok": True, "yd": self.cfg["water_memory_yd"], "route_yd": self.cfg["water_route_yd"], "places": places}
 
     def water_forget(self, at=None, map_=None, yd=10.0, place_id=None):
         """POST /api/longmove/water/forget: drop the place with this id, or every place (on map_ when given) with a dive

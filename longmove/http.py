@@ -39,14 +39,15 @@
                                 2026-12-07 "注意，打完怪，要loot"); ignore_danger: [mob names] this move does not
                                 refuse or stop for when remembered (a start near a high-level mob is refused:
                                 danger.py, Supervisor 2026-12-08); ignore_danger_in_view: true also when one of them
-                                is in view on the way; ignore_water: true goes although a walk passes within
-                                water_memory_yd of a place where a move stopped for water (small-4 C, water.py; else
+                                is in view on the way; ignore_water: true goes although the main sets off within
+                                water_memory_yd of a place where a move stopped for water or a walk passes within
+                                water_route_yd of one (small-4 C, water.py; review-small4-20261210 low 5; else
                                 refused)
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands)
-  GET  /api/longmove/water      the water memory (small-4 C, water.py): {yd, places: [{id, map, at, dives, t, last_t,
-                                stops, why, to, ago_s, first_ago_s}]}, the newest stop first
+  GET  /api/longmove/water      the water memory (small-4 C, water.py): {yd, route_yd, places: [{id, map, at, dives, t,
+                                last_t, stops, why, to, ago_s, first_ago_s}]}, the newest stop first
   POST /api/longmove/water/forget  {"id": n} or {"at": [x, y, z] | "x,y,z", "map"?: n, "yd"?: 0-200 (default 10)}:
                                 forget that place / every place with a dive point within yd of at -> {forgot, left}
                                 (under the walker's lock, as the tick that remembers: it answers after a tick)
