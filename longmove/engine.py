@@ -38,8 +38,10 @@ segment by segment:
          _land_check, _carried). Before it sails each member counted aboard is checked (swimming, breath draining,
          more than DECK_LOW_YD below the main): board_transport again, then move_to the main on deck (only with time left
          for the way back before it sails, review-small3-20261210 item 1); while it sails
-         one deck_breath line a member whose breath drains (small-3 item 2: _deck_check). Someone still wrong under
-         the deck within ALL_OFF_S of it sailing: all five leave_transport, once a trip, and wait for the next ship at
+         one deck_breath line a member whose breath drains (small-3 item 2: _deck_check). Someone still under the deck
+         (a fresh status read after his last fix: aboard, swimming or the breath draining; extra fix round,
+         Supervisor msg_2269fa712ca3) within ALL_OFF_S of it sailing: all five leave_transport, once a trip, and wait
+         for the next ship at
          the walk's last dry checkpoint (fix round item 4, Supervisor msg_cd24e1ad16cd: _last_resort).
          A ride never pauses once someone is aboard; a member left behind (the car / ship moved off without him)
          stops the move with split. While riding the main is never moved (no halt: move_to is not allowed aboard).
@@ -202,8 +204,11 @@ DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
 # sails: with less than DECK_FIX_S + settle + this many seconds left, or none known, the fix sends board_transport only
 DECK_MOVE_MARGIN_S = 2.0
 # fix round item 4 (Supervisor msg_cd24e1ad16cd, decision a): this many seconds or less before the ship sails (or less
-# than a fix needs: DECK_FIX_S + settle + DECK_MOVE_MARGIN_S) someone still wrong under the deck (swimming, breath
-# draining or DECK_LOW_YD below the main, as the deck check judges): all five leave_transport, once a trip
+# than a fix needs: DECK_FIX_S + settle + DECK_MOVE_MARGIN_S) someone still under the deck: all five leave_transport,
+# once a trip. Under the deck (extra fix round item 1, Supervisor msg_2269fa712ca3): his status of this tick, fresh
+# (status_age_s plus the view's age at most status_s + 1: the newest the collector's schedule gives) and read after his
+# last fix or accepted board_transport, says he is aboard and swims or his breath bar drains; DECK_LOW_YD below the
+# main alone never (a lower deck level, breathing)
 ALL_OFF_S = 10.0
 
 
@@ -3531,7 +3536,15 @@ class Walker:
             if st is None:
                 st = deck[n] = {"since": now, "t": -math.inf, "tries": 0}
             st["why"], st["seen"] = w, now               # fix round item 4: what is wrong this tick (_last_resort)
-            if now - st["t"] < DECK_FIX_S or self._held(n) or (leaving and set(w) - {"off"}):
+            age = num(mem[n].get("status_age_s"), None)   # extra fix round item 1: this tick's status, when it was read
+            st["aboard"] = bool(mem[n].get("transport"))
+            st["age"] = age + self.view_age_s if age is not None else None
+            st["read_t"] = num(v.get("ts"), now) - age if age is not None else None
+            # in the last resort's time no fix for one under the deck (aboard, swimming or his breath draining): the
+            # leave waits for a status read after his last fix (_last_resort); one only low or off the deck still gets
+            # board_transport (off the deck in the water beside it: back on it, not all five off)
+            under = st["aboard"] and set(w) & {"swimming", "breath"}
+            if now - st["t"] < DECK_FIX_S or self._held(n) or (leaving and under):
                 continue
             late = sails_in is None or sails_in < DECK_FIX_S + settle + DECK_MOVE_MARGIN_S   # no time to come back
             how = "move" if st["tries"] % 2 and ref is not None and ref_n != n and not late else "board"
@@ -3555,11 +3568,28 @@ class Walker:
         x = (car or {}).get("departs_in_sec")
         return x - age if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
+    @staticmethod
+    def _under_deck(st, on_t, now, status_s):
+        """Extra fix round items 1 and 3 (review-small3-followup-20261210 items 1 and 3, Supervisor msg_2269fa712ca3):
+        one member's deck check of this tick (st, _deck_check) says he is under the deck, the last resort's trigger:
+        judged this tick; the status read this tick fresh (its age, with the view's, at most status_s + 1 s: the
+        newest the collector's schedule gives) and read after his last fix (st["t"]) and after his accepted
+        board_transport (on_t: a status read before it shows how he stood before it; the reviewer's probe B2, a
+        status 6-8 s late after a fix that worked: 7 of 18 runs left the ship before); that status says he is aboard
+        and swims or his breath bar drains (state draining: it went down since the reading before). His last fix at
+        least 1 + status_s s ago (its effect shows in the status a tick late). DECK_LOW_YD below the main alone (a
+        lower deck level, breathing: the probe LowDeck, 23 of 23 runs left before) or swimming beside it off the
+        deck (the fix's board_transport takes him back) never."""
+        age, read_t = num(st.get("age"), None), num(st.get("read_t"), None)
+        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}
+                    and age is not None and age <= status_s + 1.0 and read_t is not None
+                    and read_t > max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)
+
     def _last_resort(self, v, alive, car, now, sails_in):
         """Fix round item 4 (Supervisor msg_cd24e1ad16cd, decision a): docked where they boarded, ALL_OFF_S s or less
         before it sails (or less than another fix needs: DECK_FIX_S + settle + DECK_MOVE_MARGIN_S), and someone the
-        deck check judged wrong this tick for swimming, breath or low (one only off the deck is the split rule's; one
-        whose last fix went out less than 1 + status_s s ago once its effect can show: the status is a tick late) ->
+        deck check judged wrong this tick is under the deck (_under_deck: extra fix round item 1, Supervisor
+        msg_2269fa712ca3; DECK_LOW_YD below the main alone or only off the deck never) ->
         once a trip (r["all_off"]): all five leave_transport at once (also in the backoff, as every leave:
         msg_52ca00475b5e), this ship is not boarded again (skip_dock, its docking here), the next one is waited for at
         the walk's last dry checkpoint however far it is (r["dry"]: not bound by DRY_MAX_YD or the half docked time this
@@ -3569,12 +3599,13 @@ class Walker:
         r = self.r
         if r.get("all_off") is not None or sails_in is None or car is None or r.get("car_type") != "ship":
             return []
-        settle = 2.0 + 2.0 * float(v.get("status_s") or 1)
+        status_s = float(v.get("status_s") or 1)
+        settle = 2.0 + 2.0 * status_s
         if sails_in > ALL_OFF_S and sails_in >= DECK_FIX_S + settle + DECK_MOVE_MARGIN_S:
             return []
-        shows = 1.0 + float(v.get("status_s") or 1)      # a fix's effect shows in the status (a tick late) by then
+        on_t = r.get("on_t") or {}
         wrong = {n: list(st["why"]) for n, st in (r.get("deck") or {}).items()
-                 if st.get("seen") == now and set(st.get("why") or ()) - {"off"} and now - st["t"] >= shows}
+                 if self._under_deck(st, on_t.get(n), now, status_s)}
         if not wrong:
             return []
         r["all_off"] = now

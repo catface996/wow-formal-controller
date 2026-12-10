@@ -5157,7 +5157,8 @@ class AubWorld(World):
 
 class LowDeck(AubWorld):
     """review-small3-20261210's probe B2: board_transport always puts Owenblade on a lower deck level (DECK_DZ - 2: 2 yd
-    below the main), and the hull takes him on again at that level: he stays "low" for the whole dock."""
+    below the main), and the hull takes him on again at that level: he stays "low" for the whole dock, breathing
+    (extra fix round item 1: before, a retake after a move that took him off the deck put him under it, UNDER_Z)."""
 
     def placed(self, member):
         p = super().placed(member)
@@ -5165,13 +5166,37 @@ class LowDeck(AubWorld):
             p[2] = DECK_DZ - 2.0
         return p
 
-    def advance(self, dt=1.0):
-        super().advance(dt)
-        m = self.m["Owenblade"]
-        if m["aboard"] and m.get("deck_off") and m["deck_off"][2] > DECK_DZ - 2.0 and m.get("deck_goal") is None:
+    def env(self):
+        m = self.m["Owenblade"]               # before the status is made: so it never shows him under the deck
+        if m["aboard"] and m.get("deck_off") and m["deck_off"][2] != DECK_DZ - 2.0 and m.get("deck_goal") is None:
             m["deck_off"][2] = DECK_DZ - 2.0
             car = self.vehicle.view(self.now)
             m["pos"][2] = car["pos"][2] + m["deck_off"][2]
+        super().env()
+
+
+class FreezeAub(AubWorld):
+    """review-small3-followup-20261210's probe B2 (item 3): Owenblade's status (swimming, breath, transport) stops
+    updating for freeze_s s from his first deck_fix (a status read lost or late), its status_age_s growing meanwhile
+    (within water_status_max_s); his position goes on as it is."""
+
+    def __init__(self, freeze_s=6.0, **kw):
+        super().__init__(**kw)
+        self.freeze_s, self.frozen, self.fz_t = freeze_s, None, None
+
+    def view(self):
+        out = super().view()
+        if not out:
+            return out
+        b = out["members"]["Owenblade"]
+        fx = [e for e in self.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+        if self.fz_t is None and fx:
+            self.fz_t = fx[0]["t"]
+            self.frozen = {k: copy.deepcopy(b.get(k)) for k in ("swimming", "breath", "transport", "status_age_s")}
+        if self.fz_t is not None and self.now - self.fz_t < self.freeze_s:
+            b.update({k: copy.deepcopy(x) for k, x in self.frozen.items() if k != "status_age_s"})
+            b["status_age_s"] = self.frozen["status_age_s"] + (self.now - self.fz_t)
+        return out
 
 
 def old_end_and_dock(deck_check=False):
@@ -5940,35 +5965,138 @@ class DeckCheck(unittest.TestCase):
 
     def test_the_last_resort_s_conditions(self):
         """_last_resort alone: docked where they boarded, 10 s or less before it sails, or less than a fix needs
-        (DECK_FIX_S + settle + 2: 13 s with status_s 3); someone judged wrong this tick for swimming, breath or low
-        (only off: no), his last fix at least 1 + status_s s old; once a trip; no departs_in_sec: never."""
-        def case(sails_in, why=("low",), tried=None, status_s=1, seen=True, spent=False):
-            wd, w, mem, car, aboard = self.deck_walker({})
+        (DECK_FIX_S + settle + 2: 13 s with status_s 3); someone judged this tick under the deck (extra fix round item
+        1, Supervisor msg_2269fa712ca3): his status of this tick fresh (at most status_s + 1 s old) and read after his
+        last fix and his board_transport, aboard, swimming or his breath draining; low alone or off the deck never;
+        his last fix at least 1 + status_s s old; once a trip; no departs_in_sec: never."""
+        def case(sails_in, why=("swimming", "breath", "low"), tried=None, status_s=1, seen=True, spent=False,
+                 age=1.0, read=1.0, aboard=True, on_t=None):
+            wd, w, mem, car, aboard_ = self.deck_walker({})
             w.segments, w.seg_i = wd.segments, 1
             now = 1000.0
             w.r.update(car_type="ship", early_left={}, sent={}, land=[0.0, -40.0, 0.0], dry=None,
-                       all_off=900.0 if spent else None,
+                       all_off=900.0 if spent else None, on_t={} if on_t is None else {"Owenblade": now - on_t},
                        deck={"Owenblade": {"since": 990.0, "t": -math.inf if tried is None else now - tried, "tries": 1,
-                                           "why": list(why), "seen": now if seen else now - 1}})
+                                           "why": list(why), "seen": now if seen else now - 1, "aboard": aboard,
+                                           "age": age, "read_t": None if read is None else now - read}})
             got = w._last_resort({"status_s": status_s}, list(NAMES), car, now, sails_in)
             return got, wd
         self.assertEqual(case(10.0)[0], ["Owenblade"])
         got, wd = case(10.0)
         self.assertEqual(sorted(c[1] for c in wd.calls if c[2] == "leave_transport"), sorted(NAMES))
-        self.assertEqual([e["event"] for e in wd.events if e["event"] != "call_failed"], ["deck_leave"],
-                         "no dry point known: the wait point stays")
         self.assertEqual(case(10.5)[0], [])
         self.assertEqual(case(12.5, status_s=3)[0], ["Owenblade"], "13 s for a fix at status_s 3")
         self.assertEqual(case(13.0, status_s=3)[0], [])
+        self.assertEqual(case(5.0, why=("low",))[0], [], "low alone: a lower deck level, breathing")
         self.assertEqual(case(5.0, why=("off",))[0], [], "off the deck only")
-        self.assertEqual(case(5.0, why=("off", "swimming"))[0], ["Owenblade"])
+        self.assertEqual(case(5.0, why=("off", "swimming"), aboard=False)[0], [], "in the water beside it")
+        self.assertEqual(case(5.0, why=("swimming",))[0], ["Owenblade"])
         self.assertEqual(case(5.0, why=("breath",))[0], ["Owenblade"])
-        self.assertEqual(case(5.0, tried=1.0)[0], [], "his last fix 1 s ago: its effect cannot show yet")
+        self.assertEqual(case(5.0, why=("breath", "low"))[0], ["Owenblade"])
+        self.assertEqual(case(5.0, age=2.0)[0], ["Owenblade"], "status_s + 1 s old")
+        self.assertEqual(case(5.0, age=2.1)[0], [], "an older snapshot")
+        self.assertEqual(case(5.0, age=4.0, status_s=3)[0], ["Owenblade"])
+        self.assertEqual(case(5.0, age=None, read=None)[0], [], "no status read")
+        self.assertEqual(case(5.0, tried=3.0, read=2.0)[0], ["Owenblade"], "read after his last fix")
+        self.assertEqual(case(5.0, tried=3.0, read=3.0)[0], [], "read as his last fix went")
+        self.assertEqual(case(5.0, tried=3.0, read=4.0, age=1.0)[0], [], "read before his last fix")
+        self.assertEqual(case(5.0, on_t=2.0, read=3.0)[0], [], "read before his board_transport")
+        self.assertEqual(case(5.0, on_t=2.0, read=1.0)[0], ["Owenblade"])
+        self.assertEqual(case(5.0, tried=1.0, read=0.5)[0], [], "his last fix 1 s ago: its effect cannot show yet")
         self.assertEqual(case(5.0, tried=2.0)[0], ["Owenblade"])
-        self.assertEqual(case(5.0, tried=3.0, status_s=3)[0], [], "4 s at status_s 3")
+        self.assertEqual(case(5.0, tried=3.0, status_s=3, read=0.5)[0], [], "4 s at status_s 3")
         self.assertEqual(case(5.0, seen=False)[0], [], "not judged this tick")
         self.assertEqual(case(5.0, spent=True)[0], [], "once a trip")
         self.assertEqual(case(None)[0], [], "when it sails is not known")
+
+    def test_an_old_snapshot_does_not_take_them_off(self):
+        """Extra fix round item 1 (Supervisor msg_2269fa712ca3): with 5 s left, Owenblade's status still says he swims
+        under the deck, his breath draining, but it was read 5 s ago (fresh enough for the deck check's 10 s, not for
+        the last resort) or before his last fix: no leave, no fix sent to him in the last resort's time either; a
+        status of this tick read after it: all five leave; one 2 yd below the main breathing: no leave, his
+        board_transport goes on."""
+        under = {"pos": [0.0, 6.0, -2.2], "swimming": True,
+                 "breath": {"remaining_sec": 30, "max_sec": 60, "state": "draining"}}
+
+        def run(over, fixed_s=None, view_age=0.0):
+            wd, w, mem, car, aboard = self.deck_walker({"Owenblade": dict(under, **over)})
+            w.segments, w.seg_i, w.view_age_s = wd.segments, 1, view_age
+            w.r.update(car_type="ship", early_left={}, sent={}, land=[0.0, -40.0, 0.0], dry=None, all_off=None)
+            if fixed_s is not None:
+                w.r["deck"]["Owenblade"] = {"since": 990.0, "t": 1000.0 - fixed_s, "tries": 1}
+            v = {"status_s": 1, "ts": 1000.0 - view_age}
+            fixing = w._deck_check(v, mem, car, 1000.0, aboard, at_origin=True, sails_in=5.0)
+            self.state = w.r["deck"].get("Owenblade")
+            return fixing, w._last_resort(v, list(NAMES), car, 1000.0, 5.0), wd
+        fixing, got, wd = run({"status_age_s": 5.0})
+        self.assertEqual((fixing, got), (["Owenblade"], []), "5 s old")
+        self.assertEqual(wd.calls, [], "no leave, no fix")
+        self.assertEqual({k: self.state[k] for k in ("read_t", "age", "aboard")},
+                         {"read_t": 995.0, "age": 5.0, "aboard": True}, "when his status was read")
+        fixing, got, wd = run({"status_age_s": 1.0}, view_age=1.5)
+        self.assertEqual((fixing, got), (["Owenblade"], []), "1 s old in a view 1.5 s old")
+        self.assertEqual((self.state["read_t"], self.state["age"]), (997.5, 2.5))
+        fixing, got, wd = run({"status_age_s": 4.0}, fixed_s=3.0)
+        self.assertEqual(got, [], "read 4 s ago, his fix 3 s ago")
+        self.assertEqual(wd.calls, [])
+        fixing, got, wd = run({"status_age_s": 0.5}, fixed_s=3.0)
+        self.assertEqual(got, ["Owenblade"], "read after it")
+        self.assertEqual(sorted(c[1] for c in wd.calls if c[2] == "leave_transport"), sorted(NAMES))
+        fixing, got, wd = run({"pos": [0.0, 6.0, 1.0], "swimming": False, "breath": None})
+        self.assertEqual((fixing, got), (["Owenblade"], []), "2 yd below, breathing")
+        self.assertEqual([(c[1], c[2]) for c in wd.calls], [("Owenblade", "board_transport")])
+        fixing, got, wd = run({"pos": [0.0, 26.0, 2.0], "transport": False, "breath": None}, fixed_s=3.0)
+        self.assertEqual((fixing, got, self.state["why"]), (["Owenblade"], [], ["swimming", "off"]),
+                         "a fix's move took him off the deck: in the water beside it")
+        self.assertEqual([(c[1], c[2]) for c in wd.calls], [("Owenblade", "board_transport")], "back on it")
+
+    def test_a_lower_deck_level_breathing_never_takes_them_off(self):
+        """Extra fix round item 1 (review-small3-followup-20261210 item 1, its probe LowDeck): board_transport and the
+        hull always put Owenblade on a deck level 2 yd below the main, breathing; docked 26-36 s, a move_to on deck
+        takes him off it for 4 / 8 s, and a 60 s stop (23 runs, all 23 left the ship before, 16 for low alone): no
+        leave, no split, all arrive; the 60 s stop arrives as the five on one deck level would."""
+        runs = [(dock_s, x) for dock_s in range(26, 37) for x in (4.0, 8.0)] + [(60, 0.0)]
+        for dock_s, x in runs:
+            wd = LowDeck(dock_s=float(dock_s))
+            wd.keep_departs, wd.move_walks_off = True, x
+            w = walker(wd)
+            self.assertTrue(w.start("0:6240,1800,0")["ok"])
+            wd.run(w, 1200)
+            label = (dock_s, x)
+            self.assertEqual(w.phase, "arrived", (label, w.why))
+            self.assertFalse(w.split, label)
+            self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], label)
+            self.assertTrue(all(wd.low[n] == 60.0 for n in NAMES), (label, wd.low))
+            if dock_s == 60:
+                end = next(e for e in wd.events if e["event"] == "end")
+                wd2 = AubWorld(dock_s=60.0)
+                wd2.keep_departs = True
+                w2 = walker(wd2)
+                w2.start("0:6240,1800,0")
+                wd2.run(w2, 1200)
+                self.assertEqual(end["t"], next(e for e in wd2.events if e["event"] == "end")["t"], "the first ship")
+
+    def test_a_status_late_after_a_fix_that_worked_takes_nobody_off(self):
+        """Extra fix round item 3 (review-small3-followup-20261210 item 3, its probe B2): Owenblade's first board puts
+        him under the deck, the fix's board_transport puts him on it; from that fix his status stays the one read
+        before it for 3 / 6 / 8 s (its age growing, within 10 s), docked 18-26 s (27 runs; 7 of the 18 with 6-8 s
+        left the ship before, him standing on deck): no leave, his deck_ok once a status read after it shows him
+        right, all ride the first ship, no split."""
+        for dock_s in range(18, 27):
+            for freeze in (3.0, 6.0, 8.0):
+                wd = FreezeAub(freeze_s=freeze, dock_s=float(dock_s))
+                wd.keep_departs, wd.first_board_under = True, {"Owenblade"}
+                w = walker(wd)
+                self.assertTrue(w.start("0:6240,1800,0")["ok"])
+                wd.run(w, 900)
+                label = (dock_s, freeze)
+                self.assertEqual(w.phase, "arrived", (label, w.why))
+                self.assertFalse(w.split, label)
+                self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], label)
+                fx = [e for e in wd.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+                ok = [e for e in wd.events if e["event"] == "deck_ok" and e["member"] == "Owenblade"]
+                self.assertTrue(fx and ok and ok[0]["t"] >= fx[0]["t"] + freeze, (label, fx, ok))
+                self.assertEqual(len([e for e in wd.events if e["event"] == "board"]), 1, label)
 
     def test_with_time_to_board_left_the_ship_they_left_is_not_boarded_again(self):
         """With min_board_ship_s 5 a board round needs 6 s, so all five leave with time enough to board left: that

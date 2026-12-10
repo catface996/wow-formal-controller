@@ -20,7 +20,11 @@ without time for the way back before it sails (_deck_check's late, _sails_in); f
 only when the walk back along the route takes less than half the stop's docked time (_land_check, _dry_walk, _dock_s,
 config ship_dock_s), one ship missed from there: back to the wait point (_dry_miss); f3 the review's lows (a flag shown
 once it docked counts as carried; its surviving mutants r1 r7 r8 r23 r24 r25 r15 with today's lines); f4 the last
-resort, all five off the ship before it sails, once a trip (_last_resort, skip_dock)."""
+resort, all five off the ship before it sails, once a trip (_last_resort, skip_dock).
+
+Extra fix round (review-small3-followup-20261210, Supervisor msg_2269fa712ca3): x1 the last resort only for one under
+the deck by a fresh status of this tick (aboard, swimming or the breath draining; low alone or off the deck never:
+_under_deck, _deck_check's under); x3 that status read after his last fix and his board_transport."""
 import pathlib
 import sys
 
@@ -276,15 +280,15 @@ MUTS = [
      "        if sails_in > ALL_OFF_S and sails_in >= DECK_FIX_S + settle + DECK_MOVE_MARGIN_S:",
      "        if sails_in > ALL_OFF_S:", DC),
     ("f4 one only off the deck counts", E,
-     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
-     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) and now - st[\"t\"] >= shows}", DC),
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}',
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) - {"low"}', DC),
     ("f4 a fix just sent counts", E,
-     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
-     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"}}", DC),
+     '                    and read_t > max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)',
+     '                    and read_t > max(st["t"], num(on_t, -math.inf)))', DC),
     ("f4 judged before this tick counts", E,
-     "                 if st.get(\"seen\") == now and set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}",
-     "                 if set(st.get(\"why\") or ()) - {\"off\"} and now - st[\"t\"] >= shows}", DC),
-    ("f4 fixes in its time", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and set(w) - {\"off\"}):",
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}',
+     '        return bool(st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}', DC),
+    ("f4 fixes in its time", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n) or (leaving and under):",
      "            if now - st[\"t\"] < DECK_FIX_S or self._held(n):", DC),
     ("f4 the leave held in the backoff", E,
      "                self._call(n, \"leave_transport\", now=True)\n                sent.append(n)",
@@ -298,6 +302,35 @@ MUTS = [
     ("f4 the main not walked to the dry point", E,
      '        if r.get("land_how") in ("dry", "back") and not (flags.get(self.main) or (False, 0))[0] \\',
      '        if r.get("land_how") in ("dry", "back") and not main_deck \\', DC),
+    # extra fix round (review-small3-followup-20261210, Supervisor msg_2269fa712ca3): x1 the last resort only for one
+    # under the deck by a fresh status of this tick, never for low alone; x3 that status read after his last fix
+    ("x1 low alone counts again", E,
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}',
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) - {"off"}', DC),
+    ("x1 one swimming off the deck counts", E,
+     '        return bool(st.get("seen") == now and st.get("aboard") and set(st.get("why") or ()) & {"swimming", "breath"}',
+     '        return bool(st.get("seen") == now and set(st.get("why") or ()) & {"swimming", "breath"}', DC),
+    ("x1 any snapshot the deck check takes", E,
+     "                    and age is not None and age <= status_s + 1.0 and read_t is not None",
+     "                    and age is not None and read_t is not None", DC),
+    ("x1 the view's own age not counted", E, "            st[\"age\"] = age + self.view_age_s if age is not None else None",
+     "            st[\"age\"] = age if age is not None else None", DC),
+    ("x1 no fix in its time for one off the deck in the water too", E,
+     '            under = st["aboard"] and set(w) & {"swimming", "breath"}', '            under = set(w) & {"swimming", "breath"}',
+     DC),
+    ("x1 no fix in its time for one low alone too", E,
+     '            under = st["aboard"] and set(w) & {"swimming", "breath"}', '            under = True', DC),
+    ("x3 a status read before his last fix counts", E,
+     '                    and read_t > max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)',
+     '                    and read_t > num(on_t, -math.inf) and now - st["t"] >= 1.0 + status_s)', DC),
+    ("x3 a status read as his last fix went counts", E,
+     '                    and read_t > max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)',
+     '                    and read_t >= max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)', DC),
+    ("x3 a status read before his board_transport counts", E,
+     '                    and read_t > max(st["t"], num(on_t, -math.inf)) and now - st["t"] >= 1.0 + status_s)',
+     '                    and read_t > st["t"] and now - st["t"] >= 1.0 + status_s)', DC),
+    ("x3 the read time without the status's age", E, '            st["read_t"] = num(v.get("ts"), now) - age if age is not None else None',
+     '            st["read_t"] = num(v.get("ts"), now) if age is not None else None', DC),
 ]
 
 
