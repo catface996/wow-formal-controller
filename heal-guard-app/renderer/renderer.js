@@ -1,6 +1,7 @@
 // Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
 // textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, the
-// "backoff", "deck_breath" and "deck_all_off" lines of logs/longmove.jsonl (main.js LONGMOVE_ONLY: no other line of it) and loot+'s key lines of
+// "backoff", "deck_breath", "deck_all_off", "deck_handoff" and "deck_handoff_back" lines of logs/longmove.jsonl (main.js
+// LONGMOVE_ONLY: no other line of it) and loot+'s key lines of
 // logs/lootplus.jsonl (main.js LOOT_ONLY).
 const $ = (s) => document.querySelector(s);
 const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
@@ -274,7 +275,9 @@ function formatCollector(r, t) {
 // settle s with nobody back on it (sail_s), retaken: shown off, then aboard again; a wait on the pier ship_wait_yd off
 // the ship (to, off_yd); and its "deck_handoff" lines (engine.py _handoff): one in the water beside the docked ship whose
 // board_transport did not take him back twice, his breath draining, handed to the guards (handoff in deck_all_off:
-// the others left the ship for him), a key event 水下呼吸
+// the others left the ship for him), a key event 水下呼吸; and its "deck_handoff_back" lines (engine.py _handoff_back,
+// fix round 4 item 1): a fresh status read after the handoff says he is aboard again, the handoff is over and the long
+// move sees to him as to anyone aboard (review-small3-followup4-20261210 low 2), a key event 水下呼吸
 const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上', breath: '呼吸条在掉',
   handoff: '在船边水下上不了船，交给了守护' };
 function formatLongmove(r, t) {
@@ -312,6 +315,12 @@ function formatLongmove(r, t) {
     return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: r.member || null,
       text: `${r.member || '?'} 在船边水下，${r.boards ?? '?'} 次 board_transport 都没让他上船，呼吸条在掉（剩 ${r.left_s ?? '?'} 秒）：`
         + `交给守护上浮，这一班长途移动不再给他发命令${move}${then}${r.sails_in != null ? `（离开船还有 ${r.sails_in} 秒）` : ''}` };
+  }
+  if (r.event === 'deck_handoff_back') {
+    const also = (Array.isArray(r.why) ? r.why : []).map((x) => DECK_WHY[x] || x).join('、');
+    return { t, type: 'event', cls: 'c-incident', label: '呼吸', key: 'breath', who: r.member || null,
+      text: `${r.member || '?'} 又在船上了（交给守护 ${r.after_s ?? '?'} 秒后，新的状态显示他在船上${also ? `，${also}` : ''}）：`
+        + `交出结束，长途移动照常管他（开船前检查照常修他）${r.at ? `，在 ${xyz(r.at)}` : ''}` };
   }
   if (r.event === 'deck_breath') {
     const also = (Array.isArray(r.why) ? r.why : []).filter((x) => x !== 'breath').map((x) => DECK_WHY[x] || x).join('、');
