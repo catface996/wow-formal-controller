@@ -464,6 +464,7 @@ class Live:
         self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
         self.sent_t = {}             # member -> mono() when its last game call went out (Live._enter)
         self.bo_rec = self.bo_read_t = None   # the last snapshot record read (record_stub) and when (mono)
+        self.party_last = None       # small-11 C: the last good /api/party answer and when it came (mono): view
 
     def clock(self):
         return time.time()
@@ -636,15 +637,35 @@ class Live:
             return json.loads(r.read().decode("utf-8"))
 
     def view(self):
+        """The walker's view (compose), or None. small-11 C (osc22 report 2.1): a record is fresh by the walker's own
+        snapshot_max_age_s (5 s; also not more than snapshot.FUTURE_S in the future), not snapshot.is_stale's 3 s,
+        which dropped it first and left the walker's setting with nothing to do (22:11: records 3.0-3.7 s old made
+        most of the stale ticks). /api/party failing (a timeout, a refused or broken answer) reuses the last good
+        answer with its age_s grown by the time since it came; compose's snapshot_max_age_s check on that age
+        bounds the reuse."""
         rec = snapshot.read(self.snapshot_path)
         self._note_record(rec)
-        if not rec or snapshot.is_stale(rec):
+        age = snapshot.age_s(rec, self.clock()) if isinstance(rec, dict) else None
+        if age is None or age > self.cfg["snapshot_max_age_s"] or age < -snapshot.FUTURE_S:
             return None
         try:
             party = self._get("/api/party")
         except (OSError, ValueError, http.client.HTTPException):
-            return None
+            party = self._party_again()
+            if party is None:
+                return None
+        else:
+            if isinstance(party, dict) and party.get("ok") and isinstance(party.get("age_s"), (int, float)):
+                self.party_last = (party, self.mono())
         return compose(rec, party, self.cfg["snapshot_max_age_s"])
+
+    def _party_again(self):
+        """small-11 C: the last good /api/party answer, its age_s plus the seconds since it came; None without one."""
+        last = self.party_last
+        if last is None:
+            return None
+        party, t = last
+        return dict(party, age_s=float(party["age_s"]) + max(0.0, self.mono() - t))
 
     def _note_record(self, rec):
         self.bo_rec, self.bo_read_t = record_stub(rec), self.mono()

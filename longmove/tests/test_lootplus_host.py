@@ -187,7 +187,7 @@ class Delegated(unittest.TestCase):
         self.assertEqual(w.wait[0], "loot")
         self.assertIsNotNone(w.pause_t0)
         wd.fresh = False
-        step(wd, w, 1, lp)
+        step(wd, w, 3, lp)                  # small-11 C: the stale wait on the 3rd tick in a row
         self.assertEqual(w.wait[0], "stale")
         wd.fresh = True
         step(wd, w, 1, lp)

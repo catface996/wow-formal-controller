@@ -2143,8 +2143,9 @@ class WaterFollowup(unittest.TestCase):
     def dip_walk(self, gap=None, breathe_in_gap=False):
         """The reviewer's probe: LONG (flat land), the main dips into a pond at tick 6 (short of air, it can still
         move), goes back to its last point with air and breathes there; the rest of the walk is dry land. gap: "stale"
-        (no fresh view for a tick), "unread" (Owenblade not read for a tick) or "fight" (4 s, still short of air when
-        the walk goes on) during that first water wait; breathe_in_gap: it breathes during the stale tick already."""
+        (no fresh view for 3 ticks: small-11 C's stale wait), "unread" (Owenblade not read for a tick) or "fight" (4 s,
+        still short of air when the walk goes on) during that first water wait; breathe_in_gap: it breathes during the
+        stale ticks already."""
         wd = World(LONG)
         w = walker(wd)
         self.assertTrue(w.start("0:400,0,0")["ok"])
@@ -2158,8 +2159,9 @@ class WaterFollowup(unittest.TestCase):
             m["swimming"], m["breath"] = False, None
         if gap == "stale":
             wd.fresh = False
-            w.tick()
-            wd.advance()
+            for _ in range(3):
+                w.tick()
+                wd.advance()
             wd.fresh = True
         elif gap == "unread":
             wd.m["Owenblade"]["life"] = "unknown"
@@ -7891,7 +7893,7 @@ class Loot(unittest.TestCase):
         wd.step(w, 5)
         self.assertEqual(w.wait[0], "loot")
         wd.fresh = False
-        wd.step(w, 2)
+        wd.step(w, 3)                              # small-11 C: the stale wait on the 3rd tick in a row
         self.assertEqual(w.wait[0], "stale")
         wd.fresh = True
         wd.run(w, 30)

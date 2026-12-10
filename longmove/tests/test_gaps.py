@@ -314,5 +314,151 @@ class TheNoProgressClockAcrossGaps(unittest.TestCase):
         self.assertLess(st[0][0], gap_end + config.DEFAULTS["noprog_s"] - 2, (st, began))
 
 
+def stale_waits(wd):
+    return [round(e["t"]) for e in wd.events if e["event"] == "wait" and e.get("key") == "stale"]
+
+
+class StaleTolerance(unittest.TestCase):
+    """C: the stale wait on the 3rd tick in a row without a usable view; /api/party's failures reuse its last answer
+    (age-checked); the walker's snapshot_max_age_s is the record's limit (live.view)."""
+
+    def walking(self, dark):
+        """LONG with the five walking, 10 ticks in; `dark`: offsets from then with no fresh view."""
+        wd = Dark(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 10)
+        t = round(wd.now)
+        wd.dark = {t + k for k in dark}
+        return wd, w, t
+
+    def test_one_or_two_ticks_without_a_view_neither_wait_nor_send(self):
+        for n in (1, 2):
+            wd, w, t = self.walking(range(n))
+            calls = len(wd.calls)
+            hist = list(w.w["hist"])
+            for _ in range(n):
+                w.tick()
+                self.assertIsNone(w.wait, n)
+                wd.advance()
+            self.assertEqual(len(wd.calls), calls, (n, "no order in the gap"))
+            self.assertEqual(w.w["hist"], hist, (n, "the walk's history as it was"))
+            self.assertEqual(w.stale_n, n)
+            wd.run(w, 200)
+            self.assertEqual(w.phase, "arrived", w.why)
+            self.assertEqual(stale_waits(wd), [], n)
+            self.assertEqual(w.stale_n, 0)
+
+    def test_the_third_tick_in_a_row_waits(self):
+        wd, w, t = self.walking(range(4))
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(stale_waits(wd), [t + 2], "one wait, on the 3rd tick")
+        resumed = [round(e["t"]) for e in wd.events if e["event"] == "resume" and e.get("key") == "stale"]
+        self.assertEqual(resumed, [t + 4])
+
+    def test_two_short_gaps_with_a_fresh_tick_between_do_not_add_up(self):
+        wd, w, t = self.walking([0, 1, 3, 4])
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(stale_waits(wd), [])
+
+    def test_the_stop_after_stale_max_s_counts_from_the_first_tick(self):
+        wd, w, t = self.walking(range(100))
+        moves = len(wd.sent("move_to", "Owentank"))
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("数据断了", w.why)
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        self.assertEqual(round(stop["t"]) - t, int(config.DEFAULTS["stale_max_s"]) + 1, stop)
+        self.assertEqual(len(wd.sent("move_to", "Owentank")), moves + 1, "the main halted at its last known place")
+        self.assertEqual(stale_waits(wd), [t + 2])
+
+
+class LiveView(unittest.TestCase):
+    """C in live.view: the record's age by the walker's snapshot_max_age_s; /api/party's last answer reused."""
+
+    def live(self, **cfg):
+        import tempfile
+        from pathlib import Path
+        from longmove.live import Live
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        live = Live(dict(config.DEFAULTS, **cfg))
+        self.addCleanup(live.close)
+        live.snapshot_path = Path(tmp.name) / "snapshot.json"
+        clk = {"t": 5000.0, "m": 100.0}
+        live.clock, live.mono = (lambda: clk["t"]), (lambda: clk["m"])
+        answers = []
+
+        def get(path, **q):
+            self.assertEqual(path, "/api/party")
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        live._get = get
+        return live, clk, answers
+
+    @staticmethod
+    def party(age=0.5):
+        return {"ok": True, "age_s": age, "main": "Owentank", "travel": {"state": "travelling"}, "retreat": {}}
+
+    def write(self, live, clk, age):
+        from collector import snapshot
+        snapshot.write({"ts": clk["t"] - age, "poll_s": 1, "members": {}, "mobs": []}, live.snapshot_path)
+
+    def test_the_walker_s_own_age_limit(self):
+        live, clk, answers = self.live()
+        for age, fresh in ((0.5, True), (3.5, True), (4.9, True), (5.2, False), (-0.5, True), (-1.5, False)):
+            self.write(live, clk, age)
+            answers.append(self.party())
+            v = live.view()
+            self.assertEqual(v is not None, fresh, age)
+            if not fresh:
+                answers.clear()
+        live, clk, answers = self.live(snapshot_max_age_s=2.0)
+        self.write(live, clk, 2.5)
+        answers.append(self.party())
+        self.assertIsNone(live.view(), "2.5 s old with the setting at 2: too old (snapshot.is_stale's 3 s let it in)")
+
+    def test_a_failed_party_read_reuses_the_last_answer_while_it_is_young_enough(self):
+        import http.client
+        live, clk, answers = self.live()
+        self.write(live, clk, 0.5)
+        answers.append(self.party(age=0.8))
+        v = live.view()
+        self.assertEqual((v["main"], v["travel"]), ("Owentank", "travelling"))
+        for err, dt in ((OSError("timed out"), 1.0), (ValueError("bad json"), 1.0),
+                        (http.client.RemoteDisconnected("gone"), 1.0)):
+            clk["t"] += dt
+            clk["m"] += dt
+            self.write(live, clk, 0.5)
+            answers.append(err)
+            v = live.view()
+            self.assertIsNotNone(v, err)
+            self.assertEqual((v["main"], v["travel"]), ("Owentank", "travelling"))
+        clk["t"] += 1.5
+        clk["m"] += 1.5                               # 0.8 + 4.5 s: 5.3 s, more than snapshot_max_age_s
+        self.write(live, clk, 0.5)
+        answers.append(OSError("timed out"))
+        self.assertIsNone(live.view())
+        answers.append(self.party(age=0.3))           # a good answer again: it is the one kept from now on
+        self.assertIsNotNone(live.view())
+        clk["m"] += 2.0
+        answers.append(OSError("timed out"))
+        self.assertIsNotNone(live.view())
+        answers.append({"ok": False, "error": "no guard file yet"})
+        self.assertIsNone(live.view(), "module 2 not running: not an HTTP failure, nothing reused")
+        answers.append(OSError("timed out"))
+        self.assertIsNotNone(live.view(), "... and that answer was not kept either")
+
+    def test_no_party_answer_yet_and_a_failure_is_no_view(self):
+        live, clk, answers = self.live()
+        self.write(live, clk, 0.5)
+        answers.append(OSError("refused"))
+        self.assertIsNone(live.view())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -252,6 +252,11 @@ ALL_OFF_S = 10.0
 # path from path[i] for the leg the main stands on after a data gap (Walker._caught_up)
 CARROT_AHEAD_YD = 40.0
 GAP_KEYS = ("stale", "unread")   # small-11 B: the waits for data, which pause the no-progress clock (_restart_progress)
+# small-11 C (osc22 report 2: 85-95 % of 22:11's stale ticks were one quick tick, the snapshot 3.0-3.7 s old): the
+# "stale" wait only on the 3rd tick in a row without a usable view; the 1st and 2nd send nothing and change nothing
+# (the main walks on to the step it has, at most step_yd; a fight is the guards' and pauses the walk a tick or two
+# late). stale_max_s's stop counts from the 1st as always
+STALE_TICKS = 3
 
 
 def d3(a, b):
@@ -489,6 +494,7 @@ class Walker:
     def _reset_timers(self):
         self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
         self.hit_since = self.stale_since = self.unread_since = None
+        self.stale_n = 0             # small-11 C: ticks in a row without a usable view (STALE_TICKS)
 
     def reload_outbox(self):
         """Read the outbox file again (the service after an outbox command's lock, before recover_outbox)."""
@@ -1651,8 +1657,11 @@ class Walker:
                 self.stale_since = now
             if now - self.stale_since > c["stale_max_s"]:
                 return self._stop(f"采集或共享信息的数据断了 {c['stale_max_s']:.0f} 秒（模块没在运行？）")
+            self.stale_n += 1
+            if self.stale_n < STALE_TICKS:
+                return              # small-11 C: no order this tick; the walk, its wait, its clocks as they are
             return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
-        self.stale_since = None
+        self.stale_since, self.stale_n = None, 0
         self.view_now = v
         self.view_age_s = max(0.0, now - num(v.get("ts"), now))
         self._learn_danger(v, now)
