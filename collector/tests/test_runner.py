@@ -287,27 +287,34 @@ class RoundTiming(Base):
             encoding="utf-8").splitlines() if '"summary"' in x]
 
     def test_the_longest_gap_and_the_time_after_the_reads(self):
-        """poll_s 2; the console line of round 2 takes 2.5 s, the others 0.4 s: round 3 starts 2.8 s after round 2
-        (MIN_GAP_S after it), the others 2 s apart."""
+        """poll_s 2; the reads take 0.25 s, the console line of round 2 2.5 s, the others 0.4 s: round 3 starts 3.05 s
+        after round 2 (MIN_GAP_S after it), the others 2 s apart."""
+        from unittest import mock
         slow = iter([0.4, 2.5, 0.4, 0.4])
 
         def out(text):
             self.clock.t += next(slow)
         self.c.out = out
         starts = []
-        orig = self.c.round
+        orig, real_wait = self.c.round, runner.wait
 
         def round_():
             starts.append(self.clock.t)
             return orig()
+
+        def reads(fs, timeout=None):
+            done = real_wait(fs, timeout=timeout)
+            self.clock.t += 0.25
+            return done
         self.c.round = round_
-        self.c.run(rounds=4, quiet=False)
-        self.assertEqual([round(b - a, 3) for a, b in zip(starts, starts[1:])], [2.0, 2.8, 2.0])
+        with mock.patch.object(runner, "wait", reads):
+            self.c.run(rounds=4, quiet=False)
+        self.assertEqual([round(b - a, 3) for a, b in zip(starts, starts[1:])], [2.0, 3.05, 2.0])
         s = self.summaries()[-1]
         self.assertEqual(s["rounds"], 4)
-        self.assertEqual(s["gap_ms_max"], 2800)
-        self.assertEqual((s["post_ms_avg"], s["post_ms_max"]), (925, 2500))
-        self.assertEqual(s["round_ms_max"], 0, "the reads themselves took no time here")
+        self.assertEqual(s["gap_ms_max"], 3050)
+        self.assertEqual((s["post_ms_avg"], s["post_ms_max"]), (925, 2500), "from the end of the reads")
+        self.assertEqual(s["round_ms_max"], 250)
 
     def test_a_minute_of_one_round_or_without_the_loop_says_nothing_it_did_not_measure(self):
         self.c.round()
@@ -323,6 +330,7 @@ class RoundTiming(Base):
         self.c.round()
         self.clock.t += 0.3
         self.c.post_done()
+        self.clock.t += 0.5
         self.c.post_done()                                  # once a round
         self.c.summary(force=True)
         third = self.summaries()[-1]

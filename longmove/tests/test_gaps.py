@@ -193,6 +193,30 @@ class TheIndexCatchesUp(unittest.TestCase):
         new = {"path": copy.deepcopy(path), "i": 1}
         w._carrot([0.0, 12.0, 0.0], new, 40.0)
         self.assertEqual(new["i"], 1, "8 yd short of path[i]")
+        # beside the leg after path[i] (7 yd past it, not within reach of it), 4 yd from the way back that comes 38 yd
+        # along the path: on the leg it should be, as before
+        path = [[0.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 40.0, 0.0], [5.0, 40.0, 0.0], [5.0, 0.0, 0.0],
+                [5.0, -60.0, 0.0]]
+        new, old = {"path": copy.deepcopy(path), "i": 1}, {"path": copy.deepcopy(path), "i": 1}
+        c, _ = w._carrot([1.0, 27.0, 0.0], new, 40.0)
+        ref, _ = old_carrot(w, [1.0, 27.0, 0.0], old, 40.0)
+        self.assertEqual((new["i"], c), (old["i"], ref))
+        self.assertEqual(new["i"], 2)
+        self.assertGreater(c[1], 15.0, "up and round the turn, not down the way back")
+
+    def test_the_first_leg_it_stands_by_not_the_nearest(self):
+        """After a gap the main stands 2.5 yd from the leg up and 1.5 yd from the way back of a 4 yd wide hairpin
+        (both within CARROT_AHEAD_YD along the path): the leg up, the earlier one (the analyst's draft took the
+        nearest)."""
+        w = walker(World(LONG))
+        path = [[0.0, -40.0, 0.0], [0.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 20.0, 0.0], [4.0, 20.0, 0.0],
+                [4.0, 0.0, 0.0], [4.0, -100.0, 0.0]]
+        mp = [2.5, 14.0, 0.0]
+        self.assertEqual(Walker._caught_up(mp, path, 1, config.DEFAULTS["reach_yd"]), 2)
+        st = {"path": copy.deepcopy(path), "i": 1}
+        c, _ = w._carrot(mp, st, 40.0)
+        self.assertEqual(st["i"], 3)
+        self.assertAlmostEqual(c[1], -9.5, places=1)
 
     def test_a_leg_it_stands_on_past_the_short_one_is_taken(self):
         """The 22:11 geometry in small: path[i] 20 yd behind the main, a 5 yd leg after it, the main on the next leg
@@ -210,6 +234,9 @@ class TheIndexCatchesUp(unittest.TestCase):
         st = {"path": copy.deepcopy(path), "i": 1}
         w._carrot([0.0, 45.0, 0.0], st, 40.0)
         self.assertEqual(st["i"], 1, "45 yd along the path from path[i]: farther than CARROT_AHEAD_YD")
+        st = {"path": copy.deepcopy(path), "i": 1}
+        w._carrot([0.0, 37.0, 0.0], st, 40.0)
+        self.assertEqual(st["i"], 4, "37.2 yd along the path: within it")
 
     def test_without_a_data_gap_the_steps_are_the_same_as_before(self):
         """Every view fresh: the same move_to calls (time, member, point) and the same events as the walker before
@@ -313,6 +340,52 @@ class TheNoProgressClockAcrossGaps(unittest.TestCase):
         self.assertGreater(st[0][0], gap_end + 3, (st, began))
         self.assertLess(st[0][0], gap_end + config.DEFAULTS["noprog_s"] - 2, (st, began))
 
+    def test_a_group_wait_then_a_gap_still_starts_the_clock_again(self):
+        """Every wait but a data gap restarts the clock, also when a gap follows before the walk goes on: Owenblade
+        stuck, the group wait 18 s, then he is beside the main again and 3 ticks have no view: no strike when the walk
+        goes on (the 18 s were the wait's, not the walk's)."""
+        wd = Dark(LONG)
+        w = walker(wd, **START_OFF)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 6)
+        wd.m["Owenblade"]["stuck"] = True
+        for _ in range(20):
+            wd.run(w, 1)
+            if w.wait and w.wait[0] == "group":
+                break
+        self.assertEqual(w.wait[0], "group")
+        wd.run(w, 18)
+        self.assertEqual((w.phase, w.wait[0]), ("moving", "group"))
+        b, m = wd.m["Owenblade"], wd.m["Owentank"]
+        x0 = m["pos"][0]
+        b["stuck"], b["pos"] = False, [m["pos"][0] - 2.0, m["pos"][1], m["pos"][2]]
+        t = round(wd.now)
+        wd.dark = {t, t + 1, t + 2}
+        wd.run(w, 12)
+        self.assertEqual(stale_waits(wd), [t + 2])
+        self.assertEqual(strikes(wd), [])
+        self.assertGreater(wd.m["Owentank"]["pos"][0], x0 + 40.0, "walking on")
+
+    def test_a_group_wait_inside_a_swing_then_a_gap_counts_from_the_walk_again(self):
+        """The swing 4 s, then a group wait of 12 s (Owenblade 40 yd back, stuck; the main swings on, halted), then he
+        is beside it again and 3 ticks have no view: the clock starts at the first walking tick after them (the strike
+        about noprog_s later), not at the swing's start (that would strike at once: 4 + 12 s of no progress)."""
+        wd, w, run, began = swinging()
+        run(20)
+        self.assertTrue(began)
+        b, m = wd.m["Owenblade"], wd.m["Owentank"]
+        b["stuck"], b["pos"] = True, [m["pos"][0] - 40.0, 0.0, 0.0]
+        run(12)
+        self.assertEqual(w.wait[0], "group")
+        self.assertEqual(strikes(wd), [])
+        b["stuck"], b["pos"] = False, [m["pos"][0] - 2.0, 0.0, 0.0]
+        t = round(wd.now)
+        wd.dark = {t, t + 1, t + 2}
+        run(30)
+        st = strikes(wd)
+        self.assertTrue(st, wd.events[-6:])
+        self.assertEqual(st[0][1], "no_progress")
+        self.assertGreaterEqual(st[0][0], t + 3 + config.DEFAULTS["noprog_s"] - 2, (st, t))
 
 def stale_waits(wd):
     return [round(e["t"]) for e in wd.events if e["event"] == "wait" and e.get("key") == "stale"]
