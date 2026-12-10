@@ -217,6 +217,20 @@ MUTS = [
     ("c the other places not named", E, "        also = f\"；另外还经过第 {'、'.join(more)} 处\" if more else \"\"",
      '        also = ""', LW),
     ("c the forget body names no id", E, '        forget = json.dumps({"id": h["id"]})', "        forget = '{}'", LW),
+    # low 8: the reviewer's surviving mutants m3, m6, m7, m8 (their tests: Dry.test_dry_any_takes_the_nearest_of_two_not_
+    # the_first, test_water.Gaps)
+    ("a m3 dry_any the first, not the nearest", B,
+     "and not _failed(ep, p) and (best is None or dist(pos, p) < best[0]):", "and not _failed(ep, p) and best is None:", D),
+    ("c m6 the file's next_id ignored", WM,
+     "        first = int(nid) if isinstance(nid, int) and not isinstance(nid, bool) else 1\n", "        first = 1\n", LW),
+    ("c m7 a new move keeps the last water_hit", E, "        self.danger_hit = self.water_hit = None\n",
+     "        self.danger_hit = None\n", LW),
+    ("c m8 the start check counts a flight", E,
+     '            if s.get("kind") != "walk":\n                continue\n'
+     '            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))\n'
+     '            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))',
+     '            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))\n'
+     '            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))', LW),
 ]
 
 

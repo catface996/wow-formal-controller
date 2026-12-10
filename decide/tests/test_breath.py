@@ -1209,6 +1209,22 @@ class Dry(unittest.TestCase):
         self.assertEqual((act(d)["pos"], s["how"], s["skipped"]["air"], s["to_ref"]["source"]),
                          ([10.0, 0.0, 1.0], "dry_any", "none", "main_dry"))
 
+    def test_dry_any_takes_the_nearest_of_two_not_the_first(self):
+        """review-small4-20261210 low 8 (the reviewer's m3): two dry points under 8 yd across, its own trail newest
+        first: (5, 7, 1) the newest, 13.0 yd off, (9.5, 0, 1) older and 11.9 yd off: dry_any takes the older, nearer
+        one."""
+        p = self.p
+        self.walked_in(p, xs=(9.5,))
+        self.walked_in(p, xs=(5,), y=7.0)
+        under(p, HEAL, None, pos=(5, 0, -10))                          # breathed where it gets stuck: air "here"
+        p.round()
+        a, s = self.first_way(p, 19, (5, 0, -10))
+        self.assertEqual((s["how"], s["skipped"]["dry_own"]), ("up", "near"))
+        d = self.stall(p, 17, (5, 0, -10))
+        s = lines(p, HEAL)[-1]
+        self.assertEqual((act(d)["pos"], s["how"], s["skipped"]["air"], s["to_ref"]["yd"]),
+                         ([9.5, 0.0, 1.0], "dry_any", "here", 11.9))
+
     def test_a_dry_point_needs_a_fresh_status(self):
         p = self.p
         on_land(p, HEAL, pos=(22, 0, 1), age=breath.DRY_FRESH_S + 0.5)

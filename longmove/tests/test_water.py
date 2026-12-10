@@ -340,6 +340,53 @@ class Duskwood20261210(unittest.TestCase):
         self.assertTrue(w.start("0:-11628,-54,11", walk_only=True)["ok"])
 
 
+class Gaps(unittest.TestCase):
+    """review-small4-20261210 low 8: the reviewer's surviving mutants m6 (the file's next_id ignored: an id used again
+    after a restart), m7 (a new move keeps the last one's water_hit), m8 (the start check also counts a flight)."""
+
+    def test_a_forgotten_highest_id_is_not_used_again_after_a_restart(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE1, DIVE2]), (0, [(-10900.0, 533.0, 19.0)]))
+        w = walker(wd)
+        self.assertEqual([p["id"] for p in w.water_forget(place_id=2)["forgot"]], [2])
+        self.assertEqual((wd.saved_water["next_id"], [p["id"] for p in wd.saved_water["places"]]), (3, [1]))
+        wd2 = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd2.water_in = json.loads(json.dumps(wd.saved_water))            # the service restarted
+        w2 = walker(wd2)
+        w2._water_learn(0, [(-10700.0, 533.0, 19.0)], WHY)                # a new place
+        self.assertEqual([p["id"] for p in w2.water.places], [1, 3], "id 2 (forgotten) is not used again")
+        self.assertEqual(wd2.saved_water["next_id"], 4)
+
+    def test_a_refused_start_then_one_that_goes_leaves_no_water_in_the_state(self):
+        wd = WaterWorld([walk_seg(1, DIVE2, END)], start=DIVE2)
+        wd.water_in = remembered(wd.now - 10.0, (0, [DIVE1, DIVE2]))
+        w = walker(wd)
+        self.assertFalse(w.start("0:-11628,-54,11", walk_only=True)["ok"])
+        self.assertEqual(w.state()["water"]["where"], "start")
+        self.assertTrue(w.start("0:-11628,-54,11", walk_only=True, ignore_water=True)["ok"])
+        self.assertNotIn("water", w.state(), "the refused start's hits are not this move's")
+
+    def test_a_flight_over_a_place_starts(self):
+        """Only the walks are checked: a flight whose straight line passes over a remembered place is no route under
+        water (the walks to and from it are far from it)."""
+        place = (100.0, 500.0, 0.0)
+        wd = WaterWorld([], start=(0.0, 0.0, 0.0))
+        wd.water_in = remembered(wd.now - 10.0, (0, [place]))
+        end = {"key": "E", "kind": "end", "name": "far", "map": 0, "pos": [200.0, 1000.0, 0.0]}
+        plan = {"ok": True, "total_s": 120, "warnings": [], "to": end, "segments": [
+            {"n": 1, "kind": "walk", "from": {"name": "Owentank", "pos": [0.0, 0.0, 0.0], "map": 0},
+             "to": {"name": "FP", "pos": [100.0, 0.0, 0.0], "map": 0}, "yd": 100, "seconds": 14,
+             "check": {"state": "verified"}},
+            {"n": 2, "kind": "fly", "from": {"name": "FP", "pos": [100.0, 0.0, 0.0], "map": 0},
+             "to": {"name": "FP2", "pos": [100.0, 1000.0, 0.0], "map": 0}, "yd": 1000, "seconds": 60, "info": {"node": 9}},
+            {"n": 3, "kind": "walk", "from": {"name": "FP2", "pos": [100.0, 1000.0, 0.0], "map": 0}, "to": dict(end),
+             "yd": 100, "seconds": 14, "check": {"state": "verified"}}]}
+        w = walker(wd)
+        ans = w.start("0:200,1000,0", plan=plan)
+        self.assertTrue(ans["ok"], ans)
+        self.assertFalse([e for e in wd.events if e["event"] == "water_refused"])
+
+
 class Route(unittest.TestCase):
     """A start whose straight lines pass farther than 40 yd from a place, but whose path_plan route passes it: the walk
     stops at its first plan (as the danger memory's _danger_path does)."""
