@@ -456,27 +456,53 @@ class Hitting(unittest.TestCase):
         self.assertEqual((d["action"], by(d)), (None, "C_fight/C5_assist/hit"))
 
 
-class BackstabOff(unittest.TestCase):
-    """Supervisor for the user 2026-12-08 (skills audit B1): the main hand is a mace (Skeletal Club, equipment read
-    2026-12-08) and Backstab needs a dagger there, so the server's "OK queued" did nothing; decide/skills/Owenblade.json
-    turns Backstab off ("enabled": false) and the executor gets the file's enabled set, as python -m decide does. The
-    other tests keep it on (a dagger in the main hand) to test that path."""
+class BackstabOn(unittest.TestCase):
+    """Supervisor 2026-12-10 (msg_7293164b55d9): the main hand is Meteor Shard (6220, a dagger: item_info subclass_id
+    15), so decide/skills/Owenblade.json turns Backstab back on ("enabled": true). It was off from 2026-12-08 (skills
+    audit B1): the main hand was a mace (Skeletal Club), Backstab needs a dagger there and the server's "OK queued" did
+    nothing. The executor gets the file's enabled set, as python -m decide does; the off path is kept for the next
+    time the main hand is not a dagger."""
 
-    def setup(self):
+    def setup(self, me=(-2, 0, 0), allowed=None):
         s = Sim()
-        s.ex.allowed = set(skills.enabled(skills.load("Owenblade")[0]))
-        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], me=(-2, 0, 0), tank_target="A")
+        s.ex.allowed = set(skills.enabled(skills.load("Owenblade")[0])) if allowed is None else allowed
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], me=me, tank_target="A")
         s.set("Owentank", pos=(1.5, 0, 0))
         s.skip_threat_wait("A")
         return s
 
-    def test_the_skill_file_has_backstab_off(self):
+    def test_the_skill_file_has_backstab_on(self):
         e = skills.load("Owenblade")[0]["skills"]["Backstab"]
-        self.assertIs(e.get("enabled"), False, "set it back to true (and restart the guard) once it wields a dagger")
-        self.assertIn("Sinister Strike", skills.enabled(skills.load("Owenblade")[0]))
+        self.assertIs(e.get("enabled"), True, "main hand Meteor Shard is a dagger; set false again for a non-dagger")
+        on = skills.enabled(skills.load("Owenblade")[0])
+        self.assertIn("Backstab", on)
+        self.assertIn("Sinister Strike", on)
 
-    def test_behind_the_mob_it_is_sinister_strike_alone_and_its_points_count(self):
+    def test_behind_the_mob_with_the_file_it_backstabs_with_sinister_strike_fallback(self):
         s = self.setup()
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((act(d)["spell"], act(d)["target"], fb(d)), (BACKSTAB, "A", [SS]))
+        self.assertTrue([a for a in s.game.acts() if a[0] == "cast" and a[1].get("spell") == BACKSTAB])
+
+    def test_beside_the_mob_with_the_file_no_backstab_and_no_walk_round_it(self):
+        """User 2026-12-04 "盗贼不再绕背": on again, Backstab only when it happens to stand behind."""
+        s = self.setup(me=(0, 2, 0))
+        self.assertEqual(act(s.round())["do"], "attack")
+        casts = []
+        for _ in range(4):
+            d = s.round()
+            self.assertNotEqual(act(d).get("do"), "move", "no walk behind the mob")
+            if act(d).get("do") == "cast":
+                casts.append((act(d)["spell"], fb(d)))
+        self.assertTrue(casts, "it casts")
+        self.assertNotIn(BACKSTAB, [sp for x in casts for sp in [x[0]] + x[1]], "not behind: no Backstab")
+        self.assertFalse([a for a in s.game.acts() if a[0] == "move_to"])
+
+    def test_turned_off_in_the_set_behind_the_mob_it_is_sinister_strike_alone_and_its_points_count(self):
+        """The off path (a non-dagger main hand, as 2026-12-08): never Backstab, 4 Sinister Strikes then Eviscerate."""
+        on = set(skills.enabled(skills.load("Owenblade")[0]))
+        s = self.setup(allowed=on - {"Backstab"})
         self.assertEqual(act(s.round())["do"], "attack")
         got = []
         for _ in range(12):
