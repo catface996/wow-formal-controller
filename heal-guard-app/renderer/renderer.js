@@ -1,6 +1,6 @@
 // Renderer: module strip, start / stop, process summary (table on demand), two log panes. All log text goes in via
 // textContent (no HTML). Log formats: logs/collector.jsonl, logs/common.jsonl, logs/decide_<member>.jsonl, the
-// "backoff" lines of logs/longmove.jsonl (main.js passes no other line of it) and loot+'s key lines of
+// "backoff" and "deck_breath" lines of logs/longmove.jsonl (main.js LONGMOVE_ONLY: no other line of it) and loot+'s key lines of
 // logs/lootplus.jsonl (main.js LOOT_ONLY).
 const $ = (s) => document.querySelector(s);
 const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at most as many rows)
@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（垂直往上 / 回到最后能呼吸的点 / 去主力站的位置 / 去自己待过的岸边点）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（垂直往上 / 回到最后能呼吸的点 / 去主力站的位置 / 去自己待过的岸边点）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -260,8 +260,18 @@ function formatCollector(r, t) {
 
 // the long move (logs/longmove.jsonl): main.js passes only its "backoff" lines, when it starts / stops following the
 // collector's backoff (longmove/engine.py _follow_backoff, Supervisor msg_c559a8784f0f): its own game calls each
-// member's at least pace_s apart meanwhile; one line a minute at most (flips: changes in between, late_s: how late)
+// member's at least pace_s apart meanwhile; one line a minute at most (flips: changes in between, late_s: how late);
+// and its "deck_breath" lines (engine.py _deck_check, small-3 item 2): a member counted aboard a ship whose breath
+// drains while it sails (nothing can move him then), one a member a ride, a key event 水下呼吸
+const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上' };
 function formatLongmove(r, t) {
+  if (r.event === 'deck_breath') {
+    const also = (Array.isArray(r.why) ? r.why : []).filter((x) => x !== 'breath').map((x) => DECK_WHY[x] || x).join('、');
+    const why = r.state === 'moving' ? '船在开，动不了他' : '已经不在上船的码头，不再动他';
+    return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: r.member || null,
+      text: `船上 ${r.member || '?'} 在水下掉气（剩 ${r.left_s ?? '?'} 秒）：${why}，这一趟只记这一次${also ? `；还${also}` : ''}`
+        + `${r.at ? `，在 ${xyz(r.at)}` : ''}${r.main_z != null ? `（主力 z ${r.main_z}）` : ''}` };
+  }
   if (r.event !== 'backoff') return null;
   const more = `${r.flips ? `；这一分钟里还变过 ${r.flips} 次` : ''}${r.late_s ? `；${r.late_s} 秒前就变了（一分钟只记一行）` : ''}`;
   if (r.backoff === 'start') {

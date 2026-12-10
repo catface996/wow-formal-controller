@@ -151,6 +151,8 @@ let lines = 0;
 const realLines = []; // {raw, rec, src, daemon, member} as main.js sends them
 const lootSrc = M.sources().find((x) => x.src === 'lootplus');
 const lootOnly = (rec) => !!lootSrc && !!lootSrc.only && lootSrc.only(rec); // the same filter as main.js
+const moveSrc = M.sources().find((x) => x.src === 'longmove');
+const moveOnly = (rec) => !!moveSrc && !!moveSrc.only && moveSrc.only(rec); // ... and main.js LONGMOVE_ONLY
 for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'], ['longmove', 'longmove.jsonl'],
   ['lootplus', 'lootplus.jsonl'],
   ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
@@ -160,7 +162,7 @@ for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common
     let f;
     let rec = null;
     try { rec = JSON.parse(raw); } catch { /* the raw line */ }
-    if (daemon === 'longmove' && !(rec && rec.event === 'backoff')) continue; // main.js passes only these of it
+    if (daemon === 'longmove' && !moveOnly(rec)) continue; // main.js passes only these of it (LONGMOVE_ONLY)
     if (daemon === 'lootplus' && !lootOnly(rec)) continue; // ... and loot+'s key lines (LOOT_ONLY)
     realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
     try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
@@ -282,6 +284,21 @@ f = g({ event: 'backoff', backoff: 'end', how: 'stale', after_s: 12.0 }, 'longmo
 check('longmove backoff end: no fresh record', f.text === '采集的记录不新鲜（采集没在运行？），当作没有退避，长途移动回到平常的节奏（跟了 12 秒）', f);
 f = g({ event: 'backoff', backoff: 'end' }, 'longmove', null);
 check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f.text.includes('跟了 ? 秒'), f);
+// small-3 item 2 (longmove/engine.py _deck_check): under a sailing ship's deck, the breath draining: one key line a ride
+f = g({ event: 'deck_breath', seq: 300, member: 'Owenlight', left_s: 10, why: ['swimming', 'breath', 'low'], at: [6401.2, 783.9, -2.2],
+  main_z: 3.0, car: '9223372036854952118', state: 'moving' }, 'longmove', null);
+check('longmove deck_breath: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenlight' && f.label === '呼吸' && f.cls === 'c-error'
+  && f.type === 'event', f);
+check('longmove deck_breath text', f.text.startsWith('船上 Owenlight 在水下掉气（剩 10 秒）：船在开，动不了他，这一趟只记这一次')
+  && f.text.includes('还在游泳、比主力低 1.5 码以上（甲板下）') && f.text.includes('(6401, 784, -2)') && f.text.includes('主力 z 3'), f);
+f = g({ event: 'deck_breath', member: 'Owenblade', left_s: null, why: ['breath'], state: 'docked' }, 'longmove', null);
+check('longmove deck_breath at a far pier, without its numbers', f.text.startsWith('船上 Owenblade 在水下掉气（剩 ? 秒）：已经不在上船的码头')
+  && !/undefined|null/.test(f.text) && !f.text.includes('；还'), f);
+f = g({ event: 'deck_breath' }, 'longmove', null);
+check('longmove deck_breath bare', f.key === 'breath' && f.who === null && !/undefined/.test(f.text), f);
+for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around']) {
+  check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
+}
 {
   // loot+ (logs/lootplus.jsonl, lootplus/runner.py): every kind of line has its format (docs/design-loot-plus-20261209.md 7.1, 7.2)
 {
@@ -349,15 +366,17 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
     'hold', 'stop', 'auto_off', 'summary', 'stats', 'error']) ok(`bare ${k}`, L({ loot: k }), () => true);
   check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
 }
-// main.js tails logs/longmove.jsonl too, but passes only its backoff lines
+// main.js tails logs/longmove.jsonl too, but passes only its backoff lines and (small-3 item 2) its deck_breath lines
   const lm = path.join(tmp, 'logs', 'longmove.jsonl');
-  fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' }]
+  fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' },
+    { t: T(3), event: 'deck_fix', member: 'Owenlight', how: 'board' }, { t: T(3), event: 'deck_breath', member: 'Owenlight', left_s: 20 },
+    { t: T(3), event: 'deck_ok', member: 'Owenlight' }, { t: T(3), event: 'ship_wait', how: 'route' }]
     .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
   const src = j(M.sources()).find((x) => x.src === 'longmove');
   check('the console tails logs/longmove.jsonl', !!src && src.file === lm, j(M.sources()));
   const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
-  check('... only its backoff lines, as module longmove', got.length === 2 && got.every((l) => l.daemon === 'longmove' && l.member === null
-    && l.rec.event === 'backoff') && got.map((l) => l.rec.backoff).join() === 'start,end', got);
+  check('... only its backoff and deck_breath lines, as module longmove', got.length === 3 && got.every((l) => l.daemon === 'longmove' && l.member === null)
+    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,end', got);
   check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
     && j(M.sources()).length === 9, j(M.sources()));
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)

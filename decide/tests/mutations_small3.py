@@ -9,7 +9,9 @@ every mutation that applied was killed.
 
 Items: i1 the walk to a ship's pier ends at the land wait point, the wait moves to the walk's last dry checkpoint
 when that point is in the water, and those the ship docked around board with board_transport once it docked
-(longmove/engine.py _ship_wait_cut, _track_dry, _land_check, _carried)."""
+(longmove/engine.py _ship_wait_cut, _track_dry, _land_check, _carried); i2 before the ship sails every member counted
+aboard who swims, whose breath drains or who stands 1.5 yd below the main gets board_transport again, then move_to the
+main, and while it sails one deck_breath line a member (engine.py _deck_check)."""
 import pathlib
 import sys
 
@@ -19,6 +21,7 @@ from decide.tests import mutations_breath as MB  # noqa: E402
 E = "longmove/engine.py"
 SW = ["longmove.tests.test_engine.ShipWaitPoint"]
 RD = ["longmove.tests.test_engine.ShipWaitPoint", "longmove.tests.test_engine.Riding"]   # and the rules from before
+DC = ["longmove.tests.test_engine.DeckCheck"]
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
@@ -77,6 +80,61 @@ MUTS = [
     ("i1 all refused: their flags do not count", E,
      '                if not r["boarded"] and aboard:                # all refused',
      '                if False:                                      # all refused', SW),
+    # item 2: the deck check before it sails, the key line while it sails
+    ("i2 no check in the ride", E,
+     '                fixing = self._deck_check(v, mem, car, now, sorted(r["boarded"]), at_origin=docked_here)',
+     "                fixing = []", DC),
+    ("i2 no check in the board stage", E,
+     '                fixing = self._deck_check(v, mem, car, now, sorted(r["boarded"]),   # small-3 item 2\n'
+     '                                          at_origin=car is not None and car.get("state") == "docked")',
+     "                fixing = []", DC),
+    ("i2 no check on deck without time to board", E,
+     "        fixing = (self._deck_check(v, mem, car, now, stable, at_origin=True)   # small-3 item 2: right on deck?",
+     "        fixing = ([]   # small-3 item 2: right on deck?", DC),
+    ("i2 no z check", E,
+     '            w = why[n] + (["low"] if ref is not None and n != ref_n and p[2] < ref[2] - DECK_LOW_YD else [])',
+     "            w = why[n]", DC),
+    ("i2 2 yd below", E, "DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0", "DECK_LOW_YD, DECK_FIX_S = 2.0, 3.0", DC),
+    ("i2 1 yd below", E, "DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0", "DECK_LOW_YD, DECK_FIX_S = 1.0, 3.0", DC),
+    ("i2 2 s between the fixes", E, "DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0", "DECK_LOW_YD, DECK_FIX_S = 1.5, 2.0", DC),
+    ("i2 the main always the reference", E,
+     "        if self.main in aboard and main_p is not None and not why.get(self.main):",
+     "        if main_p is not None:", DC),
+    ("i2 the lowest right one the reference", E, '            ref_n = max(fine, key=lambda n: pt(mem[n]["pos"])[2], default=None)',
+     '            ref_n = min(fine, key=lambda n: pt(mem[n]["pos"])[2], default=None)', DC),
+    ("i2 a stale status counts", E, "            if self._air(m) is not None:\n                if m.get(\"swimming\"):",
+     "            if True:\n                if m.get(\"swimming\"):", DC),
+    ("i2 judged at once after the board", E,
+     "        judged = [n for n in aboard if now - since(n) >= settle and",
+     "        judged = [n for n in aboard if", DC),
+    ("i2 no on-board time at the board", E,
+     '                r.setdefault("on_t", {})[n] = now          # small-3 item 2', "                pass  # small-3 item 2", DC + SW),
+    ("i2 only board, never move", E,
+     '            how = "move" if st["tries"] % 2 and ref is not None and ref_n != n else "board"',
+     '            how = "board"', DC),
+    ("i2 move first", E,
+     '            how = "move" if st["tries"] % 2 and ref is not None and ref_n != n else "board"',
+     '            how = "board" if st["tries"] % 2 and ref is not None and ref_n != n else "move"', DC),
+    ("i2 a held one goes anyway", E, "            if now - st[\"t\"] < DECK_FIX_S or self._held(n):",
+     "            if now - st[\"t\"] < DECK_FIX_S:", DC),
+    ("i2 the fix while it sails", E, "            if not at_origin:\n                coming =",
+     "            if False:\n                coming =", DC),
+    ("i2 a key line every tick", E, '                if "breath" in w and n not in r.setdefault("deck_breath", set()):',
+     '                if "breath" in w:', DC),
+    ("i2 a key line while it comes in", E, "                if coming:\n                    continue",
+     "                if False:\n                    continue", DC),
+    ("i2 seconds left not counted down", E,
+     "                    self.log(\"deck_breath\", member=n, left_s=round(max(0.0, left - age)) if left is not None else None,",
+     "                    self.log(\"deck_breath\", member=n, left_s=round(left) if left is not None else None,", DC),
+    ("i2 no deck_ok", E, '                    deck.pop(n)\n                    self.log("deck_ok",',
+     '                    deck.pop(n)\n                    (lambda *a, **k: None)("deck_ok",', DC),
+    ("i2 a zeppelin checked", E, '        if r.get("car_type") != "ship":\n            return []',
+     "        if False:\n            return []", DC),
+    ("i2 a split while fixed on deck", E,
+     '                   and not (docked_here and n in (r.get("deck") or {}))]', "                   ]", DC),
+    ("i2 off the deck under a fix is no fault", E,
+     '            if n in deck and not m.get("transport"):\n                w.append("off")',
+     '            if False:\n                w.append("off")', DC),
 ]
 
 

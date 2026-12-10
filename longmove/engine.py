@@ -33,7 +33,9 @@ segment by segment:
          The walk to a ship's pier ends at the land wait point, ship_wait_yd back along its route, not at the pier
          point on the water; the wait moves to the walk's last dry checkpoint when that point is in the water, and
          those a ship docked around are boarded with board_transport once it docked (small-3 item 1: _ship_wait_cut,
-         _land_check, _carried).
+         _land_check, _carried). Before it sails each member counted aboard is checked (swimming, breath draining,
+         more than DECK_LOW_YD below the main): board_transport again, then move_to the main on deck; while it sails
+         one deck_breath line a member whose breath drains (small-3 item 2: _deck_check).
          A ride never pauses once someone is aboard; a member left behind (the car / ship moved off without him)
          stops the move with split. While riding the main is never moved (no halt: move_to is not allowed aboard).
   link of another type / hearth   not done: stop with the segment's how, the agent does that one and starts again.
@@ -182,6 +184,11 @@ SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transp
 # point lies in the water or is not known, if it is within DRY_MAX_WAITS x ship_wait_yd (80 yd) of the pier: farther,
 # the ship docked there may be out of the looks and the walk up to it too long for the time it waits
 SHIP_WAIT_TOL_YD, DRY_DZ_YD, DRY_MAX_WAITS = 5.0, 3.0, 2.0
+# small-3 item 2: before the ship sails (docked where they boarded) a member counted aboard who is swimming, whose
+# breath drains, or who stands more than DECK_LOW_YD below the main (12-10: Owenlight and Owenblade at z -2.2 under the
+# deck, the main on it) gets board_transport again, then, while it still does not show right DECK_FIX_S later, move_to
+# where the main stands on deck (a real point), the two in turn every DECK_FIX_S
+DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
 
 
 def d3(a, b):
@@ -3159,6 +3166,7 @@ class Walker:
             try:
                 self._call(n, "board_transport", id=str(car["id"]))
                 r["boarded"].add(n)
+                r.setdefault("on_t", {})[n] = now          # small-3 item 2: judged on deck settle s from here
             except Exception:  # noqa: BLE001  logged
                 failed.append(n)
         if r["boarded"] and r["car"] is None:
@@ -3321,6 +3329,100 @@ class Walker:
             return []
         return sorted(n for n, t in carried.items() if seen.get(cid, -math.inf) < t)
 
+    def _deck_check(self, v, mem, car, now, aboard, at_origin):
+        """small-3 item 2 (Supervisor msg_e1fbdb931e51 / msg_62793c5505ad): those counted aboard a ship (aboard), each
+        once settle s after he came aboard (an accepted board_transport, r["on_t"], or his flag's change): wrong when a
+        fresh status (water_status_max_s) says he swims or his breath drains, or he stands more than DECK_LOW_YD below
+        the reference (the main's position on deck; while the main itself is wrong, the highest one who is right);
+        under a fix, also when his flag shows him off it (a move that took him off the deck). at_origin (docked where
+        they boarded, before it sails): board_transport again, DECK_FIX_S later still wrong move_to the reference (a
+        real point on deck: where the main stands), the two in turn every DECK_FIX_S (deck_fix lines; deck_ok once he
+        shows right). Else (it sails: move_to is refused aboard and moving, 12-10 02:09-02:12) nothing is sent; one
+        whose breath drains gets one deck_breath line a ride, "船上 X 在水下掉气（剩 N 秒）" (the console shows it: main.js).
+        A zeppelin (look type zeppelin): nothing, as before. Not docked yet where they boarded and still within
+        ship_near_yd of it (on deck as it came in, the walk's old way): no line, the fix comes once it docked. -> the
+        names under a fix now."""
+        r = self.r
+        if car is not None:
+            r["car_type"] = car.get("type")
+        if r.get("car_type") != "ship":
+            return []
+        settle = 2.0 + 2.0 * float(v.get("status_s") or 1)
+        flags, on_t, deck = r.get("flags") or {}, r.setdefault("on_t", {}), r.setdefault("deck", {})
+
+        def since(n):
+            return max(on_t.get(n, -math.inf), (flags.get(n) or (None, -math.inf))[1])
+        judged = [n for n in aboard if now - since(n) >= settle and pt((mem.get(n) or {}).get("pos")) is not None]
+        why = {}
+        for n in judged:
+            m, w = mem[n], []
+            if self._air(m) is not None:
+                if m.get("swimming"):
+                    w.append("swimming")
+                b = m.get("breath")
+                if isinstance(b, dict) and b.get("state") == "draining":
+                    w.append("breath")
+            if n in deck and not m.get("transport"):
+                w.append("off")
+            why[n] = w
+        main_p = pt((mem.get(self.main) or {}).get("pos"))
+        if self.main in aboard and main_p is not None and not why.get(self.main):
+            ref_n, ref = self.main, main_p
+        else:
+            fine = [n for n in judged if not why[n]]
+            ref_n = max(fine, key=lambda n: pt(mem[n]["pos"])[2], default=None)
+            ref = pt(mem[ref_n]["pos"]) if ref_n else None
+        fixing = []
+        if at_origin:
+            r["docked_seen"] = True
+        for n in judged:
+            p = pt(mem[n]["pos"])
+            w = why[n] + (["low"] if ref is not None and n != ref_n and p[2] < ref[2] - DECK_LOW_YD else [])
+            st = deck.get(n)
+            if not w:
+                if st is not None:
+                    deck.pop(n)
+                    self.log("deck_ok", member=n, after_s=round(now - st["since"], 1), tries=st["tries"], at=r1(p))
+                continue
+            if not at_origin:
+                coming = (not r.get("docked_seen") and car is not None and r.get("origin") is not None
+                          and d3(car["pos"], r["origin"]) <= self.cfg["ship_near_yd"])
+                if coming:
+                    continue                             # still coming in (on deck as it docks): the fix comes then
+                if "breath" in w and n not in r.setdefault("deck_breath", set()):
+                    r["deck_breath"].add(n)
+                    b = mem[n].get("breath") or {}
+                    left = num(b.get("remaining_sec"), None)
+                    age = num(mem[n].get("status_age_s"), 0.0) + self.view_age_s
+                    self.log("deck_breath", member=n, left_s=round(max(0.0, left - age)) if left is not None else None,
+                             why=w, at=r1(p), main_z=round(ref[2], 1) if ref is not None else None,
+                             car=str((car or {}).get("id") or r.get("car")), state=(car or {}).get("state"))
+                continue
+            fixing.append(n)
+            if st is None:
+                st = deck[n] = {"since": now, "t": -math.inf, "tries": 0}
+            if now - st["t"] < DECK_FIX_S or self._held(n):
+                continue
+            how = "move" if st["tries"] % 2 and ref is not None and ref_n != n else "board"
+            st["t"], st["tries"] = now, st["tries"] + 1
+            try:
+                if how == "board":
+                    self._call(n, "board_transport", id=str(car["id"]))
+                else:
+                    self._call(n, "move_to", x=round(ref[0], 2), y=round(ref[1], 2), z=round(ref[2], 2))
+                err = None
+            except Exception as e:  # noqa: BLE001  logged; the other one next time
+                err = str(e)[:160]
+            self.log("deck_fix", member=n, how=how, why=w, n=st["tries"], at=r1(p),
+                     to=r1(ref) if how == "move" else None, ref=ref_n, ref_z=round(ref[2], 1) if ref else None,
+                     ok=err is None, error=err)
+        return fixing
+
+    @staticmethod
+    def _fix_text(fixing):
+        return (f"；{'、'.join(fixing)} 在水下或甲板下：再 board_transport，不行就走到主力站的地方（开船前）"
+                if fixing else "")
+
     def _dock_ship(self, v, alive, mem, car, cars, mp, now, age, wait_max):
         """The dock stage of a ship. Reads every member's transport flag (status: a tick or two late) and when it last
         changed. Someone may be on deck before the party boards (they walked on it: the healer's and the mage's
@@ -3420,6 +3522,8 @@ class Walker:
                 return
         if docked and flagged and set(flagged) != set(alive):  # whoever shows on deck now gets off it (all five
             self._off_deck(flagged, car, now)                  # on deck: they stay and ride it once it sails)
+        fixing = (self._deck_check(v, mem, car, now, stable, at_origin=True)   # small-3 item 2: right on deck?
+                  if docked and flagged and set(flagged) == set(alive) else [])
         back = r.get("approached") or set()
         if back:                                               # no time left to walk up: back to the wait point
             land = r.get("land") or self._land_of(car)
@@ -3440,7 +3544,7 @@ class Walker:
         self._wait("car", f"等船：{car.get('name') or car['id']} {car.get('state')}"
                    + (f"，{'、'.join(flagged)} 先上了船：先下来，等下一班" if docked and flagged else "")
                    + (f"，{'、'.join(far)} 还没到旁边" if far else "")
-                   + (f"，{left:.0f} 秒后开" if left is not None else ""))
+                   + (f"，{left:.0f} 秒后开" if left is not None else "") + self._fix_text(fixing))
 
     def _stay_on_land(self, alive, mem, car, mp, now):
         """Ship, waiting (no ship, or not this one): the others stay together where the walk ended (on the jetty;
@@ -3591,14 +3695,17 @@ class Walker:
             ships = sorted(cars.values(), key=lambda t: d3(t["pos"], mp))
             car = ships[0] if ships and d3(ships[0]["pos"], mp) <= c["ship_near_yd"] else None
         if r["stage"] == "board":                              # some got on, the others try again while it waits
+            fixing = []
             if not tram:                                       # on deck already (its board_transport failed on that)
                 settle = self._track_flags(v, alive, mem, now)
                 fl = r["flags"]
                 r["boarded"] |= {n for n in alive if fl[n][0] and now - fl[n][1] >= settle}
+                fixing = self._deck_check(v, mem, car, now, sorted(r["boarded"]),   # small-3 item 2
+                                          at_origin=car is not None and car.get("state") == "docked")
             down = [n for n in alive if n not in r["boarded"]]
             if not down:
                 r.update(stage="ride", t0=now, off_since=None)
-                return self._wait("ride", f"坐{what}")
+                return self._wait("ride", f"坐{what}" + self._fix_text(fixing))
             if car is None or car.get("state") != "docked":
                 return self._stop(f"{'、'.join(down)} 没上去，{'、'.join(sorted(r['boarded']))} 已经在{what}上走了，"
                                   f"队伍分开了" + ("" if tram else "（船上的人到了对岸要 leave_transport 下船）"),
@@ -3610,14 +3717,23 @@ class Walker:
             ready = [n for n in down if not self._held(n)]   # the backoff: a held one tries on a later tick
             if ready:
                 self._board(ready, car, now)
-            return self._wait("ride", f"上{what}：" + "、".join(down))
+            return self._wait("ride", f"上{what}：" + "、".join(down) + self._fix_text(fixing))
         if r["stage"] == "ride":
             ride_max = c["ride_max_s"] if tram else max(c["ride_max_s"], 2.0 * float(seg.get("seconds") or 0) + 300)
             if now - r["t0"] > ride_max:
                 return self._stop(f"坐了 {ride_max:.0f} 秒还没到站")
-            # a member counted aboard whose status says otherwise (after the status had time to show it): split
+            # small-3 item 2: before it sails (docked where they boarded) the deck check fixes, while it sails it logs
+            docked_here = (not tram and car is not None and car.get("state") == "docked" and r.get("origin") is not None
+                           and d3(car["pos"], r["origin"]) <= c["ship_near_yd"])
+            fixing = []
+            if not tram:
+                self._track_flags(v, alive, mem, now)
+                fixing = self._deck_check(v, mem, car, now, sorted(r["boarded"]), at_origin=docked_here)
+            # a member counted aboard whose status says otherwise (after the status had time to show it): split (not one
+            # under the deck fix while it is docked here: a move on deck may take him off it for a moment)
             settle = 2.0 + 2.0 * float(v.get("status_s") or 1)
-            off = [n for n in alive if n in r["boarded"] and not mem[n].get("transport")]
+            off = [n for n in alive if n in r["boarded"] and not mem[n].get("transport")
+                   and not (docked_here and n in (r.get("deck") or {}))]
             if off and now - r["t_board"] > settle:
                 if r["off_since"] is None:
                     r["off_since"] = now
@@ -3634,7 +3750,8 @@ class Walker:
                 dest = pt((seg.get("to") or {}).get("pos"))
                 there = car.get("state") == "docked" and dest is not None and d3(car["pos"], dest) <= c["ship_far_yd"]
             if not there:
-                return self._wait("ride", f"坐{what}：{car.get('name') or car['id']} {car.get('state')}")
+                return self._wait("ride", f"坐{what}：{car.get('name') or car['id']} {car.get('state')}"
+                                  + self._fix_text(fixing))
             r.update(stage="leave", t0=now, arrived_at=car["pos"], left=set(), off_ticks=0)
             self.log("ride_stage", stage="leave", at=r1(car["pos"]))
         if r["stage"] == "leave":                              # all off while it waits at this stop
