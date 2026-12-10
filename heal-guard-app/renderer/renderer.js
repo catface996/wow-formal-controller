@@ -855,6 +855,13 @@ function formatLoot(r, t) {
       const left = (r.remaining || []).map((x) => `${x.name || x.id}${x.reason ? `（${x.reason === 'bags_full' ? '包满' : x.reason}）` : ''}`).join('、');
       return { t, type: 'act', cls: 'c-event', label: '拾取', who, text: `${q(r.who)} 拾 ${body}：${got || '没东西'}${left ? `；留在尸体上：${left}` : ''}${(r.master_loot || []).length ? `；待分配 ${r.master_loot.length} 件` : ''}` };
     }
+    // Supervisor msg_adabd22f49ee (b): who is sent after the first looter for a share of his own, who not, and why
+    case 'after': {
+      const sent = (r.sent || []).map((x) => x.why || `派 ${x.who}`);
+      const not = (r.not_sent || []).map((x) => `${x.who} ${x.why || '不派'}`);
+      return { t, type: 'event', cls: 'c-tick', label: '之后的人', key: null, who,
+        text: `${lootCorpse(r, corpse)} 之后的人：${[...sent, ...not].join('；') || '没有'}${r.learning ? `（学习期，已连续 ${r.learning.misses ?? '?'}/${r.learning.of ?? '?'} 具没人拾到按人掉的东西）` : ''}` };
+    }
     case 'escort': {
       if (r.hit) return { t, type: 'event', cls: 'c-incident', label: '陪走', key: null, text: `陪走中有人被打：模块 2 过了 ${r.release_s ?? '?'} 秒才放开` };
       const p = Array.isArray(r.point) ? xyz(r.point) : '';

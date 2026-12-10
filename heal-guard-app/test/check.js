@@ -331,6 +331,14 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('corpse dry', L({ loot: 'corpse', dry_run: true, who: 'Owenblade', corpse: 'Wolf', escort: null }), (f) => f.text === '演练：Owenblade 会去捡 Wolf');
   ok('corpse failed', L({ loot: 'corpse', who: 'Owenblade', corpse: 'Wolf', ok: false, error: 'loot: too far', lost: true }),
     (f) => f.type === 'fail' && f.text === 'Owenblade 捡 Wolf 失败：loot: too far（回答丢了，没重发）');
+  // Supervisor msg_adabd22f49ee (b): the later looters, sent or not, each with why
+  ok('after', L({ loot: 'after', run: 3, corpse: 'Worg', id: 'c1', level: 10, entry: 1765,
+    sent: [{ who: 'Owenheal', rule: 'learn', why: '派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 1/3 具没人拾到），他有没完成的收集任务' }],
+    not_sent: [{ who: 'Owenfrost', why: '不派：没有没完成的收集任务' }], learning: { misses: 1, of: 3 } }),
+  (f) => f.type === 'event' && f.text === 'Worg (L10) 之后的人：派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 1/3 具没人拾到），他有没完成的收集任务；'
+    + 'Owenfrost 不派：没有没完成的收集任务（学习期，已连续 1/3 具没人拾到按人掉的东西）');
+  ok('after, nobody sent', L({ loot: 'after', corpse: 'Worg', not_sent: [{ who: 'Owenheal', why: '不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）' }] }),
+    (f) => f.text === 'Worg 之后的人：Owenheal 不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）');
   ok('escort step', L({ loot: 'escort', run: 2, who: 'Owenheal', corpse: 'Murloc', step: 2, of: 3, point: [10.4, 2, 0], resent: ['Owenheal'],
     guard_follow: false, y: null, main_off_yd: 0.8 }), (f) => f.text === '陪 Owenheal 去 Murloc：第 2/3 步 → (10, 2, 0)，补发 Owenheal，主力离点 0.8 码');
   ok('escort hit', L({ loot: 'escort', run: 2, hit: true, release_s: 4.6 }), (f) => f.text === '陪走中有人被打：模块 2 过了 4.6 秒才放开');
@@ -409,7 +417,9 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   // Supervisor msg_beb3531da368: the live runs 10, 2 and 11 of 2026-12-10 as the new text has them (shown as written)
   for (const text of ['拾取 #10（长途移动，2 具，2.0 秒）：Owentank 拾 Worg (L10)：Stringy Wolf Meat、Fractured Canine；Owentank 拾 Worg (L10)：Stringy Wolf Meat',
     "拾取 #2（长途移动，1 具，1.9 秒）：Owenlight 拾 Ravenclaw Servant (L14)：16 铜、Linen Cloth、[白] Soldier's Cloak",
-    '拾取 #11（长途移动，0 具，0.0 秒）：没拾取：Worg (L10)（20 码内有活着的敌人 Worg）']) {
+    '拾取 #11（长途移动，0 具，0.0 秒）：没拾取：Worg (L10)（20 码内有活着的敌人 Worg）',
+    // Supervisor msg_06691eefe720: why the first looter was picked, after his part
+    '拾取 #13（长途移动，1 具，6.3 秒）：Owenblade 拾 Vampiric Duskbat：Dried Bat Blood、Patch of Bat Hair（选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2 ≤ 4，主力不拾）']) {
     ok(`summary ${text.slice(0, 6)}`, L({ loot: 'summary', run: 1, how: 'done', text }), (f) => f.label === '汇总' && f.text === text);
   }
   ok('stats', L({ loot: 'stats', seconds: 3600, calls: { move_to: 12, loot: 9 }, held: 2, over_budget: 1, deferred: 0, lost: 1,
@@ -420,7 +430,7 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
   ok('error', L({ loot: 'error', error: 'TypeError: x', count: 2 }), (f) => f.key === 'error' && f.text === 'loot+ 出错（第 2 次）：TypeError: x');
   ok('error refused', L({ loot: 'error', who: 'Owenlight', refused: 'destroy_item', error: 'destroy_item 被拒绝：loot 永远不销毁物品（wow:team:owen-five:rule:loot-never-destroy:v1）' }),
     (f) => f.key === 'error' && f.text.includes('被拒绝：loot 永远不销毁物品'));
-  for (const k of ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method', 'yield',
+  for (const k of ['config', 'start', 'refuse', 'corpse', 'after', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method', 'yield',
     'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor']) ok(`bare ${k}`, L({ loot: k }), () => true);
   check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
 }

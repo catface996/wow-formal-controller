@@ -210,7 +210,7 @@ class FirstLooter(unittest.TestCase):
         rec = record(corpses=[corpse("a", (1.5, 0, 0), owner="Owenheal")])
         for m in (None, "free_for_all"):
             h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method=m)
-            self.assertEqual((h["who"], h["rule"]), ("Owenlight", "nearest"), m)
+            self.assertEqual((h["who"], h["rule"]), ("Owenlight", "near_free"), m)   # equal free: the tank side
         rec = record(corpses=[corpse("a", (1.5, 0, 0), owner="Owenheal", can=("Owenfrost",))])
         self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owenfrost",
                          "only who sees can, the owner or not")
@@ -219,14 +219,15 @@ class FirstLooter(unittest.TestCase):
 
     def test_stv_tank_full_the_one_with_room_who_sees_can(self):
         """The STV leopards (2026-12-09, free for all, loot_owner Owentank, his bags full; Owenlight 4 free, Owenheal
-        13, Owenblade 9, Owenfrost 0): Owenlight (tank side, nearest with room) is first; on master loot the corpse
+        13, Owenblade 9, Owenfrost 0): Owenheal (the most free within 15 yd, no escort: Supervisor msg_06691eefe720;
+        before, the tank side's nearest with room, Owenlight) is first; on master loot the corpse
         is the master looter's (Owentank, the config's), and with his bags full nobody loots it (loot+ never destroys
         an item, Supervisor msg_6391c15f140f: "包满：尸体归 Owentank", full)."""
         free = {"Owentank": 0, "Owenlight": 4, "Owenheal": 13, "Owenfrost": 0, "Owenblade": 9}
         over = {n: member(POS[n], free=f) for n, f in free.items()}
         rec = record(corpses=[corpse("a", (0.5, 0.2, 0), owner="Owentank")], **over)
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="free_for_all")
-        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "nearest"))
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owenheal", "near_free", "选 Owenheal：空格 13 最多（15 码内）"))
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, method="master")
         self.assertEqual(h, {"who": None, "why": "包满：尸体归 Owentank", "full": True})
         rec["members"]["Owentank"] = member(POS["Owentank"], free=2)
@@ -255,7 +256,7 @@ class FirstLooter(unittest.TestCase):
         rec = record(corpses=[corpse("a", (1.5, 0, 0))], Owenheal=member(POS["Owenheal"], free=1),
                      Owenfrost=member(POS["Owenfrost"], free=0))
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, drops)
-        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "nearest"), "room before the quest rule")
+        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "near_free"), "room before the quest rule")
         short = {n: member(POS[n], free=1) for n in plan.MEMBERS}
         short["Owenfrost"] = member(POS["Owenfrost"], age=900)                    # not known: he may have room
         rec = record(corpses=[corpse("a", (1.5, 0, 0))], **short)
@@ -297,10 +298,10 @@ class FirstLooter(unittest.TestCase):
         self.assertEqual((h["who"], h["rule"], h["quest"]), ("Owenheal", "drops", True))
         # one per member: no first-looter preference, the nearest still / tank side
         per = {"100": {"3716": {"per_person": True}}}
-        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, per)["rule"], "nearest")
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, per)["rule"], "near_free")
         # done objectives and unknown needs do not count
         nd = needs(Owenheal=[objective(559, 3716, 10, 10, done=True)])
-        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, drops)["rule"], "nearest")
+        self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG, nd, drops)["rule"], "near_free")
 
     def test_rule2_ratio_not_count(self):
         drops = {"100": {"1015": {"per_person": False}}}
@@ -311,7 +312,7 @@ class FirstLooter(unittest.TestCase):
     def test_rule3_nearest_tank_side_first(self):
         rec = record(corpses=[corpse("a", (1, 1.5, 0))])
         h = plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)
-        self.assertEqual((h["who"], h["rule"]), ("Owenblade", "nearest"))
+        self.assertEqual((h["who"], h["rule"]), ("Owenblade", "near_free"))   # equal free: tank side, nearest
         rec = record(corpses=[corpse("a", (-3, 1, 0))])                  # next to Owenheal / Owenfrost
         self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["who"], "Owentank")
 
@@ -344,35 +345,198 @@ class FirstLooter(unittest.TestCase):
         self.assertEqual(plan.first_looter(rec["corpses"][0], rec, "Owentank", CFG)["why"], "没有能拾取的人")
 
 
+class FirstLooterMostFree(unittest.TestCase):
+    """Supervisor msg_06691eefe720 (small-6, the pick only): 1) the free for all's first looter is the one with the
+    most free slots among the members within 15 yd of the corpse who need no escort there (free not known after every
+    one known; equal free: the rule of before); nobody there: the rule of before (the nearest, an escort as needed);
+    a single-drop quest item's have / need first as before. 2) The main with 4 free slots or fewer is no first
+    looter, but for a quest item. 3) Each pick says why."""
+    LIVE = {"Owentank": 2, "Owenlight": 16, "Owenheal": 23, "Owenfrost": 22, "Owenblade": 19}   # run 13's start line
+
+    def rec(self, free, cpos=(1, 1, 0), pos=None, **over):
+        ms = {n: member((pos or POS)[n], free=f) for n, f in free.items()}
+        ms.update(over)
+        return record(corpses=[corpse("a", cpos)], **ms)
+
+    def pick(self, rec, main="Owentank", **kw):
+        return plan.first_looter(rec["corpses"][0], rec, main, CFG, **kw)
+
+    def test_the_most_free_within_15_yd(self):
+        h = self.pick(self.rec({"Owentank": 8, "Owenlight": 16, "Owenheal": 22, "Owenfrost": 21, "Owenblade": 19}))
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owenheal", "near_free", "选 Owenheal：空格 22 最多（15 码内）"))
+        h = self.pick(self.rec({"Owentank": 30, "Owenlight": 16, "Owenheal": 22, "Owenfrost": 21, "Owenblade": 19}))
+        self.assertEqual((h["who"], h["why"]), ("Owentank", "选 Owentank：空格 30 最多（15 码内）"), "the main above 4")
+        h = self.pick(self.rec({"Owentank": 8, "Owenlight": 19, "Owenheal": 12, "Owenfrost": 12, "Owenblade": 19}))
+        self.assertEqual(h["who"], "Owenblade", "equal free: the rule of before (tank side, the nearest: 1.0 yd)")
+        h = self.pick(self.rec({"Owentank": 8, "Owenlight": 12, "Owenheal": 19, "Owenfrost": 19, "Owenblade": 12},
+                               cpos=(-3, 1.5, 0)))
+        self.assertEqual(h["who"], "Owenfrost", "equal free among the two: the nearer")
+
+    def test_free_not_known_after_every_one_known(self):
+        stale = member(POS["Owenheal"], age=900)
+        h = self.pick(self.rec({"Owentank": 8, "Owenlight": 5, "Owenfrost": 3, "Owenblade": 6}, Owenheal=stale))
+        self.assertEqual((h["who"], h["why"]), ("Owentank", "选 Owentank：空格 8 最多（15 码内）"))
+        h = self.pick(self.rec({"Owentank": 3, "Owenlight": 2, "Owenfrost": 3, "Owenblade": 2}, Owenheal=stale))
+        self.assertEqual(h["who"], "Owenfrost", "2 or 3 known: before Owenheal not known")
+        unknown = {n: member(POS[n], age=900) for n in plan.MEMBERS}
+        rec = record(corpses=[corpse("a", (1, 1, 0), can=("Owenheal", "Owenfrost"))], **unknown)
+        h = self.pick(rec)
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owenheal", "near_free", "选 Owenheal：空格读不到（15 码内）"))
+
+    def test_15_yd_and_no_escort(self):
+        """Within 15 yd counts (15.0 does, 15.1 not); Owenheal / Owenfrost on a corpse more than escort_yd (4) from
+        the main need an escort: not in this rule (the most free of the others goes)."""
+        pos = dict(POS, Owenlight=(1, 0, 0), Owenblade=(0.9, 0, 0))
+        free = {"Owentank": 8, "Owenlight": 10, "Owenheal": 22, "Owenfrost": 21, "Owenblade": 19}
+        h = self.pick(self.rec(free, cpos=(16, 0, 0), pos=pos))
+        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "near_free"), "Owenlight 15.0 yd, Owenblade 15.1 yd")
+        h = self.pick(self.rec(free, cpos=(6, 0, 0)))
+        self.assertEqual((h["who"], h["why"]), ("Owenblade", "选 Owenblade：空格 19 最多（15 码内）"),
+                         "6 yd from the main: Owenheal / Owenfrost would need an escort")
+        h = self.pick(self.rec(free, cpos=(4, 0, 0)))
+        self.assertEqual(h["who"], "Owenheal", "4 yd from the main: no escort")
+
+    def test_nobody_within_15_yd_the_rule_of_before(self):
+        free = {"Owentank": 8, "Owenlight": 10, "Owenheal": 22, "Owenfrost": 21, "Owenblade": 19}
+        h = self.pick(self.rec(free, cpos=(25, 0, 0)))
+        self.assertEqual((h["who"], h["rule"], h["why"]),
+                         ("Owenlight", "nearest", "选 Owenlight：15 码内没有不用陪走的人能拾，选最近的（23 码）"))
+        h = self.pick(self.rec(free, cpos=(-20, 0, 0)))
+        self.assertEqual((h["who"], h["rule"], h["why"]),
+                         ("Owentank", "nearest", "选 Owentank：15 码内没有不用陪走的人能拾，选最近的（20 码）"),
+                         "the tank side first (Owenheal 17 yd, Owentank 20)")
+        rec = record(corpses=[corpse("a", (6, 0, 0), can=("Owenheal", "Owenfrost"))],
+                     **{n: member(POS[n], free=f) for n, f in free.items()})
+        h = self.pick(rec)
+        self.assertEqual((h["who"], h["rule"], h["why"]),
+                         ("Owenheal", "nearest", "选 Owenheal：15 码内没有不用陪走的人能拾，选最近的（9 码，Owentank 陪走）"))
+        p = plan.plan_run(rec, "Owentank", CFG, now=NOW)
+        self.assertEqual([(t["who"], t["escort"], t["why"]) for t in p["tasks"]], [("Owenheal", "Owentank", h["why"])])
+
+    def test_the_quest_rule_first(self):
+        drops = {"100": {"4875": {"per_person": False}}}
+        nd = needs(Owenlight=[objective(1387, 4875, 3, 15)], Owenfrost=[objective(1387, 4875, 9, 15)])
+        h = self.pick(self.rec(self.LIVE), needs=nd, drops=drops)
+        self.assertEqual((h["who"], h["rule"], h["quest"], h["why"]),
+                         ("Owenlight", "drops", True, "选 Owenlight：任务物品 Q1387 3/15 最低"))
+        h = self.pick(self.rec(self.LIVE, cpos=(25, 0, 0)), needs=nd, drops=drops)
+        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "drops"), "nobody within 15 yd: the quest rule first too")
+        # Supervisor msg_adabd22f49ee (a): a full quest (have >= need, done not yet set) is no reason for the rule
+        full = needs(Owenlight=[objective(1387, 4875, 15, 15)], Owenfrost=[objective(1387, 4875, 9, 15)])
+        h = self.pick(self.rec(self.LIVE), needs=full, drops=drops)
+        self.assertEqual((h["who"], h["why"]), ("Owenfrost", "选 Owenfrost：任务物品 Q1387 9/15 最低"))
+        full = needs(Owenlight=[objective(1387, 4875, 15, 15)], Owenfrost=[objective(1387, 4875, 16, 15)])
+        self.assertEqual(self.pick(self.rec(self.LIVE), needs=full, drops=drops)["rule"], "near_free")
+
+    def test_the_main_keeps_4_slots(self):
+        """Rule 2: the main (the run's, not a name) with 4 free or fewer is no first looter; the why says so; a
+        quest item aside; nobody else: no pick, that why (no "包满", nothing full)."""
+        h = self.pick(self.rec({"Owentank": 4, "Owenlight": 3, "Owenheal": 2, "Owenfrost": 3, "Owenblade": 3}))
+        self.assertEqual((h["who"], h["why"]),
+                         ("Owenblade", "选 Owenblade：空格 3 最多（15 码内）；Owentank 空格 4 ≤ 4，主力不拾"))
+        h = self.pick(self.rec({"Owentank": 5, "Owenlight": 3, "Owenheal": 2, "Owenfrost": 3, "Owenblade": 3}))
+        self.assertEqual((h["who"], h["why"]), ("Owentank", "选 Owentank：空格 5 最多（15 码内）"))
+        h = self.pick(self.rec(self.LIVE, cpos=(4.6, 0, 0)))
+        self.assertEqual((h["who"], h["why"]),
+                         ("Owenblade", "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2 ≤ 4，主力不拾"), "live run 13")
+        h = self.pick(self.rec({"Owentank": 4, "Owenlight": 3, "Owenheal": 2, "Owenfrost": 3, "Owenblade": 3},
+                               cpos=(25, 0, 0)))
+        self.assertEqual((h["who"], h["rule"]), ("Owenlight", "nearest"), "not by the rule of before either")
+        only = record(corpses=[corpse("a", (1, 1, 0), can=("Owentank",))], Owentank=member(POS["Owentank"], free=4))
+        self.assertEqual(self.pick(only), {"who": None, "why": "Owentank 空格 4 ≤ 4，主力不拾"})
+        p = plan.plan_run(only, "Owentank", CFG, now=NOW)
+        self.assertEqual((p["tasks"], p["skipped"]),
+                         ([], [{"id": "a", "name": "Bluegill Forager", "why": "Owentank 空格 4 ≤ 4，主力不拾"}]))
+        drops = {"100": {"4875": {"per_person": False}}}
+        nd = needs(Owentank=[objective(1387, 4875, 3, 15)])
+        h = self.pick(only, needs=nd, drops=drops)
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owentank", "drops", "选 Owentank：任务物品 Q1387 3/15 最低"),
+                         "a quest item: he goes")
+        h = self.pick(self.rec({"Owentank": 3, "Owenlight": 3, "Owenheal": 2, "Owenfrost": 3, "Owenblade": 2}),
+                      main="Owenlight")
+        self.assertEqual(h["who"], "Owentank", "the run's main (Owenlight, 3) keeps his; Owentank is no main here")
+        self.assertEqual(self.pick(only, free={"Owentank": 1}), {"who": None, "why": plan.FULL_WHY, "full": True})
+        unknown = record(corpses=[corpse("a", (1, 1, 0), can=("Owentank",))],
+                         Owentank=member(POS["Owentank"], age=900))
+        self.assertEqual(self.pick(unknown)["who"], "Owentank", "his free slots not known: no reason to keep him")
+        drink = self.rec({"Owentank": 8, "Owenlight": 3, "Owenheal": 22, "Owenfrost": 3, "Owenblade": 3},
+                         Owenheal=member(POS["Owenheal"], free=22, auras=("Drink",)))
+        self.assertEqual(self.pick(drink)["who"], "Owentank", "drinking: not in the rule (as before)")
+
+    def test_the_main_kept_and_the_others_full(self):
+        rec = self.rec({"Owentank": 3, "Owenlight": 1, "Owenheal": 0, "Owenfrost": 1, "Owenblade": 0})
+        self.assertEqual(self.pick(rec), {"who": None, "why": "Owentank 空格 3 ≤ 4，主力不拾；包满：没有空格够的人能捡",
+                                          "full": True})
+
+    def test_another_loot_method_is_as_before(self):
+        rec = self.rec({"Owentank": 3, "Owenlight": 16, "Owenheal": 23, "Owenfrost": 22, "Owenblade": 19})
+        h = self.pick(rec, method="master")
+        self.assertEqual((h["who"], h["rule"], h["why"]), ("Owentank", "master", "选 Owentank：尸体归他（master）"),
+                         "master loot: the corpse is the master looter's, his 3 free slots or not")
+
+
 class AfterLooters(unittest.TestCase):
     def after(self, c, rec=None, nd=None, **kw):
         return plan.after_looters(c, "Owentank", rec or record(), "Owentank", CFG, {} if nd is None else nd, **kw)
 
     def test_can_and_needs(self):
+        """Supervisor msg_adabd22f49ee (b): can alone sends nobody. No drop table for this kind of mob (the learning
+        period): one with an open collect objective goes (Owenheal, rule learn); needs empty or not known: not, each
+        with why."""
         nd = needs(Owenheal=[objective(290, 7498, 0, 1)], Owenfrost=[], Owenlight=[], Owentank=[objective(1, 2, 0, 1)])
         c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenblade", "Owentank"))
         r = self.after(c, nd=nd, remaining=[878], items=ITEMS)
-        self.assertEqual((r["manual"], r["wait"], r["closed"]), ([], [], False))
-        self.assertEqual([(t["who"], t["kind"], t["quest"]) for t in r["tasks"]],
-                         [("Owenheal", "own", False), ("Owenblade", "own", False)])   # Owenblade: needs not known
-        self.assertEqual([s["who"] for s in r["skipped"]], ["Owenfrost"])                 # nothing needed, gray left
+        self.assertEqual((r["manual"], r["wait"], r["closed"], r["skipped"]), ([], [], False, []))
+        self.assertEqual([(t["who"], t["kind"], t["rule"], t["quest"], t["why"]) for t in r["tasks"]],
+                         [("Owenheal", "own", "learn", False,
+                           "派 Owenheal：学习期（这种怪还没学到按人掉的东西，已连续 0/3 具没人拾到），他有没完成的收集任务")])
+        self.assertEqual(r["not_sent"], [{"who": "Owenfrost", "why": "不派：没有没完成的收集任务（剩下的东西不在禁止名单的类别里）"},
+                                         {"who": "Owenblade", "why": "不派：任务日志读不到（剩下的东西不在禁止名单的类别里）"}])
+
+    def test_only_the_drop_table_s_per_person_items_or_the_learning_period(self):
+        """(b): a per-person item of this kind he needs (have < need): rule per_person; per-person items known but
+        none he needs: not sent; no per-person item after 3 corpses in a row tried: the learning period is over, not
+        sent; 2 in a row: still learnt; a full quest (have >= need) is no need; no entry: nothing to learn."""
+        c = corpse("a", (1, 0, 0), can=("Owenheal",))
+        nd = needs(Owenheal=[objective(559, 3716, 4, 10, name="Murloc Head")])
+        per = {"100": {"3716": {"per_person": True}}}
+        r = self.after(c, nd=nd, drops=per, items=ITEMS)
+        self.assertEqual([(t["who"], t["rule"], t["quest"], t["why"]) for t in r["tasks"]],
+                         [("Owenheal", "per_person", True, "派 Owenheal：掉落表记着这种怪按人掉 Murloc Head，他需要（Q559 4/10）")])
+        other = {"100": {"730": {"per_person": True}, "3716": {"per_person": False}}}
+        self.assertEqual(self.after(c, nd=nd, drops=other, items=ITEMS)["not_sent"],
+                         [{"who": "Owenheal", "why": "不派：掉落表里这种怪按人掉的东西他都不需要"}])
+        over = {"100": {"3716": {"per_person": False}, "_learn": {"misses": 3}}}
+        self.assertEqual(self.after(c, nd=nd, drops=over, items=ITEMS)["not_sent"],
+                         [{"who": "Owenheal", "why": "不派：这种怪没有按人掉的东西（连续 3 具没人拾到，学习期已过）"}])
+        two = {"100": {"3716": {"per_person": False}, "_learn": {"misses": 2}}}
+        self.assertEqual([t["rule"] for t in self.after(c, nd=nd, drops=two, items=ITEMS)["tasks"]], ["learn"])
+        full = needs(Owenheal=[objective(559, 3716, 10, 10)])
+        for d in (per, {}):
+            self.assertEqual(self.after(c, nd=full, drops=d, items=ITEMS)["not_sent"],
+                             [{"who": "Owenheal", "why": "不派：没有没完成的收集任务"}], d)
+        self.assertEqual(self.after(dict(c, entry=None), nd=nd, items=ITEMS)["not_sent"],
+                         [{"who": "Owenheal", "why": "不派：不知道是哪种怪（没有 entry），学不了掉落表"}])
+        self.assertEqual((plan.learning({}, 100), plan.learning(two, 100), plan.learning(over, 100),
+                          plan.learning(per, 100), plan.learning({}, None)), (True, True, False, False, False))
+        self.assertEqual((plan.learn_misses(over, 100), plan.per_person_ids(other, 100), plan.single_drops(over, 100),
+                          plan.drop_ids(over, 100)), (3, {730}, {3716}, {3716}), "the _learn key is no item")
 
     def test_quest_only_with_proof(self):
         """5.2 (review-lootplus-design-followup item 11): a later looter's task is a quest one (it cuts his drink)
         only when the drop table has seen this entry drop an item of his needs or the first looter's remaining holds
-        one; needs alone (the can may be a gray leftover) or not known: not."""
+        one; needs alone (the can may be a gray leftover): not. Needs not known: not sent at all (msg_adabd22f49ee)."""
         nd = needs(Owenheal=[objective(559, 3716, 4, 10)], Owenfrost=[objective(559, 3716, 6, 10)])
         c = corpse("a", (1, 0, 0), can=("Owenheal", "Owenfrost", "Owenblade"))
         r = self.after(c, nd=nd, remaining=[878], items=ITEMS)
-        self.assertEqual({t["who"]: t["quest"] for t in r["tasks"]},
-                         {"Owenheal": False, "Owenfrost": False, "Owenblade": False})
+        self.assertEqual({t["who"]: t["quest"] for t in r["tasks"]}, {"Owenheal": False, "Owenfrost": False})
         drops = {"100": {"3716": {"per_person": True}}}
         r = self.after(c, nd=nd, remaining=[878], items=ITEMS, drops=drops)
-        self.assertEqual({t["who"]: t["quest"] for t in r["tasks"]},
-                         {"Owenheal": True, "Owenfrost": True, "Owenblade": False})
+        self.assertEqual({t["who"]: t["quest"] for t in r["tasks"]}, {"Owenheal": True, "Owenfrost": True})
         r = self.after(c, nd=nd, remaining=[3716, 878], items=ITEMS)
-        self.assertEqual({t["who"]: t["quest"] for t in r["tasks"]},
-                         {"Owenheal": True, "Owenfrost": True, "Owenblade": False})
+        self.assertEqual({t["who"]: (t["quest"], t["rule"]) for t in r["tasks"]},
+                         {"Owenheal": (True, "learn"), "Owenfrost": (True, "learn"), "Owenblade": (False, "rest")},
+                         "the quest item left is worth a walk: the rest to one not sent (needs not known)")
         drops = {"999": {"3716": {"per_person": True}}}                     # another kind of mob
         self.assertFalse(self.after(c, nd=nd, remaining=[878], items=ITEMS, drops=drops)["tasks"][0]["quest"])
 
@@ -386,7 +550,8 @@ class AfterLooters(unittest.TestCase):
         self.assertEqual(self.after(c, rec, nd, remaining=[], items=ITEMS)["tasks"], [])
 
     def test_first_and_done_left_out(self):
-        r = self.after(corpse("a", (1, 0, 0)), done={"Owenheal"})
+        nd = needs(**{n: [objective(1, 2, 0, 1)] for n in plan.MEMBERS})       # all open: the learning period
+        r = self.after(corpse("a", (1, 0, 0)), nd=nd, done={"Owenheal"})
         self.assertEqual([t["who"] for t in r["tasks"]], ["Owenlight", "Owenfrost", "Owenblade"])
 
     def test_own_share_space(self):
@@ -422,8 +587,9 @@ class AfterLooters(unittest.TestCase):
         self.assertEqual((r["manual"][0]["suggest"], r["manual"][0]["forgone"]),
                          (None, [{"who": "Owenheal", "items": []}]), "no drop table: only the member")
         r = self.after(c, nd=nd, remaining=[5195, 878], items=ITEMS)   # green bind on pickup: not capped
-        self.assertEqual(([t["who"] for t in r["tasks"]], r["manual"], r["closed"]),
-                         (["Owenheal", "Owenblade", "Owenfrost"], [], False))   # Owenfrost: the green gear (rest)
+        self.assertEqual(([(t["who"], t["rule"]) for t in r["tasks"]], r["manual"], r["closed"]),
+                         ([("Owenheal", "learn"), ("Owenfrost", "rest")], [], False))   # Owenfrost: the green gear
+        self.assertEqual(r["not_sent"], [{"who": "Owenblade", "why": "不派：任务日志读不到（剩下的东西给了 Owenfrost）"}])
 
     def test_waits_for_item_info(self):
         """5.2: a leftover not in the cache whose item_info is still to come: nobody goes yet; once it is known

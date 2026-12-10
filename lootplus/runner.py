@@ -1020,8 +1020,8 @@ class Looter:
                   main=run["main"], loot_yd=run["loot_yd"], enemy_yd=run["enemy_yd"],
                   corpses=[{"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"), "yd": cp.get("yd"),
                             "owner": cp.get("loot_owner"), "can": cp.get("can")} for cp in p["corpses"]],
-                  tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"]}
-                         for t in p["tasks"]],
+                  tasks=[{"corpse": t["corpse"], "who": t["who"], "rule": t["rule"], "escort": t["escort"],
+                          "why": t.get("why")} for t in p["tasks"]],
                   free=free, method=run["method"],
                   method_from=run["method_from"], method_place=run["method_place"],
                   master_looter=self.cfg["master_looter"] if run["method"] == plan.MASTER else None,
@@ -1044,7 +1044,7 @@ class Looter:
     def _task(t, cs):
         return {"cid": cs["id"], "name": cs.get("name"), "entry": cs.get("entry"), "pos": cs["pos"], "who": t["who"],
                 "kind": t["kind"], "rule": t["rule"], "quest": t.get("quest"), "partial": t.get("partial"),
-                "left": t.get("left"),
+                "left": t.get("left"), "why": t.get("why"),
                 "escort": t.get("escort"), "t0": None, "sent": None, "order": None, "esc": None, "retry": 0,
                 "drink_t": None}
 
@@ -1143,6 +1143,14 @@ class Looter:
                 run["queues"].setdefault(t["who"], []).append(self._task(t, cs))
             for s in r["skipped"]:
                 run["skipped"].append({"name": cs.get("name"), "who": s["who"], "why": s["why"], "id": cid})
+            # Supervisor msg_adabd22f49ee (b): who is sent for a share of his own and who not, each with why
+            if r["tasks"] or r["not_sent"]:
+                self._log("after", run=run["n"], corpse=cs.get("name"), id=cid, level=run["levels"].get(cid),
+                          entry=cs.get("entry"), sent=[{"who": t["who"], "rule": t["rule"], "why": t.get("why")}
+                                                       for t in r["tasks"]] or None,
+                          not_sent=r["not_sent"] or None,
+                          learning={"misses": plan.learn_misses(self.drops, cs.get("entry")),
+                                    "of": plan.LEARN_CORPSES} if plan.learning(self.drops, cs.get("entry")) else None)
 
     def _close(self, cs, why, log=True):
         run = self.run
@@ -1626,6 +1634,8 @@ class Looter:
                                       **plan.item_marks(i, self.items)) for i in r["items"]], needs)
         g = run["got"].setdefault((n, t["cid"]), {"who": n, "corpse": t["name"], "id": t["cid"], "gold": 0,
                                                   "items": []})
+        if t["kind"] == "first" and t.get("why"):
+            g["pick"] = t["why"]          # Supervisor msg_06691eefe720 3: why he was its first looter, in the summary
         g["gold"] += r["gold"]
         g["items"] += got
         self.gained[n] |= {i["id"] for i in r["items"] if i["id"] is not None}
@@ -1634,6 +1644,8 @@ class Looter:
                     and i["id"] not in self.info_failed:
                 self.info_q.append(i["id"])
         self._learn(cs, n, r)
+        if t.get("rule") == "learn":
+            cs["learn_tried"] = True      # msg_adabd22f49ee (b): a learning period's try on this corpse (_learn_end)
         # review-lootplus-1b item 2: the config's master looter counts as checked only once a live loot reply of his
         # has master_loot (true); master_loot in someone else's reply: false
         checked = n == self.cfg["master_looter"] if r["master_loot"] else None
@@ -1684,6 +1696,8 @@ class Looter:
         run = self.run
         self._log("corpse", run=run["n"], who=n, corpse=t["name"], id=t["cid"], level=run["levels"].get(t["cid"]),
                   ok=True, nothing=True, note=note, as_error=as_error or None)
+        if t.get("rule") == "learn":
+            cs["learn_tried"] = True      # msg_adabd22f49ee (b): tried, nothing for him (_learn_end)
         self._escort_done(t)
         run["cur"].pop(n, None)
         cs["looted"] = True
@@ -1772,9 +1786,27 @@ class Looter:
             who.add(n)
             row = tab.get(str(iid))
             per = len(who) > 1 or bool((row or {}).get("per_person"))
+            if len(who) > 1:
+                cs["pp_found"] = True     # msg_adabd22f49ee (b): two members got it from this corpse: per person
             if row is None or row.get("per_person") != per:
                 tab[str(iid)] = {"per_person": per}
                 changed = True
+        if changed:
+            self._write_json(self.drops_path, self.drops)
+
+    def _learn_end(self, run):
+        """Supervisor msg_adabd22f49ee (b), at a run's end: each corpse a learning period's later looter tried (rule
+        "learn"): nobody got a per-person item from it -> its kind's misses + 1 (plan.LEARN_CORPSES in a row end the
+        learning period), somebody did -> 0; drops.json written once (local file, no call)."""
+        changed = False
+        for cs in run["corpses"].values():
+            if not cs.get("learn_tried") or cs.get("entry") is None:
+                continue
+            tab = self.drops.setdefault(str(cs["entry"]), {})
+            was = tab.get(plan.LEARN_KEY) if isinstance(tab.get(plan.LEARN_KEY), dict) else {}
+            tab[plan.LEARN_KEY] = dict(was, misses=0 if cs.get("pp_found")
+                                       else plan.learn_misses(self.drops, cs["entry"]) + 1)
+            changed = True
         if changed:
             self._write_json(self.drops_path, self.drops)
 
@@ -2052,6 +2084,7 @@ class Looter:
         if run["requested"]:
             self._write_request(now, f"run {run['n']} {how}", run["n"])
         secs = round(now - run["t0"], 1)
+        self._learn_end(run)
         # Supervisor msg_beb3531da368 (text only): the corpses' levels (the record's at the plan) and each item's
         # quality / class as the item cache has it by now (the item_info loot+ sent for a new item may have come back
         # since the loot); not known: left out of the text
