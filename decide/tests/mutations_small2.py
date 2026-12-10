@@ -173,6 +173,15 @@ MUTS = [
     ("d20 no start point", E, '        if w.get("start_at") is None:\n            w["start_at"] = list(mp)', '        if False:\n            pass', LS),
     ("d21 the clock never runs", E, '        self._start_clock(now, fresh)\n', '', LS),
     ("d22 the default step 40", C, '    "start_step_yd": (15.0, 0.0, 140.0),', '    "start_step_yd": (40.0, 0.0, 140.0),', LS),
+    # review-small2-20261210 item 3: W6a's lift while the start waits for a companion
+    ("d23 the lift skipped in the start's wait", E,
+     '            if lift and not self._held(self.main):\n                self._send_step(mp, w["sent"], again=True, lift=True)\n'
+     '            return', '            return', LS),
+    ("d24 the start's lift not held for the backoff", E, '            if lift and not self._held(self.main):',
+     '            if lift:', LS),
+    ("d25 the start's lift a step farther", E,
+     '                self._send_step(mp, w["sent"], again=True, lift=True)\n            return',
+     '                self._send_step(mp, carrot, again=True, lift=True)\n            return', LS),
 ]
 
 

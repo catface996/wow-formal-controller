@@ -9,8 +9,10 @@ Live 2026-12-10 00:39:40, Thunder Axe Fortress (Desolace), the live tree's logs/
 longmove/tests -t ."""
 import math
 import unittest
+from unittest import mock
 
 from longmove import config
+from longmove.tests import test_engine as TE
 from longmove.tests.test_engine import (LONG, START_OFF, World, d3, drowning, line, started, walk_seg, walker)
 
 S = (-347.3, 1762.8, 138.4)          # where the five stood
@@ -307,6 +309,197 @@ class OpenTerrain(unittest.TestCase):
         extra = took["new"] - took["old"]
         self.assertGreaterEqual(extra, 0.0, took)
         self.assertLessEqual(extra, 6.0, took)
+
+
+class TheLiftAtTheStart(unittest.TestCase):
+    """review-small2-20261210 item 3: the tick the main starts to swim, W6a sends the step it walks (sent on land, under
+    the water line) again at the floor (lift). The start's wait for a companion returned before it, so the main walked
+    on to the step under the line. Now the lift goes while the start waits: that step again at the floor, no step on."""
+
+    def scene(self, **over):
+        wd = TE.World(LONG)
+        w = walker(wd, **over)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        main = wd.m["Owentank"]["pos"]
+        for m in wd.m.values():
+            m["swimming"] = True                       # in water now; Owenheal breathes 3 yd above the path (z 0)
+        wd.m["Owenheal"]["pos"][2] = 3.0
+        wd.m["Owenblade"]["pos"] = [main[0] - 10.0, main[1], main[2]]
+        wd.m["Owenblade"]["stuck"] = True              # 10 yd behind the main: the start waits for him
+        before = steps(wd)[-1]
+        wd.advance()
+        w.tick()
+        return wd, w, before
+
+    def test_the_lift_goes_while_the_start_waits(self):
+        wd, w, before = self.scene()
+        self.assertEqual(w.wait[0], "start")
+        self.assertIn("Owenblade", w.wait[1])
+        floor = w.w["swim_floor"]
+        self.assertIsNotNone(floor)
+        self.assertLess(before["to"][2], floor, "the step walked lies under the floor")
+        lift = [e for e in steps(wd) if e.get("lift")]
+        self.assertEqual(len(lift), 1)
+        self.assertEqual((lift[0]["t"], lift[0]["again"]), (wd.now, True))
+        self.assertEqual(lift[0]["to"][:2], before["to"][:2], "the step it walked, not one farther")
+        self.assertAlmostEqual(lift[0]["to"][2], floor, delta=0.06)
+        mv = wd.last_move("Owentank")
+        self.assertAlmostEqual(mv[2], floor, delta=0.06)
+        self.assertNotIn("swim_start", w.w)
+        wd.advance()
+        w.tick()
+        self.assertEqual(len([e for e in steps(wd) if e.get("lift")]), 1, "once")
+        self.assertEqual(steps(wd)[-1]["t"], lift[0]["t"], "still no step on while it waits")
+
+    def test_the_lift_waits_for_the_backoff_at_the_start_too(self):
+        """Held for the collector's backoff (_held): not this tick; swim_start stays for the next one."""
+        wd = TE.World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        main = wd.m["Owentank"]["pos"]
+        for m in wd.m.values():
+            m["swimming"] = True
+        wd.m["Owenheal"]["pos"][2] = 3.0
+        wd.m["Owenblade"]["pos"] = [main[0] - 10.0, main[1], main[2]]
+        wd.m["Owenblade"]["stuck"] = True
+        wd.advance()
+        with mock.patch.object(TE.Walker, "_held", lambda self_, n: True):
+            w.tick()
+        self.assertFalse([e for e in steps(wd) if e.get("lift")])
+        self.assertTrue(w.w.get("swim_start"))
+        wd.advance()
+        w.tick()
+        self.assertEqual(len([e for e in steps(wd) if e.get("lift")]), 1)
+
+
+class UnderTheDefaults(unittest.TestCase):
+    """review-small2-20261210 item 4: the scenes test_engine.py runs with D' off (START_OFF: their old step geometry and
+    timing), again under the default settings (D' on), for W5, W6a, the loot after a fight and the ship. Each asserts
+    what the scene is about, not the start's step lengths."""
+
+    def test_w5_a_draining_bar_waits_before_the_start_a_recovering_one_does_not(self):
+        """test_engine Water.test_a_recovering_bar_is_no_reason_...: W5 comes before the start's wait and before the
+        first plan; a recovering bar is no reason (the walk sets off, its start may wait for a follower)."""
+        for name, pos, state, water in (("Owenheal", TE.SPOT, "recovering", False),
+                                        ("Owenheal", (-781.0, -282.0, 17.0), "draining", True),
+                                        ("Owentank", TE.HB_START, "draining", True),
+                                        ("Owenlight", TE.SPOT, "draining", True)):
+            wd = TE.World(TE.HB, start=TE.HB_START)
+            drowning(wd, name, pos=pos, state=state)
+            w = walker(wd)
+            self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
+            wd.run(w, 3)
+            self.assertEqual((w.wait or (None,))[0] == "water", water, (name, pos, state, w.wait))
+            if water:
+                self.assertFalse(wd.sent("path_plan"), (name, state))
+                self.assertEqual(steps(wd), [], (name, state))
+
+    def test_w5_an_old_status_says_nothing_about_the_air(self):
+        """test_engine Water.test_an_old_status_says_nothing_about_the_air."""
+        for status_age, view_age, water in ((0.2, 0.0, True), (10.5, 0.0, False), (6.0, 4.5, False),
+                                            (None, 0.0, False)):
+            wd = TE.World(TE.HB, start=TE.HB_START)
+            drowning(wd, "Owenheal", pos=TE.SPOT)
+            wd.m["Owenheal"]["status_age_s"] = status_age
+            wd.age = view_age
+            w = walker(wd)
+            self.assertTrue(w.start("0:-780,-340,19.5")["ok"])
+            wd.run(w, 3)
+            self.assertEqual((w.wait or (None,))[0] == "water", water, (status_age, view_age, w.wait))
+
+    def test_w5_duskwood_the_main_goes_back_to_where_it_last_breathed(self):
+        """test_engine WaterDuskwood (W6a taken out, W5's own way up), D' on: the walk takes the main under (later
+        than with 40 yd steps), it goes back to its last point with air, no step while short of air, on again."""
+        with mock.patch.object(TE.Walker, "_swim_floor", TE.no_floor):
+            wd = TE.World(TE.DK, start=TE.DK_RIVER[0])
+            wd.path_plan = TE.river_plan
+            w = walker(wd)
+            self.assertTrue(w.start("0:-11186,287,30.6")["ok"])
+            first = None
+            for _ in range(11):
+                w.tick()
+                TE.river(wd)
+                if first is None and w.wait and w.wait[0] == "water":
+                    first = wd.now
+                    self.assertIn("Owentank 在水下（主力自己", w.wait[1])
+                    self.assertIn("主力回到最后能呼吸的点", w.wait[1])
+                wd.advance()
+        self.assertIsNotNone(first, "the walk took them under")
+        halt = next(e for e in wd.events if e["event"] == "halt" and e["t"] >= first)
+        self.assertTrue(halt["air"])
+        self.assertGreaterEqual(halt["at"][2], TE.DK_SURFACE_Z - 1.0)
+        self.assertEqual([e for e in steps(wd) if first <= e["t"] < wd.now - 2], [], "no step while short of air")
+        resume = [e for e in wd.events if e["event"] == "resume" and e.get("key") == "water"]
+        self.assertTrue(resume)
+        self.assertLessEqual(resume[0]["after_s"], 5.0)
+
+    def check_bank(self, site, line_z):
+        """test_engine WaterBankEntry: the river crossed at the surface, nobody under water more than 2 s, no guard
+        surfacing; D' on, the first step (15 yd) stays on the bank."""
+        wd = TE.BankWorld(site)
+        w = walker(wd)
+        wd.cross(w)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertGreater(steps(wd)[0]["to"][2], line_z, "the start's 15 yd step stays on the bank")
+        sets = [e for e in wd.events if e["event"] == "swim_surface" and e["state"] == "set"]
+        self.assertEqual((sets[0]["how"], sets[0]["src"]), ("entry", "dry"), sets[0])
+        self.assertGreaterEqual(sets[0]["floor_z"], line_z + 0.5)
+        self.assertLessEqual(max(wd.under.values()), 2, wd.under)
+        self.assertEqual(wd.surfacings, 0)
+        swim = [e for e in steps(wd) if e["t"] >= sets[0]["t"] and wd.wet(e["to"])]
+        self.assertTrue(swim)
+        self.assertGreaterEqual(min(e["to"][2] for e in swim), line_z + 0.5, "no step under the breath line")
+        return wd
+
+    def test_w6a_bank_entry_1280(self):
+        """Its step from the bank goes again at the floor (lift) while the start waits for a follower: a090135 skipped
+        it there (review-small2-20261210 item 3)."""
+        wd = self.check_bank(1280, 19.3)
+        lift = [e for e in steps(wd) if e.get("lift")]
+        self.assertEqual(len(lift), 1, "its step from the bank, again at the floor")
+
+    def test_w6a_bank_entry_1331(self):
+        self.check_bank(1331, 17.9)
+
+    def test_loot_the_rest_comes_first_then_the_loot(self):
+        """test_engine Loot.test_the_rest_comes_first_then_the_loot (D' on adds the start's own resume before the
+        fight: only the events after the rest count)."""
+        L = TE.Loot()
+        wd, w = TE.started(LONG, 0)
+        L.fight(wd, w, [(0, 12, "Owenheal")])
+        wd.m["Owenlight"]["hp_pct"] = 50
+        wd.step(w, 8)
+        self.assertEqual(w.wait[0], "rest")
+        self.assertEqual(wd.loots, [])
+        wd.m["Owenlight"]["hp_pct"] = 90
+        t_ok = wd.now
+        wd.run(w, 40)
+        self.assertEqual([m for _t, m, _c in wd.loots], ["Owenheal"])
+        self.assertGreaterEqual(wd.loots[0][0], t_ok)
+        order = [e["event"] for e in wd.events if e["event"] in ("loot", "resume") and e["t"] >= t_ok]
+        self.assertEqual(order[:2], ["loot", "resume"], "loot, then the resume event and the walk")
+        self.assertEqual(w.phase, "moving", w.why)
+
+    def test_ship_under_the_backoff(self):
+        """test_engine Backoff.test_on_deck_too_early_under_the_backoff's world (Menethil -> Auberdine), D' on: all
+        five on one ship, off at the far pier, the walk after it (the start again after the ride) to the end, the
+        calls spaced by the pace."""
+        wd, deck, seen, end = TE.Riding.deck_world(TE.Riding(), dock_s=18.0)
+        st = TE.backing_off(wd, period=0, now=True)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        wd.run(w, 900, each=deck)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(seen["split"], [])
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(boards[-1]["members"], sorted(TE.NAMES))
+        self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+        self.assertFalse(any(m["aboard"] for m in wd.m.values()))
+        segs = [e["n"] for e in wd.events if e["event"] == "segment"]
+        self.assertEqual(segs, [1, 2, 3])
+        self.assertEqual((TE.short_gaps(wd, st=st), st["blocked"]), ([], []))
 
 
 if __name__ == "__main__":

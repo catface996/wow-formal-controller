@@ -16,7 +16,8 @@ GUARD_FOLLOW = ("Owenheal", "Owenfrost")   # their guards follow the main out of
 RUN = 7.0
 # D' off (Supervisor msg_9399531c52e9: each 0 = that part off, as before): the tests whose scene is about something
 # else and pins the walk's old step geometry / timing at a segment's start (their members stand 2-8 yd behind, or
-# one lags on purpose). The start itself: StartOfWalk below
+# one lags on purpose). The start itself: longmove/tests/test_start.py; the scenes of these tests again with D' on (W5,
+# W6a, the loot, the ship): test_start.UnderTheDefaults / TheLiftAtTheStart (review-small2-20261210 items 3 and 4)
 START_OFF = {"start_step_yd": 0.0, "start_group_yd": 0.0, "start_yd": 0.0, "start_s": 0.0}
 
 
@@ -2017,15 +2018,22 @@ class Water(unittest.TestCase):
             self.assertEqual(w.wait[0], "water")
 
     def test_an_air_point_on_another_map_is_not_used(self):
-        wd = World(LONG)
-        w = walker(wd)
-        self.assertTrue(w.start("0:400,0,0")["ok"])
-        wd.run(w, 4)
-        w.main_air["map"] = 1
-        drowning(wd, "Owentank", left=50.0)
-        wd.run(w, 1)
-        halt = [e for e in wd.events if e["event"] == "halt"][-1]
-        self.assertFalse(halt.get("air"))
+        """The same scene twice, the air point's map the only difference: on the main's map (0) it goes back there,
+        on another (1) it stops where it stands. Under the default settings (D' on, review-small2-20261210 item 4):
+        10 ticks, past the start's waits, the main walking and its air point 14 yd back (at tick 4 it stood at its
+        start step point, the air point 1 yd off, which the 2 yd rule left out on any map)."""
+        for map_, want in ((0, True), (1, False)):
+            wd = World(LONG)
+            w = walker(wd)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            wd.run(w, 10)
+            self.assertIsNone(w.wait, "walking")
+            self.assertGreater(d3(w.main_air["pos"], wd.m["Owentank"]["pos"]), 2.0)
+            w.main_air["map"] = map_
+            drowning(wd, "Owentank", left=50.0)
+            wd.run(w, 1)
+            halt = [e for e in wd.events if e["event"] == "halt"][-1]
+            self.assertEqual(bool(halt.get("air")), want, map_)
 
     def test_a_fight_starts_the_water_wait_again(self):
         """Item 4: 5 s of water wait, a 53 s fight and the rest: water_max_s counts again from the end of the fight

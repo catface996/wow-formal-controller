@@ -49,7 +49,8 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop);
   - at a walk segment's start (D' above): a companion farther than start_group_yd: no step until he is within it
-    (the main is not stopped: it stands at its step point), straggle_max_s -> the same stop;
+    (the main is not stopped: it stands at its step point), straggle_max_s -> the same stop; W6a's lift (the step
+    it walks, sent again at the floor the tick it starts to swim) still goes (review-small2-20261210 item 3);
   - someone short of air under water (swimming, its breath bar draining: the snapshot's breath, from a status at most
     water_status_max_s old), the main itself included, on a walk segment: the main is stopped where it stands, no new
     step (wait key water, "X 在水下") until nobody is short of air, water_max_s at most -> stop and hand back; no
@@ -2726,7 +2727,12 @@ class Walker:
         if not lift:
             w.pop("swim_start", None)
         if (new or again) and self._start_hold(mem, now):
-            return                                 # D': a companion not with it yet at the start: no step
+            # D': a companion not with it yet at the start: no step on. W6a's lift goes all the same (review-small2-
+            # 20261210 item 3: this return used to skip it, and the main walked on to the step sent on land, under
+            # the water line): the step it walks, again at the floor, not a step farther
+            if lift and not self._held(self.main):
+                self._send_step(mp, w["sent"], again=True, lift=True)
+            return
         if new or again or lift:
             if self._held(self.main):
                 # held for the backoff. At its step point waiting for the next step (new): standing there is no sign
