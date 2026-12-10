@@ -21,7 +21,8 @@ Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40
 beside one waiting ashore, Supervisor msg_ce1b1a40d89b).
 Fix round 2 of review-small4-followup-20261210 (the rows at the end): medium 1 only the healer's and the mage's wait
 ashore counts (b_follow publishes it, longmove trusts only follow_skip members); medium 2 the air point out of reach
-is the last way (air_far), not dropped.
+is the last way (air_far), not dropped; low 3 (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d) the
+height cap by the point's source, a teammate's point 8 yd in every tier (the rows after low 4's).
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -108,16 +109,33 @@ MUTS = [
     # the fix round of review-small4-20261210 (medium 1): the air point out of reach is skipped like a dry point
     ("a air out of reach taken", B, '        if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n',
      "        if False:\n", D),
-    # low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most 4 yd above it, every source and dry_any
-    ("a no height cap (930baf1)", B, "    return me is not None and its is not None and its - me > DRY_MAX_UP_YD\n",
+    # low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most 4 yd above it, in every tier; since fix round 2 the cap
+    # by the point's source (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d): a teammate's point 8 yd
+    ("a no height cap (930baf1)", B, "    return me is not None and its is not None and its - me > up_cap(ref)\n",
      "    return False\n", D),
     ("a a 5 yd cap", B, "DRY_MAX_UP_YD = 4.0\n", "DRY_MAX_UP_YD = 5.0\n", D),
-    ("a 4 yd up itself is too high", B, "its - me > DRY_MAX_UP_YD\n", "its - me >= DRY_MAX_UP_YD\n", D),
-    ("a the cap in 3-D", B, "    return me is not None and its is not None and its - me > DRY_MAX_UP_YD\n",
-     "    return me is not None and its is not None and dist(pos, p) > DRY_MAX_UP_YD * 7\n", D),
-    ("a dry_any without the cap", B, "            if _high(pos, p):\n                continue", "            pass", D),
-    ("a high reported as near", B, '        elif _high(pos, p):\n            seen.add("high")',
-     '        elif _high(pos, p):\n            seen.add("near")', D),
+    ("a 4 yd up itself is too high", B, "its - me > up_cap(ref)\n", "its - me >= up_cap(ref)\n", D),
+    ("a the cap in 3-D", B, "    return me is not None and its is not None and its - me > up_cap(ref)\n",
+     "    return me is not None and its is not None and dist(pos, p) > up_cap(ref) * 7\n", D),
+    ("a dry_any without the cap", B, "            if _high(pos, p, ref):\n                continue", "            pass", D),
+    ("a high reported as near", B, '        elif _high(pos, p, ref):\n            seen.add("high")',
+     '        elif _high(pos, p, ref):\n            seen.add("near")', D),
+    ("a a teammate's point 4 yd too (77c5a1d)", B,
+     '    return DRY_MEMBER_MAX_UP_YD if (ref or {}).get("source") == "member" else DRY_MAX_UP_YD\n',
+     "    return DRY_MAX_UP_YD\n", D),
+    ("a 8 yd from every source", B,
+     '    return DRY_MEMBER_MAX_UP_YD if (ref or {}).get("source") == "member" else DRY_MAX_UP_YD\n',
+     "    return DRY_MEMBER_MAX_UP_YD\n", D),
+    ("a the main's trail counted as a teammate's point", B, '(ref or {}).get("source") == "member" else',
+     '(ref or {}).get("source") in ("member", "main_dry") else', D),
+    ("a dry_any's teammate points 4 yd (dry_member 8 only)", B,
+     "            if _high(pos, p, ref):\n                continue", "            if _high(pos, p, {}):\n                continue",
+     D),
+    ("a dry_member's points 4 yd (dry_any 8 only)", B, '        elif _high(pos, p, ref):\n            seen.add("high")',
+     '        elif _high(pos, p, {}):\n            seen.add("high")', D),
+    ("a a 9 yd teammate cap", B, "DRY_MEMBER_MAX_UP_YD = 8.0\n", "DRY_MEMBER_MAX_UP_YD = 9.0\n", D),
+    ("a 8 yd up itself too high for a teammate", B, "its - me > up_cap(ref)\n",
+     "its - me > up_cap(ref) - (0.05 if (ref or {}).get('source') == 'member' else 0.0)\n", D),
     # low 3: "there without air" only on a status read after it first got there (the row surface_there)
     ("a there judged on a status from before (930baf1)", B, '    ("surface_there",    w_there_unread, t_hold),',
      '    ("surface_there",    lambda c: False, t_hold),', D),

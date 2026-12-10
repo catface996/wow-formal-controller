@@ -9,7 +9,7 @@ const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this clo
 // key events, derived from the module logs (the modules write no separate key-event log)
 const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
-  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条',
+  breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
   travel: '赶路时被怪打（公共模块统一判断，2026-12-06）：全队开始不还手、为什么恢复开打（被打的人低于 50%、3 只怪、精英、主力停下）、这场战斗结束（甩掉了 / 打完了）；近战停手是一条 stop_attack 动作',
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
@@ -586,6 +586,9 @@ const BREATH_HOW = { up: '原地垂直往上（高 30 码）', air: '回到最�
 const BREATH_WHY = { first: '开始上浮', refused: '服务器拒绝了上一步', no_progress: '3 秒没往上走、也没靠近', found: '找到了出水点' };
 const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上方，水平不到 8 码', high: '比自己高 4 码以上（桥面这种）', far: '剩的气游不到', failed: '试过不行',
   tried: '已经试过一次' };
+// the height cap follows the point's source (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d,
+// review-small4-followup-20261210 low 3): a teammate's point 8 yd, the trails 4 yd
+const breathSkip = (h, w) => (w === 'high' && h === 'dry_member' ? '队友站的点比自己高 8 码以上' : BREATH_SKIP[w] || w);
 const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error',
   stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', ashore: 'c-event', shore_wait: 'c-event', main_wait: 'c-incident' };
 function breathText(r, member) {
@@ -602,7 +605,7 @@ function breathText(r, member) {
     : ref.source === 'member' ? `（${ref.member || '?'} 站在干地上，${ref.yd ?? '?'} 码${across}）`
     : ref.source === 'main_dry' ? `（主力 ${ref.member || '?'} ${ref.age_s ?? '?'} 秒前待过、不在水里的点，${ref.yd ?? '?'} 码${across}）` : '';
   const skipped = r.skipped && typeof r.skipped === 'object' && Object.keys(r.skipped).length
-    ? `；跳过 ${Object.entries(r.skipped).map(([h, w]) => `${how(h)}（${BREATH_SKIP[w] || w}）`).join('、')}` : '';
+    ? `；跳过 ${Object.entries(r.skipped).map(([h, w]) => `${how(h)}（${breathSkip(h, w)}）`).join('、')}` : '';
   switch (r.breath) {
     case 'notice': return `【提示】在水下，无法呼吸：${left}${where}${better}`;
     case 'important': return `【重要】气不多了：${left}${held}${where}${better}`;

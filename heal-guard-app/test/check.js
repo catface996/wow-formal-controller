@@ -1236,11 +1236,15 @@ check('breath main_wait ashore: a key event', f.key === 'breath' && f.cls === 'c
 f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 120, main_yd: null, main_at: null, at: null, ashore: false, n: 2 }, 'frost', 'Owenfrost');
 check('breath main_wait floating, no main position', f.text.startsWith('【等主力出水】Owenfrost 浮在水面（没有上岸的点）等主力 Owentank 出水，已等 120 秒：')
   && !/undefined|null/.test(f.text), f);
-// review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point more than 4 yd above it does not count
+// review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point more than 4 yd above it does not count; a point
+// where a teammate stands now 8 yd (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d, review-small4-followup-20261210 low 3)
 f = g({ breath: 'surface', how: 'dry_member', why: 'first', from: [30, -2, 19.2], to: [30, 30, 20], left_s: 18.8, reach_yd: 49.9,
   to_ref: { source: 'member', member: 'Owenlight', yd: 32, yd_2d: 32 }, skipped: { dry_own: 'high' } });
 check('breath surface: a dry point too high skipped', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））'), f);
-check('the breath key tip: at most 4 yd up', R.KEY_TIP.breath.includes('剩的气游得到的干地（最多比自己高 4 码）'), R.KEY_TIP.breath);
+f = g({ breath: 'surface', how: 'up', why: 'first', from: [5, 0, -2], to: [5, 0, 28], left_s: 18.8, reach_yd: 49.9,
+  skipped: { dry_own: 'high', dry_member: 'high', dry_main: 'high' } });
+check('breath surface: a teammate\'s point more than 8 yd up', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））、去站在干地上的队友那里（队友站的点比自己高 8 码以上）、去主力来路上的干地（比自己高 4 码以上（桥面这种））'), f);
+check('the breath key tip: at most 4 yd up, a teammate\'s point 8', R.KEY_TIP.breath.includes('剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）'), R.KEY_TIP.breath);
 check('the breath key tip: the wait\'s key event every 60 s', R.KEY_TIP.breath.includes('等满 60 秒记一条关键事件，之后每 60 秒最多再记一条'), R.KEY_TIP.breath);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);

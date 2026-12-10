@@ -56,10 +56,12 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     in the last episode the only dry point known lay straight above at (-11020, 504.5, 21.7), the guards sent "up"
     eleven times until 0 s were left and Owenheal and Owenfrost drowned). The first real step walks to a DRY point (a
     real point where somebody's own fresh status said "not swimming") at least MIN_AWAY_YD in 2-D away (a dry point
-    straight above, at the same x, y, does not count), at most DRY_MAX_UP_YD (4) above where it is (a bridge deck does
-    not count either: review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; every source and dry_any alike), that
-    it can reach (reach_yd: its 3-D distance x REACH_DETOUR
-    within what it swims, SWIM_YD_S, in the seconds left less REACH_SPARE_S), from the first source that has one:
+    straight above, at the same x, y, does not count), at most DRY_MAX_UP_YD (4) above where it is, a point where a
+    teammate stands right now (dry_member's, in dry_any too) at most DRY_MEMBER_MAX_UP_YD (8) (a bridge deck does not
+    count either: review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; the cap by the point's source: Supervisor
+    msg_b573c176f050 (1) as refined in msg_f00e1f36899d, review-small4-followup-20261210 low 3), that it can reach
+    (reach_yd: its 3-D distance x REACH_DETOUR within what it swims, SWIM_YD_S, in the seconds left less
+    REACH_SPARE_S), from the first source that has one:
       "dry_own"     its own dry trail, newest first (memory["breath_dry"], kept by prepare: where its own status, at most
                     DRY_FRESH_S old, said not swimming; one every DRY_SPACING_YD, on this map, none recorded while the
                     map was not known): the way it came. Not module 2's trail of data/guards/<member>.json: those
@@ -76,7 +78,7 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
     point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
-    of reach, never one more than DRY_MAX_UP_YD above it); last "air_far" (the same last point with air without the
+    of reach, never one higher above it than its source's cap); last "air_far" (the same last point with air without the
     reach check: "far" only orders the ways, review-small4-followup-20261210 medium 2; with nothing else known
     b683005 held and drowned, the reviewer's probe: the air point 50 / 60 / 70 yd off with 18 / 22 / 26 s left, all
     three reached it with 2-4 s to spare). A way's point that made no progress (rose / came closer
@@ -133,8 +135,8 @@ pass; console key kind 「水下呼吸」):
             shore, shore_main, shore_own), why (first / refused /
             no_progress / found), from, to, reach_yd; early on the first one of a stuck episode; to_ref for the dry
             ways (source own_dry / member / main_dry, member, yd, yd_2d, age_s); skipped (a way with no point now and
-            why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it) / far (out
-            of reach) / failed / here / tried);
+            why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it, a
+            teammate's point more than DRY_MEMBER_MAX_UP_YD) / far (out of reach) / failed / here / tried);
             again (every known point had failed: they count again).
   ok        it breathes again: how long it had no air, the lowest seconds left, whether it surfaced, the last way,
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
@@ -178,11 +180,16 @@ SHORE_MAX_YD = 40.0
 # With 29.5 s left (W3, stuck at stage 2) that is 89 yd, with 20 s 54 yd, with 10 s 18 yd: 08:42:02's way in, 42 yd
 # off, fits, the 40 yd of SHORE_MAX_YD did not.
 MIN_AWAY_YD = 8.0
-# review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most this much higher than where it is
-# now counts, from every source and for dry_any (a bridge deck over the river does not: the reviewer's probe tried seven
-# deck points from under the bridge and drowned; on 2026-12-10 the rock was 2.5 yd up, the bank point that got them out
-# 1.2 yd)
+# review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most DRY_MAX_UP_YD higher than where it
+# is now counts (a bridge deck over the river does not: the reviewer's probe tried seven deck points from under the
+# bridge and drowned; on 2026-12-10 the rock was 2.5 yd up, the bank point that got them out 1.2 yd). The cap follows
+# the point's source (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d, review-small4-followup-20261210
+# low 3): where a teammate stands right now (dry_member's points, also when dry_any takes one) up to
+# DRY_MEMBER_MAX_UP_YD, somebody stands there, so it can be climbed (12-09 Hillsbrad: the main, Owenlight and Owenblade
+# 7.4 yd above the pair, 2.5 / 4.6 / 6.1 yd across: within 8 yd across, so only dry_any can take them); its own way in
+# and the main's DRY_MAX_UP_YD
 DRY_MAX_UP_YD = 4.0
+DRY_MEMBER_MAX_UP_YD = 8.0
 SWIM_YD_S, REACH_DETOUR, REACH_SPARE_S = 4.7, 1.3, 5.0
 # another member stands on dry ground: its own status at most this old says swimming false (the collector's default
 # status_s 2 plus a round; live status_s is 1)
@@ -678,23 +685,30 @@ def _ref(ref, pos, p):
     return {"to_ref": dict(ref, yd=round(dist(pos, p), 1), yd_2d=round(_d2(pos, p), 1))}
 
 
-def _high(pos, p):
-    """More than DRY_MAX_UP_YD above where it is now (a bridge deck over the river): no dry point it climbs out at
-    (review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; every source and dry_any alike)."""
+def up_cap(ref):
+    """How far above where it is a dry point of this source may lie: DRY_MEMBER_MAX_UP_YD for one where a teammate
+    stands right now (source "member": dry_member's, also in dry_any), DRY_MAX_UP_YD for its own way in and the main's
+    (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d; review-small4-followup-20261210 low 3)."""
+    return DRY_MEMBER_MAX_UP_YD if (ref or {}).get("source") == "member" else DRY_MAX_UP_YD
+
+
+def _high(pos, p, ref):
+    """More than its source's cap (up_cap) above where it is now (a bridge deck over the river): no dry point it climbs
+    out at (review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; in every tier, dry_any too)."""
     me, its = _z(pos), _z(p)
-    return me is not None and its is not None and its - me > DRY_MAX_UP_YD
+    return me is not None and its is not None and its - me > up_cap(ref)
 
 
 def _dry(c, way, pos, r, ep):
     """A dry way's point: the first of its source's points (in the source's order) at least MIN_AWAY_YD away in 2-D,
-    at most DRY_MAX_UP_YD above it, within reach_yd of the seconds left, not failed this episode -> (point, {"to_ref"})
-    or (None, why: none (no point) / near (only points straight above) / high (more than 4 yd up) / far (out of reach) /
-    failed)."""
+    at most its source's cap above it (up_cap: 8 yd for a teammate's point, else 4), within reach_yd of the seconds
+    left, not failed this episode -> (point, {"to_ref"}) or (None, why: none (no point) / near (only points straight
+    above) / high (above the cap) / far (out of reach) / failed)."""
     reach, seen = reach_yd(r["left_s"]), set()
     for p, ref in SOURCES[way](c, pos):
         if _d2(pos, p) < MIN_AWAY_YD:
             seen.add("near")
-        elif _high(pos, p):
+        elif _high(pos, p, ref):
             seen.add("high")
         elif dist(pos, p) > reach:
             seen.add("far")
@@ -707,12 +721,12 @@ def _dry(c, way, pos, r, ep):
 
 def _any_dry(c, pos, ep):
     """"dry_any": the nearest known dry point of the three sources at another x, y (more than ARRIVE_YD in 2-D) and at
-    most DRY_MAX_UP_YD above it, also one nearer than MIN_AWAY_YD or out of reach, not failed -> (point, {"to_ref"}) or
-    (None, "none")."""
+    most its source's cap above it (up_cap: a teammate's point 8 yd, the trails 4), also one nearer than MIN_AWAY_YD or
+    out of reach, not failed -> (point, {"to_ref"}) or (None, "none")."""
     best = None
     for way in DRY_WAYS:
         for p, ref in SOURCES[way](c, pos):
-            if _high(pos, p):
+            if _high(pos, p, ref):
                 continue                       # a bridge deck above it: not even as the last resort (low 4)
             if _d2(pos, p) > ARRIVE_YD and not _failed(ep, p) and (best is None or dist(pos, p) < best[0]):
                 best = (dist(pos, p), p, ref)

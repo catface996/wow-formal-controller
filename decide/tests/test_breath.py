@@ -1882,23 +1882,30 @@ class Hillsbrad20261209(unittest.TestCase):
             self.assertFalse([d for d in later if act(d).get("do") == "follow"], f"{n}: no follow after the stop")
         self.assertIn("stop_follow", tools(self.p, HEAL))
 
-    def test_up_once_then_no_dry_point_within_4_yd_up_it_holds(self):
+    def test_up_once_then_dry_any_to_the_teammates_7_4_yd_up(self):
         """Small-4 A: the main (2.5 yd across), Owenlight (4.6) and Owenblade (6.1) stand on dry ground, none 8 yd off in
-        2-D, they have no own dry trail and the air is where they stand: up once (one window). Review-small4-20261210
-        low 4 (Supervisor msg_ce1b1a40d89b: a dry point counts at most 4 yd above where it is, dry_any too): all three
-        stand 7.4 yd above them, so dry_any has none either: after the up nothing is sent (how none: HOLD, a look every
-        3 s), never up a second time. (9a1942c: dry_any to Owenlight 8.7 yd, Owenblade 9.6, Owenlight again; W2 before:
-        up, shore_main, up, shore_main ...; on 12-09 no move moved them.)"""
+        2-D (dry_member: near), they have no own dry trail and the air is where they stand: up once (one window). Then
+        dry_any: all three stand 7.4 yd above them; a point where a teammate stands now counts up to
+        DRY_MEMBER_MAX_UP_YD (8) in every tier (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d,
+        review-small4-followup-20261210 low 3), so dry_any takes Owenlight (8.7 yd), then Owenblade (9.6 yd), in turn
+        every 3 s (no move moved them on 12-09: each makes no progress); the main, 2.5 yd across, is no step (within
+        ARRIVE_YD). 77c5a1d (a 4 yd cap for dry_any, also with dry_member's 8): up, then none (HOLD) until they drowned;
+        9a1942c (no cap): as now; W2 before: up, shore_main, up, shore_main ..."""
         self.run_for(66)
         for n in PAIR:
             surf = [r for r in lines(self.p, n) if r["breath"] == "surface"]
-            self.assertEqual([(r["how"], r["why"]) for r in surf], [("up", "first"), ("none", "no_progress")], n)
-            self.assertEqual((surf[0]["skipped"], surf[1]["skipped"]),
-                             ({"dry_own": "none", "dry_member": "near", "dry_main": "near"},
-                              {"dry_own": "none", "dry_member": "near", "dry_main": "near", "up": "tried", "air": "here",
-                               "dry_any": "none", "air_far": "here"}), n)
-            self.assertEqual([c[2] for c in self.p.games[n].acts() if c[1] == "move_to"],
-                             [{"x": -777.6, "y": -280.8, "z": 42.6}], f"{n}: the one move up, nothing after it")
+            self.assertEqual([(r["how"], r["why"]) for r in surf[:4]],
+                             [("up", "first")] + [("dry_any", "no_progress")] * 3, n)
+            self.assertEqual([r["to_ref"]["member"] for r in surf[1:4]], ["Owenlight", "Owenblade", "Owenlight"], n)
+            self.assertEqual((surf[1]["to"], surf[1]["to_ref"]["yd"], surf[1]["to_ref"]["yd_2d"], surf[2]["to"]),
+                             ([-782.0, -282.0, 20.0], 8.7, 4.6, [-783.0, -278.0, 20.0]), n)
+            self.assertEqual(surf[0]["skipped"], {"dry_own": "none", "dry_member": "near", "dry_main": "near"}, n)
+            self.assertEqual({k: surf[1]["skipped"][k] for k in ("up", "air")}, {"up": "tried", "air": "here"}, n)
+            self.assertNotIn("none", [r["how"] for r in surf], f"{n}: never without a way (77c5a1d: none after the up)")
+            moves = [c[2] for c in self.p.games[n].acts() if c[1] == "move_to"]
+            self.assertEqual(moves[0], {"x": -777.6, "y": -280.8, "z": 42.6}, n)
+            self.assertEqual(len([m for m in moves if m["z"] > 30]), 1, f"{n}: up only once")
+            self.assertGreaterEqual(len(moves), 8, f"{n}: a teammate's point every 3 s")
 
     def test_w3_stuck_10_s_it_starts_at_30_s_not_20_and_no_follow_meanwhile(self):
         self.run_for(45)
@@ -2251,9 +2258,11 @@ class AirFarLastWay(unittest.TestCase):
 
 class HighDryPoint(unittest.TestCase):
     """Review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point counts only up to DRY_MAX_UP_YD (4) above
-    where it is now, from every source (dry_own, dry_member, dry_main) and for dry_any. The reviewer's probe: it walked
-    over a bridge (its own trail all on the deck, z 28) and fell in under it (z 19.2): 930baf1 tried seven deck points,
-    up, two deck points again (dry_any) and drowned (8d24529 too)."""
+    where it is now, from its own way in and the main's, in every tier (dry_own, dry_main, dry_any); a point where a
+    teammate stands right now up to DRY_MEMBER_MAX_UP_YD (8), as dry_member's and as dry_any's (Supervisor
+    msg_b573c176f050 (1) as refined in msg_f00e1f36899d, review-small4-followup-20261210 low 3). The reviewer's probe:
+    it walked over a bridge (its own trail all on the deck, z 28) and fell in under it (z 19.2): 930baf1 tried seven deck
+    points, up, two deck points again (dry_any) and drowned (8d24529 too)."""
 
     def test_its_way_over_a_bridge_is_skipped_a_member_on_the_bank_is_taken(self):
         p = Party(who=(HEAL,))
@@ -2265,9 +2274,10 @@ class HighDryPoint(unittest.TestCase):
         s = lines(p, HEAL)[-1]
         self.assertEqual((s["how"], a["pos"], s["skipped"]), ("dry_member", [30.0, 30.0, 20.0], {"dry_own": "high"}))
 
-    def test_4_yd_up_counts_more_does_not_from_every_source(self):
-        for up, counts in ((4.0, True), (4.1, False)):
-            for src in ("dry_own", "dry_member", "dry_main"):
+    def test_4_yd_up_from_the_trails_8_yd_from_a_teammate(self):
+        for src, up, counts in (("dry_own", 4.0, True), ("dry_own", 4.1, False), ("dry_main", 4.0, True),
+                                ("dry_main", 4.1, False), ("dry_member", 8.0, True), ("dry_member", 8.1, False)):
+            with self.subTest(src=src, up=up):
                 p = Party(who=(HEAL,))
                 pt = (30.0, 0.0, round(-2.0 + up, 1))
                 if src == "dry_own":
@@ -2286,7 +2296,44 @@ class HighDryPoint(unittest.TestCase):
                     self.assertEqual((s["how"], a["pos"]), (src, list(pt)), (up, src))
                 else:
                     self.assertEqual((s["how"], s["skipped"][src]), ("up", "high"), (up, src))
-        self.assertEqual(breath.DRY_MAX_UP_YD, 4.0)
+        self.assertEqual((breath.DRY_MAX_UP_YD, breath.DRY_MEMBER_MAX_UP_YD), (4.0, 8.0))
+
+    def test_a_teammate_7_4_yd_up_9_yd_across_is_taken_its_own_way_in_there_is_not(self):
+        """The reviewer's two cases: where a teammate stands, 7.4 yd up and 9 yd across -> dry_member; its own way in at
+        the same place -> high (then up)."""
+        for src in ("dry_member", "dry_own"):
+            p = Party(who=(HEAL,))
+            pt = (14.0, 0.0, 5.4)                                      # 9 yd across from (5, 0, -2), 7.4 yd up
+            on_land(p, "Owenlight" if src == "dry_member" else HEAL, pos=pt)
+            p.round()
+            a = surface_start(self, p, HEAL, 19, (5, 0, -2))
+            s = lines(p, HEAL)[-1]
+            if src == "dry_member":
+                self.assertEqual((s["how"], a["pos"], s["to_ref"]["member"]), ("dry_member", list(pt), "Owenlight"))
+            else:
+                self.assertEqual((s["how"], s["skipped"]["dry_own"]), ("up", "high"))
+
+    def test_dry_any_takes_a_teammate_7_4_yd_up_not_the_mains_trail_there(self):
+        """After up (the air where it is), under 8 yd across: Owenblade standing 7.4 yd up (6.0 across) -> dry_any; the
+        main's trail at the same place (the main swims now) -> none (HOLD)."""
+        for who in ("Owenblade", TANK):
+            p = Party(who=(HEAL,))
+            under(p, HEAL, None, pos=(5, 0, -2))                       # breathes here: the air "here"
+            on_land(p, who, pos=(11, 0, 5.4))
+            p.round()
+            if who == TANK:
+                under(p, TANK, None, pos=(30, 0, -1))                  # the main swims now: its trail is left
+            surface_start(self, p, HEAL, 19, (5, 0, -2))
+            for _ in range(2):
+                under(p, HEAL, 17, pos=(5, 0, -2))
+                p.round()
+            under(p, HEAL, 16, pos=(5, 0, -2))
+            d = p.round()[HEAL]
+            s = lines(p, HEAL)[-1]
+            if who == TANK:
+                self.assertEqual((s["how"], d["action"]), ("none", None), who)
+            else:
+                self.assertEqual((s["how"], act(d)["pos"], s["to_ref"]["member"]), ("dry_any", [11.0, 0.0, 5.4], who))
 
     def test_dry_any_skips_a_high_point_for_a_lower_one_and_has_none_without_it(self):
         """After up (the air where it is): two dry points under 8 yd across, the main's trail 5 yd up (6.4 yd off) and
