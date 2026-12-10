@@ -813,6 +813,26 @@ class RefusedBefore(unittest.TestCase):
                 self.assertEqual(pos, [round(v, 2) for v in self.east(base, 2 * step)], "to where he stands")
                 self.assertIn("the follow was refused 35 s ago in this out-of-combat stretch", why)
 
+    def test_the_kept_window_while_the_main_stands_beyond_5_yd(self):
+        """review-small2-postapproval4-20261210 item 1 (the low test gap): F3's kept window in _stall_goes_on (the main
+        stands beyond FOLLOW_MAX_YD after a refusal), the reviewer's sweep row: the scene of main_stands_beyond_5_yd
+        with the main 12 yd a round (rounds 7-16, then it stands), the follower's refused walk 10 yd a round. The follow
+        again round 16 (30 yd), follow_main's re-send round 19 (12 yd), the walk round 20: its window from round 16's
+        first send; from round 19's re-send (f["sent"], fd6a4a1's time; mutations_small2 b50) round 21. The mage the
+        same."""
+        for sim, who in ((Sim, "Owenheal"), (TM.Sim, "Owenfrost")):
+            with self.subTest(who=who):
+                s, out = self.refused_at_the_start(walk_yd=10.0, sim=sim)
+                p = along(START, STEP, 9.0)
+                self.on(s, out, [self.east(p, 12.0 * min(k, 10)) for k in range(1, 30)])
+                sent = [i for i, d in enumerate(out) if follows(d)]
+                self.assertEqual(sent[:4], [2, 4, 16, 19])
+                self.assertEqual([follows(out[i]) for i in (16, 19)], [("B_out_of_combat/follow_main", "Owentank 30 yd"),
+                                                                        ("B_out_of_combat/follow_main", "Owentank 12 yd")])
+                self.assertEqual(self.walks(out), [6, 20])
+                self.assertEqual(out[20]["by"], f"{who}/B_out_of_combat/follow_stalled")
+                self.assertIn("the follow was refused", moves(out[20])[2])
+
     def test_the_kept_window_goes_with_the_refusal(self):
         """F3 only while the refusal is held: the follow moves Owenheal again (0.4 yd, then 1.2 yd: round 21, as in
         test_the_follow_moving_it_again_forgets_it) and the refusal goes; the main stands, then sets off 13 yd in one

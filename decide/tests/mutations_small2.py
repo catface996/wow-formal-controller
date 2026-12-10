@@ -55,7 +55,11 @@ to the same one keeps the first send's time as the window's start (b48 that undo
 else too); b14, b22 and b30 follow the lines it changed. Left out as equivalent in practice: the window from the
 previous send instead of the first (old["sent"] for old.get("window", old["sent"])): with a refusal held only
 b_follow sends the follow again to the same one, at least REFOLLOW_S less TICK_SLACK_S apart, so the window's first
-sample (FOLLOW_STALL_S less TICK_SLACK_S old) is never older than the previous send."""
+sample (FOLLOW_STALL_S less TICK_SLACK_S old) is never older than the previous send.
+
+After reviews/review-small2-postapproval4-20261210.md item 1 (merge-s34): b50, the kept window in _stall_goes_on (the
+main stands beyond 5 yd after a refusal) undone, which no test watched (test_follow_stalled.RefusedBefore
+test_the_kept_window_while_the_main_stands_beyond_5_yd now: the walk round 20, b50 round 21)."""
 import pathlib
 import sys
 
@@ -295,6 +299,10 @@ MUTS = [
     ("b49 the kept window goes over to a follow on someone else", S,
      '            if old and old.get("id") == a.get("target") and m.get("follow_refused_once"):',
      '            if old and m.get("follow_refused_once"):', FS),
+    # review-small2-postapproval4-20261210 item 1: the kept window in _stall_goes_on (the main stands beyond 5 yd)
+    ("b50 the stand beyond 5 yd from the re-send's time (F3 undone there)", S,
+     '            or a["t"] < f.get("window", f["sent"]) - TICK_SLACK_S or not a["me"] or a["id"] != main["id"]:',
+     '            or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] or a["id"] != main["id"]:', FS),
     # D': the start of a walk segment (longmove/engine.py _step / _start_on / _start_clock / _start_hold)
     ("d1 no short steps at the start", E, '        if c["start_step_yd"] and self._start_on():', '        if False:', LS),
     ("d2 the start step over a shorter step_yd", E, '            return min(c["step_yd"], c["start_step_yd"])',
