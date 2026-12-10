@@ -133,9 +133,14 @@ import threading
 import time
 
 from longmove import danger as danger_mod
-from lootplus import bags as lp_bags            # pure: loot+'s first-looter rule for the walker's own looting (B)
-from lootplus import config as lp_config
-from lootplus import plan as lp_plan
+try:            # pure: loot+'s first-looter rule for the walker's own looting (B); loot+'s trouble never stops the move
+    from lootplus import bags as lp_bags
+    from lootplus import config as lp_config
+    from lootplus import plan as lp_plan
+    LP_RULES_ERROR = None
+except Exception as _e:  # noqa: BLE001  review-small5-small6-followup-20261210 low 3: the old pick, said once
+    lp_bags = lp_config = lp_plan = None
+    LP_RULES_ERROR = f"{type(_e).__name__}: {_e}"[:160]
 
 ALIVE = "alive"
 GONE = ("dead", "ghost")
@@ -349,6 +354,7 @@ class Walker:
         self.lt = None               # the loot stage after a fight: {t0, queue, cur, done, failed} (_loot_tick); by
         #                              loot+'s rule also {pick, free0, took} (_loot_room)
         self.looter = None           # loot+ (lootplus/runner.py Looter) when the service hosts it (longmove/__main__.py)
+        self.lp_rules_said = False   # loot+'s rules did not import (LP_RULES_ERROR): said on one loot_scan line
         self.lp = None               # the loot step handed to loot+ (method 2): {run, t0} (_lp_tick)
         self.post_stop = False       # a pause is calm and the move hands back (retreat / near the end): loot, stop
         self.rested = None           # the rest is over: loot, then the resume event (its fields) and the walk
@@ -1601,7 +1607,10 @@ class Walker:
         loot+ delegation (docs/design-loot-plus-20261209.md 3.1 item 2; looter.delegating(): longmove_delegate on and
         loot+'s loot live): looter.start_run("longmove", ...) first; accepted: the walker waits for that run (_lp_tick,
         wait key loot) and looks at nothing itself; refused: it loots as always, its loot_scan line with
-        lootplus_refused. Not delegating: exactly as before (start_run is not called)."""
+        lootplus_refused. Not delegating: exactly as before (start_run is not called). Refused, its own loot picks by
+        loot+'s rule (loot_corpses' pick, Supervisor msg_32f5906e5ee8 B); when lootplus.bags / config / plan did not
+        import (LP_RULES_ERROR, review-small5-small6-followup-20261210 low 3) by the rule of before (the owner, else the
+        nearest member), the first such loot_scan line saying so (lootplus_rules)."""
         c = self.cfg
         enemy_yd = c["loot_enemy_retreat_yd"] if self.loot_retreat else c["loot_enemy_yd"]
         refused = None
@@ -1619,12 +1628,15 @@ class Walker:
                 return
             refused = r.get("why") or "?"
         extra = {"lootplus_refused": refused} if refused else {}
+        if refused and lp_plan is None and not self.lp_rules_said:
+            self.lp_rules_said = True
+            extra["lootplus_rules"] = f"loot+ 的拾取规则读不到（{LP_RULES_ERROR}），自己捡按原来的规则：归属的人，没有归属就最近的人"
         try:
             ans = self._call(self.main, "look", kinds=["creature"])
         except Exception as e:  # noqa: BLE001  no loot this time, the walk goes on
             self.log("loot_scan", error=str(e)[:160], **extra)
             return
-        pick = self._lp_pick(mem) if refused else None
+        pick = self._lp_pick(mem) if refused and lp_plan is not None else None
         todo, skipped = loot_corpses(ans, mem, mp, c, self.bag_full, enemy_yd=enemy_yd, done_ids=self.looted_ids,
                                      main=self.main, pick=pick)
         if todo or skipped or refused:
@@ -3740,7 +3752,7 @@ def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=(), ma
     looked at before each one (Walker._loot_room). Skipped: the owner outside the party, dead, drinking or with
     full bags; nobody to pick (its why)."""
     enemy_yd = cfg["loot_enemy_yd"] if enemy_yd is None else enemy_yd
-    ffa = (pick or {}).get("method") == lp_plan.FFA
+    ffa = pick is not None and pick.get("method") == lp_plan.FFA
     ents = [e for e in ((look or {}).get("entities") or []) if isinstance(e, dict)]
     if pick is not None:                               # nearest the main first: the room goes to the first looted
         ents.sort(key=lambda e: d3(pt(e.get("pos")), mp) if pt(e.get("pos")) and mp is not None else math.inf)
@@ -3785,11 +3797,17 @@ def loot_corpses(look, mem, mp, cfg, bag_full=(), enemy_yd=None, done_ids=(), ma
         else:
             out.append({"id": str(e["id"]), "name": name, "pos": p, "who": who, "yd": round(d, 1),
                         **({"why": pick_why} if pick_why else {}),
-                        **({"level": lp_plan.level_of(e.get("level"))} if lp_plan.level_of(e.get("level")) else {})})
+                        **({"level": loot_level(e.get("level"))} if loot_level(e.get("level")) else {})})
             if pick is not None:
                 given[who] = given.get(who, 0) + 1     # an owner's corpse takes his slots too
     out.sort(key=lambda t: t["yd"])
     return out, skipped
+
+
+def loot_level(v):
+    """A corpse's level for the loot line (lootplus.plan.level_of: a positive int); None when loot+'s rules did not
+    import (LP_RULES_ERROR)."""
+    return lp_plan.level_of(v) if lp_plan is not None else None
 
 
 def loot_took(ans):
@@ -3803,8 +3821,11 @@ def loot_took(ans):
 def loot_quality(ans, items=None):
     """Supervisor msg_32f5906e5ee8 B (as loot+'s corpse line, msg_beb3531da368): the looted items whose quality is
     known -> [{"id", "name", "quality", "class"?}]: the answer's own quality, else the item cache's (items: the hosted
-    loot+'s, lootplus.plan.item_marks; no game call); an item whose quality is not known is left out."""
+    loot+'s, lootplus.plan.item_marks; no game call); an item whose quality is not known is left out; [] when loot+'s
+    rules did not import (LP_RULES_ERROR)."""
     out = []
+    if lp_plan is None:
+        return out
     for x in (ans.get("items") if isinstance(ans, dict) else None) or []:
         if not isinstance(x, dict):
             continue

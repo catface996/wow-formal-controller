@@ -215,6 +215,52 @@ class Delegated(unittest.TestCase):
         self.assertEqual([(e["who"], e["ok"], e.get("why")) for e in wd.events if e["event"] == "loot"],
                          [("Owentank", True, None)] * 3, "his own corpses: no count, as before")
 
+    def test_without_loot_plus_rules_the_walker_starts_and_loots_as_before(self):
+        """Review-small5-small6-followup-20261210 low 3: lootplus failing to import (bags / config / plan; here the
+        package itself) leaves longmove.engine loadable (LP_RULES_ERROR); loot+ declines (yielding): the walker loots by
+        its rule of before, the loot_owner of each corpse (as with loot+ not hosted at all, here with lootplus
+        there), no why / level / quality; its first loot_scan line says loot+'s rules are unavailable, the next
+        fight's does not. (bea88af: the engine does not import.)"""
+        import importlib.util
+        import sys
+        from longmove import config as cfgmod
+        from longmove import engine
+        with mock.patch.dict(sys.modules, {"lootplus": None}):
+            spec = importlib.util.spec_from_file_location("longmove.engine_without_lootplus", engine.__file__)
+            eng = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(eng)
+        self.assertEqual((eng.lp_bags, eng.lp_config, eng.lp_plan), (None, None, None))
+        self.assertEqual(eng.LP_RULES_ERROR, "ModuleNotFoundError: import of lootplus halted; None in sys.modules")
+        picks = []
+        for lp in (FakeLooter(accept=False, why="yielding"), None):
+            wd = World(LONG)
+            w = eng.Walker(wd, dict(cfgmod.DEFAULTS)) if lp is not None else walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n in wd.m:
+                wd.m[n]["bags"] = {"free": 20, "total": 54, "age_s": 10}
+            fight(wd, w, [(3, 0, "Owentank"), (0, 12, "Owenheal"), (0, -14, "Owenblade")], looter=lp)
+            wd.corpses[0]["level"] = 11
+            for _ in range(120):
+                run(wd, w, 1, lp)
+                if len(wd.loots) == 3 and w.lt is None:
+                    break
+            fight(wd, w, [(2, 1, "Owenlight")], walk=2, looter=lp)
+            wd.corpses[0]["id"] = "17379391005022799999"           # another corpse (fight() numbers them from 0)
+            run(wd, w, 60, lp)
+            picks.append(sorted((m, c) for _, m, c in wd.loots))
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            self.assertEqual(len(loot), 4, lp)
+            scans = [e for e in wd.events if e["event"] == "loot_scan"]
+            self.assertEqual(len(scans), 2, lp)
+            if lp is not None:
+                self.assertFalse(any("level" in e or "quality" in e or "why" in e for e in loot), loot)
+                self.assertEqual([e["lootplus_refused"] for e in scans], ["yielding", "yielding"])
+                self.assertEqual([e.get("lootplus_rules") for e in scans],
+                                 [f"loot+ 的拾取规则读不到（{eng.LP_RULES_ERROR}），自己捡按原来的规则：归属的人，没有归属就最近的人",
+                                  None])
+        self.assertEqual(picks[0], picks[1], "the owners, as without loot+")
+
     def test_the_walker_waits_loot_max_s_plus_5_at_most(self):
         lp = FakeLooter()
         wd, w, _ = scenario(lp)
