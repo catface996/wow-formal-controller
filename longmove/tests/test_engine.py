@@ -5347,6 +5347,61 @@ class Loot(unittest.TestCase):
         todo, skipped = loot_corpses(look, mem, [0.0, 0.0, 0.0], cfgmod.DEFAULTS)
         self.assertEqual((todo, skipped), ([], [{"name": f"{self.PC} 0", "why": "Owenheal 在吃喝", "who": "Owenheal"}]))
 
+    def test_who_loots_when_lootplus_declined_loot_plus_rule(self):
+        """Supervisor msg_32f5906e5ee8 B (msg_499b7a04d9e2): with pick (loot+ declined the handed loot step) a corpse
+        that is nobody's goes by loot+'s first-looter rule (loot_pick): the most usable free slots within 15 yd of it
+        without a walk along (the main's free - 4, too few: not him), equal: the tank side, the nearest; nobody there:
+        the nearest; known room before not known; on a free for all a loot_owner in the party is no owner, one outside
+        it still a skip; another loot method: the owner as before; the corpse's level kept for the loot line."""
+        from longmove.engine import loot_corpses, loot_pick
+        from longmove import config as cfgmod
+        pos = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
+               "Owenblade": (1, 2, 0)}
+
+        def mem(free, **over):
+            out = {n: {"life": "alive", "pos": [float(v) for v in pos[n]], "map": 0,
+                       "bags": {"free": f, "age_s": 10} if f is not None else None} for n, f in free.items()}
+            for n, kw in over.items():
+                out[n].update(kw)
+            return out
+        ffa = {"method": "free_for_all"}
+        free = {"Owentank": 6, "Owenlight": 3, "Owenheal": 3, "Owenfrost": 3, "Owenblade": 5}
+        p, mp = [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]
+        self.assertEqual(loot_pick(mem(free), p, mp, "Owentank", pick=ffa),
+                         ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2"))
+        self.assertEqual(loot_pick(mem(dict(free, Owentank=10)), p, mp, "Owentank", pick=ffa),
+                         ("Owentank", "选 Owentank：空格 10，可用 6 最多（15 码内）"))
+        self.assertEqual(loot_pick(mem(dict(free, Owentank=5, Owenblade=3)), p, mp, "Owentank", pick=ffa),
+                         ("Owenblade", "选 Owenblade：空格 3 最多（15 码内）；Owentank 空格 5，可用 1 < 2，主力不拾"),
+                         "the main kept; equal 3: the tank side, the nearest (Owenblade 1.0 yd, Owenlight 1.4)")
+        alone = {"Owentank": {"life": "alive", "pos": [0.0, 0.0, 0.0], "bags": {"free": 4, "age_s": 10}}}
+        self.assertEqual(loot_pick(alone, p, mp, "Owentank"), (None, "Owentank 空格 4，可用 0 < 2，主力不拾"))
+        self.assertEqual(loot_pick(mem({n: 1 for n in pos}), p, mp, "Owentank"), (None, "包满：没有空格够的人能捡"))
+        far = [8.0, 0.0, 0.0]                                 # Owenheal / Owenfrost would need the main along
+        self.assertEqual(loot_pick(mem(dict(free, Owenheal=22, Owenblade=1)), far, mp, "Owentank")[0], "Owenlight")
+        self.assertEqual(loot_pick(mem(dict(free, Owenheal=22)), [1.0, 0.0, 0.0], mp, "Owentank")[0], "Owenheal",
+                         "within 4 yd of the main: no walk along")
+        stale = mem(dict(free, Owenlight=None, Owenblade=None), Owentank={"pos": [40.0, 0.0, 0.0]},
+                    Owenheal={"pos": [30.0, 0.0, 0.0]}, Owenfrost={"pos": [31.0, 0.0, 0.0]})
+        self.assertEqual(loot_pick(stale, [16.0, 0.0, 0.0], mp, "Owentank"),
+                         ("Owenheal", "选 Owenheal：15 码内不用陪走的人空格都读不到，选空格读得到的里最近的（14 码）；Owentank 空格 6，可用 2"),
+                         "known room 14 yd off (needs the main along) before not known within 15 yd")
+        self.assertEqual(loot_pick(mem(free, Owenblade={"drinking": True}), p, mp, "Owentank", bag_full={"Owenlight"})[0],
+                         "Owenheal", "not drinking, not bag_full (equal 3: Owenheal, then Owenfrost by the order)")
+        look = {"entities": [dict(self.corpse(0, (1, 1, 0), "Owentank"), level=18),
+                             self.corpse(1, (2, 1, 0), "Stranger"), self.corpse(2, (1, 2, 0))]}
+        todo, skipped = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank", pick=ffa)
+        self.assertEqual([(t["who"], t.get("why"), t.get("level")) for t in todo],
+                         [("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2", 18),
+                          ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2", None)])
+        self.assertEqual(skipped, [{"name": f"{self.PC} 1", "why": "拾取者 Stranger 不在队伍里", "who": "Stranger"}])
+        todo, _ = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank", pick={"method": "group"})
+        self.assertEqual([(t["who"], t.get("why")) for t in todo],
+                         [("Owentank", None), ("Owenblade", "选 Owenblade：空格 5 最多（15 码内）；Owentank 空格 6，可用 2")])
+        todo, _ = loot_corpses(look, mem(free), mp, cfgmod.DEFAULTS, main="Owentank")
+        self.assertEqual([(t["who"], t.get("why")) for t in todo], [("Owentank", None), ("Owenblade", None)],
+                         "no pick: exactly as before (the owner; the nearest)")
+
     # --- loot review 2026-12-07 (review-longmove-loot-20261207.md) ------------------------------------------------
     def test_no_loot_at_a_pier_the_boat_still_takes_everyone(self):
         """Review 1: looting moved the main 28 yd inland at the pier; the boat stage never walks it back."""

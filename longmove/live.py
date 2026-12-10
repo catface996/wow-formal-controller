@@ -244,6 +244,9 @@ def member_view(m):
             "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
             "swimming": bool(m.get("swimming")), "level": m.get("level"),
+            # the record's bag read ({free, total, age_s}): the walker's own looting picks by loot+'s rule, the most
+            # usable free slots (engine.loot_pick, Supervisor msg_32f5906e5ee8 B)
+            "bags": {k: m["bags"].get(k) for k in ("free", "total", "age_s")} if isinstance(m.get("bags"), dict) else None,
             # the underwater-breath bar as the status read it ({remaining_sec, max_sec, state}, None while it breathes):
             # the walk waits for a member short of air (engine.short_of_air, W5)
             "breath": m.get("breath") if isinstance(m.get("breath"), dict) else None,

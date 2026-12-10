@@ -651,6 +651,14 @@ class Live(unittest.TestCase):
         self.assertEqual(keys - set(mv), set(), "fields the walker reads that the real view never fills")
         self.assertEqual(mv["transports"][0]["id"], "177")
 
+    def test_member_view_passes_the_bag_read(self):
+        """Supervisor msg_32f5906e5ee8 B: the walker's own looting picks by the free slots (engine.loot_pick), so
+        member_view passes the record's bag read (free, total, age_s); none read: None."""
+        from longmove.live import member_view
+        mv = member_view({"pos": [1, 2, 3], "life": "alive", "bags": {"free": 6, "total": 54, "age_s": 12.5, "x": 1}})
+        self.assertEqual(mv["bags"], {"free": 6, "total": 54, "age_s": 12.5})
+        self.assertIsNone(member_view({"pos": [1, 2, 3], "life": "alive"})["bags"])
+
     def test_member_view_passes_the_breath_bar_and_its_age(self):
         """Review-breath-w1-w5-20261209 item 9: W5 gets the breath only through member_view (the tests' world bypasses
         it): the bar's value and the status age (item 7), not only the keys."""

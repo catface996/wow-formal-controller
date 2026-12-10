@@ -130,6 +130,39 @@ class Delegated(unittest.TestCase):
             scan = [e for e in wd.events if e["event"] == "loot_scan"]
             self.assertEqual(scan[0]["lootplus_refused"], why)
 
+    def test_a_refusal_s_own_loot_picks_by_loot_plus_rule_with_level_and_quality(self):
+        """Supervisor msg_32f5906e5ee8 B (msg_499b7a04d9e2): loot+ declined (yielding): the walker's own loot picks as
+        loot+ would (its config: a free for all on the continent, so Owentank's loot_owner is no owner; the most usable
+        free slots within 15 yd, the main's free - 4): Owenblade (19), not Owentank (6, usable 2); the loot line says
+        why, the corpse's level and the item's quality (loot+'s item cache, no call). loot+'s config on group loot:
+        the owner as before. Not handed over at all (the switch off): exactly as before, the owner. (33eeb04: the
+        owner, no why / level / quality.)"""
+        from lootplus import config as lp_config
+        bat = {"id": 6293, "name": "Dried Bat Blood", "count": 1}
+        for method, deleg, who in (("free_for_all", True, "Owenblade"), ("group", True, "Owentank"),
+                                   ("free_for_all", False, "Owentank")):
+            lp = FakeLooter(delegating=deleg, accept=False, why="yielding")
+            lp.cfg = dict(lp_config.DEFAULTS, loot_method={"continent": method, "instance": "master"})
+            lp.items = {6293: {"id": 6293, "name": "Dried Bat Blood", "class": "trade_goods", "quality_id": 1}}
+            wd = World(LONG)
+            w = walker(wd)
+            w.looter = lp
+            assert w.start("0:1,2,3")["ok"]
+            for n, f in {"Owentank": 6, "Owenlight": 3, "Owenheal": 3, "Owenfrost": 3, "Owenblade": 19}.items():
+                wd.m[n]["bags"] = {"free": f, "total": 54, "age_s": 10}
+            fight(wd, w, [(3, 0, "Owentank")], looter=lp)
+            x, y, z = wd.m["Owentank"]["pos"]
+            wd.m["Owenblade"]["pos"] = [x + 1.0, y + 1.0, z]
+            wd.corpses[0]["level"] = 11
+            wd.loot_answers[wd.corpses[0]["id"]] = {"gold": 3, "items": [dict(bat)], "remaining": [], "all_stored": True}
+            run(wd, w, 60, lp)
+            loot = [e for e in wd.events if e["event"] == "loot"]
+            self.assertEqual([(e["who"], e["ok"]) for e in loot], [(who, True)], (method, deleg))
+            self.assertEqual((loot[0]["level"], loot[0]["quality"]),
+                             (11, [{"id": 6293, "name": "Dried Bat Blood", "quality": 1, "class": "trade_goods"}]))
+            self.assertEqual(loot[0].get("why"), "选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 6，可用 2"
+                             if who == "Owenblade" else None, (method, deleg))
+
     def test_the_walker_waits_loot_max_s_plus_5_at_most(self):
         lp = FakeLooter()
         wd, w, _ = scenario(lp)
