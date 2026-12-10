@@ -140,7 +140,7 @@ flowchart TD
     B -- "有人没有" --> N["谁都不飞，停下说明是谁"]
     G -- 矿道地铁 --> TR["五人走进入口（进地铁地图）→ 站台\n车停靠、还有 6 秒以上才开、五人都在车旁：同一轮全部上车"]
     TR --> TR2["每秒看车：在远处那站停靠了，同一轮全部下车\n走进这一站的出口（回到大陆地图）"] --> G
-    G -- 坐船 --> SH["五人站在码头；船停在码头 60 码内、还有 10 秒以上才开：同一轮全部上船"]
+    G -- 坐船 --> SH["五人站在等船点（码头点往回 40 码，岸上）；船停在码头 60 码内、还有 10 秒以上才开：同一轮全部 board_transport 上船"]
     SH --> SH2["船停靠在目的码头 80 码内：同一轮全部下船"] --> G
     TR -- "车开走时有人没上去" --> SP["停下，标出队伍分开了（split）"]
     G -- "电梯 / 传送门 / 炉石" --> X["停下，给出这一段的做法，交回给执行者"]
@@ -201,6 +201,11 @@ Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退�
 - 上车用的"还有几秒开"扣掉了快照的年龄，并给五次上车调用留了时间（`min_board_s` + 每人 0.2 秒）。
 - 下车：每人的 leave_transport 成功，或者 status 连续两秒以上显示没人在车上，就算下完了。谁都没下来车又开了：接着坐，等它下一次到站；有人下来了、有人没下来车又开了：分开，停下。
 - 等船时大家站在上一段步行的终点（码头栈桥上）附近，不往码头点走（大多数码头点是船停的位置，在水上）。
+- **走到码头的那段步行停在岸上的等船点，不停在码头点**（small-3 第 1 条，Supervisor msg_e1fbdb931e51 / msg_62793c5505ad；2026-12-10 02:06–02:12 奥伯丁 → 米奈希尔港）：下一段是坐船（不是飞艇）时，这段步行第一次拿到走到码头的 path_plan 路线，就沿这条路线从码头点往回 `ship_wait_yd`（40）码取等船点（就是下面"有人在全队上船之前自己走上了甲板"里的那个点），路线在那里截断，这段步行的终点改成它、到点半径 5 码，主力最后一步停在那里，不再往码头点（船停的位置，在水上）走；之后打架、卡住重新规划也走到它。事件 `ship_wait`（`how: route`，`at`、`pier`、`pier_yd`）。从主力现在的位置沿路线到码头不到 40 码时照旧（`how: inside`：到点半径 40 码，等船点照旧往这段步行的起点方向找）。
+  - 等船点在水里：坐船这一段开始以后、还没人上甲板时，主力站在等船点，而且一次在这一段开始以后读到的新鲜 status 说它在游泳，就改到这段步行路线上主力最后一个不在游泳的检查点（主力的 status 说不在游泳时它站的位置，W6a 记的 `main_dry`；离那里平面 6 码、上下 3 码内的路线检查点里最后一个），主力走过去，其他人照旧围着主力等。这个点要在码头点 80 码（2 × `ship_wait_yd`）内，更远就不改（船可能不在 look 里，走过去也太久）。`ship_wait` 事件 `how: dry`（`why: wet`，`at`、`pier_yd`、`was` 原来的等船点）；没有这样的点是 `how: wet`（`dry`、`dry_yd`、`cap_yd`），照旧在等船点等。等船点不知道（`_wait_point` 算不出来）时同样找这个点（`why: unknown`），没有就照旧在步行结束的地方等（`how: none`）。
+  - 船靠岸时把人带上了船：一个人的 transport 标志亮起来时，这条船（look 里 type 是 ship）没有显示停靠，而且已经超过 settle 秒没显示停靠（刚开走时标志晚一两轮才亮的，仍算自己走上了甲板，照旧），就算"船靠岸时带上去的"。船还没停稳就等（`wait_key: car`，"船靠岸时把 X 带上了船：等它停稳，全员 board_transport 上船"，事件 `docked_around`）：这期间不算开船，也不算分开。停稳、时间够、大家都在上船距离内（远的照旧先走近）时，所有人，包括被带上去的，同一轮 board_transport，服务器把人放到甲板上（board 事件带 `carried`）；被带上去的人的 board_transport 被服务器以"已经在船上"拒绝时，照旧按稳定的标志算上了船。自己走上甲板的人（标志在船停着时亮的）规则不变：算上了船、不再 board_transport；时间不够时先下船（`off_deck`）；分开的规则也不变。以前船从一部分人身上开过去时，标志先稳定的人在船还没停稳时就被当成"走上了船，船开了"，按分开停下（测试里先后差 1 秒就会这样）。
+  - 来由：02:06:53 落地，第 3 段步行沿岸边的水游到码头附近（从 02:07:30 起主力一直在游泳），02:08:08 在离码头点约 39 码处结束（原来的到点半径 40 码）：这里就是等船点的位置，也在水里；02:09:31 Serenity's Shore 靠岸时从五个人身上开过去，五个人的标志在船还在动时亮起，02:09:36 记成五个人 `walked_on`、没有 board_transport，直接坐船；Owenlight 和 Owenblade 在甲板下 z ≈ -2.2，气在掉。这次的路线从码头点往回 200 码都在水里，所以在这里起作用的是"等船停稳再全员 board_transport"和下面的上船检查，等船点本身仍在水里（`how: wet`）；码头前有一段岸的地方，大家就在岸上等，船不会从他们身上开过去。
+  - 飞艇（route 的名字里有"飞艇" / zeppelin；联盟队伍用不到，飞艇塔顶旁边的码头点在空中、没有水）和地铁都照旧。
 - 有人在全队上船之前自己走上了甲板（2026-12-08 04:15 米奈希尔港，Supervisor 报告：最后一步的落点在停着的船上，坦克走上了船，治疗和法师的守护跟着它也上去了，圣骑和盗贼留在栈桥上；船开走，三个人到了黑海岸没下船，又被带回米奈希尔港）。坐船这一段的等船由 `_dock_ship` 处理，每一轮看五个人的 transport 标志（来自 status，会晚一两轮）和它上次变化的时间：
   - 船停着、五人都在上船距离内、时间够（离开船还有 `min_board_ship_s` + 每人 0.2 秒以上）：上船。标志已经稳定 settle（2 + 2×status_s）秒显示在船上的人算上了船，不再发 board_transport；其余的人发 board_transport。标志刚亮、board_transport 被服务器以"已经在船上"拒绝的人，在上船阶段等标志稳定后也算上了船。
   - 船停着、有人在上船距离外，但时间还够最远那个人走到离船 `ship_board_yd` − 5 码（按跑速算）再加 settle 再上船：让他们走过去（`走近船`）。这时有人走上甲板没关系，稳定后算上了船。
@@ -265,7 +270,7 @@ Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退�
 
 ## 日志
 
-`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ danger_refused（高等级怪，没有出发）/ danger_old（规划的路线经过太旧、不再拦路的位置，W-D）/ danger_dropped（看得到却不在，删掉一个位置，W-D；同一位置离上次删点不到 300 秒的不记）/ danger_error / call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ backoff（开始或不再跟着采集器的退避，见"跟着采集器退避"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
+`logs/longmove.jsonl`，一行一个事件：serve / start（路线各段）/ segment / path（path_plan 的结果）/ step（每个 move_to）/ pause / calm / resume / wait / stuck / halt / fly_master / fly / landed / board（上车：谁上了、谁失败、还有几秒开；船靠岸时带上去的人 `carried`）/ ship_wait（走到码头的步行停在哪个等船点、等船点在水里时改到哪，small-3）/ docked_around（船靠岸时把人带上了船，等它停稳）/ ride_stage（station / leave / exit / done）/ replan / segment_done / end（到达）/ stop（原因，split）/ notify / notify_failed（start 的通知：how 是 reply / handoff / cc，message_id 或 error）/ notify_retry / notify_gave_up / notify_dropped / notify_recover（服务启动时补发）/ outbox_bad（放到一边的坏记录，原样存进 notify_outbox.bad.json）/ outbox_save_failed / outbox_error / outbox_command（outbox 命令做了什么或为什么没做）；一轮卡住的通知记成 notify，how 是 stall / stall_forward / stall_skipped / loot_scan / loot / loot_done（战后拾取，见上）/ danger_refused（高等级怪，没有出发）/ danger_old（规划的路线经过太旧、不再拦路的位置，W-D）/ danger_dropped（看得到却不在，删掉一个位置，W-D；同一位置离上次删点不到 300 秒的不记）/ danger_error / call_failed / call_busy（游戏服务器以忙为由拒绝了一次调用，见上面"怎么走"里的"服务器忙"）/ backoff（开始或不再跟着采集器的退避，见"跟着采集器退避"）/ fly_recheck（flight_map 等过服务器，下一轮再起飞）/ error（带 traceback：这一轮出错，移动停止，服务照常）/ exit。和其他模块日志一样按天、按大小归档。fly 的回答丢了不会重发（可能已经起飞）。
 
 ## 已知限制（v1）
 
