@@ -1193,6 +1193,14 @@ check('breath surface: all failed, again; up tried once', f.text.includes('知�
 f = g({ breath: 'surface', how: 'dry_any', why: 'no_progress', from: [5, 0, -10], to: [10, 0, 1], left_s: 15.8, reach_yd: 39,
   to_ref: { source: 'main_dry', member: 'Owentank', yd: 12.1, yd_2d: 5, age_s: 4 } });
 check('breath surface: any dry point at another x, y (dry_any)', f.text.includes('去知道的任何一个干地（不在正上方）（主力 Owentank 4 秒前待过'), f);
+// review-small4-followup-20261210 medium 2: the air point out of reach, the last way when nothing else is known
+f = g({ breath: 'surface', how: 'air_far', why: 'no_progress', from: [62, 0, 19.2], to: [2, 0, 19.6], left_s: 15.8, reach_yd: 39.4,
+  progress_yd: 0, air_age_s: 4.2, skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'far', dry_any: 'none' } });
+check('breath surface: the air point out of reach, last (air_far)', f.text.includes('3 秒没往上走、也没靠近 → 回到最后能呼吸的点（算着游不到，但没有别的点了），从 (62, 0, 19) 到 (2, 0, 20)')
+  && f.text.includes('回到最后能呼吸的点（剩的气游不到）') && !/undefined|null/.test(f.text), f);
+f = g({ breath: 'ok', no_air_s: 22, low_s: 4, surfaced: true, sends: 5, how: 'air_far', early: false, risen_yd: 0.4, left_s: null, at: [2, 0, 19.6] });
+check('breath ok after air_far', f.text.includes('最后是回到最后能呼吸的点（算着游不到，但没有别的点了）'), f);
+check('the breath key tip: the air point out of reach last', R.KEY_TIP.breath.includes('任何一个不在正上方的干地，最后才是游不到的回气点'), R.KEY_TIP.breath);
 f = g({ breath: 'surface', how: 'none', why: 'no_progress', from: [0, 0, -10], to: null, left_s: 15.8, reach_yd: 39,
   skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'none', dry_any: 'none' } });
 check('breath surface: no way known, it waits and looks again', f.cls === 'c-incident' && f.text.includes('没有知道的出水点') && f.text.includes('每 3 秒再找')

@@ -76,7 +76,10 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
     point: review-small4-20261210 medium 1, one out of reach is skipped "far"); then "dry_any" (the nearest
     known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
-    of reach, never one more than DRY_MAX_UP_YD above it). A way's point that made no progress (rose / came closer
+    of reach, never one more than DRY_MAX_UP_YD above it); last "air_far" (the same last point with air without the
+    reach check: "far" only orders the ways, review-small4-followup-20261210 medium 2; with nothing else known
+    b683005 held and drowned, the reviewer's probe: the air point 50 / 60 / 70 yd off with 18 / 22 / 26 s left, all
+    three reached it with 2-4 s to spare). A way's point that made no progress (rose / came closer
     less than RISE_MIN_YD in RESEND_S; arriving there without air is none either, judged on a status read after it
     first got there: review-small4-20261210 low 3, the row surface_there holds until then) or that the server refused
     is failed for the episode; the next pick is the first
@@ -126,7 +129,8 @@ pass; console key kind 「水下呼吸」):
   unfollow  the stop_follow before surfacing (W1): early (true: stuck, surfacing at stage 2), following (this guard
             knew of a follow), seconds left.
   surface   the way chosen or changed (first try, refused, no progress, found after none): how (dry_own / dry_member /
-            dry_main / up / air / dry_any / none; older lines: shore, shore_main, shore_own), why (first / refused /
+            dry_main / up / air / dry_any / air_far (the air point out of reach, the last way) / none; older lines:
+            shore, shore_main, shore_own), why (first / refused /
             no_progress / found), from, to, reach_yd; early on the first one of a stuck episode; to_ref for the dry
             ways (source own_dry / member / main_dry, member, yd, yd_2d, age_s); skipped (a way with no point now and
             why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it) / far (out
@@ -188,10 +192,11 @@ UP_TRIES = 1   # "up" windows an episode (the Supervisor: at most one try, or no
 # yd: a point taken right as it walked into the water can lie that far in; the progress check then moves on); one point
 # every DRY_SPACING_YD, the newest DRY_KEEP, none older than DRY_FORGET_S; none while its map is not known
 DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0
-# the ways in turn (small-4 A): the three dry sources first, then at most one "up", the last point with air, any known
-# dry point at another x, y (before small-4: up, air, shore_main, shore_own)
+# the ways in turn (small-4 A): the three dry sources first, then at most one "up", the last point with air within
+# reach, any known dry point at another x, y, and last the last point with air also out of reach ("air_far":
+# review-small4-followup-20261210 medium 2, "far" only orders the ways; before small-4: up, air, shore_main, shore_own)
 DRY_WAYS = ("dry_own", "dry_member", "dry_main")
-WAYS = DRY_WAYS + ("up", "air", "dry_any")
+WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")
 LEVEL = {1: ("notice", "提示"), 2: ("important", "重要"), 3: ("warning", "警告")}
 EARLY = ("stuck", "main_up")   # due()'s early surfacings (W3; W6a item 4): logged early
 MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for this character (default off)
@@ -725,15 +730,18 @@ def _target(c, how, pos, r, ep):
         return _dry(c, how, pos, r, ep)
     if how == "up":
         return (None, "tried") if ep.get("up_n", 0) >= UP_TRIES else (_up_point(pos), {})
-    if how == "air":
+    if how in ("air", "air_far"):
         air = c.memory.get(AIR) or {}
         if not air.get("pos"):
             return None, "none"
         if dist(pos, air["pos"]) <= ARRIVE_YD:
             return None, "here"
-        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):
+        if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):
             # out of reach as a dry point would be (review-small4-20261210 medium 1): one it cannot swim to in the air
-            # left keeps making progress all the way and stood before dry_any's near points until it drowned
+            # left keeps making progress all the way and stood before dry_any's near points until it drowned. "far"
+            # only orders the ways: "air_far", the last one, is the same point without this check
+            # (review-small4-followup-20261210 medium 2: with nothing else known b683005 held and drowned; reach_yd
+            # is a cautious guess, 60 yd with 22 s left are 12.8 s of straight swimming)
             return None, "far"
         if _failed(ep, air["pos"]):
             return None, "failed"

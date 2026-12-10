@@ -1276,7 +1276,7 @@ class Dry(unittest.TestCase):
             self.assertEqual(a["pos"], want, case_)
 
     def test_the_ways_and_their_order(self):
-        self.assertEqual(breath.WAYS, ("dry_own", "dry_member", "dry_main", "up", "air", "dry_any"))
+        self.assertEqual(breath.WAYS, ("dry_own", "dry_member", "dry_main", "up", "air", "dry_any", "air_far"))
         self.assertEqual((breath.MIN_AWAY_YD, breath.UP_TRIES), (8.0, 1))
 
     def test_a_longer_bar_starts_over_and_up_may_be_tried_again(self):
@@ -1896,7 +1896,7 @@ class Hillsbrad20261209(unittest.TestCase):
             self.assertEqual((surf[0]["skipped"], surf[1]["skipped"]),
                              ({"dry_own": "none", "dry_member": "near", "dry_main": "near"},
                               {"dry_own": "none", "dry_member": "near", "dry_main": "near", "up": "tried", "air": "here",
-                               "dry_any": "none"}), n)
+                               "dry_any": "none", "air_far": "here"}), n)
             self.assertEqual([c[2] for c in self.p.games[n].acts() if c[1] == "move_to"],
                              [{"x": -777.6, "y": -280.8, "z": 42.6}], f"{n}: the one move up, nothing after it")
 
@@ -2181,6 +2181,72 @@ class AirOutOfReach(unittest.TestCase):
         surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
         self.assertEqual([r["how"] for r in surf[:2]], ["up", "air"])
         self.assertEqual(surf[1]["to"], [32.0, 0.0, 19.6])
+
+
+LAKE_AIR = (2.0, 0.0, 19.6)
+
+
+class Lake(DuskRiver):
+    """DuskRiver's server, deep water everywhere but a breathable spot (a shallow, a gap in the ice) within 2.5 yd of
+    LAKE_AIR (the reviewer's probe_airfar.py)."""
+
+    @staticmethod
+    def zone(pos):
+        return "shallows" if math.hypot(pos[0] - LAKE_AIR[0], pos[1] - LAKE_AIR[1]) <= 2.5 else "deep"
+
+
+class AirFarLastWay(unittest.TestCase):
+    """review-small4-followup-20261210 medium 2: the air point out of reach is skipped "far" only to put the other ways
+    first; when nothing else is known it is the last way ("air_far", WAYS' last). The reviewer's probe: it breathed last
+    at LAKE_AIR, the four others swim 40-55 yd east (no dry ground known to anyone), it is stuck in deep water east of
+    the air point with 18 / 22 / 26 s left: b683005 went up once, then "none" (HOLD every round) and drowned in all
+    three; without the reach check it swam there with 2-4 s left."""
+
+    def run_lake(self, dist_x, bar):
+        p = Party(who=(HEAL,))
+        for n, q in ((TANK, (dist_x + 40, -30, 19.5)), ("Owenlight", (dist_x + 45, -30, 19.5)),
+                     ("Owenblade", (dist_x + 50, -30, 19.5)), ("Owenfrost", (dist_x + 55, -30, 19.5))):
+            under(p, n, None, pos=q)                                  # everyone else swims (no dry ground known)
+        under(p, HEAL, None, pos=LAKE_AIR)                            # its last breath
+        p.round()
+        lake = Lake(p, (HEAL,))
+        lake.bar[HEAL] = bar
+        lake.status(HEAL, [dist_x, 0.0, 19.2])
+        for _ in range(40):
+            p.round()
+            lake.tick()
+            if any(r["breath"] == "ok" for r in lines(p, HEAL)) or lake.bar.get(HEAL, 1) <= 0:
+                break
+        return p, lake
+
+    def test_the_air_point_out_of_reach_is_still_taken_when_it_is_the_only_one(self):
+        for yd, bar in ((50, 18.0), (60, 22.0), (70, 26.0)):
+            p, lake = self.run_lake(LAKE_AIR[0] + yd, bar)
+            surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
+            self.assertEqual([(r["how"], r["why"]) for r in surf], [("up", "first"), ("air_far", "no_progress")], yd)
+            self.assertEqual((surf[1]["to"], surf[1]["skipped"]["air"], surf[1]["skipped"]["dry_any"]),
+                             (list(LAKE_AIR), "far", "none"), yd)
+            self.assertLess(surf[1]["reach_yd"], yd, f"{yd}: out of reach_yd")
+            ok = [r for r in lines(p, HEAL) if r["breath"] == "ok"]
+            self.assertTrue(ok and ok[0]["surfaced"] and ok[0]["how"] == "air_far", (yd, ok))
+            self.assertGreater(lake.low[HEAL], 0.0, f"{yd}: it breathes again (b683005: 0 s left, drowned)")
+            self.assertNotIn("none", [r["how"] for r in surf], yd)
+
+    def test_a_failed_dry_any_point_then_the_air_point_out_of_reach(self):
+        """AirOutOfReach's case without its way in (Owenlight on the bank 6 yd off, the air point 60 yd off): dry_any
+        first; when that point makes no progress (a wall between), the air point is next, not "none"."""
+        p = Party(who=(HEAL,))
+        under(p, HEAL, None, pos=(2, 0, 19.6))
+        p.round()
+        on_land(p, "Owenlight", pos=(62, 6, 20))
+        under(p, TANK, None, pos=(80, -30, 19.5))
+        for left in (19, 18, 17, 16, 15, 14, 13, 12, 11, 10):
+            under(p, HEAL, left, pos=(62, 0, 19.2))                    # nothing moves it
+            p.round()
+        surf = [r for r in lines(p, HEAL) if r["breath"] == "surface"]
+        self.assertEqual([r["how"] for r in surf], ["up", "dry_any", "air_far"])
+        self.assertEqual((surf[2]["why"], surf[2]["to"], surf[2]["skipped"]["air"], surf[2]["skipped"]["dry_any"]),
+                         ("no_progress", [2.0, 0.0, 19.6], "far", "none"), "dry_any's one point failed")
 
 
 class HighDryPoint(unittest.TestCase):

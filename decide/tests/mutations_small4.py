@@ -20,7 +20,8 @@ low 4 the 4 yd height cap; low 6 the water.json writes; low 7 the text's place i
 Supervisor msg_a7f6798a3bf4 (2) the main_wait key line; low 5 the water radii 40 / 15; medium 2 the main walks back
 beside one waiting ashore, Supervisor msg_ce1b1a40d89b).
 Fix round 2 of review-small4-followup-20261210 (the rows at the end): medium 1 only the healer's and the mage's wait
-ashore counts (b_follow publishes it, longmove trusts only follow_skip members).
+ashore counts (b_follow publishes it, longmove trusts only follow_skip members); medium 2 the air point out of reach
+is the last way (air_far), not dropped.
 Left out as equivalent: _seen_t's collector time replaced by now (the Party fixture's source ts is its now); there_t
 also kept for "up" (w_there_unread leaves "up" out itself); main_wait's clock from the shore wait's ashore_t (set in the
 same pass as wet_t, never before: the shore wait also needs the main in the water)."""
@@ -39,12 +40,14 @@ E, WM, H, V = "longmove/engine.py", "longmove/water.py", "longmove/http.py", "lo
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
     # item a: a dry point 8 yd off in 2-D that it can reach first; up at most once
-    ("a up first again", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any")', 'WAYS = ("up",) + DRY_WAYS + ("air", "dry_any")', D),
+    ("a up first again", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")',
+     'WAYS = ("up",) + DRY_WAYS + ("air", "dry_any", "air_far")', D),
     ("a members before its own trail", B, 'DRY_WAYS = ("dry_own", "dry_member", "dry_main")',
      'DRY_WAYS = ("dry_member", "dry_own", "dry_main")', D),
     ("a the main's trail before the members", B, 'DRY_WAYS = ("dry_own", "dry_member", "dry_main")',
      'DRY_WAYS = ("dry_own", "dry_main", "dry_member")', D),
-    ("a no dry_any", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any")', 'WAYS = DRY_WAYS + ("up", "air")', D),
+    ("a no dry_any", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")', 'WAYS = DRY_WAYS + ("up", "air", "air_far")',
+     D),
     ("a straight above counts", B, "MIN_AWAY_YD = 8.0\n", "MIN_AWAY_YD = 0.0\n", D),
     ("a 7 yd", B, "MIN_AWAY_YD = 8.0\n", "MIN_AWAY_YD = 7.0\n", D),
     ("a 8 yd in 3-D", B, "        if _d2(pos, p) < MIN_AWAY_YD:", "        if dist(pos, p) < MIN_AWAY_YD:", D),
@@ -103,7 +106,8 @@ MUTS = [
     ("a found after none not said", B, '        why = "found"\n', "        pass\n", D),
     ("a a failed air point again", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n', "", D),
     # the fix round of review-small4-20261210 (medium 1): the air point out of reach is skipped like a dry point
-    ("a air out of reach taken", B, '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', "        if False:\n", D),
+    ("a air out of reach taken", B, '        if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n',
+     "        if False:\n", D),
     # low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most 4 yd above it, every source and dry_any
     ("a no height cap (930baf1)", B, "    return me is not None and its is not None and its - me > DRY_MAX_UP_YD\n",
      "    return False\n", D),
@@ -321,6 +325,15 @@ MUTS = [
      "            waits = self._shore_waits()\n"
      '            ashore = [(n, d, p) for n, d, p in far if (waits.get(n) or {}).get("ashore") is True\n'
      '                      and n in c["follow_skip"]]', LW),
+    # medium 2: "far" only orders the ways; the air point out of reach is the last way (air_far)
+    ("a no air_far (b683005)", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")',
+     'WAYS = DRY_WAYS + ("up", "air", "dry_any")', D),
+    ("a air_far before dry_any", B, 'WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")',
+     'WAYS = DRY_WAYS + ("up", "air", "air_far", "dry_any")', D),
+    ("a air_far with the reach check", B, '        if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n',
+     '        if dist(pos, air["pos"]) > reach_yd(r["left_s"]):\n', D),
+    ("a air_far takes a failed air point", B, '        if _failed(ep, air["pos"]):\n            return None, "failed"\n',
+     '        if how == "air" and _failed(ep, air["pos"]):\n            return None, "failed"\n', D),
 ]
 
 
