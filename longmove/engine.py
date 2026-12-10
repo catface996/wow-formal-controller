@@ -3418,7 +3418,10 @@ class Walker:
         waiting where it docks; all five flagged on deck while it still moved in, Owenlight and Owenblade under its
         deck at z -2.2, their breath draining). A flag seen coming on while this ship (type ship) does not show
         docked and has not shown docked for settle s (a flag a tick or two late after a walk on deck just before it
-        sailed is still a walk on deck, as before) -> r["carried"]. -> those of them the ship has not shown docked
+        sailed is still a walk on deck, as before), or, once it took some of them while it came in, within settle s of
+        its first docked reading at this stop (fix round, review-small3-20261210 item 6: the status is a tick or two
+        late, so the last ones its hull took may show only once it shows docked; without one taken while it came in,
+        such a flag is a walk on deck as before) -> r["carried"]. -> those of them the ship has not shown docked
         since: it is still coming in (_dock_ship waits for it to dock, then everyone boards with board_transport)."""
         r = self.r
         carried = r.setdefault("carried", {})
@@ -3427,11 +3430,15 @@ class Walker:
                 carried.pop(n)
         if car is None or car.get("type") != "ship":
             return []
-        seen = r.setdefault("docked_t", {})
+        seen, first = r.setdefault("docked_t", {}), r.setdefault("dock_from", {})
         cid = str(car["id"])
         last = seen.get(cid, -math.inf)
+        if docked and now - last > settle:
+            first[cid] = now                           # it docked (again): its first docked reading here
+        came_in = docked and any(t < first[cid] for t in carried.values())   # some it took while it came in
         for n in flagged:
-            if n not in carried and flags[n][1] == now and not docked and now - last > settle:
+            if n not in carried and flags[n][1] == now and (
+                    (not docked and now - last > settle) or (came_in and now - first[cid] <= settle)):
                 carried[n] = now
         if docked:
             seen[cid] = now

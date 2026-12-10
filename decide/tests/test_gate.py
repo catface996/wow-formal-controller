@@ -167,6 +167,19 @@ class InTheGuard(unittest.TestCase):
         order = [x.get("observe") or x.get("breath") for x in log if "observe" in x or "breath" in x]
         self.assertEqual(order[:2], ["transport", "aboard"], "the stop's line first, then its note")
 
+    def test_a_note_that_failed_then_the_breath_line_are_two_lines(self):
+        """review-small3-20261210 item 7 r15: the note's key carries its kind: in one transport episode a note that
+        failed (its log_error line, twice the same: one line) and then the bar's aboard line are two lines."""
+        drain = {"remaining_sec": 49.0, "max_sec": 60, "state": "draining"}
+        with mock.patch.object(gate.breath, "bar", side_effect=ValueError("bad bar")):
+            self.step(Owenheal=Chain.aboard(drain))
+            self.step(Owenheal=Chain.aboard(drain))
+        self.step(Owenheal=Chain.aboard(drain))
+        self.step(Owenheal=Chain.aboard(drain))
+        log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x["breath"] for x in log if "breath" in x], ["log_error", "aboard"])
+        self.assertEqual([x["observe"] for x in log if "observe" in x], ["transport"], "one transport episode")
+
 
 if __name__ == "__main__":
     unittest.main()

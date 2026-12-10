@@ -267,7 +267,8 @@ const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲
 function formatLongmove(r, t) {
   if (r.event === 'deck_breath') {
     const also = (Array.isArray(r.why) ? r.why : []).filter((x) => x !== 'breath').map((x) => DECK_WHY[x] || x).join('、');
-    const why = r.state === 'moving' ? '船在开，动不了他' : '已经不在上船的码头，不再动他';
+    const why = r.state === 'moving' ? '船在开，动不了他'
+      : r.state ? '已经不在上船的码头，不再动他' : '看不到船（换了大陆地图以后），动不了他';
     return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath', who: r.member || null,
       text: `船上 ${r.member || '?'} 在水下掉气（剩 ${r.left_s ?? '?'} 秒）：${why}，这一趟只记这一次${also ? `；还${also}` : ''}`
         + `${r.at ? `，在 ${xyz(r.at)}` : ''}${r.main_z != null ? `（主力 z ${r.main_z}）` : ''}` };

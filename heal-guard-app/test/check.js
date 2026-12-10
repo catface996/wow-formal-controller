@@ -296,6 +296,10 @@ check('longmove deck_breath at a far pier, without its numbers', f.text.startsWi
   && !/undefined|null/.test(f.text) && !f.text.includes('；还'), f);
 f = g({ event: 'deck_breath' }, 'longmove', null);
 check('longmove deck_breath bare', f.key === 'breath' && f.who === null && !/undefined/.test(f.text), f);
+// review-small3-20261210 item 8: without the ship in view (a continent's map changed: "坐船（看不到它）") its state is null
+f = g({ event: 'deck_breath', member: 'Owenlight', left_s: 30, why: ['breath'], state: null }, 'longmove', null);
+check('longmove deck_breath, the ship not seen', f.text.startsWith('船上 Owenlight 在水下掉气（剩 30 秒）：看不到船（换了大陆地图以后），动不了他')
+  && !f.text.includes('码头'), f);
 for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around']) {
   check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
 }
