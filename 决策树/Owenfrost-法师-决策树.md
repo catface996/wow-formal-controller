@@ -43,7 +43,7 @@ flowchart TD
     R -- 否 --> T{"T_travel：赶路不还手？"}
     T -- 是 --> TY["stop_attack → casting 读条中不动 → follow_main → hold，不施法"]
     T -- 否 --> B{"不在战斗中？"}
-    B -- 是 --> BY["casting 读条中不动；rest 回蓝（蓝 < 40% 或在喝水：停跟随 → 喝着就等 → 接着造水 → 喝水 → 造水 → 站着回，到满 / 开打 / 主力 40 码外且蓝 ≥ 70% 才停）；buffs 缺 Frost Armor / Arcane Intellect 就补（蓝 ≥ 70%、没喝水）；restock 蓝 ≥ 90%、水 < 12 瓶、主力站着就造一次水；handoff Owenheal / Owenlight 的水 < 2 瓶、条件都满足就 trade_open 给他 4 瓶（默认关）；follow_stalled 以为跟随开着、主力 2 秒里走了 ≥ 2 码、自己没动就马上重发 follow（重发 2 次还没动：当跟随被拒，走到主力站的位置；同一段脱战里离被拒的地方 20 码内又没带动，不再重发，直接走过去）；否则 follow_main 跟随主力"]
+    B -- 是 --> BY["casting 读条中不动；rest 回蓝（蓝 < 40% 或在喝水：停跟随 → 喝着就等 → 接着造水 → 喝水 → 造水 → 站着回，到满 / 开打 / 主力 40 码外且蓝 ≥ 70% 才停）；buffs 缺 Frost Armor / Arcane Intellect 就补（蓝 ≥ 70%、没喝水）；restock 蓝 ≥ 90%、水 < 12 瓶、主力站着就造一次水；handoff Owenheal / Owenlight 的水 < 2 瓶、条件都满足就 trade_open 给他 4 瓶（默认关）；follow_stalled 以为跟随开着、主力 2 秒里走了 ≥ 2 码、自己没动就马上重发 follow（重发 2 次还没动：当跟随被拒，走到主力站的位置；同一段脱战里被拒过一次以后，在哪里又没带动都不再重发，直接走过去）；否则 follow_main 跟随主力"]
     B -- 否 --> CS{"C0_self_save：正在读条，C2_survive 的条件成立，有怪在近战打它，公共冷却已过？"}
     CS -- 是 --> CSY["Frost Nova（顶掉读条）"]
     CS -- 否 --> C0{"C0_casting：正在读条？"}
