@@ -129,11 +129,19 @@ EVENTS_TIMEOUT_S = 1.0        # an events read (decide/castwatch.py; = castwatch
 # path_plan, the one read-only query a tree may ask (decide/trees/realspots.py path_check, behind the switch
 # spot_path_check, Supervisor msg_3430340156c4 C2): the round waits for the answer, so at most one call per
 # PATH_EVERY_S per guard, an answer kept PATH_CACHE_S for that point while the character stands within PATH_FROM_YD of
-# where it asked (the route is planned from where it stands), its own short timeout; a failed call is not kept
+# where it asked (the route is planned from where it stands); a failed call is not kept.
+# PATH_TIMEOUT_S is the socket timeout of each socket operation of the tools/call (collector/mcp.py: connect, TLS
+# handshake, each send, each read), not a bound on the whole call (review-spot-trail-cd-20261211 item 3). A server
+# that does not answer: TimeoutError after ~1 s. Each operation slow but under its limit, the waits add up: on the
+# kept connection send + read ~2 s; when it is reopened first (idle IDLE_REOPEN_S 4 s or longer, closed by the
+# server) connect + handshake + send + read ~4 s, ~5 s with the one resend after a failed send on a kept connection;
+# when the guard has no session (an earlier call failed and dropped it) the new session's initialize and notification
+# come first at the client's own mcp.TIMEOUT_S 2.5 s per operation (set before this timeout applies): ~15 s more.
+# The DNS lookup and a server that trickles bytes are not bounded at all (as for every call).
 PATH_EVERY_S = 10.0
 PATH_CACHE_S = 60.0
 PATH_FROM_YD = 3.0
-PATH_TIMEOUT_S = 1.0
+PATH_TIMEOUT_S = 1.0          # per socket operation (above), not per call
 PATH_CACHE_MAX = 64
 
 
@@ -698,7 +706,8 @@ class Executor:
         """The server's navmesh route from where the character stands to `to` (path_plan: read-only, it moves
         nothing), for realspots' fallback behind the switch spot_path_check. An answer for that point (rounded to
         1 yd) asked within PATH_CACHE_S from within PATH_FROM_YD of here is given again without a call; else one call
-        with PATH_TIMEOUT_S, at most one per PATH_EVERY_S (the round waits for it). A failed call (refused, transport,
+        with PATH_TIMEOUT_S per socket operation (not per call: how long the round can wait is at PATH_TIMEOUT_S), at
+        most one per PATH_EVERY_S (the round waits for it). A failed call (refused, transport,
         an answer that is no route) is not kept; the next try waits PATH_EVERY_S all the same.
         -> {"reachable", "status", "total_yd", "cached"} or {"error", "cached": False}; None when nothing is asked
         (a dry run sends nothing; the rate limit) and nothing kept fits."""
