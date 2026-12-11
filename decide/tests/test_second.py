@@ -81,6 +81,26 @@ class Pairs(unittest.TestCase):
         self.assertEqual(allowed(cast("Taunt"), ATTACK, gcd_s=0.8), (True, None))
         self.assertEqual(allowed(ATTACK, cast("Judgement"), gcd_s=1.5), (True, None))
 
+    def test_the_batch_1_chains_pair_as_before(self):
+        """Supervisor msg_01d4ec619ba4 batch 1: the tank's Taunt -> Sunder Armor -> Heroic Strike and the rogue's
+        Kick -> Kidney Shot -> Gouge are instants: never in the second slot (short_gcd), and a move / attack after one
+        that went still pairs; a fallback list that gains a cast-bar spell after a move is still refused."""
+        bk = dict(BOOK, **{n: {"name": n, "id": i} for n, i in (("Sunder Armor", 8380), ("Heroic Strike", 11564),
+                                                                ("Kick", 1767), ("Kidney Shot", 408), ("Gouge", 8629))})
+
+        def pair(first, second, result=None, gcd_s=0.8):
+            return pairing.allowed(first, ok() if result is None else result, second, None,
+                                   book=lambda s: bk.get(s) or next((e for e in bk.values() if e["id"] == s), None),
+                                   cast_time=cast_time, gcd_s=gcd_s)
+        taunt = cast("Taunt", fallback=[{"spell": "Sunder Armor", "target": "A"}, {"spell": "Heroic Strike", "target": "A"}])
+        kick = cast("Kick", fallback=[{"spell": "Kidney Shot", "target": "A"}, {"spell": "Gouge", "target": "A"}])
+        self.assertEqual(pair(ATTACK, taunt), (False, "short_gcd"))
+        self.assertEqual(pair(ATTACK, kick), (False, "short_gcd"))
+        self.assertEqual(pair(taunt, ATTACK, result=ok(spell_id=8380)), (True, None), "Sunder Armor went: an instant")
+        self.assertEqual(pair(kick, MOVE, result=ok(spell_id=408)), (True, None), "Kidney Shot went: an instant")
+        self.assertEqual(pair(MOVE, cast("Renew", fallback=[{"spell": "Kidney Shot"}, {"spell": "Heal"}]), gcd_s=1.5),
+                         (False, "moving_breaks_cast_bar"))
+
     def test_the_first_must_be_accepted(self):
         self.assertEqual(allowed(ATTACK, cast("Judgement"), result={"ok": False, "error": "x"}), (False, "first_failed"))
         self.assertEqual(allowed(ATTACK, cast("Judgement"), result={"ok": None, "dry_run": True}), (True, None))

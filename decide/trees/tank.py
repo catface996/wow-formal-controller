@@ -17,7 +17,9 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         accepted at least TAUNT_AFTER_ATTACK_S ago (user: "先进行平A一次…必须判断距离够，才能用嘲讽"),
                         within a taunt's spellbook range (less TAUNT_MARGIN_YD), not refused for range on it within
                         TAUNT_FAR_S, out of the global cooldown: Taunt -> Mocking Blow (Battle Stance only,
-                        STANCE_OF), every TAUNT_RETRY_S
+                        STANCE_OF) -> Sunder Armor (15+ rage) -> Heroic Strike (a fallback only, not the 45-rage dump
+                        line), all on the lock (Supervisor msg_01d4ec619ba4 batch 1 T), every TAUNT_RETRY_S; no
+                        taunt spell castable: no taunt cast (the round goes to the attack / threat)
       attack            the lock within reach or already attacked: attack it when the tank is not on it yet; out of
                         reach (the server chases it): again every ATTACK_REFRESH_S; a taunt refused for range: again
       interrupt         the lock casting something interruptible within Shield Bash's range less TAUNT_MARGIN_YD, out
@@ -278,6 +280,7 @@ WALK_IN_SEEN_S = 1.0        # G1 beyond melee reach: a candidate whose track (S.
                             # new to tell whether it runs in: not taken yet (review-tank-g1-15yd item 1)
 # the single-target rotation (2026-12-05), rage in the spellbook's units (x10)
 HS_DUMP_RAGE = 450          # Heroic Strike only from 45 rage (before Sunder Armor): rage that would go to waste
+TAUNT_SUNDER_RAGE = 150     # behind the taunt (msg_01d4ec619ba4 batch 1 T): Sunder Armor only with 15+ rage
 BATTLE_SHOUT_RAGE = 250     # Battle Shout (10) only with Sunder Armor (15) still paid after it
 BLOODRAGE_BELOW_RAGE = 150  # Bloodrage while the rage cannot pay Sunder Armor ...
 BLOODRAGE_MIN_HP = 50       # ... and the tank's hp is at least this (it costs health)
@@ -754,7 +757,9 @@ def prepare(c):
 
 def learn(c, last):
     """The previous action: attack / stop_attack -> memory["attacking"], ["attack_t"] (shared bookkeeping); a taunt
-    the server refused for range / sight -> memory["taunt_far"][mob] = t (no taunt on it for TAUNT_FAR_S, attack)."""
+    the server refused for range / sight while no taunt spell went -> memory["taunt_far"][mob] = t (no taunt on it for
+    TAUNT_FAR_S, attack); the taunt cast's fallback (Sunder Armor / Heroic Strike) accepted instead of a taunt spell
+    -> memory["taunt_t"] back to the one before (no taunt landed: the next one need not wait TAUNT_RETRY_S)."""
     do, ok, entry, _tid, t, r = S.learn_common(c, last)
     if do in ("attack", "stop_attack") and ok:
         c.memory.pop("attack_stale", None)   # a fresh order (or none): nothing stale left
@@ -765,7 +770,16 @@ def learn(c, last):
         S.self_buff_cast(c, BATTLE_SHOUT, t)  # judged on the next status reads (shared.self_buff_check)
     if do == "cast" and ok and entry.get("name") == DEMO_SHOUT:
         c.memory["demo_shout"] = {"t": t, "ids": c.memory.pop("demo_pending", [])}  # demo_on()
-    if do != "cast" or ok:
+    if do != "cast":
+        return
+    taunted = ok and entry.get("name") in TAUNTS
+    if ok and not taunted and (last.get("action") or {}).get("spell") in TAUNTS:
+        before = c.memory.pop("taunt_before", None)   # taunt() kept it when it stamped taunt_t
+        if before is None:
+            c.memory.pop("taunt_t", None)
+        else:
+            c.memory["taunt_t"] = before
+    if taunted:
         return
     for tr in r.get("tried") or []:
         if tr.get("spell") in TAUNTS and tr.get("why") == "target" and tr.get("detail") in ("range", "sight") \
@@ -809,8 +823,18 @@ def taunt(c):
     names = castable(c, TAUNTS, c.flags["yd"])
     if not names:
         return None  # both cooling, no rage, or out of their range: the round goes to the attack / threat
-    m["taunt_t"] = c.now
-    return cast(names, x["id"], f"taunt {x['name']} off {v} ({yd_text(c.flags['yd'], '.1f')})")
+    m["taunt_before"], m["taunt_t"] = m.get("taunt_t"), c.now   # learn puts it back when a fallback went instead
+    return cast(names + taunt_backup(c), x["id"], f"taunt {x['name']} off {v} ({yd_text(c.flags['yd'], '.1f')})")
+
+
+def taunt_backup(c):
+    """The taunt cast's fallbacks behind the taunt spells (Supervisor msg_01d4ec619ba4 batch 1 T: at least two spells
+    for every attack decision): Sunder Armor with TAUNT_SUNDER_RAGE (15) rage or more, then Heroic Strike, on the
+    same lock; Heroic Strike only as a fallback, so not held to the threat cast's HS_DUMP_RAGE line. Both as castable
+    allows them (known, not marked, the rage pays, within the taunt's reach); rage not read: as castable (allowed)."""
+    r = rage(c)
+    return [n for n in castable(c, (SUNDER, HEROIC_STRIKE), c.flags["yd"])
+            if not (n == SUNDER and r is not None and r < TAUNT_SUNDER_RAGE)]
 
 
 def attack(c):

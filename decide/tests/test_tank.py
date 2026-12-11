@@ -619,12 +619,12 @@ class Taunt(unittest.TestCase):
         d = s.round()                                                   # user: auto-attack it first
         self.assertEqual((d["by"], act(d)["do"], act(d)["target"]), (P + "attack", "attack", "A"))
         d = s.round()                                                   # on it, 3 yd: now the taunt
-        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT, MOCK], "A"))
+        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT, MOCK, SUNDER, HS], "A"))
         self.assertEqual(s.sent, [("cast", {"spell": SPELL_ID[TAUNT], "target": "A"})])
         d = s.round()                                                   # no second taunt within TAUNT_RETRY_S
         self.assertNotEqual(d["by"], P + "taunt")
         got = [s.round() for _ in range(3)]                            # still on Owenheal, Taunt cooling (10 s)
-        self.assertIn((P + "taunt", [MOCK]), [(d["by"], spells(act(d))) for d in got])
+        self.assertIn((P + "taunt", [MOCK, SUNDER, HS]), [(d["by"], spells(act(d))) for d in got])
         self.assertIn(P + "threat", [d["by"] for d in got], "the threat casts in between (1 s cooldown)")
         s.mobs = [mob("A", (3, 0, 0), "Owentank")]
         s.round()
@@ -701,7 +701,7 @@ class Taunt(unittest.TestCase):
         s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
         d = s.round()
         self.assertEqual((d["by"], act(d)["spell"]), (P + "taunt", TAUNT))
-        self.assertEqual(len(s.sent), 2, "Taunt, then Mocking Blow: both out of range")
+        self.assertEqual(len(s.sent), 4, "Taunt, Mocking Blow, Sunder Armor, Heroic Strike: all out of range (range is no same-target skip)")
         d = s.round()
         self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "attack again: the server walks in")
         s.game.fail.clear()
@@ -911,7 +911,7 @@ class Stance(unittest.TestCase):
         s.fight([mob("A", (3, 0, 0), "Owenheal")])
         self.assertEqual(act(s.round())["do"], "attack")
         d = s.round()
-        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT], "A"),
+        self.assertEqual((d["by"], spells(act(d)), act(d)["target"]), (P + "taunt", [TAUNT, SUNDER, HS], "A"),
                          "Taunt alone: no Mocking Blow to fall back on")
         stamped = s.guard.memory["taunt_t"]
         got = [s.round() for _ in range(5)]                             # still on Owenheal, Taunt cooling (10 s)
@@ -924,7 +924,7 @@ class Stance(unittest.TestCase):
         s = Sim(auras=BATTLE)
         s.fight([mob("A", (3, 0, 0), "Owenheal")])
         s.round()
-        self.assertEqual(spells(act(s.round())), [TAUNT, MOCK])
+        self.assertEqual(spells(act(s.round())), [TAUNT, MOCK, SUNDER, HS])
 
     def aoe(self, auras):
         s = Sim(auras=BS_ON + auras)
@@ -949,6 +949,104 @@ class Stance(unittest.TestCase):
             s.round()                                                   # the attack
             got = [(d["by"], act(d).get("do")) for d in (s.round() for _ in range(4))]
             self.assertEqual((P + "attack", "attack") in got, again, (auras, got))
+
+
+class TauntFallback(unittest.TestCase):
+    """Supervisor msg_01d4ec619ba4 batch 1 T (the user's rule: every attack decision carries at least two spells):
+    Taunt -> Sunder Armor (only with 15+ rage) -> Heroic Strike (a fallback only, not held to the threat cast's
+    45-rage dump line), all on the lock; Mocking Blow still only in Battle Stance. A taunt landed: TAUNT_RETRY_S as
+    before; a fallback went instead: the next taunt need not wait; a taunt refused for range / sight while no taunt
+    went: taunt_far as before."""
+
+    def taunt_round(self, rage=300, auras=DEFENSIVE, sunder_cost=None):
+        s = Sim(rage=rage, auras=auras)
+        if sunder_cost is not None:          # Improved Sunder Armor (talent) would make it cheaper than 15 rage
+            s.ex.spells[SUNDER] = dict(s.ex.spells[SUNDER], cost=sunder_cost)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        self.assertEqual(act(s.round())["do"], "attack")                # the attack first (user 2026-12-04)
+        d = s.round()
+        self.assertEqual(d["by"], P + "taunt")
+        return s, d
+
+    def test_taunt_then_sunder_then_heroic_strike_on_the_lock(self):
+        s, d = self.taunt_round()
+        self.assertEqual(spells(act(d)), [TAUNT, SUNDER, HS])
+        self.assertEqual([act(d)["target"]] + [f["target"] for f in act(d)["fallback"]], ["A", "A", "A"])
+        self.assertEqual(s.sent, [("cast", {"spell": SPELL_ID[TAUNT], "target": "A"})], "Taunt went: nothing else")
+
+    def test_sunder_only_with_15_rage(self):
+        self.assertEqual(spells(act(self.taunt_round(rage=140)[1])), [TAUNT], "14 rage: neither pays")
+        self.assertEqual(spells(act(self.taunt_round(rage=150)[1])), [TAUNT, SUNDER, HS])
+        # a cheaper Sunder Armor (12 rage) is still kept for 15+: 13 rage pays it, the rule does not let it in
+        self.assertEqual(spells(act(self.taunt_round(rage=130, sunder_cost=120)[1])), [TAUNT])
+        self.assertEqual(spells(act(self.taunt_round(rage=150, sunder_cost=120)[1])), [TAUNT, SUNDER, HS])
+
+    def test_heroic_strike_is_not_held_to_the_45_rage_dump(self):
+        """20 rage: the threat cast has no Heroic Strike (HS_DUMP_RAGE 45), the taunt's fallback has."""
+        _s, d = self.taunt_round(rage=200)
+        self.assertEqual(spells(act(d)), [TAUNT, SUNDER, HS])
+        s = Sim(rage=200, auras=DEFENSIVE + BS_ON)
+        s.fight([mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        d = s.round()
+        self.assertEqual((d["by"], spells(act(d))), (P + "threat", [SUNDER]))
+
+    def test_battle_stance_mocking_blow_stays_second(self):
+        self.assertEqual(spells(act(self.taunt_round(auras=BATTLE)[1])), [TAUNT, MOCK, SUNDER, HS])
+
+    def test_no_taunt_spell_no_taunt_cast(self):
+        """Heroic Strike / Sunder Armor are fallbacks only: a cooling Taunt leaves the round to the attack / threat."""
+        s = Sim(auras=DEFENSIVE)
+        s.ex.unavailable[TAUNT] = s.now[0] + 60
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        got = [s.round() for _ in range(4)]
+        self.assertNotIn(P + "taunt", [d["by"] for d in got])
+
+    def test_a_fallback_instead_of_taunt_lets_the_next_taunt_come_at_once(self):
+        """Taunt refused "server busy" (not marked, A4), Sunder Armor accepted: no taunt landed, so taunt_t goes back
+        and Taunt goes the next round (the tank's 0.8 s global cooldown over), not TAUNT_RETRY_S later."""
+        s = Sim(auras=DEFENSIVE)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        s.round()
+        s.game.fail[("cast", SPELL_ID[TAUNT])] = "{'code': 'server_busy', 'error': 'server busy'}"
+        d = s.round()
+        self.assertEqual(([c[1]["spell"] for c in s.sent], d["result"]["ok"]), ([SPELL_ID[TAUNT], SPELL_ID[SUNDER]], True))
+        del s.game.fail[("cast", SPELL_ID[TAUNT])]
+        d = s.round()
+        self.assertEqual((d["by"], s.sent), (P + "taunt", [("cast", {"spell": SPELL_ID[TAUNT], "target": "A"})]))
+        self.assertEqual(s.guard.memory["taunt_t"], s.now[0] - 1.0, "stamped by this taunt")
+
+    def test_a_taunt_that_landed_still_waits_taunt_retry(self):
+        s, _d = self.taunt_round()
+        stamped = s.guard.memory["taunt_t"]
+        d = s.round()
+        self.assertNotEqual(d["by"], P + "taunt")
+        self.assertEqual(s.guard.memory["taunt_t"], stamped)
+
+    def test_a_taunt_out_of_range_with_a_fallback_that_went_still_walks_in(self):
+        """Taunt refused for range, Sunder Armor accepted: taunt_far as before (attack again, no taunt on it 3 s)."""
+        s = Sim(auras=DEFENSIVE)
+        s.guard.memory.update(attacking="A", attack_t=990.0)
+        s.game.fail[("cast", SPELL_ID[TAUNT])] = "ERR out of range"
+        s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
+        d = s.round()
+        self.assertEqual((d["by"], [c[1]["spell"] for c in s.sent]), (P + "taunt", [SPELL_ID[TAUNT], SPELL_ID[SUNDER]]))
+        del s.game.fail[("cast", SPELL_ID[TAUNT])]
+        d = s.round()
+        self.assertEqual((d["by"], act(d)["do"]), (P + "attack", "attack"), "walk in: the taunt was out of range")
+        self.assertIn("A", s.guard.memory.get("taunt_far", {}))
+
+    def test_a_taunt_out_of_sight_skips_sunder_and_heroic_strike(self):
+        """Executor A2: Sunder Armor and Heroic Strike on the same mob are not sent after "no line of sight"."""
+        s = Sim(auras=DEFENSIVE)
+        s.guard.memory.update(attacking="A", attack_t=990.0)
+        s.game.fail[("cast", SPELL_ID[TAUNT])] = "ERR no line of sight to target"
+        s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
+        d = s.round()
+        self.assertEqual(([c[1]["spell"] for c in s.sent], d["result"]["ok"]), ([SPELL_ID[TAUNT]], False))
+        self.assertEqual([t.get("skip") for t in d["result"]["tried"]], [None, "same_target", "same_target"])
+        s.round()
+        self.assertIn("A", s.guard.memory.get("taunt_far", {}))
 
 
 class FarLock(unittest.TestCase):
