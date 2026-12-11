@@ -979,6 +979,7 @@ class TauntFallback(unittest.TestCase):
         self.assertEqual(spells(act(self.taunt_round(rage=150)[1])), [TAUNT, SUNDER, HS])
         # a cheaper Sunder Armor (12 rage) is still kept for 15+: 13 rage pays it, the rule does not let it in
         self.assertEqual(spells(act(self.taunt_round(rage=130, sunder_cost=120)[1])), [TAUNT])
+        self.assertEqual(spells(act(self.taunt_round(rage=145, sunder_cost=120)[1])), [TAUNT], "14.5 rage: not yet")
         self.assertEqual(spells(act(self.taunt_round(rage=150, sunder_cost=120)[1])), [TAUNT, SUNDER, HS])
 
     def test_heroic_strike_is_not_held_to_the_45_rage_dump(self):
@@ -1047,6 +1048,20 @@ class TauntFallback(unittest.TestCase):
         self.assertEqual([t.get("skip") for t in d["result"]["tried"]], [None, "same_target", "same_target"])
         s.round()
         self.assertIn("A", s.guard.memory.get("taunt_far", {}))
+
+    def test_mocking_blow_after_a_taunt_out_of_range_is_a_taunt_no_walk_in(self):
+        """Battle Stance: Taunt refused for range, Mocking Blow accepted: a taunt landed, so no taunt_far and taunt_t
+        stays (as before batch 1)."""
+        s = Sim(auras=BATTLE)
+        s.guard.memory.update(attacking="A", attack_t=990.0)
+        s.game.fail[("cast", SPELL_ID[TAUNT])] = "ERR out of range"
+        s.fight([mob("A", (4.0, 0, 0), "Owenheal")])
+        d = s.round()
+        self.assertEqual((d["by"], [c[1]["spell"] for c in s.sent]), (P + "taunt", [SPELL_ID[TAUNT], SPELL_ID[MOCK]]))
+        stamped = s.guard.memory["taunt_t"]
+        s.round()
+        self.assertNotIn("A", s.guard.memory.get("taunt_far", {}))
+        self.assertEqual(s.guard.memory["taunt_t"], stamped)
 
 
 class FarLock(unittest.TestCase):

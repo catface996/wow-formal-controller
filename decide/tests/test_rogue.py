@@ -370,6 +370,14 @@ class ComboPointFixes(unittest.TestCase):
         s.round()
         self.assertEqual(s.guard.memory["cp"], 1)
 
+    def test_a_failed_builder_takes_back_only_its_own_point(self):
+        s = self.setup(jump=5.0)
+        s.guard.memory.update(cp_target="A", cp=2)
+        self.assertEqual(act(s.round())["spell"], BACKSTAB)
+        s.game.lines = ["cast failed: Backstab (code 10 SPELL_FAILED_NOT_BEHIND — You must be behind your target.)"]
+        s.round()                                                      # 3 with it, back to 2
+        self.assertEqual(s.guard.memory["cp"], 2)
+
     def test_only_the_point_it_added(self):
         """At 5 points (the cap) a builder adds none: its failure takes none back."""
         s = self.setup(jump=5.0)
