@@ -415,6 +415,65 @@ class Script(unittest.TestCase):
         out = self.run_main("--since", "2026-12-12T00:00")
         self.assertIn("no trace lines", out)
 
+    def extra(self, *seqs):
+        """Trace lines of later rounds (seq = i, ts = 07:04:00 + i)."""
+        base = self.mod.epoch("2026-12-11T07:04:00Z")
+        out = []
+        for i in seqs:
+            b = body({"Owenheal": {"combat": True}}, mobs=[mob({"id": "2137", "name": "Owenheal"}, "Owenheal")])
+            b.update(ts=base + i, seq=i)
+            out.append(json.dumps(mobtrace.line(b)))
+        return "\n".join(out) + "\n"
+
+    def rotating(self, every_try):
+        """The script's file read, with the collector rotating right after the first read (every_try: the first read of
+        every try): the current file becomes mobtrace.1.jsonl (the one before is dropped), a new one has 2 more rounds."""
+        orig, calls, nxt = self.mod._text, [0], [6]
+        cur, prev = self.logs / "mobtrace.jsonl", self.logs / "mobtrace.1.jsonl"
+
+        def text(p):
+            out = orig(p)
+            calls[0] += 1
+            if calls[0] == 1 or (every_try and calls[0] % 2 == 1):
+                os.replace(cur, prev)
+                cur.write_text(self.extra(nxt[0], nxt[0] + 1), encoding="utf-8")
+                nxt[0] += 2
+            return out
+        return mock.patch.object(self.mod, "_text", text)
+
+    @staticmethod
+    def seqs(lines):
+        return [r["seq"] for r in lines]
+
+    def test_a_rotation_between_the_two_reads_misses_no_file(self):
+        """review-spot-trail-cd-20261211 item 6: the current file (3-5) is read, then rotated to .1 (the old .1, 0-2,
+        is gone) and a new one (6, 7) begins: 3-5 are there, read once, and the new file too (read again)."""
+        with self.rotating(every_try=False):
+            got = self.seqs(self.mod.read(self.logs))
+        self.assertEqual(got, [3, 4, 5, 6, 7])
+
+    def test_rotating_on_every_try_still_keeps_the_file_now_in_dot_1(self):
+        """Rotated after the first read of each of the TRIES tries: the last try read the current file (8, 9), which
+        is mobtrace.1.jsonl at the end; it is there, once (the other order read the old .1 and the new current file
+        and missed it)."""
+        with self.rotating(every_try=True):
+            got = self.seqs(self.mod.read(self.logs))
+        self.assertEqual(self.mod.TRIES, 3)
+        at_end = [json.loads(x)["seq"] for x in (self.logs / "mobtrace.1.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(at_end, [8, 9])
+        self.assertEqual(got, [8, 9], "the current file of the last try, read twice, listed once")
+
+    def test_the_current_file_is_read_first(self):
+        names = []
+        orig = self.mod._text
+
+        def text(p):
+            names.append(p.name)
+            return orig(p)
+        with mock.patch.object(self.mod, "_text", text):
+            self.mod.read(self.logs)
+        self.assertEqual(names, ["mobtrace.jsonl", "mobtrace.1.jsonl"], "nothing changed: one try")
+
     def test_no_files(self):
         out = self.mod.report(self.mod.read(Path(tempfile.mkdtemp())))
         self.assertEqual(len(out), 1)

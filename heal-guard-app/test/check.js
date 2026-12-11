@@ -780,9 +780,19 @@ f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'after Frost Nova', trigger: { h
   walk_yd: 40.9, source: 'trail', anchor: { name: 'Owenheal', yd_from_spot: 25 },
   candidates: { looked: 472, ok: 1, dropped: { anchor_range: 462, other_level: 5, fight_mob: 3, detour: 1 }, sources: { own: 98, trail: 374 },
     path_check: { to: [-678, 542, -286.3], asked: true, status: 'complete', total_yd: 45, limit_yd: 61.3, ok: true, cached: false },
+    picked: { source: 'trail', member: 'Owenlight', n: 8 } } }, 'frost', 'Owenfrost');
+check('walk-off taken back by path_plan: the check and its route length shown', f.text.includes('寻路核对 (-678, 542, -286)：complete，45 码（上限 61.3 码），采用')
+  && f.text.includes('Owenlight 走过的轨迹第 8 个点（寻路 45 码）') && !/沿走过的路约|undefined|path_check|way_yd/.test(f.text), f);
+// a line that also has the walked lines' estimate (review-spot-trail-cd-20261211 item 7: 90.6 yd beside path_plan's 45): path_plan's length only
+f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'after Frost Nova', trigger: { hit_by: [], hp: 80 }, from: [-718.6, 537.3, -286.1], to: [-678, 542, -286.3],
+  walk_yd: 40.9, source: 'trail', anchor: { name: 'Owenheal', yd_from_spot: 25 },
+  candidates: { looked: 472, ok: 1, dropped: { detour: 1 }, path_check: { to: [-678, 542, -286.3], asked: true, status: 'complete', total_yd: 45, limit_yd: 61.3, ok: true, cached: false },
     picked: { source: 'trail', member: 'Owenlight', n: 8, way_yd: 90.6 } } }, 'frost', 'Owenfrost');
-check('walk-off taken back by path_plan: the check and the walk along the trails shown', f.text.includes('寻路核对 (-678, 542, -286)：complete，45 码（上限 61.3 码），采用')
-  && f.text.includes('Owenlight 走过的轨迹第 8 个点（沿走过的路约 90.6 码）') && !/undefined|path_check|way_yd/.test(f.text), f);
+check('path_plan took it back: no trail estimate beside its length', f.text.includes('Owenlight 走过的轨迹第 8 个点（寻路 45 码）') && !f.text.includes('90.6'), f);
+f = g({ spot: 'pick', rule: 'C3_safe_spot', why: 'attacked', trigger: { hit_by: [{ id: 'X', name: 'X' }], hp: 70 }, from: [0, 0, 0], to: [20, 0, 0],
+  walk_yd: 20, source: 'trail', anchor: { name: 'Owentank', yd_from_spot: 0 },
+  candidates: { looked: 2, ok: 1, dropped: {}, sources: { trail: 2 }, picked: { source: 'trail', member: 'Owentank', n: 1, way_yd: 21.2 } } });
+check('a retreat to a joined trail: the walked lines estimate shown', f.text.includes('Owentank 走过的轨迹第 1 个点（沿走过的路约 21.2 码）') && !/寻路|undefined/.test(f.text), f);
 f = g({ spot: 'none', rule: 'C2_survive', why: 'hp 30%, Owenheal 40 yd away', trigger: { hit_by: [], hp: 30 }, at: [0, 0, 0],
   candidates: { looked: 3, ok: 0, dropped: { not_joined: 3 }, path_check: { to: [20, 0, 0], asked: false } }, fallback: 'fight on from here', anchor: 'Owenheal' }, 'frost', 'Owenfrost');
 check('path_plan not asked this round', f.text.includes('寻路核对 (20, 0, 0)：这轮没问') && !/undefined/.test(f.text), f);

@@ -589,7 +589,13 @@ function spotSource(r) {
   const c = r.candidates || {};
   const pk = c.picked || {};
   if (r.source === 'own') return `自己走过的轨迹第 ${c.trail_n ?? pk.n ?? '?'} 个点（1 = 最近）`;
-  if (r.source === 'trail' && pk.member) return `${pk.member} 走过的轨迹第 ${pk.n ?? '?'} 个点${pk.way_yd != null ? `（沿走过的路约 ${pk.way_yd} 码）` : ''}`;
+  if (r.source === 'trail' && pk.member) {
+    // a point path_plan took back (spot_path_check): its route length, not the walked lines' estimate (review-spot-trail-cd-20261211 item 7)
+    const pc = c.path_check;
+    const how = pc && pc.ok && pc.total_yd != null ? `（寻路 ${pc.total_yd} 码）`
+      : (pk.way_yd != null ? `（沿走过的路约 ${pk.way_yd} 码）` : '');
+    return `${pk.member} 走过的轨迹第 ${pk.n ?? '?'} 个点${how}`;
+  }
   if (r.source === 'member') return `${pk.member || (r.anchor || {}).name || '队友'} 现在站的位置`;
   if (r.source === 'trail') return `自己轨迹的第 ${c.trail_n ?? '?'} 个点（1 = 最近）`;
   if (r.source === 'near_anchor') return `${(r.anchor || {}).name || '锚点'}周围的圈上`;

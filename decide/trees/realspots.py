@@ -16,19 +16,18 @@ Trail points are recorded only while alive and on its own feet (not on a flight 
 
 For a retreat walk (choose(retreat=True): the healer's C3 safe spot, the mage's C2_survive and C3_walk_off with its
 "less" variant) a teammate's trail point counts only when that trail connects to the walker (Supervisor
-msg_3430340156c4 C, after
-2026-12-11 07:04 Gnomeregan: Owenfrost on a ramp walked off to a point of Owenlight's trail on the lower path beside it,
-15 yd away in a straight line and 0.2 yd lower, ~90 yd round by the east end where the two join; "walk stuck" 28.5 yd
-short, it stayed by two mobs and died). The walker's way = where it stands, then its own trail back (newest to
-oldest); a teammate's trail joins it where the two pass within JOIN_YD on the flat and JOIN_DZ in height. Both are
-looked at as walked lines, every LINE_STEP_YD along the legs between neighbouring points (live trail points are ~10 yd
-apart: common/config.json trail_same_yd; two members who walked the same corridor rarely left points within 4 yd of
-each other); this is only for judging the way, a destination is still one of the real points. The walk to the point
-is estimated as: back along its own way to the junction + the gap there + along the teammate's trail to the point
-(either direction), the shortest over every junction. No junction -> "not_joined"; an estimate longer than both
-ROUTE_FACTOR x the straight line and the straight line + ROUTE_SLACK_YD -> "detour" (the way round). A leg longer than
-the trail's jump_yd (a teleport) or onto another map breaks a line. Own trail points and members' positions are not
-judged so. Every other walk (the healer's C2_danger / C4_heal approach, the mage's C4_step_in, C3_rescue / C5_wand
+msg_3430340156c4 C, after 2026-12-11 07:04 Gnomeregan: Owenfrost on a ramp walked off to a point of Owenlight's trail
+on the lower path beside it, 40.9 yd away in a straight line and 0.2 yd lower, ~90 yd round by the east end where the
+two join; "walk stuck" 28.5 yd short, it stayed by two mobs and died). The walker's way = where it stands, then its own
+trail back (newest to oldest); a teammate's trail joins it where the two pass within JOIN_YD on the flat and JOIN_DZ in
+height. Both are looked at as walked lines, every LINE_STEP_YD along the legs between neighbouring points (live trail
+points are ~10 yd apart: common/config.json trail_same_yd; two members who walked the same corridor rarely left points
+within 4 yd of each other); this is only for judging the way, a destination is still one of the real points. The walk
+to the point is estimated as: back along its own way to the junction + the gap there + along the teammate's trail to
+the point (either direction), the shortest over every junction. No junction -> "not_joined"; an estimate longer than
+both ROUTE_FACTOR x the straight line and the straight line + ROUTE_SLACK_YD -> "detour" (the way round). A leg longer
+than the trail's jump_yd (a teleport) or onto another map breaks a line. Own trail points and members' positions are
+not judged so. Every other walk (the healer's C2_danger / C4_heal approach, the mage's C4_step_in, C3_rescue / C5_wand
 step-in, the rogue's C4_threat walk to the tank) is not filtered (review-spot-trail-cd-20261211 item 1: there no point
 left means no walk at all, and a long way round still gets nearer to whom it must reach).
 
@@ -36,7 +35,8 @@ Path check (behaviour switch spot_path_check in decide/config.json, default off;
 only when the connectivity filter leaves no point at all for a retreat walk (choose(retreat=True)), the best of the
 points it dropped is asked of the server's path_plan (read-only, through the executor: at most one call per
 PATH_EVERY_S per guard, answers cached per point, decide/execute.py Executor.path_plan); a complete route no longer
-than the detour limit takes it back (candidates["path_check"] says what was asked and answered).
+than the detour limit takes it back (candidates["path_check"] says what was asked and answered; such a pick has no
+picked["way_yd"]: its length is path_check's total_yd).
 
 gather() lists the points of the chosen sources; choose() keeps the ones a test accepts (the test names why it drops
 one) and takes the shortest walk; it also returns the candidate counts for the positioning log (spotlog)."""
@@ -316,7 +316,9 @@ def choose(c, pts, test, rank=None, retreat=False):
         cands["path_check"] = checked
     if best:
         cands["picked"] = ref(best)
-        if retreat and best["source"] == "trail":
+        if retreat and best["source"] == "trail" and checked is None:
+            # the walked lines' estimate; a point path_plan took back has its route in path_check (total_yd) instead
+            # (review-spot-trail-cd-20261211 item 7: the console showed both)
             way = way_yd(c, best)
             cands["picked"]["way_yd"] = None if way == math.inf else round(way, 1)
     return best, cands

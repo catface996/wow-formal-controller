@@ -162,6 +162,8 @@ class Incident(unittest.TestCase):
         (pick,) = self.spot(s, "pick")
         c = pick["candidates"]
         self.assertEqual((c["ok"], c["dropped"].get("detour"), c["path_check"]["ok"]), (1, 1, True))
+        self.assertEqual(c["path_check"]["total_yd"], 45.0)
+        self.assertNotIn("way_yd", c["picked"], "not the trails' ~90 yd next to path_plan's 45 (review item 7)")
 
     def test_switch_on_a_partial_route_is_no_walk(self):
         s = self.sim({"spot_path_check": True},
@@ -473,7 +475,8 @@ class PathPlan(unittest.TestCase):
         best, cands = self.choose(self.c())
         self.assertEqual(best["pos"], [20.0, 0.0, 0.0])
         self.assertEqual(self.calls, [("path_plan", {"x": 20.0, "y": 0.0, "z": 0.0})])
-        self.assertEqual((cands["ok"], cands["dropped"], cands["picked"]["way_yd"]), (1, {"not_joined": 1}, None))
+        self.assertEqual((cands["ok"], cands["dropped"]), (1, {"not_joined": 1}))
+        self.assertNotIn("way_yd", cands["picked"], "its route length is path_check's total_yd, not the trails' estimate")
         self.assertEqual(cands["path_check"], {"to": [20.0, 0.0, 0.0], "asked": True, "status": "complete",
                                                "total_yd": 22.0, "limit_yd": 30.0, "ok": True, "cached": False})
 

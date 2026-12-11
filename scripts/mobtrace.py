@@ -6,8 +6,9 @@ so a flicker of a mob's target / attacking / position / viewers shows in one com
 
 --since / --until: UTC (ISO; "Z" or not, seconds optional); --mob: an id (exact) or a name (part of it, any case), more
 than one allowed; --member: that member's own rows (combat, attacked, attackers) and, without --mob, only the mobs that
-targeted or attacked it in the window. Reads mobtrace.1.jsonl (the rotated one) and mobtrace.jsonl of --logs (default
-the project's logs/). Every row: time, target (the member's name when it is one, else the id), attacking, pos (Y / -),
+targeted or attacked it in the window. Reads mobtrace.jsonl, then mobtrace.1.jsonl (the rotated one) of --logs (default
+the project's logs/; a rotation between the two reads: read()). Every row: time, target (the member's name when it is
+one, else the id), attacking, pos (Y / -),
 hp %, the viewers (seen_by), the nearest one and the guards' marks on it (kinds with seconds left, collector/mobtrace.py;
 the rogue's protect_plan and the paladin's rescue pass over a sheeped / gouged mob); "*" marks a field that changed
 since the mob's row before (for the marks: the kinds), a "(not in this round's line)" row a round it was missing from
@@ -22,7 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
-FILES = ("mobtrace.1.jsonl", "mobtrace.jsonl")
+CUR, PREV = "mobtrace.jsonl", "mobtrace.1.jsonl"
+FILES = (CUR, PREV)   # the current file first (read: a rotation between the two reads)
+TRIES = 3
 FIELDS = ("target", "attacking", "pos", "seen_by", "marks")
 
 
@@ -37,14 +40,39 @@ def epoch(text):
     return d.timestamp()
 
 
+def _stamp(p):
+    """Which file is at p now: (file index, size, mtime) or None when there is none."""
+    try:
+        s = p.stat()
+    except OSError:
+        return None
+    return (s.st_ino, s.st_size, s.st_mtime_ns)
+
+
+def _text(p):
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
 def read(logs=LOGS, since=None, until=None):
-    """The trace lines of both files (older first) whose ts lies in [since, until] (epoch s, None: open)."""
-    out = []
-    for name in FILES:
-        p = Path(logs) / name
-        if not p.exists():
-            continue
-        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+    """The trace lines of both files whose ts lies in [since, until] (epoch s, None: open), sorted by ts.
+    The current file is read first, then mobtrace.1.jsonl (review-spot-trail-cd-20261211 item 6): when the collector
+    rotates between the two reads, the file just read as the current one is the one read as .1, so no file that is
+    still there is missed (the other order missed it: .1 read, rotated, the new current read). When .1 changed
+    meanwhile (another file, size or time) both are read again, up to TRIES times, so the lines of the new current
+    file are there too; a line read twice (ts and seq) is listed once."""
+    d = Path(logs)
+    texts = []
+    for _ in range(TRIES):
+        before = _stamp(d / PREV)
+        texts = [_text(d / name) for name in FILES]
+        if _stamp(d / PREV) == before:
+            break
+    out, seen = [], set()
+    for text in texts:
+        for raw in text.splitlines():
             try:
                 r = json.loads(raw)
             except ValueError:
@@ -54,6 +82,10 @@ def read(logs=LOGS, since=None, until=None):
                 continue
             if (since is not None and ts < since) or (until is not None and ts > until):
                 continue
+            key = (ts, r.get("seq"))
+            if key in seen:
+                continue
+            seen.add(key)
             out.append(r)
     out.sort(key=lambda r: r["ts"])
     return out

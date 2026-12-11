@@ -15,7 +15,8 @@ take it (retreat=True: the healer's safe spot, the mage's survive / walk-off); c
 spot_path_check (realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py
 Context.path_plan); d the mob target trace (collector/mobtrace.py, its call and summary in collector/runner.py,
 scripts/mobtrace.py); d4 the guards' marks per mob in it (review-spot-trail-cd-20261211 item 4); d5 which mobs get a
-row (a target, attacking, a mark, within 50 yd of a member) and the 50 MB cap (item 5).
+row (a target, attacking, a mark, within 50 yd of a member) and the 50 MB cap (item 5); d6 the reader's order and
+re-read around a rotation, c6 no way_yd beside path_plan's length (items 6, 7).
 Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
 (the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
 snapshot instead of after (no test can tell: neither raises)."""
@@ -104,8 +105,9 @@ MUTS = [
     # c1r: the filter for retreat walks only (review-spot-trail-cd-20261211 item 1)
     ("c1r every walk filtered, not only retreats", RS, "        if not bad and retreat:\n            bad = joined(c, p)",
      "        if not bad:\n            bad = joined(c, p)", CALLERS),
-    ("c1r way_yd for every walk's trail point", RS, '        if retreat and best["source"] == "trail":',
-     '        if best["source"] == "trail":', U),
+    ("c1r way_yd for every walk's trail point", RS,
+     '        if retreat and best["source"] == "trail" and checked is None:',
+     '        if best["source"] == "trail" and checked is None:', U),
     ("c1 reason not_joined renamed", RS, '        return "not_joined"', '        return "no_join"', U),
     ("c1 reason detour renamed", RS, '        return "detour"', '        return "far_way"', U),
     ("c1 a detour counted as not_joined", RS, '        return "detour"', '        return "not_joined"', U),
@@ -195,8 +197,7 @@ MUTS = [
      '        mark = {f: ("*" if prev is not None and c[f] != prev[f] else " ") for f in FIELDS}',
      '        mark = {f: " " for f in FIELDS}', D),
     ("d script: a missing round not shown", SC, "            if present_before:\n", "            if False:\n", D),
-    ("d script: the rotated file not read", SC, 'FILES = ("mobtrace.1.jsonl", "mobtrace.jsonl")',
-     'FILES = ("mobtrace.jsonl",)', D),
+    ("d script: the rotated file not read", SC, "FILES = (CUR, PREV)", "FILES = (CUR, CUR)", D),
     ("d script: --until not applied", SC, "(until is not None and ts > until)", "False", D),
     # d4: the guards' marks per mob in the trace (review-spot-trail-cd-20261211 item 4)
     ("d4 marks: not read in the collector", RN,
@@ -254,6 +255,16 @@ MUTS = [
     ("d5 every row kept", TR,
      '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):', "        if False:", D),
     ("d5 far_mobs not written", TR, '        out["far_mobs"] = far', "        pass", D),
+    # d6 / c6: the nits (review-spot-trail-cd-20261211 items 6, 7)
+    ("d6 script: the rotated file first again", SC, "FILES = (CUR, PREV)", "FILES = (PREV, CUR)", D),
+    ("d6 script: one try only", SC, "TRIES = 3", "TRIES = 1", D),
+    ("d6 script: no read again when .1 changed", SC, "        if _stamp(d / PREV) == before:\n            break",
+     "        if True:\n            break", D),
+    ("d6 script: a line read twice listed twice", SC, "            if key in seen:\n                continue",
+     "            if False:\n                continue", D),
+    ("c6 a point path_plan took back gets way_yd", RS,
+     '        if retreat and best["source"] == "trail" and checked is None:',
+     '        if retreat and best["source"] == "trail":', U),
 ]
 
 
