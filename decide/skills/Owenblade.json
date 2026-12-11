@@ -50,6 +50,7 @@
     "Sap": {
       "use": "control",
       "target": "enemy",
+      "type_restricted": true,
       "note": "只能潜行时、对没进战斗的人形怪用；守护不用"
     },
     "Garrote": {

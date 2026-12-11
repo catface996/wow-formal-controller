@@ -25,6 +25,7 @@
         "7": 272,
         "8": 335
       },
+      "school": "fire",
       "note": "伤害含燃烧"
     },
     "Frostbolt": {
@@ -46,7 +47,8 @@
         "5": 104,
         "6": 130,
         "7": 162
-      }
+      },
+      "school": "frost"
     },
     "Fire Blast": {
       "use": "nuke",
@@ -58,7 +60,8 @@
         "3": 85,
         "4": 117,
         "5": 151
-      }
+      },
+      "school": "fire"
     },
     "Scorch": {
       "use": "nuke",
@@ -69,6 +72,7 @@
         "2": 85,
         "3": 109
       },
+      "school": "fire",
       "note": "还没学（22 级），学会后自动进入伤害排序"
     },
     "Polymorph": {
@@ -81,6 +85,8 @@
         "3": 40,
         "4": 50
       },
+      "type_restricted": true,
+      "school": "arcane",
       "note": "同时只能有一只羊"
     },
     "Frost Nova": {
@@ -96,6 +102,7 @@
         "1": 8,
         "2": 8
       },
+      "school": "frost",
       "note": "以自己为中心冰住怪；会打破附近的羊。v2 待实现"
     },
     "Flamestrike": {
@@ -115,6 +122,7 @@
         "1": 8,
         "3": 8
       },
+      "school": "fire",
       "note": "按坐标施放。v2 待实现"
     },
     "Arcane Explosion": {
@@ -126,20 +134,24 @@
         "1": 34,
         "3": 101
       },
+      "school": "arcane",
       "note": "以自己为中心，要贴近怪群，v2 不用"
     },
     "Arcane Missiles": {
       "use": "channel",
       "target": "enemy",
+      "school": "arcane",
       "note": "引导技能，挪一步就断，不用"
     },
     "Arcane Intellect": {
       "use": "buff",
-      "target": "ally"
+      "target": "ally",
+      "school": "arcane"
     },
     "Frost Armor": {
       "use": "buff",
-      "target": "self"
+      "target": "self",
+      "school": "frost"
     },
     "Dampen Magic": {
       "use": "buff",
@@ -178,6 +190,7 @@
         "1": 2,
         "7": 10
       },
+      "school": "arcane",
       "note": "2026-12-08 启用（Supervisor 替用户定：脱战蓝低于 40% 没水就先造水再喝，多造一些给牧师和骑士备一份）。按 1.12：每次 2 瓶（7 级 10 瓶），读条 3 秒，蓝耗看技能书"
     },
     "Shoot": {

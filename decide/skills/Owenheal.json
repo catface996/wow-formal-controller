@@ -16,7 +16,8 @@
         "1": 52,
         "2": 84,
         "3": 154
-      }
+      },
+      "school": "holy"
     },
     "Heal": {
       "use": "heal",
@@ -28,6 +29,7 @@
         "3": 604,
         "4": 758
       },
+      "school": "holy",
       "note": "读条 2.5 秒：天赋 Divine Fury 5/5 减 0.5 秒（2026-12-08 起，原来 3.0）"
     },
     "Renew": {
@@ -35,6 +37,7 @@
       "target": "ally",
       "cast_s": 0,
       "duration_s": 15,
+      "school": "holy",
       "note": "持续治疗"
     },
     "Power Word: Shield": {
@@ -42,53 +45,64 @@
       "target": "ally",
       "cast_s": 0,
       "duration_s": 30,
+      "school": "holy",
       "note": "上过之后同一个人 15 秒内不能再上（虚弱灵魂）"
     },
     "Desperate Prayer": {
       "use": "heal",
       "target": "self",
       "cast_s": 0,
+      "school": "holy",
       "note": "只能给自己，冷却 10 分钟"
     },
     "Fade": {
       "use": "defensive",
       "target": "self",
       "cast_s": 0,
+      "school": "shadow",
       "note": "临时降低仇恨"
     },
     "Shadow Word: Pain": {
       "use": "debuff",
       "target": "enemy",
       "cast_s": 0,
-      "duration_s": 18
+      "duration_s": 18,
+      "school": "shadow"
     },
     "Power Word: Fortitude": {
       "use": "buff",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Inner Fire": {
       "use": "buff",
-      "target": "self"
+      "target": "self",
+      "school": "holy"
     },
     "Smite": {
       "use": "nuke",
-      "target": "enemy"
+      "target": "enemy",
+      "school": "holy"
     },
     "Mind Blast": {
       "use": "nuke",
-      "target": "enemy"
+      "target": "enemy",
+      "school": "shadow"
     },
     "Resurrection": {
       "use": "utility",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Dispel Magic": {
       "use": "utility",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Cure Disease": {
       "use": "utility",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Psychic Scream": {
       "use": "control",
@@ -133,21 +147,25 @@
         "2": 55,
         "3": 84
       },
+      "school": "holy",
       "note": "天赋，2026-12-05 学会。治疗自己 10 码内的队友、伤害 10 码内的敌人（经典 1.12 不产生仇恨；数值 1 级按 1.12，2、3 级是近似值）；要贴近队伍和怪才有用，会打破附近的羊和凿击、拉到没开打的怪。还没有规则使用它"
     },
     "Flash Heal": {
       "use": "unconfigured",
       "enabled": true,
+      "school": "holy",
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Mind Soothe": {
       "use": "unconfigured",
       "enabled": true,
+      "type_restricted": true,
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Shackle Undead": {
       "use": "unconfigured",
       "enabled": true,
+      "type_restricted": true,
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Abolish Disease": {
@@ -173,6 +191,7 @@
     "Mind Control": {
       "use": "unconfigured",
       "enabled": false,
+      "type_restricted": true,
       "note": "2026-12-11 训练学会，未进规则"
     },
     "Mind Vision": {
