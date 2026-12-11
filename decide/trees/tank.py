@@ -40,9 +40,10 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                                       new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
                         outranked_blocked  a G1 lock whose walk would now pull a mob -> end it (outrank_blocked, no
                                       kill), drop its focus mark, hold; rule 1 picks again next round
-                        sheep_only    the lock is the only sheep left (sheep_lock, below), the walk there still pulls
-                                      nobody new (walk_clear), not healer_far -> go now, in an instance too: the
-                                      one exception to in_instance (Supervisor msg_b282b61c5973 G1)
+                        sheep_only    the lock is the only sheep left (sheep_lock, below), not opened on yet (the case,
+                                      walk_clear and healer_far_at included, judged by update_lock this round) -> go
+                                      now, in an instance too: the one exception to in_instance (Supervisor
+                                      msg_b282b61c5973 G1); once opened, the usual rows
                         instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
                                       less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
                                       within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
@@ -1240,11 +1241,12 @@ def outranked_blocked(c):
 
 
 def sheep_far(c):
-    """The lock is the only sheep left (sheep_lock_on; update_lock judged the case this round), the walk there still
-    pulls nobody new (walk_clear) and, with heal_reach on, it is not too far from Owenheal (healer_far): the tank goes
-    at once, in an instance too, the one exception to in_instance (Supervisor msg_b282b61c5973 G1: "副本里等怪自己过来"
-    cannot bring a sheep, it never comes)."""
-    return sheep_lock_on(c) and walk_clear(c, lock(c)) and not healer_far(c)
+    """The lock is the only sheep left (sheep_lock_on) and the tank has not opened on it yet: update_lock judged the
+    case this round (sheep_kept: still only sheep, the walk there pulls nobody new: walk_clear, with heal_reach on not
+    too far from Owenheal: healer_far_at), so the tank goes at once, in an instance too, the one exception to
+    in_instance (Supervisor msg_b282b61c5973 G1: "副本里等怪自己过来" cannot bring a sheep, it never comes). Once
+    opened it is awake (woken): out of reach without the tank's attack on it, the usual rows below decide."""
+    return sheep_lock_on(c) and not (c.memory.get("lock") or {}).get("opened")
 
 
 def instance_on_member(c):

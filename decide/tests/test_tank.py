@@ -2394,6 +2394,27 @@ class SheepOnly(unittest.TestCase):
         s.round()
         self.assertEqual((s.lock(), s.ended()[-1]), ("C", "controlled"))
 
+    def test_the_woken_mark_stays_while_it_is_behind_a_pillar(self):
+        s = self.only()
+        s.round()                                                       # opened: the woken mark
+        s.mobs = [mob("B", (12, 0, 0), "Owenfrost")]                    # awake, it moved off 12 yd
+        s.round()
+        s.mobs = []                                                     # behind a pillar, not next to the tank
+        d = s.round()
+        self.assertEqual((d["by"], s.lock()), (P + "lock_out_of_view", "B"))
+        self.assertIn("B", s.marks().get("woken", {}), "kept as the focus mark is (it runs out by itself)")
+
+    def test_an_opened_one_far_off_goes_by_the_usual_rows(self):
+        """Opened on, it is awake (woken): should it stand out of reach with the tank's attack not on it, the usual
+        far-lock rows decide (in an instance: in_instance while it is watched), not the row sheep_only."""
+        s = self.only(map_=34)
+        s.round()                                                       # opened
+        s.round()                                                       # the tank reads its own woken mark
+        s.guard.memory.pop("attacking", None)                           # its attack order gone
+        s.mobs = [mob("B", (20, 0, 0), "Owenfrost")]
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/in_instance", None))
+
     def test_read_all_leaves_a_woken_sheep_out(self):
         s = Sim()
         marks.write("Owenfrost", {"sheep": {"B": s.now[0] + 20, "C": s.now[0] + 20}}, s.now[0], s.guard.marks_dir)
