@@ -195,6 +195,26 @@ class Walk(unittest.TestCase):
         wd.run(w, 200)
         self.assertEqual(w.phase, "arrived", w.why)
 
+    def test_no_swim_text_in_the_sheep_pause(self):
+        """review-sheep-only-20261211 nit 3: the main swimming under a known floor, then a sheep pause: the walk does
+        not run, so the state / brief say nothing of "按水面 z … 游" (SWIM_QUIET, as in a fight pause); on after it."""
+        wd = SheepWorld(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 3)
+        for m in wd.m.values():
+            m.update(swimming=True, breath=None)
+        wd.m["Owentank"]["pos"][2] = -2.5               # as test_engine SwimFixRound.swimming_main
+        wd.m["Owenheal"]["pos"][2] = 0.5
+        w.tick()
+        self.assertEqual(w.w["swim_floor"], -0.5)
+        self.assertIn("swim", w.state())
+        wd.sheep_marks = {"B": wd.now + 30}
+        wd.now += 1.0                                   # the next tick (SheepWatch reads once a now)
+        w.tick()
+        self.assertEqual(w.wait[0], "sheep")
+        self.assertNotIn("swim", w.state())
+
     def test_an_expired_mark_does_not_hold_it(self):
         wd = SheepWorld(LONG)
         wd.sheep_marks = {"B": wd.now - 1.0, "C": wd.now}

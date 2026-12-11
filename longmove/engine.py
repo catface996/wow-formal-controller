@@ -242,7 +242,9 @@ SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or hi
 # floating is ~2.4 yd above the breath line, so 3 yd keeps the real surface)
 SURFACE_FRESH_S, SURFACE_ABOVE_YD = 1.5, 3.0
 SURFACE_RAISE_YD = 0.5   # W6a item 3: in a W5 wait the main goes up again to a floor found or raised by this much
-SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")   # no "swim" text in these waits
+# no "swim" text in these waits (sheep: the G2 pause, the walk does not run there either; review-sheep-only-20261211
+# nit 3)
+SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport", "sheep")
 # request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
 # "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
@@ -3589,8 +3591,8 @@ class Walker:
 
     def _swim_text(self):
         """W6a, for the state and the brief: "按水面 z X 游 (...)" while a swim floor holds and the walk runs, else
-        None (not in a fight, retreat, rest, loot or transport pause: the walk does not run there and the floor is the
-        one from before it; review-breath-w6a-20261209 item 10)."""
+        None (not in a fight, retreat, rest, loot, transport or sheep pause: the walk does not run there and the floor is
+        the one from before it; review-breath-w6a-20261209 item 10, review-sheep-only-20261211 nit 3)."""
         w = self.w or {}
         s, floor = w.get("surf"), w.get("swim_floor")
         if floor is None or not s or self.phase != "moving":

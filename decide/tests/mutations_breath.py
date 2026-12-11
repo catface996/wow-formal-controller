@@ -297,8 +297,8 @@ MUTS = [
      'if (self.wait and self.wait[0] in SWIM_QUIET) or self.lt is not None or self.lp is not None:',
      'if (self.wait and self.wait[0] in SWIM_QUIET):', LE),
     ("fu x12 swim text during rest", E,
-     'SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")',
-     'SWIM_QUIET = ("fight", "retreat", "loot", "grace", "transport")', LE),
+     'SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport", "sheep")',
+     'SWIM_QUIET = ("fight", "retreat", "loot", "grace", "transport", "sheep")', LE),
     ("fu x25 no halt in a new wait when nothing is found (W6a deviation 6)", E,
      '                    if to:\n                        self._halt_main(to, air_from=mp, floor=how == "floor")\n'
      '                    else:\n                        self._halt_main(mp)\n'
