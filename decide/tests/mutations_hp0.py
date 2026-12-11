@@ -9,7 +9,9 @@ every mutation that applied was killed.
 
 Items: f1 a mob read with hp 0 is alive (decide/trees/shared.py drop_dead, afebd9a); f2 the no-target watch
 (decide/notarget.py and its call in decide/runner.py, 7098481); f3 the tank locks an attacker only a member's status
-lists (decide/trees/tank.py status_only / hidden_lock / FAR_LOCK row unseen, 081e864). Left out as equivalent: f3
+lists (decide/trees/tank.py status_only / hidden_lock / FAR_LOCK row unseen, 081e864). Fix round of
+review-guard-hp0-20261211 (Supervisor msg_172a340b7198): f3y a hidden lock gives way the round a mob of the record
+fights the party (item 1). Left out as equivalent: f3
 dropping `name in away` from status_only's member check (decide/context.py gives an away member the state "away",
 which the state check already leaves out); in decide/notarget.py the same check is pinned by its unit test's fake
 context, which does not do that."""
@@ -90,9 +92,9 @@ MUTS = [
     # f3: the tank locks an attacker only a member's status lists
     ("f3 no hidden lock", T, "        return hidden_lock(c, sleep, ended)", "        return None, ended", F3),
     ("f3 a hidden one before the record's", T,
-     '    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]\n    if not cands:',
+     '    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]\n    if lk:',
      '    cands = [] if status_only(c) else [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]\n'
-     '    if not cands:', F3),
+     '    if lk:', F3),
     ("f3 a status-only lock not looked up", T, '        elif lk.get("status_only"):\n            x = next(',
      '        elif False:\n            x = next(', F3),
     ("f3 the flag kept once a look shows it", T, '            lk.pop("status_only", None)   # somebody',
@@ -123,6 +125,17 @@ MUTS = [
      "    if t is not None and c.now - t < 2.0 - S.TICK_SLACK_S:", F3),
     ("f3 the unseen row last", T,
      '    ("unseen",        unseen,          go_unseen),', '    ("unseen_x",      lambda c: False, go_unseen),', F3),
+    # f3 fix round (review-guard-hp0-20261211 item 1, Supervisor msg_172a340b7198 1): a hidden lock gives way at once
+    ("f3y a hidden lock kept while a record mob fights", T, '        elif x.get("status_only") and cands:',
+     "        elif False:", F3),
+    ("f3y out of the statuses: the 3 s wait first", T, '            elif lk.get("status_only") and cands:',
+     "            elif False:", F3),
+    ("f3y the yield counted as a kill", T,
+     '            ended = "hidden_yield"\n        elif not usable(c, x, sleep):',
+     '            ended = "dead"\n        elif not usable(c, x, sleep):', F3),
+    ("f3y an asleep record mob ends it", T, '        elif x.get("status_only") and cands:',
+     '        elif x.get("status_only") and any(victim(y) for y in c.mobs):', F3),
+    ("f3y after a yield pick_lock, not the mob it attacks", T, '(not lk or ended == "hidden_yield")', "not lk", F3),
 ]
 
 

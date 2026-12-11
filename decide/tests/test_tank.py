@@ -1778,15 +1778,99 @@ class StatusOnly(unittest.TestCase):
         s.set("Owentank", combat=True)
         hidden(s, "Owenheal", "W", pos=(3, 0, 0))
         s.round()
-        s.fight([mob("A", (2, 0, 0), "Owentank")])                      # a mob a look shows: rule 1 keeps W
-        for _ in range(4):
+        for _ in range(4):                                              # no mob of the record fights: kept
             s.round()
             self.assertEqual((s.lock(), s.ended()), ("W", []))
-        s.mobs = [mob("A", (2, 0, 0), "Owentank"), dict(mob("W", (3, 0, 0), "Owenheal"), name="Wall Mob")]
+        s.mobs = [dict(mob("W", (3, 0, 0), "Owenheal"), name="Wall Mob")]
         s.party["Owenheal"]["attackers"] = [{"id": "W", "name": "Wall Mob", "seen": True}]
         s.round()
-        self.assertEqual(s.lock(), "W")
+        self.assertEqual((s.lock(), s.ended()), ("W", []))
         self.assertNotIn("status_only", s.guard.memory["lock"])
+
+    # ---- review-guard-hp0-20261211 item 1: the hidden lock gives way to a mob of the record at once ----
+    def same_as_never_hidden(self, map_, pos, refuse):
+        """The reviewer's offline cases P1 / P1b: W only Owenheal's status lists (pos None, or a position 20 yd off),
+        from the third round A hits the tank from 2 yd. -> (rounds with W, rounds of a party where W never was), each
+        round's (node, action) from A's first round on, and the Sim with W."""
+        runs = []
+        for with_w in (True, False):
+            s = Sim()
+            s.map_ = map_
+            s.set("Owentank", combat=True)
+            if with_w:
+                hidden(s, "Owenheal", "W", pos=pos)
+            if refuse:
+                s.game.fail["attack"] = "ERR target not in line of sight"
+            got = []
+            for i in range(9):
+                if i == 2:
+                    s.mobs = [mob("A", (2, 0, 0), "Owentank")]
+                d = s.round()
+                if i >= 2:
+                    got.append((d["by"], d["action"]))
+            runs.append((got, s))
+        return runs[0][0], runs[1][0], runs[0][1]
+
+    def test_without_a_position_a_record_mob_on_the_tank_is_locked_the_same_round(self):
+        for map_ in (33, 0):                                            # an instance, a continent: the same
+            got, base, s = self.same_as_never_hidden(map_, None, refuse=True)
+            self.assertEqual(got[0][0], P + "attack", f"map {map_}")
+            self.assertEqual((got[0][1]["do"], got[0][1]["target"]), ("attack", "A"), f"map {map_}: A at once")
+            self.assertEqual(got, base, f"map {map_}: from A's first round as if W had never been locked")
+            self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills")), ("A", ["hidden_yield"], None),
+                             f"map {map_}: W ended, no kill")
+
+    def test_with_a_position_a_record_mob_on_the_tank_is_locked_the_same_round(self):
+        got, base, s = self.same_as_never_hidden(33, (20, 0, 0), refuse=False)
+        self.assertEqual((got[0][0], got[0][1]["do"], got[0][1]["target"]), (P + "attack", "attack", "A"))
+        self.assertEqual(got, base, "as if W had never been locked")
+        self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills")), ("A", ["hidden_yield"], None))
+
+    def test_out_of_every_status_too_it_gives_way_at_once(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(30, 0, 0))
+        s.round()
+        self.assertEqual(s.lock(), "W")
+        s.party["Owenheal"]["attackers"] = []                           # gone from the status: kept 3 s alone ...
+        s.mobs = [mob("A", (2, 0, 0), "Owentank")]                      # ... but a mob of the record fights
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended(), d["by"], act(d).get("target")),
+                         ("A", ["hidden_yield"], P + "attack", "A"), "no LOCK_GONE_S wait")
+
+    def test_a_record_mob_the_tank_already_attacks_is_its_first_lock(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(30, 0, 0))
+        s.round()
+        s.guard.memory["attacking"] = "A"                               # its auto-attack is on A (an earlier order)
+        s.mobs = [mob("A", (8, 0, 0), "Owenfrost"), mob("B", (3, 0, 0), "Owenlight", hp=50)]
+        s.round()
+        self.assertEqual((s.lock(), s.ended()), ("A", ["hidden_yield"]),
+                         "as with no lock before: the one it attacks, not pick_lock's quicker kill B")
+
+    def test_an_asleep_record_mob_does_not_end_it(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(30, 0, 0))
+        s.round()
+        s.mark("Owenfrost", "sheep", "A", 20)
+        s.mobs = [mob("A", (2, 0, 0), "Owentank")]
+        for _ in range(3):
+            s.round()
+            self.assertEqual((s.lock(), s.ended()), ("W", []), "a sheep is no lock: W stays the last resort")
+
+    def test_the_record_mob_dead_the_hidden_one_is_locked_again(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(30, 0, 0))
+        s.round()
+        s.mobs = [mob("A", (2, 0, 0), "Owentank")]
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.mobs = []                                                     # A died next to the tank
+        s.round()
+        self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills")), ("W", ["hidden_yield", "dead"], 1))
 
     def test_gone_from_every_status_after_3_s(self):
         s = Sim()

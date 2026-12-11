@@ -95,7 +95,9 @@ wall; Supervisor msg_a988fd77cfd8 F3): that one is the lock (status_only / hidde
 attacks, else the nearest with a position), read from the status entry (name, level, the position when the status
 gave one; no hp, no rank: a normal mob); with a position it goes through the rules like any lock, without one the
 far-lock row unseen attacks it by id. A mob the record lists always goes first: a hidden one is taken only when
-there is no other; locked, it is kept as any lock (rule 1) until it dies, leaves every status and look for
+there is no other, and it ends ("hidden_yield", no kill) the round a usable mob of the record fights the party, which
+rule 1 then picks as if no lock had been there (review-guard-hp0-20261211 item 1: kept by rule 1, the tank idled or
+chased an unseen mob while a seen one hit it); else it is kept until it dies, leaves every status and look for
 LOCK_GONE_S, or a look shows it (then a lock like any other). The first lock
 of a fight is the mob the tank already attacks, if it fights (with heal_reach on: not a stale order's mob unless it
 stands within TAUNT_REACH_YD). A mob
@@ -108,6 +110,7 @@ far-lock row outranked then walks to it at once).
 The lock ends when the mob
   outranked  G1 above (no kill)
   outrank_blocked  a far G1 lock whose walk would now pull a mob is given back (FAR_LOCK row outranked_blocked)
+  hidden_yield  a lock only a status lists, the round a usable mob of the record fights the party (no kill)
   dies       it vanished from the record, last seen with hp <= DEAD_HP % or within DEAD_NEAR_YD of the tank
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
@@ -402,28 +405,35 @@ def pick_lock(c, cands):
 def update_lock(c):
     """Rule 1. memory["lock"] = {"id", "name", "t0", "seen" (last round it fought the party), "hp", "yd" (at the last
     sighting), "away" (first round it was out of view)}. -> (locked mob or None, why): "kept", "first", or the old
-    lock's end (dead, gone, controlled, not_fighting) when this round took a new one; (None, "kept_out_of_view") while
-    the lock is behind a pillar; (None, end or None) when nothing is left to lock."""
+    lock's end (dead, gone, controlled, not_fighting, hidden_yield) when this round took a new one; (None,
+    "kept_out_of_view") while the lock is behind a pillar; (None, end or None) when nothing is left to lock."""
     m, now, me = c.memory, c.now, c.my["pos"]
     sleep = asleep(c)
     lk, ended = m.get("lock"), None
+    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]
     if lk:
         x = next((y for y in c.mobs if y["id"] == lk["id"]), None)
         if x is not None:
             lk.pop("status_only", None)   # somebody's look shows it now: a lock like any other
         elif lk.get("status_only"):
-            x = next((y for y in status_only(c) if y["id"] == lk["id"]), None)   # still only in a status: kept
+            x = next((y for y in status_only(c) if y["id"] == lk["id"]), None)   # still only in a status
         if x is None:
             low = lk.get("hp") is not None and lk["hp"] <= DEAD_HP
             said = lk["id"] in (c.flags.get("dead") or ()) or \
                 (lk.get("status_only") and lk["id"] in (c.memory.get("dead") or {}))   # an unlisted one: memory only
             if low or lk.get("yd", math.inf) <= DEAD_NEAR_YD or said:
                 ended = "dead"
+            elif lk.get("status_only") and cands:
+                ended = "hidden_yield"   # out of the statuses too, a mob of the record fights the party: that one now
             else:
                 lk.setdefault("away", now)
                 if now - lk["away"] < LOCK_GONE_S:
                     return None, "kept_out_of_view"  # behind a pillar for a moment: no new target meanwhile
                 ended = "gone"
+        elif x.get("status_only") and cands:
+            # a hidden lock is the last resort only (review-guard-hp0 item 1): a mob of the record fights the party,
+            # so the hidden one ends at once, no kill, and rule 1 picks from the record as if it had never been locked
+            ended = "hidden_yield"
         elif not usable(c, x, sleep):
             ended = "controlled"
         elif x["id"] in S.no_chase(c):
@@ -438,13 +448,13 @@ def update_lock(c):
                 return x, "kept"
             ended = "not_fighting"
         end_lock(c, lk, ended)
-    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]
     if not cands:
         return hidden_lock(c, sleep, ended)
     cur = m.get("attacking")
     # the mob the tank already attacks is the first lock, unless that order is stale (end_lock): then pick_lock
-    # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1)
-    x = next((y for y in cands if y["id"] == cur and not lk
+    # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1); a
+    # hidden lock that gave way counts as none (the record's first lock, as before it was taken)
+    x = next((y for y in cands if y["id"] == cur and (not lk or ended == "hidden_yield")
               and (m.get("attack_stale") != cur or dist(y["pos"], me) <= TAUNT_REACH_YD)), None)
     pick_why = ""
     if x is None:
@@ -497,7 +507,8 @@ def hidden_lock(c, sleep, ended):
     """Rule 1 with no mob of the record fighting the party: an attacker only a status lists (status_only) becomes
     the lock; the one the tank already attacks first, else the nearest of those with a position, else the first.
     -> (lock, why) as update_lock; (None, ended) when there is none. memory["lock"]["status_only"]: update_lock looks
-    for it among the status attackers too while no look shows it."""
+    for it among the status attackers too while no look shows it, and ends it ("hidden_yield") once a mob of the
+    record fights the party."""
     hidden = [y for y in status_only(c) if usable(c, y, sleep)]
     if not hidden:
         return None, ended
