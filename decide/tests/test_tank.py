@@ -1562,13 +1562,14 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["unseen", "outranked", "outranked_blocked", "instance_on_member", "in_instance",
-                          "next_in_fight", "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
+                         ["outranked", "outranked_blocked", "instance_on_member", "hidden_on_member", "in_instance",
+                          "unseen", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
                              {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
-                              tank.take_near, tank.go_outranked, tank.release_outranked, tank.go_unseen},
+                              tank.take_near, tank.go_outranked, tank.release_outranked, tank.go_unseen,
+                              tank.wait_unseen},
                              "every then gives HOLD or an action, never None (a None would fall through)")
 
 
@@ -1739,32 +1740,103 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual(got, [(P + "far_lock/coming", None), (P + "far_lock/coming", None),
                                (P + "far_lock/on_healer", "attack")], "watched 2 s, then to the healer's attacker")
 
-    def test_without_a_position_attacked_by_id_never_walked_to(self):
-        for map_ in (0, 33):                                            # a continent, an instance: the same
-            s = Sim()
-            s.map_ = map_
-            s.set("Owentank", combat=True)
-            hidden(s, "Owenheal", "W", pos=None, distance=2.0)
+    # ---- review-guard-hp0-20261211 item 2 (Supervisor msg_172a340b7198 2): the far-lock rules with the status's
+    # distance from the member it attacks; instances: by id only within 8 yd of that member; continents: 30 yd, 4 s
+    def far_rounds(self, map_, n, distance, pos=None, refuse=False, who="Owenheal", setup=None):
+        """n rounds of a lock only `who`'s status lists (status distance `distance`, position `pos`) -> the Sim and
+        [(node below C_fight, action do)]; never a move_to."""
+        s = Sim()
+        s.map_ = map_
+        s.set("Owentank", combat=True)
+        hidden(s, who, "W", pos=pos, distance=distance)
+        if setup:
+            setup(s)
+        if refuse:
             s.game.fail["attack"] = "ERR target not in line of sight"
-            got = []
-            for _ in range(6):                                          # 1000 .. 1005
-                d = s.round()
-                got.append((d["by"], act(d).get("do")))
-            self.assertEqual(got, [(P + "far_lock/unseen", "attack")] + [(P + "far_lock/unseen", None)] * 3
-                             + [(P + "far_lock/unseen", "attack"), (P + "far_lock/unseen", None)],
-                             f"map {map_}: refused, again 4 s later, HOLD between")
+        got = []
+        for _ in range(n):
+            d = s.round()
+            got.append((d["by"].replace(P, ""), act(d).get("do")))
+        self.assertFalse([c for c in s.game.acts() if c[0] in ("move_to", "move")], "never a walk to a guessed point")
+        return s, got
+
+    def test_instance_within_8_yd_of_its_member_attacked_by_id_at_once(self):
+        for dist_ in (2.0, 8.0):
+            s, got = self.far_rounds(33, 6, dist_, refuse=True)
+            self.assertEqual(got, [("far_lock/hidden_on_member", "attack")] + [("far_lock/hidden_on_member", None)] * 3
+                             + [("far_lock/hidden_on_member", "attack"), ("far_lock/hidden_on_member", None)],
+                             f"{dist_} yd: refused for sight, again 4 s later, HOLD between")
             s.game.fail.clear()
             s.now[0] += 3.0
             d = s.round()                                               # accepted now
-            self.assertEqual((d["by"], act(d).get("do"), act(d).get("target")), (P + "far_lock/unseen", "attack", "W"))
-            self.assertIn("only its status lists it, no position", act(d)["why"])
+            self.assertEqual((d["by"], act(d).get("do"), act(d).get("target")),
+                             (P + "far_lock/hidden_on_member", "attack", "W"))
+            self.assertEqual(act(d)["why"], f"Wall Mob {dist_:.0f} yd from Owenheal: only its status lists it "
+                                            "(no position), attack, the server walks in")
             for _ in range(3):
                 d = s.round()
                 self.assertEqual((d["by"], d["action"]), (P + "chase", None), "on it: the server chases, no taunt")
             d = s.round()
             self.assertEqual((d["by"], act(d).get("do")), (P + "attack", "attack"), "the 4 s refresh of the chase")
-            self.assertFalse([c for c in s.game.acts() if c[1] in ("move_to", "move")], "never a walk to a guessed point")
+            self.assertFalse([c for c in s.game.acts() if c[0] in ("move_to", "move")])
             self.assertEqual(s.lock(), "W")
+
+    def test_instance_with_a_position_by_the_status_distance_never_g2(self):
+        s = Sim()
+        s.map_ = 33
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(20, 0, 0), distance=2.0)
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do"), act(d).get("why")),
+                         (P + "far_lock/hidden_on_member", "attack",
+                          "Wall Mob 2 yd from Owenheal: only its status lists it (20 yd off), attack, the server walks in"),
+                         "2 yd from Owenheal by its status: at once")
+        s, got = self.far_rounds(33, 6, 12.0, pos=(20, 0, 0))
+        self.assertEqual(got, [("far_lock/in_instance", None)] * 6,
+                         "12 yd from its member: wait for it to come, G2 does not walk up after 2 s (probe P1b)")
+
+    def test_instance_farther_than_8_yd_or_no_distance_waits_for_it(self):
+        for dist_ in (9.0, 30.0, None, True, -1.0):                     # True, -1: not a distance
+            s, got = self.far_rounds(33, 8, dist_)
+            self.assertEqual(got, [("far_lock/in_instance", None)] * 8, f"{dist_}: no attack, no walk")
+
+    def test_instance_within_8_yd_but_the_walk_there_pulls_a_mob(self):
+        idle = mob("I", (-25, 5, 0))                                    # hostile, not started, 10 yd from Owenheal
+        s, got = self.far_rounds(33, 6, 2.0, setup=lambda s: setattr(s, "mobs", [idle]))
+        self.assertEqual(got, [("far_lock/in_instance", None)] * 6, "G2's walk check on its member's spot")
+        s, got = self.far_rounds(33, 2, 2.0, setup=lambda s: s.party["Owenheal"].update(pos=None))
+        self.assertEqual(got, [("far_lock/in_instance", None)] * 2, "its member's spot not read: no walk")
+
+    def test_continent_within_30_yd_after_4_s_then_by_id(self):
+        for dist_ in (2.0, 30.0):                                       # on Owenheal: still the 4 s (no on_healer)
+            s, got = self.far_rounds(0, 10, dist_, refuse=True)
+            self.assertEqual(got, [("far_lock/unseen", None)] * 4 + [("far_lock/unseen", "attack")]
+                             + [("far_lock/unseen", None)] * 3 + [("far_lock/unseen", "attack"),
+                                                                  ("far_lock/unseen", None)],
+                             f"{dist_} yd: 4 s, then by id, refused: again every 4 s")
+            self.assertEqual(s.lock(), "W")
+
+    def test_continent_farther_than_30_yd_or_no_distance_waits(self):
+        for dist_ in (31.0, None):
+            s, got = self.far_rounds(0, 8, dist_)
+            self.assertEqual(got, [("far_lock/unseen", None)] * 8, f"{dist_}: no attack, no walk")
+
+    def test_continent_the_4_s_start_again_once_it_is_within_30_yd(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", distance=10.0)
+        got = []
+        for i in range(11):
+            if i in (2, 5):                                             # 35 yd for 3 rounds, then 10 yd again
+                s.party["Owenheal"]["attackers"][0]["distance"] = 35.0 if i == 2 else 10.0
+            d = s.round()
+            got.append(act(d).get("do"))
+        self.assertEqual(got, [None] * 9 + ["attack", None], "within 30 yd again: the 4 s from that round")
+
+    def test_continent_with_a_position_the_far_lock_rows_as_for_any_lock(self):
+        s, got = self.far_rounds(0, 3, 40.0, pos=(20, 0, 0))
+        self.assertEqual(got, [("far_lock/coming", None), ("far_lock/coming", None), ("far_lock/on_healer", "attack")],
+                         "a position: coming, on_healer, as any lock (the status distance is not read)")
 
     def test_a_mob_the_record_lists_goes_first(self):
         s = Sim()
@@ -1894,7 +1966,7 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual(s.lock(), "W")
         s.game.fail["attack"] = "ERR target is already dead"
         s.now[0] += 4.0
-        s.round()                                                       # the 4 s refresh: refused, dead
+        s.round()                                                       # after the 4 s wait (unseen): refused, dead
         s.game.fail.clear()
         d = s.round()
         self.assertEqual((s.lock(), s.ended(), d["by"]), (None, ["dead"], P + "no_target"))

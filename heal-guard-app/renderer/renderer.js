@@ -55,8 +55,9 @@ const NODE = {
   far_lock: '远处的目标', in_instance: '副本里等怪过来', next_in_fight: '接着打下一只', coming: '等怪过来',
   on_healer: '去救治疗', near_mob: '改打贴身的怪', healer_far: '离治疗太远原地等', other_wait: '先等 4 秒再上前', instance_on_member: '副本里怪不过来：上前',
   outranked: '换打更危险的怪：上前', outranked_blocked: '换来的怪走不过去：放掉',
-  // an attacker only a member's status lists, no position (decide/trees/tank.py FAR_LOCK, Supervisor msg_a988fd77cfd8 F3)
-  unseen: '只在队员 status 里、没坐标：按 id 攻击',
+  // an attacker only a member's status lists (decide/trees/tank.py FAR_LOCK, Supervisor msg_a988fd77cfd8 F3,
+  // msg_172a340b7198 2): instances by id within 8 yd of its member; continents without a position 30 yd, 4 s
+  unseen: '只在队员 status 里、没坐标：30 码内等 4 秒再按 id 攻击', hidden_on_member: '副本里只在 status 里、贴着队员：按 id 攻击',
   // paladin
   drop_controlled: '不打被控的怪', rescue: '解围治疗', save_healer: '保治疗', hammer_of_justice: '制裁之锤', hold: '保持',
   buffs: '加 buff', assist: '协助主力', idle: '待命', wait_threat: '等坦克仇恨', seal: '圣印', judgement: '审判',

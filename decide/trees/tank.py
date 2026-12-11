@@ -30,9 +30,6 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
       far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
-                        unseen        a lock only a member's status lists, the status gave no position -> attack it by
-                                      id (the server walks the tank in; never a walk to a point nobody knows), again
-                                      every ATTACK_REFRESH_S until accepted (Supervisor msg_a988fd77cfd8 F3)
                         outranked     a G1 lock (memory lock "outrank", until an attack on it is accepted) still
                                       on an endangered member within OUTRANK_YD, the walk there still pulls nobody
                                       new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
@@ -41,9 +38,20 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
                                       less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
                                       within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
-                                      by the scorecard, Supervisor msg_55b3a13596e0: three wipes, 2026-12-06 / 07 / 08)
+                                      by the scorecard, Supervisor msg_55b3a13596e0: three wipes, 2026-12-06 / 07 / 08);
+                                      never a lock only a status lists (its hidden neighbours are hidden too)
+                        hidden_on_member  not map 0 / 1, a lock only a member's status lists (Supervisor
+                                      msg_a988fd77cfd8 F3), that status puts it within HIDDEN_AT_MEMBER_YD of the
+                                      member it attacks, no not-started hostile within PICK_IDLE_YD of that spot nor
+                                      on the way -> attack it by id, again every ATTACK_REFRESH_S until accepted
+                                      (Supervisor msg_172a340b7198 2)
                         in_instance   not map 0 / 1                       -> stay (user 2026-12-06 "在副本中，拉怪的时候，
                                                                              等怪自己过来，tank不要走上去")
+                        unseen        a lock only a member's status lists, the status gave no position (every row
+                                      below reads the lock's position): within HIDDEN_OPEN_YD (30 yd) of the member it
+                                      attacks by that status -> wait TANK_WAIT_S, then attack it by id (as above);
+                                      farther, or no distance given -> stay (Supervisor msg_172a340b7198 2; never a
+                                      walk to a point nobody knows)
                         next_in_fight a lock died in this fight, it fights a member, the way there passes no
                                       not-started hostile (PICK_IDLE_YD), it is not healer_far
                                                                           -> go now, also to meet it (user 2026-12-07)
@@ -93,8 +101,10 @@ PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the 
 record fights the party, but a member's status lists an attacker nobody's look shows (seen: false, e.g. behind a
 wall; Supervisor msg_a988fd77cfd8 F3): that one is the lock (status_only / hidden_lock: the one the tank already
 attacks, else the nearest with a position), read from the status entry (name, level, the position when the status
-gave one; no hp, no rank: a normal mob); with a position it goes through the rules like any lock, without one the
-far-lock row unseen attacks it by id. A mob the record lists always goes first: a hidden one is taken only when
+gave one; no hp, no rank: a normal mob); with a position it goes through the rules like any lock (in an instance
+not G2: the row hidden_on_member instead), without one the far-lock rows hidden_on_member (instances: within
+HIDDEN_AT_MEMBER_YD of its member by that status) and unseen (continents: within HIDDEN_OPEN_YD, after TANK_WAIT_S)
+attack it by id. A mob the record lists always goes first: a hidden one is taken only when
 there is no other, and it ends ("hidden_yield", no kill) the round a usable mob of the record fights the party, which
 rule 1 then picks as if no lock had been there (review-guard-hp0-20261211 item 1: kept by rule 1, the tank idled or
 chased an unseen mob while a seen one hit it); else it is kept until it dies, leaves every status and look for
@@ -240,6 +250,10 @@ FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every
 LOCK_ENDED_KEEP = 5
 CONTINENTS = (0, 1)         # Eastern Kingdoms, Kalimdor; any other map is an instance: a far lock is not walked to
                             # (G2: unless instance_on_member)
+HIDDEN_AT_MEMBER_YD = 8.0   # in an instance a lock only a status lists is attacked only this close to the member it
+                            # hits, by that status (it is at the member; Supervisor msg_172a340b7198 2)
+HIDDEN_OPEN_YD = HEALER_REACH_YD   # on a continent, without a position: no farther than this from that member (the
+                            # far table's 30 yd), then the TANK_WAIT_S wait (Supervisor msg_172a340b7198 2)
 # a new lock (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多"): the quickest kill within EASY_PICK_YD
 # of the tank, by hp % x RANK_COST (look gives hp % only; an elite has about 3x a normal mob's hp), never one whose
 # spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than PICK_IDLE_YD from the
@@ -475,7 +489,9 @@ def status_only(c):
     """The attackers only a member's own status lists (seen: false: nobody's look shows them, e.g. behind a wall;
     collector/record.py attackers_of: id, name, level, pos when the status gave one, its distance from that member),
     as mobs the lock rules read: {"id", "name", "level", "rank" None, "reaction" "hostile", "pos" (None: not given),
-    "hp_pct" None, "cast" None, "target" {that member's id and name}, "attacking" (that member), "status_only" True}.
+    "hp_pct" None, "cast" None, "target" {that member's id and name}, "attacking" (that member), "member_yd" (its
+    distance from that member, as that status gave it: the far-lock rows hidden_on_member / unseen; None: not given),
+    "status_only" True}.
     Members not here (away, not alive, not read) are left out, and so are mobs the record lists or the server called
     dead (memory["dead"]: drop_dead's flags["dead"] holds only listed ones); a mob two statuses list: the first member
     by name. Once a pass (flags)."""
@@ -498,9 +514,15 @@ def status_only(c):
                         "pos": list(pos) if isinstance(pos, (list, tuple)) and len(pos) >= 2 and None not in pos[:2]
                         else None, "hp_pct": None, "cast": None, "target": {"id": rec.get("id") or ind.get("id"),
                                                                             "name": name},
-                        "attacking": name, "status_only": True})
+                        "attacking": name, "member_yd": yards(a.get("distance")), "status_only": True})
     c.flags["status_only"] = out
     return out
+
+
+def yards(v):
+    """A distance a status gave: a number of yards (not a bool, finite, not below 0), else None (not given)."""
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+    return float(v) if ok else None
 
 
 def hidden_lock(c, sleep, ended):
@@ -890,7 +912,9 @@ def interrupt(c):
 #         hold_count_wait    stay; the TANK_WAIT_S count runs on (the lock stands, the tank may not go there yet)
 #         take_near          the far lock gives way to a mob in melee reach: lock it and attack it
 #         go                 attack it: the server walks the tank there (no move_to is ever sent)
-#         go_unseen          go for a lock without a position (only a status lists it): every ATTACK_REFRESH_S
+#         go_unseen          attack a lock only a status lists by id: every ATTACK_REFRESH_S until accepted
+#         wait_unseen        continents, no position: within HIDDEN_OPEN_YD of its member wait TANK_WAIT_S, then
+#                            go_unseen; else stay
 #         wait_then_go       stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
     """On a map that is not one of the continents (a dungeon, a raid; an unknown map counts as one, as in
@@ -1040,9 +1064,32 @@ def instance_on_member(c):
     still waits for the pull to come (in_instance below), except for a lock that fights a member (anyone, the tank
     too: a caster at range) and has not come (is_coming false: watched PULL_WATCH_S and less than COMING_MIN_YD closer
     over the last COMING_WINDOW_S), with no not-started hostile within PICK_IDLE_YD of it (idle_near_lock) and none
-    the way there passes (stirs_on_the_way): walking there pulls nobody new (walk_clear)."""
+    the way there passes (stirs_on_the_way): walking there pulls nobody new (walk_clear). Never a lock only a status
+    lists (status_only): G2's watch and walk check read only what the looks show, and the mobs hidden with it are
+    hidden too; hidden_on_member below decides for it (review-guard-hp0-20261211 item 2)."""
     x = lock(c)
-    return in_instance(c) and victim(x) is not None and not is_coming(c) and walk_clear(c, x)
+    return in_instance(c) and not x.get("status_only") and victim(x) is not None and not is_coming(c) \
+        and walk_clear(c, x)
+
+
+def hidden_spot(c):
+    """Where the walk to a lock only a status lists ends: its own position when the status gave one, else the member
+    it attacks (it stands within member_yd of that member), or None (that member's position not read)."""
+    x = lock(c)
+    return x.get("pos") or (c.members.get(victim(x)) or {}).get("pos")
+
+
+def hidden_on_member(c):
+    """In an instance, a lock only a status lists (status_only, with or without a position) is attacked by id only
+    when that status puts it within HIDDEN_AT_MEMBER_YD of the member it attacks (it is right at the member) and the
+    walk to that spot pulls nobody new (walk_clear of hidden_spot, as G2's check); farther, the status gave no
+    distance, or the walk is not clear: in_instance below holds, the tank waits for it to come (Supervisor
+    msg_172a340b7198 2, review-guard-hp0-20261211 item 2: the old row unseen attacked it in any instance at once)."""
+    x = lock(c)
+    if not in_instance(c) or not x.get("status_only"):
+        return False
+    d, spot = x.get("member_yd"), hidden_spot(c)
+    return d is not None and d <= HIDDEN_AT_MEMBER_YD and spot is not None and walk_clear(c, {"pos": spot})
 
 
 def hold(c):
@@ -1087,36 +1134,58 @@ def wait_then_go(c):
 
 
 def unseen(c):
-    """The lock is an attacker only a member's status lists (status_only) and that status gave no position: every
-    row below reads the lock's position (the walk there, whether it comes, how far it stands from Owenheal)."""
+    """On a continent (the rows above leave no instance), the lock is an attacker only a member's status lists
+    (status_only) and that status gave no position: every row below reads the lock's position (the walk there,
+    whether it comes, how far it stands from Owenheal)."""
     x = lock(c)
     return bool(x.get("status_only")) and not x.get("pos")
 
 
+def wait_unseen(c):
+    """The far table's rules with the only distance known, the status's from the member it attacks (member_yd;
+    Supervisor msg_172a340b7198 2): within HIDDEN_OPEN_YD (the far table's 30 yd) the TANK_WAIT_S wait of other_wait,
+    counted from the first round within it (memory lock "unseen_wait"), also when it hits Owenheal (no coming / on_healer
+    without a position), then attack it by id (go_unseen); farther, or the status gave no distance: stay, no order,
+    and the wait starts again once it is within. Never a walk to a guessed point."""
+    lk, d = c.memory["lock"], lock(c).get("member_yd")
+    if d is None or d > HIDDEN_OPEN_YD:
+        lk.pop("unseen_wait", None)
+        return HOLD
+    waited = c.now - lk.setdefault("unseen_wait", c.now)
+    return HOLD if waited < TANK_WAIT_S - S.TICK_SLACK_S else go_unseen(c)
+
+
 def go_unseen(c):
-    """Attack it by id (Supervisor msg_a988fd77cfd8 F3): the server walks the tank to it as for any attack, never a
-    move_to toward a point nobody knows. Not accepted (refused, or not on it yet): again every ATTACK_REFRESH_S
-    (memory["unseen_t"], stamped when the row picks it), HOLD in between; once accepted the attack rule's 4 s chase
-    refresh takes over (engaged)."""
+    """Attack a lock only a status lists by id (Supervisor msg_a988fd77cfd8 F3): the server walks the tank to it as
+    for any attack, never a move_to toward a point nobody knows. Not accepted (refused, or not on it yet): again every
+    ATTACK_REFRESH_S (memory["unseen_t"], stamped when a row picks it), HOLD in between; once accepted the attack
+    rule's 4 s chase refresh takes over (engaged)."""
     x, m = lock(c), c.memory
     t = (m.get("unseen_t") or {}).get(x["id"])
     if t is not None and c.now - t < ATTACK_REFRESH_S - S.TICK_SLACK_S:
         return HOLD
     m["unseen_t"] = {x["id"]: c.now}
+    where = f"{c.flags['yd']:.0f} yd off" if x.get("pos") else "no position"
+    d = x.get("member_yd")
+    near = f"{d:.0f} yd from {victim(x)}" if d is not None else f"on {victim(x)}"
     return {"do": "attack", "target": x["id"],
-            "why": f"{x.get('name')} on {victim(x)}: only its status lists it, no position: attack, the server walks in"}
+            "why": f"{x.get('name')} {near}: only its status lists it ({where}), attack, the server walks in"}
 
 
 FAR_LOCK = (
     # case            condition        then                # why, and whose rule
-    ("unseen",        unseen,          go_unseen),         # 只在队员 status 里、没有坐标的攻击者（比如墙后）：按 id attack，
-                                                           # 服务器带坦克走过去，不往不知道的点走 (Supervisor msg_a988fd77cfd8 F3)
-    ("outranked",     outranked_far,   go_outranked),
-    ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选                # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
+    ("outranked",     outranked_far,   go_outranked),      # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
                                                            # 6-15 码外、走过去不惊动没开打的怪：马上过去 (用户 2026-12-08 按评分表定)
+    ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选
     ("instance_on_member", instance_on_member, go),        # 副本里它在打队员、2 秒没过来、它 15 码内和路上都没有
-                                                           # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)
+                                                           # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)；只在
+                                                           # status 里的不算
+    ("hidden_on_member", hidden_on_member, go_unseen),     # 副本里只在队员 status 里的攻击者，status 说它离那个队员
+                                                           # <= 8 码、走到那里不惊怪：按 id attack (Supervisor msg_172a340b7198)
     ("in_instance",   in_instance,     hold),              # 副本里等怪自己过来，坦克不走上去 (user 2026-12-06)
+    ("unseen",        unseen,          wait_unseen),       # 大陆上只在 status 里、没坐标的攻击者：离它打的队员 <= 30 码
+                                                           # 就等 4 秒再按 id attack，更远或不知道多远就等；不往猜的点走
+                                                           # (Supervisor msg_172a340b7198)
     ("next_in_fight", next_in_fight,   go),                # 群殴中已杀掉一只，它在打队友，路上没有没开打的怪：马上
                                                            # 过去，它在走过来也迎上去 (user 2026-12-07)
     ("coming",        is_coming,       hold_restart_wait), # 它在朝坦克走：等它走到近战距离 (2026-12-03)

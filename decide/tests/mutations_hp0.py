@@ -11,7 +11,9 @@ Items: f1 a mob read with hp 0 is alive (decide/trees/shared.py drop_dead, afebd
 (decide/notarget.py and its call in decide/runner.py, 7098481); f3 the tank locks an attacker only a member's status
 lists (decide/trees/tank.py status_only / hidden_lock / FAR_LOCK row unseen, 081e864). Fix round of
 review-guard-hp0-20261211 (Supervisor msg_172a340b7198): f3y a hidden lock gives way the round a mob of the record
-fights the party (item 1). Left out as equivalent: f3
+fights the party (item 1); f3u the far-lock rows with the status's distance from the member it attacks: in an
+instance by id only within 8 yd of that member (hidden_on_member, never G2), on a continent without a position
+30 yd and the 4 s wait (unseen after in_instance) (item 2). Left out as equivalent: f3
 dropping `name in away` from status_only's member check (decide/context.py gives an away member the state "away",
 which the state check already leaves out); in decide/notarget.py the same check is pinned by its unit test's fake
 context, which does not do that."""
@@ -124,7 +126,7 @@ MUTS = [
     ("f3 unseen every 2 s", T, "    if t is not None and c.now - t < ATTACK_REFRESH_S - S.TICK_SLACK_S:",
      "    if t is not None and c.now - t < 2.0 - S.TICK_SLACK_S:", F3),
     ("f3 the unseen row last", T,
-     '    ("unseen",        unseen,          go_unseen),', '    ("unseen_x",      lambda c: False, go_unseen),', F3),
+     '    ("unseen",        unseen,          wait_unseen),', '    ("unseen_x",      lambda c: False, wait_unseen),', F3),
     # f3 fix round (review-guard-hp0-20261211 item 1, Supervisor msg_172a340b7198 1): a hidden lock gives way at once
     ("f3y a hidden lock kept while a record mob fights", T, '        elif x.get("status_only") and cands:',
      "        elif False:", F3),
@@ -136,6 +138,36 @@ MUTS = [
     ("f3y an asleep record mob ends it", T, '        elif x.get("status_only") and cands:',
      '        elif x.get("status_only") and any(victim(y) for y in c.mobs):', F3),
     ("f3y after a yield pick_lock, not the mob it attacks", T, '(not lk or ended == "hidden_yield")', "not lk", F3),
+    # f3 fix round, item 2 (Supervisor msg_172a340b7198 2): the far-lock rules with the status's distance
+    ("f3u G2 takes a hidden lock", T, "    return in_instance(c) and not x.get(\"status_only\") and victim(x)",
+     "    return in_instance(c) and victim(x)", F3),
+    ("f3u instance 10 yd", T, "HIDDEN_AT_MEMBER_YD = 8.0 ", "HIDDEN_AT_MEMBER_YD = 10.0 ", F3),
+    ("f3u instance below 8 yd only", T, "d is not None and d <= HIDDEN_AT_MEMBER_YD and",
+     "d is not None and d < HIDDEN_AT_MEMBER_YD and", F3),
+    ("f3u instance no distance is near", T, "d is not None and d <= HIDDEN_AT_MEMBER_YD and",
+     "(d is None or d <= HIDDEN_AT_MEMBER_YD) and", F3),
+    ("f3u instance no walk check", T, " and spot is not None and walk_clear(c, {\"pos\": spot})", "", F3),
+    ("f3u instance the lock's own position only", T,
+     '    return x.get("pos") or (c.members.get(victim(x)) or {}).get("pos")', '    return x.get("pos")', F3),
+    ("f3u hidden_on_member on continents too", T,
+     '    if not in_instance(c) or not x.get("status_only"):\n        return False\n    d, spot',
+     '    if not x.get("status_only"):\n        return False\n    d, spot', F3),
+    ("f3u continents 40 yd", T, "HIDDEN_OPEN_YD = HEALER_REACH_YD ", "HIDDEN_OPEN_YD = 40.0 ", F3),
+    ("f3u continents below 30 yd only", T, "    if d is None or d > HIDDEN_OPEN_YD:",
+     "    if d is None or d >= HIDDEN_OPEN_YD:", F3),
+    ("f3u continents no distance goes", T, "    if d is None or d > HIDDEN_OPEN_YD:",
+     "    if d is not None and d > HIDDEN_OPEN_YD:", F3),
+    ("f3u continents no 4 s wait", T, "    return HOLD if waited < TANK_WAIT_S - S.TICK_SLACK_S else go_unseen(c)",
+     "    return go_unseen(c)", F3),
+    ("f3u continents the wait runs on while far", T, '        lk.pop("unseen_wait", None)\n        return HOLD',
+     "        return HOLD", F3),
+    ("f3u a bool is a distance", T, "    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and",
+     "    ok = isinstance(v, (int, float)) and", F3),
+    ("f3u a negative distance", T, "and math.isfinite(v) and v >= 0", "and math.isfinite(v)", F3),
+    ("f3u the status distance not read", T, '"member_yd": yards(a.get("distance"))', '"member_yd": None', F3),
+    ("f3u the unseen row before the instance rows", T,
+     '    ("outranked",     outranked_far,   go_outranked),',
+     '    ("unseen0",       unseen,          wait_unseen),\n    ("outranked",     outranked_far,   go_outranked),', F3),
 ]
 
 

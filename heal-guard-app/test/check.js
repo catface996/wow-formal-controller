@@ -1149,10 +1149,13 @@ check('no target: the mage, a mob only a status lists, the server called dead', 
   && f.text.includes('#746134（打 Owentank，只在 status 里，服务器说已死）、Wall Mob（打 Owenheal）') && !/undefined/.test(f.text), f);
 f = g({ no_target: { since_s: 5.0, node: 'Owenlight/assist/idle', why: null, combat: true, attacked: false, attackers: [] } }, 'paladin', 'Owenlight');
 check('no target: no reason, no attackers listed', f.text === '战斗中 5 秒没有目标（协助主力 › 待命）：在打队伍的有 ?；只记日志，不改动作', f);
-// the tank's lock only a member's status lists, without a position (tank.py FAR_LOCK row unseen, F3)
-f = g({ action: { do: 'attack', target: 'W', why: "Wall Mob on Owenheal: only its status lists it, no position: attack, the server walks in" },
+// the tank's lock only a member's status lists (tank.py FAR_LOCK rows unseen / hidden_on_member, F3, msg_172a340b7198 2)
+f = g({ action: { do: 'attack', target: 'W', why: "Wall Mob 2 yd from Owenheal: only its status lists it (no position), attack, the server walks in" },
   by: 'Owentank/C_fight/far_lock/unseen', result: { ok: true, ms: 50 } }, 'tank', 'Owentank');
-check('far lock unseen has its node name', f.label === '只在队员 status 里、没坐标：按 id 攻击' && f.text.includes('战斗 › 远处的目标 › 只在队员 status 里、没坐标：按 id 攻击'), f);
+check('far lock unseen has its node name', f.label === '只在队员 status 里、没坐标：30 码内等 4 秒再按 id 攻击' && f.text.includes('战斗 › 远处的目标 › 只在队员 status 里、没坐标：30 码内等 4 秒再按 id 攻击'), f);
+f = g({ action: { do: 'attack', target: 'W', why: "Wall Mob 2 yd from Owenheal: only its status lists it (20 yd off), attack, the server walks in" },
+  by: 'Owentank/C_fight/far_lock/hidden_on_member', result: { ok: true, ms: 50 } }, 'tank', 'Owentank');
+check('far lock hidden_on_member has its node name', f.text.includes('战斗 › 远处的目标 › 副本里只在 status 里、贴着队员：按 id 攻击'), f);
 // the rotation lines (decide/trees/shared.py self_buff_check)
 f = g({ rotation: 'buff_missed', spell: 'Slice and Dice', misses: 2, retry_in_s: 60 });
 check('rotation: a buff that did not land', f.label === '技能' && f.cls === 'c-incident' && f.text.includes('Slice and Dice') && f.text.includes('连续第 2 次') && f.text.includes('60 秒内不再放') && !/undefined/.test(f.text), f);
