@@ -12,7 +12,10 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
       stop_chase        its attack order is on a fleeing mob with a mob ahead, out of melee reach -> stop_attack
                         (shared.b_stop_chase, the same for all melee; user 2026-12-05)
       lock_out_of_view  the lock is in nobody's view, less than LOCK_GONE_S (a pillar) -> nothing, no new lock
-      no_target         nothing to lock (nothing fights the party, or all of it asleep) -> nothing
+      no_target         nothing to lock (nothing fights the party, or all of it asleep and the only-sheep case
+                        below does not hold) -> nothing
+      sheep_only        the lock is the only sheep left (sheep_lock, below), within melee reach, the tank's attack
+                        not on it yet -> attack it: the hit wakes it (Supervisor msg_b282b61c5973 G1)
       taunt             the lock on another member (any hp: user 2026-12-04 "先普通攻击，再嘲讽"), the tank's own auto-attack on it
                         accepted at least TAUNT_AFTER_ATTACK_S ago (user: "先进行平A一次…必须判断距离够，才能用嘲讽"),
                         within a taunt's spellbook range (less TAUNT_MARGIN_YD), not refused for range on it within
@@ -37,6 +40,9 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                                       new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
                         outranked_blocked  a G1 lock whose walk would now pull a mob -> end it (outrank_blocked, no
                                       kill), drop its focus mark, hold; rule 1 picks again next round
+                        sheep_only    the lock is the only sheep left (sheep_lock, below), the walk there still pulls
+                                      nobody new (walk_clear), not healer_far -> go now, in an instance too: the
+                                      one exception to in_instance (Supervisor msg_b282b61c5973 G1)
                         instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
                                       less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
                                       within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
@@ -120,6 +126,23 @@ that hits Owenheal, or another member below OUTRANK_HP %, and outranks the lock 
 same rank and OUTRANK_LEVELS levels above) takes the lock (not from a lock at OUTRANK_KEEP_HP % or less, only when a
 taunt can follow: taunt_ready, and beyond TAUNT_REACH_YD only when walking there pulls nobody new: walk_clear; the
 far-lock row outranked then walks to it at once).
+Only sheep left (Supervisor msg_b282b61c5973 G1, for the user's rule via msg_15b81ba90095 "当还有被变羊后的怪没有击杀
+的时候，不能向下一个目标移动，要把变羊后的怪物也击杀"; the log check of 2026-12-11: 50 such gaps in a day, the party idle a
+median 12 s, then the lock in the sheep's last 2 s, and 9 times it woke and hit a member first): rule 1 finds no mob
+to lock and no attacker only a status lists, every mob of the record that fights the party is a sheep and no gouge
+mark is out anywhere (sheep_left): the tank locks one of them at once (sheep_lock, memory lock "sheep_only"), the
+nearest to the tank, then the lowest id, but only one whose walk pulls nobody new (walk_clear: no not-started
+hostile within PICK_IDLE_YD, 15 yd, of it, the radius of pick_lock's stirs and of G2's instance walk, nor on the
+straight way there) and, with the switch heal_reach on, not too far from Owenheal (healer_far_at). None of them:
+it waits as before (no_target; a sheep is a mob again in its last SHEEP_REENGAGE_S). Within melee reach the rule
+sheep_only attacks it, farther the far-lock row sheep_only goes at once, in an instance too. A second sheep stays
+asleep (no AoE within SHEEP_NEAR_YD of it) until the first dies or it is in its last SHEEP_REENGAGE_S. Until the
+tank has opened on it (its attack accepted and the sheep within TAUNT_REACH_YD: the hit lands; memory lock
+"opened") the case is judged again every round, and the round it no longer holds the lock ends "sheep_yield" (no
+kill; with the auto-attack on it drop_sheep stops it). Once opened it is kept like any lock while its sheep mark
+lasts (a gouge on it still ends it "controlled"), and the tank publishes the "woken" mark on it (decide/marks.py,
+sheep_woken): read_all then leaves it out of "sheep" for every guard, so the mage, the paladin and the rogue follow
+the tank's lock as on any mob (with their threat waits), and the mage withdraws its own sheep there.
 The lock ends when the mob
   outranked  G1 above (no kill)
   outrank_blocked  a far G1 lock whose walk would now pull a mob is given back (FAR_LOCK row outranked_blocked)
@@ -128,6 +151,8 @@ The lock ends when the mob
   is gone    it vanished otherwise and stayed out of every member's view LOCK_GONE_S
   evades     no party target for LOCK_IDLE_S and farther than LOCK_EVADE_YD (near the tank: stunned or fleeing, kept)
   sleeps     a sheep / gouge mark (decide/marks.py), unless a sheep in its last SHEEP_REENGAGE_S (a gouge: never)
+             or the only-sheep lock below ("controlled")
+  sheep_yield  an only-sheep lock the tank has not opened on yet, the round that case no longer holds (no kill)
   fight over the fight clock says the fight is over
   near_mob   (switch near_mob_over_far_lock) the heal reach holds it and a mob in melee reach takes its place: no kill
   flees      it flees (shared.fleeing: <= 30 % hp, no target, running from the party) with a hostile mob that has not
@@ -434,9 +459,10 @@ def pick_lock(c, cands):
 
 def update_lock(c):
     """Rule 1. memory["lock"] = {"id", "name", "t0", "seen" (last round it fought the party), "hp", "yd" (at the last
-    sighting), "away" (first round it was out of view)}. -> (locked mob or None, why): "kept", "first", or the old
-    lock's end (dead, gone, controlled, not_fighting, hidden_yield) when this round took a new one; (None,
-    "kept_out_of_view") while the lock is behind a pillar; (None, end or None) when nothing is left to lock."""
+    sighting), "away" (first round it was out of view), "sheep_only" / "opened" (sheep_lock / sheep_woken)}. ->
+    (locked mob or None, why): "kept", "first", or the old lock's end (dead, gone, controlled, not_fighting,
+    hidden_yield, sheep_yield) when this round took a new one; (None, "kept_out_of_view") while the lock is behind a
+    pillar; (None, end or None) when nothing is left to lock."""
     m, now, me = c.memory, c.now, c.my["pos"]
     sleep = asleep(c)
     lk, ended = m.get("lock"), None
@@ -464,8 +490,9 @@ def update_lock(c):
             # a hidden lock is the last resort only (review-guard-hp0 item 1): a mob of the record fights the party,
             # so the hidden one ends at once, no kill, and rule 1 picks from the record as if it had never been locked
             ended = "hidden_yield"
-        elif not usable(c, x, sleep):
-            ended = "controlled"
+        elif not usable(c, x, sleep) and not (lk.get("sheep_only") and sheep_kept(c, lk, x, sleep, cands)):
+            # an only-sheep lock not opened on yet whose case is over gives way (no kill); else a sheep / gouge
+            ended = "sheep_yield" if lk.get("sheep_only") and x["id"] not in c.marked("gouge") else "controlled"
         elif x["id"] in S.no_chase(c):
             ended = "fled"  # it flees with a mob ahead: no chase (user 2026-12-05), the next mob fighting the party
         else:
@@ -479,7 +506,8 @@ def update_lock(c):
             ended = "not_fighting"
         end_lock(c, lk, ended)
     if not cands:
-        return hidden_lock(c, sleep, ended)
+        x, why = hidden_lock(c, sleep, ended)
+        return (x, why) if x is not None else sheep_lock(c, sleep, ended)   # only sheep left: open on one (G1)
     cur = m.get("attacking")
     # the mob the tank already attacks is the first lock, unless that order is stale (end_lock): then pick_lock
     # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1); a
@@ -574,6 +602,81 @@ def hidden_lock(c, sleep, ended):
     take_lock(c, x, f"only {victim(x)}'s status lists it, {where}")
     c.memory["lock"]["status_only"] = True
     return x, ended or "first"
+
+
+# ---------- rule 1 when only sheep are left (Supervisor msg_b282b61c5973 G1) ----------------------------------------
+def sheep_left(c, sleep):
+    """The only-sheep case (Supervisor msg_b282b61c5973 G1; the user's rule via msg_15b81ba90095 "当还有被变羊后的怪没有
+    击杀的时候，不能向下一个目标移动，要把变羊后的怪物也击杀"): no gouge mark out anywhere, every mob of the record whose target
+    is a member asleep (sleep: a sheep; the gouges are out already), none that only a status lists and may be hit.
+    -> the sheep the tank may open on now, the nearest to the tank first, then the lowest id: with a position, the walk
+    there pulling nobody new (walk_clear: no not-started hostile within PICK_IDLE_YD of it nor on the straight way;
+    sheep and other controlled mobs are no such hostile, idle_hostiles) and, with the switch heal_reach on, not too far
+    from Owenheal (healer_far_at). [] when the case does not hold: the tank waits as before."""
+    if c.marked("gouge"):
+        return []
+    fighting = [y for y in c.mobs if victim(y)]
+    if not fighting or any(y["id"] not in sleep for y in fighting) or any(usable(c, y, sleep) for y in status_only(c)):
+        return []
+    me = c.my["pos"]
+    ok = [y for y in fighting if y.get("pos") and walk_clear(c, y) and not healer_far_at(c, y["pos"])]
+    return sorted(ok, key=lambda y: (dist(y["pos"], me), y["id"]))
+
+
+def sheep_lock(c, sleep, ended):
+    """Rule 1's last resort after hidden_lock: nothing to lock but sheep (sheep_left) -> the first of them is the lock
+    from this round (memory lock "sheep_only"); a second one stays asleep until the first dies or it is in its last
+    SHEEP_REENGAGE_S. -> (lock, why) as update_lock; (None, ended) when the case does not hold."""
+    left = sheep_left(c, sleep)
+    if not left:
+        return None, ended
+    x = left[0]
+    more = f", {len(left) - 1} more left asleep" if len(left) > 1 else ""
+    take_lock(c, x, f"only sheep left: its sheep {sleep[x['id']] - c.now:.0f} s more{more}")
+    c.memory["lock"]["sheep_only"] = True
+    return x, ended or "first"
+
+
+def sheep_kept(c, lk, x, sleep, cands):
+    """An only-sheep lock while its sheep mark lasts: kept once the tank opened on it (lk "opened", sheep_woken), a gouge
+    on it aside; before that only while the case holds this round (no mob that may be hit fights the party: cands, and
+    it is among sheep_left)."""
+    if x["id"] in c.marked("gouge"):
+        return False
+    return bool(lk.get("opened")) or (not cands and any(y["id"] == x["id"] for y in sheep_left(c, sleep)))
+
+
+def sheep_lock_on(c, mid=None):
+    """The lock (memory, also while it is behind a pillar) is an only-sheep lock (sheep_lock), mid given: on that mob."""
+    lk = c.memory.get("lock") or {}
+    return bool(lk.get("sheep_only")) and (mid is None or lk.get("id") == mid)
+
+
+def sheep_woken(c, marks, why):
+    """The "woken" mark (decide/marks.py) on an only-sheep lock the tank has opened on: its attack on it accepted (on_lock)
+    and the sheep within TAUNT_REACH_YD, so the hit lands (memory lock "opened" from that round on), refreshed every
+    round for FOCUS_S while it is the lock, kept while it is behind a pillar (as the focus mark), gone with the lock.
+    read_all leaves a woken mob out of "sheep": the others hit it as any mob of the tank's, the mage drops its sheep."""
+    if why == "kept_out_of_view":
+        return
+    lk, x = c.memory.get("lock") or {}, lock(c)
+    if x is not None and sheep_lock_on(c, x["id"]):
+        if not lk.get("opened") and on_lock(c) and c.flags["yd"] <= TAUNT_REACH_YD:
+            lk["opened"] = c.now
+        if lk.get("opened"):
+            marks["woken"] = {x["id"]: c.now + FOCUS_S}
+            return
+    marks.pop("woken", None)
+
+
+def sheep_why(c, x):
+    """The why text's tail for an only-sheep lock: how it was chosen (the round it was taken), else what is left of
+    its sheep."""
+    pick = c.flags.get("lock_pick")
+    if pick:
+        return pick
+    until = asleep(c).get(x["id"])
+    return f"only sheep left: its sheep {until - c.now:.0f} s more" if until is not None else "only sheep left: awake"
 
 
 # ---------- G1: a more dangerous mob on the healer takes the lock (live: the user's scorecard, 2026-12-08) -------
@@ -746,6 +849,7 @@ def prepare(c):
         m.pop("kills", None)
         m.pop("attack_stale", None)
         marks.pop("focus", None)
+        marks.pop("woken", None)
         return
     x, why = outrank(c, *update_lock(c))  # rule 1 keeps or picks the lock, then G1
     c.flags.update(lock=x, lock_why=why, yd=dist(x.get("pos"), c.my["pos"]) if x else math.inf)
@@ -753,6 +857,7 @@ def prepare(c):
         marks["focus"] = {x["id"]: c.now + FOCUS_S}  # the locked mob: Owenfrost does not sheep it
     elif why != "kept_out_of_view":
         marks.pop("focus", None)
+    sheep_woken(c, marks, why)  # an only-sheep lock the tank opened on: the others hit it, the mage drops its sheep
 
 
 def learn(c, last):
@@ -789,12 +894,24 @@ def learn(c, last):
 
 # ---------- [C] rules ----------
 def drop_sheep(c):
-    """Stop auto-attacking a mob that became a sheep / gouged (a sheep counts again in its last SHEEP_REENGAGE_S)."""
+    """Stop auto-attacking a mob that became a sheep / gouged (a sheep counts again in its last SHEEP_REENGAGE_S; the
+    only-sheep lock is attacked on purpose: sheep_lock)."""
     a = c.memory.get("attacking")
     until = asleep(c).get(a) if a else None
-    if until is None or usable(c, {"id": a}, asleep(c)):
+    if until is None or usable(c, {"id": a}, asleep(c)) or sheep_lock_on(c, a):
         return None
     return {"do": "stop_attack", "why": f"{a} is asleep (sheep / gouge) {until - c.now:.0f} s more"}
+
+
+def sheep_open_due(c):
+    """An only-sheep lock within melee reach that the tank's auto-attack is not on yet (on_lock)."""
+    return sheep_lock_on(c) and in_reach(c) and not on_lock(c)
+
+
+def open_sheep(c):
+    """Attack the only sheep left (Supervisor msg_b282b61c5973 G1): the hit wakes it; one lock, the others follow it."""
+    x = lock(c)
+    return {"do": "attack", "target": x["id"], "why": f"open on {x['name']} {yd_text(c.flags['yd'])} ({sheep_why(c, x)})"}
 
 
 def taunt_far(c, x):
@@ -1007,6 +1124,11 @@ def healer_far(c):
     the tank stays until it is read again, at most HEALER_UNREAD_S (healer_unread_s), then no limit. Never far when
     the walk ends nearer Owenheal than the tank stands now (Supervisor msg_88da2633cd91 item 3), nor while the switch
     heal_reach is off (reach_on)."""
+    return healer_far_at(c, lock(c).get("pos"))
+
+
+def healer_far_at(c, pos):
+    """healer_far for a walk that ends at pos (the lock's position; sheep_left asks it for each sheep)."""
     if not reach_on(c):
         return False
     h = c.members.get(HEALER)
@@ -1018,7 +1140,7 @@ def healer_far(c):
         return False
     if not h.get("pos"):
         return healer_unread_s(c) < HEALER_UNREAD_S - S.TICK_SLACK_S
-    d = dist(lock(c).get("pos"), h["pos"])
+    d = dist(pos, h["pos"])
     return d > HEALER_REACH_YD and d >= dist(c.my.get("pos"), h["pos"])
 
 
@@ -1117,6 +1239,14 @@ def outranked_blocked(c):
     return g1_far(c) and not walk_clear(c, lock(c))
 
 
+def sheep_far(c):
+    """The lock is the only sheep left (sheep_lock_on; update_lock judged the case this round), the walk there still
+    pulls nobody new (walk_clear) and, with heal_reach on, it is not too far from Owenheal (healer_far): the tank goes
+    at once, in an instance too, the one exception to in_instance (Supervisor msg_b282b61c5973 G1: "副本里等怪自己过来"
+    cannot bring a sheep, it never comes)."""
+    return sheep_lock_on(c) and walk_clear(c, lock(c)) and not healer_far(c)
+
+
 def instance_on_member(c):
     """G2, live by the user's scorecard decision 2026-12-08 (Supervisor msg_55b3a13596e0; three wipes: Blackfathom Deeps 2026-12-06, the
     tank held 46 s while casters at range beat the others; the Stockade 2026-12-07, far Bazil held 22 s; the Stockade
@@ -1171,6 +1301,13 @@ def go(c):
     x = lock(c)
     return {"do": "attack", "target": x["id"],
             "why": f"step out to {x['name']} {yd_text(c.flags['yd'])} (on {victim(x) or 'nobody'})"}
+
+
+def go_sheep(c):
+    """go for an only-sheep lock (row sheep_only): the why says so."""
+    x = lock(c)
+    return {"do": "attack", "target": x["id"],
+            "why": f"step out to {x['name']} {yd_text(c.flags['yd'])} ({sheep_why(c, x)})"}
 
 
 def go_outranked(c):
@@ -1238,6 +1375,8 @@ FAR_LOCK = (
     ("outranked",     outranked_far,   go_outranked),      # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
                                                            # 6-15 码外、走过去不惊动没开打的怪：马上过去 (用户 2026-12-08 按评分表定)
     ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选
+    ("sheep_only",    sheep_far,       go_sheep),          # 只剩被变羊的怪、走过去不惊怪：马上过去打它，副本里也一样
+                                                           # (Supervisor msg_b282b61c5973 G1，用户规则：羊也要杀掉再走)
     ("instance_on_member", instance_on_member, go),        # 副本里它在打队员、2 秒没过来、它 15 码内和路上都没有
                                                            # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)；只在
                                                            # status 里的不算
@@ -1273,6 +1412,7 @@ TREE = Group(
           Rule("stop_chase", lambda c: True, S.b_stop_chase),
           Rule("lock_out_of_view", lambda c: c.flags.get("lock_why") == "kept_out_of_view", lambda c: HOLD),
           Rule("no_target", lambda c: not lock(c), lambda c: HOLD),
+          Rule("sheep_only", sheep_open_due, open_sheep),  # only sheep left, one in reach: open on it (G1)
           Rule("taunt", lambda c: bool(lock(c)) and not S.gcd(c), taunt),
           Rule("attack", engaged, attack),
           Rule("interrupt", lambda c: in_reach(c) and not S.gcd(c), interrupt),

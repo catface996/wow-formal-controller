@@ -335,6 +335,42 @@ class Control(unittest.TestCase):
         s.round()
         self.assertNotIn("B", marks.read_all(s.now[0], s.guard.marks_dir).get("sheep", {}))
 
+    def test_the_tanks_woken_mark_withdraws_its_sheep_at_once(self):
+        """Supervisor msg_b282b61c5973 G1: the tank opened on the only sheep left (its woken mark, decide/marks.py): the
+        mage withdraws its sheep the next pass, in view or not (no wait for an hp drop: a sheep heals while asleep, so
+        its hp at the cast is no baseline), and does not sheep it again for RESHEEP_GAP_S."""
+        for in_view in (True, False):
+            s = Sim()
+            s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+            s.round()                                     # Polymorph B
+            s.round()                                     # accepted
+            s.mobs = [mob("B", (-12, 4, 0), "Owentank")] if in_view else []
+            marks.write("Owentank", {"woken": {"B": s.now[0] + 4}, "focus": {"B": s.now[0] + 4}}, s.now[0],
+                        s.guard.marks_dir)
+            s.round()
+            self.assertNotIn("B", s.guard.memory.get("sheep", {}), in_view)
+            self.assertEqual(s.guard.memory["broke_why"]["why"], "woken", in_view)
+            self.assertIn("B", s.guard.memory.get("broken_at", {}))
+            self.assertNotIn("B", marks.read_all(s.now[0] + 5, s.guard.marks_dir).get("sheep", {}),
+                             "its own file too: withdrawn, not only hidden by the woken mark")
+
+    def test_only_its_sheep_left_no_refresh(self):
+        """Supervisor msg_b282b61c5973 G1 item 6: only the sheep fights the party (the tank's lock: focus): refresh_wanted
+        is False, no Polymorph on it in its last 3 s (with another mob fighting it is refreshed:
+        test_refresh_the_sheep_in_its_last_3_s), nor a new one once it ran out (one mob)."""
+        s = Sim()
+        s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenfrost")])
+        self.assertEqual(act(s.round())["spell"], POLY)   # B until 1021.5
+        s.round()
+        s.mobs = [mob("B", (-12, 4, 0), "Owenfrost")]     # A died: only the sheep is left
+        marks.write("Owentank", {"focus": {"B": 9e9}}, s.now[0], s.guard.marks_dir)
+        seen = []
+        for _ in range(22):
+            d = s.round()
+            seen.append((round(s.now[0] - 1 - 1000), act(d).get("spell"), act(d).get("target"), d["by"]))
+        self.assertFalse([x for x in seen if x[1] == POLY], seen)
+        self.assertFalse([x for x in seen if x[3].endswith("refresh_sheep")], seen)
+
 
 class GroupMode(unittest.TestCase):
     def pack(self, extra=()):

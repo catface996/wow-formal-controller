@@ -12,6 +12,10 @@ Kinds:
   stun    Hammer of Justice (Owenlight)         does not break on damage; just do not stack another stun
   dot     a damage-over-time on it (Owenheal's Shadow Word: Pain): sheeping it would be woken at once
   focus   the mob the tank has locked (Owentank): the mage does not sheep it
+  woken   a sheep the tank opened on because only sheep were left (Owentank, decide/trees/tank.py sheep_only;
+          Supervisor msg_b282b61c5973 G1): its attack on it accepted and it within melee reach, so the hit lands.
+          read_all takes such a mob out of "sheep" for every reader (nobody waits for the mage to see it broken), and
+          the mage withdraws its own sheep on it
 
 A tree publishes its marks in ctx.memory["marks"] = {kind: {mob id: until}}; the guard writes them after the pass
 when they changed (expired ones dropped). Every pass the guard reads all five files: ctx.marks is the merged view
@@ -32,7 +36,7 @@ from collector import snapshot
 MARKS_DIR = snapshot.ROOT / "data" / "marks"
 DRY_DIR = snapshot.ROOT / "data" / "marks-dry"
 SCHEMA = 1
-KINDS = ("sheep", "gouge", "stun", "dot", "focus")
+KINDS = ("sheep", "gouge", "stun", "dot", "focus", "woken")
 WAKES_ON_DAMAGE = ("sheep", "gouge")      # never hit these
 CONTROLLED = ("sheep", "gouge", "stun")   # never add crowd control on these
 
@@ -87,7 +91,8 @@ def _read(f):
 def read_all(now=None, base=None, problems=None):
     """-> {kind: {mob id: until}} of every member's marks still valid at `now` (the latest until wins). `base` is a
     directory or a list of them. A file that cannot be used is skipped; when `problems` (a dict) is given, file name
-    -> why is put into it."""
+    -> why is put into it. A mob with a "woken" mark (the tank opened on it, the only sheep left) is no "sheep" in
+    the result (awake)."""
     now = time.time() if now is None else now
     out = {}
     bases = base if isinstance(base, (list, tuple)) else [base]
@@ -113,7 +118,20 @@ def read_all(now=None, base=None, problems=None):
                 cur = out.setdefault(kind, {})
                 for k, until in ids.items():
                     cur[k] = max(until, cur.get(k, 0.0))
-    return out
+    return awake(out)
+
+
+def awake(merged):
+    """A merged view with the sheep the tank opened on ("woken") taken out of "sheep" (Supervisor msg_b282b61c5973
+    G1: the tank's hit lands on the only sheep left; the others join it without waiting for the mage to see it
+    broken, and the mage withdraws its sheep there). The "woken" kind itself stays."""
+    woke = merged.get("woken") or {}
+    sheep = {k: v for k, v in (merged.get("sheep") or {}).items() if k not in woke}
+    if sheep:
+        merged["sheep"] = sheep
+    else:
+        merged.pop("sheep", None)
+    return merged
 
 
 def ids(merged, kinds):

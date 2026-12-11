@@ -76,6 +76,9 @@ Sheep marks (2026-12-04, reviews/review-trees-20261204.md issues 1, 10, 11):
   - a refresh extends the mark the round it is due (above the tank's 2 s re-engage window), even if that round waits
   - woken: from the end of the cast (plus SHEEP_LAND_S) the mob counts as awake when its hp is below the hp at the
     cast, it casts, or it runs (>= SHEEP_AWAKE_YD_S); then the mark is withdrawn (broken_at)
+  - opened on by the tank (its "woken" mark, decide/marks.py: the only sheep left, the tank's attack on it landing;
+    Supervisor msg_b282b61c5973 G1): withdrawn at once (broken_at), in view or not; no refresh on it either
+    (refresh_wanted wants another mob fighting the party, and it is the tank's lock: the focus mark)
   - out of every look: kept to its end; while it is kept no second sheep (one Polymorph at a time)
   - a cast bar that would end inside the refresh window is not started (instants only)
 Other fixes that day: no cast in the global cooldown (issue 4, shared.no_cast_in_gcd); step-in, survive and walk-off
@@ -715,14 +718,18 @@ def sheep_pick(rule):
 
 
 def sheep_update(c):
-    """Every pass: expired sheep dropped; one out of every look kept to its end (issue 11); one that landed (cast end +
-    SHEEP_LAND_S) and lost hp since the cast, casts, or runs counts as woken: mark withdrawn (issue 1)."""
+    """Every pass: expired sheep dropped; one the tank opened on (its woken mark, G1) withdrawn; one out of every look
+    kept to its end (issue 11); one that landed (cast end + SHEEP_LAND_S) and lost hp since the cast, casts, or runs
+    counts as woken: mark withdrawn (issue 1)."""
     now, sheep, info = c.now, c.memory.setdefault("sheep", {}), sheep_info(c)
     seen = {x["id"]: x for x in c.mobs}
     for k, until in list(sheep.items()):
         i = info.setdefault(k, {"accepted": True, "landed_t": now - SHEEP_LAND_S, "hp0": None, "pos": None})
         if until <= now:
             drop_sheep(c, k)
+            continue
+        if k in c.marked("woken"):
+            drop_sheep(c, k, "woken")  # the tank opened on it, the only sheep left (Supervisor msg_b282b61c5973 G1)
             continue
         x = seen.get(k)
         if x is None:

@@ -462,5 +462,67 @@ class DeadMobs(unittest.TestCase):
                          "locked and attacked the round it turns on the tank")
 
 
+class SheepOnlyParty(unittest.TestCase):
+    """Supervisor msg_b282b61c5973 G1 with the five real guards (the user's rule via msg_15b81ba90095: "当还有被变羊后的
+    怪没有击杀的时候，不能向下一个目标移动，要把变羊后的怪物也击杀"): the mage's sheep B is the only mob left; the tank opens on
+    it at once, nobody else hits it before the tank's hit lands (its woken mark), then the mage withdraws its sheep and
+    the paladin, the rogue and the mage join in on the tank's lock as on any mob (their threat waits). While the tank
+    cannot open on it (a not-started mob next to it) the fight is not over: no guard follows the main (B_out_of_combat
+    never runs while the sheep shows a member as its target, shared.fight_clock)."""
+
+    def setup(self, idle=()):
+        p = Party()
+        start_s1(p, b_target="Owenfrost")               # B on the mage: the mage sheeps it
+        p.set("Owenheal", attackers=[])
+        p.round()                                       # Polymorph B
+        p.round()                                       # accepted: B asleep for 20 s
+        self.assertIn("B", p.marks().get("sheep", {}))
+        p.mobs = [mob("B", (-13, 4, 0), "Owenfrost")] + list(idle)   # A died next to the tank
+        return p
+
+    def test_the_tank_opens_on_it_the_others_follow_its_lock(self):
+        p = self.setup()
+        res = p.round()
+        follow_targets(p)
+        self.assertEqual((node(res["Owentank"]), act(res["Owentank"]).get("target")), ("sheep_only", "B"),
+                         "13.6 yd off: far_lock/sheep_only, the server walks the tank")
+        self.assertIn("far_lock/sheep_only", res["Owentank"]["by"])
+        early = [dict(dmg_targets(res))]
+        res = p.round()                                 # walking there: not opened yet
+        follow_targets(p)
+        early.append(dmg_targets(res))
+        self.assertIn("B", p.marks().get("sheep", {}), "still asleep for everyone")
+        p.set("Owentank", pos=(-12, 3, 0))              # the server walked it in
+        res = p.round()                                 # opened: the woken mark
+        follow_targets(p)
+        early.append(dmg_targets(res))
+        for got in early:
+            self.assertFalse({n for n, t in got.items() if t == "B" and n != "Owentank"},
+                             f"nobody but the tank before its hit lands: {early}")
+        self.assertNotIn("B", p.marks().get("sheep", {}), "woken: no sheep for anyone")
+        self.assertIn("B", p.guards["Owenfrost"].memory.get("broken_at", {}), "the mage withdrew its sheep")
+        p.mobs = [mob("B", (-13, 4, 0), "Owentank")]   # awake, on the tank (its taunt)
+        hit = set()
+        for _ in range(8):
+            res = p.round()
+            follow_targets(p)
+            hit |= {n for n, t in dmg_targets(res).items() if t == "B"}
+            self.assertNotEqual(act(res["Owenfrost"]).get("spell"), POLY, "no new sheep on the tank's lock")
+        self.assertLessEqual({"Owentank", "Owenlight", "Owenblade", "Owenfrost"}, hit, hit)
+
+    def test_a_sheep_the_tank_cannot_open_on_keeps_the_party_in_the_fight(self):
+        p = self.setup(idle=[mob("I", (-20, 4, 0))])   # a not-started mob 7 yd from the sheep
+        for n in IDS:
+            p.set(n, combat=False)                      # even with nobody in combat: the sheep shows its victim
+        for _ in range(6):                              # past FIGHT_CALM_S
+            res = p.round()
+            self.assertEqual(node(res["Owentank"]), "no_target", "it waits as before")
+            for n in ("Owenheal", "Owenfrost"):
+                self.assertNotIn("B_out_of_combat", res[n]["by"] or "", n)
+                self.assertNotEqual(act(res[n]).get("do"), "follow", n)
+            self.assertNotEqual(act(res["Owenfrost"]).get("spell"), POLY, "only the sheep fights: no refresh")
+        self.assertIn("B", p.marks().get("sheep", {}))
+
+
 if __name__ == "__main__":
     unittest.main()

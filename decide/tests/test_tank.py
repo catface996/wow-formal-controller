@@ -1257,6 +1257,9 @@ class FarLock(unittest.TestCase):
         s.mark("Owenfrost", "sheep", "A", 3.5)
         self.run_rounds(s, 1, [a, mob("B", (2, 0, 0), "Owentank", hp=10)])
         self.assertEqual(s.lock(), "B", "A sheeped: B next to the tank")
+        # a gouge mark out (on a mob behind the tank): the only-sheep case (row sheep_only, Supervisor msg_b282b61c5973
+        # G1) does not open on A, so A wakes by itself as this scene was made for
+        s.mark("Owenblade", "gouge", "G", 4)
         self.run_rounds(s, 1, [a])                                     # B gone at 10 %: dead; A still asleep
         got = self.run_rounds(s, 3, [a])
         self.assertEqual(s.lock(), "A")
@@ -1675,14 +1678,15 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["outranked", "outranked_blocked", "instance_on_member", "hidden_on_member", "in_instance",
-                          "unseen", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
+                         ["outranked", "outranked_blocked", "sheep_only", "instance_on_member", "hidden_on_member",
+                          "in_instance", "unseen", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far",
+                          "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
                              {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
                               tank.take_near, tank.go_outranked, tank.release_outranked, tank.go_unseen,
-                              tank.wait_unseen},
+                              tank.wait_unseen, tank.go_sheep},
                              "every then gives HOLD or an action, never None (a None would fall through)")
 
 
@@ -2208,6 +2212,197 @@ class StatusOnly(unittest.TestCase):
         s.guard.memory["dead"] = {"W": s.now[0] - 1.0}
         s.round()
         self.assertIsNone(s.lock(), "the server called it dead")
+
+
+class SheepOnly(unittest.TestCase):
+    """Supervisor msg_b282b61c5973 G1 (the user's rule via msg_15b81ba90095: "当还有被变羊后的怪没有击杀的时候，不能向下一个
+    目标移动，要把变羊后的怪物也击杀"): every mob fighting the party is a sheep, no gouge out, no other mob that may be hit:
+    the tank opens on the sheep at once (before: no_target until its last SHEEP_REENGAGE_S), only where the walk pulls
+    nobody new (walk_clear, PICK_IDLE_YD), in an instance too. Two sheep: the nearest (then the lowest id), the other
+    stays asleep. Opened on (attack accepted, in melee reach): the woken mark, read_all leaves it out of "sheep"."""
+
+    def only(self, sheep=(("B", (3, 1, 0)),), left_s=20, map_=0, others=(), first=(2, 0, 0)):
+        """A first lock A on the tank, killed next to it; `sheep` (id, pos) asleep on Owenfrost, `others` (more mobs)
+        in the fight -> the Sim after the round A died in (that round's decision as s.d)."""
+        s = Sim()
+        s.map_ = map_
+        s.fight([mob("A", first, "Owentank")] + [mob(k, p, "Owenfrost") for k, p in sheep] + list(others))
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        marks.write("Owenfrost", {"sheep": {k: s.now[0] + left_s for k, _ in sheep}}, s.now[0], s.guard.marks_dir)
+        s.mobs = [mob(k, p, "Owenfrost") for k, p in sheep] + list(others)
+        s.d = s.round()
+        return s
+
+    def test_one_sheep_in_reach_is_opened_on_at_once(self):
+        s = self.only()
+        self.assertEqual((s.lock(), s.ended(), s.d["by"], act(s.d).get("do"), act(s.d).get("target")),
+                         ("B", ["dead"], P + "sheep_only", "attack", "B"))
+        self.assertEqual(act(s.d)["why"], "open on Mob B 3 yd (only sheep left: its sheep 20 s more)")
+        self.assertTrue(s.guard.memory["lock"]["sheep_only"])
+
+    def test_one_sheep_far_off_open_world_and_instance_go_at_once(self):
+        for map_ in (0, 34):
+            s = self.only(sheep=(("B", (20, 0, 0)),), map_=map_)
+            self.assertEqual((s.lock(), s.d["by"], act(s.d).get("do"), act(s.d).get("target")),
+                             ("B", P + "far_lock/sheep_only", "attack", "B"), map_)
+            self.assertEqual(act(s.d)["why"], "step out to Mob B 20 yd (only sheep left: its sheep 20 s more)")
+            self.assertFalse([c for c in s.sent if c[0] == "move_to"], "the server walks the tank: no move_to")
+
+    def test_opened_on_the_woken_mark_and_the_sheep_mark_left_out(self):
+        s = self.only()
+        d = s.round()                                                   # its attack was accepted, it is 3 yd off
+        self.assertEqual(s.guard.memory["lock"].get("opened"), 1002.0)
+        got = s.marks()
+        self.assertEqual((got.get("woken"), got.get("sheep")), ({"B": 1006.0}, None),
+                         "read_all: a woken mob is no sheep for anyone")
+        self.assertEqual((d["by"], act(d).get("spell"), act(d).get("target")), (P + "taunt", TAUNT, "B"),
+                         "not drop_sheep: a lock like any, the taunt off Owenfrost")
+        d = s.round()                                                   # the tank reads its own woken mark: awake
+        self.assertEqual((s.lock(), s.guard.memory["lock"].get("opened")), ("B", 1002.0))
+        self.assertNotIn(d["by"], (P + "drop_sheep", P + "sheep_only"))
+        self.assertEqual(s.marks().get("woken"), {"B": 1007.0}, "refreshed every round")
+        s.mobs = []                                                     # B died next to the tank
+        s.round()
+        self.assertEqual((s.ended()[-1], s.marks().get("woken")), ("dead", None), "the mark goes with the lock")
+
+    def test_far_one_is_opened_on_once_in_reach(self):
+        s = self.only(sheep=(("B", (20, 0, 0)),), map_=34)
+        d = s.round()                                                   # the attack accepted, the server walks
+        self.assertEqual((d["by"], s.guard.memory["lock"].get("opened"), s.marks().get("woken")),
+                         (P + "chase", None, None), "on its way: not opened yet")
+        s.set("Owentank", pos=(16, 0, 0))
+        s.round()
+        self.assertEqual(s.marks().get("woken"), {"B": s.now[0] - 1 + tank.FOCUS_S})
+
+    def test_an_idle_mob_near_the_sheep_no_trigger_waits_as_before(self):
+        """PICK_IDLE_YD (15 yd, walk_clear's idle_near_lock): a not-started mob 15 yd from the sheep (behind the tank,
+        not on the way) holds it back; 15.5 yd does not."""
+        s = self.only(sheep=(("B", (3, 0, 0)),), others=[mob("I", (-12, 0, 0))])
+        self.assertEqual((s.lock(), s.d["by"], s.d["action"]), (None, P + "no_target", None))
+        for _ in range(16):                                             # 1002 .. 1017: more than 2 s of its sheep left
+            d = s.round()
+            self.assertEqual((s.lock(), d["by"]), (None, P + "no_target"))
+        s.round()                                                       # 1018: 3 s left
+        d = s.round()                                                   # 1019: its last 2 s: a mob again, as before
+        self.assertEqual((s.lock(), d["by"]), ("B", P + "attack"))
+        self.assertNotIn("sheep_only", s.guard.memory["lock"])
+        s = self.only(sheep=(("B", (3, 0, 0)),), others=[mob("I", (-12.5, 0, 0))])
+        self.assertEqual((s.lock(), s.d["by"]), ("B", P + "sheep_only"), "15.5 yd: clear")
+
+    def test_a_not_started_mob_on_the_way_no_trigger(self):
+        """walk_clear's stirs_on_the_way: the straight walk to a sheep 30 yd off passes 10 yd from an idle mob that
+        stands 18 yd from the tank and from the sheep."""
+        for map_ in (0, 34):
+            s = self.only(sheep=(("B", (30, 0, 0)),), map_=map_, others=[mob("I", (15, 10, 0))])
+            self.assertEqual((s.lock(), s.d["by"], s.d["action"]), (None, P + "no_target", None), map_)
+
+    def test_two_sheep_the_nearest_is_opened_on_the_other_left_asleep(self):
+        s = self.only(sheep=(("B", (4, 0, 0)), ("C", (3, 1, 0))), others=[], left_s=30)
+        self.assertEqual((s.lock(), s.d["by"], act(s.d).get("target")), ("C", P + "sheep_only", "C"))
+        self.assertIn("1 more left asleep", act(s.d)["why"])
+        s.set("Owentank", rage=600, auras=BATTLE + BS_ON)                # rage for anything, Thunder Clap allowed
+        for _ in range(8):
+            d = s.round()
+            self.assertEqual(s.lock(), "C")
+            self.assertNotEqual(act(d).get("target"), "B", d)
+            self.assertFalse(set(spells(act(d))) & {TC, DEMO}, "no AoE next to the other sheep")
+        self.assertIn("B", s.marks().get("sheep", {}), "B stays a sheep")
+        s.mobs = [mob("B", (4, 0, 0), "Owenfrost")]                      # C died next to the tank
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], act(d).get("target")), ("B", P + "sheep_only", "B"), "then the other one")
+
+    def test_two_sheep_as_near_the_lowest_id(self):
+        s = self.only(sheep=(("C", (4, 0, 0)), ("B", (0, 4, 0))))
+        self.assertEqual(s.lock(), "B")
+
+    def test_a_gouge_out_no_trigger(self):
+        s = self.only(others=[mob("G", (2, 2, 0), "Owenlight")])
+        self.assertEqual(s.lock(), "G", "G may be hit: the usual lock")
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (3, 1, 0), "Owenfrost"), mob("G", (2, 2, 0), "Owenlight")])
+        s.round()
+        s.mark("Owenfrost", "sheep", "B", 20)
+        s.mark("Owenblade", "gouge", "G", 4)
+        s.mobs = [mob("B", (3, 1, 0), "Owenfrost"), mob("G", (2, 2, 0), "Owenlight")]
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual((s.lock(), d["by"]), (None, P + "no_target"), "a gouged mob: the old wait")
+
+    def test_a_fighting_mob_without_a_position_no_trigger(self):
+        s = self.only(others=[dict(mob("X", (0, 0, 0), "Owenheal"), pos=None)])
+        self.assertEqual((s.lock(), s.d["by"]), (None, P + "no_target"), "X fights, it is no sheep")
+
+    def test_with_the_heal_reach_on_not_too_far_from_owenheal(self):
+        s = self.only(sheep=(("B", (40, 0, 0)),))
+        self.assertEqual(s.lock(), "B", "the switch off: no limit")
+        s = Sim()
+        s.settings = {"heal_reach": True}
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (40, 0, 0), "Owenfrost")])
+        s.round()
+        s.mark("Owenfrost", "sheep", "B", 20)
+        s.mobs = [mob("B", (40, 0, 0), "Owenfrost")]
+        d = s.round()                                                   # Owenheal at (-15, 5): 55 yd from B
+        self.assertEqual((s.lock(), d["by"]), (None, P + "no_target"))
+        s.set("Owenheal", pos=(15, 0, 0))
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"]), ("B", P + "far_lock/sheep_only"))
+
+    def test_not_opened_yet_a_new_mob_takes_its_place(self):
+        """Before the tank opened on it the case is judged every round: a mob that may be hit fights the party now ->
+        the sheep lock ends sheep_yield (no kill), the auto-attack on it stops, rule 1 picks the new one."""
+        s = self.only(sheep=(("B", (20, 0, 0)),), map_=34)
+        s.round()                                                       # the attack accepted: walking to B
+        s.mobs = [mob("B", (20, 0, 0), "Owenfrost"), mob("C", (3, 1, 0), "Owenheal")]
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended()[-1], s.guard.memory.get("kills")), ("C", "sheep_yield", 1),
+                         "one kill (A): the yield is none")
+        self.assertEqual((d["by"], act(d).get("do")), (P + "drop_sheep", "stop_attack"), "B stays asleep")
+
+    def test_not_opened_yet_a_mob_comes_near_it_gives_it_back(self):
+        s = self.only(sheep=(("B", (20, 0, 0)),), map_=34)
+        s.round()                                                       # walking to B, not there yet
+        s.mobs = [mob("B", (20, 0, 0), "Owenfrost"), mob("I", (30, 0, 0))]   # a patrol 10 yd behind it
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended()[-1], d["by"], act(d).get("do")),
+                         (None, "sheep_yield", P + "drop_sheep", "stop_attack"), "the walk would pull I now")
+        self.assertIsNone(s.marks().get("focus"))
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"]), (None, P + "no_target"), "it waits as before")
+
+    def test_not_opened_yet_an_attacker_only_a_status_lists_takes_its_place(self):
+        s = self.only(sheep=(("B", (20, 0, 0)),), map_=34)
+        s.round()
+        hidden(s, "Owenheal", "W", pos=(-14, 5, 0))
+        s.round()
+        self.assertEqual((s.lock(), s.ended()[-1]), ("W", "sheep_yield"))
+
+    def test_opened_on_it_is_kept_a_new_mob_does_not_take_it(self):
+        s = self.only()
+        s.round()                                                       # opened (attack accepted, 3 yd)
+        s.mobs = [mob("B", (3, 1, 0), "Owenfrost"), mob("C", (2, -2, 0), "Owenheal")]
+        for _ in range(4):
+            d = s.round()
+            self.assertEqual(s.lock(), "B", "one lock until it dies")
+            self.assertNotEqual(act(d).get("do"), "stop_attack")
+
+    def test_opened_on_then_gouged_ends_as_controlled(self):
+        s = self.only()
+        s.round()
+        s.mark("Owenblade", "gouge", "B", 4)
+        s.mobs = [mob("B", (3, 1, 0), "Owenfrost"), mob("C", (2, -2, 0), "Owenheal")]
+        s.round()
+        self.assertEqual((s.lock(), s.ended()[-1]), ("C", "controlled"))
+
+    def test_read_all_leaves_a_woken_sheep_out(self):
+        s = Sim()
+        marks.write("Owenfrost", {"sheep": {"B": s.now[0] + 20, "C": s.now[0] + 20}}, s.now[0], s.guard.marks_dir)
+        marks.write("Owentank", {"woken": {"B": s.now[0] + 4}, "focus": {"B": s.now[0] + 4}}, s.now[0],
+                    s.guard.marks_dir)
+        got = s.marks()
+        self.assertEqual((got["sheep"], got["woken"]), ({"C": 1020.0}, {"B": 1004.0}))
+        self.assertEqual(marks.read_all(s.now[0] + 5, s.guard.marks_dir)["sheep"], {"B": 1020.0, "C": 1020.0},
+                         "the woken mark ran out: a sheep again")
 
 
 class Rounds(unittest.TestCase):
