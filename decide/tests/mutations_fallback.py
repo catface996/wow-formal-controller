@@ -9,7 +9,9 @@ every mutation that applied was killed.
 
 Items: a1 casting something (why busy: the chain ends, nothing locked, its left_ms held through the executor's
 backstop and shared.learn_common, never ready()); a2 the same-target skip after sight / invalid (range and facing
-not in it, other targets / untargeted spells tried); a3 the school lock-out's own ms; a4 server_busy marks nothing;
+not in it, other targets / untargeted spells tried; a skip after sight still counts as a sight failure on him in
+learn_common's "los", so the healer's / mage's / paladin's los_fails stay as before); a3 the school lock-out's own
+ms; a4 server_busy marks nothing;
 r the rogue (Kick -> Kidney Shot at 1+ combo points on that mob -> Gouge when it faces the rogue; FINISHERS; a failed
 builder's point back; "needs combo points" -> 0); t the tank (Taunt -> Sunder Armor at 15+ rage -> Heroic Strike,
 not held to the dump line, on the lock; taunt_t / taunt_far after a fallback went).
@@ -73,6 +75,11 @@ MUTS = [
      "            if False:", T),
     ("a2 the rogue's Kidney Shot / Gouge after a Kick out of sight", EX, "            if args.get(\"target\") in refused_on:",
      "            if False:", R),
+    ("a2 a skip after sight not counted as a sight failure (the healer's sight walk)", SH,
+     '                or (tr.get("skip") == "same_target" and tr.get("after") == "sight")', "                or False",
+     ["decide.tests.test_healer", "decide.tests.test_sight_walk"]),
+    ("a2 the skip entry without its target", EX, ' "after": refused_on[args["target"]],\n                              "target": opt.get("target")})',
+     ' "after": refused_on[args["target"]]})', D + ["decide.tests.test_healer"]),
     # a3: the school lock-out
     ("a3 classify: school is other again", EX, '    if "school is locked" in txt:\n        return "school", None\n', "", D),
     ("a3 the school lock 2 s", EX,

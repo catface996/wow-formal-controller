@@ -631,7 +631,8 @@ class Execute(unittest.TestCase):
                     self.game.fail[("cast", sid)] = "ERR something odd"
                 r, sent = self.chain(err, fb)
                 self.assertEqual(sent, [2054, 586, 10, 139], "Lesser Heal on 2136 skipped, the others tried")
-                self.assertEqual(r["tried"][1], {"spell": "Lesser Heal", "skip": "same_target", "after": detail})
+                self.assertEqual(r["tried"][1], {"spell": "Lesser Heal", "skip": "same_target", "after": detail,
+                                                 "target": "2136"})
                 self.assertTrue(r["ok"])
                 self.assertNotIn("Heal", self.ex.unavailable, "the target is the problem: not marked")
 

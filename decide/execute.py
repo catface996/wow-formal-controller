@@ -59,6 +59,8 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          call (skip "same_target", "after": the detail; Supervisor msg_01d4ec619ba4 A2: today 381 of 385
                          second spells after a sight refusal failed the same way, 4 calls a median 266 ms); a fallback
                          with another target, a ground point or no target (a range-0 spell, on itself) is still tried.
+                         The skip entry keeps its "target": shared.learn_common counts a skip after sight as a sight
+                         failure on him, so the trees' los_fails stay what they were when every spell was sent.
                          "out of range" is not in it: a longer-reaching spell may work. Facing as before.
   casting             -> the character is casting something ({'casting': {..., 'left_ms': N, 'name': ...}, 'code':
                          'spell_in_progress'}: its own bar, an item, another hand's cast) -> why "busy" (Supervisor
@@ -447,8 +449,10 @@ class Executor:
                 args.update(_target(opt))  # a self-centred spell (range 0) takes no target
             if args.get("target") in refused_on:
                 # A2: out of sight / not a valid target for the spell before it: the same target fails the same way;
-                # one with another target, a ground point or none (on itself) is still tried
-                tried.append({"spell": name, "skip": "same_target", "after": refused_on[args["target"]]})
+                # one with another target, a ground point or none (on itself) is still tried. The entry keeps the
+                # target: the trees count a skip after sight as a sight failure on him (shared.learn_common "los")
+                tried.append({"spell": name, "skip": "same_target", "after": refused_on[args["target"]],
+                              "target": opt.get("target")})
                 continue
             if self.dry_run:
                 tried.append({"spell": name, "dry_run": True})

@@ -1315,7 +1315,12 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             elif cut:
                 m["busy_until"] = t
         for tr in r.get("tried") or []:
-            if tr.get("why") == "target" and tr.get("detail") == "sight" and tr.get("target"):
+            # a spell the executor skipped because one before it on the same target was refused for sight (A2,
+            # Supervisor msg_01d4ec619ba4) counts as refused for sight too, as when every spell of the chain was
+            # sent and refused: the sight counts (los_fails) stay what they were before the skip
+            sight = (tr.get("why") == "target" and tr.get("detail") == "sight") \
+                or (tr.get("skip") == "same_target" and tr.get("after") == "sight")
+            if sight and tr.get("target"):
                 m.setdefault("los", {}).setdefault(str(tr["target"]), []).append(t)
             if tr.get("ok") is False and _says_dead(tr.get("error")) and tr.get("target"):
                 m.setdefault("dead", {})[str(tr["target"])] = t

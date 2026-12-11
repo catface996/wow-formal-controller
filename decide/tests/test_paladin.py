@@ -1005,8 +1005,10 @@ class SelfSave(unittest.TestCase):
         s.game.fail[("cast", BOP)] = "ERR no line of sight to target"
         d = s.round()
         self.assertEqual(d["by"], "Owenlight/rescue/save_healer")
-        self.assertEqual([(c[1]["spell"], c[1].get("target")) for c in s.sent][:3],
-                         [(LOH, "2137"), (BOP, "2137"), (self.DP, None)])
+        # executor A2 (Supervisor msg_01d4ec619ba4): Blessing of Protection on him is skipped after Lay on Hands was
+        # refused for sight on him (no call); its own Divine Protection (no target) still goes
+        self.assertEqual([(c[1]["spell"], c[1].get("target")) for c in s.sent][:2], [(LOH, "2137"), (self.DP, None)])
+        self.assertEqual([t.get("skip") for t in d["result"]["tried"]][:3], [None, "same_target", None])
 
     def test_status_attacker_within_10_yd_by_its_own_distance(self):
         """Follow-up review 3: an attacker only in its status (nobody's look sees it) counts by its distance."""
