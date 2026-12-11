@@ -135,7 +135,7 @@ flowchart TD
 
 **变羊候选**：在打队员、在射程内（缺省 30 码）；不是"被我方攻击"的（活着的队员的目标、坦克 `focus`、治疗 `dot`、法师自己的目标）；没被控、不免疫；6 秒内没被打破过、6 秒内没因视线被拒；不在打 Owenheal（用户 2026-12-04，归坦克或法师打）；主力周围的怪群 ≥ 4 只时，只挑离怪群中心 ≥ 11 码的。打法师的先，然后血多的先。
 
-**变不了的怪**（2026-12-06）：这台服务器对变不了的怪（亡灵、傀儡、元素）回答的是"invalid target for that spell"，不是"immune"。所以 Polymorph 只要报"免疫"或"目标无效"，这只怪就记进免疫，不再对它变羊；同名的怪累计被拒 2 次（`NO_SHEEP_NAME_AFTER`），以后这个名字的怪都不变。只拒 1 次不封名字，因为那一次可能是怪刚好死了。起因：日志里这样白放的 Polymorph 有 77 次，一只怪最多 6 次，Remote-Controlled Golem 一共 35 次；12:56–12:57 对 Shadethicket Moss Eater 8 秒里放了 3 次。记忆在法师死亡时清空。
+**变不了的怪**（2026-12-06）：这台服务器对变不了的怪（亡灵、傀儡、元素）回答的是"invalid target for that spell"，不是"immune"。所以 Polymorph 只要报"免疫"或"目标无效"，这只怪就记进免疫，不再对它变羊；同名的怪累计被拒 2 次（`NO_SHEEP_NAME_AFTER`），以后这个名字的怪都不变。只拒 1 次不封名字，因为那一次可能是怪刚好死了。起因：日志里这样白放的 Polymorph 有 77 次，一只怪最多 6 次，Remote-Controlled Golem 一共 35 次；12:56–12:57 对 Shadethicket Moss Eater 8 秒里放了 3 次。记忆在法师死亡时清空。2026-12-11 起（Supervisor msg_dd11195372cd 方案 B）技能文件里 Polymorph 标了 `type_restricted`，执行器自己也记一份（按怪 id，同名怪被"目标无效"拒过 2 只后按名字；名字按下一轮还活着的怪查），选羊时一并跳过（`ctx.usable_on`），这一份守护重启才清空；它只认"invalid target for that spell"这一句。法师树里 Polymorph 后面照旧不挂伤害技能（变羊的目标是还没人打的怪，打它会把它拉过来）。
 
 **烈焰风暴**（按顺序检查，第一条不满足的原因记在 `flags["flamestrike"]`）：技能就绪、主力 10 码内有在打的怪（`not_ready`）→ 不在走、读完时羊不进续羊窗口（`walking_or_sheep_refresh`）→ 怪群中心 8 码内 ≥ 2 只（`pack_small`）→ 其中 ≥ 2 只打主力满 3 秒（`tank_not_holding`）→ 中心 11 码内没有被控或没开打的怪（`sheep_or_idle_near`）→ 法师血量 ≥ 70%、蓝 ≥ 35%（`hp_or_mana`）→ 离上次 ≥ 8 秒（`burning`）→ 中心在射程内（`out_of_range`）。
 
