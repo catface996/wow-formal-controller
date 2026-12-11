@@ -214,6 +214,32 @@ class BadMarks(Base):
         self.assertEqual(marks_mod.read_all(self.now[0], d, problems), {"sheep": {"1": self.now[0] + 30}})
         self.assertEqual(sorted(Path(p).name for p in problems), ["D.json", "E.json"])
 
+    def test_a_busy_file_is_skipped_quietly_for_the_guards_a_problem_with_busy(self):
+        """review-sheep-only-20261211 low 2: a file still being replaced on each of _read's 3 tries (PermissionError)
+        is skipped; the guards' read (no busy) puts nothing into problems, as before (they read again next round);
+        busy=True (longmove/live.py Live.sheep) lists it, so a busy read is no good read without its sheep."""
+        d = self.tmp / "marks"
+        d.mkdir()
+        marks_mod.write("Owenfrost", {"sheep": {"1": self.now[0] + 30}}, self.now[0], d)
+        marks_mod.write("Owenblade", {"gouge": {"2": self.now[0] + 4}}, self.now[0], d)
+        real, tries = Path.read_text, []
+
+        def busy(p, *a, **k):
+            if p.name == "Owenfrost.json":
+                tries.append(1)
+                raise PermissionError(13, "being replaced")
+            return real(p, *a, **k)
+        with mock.patch.object(Path, "read_text", busy):
+            problems = {}
+            self.assertEqual(marks_mod.read_all(self.now[0], d, problems), {"gouge": {"2": self.now[0] + 4}})
+            self.assertEqual((problems, len(tries)), ({}, 3), "the guards: skipped quietly after 3 tries")
+            got = marks_mod.read_all(self.now[0], d, problems, busy=True)
+        self.assertEqual(got, {"gouge": {"2": self.now[0] + 4}})
+        self.assertEqual(problems, {str(d / "Owenfrost.json"):
+                                    "busy: still being replaced after 3 reads (PermissionError)"})
+        self.assertEqual(marks_mod.read_all(self.now[0], d, busy=True)["sheep"], {"1": self.now[0] + 30},
+                         "no longer busy: read")
+
     def test_clean_of_anything(self):
         for bad in (None, [1], "x", 3, {"sheep": [1]}, {"sheep": "x"}, {"sheep": {"a": "9e9"}}, {"sheep": {"a": True}}):
             self.assertEqual(marks_mod.clean(bad, 0.0), {}, bad)

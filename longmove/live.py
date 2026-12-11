@@ -728,10 +728,12 @@ class Live:
         {marks file: why it could not be used}}: data/marks/<member>.json (marks_dir, the live directory only: a dry-run
         guard's data/marks-dry never holds a move) merged by the guards' own reader (decide/marks.py read_all, imported
         here as collector/mobtrace.py does: expired marks dropped, the latest until wins, a sheep the tank opened on
-        left out). Raises when it cannot read at all (longmove/sheep.py SheepWatch judges it)."""
+        left out). A file being replaced (busy) is a problem too (busy=True; review-sheep-only-20261211 low 2: else its
+        sheep were read as none and loot+ spent the fight's automatic run). Raises when it cannot read at all
+        (longmove/sheep.py SheepWatch judges it)."""
         from decide import marks as guard_marks   # the guards' reader; nothing else of decide is used here
         problems = {}
-        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems)
+        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems, busy=True)
         return {"sheep": dict(got.get("sheep") or {}), "problems": problems}
 
     def backoff(self):

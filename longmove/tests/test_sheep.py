@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from decide import marks
 from longmove import config
@@ -33,6 +34,18 @@ class SheepWorld(World):
 
 def events(wd, kind):
     return [e for e in wd.events if e["event"] == kind]
+
+
+def busy_file(name):
+    """While it lasts the marks file `name` is being replaced: every read of it raises PermissionError (decide/marks.py
+    _read tries 3 times, then gives up on it: busy)."""
+    real = Path.read_text
+
+    def read_text(p, *a, **k):
+        if p.name == name:
+            raise PermissionError(13, "being replaced")
+        return real(p, *a, **k)
+    return mock.patch.object(Path, "read_text", read_text)
 
 
 class Watch(unittest.TestCase):
@@ -105,6 +118,18 @@ class LiveSheep(unittest.TestCase):
         got = live_mod.Live.sheep(self.live)
         self.assertEqual(got["sheep"], {"B": 2030.0})
         self.assertEqual(list(got["problems"]), [str(self.dir / "Owenheal.json")])
+
+    def test_a_busy_file_is_a_problem(self):
+        """review-sheep-only-20261211 low 2: a file being replaced on each of read_all's tries is no good read without
+        its sheep: Live.sheep lists it in problems (busy), so SheepWatch counts a failed read."""
+        marks.write("Owenfrost", {"sheep": {"B": 2030.0}}, 1990.0, self.dir)
+        marks.write("Owenheal", {"sheep": {"C": 2020.0}}, 1990.0, self.dir)
+        with busy_file("Owenfrost.json"):
+            got = live_mod.Live.sheep(self.live)
+        self.assertEqual(got, {"sheep": {"C": 2020.0}, "problems": {
+            str(self.dir / "Owenfrost.json"): "busy: still being replaced after 3 reads (PermissionError)"}})
+        got = SheepWatch().check(2000.0, lambda: got)
+        self.assertEqual((got["sheep"], got["fails"]), ({"C": 2020.0}, 1), "a failed read")
 
     def test_the_real_live_reads_data_marks(self):
         lv = live_mod.Live(dict(config.DEFAULTS))
@@ -223,6 +248,33 @@ class Walk(unittest.TestCase):
         self.assertTrue(w.state()["wait"].startswith("还有 1 只被变羊的怪没杀"))
         wd.run(w, 60)
         self.assertTrue(wd.sent("move_to", "Owentank"), "B over: it goes on")
+
+    def test_a_busy_marks_file_is_a_failed_read_the_known_sheep_holds_the_walk(self):
+        """review-sheep-only-20261211 low 2: the mage's marks file busy (being replaced) longer than calm_s: the walk
+        stays paused on the sheep the last good read showed (before: each busy read was a good read without sheep, the
+        pause ended and after calm_s the main stepped on); one sheep_read failed line names the busy file."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        d = root / "data" / "marks"
+        wd = SheepWorld(LONG)
+        lv = SimpleNamespace(marks_dir=d, clock=lambda: wd.now)
+        marks.write("Owenfrost", {"sheep": {"B": wd.now + 60}}, wd.now, d)
+        wd.sheep = lambda: live_mod.Live.sheep(lv)
+        w = walker(wd)
+        w.start("0:400,0,0")
+        wd.run(w, 2)
+        self.assertEqual(w.state()["wait_key"], "sheep")
+        t = wd.now
+        with busy_file("Owenfrost.json"):
+            wd.run(w, 8)
+        self.assertEqual(wd.sent("move_to", "Owentank", since=t), [], "no step while the file is busy")
+        self.assertTrue(w.state()["wait"].startswith("还有 1 只被变羊的怪没杀"), w.state()["wait"])
+        line = events(wd, "sheep_read")[0]
+        self.assertEqual((line["how"], line["known"]), ("failed", 1))
+        self.assertIn("Owenfrost.json: busy", line["error"])
+        marks.write("Owenfrost", {}, wd.now, d)          # B was killed
+        wd.run(w, 120)
+        self.assertEqual(w.phase, "arrived", w.why)
 
     def test_an_old_deps_without_sheep_walks_as_before(self):
         wd = World(LONG)

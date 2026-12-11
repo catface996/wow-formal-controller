@@ -26,7 +26,9 @@ only data/marks, so a mob that a dry-run mage merely decided to sheep is never s
 guard reads both directories.
 
 One file that cannot be used (not JSON, wrong shape) is skipped on its own (infra review item 11): it never stops the
-other files from being read."""
+other files from being read. A file still being replaced after _read's tries (busy) is skipped quietly for the guards
+(they read again next round); a reader that must not take a missing file's marks as none asks read_all(busy=True) and
+gets it in `problems` too (longmove/live.py Live.sheep, G2: review-sheep-only-20261211 low 2)."""
 import json
 import time
 from pathlib import Path
@@ -38,6 +40,8 @@ DRY_DIR = snapshot.ROOT / "data" / "marks-dry"
 SCHEMA = 1
 KINDS = ("sheep", "gouge", "stun", "dot", "focus", "woken")
 WAKES_ON_DAMAGE = ("sheep", "gouge")      # never hit these
+BUSY = object()                           # _read: the file was still being replaced on every try
+READ_TRIES = 3                            # _read's tries of a busy file
 CONTROLLED = ("sheep", "gouge", "stun")   # never add crowd control on these
 
 
@@ -76,23 +80,26 @@ def write(name, marks, now=None, base=None):
 
 
 def _read(f):
-    """One marks file -> its JSON, None when it is gone or busy (being replaced right now). A file that is not JSON
-    raises ValueError at once: writers replace files whole, so bad text is not a half-written file."""
-    for i in range(3):
+    """One marks file -> its JSON, None when it is gone, BUSY when it was being replaced on each of READ_TRIES tries
+    (Windows: PermissionError). A file that is not JSON raises ValueError at once: writers replace files whole, so bad
+    text is not a half-written file."""
+    for i in range(READ_TRIES):
         try:
             return json.loads(Path(f).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except PermissionError:  # Windows: being replaced
             time.sleep(0.01 * (i + 1))
-    return None
+    return BUSY
 
 
-def read_all(now=None, base=None, problems=None):
+def read_all(now=None, base=None, problems=None, busy=False):
     """-> {kind: {mob id: until}} of every member's marks still valid at `now` (the latest until wins). `base` is a
     directory or a list of them. A file that cannot be used is skipped; when `problems` (a dict) is given, file name
-    -> why is put into it. A mob with a "woken" mark (the tank opened on it, the only sheep left) is no "sheep" in
-    the result (awake)."""
+    -> why is put into it. A busy file (still being replaced after READ_TRIES tries) is skipped too, into `problems`
+    only with busy=True: the guards leave it out (they read again next round, their logs unchanged); Live.sheep asks
+    for it, so a busy read is no good read "without sheep" (review-sheep-only-20261211 low 2). A mob with a "woken"
+    mark (the tank opened on it, the only sheep left) is no "sheep" in the result (awake)."""
     now = time.time() if now is None else now
     out = {}
     bases = base if isinstance(base, (list, tuple)) else [base]
@@ -106,6 +113,10 @@ def read_all(now=None, base=None, problems=None):
             try:
                 rec = _read(f)
                 if rec is None:
+                    continue
+                if rec is BUSY:
+                    if busy and problems is not None:
+                        problems[str(f)] = f"busy: still being replaced after {READ_TRIES} reads (PermissionError)"
                     continue
                 if not isinstance(rec, dict):
                     raise ValueError("not a JSON object")

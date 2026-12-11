@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from decide import marks
 from longmove import live as live_mod
@@ -26,6 +27,18 @@ def sheep_read(live, sheep):
 
 def runs(lp):
     return lines(lp, "start")
+
+
+def busy_file(name):
+    """While it lasts the marks file `name` is being replaced: every read of it raises PermissionError (decide/marks.py
+    _read tries 3 times, then gives up on it: busy)."""
+    real = Path.read_text
+
+    def read_text(p, *a, **k):
+        if p.name == name:
+            raise PermissionError(13, "being replaced")
+        return real(p, *a, **k)
+    return mock.patch.object(Path, "read_text", read_text)
 
 
 class AutoRun(unittest.TestCase):
@@ -79,6 +92,36 @@ class AutoRun(unittest.TestCase):
         step(w2, lp2, 6)
         calm(w2, lp2, 7)
         self.assertEqual(runs(lp2), [], "the same mark in data/marks holds it")
+
+    def test_a_busy_marks_file_does_not_spend_the_automatic_run(self):
+        """review-sheep-only-20261211 low 2: the mage's marks file busy (being replaced) on the tick the fight's
+        automatic run may start: a failed read, the last good read's sheep still counts, no run (before: a good read
+        without sheep, the run started and the next tick ended it A sheep, so the fight's run was spent); the sheep
+        killed, the run starts and loots."""
+        w, live, lp = make()
+        w.corpse("c1", (8, 0, 0))
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        d = root / "data" / "marks"
+        lv = SimpleNamespace(marks_dir=d, clock=lambda: w.t)
+        marks.write("Owenfrost", {"sheep": {"B": w.t + 1000}}, w.t, d)
+        live.sheep = lambda: live_mod.Live.sheep(lv)
+        step(w, lp, 6)
+        calm(w, lp, 7)                                  # calm_s over: the sheep read, no run
+        self.assertEqual(runs(lp), [])
+        with busy_file("Owenfrost.json"):
+            step(w, lp, 2)
+        self.assertEqual((runs(lp), live.calls), ([], []), "a busy read is no read without sheep")
+        got = lines(lp, "sheep_read")
+        self.assertEqual([(x["how"], x["known"]) for x in got], [("failed", 1)])
+        self.assertIn("Owenfrost.json: busy", got[0]["error"])
+        step(w, lp, 2)
+        self.assertEqual(runs(lp), [], "read again: the sheep is still there")
+        marks.write("Owenfrost", {}, w.t, d)            # B was killed
+        step(w, lp, 2)
+        self.assertEqual(len(runs(lp)), 1, "the fight's automatic run, not spent")
+        self.assertFalse([x for x in lines(lp, "stop") if x.get("how") == "sheep"])
+        self.assertTrue([c for c in live.calls if c[2] in ("move_to", "loot")], live.calls)
 
     def test_a_read_that_fails_waits_read_tries_then_runs(self):
         w, live, lp = make()

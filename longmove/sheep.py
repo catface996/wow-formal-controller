@@ -7,8 +7,9 @@ data/marks-dry; expired marks dropped, a sheep the tank opened on (its "woken" m
 SheepWatch.check(now, read) -> {"sheep": {mob id: until}, "unknown": bool, "error": text or None, "fails": n,
 "gave_up": bool}:
   - a good read (no exception, no marks file it could not use): its sheep still running at now; fails 0;
-  - a failed read (read() raised, or a file read_all skipped as unusable: its sheep unknown): what the files it could
-    read show, plus the last good read's sheep that are still running (a mark carries its own end, so a known sheep
+  - a failed read (read() raised, or a file read_all skipped as unusable or busy, being replaced: its sheep unknown;
+    review-sheep-only-20261211 low 2): what the files it could read show, plus the last good read's sheep that are
+    still running (a mark carries its own end, so a known sheep
     holds a move no longer than its Polymorph); nothing known: "unknown" for the first READ_TRIES failed reads in a
     row (the caller waits, a second or so each), then no more: the move / loot goes on as if no sheep were left, and
     gave_up is True once, the read that passes READ_TRIES (the caller logs it). A failure never stops a trip for good.
