@@ -1731,6 +1731,14 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual((d["by"], act(d).get("spell"), act(d).get("target")), (P + "taunt", TAUNT, "W"),
                          "on the healer: taunted off after the attack, as any lock")
 
+    def test_with_a_position_far_off_the_far_lock_rows_as_for_any_lock(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(20, 0, 0))
+        got = [(d["by"], act(d).get("do")) for d in (s.round(), s.round(), s.round())]
+        self.assertEqual(got, [(P + "far_lock/coming", None), (P + "far_lock/coming", None),
+                               (P + "far_lock/on_healer", "attack")], "watched 2 s, then to the healer's attacker")
+
     def test_without_a_position_attacked_by_id_never_walked_to(self):
         for map_ in (0, 33):                                            # a continent, an instance: the same
             s = Sim()
@@ -1808,7 +1816,30 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual((s.lock(), s.ended(), d["by"]), (None, ["dead"], P + "no_target"))
         self.assertEqual(s.guard.memory.get("kills"), 1)
 
+    def test_the_one_it_attacks_first_else_the_nearest(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W1", pos=(8, 0, 0))
+        hidden(s, "Owenfrost", "W2", pos=(3, 0, 0))
+        hidden(s, "Owenlight", "W3", pos=None)
+        s.round()
+        self.assertEqual(s.lock(), "W2", "the nearest with a position")
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W1", pos=(8, 0, 0))
+        hidden(s, "Owenfrost", "W2", pos=(3, 0, 0))
+        s.guard.memory["attacking"] = "W1"
+        s.round()
+        self.assertEqual(s.lock(), "W1", "the one it already attacks")
+
     def test_not_from_a_member_dead_or_away_nor_one_the_server_called_dead(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        s.party["Owenheal"]["attackers"] = [{"id": "F", "name": "Far", "level": 24, "pos": [3.0, 0.0, 0.0],
+                                             "distance": 2.0, "seen": True}]   # seen, but not in the record's mobs
+        s.party["Owenheal"]["attacked"] = True
+        s.round()
+        self.assertIsNone(s.lock(), "an attacker somebody's look shows is the record's, not a status-only one")
         s = Sim()
         s.set("Owentank", combat=True)
         s.set("Owenheal", alive=False, hp=0)
