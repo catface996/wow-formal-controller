@@ -308,6 +308,129 @@ class InterruptChain(unittest.TestCase):
         s.round()
         self.assertEqual(s.guard.memory["cp"], 2, "nothing was spent")
 
+    def test_a_kick_invalid_target_skips_the_rest_on_that_mob(self):
+        """Supervisor msg_dd11195372cd option B: Kick is not type-restricted, so "invalid target for that spell" (a mob
+        that just died, on this server) still skips Kidney Shot and Gouge on it."""
+        s = self.sim(cp=("C", 2))
+        s.game.fail[("cast", KICK)] = "ERR invalid target for that spell"
+        d = s.round()
+        self.assertEqual([t.get("skip") for t in d["result"]["tried"]], [None, "same_target", "same_target"])
+
+    def test_only_what_the_energy_pays(self):
+        """Review-skill-fallback-batch1-20261211 item 5: 30 energy pays Kick (25) and Kidney Shot (25), not Gouge (45);
+        20 pays none: hold, the caster owns the round (v1); energy not read: all of them."""
+        s = self.sim(cp=("C", 2))
+        s.set("Owenblade", energy=30)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (KICK, [KIDNEY]))
+        s = self.sim(cp=("C", 2))
+        s.set("Owenblade", energy=20)
+        d = s.round()
+        self.assertEqual((d["action"], by(d), s.sent), (None, "C_fight/C2_interrupt", []))
+        s = self.sim(cp=("C", 2))
+        s.party["Owenblade"]["power"] = {"type": "energy", "cur": None, "max": 100, "pct": None}
+        self.assertEqual(fb(s.round()), [KIDNEY, GOUGE])
+
+
+class KidneyShotStun(unittest.TestCase):
+    """Review-skill-fallback-batch1-20261211 item 2 (Supervisor msg_dd11195372cd): an accepted Kidney Shot writes a stun
+    mark (data/marks/Owenblade.json) for 1 s per combo point spent (rank 1, classicdb.ch spell 408) less STUN_MARGIN_S,
+    as the paladin's Hammer of Justice (paladin.py learn), so the paladin's rescue skips that mob; a Kidney Shot the
+    server reports failed (events) takes the mark back. C at (1, 0) casts at Owenheal; Kick refused for energy."""
+
+    def kidney(self, cp=3, jump=0.0, set_cp=None, dt=1.0):
+        s = Sim()
+        s.now[0] += jump        # past castwatch.START_LINES_S: a failure line counts
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 2500))])
+        s.guard.memory.update(cp_target="C", cp=cp)
+        s.game.fail[("cast", KICK)] = "ERR not enough power (energy)"
+        t = s.now[0]
+        d = s.round(dt=dt)      # dt: when the next round learns it (a 1 s mark less 0.5 s is over a round later)
+        self.assertEqual(([c[1]["spell"] for c in s.sent], d["result"]["ok"]), ([KICK, KIDNEY], True))
+        if set_cp is not None:
+            s.guard.memory["cp"] = set_cp
+        return s, t
+
+    def test_the_mark_lasts_the_points_spent(self):
+        for cp, secs in ((3, 3.0), (1, 1.0), (5, 5.0)):
+            with self.subTest(cp=cp):
+                s, t = self.kidney(cp=cp, dt=0.2)
+                s.round()                                                 # learns it
+                self.assertAlmostEqual(s.guard.memory["marks"]["stun"]["C"], t + secs - rogue.STUN_MARGIN_S)
+                self.assertAlmostEqual(marks.read_all(t + 0.2, s.guard.marks_dir)["stun"]["C"],
+                                       t + secs - rogue.STUN_MARGIN_S, msg="published: the paladin reads it")
+                self.assertEqual(s.guard.memory["cp"], 0)
+
+    def test_a_one_point_mark_is_over_by_the_next_round(self):
+        """1 point: 1 s less the margin, learnt a round (1 s) later: nothing left to publish (short, not long)."""
+        s, _t = self.kidney(cp=1)
+        s.round()
+        self.assertNotIn("C", marks.read_all(s.now[0], s.guard.marks_dir).get("stun", {}))
+
+    def test_at_least_one_point(self):
+        """The server took it, so there was a point: a count gone to 0 meanwhile still marks 1 s."""
+        s, t = self.kidney(cp=2, set_cp=0, dt=0.2)
+        s.round()
+        self.assertAlmostEqual(s.guard.memory["marks"]["stun"]["C"], t + 1.0 - rogue.STUN_MARGIN_S)
+
+    def test_a_kick_that_went_writes_no_mark(self):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 2500))])
+        s.guard.memory.update(cp_target="C", cp=3)
+        s.round()
+        s.round()
+        self.assertEqual((s.guard.memory.get("marks") or {}).get("stun") or {}, {})
+
+    def test_a_kidney_shot_that_failed_after_all_takes_the_mark_back(self):
+        s, _t = self.kidney(cp=3, jump=5.0)
+        s.game.lines = ["cast failed: Kidney Shot (code 52 SPELL_FAILED_NOT_INFRONT — You must be in front of your target.)"]
+        s.round()                                                         # learns it, reads the failure
+        self.assertNotIn("C", (s.guard.memory.get("marks") or {}).get("stun") or {})
+        self.assertNotIn("C", marks.read_all(s.now[0], s.guard.marks_dir).get("stun", {}))
+        lines = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines()]
+        failed = [x for x in lines if "cast_failed" in x and "ignored" not in x]
+        self.assertEqual(len(failed), 1, lines[-5:])
+        self.assertIn("stun_mark", failed[0]["cancelled"])
+
+    def test_the_mark_runs_out(self):
+        s, t = self.kidney(cp=2)
+        s.round()
+        self.assertIn("C", s.guard.memory["marks"]["stun"])
+        s.now[0] = t + 2.0 - rogue.STUN_MARGIN_S + 0.1
+        s.round()
+        self.assertNotIn("C", s.guard.memory["marks"].get("stun") or {})
+
+
+class GougeComboPoint(unittest.TestCase):
+    """Review-skill-fallback-batch1-20261211 item 3: an accepted Gouge awards 1 combo point (1.12, classicdb.ch spell
+    1776; not verified on this server), so the next interrupt on that mob may carry Kidney Shot; a Gouge the server
+    reports failed (facing) gives it back."""
+
+    def gouge(self, jump=0.0):
+        s = Sim()
+        s.now[0] += jump
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 1000))])
+        s.guard.memory.update(cp_target="X", cp=3)                       # points on another mob
+        s.ex.unavailable["Kick"] = s.now[0] + 9
+        d = s.round()
+        self.assertEqual((act(d)["spell"], d["result"]["ok"]), (GOUGE, True))
+        return s
+
+    def test_an_accepted_gouge_counts_a_point_on_its_mob(self):
+        s = self.gouge()
+        s.mobs[0]["cast"] = casting("Owenheal", 2500)                    # a new cast: no Gouge (too long), Kick cooling
+        d = s.round()                                                    # learns the Gouge
+        self.assertEqual((s.guard.memory["cp_target"], s.guard.memory["cp"]), ("C", 1))
+        self.assertEqual(act(d)["spell"], KIDNEY, "1 point on C now: Kidney Shot interrupts")
+
+    def test_a_gouge_that_failed_after_all_gives_its_point_back(self):
+        s = self.gouge(jump=5.0)
+        s.game.lines = ["cast failed: Gouge (code 52 SPELL_FAILED_NOT_INFRONT — You must be in front of your target.)"]
+        s.round()
+        self.assertEqual((s.guard.memory["cp_target"], s.guard.memory["cp"]), ("C", 0))
+        lines = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertIn("combo_point", [x for x in lines if "cast_failed" in x and "ignored" not in x][0]["cancelled"])
+
 
 class ComboPointFixes(unittest.TestCase):
     """Supervisor msg_01d4ec619ba4 batch 1 R: an accepted builder the server then reports failed (events, e.g.
@@ -351,6 +474,15 @@ class ComboPointFixes(unittest.TestCase):
         s.round()
         s.round()
         self.assertEqual(s.guard.memory["cp"], 4)
+
+    def test_an_eviscerate_writes_no_stun_mark(self):
+        """Only Kidney Shot stuns (review-skill-fallback-batch1-20261211 item 2): another finisher marks nothing."""
+        s = self.setup()
+        s.guard.memory.update(cp_target="A", cp=4)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], d["result"]["ok"]), (EVIS, True))
+        s.round()
+        self.assertEqual((s.guard.memory["cp"], (s.guard.memory.get("marks") or {}).get("stun") or {}), (0, {}))
 
     def test_a_builder_that_failed_after_all_gives_its_point_back(self):
         s = self.setup(jump=5.0)

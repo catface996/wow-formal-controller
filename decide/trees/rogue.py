@@ -20,8 +20,11 @@
       C2 interrupt: interruptible casts at Owenheal > at other members > heals / buffs on mobs, the shortest cast
          first. Within 5 yd: ONE cast Kick -> Kidney Shot (only with 1+ combo points on that mob: a finisher, the count
          goes to 0) -> Gouge (only when the cast ends within 1.5 s, the mob is not controlled and it faces the rogue:
-         record facing, the front half); Supervisor msg_01d4ec619ba4 batch 1 R. Kick cooling: the rest alone; none
-         ready: hold, the caster owns the round as in v1. Farther: walk to it when it can get there in
+         record facing, the front half); Supervisor msg_01d4ec619ba4 batch 1 R. Only the spells the energy last read
+         pays (since 2026-12-11, review-skill-fallback-batch1-20261211 item 5). An accepted Kidney Shot writes a stun
+         mark (data/marks/Owenblade.json: 1 s per combo point spent, less STUN_MARGIN_S; taken back when the server
+         reports it failed, kidney_failed), as the paladin's Hammer of Justice does. Kick cooling: the rest alone;
+         none ready: hold, the caster owns the round as in v1. Farther: walk to it when it can get there in
          time (yd / 7 yd/s + 0.4 s < left) and the caster is within 30 yd of the anchor (the tank, else the main,
          else itself)
       C3 protect Owenheal: the nearest mob on Owenheal that is not asleep: hit it ([hit]: attack, the server walks
@@ -48,7 +51,9 @@ standing attack order: an attack sets it, a move, follow or stop_attack clears i
 Combo points are counted here (status has none): +1 per builder the server accepted, 0 after a finisher (Eviscerate,
 Slice and Dice, Kidney Shot) or on a new target; since 2026-12-11 (Supervisor msg_01d4ec619ba4 batch 1 R) a builder
 the server reports failed after all (events, e.g. Backstab not_behind) gives its point back, and a refusal "needs
-combo points" sets the count to 0.
+combo points" sets the count to 0. An accepted Gouge counts +1 too (CP_BUILDERS; 1.12 "Awards 1 combo point", not
+verified on this server; review-skill-fallback-batch1-20261211 item 3), so the next interrupt on that mob may carry
+Kidney Shot.
 
 Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - user: "打治疗的怪...否则，让法师攻击" with the follow-up default the user accepted: Owenblade no longer Gouges the
@@ -93,7 +98,14 @@ SS, BACKSTAB, EVISCERATE, SND = "Sinister Strike", "Backstab", "Eviscerate", "Sl
 KICK, GOUGE, FEINT, EVASION = "Kick", "Gouge", "Feint", "Evasion"
 KIDNEY = "Kidney Shot"
 BUILDERS = (BACKSTAB, SS)
+# what an accepted cast adds a combo point for: the builders, and Gouge (1.12: "Awards 1 combo point", classicdb.ch
+# spell 1776; not verified on this server; review-skill-fallback-batch1-20261211 item 3, Supervisor msg_dd11195372cd)
+CP_BUILDERS = BUILDERS + (GOUGE,)
 FINISHERS = (EVISCERATE, SND, KIDNEY)   # an accepted one: the count goes to 0 (Kidney Shot: msg_01d4ec619ba4 batch 1 R)
+# an accepted Kidney Shot stuns this long per combo point it spent (rank 1: "1 point: 1 second ... 5 points: 5
+# seconds", classicdb.ch spell 408; the skill file's note says the same; rank 2, level 50, adds a second: not learnt)
+KIDNEY_S_PER_CP = 1.0
+STUN_MARGIN_S = 0.5          # its stun mark ends this much before the stun (as paladin.STUN_MARGIN_S: short, not long)
 MAX_CP, FINISH_CP, EXECUTE_HP = 5, 4, 25
 SND_MIN_CP = 2               # Slice and Dice at 2-3 cp (12-15 s), never at 1 (9 s)
 LONG_FIGHT_RANKS = ("elite", "rare", "rare_elite", "boss")   # Slice and Dice only on these: a normal mob dies first
@@ -341,6 +353,7 @@ def prepare(c):
         learn(c, c.last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
     give_back_cp(c)        # ... a builder that failed so: its point goes again
+    kidney_failed(c)       # ... a Kidney Shot that failed so: its stun mark goes (ended ones: runner publish_marks)
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     check = S.self_buff_check(c, SND)
     if check and check[0] == "missed" and m.get("cp_target") == check[1].get("target"):
@@ -371,7 +384,7 @@ def learn(c, last):
             m.pop("cp_gain", None)
         if ok:
             name = entry.get("name")
-            if name in BUILDERS:
+            if name in CP_BUILDERS:
                 if m.get("cp_target") != tid:
                     m["cp_target"], m["cp"] = tid, 0
                 before = m.get("cp", 0)
@@ -381,6 +394,13 @@ def learn(c, last):
             elif name in FINISHERS:
                 if name == SND:  # judged on the next status reads; a miss gives the points back (nothing was spent)
                     S.self_buff_cast(c, SND, t, cp=m.get("cp", 0), target=m.get("cp_target"))
+                if name == KIDNEY and tid:
+                    # stunned for the points it spent (at least 1: the server took it), so nobody stacks another stun
+                    # on it (the paladin's rescue skips Hammer of Justice on a stun mark, paladin.py stun_opts; the
+                    # mage's controlled): as the paladin's Hammer of Justice mark, data/marks (review item 2)
+                    spent = m.get("cp", 0) if m.get("cp_target") == tid else 0
+                    secs = max(1, spent) * KIDNEY_S_PER_CP
+                    m.setdefault("marks", {}).setdefault("stun", {})[str(tid)] = t + max(0.0, secs - STUN_MARGIN_S)
                 m["cp"] = 0
                 m.pop("cp_gain", None)
         else:
@@ -396,15 +416,30 @@ def give_back_cp(c):
     Sinister Strike) failed after all (events: not_behind, out of range ...): the point it added goes again
     (Supervisor msg_01d4ec619ba4 batch 1 R; 16 Backstabs not_behind on 2026-12-11 left the count too high and
     Eviscerate / Slice and Dice were refused for no combo points). Only that cast's own point (memory cp_gain, learn),
-    on the mob it was built on; logged with the runner's cast_failed line (cancelled "combo_point")."""
+    on the mob it was built on; logged with the runner's cast_failed line (cancelled "combo_point"). Gouge counts as a
+    builder here (CP_BUILDERS): a Gouge that failed after all (facing) gives its point back too."""
     m = c.memory
-    f, g = S.failed_cast(c, *BUILDERS), m.get("cp_gain")
+    f, g = S.failed_cast(c, *CP_BUILDERS), m.get("cp_gain")
     if not f or not g or g.get("t") != f.get("t") or m.get("cp_target") != g.get("target"):
         return
     m.pop("cp_gain")
     if g.get("n"):
         m["cp"] = max(0, m.get("cp", 0) - g["n"])
         S.undo_note(c, "combo_point")
+
+
+def kidney_failed(c):
+    """prepare, right after shared.undo_failed_cast: the server reported the accepted Kidney Shot failed after all
+    (events): the stun mark its acceptance wrote (learn) goes, so the others no longer take that mob for stunned (as
+    paladin.cast_failed_marks does for Hammer of Justice; review-skill-fallback-batch1-20261211 item 2). Its combo points
+    stay counted as spent (the count only goes back up with builders: at worst Kidney Shot / Eviscerate wait for one
+    more). Logged with the runner's cast_failed line (cancelled "stun_mark")."""
+    f = S.failed_cast(c, KIDNEY)
+    if not f or f.get("target") is None:
+        return
+    stun = (c.memory.get("marks") or {}).get("stun") or {}
+    if stun.pop(str(f["target"]), None) is not None:
+        S.undo_note(c, "stun_mark")
 
 
 # ---------- [C] rules ----------
@@ -446,7 +481,9 @@ def c2_interrupt(c):
                 opts.append((top(c, KIDNEY), x["id"]))
             if left < GOUGE_INTERRUPT_MS and x["id"] not in controlled(c) and faces(here, x):
                 opts.append((top(c, GOUGE), x["id"]))
-            opts = [(s, t) for s, t in opts if s]
+            # only what the energy last read pays, as the combo cast (review item 5: Kick 25, Kidney Shot 25, Gouge 45;
+            # each refused for power was one more call and a 3 s lock)
+            opts = [(s, t) for s, t in opts if s and affordable(c, s)]
             return cast(opts, f"interrupt {what}") if opts else HOLD  # v1: the caster in melee owns the round
         if d / RUN_YD_S * 1000 + INTERRUPT_SLACK_MS < left and dist(x["pos"], anc) <= LEASH_YD:
             spots = spots if spots is not None else S.mob_spots(c)
