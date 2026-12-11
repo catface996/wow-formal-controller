@@ -14,7 +14,8 @@ collector's minute summary: gap_ms_max, post_ms_avg / post_ms_max (collector/run
 Fix round (review-small11-20261210), f: the backoff's record freshness by the walker's snapshot_max_age_s too
 (live.backoff_fresh, Live.backoff); the record's age checked again after /api/party (Live.view, _record_age) and
 the walker's clock read after the view (Walker.tick); snapshot_max_age_s 2-5 s and the walk's record at most
-stuck_s - 1 old (config.py, Walker.tick). Left out as equivalent in the test world: the walk's limit at stuck_s
+stuck_s - 1 old (config.py, Walker.tick); the look-ahead of _caught_up the longer of CARROT_AHEAD_YD and step_yd
+(Walker._carrot). Left out as equivalent in the test world: the walk's limit at stuck_s
 itself (the tick before a frozen record is still in the stuck_s + 1.5 s history and lies a step away).
 Left out as equivalent: b the gap's seconds as 0 (the same as not moving the clock on: b3); _restart_progress() in the
 pause branch (a fight / retreat / transport pause always ends in the rest's _resumed with replan, which restarts the
@@ -37,10 +38,12 @@ E, L, R = "longmove/engine.py", "longmove/live.py", "collector/runner.py"
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
     # A: the index catches up (Walker._caught_up)
-    ("a1 no catch-up (6669913)", E, '        i = self._caught_up(mp, path, w["i"], reach)\n', '        i = w["i"]\n', LG),
+    ("a1 no catch-up (6669913)", E,
+     '        i = self._caught_up(mp, path, w["i"], reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))\n',
+     '        i = w["i"]\n', LG),
     ("a2 not kept on the leg to path[i]", E, "        for k in (i - 1, i):\n", "        for k in (i,):\n", LG),
     ("a3 not kept on the leg after path[i]", E, "        for k in (i - 1, i):\n", "        for k in (i - 1,):\n", LG),
-    ("a4 the 40 yd to the leg's start", E, "            if off <= reach and along + into <= CARROT_AHEAD_YD:\n",
+    ("a4 the 40 yd to the leg's start", E, "            if off <= reach and along + into <= ahead:\n",
      "            if off <= reach:\n", LG),
     ("a5 no 40 yd at all", E, "CARROT_AHEAD_YD = 40.0\n", "CARROT_AHEAD_YD = 1e9\n", LG),
     ("a6 35 yd", E, "CARROT_AHEAD_YD = 40.0\n", "CARROT_AHEAD_YD = 35.0\n", LG),
@@ -50,19 +53,19 @@ MUTS = [
     ("a9 the nearest leg, not the first (the analyst's draft)", E,
      "        along = d3(path[i], path[i + 1])\n"
      "        for j in range(i + 1, len(path) - 1):\n"
-     "            if along > CARROT_AHEAD_YD:\n"
+     "            if along > ahead:\n"
      "                break\n"
      "            off, into = seg_near(mp, path[j], path[j + 1])\n"
-     "            if off <= reach and along + into <= CARROT_AHEAD_YD:\n"
+     "            if off <= reach and along + into <= ahead:\n"
      "                return j\n"
      "            along += d3(path[j], path[j + 1])\n"
      "        return i\n",
      "        along, best = d3(path[i], path[i + 1]), None\n"
      "        for j in range(i + 1, len(path) - 1):\n"
-     "            if along > CARROT_AHEAD_YD:\n"
+     "            if along > ahead:\n"
      "                break\n"
      "            off, into = seg_near(mp, path[j], path[j + 1])\n"
-     "            if off <= reach and along + into <= CARROT_AHEAD_YD and (best is None or off < best[1]):\n"
+     "            if off <= reach and along + into <= ahead and (best is None or off < best[1]):\n"
      "                best = (j, off)\n"
      "            along += d3(path[j], path[j + 1])\n"
      "        return best[0] if best else i\n", LG),
@@ -152,6 +155,13 @@ MUTS = [
      '"snapshot_max_age_s": (5.0, 2.0, 6.0),', LG),
     ("f9 the walk's limit not held below stuck_s (ea211a4)", E,
      '> min(c["snapshot_max_age_s"], c["stuck_s"] - 1.0):\n', '> c["snapshot_max_age_s"]:\n', LG),
+    # low 4: the look-ahead the longer of CARROT_AHEAD_YD and step_yd
+    ("f10 the look-ahead 40 yd whatever step_yd (ea211a4)", E, 'reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))\n',
+     "reach, CARROT_AHEAD_YD)\n", LG),
+    ("f11 the look-ahead step_yd alone", E, 'reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))\n',
+     'reach, self.cfg["step_yd"])\n', LG),
+    ("f12 the look-ahead by this tick's step", E, 'reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))\n',
+     "reach, max(CARROT_AHEAD_YD, step))\n", LG),
 ]
 
 

@@ -221,22 +221,56 @@ class TheIndexCatchesUp(unittest.TestCase):
     def test_a_leg_it_stands_on_past_the_short_one_is_taken(self):
         """The 22:11 geometry in small: path[i] 20 yd behind the main, a 5 yd leg after it, the main on the next leg
         (its nearest point 22 yd along the path from path[i]): the index goes on; a main 6.5 yd beside that leg is not
-        on it (reach_yd 6): the index stays."""
-        w = walker(World(LONG))
+        on it (reach_yd 6): the index stays. The look-ahead is CARROT_AHEAD_YD 40 with step_yd 40 and with a shorter
+        step_yd (20) as well (it is the longer of the two)."""
+        for step_yd in (40.0, 20.0):
+            w = walker(World(LONG), step_yd=step_yd)
+            path = [[0.0, -40.0, 0.0], [0.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.0, 9.0, 0.0], [0.0, 200.0, 0.0]]
+            st = {"path": copy.deepcopy(path), "i": 1}
+            c, _ = w._carrot([0.5, 22.0, 0.0], st, 40.0)
+            self.assertEqual(st["i"], 4)
+            self.assertAlmostEqual(c[1], 62.0, places=2)
+            st = {"path": copy.deepcopy(path), "i": 1}
+            w._carrot([6.5, 22.0, 0.0], st, 40.0)
+            self.assertEqual(st["i"], 1)
+            st = {"path": copy.deepcopy(path), "i": 1}
+            w._carrot([0.0, 45.0, 0.0], st, 40.0)
+            self.assertEqual(st["i"], 1, (step_yd, "45 yd along the path from path[i]: farther than CARROT_AHEAD_YD"))
+            st = {"path": copy.deepcopy(path), "i": 1}
+            w._carrot([0.0, 37.0, 0.0], st, 40.0)
+            self.assertEqual(st["i"], 4, (step_yd, "37.2 yd along the path: within it"))
+
+    def test_a_longer_step_yd_looks_that_far_ahead(self):
+        """review-small11-20261210 low 4: step_yd 80 (its range is 5-140): in a gap the main can walk a whole step past
+        path[i], so the index looks 80 yd along the path, also when this tick's step is shorter (it swims now:
+        swim_step_yd 8): 60.2 yd along, the index goes on; 85.2 yd, it stays. With step_yd 40: 40 yd, as before."""
         path = [[0.0, -40.0, 0.0], [0.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.0, 9.0, 0.0], [0.0, 200.0, 0.0]]
-        st = {"path": copy.deepcopy(path), "i": 1}
-        c, _ = w._carrot([0.5, 22.0, 0.0], st, 40.0)
-        self.assertEqual(st["i"], 4)
-        self.assertAlmostEqual(c[1], 62.0, places=2)
-        st = {"path": copy.deepcopy(path), "i": 1}
-        w._carrot([6.5, 22.0, 0.0], st, 40.0)
-        self.assertEqual(st["i"], 1)
-        st = {"path": copy.deepcopy(path), "i": 1}
-        w._carrot([0.0, 45.0, 0.0], st, 40.0)
-        self.assertEqual(st["i"], 1, "45 yd along the path from path[i]: farther than CARROT_AHEAD_YD")
-        st = {"path": copy.deepcopy(path), "i": 1}
-        w._carrot([0.0, 37.0, 0.0], st, 40.0)
-        self.assertEqual(st["i"], 4, "37.2 yd along the path: within it")
+        for step_yd, y, i in ((80.0, 60.0, 4), (80.0, 85.0, 1), (40.0, 60.0, 1), (140.0, 120.0, 4)):
+            w = walker(World(LONG), step_yd=step_yd)
+            st = {"path": copy.deepcopy(path), "i": 1}
+            w._carrot([0.5, y, 0.0], st, 8.0)
+            self.assertEqual(st["i"], i, (step_yd, y))
+
+    def test_a_gap_on_80_yd_steps_walks_on(self):
+        """step_yd 80, the 22:11 shape in small: the first step 80 yd on; ticks 1-4 read one old record, 5-10 stale;
+        the next view has the main 47 yd past path[i] and the 5 yd leg after it (more than 40 yd along the path from
+        path[i]): the step after the gap goes on and the main never turns back. Before (40 yd fixed): that step went
+        back to 33 yd and the main walked back 14 yd first; with step_yd 120 it struck too (no_progress)."""
+        path = [(0.0, -30.0, 0.0), (0.0, 0.0, 0.0), (1.0, 5.0, 0.0), (0.0, 9.0, 0.0), (0.0, 400.0, 0.0)]
+        for step_yd in (80.0, 120.0):
+            wd = Replay(stale=((5, 6),), frozen=(1, 4), path=path, start=path[0], end=path[-1])
+            w = walker(wd, **START_OFF, step_yd=step_yd)
+            self.assertTrue(w.start("0:1,2,3")["ok"])
+            ys = []
+            for _ in range(30):
+                w.tick()
+                ys.append(wd.m["Owentank"]["pos"][1])
+                self.assertEqual(w.phase, "moving", w.why)
+                wd.advance()
+            k0, p0 = next((k, p) for k, p in steps(wd) if k >= 5)
+            self.assertGreater(p0[1], ys[k0] + step_yd - 1.0, (step_yd, k0, p0, ys[k0]))
+            self.assertTrue(all(b >= a - 0.01 for a, b in zip(ys, ys[1:])), (step_yd, "never back", ys))
+            self.assertEqual(strikes(wd), [], step_yd)
 
     def test_without_a_data_gap_the_steps_are_the_same_as_before(self):
         """Every view fresh: the same move_to calls (time, member, point) and the same events as the walker before

@@ -249,7 +249,8 @@ DECK_MOVE_MARGIN_S = 2.0
 # main alone never (a lower deck level, breathing)
 ALL_OFF_S = 10.0
 # small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d): the path index looks this far along the
-# path from path[i] for the leg the main stands on after a data gap (Walker._caught_up)
+# path from path[i] for the leg the main stands on after a data gap (Walker._caught_up; step_yd when that is longer:
+# a gap can let the main walk a whole step past path[i], review-small11-20261210 low 4)
 CARROT_AHEAD_YD = 40.0
 GAP_KEYS = ("stale", "unread")   # small-11 B: the waits for data, which pause the no-progress clock (_restart_progress)
 # small-11 C (osc22 report 2: 85-95 % of 22:11's stale ticks were one quick tick, the snapshot 3.0-3.7 s old): the
@@ -3579,7 +3580,7 @@ class Walker:
         """The point `step` yd ahead of the main along the path (checkpoints it already reached skipped).
         -> (point, whether it is the path's last point)."""
         path, reach = w["path"], self.cfg["reach_yd"]
-        i = self._caught_up(mp, path, w["i"], reach)
+        i = self._caught_up(mp, path, w["i"], reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))
         while i < len(path) - 1 and (d3(mp, path[i]) <= reach or d3(mp, path[i + 1]) < d3(path[i], path[i + 1])):
             i += 1
         w["i"] = i
@@ -3593,21 +3594,22 @@ class Walker:
         return path[-1], True
 
     @staticmethod
-    def _caught_up(mp, path, i, reach):
+    def _caught_up(mp, path, i, reach, ahead=CARROT_AHEAD_YD):
         """small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d; the analyst's osc22 report): the
         main ran past path[i] and the short leg after it between two readings (4 reads of one old record, then 3 s of
         stale views): it never came within reach_yd of path[i] nor nearer to path[i + 1] than path[i] is, so the index
         stayed behind it, every step went back through path[i] and landed 3 yd from the main, the next one 3 yd the
         other way: 62 steps between two points 3.1 yd apart for 218 s. Here the main stands within reach_yd of neither
         the leg to path[i] nor the leg after it: the index goes on to the first leg further along that it stands
-        within reach_yd of, its nearest point at most CARROT_AHEAD_YD along the path from path[i] (a leg further on
-        that only passes near it, a hairpin's way back, is not taken). Forward only; on either of those two legs it
-        stays where it is, as before. Without a data gap that is every walk but one with tight turns (a zigzag slope,
-        a small spiral, a detour of small radius; review-small11-20261210 low 2): the step point lies across the
-        turn, the main walking straight to it leaves both legs by more than reach_yd, and where the walker before
-        sent it back through path[i], swung and struck once (still / no_progress) before planning again from where it
-        stood, the index now goes on to the leg it stands by (test_gaps: the zigzag slope). -> the index to go on
-        from."""
+        within reach_yd of, its nearest point at most `ahead` yd along the path from path[i] (a leg further on that
+        only passes near it, a hairpin's way back, is not taken; _carrot passes CARROT_AHEAD_YD or step_yd when that is
+        longer, review-small11-20261210 low 4: in a gap the main can walk a whole step, up to step_yd, past path[i]).
+        Forward only; on either of those two legs it stays where it is, as before. Without a data gap that is every
+        walk but one with tight turns (a zigzag slope, a small spiral, a detour of small radius; review-small11-20261210
+        low 2): the step point lies across the turn, the main walking straight to it leaves both legs by more than
+        reach_yd, and where the walker before sent it back through path[i], swung and struck once (still /
+        no_progress) before planning again from where it stood, the index now goes on to the leg it stands by
+        (test_gaps: the zigzag slope). -> the index to go on from."""
         if i >= len(path) - 1:
             return i
         for k in (i - 1, i):
@@ -3615,10 +3617,10 @@ class Walker:
                 return i
         along = d3(path[i], path[i + 1])
         for j in range(i + 1, len(path) - 1):
-            if along > CARROT_AHEAD_YD:
+            if along > ahead:
                 break
             off, into = seg_near(mp, path[j], path[j + 1])
-            if off <= reach and along + into <= CARROT_AHEAD_YD:
+            if off <= reach and along + into <= ahead:
                 return j
             along += d3(path[j], path[j + 1])
         return i
