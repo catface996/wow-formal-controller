@@ -1,0 +1,54 @@
+{
+"edges": {
+"0:-4928,651,249>-4822,-1155,502": {
+"state": "unreachable",
+"probe": "Owentank",
+"actual_end": [
+-4821.78,
+-1155.44,
+502.211
+],
+"off_side": "b",
+"ts": 1796768167
+},
+"0:-4928,651,249>-4614,-919,501": {
+"state": "unreachable",
+"probe": "Owentank",
+"actual_end": [
+-4614.0,
+-919.0,
+501.062
+],
+"off_side": "b",
+"ts": 1796768206
+},
+"0:-4928,651,249>-4825,-1258,0": {
+"state": "unreachable",
+"probe": "Owentank",
+"actual_end": [
+-4825.0,
+-1258.0,
+722.877
+],
+"off_side": "b",
+"ts": 1796768171
+},
+"0:-4928,651,249>-4840,-1330,508": {
+"state": "unreachable",
+"probe": "Owentank",
+"off_side": "b",
+"ts": 1796768205
+},
+"0:-3587,-1997,117>-3500,-1950,80": {
+"state": "unreachable",
+"probe": "Owentank",
+"actual_end": [
+-3500.0,
+-1950.0,
+102.239
+],
+"off_side": "b",
+"ts": 1796869571
+}
+}
+}

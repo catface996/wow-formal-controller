@@ -1,6 +1,9 @@
 """Offline tests: a small made-up world, a fake path_plan. python -m unittest discover -s route/tests -t ."""
 import copy
 import math
+import pathlib
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -9,7 +12,9 @@ from route import config as rc
 from route.planner import plan
 from route.service import RouteService
 from route.verify import EdgeCache, Prober, check_walk, reached
+from route.verify import Components
 from route.world import Place, World
+from route.world import load_data
 
 
 def node(i, name, m, x, y, z=0.0, faction="alliance"):
@@ -424,6 +429,95 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("unknown map", bad.get("error", ""), bad)
         out = svc.route({"from": "node:Hordeville", "to": "1:0,0,0", "verify": False})  # not ours: still a place
         self.assertTrue(out["ok"], out)
+
+
+IRONFORGE_CACHE = pathlib.Path(__file__).with_name("verify_cache_ironforge.json")  # 5 entries of the live cache
+KNOWN = [2, 4, 5, 6, 7, 8, 12, 14, 16, 19, 26, 27, 28, 32, 33, 37]                  # before its 2026-12-11 clean-up
+IF_FM = (-4821.78, -1155.44, 502.21)    # the Ironforge flight master, node 6
+
+
+def no_path(end=None, yd=0.0):
+    r = {"status": "no_path", "total_yd": yd}
+    if end is not None:
+        r["actual_end"] = {"x": end[0], "y": end[1], "z": end[2]}
+    return r
+
+
+class DeadPointTests(unittest.TestCase):
+    """2026-12-11: node:Ironforge could not be planned from anywhere. A no_path that ended 0.5 yd from the flight
+    master had marked it dead (not on walkable ground), and a dead point blocked every walk touching it
+    (Supervisor msg_1a611ef148a4 b)."""
+
+    def cache_copy(self):
+        d = tempfile.mkdtemp(prefix="route-test-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = pathlib.Path(d) / "verify_cache.json"
+        shutil.copyfile(IRONFORGE_CACHE, p)
+        return EdgeCache(p)
+
+    # 1. an end within the place's tolerance is not off
+    def test_no_path_ending_on_the_point_is_not_off(self):
+        node = Place("f:6", "flight", "Ironforge", 0, *IF_FM, 10)
+        self.assertEqual("unknown", reached(no_path((-4821.78, -1155.44, 502.211), 1810.0), node))
+        end = pt("E", 1, 100, 0, 0, kind="end")                              # tolerance 5
+        self.assertEqual("unknown", reached(no_path((100, 3, 2)), end))
+        self.assertEqual("off", reached(no_path((100, 0, 22.24)), end))      # the ground 22 yd above: off
+        self.assertEqual("off", reached(no_path((100, 0, 5.5)), end))        # just outside the tolerance
+        self.assertEqual("off", reached(no_path(), end))                     # no end at all
+
+    def test_direct_check_ending_on_the_point_marks_nothing(self):
+        pr = FakeProber({"Me": (1, (0, 0, 0))}, lambda n, p: no_path(p, 100.0))   # the straight line to the point
+        v = check_walk(pr, pr.positions(), pt("S", 1, 0, 0, member="Me"), pt("E", 1, 100, 0, kind="end"))
+        self.assertEqual("unknown", v["state"])
+        self.assertNotIn("off_side", v)
+        self.assertNotIn("off_mesh", v)
+        svc = RouteService(CFG, data=copy.deepcopy(DATA), links=[], prober=pr, cache=EdgeCache(None))
+        out = svc.route({"from": "char:Me", "to": "1:100,0,0"})
+        self.assertTrue(out["ok"], out)                                      # not "终点 ... 不在可行走的地面上"
+        self.assertEqual(set(), svc.cache.comp.dead)
+
+    def test_probe_facts_ending_on_the_point_mark_nothing(self):
+        # nobody at A: the nearest character plans to A (complete) and to B (no_path ending on B)
+        ans = lambda n, p: no_path(p, 500.0) if p[0] > 50 else complete(30.0)  # noqa: E731
+        pr = FakeProber({"Far": (1, (0, 30, 0))}, ans)
+        v = check_walk(pr, pr.positions(), pt("A", 1, 0, 0), pt("B", 1, 100, 0, kind="end"))
+        self.assertEqual("unknown", v["state"])
+        self.assertNotIn("off_side", v)
+        self.assertEqual(["verified"], [f[2]["state"] for f in v["facts"]])
+        kb = EdgeCache(None)
+        for x, y, f in v["facts"]:
+            kb.put(x, y, f)
+        self.assertEqual(set(), kb.comp.dead)
+
+    def test_old_off_entry_ending_on_its_point_marks_nothing(self):
+        c = Components()
+        c.note("0:0,0,0", "0:100,0,0", {"state": "unreachable", "off_side": "b", "actual_end": [100.3, 0.2, -0.4]})
+        c.note("0:0,0,0", "0:200,0,0", {"state": "unreachable", "off_side": "b", "actual_end": [200, 0, 22.24]})
+        c.note("0:300,0,0", "0:0,0,0", {"state": "unreachable", "off_side": "a", "actual_end": [300, 0, 1.9]})
+        c.note("0:400,0,0", "0:0,0,0", {"state": "unreachable", "off_side": "a", "actual_end": [400, 0, 2.1]})
+        c.note("0:0,0,0", "0:500,0,0", {"state": "unreachable", "off_side": "b"})
+        self.assertEqual({"0:200,0,0", "0:400,0,0", "0:500,0,0"}, c.dead)
+        self.assertFalse(c.blocked("0:0,0,0", "0:100,0,0"))                 # nor apart: the entry says nothing
+
+    def test_cached_off_entries_of_the_live_cache(self):
+        ec = self.cache_copy()
+        self.assertEqual({"0:-4825,-1258,0",      # the ground 722.9 yd above
+                          "0:-4840,-1330,508",    # no actual_end: nothing to judge by
+                          "0:-3500,-1950,80"},    # a real gap: the ground 22.2 yd above
+                         ec.comp.dead)            # spared: -4822,-1155,502 (0.54 yd), -4614,-919,501 (0.06 yd)
+        spot = Place("P", "probe", "Owentank", 0, -4928, 651, 249, 5)
+        self.assertFalse(ec.blocked(spot, Place("f:6", "flight", "Ironforge", 0, *IF_FM, 10)))
+        self.assertTrue(ec.blocked(spot, pt("X", 0, -3500, -1950, 80)))
+
+    def test_ironforge_from_the_live_cache(self):
+        cfg = rc.load()
+        svc = RouteService(cfg, data=load_data(rc.path_of(cfg, "data")), links=[],
+                           prober=FakeProber({}, lambda n, p: complete()), cache=self.cache_copy())
+        out = svc.route({"from": "node:Menethil Harbor", "to": "node:Ironforge", "verify": False, "known": KNOWN})
+        self.assertTrue(out["ok"], out)                                      # 038d18b: 没有找到路线
+        self.assertEqual([("fly", "Menethil Harbor, Wetlands", 6)],
+                         [(s["kind"], s["from"]["name"], s["info"]["node"]) for s in out["segments"]])
+        self.assertEqual(104, out["total_s"])                                # 飞行 1分44秒
 
 
 if __name__ == "__main__":

@@ -24,6 +24,11 @@ DOCK_FAR_YD = 500.0  # a route to an off-mesh dock that ends farther than this n
                      # (seen: a wrong snap ended 267 yd away from a reachable pier, a real dead end 1,949 yd)
 Z_GUESS_YD = 60.0    # a start / end point whose z is this far off the ground straight below / above still counts
                      # (seen 2026-12-05: (7246,-661) given with z 0, the ground there is at z 34.8)
+ON_POINT_YD = 2.0    # a cached off_side verdict whose actual_end lies this close to its point did not show it off the
+                     # ground (the check before 2026-12-11 judged no_path alone): it marks nothing dead. Keys are
+                     # rounded to whole yards (<= 0.87 yd off); the misjudged entries lay 0.0-0.54 yd from their
+                     # points, the nearest real gap seen is 22.2 yd; below every place's tolerance (5 yd and up), so
+                     # an old entry is never spared where a new check would still say off
 CONCLUSIVE = ("verified", "connected", "portal", "unreachable")
 
 
@@ -60,6 +65,12 @@ def reached(r, place, max_dz=None):
     if st in ("partial", "no_path") and r.get("portal"):
         return "portal"
     if st == "no_path" and place.exact:
+        if end is not None and dist(end, place.pos) <= place.tol:
+            # no_path answers a straight two-point line from the probe to the point asked for, z moved onto the
+            # ground there (longmove logs 2026-12-07: total_yd = that line; cache: z 0 -> 722.9, 80 -> 102.2). An
+            # end on the point says the point is on the ground, not what failed (2026-12-08 22:16: five no_paths
+            # from one probe spot, one to the Ironforge flight master 0.5 yd away): proves nothing
+            return "unknown"
         return "off"      # the point itself is not on walkable ground (in the air, inside a rock): nobody gets there
     if st in ("partial", "no_path", "shortcut"):
         # shortcut: a straight line through geometry, not a ground route. A point off the navmesh (a ship's stop)
@@ -113,9 +124,30 @@ class Components:
         elif st == "unreachable":
             side = verdict.get("off_side")
             if side:
-                self.dead.add(a if side == "a" else b)
+                p = a if side == "a" else b
+                if not on_point(p, verdict.get("actual_end")):
+                    self.dead.add(p)
             else:
                 self.apart.add((a, b))
+
+
+def coords(point):
+    """An EdgeCache.point key '<map>:x,y,z' -> (map, (x, y, z)), or None for anything else."""
+    try:
+        m, xyz = point.split(":", 1)
+        x, y, z = (float(v) for v in xyz.split(","))
+        return int(m), (x, y, z)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def on_point(point, end):
+    """True when a verdict's actual_end lies within ON_POINT_YD of the point (an EdgeCache.point key)."""
+    c = coords(point)
+    try:
+        return c is not None and end is not None and dist(c[1], tuple(float(v) for v in end)) <= ON_POINT_YD
+    except (TypeError, ValueError):
+        return False
 
 
 class EdgeCache:
