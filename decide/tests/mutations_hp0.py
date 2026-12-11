@@ -95,7 +95,7 @@ MUTS = [
      "            if ctx is None:\n                self.notarget.reset()\n                return None",
      "            if ctx is None:\n                return None", F2),
     # f3: the tank locks an attacker only a member's status lists
-    ("f3 no hidden lock", T, "        return hidden_lock(c, sleep, ended)", "        return None, ended", F3),
+    ("f3 no hidden lock", T, "        x, why = hidden_lock(c, sleep, ended)", "        x, why = None, ended", F3),
     ("f3 a hidden one before the record's", T,
      '    cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]\n    if lk:',
      '    cands = [] if status_only(c) else [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]\n'
@@ -136,8 +136,8 @@ MUTS = [
     ("f3y out of the statuses: the 3 s wait first", T, '            elif lk.get("status_only") and cands:',
      "            elif False:", F3),
     ("f3y the yield counted as a kill", T,
-     '            ended = "hidden_yield"\n        elif not usable(c, x, sleep):',
-     '            ended = "dead"\n        elif not usable(c, x, sleep):', F3),
+     '            ended = "hidden_yield"\n        elif not usable(c, x, sleep) and not (lk.get("sheep_only") and sheep_kept(',
+     '            ended = "dead"\n        elif not usable(c, x, sleep) and not (lk.get("sheep_only") and sheep_kept(', F3),
     ("f3y an asleep record mob ends it", T, '        elif x.get("status_only") and cands:',
      '        elif x.get("status_only") and any(victim(y) for y in c.mobs):', F3),
     ("f3y after a yield pick_lock, not the mob it attacks", T, '(not lk or ended == "hidden_yield")', "not lk", F3),
