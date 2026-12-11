@@ -875,6 +875,51 @@ class SkillFileFlags(unittest.TestCase):
         self.assertEqual(skills.type_restricted({"skills": {"A": {"type_restricted": False}, "B": {}}}), [])
 
 
+class ItemReplyClasses(unittest.TestCase):
+    """Review-skill-fallback-batch1-20261211 item 1: use_item answered "casting" (busy) stops like the cast chain, free
+    again next round; server busy marks nothing and tries the next item; a school lock-out is the item's own reported
+    time; all three used to lock the item ITEM_MISSING_S (5 min)."""
+    CASTING = "use_item: {'casting': {'channel': False, 'left_ms': 1200, 'name': 'Heal', 'spell_id': 2054}, 'code': 'spell_in_progress'}"
+    BUSY = "use_item: {'code': 'server_busy', 'error': 'server busy: the game server is at its connection limit'}"
+
+    def setUp(self):
+        self.now = [100.0]
+        self.game = FakeGame()
+        self.ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0])
+
+    def use(self):
+        return self.ex.execute({"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]})
+
+    def test_casting_ends_the_chain_free_again_next_round(self):
+        self.game.fail[("use_item", "Mana Potion")] = self.CASTING
+        r = self.use()
+        self.assertEqual([{k: v for k, v in t.items() if k != "error"} for t in r["tried"]],
+                         [{"item": "Mana Potion", "ok": False, "why": "busy", "left_ms": 1200}])
+        self.assertEqual([c[1]["item"] for c in self.game.acts()], ["Mana Potion"], "no other item now")
+        self.assertEqual(self.ex.unavailable["item:Mana Potion"], 100.0 + GCD_WAIT_S)
+        self.now[0] += 1.0
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
+
+    def test_server_busy_marks_nothing_and_tries_the_next(self):
+        self.game.fail[("use_item", "Mana Potion")] = self.BUSY
+        r = self.use()
+        self.assertEqual([(t["item"], t.get("why") or "ok") for t in r["tried"]],
+                         [("Mana Potion", "server_busy"), ("Lesser Mana Potion", "ok")])
+        self.assertTrue(r["ok"])
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
+
+    def test_a_school_lock_out_is_the_reported_time(self):
+        self.game.fail[("use_item", "Mana Potion")] = "use_item: ERR that spell's school is locked out by an interrupt (5037 ms left)"
+        r = self.use()
+        self.assertEqual([(t["item"], t.get("why") or "ok") for t in r["tried"]],
+                         [("Mana Potion", "school"), ("Lesser Mana Potion", "ok")])
+        self.assertAlmostEqual(self.ex.unavailable["item:Mana Potion"], 105.037)
+        self.setUp()
+        self.game.fail[("use_item", "Mana Potion")] = "use_item: ERR that spell's school is locked out by an interrupt"
+        self.use()
+        self.assertEqual(self.ex.unavailable["item:Mana Potion"], 102.0)
+
+
 class ItemNotInTheBags(unittest.TestCase):
     """2026-12-08 (skills audit H7): an item the server says is not in the bags is off 10 min, doubling to 1 h, until
     it is used once; other refusals keep the 5 min."""

@@ -21,8 +21,12 @@ Use an item with fallback (the mana potion, user 2026-12-05 "增加使用法力�
 then each fallback, until the server takes one. Refused as not ready (the potions' shared cooldown) -> that item off
 ITEM_COOLDOWN_S and no other item this round; a transport error ends the chain; not in the bags ("you don't have that
 item in your bags") -> that item off ITEM_ABSENT_S, twice as long each such refusal in a row, at most
-ITEM_ABSENT_MAX_S, until it is used once (2026-12-08); any other refusal (level too low) -> that item off
-ITEM_MISSING_S; the next one is tried. ctx.item_ready() tells the tree.
+ITEM_ABSENT_MAX_S, until it is used once (2026-12-08); casting something (why "busy", the cast's A1) -> like the global
+cooldown: that item off GCD_WAIT_S (free again next round) and no other item this round (each would be refused so);
+the server busy (A4) -> nothing marked, the next item is tried; its school locked out (A3, if the server ever says so
+for an item's spell) -> that item off the reported ms like a spell, the next is tried
+(review-skill-fallback-batch1-20261211 item 1: these three used to lock the item ITEM_MISSING_S, 5 min); any other
+refusal (level too low) -> that item off ITEM_MISSING_S; the next one is tried. ctx.item_ready() tells the tree.
 
 Cast with fallback (user rule 2026-12-03): one cast action carries its spells in priority order; the guard tries
 the first, then each fallback, until the server accepts one. A failure marks that spell unavailable for a while,
@@ -619,7 +623,8 @@ class Executor:
 
     def _use_item(self, action):
         """use_item with fallback: the first item the server takes, on itself. -> like a cast's result, "tried" with
-        {"item", "ok", "why", "error"} (why: cooldown / transport / other; skip not_ready)."""
+        {"item", "ok", "why", "error"} (why: gcd / busy / server_busy / school / cooldown / absent / transport / other;
+        skip not_ready)."""
         options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
         tried = []
         for opt in options:
@@ -646,10 +651,24 @@ class Executor:
                 return {"ok": False, "tool": "use_item", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
             why, _detail = classify(reply)
-            if why == "gcd":  # an item on the global cooldown: free again next round, no other item now
+            if why in ("gcd", "busy"):
+                # the global cooldown, or casting something (A1: its bar, another hand's cast): every other item fails the
+                # same way now; free again next round (GCD_WAIT_S), no long lock (review item 1: busy locked it 5 min)
                 self.unavailable[f"item:{item}"] = now + GCD_WAIT_S
-                tried.append({"item": item, "ok": False, "why": "gcd", "error": _short(reply, 120)})
+                left = _ms(_LEFT_MS, reply) if why == "busy" else None
+                tried.append({"item": item, "ok": False, "why": why, **({} if left is None else {"left_ms": left}),
+                              "error": _short(reply, 120)})
                 break
+            if why == "server_busy":  # A4: the server did not run it: nothing marked, the next item is tried
+                tried.append({"item": item, "ok": False, "why": "server_busy", "error": _short(reply, 120)})
+                continue
+            if why == "school":  # A3 as for a spell: off the time the server says, the next item is tried
+                left = _ms(_SCHOOL_LEFT, reply)
+                wait = OTHER_WAIT_S if left is None else min(left / 1000.0, SCHOOL_LOCK_MAX_S)
+                self.unavailable[f"item:{item}"] = now + wait
+                tried.append({"item": item, "ok": False, "why": "school", "lock_s": round(wait, 1),
+                              "error": _short(reply, 120)})
+                continue
             if why == "cooldown":  # the potions' shared cooldown: every other one fails the same way now
                 self.unavailable[f"item:{item}"] = now + ITEM_COOLDOWN_S
                 tried.append({"item": item, "ok": False, "why": "cooldown", "error": _short(reply, 120)})
