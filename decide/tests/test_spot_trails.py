@@ -31,6 +31,12 @@ LOWER = [(-659, 526, -272), (-666, 531, -280), (-678, 542, -286.3), (-688, 546, 
          (-714, 554, -299)]                        # Owenlight's trail: from the east end down the lower path
 FROST = (-718.6, 537.3, -286.1)
 LOWER_PICK = [-678.0, 542.0, -286.3]
+# Owenheal, the walk-off's anchor, on the ramp (review-spot-trail-cd-20261211 item 2): the live pick line of
+# 07:05:14.92 (logs/decide_Owenfrost.jsonl) has the anchor 14.6 yd from the mage (yd_now) and 28.8 yd from the pick
+# (yd_from_spot); the point of the ramp line (RAMP) that fits both is (-705.2, 533.9, -281.6) (0.07 yd off in sum; the
+# best point of the lower path is 13.6 yd off), and at 07:05:19.77 the mage, stuck at (-705.1, 534.7, -281.4), had
+# Owenheal 1.4 yd away
+HEAL = (-705.2, 533.9, -281.6)
 
 
 def ctx(here, own=(), trails=None, settings=None, book=None, mymap=0, jump=60.0, maps=None, now=1000.0):
@@ -76,7 +82,7 @@ class Incident(unittest.TestCase):
         s.walked("Owenfrost", RAMP)                    # its own trail: along the ramp, east to west
         s.walked("Owenlight", LOWER)                   # Owenlight walked down the lower path and stayed there
         s.set("Owenlight", pos=LOWER[-1])
-        s.set("Owenheal", pos=(-700, 551, -294))       # the anchor, on the lower path
+        s.set("Owenheal", pos=HEAL)                    # the anchor, on the ramp (see HEAL)
         s.set("Owenblade", pos=(-712, 553, -298.5))
         s.fight([mob("A", (-701, 532, -280.3), "Owentank"), mob("X", (-716.8, 538.6, -285.4), "Owenfrost"),
                  mob("Y", (-719.8, 535.6, -286.6), "Owenfrost")], me=FROST)
@@ -89,6 +95,13 @@ class Incident(unittest.TestCase):
         p = s.guard.log_path
         rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if '"spot"' in x]
         return [r for r in rows if r["spot"] == event and r.get("rule") == "C3_walk_off"]
+
+    def test_the_anchor_is_where_the_log_puts_it(self):
+        """HEAL against the live pick line: 14.6 yd from the mage, 28.8 yd from the pick; 1.4 yd from where it got
+        stuck. The log and HEAL are rounded to 0.1 yd."""
+        self.assertAlmostEqual(math.dist(HEAL, FROST), 14.6, delta=0.1)
+        self.assertAlmostEqual(math.dist(HEAL, LOWER_PICK), 28.8, delta=0.1)
+        self.assertLessEqual(math.dist(HEAL, (-705.1, 534.7, -281.4)), 1.4)
 
     def test_the_old_code_walked_off_to_the_lower_path(self):
         """Without the connectivity filter (realspots.joined as before: every point passes) the scene picks what the
