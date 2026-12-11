@@ -515,13 +515,16 @@ function send(lines, reset = false) {
 // drains, handed to the guards (engine.py _handoff, follow-up 2 item 3, Supervisor msg_e1df68322981: a key event
 // 水下呼吸), and its "deck_handoff_back" lines, that handoff over because a fresh status says he is aboard again
 // (engine.py _handoff_back, fix round 4 item 1; review-small3-followup4-20261210 low 2: else the console's
-// deck_handoff "不再给他发命令" stood uncorrected); the rest stays on its page
+// deck_handoff "不再给他发命令" stood uncorrected), and its "sheep_read" lines, the guards' marks could not be read
+// while it checks for a live sheep (longmove/sheep.py SheepWatch: failed, the first of a streak; gave_up, it goes on as if
+// none were left; review-sheep-only-20261211 nit 4); the rest stays on its page
 // loot+ (lootplus/runner.py, docs/design-loot-plus-20261209.md 7.2): its key lines only (an escort step is not one),
 // and a skip line whose reason says the bags are full (renderer: the bags event; review-lootplus-host-20261209 item 8)
-// destroy: old logs only (loot+ never destroys an item: Supervisor msg_6391c15f140f); need_vendor: nobody has room
-const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error', 'need_vendor'];
+// destroy: old logs only (loot+ never destroys an item: Supervisor msg_6391c15f140f); need_vendor: nobody has room;
+// sheep_read: as the long move's (review-sheep-only-20261211 nit 4)
+const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error', 'need_vendor', 'sheep_read'];
 const lootKey = (rec) => !!rec && (LOOT_ONLY.includes(rec.loot) || (rec.loot === 'skip' && /包满/.test(String(rec.why || ''))));
-const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff', 'deck_handoff_back'];
+const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff', 'deck_handoff_back', 'sheep_read'];
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
   { src: 'lootplus', base: 'lootplus', only: lootKey }];
 function sources() {

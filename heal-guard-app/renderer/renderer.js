@@ -310,7 +310,16 @@ function formatCollector(r, t) {
 // board_transport did not take him back twice, his breath draining, handed to the guards (handoff in deck_all_off:
 // the others left the ship for him), a key event 水下呼吸; and its "deck_handoff_back" lines (engine.py _handoff_back,
 // fix round 4 item 1): a fresh status read after the handoff says he is aboard again, the handoff is over and the long
-// move sees to him as to anyone aboard (review-small3-followup4-20261210 low 2), a key event 水下呼吸
+// move sees to him as to anyone aboard (review-small3-followup4-20261210 low 2), a key event 水下呼吸; and its
+// "sheep_read" lines (G2, longmove/sheep.py SheepWatch; review-sheep-only-20261211 nit 4): the guards' marks could not
+// be read (a bad file, a file being replaced, the folder): failed, the first read of a streak (known: the sheep still
+// counted, the readable files' and the last good read's); gave_up, the reads past READ_TRIES (3): as if none were left
+// where it cannot read; a key event 错误 (读取失败); loot+ writes the same two (formatLoot)
+const sheepRead = (r, t, who, held, wait) => (r.how === 'gave_up'
+  ? { t, type: 'fail', cls: 'c-error', label: '变羊标记', key: 'error',
+    text: `${who}连续 ${r.fails ?? '?'} 次读不到变羊标记：不再为读不到的标记等，当作那里没有羊（${r.error || '?'}）` }
+  : { t, type: 'fail', cls: 'c-incident', label: '变羊标记', key: 'error',
+    text: `${who}读不到变羊标记（${r.error || '?'}）：${r.known ? `还知道的 ${r.known} 只羊照算，${held}` : `${wait}，连着几次读不到就当作没有羊`}` });
 const DECK_WHY = { swimming: '在游泳', low: '比主力低 1.5 码以上（甲板下）', off: '显示不在船上', breath: '呼吸条在掉',
   handoff: '在船边水下上不了船，交给了守护' };
 function formatLongmove(r, t) {
@@ -363,6 +372,7 @@ function formatLongmove(r, t) {
       text: `船上 ${r.member || '?'} 在水下掉气（剩 ${r.left_s ?? '?'} 秒）：${why}，这一趟只记这一次${also ? `；还${also}` : ''}`
         + `${r.at ? `，在 ${xyz(r.at)}` : ''}${r.main_z != null ? `（主力 z ${r.main_z}）` : ''}` };
   }
+  if (r.event === 'sheep_read') return sheepRead(r, t, '长途移动', '等它们被杀了（或变羊到期）再走', '先等一下');
   if (r.event !== 'backoff') return null;
   const more = `${r.flips ? `；这一分钟里还变过 ${r.flips} 次` : ''}${r.late_s ? `；${r.late_s} 秒前就变了（一分钟只记一行）` : ''}`;
   if (r.backoff === 'start') {
@@ -973,8 +983,9 @@ function eventsSummary(e) {
 
 // loot+ (logs/lootplus.jsonl, lootplus/runner.py; docs/design-loot-plus-20261209.md 7.1): every line is {loot: <kind>};
 // main.js passes its key lines only (LOOT_ONLY: summary, yield, stop, unsure, manual, destroy, method, auto_off, error,
-// need_vendor). loot+ never destroys an item (Supervisor msg_6391c15f140f): no new destroy / plan_diff line is written,
-// old ones still format; a need_vendor line: nobody in the party has room (5.3), "需要卖店", and its end
+// need_vendor, sheep_read). loot+ never destroys an item (Supervisor msg_6391c15f140f): no new destroy / plan_diff line
+// is written, old ones still format; a need_vendor line: nobody in the party has room (5.3), "需要卖店", and its end;
+// sheep_read: the guards' marks could not be read (sheepRead, as the long move's)
 const LOOT_WHY = { auto: '自动', api: '按请求', longmove: '长途移动', auto_retry: '自动重试' };
 const LOOT_REFUSE = { off: '开关没开（mode 或 parts.loot 不是 live）', auto_off: '连续出错已自动关闭', held: '有人手动锁住了', yielding: '正在给舵手让位',
   backoff: '后端退避中', fighting: '有人在战斗（或刚打完不到 5 秒）', retreat: '大撤退中或刚撤退完', travel: '模块 2 的赶路状态不是 idle', longmove: '长途移动在走',
@@ -1084,6 +1095,7 @@ function formatLoot(r, t) {
         + `${r.refused ? `；拒绝了 ${r.refused} 次销毁调用（loot 永远不销毁物品）` : ''}` };
     }
     case 'error': return { t, type: 'fail', cls: 'c-error', label: '错误', key: 'error', text: `loot+ 出错（第 ${r.count ?? '?'} 次）：${r.error || '?'}` };
+    case 'sheep_read': return sheepRead(r, t, 'loot+ ', '杀完再去捡', '先不去捡');
     default: return null;
   }
 }

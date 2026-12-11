@@ -413,6 +413,17 @@ f = g({ event: 'deck_handoff_back', member: 'Owenblade', after_s: 26.5, why: nul
 check('longmove deck_handoff_back without why / at', f.text === 'Owenblade 又在船上了（交给守护 26.5 秒后，新的状态显示他在船上）：交出结束，长途移动照常管他（开船前检查照常修他）', f);
 f = g({ event: 'deck_handoff_back' }, 'longmove', null);
 check('longmove deck_handoff_back bare', f.key === 'breath' && f.who === null && !/undefined|null|NaN/.test(f.text), f);
+// review-sheep-only-20261211 nit 4: the long move's sheep_read lines (the guards' marks could not be read, G2) are the console's
+f = g({ event: 'sheep_read', how: 'failed', error: 'C:\\x\\data\\marks\\Owenfrost.json: busy: still being replaced after 3 reads (PermissionError)', known: 1 }, 'longmove', null);
+check('longmove sheep_read failed, a sheep still known: a read-failure key event', f.key === 'error' && f.label === '变羊标记'
+  && f.type === 'fail' && f.text === '长途移动读不到变羊标记（C:\\x\\data\\marks\\Owenfrost.json: busy: still being replaced after 3 reads (PermissionError)）：还知道的 1 只羊照算，等它们被杀了（或变羊到期）再走', f);
+f = g({ event: 'sheep_read', how: 'failed', error: 'OSError: marks folder gone', known: 0 }, 'longmove', null);
+check('longmove sheep_read failed, none known', f.text === '长途移动读不到变羊标记（OSError: marks folder gone）：先等一下，连着几次读不到就当作没有羊', f);
+f = g({ event: 'sheep_read', how: 'gave_up', fails: 4, error: 'OSError: marks folder gone' }, 'longmove', null);
+check('longmove sheep_read gave_up', f.key === 'error' && f.cls === 'c-error'
+  && f.text === '长途移动连续 4 次读不到变羊标记：不再为读不到的标记等，当作那里没有羊（OSError: marks folder gone）', f);
+f = g({ event: 'sheep_read' }, 'longmove', null);
+check('longmove sheep_read bare', f.key === 'error' && !/undefined|null|NaN/.test(f.text), f);
 for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_leave', 'deck_leave_still', 'deck_handoff_dry',
   'deck_handoff_end']) {
   check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
@@ -559,6 +570,13 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
   ok('stop sheep', L({ loot: 'stop', run: 11, how: 'sheep', why: '还有 1 只被变羊的怪没杀，杀完再去捡', kind: 'A' }),
     (f) => f.key === 'loot' && f.text === '拾取 #11 结束：还有被变羊的怪没杀（还有 1 只被变羊的怪没杀，杀完再去捡）');
   ok('refuse sheep', L({ loot: 'refuse', why: 'sheep', by: '舵手', reason: 'api' }), (f) => f.text === '按请求拾取没开始：还有被变羊的怪没杀（舵手 请求的）');
+  // review-sheep-only-20261211 nit 4: the guards' marks could not be read (sheep_read, as the long move's)
+  ok('sheep_read failed', L({ loot: 'sheep_read', how: 'failed', error: 'OSError: x', known: 0 }), (f) => f.key === 'error'
+    && f.label === '变羊标记' && f.text === 'loot+ 读不到变羊标记（OSError: x）：先不去捡，连着几次读不到就当作没有羊');
+  ok('sheep_read failed, sheep known', L({ loot: 'sheep_read', how: 'failed', error: 'C:\\x\\data\\marks\\Owenfrost.json: busy: still being replaced after 3 reads (PermissionError)', known: 2 }),
+    (f) => f.text === 'loot+ 读不到变羊标记（C:\\x\\data\\marks\\Owenfrost.json: busy: still being replaced after 3 reads (PermissionError)）：还知道的 2 只羊照算，杀完再去捡');
+  ok('sheep_read gave_up', L({ loot: 'sheep_read', how: 'gave_up', fails: 4, error: 'OSError: x' }), (f) => f.key === 'error'
+    && f.text === 'loot+ 连续 4 次读不到变羊标记：不再为读不到的标记等，当作那里没有羊（OSError: x）');
   ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
     && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
   ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）' }),
@@ -582,12 +600,12 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
   ok('error refused', L({ loot: 'error', who: 'Owenlight', refused: 'destroy_item', error: 'destroy_item 被拒绝：loot 永远不销毁物品（wow:team:owen-five:rule:loot-never-destroy:v1）' }),
     (f) => f.key === 'error' && f.text.includes('被拒绝：loot 永远不销毁物品'));
   for (const k of ['config', 'start', 'refuse', 'corpse', 'after', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method', 'yield',
-    'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor']) ok(`bare ${k}`, L({ loot: k }), () => true);
+    'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor', 'sheep_read']) ok(`bare ${k}`, L({ loot: k }), () => true);
   check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
 }
 // main.js tails logs/longmove.jsonl too, but passes only its backoff lines, (small-3 item 2) its deck_breath lines, (extra fix
-// round item 3) its deck_all_off lines, (follow-up 2 item 3) its deck_handoff lines and (merge-s34) its deck_handoff_back
-// lines, not the deck_leave order line
+// round item 3) its deck_all_off lines, (follow-up 2 item 3) its deck_handoff lines, (merge-s34) its deck_handoff_back
+// lines and (review-sheep-only-20261211 nit 4) its sheep_read lines, not the deck_leave order line
   const lm = path.join(tmp, 'logs', 'longmove.jsonl');
   fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' },
     { t: T(3), event: 'deck_fix', member: 'Owenlight', how: 'board' }, { t: T(3), event: 'deck_breath', member: 'Owenlight', left_s: 20 },
@@ -595,14 +613,15 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
     { t: T(3), event: 'deck_leave', members: ['Owenlight'], sails_in: 9 }, { t: T(3), event: 'deck_leave_still', members: ['Owenlight'] },
     { t: T(3), event: 'deck_all_off', ok: true, members: ['Owenlight'], sails_in: 9 },
     { t: T(3), event: 'deck_handoff', member: 'Owenblade', boards: 2 }, { t: T(3), event: 'deck_handoff_dry', member: 'Owenblade' },
-    { t: T(3), event: 'deck_handoff_back', member: 'Owenblade', after_s: 3 }, { t: T(3), event: 'deck_handoff_end', member: 'Owenblade' }]
+    { t: T(3), event: 'deck_handoff_back', member: 'Owenblade', after_s: 3 }, { t: T(3), event: 'deck_handoff_end', member: 'Owenblade' },
+    { t: T(3), event: 'sheep_read', how: 'failed', error: 'x', known: 0 }]
     .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
   const src = j(M.sources()).find((x) => x.src === 'longmove');
   check('the console tails logs/longmove.jsonl', !!src && src.file === lm, j(M.sources()));
   const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
-  check('... only its backoff, deck_breath, deck_all_off, deck_handoff and deck_handoff_back lines, as module longmove', got.length === 6
+  check('... only its backoff, deck_breath, deck_all_off, deck_handoff, deck_handoff_back and sheep_read lines, as module longmove', got.length === 7
     && got.every((l) => l.daemon === 'longmove' && l.member === null)
-    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_all_off,deck_handoff,deck_handoff_back,end', got);
+    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_all_off,deck_handoff,deck_handoff_back,sheep_read,end', got);
   check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
     && j(M.sources()).length === 9, j(M.sources()));
   // logs/mobtrace.jsonl (collector/mobtrace.py) is for scripts/mobtrace.py only: the console never tails it
@@ -610,7 +629,7 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)
   const lpf = path.join(tmp, 'logs', 'lootplus.jsonl');
   const kinds = ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method',
-    'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor'];
+    'yield', 'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor', 'sheep_read'];
   fs.writeFileSync(lpf, kinds.map((k, i) => JSON.stringify({ t: T(i % 60), loot: k })).join('\n') + '\n'
     + JSON.stringify({ t: T(20), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '包满，清理只演练：换人' }) + '\n'
     + JSON.stringify({ t: T(21), loot: 'skip', who: 'Owenheal', corpse: 'Murloc', why: '离主力 40 码' }) + '\n');
@@ -618,7 +637,7 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
   check('the console tails logs/lootplus.jsonl', !!lsrc && lsrc.file === lpf, j(M.sources()));
   const lgot = j(M.readNew({ ...M.sources().find((x) => x.src === 'lootplus'), offset: 0, partial: '' }, true));
   check('... only its key lines, as module lootplus', lgot.every((l) => l.daemon === 'lootplus' && l.member === null)
-    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,need_vendor,skip', lgot.map((l) => l.rec.loot));
+    && lgot.map((l) => l.rec.loot).join() === 'destroy,unsure,manual,method,yield,stop,auto_off,summary,error,need_vendor,sheep_read,skip', lgot.map((l) => l.rec.loot));
   const bagLine = lgot.find((l) => l.rec.loot === 'skip');
   check('... and a "bags full" skip line, shown as the bags event (host review item 8)', !!bagLine && /包满/.test(bagLine.rec.why)
     && R.format(bagLine).key === 'bags', bagLine);
