@@ -2,10 +2,12 @@
 is in a fight and its tree has had nothing to hit for 5 s, at most one in 10 s; never an action.
 Run from the project root: python -m unittest discover -s decide/tests -t ."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from decide import notarget
+from decide import notarget, runner
 from decide.tests.test_tank import Sim, act, mob
 from decide.tree import Group
 from decide.trees import TREES
@@ -74,6 +76,22 @@ class Tank(unittest.TestCase):
         s.set("Owentank", combat=False, attackers=[])         # the fight is over for a round: the clock is cleared
         s.round()
         s.set("Owentank", combat=True, attackers=["A"])
+        times = []
+        for _ in range(7):                                    # 1005 .. 1011
+            t = s.now[0]
+            s.round()
+            times += [t] * (len(lines(s)) - len(times))
+        self.assertEqual(times, [1010.0])
+
+    def test_a_gate_stop_clears_the_clock(self):
+        s = Sim()
+        hit_by_a_dead_mob(s)
+        for _ in range(4):                                    # 1000 .. 1003: no target
+            s.round()
+        s.party["Owentank"]["ok"] = False                      # 1004: its read failed: the gate stops the round
+        d = s.round()
+        self.assertEqual(d["by"], "observe")
+        s.party["Owentank"]["ok"] = True
         times = []
         for _ in range(7):                                    # 1005 .. 1011
             t = s.now[0]
@@ -150,6 +168,19 @@ class Unit(unittest.TestCase):
         w.round(c, "Owenfrost/C_fight/x", [None, None], 101.0)
         self.assertEqual(w.since, 100.0)
 
+    def test_its_own_fight_and_somebody_attacked_are_both_needed(self):
+        idle = "Owenblade/C_fight/C5_assist/no_target"
+        for c, what in ((Ctx("Owenblade", combat=False), "the tank attacked, the rogue neither in combat nor hit"),
+                        (Ctx("Owenblade", attackers=()), "in combat, nobody here has attackers")):
+            w = notarget.Watch("Owenblade")
+            c.flags["assist"] = None
+            got = [w.round(c, idle, [None, None], 100.0 + t) for t in range(12)]
+            self.assertEqual((got.count(None), w.since), (12, None), what)
+        c = Ctx("Owenblade", combat=False, attackers=(("M", "Owenblade", True),), flags={"assist": None})
+        w = notarget.Watch("Owenblade")
+        got = [w.round(c, idle, [None, None], 100.0 + t) for t in range(6)]
+        self.assertIsNotNone(got[5], "not in combat but hit itself: watched")
+
     def test_attackers_of_members_here_alive_each_once(self):
         c = Ctx("Owenblade", attackers=(("M", "Owentank", True), ("M", "Owenheal", False), ("W", "Owenheal", False),
                                         ("X", "Owenfrost", True), ("Y", "Owenlight", True)))
@@ -170,6 +201,23 @@ class Unit(unittest.TestCase):
         line = w.round(c, "Owenblade/C_fight/C5_assist/no_target", [None, None], 105.0)["no_target"]
         self.assertEqual([(a["id"], a["listed"], a["dead"]) for a in line["attackers"]],
                          [("M", False, True), ("W", False, True)])
+
+    def test_the_runner_passes_the_second_action(self):
+        """decide/runner.py Guard.no_target: the round's second action counts as well (a buff first, then an attack:
+        the paladin's pair)."""
+        tmp = Path(tempfile.mkdtemp())
+        g = runner.Guard("Owenlight", TREES["Owenlight"], None, in_path=tmp / "in.json", out_path=tmp / "out.json",
+                         log_dir=tmp / "logs", out=lambda s: None)
+        c = Ctx("Owenlight", flags={"tgt": None})
+        buff = {"do": "cast", "spell": 1, "target": IDS["Owentank"]}
+        g.notarget.since = 100.0
+        g.no_target(c, {"by": "Owenlight/buffs", "action": buff}, None, 101.0)
+        self.assertEqual(g.notarget.since, 100.0, "a buff alone: left as it is")
+        g.no_target(c, {"by": "Owenlight/buffs", "action": buff}, {"action": {"do": "attack", "target": "M"}}, 102.0)
+        self.assertIsNone(g.notarget.since, "the second action is an attack: a target")
+        g.notarget.since = 100.0
+        g.no_target(None, {"by": "observe", "action": None}, None, 103.0)
+        self.assertIsNone(g.notarget.since, "a gate stop")
 
     def test_the_healer_is_not_watched(self):
         w = notarget.Watch("Owenheal")
