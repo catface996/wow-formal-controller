@@ -2271,9 +2271,13 @@ class SheepOnly(unittest.TestCase):
         d = s.round()                                                   # the attack accepted, the server walks
         self.assertEqual((d["by"], s.guard.memory["lock"].get("opened"), s.marks().get("woken")),
                          (P + "chase", None, None), "on its way: not opened yet")
+        s.round()
+        self.assertEqual((s.lock(), s.ended()), ("B", ["dead"]), "kept while the case holds, not taken again each round")
+        t0 = s.guard.memory["lock"]["t0"]
         s.set("Owentank", pos=(16, 0, 0))
         s.round()
         self.assertEqual(s.marks().get("woken"), {"B": s.now[0] - 1 + tank.FOCUS_S})
+        self.assertEqual((s.guard.memory["lock"]["t0"], s.ended()), (t0, ["dead"]))
 
     def test_an_idle_mob_near_the_sheep_no_trigger_waits_as_before(self):
         """PICK_IDLE_YD (15 yd, walk_clear's idle_near_lock): a not-started mob 15 yd from the sheep (behind the tank,
@@ -2385,6 +2389,35 @@ class SheepOnly(unittest.TestCase):
             d = s.round()
             self.assertEqual(s.lock(), "B", "one lock until it dies")
             self.assertNotEqual(act(d).get("do"), "stop_attack")
+
+    def test_opened_on_it_is_kept_even_while_its_woken_mark_is_not_read_back(self):
+        """Its own woken mark not in the files (a write that failed): the sheep mark still shows it asleep to the tank,
+        yet the lock it opened on stays (memory lock "opened"), a new mob does not take it, no stop_attack."""
+        s = self.only()
+        s.round()                                                       # opened
+        self.assertIn("B", s.marks().get("woken", {}))
+        marks.write("Owentank", {"focus": {"B": s.now[0] + 4}}, s.now[0], s.guard.marks_dir)   # the woken mark lost
+        s.mobs = [mob("B", (3, 1, 0), "Owenfrost"), mob("C", (2, -2, 0), "Owenheal")]
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended()), ("B", ["dead"]))
+        self.assertNotEqual(act(d).get("do"), "stop_attack")
+
+    def test_not_opened_yet_the_other_sheep_in_its_last_2_s_takes_its_place(self):
+        """Two sheep, the walk to the first not there yet: the second one enters its last SHEEP_REENGAGE_S (a mob again,
+        it wakes anyway) -> the first gives way (sheep_yield) and stays asleep, the second is locked."""
+        s = Sim()
+        s.map_ = 34
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (20, 0, 0), "Owenfrost"), mob("C", (25, 5, 0), "Owenfrost")])
+        s.round()
+        marks.write("Owenfrost", {"sheep": {"B": s.now[0] + 30, "C": s.now[0] + 4}}, s.now[0], s.guard.marks_dir)
+        s.mobs = [mob("B", (20, 0, 0), "Owenfrost"), mob("C", (25, 5, 0), "Owenfrost")]
+        s.round()                                                       # 1001: B (nearer) locked, attacked
+        self.assertEqual(s.lock(), "B")
+        s.round()                                                       # 1002: walking, C has 3 s left
+        self.assertEqual(s.lock(), "B")
+        d = s.round()                                                   # 1003: C in its last 2 s
+        self.assertEqual((s.lock(), s.ended()[-1]), ("C", "sheep_yield"))
+        self.assertEqual((d["by"], act(d).get("do")), (P + "drop_sheep", "stop_attack"), "B is left asleep")
 
     def test_opened_on_then_gouged_ends_as_controlled(self):
         s = self.only()

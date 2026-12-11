@@ -7,6 +7,7 @@ import math
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from common import config as common_config
@@ -370,6 +371,18 @@ class Control(unittest.TestCase):
             seen.append((round(s.now[0] - 1 - 1000), act(d).get("spell"), act(d).get("target"), d["by"]))
         self.assertFalse([x for x in seen if x[1] == POLY], seen)
         self.assertFalse([x for x in seen if x[3].endswith("refresh_sheep")], seen)
+
+    def test_refresh_wanted_needs_another_mob_fighting(self):
+        """Item 6 on the function itself (the only-sheep case is guarded twice: group_mode needs 2 too, but bar_blocked
+        reads refresh_wanted outside group mode): its own sheep B alone -> False; A fighting as well -> True; a sheep /
+        gouged / stunned A is no other fighting mob."""
+        c = SimpleNamespace(mobs=[mob("B", (-12, 4, 0), "Owenfrost")], memory={"sheep": {"B": 1020.0}}, now=1000.0,
+                            marked=lambda *kinds: set())
+        self.assertFalse(mage.refresh_wanted(c, "B"))
+        c.mobs.append(mob("A", (1, 0, 0), "Owentank"))
+        self.assertTrue(mage.refresh_wanted(c, "B"))
+        c.marked = lambda *kinds: {"A"} if "stun" in kinds else set()
+        self.assertFalse(mage.refresh_wanted(c, "B"), "A under crowd control: not fighting")
 
 
 class GroupMode(unittest.TestCase):
