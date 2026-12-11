@@ -502,6 +502,161 @@ class Execute(unittest.TestCase):
         self.assertEqual([t["why"] for t in r["tried"]], ["power", "target", "other"])
         self.assertEqual(self.ex.unavailable, {"Heal": 103.0, "Renew": 102.0})  # range: the spell is fine
 
+    # ---- every reply class with a fallback (Supervisor msg_01d4ec619ba4 batch 1 A1-A4, the 2026-12-11 texts) ----
+    CASTING = ("{'casting': {'channel': False, 'left_ms': 1112, 'name': 'Frostbolt', 'spell_id': 837}, "
+               "'code': 'spell_in_progress', 'error': 'already casting'}")
+    BUSY = ("{'code': 'server_busy', 'error': 'server busy: the game server is at its connection limit and did not run "
+            "this request'}")
+    SCHOOL = "ERR that spell's school is locked out by an interrupt (5037 ms left)"
+
+    def chain(self, err, fallback=None):
+        """Heal on 2136 refused with err; its fallback (default Lesser Heal on 2136) -> (result, the spells sent)."""
+        self.ex.cast_ok_t = self.now[0] - 60.0
+        self.game.fail[("cast", 2054)] = err
+        before = len(self.game.acts())
+        r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136",
+                             "fallback": fallback or [{"spell": "Lesser Heal", "target": "2136"}]})
+        return r, [c[1]["spell"] for c in self.game.acts()[before:]]
+
+    def test_each_reply_class_second_spell_and_lock(self):
+        """(reply, the second spell sent, Heal locked until): the GCD ends the chain (0.5 s mark), gcd_stuck tests
+        above, a cooldown / power refusal tries the next and locks; range does not lock; a school lock-out locks its
+        N ms; casting ends the chain and locks nothing; the server busy locks nothing and tries the next."""
+        rows = [("ERR on the global cooldown (300 ms left)", False, 100.0 + GCD_WAIT_S),
+                ("ERR not enough power (mana)", True, 103.0),
+                ("ERR out of range", True, None),
+                ("ERR facing the wrong way", True, None),
+                (self.SCHOOL, True, 105.037),
+                (self.CASTING, False, None),
+                (self.BUSY, True, None),
+                ("ERR something odd", True, 102.0)]
+        for err, second, until in rows:
+            with self.subTest(err=err):
+                self.setUp()
+                r, sent = self.chain(err)
+                self.assertEqual(sent, [2054, 2052] if second else [2054])
+                self.assertEqual(r["ok"], second)
+                if until is None:
+                    self.assertNotIn("Heal", self.ex.unavailable)
+                else:
+                    self.assertAlmostEqual(self.ex.unavailable["Heal"], until)
+
+    def test_classify_the_server_texts_of_2026_12_11(self):
+        cases = {"cast: " + self.CASTING: ("busy", None),
+                 # the spell being cast is named in the reply: Bloodrage is no "not enough rage"
+                 "cast: {'casting': {'channel': False, 'left_ms': 998, 'name': 'Bloodrage', 'spell_id': 2687}, "
+                 "'code': 'spell_in_progress'}": ("busy", None),
+                 "cast: {'casting': {'channel': False, 'left_ms': 2000, 'name': 'Empty Phial', 'spell_id': 11513}, "
+                 "'code': 'spell_in_progr...": ("busy", None),
+                 "cast: " + self.BUSY: ("server_busy", None),
+                 "cast: " + self.SCHOOL: ("school", None),
+                 "cast: ERR that ability needs combo points on your target (build them with a combo-builder first": (
+                     "other", None)}
+        self.assertEqual({t: classify(t) for t in cases}, cases)
+
+    def test_casting_ends_the_chain_locks_nothing_and_holds_its_time(self):
+        """A1: 00:01:22.55 Owenfrost's four nukes each refused "casting Frostbolt ... left 1112 ms" and each locked 2 s.
+        Now one call, nothing marked, ready() unchanged, every spell held 1.112 s (skip hold "busy"), then cast."""
+        r, sent = self.chain(self.CASTING, [{"spell": "Lesser Heal", "target": "2136"}, {"spell": "Renew", "target": "2137"}])
+        self.assertEqual((r["ok"], sent), (False, [2054]))
+        self.assertEqual(r["tried"][0]["why"], "busy")
+        self.assertEqual(r["tried"][0]["left_ms"], 1112)
+        self.assertEqual(self.ex.unavailable, {}, "no spell is locked")
+        self.assertAlmostEqual(self.ex.gcd_hold_until, 101.112)
+        self.assertEqual(self.ex.hold_why, "busy")
+        self.assertTrue(self.ex.ready("Heal") and self.ex.ready("Renew"), "the hold is not in ready()")
+        self.now[0] += 1.0
+        del self.game.fail[("cast", 2054)]
+        r = self.ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})
+        self.assertEqual(r["tried"], [{"spell": "Renew", "skip": "not_ready", "for_s": 0.1, "hold": "busy"}])
+        self.now[0] += 0.2
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136"})["ok"])
+
+    def test_casting_hold_is_capped_and_needs_the_time_left(self):
+        self.chain("{'casting': {'left_ms': 9000, 'name': 'Hearthstone'}, 'code': 'spell_in_progress'}")
+        self.assertEqual(self.ex.gcd_hold_until, self.now[0] + GCD_HOLD_MAX_S)
+        self.now[0] += 5.0
+        r, sent = self.chain("{'code': 'spell_in_progress'}")
+        self.assertEqual((sent, r["tried"][0]["why"], "left_ms" in r["tried"][0]), ([2054], "busy", False))
+        self.assertLessEqual(self.ex.gcd_hold_until, self.now[0], "no time left in the reply: no hold, the chain still ends")
+        self.assertEqual(self.ex.unavailable, {})
+
+    def test_learn_common_holds_the_trees_for_the_cast_bar_reported(self):
+        """A1 through the same hold as the reported global cooldown: memory gcd_until and gcd_kept, capped; none
+        without left_ms."""
+        import types
+        from decide.trees import shared
+
+        def learnt(tr):
+            c = types.SimpleNamespace(memory={}, now=100.0, name="Owenfrost", my={"id": "2138"})
+            shared.learn_common(c, {"t": 100.0, "action": {"do": "cast", "spell": 8412},
+                                    "result": {"ok": False, "tried": [{"spell": "Fire Blast", "ok": False, **tr}]}})
+            return c.memory.get("gcd_until"), c.memory.get("gcd_kept")
+        self.assertEqual(learnt({"why": "busy", "left_ms": 1112}), (101.112, 101.112))
+        self.assertEqual(learnt({"why": "busy", "left_ms": 9000}), (100.0 + GCD_HOLD_MAX_S,) * 2)
+        self.assertEqual(learnt({"why": "busy"}), (None, None))
+        self.assertEqual(learnt({"why": "other", "left_ms": 1112}), (None, None), "only a busy refusal holds")
+
+    def test_school_lock_out_locks_that_spell_its_time(self):
+        """A3: 00:34:53 Owenfrost: Scorch, Fireball refused "school is locked out", Frostbolt cast. The fire spell is off
+        the 5.037 s the server said (was 2 s), at most SCHOOL_LOCK_MAX_S; no time in the reply: 2 s."""
+        from decide.execute import SCHOOL_LOCK_MAX_S
+        r, sent = self.chain(self.SCHOOL)
+        self.assertEqual((r["ok"], sent), (True, [2054, 2052]))
+        self.assertEqual(r["tried"][0]["lock_s"], 5.0)
+        self.assertAlmostEqual(self.ex.unavailable["Heal"], 105.037)
+        self.setUp()
+        self.chain("ERR that spell's school is locked out by an interrupt (60000 ms left)")
+        self.assertEqual(self.ex.unavailable["Heal"], 100.0 + SCHOOL_LOCK_MAX_S)
+        self.setUp()
+        self.chain("ERR that spell's school is locked out by an interrupt")
+        self.assertEqual(self.ex.unavailable["Heal"], 102.0)
+
+    def test_server_busy_locks_nothing_and_tries_the_next(self):
+        r, sent = self.chain(self.BUSY)
+        self.assertEqual((r["ok"], sent, r["tried"][0]["why"]), (True, [2054, 2052], "server_busy"))
+        self.assertNotIn("Heal", self.ex.unavailable)
+        self.assertTrue(self.ex.ready("Heal"))
+
+    def test_sight_invalid_dead_skip_the_same_target_only(self):
+        """A2: after sight / invalid target / already dead on 2136 the rest aimed at 2136 is skipped without a call;
+        Renew on 2137 (another target), Fade (range 0: no target sent) and Blizzard on a ground point are tried."""
+        fb = [{"spell": "Lesser Heal", "target": "2136"}, {"spell": "Fade", "target": "2136"},
+              {"spell": "Blizzard", "target_pos": [1, 2, 3]}, {"spell": "Renew", "target": "2137"}]
+        for err, detail in (("ERR no line of sight to target", "sight"), ("ERR invalid target for that spell", "invalid"),
+                            ("ERR target is already dead", "invalid")):
+            with self.subTest(err=err):
+                self.setUp()
+                for sid in (586, 10):
+                    self.game.fail[("cast", sid)] = "ERR something odd"
+                r, sent = self.chain(err, fb)
+                self.assertEqual(sent, [2054, 586, 10, 139], "Lesser Heal on 2136 skipped, the others tried")
+                self.assertEqual(r["tried"][1], {"spell": "Lesser Heal", "skip": "same_target", "after": detail})
+                self.assertTrue(r["ok"])
+                self.assertNotIn("Heal", self.ex.unavailable, "the target is the problem: not marked")
+
+    def test_range_and_facing_still_try_the_same_target(self):
+        """A2 leaves out "out of range" (a longer-reaching spell may work) and facing."""
+        for err in ("ERR out of range", "ERR facing the wrong way"):
+            with self.subTest(err=err):
+                self.setUp()
+                r, sent = self.chain(err)
+                self.assertEqual((r["ok"], sent), (True, [2054, 2052]))
+
+    def test_a_same_target_skip_holds_for_the_rest_of_the_chain_only(self):
+        """The skip lasts this action's chain: the next action on that target is sent."""
+        self.chain("ERR no line of sight to target", [{"spell": "Lesser Heal", "target": "2136"},
+                                                      {"spell": "Renew", "target": "2136"}])
+        self.assertEqual([c[1]["spell"] for c in self.game.acts()], [2054])
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Renew", "target": "2136"})["ok"])
+
+    def test_a_transport_error_ends_the_chain_with_a_fallback(self):
+        self.game.drop = 1
+        r = self.ex.execute({"do": "cast", "spell": "Heal", "target": "2136",
+                             "fallback": [{"spell": "Lesser Heal", "target": "2136"}]})
+        self.assertEqual((r["ok"], r["why"], [t["spell"] for t in r["tried"]]), (False, "transport", ["Heal"]))
+        self.assertEqual(self.ex.unavailable, {})
+
     def test_unknown_spell_rereads_the_book_once_a_minute(self):
         r = self.ex.execute({"do": "cast", "spell": "Smite"})
         self.assertEqual((r["ok"], r["tried"]), (False, [{"spell": "Smite", "skip": "unknown"}]))

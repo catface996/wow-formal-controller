@@ -194,6 +194,23 @@ check('failed chain parts', j(f.parts.slice(1, 4)).map((p) => `${p.c}:${p.s}`).j
 f = g({ action: { do: 'cast', spell: 'Frostbolt', target: '1', fallback: [{ spell: 'Fire Blast' }] }, by: 'Owenfrost/C_fight/C4_nuke',
   result: { ok: true, ms: 120, tried: [{ spell: 'Frostbolt', ok: false, why: 'target', detail: 'sight' }, { spell: 'Fire Blast', ok: true }] } }, 'frost', 'Owenfrost');
 check('fallback chain shown', f.parts.map((p) => p.s).join('|').includes('✓|Frostbolt(视线被挡)|→ Fire Blast✓|120 ms'), f.parts);
+// Supervisor msg_01d4ec619ba4 batch 1 (decide/execute.py): A1 casting something (chain ends, the hold), A2 the same target
+// skipped after sight / invalid, A3 the school lock-out's own time, A4 the server busy
+f = g({ action: { do: 'cast', spell: 'Fire Blast', target: '1', fallback: [{ spell: 'Scorch', target: '1' }] }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: false, error: 'no spell was cast', tried: [{ spell: 'Fire Blast', ok: false, why: 'busy', left_ms: 1112, error: "cast: {'casting': {'left_ms': 1112}}" }] } }, 'frost', 'Owenfrost');
+check('tried: busy shows the time left', f.text.includes('Fire Blast(正在施法，这一轮不再试，整轮等 1112 毫秒)') && !/undefined/.test(f.text), f);
+f = g({ action: { do: 'cast', spell: 'Scorch', target: '1' }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: false, error: 'no spell was cast', tried: [{ spell: 'Scorch', skip: 'not_ready', for_s: 0.6, hold: 'busy' }, { spell: 'Frostbolt', skip: 'not_ready', for_s: 0.3, hold: 'gcd' }] } }, 'frost', 'Owenfrost');
+check('tried: the hold names what holds', f.text.includes('Scorch(未就绪：正在施法)') && f.text.includes('Frostbolt(未就绪：公共冷却)'), f);
+f = g({ action: { do: 'cast', spell: 'Revenge', target: '1', fallback: [{ spell: 'Sunder Armor', target: '1' }, { spell: 'Bloodrage', target: '1' }] }, by: 'Owentank/C_fight/threat',
+  result: { ok: true, ms: 130, spell: 'Bloodrage', tried: [{ spell: 'Revenge', ok: false, why: 'target', detail: 'sight', target: '1' }, { spell: 'Sunder Armor', skip: 'same_target', after: 'sight' }, { spell: 'Bloodrage', ok: true }] } }, 'tank', 'Owentank');
+check('tried: same target skipped after sight', f.parts.map((p) => p.s).join('|').includes('Revenge(视线被挡)|→ Sunder Armor(同一目标刚失败，跳过（视线被挡）)|→ Bloodrage✓'), f.parts);
+f = g({ action: { do: 'cast', spell: 'Scorch', target: '1', fallback: [{ spell: 'Frostbolt', target: '1' }] }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: true, ms: 140, tried: [{ spell: 'Scorch', ok: false, why: 'school', lock_s: 5.0, error: "cast: ERR that spell's school is locked out by an interrupt (5037 ms left)" }, { spell: 'Frostbolt', ok: true }] } }, 'frost', 'Owenfrost');
+check('tried: school lock with its time', f.parts.map((p) => p.s).join('|').includes('Scorch(法术系被锁，锁 5 秒)|→ Frostbolt✓'), f.parts);
+f = g({ action: { do: 'cast', spell: 'Taunt', target: '1', fallback: [{ spell: 'Sunder Armor', target: '1' }] }, by: 'Owentank/C_fight/taunt',
+  result: { ok: true, ms: 150, tried: [{ spell: 'Taunt', ok: false, why: 'server_busy', error: "cast: {'code': 'server_busy'}" }, { spell: 'Sunder Armor', ok: true }] } }, 'tank', 'Owentank');
+check('tried: server busy, next one', f.parts.map((p) => p.s).join('|').includes('Taunt(服务器忙，不锁，换下一个)|→ Sunder Armor✓'), f.parts);
 f = g({ action: { do: 'move', pos: [1.4, 2.6, 3] }, by: 'Owenheal/C_fight/C3_safe_spot', result: { ok: true, tool: 'move_to', ms: 50 } });
 check('move', f.key === null && f.text.includes('移动到 (1, 3, 3)') && f.label === '安全站位', f);
 f = g({ action: { do: 'follow', target: '2136', target_name: 'Owentank', why: 'Owentank 10 yd' }, by: 'Owenheal/B_out_of_combat/follow_main',

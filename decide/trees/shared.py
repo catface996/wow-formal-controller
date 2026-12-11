@@ -240,7 +240,7 @@ REPEAT_WAIT_S = 3.0        # ... then a tree's own timer on him ends this long a
 
 def gcd(c):
     """Inside the global cooldown of the last accepted cast, or of the time a refusal reported (learn_common sets
-    memory["gcd_until"])."""
+    memory["gcd_until"]: "global cooldown (N ms left)", or casting something with left_ms N, why "busy")."""
     return c.now < c.memory.get("gcd_until", 0.0)
 
 
@@ -1325,6 +1325,14 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
                     hold = t + min(int(left.group(1)) / 1000.0, REPORTED_GCD_MAX_S)
                     m["gcd_until"] = max(m.get("gcd_until", 0.0), hold)
                     m["gcd_kept"] = max(m.get("gcd_kept", 0.0), hold)   # no failed cast takes this one back
+            if tr.get("why") == "busy" and isinstance(tr.get("left_ms"), (int, float)) \
+                    and not isinstance(tr.get("left_ms"), bool):
+                # casting something for left_ms more (Supervisor msg_01d4ec619ba4 A1): the cast rules wait the whole
+                # round like the reported global cooldown, the same hold (never ready(): rules would take their
+                # "nothing ready" branches); no left_ms: no hold
+                hold = t + min(max(float(tr["left_ms"]), 0.0) / 1000.0, REPORTED_GCD_MAX_S)
+                m["gcd_until"] = max(m.get("gcd_until", 0.0), hold)
+                m["gcd_kept"] = max(m.get("gcd_kept", 0.0), hold)
         if not r.get("ok") and r.get("why") == "transport":
             m["gcd_until"] = max(m.get("gcd_until", 0.0), t + gcd_s(c))  # the server may have taken it
             m["gcd_kept"] = max(m.get("gcd_kept", 0.0), t + gcd_s(c))

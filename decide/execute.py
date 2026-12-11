@@ -53,11 +53,31 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          cooldown should be about over, 1 s (the server's runs a little longer); else half that
                          cooldown, 2-15 s
   not enough power    -> 3 s
-  range / sight / facing / invalid target -> not marked (the target is the problem), the next spell is tried
+  range / sight / facing / invalid target -> not marked (the target is the problem), the next spell is tried. After
+                         "no line of sight", "invalid target" or "target is already dead" (detail sight / invalid:
+                         SAME_TARGET_DETAILS) on target X the rest of the chain aimed at the SAME X is skipped without a
+                         call (skip "same_target", "after": the detail; Supervisor msg_01d4ec619ba4 A2: today 381 of 385
+                         second spells after a sight refusal failed the same way, 4 calls a median 266 ms); a fallback
+                         with another target, a ground point or no target (a range-0 spell, on itself) is still tried.
+                         "out of range" is not in it: a longer-reaching spell may work. Facing as before.
+  casting             -> the character is casting something ({'casting': {..., 'left_ms': N, 'name': ...}, 'code':
+                         'spell_in_progress'}: its own bar, an item, another hand's cast) -> why "busy" (Supervisor
+                         msg_01d4ec619ba4 A1): every other spell fails the same way now, so the chain ends there and
+                         NO spell is marked (as "other" it locked each 2 s: the mage's 4 nukes 00:01:22 and 10 rounds
+                         with nothing ready after the bar). With its "left_ms" (the tried entry carries it) every spell
+                         of this guard waits that long, at most GCD_HOLD_MAX_S, like the reported global cooldown: the
+                         trees through shared.learn_common (memory gcd_until / gcd_kept), the chain's backstop here
+                         (gcd_hold_until, skip "not_ready" with hold "busy"); ready() is not changed by it.
+  school locked out   -> "that spell's school is locked out by an interrupt (N ms left)" -> why "school": that spell
+                         off N ms (at most SCHOOL_LOCK_MAX_S; no N: OTHER_WAIT_S), the next spell is tried (another
+                         school may go: the mage's fire locked, Frostbolt cast 5 of 5 today). msg_01d4ec619ba4 A3: 2 s
+                         let a 5-6 s lock put the fire spells first again 2 s later.
+  server busy         -> {'code': 'server_busy', ...}: the server did not run it -> why "server_busy": nothing marked
+                         (not the spell's fault), the next spell is tried (msg_01d4ec619ba4 A4; 2 of 2 today went)
   transport           -> the call itself failed (timeout, dropped connection: infra review item 5). The server may
                          have run it, so the whole chain ends here: no spell marked, no next spell on a new session,
                          result why "transport"; the tree decides again on the next round's data.
-  anything else       -> 2 s
+  anything else       -> 2 s (also "needs combo points": the rogue's tree then counts 0 points on that mob)
 An accepted cast ("OK queued") only means the server took it; whether it landed shows in the next rounds' data. A failure
 the server reports later in `events` ("cast failed: <spell> (<reason>)", read by the guard after its own accepted casts:
 decide/castwatch.py) takes back the marks the acceptance set (cancel_cast: cast_ok_t, the own-cooldown mark; an
@@ -109,6 +129,15 @@ GCD_STUCK_S = 1.5      # review-gcd-stuck item 1: 3 s hid the shield the server 
                        # 9 %); shorter than the window, so the next refusal while it still sticks counts as stuck again
 GCD_HOLD_MAX_S = 2.0   # a reported "ms left" holds every spell at most this long (a bad reading never stalls longer)
 _GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
+# the reply while the character casts something (Supervisor msg_01d4ec619ba4 A1): "cast: {'casting': {'channel': False,
+# 'left_ms': 1112, 'name': 'Frostbolt', 'spell_id': 837}, 'code': 'spell_in_progress', ...}" (the 2026-12-11 logs)
+_CASTING = re.compile(r"spell_in_progress|['\"]casting['\"]\s*:", re.IGNORECASE)
+_LEFT_MS = re.compile(r"left_ms['\"]?\s*[:=]\s*(\d+)", re.IGNORECASE)
+# "cast: ERR that spell's school is locked out by an interrupt (5037 ms left)" (A3)
+_SCHOOL_LEFT = re.compile(r"school is locked[^(]*\((\d+)\s*ms left\)", re.IGNORECASE)
+SCHOOL_LOCK_MAX_S = 10.0   # a reported school lock-out holds that spell at most this long (1.12's longest: Counterspell 10 s)
+# a refusal for these on target X: the rest of the chain aimed at X is skipped (A2); "range" and "facing" are not
+SAME_TARGET_DETAILS = ("sight", "invalid")
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
@@ -176,8 +205,16 @@ ACTIONS = ("cast", "use_item") + tuple(SIMPLE) + TRADE
 
 
 def classify(err):
-    """-> (why, detail): why is gcd (the reply names the global cooldown) / cooldown / power / target / other."""
+    """-> (why, detail): why is busy (casting something) / server_busy / school (its school locked out) / gcd (the reply
+    names the global cooldown) / cooldown / power / target / other. The casting reply is looked at first: it names the
+    spell being cast, and a name like Bloodrage or Mana Shield would read as power below."""
     txt = str(err).lower()
+    if _CASTING.search(txt):
+        return "busy", None
+    if "server_busy" in txt or "server busy" in txt:
+        return "server_busy", None
+    if "school is locked" in txt:
+        return "school", None
     if "global cooldown" in txt:      # the server names it: never the spell's own cooldown (2026-12-08 14:17)
         return "gcd", None
     if "cooldown" in txt or "not ready" in txt:
@@ -199,6 +236,12 @@ def classify(err):
 def _rank(s):
     m = re.search(r"(\d+)", str(s.get("rank") or ""))
     return int(m.group(1)) if m else 0
+
+
+def _ms(pattern, reply):
+    """The milliseconds a refusal reports (the first group of `pattern`), or None."""
+    m = pattern.search(str(reply))
+    return int(m.group(1)) if m else None
 
 
 def _short(v, n=160):
@@ -234,6 +277,7 @@ class Executor:
         self.cast_at = {}       # spell name -> when this guard's cast of it was accepted (its own cooldown runs)
         self.gcd_seen = {}      # spell name -> (when, ms left) of its last refusal naming the global cooldown
         self.gcd_hold_until = 0.0   # the server said "global cooldown (N ms left)": no spell before this (ready)
+        self.hold_why = "gcd"       # ... or that it is casting something for N ms more ("busy", A1): which set it
         self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
         self.last_accept = None  # the last accepted cast: what it set and what was there before (cancel_cast)
         self.path_t = None      # when path_plan was last called (PATH_EVERY_S)
@@ -368,9 +412,17 @@ class Executor:
         # a GCD that just started running again (1323 -> 772 ms in 1.91 s) would read as stuck (follow-up item 1)
         return prev[1] - left < min(now - prev[0], GCD_STUCK_CAP_S) * 1000.0 / 2
 
+    def _hold(self, now, secs, why):
+        """Every spell of this guard waits until now + secs (at most GCD_HOLD_MAX_S): the server reported the global
+        cooldown's or its cast bar's time left. Keeps the later of this and a hold already set, and which set it."""
+        until = now + min(secs, GCD_HOLD_MAX_S)
+        if until > self.gcd_hold_until:
+            self.gcd_hold_until, self.hold_why = until, why
+
     def _cast(self, action):
         options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
         tried = []
+        refused_on = {}   # target id -> sight / invalid: what the server said of a spell on it this round (A2)
         for opt in options:
             if self.spell(opt.get("spell")) is None:
                 self.load_spellbook(force=True)  # maybe a spell learnt since the book was read
@@ -386,13 +438,18 @@ class Executor:
             if not self.ready(name, now) or self.gcd_hold_until > now:  # the hold: a backstop, the trees wait
                 until = max(self.unavailable.get(name, 0.0), self.gcd_hold_until)
                 tried.append({"spell": name, "skip": "not_ready", "for_s": round(until - now, 1),
-                              **({"hold": "gcd"} if self.gcd_hold_until > now else {})})
+                              **({"hold": self.hold_why} if self.gcd_hold_until > now else {})})
                 continue
             args = {"spell": s["id"]}
             if opt.get("target_pos") is not None:
                 args["target_pos"] = _xyz(opt["target_pos"], "target_pos")
             elif opt.get("target") is not None and (s.get("range") or 0) > 0:
                 args.update(_target(opt))  # a self-centred spell (range 0) takes no target
+            if args.get("target") in refused_on:
+                # A2: out of sight / not a valid target for the spell before it: the same target fails the same way;
+                # one with another target, a ground point or none (on itself) is still tried
+                tried.append({"spell": name, "skip": "same_target", "after": refused_on[args["target"]]})
+                continue
             if self.dry_run:
                 tried.append({"spell": name, "dry_run": True})
                 return {"ok": None, "dry_run": True, "tool": "cast", "args": args, "tried": tried}
@@ -422,6 +479,15 @@ class Executor:
                 return {"ok": False, "tool": "cast", "args": args, "why": "transport",
                         "error": f"transport: {_short(reply, 120)}", "tried": tried}
             why, detail = classify(reply)
+            if why == "busy":
+                # casting something (A1): every spell fails the same way now; none is marked, the chain ends, and with
+                # the time left every spell waits that long (the trees: learn_common reads "left_ms")
+                left = _ms(_LEFT_MS, reply)
+                if left is not None:
+                    self._hold(now, left / 1000.0, "busy")
+                tried.append({"spell": name, "ok": False, "why": "busy", **({"left_ms": left} if left is not None else {}),
+                              "error": _short(reply, 120)})
+                break
             if why == "gcd" and self._gcd_stuck(name, reply, now):
                 # the same spell refused for the global cooldown again and its time left did not go down
                 # (Supervisor 2026-12-08 msg_42073a05bf80: 18:45:05-07 Owenheal's shield 4 times "1426 / 1429 / 1428 /
@@ -433,11 +499,12 @@ class Executor:
                                                                       and now - self.cast_ok_t < GCD_S))):
                 # the global cooldown: every other spell fails the same way now
                 self.unavailable[name] = now + GCD_WAIT_S
-                m = _GCD_LEFT.search(str(reply)) if why == "gcd" else None
-                if m:  # the server says how long: every spell waits that long (msg_3802a0a2cb2e)
-                    self.gcd_hold_until = max(self.gcd_hold_until, now + min(int(m.group(1)) / 1000.0, GCD_HOLD_MAX_S))
+                left = _ms(_GCD_LEFT, reply) if why == "gcd" else None
+                if left is not None:  # the server says how long: every spell waits that long (msg_3802a0a2cb2e)
+                    self._hold(now, left / 1000.0, "gcd")
                 tried.append({"spell": name, "ok": False, "why": "gcd", "error": _short(reply, 120)})
                 break
+            extra = {}
             if why == "cooldown":
                 timed = self.cast_at.get(name)
                 if timed is not None and now - timed < own_cd + COOLDOWN_END_S + GCD_S:
@@ -448,10 +515,18 @@ class Executor:
                     self.unavailable[name] = now + min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, own_cd / 2))
             elif why == "power":
                 self.unavailable[name] = now + POWER_WAIT_S
+            elif why == "school":  # A3: off as long as the server says (another school may go now)
+                left = _ms(_SCHOOL_LEFT, reply)
+                lock = min(left / 1000.0, SCHOOL_LOCK_MAX_S) if left is not None else OTHER_WAIT_S
+                self.unavailable[name] = now + lock
+                extra = {"lock_s": round(lock, 1)}
             elif why == "other":
                 self.unavailable[name] = now + OTHER_WAIT_S
+            # server_busy (A4): the server did not run it, nothing is marked; the next spell is tried
+            if why == "target" and detail in SAME_TARGET_DETAILS and args.get("target") is not None:
+                refused_on[args["target"]] = detail
             tried.append({"spell": name, "ok": False, "why": why, "detail": detail,
-                          "target": opt.get("target"), "error": _short(reply, 120)})
+                          "target": opt.get("target"), **extra, "error": _short(reply, 120)})
         return {"ok": False, "tool": "cast", "error": "no spell was cast", "tried": tried}
 
     def _use_item(self, action):
