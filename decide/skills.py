@@ -22,6 +22,18 @@
     table into its damage ranking; its Shoot (use "wand", enabled = it carries a wand) and Conjure Water ("makes" /
     "count": the water a rank makes, 2026-12-08) are read by name.
   - target: enemy | ally | self | ground.
+  - type_restricted (default false; review-skill-fallback-batch1-20261211, Supervisor msg_dd11195372cd option B): true =
+    the spell works only on some kinds of mob (1.12: Polymorph beasts / humanoids / critters, Exorcism undead / demons,
+    Turn Undead and Shackle Undead undead, Mind Soothe / Mind Control / Sap humanoids), so the server's "invalid target
+    for that spell" on a living mob means that mob's kind. The executor (decide/execute.py, "type-restricted") then
+    marks the spell unusable on that mob (and on every mob of its name after INVALID_NAME_AFTER of them) and goes on
+    with the chain, same target included. Without it "invalid target" is read as a mob that just died (this server
+    answers so for dead mobs too: all 225 such refusals on 2026-12-11) and the rest of the chain at that mob is
+    skipped. Only spells whose kind limit is in their 1.12 tooltip (classicdb.ch) carry it.
+  - school (optional): the spell's school as 1.12 lists it (classicdb.ch "School": holy, fire, frost, arcane, shadow,
+    nature, physical). After a refusal "that spell's school is locked out" the executor skips the chain's remaining
+    spells of the same school this round and locks them like the refused one (each would be refused so). Not given:
+    the spell is tried as before (the spellbook has no school field).
   - Tables by rank ("1", "2", ...) or one number for every rank: cast_s, damage, heal, duration_s, dot, radius_yd.
     A rank that is not listed takes the nearest lower one (rank_value).
   - note: free text for people.
@@ -35,6 +47,7 @@ from pathlib import Path
 
 DIR = Path(__file__).with_name("skills")
 RANK_TABLES = ("cast_s", "damage", "heal", "duration_s", "dot", "radius_yd")
+SCHOOLS = ("physical", "holy", "fire", "nature", "frost", "shadow", "arcane")   # 1.12's seven
 
 
 def path_for(name, base=None):
@@ -61,6 +74,10 @@ def validate(cfg):
     for name, e in cfg["skills"].items():
         if not isinstance(e, dict):
             return f"{name}: not an object"
+        if not isinstance(e.get("type_restricted", False), bool):
+            return f"{name}.type_restricted: must be true or false"
+        if "school" in e and e["school"] not in SCHOOLS:
+            return f"{name}.school: must be one of {', '.join(SCHOOLS)}"
         for t in RANK_TABLES:
             v = e.get(t)
             if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)):
@@ -73,6 +90,16 @@ def validate(cfg):
 def enabled(cfg):
     """Names of the skills the guard may cast, in file order."""
     return [n for n, e in (cfg.get("skills") or {}).items() if e.get("enabled", True)]
+
+
+def type_restricted(cfg):
+    """Names of the skills flagged "type_restricted": true (an "invalid target" refusal means the mob's kind)."""
+    return [n for n, e in (cfg.get("skills") or {}).items() if e.get("type_restricted") is True]
+
+
+def schools(cfg):
+    """{name: school} of the skills whose file entry names their school."""
+    return {n: e["school"] for n, e in (cfg.get("skills") or {}).items() if e.get("school") in SCHOOLS}
 
 
 def entry(cfg, name):

@@ -618,6 +618,34 @@ class Execute(unittest.TestCase):
         self.assertNotIn("Heal", self.ex.unavailable)
         self.assertTrue(self.ex.ready("Heal"))
 
+    def test_a_school_lock_out_skips_the_chains_same_school_and_locks_it_as_long(self):
+        """Review-skill-fallback-batch1-20261211 item 4: Heal (holy) refused "school is locked out (5037 ms)": Lesser
+        Heal (holy, the skill file's school) is not sent and is off as long, each would be refused so; Renew (no school
+        in the file) and Fade (shadow) are tried as before."""
+        self.ex.schools = {"Heal": "holy", "Lesser Heal": "holy", "Fade": "shadow"}
+        self.game.fail[("cast", 139)] = "ERR something odd"
+        r, sent = self.chain(self.SCHOOL, [{"spell": "Lesser Heal", "target": "2136"}, {"spell": "Renew", "target": "2137"},
+                                           {"spell": "Fade"}])
+        self.assertEqual((r["ok"], sent), (True, [2054, 139, 586]))
+        self.assertEqual(r["tried"][1], {"spell": "Lesser Heal", "skip": "school", "school": "holy", "for_s": 5.0})
+        self.assertAlmostEqual(self.ex.unavailable["Lesser Heal"], 105.037)
+        self.assertAlmostEqual(self.ex.unavailable["Heal"], 105.037)
+        self.setUp()
+        self.ex.schools = {"Heal": "holy", "Lesser Heal": "holy"}
+        r, sent = self.chain("ERR that spell's school is locked out by an interrupt")   # no ms: 2 s, the same for both
+        self.assertEqual((sent, self.ex.unavailable["Lesser Heal"]), ([2054], 102.0))
+        self.setUp()
+        self.ex.schools = {"Lesser Heal": "holy"}            # the refused spell's own school not known: nothing skipped
+        _r, sent = self.chain(self.SCHOOL)
+        self.assertEqual(sent, [2054, 2052])
+
+    def test_a_school_skip_holds_for_this_chain_only(self):
+        """Only the spells of this chain: a same-school spell in the next action is sent (as before batch 1's fix)."""
+        self.ex.schools = {"Heal": "holy", "Renew": "holy"}
+        self.chain(self.SCHOOL)
+        self.assertNotIn("Renew", self.ex.unavailable)
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})["ok"])
+
     def test_sight_invalid_dead_skip_the_same_target_only(self):
         """A2: after sight / invalid target / already dead on 2136 the rest aimed at 2136 is skipped without a call;
         Renew on 2137 (another target), Fade (range 0: no target sent) and Blizzard on a ground point are tried."""
@@ -703,6 +731,193 @@ class Execute(unittest.TestCase):
         r2 = ex.execute({"do": "attack", "target": "m1"})
         self.assertEqual((r1["ok"], r1["args"], r2["ok"], r2["tool"]), (None, {"spell": 2054, "target": "2136"}, None, "attack"))
         self.assertEqual(len(self.game.acts()), n)
+
+
+class TypeRestricted(unittest.TestCase):
+    """Supervisor msg_dd11195372cd option B (review-skill-fallback-batch1-20261211): a spell the skill file flags
+    "type_restricted" (Polymorph) refused "invalid target for that spell" on X: not sent at X again, by name after 2
+    mobs, and the chain goes on at X the same round. Every other spell: the batch-1 same-target skip (this server says so
+    for a mob that just died too)."""
+    BOOK = {"spells": [{"id": 118, "name": "Polymorph", "rank": "Rank 1", "range": 30, "cooldown_ms": 0},
+                       {"id": 116, "name": "Frostbolt", "rank": "Rank 1", "range": 30, "cooldown_ms": 0},
+                       {"id": 133, "name": "Fireball", "rank": "Rank 1", "range": 35, "cooldown_ms": 0}]}
+    INVALID = "ERR invalid target for that spell"
+    POLY, FROST, FIRE = 118, 116, 133
+
+    def setUp(self):
+        self.now = [100.0]
+        self.game = FakeGame(book=self.BOOK)
+        self.ex = Executor("wow_owenzd", client_factory=self.game.client, clock=lambda: self.now[0])
+        self.ex.load_spellbook()
+        self.ex.type_restricted = {"Polymorph"}   # as python -m decide sets it from decide/skills/Owenfrost.json
+
+    def cast(self, first, target, then=("Frostbolt",), then_target=None):
+        before = len(self.game.acts())
+        r = self.ex.execute({"do": "cast", "spell": first, "target": target,
+                             "fallback": [{"spell": n, "target": then_target or target} for n in then]})
+        return r, [c[1]["spell"] for c in self.game.acts()[before:]]
+
+    @staticmethod
+    def mobs(*rows):
+        return [{"id": i, "name": n} for i, n in rows]
+
+    def test_polymorph_invalid_then_the_damage_spell_at_the_same_mob_this_round(self):
+        self.game.fail[("cast", self.POLY)] = self.INVALID
+        r, sent = self.cast("Polymorph", "m1")
+        self.assertEqual((r["ok"], sent), (True, [self.POLY, self.FROST]), "Frostbolt still tried at m1")
+        self.assertEqual(r["tried"][0], {"spell": "Polymorph", "ok": False, "why": "target", "detail": "invalid",
+                                         "target": "m1", "marked": "type", "error": "cast: " + self.INVALID})
+        self.assertFalse(self.ex.usable_on("Polymorph", "m1"))
+        self.assertTrue(self.ex.usable_on("Frostbolt", "m1"), "an unflagged spell is never marked")
+        self.assertNotIn("Polymorph", self.ex.unavailable, "the mob is the problem: the spell is not locked")
+
+    def test_an_unflagged_spell_invalid_skips_the_rest_at_that_mob(self):
+        """The reverse: Frostbolt refused "invalid target" (a mob that just died, today's every case): Polymorph and
+        Fireball at that mob are skipped as in batch 1; at another mob still tried."""
+        self.game.fail[("cast", self.FROST)] = self.INVALID
+        r, sent = self.cast("Frostbolt", "m1", then=("Polymorph", "Fireball"))
+        self.assertEqual((r["ok"], sent), (False, [self.FROST]))
+        self.assertEqual([t.get("skip") for t in r["tried"]], [None, "same_target", "same_target"])
+        self.assertTrue(self.ex.usable_on("Polymorph", "m1") and self.ex.usable_on("Frostbolt", "m1"), "nothing marked")
+        self.ex.type_restricted = set()                       # Polymorph not flagged: its invalid target skips too
+        self.game.fail = {("cast", self.POLY): self.INVALID}
+        r, sent = self.cast("Polymorph", "m2")
+        self.assertEqual((sent, r["tried"][1]["skip"]), ([self.POLY], "same_target"))
+        r, sent = self.cast("Polymorph", "m3", then=("Frostbolt",), then_target="m4")
+        self.assertEqual(sent, [self.POLY, self.FROST], "another mob: tried")
+
+    def test_only_the_invalid_target_text_marks_dead_or_sight_skip_as_before(self):
+        for err in ("ERR target is already dead", "ERR no such target", "ERR no line of sight to target"):
+            with self.subTest(err=err):
+                self.setUp()
+                self.game.fail[("cast", self.POLY)] = err
+                r, sent = self.cast("Polymorph", "m1")
+                self.assertEqual((sent, r["tried"][1]["skip"], "marked" in r["tried"][0]), ([self.POLY], "same_target", False))
+                self.assertTrue(self.ex.usable_on("Polymorph", "m1"))
+
+    def test_the_marked_mob_is_skipped_by_that_spell_only(self):
+        """The next round: Polymorph at m1 is skipped without a call (invalid_on by id), the chain goes on; Polymorph at
+        another mob is sent."""
+        self.game.fail[("cast", self.POLY)] = self.INVALID
+        self.cast("Polymorph", "m1")
+        del self.game.fail[("cast", self.POLY)]
+        self.now[0] += 1.0
+        self.ex.see_mobs(self.mobs(("m1", "Remote-Controlled Golem")))
+        r, sent = self.cast("Polymorph", "m1")
+        self.assertEqual(r["tried"][0], {"spell": "Polymorph", "skip": "invalid_on", "by": "id", "target": "m1"})
+        self.assertEqual((r["ok"], sent), (True, [self.FROST]))
+        r, sent = self.cast("Polymorph", "m2")
+        self.assertEqual(sent, [self.POLY])
+
+    def test_two_mobs_of_one_name_ban_the_name_a_mob_gone_next_round_does_not_count(self):
+        G, O = "Skeletal Healer", "Defias Pirate"
+        self.game.fail[("cast", self.POLY)] = self.INVALID
+        self.ex.see_mobs(self.mobs(("a", G), ("b", G), ("c", G), ("z", O)))
+        self.cast("Polymorph", "a")
+        self.ex.see_mobs(self.mobs(("a", G), ("b", G), ("c", G), ("z", O)))      # a still here: 1 of that name
+        self.assertTrue(self.ex.usable_on("Polymorph", "c"), "one mob of the name is not enough (it may have died)")
+        self.cast("Polymorph", "b")
+        self.ex.see_mobs(self.mobs(("a", G), ("c", G), ("z", O)))                # b gone (it had just died): not counted
+        self.assertTrue(self.ex.usable_on("Polymorph", "c"))
+        self.assertFalse(self.ex.usable_on("Polymorph", "b"), "its id stays marked")
+        self.cast("Polymorph", "c")
+        self.ex.see_mobs(self.mobs(("c", G), ("d", G), ("z", O)))                # c still here: 2 of the name
+        self.assertFalse(self.ex.usable_on("Polymorph", "d"), "a new mob of that name")
+        self.assertTrue(self.ex.usable_on("Polymorph", "z"), "another name")
+        self.assertTrue(self.ex.usable_on("Frostbolt", "d"))
+        del self.game.fail[("cast", self.POLY)]
+        r, sent = self.cast("Polymorph", "d")
+        self.assertEqual((r["tried"][0]["skip"], r["tried"][0]["by"], sent), ("invalid_on", "name", [self.FROST]))
+
+    def test_the_runner_shows_the_executor_the_rounds_mobs(self):
+        """decide/runner.py: every round the tree runs, the record's living mobs go to see_mobs before the decision."""
+        seen = []
+        tmp = Path(tempfile.mkdtemp())
+        ex = Executor("x", client_factory=FakeGame().client, clock=lambda: 1000.5)
+        ex.see_mobs = lambda mobs: seen.append([m["id"] for m in mobs])
+        g = runner.Guard("Owenheal", Group("T", Rule("idle", lambda c: True, lambda c: None)), ex,
+                         in_path=tmp / "in.json", out_path=tmp / "out.json", log_dir=tmp / "logs",
+                         clock=lambda: 1000.5, sleep=lambda s: None, out=lambda s: None)
+        info = guard_info(mobs=[{"id": "m1", "name": "Mob", "pos": [1.0, 0.0, 0.0], "hp_pct": 50, "reaction": "hostile"}])
+        with mock.patch("decide.runner.settings.of", lambda name: {}):
+            g.step(info)
+        self.assertEqual(seen, [["m1"]])
+
+
+class SkillFileFlags(unittest.TestCase):
+    """decide/skills.py "type_restricted" / "school" (review-skill-fallback-batch1-20261211, Supervisor
+    msg_dd11195372cd): which spells of the five files carry them, and the shape check."""
+
+    def test_the_type_restricted_spells_of_the_five_files(self):
+        from decide import skills
+        got = {n: sorted(skills.type_restricted(skills.load(n)[0])) for n in NAMES}
+        self.assertEqual(got, {"Owentank": [], "Owenlight": ["Exorcism", "Turn Undead"],
+                               "Owenheal": ["Mind Control", "Mind Soothe", "Shackle Undead"],
+                               "Owenfrost": ["Polymorph"], "Owenblade": ["Sap"]})
+
+    def test_schools(self):
+        from decide import skills
+        sc = {n: skills.schools(skills.load(n)[0]) for n in NAMES}
+        self.assertEqual({k: sc["Owenfrost"][k] for k in ("Fireball", "Fire Blast", "Scorch", "Frostbolt", "Polymorph")},
+                         {"Fireball": "fire", "Fire Blast": "fire", "Scorch": "fire", "Frostbolt": "frost",
+                          "Polymorph": "arcane"})
+        self.assertEqual(set(sc["Owenlight"].values()), {"holy"})
+        self.assertNotIn("Turn Undead", sc["Owenlight"])
+        self.assertEqual({k: sc["Owenheal"][k] for k in ("Heal", "Renew", "Fade", "Mind Blast")},
+                         {"Heal": "holy", "Renew": "holy", "Fade": "shadow", "Mind Blast": "shadow"})
+        self.assertEqual((sc["Owentank"], sc["Owenblade"]), ({}, {}))
+
+    def test_validate_checks_the_two_fields(self):
+        from decide import skills
+        self.assertIsNone(skills.validate({"skills": {"A": {"type_restricted": True, "school": "fire"}, "B": {}}}))
+        self.assertIn("type_restricted", skills.validate({"skills": {"A": {"type_restricted": "yes"}}}))
+        self.assertIn("school", skills.validate({"skills": {"A": {"school": "Fire"}}}))
+        self.assertEqual(skills.type_restricted({"skills": {"A": {"type_restricted": False}, "B": {}}}), [])
+
+
+class ItemReplyClasses(unittest.TestCase):
+    """Review-skill-fallback-batch1-20261211 item 1: use_item answered "casting" (busy) stops like the cast chain, free
+    again next round; server busy marks nothing and tries the next item; a school lock-out is the item's own reported
+    time; all three used to lock the item ITEM_MISSING_S (5 min)."""
+    CASTING = "use_item: {'casting': {'channel': False, 'left_ms': 1200, 'name': 'Heal', 'spell_id': 2054}, 'code': 'spell_in_progress'}"
+    BUSY = "use_item: {'code': 'server_busy', 'error': 'server busy: the game server is at its connection limit'}"
+
+    def setUp(self):
+        self.now = [100.0]
+        self.game = FakeGame()
+        self.ex = Executor("wow_owenzc", client_factory=self.game.client, clock=lambda: self.now[0])
+
+    def use(self):
+        return self.ex.execute({"do": "use_item", "item": "Mana Potion", "fallback": [{"item": "Lesser Mana Potion"}]})
+
+    def test_casting_ends_the_chain_free_again_next_round(self):
+        self.game.fail[("use_item", "Mana Potion")] = self.CASTING
+        r = self.use()
+        self.assertEqual([{k: v for k, v in t.items() if k != "error"} for t in r["tried"]],
+                         [{"item": "Mana Potion", "ok": False, "why": "busy", "left_ms": 1200}])
+        self.assertEqual([c[1]["item"] for c in self.game.acts()], ["Mana Potion"], "no other item now")
+        self.assertEqual(self.ex.unavailable["item:Mana Potion"], 100.0 + GCD_WAIT_S)
+        self.now[0] += 1.0
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
+
+    def test_server_busy_marks_nothing_and_tries_the_next(self):
+        self.game.fail[("use_item", "Mana Potion")] = self.BUSY
+        r = self.use()
+        self.assertEqual([(t["item"], t.get("why") or "ok") for t in r["tried"]],
+                         [("Mana Potion", "server_busy"), ("Lesser Mana Potion", "ok")])
+        self.assertTrue(r["ok"])
+        self.assertTrue(self.ex.item_ready("Mana Potion"))
+
+    def test_a_school_lock_out_is_the_reported_time(self):
+        self.game.fail[("use_item", "Mana Potion")] = "use_item: ERR that spell's school is locked out by an interrupt (5037 ms left)"
+        r = self.use()
+        self.assertEqual([(t["item"], t.get("why") or "ok") for t in r["tried"]],
+                         [("Mana Potion", "school"), ("Lesser Mana Potion", "ok")])
+        self.assertAlmostEqual(self.ex.unavailable["item:Mana Potion"], 105.037)
+        self.setUp()
+        self.game.fail[("use_item", "Mana Potion")] = "use_item: ERR that spell's school is locked out by an interrupt"
+        self.use()
+        self.assertEqual(self.ex.unavailable["item:Mana Potion"], 102.0)
 
 
 class ItemNotInTheBags(unittest.TestCase):

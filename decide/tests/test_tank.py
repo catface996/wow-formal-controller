@@ -995,6 +995,16 @@ class TauntFallback(unittest.TestCase):
     def test_battle_stance_mocking_blow_stays_second(self):
         self.assertEqual(spells(act(self.taunt_round(auras=BATTLE)[1])), [TAUNT, MOCK, SUNDER, HS])
 
+    def test_rage_not_read_sunder_still_goes(self):
+        """Review-skill-fallback-batch1-20261211 item 6: rage not in the record: castable lets every spell through, and so
+        does taunt_backup's 15-rage line (as the threat spells)."""
+        s = Sim(auras=DEFENSIVE)
+        s.fight([mob("A", (3, 0, 0), "Owenheal")])
+        s.party["Owentank"]["power"] = {"type": "rage", "cur": None, "max": 1000, "pct": None}
+        self.assertEqual(act(s.round())["do"], "attack")
+        d = s.round()
+        self.assertEqual((d["by"], spells(act(d))), (P + "taunt", [TAUNT, SUNDER, HS]))
+
     def test_no_taunt_spell_no_taunt_cast(self):
         """Heroic Strike / Sunder Armor are fallbacks only: a cooling Taunt leaves the round to the attack / threat."""
         s = Sim(auras=DEFENSIVE)

@@ -115,6 +115,14 @@ class Context:
         """No recent use_item refusal marked this bag item off (not in the bags, the potions' cooldown)."""
         return self._book.item_ready(item) if self._book is not None else False
 
+    def usable_on(self, name, target):
+        """False when the server called mob `target` an invalid target for this type-restricted spell (its skill file's
+        "type_restricted": Polymorph ...), or that many mobs of its name (decide/execute.py Executor.usable_on); the
+        executor skips such a spell at it ("invalid_on"), so a rule offering it alone would lose the round. True
+        otherwise, and without an executor."""
+        fn = getattr(self._book, "usable_on", None)
+        return True if fn is None else bool(fn(name, target))
+
     def path_plan(self, to):
         """The server's route from where this character stands to `to` (decide/execute.py Executor.path_plan:
         read-only, at most one call per PATH_EVERY_S per guard, answers cached per point): {"reachable", "status",

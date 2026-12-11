@@ -7,77 +7,93 @@
     "Blessing of Might": {
       "use": "buff",
       "target": "ally",
-      "duration_s": 300
+      "duration_s": 300,
+      "school": "holy"
     },
     "Blessing of Wisdom": {
       "use": "buff",
       "target": "ally",
-      "duration_s": 300
+      "duration_s": 300,
+      "school": "holy"
     },
     "Devotion Aura": {
       "use": "buff",
-      "target": "self"
+      "target": "self",
+      "school": "holy"
     },
     "Retribution Aura": {
       "use": "buff",
-      "target": "self"
+      "target": "self",
+      "school": "holy"
     },
     "Seal of Righteousness": {
       "use": "buff",
       "target": "self",
-      "duration_s": 30
+      "duration_s": 30,
+      "school": "holy"
     },
     "Seal of the Crusader": {
       "use": "buff",
       "target": "self",
-      "duration_s": 30
+      "duration_s": 30,
+      "school": "holy"
     },
     "Judgement": {
       "use": "nuke",
       "target": "enemy",
+      "school": "holy",
       "note": "消耗身上的圣印"
     },
     "Hammer of Justice": {
       "use": "control",
       "target": "enemy",
-      "duration_s": 3
+      "duration_s": 3,
+      "school": "holy"
     },
     "Holy Light": {
       "use": "heal",
       "target": "ally",
       "cast_s": 2.5,
+      "school": "holy",
       "note": "应急治疗（2026-12-08）：有人濒危、治疗顾不上时，Flash of Light 没学会就用它（最高级）"
     },
     "Flash of Light": {
       "use": "heal",
       "target": "ally",
       "cast_s": 1.5,
+      "school": "holy",
       "note": "还没学（20 级训练）；学会后应急治疗先用它，Holy Light 作回退"
     },
     "Lay on Hands": {
       "use": "heal",
       "target": "ally",
+      "school": "holy",
       "note": "冷却 60 分钟"
     },
     "Blessing of Protection": {
       "use": "defensive",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Divine Protection": {
       "use": "defensive",
-      "target": "self"
+      "target": "self",
+      "school": "holy"
     },
     "Blessing of Freedom": {
       "use": "utility",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Purify": {
       "use": "utility",
-      "target": "ally"
+      "target": "ally",
+      "school": "holy"
     },
     "Righteous Fury": {
       "use": "threat",
       "target": "self",
+      "school": "holy",
       "note": "提高神圣伤害的仇恨；v2 当主力时用"
     },
     "zzOLDHip Shot III": {
@@ -118,16 +134,20 @@
         "4": 280,
         "5": 384
       },
+      "school": "holy",
       "note": "天赋，2026-12-05 学会。以自己为中心 8 码的地面持续伤害，8 秒冷却；打破附近的羊和凿击、会拉到没开打的怪、仇恨算在骑士身上。还没有规则使用它"
     },
     "Exorcism": {
       "use": "unconfigured",
       "enabled": true,
+      "type_restricted": true,
+      "school": "holy",
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Turn Undead": {
       "use": "unconfigured",
       "enabled": true,
+      "type_restricted": true,
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Blessing of Salvation": {

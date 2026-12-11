@@ -16,8 +16,9 @@
 
 树根的 `prepare`：
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记 `memory["attacking"]`（自动攻击可能还开着，只有 stop_attack 清掉它）、公共冷却 0.8 秒、死怪等。attack 被受理：`memory["engaged"]` = 这只怪（服务器上挂着的攻击命令）；被拒：3 秒内不再对它发 attack。move、follow、stop_attack 被受理：`engaged` 清空（新的移动会取代攻击命令）。Backstab、Sinister Strike 被受理：连击点 +1（最多 5，换目标从 0 算），记下这次加了几点（`cp_gain`）；Eviscerate、Slice and Dice、Kidney Shot 被受理（`FINISHERS`）：连击点清零，Slice and Dice 另交给 `self_buff_check` 核对（记下当时的连击点和目标）。服务器回"that ability needs combo points on your target"：连击点先清零（同一轮的后备建点技能受理了再 +1）。施法失败、而且每个都是因为朝向、距离或视线：记 `cast_refused[怪]`。
-1a. `give_back_cp`（紧跟 `shared.undo_failed_cast`）：上一个受理的 Backstab / Sinister Strike 服务器在 events 里报失败了（比如 not_behind），退回它加的那 1 点（已经 5 点、没加上的不退），`cast_failed` 行的 `cancelled` 记 `combo_point`（Supervisor msg_01d4ec619ba4 batch 1 R）。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记 `memory["attacking"]`（自动攻击可能还开着，只有 stop_attack 清掉它）、公共冷却 0.8 秒、死怪等。attack 被受理：`memory["engaged"]` = 这只怪（服务器上挂着的攻击命令）；被拒：3 秒内不再对它发 attack。move、follow、stop_attack 被受理：`engaged` 清空（新的移动会取代攻击命令）。Backstab、Sinister Strike 被受理：连击点 +1（最多 5，换目标从 0 算），记下这次加了几点（`cp_gain`）；Gouge 被受理也 +1（`CP_BUILDERS`；1.12 的 Gouge "Awards 1 combo point"，classicdb.ch 法术 1776，这台服务器上没验证过；2026-12-11 修复轮，审查 review-skill-fallback-batch1-20261211 第 3 条）；Eviscerate、Slice and Dice、Kidney Shot 被受理（`FINISHERS`）：连击点清零，Slice and Dice 另交给 `self_buff_check` 核对（记下当时的连击点和目标），Kidney Shot 另写眩晕标记（`memory["marks"]["stun"][怪]` = 受理时间 + 花掉的连击点（至少 1）× 1 秒 − 0.5 秒，`KIDNEY_S_PER_CP`、`STUN_MARGIN_S`；1 级每点 1 秒，classicdb.ch 法术 408；审查第 2 条；记账在下一轮，约 1 秒后，所以 1 点的标记写下时已经过期，2 点的只剩约 0.5 秒，和骑士 Hammer of Justice 的标记同一种记法）。服务器回"that ability needs combo points on your target"：连击点先清零（同一轮的后备建点技能受理了再 +1）。施法失败、而且每个都是因为朝向、距离或视线：记 `cast_refused[怪]`。
+1a. `give_back_cp`（紧跟 `shared.undo_failed_cast`）：上一个受理的 Backstab / Sinister Strike / Gouge 服务器在 events 里报失败了（比如 not_behind、facing），退回它加的那 1 点（已经 5 点、没加上的不退），`cast_failed` 行的 `cancelled` 记 `combo_point`（Supervisor msg_01d4ec619ba4 batch 1 R）。
+1b. `kidney_failed`：上一个受理的 Kidney Shot 服务器在 events 里报失败了，撤掉它的眩晕标记（和骑士的 Hammer of Justice 失败一样），`cancelled` 记 `stun_mark`；连击点不退（只会让下一次 Kidney Shot / Eviscerate 晚一个建点技能）。到期的标记由守护发布标记时去掉。
 2. `self_buff_check(Slice and Dice)`：受理 1.5 秒后的状态里没有它，算没上身，连击点还回去（服务器什么都没扣），30 秒内不再放，连续没上身每次翻倍，最多 240 秒。
 3. `drop_dead`、`fleeing`、`fight_clock`、`walk_state`。
 4. 清掉自己的 `gouge` 标记：2026-12-04 起盗贼不写 Gouge 标记（审查问题 12）。
@@ -45,7 +46,7 @@ flowchart TD
     CS -- 否 --> C1{"C1_survive：有怪打我，血量低于 35%，没有 Evasion？"}
     C1 -- 是 --> C1Y["Evasion"]
     C1 -- 否 --> C2{"C2_interrupt：有可打断的读条，近身或跑得过去？"}
-    C2 -- 是 --> C2Y["Kick → Kidney Shot（有连击点）→ Gouge（面朝盗贼）；或 attack 转身；或 move 跑过去；或不动"]
+    C2 -- 是 --> C2Y["Kick → Kidney Shot（有连击点）→ Gouge（面朝盗贼），只放能量付得起的；或 attack 转身；或 move 跑过去；或不动"]
     C2 -- 否 --> C3{"C3_protect_healer：有怪在打 Owenheal？"}
     C3 -- 是 --> C3Y["hit 出手打它"]
     C3 -- 否 --> C4{"C4_threat：有怪打我、坦克活着，Feint 或走向坦克？"}
@@ -97,7 +98,7 @@ flowchart TD
 **打断**（`C2_interrupt`）：
 
 - 读条的怪：读的是可打断的法术，是敌对的或在打队伍。分三级：读条目标是 Owenheal → 0；是别的队员，或没有读条目标但它在打队伍 → 1；是一只怪（给怪加血、加 buff）→ 2，但只在施法怪自己在打队伍、或读条目标在打队伍时才算（审查问题 7）。按级别、读条剩余短的先。
-- 按上面的顺序一只一只看。在 5 码内：对它的施法 3 秒内因朝向、距离、视线被拒过（之后没 attack 过）→ attack 它，转身走近（审查问题 14）；在公共冷却里 → 不动；否则一个施法 Kick → Kidney Shot（这只怪身上按自己的计数有 ≥ 1 个连击点时；终结技，受理后连击点清零）→ Gouge（读条剩 < 1.5 秒、怪没被控、并且怪面朝盗贼：记录里怪的 `facing`，和 `is_behind` 同一种读法，盗贼在它正前方 90° 以内；1.12 的 Gouge 要目标面朝自己，2026-12-11 打断用的 Gouge 受理 44 次、事后 19 次报 facing 失败），Supervisor msg_01d4ec619ba4 batch 1 R；Kick 冷却时剩下的照发；一个都放不了 → 不动（近身的施法怪占住这一轮，v1）。Kick 因视线、目标无效被拒时，同一只怪的 Kidney Shot、Gouge 这一轮不再发（执行器 A2）。这一只就决定了这一轮。
+- 按上面的顺序一只一只看。在 5 码内：对它的施法 3 秒内因朝向、距离、视线被拒过（之后没 attack 过）→ attack 它，转身走近（审查问题 14）；在公共冷却里 → 不动；否则一个施法 Kick → Kidney Shot（这只怪身上按自己的计数有 ≥ 1 个连击点时；终结技，受理后连击点清零）→ Gouge（读条剩 < 1.5 秒、怪没被控、并且怪面朝盗贼：记录里怪的 `facing`，和 `is_behind` 同一种读法，盗贼在它正前方 90° 以内；1.12 的 Gouge 要目标面朝自己，2026-12-11 打断用的 Gouge 受理 44 次、事后 19 次报 facing 失败），Supervisor msg_01d4ec619ba4 batch 1 R；只放上次读到的能量付得起的（和连击技能一样用 `affordable`；2026-12-11 修复轮，审查第 5 条）；Kick 冷却时剩下的照发；一个都放不了 → 不动（近身的施法怪占住这一轮，v1）。Kick 因视线、目标无效（这台服务器对刚死的怪也回 "invalid target for that spell"）被拒时，同一只怪的 Kidney Shot、Gouge 这一轮不再发（执行器 A2；这三个技能都没有类型限制，Supervisor msg_dd11195372cd 方案 B 只让技能文件标了 `type_restricted` 的技能在目标无效后接着试）。这一只就决定了这一轮。
 - 在 5 码外：跑过去来得及（距离 ÷ 7 码/秒 + 0.4 秒 < 读条剩余），施法怪离锚点（活着的坦克，否则主力，否则自己）≤ 30 码，而且它 15 码内、直线路线 10 码内没有没开打或被控的怪（审查问题 5）→ 走到施法怪的位置，每 1.5 秒重发；不到重发时间就记下"正在跑过去"，看下一只。不满足的看下一只。
 - 看完了：正在跑向某只施法怪 → 不动（别的动作会打断这段路）；否则往下看。
 
@@ -122,6 +123,7 @@ flowchart TD
 | `GOUGE_INTERRUPT_MS` | 1500 毫秒 | 读条剩这么少才用 Gouge 作打断的回退 |
 | `GOUGE_FRONT_DEG` | 90° | 盗贼在怪正前方这么多度以内才用 Gouge 打断（怪面朝盗贼） |
 | `KIDNEY_MIN_CP` | 1 | 这只怪身上至少这么多连击点才把 Kidney Shot 放进打断 |
+| `KIDNEY_S_PER_CP` / `STUN_MARGIN_S` | 1 秒 / 0.5 秒 | Kidney Shot 的眩晕标记：每个花掉的连击点 1 秒（1 级），减 0.5 秒 |
 | `LEASH_YD` | 30 码 | 施法怪离锚点、协助目标离主力的上限 |
 | `MOVE_EVERY_S` | 1.5 秒 | 跑去打断、走向坦克的重发间隔（按轮几乎每轮） |
 | `TANK_NEAR_YD` | 4 码 | 离坦克超过这么远才走过去；点要在坦克 3.5 码内 |
@@ -137,8 +139,8 @@ flowchart TD
 
 ### 4. 和其他角色的联动
 
-- **不写标记**：每轮清掉自己的 `gouge` 标记。打断用的 Gouge 会被自己的普攻打醒，写 4 秒标记只会让骑士、盗贼对主力的目标停手（审查问题 12）。
-- **读别人的标记**：`sheep`、`gouge` 的怪不打，自动攻击挂在上面就停；`stun`（骑士的眩晕）的怪不叠 Gouge，也不算"打我的怪"。
+- **写的标记**：每轮清掉自己的 `gouge` 标记。打断用的 Gouge 会被自己的普攻打醒，写 4 秒标记只会让骑士、盗贼对主力的目标停手（审查问题 12）。受理的 Kidney Shot 写 `stun`（`data/marks/Owenblade.json`，见第 1 节记账），骑士救治疗时不再对它放 Hammer of Justice，法师、治疗按被控的怪对待；事后失败就撤（`kidney_failed`）。
+- **读别人的标记**：`sheep`、`gouge` 的怪不打，自动攻击挂在上面就停；`stun`（骑士的眩晕、自己的 Kidney Shot）的怪不叠 Gouge，也不算"打我的怪"。
 - **主力链**：协助主力的目标。坦克是主力时等 2.5 秒仇恨；坦克死了主力是骑士，立刻打骑士的目标，不行就自己挑；坦克、骑士都死了，盗贼自己是主力，自己挑。
 - **坦克**：打断时以坦克为锚点（30 码）；被怪打时 Feint，或走到坦克身边让坦克嘲讽。
 - **治疗**：打 Owenheal 的怪直接打，不 Gouge（法师也会打它，伤害会打醒 Gouge）。

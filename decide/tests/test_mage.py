@@ -199,6 +199,35 @@ class Control(unittest.TestCase):
         s.mobs = [mob("A", (1, 0, 0), "Owentank"), mob("E", (-12, 4, 0), "Owenfrost")]   # another kind: sheeped
         self.assertEqual(act(s.round()).get("spell"), POLY)
 
+    def test_the_executors_mark_outlives_the_mages_memory(self):
+        """Supervisor msg_dd11195372cd option B: Polymorph is "type_restricted" in the skill file, so the executor marks
+        the golems too (by id, by name after 2 of them, the name read in the next round's mobs); the mage's own learning
+        is in its memory, cleared when it dies. After such a wipe a third golem is still not offered a Polymorph
+        (sheep_candidate reads ctx.usable_on), and nothing is sent at it."""
+        from decide import skills as skills_mod
+        s = Sim()
+        s.ex.type_restricted = set(skills_mod.type_restricted(skills_mod.load("Owenfrost")[0]))   # as python -m decide
+        self.assertIn("Polymorph", s.ex.type_restricted)
+        golem = lambda mid, pos: dict(mob(mid, pos, "Owenfrost"), name="Remote-Controlled Golem")
+        s.fight([mob("A", (1, 0, 0), "Owentank"), golem("B", (-12, 4, 0))])
+        s.game.fail[("cast", POLY)] = "ERR invalid target for that spell"
+        self.assertEqual((act(s.round())["spell"], act_target(s)), (POLY, "B"))
+        s.round()                                                         # B still here: counted for its name
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), golem("C", (-12, 4, 0))]
+        self.assertEqual((act(s.round()).get("spell"), act_target(s)), (POLY, "C"))
+        s.round()                                                         # C still here: 2 golems
+        self.assertEqual(s.ex.invalid_names["Polymorph"]["Remote-Controlled Golem"], {"B", "C"})
+        del s.game.fail[("cast", POLY)]
+        s.guard.memory.clear()                                            # as when the mage dies (its no-sheep lists go)
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), golem("D", (-12, 4, 0))]
+        got = [s.round() for _ in range(4)]
+        self.assertFalse([d for d in got if act(d).get("spell") == POLY], "D is no sheep candidate")
+        self.assertNotIn(("cast", {"spell": POLY, "target": "D"}), s.game.acts())
+        s.mobs = [mob("A", (1, 0, 0), "Owentank"), mob("E", (-12, 4, 0), "Owenfrost")]   # another kind: sheeped
+        for _ in range(3):                                                # (once its Fireball's bar is over)
+            s.round()
+        self.assertIn(("cast", {"spell": POLY, "target": "E"}), s.game.acts())
+
     def test_the_mob_on_the_healer_is_nuked_at_once_never_sheeped(self):
         s = Sim()
         s.fight([mob("A", (1, 0, 0), "Owentank"), mob("B", (-12, 4, 0), "Owenheal")])
