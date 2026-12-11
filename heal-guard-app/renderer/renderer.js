@@ -55,6 +55,9 @@ const NODE = {
   far_lock: '远处的目标', in_instance: '副本里等怪过来', next_in_fight: '接着打下一只', coming: '等怪过来',
   on_healer: '去救治疗', near_mob: '改打贴身的怪', healer_far: '离治疗太远原地等', other_wait: '先等 4 秒再上前', instance_on_member: '副本里怪不过来：上前',
   outranked: '换打更危险的怪：上前', outranked_blocked: '换来的怪走不过去：放掉',
+  // only sheep left (decide/trees/tank.py sheep_only, Supervisor msg_b282b61c5973 G1): the tank opens on one at once,
+  // the rule in melee reach (C_fight/sheep_only) and the far-lock row (C_fight/far_lock/sheep_only), in an instance too
+  sheep_only: '只剩被变羊的怪：开打',
   // an attacker only a member's status lists (decide/trees/tank.py FAR_LOCK, Supervisor msg_a988fd77cfd8 F3,
   // msg_172a340b7198 2): instances by id within 8 yd of its member; continents without a position 30 yd, 4 s
   unseen: '只在队员 status 里、没坐标：30 码内等 4 秒再按 id 攻击', hidden_on_member: '副本里只在 status 里、贴着队员：按 id 攻击',
@@ -823,7 +826,8 @@ function formatFlee(r, t, member) {
 // msg_a988fd77cfd8 F2): its own character in a fight, its tree with nothing to hit for 5 s (a log line, no action)
 const NO_TARGET_WHY = { tank_target_not_fighting: '坦克的目标没在打队伍', no_main: '没有主力', idle: '没有可打的怪',
   dead: '上一个锁定死了', gone: '上一个锁定看不见了', fled: '上一个锁定逃跑了（前方有怪，不追）', controlled: '上一个锁定被控住了',
-  not_fighting: '上一个锁定不打队员了', fight_over: '上一场打完了', outrank_blocked: 'G1 换来的锁定走不过去' };
+  not_fighting: '上一个锁定不打队员了', fight_over: '上一场打完了', outrank_blocked: 'G1 换来的锁定走不过去',
+  sheep_yield: '只剩羊时锁定的羊放掉了（又有能打的怪、有凿击，或走过去会惊怪）' };
 function noTargetText(r) {
   const n = r.no_target || {};
   const mobs = (n.attackers || []).map((a) => `${a.name || who(a.id) || '?'}（打 ${a.on || '?'}${a.seen === false ? '，只在 status 里' : ''}`

@@ -236,6 +236,16 @@ f = g({ action: { do: 'attack', target: '17379390990801679767', why: 'step out t
 check('far lock G1 hand-over named', f.parts[f.parts.length - 1].s.includes('换打更危险的怪：上前'), f.parts);
 f = g({ hold: 'Owentank/C_fight/far_lock/outranked_blocked', src: 12 }, 'tank', 'Owentank');
 check('far lock G1 given back named', JSON.stringify(f).includes('换来的怪走不过去：放掉'), f);
+// only sheep left (decide/trees/tank.py sheep_only, Supervisor msg_b282b61c5973 G1): in melee reach and far off
+f = g({ action: { do: 'attack', target: '17379390990801679770', why: 'open on Defias Pillager 3 yd (only sheep left: its sheep 14 s more)' },
+  by: 'Owentank/C_fight/sheep_only', result: { ok: true, tool: 'attack', ms: 30 } }, 'tank', 'Owentank');
+check('only sheep left: in reach, named', f.parts[f.parts.length - 1].s.includes('战斗 › 只剩被变羊的怪：开打')
+  && f.text.includes('only sheep left: its sheep 14 s more') && !/undefined/.test(f.text), f.parts);
+f = g({ action: { do: 'attack', target: '17379390990801679771', why: 'step out to Defias Pillager 18 yd (only sheep left: its sheep 9 s more, 1 more left asleep)' },
+  by: 'Owentank/C_fight/far_lock/sheep_only', result: { ok: true, tool: 'attack', ms: 30 } }, 'tank', 'Owentank');
+check('only sheep left: far off, named', f.parts[f.parts.length - 1].s.includes('战斗 › 远处的目标 › 只剩被变羊的怪：开打'), f.parts);
+f = g({ no_target: { since_s: 5.0, node: 'Owentank/C_fight/no_target', why: 'sheep_yield', combat: true, attacked: false, attackers: [] } }, 'tank', 'Owentank');
+check('no target after an only-sheep lock was given back', f.text.includes('只剩羊时锁定的羊放掉了'), f);
 f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);
 check('main change', f.key === 'main' && f.type === 'event' && f.text.includes('Owentank → Owenlight'), f);
 f = g({ member: 'Owenheal', life: 'died' }, 'collector', null);
