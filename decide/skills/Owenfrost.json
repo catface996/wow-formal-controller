@@ -1,7 +1,7 @@
 {
   "character": "Owenfrost",
   "class": "mage",
-  "updated": "2026-12-08",
+  "updated": "2026-12-11",
   "note": "法师技能配置。守护启动时读一次；改了要重启守护。伤害、读条按经典 1.12 数值，按等级列；没列到的等级用比它低的最近一级。",
   "skills": {
     "Fireball": {
@@ -12,7 +12,8 @@
         "2": 2.0,
         "3": 2.5,
         "4": 3.0,
-        "5": 3.5
+        "5": 3.5,
+        "6": 3.5
       },
       "damage": {
         "1": 18,
@@ -34,7 +35,8 @@
         "2": 1.8,
         "3": 2.2,
         "4": 2.6,
-        "5": 3.0
+        "5": 3.0,
+        "6": 3.0
       },
       "damage": {
         "1": 19,
@@ -87,10 +89,12 @@
       "cast_s": 0,
       "radius_yd": 10,
       "damage": {
-        "1": 22
+        "1": 22,
+        "2": 35
       },
       "duration_s": {
-        "1": 8
+        "1": 8,
+        "2": 8
       },
       "note": "以自己为中心冰住怪；会打破附近的羊。v2 待实现"
     },
@@ -100,13 +104,16 @@
       "cast_s": 3.0,
       "radius_yd": 8,
       "damage": {
-        "1": 60
+        "1": 60,
+        "3": 173
       },
       "dot": {
-        "1": 48
+        "1": 48,
+        "3": 140
       },
       "duration_s": {
-        "1": 8
+        "1": 8,
+        "3": 8
       },
       "note": "按坐标施放。v2 待实现"
     },
@@ -116,7 +123,8 @@
       "cast_s": 0,
       "radius_yd": 10,
       "damage": {
-        "1": 34
+        "1": 34,
+        "3": 101
       },
       "note": "以自己为中心，要贴近怪群，v2 不用"
     },
@@ -218,6 +226,56 @@
       "use": "unconfigured",
       "enabled": true,
       "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Amplify Magic": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Blink": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Blizzard": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Cone of Cold": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Fire Ward": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Frost Ward": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Ice Armor": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Mana Shield": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Presence of Mind": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Remove Lesser Curse": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
     }
   }
 }

@@ -1,7 +1,7 @@
 {
   "character": "Owenlight",
   "class": "paladin",
-  "updated": "2026-12-08",
+  "updated": "2026-12-11",
   "note": "圣骑士技能配置。守护启动时读一次；改了要重启守护。",
   "skills": {
     "Blessing of Might": {
@@ -108,7 +108,8 @@
       "cast_s": 0,
       "radius_yd": 8,
       "duration_s": {
-        "1": 8
+        "1": 8,
+        "2": 8
       },
       "damage": {
         "1": 64,
@@ -128,6 +129,51 @@
       "use": "unconfigured",
       "enabled": true,
       "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Blessing of Salvation": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Concentration Aura": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Divine Favor": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Divine Intervention": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Divine Shield": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Frost Resistance Aura": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Seal of Justice": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Seal of Light": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Shadow Resistance Aura": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
     }
   }
 }

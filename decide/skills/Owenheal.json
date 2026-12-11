@@ -1,7 +1,7 @@
 {
   "character": "Owenheal",
   "class": "priest",
-  "updated": "2026-12-08",
+  "updated": "2026-12-11",
   "note": "治疗技能配置。守护启动时读一次；改了要重启守护。heal 是每级的平均治疗量（经典 1.12），用于降级选等级；cast_s 守护按施法用的那一级算读条时间（2026-12-04 起）。",
   "skills": {
     "Lesser Heal": {
@@ -149,6 +149,46 @@
       "use": "unconfigured",
       "enabled": true,
       "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Abolish Disease": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Holy Fire": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Levitate": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Mana Burn": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Mind Control": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Mind Vision": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Prayer of Healing": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Shadow Protection": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
     }
   }
 }

@@ -1,7 +1,7 @@
 {
   "character": "Owenblade",
   "class": "rogue",
-  "updated": "2026-12-08",
+  "updated": "2026-12-11",
   "note": "盗贼技能配置。守护启动时读一次；改了要重启守护。能量消耗、冷却从技能书读。",
   "skills": {
     "Sinister Strike": {
@@ -123,6 +123,27 @@
       "use": "unconfigured",
       "enabled": true,
       "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Ambush": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Blind": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Disarm Trap": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Kidney Shot": {
+      "use": "finisher",
+      "target": "enemy",
+      "enabled": true,
+      "note": "2026-12-11 训练学会。终结技，眩晕会打断读条；1 级每个连击点眩晕 1 秒（1-5 秒）。守护只拿它当打断链的第二个：Kick 之后、这只怪身上有连击点时（Supervisor msg_01d4ec619ba4 batch 1 R），打出后连击点清零"
     }
   }
 }

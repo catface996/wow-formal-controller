@@ -1,7 +1,7 @@
 {
   "character": "Owentank",
   "class": "warrior",
-  "updated": "2026-12-08",
+  "updated": "2026-12-11",
   "note": "坦克技能配置。守护启动时读一次；改了要重启守护。怒气消耗、冷却从技能书读。",
   "skills": {
     "Taunt": {
@@ -165,6 +165,26 @@
       "use": "unconfigured",
       "enabled": true,
       "note": "2026-12-08 新学会，还没配置用途"
+    },
+    "Berserker Rage": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Execute": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Intimidating Shout": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Slam": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-11 训练学会，未进规则"
     }
   }
 }
