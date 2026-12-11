@@ -25,7 +25,8 @@ servers, the route planner, the log file.
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
                     cancelled() ends one. While the collector backs off: once, after pace_s.
   backoff()         the collector's backoff as the record publishes it (backoff_of: {"on": True, "pace_s", ...} while
-                    the latest record is fresh and says so, else {"on": False, "stale"}). Meanwhile every call to a
+                    the latest record is fresh and says so (fresh: snapshot.is_stale's standard or the walker's
+                    snapshot_max_age_s, backoff_fresh), else {"on": False, "stale"}). Meanwhile every call to a
                     member goes out pace_s (3 s) after the last one to it (call and call_patient wait for that:
                     Live._enter / _pace_unlocked; call_now does not); pace_wait(m) says how long the next one to m would wait (the
                     walker holds a call for a later tick rather than wait inside one).
@@ -424,14 +425,27 @@ def record_stub(rec):
     return {k: rec.get(k) for k in ("ts", "poll_s", "backoff")} if isinstance(rec, dict) else None
 
 
-def backoff_of(rec, now=None):
+def backoff_fresh(rec, now=None, max_age_s=None):
+    """Whether backoff_of takes the record as fresh: by snapshot.is_stale's standard, or (max_age_s: Live.backoff
+    passes the walker's snapshot_max_age_s) at most max_age_s old and not more than snapshot.FUTURE_S in the future,
+    the standard live.view takes a record by since small-11 C (review-small11-20261210 medium: judged by is_stale's
+    3 s alone, a record 3-5 s old with the collector's backoff on gave the walker a view but no backoff, and its calls
+    on that view went out unpaced). Either one is enough: loot+ acts on a record by is_stale (Live.record), the walker
+    by snapshot_max_age_s, and the pacing holds for every record one of them acts on."""
+    if not snapshot.is_stale(rec, now):
+        return True
+    age = snapshot.age_s(rec, now)
+    return max_age_s is not None and age is not None and -snapshot.FUTURE_S <= age <= max_age_s
+
+
+def backoff_of(rec, now=None, max_age_s=None):
     """The collector's backoff as the long move follows it, from a snapshot record (or its record_stub):
     {"on": True, "since", "why", "poll_s", "configured_s", "slowed", "pace_s" (a member's game calls at least this far
-    apart: the published pace_s, BACKOFF_POLL_S at least)} while the record is fresh and its "backoff" is on; else
-    {"on": False, "stale": True when there is no fresh record (the collector stopped or is late: the long move paces
-    as it always did)}. The collector's rounds keep their period meanwhile (only its extra reads slow down), so the
-    long move judges its views as always."""
-    if not isinstance(rec, dict) or snapshot.is_stale(rec, now):
+    apart: the published pace_s, BACKOFF_POLL_S at least)} while the record is fresh (backoff_fresh; max_age_s: the
+    walker's snapshot_max_age_s) and its "backoff" is on; else {"on": False, "stale": True when there is no fresh
+    record (the collector stopped or is late: the long move paces as it always did)}. The collector's rounds keep their
+    period meanwhile (only its extra reads slow down), so the long move judges its views as always."""
+    if not isinstance(rec, dict) or not backoff_fresh(rec, now, max_age_s):
         return {"on": False, "stale": True}
     b = rec.get("backoff")
     if not isinstance(b, dict) or b.get("on") is not True:
@@ -467,6 +481,7 @@ class Live:
         self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
         self.sent_t = {}             # member -> mono() when its last game call went out (Live._enter)
         self.bo_rec = self.bo_read_t = None   # the last snapshot record read (record_stub) and when (mono)
+        self.party_last = None       # small-11 C: the last good /api/party answer and when it came (mono): view
 
     def clock(self):
         return time.time()
@@ -639,15 +654,45 @@ class Live:
             return json.loads(r.read().decode("utf-8"))
 
     def view(self):
+        """The walker's view (compose), or None. small-11 C (osc22 report 2.1): a record is fresh by the walker's own
+        snapshot_max_age_s (5 s; also not more than snapshot.FUTURE_S in the future), not snapshot.is_stale's 3 s,
+        which dropped it first and left the walker's setting with nothing to do (22:11: records 3.0-3.7 s old made
+        most of the stale ticks). /api/party failing (a timeout, a refused or broken answer) reuses the last good
+        answer with its age_s grown by the time since it came; compose's snapshot_max_age_s check on that age
+        bounds the reuse. The record's age is checked again once /api/party has answered or failed
+        (review-small11-20261210 low 1: a 1.5 s timeout before the reuse made a 4.9 s record 6.4 s old)."""
         rec = snapshot.read(self.snapshot_path)
         self._note_record(rec)
-        if not rec or snapshot.is_stale(rec):
+        if self._record_age(rec) is None:
             return None
         try:
             party = self._get("/api/party")
         except (OSError, ValueError, http.client.HTTPException):
+            party = self._party_again()
+            if party is None:
+                return None
+        else:
+            if isinstance(party, dict) and party.get("ok") and isinstance(party.get("age_s"), (int, float)):
+                self.party_last = (party, self.mono())
+        if self._record_age(rec) is None:
             return None
         return compose(rec, party, self.cfg["snapshot_max_age_s"])
+
+    def _record_age(self, rec):
+        """small-11 C: the record's age now while the walker may act on it (at most snapshot_max_age_s, not more than
+        snapshot.FUTURE_S in the future), else None."""
+        age = snapshot.age_s(rec, self.clock()) if isinstance(rec, dict) else None
+        if age is None or age > self.cfg["snapshot_max_age_s"] or age < -snapshot.FUTURE_S:
+            return None
+        return age
+
+    def _party_again(self):
+        """small-11 C: the last good /api/party answer, its age_s plus the seconds since it came; None without one."""
+        last = self.party_last
+        if last is None:
+            return None
+        party, t = last
+        return dict(party, age_s=float(party["age_s"]) + max(0.0, self.mono() - t))
 
     def _note_record(self, rec):
         self.bo_rec, self.bo_read_t = record_stub(rec), self.mono()
@@ -675,11 +720,12 @@ class Live:
         return out
 
     def backoff(self):
-        """The collector's backoff now (backoff_of the latest snapshot record; the snapshot is read again when the
-        last read, by view or here, is BACKOFF_READ_S old)."""
+        """The collector's backoff now (backoff_of the latest snapshot record, fresh by snapshot.is_stale or by the
+        walker's snapshot_max_age_s as view takes it; the snapshot is read again when the last read, by view or here,
+        is BACKOFF_READ_S old)."""
         if self.bo_read_t is None or self.mono() - self.bo_read_t >= BACKOFF_READ_S:
             self._note_record(snapshot.read(self.snapshot_path))
-        return backoff_of(self.bo_rec, self.clock())
+        return backoff_of(self.bo_rec, self.clock(), self.cfg.get("snapshot_max_age_s"))
 
     def pace_wait(self, member):
         """Seconds until a game call to this member may go out: pace_s after its last one while the collector backs

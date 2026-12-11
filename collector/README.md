@@ -141,6 +141,7 @@
 
 - 坐标一律是 `[x, y, z]`。
 - `ts` 是本轮开始发请求的时刻（数据年龄按它算），`written_ts` 是写记录的时刻，`round_ms` 是两者之差；`time` 是 `ts` 的 UTC 文本。`status_read` 是这一轮请求了 `status` 的角色，`waiting` 是调用还没回来的角色（见上面"截止时间"）。`backoff` 是采集的退避状态，没在退避时是 `null`（见上面"共享的退避状态"）。
+- 每分钟统计里的轮次耗时（small-11 D，Supervisor msg_93d1da71e80d）：`round_ms_avg` / `round_ms_max` 只到读完为止（`written_ts` 的那个时刻）。2026-12-10 22:09–22:14 采集每分钟只跑 36–42 轮，`round_ms` 却和平时一样，多出来的时间在读完以后，旧的统计看不出来（分析报告 osc22 第 2.4 节）。现在加两项：`gap_ms_max` 是这一分钟里相邻两轮开始时刻（`ts`）之间最长隔了多少毫秒（读数方实际感受到的就是它：快照年龄超过 3 秒、长途移动判成数据不新鲜，就是这个间隔加上写入延迟；跨分钟的那一段算在后一轮的分钟里，这一分钟只有一轮而且之前没有轮时不写）；`post_ms_avg` / `post_ms_max` 是每轮读完以后到等下一轮之前花的时间（建记录、写快照、写物品文件、视野缓存、控制台那一行、每分钟统计），平均和最慢，只在主循环（`run`）里量；写出统计的那一轮自己的这段时间算进下一分钟。正常时间隔约等于 `poll_s`（默认 1000 ms）、读完以后几十毫秒；间隔变长而 `round_ms` 和读完以后都没变，就是睡眠晚醒（整机 CPU 不够），读完以后变长就是收尾处理慢。控制台的统计行在"每轮平均 … ms、最慢 … ms"后面加"，相邻两轮开始最多相隔 N ms，读完以后（写记录、整理、统计）每轮平均 A ms、最慢 B ms"（没有这两项的旧采集器不显示）。
 - `power` 是角色的能量条，`type` 为 `mana`（法力）、`rage`（怒气）或 `energy`（能量）。
 - `attacked` 表示有没有怪在打这个角色，`attackers` 是攻击者清单，近的在前。
   - `seen: true`：有人看得见这个怪，而且它的目标就是这个角色。
@@ -421,6 +422,6 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
 - `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过；`test_loot_window.py` / `test_party_items.py` 是 loot+ 第 0 阶段的，用 `loot_world.py` 的假世界，`window_off_records.jsonl` 是 1345a3a 的采集器对同一场景写的记录，窗口关时逐行对比。以后记录格式有意改动时，要重新生成这个文件并在提交里写明）
 
-运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`data/party_items.json`（队员物品，读到新数据时写）；采集器只读、由 loot+ 写的 `data/lootplus/corpse_request.json`（按请求开尸体窗口）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`data/party_items.json`（队员物品，读到新数据时写）；采集器只读、由 loot+ 写的 `data/lootplus/corpse_request.json`（按请求开尸体窗口）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`gap_ms_max` / `post_ms_avg` / `post_ms_max`：相邻两轮开始最长的间隔、每轮读完以后的耗时，见上面记录字段说明后的"轮次耗时"；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
 
 成员记录的 `transports`（2026-12-06 新增，只加不改）：这个成员自己的 look 列出的船、飞艇、地铁车、电梯，每个 {id, name, type, pos, state（docked / moving）, departs_in_sec, distance}；看不到时是空列表，这一轮读不到这个成员时是 null。长途移动（`longmove/`）用它上下车，不再自己调用游戏。

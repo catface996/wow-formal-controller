@@ -263,6 +263,16 @@ DECK_MOVE_MARGIN_S = 2.0
 # last fix or accepted board_transport, says he is aboard and swims or his breath bar drains; DECK_LOW_YD below the
 # main alone never (a lower deck level, breathing)
 ALL_OFF_S = 10.0
+# small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d): the path index looks this far along the
+# path from path[i] for the leg the main stands on after a data gap (Walker._caught_up; step_yd when that is longer:
+# a gap can let the main walk a whole step past path[i], review-small11-20261210 low 4)
+CARROT_AHEAD_YD = 40.0
+GAP_KEYS = ("stale", "unread")   # small-11 B: the waits for data, which pause the no-progress clock (_restart_progress)
+# small-11 C (osc22 report 2: 85-95 % of 22:11's stale ticks were one quick tick, the snapshot 3.0-3.7 s old): the
+# "stale" wait only on the 3rd tick in a row without a usable view; the 1st and 2nd send nothing and change nothing
+# (the main walks on to the step it has, at most step_yd; a fight is the guards' and pauses the walk a tick or two
+# late). stale_max_s's stop counts from the 1st as always
+STALE_TICKS = 3
 
 
 def d3(a, b):
@@ -399,6 +409,14 @@ def route_rest(path, p):
     return best
 
 
+def seg_near(p, a, b):
+    """p's nearest point on the segment a-b (3-D) -> (yards from p to it, yards from a to it along the segment)."""
+    ab = [b[i] - a[i] for i in range(3)]
+    ll = sum(x * x for x in ab)
+    f = 0.0 if ll <= 0.0 else max(0.0, min(1.0, sum((p[i] - a[i]) * ab[i] for i in range(3)) / ll))
+    return d3(p, [a[i] + ab[i] * f for i in range(3)]), f * math.sqrt(ll)
+
+
 class Walker:
     def __init__(self, deps, cfg):
         self.deps, self.cfg = deps, cfg
@@ -494,6 +512,7 @@ class Walker:
     def _reset_timers(self):
         self.follow_t, self.calm_since, self.rest_since, self.far_since = {}, None, None, None
         self.hit_since = self.stale_since = self.unread_since = None
+        self.stale_n = 0             # small-11 C: ticks in a row without a usable view (STALE_TICKS)
 
     def reload_outbox(self):
         """Read the outbox file again (the service after an outbox command's lock, before recover_outbox)."""
@@ -1649,15 +1668,20 @@ class Walker:
         if self.stop_req:
             why, self.stop_req = self.stop_req, None
             return self._stop(why)
-        c, now = self.cfg, self.deps.clock()
+        c = self.cfg
         v = self.deps.view()
-        if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
+        now = self.deps.clock()   # review-small11 low 1: after the view (live.view may wait 1.5 s for /api/party)
+        # low 3: one record read unchanged less long than stuck_s (else it looks like a main standing still: a strike)
+        if not v or now - float(v.get("ts") or 0) > min(c["snapshot_max_age_s"], c["stuck_s"] - 1.0):
             if self.stale_since is None:
                 self.stale_since = now
             if now - self.stale_since > c["stale_max_s"]:
                 return self._stop(f"采集或共享信息的数据断了 {c['stale_max_s']:.0f} 秒（模块没在运行？）")
+            self.stale_n += 1
+            if self.stale_n < STALE_TICKS:
+                return              # small-11 C: no order this tick; the walk, its wait, its clocks as they are
             return self._wait("stale", "采集 / 共享信息的数据不新鲜，等待")
-        self.stale_since = None
+        self.stale_since, self.stale_n = None, 0
         self.view_now = v
         self.view_age_s = max(0.0, now - num(v.get("ts"), now))
         self._learn_danger(v, now)
@@ -1729,6 +1753,7 @@ class Walker:
             self.wait, self.calm_since = why, None
             if self.w:
                 self.w["hist"] = []
+                self._restart_progress()
             return
         if self.wait and self.wait[0] == "grace":
             self.wait = None                      # module 2 called it a hold (or it is over): go on
@@ -1830,6 +1855,7 @@ class Walker:
         fields for the resume event (the pre-start rest's)."""
         if replan or (self.lt is None and self.lp is None):
             self._pause_close(now)    # a stale / unread wait inside the loot stage keeps the fight time open
+        gap = bool(self.wait and self.wait[0] in GAP_KEYS)
         if self.wait:
             self.log("resume", key=self.wait[0], **extra)
         self.wait, self.far_since, self.hit_since = None, None, None
@@ -1839,6 +1865,11 @@ class Walker:
             self.r["t0"], self.r["sent"] = now, {}
         if self.w:
             self.w["hist"] = []
+            gap_t = self.w.pop("gap_t", None)
+            if gap and not replan and gap_t is not None:
+                self.w["gap_s"] = self.w.get("gap_s", 0.0) + max(0.0, now - gap_t)   # small-11 B
+            else:
+                self._restart_progress()
             self.w["start_wait"] = None     # D': the start's wait for a companion starts again too (as far_since)
             # the water wait starts again too (review-breath-w1-w5-20261209 item 4: a fight / rest while someone was
             # short of air counted for water_max_s; as the straggler's far_since above). Not water_air: it says this
@@ -2175,6 +2206,21 @@ class Walker:
         self.wait = (key, text)
         if self.w:
             self.w["hist"] = []        # standing while it waits is no sign of being stuck
+            if key in GAP_KEYS:
+                self.w.setdefault("gap_t", self.deps.clock())   # small-11 B: the no-progress clock pauses
+            else:
+                self._restart_progress()
+
+    def _restart_progress(self):
+        """The no-progress clock (w["prog"], noprog_s) starts again at the next walking tick: every wait, pause, plan
+        and the held step's stand. Not a data gap (small-11 B, GAP_KEYS): _wait notes when it began, _resumed adds its
+        seconds to w["gap_s"], and the next walking tick moves the clock on by them, so the seconds before the gap
+        still count (22:11-22:14 Silverpine: 31 stale waits restarted it, the longest stretch without one was 15.8 s,
+        and the swing went on for 218 s)."""
+        if self.w:
+            self.w["prog"] = None
+            self.w.pop("gap_t", None)
+            self.w.pop("gap_s", None)
 
     def _call(self, member, tool, patient=False, now=False, **args):
         """patient (only where one failure stops the whole move): deps.call_patient, which sends a call the server
@@ -3196,8 +3242,12 @@ class Walker:
         fresh = not w["hist"]                     # every wait / pause / plan empties it: progress starts again
         self._start_clock(now, fresh)
         w["hist"] = [h for h in w["hist"] if now - h[0] <= c["stuck_s"] + 1.5] + [(now, mp)]
+        gap = w.pop("gap_s", None)
         if fresh:
-            w["prog"] = None
+            if gap is not None and w.get("prog") is not None:
+                w["prog"]["t"] += gap             # small-11 B: after a data gap the clock goes on, less the gap
+            else:
+                w["prog"] = None
         if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"]:
             w["strikes"], w["strike_at"] = 0, None   # it got going again: earlier stops do not add up
         if w["sent"] is not None and now - w["hist"][0][0] >= c["stuck_s"] and \
@@ -3250,6 +3300,7 @@ class Walker:
                 # main is still judged stuck (review-mcp-keepalive-final-20261209 item 1: each held resend cleared it)
                 if new:
                     w["hist"] = []
+                    self._restart_progress()
                 return
             if lift and not new:
                 return self._send_step(mp, w["sent"], again=True, lift=True)
@@ -3609,6 +3660,7 @@ class Walker:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[],
                  last_path=path)                       # kept when a pause clears the path (a boat's wait point)
+        self._restart_progress()
         self._ship_wait_cut(seg, mp)                # small-3 item 1: a ship's pier: the walk ends at the wait point
         bad = self._danger_path(mp, w["path"], seg) or self._water_path(mp, w["path"])   # small-4 C: water on it
         if bad:
@@ -3625,7 +3677,7 @@ class Walker:
         """The point `step` yd ahead of the main along the path (checkpoints it already reached skipped).
         -> (point, whether it is the path's last point)."""
         path, reach = w["path"], self.cfg["reach_yd"]
-        i = w["i"]
+        i = self._caught_up(mp, path, w["i"], reach, max(CARROT_AHEAD_YD, self.cfg["step_yd"]))
         while i < len(path) - 1 and (d3(mp, path[i]) <= reach or d3(mp, path[i + 1]) < d3(path[i], path[i + 1])):
             i += 1
         w["i"] = i
@@ -3637,6 +3689,38 @@ class Walker:
             left -= d
             pos = path[j]
         return path[-1], True
+
+    @staticmethod
+    def _caught_up(mp, path, i, reach, ahead=CARROT_AHEAD_YD):
+        """small-11 A (2026-12-10 22:11-22:14 Silverpine, Supervisor msg_93d1da71e80d; the analyst's osc22 report): the
+        main ran past path[i] and the short leg after it between two readings (4 reads of one old record, then 3 s of
+        stale views): it never came within reach_yd of path[i] nor nearer to path[i + 1] than path[i] is, so the index
+        stayed behind it, every step went back through path[i] and landed 3 yd from the main, the next one 3 yd the
+        other way: 62 steps between two points 3.1 yd apart for 218 s. Here the main stands within reach_yd of neither
+        the leg to path[i] nor the leg after it: the index goes on to the first leg further along that it stands
+        within reach_yd of, its nearest point at most `ahead` yd along the path from path[i] (a leg further on that
+        only passes near it, a hairpin's way back, is not taken; _carrot passes CARROT_AHEAD_YD or step_yd when that is
+        longer, review-small11-20261210 low 4: in a gap the main can walk a whole step, up to step_yd, past path[i]).
+        Forward only; on either of those two legs it stays where it is, as before. Without a data gap that is every
+        walk but one with tight turns (a zigzag slope, a small spiral, a detour of small radius; review-small11-20261210
+        low 2): the step point lies across the turn, the main walking straight to it leaves both legs by more than
+        reach_yd, and where the walker before sent it back through path[i], swung and struck once (still /
+        no_progress) before planning again from where it stood, the index now goes on to the leg it stands by
+        (test_gaps: the zigzag slope). -> the index to go on from."""
+        if i >= len(path) - 1:
+            return i
+        for k in (i - 1, i):
+            if k >= 0 and seg_near(mp, path[k], path[k + 1])[0] <= reach:
+                return i
+        along = d3(path[i], path[i + 1])
+        for j in range(i + 1, len(path) - 1):
+            if along > ahead:
+                break
+            off, into = seg_near(mp, path[j], path[j + 1])
+            if off <= reach and along + into <= ahead:
+                return j
+            along += d3(path[j], path[j + 1])
+        return i
 
     def _fly(self, v, mem, mp, seg, now):
         c, f = self.cfg, self.f

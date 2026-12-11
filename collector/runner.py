@@ -234,6 +234,11 @@ class Collector:
         self.quest_since = {}     # member -> the last round (self.seq) it was skipped for fighting (or unread): its
         # wait counts from there (follow-up review 2026-12-08: one coming back must not push the others to 4-5 rounds)
         self.last_round_ms = 0    # how long the last round took (a slow one: no bag read in the next)
+        # small-11 D (osc22 report 2.4: 22:11 had 37-39 rounds a minute with round_ms as always): the minute summary's
+        # gap_ms_max (the longest time between two rounds' starts, t0 to t0) and post_ms_avg / _max (a round's time
+        # after its reads: the record, the snapshot write, the sightings, the console line, the minute summary)
+        self.last_t0 = None       # the last round's start (t0)
+        self.read_end = None      # this round's reads ended then (round's now); post_done takes it
         # loot+ phase 0 (module docstring): the corpse window
         self.fight_t = None       # the start (t0) of the last round whose record had a fight sign (record.fight_sign)
         self.crowded = set()      # members whose last corpse look came back full: theirs alternate with alive looks
@@ -328,7 +333,7 @@ class Collector:
                 "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": [],
                 "backoff_rounds": 0, "held_rounds": 0,
                 "items": 0, "items_failed": 0, "items_write_failed": 0, "window_rounds": 0, "corpse_looks": 0,
-                "corpse_full": 0}
+                "corpse_full": 0, "gap_ms_max": None, "post_ms": []}
 
     def count_full(self, looks):
         """The every-round looks that came back with LOOK_ARGS' limit of units (40: farther ones were cut, a party
@@ -688,6 +693,10 @@ class Collector:
         if self.pool is None:
             self.pool = ThreadPoolExecutor(max_workers=len(self.members))
         t0 = self.clock()
+        if self.last_t0 is not None:
+            gap = round((t0 - self.last_t0) * 1000)
+            self.stats["gap_ms_max"] = max(gap, self.stats["gap_ms_max"] or 0)
+        self.last_t0, self.read_end = t0, None
         deadline = self.deadline_s
         held = self.extras_held(t0)     # backing off, nobody fights, an extra-read round less than 3 s ago: looks only
         due = [] if held else self.status_due(t0)
@@ -775,6 +784,7 @@ class Collector:
             why = lk["_error"] if isinstance(lk, dict) and lk.get("_error") else "not read: an earlier call failed"
             self.learn_items(item_member, item_key, res[item_member].get(item_key), t0, why=why)
         now = self.clock()
+        self.read_end = now
         self.update_backoff(now, self.backoff_hits(res), self.backoff_hits(ended))
         asked = [n for n in due if n in futs]   # status requested this round (a busy member was not asked)
         for n in asked:
@@ -991,6 +1001,7 @@ class Collector:
         if not st["rounds"] or (not force and secs < SUMMARY_S):
             return
         ms = st["ms"] or [0]
+        post = st["post_ms"]
         conn_now = mcp.conn_counts()   # this process's MCP requests and new connections (collector/mcp.py keep-alive)
         conn, self.conn_mark = mcp.conn_summary(conn_now, self.conn_mark), conn_now
         self.log({"summary": {"seconds": round(secs), "rounds": st["rounds"], **self.tun,
@@ -1004,9 +1015,21 @@ class Collector:
                               "status_failed": st["status_failed"], "write_failed": st["write_failed"],
                               "timeouts": st["timeouts"],
                               "errors": st["errors"], "round_ms_avg": round(sum(ms) / len(ms)), "round_ms_max": max(ms),
+                              **({"gap_ms_max": st["gap_ms_max"]} if st["gap_ms_max"] is not None else {}),
+                              **({"post_ms_avg": round(sum(post) / len(post)), "post_ms_max": max(post)} if post
+                                 else {}),
                               **({"mcp_conn": conn} if conn else {}), **self.backoff_summary(),
                               **self.lootplus_summary()}})
         self.stats = self._new_stats()
+
+    def post_done(self):
+        """small-11 D: the round just run, from the end of its reads (round's now) to here (run calls this after the
+        console line and the minute summary, before the wait for the next round) -> this minute's post_ms; nothing
+        for a round that failed before its reads ended. The round whose summary was written counts in the next
+        minute."""
+        if self.read_end is not None:
+            self.stats["post_ms"].append(round((self.clock() - self.read_end) * 1000))
+            self.read_end = None
 
     def lootplus_summary(self):
         """The minute summary's loot+ phase 0 counts, only when there were any: "items" {"reads" (quest_log /
@@ -1068,6 +1091,7 @@ class Collector:
                                   "at": where(e)})
                 n += 1
                 self.summary()
+                self.post_done()
                 if rounds and n >= rounds:
                     break
                 self.wait_next(started)

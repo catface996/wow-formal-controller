@@ -276,6 +276,67 @@ class Loop(Base):
         self.assertTrue(log[-1]["stopped"])
 
 
+class RoundTiming(Base):
+    """small-11 D (Supervisor msg_93d1da71e80d; osc22 report 2.4: 22:11 had 37-39 rounds a minute while round_ms was
+    as always, the time went after the reads): the minute summary's gap_ms_max (the longest time from one round's
+    start to the next one's) and post_ms_avg / post_ms_max (a round's time after its reads: the record, the snapshot
+    write, the sightings, the console line, the minute summary)."""
+
+    def summaries(self):
+        return [json.loads(x)["summary"] for x in (self.tmp / "logs" / "collector.jsonl").read_text(
+            encoding="utf-8").splitlines() if '"summary"' in x]
+
+    def test_the_longest_gap_and_the_time_after_the_reads(self):
+        """poll_s 2; the reads take 0.25 s, the console line of round 2 2.5 s, the others 0.4 s: round 3 starts 3.05 s
+        after round 2 (MIN_GAP_S after it), the others 2 s apart."""
+        from unittest import mock
+        slow = iter([0.4, 2.5, 0.4, 0.4])
+
+        def out(text):
+            self.clock.t += next(slow)
+        self.c.out = out
+        starts = []
+        orig, real_wait = self.c.round, runner.wait
+
+        def round_():
+            starts.append(self.clock.t)
+            return orig()
+
+        def reads(fs, timeout=None):
+            done = real_wait(fs, timeout=timeout)
+            self.clock.t += 0.25
+            return done
+        self.c.round = round_
+        with mock.patch.object(runner, "wait", reads):
+            self.c.run(rounds=4, quiet=False)
+        self.assertEqual([round(b - a, 3) for a, b in zip(starts, starts[1:])], [2.0, 3.05, 2.0])
+        s = self.summaries()[-1]
+        self.assertEqual(s["rounds"], 4)
+        self.assertEqual(s["gap_ms_max"], 3050)
+        self.assertEqual((s["post_ms_avg"], s["post_ms_max"]), (925, 2500), "from the end of the reads")
+        self.assertEqual(s["round_ms_max"], 250)
+
+    def test_a_minute_of_one_round_or_without_the_loop_says_nothing_it_did_not_measure(self):
+        self.c.round()
+        self.c.summary(force=True)
+        self.clock.t += 2.5
+        self.c.round()
+        self.c.summary(force=True)
+        first, second = self.summaries()
+        self.assertNotIn("gap_ms_max", first, "the first round: nothing before it")
+        self.assertEqual(second["gap_ms_max"], 2500, "the gap reaches into the minute of the later round")
+        self.assertFalse({"post_ms_avg", "post_ms_max"} & (set(first) | set(second)), "no run loop: not measured")
+        self.clock.t += 2.0
+        self.c.round()
+        self.clock.t += 0.3
+        self.c.post_done()
+        self.clock.t += 0.5
+        self.c.post_done()                                  # once a round
+        self.c.summary(force=True)
+        third = self.summaries()[-1]
+        self.assertEqual((third["post_ms_avg"], third["post_ms_max"], third["gap_ms_max"]), (300, 300, 2000))
+
+
 OPEN_FILES = "look: sidecar transport error (127.0.0.1:8889): Too many open files (os error 24)"
 
 
