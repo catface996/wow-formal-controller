@@ -3600,8 +3600,13 @@ class Walker:
         other way: 62 steps between two points 3.1 yd apart for 218 s. Here the main stands within reach_yd of neither
         the leg to path[i] nor the leg after it: the index goes on to the first leg further along that it stands
         within reach_yd of, its nearest point at most CARROT_AHEAD_YD along the path from path[i] (a leg further on
-        that only passes near it, a hairpin's way back, is not taken). Forward only; on either of those two legs (every
-        walk without a data gap) it stays where it is, as before. -> the index to go on from."""
+        that only passes near it, a hairpin's way back, is not taken). Forward only; on either of those two legs it
+        stays where it is, as before. Without a data gap that is every walk but one with tight turns (a zigzag slope,
+        a small spiral, a detour of small radius; review-small11-20261210 low 2): the step point lies across the
+        turn, the main walking straight to it leaves both legs by more than reach_yd, and where the walker before
+        sent it back through path[i], swung and struck once (still / no_progress) before planning again from where it
+        stood, the index now goes on to the leg it stands by (test_gaps: the zigzag slope). -> the index to go on
+        from."""
         if i >= len(path) - 1:
             return i
         for k in (i - 1, i):

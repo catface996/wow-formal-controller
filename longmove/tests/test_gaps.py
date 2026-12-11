@@ -241,7 +241,8 @@ class TheIndexCatchesUp(unittest.TestCase):
     def test_without_a_data_gap_the_steps_are_the_same_as_before(self):
         """Every view fresh: the same move_to calls (time, member, point) and the same events as the walker before
         small-11 A, on the 22:11 path from its start, a straight walk, a switchback and a path of short jagged legs
-        (path_plan's every 8 yd)."""
+        (path_plan's every 8 yd): paths where the main walking to its step stays within reach_yd of the legs around
+        path[i] (tight turns differ: the next test)."""
         bend = [(0, 0, 0), (0, 60, 0), (60, 60, 0), (60, -60, 0), (400, 0, 0)]
         jag = [(8.0 * k, 2.5 * math.sin(k * 1.7) + (3.0 if k % 5 == 0 else 0.0), 0.4 * math.sin(k / 3.0))
                for k in range(76)]
@@ -260,6 +261,29 @@ class TheIndexCatchesUp(unittest.TestCase):
             self.assertEqual(out["new"][0], "arrived", name)
             self.assertGreater(len([c for c in out["new"][1] if c[2] == "move_to" and c[1] == "Owentank"]), 5, name)
             self.assertEqual(out["old"], out["new"], name)
+
+    def test_a_tight_zigzag_slope_without_a_gap_goes_on_where_it_used_to_strike(self):
+        """review-small11-20261210 low 2: without a data gap A changes walks with tight turns. A zigzag slope of 4
+        layers 6 yd apart, each 4.5 yd higher, legs of 30 yd, every view fresh: the step point lies across the turn,
+        the main walks straight to it and stands more than reach_yd from both legs around path[i]; the walker before
+        small-11 A (old_carrot) sent it back, swung, struck once (still) and arrived after 34 s; now no strike and
+        20 s (at least 6 s sooner)."""
+        path = []
+        for k in range(4):
+            a, b = (0.0, 30.0) if k % 2 == 0 else (30.0, 0.0)
+            path += [(a, 6.0 * k, 4.5 * k), (b, 6.0 * k, 4.5 * k)]
+        path.append((path[-1][0] - 60.0, path[-1][1], path[-1][2]))
+        out = {}
+        for which in ("old", "new"):
+            wd, w, _ = replay(80, carrot=old_carrot if which == "old" else None, stale=(), frozen=None, path=path,
+                              start=path[0], end=path[-1])
+            out[which] = (w.phase, wd.now - wd.t0, strikes(wd), wd.sent("move_to", "Owentank"))
+        self.assertEqual(out["new"][0], "arrived")
+        self.assertEqual(out["new"][2], [])
+        self.assertEqual(out["old"][0], "arrived", "the reference arrives too, after its strike")
+        self.assertEqual([how for _t, how in out["old"][2]], ["still"])
+        self.assertLessEqual(out["new"][1], out["old"][1] - 6.0, (out["new"][1], out["old"][1]))
+        self.assertNotEqual(out["new"][3], out["old"][3])
 
 
 class Dark(World):
