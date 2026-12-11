@@ -13,7 +13,9 @@ lists (decide/trees/tank.py status_only / hidden_lock / FAR_LOCK row unseen, 081
 review-guard-hp0-20261211 (Supervisor msg_172a340b7198): f3y a hidden lock gives way the round a mob of the record
 fights the party (item 1); f3u the far-lock rows with the status's distance from the member it attacks: in an
 instance by id only within 8 yd of that member (hidden_on_member, never G2), on a continent without a position
-30 yd and the 4 s wait (unseen after in_instance) (item 2). Left out as equivalent: f3
+30 yd and the 4 s wait (unseen after in_instance) (item 2); f3k a status read no later than the round the tank
+saw its lock die does not lock that corpse again (read_before_kill, low 1). Left out as equivalent: f3k taking
+c.now for the record's ts (the Sims' records carry ts = the guard's clock); f3
 dropping `name in away` from status_only's member check (decide/context.py gives an away member the state "away",
 which the state check already leaves out); in decide/notarget.py the same check is pinned by its unit test's fake
 context, which does not do that."""
@@ -168,6 +170,20 @@ MUTS = [
     ("f3u the unseen row before the instance rows", T,
      '    ("outranked",     outranked_far,   go_outranked),',
      '    ("unseen0",       unseen,          wait_unseen),\n    ("outranked",     outranked_far,   go_outranked),', F3),
+    # f3 fix round, low 1 (Supervisor msg_172a340b7198 3): a status read before the kill does not lock the corpse
+    ("f3k a stale status locks a kill again", T, "                    or read_before_kill(c, aid, rec):",
+     "                    or False:", F3),
+    ("f3k a status read in the death round counts", T, '        return record_ts(c) - float(age) <= k["src"]',
+     '        return record_ts(c) - float(age) < k["src"]', F3),
+    ("f3k a status read after the kill left out too", T, '        return record_ts(c) - float(age) <= k["src"]',
+     "        return True", F3),
+    ("f3k unknown age: never left out", T, '    return c.now - k["t"] < STATUS_LAG_S', "    return False", F3),
+    ("f3k unknown age: always left out", T, '    return c.now - k["t"] < STATUS_LAG_S', "    return True", F3),
+    ("f3k 5 s", T, "STATUS_LAG_S = 3.0 ", "STATUS_LAG_S = 5.0 ", F3),
+    ("f3k any lock end", T, '    k = (c.memory.get("killed") or {}).get(aid)',
+     '    k = next(({"t": e["t"], "src": e["t"]} for e in c.memory.get("lock_ended") or []\n'
+     '              if str(e["id"]) == aid), None)', F3),
+    ("f3k only the last kill kept", T, 'if c.now - v["t"] <= S.DEAD_FORGET_S}', "if False}", F3),
 ]
 
 

@@ -1838,6 +1838,73 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual(got, [("far_lock/coming", None), ("far_lock/coming", None), ("far_lock/on_healer", "attack")],
                          "a position: coming, on_healer, as any lock (the status distance is not read)")
 
+    # ---- review-guard-hp0-20261211 low 1: a status older than the kill does not lock the corpse again ----
+    def kill_then_listed(self, who, age0):
+        """Lock A 2 yd from the tank, on `who`; then A dies (gone from the record next to the tank) while `who`'s
+        status, read age0 s before that round (None: unknown), still lists it (seen false). -> the Sim."""
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), who)])
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.mobs = []
+        hidden(s, who, "A", pos=(2, 0, 0), name="Mob A")
+        s.party[who]["status_age_s"] = age0
+        return s
+
+    def test_a_status_read_before_the_kill_does_not_lock_the_corpse_again(self):
+        for who in ("Owentank", "Owenheal"):                            # probes P3 / P3b
+            for age0 in (1.5, 0.0):                                     # read a round before / in the death round
+                s = self.kill_then_listed(who, age0)
+                d = s.round()
+                self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills"), d["by"]),
+                                 (None, ["dead"], 1, P + "no_target"), f"{who} {age0}")
+                s.party[who]["status_age_s"] = age0 + 1.0               # the same status, a round older
+                d = s.round()
+                self.assertEqual((s.lock(), d["by"], d["action"]), (None, P + "no_target", None), f"{who} {age0}")
+                s.party[who]["status_age_s"] = 0.2                      # read after the kill: alive (behind a wall)
+                s.round()
+                self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills")), ("A", ["dead"], 1),
+                                 f"{who} {age0}: a status read after the death round counts")
+
+    def test_a_status_of_unknown_age_counts_3_s_after_the_kill(self):
+        s = self.kill_then_listed("Owentank", None)
+        got = []
+        for _ in range(4):
+            s.round()
+            got.append(s.lock())
+        self.assertEqual(got, [None, None, None, "A"], "for STATUS_LAG_S after the kill it is left out")
+
+    def test_two_kills_in_a_row_neither_corpse_locked_again(self):
+        s = Sim()
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (3, 0, 0), "Owentank")])
+        s.round()
+        first = s.lock()
+        s.mobs = [y for y in s.mobs if y["id"] != first]                 # the first one dies
+        s.round()
+        second = s.lock()
+        self.assertEqual(({first, second}, s.ended()), ({"A", "B"}, ["dead"]))
+        s.mobs = []                                                     # the second one dies a round later
+        for mid in (first, second):
+            hidden(s, "Owentank", mid, pos=(2, 0, 0), name="Mob " + mid)
+        s.party["Owentank"]["status_age_s"] = 2.5                       # read before both deaths
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended(), s.guard.memory.get("kills"), d["by"]),
+                         (None, ["dead", "dead"], 2, P + "no_target"))
+
+    def test_a_lock_gone_out_of_view_is_taken_back_from_a_status(self):
+        s = Sim()
+        s.fight([mob("A", (20, 0, 0), "Owenheal")])
+        s.round()
+        self.assertEqual(s.lock(), "A")
+        s.mobs = []                                                     # behind a wall 20 yd off: no death sign
+        hidden(s, "Owenheal", "A", pos=(20, 0, 0), name="Mob A")
+        s.party["Owenheal"]["status_age_s"] = 1.5
+        for _ in range(3):
+            d = s.round()
+            self.assertEqual(d["by"], P + "lock_out_of_view")
+        s.round()
+        self.assertEqual((s.lock(), s.ended()), ("A", ["gone"]), "no kill: a status lists it, it is the lock again")
+
     def test_a_mob_the_record_lists_goes_first(self):
         s = Sim()
         s.fight([mob("A", (8, 0, 0), "Owenfrost")])

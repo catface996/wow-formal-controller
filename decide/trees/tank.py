@@ -108,7 +108,8 @@ attack it by id. A mob the record lists always goes first: a hidden one is taken
 there is no other, and it ends ("hidden_yield", no kill) the round a usable mob of the record fights the party, which
 rule 1 then picks as if no lock had been there (review-guard-hp0-20261211 item 1: kept by rule 1, the tank idled or
 chased an unseen mob while a seen one hit it); else it is kept until it dies, leaves every status and look for
-LOCK_GONE_S, or a look shows it (then a lock like any other). The first lock
+LOCK_GONE_S, or a look shows it (then a lock like any other). A lock the tank saw die is not taken again from a
+status read before that round (read_before_kill; review-guard-hp0-20261211 low 1). The first lock
 of a fight is the mob the tank already attacks, if it fights (with heal_reach on: not a stale order's mob unless it
 stands within TAUNT_REACH_YD). A mob
 hitting Owenheal (or anyone) never makes the tank switch, except under G1 (live by the user's scorecard decision
@@ -248,6 +249,8 @@ ATTACK_REFRESH_S = 4.0      # attacking the lock but out of reach: send attack a
 ATTACK_CLOSE_S = 2.0        # a taunt wanted, the tank on the lock but still out of the taunt's reach: attack again
 FOCUS_S = 4.0               # the focus mark is valid this long, refreshed every round
 LOCK_ENDED_KEEP = 5
+STATUS_LAG_S = 3.0          # a kill: a status of unknown age does not lock the dead mob again this long (the collector
+                            # keeps a status's attackers 2 x poll_s + 1 s: 3 s at poll_s 1; review-guard-hp0 low 1)
 CONTINENTS = (0, 1)         # Eastern Kingdoms, Kalimdor; any other map is an instance: a far lock is not walked to
                             # (G2: unless instance_on_member)
 HIDDEN_AT_MEMBER_YD = 8.0   # in an instance a lock only a status lists is attacked only this close to the member it
@@ -379,6 +382,16 @@ def end_lock(c, lk, why):
     c.memory["lock_ended"] = ended + [{"t": c.now, "id": lk["id"], "name": lk.get("name"), "why": why}]
     if why == "dead":
         c.memory["kills"] = c.memory.get("kills", 0) + 1   # locks killed in this fight (far lock: next_in_fight)
+        # when: status_only leaves it out of the statuses read before this round (review-guard-hp0-20261211 low 1)
+        killed = {k: v for k, v in (c.memory.get("killed") or {}).items() if c.now - v["t"] <= S.DEAD_FORGET_S}
+        killed[str(lk["id"])] = {"t": c.now, "src": record_ts(c)}
+        c.memory["killed"] = killed
+
+
+def record_ts(c):
+    """The ts of the record this round reads (when the collector's round began; a status's age counts from it)."""
+    ts = (c.info.get("source") or {}).get("ts")
+    return float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else c.now
 
 
 def kill_cost(x):
@@ -493,8 +506,8 @@ def status_only(c):
     distance from that member, as that status gave it: the far-lock rows hidden_on_member / unseen; None: not given),
     "status_only" True}.
     Members not here (away, not alive, not read) are left out, and so are mobs the record lists or the server called
-    dead (memory["dead"]: drop_dead's flags["dead"] holds only listed ones); a mob two statuses list: the first member
-    by name. Once a pass (flags)."""
+    dead (memory["dead"]: drop_dead's flags["dead"] holds only listed ones), and a lock the guard saw die in a status
+    read before that (read_before_kill); a mob two statuses list: the first member by name. Once a pass (flags)."""
     if "status_only" in c.flags:
         return c.flags["status_only"]
     listed = {y["id"] for y in c.mobs}
@@ -506,7 +519,8 @@ def status_only(c):
             continue
         for a in rec.get("attackers") or []:
             aid = str(a.get("id")) if isinstance(a, dict) and a.get("id") is not None else None
-            if aid is None or a.get("seen") is not False or aid in listed or aid in dead or aid in taken:
+            if aid is None or a.get("seen") is not False or aid in listed or aid in dead or aid in taken \
+                    or read_before_kill(c, aid, rec):
                 continue
             taken.add(aid)
             pos = a.get("pos")
@@ -517,6 +531,22 @@ def status_only(c):
                         "attacking": name, "member_yd": yards(a.get("distance")), "status_only": True})
     c.flags["status_only"] = out
     return out
+
+
+def read_before_kill(c, aid, rec):
+    """The guard saw `aid` die as its lock (end_lock "dead": memory["killed"], the record ts of that round) and this
+    member's status was read no later than that round (the record's ts less its status_age_s; the collector keeps a
+    status's attackers up to 2 x poll_s + 1 s): the status is older than the record's view of the death and does not
+    lock the corpse again. The read time unknown: for STATUS_LAG_S after the kill. A status read after it that still
+    lists the mob counts (the death was only judged from the looks: alive behind a wall). Review-guard-hp0-20261211
+    low 1: a status 1-3 s old re-locked a fresh corpse for a round and counted the kill twice."""
+    k = (c.memory.get("killed") or {}).get(aid)
+    if k is None:
+        return False
+    age = rec.get("status_age_s")
+    if isinstance(age, (int, float)) and not isinstance(age, bool):
+        return record_ts(c) - float(age) <= k["src"]
+    return c.now - k["t"] < STATUS_LAG_S
 
 
 def yards(v):
