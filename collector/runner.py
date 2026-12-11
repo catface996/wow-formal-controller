@@ -209,7 +209,9 @@ class Collector:
         self.snapshot_path = Path(snapshot_path)
         self.log_dir = Path(log_dir)
         self.log_path = self.log_dir / "collector.jsonl"
-        self.trace = mobtrace.Trace(self.log_dir)   # logs/mobtrace.jsonl: one line per fight round (collector/mobtrace.py)
+        # logs/mobtrace.jsonl: one line per fight round (collector/mobtrace.py), with the live guards' marks of
+        # data/marks next to the snapshot (read-only)
+        self.trace = mobtrace.Trace(self.log_dir, marks_dir=self.snapshot_path.parent / "marks")
         self.pid_file = self.log_dir / "collector.pid"
         self.stop_file = self.log_dir / "collector.stop"
         self.client_factory = client_factory or (lambda server: mcp.Client(server, self.mcp_config))

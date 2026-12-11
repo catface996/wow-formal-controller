@@ -12,12 +12,20 @@ logs/mobtrace.jsonl:
              the record has its position), "hp_pct", "seen_by" (the members whose look showed it this round, sorted),
              "nearest" (the viewer whose sighting the record keeps: its target, attacking, pos come from that look)}],
    "members": {name: {"combat", "attacked", "attackers" (ids of the record's attackers), "unseen" (those of them
-               only its own status lists: nobody's look shows them), "ok": false only when its read failed}}}
+               only its own status lists: nobody's look shows them), "ok": false only when its read failed}},
+   "marks_error": only when the marks could not all be read (see below)}
+A mob row also has "marks": {kind: seconds left} when a guard marks it (review-spot-trail-cd-20261211 item 4: the
+rogue's protect_plan and the paladin's rescue_target pass over a mob that is asleep, S.asleep = a sheep / gouge mark,
+and that is not in the record): read-only from the live guards' files data/marks/<member>.json next to the snapshot
+(never data/marks-dry), merged as the guards merge them (decide/marks.py read_all: the latest until of a kind wins,
+expired ones at the round's ts dropped). A marks file that cannot be used, or the read failing as a whole, puts
+"marks_error" into the line and the line is written all the same.
 The file is rotated at MAX_BYTES: the full one becomes mobtrace.1.jsonl (the one before that is dropped), a new one
 begins. A write that fails never changes the round: Trace.write catches everything and says so (the runner counts it
 in the minute summary). Read it with scripts/mobtrace.py."""
 import json
 import os
+import time
 from pathlib import Path
 
 from . import record
@@ -33,8 +41,37 @@ def fight_round(rec):
     return record.fight_sign(rec) or any((m.get("target") or None) for m in rec.get("mobs") or [])
 
 
-def line(rec):
-    """The trace line of one record (see the module docstring)."""
+def round_ts(rec):
+    """The round's time (the record's ts; now when it has none): marks are judged at it."""
+    ts = rec.get("ts")
+    return float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else time.time()
+
+
+def read_marks(marks_dir, now):
+    """The live guards' marks valid at `now`, merged as the guards merge them (decide/marks.py read_all, read-only) ->
+    ({kind: {mob id: until}}, the error text or None: the files it skipped and why, or the read failing as a whole).
+    Never raises."""
+    try:
+        from decide import marks as guard_marks   # the guards' own reader; nothing else of decide is used here
+        problems = {}
+        merged = guard_marks.read_all(now=now, base=Path(marks_dir), problems=problems)
+        err = "; ".join(f"{Path(f).name}: {why}" for f, why in sorted(problems.items()))
+        return merged, (err[:200] or None)
+    except Exception as e:  # noqa: BLE001  the trace is for review; the line is written without marks
+        return {}, f"{type(e).__name__}: {str(e)[:160]}"
+
+
+def mob_marks(marks, mid, now):
+    """{kind: seconds left} of the marks on this mob ({} when none)."""
+    if mid is None:
+        return {}
+    k = str(mid)
+    return {kind: round(ids[k] - now, 1) for kind, ids in sorted((marks or {}).items()) if k in ids}
+
+
+def line(rec, marks=None, marks_error=None):
+    """The trace line of one record (see the module docstring); marks: read_marks' merged view (None: not read)."""
+    now = round_ts(rec)
     members = rec.get("members") or {}
     ids = {str(m.get("id")): n for n, m in members.items() if isinstance(m, dict) and m.get("id") is not None}
     mobs = []
@@ -46,6 +83,9 @@ def line(rec):
             m["target_name"] = t.get("name")
         m.update(attacking=x.get("attacking"), pos=bool(x.get("pos")), hp_pct=x.get("hp_pct"),
                  seen_by=sorted(x.get("seen_by") or {}), nearest=x.get("nearest"))
+        mk = mob_marks(marks, x.get("id"), now)
+        if mk:
+            m["marks"] = mk
         mobs.append(m)
     mem = {}
     for n, m in members.items():
@@ -57,16 +97,21 @@ def line(rec):
         if not m.get("ok"):
             e["ok"] = False
         mem[n] = e
-    return {"t": rec.get("time"), "ts": rec.get("ts"), "seq": rec.get("seq"), "mobs": mobs, "members": mem}
+    out = {"t": rec.get("time"), "ts": rec.get("ts"), "seq": rec.get("seq"), "mobs": mobs, "members": mem}
+    if marks_error:
+        out["marks_error"] = marks_error
+    return out
 
 
 class Trace:
-    """logs/mobtrace.jsonl of one collector (its only writer)."""
+    """logs/mobtrace.jsonl of one collector (its only writer). marks_dir: the live guards' marks directory
+    (data/marks next to the snapshot; None: no marks in the lines)."""
 
-    def __init__(self, log_dir, max_bytes=MAX_BYTES):
+    def __init__(self, log_dir, max_bytes=MAX_BYTES, marks_dir=None):
         self.path = Path(log_dir) / FILE
         self.prev = Path(log_dir) / PREV
         self.max_bytes = max_bytes
+        self.marks_dir = None if marks_dir is None else Path(marks_dir)
         self.error = None   # the last write error's text
 
     def rotate(self):
@@ -86,7 +131,8 @@ class Trace:
         try:
             if not fight_round(rec):
                 return None
-            text = json.dumps(line(rec), ensure_ascii=False, separators=(",", ":"), default=str)
+            marks, marks_error = (None, None) if self.marks_dir is None else read_marks(self.marks_dir, round_ts(rec))
+            text = json.dumps(line(rec, marks, marks_error), ensure_ascii=False, separators=(",", ":"), default=str)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.rotate()
             with self.path.open("a", encoding="utf-8") as f:

@@ -14,7 +14,7 @@ the drop reasons, own / member points untouched, jumps and map changes break a l
 take it (retreat=True: the healer's safe spot, the mage's survive / walk-off); c2 the path_plan fallback behind
 spot_path_check (realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py
 Context.path_plan); d the mob target trace (collector/mobtrace.py, its call and summary in collector/runner.py,
-scripts/mobtrace.py).
+scripts/mobtrace.py); d4 the guards' marks per mob in it (review-spot-trail-cd-20261211 item 4).
 Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
 (the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
 snapshot instead of after (no test can tell: neither raises)."""
@@ -197,6 +197,34 @@ MUTS = [
     ("d script: the rotated file not read", SC, 'FILES = ("mobtrace.1.jsonl", "mobtrace.jsonl")',
      'FILES = ("mobtrace.jsonl",)', D),
     ("d script: --until not applied", SC, "(until is not None and ts > until)", "False", D),
+    # d4: the guards' marks per mob in the trace (review-spot-trail-cd-20261211 item 4)
+    ("d4 marks: not read in the collector", RN,
+     '        self.trace = mobtrace.Trace(self.log_dir, marks_dir=self.snapshot_path.parent / "marks")',
+     "        self.trace = mobtrace.Trace(self.log_dir)", D),
+    ("d4 marks: the dry-run directory read", RN, 'marks_dir=self.snapshot_path.parent / "marks")',
+     'marks_dir=self.snapshot_path.parent / "marks-dry")', D),
+    ("d4 marks: judged at the clock, not the round's ts", TR,
+     "    return float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else time.time()",
+     "    return time.time()", D),
+    ("d4 marks: expired ones kept", TR, "guard_marks.read_all(now=now, base=", "guard_marks.read_all(now=0.0, base=", D),
+    ("d4 marks: the until, not the seconds left", TR, "round(ids[k] - now, 1)", "round(ids[k], 1)", D),
+    ("d4 marks: a read failure drops the line", TR,
+     "    except Exception as e:  # noqa: BLE001  the trace is for review; the line is written without marks\n"
+     '        return {}, f"{type(e).__name__}: {str(e)[:160]}"',
+     "    except Exception as e:  # noqa: BLE001  the trace is for review; the line is written without marks\n"
+     "        raise", D),
+    ("d4 marks: skipped files not named", TR,
+     '        err = "; ".join(f"{Path(f).name}: {why}" for f, why in sorted(problems.items()))', '        err = ""', D),
+    ("d4 marks: no marks_error in the line", TR, '        out["marks_error"] = marks_error', "        pass", D),
+    ("d4 marks: an empty marks written", TR, "        if mk:\n            m[\"marks\"] = mk",
+     "        if True:\n            m[\"marks\"] = mk", D),
+    ("d4 marks: none in the line", TR, "        if mk:\n            m[\"marks\"] = mk",
+     "        if False:\n            m[\"marks\"] = mk", D),
+    ("d4 script: marks not compared", SC, 'FIELDS = ("target", "attacking", "pos", "seen_by", "marks")',
+     'FIELDS = ("target", "attacking", "pos", "seen_by")', D),
+    ("d4 script: marks compared with their seconds", SC, '            "marks": ",".join(sorted(mk)) or "-",',
+     '            "marks": ",".join(f"{k} {v}s" for k, v in sorted(mk.items())) or "-",', D),
+    ("d4 script: rounds with marks_error not counted", SC, "    if unread:\n", "    if False:\n", D),
 ]
 
 

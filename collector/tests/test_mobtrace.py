@@ -112,6 +112,76 @@ class Rotation(unittest.TestCase):
         self.assertIs(tr.write({"members": None}), False, "a broken record: also only False")
 
 
+def marks_file(d, name, marks, ts=1000.0):
+    """A guard's marks file as decide/marks.py writes it."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.json").write_text(json.dumps({"schema": 1, "self": name, "ts": ts, "marks": marks}), encoding="utf-8")
+
+
+class Marks(unittest.TestCase):
+    """The live guards' marks per mob (review-spot-trail-cd-20261211 item 4: the rogue's protect_plan and the
+    paladin's rescue_target pass over a sheeped / gouged mob, and the record does not show that)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.marks = self.root / "data" / "marks"
+        self.logs = self.root / "logs"
+        self.fight = body({"Owenheal": {"combat": True}},
+                          mobs=[mob({"id": "2137", "name": "Owenheal"}, "Owenheal"), {**mob(), "id": "60", "name": "Gnome"}])
+
+    def written(self, tr):
+        self.assertIs(tr.write(self.fight), True)
+        return json.loads((self.logs / mobtrace.FILE).read_text(encoding="utf-8").splitlines()[-1])
+
+    def test_marks_per_mob_merged_live_only_expired_dropped(self):
+        marks_file(self.marks, "Owenfrost", {"sheep": {"50": 1006.3}})
+        marks_file(self.marks, "Owenblade", {"gouge": {"50": 1002.0}, "stun": {"60": 999.0}})
+        marks_file(self.marks, "Owenlight", {"stun": {"50": 1003.0}, "sheep": {"50": 1004.0}, "focus": {"60": 1000.0}})
+        marks_file(self.root / "data" / "marks-dry", "Owenheal", {"dot": {"60": 1010.0}, "sheep": {"50": 1009.0}})
+        ln = self.written(mobtrace.Trace(self.logs, marks_dir=self.marks))
+        self.assertEqual(ln["mobs"][0]["marks"], {"gouge": 2.0, "sheep": 6.3, "stun": 3.0},
+                         "seconds left at the round's ts; the later sheep of two guards; not the dry-run sheep")
+        self.assertNotIn("marks", ln["mobs"][1], "an expired stun, a focus ending now, a dry-run guard's dot: none")
+        self.assertNotIn("marks_error", ln)
+
+    def test_judged_at_the_rounds_ts(self):
+        marks_file(self.marks, "Owenfrost", {"sheep": {"50": 1005.0}})
+        tr = mobtrace.Trace(self.logs, marks_dir=self.marks)
+        self.fight["ts"] = 1004.0
+        self.assertEqual(self.written(tr)["mobs"][0]["marks"], {"sheep": 1.0})
+        self.fight["ts"] = 1005.0
+        self.assertNotIn("marks", self.written(tr)["mobs"][0])
+
+    def test_without_a_marks_dir_no_marks(self):
+        marks_file(self.marks, "Owenfrost", {"sheep": {"50": 1005.0}})
+        ln = self.written(mobtrace.Trace(self.logs))
+        self.assertNotIn("marks", ln["mobs"][0])
+        self.assertNotIn("marks_error", ln)
+
+    def test_no_marks_files_no_marks_no_error(self):
+        ln = self.written(mobtrace.Trace(self.logs, marks_dir=self.marks))   # data/marks does not exist
+        self.assertNotIn("marks", ln["mobs"][0])
+        self.assertNotIn("marks_error", ln)
+
+    def test_a_bad_file_is_named_and_the_others_kept(self):
+        marks_file(self.marks, "Owenfrost", {"sheep": {"50": 1005.0}})
+        (self.marks / "Owenlight.json").write_text("not json", encoding="utf-8")
+        ln = self.written(mobtrace.Trace(self.logs, marks_dir=self.marks))
+        self.assertEqual(ln["mobs"][0]["marks"], {"sheep": 5.0})
+        self.assertTrue(ln["marks_error"].startswith("Owenlight.json: "), ln["marks_error"])
+
+    def test_the_read_failing_writes_the_line_without_marks(self):
+        marks_file(self.marks, "Owenfrost", {"sheep": {"50": 1005.0}})
+        tr = mobtrace.Trace(self.logs, marks_dir=self.marks)
+        with mock.patch("decide.marks.read_all", side_effect=RuntimeError("boom")):
+            ln = self.written(tr)
+        self.assertEqual(ln["marks_error"], "RuntimeError: boom")
+        self.assertNotIn("marks", ln["mobs"][0])
+        self.assertEqual((ln["mobs"][0]["attacking"], ln["members"]["Owenheal"]["combat"]), ("Owenheal", True),
+                         "the rest of the line as always")
+        self.assertIsNone(tr.error, "not a failed write")
+
+
 class InTheCollector(Base):
     """The collector writes the line after the snapshot, in fight rounds only, into its own log_dir."""
 
@@ -175,6 +245,33 @@ class InTheCollector(Base):
     def test_written_into_the_collectors_log_dir(self):
         self.assertEqual(self.c.trace.path, self.tmp / "logs" / "mobtrace.jsonl")
 
+    def test_the_marks_next_to_its_snapshot(self):
+        """data/marks beside data/snapshot.json (the live guards' directory), never data/marks-dry."""
+        self.assertEqual(self.c.trace.marks_dir, self.tmp / "data" / "marks")
+        self.fight()
+        marks_file(self.tmp / "data" / "marks", "Owenfrost", {"sheep": {"50": self.clock.t + 30}})
+        marks_file(self.tmp / "data" / "marks-dry", "Owenblade", {"gouge": {"50": self.clock.t + 30}})
+        rec = self.c.round()
+        (ln,) = self.trace()
+        m = ln["mobs"][0]
+        self.assertEqual(sorted(m["marks"]), ["sheep"])
+        self.assertTrue(0 < m["marks"]["sheep"] <= 30, m["marks"])
+        self.assertNotIn("marks", rec["mobs"][0], "the record is not touched")
+
+    def test_a_marks_read_failure_leaves_the_round_as_it_was(self):
+        self.fight()
+        marks_file(self.tmp / "data" / "marks", "Owenfrost", {"sheep": {"50": self.clock.t + 30}})
+        with mock.patch("decide.marks.read_all", side_effect=OSError("disk")):
+            rec = self.c.round()
+        on_disk = json.loads((self.tmp / "data" / "snapshot.json").read_text(encoding="utf-8"))
+        self.assertEqual((on_disk["seq"], rec["mobs"][0]["attacking"]), (rec["seq"], "Owenheal"))
+        (ln,) = self.trace()
+        self.assertEqual(ln["marks_error"], "OSError: disk")
+        self.c.summary(force=True)
+        s = [json.loads(x) for x in (self.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
+             if '"summary"' in x][-1]["summary"]
+        self.assertEqual(s["mobtrace"], {"lines": 1, "failed": 0}, "the line was written")
+
 
 def load_script():
     here = Path(__file__).resolve().parents[2] / "scripts" / "mobtrace.py"
@@ -200,7 +297,9 @@ class Script(unittest.TestCase):
                                    "attackers": [{"id": "50", "seen": True}] if on_heal else []}},
                      mobs=[m] + ([] if i == 4 else [{**mob(), "id": "60", "name": "Bystander"}]))
             b.update(ts=base + i, seq=i, time=f"2026-12-11T07:04:0{i}.00Z")
-            rows.append(json.dumps(mobtrace.line(b)))
+            # a sheep on the agent in rounds 2-3; round 5's marks could not all be read
+            rows.append(json.dumps(mobtrace.line(b, {"sheep": {"50": base + 8}} if i in (2, 3) else None,
+                                                 "Owenlight.json: ValueError: bad" if i == 5 else None)))
         (self.logs / "mobtrace.1.jsonl").write_text("\n".join(rows[:3]) + "\n", encoding="utf-8")
         (self.logs / "mobtrace.jsonl").write_text("\n".join(rows[3:]) + "\nnot json\n", encoding="utf-8")
 
@@ -220,7 +319,12 @@ class Script(unittest.TestCase):
         self.assertIn("target=Owenheal", rows[0])
         self.assertIn("target=Owentank    * attacking=Owentank  *", rows[1])
         self.assertIn("pos=-*", rows[3])
-        self.assertIn("changes: target 5, attacking 5, pos 2, seen_by 0, missing rounds 0", out)
+        self.assertIn("changes: target 5, attacking 5, pos 2, seen_by 0, marks 2, missing rounds 0", out)
+        self.assertTrue(rows[1].endswith("marks=-"), rows[1])
+        self.assertTrue(rows[2].endswith("marks=sheep 6.0s*"), rows[2])
+        self.assertTrue(rows[3].endswith("marks=sheep 5.0s"), rows[3] + "|: the seconds tick, the kinds stay")
+        self.assertTrue(rows[4].endswith("marks=-*"), rows[4])
+        self.assertIn("marks not all read in 1 rounds (the last: Owenlight.json: ValueError: bad)", out)
 
     def test_both_files_older_first_and_the_time_window(self):
         out = self.run_main("--since", "2026-12-11 07:04:02", "--until", "2026-12-11T07:04:03", "--mob", "50")

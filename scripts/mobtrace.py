@@ -8,9 +8,11 @@ so a flicker of a mob's target / attacking / position / viewers shows in one com
 than one allowed; --member: that member's own rows (combat, attacked, attackers) and, without --mob, only the mobs that
 targeted or attacked it in the window. Reads mobtrace.1.jsonl (the rotated one) and mobtrace.jsonl of --logs (default
 the project's logs/). Every row: time, target (the member's name when it is one, else the id), attacking, pos (Y / -),
-hp %, the viewers (seen_by) and the nearest one; "*" marks a field that changed since the mob's row before, a
-"(not in the record)" row a round it was missing from between two rounds it was in. Each mob ends with how many
-times each field changed."""
+hp %, the viewers (seen_by), the nearest one and the guards' marks on it (kinds with seconds left, collector/mobtrace.py;
+the rogue's protect_plan and the paladin's rescue pass over a sheeped / gouged mob); "*" marks a field that changed
+since the mob's row before (for the marks: the kinds), a "(not in the record)" row a round it was missing from between
+two rounds it was in. Each mob ends with how many times each field changed; rounds whose marks could not all be read
+are counted at the top."""
 import argparse
 import json
 import sys
@@ -20,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
 FILES = ("mobtrace.1.jsonl", "mobtrace.jsonl")
-FIELDS = ("target", "attacking", "pos", "seen_by")
+FIELDS = ("target", "attacking", "pos", "seen_by", "marks")
 
 
 def epoch(text):
@@ -88,9 +90,12 @@ def pick_mobs(lines, mobs=(), member=None):
 
 def cell(m):
     tgt = m.get("target_name") or m.get("target") or "-"
+    mk = m.get("marks") if isinstance(m.get("marks"), dict) else {}
     return {"target": str(tgt), "attacking": str(m.get("attacking") or "-"), "pos": "Y" if m.get("pos") else "-",
             "hp": "?" if m.get("hp_pct") is None else str(m.get("hp_pct")),
-            "seen_by": ",".join(m.get("seen_by") or []) or "-", "nearest": str(m.get("nearest") or "-")}
+            "seen_by": ",".join(m.get("seen_by") or []) or "-", "nearest": str(m.get("nearest") or "-"),
+            "marks": ",".join(sorted(mk)) or "-",
+            "marks_s": ",".join(f"{k} {v}s" for k, v in sorted(mk.items())) or "-"}
 
 
 def mob_rows(lines, mid):
@@ -112,7 +117,7 @@ def mob_rows(lines, mid):
                 changes[f] += 1
         rows.append(f"  {hhmmss(r['ts'])}  target={c['target']:<12}{mark['target']} attacking={c['attacking']:<10}"
                     f"{mark['attacking']} pos={c['pos']}{mark['pos']} hp={c['hp']:>3}  seen={c['seen_by']}"
-                    f"{mark['seen_by']} nearest={c['nearest']}")
+                    f"{mark['seen_by']} nearest={c['nearest']} marks={c['marks_s']}{mark['marks']}".rstrip())
         prev, present_before = c, True
     tail = ", ".join(f"{f} {n}" for f, n in changes.items())
     rows.append(f"  changes: {tail}, missing rounds {gone}")
@@ -139,6 +144,9 @@ def report(lines, mobs=(), member=None):
     if not lines:
         return ["no trace lines in that time (logs/mobtrace.jsonl is written in fight rounds only)"]
     out = [f"{len(lines)} rounds {hhmmss(lines[0]['ts'])} - {hhmmss(lines[-1]['ts'])} UTC"]
+    unread = [r["marks_error"] for r in lines if r.get("marks_error")]
+    if unread:
+        out.append(f"marks not all read in {len(unread)} rounds (the last: {unread[-1]})")
     if member:
         out.append(f"member {member}")
         out += member_rows(lines, member) or ["  (not in these lines)"]
