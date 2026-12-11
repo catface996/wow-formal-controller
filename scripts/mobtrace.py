@@ -10,9 +10,10 @@ targeted or attacked it in the window. Reads mobtrace.1.jsonl (the rotated one) 
 the project's logs/). Every row: time, target (the member's name when it is one, else the id), attacking, pos (Y / -),
 hp %, the viewers (seen_by), the nearest one and the guards' marks on it (kinds with seconds left, collector/mobtrace.py;
 the rogue's protect_plan and the paladin's rescue pass over a sheeped / gouged mob); "*" marks a field that changed
-since the mob's row before (for the marks: the kinds), a "(not in the record)" row a round it was missing from between
-two rounds it was in. Each mob ends with how many times each field changed; rounds whose marks could not all be read
-are counted at the top."""
+since the mob's row before (for the marks: the kinds), a "(not in this round's line)" row a round it was missing from
+between two rounds it was in (not in the record, or left out as a far idle mob: no target, not attacking, no mark,
+over 50 yd from everyone). Each mob ends with how many times each field changed; rounds whose marks could not all be
+read are counted at the top."""
 import argparse
 import json
 import sys
@@ -106,7 +107,7 @@ def mob_rows(lines, mid):
         m = next((x for x in r.get("mobs") or [] if x.get("id") == mid), None)
         if m is None:
             if present_before:
-                rows.append(f"  {hhmmss(r['ts'])}  (not in the record)")
+                rows.append(f"  {hhmmss(r['ts'])}  (not in this round's line)")
                 gone += 1
             present_before = False
             continue

@@ -98,9 +98,10 @@ class Rotation(unittest.TestCase):
             self.assertIs(tr.write(fight), True)
         self.assertEqual(len((d / mobtrace.FILE).read_text(encoding="utf-8").splitlines()), 2)
 
-    def test_the_default_cap_is_20_mb(self):
-        self.assertEqual(mobtrace.MAX_BYTES, 20 * 1024 * 1024)
-        self.assertEqual(mobtrace.Trace(tempfile.mkdtemp()).max_bytes, 20 * 1024 * 1024)
+    def test_the_default_cap_is_50_mb(self):
+        """review-spot-trail-cd-20261211 item 5: 50 MB and one rotated file (was 20 MB)."""
+        self.assertEqual(mobtrace.MAX_BYTES, 50 * 1024 * 1024)
+        self.assertEqual(mobtrace.Trace(tempfile.mkdtemp()).max_bytes, 50 * 1024 * 1024)
 
     def test_a_write_error_is_returned_not_raised(self):
         d = Path(tempfile.mkdtemp())
@@ -116,6 +117,71 @@ def marks_file(d, name, marks, ts=1000.0):
     """A guard's marks file as decide/marks.py writes it."""
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{name}.json").write_text(json.dumps({"schema": 1, "self": name, "ts": ts, "marks": marks}), encoding="utf-8")
+
+
+class Rows(unittest.TestCase):
+    """Which record mobs get a row (review-spot-trail-cd-20261211 item 5): a target, attacking, a mark, or within 50 yd
+    of a member (a viewer's distance or a member's position); the far idle critters are left out and counted."""
+
+    def rec(self, *mobs, heal=(0.0, 0.0, 0.0), tank=None):
+        b = body({"Owenheal": {"combat": True, "pos": list(heal) if heal else None},
+                  "Owentank": {"pos": list(tank) if tank else None}}, mobs=mobs)
+        return b
+
+    @staticmethod
+    def far(mid, d, **kw):
+        """An idle mob d yd east of (0, 0, 0), seen by Owentank at d (or as kw say)."""
+        x = {**mob(pos=(d, 0, 0), seen_by={"Owentank": d}), "id": mid, "name": f"Critter {mid}"}
+        x.update(kw)
+        return x
+
+    def ids(self, ln):
+        return [m["id"] for m in ln["mobs"]]
+
+    def test_a_far_idle_critter_is_left_out_and_counted(self):
+        ln = mobtrace.line(self.rec(self.far("1", 60.0), self.far("2", 10.0)))
+        self.assertEqual((self.ids(ln), ln["far_mobs"]), (["2"], 1))
+        self.assertNotIn("far_mobs", mobtrace.line(self.rec(self.far("2", 10.0))), "none left out: no far_mobs")
+
+    def test_50_yd_itself_is_near(self):
+        for d, want in ((49.9, ["1"]), (50.0, ["1"]), (50.1, [])):
+            self.assertEqual(self.ids(mobtrace.line(self.rec(self.far("1", d), heal=None))), want, d)
+            x = self.far("1", d, seen_by={"Owentank": 99.0})
+            self.assertEqual(self.ids(mobtrace.line(self.rec(x))), want, f"{d}: by Owenheal's position")
+
+    def test_a_viewer_near_or_a_member_near(self):
+        x = self.far("1", 70.0, seen_by={"Owentank": 70.0, "Owenblade": 45.0})
+        self.assertEqual(self.ids(mobtrace.line(self.rec(x, heal=None))), ["1"], "one viewer 45 yd off")
+        x = self.far("1", 70.0, seen_by={"Owentank": 70.0})
+        self.assertEqual(self.ids(mobtrace.line(self.rec(x, heal=(30, 0, 0)))), ["1"],
+                         "Owenheal does not see it (line of sight) but stands 40 yd from it")
+        self.assertEqual(self.ids(mobtrace.line(self.rec(x, heal=(30, 0, 0), tank=None))), ["1"])
+        self.assertEqual(self.ids(mobtrace.line(self.rec(x, heal=None, tank=(0, 0, 0)))), [], "70 yd from both")
+        x = self.far("1", 70.0, seen_by={"Owentank": None}, pos=None)
+        self.assertEqual(self.ids(mobtrace.line(self.rec(x))), [], "no position, no distance: far")
+
+    def test_a_target_attacking_or_a_mark_keeps_a_far_mob(self):
+        tgt = self.far("1", 80.0, target={"id": "999", "name": "Boar"})
+        att = self.far("2", 80.0, attacking="Owenheal")
+        marked = self.far("3", 80.0)
+        idle = self.far("4", 80.0)
+        ln = mobtrace.line(self.rec(tgt, att, marked, idle), marks={"sheep": {"3": 1010.0}})
+        self.assertEqual((self.ids(ln), ln["far_mobs"]), (["1", "2", "3"], 1))
+        self.assertEqual(ln["mobs"][2]["marks"], {"sheep": 10.0})
+
+    def test_fight_round_still_judges_every_record_mob(self):
+        """A round whose only mob with a target is far still is a fight round, and that mob has its row."""
+        b = body(mobs=[self.far("1", 90.0, target={"id": "999", "name": "Boar"})])
+        self.assertTrue(mobtrace.fight_round(b))
+        self.assertEqual(self.ids(mobtrace.line(b)), ["1"])
+
+    def test_the_line_shrinks_in_the_open_world(self):
+        """35 idle critters 55-90 yd out and 3 mobs in the fight: the line keeps the 3 (~1 KB instead of ~6 KB)."""
+        critters = [self.far(str(100 + i), 55.0 + i) for i in range(35)]
+        fight = [{**mob({"id": "2137", "name": "Owenheal"}, "Owenheal"), "id": str(k)} for k in (1, 2, 3)]
+        ln = mobtrace.line(self.rec(*fight, *critters))
+        self.assertEqual((len(ln["mobs"]), ln["far_mobs"]), (3, 35))
+        self.assertLess(len(json.dumps(ln, separators=(",", ":"))), 1200)
 
 
 class Marks(unittest.TestCase):
@@ -333,7 +399,7 @@ class Script(unittest.TestCase):
 
     def test_a_round_the_mob_is_missing_and_the_member(self):
         out = self.run_main("--mob", "Bystander", "--member", "Owenheal")
-        self.assertIn("(not in the record)", out)
+        self.assertIn("(not in this round's line)", out)
         self.assertIn("missing rounds 1", out)
         mem = out.split("member Owenheal")[1].split("mob ")[0]
         self.assertIn("combat=Y attacked=Y attackers=50", mem)

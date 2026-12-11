@@ -14,7 +14,8 @@ the drop reasons, own / member points untouched, jumps and map changes break a l
 take it (retreat=True: the healer's safe spot, the mage's survive / walk-off); c2 the path_plan fallback behind
 spot_path_check (realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py
 Context.path_plan); d the mob target trace (collector/mobtrace.py, its call and summary in collector/runner.py,
-scripts/mobtrace.py); d4 the guards' marks per mob in it (review-spot-trail-cd-20261211 item 4).
+scripts/mobtrace.py); d4 the guards' marks per mob in it (review-spot-trail-cd-20261211 item 4); d5 which mobs get a
+row (a target, attacking, a mark, within 50 yd of a member) and the 50 MB cap (item 5).
 Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
 (the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
 snapshot instead of after (no test can tell: neither raises)."""
@@ -161,7 +162,7 @@ MUTS = [
     ("d every round", TR,
      '    return record.fight_sign(rec) or any((m.get("target") or None) for m in rec.get("mobs") or [])',
      "    return True", D),
-    ("d 10 MB", TR, "MAX_BYTES = 20 * 1024 * 1024", "MAX_BYTES = 10 * 1024 * 1024", D),
+    ("d 10 MB", TR, "MAX_BYTES = 50 * 1024 * 1024", "MAX_BYTES = 10 * 1024 * 1024", D),
     ("d never rotated", TR, "            if self.path.stat().st_size < self.max_bytes:\n                return False",
      "            if True:\n                return False", D),
     ("d the full file dropped, not kept", TR, "            os.replace(self.path, self.prev)",
@@ -225,6 +226,34 @@ MUTS = [
     ("d4 script: marks compared with their seconds", SC, '            "marks": ",".join(sorted(mk)) or "-",',
      '            "marks": ",".join(f"{k} {v}s" for k, v in sorted(mk.items())) or "-",', D),
     ("d4 script: rounds with marks_error not counted", SC, "    if unread:\n", "    if False:\n", D),
+    # d5: which mobs get a row, and the cap (review-spot-trail-cd-20261211 item 5)
+    ("d5 the cap 20 MB again", TR, "MAX_BYTES = 50 * 1024 * 1024", "MAX_BYTES = 20 * 1024 * 1024", D),
+    ("d5 the cap 100 MB", TR, "MAX_BYTES = 50 * 1024 * 1024", "MAX_BYTES = 100 * 1024 * 1024", D),
+    ("d5 NEAR_YD 49", TR, "NEAR_YD = 50.0 ", "NEAR_YD = 49.0 ", D),
+    ("d5 NEAR_YD 51", TR, "NEAR_YD = 50.0 ", "NEAR_YD = 51.0 ", D),
+    ("d5 a viewer 50 yd off itself is far", TR,
+     "and not isinstance(d, bool) and d <= NEAR_YD:", "and not isinstance(d, bool) and d < NEAR_YD:", D),
+    ("d5 a member 50 yd off itself is far", TR, "        if d is not None and d <= NEAR_YD:",
+     "        if d is not None and d < NEAR_YD:", D),
+    ("d5 the viewers' distances not looked at", TR,
+     "    for d in (seen.values() if isinstance(seen, dict) else ()):", "    for d in ():", D),
+    ("d5 the members' positions not looked at", TR, "    for m in members.values():\n        d = record.distance",
+     "    for m in []:\n        d = record.distance", D),
+    ("d5 a target does not keep a far mob", TR,
+     '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):',
+     '        if not (x.get("attacking") or mk or near_party(x, members)):', D),
+    ("d5 attacking does not keep a far mob", TR,
+     '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):',
+     "        if not (tid is not None or mk or near_party(x, members)):", D),
+    ("d5 a mark does not keep a far mob", TR,
+     '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):',
+     '        if not (tid is not None or x.get("attacking") or near_party(x, members)):', D),
+    ("d5 a near idle mob left out", TR,
+     '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):',
+     '        if not (tid is not None or x.get("attacking") or mk):', D),
+    ("d5 every row kept", TR,
+     '        if not (tid is not None or x.get("attacking") or mk or near_party(x, members)):', "        if False:", D),
+    ("d5 far_mobs not written", TR, '        out["far_mobs"] = far', "        pass", D),
 ]
 
 

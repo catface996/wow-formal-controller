@@ -73,7 +73,7 @@ and the new connections it opened, by why: collector/mcp.py keep-alive; its back
 mobtrace: the trace lines written and the writes that failed this minute), round
 errors (rate-limited, with the last three frames). No line per round, except the mob target trace: one line per fight
 round in logs/mobtrace.jsonl (collector/mobtrace.py, Supervisor msg_3430340156c4 D; written after the snapshot, a
-failed write never changes the round; rotated at 20 MB to mobtrace.1.jsonl).
+failed write never changes the round; rotated at 50 MB to mobtrace.1.jsonl).
 
 loot+ phase 0 (docs/design-loot-plus-20261209.md 3.6, 4 and 11, Supervisor msg_2dcfee364331, with the design review
 review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all off by default:
