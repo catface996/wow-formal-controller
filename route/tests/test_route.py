@@ -529,10 +529,11 @@ class DeadPointTests(unittest.TestCase):
         c.protect([node, dock])
         c.note("0:0,0,0", "0:-4826,-1150,502", off)            # 6.9 yd from the node
         c.note("0:0,0,0", "0:-4832,-1155,502", off)            # 10.2 yd: outside its 10
+        c.note("0:0,0,0", "0:-4822,-1155,472", off)            # 30 yd below it (a tunnel under the city)
         c.note("0:0,0,0", "0:0,339,0", off)                    # 39 yd from the dock
         c.note("0:0,0,0", "0:0,341,0", off)                    # 41 yd
         c.note("1:0,0,0", "1:0,300,0", off)                    # the dock's x, y on another map
-        self.assertEqual({"0:-4832,-1155,502", "0:0,341,0", "1:0,300,0"}, c.dead)
+        self.assertEqual({"0:-4832,-1155,502", "0:-4822,-1155,472", "0:0,341,0", "1:0,300,0"}, c.dead)
         ec = EdgeCache(None)
         ec.protect([node])
         ec.clear()                                             # cache --clear keeps the places safe
