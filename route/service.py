@@ -37,6 +37,10 @@ class RouteService:
         self.worlds = {}
         self.recent = {}     # edge key -> (time, verdict) for undecided walks, see RECENT_S
         self.lock = threading.Lock()
+        # every flight node and dock of both factions: never dead in what any request uses (verify.Components.protect)
+        self.fixed = [p for f in ("alliance", "horde") for p in self.world(f).places.values()
+                      if p.kind in ("flight", "dock")]
+        self.cache.protect(self.fixed)
 
     # --- the graph ----------------------------------------------------------------------------------------------
     def world(self, faction=None, known=None):
@@ -45,6 +49,14 @@ class RouteService:
         if k not in self.worlds:
             self.worlds[k] = World(self.data, cfg, self.links, known=known)
         return self.worlds[k]
+
+    def knowledge(self, fresh=False):
+        """What one request may use: the cache, or (fresh) an empty one; flight nodes and docks stay safe in both."""
+        if not fresh:
+            return self.cache
+        kb = EdgeCache(None)
+        kb.protect(self.fixed)
+        return kb
 
     def walk_cost(self, a, b, kb=None):
         """(seconds, yd, basis) of walking a -> b from what is known (kb: an EdgeCache), or None when impossible."""
@@ -167,7 +179,7 @@ class RouteService:
 
         max_walk = req.get("max_walk_yd", cfg["max_walk_yd"])
         hearth_s = cfg["speeds"]["hearth_s"]
-        kb = EdgeCache(None) if fresh else self.cache   # what this request may use; --fresh starts from nothing
+        kb = self.knowledge(fresh)   # what this request may use; --fresh starts from nothing
         usable = [(n, p) for n, p in positions.items() if p.get("usable")]
         for i, (n1, p1) in enumerate(usable):          # characters standing together share one walkable area
             for n2, p2 in usable[i + 1:]:

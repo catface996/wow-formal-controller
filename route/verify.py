@@ -86,12 +86,14 @@ def reached(r, place, max_dz=None):
 
 class Components:
     """What path_plan has shown about which points share one walkable area: joined (union-find), apart (pairs of
-    areas shown to be separate) and dead (a point not on walkable ground at all). Points are EdgeCache.point keys."""
+    areas shown to be separate) and dead (a point not on walkable ground at all). Points are EdgeCache.point keys.
+    safe (protect): flight nodes and docks, never dead."""
 
-    def __init__(self):
+    def __init__(self, safe=None):
         self.parent = {}
         self.apart = set()
         self.dead = set()
+        self.safe = {} if safe is None else safe   # map id -> [(pos, tolerance)]
 
     def find(self, x):
         root = x
@@ -125,10 +127,22 @@ class Components:
             side = verdict.get("off_side")
             if side:
                 p = a if side == "a" else b
-                if not on_point(p, verdict.get("actual_end")):
+                if not on_point(p, verdict.get("actual_end")) and not self.spared(p):
                     self.dead.add(p)
             else:
                 self.apart.add((a, b))
+
+    def protect(self, places):
+        """Flight nodes and docks (and any point within their tolerance of one) are never dead, whatever the cache
+        says: a flight master or a pier is where people stand (2026-12-11: one wrong verdict on the Ironforge flight
+        master blocked every route to and from it). Dead points already noted there are dropped."""
+        for p in places:
+            self.safe.setdefault(p.map_id, []).append((p.pos, p.tol))
+        self.dead = {k for k in self.dead if not self.spared(k)}
+
+    def spared(self, point):
+        c = coords(point)
+        return c is not None and any(dist(c[1], q) <= tol for q, tol in self.safe.get(c[0], ()))
 
 
 def coords(point):
@@ -189,6 +203,11 @@ class EdgeCache:
     def joined(self, a, b):
         return self.comp.joined(self.point(a), self.point(b))
 
+    def protect(self, places):
+        """Places (flight nodes, docks) never marked dead here: Components.protect."""
+        with self.lock:
+            self.comp.protect(places)
+
     def put(self, a, b, verdict):
         if verdict.get("state") not in CONCLUSIVE:
             return
@@ -207,7 +226,7 @@ class EdgeCache:
     def clear(self):
         with self.lock:
             self.items = {}
-            self.comp = Components()
+            self.comp = Components(self.comp.safe)
             self._save()
 
     def _save(self):

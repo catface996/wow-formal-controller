@@ -519,6 +519,41 @@ class DeadPointTests(unittest.TestCase):
                          [(s["kind"], s["from"]["name"], s["info"]["node"]) for s in out["segments"]])
         self.assertEqual(104, out["total_s"])                                # 飞行 1分44秒
 
+    # 2. flight nodes and docks are never dead
+    def test_flight_nodes_and_docks_are_never_dead(self):
+        off = {"state": "unreachable", "off_side": "b"}          # the old check's "off", no actual_end to judge by
+        node = Place("f:6", "flight", "Ironforge", 0, *IF_FM, 10)
+        dock = Place("d:20:3", "dock", "Ship", 0, 0, 300, 0, 40, exact=False)
+        c = Components()
+        c.note("0:-4928,651,249", "0:-4822,-1155,502", off)    # noted before the places are known
+        c.protect([node, dock])
+        c.note("0:0,0,0", "0:-4826,-1150,502", off)            # 6.9 yd from the node
+        c.note("0:0,0,0", "0:-4832,-1155,502", off)            # 10.2 yd: outside its 10
+        c.note("0:0,0,0", "0:0,339,0", off)                    # 39 yd from the dock
+        c.note("0:0,0,0", "0:0,341,0", off)                    # 41 yd
+        c.note("1:0,0,0", "1:0,300,0", off)                    # the dock's x, y on another map
+        self.assertEqual({"0:-4832,-1155,502", "0:0,341,0", "1:0,300,0"}, c.dead)
+        ec = EdgeCache(None)
+        ec.protect([node])
+        ec.clear()                                             # cache --clear keeps the places safe
+        ec.put(pt("P", 0, -4928, 651, 249), node, off)
+        self.assertEqual(set(), ec.comp.dead)
+
+    def test_the_service_keeps_every_node_and_dock_safe(self):
+        kb = EdgeCache(None)
+        off = {"state": "unreachable", "off_side": "b"}
+        for x, y in ((0, 0), (100, 100), (0, 300), (2000, 0)):  # Alpha, Hordeville (horde), the ship's stop, nothing
+            kb.put(pt("P", 1, 500, 500), pt("N", 1, x, y), off)
+        svc = RouteService(CFG, data=copy.deepcopy(DATA), links=[], prober=FakeProber({}, lambda n, p: complete()),
+                           cache=kb)
+        self.assertEqual({"1:2000,0,0"}, svc.cache.comp.dead)
+        out = svc.route({"from": "1:10,0,0", "to": "1:5000,0,0", "verify": False})
+        self.assertEqual(["walk", "fly"], [s["kind"] for s in out["segments"]], out)   # 038d18b: one 4990 yd walk
+        fresh = svc.knowledge(fresh=True)                      # --fresh: an empty cache, the same places safe
+        self.assertIsNot(svc.cache, fresh)
+        fresh.put(pt("P", 1, 500, 500), pt("N", 1, 0, 0), off)
+        self.assertEqual(set(), fresh.comp.dead)
+
 
 if __name__ == "__main__":
     unittest.main()
