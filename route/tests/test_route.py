@@ -1,12 +1,14 @@
 """Offline tests: a small made-up world, a fake path_plan. python -m unittest discover -s route/tests -t ."""
 import copy
 import math
+import threading
+import time
 import unittest
 
 from route import config as rc
 from route.planner import plan
 from route.service import RouteService
-from route.verify import EdgeCache, check_walk, reached
+from route.verify import EdgeCache, Prober, check_walk, reached
 from route.world import Place, World
 
 
@@ -54,20 +56,32 @@ def estimate(a, b):
 class FakeProber:
     """path_plan from a character: answers come from a function (char, target pos) -> answer."""
 
-    def __init__(self, positions, answer):
+    def __init__(self, positions, answer, delay=0.0):
         self.members = {n: "srv" for n in positions}
         self._pos = positions
         self.answer = answer
         self.calls = 0
         self.log = []
+        self.delay = delay
+        self.lock = threading.Lock()
+        self.busy = self.peak = 0
 
     def positions(self):
         return {n: {"map": m, "pos": p, "usable": True, "why": ""} for n, (m, p) in self._pos.items()}
 
     def path_plan(self, name, pos):
-        self.calls += 1
-        self.log.append((name, tuple(round(v, 1) for v in pos)))
-        return self.answer(name, pos)
+        with self.lock:
+            self.calls += 1
+            self.busy += 1
+            self.peak = max(self.peak, self.busy)
+            self.log.append((name, tuple(round(v, 1) for v in pos)))
+        try:
+            if self.delay:
+                time.sleep(self.delay)
+            return self.answer(name, pos)
+        finally:
+            with self.lock:
+                self.busy -= 1
 
     def home(self, name):
         return None
@@ -134,8 +148,54 @@ class PlannerTests(unittest.TestCase):
         segs = plan(w, pt("S", 1, 0, 0), pt("E", 1, 5000, 0, kind="end"), estimate)
         self.assertEqual(["fly"], [s.kind for s in segs])       # start on Alpha, end on Beta
 
+    def test_no_walk_through_a_dock(self):
+        # the dock at (0, 300) would be a handy stopover between two walks: it may only be used to board
+        w = world()
+        no_direct = lambda a, b: None if {a.key, b.key} == {"S", "E"} else estimate(a, b)  # noqa: E731
+        segs = plan(w, pt("S", 1, 0, 200), pt("E", 1, 0, 600, kind="end"), no_direct)
+        kinds = [(s.kind, s.b.kind) for s in segs]
+        for i, (k, to) in enumerate(kinds[:-1]):
+            if k == "walk" and to == "dock":
+                self.assertEqual("boat", kinds[i + 1][0], kinds)
+
+    def test_no_ship_round_trip(self):
+        # sailing there and straight back must not serve as a way to reach the dock "by ship" and walk on
+        w = world()
+
+        def only_from_dock(a, b):   # E can be walked to only from the dock, S only reaches the dock
+            if b.key == "E" and a.kind != "dock" or a.key == "S" and b.kind != "dock":
+                return None
+            return estimate(a, b)
+        segs = plan(w, pt("S", 1, 0, 200), pt("E", 1, 0, 600, kind="end"), only_from_dock)
+        kinds = [s.kind for s in segs] if segs else []
+        self.assertFalse(any(x == y == "boat" for x, y in zip(kinds, kinds[1:])), kinds)
+        self.assertIsNone(segs)     # the only way left would be walk in, sail away and back, walk out
+
+    def test_walk_chains_follow_what_is_known(self):
+        # S and Alpha share one area, E is shown to be apart from S: walking S -> Alpha -> E must be refused too
+        from route.verify import Components
+        c = Components()
+        c.join("S", "A")
+        c.note("S", "E", {"state": "unreachable"})
+        self.assertTrue(c.blocked("A", "E"))
+        c.join("E", "F")
+        self.assertTrue(c.blocked("A", "F"))
+        self.assertFalse(c.blocked("A", "S"))
+        c.note("Z", "D", {"state": "unreachable", "off_side": "b"})  # D is in the air: nobody walks there
+        self.assertTrue(c.blocked("A", "D"))
+        self.assertFalse(c.blocked("A", "Z"))
+
 
 class VerifyTests(unittest.TestCase):
+    def test_guessed_z_of_a_given_point(self):
+        # (7246,-661) given with z 0, the ground there at z 34.8: path_plan stops 4 yd away on the flat
+        end = pt("E", 1, 7246, -661, 0, kind="end")
+        self.assertEqual("yes", reached(partial((7243.9, -664.7, 34.8)), end))
+        self.assertEqual("no", reached(partial((7243.9, -664.7, 90.0)), end))      # another floor, not a guess
+        self.assertEqual("no", reached(partial((7200.0, -664.7, 34.8)), end))      # stopped well short
+        node = Place("f:9", "flight", "n", 1, 7246, -661, 0, 10)
+        self.assertEqual("no", reached(partial((7243.9, -664.7, 34.8)), node))     # data points keep 3D
+
     def test_reached(self):
         b = pt("E", 1, 100, 0, kind="end", tol=10)
         self.assertEqual("yes", reached(complete(), b))
@@ -179,6 +239,54 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual("unreachable", ec.get(b, a)["state"])          # symmetric
 
 
+class ParallelTests(unittest.TestCase):
+    def test_prober_runs_one_characters_calls_in_parallel(self):
+        state = {"busy": 0, "peak": 0, "made": 0}
+        lock = threading.Lock()
+
+        class Slow:
+            def __init__(self, server):
+                with lock:
+                    state["made"] += 1
+
+            def call(self, tool, **args):
+                with lock:
+                    state["busy"] += 1
+                    state["peak"] = max(state["peak"], state["busy"])
+                time.sleep(0.1)
+                with lock:
+                    state["busy"] -= 1
+                return {"status": "complete", "total_yd": 1.0}
+
+        for limit, peak in ((4, 4), (2, 2)):
+            state.update(busy=0, peak=0, made=0)
+            pr = Prober({"Me": "srv"}, None, client_factory=Slow, sessions_per_member=limit)
+            from route.verify import parallel
+            t = time.perf_counter()
+            parallel([lambda: pr.path_plan("Me", (0, 0, 0)) for _ in range(4)])
+            took = time.perf_counter() - t
+            self.assertEqual(peak, state["peak"])
+            self.assertEqual(limit, state["made"])                # sessions are opened only as needed
+            self.assertLess(took, 0.1 * 4 / peak + 0.08)
+            parallel([lambda: pr.path_plan("Me", (0, 0, 0)) for _ in range(4)])
+            self.assertEqual(limit, state["made"])                # and kept for the next calls
+            self.assertEqual(8, pr.calls)
+
+    def test_walks_of_one_plan_are_checked_together(self):
+        # two walks (to Alpha, and from Beta to the end), nobody at either start: 4 path_plans, all at once
+        pr = FakeProber({"Far": (1, (2000, 2000, 0))}, lambda n, p: complete(100.0), delay=0.1)
+        svc = RouteService(rc.merged({**CFG, "parallel": 8}), data=copy.deepcopy(DATA), links=[], prober=pr,
+                           cache=EdgeCache(None))
+        t = time.perf_counter()
+        out = svc.route({"from": "1:20,0,0", "to": "1:5020,0,0"})
+        took = time.perf_counter() - t
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(["walk", "fly", "walk"], [s["kind"] for s in out["segments"]])
+        self.assertEqual(4, pr.calls)
+        self.assertEqual(4, pr.peak)
+        self.assertLess(took, 0.25)
+
+
 class ServiceTests(unittest.TestCase):
     def service(self, prober):
         return RouteService(CFG, data=copy.deepcopy(DATA), links=[], prober=prober, cache=EdgeCache(None))
@@ -210,6 +318,99 @@ class ServiceTests(unittest.TestCase):
             if s["kind"] == "walk":
                 self.assertNotEqual("unreachable", s["check"].get("state"), out)
 
+    def test_walk_cost_uses_connectivity(self):
+        svc = self.service(FakeProber({}, lambda n, p: complete()))
+        kb = EdgeCache(None)
+        s, a, e = pt("S", 1, 10, 0), pt("A", 1, 0, 0), pt("E", 1, 2500, 0)
+        kb.put(s, a, {"state": "verified", "yd": 10.0})
+        kb.put(s, e, {"state": "unreachable"})
+        self.assertIsNone(svc.walk_cost(a, e, kb))                # A shares S's area, E is apart from it
+        self.assertEqual("connected", svc.walk_cost(a, s, kb)[2])  # never planned A -> S, but known joined
+        self.assertEqual("estimate", svc.walk_cost(a, pt("X", 1, 50, 0), kb)[2])
+
+    def test_no_detour_on_foot_around_a_known_gap(self):
+        # Me reaches nothing east of x=1000. After S -> E is shown impossible, a walk into E from any point of
+        # Me's area (Alpha) is impossible as well: the last walk must start beyond the gap (Beta, after the flight)
+        island = lambda n, p: partial((0, 0, 0)) if p[0] > 1000 else complete(math.dist((10, 0), p[:2]))  # noqa: E731
+        pr = FakeProber({"Me": (1, (10, 0, 0))}, island)
+        ans = self.service(pr).route({"from": "char:Me", "to": "1:4000,0,0"})
+        self.assertTrue(ans["ok"], ans)
+        into_e = [s for s in ans["segments"] if s["kind"] == "walk" and s["to"]["key"] == "E"]
+        self.assertEqual(["f:2"], [s["from"]["key"] for s in into_e], ans)
+
+    def test_truncated_walk_is_not_priced_by_its_first_part(self):
+        # path_plan stops after 2000 yd of a far longer route: the walk must cost more than those 2000 yd
+        def ans(n, p):
+            return {"status": "truncated", "total_yd": 2000.0, "actual_end": {"x": 1500, "y": 0, "z": 0}}
+        pr = FakeProber({"Me": (1, (0, 10, 0))}, ans)
+        svc = self.service(pr)
+        s, e = pt("S", 1, 0, 10, member="Me"), pt("E", 1, 4000, 0, kind="end")
+        v = check_walk(pr, pr.positions(), s, e)
+        self.assertEqual("likely", v["state"])
+        yd = svc.walked_yd(v, s, e)
+        self.assertGreater(yd, 2000 + 2500 * 1.2)                    # 2500 yd still to go from where it stopped
+
+    def test_undecided_walk_is_not_asked_again_at_once(self):
+        # nobody near the far end: path_plan cannot decide; a second request within RECENT_S makes no new calls
+        far = lambda n, p: partial((0, 0, 0)) if p[0] > 1000 else complete(100.0)  # noqa: E731
+        pr = FakeProber({"Me": (1, (0, 10, 0))}, far)
+        svc = self.service(pr)
+        q = {"from": "node:Beta", "to": "1:5000,300,0"}
+        svc.route(q)
+        before = pr.calls
+        svc.route(q)
+        self.assertEqual(before, pr.calls)
+        svc.route({**q, "fresh": True})
+        self.assertGreater(pr.calls, before)
+
+    def test_point_outside_the_world_is_refused(self):
+        svc = self.service(FakeProber({"Me": (1, (0, 0, 0))}, lambda n, p: complete()))
+        out = svc.route({"from": "1:0,0,0", "to": "1:99999,99999,0", "verify": False})
+        self.assertFalse(out["ok"], out)
+        self.assertIn("超出地图范围", out["error"])
+        data = copy.deepcopy(DATA)
+        data["zone_bounds"] = [{"map_id": 1, "area_id": 7, "x_top": 6000, "x_bottom": -1000,
+                                "y_left": 6000, "y_right": -1000}]
+        svc2 = RouteService(CFG, data=data, links=[], prober=FakeProber({}, lambda n, p: complete()),
+                            cache=EdgeCache(None))
+        self.assertFalse(svc2.route({"from": "1:0,0,0", "to": "1:9000,0,0", "verify": False})["ok"])
+        self.assertTrue(svc2.route({"from": "1:0,0,0", "to": "1:5000,0,0", "verify": False})["ok"])
+
+    def test_failed_path_plan_is_reported_not_hidden(self):
+        def down(n, p):
+            raise RuntimeError("sidecar out of service")
+        pr = FakeProber({"Me": (1, (0, 10, 0))}, down)
+        svc = self.service(pr)
+        out = svc.route({"from": "char:Me", "to": "1:2000,0,0"})
+        self.assertTrue(out["ok"], out)
+        self.assertGreater(out["verify_errors"], 0)
+        self.assertTrue(any("调用失败" in w for w in out["warnings"]), out["warnings"])
+        before = pr.calls
+        svc.route({"from": "char:Me", "to": "1:2000,0,0"})
+        self.assertGreater(pr.calls, before)                     # a failure is asked again, not remembered
+
+    def test_end_cut_off_from_the_party_is_flagged(self):
+        # Me reaches nothing east of 1000: the end is cut off, the route ends with an unchecked walk from Beta
+        island = lambda n, p: partial((0, 0, 0)) if p[0] > 1000 else complete(100.0)  # noqa: E731
+        pr = FakeProber({"Me": (1, (0, 10, 0))}, island)
+        out = self.service(pr).route({"from": "char:Me", "to": "1:4000,0,0"})
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["end_unconfirmed"], out)
+        self.assertTrue(any("终点从 Me" in w for w in out["warnings"]), out["warnings"])
+        ok = FakeProber({"Me": (1, (0, 10, 0))}, lambda n, p: complete(100.0))
+        self.assertFalse(self.service(ok).route({"from": "char:Me", "to": "1:500,0,0"})["end_unconfirmed"])
+
+    def test_off_mesh_target_is_reported_at_once(self):
+        def ans(n, p):
+            if p[2] > 100:
+                return {"status": "no_path", "total_yd": 0, "actual_end": {"x": p[0], "y": p[1], "z": 0}}
+            return complete(10.0)
+        pr = FakeProber({"Me": (1, (10, 0, 0))}, ans)
+        out = self.service(pr).route({"from": "char:Me", "to": "1:50,0,600"})
+        self.assertFalse(out["ok"], out)
+        self.assertIn("终点", out["error"])
+        self.assertEqual(1, pr.calls)
+
     def test_points_and_errors(self):
         pr = FakeProber({"Me": (1, (0, 0, 0))}, lambda n, p: complete())
         svc = self.service(pr)
@@ -219,6 +420,8 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(svc.route({"from": "node:nowhere", "to": "1:0,0,0", "verify": False})["ok"])
         self.assertFalse(svc.route({"from": "1:0,0", "to": "1:0,0,0", "verify": False})["ok"])
         self.assertFalse(svc.route({"from": "char:Nobody", "to": "1:0,0,0", "verify": False})["ok"])
+        bad = svc.route({"from": "9999:1,2,3", "to": "1:0,0,0", "verify": False})
+        self.assertIn("unknown map", bad.get("error", ""), bad)
         out = svc.route({"from": "node:Hordeville", "to": "1:0,0,0", "verify": False})  # not ours: still a place
         self.assertTrue(out["ok"], out)
 
