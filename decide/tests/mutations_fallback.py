@@ -15,9 +15,18 @@ ms; a4 server_busy marks nothing;
 r the rogue (Kick -> Kidney Shot at 1+ combo points on that mob -> Gouge when it faces the rogue; FINISHERS; a failed
 builder's point back; "needs combo points" -> 0); t the tank (Taunt -> Sunder Armor at 15+ rage -> Heroic Strike,
 not held to the dump line, on the lock; taunt_t / taunt_far after a fallback went).
+The fix round (review-skill-fallback-batch1-20261211, Supervisor msg_dd11195372cd): o option B (a "type_restricted"
+spell's "invalid target for that spell" marks that mob, by name after INVALID_NAME_AFTER mobs still alive the next
+round, and the chain goes on at it; unflagged spells and the other invalid texts keep the same-target skip; the
+runner's see_mobs, ctx.usable_on, the mage's sheep pick, mage.py's own learning from detail "invalid", the skill file's
+flag and validate); s the school lock-out's same-school skip; i use_item's busy / server busy / school; k the Kidney
+Shot stun mark and its take-back; g Gouge's combo point; e the interrupt chain's energy filter; t rage not read.
 Left out as equivalent: in rogue.give_back_cp the cast-time and target checks of cp_gain (undo_failed_cast matches
 only the newest accepted cast, and the builder's learn of that same cast wrote cp_gain with the cp_target it just
-set, so neither can differ there); the renderer's texts (heal-guard-app/test/check.js covers them)."""
+set, so neither can differ there); the renderer's texts (heal-guard-app/test/check.js covers them); decide/__main__.py
+setting type_restricted / schools from the skill file (no test runs main; decide/tests/party.py does the same and the
+skill-file rows above cover what it reads); see_mobs emptying invalid_pending (the names hold sets of ids, so a
+refusal looked up twice counts once)."""
 import pathlib
 import sys
 
@@ -161,6 +170,102 @@ MUTS = [
      "    if ok and (last.get(\"action\") or {}).get(\"spell\") in TAUNTS:", T),
     ("t no taunt_far when a fallback went", TK, "    if taunted:\n        return\n", "    if ok:\n        return\n", T),
     ("t taunt_far after a taunt went too", TK, "    if taunted:\n        return\n", "    if False:\n        return\n", T),
+    # ---- the fix round (review-skill-fallback-batch1-20261211, Supervisor msg_dd11195372cd) ----
+    # o: option B, a type-restricted spell's "invalid target" is the mob's kind
+    ("o flagged invalid skips the same target again", EX,
+     '            if why == "target" and detail == "invalid" and name in self.type_restricted \\',
+     '            if False and why == "target" and detail == "invalid" and name in self.type_restricted \\', D),
+    ("o every spell read as type-restricted", EX,
+     '            if why == "target" and detail == "invalid" and name in self.type_restricted \\',
+     '            if why == "target" and detail == "invalid" \\', D),
+    ("o any invalid text marks (already dead, no such target)", EX,
+     '                    and args.get("target") is not None and _TYPE_REFUSAL.search(str(reply)):',
+     '                    and args.get("target") is not None:', D),
+    ("o a flagged refusal also skips the rest at that mob", EX, '                extra = {"marked": "type"}',
+     '                extra = {"marked": "type"}\n                refused_on[args["target"]] = detail', D),
+    ("o no per-mob mark", EX, '                self.invalid_on.setdefault(name, {})[args["target"]] = now', "                pass", D),
+    ("o the refusal never goes to the name learning", EX,
+     '                self.invalid_pending.append((name, args["target"]))', "                pass", D),
+    ("o the executor sends a marked spell", EX, "            if marked:   # a type-restricted", "            if False:   # a type-restricted", D),
+    ("o the id mark not read", EX, '        if tid in self.invalid_on.get(name, {}):\n            return "id"',
+     '        if False:\n            return "id"', D),
+    ("o no name ban", EX, "        if nm and len(self.invalid_names.get(name, {}).get(nm, ())) >= INVALID_NAME_AFTER:",
+     "        if False:", D),
+    ("o INVALID_NAME_AFTER 1", EX, "INVALID_NAME_AFTER = 2 ", "INVALID_NAME_AFTER = 1 ", D),
+    ("o INVALID_NAME_AFTER 3", EX, "INVALID_NAME_AFTER = 2 ", "INVALID_NAME_AFTER = 3 ", D),
+    ("o a mob gone the next round counts for its name", EX,
+     "            if mid in names:\n                self.invalid_names.setdefault(spell, {}).setdefault(names[mid], set()).add(mid)",
+     "            nm = names.get(mid) or self.mob_names.get(mid)\n            if nm:\n"
+     "                self.invalid_names.setdefault(spell, {}).setdefault(nm, set()).add(mid)", D),
+    ("o the runner never shows the executor the mobs", "decide/runner.py",
+     '                    see((info.get("collected") or {}).get("mobs") or [])', "                    pass",
+     D + ["decide.tests.test_mage"]),
+    ("o ctx.usable_on always true", "decide/context.py", "        return True if fn is None else bool(fn(name, target))",
+     "        return True", ["decide.tests.test_mage"]),
+    ("o the mage's sheep pick ignores the executor's mark", "decide/trees/mage.py",
+     '    skip |= {x["id"] for x in c.mobs if not c.usable_on(POLY, x["id"])}', "    pass", ["decide.tests.test_mage"]),
+    ("o mage.py learns no sheep kind from detail invalid", "decide/trees/mage.py",
+     '        if "immune" in str(tr.get("error")).lower() or tr.get("detail") == "invalid":',
+     '        if "immune" in str(tr.get("error")).lower():', ["decide.tests.test_mage"]),
+    ("o Polymorph not flagged in the skill file", "decide/skills/Owenfrost.json",
+     '      "type_restricted": true,\n      "school": "arcane",', '      "school": "arcane",', D + ["decide.tests.test_mage"]),
+    ("o validate takes any type_restricted", "decide/skills.py",
+     '        if not isinstance(e.get("type_restricted", False), bool):', "        if False:", D),
+    ("o validate takes any school", "decide/skills.py", '        if "school" in e and e["school"] not in SCHOOLS:',
+     "        if False:", D),
+    # s: a school lock-out skips the chain's same-school spells (review item 4)
+    ("s no same-school skip", EX, "            if school in locked:   # its school", "            if False:   # its school", D),
+    ("s every later spell skipped after a lock-out", EX, "            if school in locked:   # its school",
+     "            if locked:   # its school", D),
+    ("s the locked school not recorded", EX, "                    locked[school] = now + lock", "                    pass", D),
+    ("s a skipped same-school spell not locked", EX,
+     "                self.unavailable[name] = max(self.unavailable.get(name, 0.0), locked[school])\n", "", D),
+    # i: use_item's busy / server busy / school (review item 1)
+    ("i busy locks the item 5 min again", EX, '            if why in ("gcd", "busy"):', '            if why == "gcd":', D),
+    ("i busy tries the next item", EX,
+     '                              "error": _short(reply, 120)})\n                break\n            if why == "server_busy":',
+     '                              "error": _short(reply, 120)})\n                continue\n            if why == "server_busy":', D),
+    ("i server busy locks the item", EX,
+     '                tried.append({"item": item, "ok": False, "why": "server_busy", "error": _short(reply, 120)})',
+     '                self.unavailable[f"item:{item}"] = now + ITEM_MISSING_S\n'
+     '                tried.append({"item": item, "ok": False, "why": "server_busy", "error": _short(reply, 120)})', D),
+    ("i server busy ends the items", EX,
+     '"why": "server_busy", "error": _short(reply, 120)})\n                continue',
+     '"why": "server_busy", "error": _short(reply, 120)})\n                break', D),
+    ("i an item's school lock 5 min", EX,
+     "                wait = OTHER_WAIT_S if left is None else min(left / 1000.0, SCHOOL_LOCK_MAX_S)",
+     "                wait = ITEM_MISSING_S", D),
+    ("i an item's school lock ends the items", EX,
+     "                              \"error\": _short(reply, 120)})\n                continue\n            if why == \"cooldown\":",
+     "                              \"error\": _short(reply, 120)})\n                break\n            if why == \"cooldown\":", D),
+    # k: the Kidney Shot stun mark (review item 2)
+    ("k no stun mark", RO,
+     '                    m.setdefault("marks", {}).setdefault("stun", {})[str(tid)] = t + max(0.0, secs - STUN_MARGIN_S)',
+     "                    pass", R),
+    ("k the mark not from the points spent", RO,
+     '                    spent = m.get("cp", 0) if m.get("cp_target") == tid else 0', "                    spent = 1", R),
+    ("k no one-point minimum", RO, "                    secs = max(1, spent) * KIDNEY_S_PER_CP",
+     "                    secs = spent * KIDNEY_S_PER_CP", R),
+    ("k no margin", RO, "t + max(0.0, secs - STUN_MARGIN_S)", "t + secs", R),
+    ("k 2 s a point", RO, "KIDNEY_S_PER_CP = 1.0", "KIDNEY_S_PER_CP = 2.0", R),
+    ("k every finisher marks", RO, "                if name == KIDNEY and tid:", "                if tid:", R),
+    ("k a failed Kidney Shot keeps its mark", RO, "    kidney_failed(c)       # ...", "    pass       # ...", R),
+    ("k kidney_failed finds no mark", RO,
+     '    stun = (c.memory.get("marks") or {}).get("stun") or {}\n    if stun.pop(str(f["target"]), None) is not None:\n'
+     '        S.undo_note(c, "stun_mark")',
+     '    stun = {}\n    if stun.pop(str(f["target"]), None) is not None:\n        S.undo_note(c, "stun_mark")', R),
+    # g: Gouge's combo point (review item 3)
+    ("g Gouge counts no point", RO, "CP_BUILDERS = BUILDERS + (GOUGE,)", "CP_BUILDERS = BUILDERS", R),
+    ("g learn counts the builders only", RO, "            if name in CP_BUILDERS:", "            if name in BUILDERS:", R),
+    ("g a failed Gouge keeps its point", RO, '    f, g = S.failed_cast(c, *CP_BUILDERS), m.get("cp_gain")',
+     '    f, g = S.failed_cast(c, *BUILDERS), m.get("cp_gain")', R),
+    # e: the interrupt chain's energy filter (review item 5)
+    ("e the interrupt chain not energy-filtered", RO, "            opts = [(s, t) for s, t in opts if s and affordable(c, s)]",
+     "            opts = [(s, t) for s, t in opts if s]", R),
+    # t: rage not read (review item 6)
+    ("t rage not read: no Sunder behind the taunt", TK,
+     "            if not (n == SUNDER and r is not None and r < TAUNT_SUNDER_RAGE)]",
+     "            if not (n == SUNDER and (r is None or r < TAUNT_SUNDER_RAGE))]", T),
 ]
 
 
