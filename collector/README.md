@@ -399,6 +399,17 @@ Supervisor（替用户定）："今天交任务慢，一个大原因是找任务
 - 标记仍然只是提示：`available` 是那个人当时看到的黄色 !，`age_s` 秒前；能不能接、接哪个，仍由子 agent 对具体角色 `interact` 判断。
 - 例：`/api/quests/givers?near=Owenheal&max_age_s=900`；`/api/quests/givers?zone=Hillsbrad%20Foothills&status=available,completable`；`/api/quests/givers?member=Owenfrost&near=-850,-540&map=0&radius_yd=150`。
 
+## 怪物目标追踪 `logs/mobtrace.jsonl`（2026-12-11）
+
+Supervisor msg_3430340156c4 D（只加日志，不改行为）：2026-12-11 07:04–07:06 诺莫瑞根，Owenblade 和 Owenlight 每 1–3 秒在"协助坦克"和"打 Owenheal 身上那只怪"之间来回切换，两个人在同一轮切（盗贼 C3_protect_healer：怪的目标是治疗、`attacking` 有值、有位置；骑士 rescue：目标 id 是治疗或 `attacking` 是治疗，有位置）。采集器以前不留每轮的怪物记录，事后看不出是哪个字段在闪。现在（`collector/mobtrace.py`）：
+
+- **只在战斗轮写**（`fight_round`）：有队员在战斗中或被打（`record.fight_sign`），或记录里有怪在打队员，或记录里任何一只怪有目标。每轮一行，写在快照之后。
+- 一行的内容（全部取自这一轮的记录，字段名同记录）：`t`（这一轮的 UTC 时间）、`ts`、`seq`；`mobs`：记录里每只怪的 `id`、`name`、`target`（look 目标的 id，没有是 null）、`target_name`（目标是队员时才有：队员名）、`attacking`（记录里的值：它在打的队员或 null）、`pos`（记录里有没有它的位置：true / false）、`hp_pct`、`seen_by`（这一轮哪些队员的 look 看到它，按名字排序）、`nearest`（记录用的是谁的那份 look：`target` / `attacking` / `pos` 都出自这个人看到的）；`members`：每个队员的 `combat`、`attacked`、`attackers`（记录里攻击者的 id）、`unseen`（其中只有它自己的 status 里有、谁的 look 都看不到的），这一轮读不到它时多一项 `ok: false`。
+- 量：记录里是 100 码内所有的怪（城外常有几十只，兔子也算）。按 2026-12-11 07:43 的实际记录算，一只怪约 150 字节、一行约 450 字节加每只怪 150 字节：3 只怪约 0.9 KB、10 只约 2 KB、38 只约 6.2 KB；每秒一轮时，每小时战斗约 3–22 MB。
+- 文件超过 20 MB（`MAX_BYTES`）就改名为 `mobtrace.1.jsonl`（再早的那个丢掉），接着写新文件：最多留两份（约 40 MB）。改名失败（别的程序正开着文件）下一行再试，这一行照写。
+- **写失败不影响这一轮**：`Trace.write` 兜住所有异常，记录、快照、统计照常；每分钟统计里多 `mobtrace: {"lines", "failed", "error"}`（这一分钟写了几行、失败几次、最后一次失败的原因；这一分钟没有战斗轮时没有这一项）。控制台统计行加"，怪物目标追踪 N 行（写入失败 K 次：原因）"。控制台不读这个文件（`heal-guard-app/main.js` 只读各模块自己的日志和 `EXTRA_LOGS`）。
+- 读：`python scripts/mobtrace.py --since 2026-12-11T07:04 --until 2026-12-11T07:06 [--mob <id 或名字的一部分>] [--member Owenheal] [--logs <目录>]`：先读 `mobtrace.1.jsonl` 再读 `mobtrace.jsonl`，每只怪一段、每轮一行：时间、目标（队员写名字）、`attacking`、有没有位置、血量、谁看到、`nearest`，和上一轮不同的字段后面打 `*`，中间有一轮记录里没有它时写一行"(not in the record)"，每段最后数每个字段变了几次；`--member` 另列这个队员每轮的 `combat` / `attacked` / 攻击者，不给 `--mob` 时只列打过或盯过它的怪。
+
 ## 读取（给其他模块）
 
 ```python
@@ -413,6 +424,7 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `logfile.py`：三个模块的日志都经它写（2026-12-06，用户："日志文件要定期清理"）：`logs\<名字>.jsonl` 到了新的一天（UTC）或超过 20 MB，就整个挪到 `logs\archive\<名字>-<最后写的日期>-<时间>.jsonl`，接着写新文件；`logs\archive\` 里超过 30 天的文件删掉（每个进程每小时最多看一次）。控制台发现文件变小会从头读新文件；离线脚本要看旧日志时用 `--logs logs\archive`。
 
 - `record.py`：根据 `look` / `status` 拼出这条记录。纯函数，不调游戏，规则都在这里。
+- `mobtrace.py`：怪物目标追踪，战斗轮每轮一行写 `logs/mobtrace.jsonl`（见上面"怪物目标追踪"）。
 - `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
 - `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；每个会话复用一条 HTTPS 连接（见上面"MCP 客户端：复用连接"）；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
@@ -420,8 +432,8 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
 - `atlas.py`：固定 NPC 名录（内存 + `data/atlas.json`）；`mapcoord.py`：地图百分比和世界坐标互换（见上）。
-- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过；`test_loot_window.py` / `test_party_items.py` 是 loot+ 第 0 阶段的，用 `loot_world.py` 的假世界，`window_off_records.jsonl` 是 1345a3a 的采集器对同一场景写的记录，窗口关时逐行对比。以后记录格式有意改动时，要重新生成这个文件并在提交里写明）
+- `tests/`：离线测试，在根目录运行 `python -m unittest discover -s collector/tests -t .`（`test_deadline.py` 是 2026-12-04 基础设施审查的回归测试；`test_mcp.py` 拿本地的假 MCP 服务器测客户端，不连游戏，其中 TLS 那组用 openssl 现做一张测试证书，找不到 openssl 就跳过；`test_loot_window.py` / `test_party_items.py` 是 loot+ 第 0 阶段的，用 `loot_world.py` 的假世界，`window_off_records.jsonl` 是 1345a3a 的采集器对同一场景写的记录，窗口关时逐行对比。以后记录格式有意改动时，要重新生成这个文件并在提交里写明；`test_mobtrace.py` 测怪物目标追踪和读它的 `scripts/mobtrace.py`，都写在测试自己的临时目录里）
 
-运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`data/party_items.json`（队员物品，读到新数据时写）；采集器只读、由 loot+ 写的 `data/lootplus/corpse_request.json`（按请求开尸体窗口）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`gap_ms_max` / `post_ms_avg` / `post_ms_max`：相邻两轮开始最长的间隔、每轮读完以后的耗时，见上面记录字段说明后的"轮次耗时"；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/collector.pid`。
+运行时文件：`data/snapshot.json`；`data/atlas.json`（固定 NPC 名录，跨重启保留）；`data/party_items.json`（队员物品，读到新数据时写）；采集器只读、由 loot+ 写的 `data/lootplus/corpse_request.json`（按请求开尸体窗口）；`logs/collector.jsonl`（启动、停止、配置变更、角色失败或恢复（超时也算，同一种错误只记一次）、死亡或复活、退避的开始和结束（见"后端出错时自动退避"）、每分钟一条汇总（含 `timeouts`：这一分钟里多少人次超时；`gap_ms_max` / `post_ms_avg` / `post_ms_max`：相邻两轮开始最长的间隔、每轮读完以后的耗时，见上面记录字段说明后的"轮次耗时"；`mcp_conn`：这一分钟发了多少个 MCP 请求、新建了多少条连接，见"MCP 客户端：复用连接"；`backoff`：这一分钟在退避里的轮数；`mobtrace`：这一分钟写了几行怪物目标追踪、失败几次），一轮出错时记出错位置（traceback 最后三帧），第 1、10 次和之后每 60 次记一条，不按轮写）；`logs/mobtrace.jsonl` 和 `logs/mobtrace.1.jsonl`（战斗轮每轮一行，见"怪物目标追踪"）；`logs/collector.pid`。
 
 成员记录的 `transports`（2026-12-06 新增，只加不改）：这个成员自己的 look 列出的船、飞艇、地铁车、电梯，每个 {id, name, type, pos, state（docked / moving）, departs_in_sec, distance}；看不到时是空列表，这一轮读不到这个成员时是 null。长途移动（`longmove/`）用它上下车，不再自己调用游戏。

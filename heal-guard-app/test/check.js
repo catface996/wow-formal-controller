@@ -230,6 +230,13 @@ check('bags ok', f.key === 'bags' && f.text.includes('20/64') && !f.text.include
 f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, bags: 2, bags_failed: 1, round_ms_avg: 150, round_ms_max: 170 } }, 'collector', null);
 check('collector summary counts the bag reads', f.text.includes('看包裹 2 次（失败 1）'), f);
 check('collector summary without mcp_conn says nothing of connections', !f.text.includes('连接'), f);
+check('collector summary without mobtrace says nothing of the trace', !f.text.includes('追踪'), f);
+// the mob target trace (collector/mobtrace.py, Supervisor msg_3430340156c4 D): its lines and failed writes a minute
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170, mobtrace: { lines: 42, failed: 0 } } }, 'collector', null);
+check('collector summary counts the mob trace lines', f.text.includes('，怪物目标追踪 42 行') && !f.text.includes('失败') && !/undefined/.test(f.text), f);
+f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
+  mobtrace: { lines: 40, failed: 2, error: 'PermissionError: [Errno 13] Permission denied' } } }, 'collector', null);
+check('... and its failed writes', f.text.includes('怪物目标追踪 40 行（写入失败 2 次：PermissionError: [Errno 13] Permission denied）'), f);
 f = g({ summary: { seconds: 60, rounds: 60, calls_per_s: 11.2, look: 300, status: 300, round_ms_avg: 150, round_ms_max: 170,
   mcp_conn: { requests: 672, connects: 1, reconnects: 1, why: { closed: 1 } } } }, 'collector', null);
 check('collector summary counts the MCP connections', f.text.endsWith('，新建 MCP 连接 1 次（672 个请求，重连 1；服务器已断开 1）') && !/undefined/.test(f.text), f);
@@ -557,6 +564,8 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
     && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_all_off,deck_handoff,deck_handoff_back,end', got);
   check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
     && j(M.sources()).length === 9, j(M.sources()));
+  // logs/mobtrace.jsonl (collector/mobtrace.py) is for scripts/mobtrace.py only: the console never tails it
+  check('the console does not tail logs/mobtrace.jsonl', !j(M.sources()).some((x) => /mobtrace/.test(String(x.file))), j(M.sources()));
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)
   const lpf = path.join(tmp, 'logs', 'lootplus.jsonl');
   const kinds = ['config', 'start', 'refuse', 'corpse', 'escort', 'skip', 'destroy', 'plan_diff', 'assign', 'unsure', 'manual', 'method',

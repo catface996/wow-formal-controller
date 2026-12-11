@@ -69,8 +69,11 @@ game calls by it.
 
 Log: logs/collector.jsonl: start / stop, config changes, a member failing or recovering, dying or coming back, its bag
 level changing, the backoff starting and ending, a summary a minute (its mcp_conn: the MCP requests this process sent
-and the new connections it opened, by why: collector/mcp.py keep-alive; its backoff: rounds in it this minute), round
-errors (rate-limited, with the last three frames). No line per round.
+and the new connections it opened, by why: collector/mcp.py keep-alive; its backoff: rounds in it this minute; its
+mobtrace: the trace lines written and the writes that failed this minute), round
+errors (rate-limited, with the last three frames). No line per round, except the mob target trace: one line per fight
+round in logs/mobtrace.jsonl (collector/mobtrace.py, Supervisor msg_3430340156c4 D; written after the snapshot, a
+failed write never changes the round; rotated at 20 MB to mobtrace.1.jsonl).
 
 loot+ phase 0 (docs/design-loot-plus-20261209.md 3.6, 4 and 11, Supervisor msg_2dcfee364331, with the design review
 review-lootplus-design-20261209 items 3, 9 and 12 and the corpse request), all off by default:
@@ -114,6 +117,7 @@ from pathlib import Path
 from . import config, logfile, mcp, record, sightings_http, snapshot
 from . import atlas as atlas_mod
 from . import drinks as drinks_mod
+from . import mobtrace
 from . import party_items as items_mod
 from . import sightings as sightings_mod
 
@@ -205,6 +209,7 @@ class Collector:
         self.snapshot_path = Path(snapshot_path)
         self.log_dir = Path(log_dir)
         self.log_path = self.log_dir / "collector.jsonl"
+        self.trace = mobtrace.Trace(self.log_dir)   # logs/mobtrace.jsonl: one line per fight round (collector/mobtrace.py)
         self.pid_file = self.log_dir / "collector.pid"
         self.stop_file = self.log_dir / "collector.stop"
         self.client_factory = client_factory or (lambda server: mcp.Client(server, self.mcp_config))
@@ -333,7 +338,7 @@ class Collector:
                 "look_failed": {}, "status_failed": 0, "write_failed": 0, "errors": 0, "timeouts": 0, "ms": [],
                 "backoff_rounds": 0, "held_rounds": 0,
                 "items": 0, "items_failed": 0, "items_write_failed": 0, "window_rounds": 0, "corpse_looks": 0,
-                "corpse_full": 0, "gap_ms_max": None, "post_ms": []}
+                "corpse_full": 0, "gap_ms_max": None, "post_ms": [], "mobtrace": 0, "mobtrace_failed": 0}
 
     def count_full(self, looks):
         """The every-round looks that came back with LOOK_ARGS' limit of units (40: farther ones were cut, a party
@@ -848,11 +853,35 @@ class Collector:
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
         self.write_items(now)
+        self.trace_round(rec)
         self._count(rec, len(futs), len(asked), len(waiting))
         self.count_full(looks)
         self.stats["wide"] += sum(1 for n in futs if n == wide)
         self.feed_sightings(t0, res, body, sent)
         return rec
+
+    def trace_round(self, rec):
+        """The mob target trace's line of a fight round (collector/mobtrace.py), after the snapshot: counted for the
+        minute summary (mobtrace / mobtrace_failed). Never raises, never touches the record."""
+        try:
+            done = self.trace.write(rec)
+        except Exception as e:  # noqa: BLE001  Trace.write catches everything; this is a last guard
+            self.trace.error, done = f"{type(e).__name__}: {str(e)[:160]}", False
+        if done is True:
+            self.stats["mobtrace"] += 1
+        elif done is False:
+            self.stats["mobtrace_failed"] += 1
+
+    def mobtrace_summary(self):
+        """The minute summary's {"mobtrace": {"lines", "failed", "error" (the last one)}}; {} in a minute without a
+        fight round."""
+        st = self.stats
+        if not st["mobtrace"] and not st["mobtrace_failed"]:
+            return {}
+        out = {"lines": st["mobtrace"], "failed": st["mobtrace_failed"]}
+        if st["mobtrace_failed"] and self.trace.error:
+            out["error"] = self.trace.error
+        return {"mobtrace": out}
 
     def feed_sightings(self, t0, res, body, corpse_looks=()):
         """This round's looks into the sightings cache (collector/sightings.py). Never breaks the round: an error is
@@ -1019,7 +1048,7 @@ class Collector:
                               **({"post_ms_avg": round(sum(post) / len(post)), "post_ms_max": max(post)} if post
                                  else {}),
                               **({"mcp_conn": conn} if conn else {}), **self.backoff_summary(),
-                              **self.lootplus_summary()}})
+                              **self.lootplus_summary(), **self.mobtrace_summary()}})
         self.stats = self._new_stats()
 
     def post_done(self):

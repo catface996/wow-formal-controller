@@ -221,6 +221,13 @@ function lootplusSummary(s) {
     ? `，尸体窗口开了 ${s.loot_window.rounds ?? 0} 轮（去掉 alive 的 look ${s.loot_window.corpse_looks ?? 0} 次，其中满 40 的 ${s.loot_window.full ?? 0} 次）` : '';
   return it + w;
 }
+// the minute summary's mob target trace (collector/mobtrace.py, Supervisor msg_3430340156c4 D): lines written to
+// logs/mobtrace.jsonl in the fight rounds of this minute, and the writes that failed (the round went on)
+function mobtraceSummary(s) {
+  const m = s.mobtrace;
+  if (!m || typeof m !== 'object') return '';
+  return `，怪物目标追踪 ${m.lines ?? 0} 行${m.failed ? `（写入失败 ${m.failed} 次${m.error ? '：' + m.error : ''}）` : ''}`;
+}
 
 function formatCollector(r, t) {
   if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${lootplusTun(r, null, '每人每')}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
@@ -228,7 +235,7 @@ function formatCollector(r, t) {
     const s = r.summary;
     const lf = typeof s.look_failed === 'object' && s.look_failed ? Object.entries(s.look_failed).map(([n, c]) => `${n} ${c}`).join('、') : s.look_failed || '';
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms${roundTiming(s)}`
-      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${lootplusSummary(s)}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
+      + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${lootplusSummary(s)}${mobtraceSummary(s)}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
   }
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}${lootplusTun(r.config, r.was, '每')}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
