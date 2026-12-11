@@ -2458,6 +2458,17 @@ class SheepOnly(unittest.TestCase):
         d = s.round()
         self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/in_instance", None))
 
+    def test_an_opened_one_far_off_its_woken_mark_lost_still_the_usual_rows(self):
+        """Opened on, its woken mark not read back (a write that failed): the sheep mark still shows it asleep, yet the
+        tank hit it (memory lock "opened"): an awake mob, the usual far rows decide, not sheep_only / sheep_blocked."""
+        s = self.only(map_=34)
+        s.round()                                                       # opened
+        marks.write("Owentank", {"focus": {"B": s.now[0] + 4}}, s.now[0], s.guard.marks_dir)   # the woken mark lost
+        self.refused(s)                                                 # its attack order gone
+        s.mobs = [mob("B", (20, 0, 0), "Owenfrost")]
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/in_instance", None))
+
     def refused(self, s):
         """The tank's attack of the round before was not accepted (refused): it is not on the lock."""
         s.guard.memory.pop("attacking", None)

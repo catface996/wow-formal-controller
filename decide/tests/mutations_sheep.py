@@ -12,8 +12,13 @@ sheep_woken, the rule C_fight/sheep_only and the FAR_LOCK row sheep_only; the wo
 decide/marks.py; the mage drops its sheep on woken, decide/trees/mage.py; item 6, no refresh with only the sheep);
 g2 longmove and loot+ wait while a live sheep mark exists (longmove/sheep.py SheepWatch: expiry, the read-failure
 fallback; longmove/live.py Live.sheep: data/marks only, never data/marks-dry; longmove/engine.py the pause "sheep";
-lootplus/runner.py the refusal, the automatic run, the A stop).
-Left out as equivalent: in sheep_left, "not fighting" (with no fighting mob the candidates are empty anyway); in
+lootplus/runner.py the refusal, the automatic run, the A stop). The fix round of review-sheep-only-20261211
+(Supervisor msg_fd7c2db38d93): low 1, the far rows sheep_only / sheep_blocked ask the walk themselves (sheep_walk_ok)
+and need the sheep mark still on (sheep_far); low 2, a busy marks file is a read problem for Live.sheep only
+(decide/marks.py _read's BUSY, read_all busy=True); nit 3, SWIM_QUIET has "sheep"; nit 5, a farther clear sheep is
+taken when the nearest is not clear.
+Left out as equivalent: in sheep_blocked, "not sheep_walk_ok" (the row sheep_only before it takes every clear walk);
+in sheep_left, "not fighting" (with no fighting mob the candidates are empty anyway); in
 sheep_lock_on, the mob id check (the tank never auto-attacks one sheep while another is its only-sheep lock); the
 woken mark dropped at fight over (it runs out in FOCUS_S 4 s, and the fight ends FIGHT_CALM_S 3 s after the last sign,
 with the lock kept LOCK_GONE_S 3 s out of view before: no test can tell the two apart). Item 6 is guarded twice in
@@ -34,6 +39,7 @@ G1 = T + PT + MG
 LM = ["longmove.tests.test_sheep"]
 LP = ["lootplus.tests.test_sheep"]
 G2 = LM + LP
+INF = ["decide.tests.test_infra.BadMarks"]
 TK, MK, MA = "decide/trees/tank.py", "decide/marks.py", "decide/trees/mage.py"
 SH, LV, EN, LR = "longmove/sheep.py", "longmove/live.py", "longmove/engine.py", "lootplus/runner.py"
 
@@ -101,10 +107,29 @@ MUTS = [
     ("g1 the rule in reach again once the tank is on it", TK,
      "    return sheep_lock_on(c) and in_reach(c) and not on_lock(c)", "    return sheep_lock_on(c) and in_reach(c)", T),
     ("g1 no far-lock row", TK,
-     '    ("sheep_only",    sheep_far,       go_sheep),          # 只剩被变羊的怪、走过去不惊怪：马上过去打它，副本里也一样\n',
+     '    ("sheep_only",    sheep_go,        go_sheep),          # 只剩被变羊的怪、走过去不惊怪：马上过去打它，副本里也一样\n',
      "", T),
     ("g1 the far row for an opened one too", TK,
-     '    return sheep_lock_on(c) and not (c.memory.get("lock") or {}).get("opened")', "    return sheep_lock_on(c)", T),
+     '    return sheep_lock_on(c) and not lk.get("opened") and lock(c)["id"] in asleep(c)',
+     '    return sheep_lock_on(c) and lock(c)["id"] in asleep(c)', T),
+    # g1, review-sheep-only-20261211 low 1: the far rows ask the walk themselves; the mark still on; sheep_blocked
+    ("g1 low 1: the far row does not ask walk_clear", TK, "    return walk_clear(c, lock(c)) and not healer_far(c)",
+     "    return not healer_far(c)", T),
+    ("g1 low 1: the far row does not ask the heal reach", TK, "    return walk_clear(c, lock(c)) and not healer_far(c)",
+     "    return walk_clear(c, lock(c))", T),
+    ("g1 low 1: the far row once its sheep mark is gone (awake)", TK,
+     '    return sheep_lock_on(c) and not lk.get("opened") and lock(c)["id"] in asleep(c)',
+     '    return sheep_lock_on(c) and not lk.get("opened")', T),
+    ("g1 low 1: no row sheep_blocked", TK,
+     '    ("sheep_blocked", sheep_blocked,   hold),              # 同一只羊，走过去会惊怪（或离治疗太远）：原地等，不发命令\n',
+     "", T),
+    ("g1 low 1: sheep_blocked walks there", TK, '    ("sheep_blocked", sheep_blocked,   hold),',
+     '    ("sheep_blocked", sheep_blocked,   go_sheep),', T),
+    # g1, review-sheep-only-20261211 nit 5: the nearest sheep not clear, a farther clear one
+    ("g1 nit 5: only the nearest sheep is tried", TK,
+     '    return sorted(ok, key=lambda y: (dist(y["pos"], me), y["id"]))',
+     '    near = sorted([y for y in fighting if y.get("pos")], key=lambda y: (dist(y["pos"], me), y["id"]))[:1]\n'
+     "    return [y for y in near if y in ok]", T),
     # g1: opened, the woken mark, read_all, the mage
     ("g1 opened at any distance", TK,
      '        if not lk.get("opened") and on_lock(c) and c.flags["yd"] <= TAUNT_REACH_YD:',
@@ -150,14 +175,21 @@ MUTS = [
      "        if False:\n            return self.seen", LM),
     # g2: Live.sheep (data/marks only)
     ("g2 Live reads data/marks-dry too", LV,
-     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems)",
+     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems, busy=True)",
      '        got = guard_marks.read_all(now=self.clock(), base=[self.marks_dir, self.marks_dir.with_name("marks-dry")], '
-     "problems=problems)", G2),
+     "problems=problems, busy=True)", G2),
     ("g2 Live on data/marks-dry", LV, '        self.marks_dir = ROOT / "data" / "marks"   #',
      '        self.marks_dir = ROOT / "data" / "marks-dry"   #', LM),
     ("g2 Live keeps expired marks", LV,
-     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems)",
-     "        got = guard_marks.read_all(now=0.0, base=self.marks_dir, problems=problems)", G2),
+     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems, busy=True)",
+     "        got = guard_marks.read_all(now=0.0, base=self.marks_dir, problems=problems, busy=True)", G2),
+    # g2, review-sheep-only-20261211 low 2: a busy marks file is a read problem for Live.sheep, not for the guards
+    ("g2 low 2: Live.sheep takes a busy file as read", LV,
+     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems, busy=True)",
+     "        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems)", G2),
+    ("g2 low 2: _read gives a busy file as gone", MK, "    return BUSY\n", "    return None\n", G2 + INF),
+    ("g2 low 2: a busy file is a problem for the guards too", MK, "                    if busy and problems is not None:",
+     "                    if problems is not None:", INF),
     ("g2 Live hides the unusable files", LV, '        return {"sheep": dict(got.get("sheep") or {}), "problems": problems}',
      '        return {"sheep": dict(got.get("sheep") or {}), "problems": {}}', LM),
     # g2: the walker (longmove/engine.py)
@@ -179,6 +211,9 @@ MUTS = [
      '                if key in ("fight", "sheep") and v.get("travel") not in ("released", "fight") and not main_hit:', LM),
     ("g2 walker: no sheep_read failed line", EN, '        if got["error"] and got["fails"] == 1:\n            self.log(',
      '        if False:\n            self.log(', LM),
+    ("g2 nit 3: the swim text in the sheep pause", EN,
+     'SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport", "sheep")',
+     'SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")', LM),
     ("g2 walker: no sheep_read gave_up line", EN, '        if got["gave_up"]:\n            self.log(',
      '        if False:\n            self.log(', LM),
     # g2: loot+ (lootplus/runner.py)
