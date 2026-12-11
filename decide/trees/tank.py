@@ -40,10 +40,14 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                                       new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
                         outranked_blocked  a G1 lock whose walk would now pull a mob -> end it (outrank_blocked, no
                                       kill), drop its focus mark, hold; rule 1 picks again next round
-                        sheep_only    the lock is the only sheep left (sheep_lock, below), not opened on yet (the case,
-                                      walk_clear and healer_far_at included, judged by update_lock this round) -> go
-                                      now, in an instance too: the one exception to in_instance (Supervisor
-                                      msg_b282b61c5973 G1); once opened, the usual rows
+                        sheep_only    the lock is the only sheep left (sheep_lock, below), not opened on yet, its sheep
+                                      mark still on (its last SHEEP_REENGAGE_S too), the walk there pulls nobody new
+                                      (walk_clear) and, with heal_reach on, not healer_far -> go now, in an instance
+                                      too: the one exception to in_instance (Supervisor msg_b282b61c5973 G1); once
+                                      opened, or its mark gone (awake), the usual rows
+                        sheep_blocked the same lock, the walk not clear (or healer_far) -> stay, no order (the user's
+                                      "走不通就等"; it holds in the sheep's last SHEEP_REENGAGE_S, when update_lock keeps
+                                      the lock without judging the case: review-sheep-only-20261211 low 1)
                         instance_on_member  not map 0 / 1, it fights a member, it has not come (watched PULL_WATCH_S,
                                       less than COMING_MIN_YD closer over COMING_WINDOW_S), no not-started hostile
                                       within PICK_IDLE_YD of it or on the way -> go (G2, the user decided 2026-12-08
@@ -136,7 +140,11 @@ nearest to the tank, then the lowest id, but only one whose walk pulls nobody ne
 hostile within PICK_IDLE_YD, 15 yd, of it, the radius of pick_lock's stirs and of G2's instance walk, nor on the
 straight way there) and, with the switch heal_reach on, not too far from Owenheal (healer_far_at). None of them:
 it waits as before (no_target; a sheep is a mob again in its last SHEEP_REENGAGE_S). Within melee reach the rule
-sheep_only attacks it, farther the far-lock row sheep_only goes at once, in an instance too. A second sheep stays
+sheep_only attacks it, farther the far-lock row sheep_only goes at once, in an instance too, but only while the walk
+is clear (walk_clear and the heal reach asked by the row itself every round, also in the sheep's last
+SHEEP_REENGAGE_S, when the case is no longer judged); not clear, the row sheep_blocked holds until it is clear or the
+mark is gone (review-sheep-only-20261211 low 1: in those 2 s, the tank's attack refused, the row walked to it past a
+mob that had come near; the user's rule "走不通就等"). A second sheep stays
 asleep (no AoE within SHEEP_NEAR_YD of it) until the first dies or it is in its last SHEEP_REENGAGE_S. Until the
 tank has opened on it (its attack accepted and the sheep within TAUNT_REACH_YD: the hit lands; memory lock
 "opened") the case is judged again every round, and the round it no longer holds the lock ends "sheep_yield" (no
@@ -1241,12 +1249,34 @@ def outranked_blocked(c):
 
 
 def sheep_far(c):
-    """The lock is the only sheep left (sheep_lock_on) and the tank has not opened on it yet: update_lock judged the
-    case this round (sheep_kept: still only sheep, the walk there pulls nobody new: walk_clear, with heal_reach on not
-    too far from Owenheal: healer_far_at), so the tank goes at once, in an instance too, the one exception to
-    in_instance (Supervisor msg_b282b61c5973 G1: "副本里等怪自己过来" cannot bring a sheep, it never comes). Once
-    opened it is awake (woken): out of reach without the tank's attack on it, the usual rows below decide."""
-    return sheep_lock_on(c) and not (c.memory.get("lock") or {}).get("opened")
+    """The lock is the only sheep left (sheep_lock_on), the tank has not opened on it yet and its sheep mark is still
+    on (asleep, its last SHEEP_REENGAGE_S too): it never comes, so in_instance's "副本里等怪自己过来" cannot bring it
+    (Supervisor msg_b282b61c5973 G1). Opened on (woken), or its mark gone (it woke, or ran out), it is an awake mob:
+    out of reach without the tank's attack on it, the usual rows below decide."""
+    lk = c.memory.get("lock") or {}
+    return sheep_lock_on(c) and not lk.get("opened") and lock(c)["id"] in asleep(c)
+
+
+def sheep_walk_ok(c):
+    """The walk to the far only-sheep lock pulls nobody new (walk_clear) and, with heal_reach on, does not end too far
+    from Owenheal (healer_far). Asked by the rows themselves every round: update_lock judges the case (sheep_kept, the
+    same checks) only while the sheep is not usable, so not in its last SHEEP_REENGAGE_S (review-sheep-only-20261211
+    low 1: there, the tank's attack refused and a not-started mob come near it, the row went without a check)."""
+    return walk_clear(c, lock(c)) and not healer_far(c)
+
+
+def sheep_go(c):
+    """Row sheep_only: a far only-sheep lock (sheep_far) whose walk is clear (sheep_walk_ok) -> the tank goes at once,
+    in an instance too, the one exception to in_instance."""
+    return sheep_far(c) and sheep_walk_ok(c)
+
+
+def sheep_blocked(c):
+    """Row sheep_blocked: a far only-sheep lock (sheep_far) whose walk is not clear -> stay, no order (the user's rule
+    "走不通就等"): no usual row below (on_healer, next_in_fight, other_wait) walks the tank to a sheep past a mob. It
+    holds only in the sheep's last SHEEP_REENGAGE_S (before that update_lock gives such a lock back, sheep_yield),
+    until the walk is clear again or the mark is gone (awake: the usual rows)."""
+    return sheep_far(c) and not sheep_walk_ok(c)
 
 
 def instance_on_member(c):
@@ -1377,8 +1407,10 @@ FAR_LOCK = (
     ("outranked",     outranked_far,   go_outranked),      # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
                                                            # 6-15 码外、走过去不惊动没开打的怪：马上过去 (用户 2026-12-08 按评分表定)
     ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选
-    ("sheep_only",    sheep_far,       go_sheep),          # 只剩被变羊的怪、走过去不惊怪：马上过去打它，副本里也一样
+    ("sheep_only",    sheep_go,        go_sheep),          # 只剩被变羊的怪、走过去不惊怪：马上过去打它，副本里也一样
                                                            # (Supervisor msg_b282b61c5973 G1，用户规则：羊也要杀掉再走)
+    ("sheep_blocked", sheep_blocked,   hold),              # 同一只羊，走过去会惊怪（或离治疗太远）：原地等，不发命令
+                                                           # (用户规则：走不通就等；review-sheep-only-20261211 低 1)
     ("instance_on_member", instance_on_member, go),        # 副本里它在打队员、2 秒没过来、它 15 码内和路上都没有
                                                            # 没开打的怪：过去 (G2，用户 2026-12-08 按评分表定)；只在
                                                            # status 里的不算

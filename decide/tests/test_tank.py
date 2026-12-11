@@ -1688,9 +1688,9 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["outranked", "outranked_blocked", "sheep_only", "instance_on_member", "hidden_on_member",
-                          "in_instance", "unseen", "next_in_fight", "coming", "on_healer", "near_mob", "healer_far",
-                          "other_wait"])
+                         ["outranked", "outranked_blocked", "sheep_only", "sheep_blocked", "instance_on_member",
+                          "hidden_on_member", "in_instance", "unseen", "next_in_fight", "coming", "on_healer",
+                          "near_mob", "healer_far", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
@@ -2457,6 +2457,64 @@ class SheepOnly(unittest.TestCase):
         s.mobs = [mob("B", (20, 0, 0), "Owenfrost")]
         d = s.round()
         self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/in_instance", None))
+
+    def refused(self, s):
+        """The tank's attack of the round before was not accepted (refused): it is not on the lock."""
+        s.guard.memory.pop("attacking", None)
+        s.guard.last = None
+
+    def test_in_its_last_2_s_a_mob_come_near_it_no_walk_there(self):
+        """review-sheep-only-20261211 low 1 (the reviewer's probe): a far only-sheep lock not opened on yet enters its
+        last SHEEP_REENGAGE_S (update_lock keeps it without judging the case), the tank's attack is not on it (refused)
+        and a not-started mob now stands 10 yd behind it: no walk there (the user's rule "走不通就等"), in an instance
+        (before: far_lock/sheep_only attacked it) and on a continent; the mob gone, it goes."""
+        for map_ in (34, 0):
+            s = self.only(sheep=(("B", (20, 0, 0)),), map_=map_, left_s=3)
+            self.assertEqual((s.d["by"], act(s.d).get("do")), (P + "far_lock/sheep_only", "attack"), map_)
+            self.refused(s)
+            s.mobs = [mob("B", (20, 0, 0), "Owenheal"), mob("I", (30, 0, 0))]
+            d = s.round()                                               # 2 s of its sheep left: usable, kept
+            self.assertEqual((s.lock(), s.ended(), d["by"], d["action"]),
+                             ("B", ["dead"], P + "far_lock/sheep_blocked", None), map_)
+            self.refused(s)
+            s.mobs = [mob("B", (20, 0, 0), "Owenheal")]                 # I walked off
+            d = s.round()                                               # 1 s left
+            self.assertEqual((d["by"], act(d).get("do"), act(d).get("target")),
+                             (P + "far_lock/sheep_only", "attack", "B"), map_)
+
+    def test_in_its_last_2_s_too_far_from_owenheal_no_walk_there(self):
+        """The same for the heal reach (switch heal_reach on): Owenheal moved off, the walk would end 55 yd from him."""
+        s = Sim()
+        s.settings = {"heal_reach": True}
+        s.set("Owenheal", pos=(15, 0, 0))
+        s.fight([mob("A", (2, 0, 0), "Owentank"), mob("B", (40, 0, 0), "Owenfrost")])
+        s.round()
+        s.mark("Owenfrost", "sheep", "B", 3)
+        s.mobs = [mob("B", (40, 0, 0), "Owenfrost")]
+        d = s.round()                                                   # A died; B 25 yd from Owenheal
+        self.assertEqual((s.lock(), d["by"], act(d).get("do")), ("B", P + "far_lock/sheep_only", "attack"))
+        self.refused(s)
+        s.set("Owenheal", pos=(-15, 5, 0))
+        d = s.round()                                                   # its last 2 s
+        self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/sheep_blocked", None))
+
+    def test_not_opened_its_sheep_mark_gone_the_usual_rows(self):
+        """Its sheep mark gone before the tank opened on it (the mage saw it wake): an awake mob that may come, so the
+        usual rows decide (in an instance: in_instance while it is watched), not the rows sheep_only / sheep_blocked."""
+        s = self.only(sheep=(("B", (20, 0, 0)),), map_=34)
+        self.refused(s)
+        marks.write("Owenfrost", {}, s.now[0], s.guard.marks_dir)       # the mage withdrew its sheep
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], d["action"]), ("B", P + "far_lock/in_instance", None))
+
+    def test_the_nearest_sheep_not_clear_the_farther_clear_one_is_taken(self):
+        """review-sheep-only-20261211 nit 5: sheep_left filters by walk_clear before it sorts: a not-started mob stands
+        10 yd from the nearest sheep B, none near the farther C -> C is locked and walked to, B stays asleep."""
+        s = self.only(sheep=(("B", (8, 0, 0)), ("C", (-12, 3, 0))), others=[mob("I", (18, 0, 0))])
+        self.assertEqual((s.lock(), s.d["by"], act(s.d).get("do"), act(s.d).get("target")),
+                         ("C", P + "far_lock/sheep_only", "attack", "C"))
+        self.assertNotIn("more left asleep", act(s.d)["why"], "B is no candidate")
+        self.assertIn("B", s.marks().get("sheep", {}))
 
     def test_read_all_leaves_a_woken_sheep_out(self):
         s = Sim()

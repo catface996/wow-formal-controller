@@ -252,6 +252,8 @@ check('only sheep left: in reach, named', f.parts[f.parts.length - 1].s.includes
 f = g({ action: { do: 'attack', target: '17379390990801679771', why: 'step out to Defias Pillager 18 yd (only sheep left: its sheep 9 s more, 1 more left asleep)' },
   by: 'Owentank/C_fight/far_lock/sheep_only', result: { ok: true, tool: 'attack', ms: 30 } }, 'tank', 'Owentank');
 check('only sheep left: far off, named', f.parts[f.parts.length - 1].s.includes('战斗 › 远处的目标 › 只剩被变羊的怪：开打'), f.parts);
+f = g({ hold: 'Owentank/C_fight/far_lock/sheep_blocked', src: 12 }, 'tank', 'Owentank');
+check('only sheep left: the walk not clear, named', JSON.stringify(f).includes('只剩被变羊的怪：走过去会惊怪，原地等'), f);
 f = g({ no_target: { since_s: 5.0, node: 'Owentank/C_fight/no_target', why: 'sheep_yield', combat: true, attacked: false, attackers: [] } }, 'tank', 'Owentank');
 check('no target after an only-sheep lock was given back', f.text.includes('只剩羊时锁定的羊放掉了'), f);
 f = g({ main: 'Owenlight', was: 'Owentank', why: 'Owentank dead' }, 'common', null);

@@ -56,8 +56,10 @@ const NODE = {
   on_healer: '去救治疗', near_mob: '改打贴身的怪', healer_far: '离治疗太远原地等', other_wait: '先等 4 秒再上前', instance_on_member: '副本里怪不过来：上前',
   outranked: '换打更危险的怪：上前', outranked_blocked: '换来的怪走不过去：放掉',
   // only sheep left (decide/trees/tank.py sheep_only, Supervisor msg_b282b61c5973 G1): the tank opens on one at once,
-  // the rule in melee reach (C_fight/sheep_only) and the far-lock row (C_fight/far_lock/sheep_only), in an instance too
-  sheep_only: '只剩被变羊的怪：开打',
+  // the rule in melee reach (C_fight/sheep_only) and the far-lock row (C_fight/far_lock/sheep_only), in an instance too;
+  // the far-lock row sheep_blocked: that walk would pull a mob (or end too far from Owenheal), no order (the user's rule
+  // "走不通就等", review-sheep-only-20261211 low 1)
+  sheep_only: '只剩被变羊的怪：开打', sheep_blocked: '只剩被变羊的怪：走过去会惊怪，原地等',
   // an attacker only a member's status lists (decide/trees/tank.py FAR_LOCK, Supervisor msg_a988fd77cfd8 F3,
   // msg_172a340b7198 2): instances by id within 8 yd of its member; continents without a position 30 yd, 4 s
   unseen: '只在队员 status 里、没坐标：30 码内等 4 秒再按 id 攻击', hidden_on_member: '副本里只在 status 里、贴着队员：按 id 攻击',
