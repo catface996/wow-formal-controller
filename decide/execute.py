@@ -11,7 +11,8 @@ Only these actions exist; anything else is refused without a call, so a tree can
   {"do": "trade_open", "target": member id}    {"do": "trade_offer", "partner": member id, "item": item id, "count"?}
   {"do": "trade_accept_if", "expect": {"partner", "partner_name"?, "give": [...], "get": [...]}}
   {"do": "trade_cancel", "partner": member id}      (the water hand-off, 2026-12-08: TRADE below)
-
+Besides the actions, one read-only query: path_plan (Executor.path_plan, asked through ctx.path_plan by
+decide/trees/realspots.py's fallback only, behind the switch spot_path_check; rate-limited and cached, PATH_* below).
 A cast that makes items (the mage's Conjure Water, 2026-12-08): "makes" names them; once the server accepts it, their
 "not in the bags" back-off below is over (the water is there after the cast bar), so the drink that follows is not
 held back by an earlier refusal.
@@ -125,6 +126,15 @@ BOOK_REFRESH_S = 60.0    # a spell name the book does not know: read the book ag
 BOOK_FORCE_S = 600.0     # read the book again this often anyway (new ranks after a level)
 STOP_FOLLOW_TIMEOUT_S = 1.5   # the stop_follow a guard sends when it exits
 EVENTS_TIMEOUT_S = 1.0        # an events read (decide/castwatch.py; = castwatch.EVENTS_TIMEOUT_S)
+# path_plan, the one read-only query a tree may ask (decide/trees/realspots.py path_check, behind the switch
+# spot_path_check, Supervisor msg_3430340156c4 C2): the round waits for the answer, so at most one call per
+# PATH_EVERY_S per guard, an answer kept PATH_CACHE_S for that point while the character stands within PATH_FROM_YD of
+# where it asked (the route is planned from where it stands), its own short timeout; a failed call is not kept
+PATH_EVERY_S = 10.0
+PATH_CACHE_S = 60.0
+PATH_FROM_YD = 3.0
+PATH_TIMEOUT_S = 1.0
+PATH_CACHE_MAX = 64
 
 
 def _target(a):
@@ -218,6 +228,8 @@ class Executor:
         self.gcd_hold_until = 0.0   # the server said "global cooldown (N ms left)": no spell before this (ready)
         self.item_absent = {}   # bag item -> "not in the bags" refusals in a row (ITEM_ABSENT_S doubles with it)
         self.last_accept = None  # the last accepted cast: what it set and what was there before (cancel_cast)
+        self.path_t = None      # when path_plan was last called (PATH_EVERY_S)
+        self.path_cache = {}    # rounded point -> {"t", "from", "answer"} (PATH_CACHE_S, PATH_FROM_YD)
 
     # ---- game calls --------------------------------------------------------------------------------------------
     def _call(self, tool, args=None, timeout=None, keep_on_timeout=False):
@@ -680,6 +692,41 @@ class Executor:
             else:
                 self.cast_at[name] = accept["at_before"]
         return out
+
+    # ---- the one read-only query a tree may ask (decide/trees/realspots.py path_check) ---------------------------
+    def path_plan(self, here, to, now=None):
+        """The server's navmesh route from where the character stands to `to` (path_plan: read-only, it moves
+        nothing), for realspots' fallback behind the switch spot_path_check. An answer for that point (rounded to
+        1 yd) asked within PATH_CACHE_S from within PATH_FROM_YD of here is given again without a call; else one call
+        with PATH_TIMEOUT_S, at most one per PATH_EVERY_S (the round waits for it). A failed call (refused, transport,
+        an answer that is no route) is not kept; the next try waits PATH_EVERY_S all the same.
+        -> {"reachable", "status", "total_yd", "cached"} or {"error", "cached": False}; None when nothing is asked
+        (a dry run sends nothing; the rate limit) and nothing kept fits."""
+        now = self.clock() if now is None else now
+        x, y, z = _xyz(list(to)[:3], "to")
+        h = _xyz(list(here)[:3], "here")
+        key = (round(x), round(y), round(z))
+        hit = self.path_cache.get(key)
+        if hit and now - hit["t"] <= PATH_CACHE_S and \
+                ((hit["from"][0] - h[0]) ** 2 + (hit["from"][1] - h[1]) ** 2 + (hit["from"][2] - h[2]) ** 2) \
+                <= PATH_FROM_YD ** 2:
+            return {**hit["answer"], "cached": True}
+        if self.dry_run or (self.path_t is not None and now - self.path_t < PATH_EVERY_S):
+            return None
+        self.path_t = now
+        ok, reply, transport = self._call("path_plan", {"x": x, "y": y, "z": z}, timeout=PATH_TIMEOUT_S,
+                                          keep_on_timeout=True)
+        if not ok:
+            return {"error": ("transport: " if transport else "") + _short(reply, 120), "cached": False}
+        if not isinstance(reply, dict) or not isinstance(reply.get("status"), str):
+            return {"error": f"unreadable reply: {_short(reply, 120)}", "cached": False}
+        ans = {"reachable": reply.get("reachable"), "status": reply.get("status"), "total_yd": reply.get("total_yd")}
+        for k in [k for k, v in self.path_cache.items() if now - v["t"] > PATH_CACHE_S]:
+            del self.path_cache[k]
+        if len(self.path_cache) >= PATH_CACHE_MAX:
+            del self.path_cache[min(self.path_cache, key=lambda k: self.path_cache[k]["t"])]
+        self.path_cache[key] = {"t": now, "from": h, "answer": ans}
+        return {**ans, "cached": False}
 
     def stop_follow_now(self, timeout=STOP_FOLLOW_TIMEOUT_S):
         """When the guard exits: end the server-side follow (the server keeps it going after the guard is gone).

@@ -9,7 +9,10 @@ stuck_to_on), missing = off; retreat_rooted, all five (decide/trees/shared.py ro
 by a root / stun debuff, no skip, hit back, heal as usual; Supervisor msg_1f58903c6869, off until the user answers,
 msg_1d63b9bd5104), missing or anything but true = off; breath_main_above, all five (decide/trees/breath.py
 main_above_on: stuck under water while the main breathes in the water above, surface from stage 1 on, "main_up";
-Supervisor msg_92a96be42322: behind a switch, default off), missing or anything but true = off. Re-read when the file
+Supervisor msg_92a96be42322: behind a switch, default off), missing or anything but true = off; spot_path_check, Owenheal and
+Owenfrost (decide/trees/realspots.py path_check: when the trail connectivity filter leaves no point for a retreat walk,
+the best dropped one is asked of path_plan, at most once per 10 s per guard; Supervisor msg_3430340156c4 C2: behind a
+switch, default off), missing or anything but true = off. Re-read when the file
 changes (no restart); unreadable: the last good values."""
 import json
 from pathlib import Path

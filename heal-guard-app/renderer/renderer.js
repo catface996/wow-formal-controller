@@ -524,7 +524,8 @@ const SPOT_DROP = { other_map: '不同地图', anchor_far: '离主力超过 30 �
   anchor: '离锚点太远', far_from_target: '离目标（盗贼：离坦克）太远', mob_side: '比坦克更靠近怪', near_target: '离目标太近（会进近战）',
   other_level: '不在同一层（高度差超过 6 码）', not_less: '没比作废的点（或现在站的地方，取近的）近 5 码（量到放冰霜新星的地方）', anchor_out: '离锚点超过 30 码',
   anchor_near: '离锚点不到 8 码（有怪在打法师，不把它带到治疗身上）', past_nova: '在放冰霜新星的地方另一边（要穿过战斗）',
-  path_fight: '直线走过去离在打的怪不到 12 码（要穿过战斗）' };
+  path_fight: '直线走过去离在打的怪不到 12 码（要穿过战斗）',
+  not_joined: '队友这条轨迹和自己走过的路接不上（没有交汇点）', detour: '要绕路（沿走过的路走过去比直线远太多）' };
 const SPOT_SRC = { own: '自己轨迹', trail: '队友轨迹', member: '队友站位' };
 const SPOT_FALLBACK = { Fade: '放渐隐（Fade）', 'heal where it stands': '原地治疗', 'Frost Nova': '放冰霜新星', 'Fire Blast': '放火焰冲击',
   'fight on from here': '原地继续打', stay: '原地不动', 'no walk': '不走', 'the rules below': '不走，交给后面的规则', 'the next one': '不走，看下一个人' };
@@ -570,13 +571,18 @@ function spotCands(c) {
   let s = `候选 ${c.looked} 个${src ? '（' + src + '）' : ''}、合格 ${c.ok} 个${Object.keys(c.dropped || {}).length ? '，淘汰：' + drop(c.dropped) : ''}`;
   if (c.sight_hint != null) s += `；合格的里 ${c.sight_hint} 个靠近看得到主力或目标的地方（优先选）`;
   if (c.near_anchor) s += `；锚点周围 ${c.near_anchor.radius_yd} 码的圈上 ${c.near_anchor.looked} 个点、合格 ${c.near_anchor.ok} 个${Object.keys(c.near_anchor.dropped || {}).length ? '，淘汰：' + drop(c.near_anchor.dropped) : ''}`;
+  if (c.path_check) {
+    const p = c.path_check;
+    s += p.asked === false ? `；寻路核对 ${xyz(p.to)}：这轮没问（每 10 秒最多问一次，或演练）`
+      : `；寻路核对 ${xyz(p.to)}：${p.error ? `出错（${p.error}）` : `${p.status || '?'}，${p.total_yd ?? '?'} 码（上限 ${p.limit_yd ?? '?'} 码）`}，${p.ok ? '采用' : '不采用'}${p.cached ? '（用缓存的回答）' : ''}`;
+  }
   return s;
 }
 function spotSource(r) {
   const c = r.candidates || {};
   const pk = c.picked || {};
   if (r.source === 'own') return `自己走过的轨迹第 ${c.trail_n ?? pk.n ?? '?'} 个点（1 = 最近）`;
-  if (r.source === 'trail' && pk.member) return `${pk.member} 走过的轨迹第 ${pk.n ?? '?'} 个点`;
+  if (r.source === 'trail' && pk.member) return `${pk.member} 走过的轨迹第 ${pk.n ?? '?'} 个点${pk.way_yd != null ? `（沿走过的路约 ${pk.way_yd} 码）` : ''}`;
   if (r.source === 'member') return `${pk.member || (r.anchor || {}).name || '队友'} 现在站的位置`;
   if (r.source === 'trail') return `自己轨迹的第 ${c.trail_n ?? '?'} 个点（1 = 最近）`;
   if (r.source === 'near_anchor') return `${(r.anchor || {}).name || '锚点'}周围的圈上`;

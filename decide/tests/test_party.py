@@ -209,7 +209,10 @@ class S5IdleMobs(unittest.TestCase):
         p.set("Owentank", pos=(0, 0, 0), combat=True, target="A")
         p.set("Owenheal", pos=(-50, 0, 0), combat=True)
         p.set("Owenblade", pos=(0, 0, 0), combat=True, hp=55)
-        p.walked("Owenblade", [(x, 0, 0) for x in range(-45, 1, 5)] + [(x, 22, 0) for x in range(-45, 1, 5)])
+        # the north path (y = 22) and the one past the idle mobs (y = 0) join at x = -50, where the healer stands
+        # (Supervisor msg_3430340156c4 C: a teammate's trail counts only when it joins the walker's way)
+        p.walked("Owenblade", [(x, 22, 0) for x in range(0, -51, -5)] + [(-50, y, 0) for y in (17, 12, 7)]
+                 + [(x, 0, 0) for x in range(-50, 1, 5)])
         p.mobs = [mob("A", (1, 0, 0), "Owentank"), mob("I1", (-28, 0, 0)), mob("I2", (-27, 2, 0))]
         a = act(p.round()["Owenheal"])
         self.assertEqual(a.get("do"), "move")
@@ -221,8 +224,11 @@ class S5IdleMobs(unittest.TestCase):
         p.set("Owentank", pos=(60, 0, 0), combat=True, target="A")
         p.set("Owenheal", pos=(-5, 5, 0), combat=True)
         p.set("Owenfrost", pos=(0, 0, 0), combat=True)
-        # the tank walked in by the idle mob (y = 0) and along a path north of it (y = 20): real points only
-        p.walked("Owentank", [(x, 0, 0) for x in range(0, 61, 5)] + [(x, 20, 0) for x in range(30, 61, 5)])
+        # the tank walked in along a path north of the idle mob (y = 20), down at x = 0 and past the idle mob (y = 0):
+        # real points only, one walked line from where the mage stands (Supervisor msg_3430340156c4 C: a teammate's
+        # trail counts only when it joins the walker's way)
+        p.walked("Owentank", [(x, 20, 0) for x in range(60, -1, -5)] + [(0, y, 0) for y in (15, 10, 5)]
+                 + [(x, 0, 0) for x in range(0, 61, 5)])
         p.mobs = [mob("A", (61, 0, 0), "Owentank"), mob("I1", (31, 1, 0))]
         p.guards["Owenfrost"].memory["threat_held"] = {"A": (900.0, 999.0)}
         a = act(p.round()["Owenfrost"])

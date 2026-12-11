@@ -646,6 +646,12 @@ class WalkOffSight(unittest.TestCase):
         for x, y in way:
             s.set("Owenfrost", pos=(x, y, 0))
             d = s.round()
+            if (x, y) == way[-2]:
+                # Owenlight walked from there toward the Frost Nova spot: a trail that joins the mage's way where it
+                # stopped (the tank's trail joins it only at the Frost Nova spot, ~39 yd back along its detour: a
+                # "detour" now, Supervisor msg_3430340156c4 C)
+                s.walked("Owenlight", [(-24, -9, 0), (-17, -4.5, 0), (-10, 0, 0)])
+                s.set("Owenlight", pos=(-10, 0, 0))
         self.assertEqual(d["by"], self.SIGHT)
         (v,) = spot_lines(s, "void")
         self.assertEqual(v["why"], "not reached in 12 s, no sight to the main or its target")
@@ -722,7 +728,9 @@ class WalkOffSight(unittest.TestCase):
         and its straight walk from (-25, 0) keeps 12.2 yd from X: walking there crosses no fight. The old "no farther
         than F" test dropped it (29.2 > 25 yd) with ~60 % of the ring."""
         s = self.first_25()
-        s.walked("Owenblade", [(0, 25, 0), (0, 20, 0), (0, 15, 0)])
+        # Owenblade walked from beside the Frost Nova spot up to P: its trail joins the mage's way there (Supervisor
+        # msg_3430340156c4 C: a teammate's trail counts only when it joins the walker's way)
+        s.walked("Owenblade", [(0, 3, 0), (0, 9, 0), (0, 15, 0)])
         s.set("Owenblade", pos=(0, 15, 0))
         self.blind(s)
         s.party["Owentank"]["seen_by"] = ["Owenblade"]   # Owenblade sees the tank from P

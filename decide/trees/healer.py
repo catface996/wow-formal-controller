@@ -661,7 +661,7 @@ def safe_candidates(c):
             return bad
         return "here" if dist(pos, here) <= ARRIVE_YD else None  # hit where it stands: that spot is not safe
 
-    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test)
+    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test, retreat=True)
     if best and best["source"] == "own":
         cands["trail_n"] = best["n"]
     c.flags["safe_cands"] = cands

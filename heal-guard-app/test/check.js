@@ -758,6 +758,29 @@ f = g({ spot: 'none', rule: 'C3_walk_off', why: 'walk off less: no anchor', trig
 check('walk off less without an anchor: no empty candidates part', f.text.includes('没有锚点') && f.text.includes('改为：原地继续打') && !/；；|候选|undefined/.test(f.text), f);
 f = g({ spot: 'end', rule: 'C3_walk_off', to: [-15, 0, 0], after_s: 1, arrived: false, why: 'travel hold', at: [-3, 4, 0], gap_yd: 12.6 }, 'frost', 'Owenfrost');
 check('walk-off spot ended by a travel hold', f.text.includes('赶路不还手接手了') && f.text.includes('离点 12.6 码') && !/travel hold/.test(f.text), f);
+// a teammate's trail point counts only when that trail joins the walker's way (Supervisor msg_3430340156c4 C, Gnomeregan
+// 2026-12-11 07:04: the walk-off picked the lower path beside the ramp); the path_plan fallback behind spot_path_check
+f = g({ spot: 'none', rule: 'C3_walk_off', why: 'after Frost Nova', trigger: { hit_by: [{ id: 'X', name: 'Dark Iron Agent' }], hp: 60 }, at: [-718.6, 537.3, -286.1],
+  candidates: { looked: 472, ok: 0, dropped: { anchor_range: 462, other_level: 5, fight_mob: 3, detour: 2 }, sources: { own: 98, trail: 374 }, sight_hint: 0 }, fallback: 'stay', anchor: 'Owenheal' }, 'frost', 'Owenfrost');
+check('walk-off, the lower path a detour: reason translated', f.text.includes('要绕路（沿走过的路走过去比直线远太多） 2') && f.text.includes('改为：原地不动')
+  && !/detour|undefined/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C3_safe_spot', why: 'attacked', trigger: { hit_by: [{ id: 'X', name: 'X' }], hp: 70 }, at: [0, 0, 0],
+  candidates: { looked: 5, ok: 0, dropped: { fight_mob: 4, not_joined: 1 }, sources: { own: 1, trail: 4 } }, fallback: 'heal where it stands', anchor: 'Owentank' });
+check('safe spot, a trail that does not join: reason translated', f.text.includes('队友这条轨迹和自己走过的路接不上（没有交汇点） 1') && !/not_joined|undefined/.test(f.text), f);
+f = g({ spot: 'pick', rule: 'C3_walk_off', why: 'after Frost Nova', trigger: { hit_by: [], hp: 80 }, from: [-718.6, 537.3, -286.1], to: [-678, 542, -286.3],
+  walk_yd: 40.9, source: 'trail', anchor: { name: 'Owenheal', yd_from_spot: 25 },
+  candidates: { looked: 472, ok: 1, dropped: { anchor_range: 462, other_level: 5, fight_mob: 3, detour: 1 }, sources: { own: 98, trail: 374 },
+    path_check: { to: [-678, 542, -286.3], asked: true, status: 'complete', total_yd: 45, limit_yd: 61.3, ok: true, cached: false },
+    picked: { source: 'trail', member: 'Owenlight', n: 8, way_yd: 90.6 } } }, 'frost', 'Owenfrost');
+check('walk-off taken back by path_plan: the check and the walk along the trails shown', f.text.includes('寻路核对 (-678, 542, -286)：complete，45 码（上限 61.3 码），采用')
+  && f.text.includes('Owenlight 走过的轨迹第 8 个点（沿走过的路约 90.6 码）') && !/undefined|path_check|way_yd/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C2_survive', why: 'hp 30%, Owenheal 40 yd away', trigger: { hit_by: [], hp: 30 }, at: [0, 0, 0],
+  candidates: { looked: 3, ok: 0, dropped: { not_joined: 3 }, path_check: { to: [20, 0, 0], asked: false } }, fallback: 'fight on from here', anchor: 'Owenheal' }, 'frost', 'Owenfrost');
+check('path_plan not asked this round', f.text.includes('寻路核对 (20, 0, 0)：这轮没问') && !/undefined/.test(f.text), f);
+f = g({ spot: 'none', rule: 'C3_safe_spot', why: 'attacked', trigger: { hit_by: [], hp: 70 }, at: [0, 0, 0],
+  candidates: { looked: 3, ok: 0, dropped: { not_joined: 3 }, path_check: { to: [20, 0, 0], asked: true, status: null, total_yd: null, limit_yd: 30, ok: false, cached: false, error: 'transport: TimeoutError' } },
+  fallback: 'heal where it stands', anchor: 'Owentank' });
+check('path_plan failed', f.text.includes('出错（transport: TimeoutError）') && f.text.includes('不采用') && !/undefined/.test(f.text), f);
 f = g({ action: { do: 'move', pos: [-212, 2118, 80.9], why: 'walk off less: no sight from there (own)' }, by: 'Owenfrost/C_fight/C3_walk_off_sight', result: { ok: true, tool: 'move_to', ms: 50 } }, 'frost', 'Owenfrost');
 check('walk off less node translated', f.text.includes('冰环后撤点看不到就少退') && !/C3_walk_off_sight/.test(f.parts.map((p) => p.s).join('|')), f);
 f = g({ observe: 'transport' });

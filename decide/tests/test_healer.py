@@ -342,6 +342,9 @@ class SafeSpotOnTeammatesWalkedPoints(unittest.TestCase):
         s.mobs = [mob("X", (1, 0, 0), attacking="Owenheal")]
         s.set("Owentank", combat=True, pos=(20, 0, 0))
         s.set("Owenheal", attackers=["X"])
+        # the tank came past the healer to (20, 0): its trail joins where the healer stands (a teammate's trail counts
+        # only when it joins the walker's way, Supervisor msg_3430340156c4 C)
+        s.walked("Owentank", [(0, 3, 0)])
         d = s.round()
         self.assertEqual((act(d).get("do"), d["by"]), ("move", "Owenheal/C_fight/C3_safe_spot"))
         self.assertEqual(act(d)["pos"], [20.0, 0.0, 0.0], "where the tank walked: 19 yd from X, by the main")
@@ -888,8 +891,11 @@ class Fixes20261204(unittest.TestCase):
         s.set("Owentank", combat=True)
         s.set("Owenheal", pos=(-50, 0, 0))
         s.set("Owenblade", hp=55)
-        # real points: Owenblade walked past the idle mobs (y = 0) and along a path north of them (y = 22)
-        s.walked("Owenblade", [(x, 0, 0) for x in range(-45, 1, 5)] + [(x, 22, 0) for x in range(-45, 1, 5)])
+        # real points: Owenblade walked along a path north of the idle mobs (y = 22) west, down at x = -50 where the
+        # healer stands, and back east past them (y = 0): one walked line, so its trail joins the healer's way
+        # (Supervisor msg_3430340156c4 C: a teammate's trail counts only when it joins the walker's way)
+        s.walked("Owenblade", [(x, 22, 0) for x in range(0, -51, -5)] + [(-50, y, 0) for y in (17, 12, 7)]
+                 + [(x, 0, 0) for x in range(-50, 1, 5)])
         d = s.round()
         self.assertEqual(act(d)["do"], "move")
         p = act(d)["pos"]

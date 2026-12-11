@@ -530,7 +530,7 @@ def save_point(c, anchor, less=None, hints=None):
         return bad
 
     rank = (lambda p: 0 if near_hint(p["pos"]) else 1) if hints else None
-    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test, rank=rank)
+    best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), test, rank=rank, retreat=True)
     if best and best["source"] == "own":
         cands["trail_n"] = best["n"]
     if hints is not None:

@@ -115,6 +115,19 @@ class Context:
         """No recent use_item refusal marked this bag item off (not in the bags, the potions' cooldown)."""
         return self._book.item_ready(item) if self._book is not None else False
 
+    def path_plan(self, to):
+        """The server's route from where this character stands to `to` (decide/execute.py Executor.path_plan:
+        read-only, at most one call per PATH_EVERY_S per guard, answers cached per point): {"reachable", "status",
+        "total_yd", "cached"} or {"error", "cached"}; None when nothing was asked (no executor, a dry run, the rate
+        limit). Only realspots' fallback asks it (switch spot_path_check). Never raises."""
+        fn = getattr(self._book, "path_plan", None)
+        if fn is None:
+            return None
+        try:
+            return fn(self.my["pos"], to, self.now)
+        except Exception as e:  # noqa: BLE001  a bad point or answer: as a failed call
+            return {"error": f"{type(e).__name__}: {str(e)[:120]}", "cached": False}
+
     @property
     def my(self):
         """This character's basic indicators: state, hp_pct, hp_loss_per_s, power_pct, combat, attacked, pos, ..."""

@@ -198,6 +198,7 @@ class FakeGame:
         self.book, self.calls, self.fail, self.made, self.drop = book, [], {}, 0, 0
         self.lines = []
         self.stall = 0   # the next this many calls time out (TimeoutError: the answer came too late)
+        self.plan = None  # path_plan answers (decide/trees/realspots.py path_check): a function (args) -> reply
 
     def client(self, server):
         self.made += 1
@@ -221,6 +222,8 @@ class FakeGame:
                 if tool == "events":
                     out, game.lines = list(game.lines), []
                     return {"events": out}
+                if tool == "path_plan" and game.plan is not None:
+                    return game.plan(args)
                 return f"OK queued {tool}"
 
             def close(self):
