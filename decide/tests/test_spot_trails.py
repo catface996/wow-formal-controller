@@ -1,5 +1,6 @@
-"""A teammate's trail point is a walk destination only when that trail connects to the walker (decide/trees/realspots.py
-joined; Supervisor msg_3430340156c4 C), and the path_plan fallback behind the switch spot_path_check (realspots
+"""For a retreat walk a teammate's trail point is a walk destination only when that trail connects to the walker
+(decide/trees/realspots.py joined; Supervisor msg_3430340156c4 C; approach / step-in walks are not filtered,
+review-spot-trail-cd-20261211 item 1), and the path_plan fallback behind the switch spot_path_check (realspots
 path_check, decide/execute.py Executor.path_plan).
 
 The incident (2026-12-11 07:04-07:06 UTC, Gnomeregan): Owenfrost on a ramp at (-718.6, 537.3, -286.1) cast Frost Nova;
@@ -17,6 +18,8 @@ from unittest import mock
 from collector import mcp
 from decide import context
 from decide.execute import Executor
+from decide.tests.party import Party
+from decide.tests.party import mob as party_mob
 from decide.tests.test_healer import Sim as HealerSim
 from decide.tests.test_healer import mob as healer_mob
 from decide.tests.test_mage import NOVA, Sim, act, mob
@@ -231,7 +234,8 @@ class Joined(unittest.TestCase):
         p = point(c, "Owentank", (-20, 0, 0))
         self.assertIsNone(RS.joined(c, p))
         self.assertAlmostEqual(RS.way_yd(c, p), 20.0, places=6)
-        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None if q["pos"][0] <= -15 else "anchor_range")
+        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None if q["pos"][0] <= -15 else "anchor_range",
+                                retreat=True)
         self.assertEqual((best["member"], best["pos"], cands["picked"]["way_yd"]), ("Owentank", [-16.0, 0.0, 0.0], 16.0))
 
     def test_junction_through_its_own_trail(self):
@@ -303,33 +307,34 @@ class Joined(unittest.TestCase):
         by = {(p["source"], p["member"]): RS.joined(c, p) for p in pts if p["member"] in ("Owenfrost", "Owenlight")}
         self.assertEqual(by, {("own", "Owenfrost"): None, ("trail", "Owenlight"): "not_joined",
                               ("member", "Owenlight"): None})
-        best, cands = RS.choose(c, [p for p in pts if p["member"] == "Owenlight"], lambda q: None)
+        best, cands = RS.choose(c, [p for p in pts if p["member"] == "Owenlight"], lambda q: None, retreat=True)
         self.assertEqual((best["source"], cands["dropped"]), ("member", {"not_joined": 1}))
         self.assertNotIn("way_yd", cands["picked"])
 
     def test_an_empty_trail_or_one_on_another_map(self):
         c = ctx((0, 0, 0), trails={"Owenlight": [], "Owentank": [(0, 1, 0), (0, 9, 0)]},
                 maps={"Owentank": [36, 36]})
-        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None)
+        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None, retreat=True)
         self.assertIsNone(best)
         self.assertEqual(cands["dropped"], {"other_map": 2}, "another map is dropped as before, not not_joined")
         self.assertEqual(RS.way_yd(c, {"member": "Owenlight", "n": 1}), math.inf)
         c = ctx((0, 0, 0), trails={"Owentank": [(0, 1, 0), (0, 9, 0), (0, 20, 0)]}, maps={"Owentank": [0, 36, 0]})
-        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None)
+        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None, retreat=True)
         self.assertEqual(cands["dropped"], {"other_map": 1, "not_joined": 1}, "a map change breaks the line")
         self.assertEqual(best["pos"], [0.0, 1.0, 0.0])
 
     def test_only_points_the_rules_test_accepts_are_judged(self):
         c = ctx((0, 0, 0), trails={"Owenlight": [(30, 30, 0), (40, 40, 0)]})
-        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: "anchor_range" if q["pos"][0] > 35 else None)
+        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: "anchor_range" if q["pos"][0] > 35 else None,
+                                retreat=True)
         self.assertEqual(cands["dropped"], {"anchor_range": 1, "not_joined": 1})
         self.assertIsNone(best)
 
     def test_built_once_per_pass(self):
         c = ctx((0, 0, 0), trails={n: [(x, 1, 0) for x in range(0, 40, 2)] for n in ("Owenlight", "Owentank")})
         with mock.patch.object(RS, "_walker", wraps=RS._walker) as w:
-            RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None)
-            RS.choose(c, RS.gather(c, RS.ANY), lambda q: None)
+            RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None, retreat=True)
+            RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None, retreat=True)
         self.assertEqual(w.call_count, 1)
         self.assertEqual(sorted(c.flags[RS.WAYS]["est"]), ["Owenlight", "Owentank"])
 
@@ -355,6 +360,69 @@ class Joined(unittest.TestCase):
             best_s = min(best_s, time.perf_counter() - t0)
         self.assertEqual(len(pts), 500)
         self.assertLess(best_s, 0.25, f"{best_s * 1000:.1f} ms")
+
+
+class ApproachNotFiltered(unittest.TestCase):
+    """Only retreat walks are filtered (review-spot-trail-cd-20261211 item 1, Supervisor msg_3430340156c4 C: "后退 /
+    安全点"): an approach or a step-in still walks to a teammate's trail point that the retreat filter drops, as on
+    301d393 (there no point left would be no walk at all, and the long way still gets nearer to whom it must reach)."""
+
+    def test_choose_without_retreat_is_the_old_choose(self):
+        c = ctx((0, 0, 0), trails={"Owenlight": [(20, 0, 0), (25, 0, 0)]})
+        with mock.patch.object(RS, "joined", wraps=RS.joined) as j:
+            best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None)
+        self.assertEqual((best["source"], best["pos"], cands["ok"], cands["dropped"]),
+                         ("trail", [20.0, 0.0, 0.0], 2, {}))
+        self.assertNotIn("way_yd", cands["picked"])
+        self.assertEqual(j.call_count, 0, "nothing judged")
+        self.assertNotIn(RS.WAYS, c.flags, "no walked lines built")
+        best, cands = RS.choose(c, RS.gather(c, RS.RETREAT), lambda q: None, retreat=True)
+        self.assertEqual((best, cands["dropped"]), (None, {"not_joined": 2}), "the same points for a retreat")
+
+    @staticmethod
+    def spot(guard, event, rule):
+        rows = [json.loads(x) for x in guard.log_path.read_text(encoding="utf-8").splitlines() if '"spot"' in x]
+        return [r for r in rows if r["spot"] == event and r.get("rule") == rule]
+
+    def test_the_healer_approach_walks_to_a_point_the_retreat_filter_drops(self):
+        """test_healer Fixes20261204.test_5's scene: Owenblade (55 %) 50 yd off, its trail starts 5 yd from the healer
+        (JOIN_YD 4): for a retreat every point of it is not_joined; the approach still walks to one."""
+        trail = [(x, 0, 0) for x in range(-45, 1, 5)] + [(x, 22, 0) for x in range(-45, 1, 5)]
+        s = HealerSim()
+        s.mobs = [healer_mob("m1", (1, 0, 0), attacking="Owentank"), healer_mob("I1", (-28, 0, 0)),
+                  healer_mob("I2", (-27, 2, 0))]
+        s.set("Owentank", combat=True)
+        s.set("Owenheal", pos=(-50, 0, 0))
+        s.set("Owenblade", hp=55)
+        s.walked("Owenblade", trail)
+        d = s.round()
+        self.assertEqual(act(d).get("do"), "move", d["by"])
+        (pick,) = self.spot(s.guard, "pick", "C4_heal/approach")
+        self.assertEqual((pick["source"], pick["candidates"]["picked"]["member"]), ("trail", "Owenblade"))
+        self.assertFalse({"not_joined", "detour"} & set(pick["candidates"]["dropped"]), pick["candidates"])
+        self.assertNotIn("way_yd", pick["candidates"]["picked"])
+        c = ctx((-50, 0, 0), trails={"Owenblade": trail})
+        self.assertEqual(RS.joined(c, point(c, "Owenblade", act(d)["pos"])), "not_joined",
+                         "a retreat would have dropped it")
+
+    def test_the_mage_step_in_walks_to_a_point_the_retreat_filter_drops(self):
+        """test_party S5IdleMobs.test_mage_step_in_spot's scene: the tank's trail goes east 60 yd and comes back along
+        a northern path; the step-in point there is ~96 yd along the trail for ~36 yd straight: a detour for a
+        retreat, taken by the step-in."""
+        trail = [(x, 0, 0) for x in range(0, 61, 5)] + [(x, 20, 0) for x in range(30, 61, 5)]
+        p = Party(who=("Owenfrost",))
+        p.set("Owentank", pos=(60, 0, 0), combat=True, target="A")
+        p.set("Owenheal", pos=(-5, 5, 0), combat=True)
+        p.set("Owenfrost", pos=(0, 0, 0), combat=True)
+        p.walked("Owentank", trail)
+        p.mobs = [party_mob("A", (61, 0, 0), "Owentank"), party_mob("I1", (31, 1, 0))]
+        p.guards["Owenfrost"].memory["threat_held"] = {"A": (900.0, 999.0)}
+        a = act(p.round()["Owenfrost"])
+        self.assertEqual((a.get("do"), a["pos"][1]), ("move", 20.0), a)
+        (pick,) = self.spot(p.guards["Owenfrost"], "pick", "C4_step_in")
+        self.assertFalse({"not_joined", "detour"} & set(pick["candidates"]["dropped"]), pick["candidates"])
+        c = ctx((0, 0, 0), trails={"Owentank": trail})
+        self.assertEqual(RS.joined(c, point(c, "Owentank", a["pos"])), "detour", "a retreat would have dropped it")
 
 
 class PathPlan(unittest.TestCase):
@@ -426,8 +494,10 @@ class PathPlan(unittest.TestCase):
         self.assertEqual((best["pos"], len(self.calls), self.calls[-1][1]["x"]), ([25.0, 0.0, 0.0], 2, 25.0))
 
     def test_not_for_other_walks(self):
-        self.assertIsNone(self.choose(self.c(), retreat=False)[0])
-        self.assertEqual(self.calls, [])
+        """retreat=False (an approach, a step-in): neither the filter nor the fallback; the point is taken as before."""
+        best, cands = self.choose(self.c(), retreat=False)
+        self.assertEqual((best["pos"], cands["dropped"], self.calls), ([20.0, 0.0, 0.0], {}, []))
+        self.assertNotIn("path_check", cands)
 
     def test_not_asked_while_a_point_is_left(self):
         c = ctx((0, 0, 0), trails={"Owenlight": [(20, 0, 0)], "Owentank": [(0, 1, 0), (0, 8, 0)]}, book=self.ex,

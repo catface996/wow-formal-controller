@@ -14,7 +14,9 @@ Sources:
   member  where another living member stands now.
 Trail points are recorded only while alive and on its own feet (not on a flight path, a ship, a tram, an elevator).
 
-A teammate's trail point counts only when that trail connects to the walker (Supervisor msg_3430340156c4 C, after
+For a retreat walk (choose(retreat=True): the healer's C3 safe spot, the mage's C2_survive and C3_walk_off with its
+"less" variant) a teammate's trail point counts only when that trail connects to the walker (Supervisor
+msg_3430340156c4 C, after
 2026-12-11 07:04 Gnomeregan: Owenfrost on a ramp walked off to a point of Owenlight's trail on the lower path beside it,
 15 yd away in a straight line and 0.2 yd lower, ~90 yd round by the east end where the two join; "walk stuck" 28.5 yd
 short, it stayed by two mobs and died). The walker's way = where it stands, then its own trail back (newest to
@@ -26,7 +28,9 @@ is estimated as: back along its own way to the junction + the gap there + along 
 (either direction), the shortest over every junction. No junction -> "not_joined"; an estimate longer than both
 ROUTE_FACTOR x the straight line and the straight line + ROUTE_SLACK_YD -> "detour" (the way round). A leg longer than
 the trail's jump_yd (a teleport) or onto another map breaks a line. Own trail points and members' positions are not
-judged so (the walk to the tank uses where it stands).
+judged so. Every other walk (the healer's C2_danger / C4_heal approach, the mage's C4_step_in, C3_rescue / C5_wand
+step-in, the rogue's C4_threat walk to the tank) is not filtered (review-spot-trail-cd-20261211 item 1: there no point
+left means no walk at all, and a long way round still gets nearer to whom it must reach).
 
 Path check (behaviour switch spot_path_check in decide/config.json, default off; Supervisor msg_3430340156c4 C2):
 only when the connectivity filter leaves no point at all for a retreat walk (choose(retreat=True)), the best of the
@@ -230,7 +234,7 @@ def detour_limit(straight):
 def joined(c, p):
     """None when p may be walked to as far as the walked lines tell (own trail and member points always; a teammate's
     trail point when that trail joins the walker's way and the walk round is no detour), else "not_joined" /
-    "detour"."""
+    "detour". choose() asks it for retreat walks only."""
     if p["source"] != "trail":
         return None
     est = way_yd(c, p)
@@ -274,16 +278,18 @@ def path_check(c, held, rank, here):
 
 
 def choose(c, pts, test, rank=None, retreat=False):
-    """test(point dict) -> None when the point will do, else the reason it is dropped; a teammate's trail point that
-    passes it must also join the walker's way (joined: "not_joined" / "detour"). -> (the accepted point with the
+    """test(point dict) -> None when the point will do, else the reason it is dropped. -> (the accepted point with the
     lowest rank(point) (default 0 for all), then the shortest walk from here (walk_cost: climbing counts triple; own
     trail first on a tie), or None; the candidate counts for spotlog). retreat: a retreat walk (the healer's safe spot,
-    the mage's survive / walk-off); with spot_path_check on and no point left, the path_plan fallback (path_check)."""
+    the mage's survive / walk-off and its "less"): only then must a teammate's trail point that passes the test also
+    join the walker's way (joined: "not_joined" / "detour"; picked gets way_yd), and with spot_path_check on and no
+    point left, the path_plan fallback (path_check). Every other walk (approach, step-in, the rogue's walk to the tank)
+    chooses as before the filter (review-spot-trail-cd-20261211 item 1: there a dropped point is no walk at all)."""
     why, ok, held = {}, [], []
     here, mymap = c.my["pos"], c.my.get("map")
     for p in pts:
         bad = "other_map" if not same_map(p.get("map"), mymap) else test(p)
-        if not bad:
+        if not bad and retreat:
             bad = joined(c, p)
             if bad:
                 held.append(p)
@@ -310,7 +316,7 @@ def choose(c, pts, test, rank=None, retreat=False):
         cands["path_check"] = checked
     if best:
         cands["picked"] = ref(best)
-        if best["source"] == "trail":
+        if retreat and best["source"] == "trail":
             way = way_yd(c, best)
             cands["picked"]["way_yd"] = None if way == math.inf else round(way, 1)
     return best, cands

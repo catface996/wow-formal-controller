@@ -9,10 +9,12 @@ every mutation that applied was killed.
 
 Items: c1 a teammate's trail point only when that trail joins the walker's way (decide/trees/realspots.py joined /
 _ways / _walker / _pieces / _stations: junction distance and height, the detour factor and slack, the source filter,
-the drop reasons, own / member points untouched, jumps and map changes break a line); c1x the callers that take it
-(retreat=True: the healer's safe spot, the mage's survive / walk-off); c2 the path_plan fallback behind spot_path_check
-(realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py Context.path_plan); d the mob
-target trace (collector/mobtrace.py, its call and summary in collector/runner.py, scripts/mobtrace.py).
+the drop reasons, own / member points untouched, jumps and map changes break a line); c1r only for retreat walks
+(review-spot-trail-cd-20261211 item 1: approach / step-in choose as on 301d393, no way_yd there); c1x the callers that
+take it (retreat=True: the healer's safe spot, the mage's survive / walk-off); c2 the path_plan fallback behind
+spot_path_check (realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py
+Context.path_plan); d the mob target trace (collector/mobtrace.py, its call and summary in collector/runner.py,
+scripts/mobtrace.py).
 Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
 (the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
 snapshot instead of after (no test can tell: neither raises)."""
@@ -91,13 +93,18 @@ MUTS = [
      '    if p["source"] == "member":\n        return None', U),
     ("c1 member points judged too", RS, '    if p["source"] != "trail":\n        return None',
      '    if p["source"] == "own":\n        return None', U),
-    ("c1 no filter", RS, "        if not bad:\n            bad = joined(c, p)", "        if False:\n            bad = joined(c, p)",
-     CALLERS),
+    ("c1 no filter", RS, "        if not bad and retreat:\n            bad = joined(c, p)",
+     "        if False:\n            bad = joined(c, p)", CALLERS),
     ("c1 judged before the rule's own test", RS,
-     '        bad = "other_map" if not same_map(p.get("map"), mymap) else test(p)\n        if not bad:\n'
+     '        bad = "other_map" if not same_map(p.get("map"), mymap) else test(p)\n        if not bad and retreat:\n'
      '            bad = joined(c, p)',
-     '        bad = "other_map" if not same_map(p.get("map"), mymap) else (joined(c, p) or test(p))\n        if not bad:\n'
-     '            bad = joined(c, p)', U),
+     '        bad = "other_map" if not same_map(p.get("map"), mymap) else ((retreat and joined(c, p)) or test(p))\n'
+     '        if not bad and retreat:\n            bad = joined(c, p)', U),
+    # c1r: the filter for retreat walks only (review-spot-trail-cd-20261211 item 1)
+    ("c1r every walk filtered, not only retreats", RS, "        if not bad and retreat:\n            bad = joined(c, p)",
+     "        if not bad:\n            bad = joined(c, p)", CALLERS),
+    ("c1r way_yd for every walk's trail point", RS, '        if retreat and best["source"] == "trail":',
+     '        if best["source"] == "trail":', U),
     ("c1 reason not_joined renamed", RS, '        return "not_joined"', '        return "no_join"', U),
     ("c1 reason detour renamed", RS, '        return "detour"', '        return "far_way"', U),
     ("c1 a detour counted as not_joined", RS, '        return "detour"', '        return "not_joined"', U),
