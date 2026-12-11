@@ -19,7 +19,9 @@ row (a target, attacking, a mark, within 50 yd of a member) and the 50 MB cap (i
 re-read around a rotation, c6 no way_yd beside path_plan's length (items 6, 7).
 Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
 (the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
-snapshot instead of after (no test can tell: neither raises)."""
+snapshot instead of after (no test can tell: neither raises); since review-spot-trail-cd-20261211 item 1, dropping
+"retreat" from the path_plan fallback's condition (only a retreat walk holds dropped points at all now: the filter
+runs for retreat walks only, so `held` is empty for every other walk; c1r covers the filter's own condition)."""
 import pathlib
 import sys
 
@@ -120,8 +122,6 @@ MUTS = [
     ("c2 the switch: any truthy value", RS, "retreat and c.setting(SWITCH, False) is True:",
      "retreat and c.setting(SWITCH, False):", U),
     ("c2 the switch ignored", RS, "retreat and c.setting(SWITCH, False) is True:", "retreat:", U),
-    ("c2 every walk, not only retreats", RS, "    if best is None and held and retreat and", "    if best is None and held and",
-     U),
     ("c2 asked while a point is left", RS, "    if best is None and held and retreat and",
      "    if held and retreat and", U),
     ("c2 reachable not needed", RS, '        ok = (ans.get("reachable") is True and ans.get("status") == "complete" and',
@@ -184,8 +184,8 @@ MUTS = [
     ("d a summary line without a fight", RN,
      '        if not st["mobtrace"] and not st["mobtrace_failed"]:\n            return {}',
      "        if False:\n            return {}", D),
-    ("d not in its log_dir", RN, "        self.trace = mobtrace.Trace(self.log_dir)",
-     '        self.trace = mobtrace.Trace(self.log_dir.parent / "logs-elsewhere")', D),
+    ("d not in its log_dir", RN, "        self.trace = mobtrace.Trace(self.log_dir, marks_dir=",
+     '        self.trace = mobtrace.Trace(self.log_dir.parent / "logs-elsewhere", marks_dir=', D),
     ("d target_name for any target", TR, "        if tid in ids:", "        if tid:", D),
     ("d pos as the record has it", TR, "pos=bool(x.get(\"pos\"))", "pos=x.get(\"pos\")", D),
     ("d seen_by unsorted", TR, 'seen_by=sorted(x.get("seen_by") or {})', 'seen_by=list(x.get("seen_by") or {})', D),
