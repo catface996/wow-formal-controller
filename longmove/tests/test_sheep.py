@@ -148,6 +148,27 @@ class Walk(unittest.TestCase):
         wd.run(w, 200)
         self.assertEqual(w.phase, "arrived", w.why)
         self.assertGreater(min(c[0] for c in wd.sent("move_to", "Owentank", since=t)), t + 20, "after its end")
+        done = events(wd, "segment_done")[0]
+        self.assertGreaterEqual(done["paused_s"], 20, "a fight pause: its time is the walk's fight time")
+
+    def test_a_fight_with_a_sheep_is_a_fight_pause_then_the_sheep_pause(self):
+        """The fight reasons first (its halt, its wake-up): the sheep pause only once the fight is over."""
+        wd = SheepWorld(LONG)
+        w = walker(wd)
+        w.start("0:400,0,0")
+        wd.run(w, 10)
+        wd.m["Owenheal"]["attacked"], wd.travel = True, "released"
+        wd.sheep_marks = {"B": wd.now + 60}
+        wd.step(w, 3)
+        self.assertEqual([e["key"] for e in events(wd, "pause")], ["fight"])
+        wd.m["Owenheal"]["attacked"], wd.travel = False, "idle"
+        t = wd.now
+        wd.step(w, 5)
+        self.assertEqual([e["key"] for e in events(wd, "pause")], ["fight", "sheep"], "the fight over, a sheep left")
+        self.assertEqual(wd.sent("move_to", "Owentank", since=t + 1), [], "no step, no halt")
+        wd.sheep_marks = {}
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
 
     def test_an_expired_mark_does_not_hold_it(self):
         wd = SheepWorld(LONG)
