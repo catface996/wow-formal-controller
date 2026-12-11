@@ -42,6 +42,9 @@ servers, the route planner, the log file.
   load_danger() / save_danger(d) the high-level hostile mobs seen (longmove/danger.py), data/longmove/danger.json.
   shore_waits()     the members whose guard waits ashore for the main to leave the water (the shore_wait of its
                     decision record data/decisions/<member>.json; review-small4-20261210 medium 2).
+  sheep()           the live guards' sheep marks (data/marks, decide/marks.py read_all; G2, Supervisor
+                    msg_b282b61c5973): {"sheep": {mob id: until}, "problems": {file: why}}; the walker and loot+ wait
+                    while one is live (longmove/sheep.py).
   load_water() / save_water(d) where W5 stopped a move for water (longmove/water.py), data/longmove/water.json; a file
                     that is not a JSON object is set aside as water.bad-<time>.json (load raises); written through a
                     temp file and a replace (retried: Windows refuses a replace while a reader has the file open).
@@ -476,6 +479,7 @@ class Live:
         self.water_path = ROOT / "data" / "longmove" / "water.json"
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
         self.decisions_dir = ROOT / "data" / "decisions"   # the guards' decision records (shore_waits)
+        self.marks_dir = ROOT / "data" / "marks"   # the live guards' mob marks (sheep): never data/marks-dry
         self.snapshot_path = snapshot.SNAPSHOT
         self.sleep = time.sleep
         self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
@@ -718,6 +722,17 @@ class Live:
             if isinstance(ts, (int, float)) and 0.0 <= now - ts <= SHORE_WAIT_FRESH_S and isinstance(sw, dict):
                 out[n] = dict(sw)
         return out
+
+    def sheep(self):
+        """G2 (Supervisor msg_b282b61c5973): the live guards' sheep marks now -> {"sheep": {mob id: until}, "problems":
+        {marks file: why it could not be used}}: data/marks/<member>.json (marks_dir, the live directory only: a dry-run
+        guard's data/marks-dry never holds a move) merged by the guards' own reader (decide/marks.py read_all, imported
+        here as collector/mobtrace.py does: expired marks dropped, the latest until wins, a sheep the tank opened on
+        left out). Raises when it cannot read at all (longmove/sheep.py SheepWatch judges it)."""
+        from decide import marks as guard_marks   # the guards' reader; nothing else of decide is used here
+        problems = {}
+        got = guard_marks.read_all(now=self.clock(), base=self.marks_dir, problems=problems)
+        return {"sheep": dict(got.get("sheep") or {}), "problems": problems}
 
     def backoff(self):
         """The collector's backoff now (backoff_of the latest snapshot record, fresh by snapshot.is_stale or by the

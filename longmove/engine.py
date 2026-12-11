@@ -65,6 +65,14 @@ Waits (no orders this tick; the guards decide as usual) and pauses:
     hold_grace_s (its verdict comes a round later). Entering the pause, the main is stopped where it stands only
     when module 2 has not yet called it a fight and the main itself is not in it (otherwise its guard leads it);
   - the big retreat (module 2) runs; a member on a flight / transport outside a fly segment;
+  - a live sheep (G2, Supervisor msg_b282b61c5973, the user's rule via msg_15b81ba90095: "当还有被变羊后的怪没有击杀的时候，
+    不能向下一个目标移动，要把变羊后的怪物也击杀"): with no other pause, while the live guards' marks (deps.sheep: data/marks
+    merged by decide/marks.py read_all, never data/marks-dry, expired ones dropped, one the tank opened on left out)
+    show a sheep, the walk pauses (key sheep, a fight pause: FIGHT_KEYS; the main is not stopped, its guard leads it,
+    the tank opens on the sheep: decide/trees/tank.py sheep_only): no start, no next step, no loot walk, no flight;
+    once none is left, calm_s, the rest and the loot as after a fight, then the walk goes on. A read that fails
+    (longmove/sheep.py SheepWatch): the last good read's sheep still running count; none known, it waits READ_TRIES
+    reads at most, then goes on as if none were left (a sheep_read line: failed, gave_up); never a stop;
   - a member farther than group_yd from the main: the main is stopped and waits (straggle_max_s -> stop); but one
     whose guard waits ashore for a swimming main to leave the water (its decision record's shore_wait, small-4 B; only
     a follow_skip member, the healer or the mage: the others longmove follows itself, review-small4-followup-20261210
@@ -173,6 +181,7 @@ import time
 
 from longmove import danger as danger_mod
 from longmove import water as water_mod
+from longmove.sheep import SheepWatch
 try:            # pure: loot+'s first-looter rule for the walker's own looting (B); loot+'s trouble never stops the move
     from lootplus import bags as lp_bags
     from lootplus import config as lp_config
@@ -208,7 +217,7 @@ BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "nex
               "outbox_error", "error", "swim")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
-FIGHT_KEYS = ("fight", "retreat")   # the pauses that count as fight time
+FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
 # W5: a just-surfaced member's walk to where the main stands (air_walk) goes again once the main is AIR_WALK_YD from
@@ -233,7 +242,8 @@ SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or hi
 # floating is ~2.4 yd above the breath line, so 3 yd keeps the real surface)
 SURFACE_FRESH_S, SURFACE_ABOVE_YD = 1.5, 3.0
 SURFACE_RAISE_YD = 0.5   # W6a item 3: in a W5 wait the main goes up again to a floor found or raised by this much
-SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")   # no "swim" text in these waits
+SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport", "sheep")   # no "swim" text
+#                                                                                                 in these waits
 # request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
 # "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
@@ -506,6 +516,7 @@ class Walker:
         self.view_now = None         # the tick's view (the danger checks read its mobs)
         self.bo = None               # the collector's backoff this tick (deps.backoff, live.backoff_of) while it is on
         self.bo_log = {"on": False, "seen": False, "t": None, "t_on": None, "flips": 0}   # _follow_backoff's lines
+        self.sheep_watch = SheepWatch()   # G2: the live sheep marks (deps.sheep), a read failure's bounded wait
         self._reset_timers()
         self.t0 = None
 
@@ -1311,7 +1322,7 @@ class Walker:
                    expected_arrival_at=round(now + left + rest, 1))
         key = (self.wait or ("",))[0]
         stage = (self.f or {}).get("stage") if seg.get("kind") == "fly" else (self.r or {}).get("stage")
-        if key in ("fight", "retreat", "transport"):
+        if key in ("fight", "retreat", "transport", "sheep"):
             nxt = 15.0                                     # a fight: the guards fight; look again soon
         elif key or (stage and stage not in ("air", "ride")):
             nxt = 10.0                                     # waiting for something / gathering / boarding / leaving
@@ -1757,7 +1768,7 @@ class Walker:
             return
         if self.wait and self.wait[0] == "grace":
             self.wait = None                      # module 2 called it a hold (or it is over): go on
-        if self.wait and self.wait[0] in ("fight", "retreat", "transport"):
+        if self.wait and self.wait[0] in ("fight", "retreat", "transport", "sheep"):
             if self.calm_since is None:
                 self.calm_since = now
                 return
@@ -1827,6 +1838,33 @@ class Walker:
 
     # --- pieces --------------------------------------------------------------------------------------------------
     def _pause_reason(self, v, mem, seg, now):
+        """-> (key, text) of the pause this tick, or None: the fight / retreat / transport / grace ones (_fight_reason),
+        else a live sheep (_sheep_reason, G2)."""
+        why = self._fight_reason(v, mem, seg, now)
+        return why if why is not None else self._sheep_reason(now)
+
+    def _sheep_reason(self, now):
+        """G2 (Supervisor msg_b282b61c5973): a live sheep in the guards' marks (deps.sheep, judged by SheepWatch) ->
+        ("sheep", text): while one is left the party does not move on (the tank opens on it: tank.py sheep_only); a
+        read that fails, nothing known: ("sheep", text) for SheepWatch's READ_TRIES reads at most, then None (it goes
+        on; one sheep_read line when a failure streak starts, one when it gives up). No deps.sheep (an old caller, the
+        tests' fakes): None, as before."""
+        read = getattr(self.deps, "sheep", None)
+        if read is None:
+            return None
+        got = self.sheep_watch.check(now, read)
+        if got["error"] and got["fails"] == 1:
+            self.log("sheep_read", how="failed", error=got["error"], known=len(got["sheep"]))
+        if got["gave_up"]:
+            self.log("sheep_read", how="gave_up", fails=got["fails"], error=got["error"])
+        if got["sheep"]:
+            left = max(got["sheep"].values()) - now
+            return ("sheep", f"还有 {len(got['sheep'])} 只被变羊的怪没杀（变羊最多还剩 {left:.0f} 秒）：等它被杀了再走")
+        if got["unknown"]:
+            return ("sheep", f"读不到变羊标记（第 {got['fails']}/{self.sheep_watch.tries} 次）：先等一下")
+        return None
+
+    def _fight_reason(self, v, mem, seg, now):
         if v.get("retreat"):
             return ("retreat", "队伍在大撤退")
         up = [n for n, m in mem.items() if m.get("flying") or m.get("transport")]
