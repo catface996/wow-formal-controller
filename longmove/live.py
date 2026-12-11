@@ -25,7 +25,8 @@ servers, the route planner, the log file.
                     files") is sent again after 1, 2, 3 s (BUSY_TOOLS); on_busy is asked before each pause,
                     cancelled() ends one. While the collector backs off: once, after pace_s.
   backoff()         the collector's backoff as the record publishes it (backoff_of: {"on": True, "pace_s", ...} while
-                    the latest record is fresh and says so, else {"on": False, "stale"}). Meanwhile every call to a
+                    the latest record is fresh and says so (fresh: snapshot.is_stale's standard or the walker's
+                    snapshot_max_age_s, backoff_fresh), else {"on": False, "stale"}). Meanwhile every call to a
                     member goes out pace_s (3 s) after the last one to it (call and call_patient wait for that:
                     Live._enter / _pace_unlocked; call_now does not); pace_wait(m) says how long the next one to m would wait (the
                     walker holds a call for a later tick rather than wait inside one).
@@ -421,14 +422,27 @@ def record_stub(rec):
     return {k: rec.get(k) for k in ("ts", "poll_s", "backoff")} if isinstance(rec, dict) else None
 
 
-def backoff_of(rec, now=None):
+def backoff_fresh(rec, now=None, max_age_s=None):
+    """Whether backoff_of takes the record as fresh: by snapshot.is_stale's standard, or (max_age_s: Live.backoff
+    passes the walker's snapshot_max_age_s) at most max_age_s old and not more than snapshot.FUTURE_S in the future,
+    the standard live.view takes a record by since small-11 C (review-small11-20261210 medium: judged by is_stale's
+    3 s alone, a record 3-5 s old with the collector's backoff on gave the walker a view but no backoff, and its calls
+    on that view went out unpaced). Either one is enough: loot+ acts on a record by is_stale (Live.record), the walker
+    by snapshot_max_age_s, and the pacing holds for every record one of them acts on."""
+    if not snapshot.is_stale(rec, now):
+        return True
+    age = snapshot.age_s(rec, now)
+    return max_age_s is not None and age is not None and -snapshot.FUTURE_S <= age <= max_age_s
+
+
+def backoff_of(rec, now=None, max_age_s=None):
     """The collector's backoff as the long move follows it, from a snapshot record (or its record_stub):
     {"on": True, "since", "why", "poll_s", "configured_s", "slowed", "pace_s" (a member's game calls at least this far
-    apart: the published pace_s, BACKOFF_POLL_S at least)} while the record is fresh and its "backoff" is on; else
-    {"on": False, "stale": True when there is no fresh record (the collector stopped or is late: the long move paces
-    as it always did)}. The collector's rounds keep their period meanwhile (only its extra reads slow down), so the
-    long move judges its views as always."""
-    if not isinstance(rec, dict) or snapshot.is_stale(rec, now):
+    apart: the published pace_s, BACKOFF_POLL_S at least)} while the record is fresh (backoff_fresh; max_age_s: the
+    walker's snapshot_max_age_s) and its "backoff" is on; else {"on": False, "stale": True when there is no fresh
+    record (the collector stopped or is late: the long move paces as it always did)}. The collector's rounds keep their
+    period meanwhile (only its extra reads slow down), so the long move judges its views as always."""
+    if not isinstance(rec, dict) or not backoff_fresh(rec, now, max_age_s):
         return {"on": False, "stale": True}
     b = rec.get("backoff")
     if not isinstance(b, dict) or b.get("on") is not True:
@@ -693,11 +707,12 @@ class Live:
         return out
 
     def backoff(self):
-        """The collector's backoff now (backoff_of the latest snapshot record; the snapshot is read again when the
-        last read, by view or here, is BACKOFF_READ_S old)."""
+        """The collector's backoff now (backoff_of the latest snapshot record, fresh by snapshot.is_stale or by the
+        walker's snapshot_max_age_s as view takes it; the snapshot is read again when the last read, by view or here,
+        is BACKOFF_READ_S old)."""
         if self.bo_read_t is None or self.mono() - self.bo_read_t >= BACKOFF_READ_S:
             self._note_record(snapshot.read(self.snapshot_path))
-        return backoff_of(self.bo_rec, self.clock())
+        return backoff_of(self.bo_rec, self.clock(), self.cfg.get("snapshot_max_age_s"))
 
     def pace_wait(self, member):
         """Seconds until a game call to this member may go out: pace_s after its last one while the collector backs

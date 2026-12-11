@@ -11,6 +11,8 @@ Items: A the path index catches up with the main after a data gap (engine.py Wal
 CARROT_AHEAD_YD); B a data gap pauses the no-progress clock (_wait, _restart_progress, _resumed, _walk); C the stale
 wait on the 3rd tick in a row (STALE_TICKS), live.view's own snapshot age and /api/party's last answer; D the
 collector's minute summary: gap_ms_max, post_ms_avg / post_ms_max (collector/runner.py).
+Fix round (review-small11-20261210), f: the backoff's record freshness by the walker's snapshot_max_age_s too
+(live.backoff_fresh, Live.backoff).
 Left out as equivalent: b the gap's seconds as 0 (the same as not moving the clock on: b3); _restart_progress() in the
 pause branch (a fight / retreat / transport pause always ends in the rest's _resumed with replan, which restarts the
 clock too); a the leg's yards into it as 0 (the same as a4). Not tested on their own (the same pattern as the
@@ -122,6 +124,17 @@ MUTS = [
      '"gap_ms_max": st["gap_ms_max"],', CR),
     ("d8 post_ms_avg is the max", R, '{"post_ms_avg": round(sum(post) / len(post)), "post_ms_max": max(post)}',
      '{"post_ms_avg": max(post), "post_ms_max": max(post)}', CR),
+    # fix round (review-small11-20261210). Medium: the backoff judges the record by the walker's limit too
+    ("f1 the backoff by is_stale's 3 s alone (ea211a4)", L,
+     "    return max_age_s is not None and age is not None and -snapshot.FUTURE_S <= age <= max_age_s\n",
+     "    return False\n", LG),
+    ("f2 Live.backoff without the walker's limit", L,
+     '        return backoff_of(self.bo_rec, self.clock(), self.cfg.get("snapshot_max_age_s"))\n',
+     "        return backoff_of(self.bo_rec, self.clock())\n", LG),
+    ("f3 the backoff: no future bound", L, "-snapshot.FUTURE_S <= age <= max_age_s", "age <= max_age_s", LG),
+    ("f4 the backoff: is_stale's standard dropped", L,
+     "    if not snapshot.is_stale(rec, now):\n        return True\n    age = snapshot.age_s(rec, now)\n",
+     "    age = snapshot.age_s(rec, now)\n", LG),
 ]
 
 

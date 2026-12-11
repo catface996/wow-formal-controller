@@ -448,8 +448,9 @@ class StaleTolerance(unittest.TestCase):
         self.assertEqual(stale_waits(wd), [t + 2])
 
 
-class LiveView(unittest.TestCase):
-    """C in live.view: the record's age by the walker's snapshot_max_age_s; /api/party's last answer reused."""
+class LiveCase(unittest.TestCase):
+    """A Live with a fake clock (t: the wall clock, m: mono), its snapshot in a temp folder and /api/party's answers
+    from a list (an exception is raised)."""
 
     def live(self, **cfg):
         import tempfile
@@ -477,9 +478,14 @@ class LiveView(unittest.TestCase):
     def party(age=0.5):
         return {"ok": True, "age_s": age, "main": "Owentank", "travel": {"state": "travelling"}, "retreat": {}}
 
-    def write(self, live, clk, age):
+    def write(self, live, clk, age, **extra):
         from collector import snapshot
-        snapshot.write({"ts": clk["t"] - age, "poll_s": 1, "members": {}, "mobs": []}, live.snapshot_path)
+        snapshot.write(dict({"ts": clk["t"] - age, "poll_s": 1, "members": {}, "mobs": []}, **extra),
+                       live.snapshot_path)
+
+
+class LiveView(LiveCase):
+    """C in live.view: the record's age by the walker's snapshot_max_age_s; /api/party's last answer reused."""
 
     def test_the_walker_s_own_age_limit(self):
         live, clk, answers = self.live()
@@ -531,6 +537,78 @@ class LiveView(unittest.TestCase):
         self.write(live, clk, 0.5)
         answers.append(OSError("refused"))
         self.assertIsNone(live.view())
+
+
+BACKOFF = {"on": True, "since": 990.0, "why": "open_files", "poll_s": 1, "configured_s": 1, "pace_s": 3,
+           "slowed": ["status", "wide", "quest", "bags"]}
+
+
+class TheBackoffOnTheWalkersRecords(LiveCase):
+    """review-small11-20261210 medium: live.view takes a record up to snapshot_max_age_s (5 s) old since C, so
+    backoff_of judges it by that limit too (snapshot.is_stale's 3 s still counts: loot+ acts on a record by it); a
+    3-5 s old record with the collector's backoff keeps the walker paced."""
+
+    def test_pace_wait_on_every_record_the_view_takes(self):
+        """The reviewer's probe: the backoff on, Owentank's last call 0.5 s ago: pace_wait 2.5 s on records 1.0 / 2.9
+        / 3.2 / 4.5 / 4.9 s old (each one a view); 5.2 s old or 1.5 s in the future: no view, no backoff."""
+        live, clk, answers = self.live()
+        for age, fresh in ((1.0, True), (2.9, True), (3.2, True), (4.5, True), (4.9, True), (5.2, False),
+                           (-0.5, True), (-1.5, False)):
+            self.write(live, clk, age, backoff=dict(BACKOFF))
+            answers[:] = [self.party()]
+            live.sent_t["Owentank"] = clk["m"] - 0.5
+            self.assertEqual(live.view() is not None, fresh, age)
+            b = live.backoff()
+            self.assertEqual(b["on"], fresh, (age, b))
+            self.assertEqual(b.get("stale", False), not fresh, (age, b))
+            self.assertAlmostEqual(live.pace_wait("Owentank"), 2.5 if fresh else 0.0, msg=age)
+
+    def test_is_stale_s_standard_still_counts(self):
+        """snapshot_max_age_s 2: a 2.5 s old record is no view for the walker, but loot+ (Live.record) acts on it by
+        snapshot.is_stale's 3 s: its calls stay paced."""
+        live, clk, answers = self.live(snapshot_max_age_s=2.0)
+        self.write(live, clk, 2.5, backoff=dict(BACKOFF))
+        answers.append(self.party())
+        self.assertIsNone(live.view())
+        self.assertIsNotNone(live.record())
+        live.sent_t["Owenblade"] = clk["m"] - 1.0
+        self.assertTrue(live.backoff()["on"])
+        self.assertAlmostEqual(live.pace_wait("Owenblade"), 2.0)
+
+    def test_a_walk_on_records_4_s_old_keeps_its_spacing(self):
+        """The five walk LONG while the collector backs off, every view 4 s old (live.Live's backoff / pace_wait on
+        that record; World's calls spaced as live.Live._enter does): each member's calls 3 s apart with no tick
+        waiting (_held puts them on a later tick), no step sent again on a reading from before it (again: the
+        reading's time), one backoff line (start), arrived. On ea211a4 the backoff read as stale: no spacing."""
+        from collector import snapshot
+        from longmove.live import Live
+        from longmove.tests.test_engine import short_gaps
+        wd = World(LONG)
+        wd.age = 4.0
+        live = Live(dict(config.DEFAULTS))
+        self.addCleanup(live.close)
+        live.clock = live.mono = lambda: wd.now
+        blocked, call0 = [], wd.call
+
+        def call(member, tool, **a):
+            w = live.pace_wait(member)
+            if w > 1e-9:
+                blocked.append((wd.now, member, tool, round(w, 2)))
+                wd.now += w
+            live.sent_t[member] = wd.now
+            return call0(member, tool, **a)
+        wd.backoff, wd.pace_wait, wd.call = live.backoff, live.pace_wait, call
+        rec = (lambda *_a, **_k: {"ts": wd.now - wd.age, "poll_s": 1, "backoff": dict(BACKOFF)})
+        with mock.patch.object(snapshot, "read", rec):
+            w = walker(wd)
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+            wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(short_gaps(wd), [])
+        self.assertEqual(blocked, [], "no tick waited: a held call went on a later tick")
+        self.assertFalse([e for e in wd.events if e["event"] == "step" and e["again"]])
+        self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
+        self.assertEqual([e["backoff"] for e in wd.events if e["event"] == "backoff"], ["start"])
 
 
 if __name__ == "__main__":
