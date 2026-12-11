@@ -694,5 +694,57 @@ class ThePartyWaitCounts(LiveCase):
         self.assertAlmostEqual(w.view_age_s, 4.5, msg="the last usable view's")
 
 
+def frozen_walk(n, start=5, **over):
+    """A straight 400 yd walk, every view fresh but the record of tick `start` read n ticks in a row (the collector's
+    rounds slowing down) -> (world, walker) after it ended or 120 ticks."""
+    path = [(p["x"], p["y"], p["z"]) for p in line((0, 0, 0), (400.0, 0.0, 0.0))]
+    wd = Replay(stale=(), frozen=(start, start + n - 1), path=path, start=(0, 0, 0), end=(400.0, 0.0, 0.0))
+    w = walker(wd, **START_OFF, **over)
+    assert w.start("0:1,2,3")["ok"]
+    for _ in range(120):
+        w.tick()
+        if w.phase != "moving":
+            break
+        wd.advance()
+    return wd, w
+
+
+class TheSnapshotAgeLimit(unittest.TestCase):
+    """review-small11-20261210 low 3: since C snapshot_max_age_s governs the walk; one record read unchanged that
+    long must stay short of stuck_s, or it looks like a main standing still."""
+
+    def test_the_setting_is_2_to_5_s(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.json"
+            for v, ok in ((2, True), (3.5, True), (5, True), (1.5, False), (5.5, False), (6, False), (10, False),
+                          (30, False)):
+                p.write_text(json.dumps({"snapshot_max_age_s": v}), encoding="utf-8")
+                cfg, bad = config.load(p)
+                self.assertEqual(cfg["snapshot_max_age_s"], v if ok else 5.0, v)
+                self.assertEqual(bool(bad), not ok, (v, bad))
+
+    def test_a_frozen_record_does_not_strike(self):
+        """The defaults (5 s, stuck_s 6): one record read 4-9 ticks in a row: no strike, arrived. 10 s set past
+        config.load (the reviewer's probe: 8 ticks of it struck, still, planned again from the old place): the walk
+        still takes the record at most stuck_s - 1 = 5 s old, no strike."""
+        for n in range(4, 10):
+            wd, w = frozen_walk(n)
+            self.assertEqual(w.phase, "arrived", (n, w.why))
+            self.assertEqual(strikes(wd), [], n)
+        wd, w = frozen_walk(8, snapshot_max_age_s=10.0)
+        self.assertEqual((w.phase, strikes(wd)), ("arrived", []))
+
+    def test_a_lower_stuck_s_lowers_the_walk_s_limit(self):
+        """stuck_s 4: the walk takes a record at most 3 s old (stuck_s - 1), so one read 4-9 ticks in a row does not
+        strike either (with the 5 s alone: still from 6 ticks on)."""
+        for n in range(4, 10):
+            wd, w = frozen_walk(n, stuck_s=4.0)
+            self.assertEqual(w.phase, "arrived", (n, w.why))
+            self.assertEqual(strikes(wd), [], n)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1653,7 +1653,8 @@ class Walker:
         c = self.cfg
         v = self.deps.view()
         now = self.deps.clock()   # review-small11 low 1: after the view (live.view may wait 1.5 s for /api/party)
-        if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
+        # low 3: one record read unchanged less long than stuck_s (else it looks like a main standing still: a strike)
+        if not v or now - float(v.get("ts") or 0) > min(c["snapshot_max_age_s"], c["stuck_s"] - 1.0):
             if self.stale_since is None:
                 self.stale_since = now
             if now - self.stale_since > c["stale_max_s"]:

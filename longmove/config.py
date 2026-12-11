@@ -96,7 +96,11 @@ DEFAULTS_RANGED = {
     "known_nodes_only": (1, 0, 1),      # 1: fly only to nodes all five are known to have (field note 8, default-deny);
                                         # 0: every node except the ones someone is known to lack
     "depart_new_yd": (600.0, 0.0, 3000.0),  # ... plus a flight master this close to the start: flight_map there opens it
-    "snapshot_max_age_s": (5.0, 2.0, 30.0),
+    # a snapshot record (and /api/party's answer) older than this is no view (small-11 C). At most 5
+    # (review-small11-20261210 low 3: it governs the walk since C; one record read unchanged this long must stay
+    # short of stuck_s, 6, or it looks like a main standing still: 10 gave a false still strike); the walk also takes
+    # a record at most stuck_s - 1 old (Walker.tick: a stuck_s set lower)
+    "snapshot_max_age_s": (5.0, 2.0, 5.0),
     "stale_max_s": (25.0, 5.0, 300.0),  # no fresh data this long: stop (the collector / module 2 stopped)
     "unread_max_s": (5.0, 1.0, 60.0),  # a member the collector could not read this long: stop
     "arrive_dz": (15.0, 2.0, 60.0),    # a walk end this far above / below the target (5 yd across) counts as arrived

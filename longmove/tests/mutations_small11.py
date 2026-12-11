@@ -13,7 +13,9 @@ wait on the 3rd tick in a row (STALE_TICKS), live.view's own snapshot age and /a
 collector's minute summary: gap_ms_max, post_ms_avg / post_ms_max (collector/runner.py).
 Fix round (review-small11-20261210), f: the backoff's record freshness by the walker's snapshot_max_age_s too
 (live.backoff_fresh, Live.backoff); the record's age checked again after /api/party (Live.view, _record_age) and
-the walker's clock read after the view (Walker.tick).
+the walker's clock read after the view (Walker.tick); snapshot_max_age_s 2-5 s and the walk's record at most
+stuck_s - 1 old (config.py, Walker.tick). Left out as equivalent in the test world: the walk's limit at stuck_s
+itself (the tick before a frozen record is still in the stuck_s + 1.5 s history and lies a step away).
 Left out as equivalent: b the gap's seconds as 0 (the same as not moving the clock on: b3); _restart_progress() in the
 pause branch (a fight / retreat / transport pause always ends in the rest's _resumed with replan, which restarts the
 clock too); a the leg's yards into it as 0 (the same as a4). Not tested on their own (the same pattern as the
@@ -143,6 +145,13 @@ MUTS = [
     ("f6 the walker's clock before the view (ea211a4)", E,
      "        c = self.cfg\n        v = self.deps.view()\n        now = self.deps.clock()   # review-small11 low 1:",
      "        c, now = self.cfg, self.deps.clock()\n        v = self.deps.view()\n        # review-small11 low 1:", LG),
+    # low 3: snapshot_max_age_s 2-5 s, the walk's record at most stuck_s - 1 old
+    ("f7 the setting up to 30 s again (ea211a4)", "longmove/config.py", '"snapshot_max_age_s": (5.0, 2.0, 5.0),',
+     '"snapshot_max_age_s": (5.0, 2.0, 30.0),', LG),
+    ("f8 the setting up to 6 s", "longmove/config.py", '"snapshot_max_age_s": (5.0, 2.0, 5.0),',
+     '"snapshot_max_age_s": (5.0, 2.0, 6.0),', LG),
+    ("f9 the walk's limit not held below stuck_s (ea211a4)", E,
+     '> min(c["snapshot_max_age_s"], c["stuck_s"] - 1.0):\n', '> c["snapshot_max_age_s"]:\n', LG),
 ]
 
 
