@@ -1,0 +1,197 @@
+"""Mutation runs for Supervisor msg_3430340156c4 C and D (Gnomeregan 2026-12-11 07:04-07:06: Owenfrost's walk-off went
+to a point of Owenlight's trail on the lower path beside its ramp and it died; Owenblade / Owenlight flipped targets
+every 1-3 s). Not a test module (unittest discover only collects test*.py): run it by hand from the project root,
+    python decide/tests/mutations_spotcd.py [--keep] [NAME ...]
+The harness is mutations_breath.py's (main): a copy of the tracked files under %TEMP%, a baseline run of the selected
+mutations' test modules first (a failure there stops with exit code 2), then each mutation alone with
+PYTHONDONTWRITEBYTECODE=1; a mutation is killed when its test modules fail. Exit code 0 when the baseline passed and
+every mutation that applied was killed.
+
+Items: c1 a teammate's trail point only when that trail joins the walker's way (decide/trees/realspots.py joined /
+_ways / _walker / _pieces / _stations: junction distance and height, the detour factor and slack, the source filter,
+the drop reasons, own / member points untouched, jumps and map changes break a line); c1x the callers that take it
+(retreat=True: the healer's safe spot, the mage's survive / walk-off); c2 the path_plan fallback behind spot_path_check
+(realspots.path_check / choose, decide/execute.py Executor.path_plan, decide/context.py Context.path_plan); d the mob
+target trace (collector/mobtrace.py, its call and summary in collector/runner.py, scripts/mobtrace.py).
+Left out as equivalent: in realspots.path_check, going on to the next held point after a real (not cached) answer
+(the executor's rate limit makes the next ask return None at once, the same result); the trace written before the
+snapshot instead of after (no test can tell: neither raises)."""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from decide.tests import mutations_breath as MB  # noqa: E402
+
+U = ["decide.tests.test_spot_trails"]
+CALLERS = U + ["decide.tests.test_mage.WalkOffSight", "decide.tests.test_party.S5IdleMobs",
+               "decide.tests.test_healer.SafeSpotOnTeammatesWalkedPoints", "decide.tests.test_healer.Fixes20261204"]
+D = ["collector.tests.test_mobtrace"]
+RS, H, M = "decide/trees/realspots.py", "decide/trees/healer.py", "decide/trees/mage.py"
+EX, CX = "decide/execute.py", "decide/context.py"
+TR, RN, SC = "collector/mobtrace.py", "collector/runner.py", "scripts/mobtrace.py"
+
+# (name, file, the line(s) as they are, the broken line(s), test modules)
+MUTS = [
+    # c1: junction distance and height
+    ("c1 JOIN_YD 4.2", RS, "JOIN_YD = 4.0 ", "JOIN_YD = 4.2 ", U),
+    ("c1 JOIN_YD 3.8", RS, "JOIN_YD = 4.0 ", "JOIN_YD = 3.8 ", U),
+    ("c1 JOIN_DZ 3.2", RS, "JOIN_DZ = 3.0 ", "JOIN_DZ = 3.2 ", U),
+    ("c1 JOIN_DZ 2.8", RS, "JOIN_DZ = 3.0 ", "JOIN_DZ = 2.8 ", U),
+    ("c1 4 yd itself is no junction", RS, "math.hypot(w[0] - x, w[1] - y) <= JOIN_YD and",
+     "math.hypot(w[0] - x, w[1] - y) < JOIN_YD and", U),
+    ("c1 3 yd up itself is no junction", RS, "abs(w[2] - z) <= JOIN_DZ:", "abs(w[2] - z) < JOIN_DZ:", U),
+    ("c1 height not looked at", RS, "abs(w[2] - z) <= JOIN_DZ:", "True:", U),
+    ("c1 the gap on the flat only", RS, "v = w[3] + math.hypot(w[0] - x, w[1] - y, w[2] - z)",
+     "v = w[3] + math.hypot(w[0] - x, w[1] - y)", U),
+    ("c1 the gap not counted", RS, "v = w[3] + math.hypot(w[0] - x, w[1] - y, w[2] - z)", "v = w[3]", U),
+    ("c1 the way back along its own trail not counted", RS, "v = w[3] + math.hypot", "v = 0.0 + math.hypot", U),
+    ("c1 the first junction, not the shortest", RS,
+     "                            if v < f[i]:\n                                f[i] = v",
+     "                            if f[i] == math.inf:\n                                f[i] = v", U),
+    # c1: the detour limit
+    ("c1 ROUTE_FACTOR 1.4", RS, "ROUTE_FACTOR = 1.5 ", "ROUTE_FACTOR = 1.4 ", U),
+    ("c1 ROUTE_FACTOR 1.6", RS, "ROUTE_FACTOR = 1.5 ", "ROUTE_FACTOR = 1.6 ", U),
+    ("c1 ROUTE_SLACK_YD 9", RS, "ROUTE_SLACK_YD = 10.0 ", "ROUTE_SLACK_YD = 9.0 ", U),
+    ("c1 ROUTE_SLACK_YD 11", RS, "ROUTE_SLACK_YD = 10.0 ", "ROUTE_SLACK_YD = 11.0 ", U),
+    ("c1 the smaller of the two limits", RS, "    return max(ROUTE_FACTOR * straight, straight + ROUTE_SLACK_YD)",
+     "    return min(ROUTE_FACTOR * straight, straight + ROUTE_SLACK_YD)", U),
+    ("c1 the factor alone", RS, "    return max(ROUTE_FACTOR * straight, straight + ROUTE_SLACK_YD)",
+     "    return ROUTE_FACTOR * straight", U),
+    ("c1 the limit itself is a detour", RS, "    if est > detour_limit(dist(c.my[\"pos\"], p[\"pos\"])):",
+     "    if est >= detour_limit(dist(c.my[\"pos\"], p[\"pos\"])):", U),
+    ("c1 no detour check", RS, "    if est > detour_limit(dist(c.my[\"pos\"], p[\"pos\"])):", "    if False:", U),
+    ("c1 the flat straight line", RS, "    if est > detour_limit(dist(c.my[\"pos\"], p[\"pos\"])):",
+     "    if est > detour_limit(math.hypot(c.my[\"pos\"][0] - p[\"pos\"][0], c.my[\"pos\"][1] - p[\"pos\"][1])):", U),
+    # c1: the walked lines
+    ("c1 one way along the teammate's trail only (no forward sweep)", RS,
+     "        for i in range(1, len(st)):                 # along", "        for i in []:                 # along", U),
+    ("c1 one way along the teammate's trail only (no backward sweep)", RS,
+     "        for i in range(len(st) - 2, -1, -1):        # ... and the other",
+     "        for i in []:        # ... and the other", U),
+    ("c1 no stations inside the legs", RS,
+     "            for j in range(1, k + (1 if leg - k * LINE_STEP_YD > 1e-6 else 0)):",
+     "            for j in []:", U),
+    ("c1 LINE_STEP_YD 10", RS, "LINE_STEP_YD = 2.0 ", "LINE_STEP_YD = 10.0 ", U),
+    ("c1 its own trail is not its way", RS,
+     '    pts = [{"pos": here, "map": mymap}] + [c.trail.nth(n) for n in range(1, len(c.trail) + 1)]',
+     '    pts = [{"pos": here, "map": mymap}]', U),
+    ("c1 its own way not cut at a jump", RS,
+     "    line = runs[0][1] if runs and runs[0][0] == 0 else [_xyz(here)]",
+     "    line = [_xyz(q[\"pos\"]) for q in pts]", U),
+    ("c1 no jump breaks a line", RS, "        if prev is not None and _d3(prev, pos) > jump_yd:",
+     "        if False:", U),
+    ("c1 the jump from the trail settings ignored", RS,
+     '    return float((c.info.get("trail_settings") or {}).get("jump_yd", JUMP_YD))', "    return 1e9", U),
+    ("c1 a map change does not break a line", RS, '        if not same_map(p.get("map"), mymap):\n            if cur:',
+     "        if False:\n            if cur:", U),
+    ("c1 the points' numbers off by one", RS, "            est[len(pts) - (start + k)] = f[i]",
+     "            est[len(pts) - (start + k) + 1] = f[i]", U),
+    # c1: the source filter and the drop reasons
+    ("c1 own trail points judged too", RS, '    if p["source"] != "trail":\n        return None',
+     '    if p["source"] == "member":\n        return None', U),
+    ("c1 member points judged too", RS, '    if p["source"] != "trail":\n        return None',
+     '    if p["source"] == "own":\n        return None', U),
+    ("c1 no filter", RS, "        if not bad:\n            bad = joined(c, p)", "        if False:\n            bad = joined(c, p)",
+     CALLERS),
+    ("c1 judged before the rule's own test", RS,
+     '        bad = "other_map" if not same_map(p.get("map"), mymap) else test(p)\n        if not bad:\n'
+     '            bad = joined(c, p)',
+     '        bad = "other_map" if not same_map(p.get("map"), mymap) else (joined(c, p) or test(p))\n        if not bad:\n'
+     '            bad = joined(c, p)', U),
+    ("c1 reason not_joined renamed", RS, '        return "not_joined"', '        return "no_join"', U),
+    ("c1 reason detour renamed", RS, '        return "detour"', '        return "far_way"', U),
+    ("c1 a detour counted as not_joined", RS, '        return "detour"', '        return "not_joined"', U),
+    ("c1 no way_yd in picked", RS, '            cands["picked"]["way_yd"] = None if way == math.inf else round(way, 1)',
+     "            pass", U),
+    # c1x: the retreat callers
+    ("c1x the healer's safe spot is no retreat", H, "test, retreat=True)", "test)", CALLERS),
+    ("c1x the mage's save point is no retreat", M, "test, rank=rank, retreat=True)", "test, rank=rank)", CALLERS),
+    # c2: the path_plan fallback
+    ("c2 the switch: any truthy value", RS, "retreat and c.setting(SWITCH, False) is True:",
+     "retreat and c.setting(SWITCH, False):", U),
+    ("c2 the switch ignored", RS, "retreat and c.setting(SWITCH, False) is True:", "retreat:", U),
+    ("c2 every walk, not only retreats", RS, "    if best is None and held and retreat and", "    if best is None and held and",
+     U),
+    ("c2 asked while a point is left", RS, "    if best is None and held and retreat and",
+     "    if held and retreat and", U),
+    ("c2 reachable not needed", RS, '        ok = (ans.get("reachable") is True and ans.get("status") == "complete" and',
+     '        ok = (ans.get("status") == "complete" and', U),
+    ("c2 any status", RS, '        ok = (ans.get("reachable") is True and ans.get("status") == "complete" and',
+     '        ok = (ans.get("reachable") is True and', U),
+    ("c2 the length not checked", RS, "              and not isinstance(total, bool) and total <= detour_limit(straight))",
+     "              and not isinstance(total, bool))", U),
+    ("c2 the limit itself too long", RS, "and total <= detour_limit(straight))", "and total < detour_limit(straight))", U),
+    ("c2 a bool is a length", RS, "              and not isinstance(total, bool) and total <=",
+     "              and total <=", U),
+    ("c2 the point taken back still counted dropped", RS, "            why[r] -= 1\n", "", U),
+    ("c2 no path_check in the candidates", RS, '        cands["path_check"] = checked', "        pass", U),
+    ("c2 nothing asked: no record", RS, '            return None, rec or {"to": _p(p["pos"]), "asked": False}',
+     "            return None, rec", U),
+    ("c2 the cheapest dropped point not first", RS,
+     '    held = sorted(held, key=lambda p: ((rank(p) if rank else 0), walk_cost(p, here), p["n"] or 0))',
+     '    held = sorted(held, key=lambda p: -walk_cost(p, here))', U),
+    ("c2 executor: 5 s between calls", EX, "PATH_EVERY_S = 10.0", "PATH_EVERY_S = 5.0", U),
+    ("c2 executor: 10 s itself still too soon", EX, "now - self.path_t < PATH_EVERY_S)",
+     "now - self.path_t <= PATH_EVERY_S)", U),
+    ("c2 executor: no rate limit", EX, "(self.path_t is not None and now - self.path_t < PATH_EVERY_S)", "False", U),
+    ("c2 executor: kept 30 s", EX, "PATH_CACHE_S = 60.0", "PATH_CACHE_S = 30.0", U),
+    ("c2 executor: kept while 2 yd off", EX, "PATH_FROM_YD = 3.0", "PATH_FROM_YD = 2.0", U),
+    ("c2 executor: kept wherever it stands", EX, "                <= PATH_FROM_YD ** 2:", "                <= 1e18:", U),
+    ("c2 executor: a dry run asks", EX, "        if self.dry_run or (self.path_t", "        if (self.path_t", U),
+    ("c2 executor: a reply that is no route kept", EX,
+     '        if not isinstance(reply, dict) or not isinstance(reply.get("status"), str):',
+     "        if not isinstance(reply, dict):", U),
+    ("c2 executor: nothing kept", EX, '        self.path_cache[key] = {"t": now, "from": h, "answer": ans}', "        pass", U),
+    ("c2 context: an exception goes through", CX, "        except Exception as e:  # noqa: BLE001  a bad point or answer",
+     "        except ZeroDivisionError as e:  # noqa: BLE001  a bad point or answer", U),
+    # d: the mob target trace
+    ("d fight rounds: a mob with a target not enough", TR,
+     '    return record.fight_sign(rec) or any((m.get("target") or None) for m in rec.get("mobs") or [])',
+     "    return record.fight_sign(rec)", D),
+    ("d fight rounds: combat / attacked not enough", TR,
+     '    return record.fight_sign(rec) or any((m.get("target") or None) for m in rec.get("mobs") or [])',
+     '    return any((m.get("target") or None) for m in rec.get("mobs") or [])', D),
+    ("d every round", TR,
+     '    return record.fight_sign(rec) or any((m.get("target") or None) for m in rec.get("mobs") or [])',
+     "    return True", D),
+    ("d 10 MB", TR, "MAX_BYTES = 20 * 1024 * 1024", "MAX_BYTES = 10 * 1024 * 1024", D),
+    ("d never rotated", TR, "            if self.path.stat().st_size < self.max_bytes:\n                return False",
+     "            if True:\n                return False", D),
+    ("d the full file dropped, not kept", TR, "            os.replace(self.path, self.prev)",
+     "            self.path.unlink()", D),
+    ("d a failed rotation loses the line", TR, "        except OSError:\n            return False\n\n    def write",
+     "        except OSError:\n            raise\n\n    def write", D),
+    ("d Trace.write raises", TR, "        except Exception as e:  # noqa: BLE001  the trace is for review",
+     "        except ZeroDivisionError as e:  # noqa: BLE001  the trace is for review", D),
+    ("d the runner's last guard gone", RN, "        except Exception as e:  # noqa: BLE001  Trace.write catches everything",
+     "        except ZeroDivisionError as e:  # noqa: BLE001  Trace.write catches everything", D),
+    ("d the runner never writes it", RN, "        self.write_items(now)\n        self.trace_round(rec)",
+     "        self.write_items(now)", D),
+    ("d failures not counted", RN, '            self.stats["mobtrace_failed"] += 1', "            pass", D),
+    ("d lines not counted", RN, '            self.stats["mobtrace"] += 1', "            pass", D),
+    ("d no summary", RN, ", **self.mobtrace_summary()}})", "}})", D),
+    ("d the error text not in the summary", RN, '            out["error"] = self.trace.error', "            pass", D),
+    ("d a summary line without a fight", RN,
+     '        if not st["mobtrace"] and not st["mobtrace_failed"]:\n            return {}',
+     "        if False:\n            return {}", D),
+    ("d not in its log_dir", RN, "        self.trace = mobtrace.Trace(self.log_dir)",
+     '        self.trace = mobtrace.Trace(self.log_dir.parent / "logs-elsewhere")', D),
+    ("d target_name for any target", TR, "        if tid in ids:", "        if tid:", D),
+    ("d pos as the record has it", TR, "pos=bool(x.get(\"pos\"))", "pos=x.get(\"pos\")", D),
+    ("d seen_by unsorted", TR, 'seen_by=sorted(x.get("seen_by") or {})', 'seen_by=list(x.get("seen_by") or {})', D),
+    ("d no nearest", TR, ', nearest=x.get("nearest"))', ")", D),
+    ("d unseen = all attackers", TR, '"unseen": [a.get("id") for a in att if a.get("seen") is False]}',
+     '"unseen": [a.get("id") for a in att]}', D),
+    ("d an unread member not marked", TR, '        if not m.get("ok"):\n            e["ok"] = False', "", D),
+    ("d script: no change marks", SC,
+     '        mark = {f: ("*" if prev is not None and c[f] != prev[f] else " ") for f in FIELDS}',
+     '        mark = {f: " " for f in FIELDS}', D),
+    ("d script: a missing round not shown", SC, "            if present_before:\n", "            if False:\n", D),
+    ("d script: the rotated file not read", SC, 'FILES = ("mobtrace.1.jsonl", "mobtrace.jsonl")',
+     'FILES = ("mobtrace.jsonl",)', D),
+    ("d script: --until not applied", SC, "(until is not None and ts > until)", "False", D),
+]
+
+
+if __name__ == "__main__":
+    sys.exit(MB.main(sys.argv[1:], MUTS, "mut-spotcd-"))

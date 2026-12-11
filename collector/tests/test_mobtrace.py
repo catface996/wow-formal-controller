@@ -55,7 +55,7 @@ class FightRound(unittest.TestCase):
         b = body({"Owenheal": {"combat": True, "attacked": True,
                                "attackers": [{"id": "50", "seen": True}, {"id": "51", "seen": False}]},
                   "Owentank": {"ok": False, "combat": None, "attacked": None}},
-                 mobs=[mob({"id": "2137", "name": "Owenheal"}, "Owenheal", seen_by={"Owenheal": 3.0, "Owentank": 9.0}),
+                 mobs=[mob({"id": "2137", "name": "Owenheal"}, "Owenheal", seen_by={"Owentank": 9.0, "Owenheal": 3.0}),
                        {**mob({"id": "999", "name": "Boar"}, None, pos=None), "id": "52", "name": "Gnome"}])
         ln = mobtrace.line(b)
         self.assertEqual((ln["t"], ln["ts"], ln["seq"]), ("2026-12-11T07:04:00.00Z", 1000.0, 7))
@@ -101,6 +101,15 @@ class Rotation(unittest.TestCase):
     def test_the_default_cap_is_20_mb(self):
         self.assertEqual(mobtrace.MAX_BYTES, 20 * 1024 * 1024)
         self.assertEqual(mobtrace.Trace(tempfile.mkdtemp()).max_bytes, 20 * 1024 * 1024)
+
+    def test_a_write_error_is_returned_not_raised(self):
+        d = Path(tempfile.mkdtemp())
+        (d / mobtrace.FILE).mkdir()                        # cannot be opened for appending
+        tr = mobtrace.Trace(d)
+        self.assertIs(tr.write(body({"Owenheal": {"combat": True}})), False)
+        self.assertTrue(tr.error)
+        self.assertIsNone(tr.write(body()), "no fight: nothing to write, no error")
+        self.assertIs(tr.write({"members": None}), False, "a broken record: also only False")
 
 
 class InTheCollector(Base):

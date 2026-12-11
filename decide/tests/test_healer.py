@@ -80,6 +80,7 @@ class Sim:
         self.party = {n: mem(n) for n in IDS}  # everybody at 0, 0, 0, full hp
         self.mobs = []
         self.walk_yd, self.dest = 0.0, None    # walk_yd > 0: its accepted moves advance it this far a round
+        self.settings = {}   # {member: its decide/config.json section} for the round (never the live file)
 
     def set(self, name, **kw):
         cur = self.party[name]
@@ -96,7 +97,7 @@ class Sim:
                "members": {n: dict(m) for n, m in self.party.items()}, "mobs": list(self.mobs)}
         info = self.pipe.process(rec, self.now[0])["outputs"]["Owenheal"]
         before = len(self.game.acts())
-        with mock.patch("decide.runner.settings.of", lambda name: {}):  # never the live decide/config.json
+        with mock.patch("decide.runner.settings.of", lambda name: self.settings.get(name, {})):  # never the live file
             d = self.guard.step(info)
         self.sent = self.game.acts()[before:]
         self.now[0] += dt

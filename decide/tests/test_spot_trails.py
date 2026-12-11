@@ -199,6 +199,20 @@ class HealerSafeSpot(unittest.TestCase):
         way = pick["candidates"]["picked"]["way_yd"]
         self.assertTrue(math.hypot(20, 3) <= way <= 3 + math.hypot(20, 3), way)   # the gap there + the tank's walk
 
+    def test_switch_on_path_plan_takes_it_back(self):
+        """The safe spot is a retreat walk: with spot_path_check on, the not-joined point is asked and taken."""
+        s = HealerSim()
+        s.settings = {"Owenheal": {"spot_path_check": True}}
+        s.game.plan = lambda a: {"reachable": True, "status": "complete", "total_yd": 21.0}
+        s.mobs = [healer_mob("X", (1, 0, 0), attacking="Owenheal")]
+        s.set("Owentank", combat=True, pos=(20, 0, 0))
+        s.set("Owenheal", attackers=["X"])
+        self.assertEqual(act(s.round()).get("pos"), [20.0, 0.0, 0.0])
+        (pick,) = self.lines(s, "pick")
+        self.assertEqual((pick["candidates"]["path_check"]["ok"], pick["candidates"]["dropped"].get("not_joined")),
+                         (True, None))
+        self.assertEqual([c[1] for c in s.game.calls if c[0] == "path_plan"], [{"x": 20.0, "y": 0.0, "z": 0.0}])
+
 
 class Joined(unittest.TestCase):
     """realspots.joined / way_yd on laid-out trails (2 yd apart as in the tree tests; live they are ~10 yd apart and
@@ -233,21 +247,37 @@ class Joined(unittest.TestCase):
 
     def test_join_distance_on_the_flat_and_in_height(self):
         line = lambda y, z: [(x, y, z) for x in range(-10, 11, 2)]   # noqa: E731
-        for (y, z), want in (((3.9, 0), None), ((4.1, 0), "not_joined"), ((0, 2.9), None), ((0, 3.1), "not_joined"),
-                             ((0, -2.9), None), ((0, -3.1), "not_joined")):
+        for (y, z), want in (((3.9, 0), None), ((4.0, 0), None), ((4.1, 0), "not_joined"), ((0, 2.9), None),
+                             ((0, 3.0), None), ((0, 3.1), "not_joined"), ((0, -2.9), None), ((0, -3.1), "not_joined")):
             c = ctx((0, 0, 0), trails={"Owenlight": line(y, z)})
             self.assertEqual(RS.joined(c, point(c, "Owenlight", (10, y, z))), want, (y, z))
+        c = ctx((0, 0, 0), trails={"Owenlight": line(0, 2.9)})
+        # the best junction is its station (4, 0, 2.9): 4.9 yd across (height counted), then 6 along the trail
+        self.assertAlmostEqual(RS.way_yd(c, point(c, "Owenlight", (10, 0, 2.9))), math.hypot(4, 2.9) + 6, places=6,
+                               msg="the gap at the junction counts its height")
 
     def test_detour_limit_slack_and_factor(self):
         """A U-shaped trail from beside it: north L, east D, south L to (D, 0): the walk D + 2L for D straight.
         D 10: the slack decides (limit 20); D 40: the factor (limit 60). Both sides of each."""
         def u(d, l):
             return [(0, 1, 0), (0, l, 0), (d, l, 0), (d, 0, 0)]
-        for d, l, want in ((10, 4.9, None), (10, 5.1, "detour"), (40, 9.9, None), (40, 10.1, "detour")):
+        for d, l, want in ((10, 4.9, None), (10, 5.0, None), (10, 5.1, "detour"), (40, 9.9, None), (40, 10.1, "detour")):
             c = ctx((0, 0, 0), trails={"Owenlight": u(d, l)})
             p = point(c, "Owenlight", (d, 0, 0))
             self.assertAlmostEqual(RS.way_yd(c, p), d + 2 * l, places=6)
             self.assertEqual(RS.joined(c, p), want, (d, l))
+        # the straight line is 3D: a U 2.5 yd up, (10, 0, 2.5) is 10.31 yd away (limit 20.31, 20.0 on the flat); the
+        # one junction (0, 3.5, 2.5) is 4.30 yd across, then 1.2 + 10 + 4.7 along: 20.20
+        c = ctx((0, 0, 0), trails={"Owenlight": [(0, 3.5, 2.5), (0, 4.7, 2.5), (10, 4.7, 2.5), (10, 0, 2.5)]})
+        p = point(c, "Owenlight", (10, 0, 2.5))
+        self.assertAlmostEqual(RS.way_yd(c, p), math.hypot(3.5, 2.5) + 1.2 + 10 + 4.7, places=6)
+        self.assertIsNone(RS.joined(c, p))
+
+    def test_the_nearest_way_back_counts(self):
+        """Its own way comes back beside where it stands (43 yd round): the teammate's trail there is joined at where it
+        stands, not 43 yd back."""
+        c = ctx((0, 0, 0), own=[(-3, 0, 0), (-3, 20, 0), (0, 20, 0)], trails={"Owenlight": [(-2, 0, 0), (-2, -20, 0)]})
+        self.assertAlmostEqual(RS.way_yd(c, point(c, "Owenlight", (-2, -20, 0))), math.hypot(2, 2) + 18, places=6)
 
     def test_the_shortest_junction_counts(self):
         """Two junctions (where it stands and its own trail's far end): the estimate takes the shorter way."""
@@ -369,6 +399,7 @@ class PathPlan(unittest.TestCase):
     def test_a_route_over_the_limit_or_not_complete_is_not_taken(self):
         for ans in ({"reachable": True, "status": "complete", "total_yd": 30.5},
                     {"reachable": False, "status": "partial", "total_yd": 12.0},
+                    {"reachable": False, "status": "complete", "total_yd": 20.0},
                     {"reachable": True, "status": "complete"},
                     {"reachable": True, "status": "truncated", "total_yd": 20.0},
                     {"reachable": True, "status": "complete", "total_yd": True}):
@@ -398,6 +429,13 @@ class PathPlan(unittest.TestCase):
         self.assertIsNone(self.choose(self.c(), retreat=False)[0])
         self.assertEqual(self.calls, [])
 
+    def test_not_asked_while_a_point_is_left(self):
+        c = ctx((0, 0, 0), trails={"Owenlight": [(20, 0, 0)], "Owentank": [(0, 1, 0), (0, 8, 0)]}, book=self.ex,
+                now=self.now[0], settings={"spot_path_check": True})
+        best, cands = self.choose(c)
+        self.assertEqual((best["member"], self.calls), ("Owentank", []))
+        self.assertNotIn("path_check", cands)
+
     def test_a_dry_run_asks_nothing(self):
         self.ex.dry_run = True
         best, cands = self.choose(self.c())
@@ -425,6 +463,17 @@ class PathPlan(unittest.TestCase):
         self.answer = "OK queued path_plan"
         self.assertIn("unreadable", ex.path_plan((0, 0, 0), (5, 5, 0), 1100.0)["error"])
         self.assertIsNone(ex.path_plan((0, 0, 0), (5, 5, 0), 1105.0), "not kept: asked again only after 10 s")
+        self.answer = {"error": "no such tool"}
+        self.assertIn("unreadable", ex.path_plan((0, 0, 0), (5, 5, 0), 1110.0)["error"], "a dict that is no route")
+
+    def test_an_exception_in_the_query_is_a_failed_call(self):
+        class Boom:
+            def path_plan(self, here, to, now):
+                raise RuntimeError("boom")
+        c = ctx((0, 0, 0), trails={"Owenlight": [(20, 0, 0)]}, settings={"spot_path_check": True}, book=Boom())
+        best, cands = self.choose(c)
+        self.assertIsNone(best)
+        self.assertIn("RuntimeError: boom", cands["path_check"]["error"])
 
     def test_context_without_an_executor(self):
         c = ctx((0, 0, 0), trails={"Owenlight": [(20, 0, 0)]}, settings={"spot_path_check": True})
