@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from .planner import SAME_SPOT_YD
 from .world import Place, dist, flat
 
 AT_YD = 5.0          # a character this close to A plans from A itself
@@ -197,7 +198,11 @@ class EdgeCache:
         return self.items.get(self.key(a, b))
 
     def blocked(self, a, b):
-        """True when the walk a -> b (or any chain of walks between them) is known to be impossible."""
+        """True when the walk a -> b (or any chain of walks between them) is known to be impossible. A walk shorter
+        than SAME_SPOT_YD (to node:X from X itself) is no step at all: nothing known blocks it, not even a dead
+        point (2026-12-11: the 0 yd walk onto the Ironforge flight master was refused)."""
+        if a.map_id == b.map_id and dist(a.pos, b.pos) < SAME_SPOT_YD:
+            return False
         return self.comp.blocked(self.point(a), self.point(b))
 
     def joined(self, a, b):

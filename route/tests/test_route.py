@@ -554,6 +554,30 @@ class DeadPointTests(unittest.TestCase):
         fresh.put(pt("P", 1, 500, 500), pt("N", 1, 0, 0), off)
         self.assertEqual(set(), fresh.comp.dead)
 
+    # 3. a 0 yd walk is never blocked
+    def test_zero_yd_walk_is_never_blocked(self):
+        ec = EdgeCache(None)        # no places protected: only the same-spot rule lets these through
+        ec.put(pt("P", 1, 500, 0), pt("N", 1, 100, 0), {"state": "unreachable", "off_side": "b",
+                                                         "actual_end": (100, 0, 30)})   # the ground 30 yd above
+        self.assertEqual({"1:100,0,0"}, ec.comp.dead)
+        here = pt("S", 1, 100, 0)
+        self.assertFalse(ec.blocked(here, pt("X", 1, 100, 0)))                    # the same spot
+        self.assertFalse(ec.blocked(pt("S", 1, 99.45, 0), pt("X", 1, 100.4, 0)))  # 0.95 yd, keys 99 and 100
+        self.assertTrue(ec.blocked(pt("S", 1, 98.9, 0), here))                    # 1.1 yd: a step
+        self.assertTrue(ec.blocked(pt("S", 1, 0, 0), here))
+        self.assertTrue(ec.blocked(pt("S", 0, 100, 0), here))                     # another map
+
+    def test_walk_onto_a_node_from_the_node_itself(self):
+        # node:Alpha: the start is on the flight master, the walk onto f:1 is 0 yd. Alpha's point is dead in a cache
+        # whose places nobody protected
+        svc = RouteService(CFG, data=copy.deepcopy(DATA), links=[], prober=FakeProber({}, lambda n, p: complete()),
+                           cache=EdgeCache(None))
+        kb = EdgeCache(None)
+        kb.put(pt("P", 1, 500, 0), pt("N", 1, 0, 0), {"state": "unreachable", "off_side": "b"})
+        segs = plan(svc.world(), Place("S", "start", "Alpha", 1, 0, 0, 0, 10), pt("E", 1, 5000, 0, kind="end"),
+                    lambda a, b: svc.walk_cost(a, b, kb))
+        self.assertEqual(["fly"], [s.kind for s in segs or []])                  # 038d18b: no route
+
 
 if __name__ == "__main__":
     unittest.main()
