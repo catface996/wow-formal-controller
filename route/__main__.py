@@ -42,7 +42,7 @@ def text(ans, detail=False):
     if not ans.get("ok"):
         lines = [f"没有路线：{ans.get('error')}"]
         for v in ans.get("unreachable", []):
-            lines.append(f"  不可达：{v.get('detail', '')}")
+            lines.append(f"  不可达：{v.get('walk', '')}  （{v.get('detail', '')}）")
     else:
         segs = ans["segments"]
         checked = sum(1 for s in segs if s["kind"] == "walk" and s["check"].get("state") in ("verified", "connected"))

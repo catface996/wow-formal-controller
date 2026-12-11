@@ -1,0 +1,64 @@
+{
+"edges": {
+"0:-8431,624,95>-4840,-1330,508": {
+"state": "unreachable",
+"probe": "Owenlight",
+"ts": 1796625218
+},
+"0:-4840,-1330,508>-8431,624,95": {
+"state": "unreachable",
+"probe": "Owenlight",
+"ts": 1796625218
+},
+"0:-4840,-1318,502>-4840,-1330,508": {
+"state": "verified",
+"yd": 12.0089,
+"probe": "Owentank",
+"ts": 1796735083
+},
+"0:-4840,-1330,508>-4822,-1155,502": {
+"state": "connected",
+"bound_yd": 311.8239,
+"probe": "Owentank",
+"ts": 1796735083
+},
+"0:-4822,-1155,502>-4840,-1330,508": {
+"state": "connected",
+"bound_yd": 311.8239,
+"probe": "Owentank",
+"ts": 1796734498
+},
+"0:-5163,928,257>-4840,-1330,508": {
+"state": "unreachable",
+"probe": "Owentank",
+"ts": 1796767917
+},
+"0:-4840,-1330,508>-5163,928,257": {
+"state": "unreachable",
+"probe": "Owentank",
+"ts": 1796767917
+},
+"0:-4999,713,261>-4840,-1330,508": {
+"state": "unreachable",
+"probe": "Owenlight",
+"ts": 1796768122
+},
+"0:-4840,-1330,508>-4999,713,261": {
+"state": "unreachable",
+"probe": "Owenlight",
+"ts": 1796768122
+},
+"0:-4928,651,249>-4840,-1330,508": {
+"state": "unreachable",
+"probe": "Owentank",
+"off_side": "b",
+"ts": 1796768205
+},
+"0:-4840,-1330,508>-5017,-831,497": {
+"state": "unreachable",
+"probe": "Owentank",
+"off_side": "a",
+"ts": 1796768205
+}
+}
+}

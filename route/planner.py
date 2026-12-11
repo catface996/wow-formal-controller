@@ -2,7 +2,9 @@
 
 Walking edges are made on the fly between any two places on one map; walk_cost(a, b) prices them
 (-> (seconds, yd, basis) or None when the walk is known to be impossible). A walk longer than max_walk_yd in a
-straight line is left out (None = no limit): on a whole continent most long straight lines cross water or mountains."""
+straight line is left out (None = no limit): on a whole continent most long straight lines cross water or mountains.
+Chains of walks are allowed (what is known about connectivity, verify.Components, keeps them honest), except through
+a dock: one reached on foot is left only by ship."""
 import heapq
 from dataclasses import dataclass, field
 
@@ -55,32 +57,50 @@ def plan(world, start, end, walk_cost, max_walk_yd=None, home=None, hearth_s=30.
         if home is not None and u.key == start.key:
             yield Segment("hearth", u, home, hearth_s, info={"item": "Hearthstone"})
 
-    best = {start.key: 0.0}
+    first = (start.key, "start", frozenset())
+    best = {first: 0.0}
     back = {}
-    heap = [(0.0, 0, start.key)]
+    heap = [(0.0, 0, first)]
     tick = 1
+    goal = None
+    # state = (place, how it was reached, ships used). A dock reached on foot is only for boarding: no walking on
+    # from it (a ship's stop is out on the water, so a walk "through" it would rest on a point nobody can check).
+    # A dock reached by ship is left on foot: sailing on is staying aboard, not a step of its own. Each ship is
+    # taken at most once: going out and back never gets anyone anywhere.
     while heap:
-        cost, _, k = heapq.heappop(heap)
+        cost, _, state = heapq.heappop(heap)
+        k, came, ships = state
         if k == end.key:
+            goal = state
             break
-        if cost > best.get(k, float("inf")):
+        if cost > best.get(state, float("inf")):
             continue
-        for seg in neighbours(place(k)):
+        u = place(k)
+        for seg in neighbours(u):
+            if u.kind == "dock" and ((came == "walk" and seg.kind == "walk") or (came == "boat" and seg.kind == "boat")):
+                continue
+            used = ships
+            if seg.kind == "boat":
+                if seg.info["path"] in ships:
+                    continue
+                used = ships | {seg.info["path"]}
+            nxt = (seg.b.key, seg.kind, used)
             c = cost + seg.seconds
-            if c < best.get(seg.b.key, float("inf")) - 1e-9:
-                best[seg.b.key] = c
-                back[seg.b.key] = seg
-                heapq.heappush(heap, (c, tick, seg.b.key))
+            if c < best.get(nxt, float("inf")) - 1e-9:
+                best[nxt] = c
+                back[nxt] = (seg, state)
+                heapq.heappush(heap, (c, tick, nxt))
                 tick += 1
-    if end.key not in back and start.key != end.key:
+    if start.key == end.key:
+        return []
+    if goal is None:
         return None
     out = []
-    k = end.key
-    while k != start.key:
-        seg = back[k]
+    state = goal
+    while state != first:
+        seg, state = back[state]
         if not (seg.kind == "walk" and dist(seg.a.pos, seg.b.pos) < SAME_SPOT_YD):  # e.g. to node:X from X itself
             out.append(seg)
-        k = seg.a.key
     return out[::-1]
 
 

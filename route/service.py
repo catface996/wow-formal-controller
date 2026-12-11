@@ -2,16 +2,20 @@
 impossible, and answer one JSON-able dict. RouteService keeps the data, the per-character worlds, the game sessions
 and the verdict cache in memory, so `serve` answers later requests without loading anything again."""
 import json
+import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from . import config as route_config
 from .planner import plan as plan_graph
-from .verify import EdgeCache, Prober, check_walk
+from .verify import EdgeCache, Prober, check_walk, parallel
 from .world import Place, World, dist, load_data, load_links
 
 WALK_SHIFT = 0.3     # a verified walk this much longer than planned (and > 50 yd) makes us plan again
+TOGETHER_YD = 10.0   # two characters this close stand on one walkable area
+RECENT_S = 120       # a walk path_plan could not decide is not asked again for this long (serve keeps it)
+MAP_EDGE_YD = 17066.66   # the world grid ends here (64 tiles of 533.33 yd, centred on 0)
 
 
 class RequestError(ValueError):
@@ -27,10 +31,17 @@ class RouteService:
         if prober is None:
             members, mcp_config = route_config.members(self.cfg)
             prober = Prober(members, mcp_config, timeout_s=self.cfg["plan_timeout_s"],
-                            max_age_s=self.cfg["snapshot_max_age_s"])
+                            max_age_s=self.cfg["snapshot_max_age_s"],
+                            sessions_per_member=self.cfg["sessions_per_member"])
         self.prober = prober
         self.worlds = {}
+        self.recent = {}     # edge key -> (time, verdict) for undecided walks, see RECENT_S
         self.lock = threading.Lock()
+        # every flight node, dock and link end (both ends of every link) of both factions: never dead in what any
+        # request uses (verify.Components.protect)
+        self.fixed = [p for f in ("alliance", "horde") for p in self.world(f).places.values()
+                      if p.kind in ("flight", "dock", "link")]
+        self.cache.protect(self.fixed)
 
     # --- the graph ----------------------------------------------------------------------------------------------
     def world(self, faction=None, known=None):
@@ -40,13 +51,24 @@ class RouteService:
             self.worlds[k] = World(self.data, cfg, self.links, known=known)
         return self.worlds[k]
 
-    def walk_cost(self, a, b, fresh=False):
+    def knowledge(self, fresh=False):
+        """What one request may use: the cache, or (fresh) an empty one; flight nodes, docks and link ends stay safe
+        in both."""
+        if not fresh:
+            return self.cache
+        kb = EdgeCache(None)
+        kb.protect(self.fixed)
+        return kb
+
+    def walk_cost(self, a, b, kb=None):
+        """(seconds, yd, basis) of walking a -> b from what is known (kb: an EdgeCache), or None when impossible."""
+        kb = self.cache if kb is None else kb
         sp = self.cfg["speeds"]
         est = dist(a.pos, b.pos) * sp["walk_detour"]
-        hit = None if fresh else self.cache.get(a, b)
+        if kb.blocked(a, b):
+            return None
+        hit = kb.get(a, b)
         if hit:
-            if hit["state"] == "unreachable":
-                return None
             if hit["state"] == "verified" and hit.get("yd"):
                 return hit["yd"] / sp["run_yd_s"], hit["yd"], "verified"
             if hit["state"] == "connected" and hit.get("bound_yd"):
@@ -54,6 +76,8 @@ class RouteService:
                 return yd / sp["run_yd_s"], yd, "connected"
             if hit["state"] == "portal":
                 return est / sp["run_yd_s"], est, "portal"
+        if kb.joined(a, b):
+            return est / sp["run_yd_s"], est, "connected"
         return est / sp["run_yd_s"], est, "estimate"
 
     # --- points -------------------------------------------------------------------------------------------------
@@ -89,6 +113,11 @@ class RouteService:
             x, y, z = (float(v) for v in xyz.replace(" ", "").split(","))
         except ValueError as e:
             raise RequestError(f"{key}: bad point {s!r}: {e}") from None
+        if not all(math.isfinite(v) for v in (x, y, z)) or max(abs(x), abs(y)) > MAP_EDGE_YD:
+            raise RequestError(f"{key}: {x:.0f},{y:.0f} 超出地图范围（x、y 都在 ±{MAP_EDGE_YD:.0f} 以内）")
+        rects = [r for r in self.data.get("zone_bounds", []) if r["map_id"] == map_id and r.get("area_id")]
+        if rects and not any(r["x_bottom"] <= x <= r["x_top"] and r["y_right"] <= y <= r["y_left"] for r in rects):
+            raise RequestError(f"{key}: {x:.0f},{y:.0f} 不在 {world.maps[map_id]['name']} 的任何区域地图里")
         return Place(key, "start" if key == "S" else "end", f"{x:.1f},{y:.1f},{z:.1f}", map_id, x, y, z, tol=tol)
 
     def _member(self, name):
@@ -152,14 +181,31 @@ class RouteService:
 
         max_walk = req.get("max_walk_yd", cfg["max_walk_yd"])
         hearth_s = cfg["speeds"]["hearth_s"]
+        kb = self.knowledge(fresh)   # what this request may use; --fresh starts from nothing
+        usable = [(n, p) for n, p in positions.items() if p.get("usable")]
+        for i, (n1, p1) in enumerate(usable):          # characters standing together share one walkable area
+            for n2, p2 in usable[i + 1:]:
+                if p1["map"] == p2["map"] and dist(p1["pos"], p2["pos"]) <= TOGETHER_YD:
+                    kb.comp.join(EdgeCache.point(Place("P", "probe", n1, p1["map"], *p1["pos"], tol=0)),
+                                 EdgeCache.point(Place("P", "probe", n2, p2["map"], *p2["pos"], tol=0)))
         verdicts = {}
         memo = {}
         rounds = 0
         long_walk = exhausted = False
 
+        def learn(a, b, v):
+            v.setdefault("walk", f"{a.name} → {b.name}")
+            for x, y, fv in v.pop("facts", ()):   # what the probe's own plans showed
+                kb.put(x, y, fv)
+                if kb is not self.cache:
+                    self.cache.put(x, y, fv)
+            kb.put(a, b, v)
+            if kb is not self.cache:
+                self.cache.put(a, b, v)
+
         def best():
             nonlocal long_walk
-            cost = lambda a, b: self._cost(a, b, verdicts, fresh)  # noqa: E731
+            cost = lambda a, b: self._cost(a, b, verdicts, kb)  # noqa: E731
             got = plan_graph(world, start, end, cost, max_walk_yd=max_walk, home=home, hearth_s=hearth_s)
             if got is None and max_walk is not None:
                 got = plan_graph(world, start, end, cost, max_walk_yd=None, home=home, hearth_s=hearth_s)
@@ -171,21 +217,54 @@ class RouteService:
             segs = best()
             if segs is None or not verify:
                 break
+            # 1. what is already known answers without a call; 2. every other walk of this plan is checked at the
+            # same time (path_plan in parallel); 3. the answers are read in route order.
+            todo = []
+            for s in segs:
+                k = (s.a.key, s.b.key, s.a.pos, s.b.pos)
+                if s.kind != "walk" or k in verdicts or any(k == t[0] for t in todo):
+                    continue
+                hit = kb.get(s.a, s.b)
+                recent = self.recent.get(EdgeCache.key(s.a, s.b))
+                if hit and hit.get("state") in ("verified", "connected", "portal"):
+                    v = dict(hit, detail="cached")
+                elif kb.joined(s.a, s.b):   # both ends already shown to share one walkable area: no new calls
+                    v = {"state": "connected", "detail": "两端已知在同一片可行走区域"}
+                elif not fresh and recent and time.time() - recent[0] < RECENT_S:
+                    v = dict(recent[1], detail=f"{recent[1].get('detail', '')}（{RECENT_S} 秒内查过）")
+                else:
+                    todo.append((k, s))
+                    continue
+                learn(s.a, s.b, v)
+                verdicts[k] = v
+            got = parallel([lambda s=s: check_walk(self.prober, positions, s.a, s.b, memo, cfg["dock_max_dz"])
+                            for _, s in todo], workers=cfg["parallel"])
+            for (k, s), v in zip(todo, got):
+                if isinstance(v, Exception):
+                    v = {"state": "unknown", "detail": f"check failed: {str(v)[:160]}"}
+                if v.get("state") in ("unknown", "likely") and not v.get("error"):   # remember briefly (not cached)
+                    self.recent[EdgeCache.key(s.a, s.b)] = (time.time(), {kk: vv for kk, vv in v.items()
+                                                                          if kk != "facts"})
+                learn(s.a, s.b, v)
+                verdicts[k] = v
             again = False
             for s in segs:
-                if s.kind != "walk":
+                v = verdicts.get((s.a.key, s.b.key, s.a.pos, s.b.pos)) if s.kind == "walk" else None
+                if not v:
                     continue
-                k = (s.a.key, s.b.key, s.a.pos, s.b.pos)
-                if k not in verdicts:
-                    v = check_walk(self.prober, positions, s.a, s.b, memo, cfg["dock_max_dz"])
-                    verdicts[k] = v
-                    self.cache.put(s.a, s.b, v)
-                    if v["state"] == "unreachable":
+                off = v.get("off_mesh")
+                if off in (start.key, end.key):
+                    p = start if off == start.key else end
+                    return {"ok": False, "error": f"{'起点' if off == start.key else '终点'} {p.name} 不在可行走的地面上"
+                            f"（{v.get('probe')} 的 path_plan 回答 no_path，比如点在空中或山体里），换一个坐标",
+                            "from": place_json(start), "to": place_json(end), "rounds": rounds,
+                            "warnings": warnings, "unreachable": [v]}
+                if v["state"] == "unreachable":
+                    again = True
+                elif v["state"] in ("verified", "likely") and v.get("yd"):
+                    real = self.walked_yd(v, s.a, s.b)
+                    if real > s.yd * (1 + WALK_SHIFT) and real - s.yd > 50:
                         again = True
-                        break
-                    if v["state"] == "verified" and v["yd"] > s.yd * (1 + WALK_SHIFT) and v["yd"] - s.yd > 50:
-                        again = True
-                        break
             if not again:
                 break
             if rounds >= cfg["max_rounds"]:
@@ -193,6 +272,8 @@ class RouteService:
                 exhausted = True
                 break
         if segs is None:
+            if not fresh and verify:
+                warnings.append("缓存里已有的不可达结论也参与了排除；怀疑有误时加 --fresh 重新验证")
             return {"ok": False, "error": "没有找到路线", "from": place_json(start), "to": place_json(end),
                     "rounds": rounds, "warnings": warnings,
                     "unreachable": [v for v in verdicts.values() if v.get("state") == "unreachable"]}
@@ -200,11 +281,16 @@ class RouteService:
             if s.kind == "walk":
                 v = verdicts.get((s.a.key, s.b.key, s.a.pos, s.b.pos))
                 if v is None:
-                    hit = None if fresh else self.cache.get(s.a, s.b)
-                    v = dict(hit, detail="cached") if hit else {"state": "unchecked" if not verify else "unknown"}
+                    hit = kb.get(s.a, s.b)
+                    if hit:
+                        v = dict(hit, detail="cached")
+                    elif kb.joined(s.a, s.b):
+                        v = {"state": "connected", "detail": "两端已知在同一片可行走区域"}
+                    else:
+                        v = {"state": "unchecked" if not verify else "unknown"}
                 s.check = v
                 if v.get("state") in ("verified", "likely") and v.get("yd"):  # the real length replaces the estimate
-                    s.yd = max(float(v["yd"]), dist(s.a.pos, s.b.pos))
+                    s.yd = self.walked_yd(v, s.a, s.b)
                     s.seconds = s.yd / cfg["speeds"]["run_yd_s"]
                     s.basis = v["state"]
         if long_walk:
@@ -213,23 +299,62 @@ class RouteService:
             warnings.append(f"验证了 {rounds} 轮还在发现走不通的步行，最后一轮的新步行没有验证；可以再规划一次"
                             f"（已验证的结果记在缓存里）")
         open_ = [s for s in segs if s.kind == "walk" and s.check.get("state") not in ("verified", "connected", "portal")]
+        errors = [v for v in verdicts.values() if v.get("error")]
+        if errors:
+            warnings.append(f"{len(errors)} 段步行验证时 path_plan 调用失败（{errors[0]['error'][:120]}），这些段没有验证；"
+                            f"游戏服务恢复后再规划一次")
         if verify and open_:
             warnings.append(f"{len(open_)} 段步行没能确认可达（附近没有角色或超出单次 path_plan 范围），走到时再 path_plan")
+        end_note = self._end_note(segs, end, positions, kb, verdicts) if verify else None
+        if end_note:
+            warnings.append(end_note)
         return {"ok": True, "from": place_json(start), "to": place_json(end), "faction": world.faction,
                 "total_s": round(sum(s.seconds for s in segs)), "copper": sum(s.copper for s in segs),
                 "segments": [seg_json(i + 1, s, cfg) for i, s in enumerate(segs)], "rounds": rounds,
-                "verified": verify, "warnings": warnings}
+                "verified": verify, "verify_errors": len(errors), "end_unconfirmed": bool(end_note),
+                "warnings": warnings}
 
-    def _cost(self, a, b, verdicts, fresh):
+    def _end_note(self, segs, end, positions, kb, verdicts):
+        """A warning when the last walk into the end is unconfirmed although characters on that map were shown
+        unable to walk there: the end is on an island (fine, if the route got there by ship / flight), or its
+        coordinates are not on the ground."""
+        last = segs[-1] if segs else None
+        if last is None or last.kind != "walk" or last.b.key != end.key or \
+                (last.check or {}).get("state") in ("verified", "connected", "portal"):
+            return None
+        cut_off = [n for n, p in positions.items() if p.get("usable") and p.get("map") == end.map_id and
+                   kb.blocked(Place("P", "probe", n, p["map"], *p["pos"], tol=0), end)]
+        if not cut_off:
+            return None
+        ends = [v["actual_end"] for (a, b, *_), v in verdicts.items()
+                if b == end.key and v.get("state") == "unreachable" and v.get("actual_end")]
+        near = ""
+        if ends:
+            e = min(ends, key=lambda q: dist(q, end.pos))
+            near = f"；path_plan 最近停在 ({e[0]:.1f}, {e[1]:.1f}, {e[2]:.1f})，离终点 {dist(e, end.pos):.0f} 码"
+        return (f"终点从 {'、'.join(cut_off)} 所在的区域走不到{near}。最后一段步行没有验证：终点在岛上时这条路线可能是对的，"
+                f"否则要么得跨海，要么终点坐标（尤其 z）不对，请核对")
+
+    def walked_yd(self, v, a, b):
+        """Length of a walk from its verdict: verified = the real route; likely = the real part so far plus an
+        estimate from where that plan stopped (a truncated plan's length alone is only a lower bound)."""
+        yd = float(v["yd"])
+        if v["state"] == "likely":
+            end = v.get("actual_end")
+            rest = dist(end, b.pos) if end else max(0.0, dist(a.pos, b.pos) - yd)
+            yd += rest * self.cfg["speeds"]["walk_detour"]
+        return max(yd, dist(a.pos, b.pos))
+
+    def _cost(self, a, b, verdicts, kb):
         v = verdicts.get((a.key, b.key, a.pos, b.pos))
         sp = self.cfg["speeds"]
         if v:
             if v["state"] == "unreachable":
                 return None
             if v["state"] in ("verified", "likely") and v.get("yd"):
-                yd = max(v["yd"], dist(a.pos, b.pos))
+                yd = self.walked_yd(v, a, b)
                 return yd / sp["run_yd_s"], yd, v["state"]
-        return self.walk_cost(a, b, fresh)
+        return self.walk_cost(a, b, kb)
 
 
 # --- answer shapes --------------------------------------------------------------------------------------------------
@@ -249,7 +374,8 @@ def seg_json(n, s, cfg):
             chk["checkpoints_n"] = pl.get("checkpoints_n")
             chk["checkpoints"] = pl.get("checkpoints")
         out["check"] = chk
-        tgt = (s.check or {}).get("actual_end") or s.b.pos
+        tgt = (s.check or {}).get("actual_end") if (s.check or {}).get("state") == "verified" else None
+        tgt = tgt or s.b.pos
         out["how"] = (f"move_to {tgt[0]:.1f},{tgt[1]:.1f},{tgt[2]:.1f}（一次最多走约 150 码，重复调用直到 'move: arrived'；"
                       f"路上用 path_plan 的 checkpoints 分段）")
         if (s.check or {}).get("state") == "portal":

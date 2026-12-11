@@ -19,6 +19,8 @@ DEFAULTS = {
     "dock_max_dz": 15,
     "max_walk_yd": 3000,
     "max_rounds": 12,
+    "parallel": 8,
+    "sessions_per_member": 4,
     "plan_timeout_s": 15,
     "snapshot_max_age_s": 10,
     "known_nodes": {},
