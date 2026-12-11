@@ -1336,7 +1336,12 @@ def learn_common(c, last, cast_time=lambda entry: 0.0):
             m["move"] = None
     elif do == "follow":
         if r.get("ok"):
+            old = m.get("follow")
             m["follow"] = {"id": a.get("target"), "sent": t}
+            # once refused in this out-of-combat stretch a re-send to the same one proves nothing: B's window starts at
+            # the first send of this follow, kept as "window" (follow_stalled; review-small2-postapproval3-20261210 F3)
+            if old and old.get("id") == a.get("target") and m.get("follow_refused_once"):
+                m["follow"]["window"] = old.get("window", old["sent"])
         else:
             m["follow"], m["follow_refused"] = None, t
     elif do == "stop_follow":
@@ -1824,7 +1829,11 @@ def follow_stalled(c):
     least 0.5 s old (TICK_SLACK_S). Once refollow sent it again and the character has not moved since, the stall goes
     on also while the main stands beyond FOLLOW_MAX_YD (_stall_goes_on; review-small2-20261210 item 2), so the
     FOLLOW_STALL_TRIES re-sends and then the walk come there too; so does the walk at the first stall once the follow
-    was refused in this out-of-combat stretch (review-small2-postapproval-20261210 item 1)."""
+    was refused in this out-of-combat stretch (review-small2-postapproval-20261210 item 1). Once refused so, a re-send
+    of the follow to the same one (b_follow's every REFOLLOW_S, often in the round the main sets off) does not restart
+    the window: it starts at the first send of that follow (memory["follow"]["window"], learn_common), so the walk
+    comes the round after he set off, not a round later (review-small2-postapproval3-20261210 F3). A new main, a
+    follow on someone else, a move / stop_follow / refusal in between, or the refusal forgotten: from that send."""
     from . import breath   # here, not at the top: breath imports this module
     m, main, f, pos = c.memory, c.main, c.memory.get("follow"), c.my.get("pos")
     if not f or not pos or not main or not main.get("pos") or main["name"] == c.name or f.get("id") != main["id"]:
@@ -1838,8 +1847,8 @@ def follow_stalled(c):
         return on
     b = _sample_by(w, c.now - FOLLOW_REACT_S + TICK_SLACK_S) if FOLLOW_REACT_S > 0 else None
     b = b or {"t": c.now, "me": list(pos), "id": main["id"], "main": list(main["pos"])}
-    if a is None or a["t"] < f["sent"] - TICK_SLACK_S or not a["me"] or not a["main"] or not b["main"] \
-            or a["id"] != main["id"] or b["id"] != main["id"]:
+    if a is None or a["t"] < f.get("window", f["sent"]) - TICK_SLACK_S or not a["me"] or not a["main"] \
+            or not b["main"] or a["id"] != main["id"] or b["id"] != main["id"]:
         return None
     me_yd, main_yd, d = dist(a["me"], pos), dist(a["main"], b["main"]), dist(pos, main["pos"])
     if me_yd >= FOLLOW_STALL_ME_YD or main_yd < FOLLOW_STALL_MAIN_YD:
@@ -1853,24 +1862,35 @@ def _stall_goes_on(c, a, f, main, pos):
     """follow_stalled once a stall was seen (memory["follow_stall"] on this main: refollow sent the follow again, and
     the character has not moved FOLLOW_STALL_ME_YD since, follow_watch), or once the follow was counted as refused in
     this out-of-combat stretch (memory["follow_refused_once"], refollow; on whichever main): still stalled while the
-    follow (sent again) has had its FOLLOW_STALL_S (the window's first sample a no older than it), the character moved
+    follow (sent again) has had its FOLLOW_STALL_S (the window's first sample a no older than it; after a refusal than
+    its first send to him, F3 below), the character moved
     less than FOLLOW_STALL_ME_YD in that window and the main is farther than FOLLOW_MAX_YD, whether he still walks or
     stands now (review-small2-20261210 item 2: longmove's start stands the main at its first 15 yd step and waits for
     the follower; a stall that needed a walking main never came again there, and the follow went every REFOLLOW_S for
     the start's whole 40 s). After a refusal the same (review-small2-postapproval-20261210 item 1): refollow walks at
     the first stall, so no follow_stall count is built, and a follow that found the main standing (longmove waiting
     for this character: group_yd, or D' with its 8 yd at a walk's start) was sent again every REFOLLOW_S without a
-    step until longmove stopped the move after straggle_max_s 40 s; now it walks after FOLLOW_STALL_S. Within
-    FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main who stands). -> follow_stalled's dict
-    (with "again": the re-sends so far, only with a follow_stall count) or None."""
+    step until longmove stopped the move after straggle_max_s 40 s; now it walks after FOLLOW_STALL_S. Only on the
+    refusal (no follow_stall count) the main also stands since the FOLLOW_REACT_S sample (moved less than
+    FOLLOW_STILL_YD, follow_stalled's stand within 5 yd; review-small2-postapproval2-20261210): a main who just set
+    off is the first rule's, whose FOLLOW_REACT_S gives a working follow its round to start (8eb6c37 took a follow
+    that moved the character a round after the main set off for refused, walked, and noted the refusal again; once
+    he walked on FOLLOW_REACT_S and it still stood, the first rule walks the round after he set off, also when
+    b_follow re-sent the follow in that round: its window from the first send, review-small2-postapproval3-20261210
+    F3, as here). Within FOLLOW_MAX_YD: the rule above (the user's "no re-send within 5 yd" of a main who stands).
+    -> follow_stalled's dict (with "again": the re-sends so far, only with a follow_stall count) or None."""
     k = c.memory.get("follow_stall")
     k = k if k and k["id"] == main["id"] else None
-    if (not k and not c.memory.get("follow_refused_once")) or a is None or a["t"] < f["sent"] - TICK_SLACK_S \
-            or not a["me"] or a["id"] != main["id"]:
+    if (not k and not c.memory.get("follow_refused_once")) or a is None \
+            or a["t"] < f.get("window", f["sent"]) - TICK_SLACK_S or not a["me"] or a["id"] != main["id"]:
         return None
     me_yd, d = dist(a["me"], pos), dist(pos, main["pos"])
     if me_yd >= FOLLOW_STALL_ME_YD or d <= FOLLOW_MAX_YD:
         return None
+    if not k:   # on the refusal only: a main who stands (review-small2-postapproval2-20261210)
+        b = _sample_by(c.memory.get("follow_watch") or [], c.now - FOLLOW_REACT_S + TICK_SLACK_S)
+        if not b or not b["main"] or b["id"] != main["id"] or dist(b["main"], main["pos"]) >= FOLLOW_STILL_YD:
+            return None   # he just set off: the first rule's, with its FOLLOW_REACT_S for a follow a round late
     out = {"main_yd": dist(a["main"], main["pos"]) if a["main"] else 0.0, "me_yd": me_yd, "s": c.now - a["t"],
            "yd": d}
     if k:
@@ -1957,8 +1977,13 @@ def b_follow(c, drink_hold=True):
     under water until they drowned); A_breath stops the follow and surfaces.
     Just surfaced (breath.surfaced_lately: A_breath took over and it is not out of the water with the bar gone or
     full yet; review-breath-w1-w5-20261209 item 2): no server follow, it would lead back to where the follow held it
-    under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow),
-    not while the main's own status says its bar drains (that leads back down).
+    under water; beyond FOLLOW_MAX_YD it walks to where the main stands (a real point, as after a refused follow).
+    While the main is in the water (breath.main_wet: its own status says it swims or its bar drains; small-4 B,
+    Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49 "just surfaced: walk to Owentank 6 yd" took the healer and the
+    mage back into the river) neither a follow nor that walk: still swimming itself it walks onto dry ground
+    (breath.ashore_point), on dry ground it waits (HOLD) until the main is out of the water; then as usual. Every pass
+    of that branch publishes the wait for longmove (breath.publish_shore_wait: the decision record's shore_wait; only
+    here, the healer's and the mage's trees, review-small4-followup-20261210 medium 1).
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
     here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
     Only when there is really no main (none here, or the main is this character itself): a main that is there
@@ -1980,7 +2005,17 @@ def b_follow(c, drink_hold=True):
     d = dist(c.my["pos"], main["pos"])
     after = breath.surfaced_lately(c)
     if after:
-        if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):
+        if breath.main_wet(c, main["name"]):
+            # small-4 B: not toward a main in the water (a follow or the walk would lead back into it): onto dry ground;
+            # the wait goes into the decision record for longmove from here only (review-small4-followup-20261210
+            # medium 1: not from the trees without b_follow, whose members longmove follows itself)
+            breath.publish_shore_wait(c)
+            to, ref = breath.ashore_point(c) if c.me.get("swimming") is True else (None, None)
+            act = go(c, to, f"just surfaced, {main['name']} in the water: onto dry ground ({ref['source']})") if to else None
+            if act:
+                breath.note_ashore(c, after, to, ref)
+            return act or HOLD
+        if d <= FOLLOW_MAX_YD:
             return HOLD
         act = go(c, main["pos"], f"just surfaced: walk to {main['name']} {d:.0f} yd (no follow until out of the water)",
                  FOLLOW_MOVE_S)

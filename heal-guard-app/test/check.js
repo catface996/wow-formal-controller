@@ -151,6 +151,8 @@ let lines = 0;
 const realLines = []; // {raw, rec, src, daemon, member} as main.js sends them
 const lootSrc = M.sources().find((x) => x.src === 'lootplus');
 const lootOnly = (rec) => !!lootSrc && !!lootSrc.only && lootSrc.only(rec); // the same filter as main.js
+const moveSrc = M.sources().find((x) => x.src === 'longmove');
+const moveOnly = (rec) => !!moveSrc && !!moveSrc.only && moveSrc.only(rec); // ... and main.js LONGMOVE_ONLY
 for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'], ['longmove', 'longmove.jsonl'],
   ['lootplus', 'lootplus.jsonl'],
   ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
@@ -160,7 +162,7 @@ for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common
     let f;
     let rec = null;
     try { rec = JSON.parse(raw); } catch { /* the raw line */ }
-    if (daemon === 'longmove' && !(rec && rec.event === 'backoff')) continue; // main.js passes only these of it
+    if (daemon === 'longmove' && !moveOnly(rec)) continue; // main.js passes only these of it (LONGMOVE_ONLY)
     if (daemon === 'lootplus' && !lootOnly(rec)) continue; // ... and loot+'s key lines (LOOT_ONLY)
     realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
     try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
@@ -282,6 +284,85 @@ f = g({ event: 'backoff', backoff: 'end', how: 'stale', after_s: 12.0 }, 'longmo
 check('longmove backoff end: no fresh record', f.text === '采集的记录不新鲜（采集没在运行？），当作没有退避，长途移动回到平常的节奏（跟了 12 秒）', f);
 f = g({ event: 'backoff', backoff: 'end' }, 'longmove', null);
 check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f.text.includes('跟了 ? 秒'), f);
+// small-3 item 2 (longmove/engine.py _deck_check): under a sailing ship's deck, the breath draining: one key line a ride
+f = g({ event: 'deck_breath', seq: 300, member: 'Owenlight', left_s: 10, why: ['swimming', 'breath', 'low'], at: [6401.2, 783.9, -2.2],
+  main_z: 3.0, car: '9223372036854952118', state: 'moving' }, 'longmove', null);
+check('longmove deck_breath: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenlight' && f.label === '呼吸' && f.cls === 'c-error'
+  && f.type === 'event', f);
+check('longmove deck_breath text', f.text.startsWith('船上 Owenlight 在水下掉气（剩 10 秒）：船在开，动不了他，这一趟只记这一次')
+  && f.text.includes('还在游泳、比主力低 1.5 码以上（甲板下）') && f.text.includes('(6401, 784, -2)') && f.text.includes('主力 z 3'), f);
+f = g({ event: 'deck_breath', member: 'Owenblade', left_s: null, why: ['breath'], state: 'docked' }, 'longmove', null);
+check('longmove deck_breath at a far pier, without its numbers', f.text.startsWith('船上 Owenblade 在水下掉气（剩 ? 秒）：已经不在上船的码头')
+  && !/undefined|null/.test(f.text) && !f.text.includes('；还'), f);
+f = g({ event: 'deck_breath' }, 'longmove', null);
+check('longmove deck_breath bare', f.key === 'breath' && f.who === null && !/undefined/.test(f.text), f);
+// review-small3-20261210 item 8: without the ship in view (a continent's map changed: "坐船（看不到它）") its state is null
+f = g({ event: 'deck_breath', member: 'Owenlight', left_s: 30, why: ['breath'], state: null }, 'longmove', null);
+check('longmove deck_breath, the ship not seen', f.text.startsWith('船上 Owenlight 在水下掉气（剩 30 秒）：看不到船（换了大陆地图以后），动不了他')
+  && !f.text.includes('码头'), f);
+// fix round item 4 (longmove/engine.py _last_resort, Supervisor msg_cd24e1ad16cd): all five off the ship before it sails; extra fix
+// round item 3 (engine.py _all_off_watch, Supervisor msg_2269fa712ca3): the key event once a status read after the leave shows them off
+f = g({ event: 'deck_all_off', seq: 310, ok: true, after_s: 2.0, sailed: false, members: ['Owenblade', 'Owenlight'],
+  why: { Owenblade: ['swimming', 'breath', 'low'], Owenlight: ['breath'] }, sails_in: 9.0, car: '9223372036854952118', how: 'dry',
+  to: [6372.0, 621.9, 0.1], dry_yd: 204, failed: null }, 'longmove', null);
+check('longmove deck_all_off: a 水下呼吸 key event', f.key === 'breath' && f.label === '呼吸' && f.cls === 'c-error' && f.type === 'event'
+  && f.who === 'Owenblade', f);
+check('longmove deck_all_off text', f.text.startsWith('船上 Owenblade、Owenlight 在甲板下掉气，开船前全员下船了（还有 9 秒开船时叫的，2 秒后的状态显示都不在船上；')
+  && f.text.includes('Owenblade 在游泳、呼吸条在掉、比主力低 1.5 码以上（甲板下）') && f.text.includes('下一班在岸上 (6372, 622, 0) 等（离码头 204 码）')
+  && f.text.endsWith('这一趟只做这一次') && !f.text.includes('没成功'), f);
+f = g({ event: 'deck_all_off', ok: true, members: ['Owenlight'], how: 'pier', to: null, dry_yd: null, failed: ['Owenheal'], after_s: 3 }, 'longmove', null);
+check('longmove deck_all_off on the pier, a leave failed', f.text.includes('不知道岸上的点，在码头原地等下一班')
+  && f.text.includes('Owenheal 的 leave_transport 第一次没成功，又发了') && f.text.includes('还有 ? 秒开船') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_all_off', ok: false, after_s: 13.0, sailed: true, members: ['Owenblade'], why: { Owenblade: ['swimming'] },
+  sails_in: 9.0, aboard: ['Owenblade'], unseen: ['Owenheal'], how: 'dry', to: [1, 2, 3] }, 'longmove', null);
+check('longmove deck_all_off not confirmed', f.key === 'breath' && f.cls === 'c-error' && f.who === 'Owenblade'
+  && f.text.startsWith('船上 Owenblade 在甲板下掉气，开船前叫了全员下船，没能确认都下来了：Owenblade 还在船上，Owenheal 下船后没有新的状态（叫下船时还有 9 秒开船，过了 13 秒，船已经开了；')
+  && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_all_off', ok: false }, 'longmove', null);
+check('longmove deck_all_off not confirmed, bare', f.who === null && f.text.includes('没能确认都下来了：?') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_all_off' }, 'longmove', null);
+check('longmove deck_all_off bare', f.key === 'breath' && f.who === null && !/undefined|null/.test(f.text), f);
+// follow-up 2 (review-small3-followup2-20261210, Supervisor msg_0c11013bce27 / msg_e1df68322981): ok only settle s after it sailed with nobody
+// back on it; a wait on the pier ship_wait_yd off the ship; one retaken by the hull; one handed to the guards (deck_handoff)
+f = g({ event: 'deck_all_off', ok: true, after_s: 13.0, sail_s: 4.0, sailed: true, members: ['Owenblade', 'Owenlight'], why: { Owenblade: ['swimming'] },
+  sails_in: 9.0, how: 'pier', to: [6390.4, 754.3, 2.7], off_yd: 40, dry_yd: null, failed: null, handoff: null }, 'longmove', null);
+check('longmove deck_all_off once it sailed, on the pier 40 yd off', f.text.startsWith('船上 Owenblade、Owenlight 在甲板下掉气，开船前全员下船了（还有 9 秒开船时叫的，船开走 4 秒后的状态显示都不在船上、没人被带回船上；')
+  && f.text.includes('不知道岸上的点，在码头离船 40 码的地方 (6390, 754, 3) 等下一班') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_all_off', ok: true, sail_s: 4.0, members: ['Owenblade'], why: { Owenblade: ['handoff'] }, sails_in: 10.0, how: 'dry',
+  to: [6372.0, 621.9, 0.1], dry_yd: 204, handoff: ['Owenblade'] }, 'longmove', null);
+check('longmove deck_all_off for one the guards have', f.who === 'Owenblade'
+  && f.text.startsWith('Owenblade 在船边水下上不了船（交给了守护），开船前其余的人下船了（还有 10 秒开船时叫的，船开走 4 秒后')
+  && f.text.includes('Owenblade 在船边水下上不了船，交给了守护') && !f.text.includes('船上 ') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_all_off', ok: false, after_s: 12.0, sailed: true, members: ['Owenblade', 'Owenlight'], sails_in: 9.0,
+  aboard: ['Owenblade', 'Owenlight'], retaken: ['Owenblade', 'Owenlight'], unseen: null, how: 'dry' }, 'longmove', null);
+check('longmove deck_all_off, the hull took them back', f.text.includes('没能确认都下来了：Owenblade、Owenlight 还在船上（Owenblade、Owenlight 下来以后又被带回了船上）（叫下船时还有 9 秒开船，过了 12 秒，船已经开了）')
+  && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_handoff', seq: 320, member: 'Owenblade', boards: 2, tries: 3, why: ['swimming', 'breath', 'off'], at: [6401.0, 806.0, 3.0],
+  to: [6390.0, 700.0, 1.0], moved: true, car: '9223372036854952118', left_s: 46, sails_in: 39.0, then: 'all_off' }, 'longmove', null);
+check('longmove deck_handoff: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenblade' && f.label === '呼吸' && f.cls === 'c-error'
+  && f.type === 'event', f);
+check('longmove deck_handoff text', f.text === 'Owenblade 在船边水下，2 次 board_transport 都没让他上船，呼吸条在掉（剩 46 秒）：交给守护上浮，这一班长途移动不再给他发命令'
+  + '（这一轮叫他 move_to 去岸上 (6390, 700, 1)）；开船前其余的人下船，等下一班（离开船还有 39 秒）', f);
+f = g({ event: 'deck_handoff', member: 'Owenblade', boards: 2, to: [1, 2, 3], moved: false, left_s: null, sails_in: null, then: 'split' }, 'longmove', null);
+check('longmove deck_handoff, the move held, the split way', f.text.includes('剩 ? 秒') && f.text.includes('（去岸上 (1, 2, 3) 的 move_to 还没发出去，下一轮再发）')
+  && f.text.endsWith('船开走就按分开停下') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ event: 'deck_handoff' }, 'longmove', null);
+check('longmove deck_handoff bare', f.key === 'breath' && f.who === null && !/undefined|null|NaN/.test(f.text), f);
+// review-small3-followup4-20261210 low 2: the handoff's end is the console's too (else deck_handoff's "不再给他发命令" stood)
+f = g({ event: 'deck_handoff_back', seq: 330, member: 'Owenblade', after_s: 3.0, at: [6401.0, 806.0, 3.0], why: ['off'],
+  car: '9223372036854952118', wet: true, stage: 'board' }, 'longmove', null);
+check('longmove deck_handoff_back: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenblade' && f.label === '呼吸'
+  && f.cls === 'c-incident' && f.type === 'event', f);
+check('longmove deck_handoff_back text', f.text === 'Owenblade 又在船上了（交给守护 3 秒后，新的状态显示他在船上，显示不在船上）：'
+  + '交出结束，长途移动照常管他（开船前检查照常修他），在 (6401, 806, 3)', f);
+f = g({ event: 'deck_handoff_back', member: 'Owenblade', after_s: 26.5, why: null }, 'longmove', null);
+check('longmove deck_handoff_back without why / at', f.text === 'Owenblade 又在船上了（交给守护 26.5 秒后，新的状态显示他在船上）：交出结束，长途移动照常管他（开船前检查照常修他）', f);
+f = g({ event: 'deck_handoff_back' }, 'longmove', null);
+check('longmove deck_handoff_back bare', f.key === 'breath' && f.who === null && !/undefined|null|NaN/.test(f.text), f);
+for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_leave', 'deck_leave_still', 'deck_handoff_dry',
+  'deck_handoff_end']) {
+  check(`longmove ${ev} is not the console's (its page has it)`, R.format({ raw: '', rec: { t: T(1), event: ev }, daemon: 'longmove', member: null }).label === '其他');
+}
 {
   // loot+ (logs/lootplus.jsonl, lootplus/runner.py): every kind of line has its format (docs/design-loot-plus-20261209.md 7.1, 7.2)
 {
@@ -440,15 +521,24 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
     'hold', 'stop', 'auto_off', 'summary', 'stats', 'error', 'need_vendor']) ok(`bare ${k}`, L({ loot: k }), () => true);
   check('loot+ an unknown kind falls to 其他, never to the guards\' format', L({ loot: 'zzz' }).label === '其他');
 }
-// main.js tails logs/longmove.jsonl too, but passes only its backoff lines
+// main.js tails logs/longmove.jsonl too, but passes only its backoff lines, (small-3 item 2) its deck_breath lines, (extra fix
+// round item 3) its deck_all_off lines, (follow-up 2 item 3) its deck_handoff lines and (merge-s34) its deck_handoff_back
+// lines, not the deck_leave order line
   const lm = path.join(tmp, 'logs', 'longmove.jsonl');
-  fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' }]
+  fs.writeFileSync(lm, [{ t: T(1), event: 'step', seq: 1 }, { t: T(2), event: 'backoff', backoff: 'start', seq: 2 }, { t: T(3), event: 'exit', why: 'x' },
+    { t: T(3), event: 'deck_fix', member: 'Owenlight', how: 'board' }, { t: T(3), event: 'deck_breath', member: 'Owenlight', left_s: 20 },
+    { t: T(3), event: 'deck_ok', member: 'Owenlight' }, { t: T(3), event: 'ship_wait', how: 'route' },
+    { t: T(3), event: 'deck_leave', members: ['Owenlight'], sails_in: 9 }, { t: T(3), event: 'deck_leave_still', members: ['Owenlight'] },
+    { t: T(3), event: 'deck_all_off', ok: true, members: ['Owenlight'], sails_in: 9 },
+    { t: T(3), event: 'deck_handoff', member: 'Owenblade', boards: 2 }, { t: T(3), event: 'deck_handoff_dry', member: 'Owenblade' },
+    { t: T(3), event: 'deck_handoff_back', member: 'Owenblade', after_s: 3 }, { t: T(3), event: 'deck_handoff_end', member: 'Owenblade' }]
     .map((x) => JSON.stringify(x)).join('\n') + '\n{"t": "2026-12-04T10:00:04.00Z", "event": "backoff", "backoff": "end"}\nnot json\n');
   const src = j(M.sources()).find((x) => x.src === 'longmove');
   check('the console tails logs/longmove.jsonl', !!src && src.file === lm, j(M.sources()));
   const got = j(M.readNew({ ...M.sources().find((x) => x.src === 'longmove'), offset: 0, partial: '' }, true));
-  check('... only its backoff lines, as module longmove', got.length === 2 && got.every((l) => l.daemon === 'longmove' && l.member === null
-    && l.rec.event === 'backoff') && got.map((l) => l.rec.backoff).join() === 'start,end', got);
+  check('... only its backoff, deck_breath, deck_all_off, deck_handoff and deck_handoff_back lines, as module longmove', got.length === 6
+    && got.every((l) => l.daemon === 'longmove' && l.member === null)
+    && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_all_off,deck_handoff,deck_handoff_back,end', got);
   check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
     && j(M.sources()).length === 9, j(M.sources()));
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)
@@ -1214,6 +1304,12 @@ f = g({ breath: 'notice', level: '提示', stage: 1, from: 3, left_s: 169.8, max
 check('breath stage going down, dry run', f.text.startsWith('【演练】【提示】') && f.text.includes('从警告好转'), f);
 f = g({ breath: 'log_error', event: 'ok', error: 'TypeError: x' });
 check('breath log error', f.cls === 'c-error' && f.text.includes('不影响决策'), f);
+// small-3 item 3 (decide/gate.py transport's note): its own bar draining aboard a transport, once an episode, nothing done
+f = g({ breath: 'aboard', gate: 'transport', level: '提示', stage: 1, left_s: 48.5, max_s: 60, age_s: 0.5, swimming: true, at: [6401.2, 783.9, -2.2], src: 5800 }, 'paladin', 'Owenlight');
+check('breath aboard: a 水下呼吸 key event of the member', f.key === 'breath' && f.who === 'Owenlight' && f.label === '呼吸' && f.cls === 'c-error', f);
+check('breath aboard text', f.text === '【船上】在交通工具上无法呼吸（提示）：剩 48.5 秒（满 60 秒），在 (6401, 784, -2)；在船、电车上守护只观察、不动作（不能移动），这一次只记这一条', f);
+f = g({ breath: 'aboard', dry_run: true }, 'rogue', 'Owenblade');
+check('breath aboard without its numbers, dry run', f.text.startsWith('【演练】【船上】在交通工具上无法呼吸：') && !/undefined|null/.test(f.text), f);
 f = g({ hold: 'Owenheal/A_breath' });
 check('breath hold node translated', f.text.includes('上浮换气'), f);
 f = g({ action: { do: 'move', pos: [10, 0, 15], why: 'breath 15 s left: surface (up)' }, by: 'Owenheal/A_breath', result: { ok: true, tool: 'move_to', ms: 40 } });
@@ -1241,7 +1337,8 @@ check('breath surface: a way skipped', f.text.includes('跳过 去岸上（不�
 f = g({ breath: 'ok', no_air_s: 45, low_s: 21.8, surfaced: true, sends: 3, how: 'shore', early: true, risen_yd: 3.4, left_s: 22, at: [-764, -311, 16] });
 check('breath ok after an early surfacing', f.text.includes('主动上浮（卡住提前）') && f.text.includes('最后是去岸上'), f);
 for (const [row, text] of [['unfollow', '上浮前先停跟随'], ['surface_first', '开始上浮'], ['surface_refused', '被拒：换下一种'],
-  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'], ['surface_stalled', '没进展：换下一种'],
+  ['surface_wait', '上浮中：等 3 秒'], ['surface_unjudged', '上浮中：读数太旧，照原样重发'],
+  ['surface_there', '到了那个点：等到了以后读的呼吸条再判'], ['surface_stalled', '没进展：换下一种'],
   ['surface_on', '上浮中：照原样重发']]) {
   f = g({ hold: `Owenheal/A_breath/${row}` });
   check(`breath row ${row} named`, f.text.includes(`上浮换气 › ${text}`), f);
@@ -1286,6 +1383,88 @@ check('breath ok after a main_up surfacing', f.text.includes('主动上浮（卡
 f = g({ action: { do: 'move', pos: [-780, -300, 20], why: 'just surfaced: walk to Owentank 20 yd (no follow until out of the water)' },
   by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
 check('the walk to the main after surfacing', f.text.includes('移动到 (-780, -300, 20)') && f.text.includes('脱战'), f);
+// small-4 A (decide/trees/breath.py, Supervisor msg_5486c43a8f97, 2026-12-10 Duskwood): a dry point 8 yd off first, up at
+// most once, then air and any dry point; none: no way known
+f = g({ breath: 'surface', how: 'dry_own', why: 'first', early: true, from: [-10999.7, 531.5, 19.2], to: [-10985.8, 533.3, 20.4], left_s: 28.5,
+  reach_yd: 85, to_ref: { source: 'own_dry', yd: 14.1, yd_2d: 14, age_s: 35.2 } });
+check('breath surface: its own way in first (dry_own)', f.text.includes('开始上浮（卡住提前） → 去自己来路上的干地（自己 35.2 秒前待过、不在水里的点，14.1 码，水平 14 码）')
+  && f.text.includes('剩的气够游 85 码') && !/undefined|null/.test(f.text), f);
+f = g({ breath: 'surface', how: 'dry_member', why: 'refused', from: [5, 0, -10], to: [-20, 0, 2], left_s: 16.8, reach_yd: 42.6,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 27.7, yd_2d: 25 }, skipped: { dry_own: 'failed' }, error: 'ERR move: no route' });
+check('breath surface: a member on dry ground (dry_member)', f.text.includes('去站在干地上的队友那里（Owenlight 站在干地上，27.7 码，水平 25 码）')
+  && f.text.includes('跳过 去自己来路上的干地（试过不行）'), f);
+f = g({ breath: 'surface', how: 'dry_main', why: 'first', from: [5, 0, -10], to: [30, 0, 1], left_s: 17.8, reach_yd: 46.3,
+  to_ref: { source: 'main_dry', member: 'Owentank', yd: 27.3, yd_2d: 25, age_s: 3 }, skipped: { dry_own: 'none', dry_member: 'none' } });
+check('breath surface: the main\'s way in (dry_main)', f.text.includes('去主力来路上的干地（主力 Owentank 3 秒前待过、不在水里的点，27.3 码，水平 25 码）')
+  && f.text.includes('跳过 去自己来路上的干地（没有）、去站在干地上的队友那里（没有）'), f);
+f = g({ breath: 'surface', how: 'up', why: 'first', from: [0, 0, -10], to: [0, 0, 20], left_s: 17.8, reach_yd: 46.3,
+  skipped: { dry_own: 'near', dry_member: 'far', dry_main: 'none' } });
+check('breath surface: up only when no dry point qualifies', f.text.includes('原地垂直往上') && f.text.includes('都在正上方，水平不到 8 码')
+  && f.text.includes('剩的气游不到'), f);
+f = g({ breath: 'surface', how: 'air', why: 'no_progress', from: [10, 0, -15], to: [30, 0, 1], left_s: 6.8, progress_yd: 0, again: true,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried' } });
+check('breath surface: all failed, again; up tried once', f.text.includes('知道的点都试过了，再试一遍') && f.text.includes('原地垂直往上（高 30 码）（已经试过一次）'), f);
+f = g({ breath: 'surface', how: 'dry_any', why: 'no_progress', from: [5, 0, -10], to: [10, 0, 1], left_s: 15.8, reach_yd: 39,
+  to_ref: { source: 'main_dry', member: 'Owentank', yd: 12.1, yd_2d: 5, age_s: 4 } });
+check('breath surface: any dry point at another x, y (dry_any)', f.text.includes('去知道的任何一个干地（不在正上方）（主力 Owentank 4 秒前待过'), f);
+// review-small4-followup-20261210 medium 2: the air point out of reach, the last way when nothing else is known
+f = g({ breath: 'surface', how: 'air_far', why: 'no_progress', from: [62, 0, 19.2], to: [2, 0, 19.6], left_s: 15.8, reach_yd: 39.4,
+  progress_yd: 0, air_age_s: 4.2, skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'far', dry_any: 'none' } });
+check('breath surface: the air point out of reach, last (air_far)', f.text.includes('3 秒没往上走、也没靠近 → 回到最后能呼吸的点（算着游不到，但没有别的点了），从 (62, 0, 19) 到 (2, 0, 20)')
+  && f.text.includes('回到最后能呼吸的点（剩的气游不到）') && !/undefined|null/.test(f.text), f);
+// Supervisor msg_8cbe952e2525: the air point of another map (or of one not known) is skipped "map"
+f = g({ breath: 'surface', how: 'none', why: 'no_progress', from: [-3925.3, -576.9, -11.7], left_s: 25.8,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'map', dry_any: 'none', air_far: 'map' } });
+check('breath surface: the air point of another map', f.text.includes('回到最后能呼吸的点（在别的地图上（或不知道是哪张图））')
+  && f.text.includes('（在别的地图上（或不知道是哪张图））') && !/undefined|null|NaN/.test(f.text), f);
+f = g({ breath: 'ok', no_air_s: 22, low_s: 4, surfaced: true, sends: 5, how: 'air_far', early: false, risen_yd: 0.4, left_s: null, at: [2, 0, 19.6] });
+check('breath ok after air_far', f.text.includes('最后是回到最后能呼吸的点（算着游不到，但没有别的点了）'), f);
+check('the breath key tip: the air point out of reach last', R.KEY_TIP.breath.includes('任何一个不在正上方的干地，最后才是游不到的回气点'), R.KEY_TIP.breath);
+f = g({ breath: 'surface', how: 'none', why: 'no_progress', from: [0, 0, -10], to: null, left_s: 15.8, reach_yd: 39,
+  skipped: { dry_own: 'none', dry_member: 'none', dry_main: 'none', up: 'tried', air: 'none', dry_any: 'none' } });
+check('breath surface: no way known, it waits and looks again', f.cls === 'c-incident' && f.text.includes('没有知道的出水点') && f.text.includes('每 3 秒再找')
+  && !/undefined|null|\(\)/.test(f.text), f);
+f = g({ breath: 'surface', how: 'dry_member', why: 'found', from: [0, 0, -10], to: [10, 0, -6], left_s: 9.8, reach_yd: 17.4,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 10.8, yd_2d: 10 } });
+check('breath surface: a way found after none', f.text.includes('找到了出水点 → 去站在干地上的队友那里'), f);
+f = g({ breath: 'ok', no_air_s: 34, low_s: 25.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null, at: [-10985.8, 533.3, 20] });
+check('breath ok after a dry way', f.text.includes('最后是去自己来路上的干地'), f);
+check('the breath key tip: a dry point first, up at most once', R.KEY_TIP.breath.includes('先去水平 8 码外、剩的气游得到的干地') && R.KEY_TIP.breath.includes('一次憋气最多试一次'), R.KEY_TIP.breath);
+// small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, no follow back into the water while the main swims
+f = g({ breath: 'ok', no_air_s: 33, low_s: 26.8, surfaced: true, sends: 1, how: 'dry_own', early: true, risen_yd: 0.8, left_s: null,
+  at: [-10985.8, 533.3, 20], follow_wait: true, main_wet: true });
+check('breath ok while the main is in the water', f.text.includes('主力还在水里：不跟随、不走向主力，先上岸等它出水') && !f.text.includes('离主力远了'), f);
+f = g({ breath: 'ashore', to: [-10977, 534.5, 24], source: 'own_dry', yd: 9.7, main: 'Owentank', at: [-10985.8, 533.3, 20] });
+check('breath ashore: onto its own dry point', f.key === 'breath' && f.cls === 'c-event'
+  && f.text.startsWith('浮上来了，主力 Owentank 还在水里：不跟随、不走向主力，先上岸：走到自己待过的干地 (-10977, 535, 24)（9.7 码）'), f);
+f = g({ breath: 'ashore', to: [25, 5, 3], source: 'member', member: 'Owenlight', yd: 18, main: 'Owentank', at: [8, 0, 0] });
+check('breath ashore: to a member on dry ground', f.text.includes('走到站在干地上的 Owenlight 那里 (25, 5, 3)（18 码）'), f);
+f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
+check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
+f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });
+check('breath dry after a wait ashore', f.text.startsWith('出水了（不在水里，呼吸条没了或满了，主力也出水了）') && f.text.includes('在岸上等主力出水 38 秒')
+  && f.text.includes('上岸走了 1 次'), f);
+f = g({ action: { do: 'move', pos: [-10977, 534.5, 24], why: 'just surfaced, Owentank in the water: onto dry ground (own_dry)' },
+  by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } });
+check('the step ashore', f.text.includes('移动到 (-10977, 535, 24)') && f.text.includes('脱战'), f);
+check('the breath key tip: wait ashore for a main in the water', R.KEY_TIP.breath.includes('主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟'), R.KEY_TIP.breath);
+// Supervisor msg_a7f6798a3bf4 (2): the wait's key event after 60 s (decide/trees/breath.py _main_wait)
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 60, main_yd: 22.1, main_at: [-2, 0, 0], at: [20, 0, 2], ashore: true, n: 1 });
+check('breath main_wait ashore: a key event', f.key === 'breath' && f.cls === 'c-incident' && f.who === 'Owenheal'
+  && f.text.startsWith('【等主力出水】Owenheal 在岸上等主力 Owentank 出水，已等 60 秒（离主力 22.1 码）') && f.text.includes('第 1 次提醒'), f);
+f = g({ breath: 'main_wait', main: 'Owentank', wait_s: 120, main_yd: null, main_at: null, at: null, ashore: false, n: 2 }, 'frost', 'Owenfrost');
+check('breath main_wait floating, no main position', f.text.startsWith('【等主力出水】Owenfrost 浮在水面（没有上岸的点）等主力 Owentank 出水，已等 120 秒：')
+  && !/undefined|null/.test(f.text), f);
+// review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point more than 4 yd above it does not count; a point
+// where a teammate stands now 8 yd (Supervisor msg_b573c176f050 (1) / msg_f00e1f36899d, review-small4-followup-20261210 low 3)
+f = g({ breath: 'surface', how: 'dry_member', why: 'first', from: [30, -2, 19.2], to: [30, 30, 20], left_s: 18.8, reach_yd: 49.9,
+  to_ref: { source: 'member', member: 'Owenlight', yd: 32, yd_2d: 32 }, skipped: { dry_own: 'high' } });
+check('breath surface: a dry point too high skipped', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））'), f);
+f = g({ breath: 'surface', how: 'up', why: 'first', from: [5, 0, -2], to: [5, 0, 28], left_s: 18.8, reach_yd: 49.9,
+  skipped: { dry_own: 'high', dry_member: 'high', dry_main: 'high' } });
+check('breath surface: a teammate\'s point more than 8 yd up', f.text.includes('跳过 去自己来路上的干地（比自己高 4 码以上（桥面这种））、去站在干地上的队友那里（队友站的点比自己高 8 码以上）、去主力来路上的干地（比自己高 4 码以上（桥面这种））'), f);
+check('the breath key tip: at most 4 yd up, a teammate\'s point 8', R.KEY_TIP.breath.includes('剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）'), R.KEY_TIP.breath);
+check('the breath key tip: the wait\'s key event every 60 s', R.KEY_TIP.breath.includes('等满 60 秒记一条关键事件，之后每 60 秒最多再记一条'), R.KEY_TIP.breath);
 f = g({ observe: 'end', was: 'transport', after_s: 40 });
 check('off the transport keeps memory', f.key === null && f.text.includes('下了交通工具') && f.text.includes('记忆保留'), f);
 f = g({ follow: 'stop', why: 'guard_stopped', result: { ok: true, tool: 'stop_follow', ms: 40 } });

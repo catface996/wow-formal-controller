@@ -22,7 +22,11 @@ three lows of reviews/review-breath-w1-w5-postapproval-20261209.md (its survivor
 the W6a post-approval round (reviews/review-breath-w6a-followup-20261209.md): the switch breath_main_above (Supervisor
 msg_92a96be42322), its lows 1 and 2, and the 15 mutants of its item 4 that no test killed on e80213f (x26 there is
 low 1's fix itself; "fu low1 the entry forgotten far again" is its reverse). The "pa" ones: the four survivors of the
-W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8."""
+W6a post-approval review (reviews/review-breath-w6a-postapproval-20261209.md: p1, p3, p4, q1), small batch item 8. The
+"s3" ones: shore_main takes no main aboard a transport (small-3 fix round 4, review-small3-followup3-20261210 item 4;
+after the merge with small-4 the rule is on_dry_ground's). The "deck" ones: no dry or air point on a deck, docked or
+sailing (merge-s34 item 2, Supervisor msg_314d55adc34e / msg_3cd1b82ea22a); the "map" ones: the air point carries its
+map and counts on its own map only (Supervisor msg_8cbe952e2525)."""
 import os
 import pathlib
 import shutil
@@ -35,23 +39,22 @@ D = ["decide.tests.test_breath", "decide.tests.test_paladin", "decide.tests.test
      "decide.tests.test_follow_resend", "decide.tests.test_second", "decide.tests.test_travel"]
 LE = ["longmove.tests.test_engine"]
 LH = ["longmove.tests.test_engine", "longmove.tests.test_http"]
+LW = ["longmove.tests.test_water", "longmove.tests.test_engine"]
 B, S = "decide/trees/breath.py", "decide/trees/shared.py"
 E, V = "longmove/engine.py", "longmove/live.py"
 
 # (name, file, the line(s) as they are, the broken line(s), test modules)
 MUTS = [
-    # item 1: the main's place and its own dry points are two ways in turn
-    ("fix1 shore_own way dropped", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_main")', D),
-    ("fix1 own dry point before the main", B, 'WAYS = ("up", "air", "shore_main", "shore_own")',
-     'WAYS = ("up", "air", "shore_own", "shore_main")', D),
-    ("fix1 shore_own answers the main's place", B, "    return shore_own(c, pos)\n", "    return shore_main(c, pos)\n", D),
+    # item 1 (the main's place and its own dry points as two ways, shore_main / shore_own): replaced by small-4 A's dry
+    # ways (decide/tests/mutations_small4.py, its a-rows), the three mutations of them taken out with the code
     # item 2: no follow after a surfacing until out of the water with the bar gone or full
-    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)',
+    # (small-4 B moved these three lines: the wait's start also asks whether the main is in the water, b_follow's
+    # branch begins with it, and "a main without air" is part of breath.main_wet now)
+    ("fix2 no follow wait set", B, '            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)',
      "            wait = False", D),
-    ("fix2 b_follow ignores the wait", S, "    if after:\n        if d <= FOLLOW_MAX_YD", "    if False:\n        if d <= FOLLOW_MAX_YD", D),
-    ("fix2 walks to a main without air", S, 'if d <= FOLLOW_MAX_YD or breath.drains(c, main["name"]):',
-     "if d <= FOLLOW_MAX_YD:", D),
+    ("fix2 b_follow ignores the wait", S, "    if after:\n        if breath.main_wet(", "    if False:\n        if breath.main_wet(", D),
+    ("fix2 walks to a main without air", B, '(col.get("swimming") is True or drains(c, name))',
+     '(col.get("swimming") is True)', D),
     ("fix2 dry while still swimming", B, '    return c.me.get("swimming") is False and (r is None or',
      "    return (r is None or", D),
     ("fix2 a full bar is not dry", B, 'and r["raw_s"] >= float(r["max_s"])))', 'and r["raw_s"] > float(r["max_s"])))', D),
@@ -89,7 +92,8 @@ MUTS = [
     ("fix7 member_view drops the status age", V, '            "status_age_s": m.get("status_age_s"),',
      '            "status_age_s": 0.0,', LH),
     ("fix8 a dry point without its map", B,
-     'or age is None or age > DRY_FRESH_S or mp is None:', "or age is None or age > DRY_FRESH_S:", D),
+     'or age is None or age > DRY_FRESH_S or mp is None or aboard(c):',   # the deck check after it (merge-s34)
+     "or age is None or age > DRY_FRESH_S or aboard(c):", D),
     # item 6 (low; Supervisor: "卡住提前" only out of a fight); since low 2 the fight is left out in due() and the
     # stuck line, not in stuck()
     ("fix6 early in a fight", B, "    if stuck(c, r) and not standing_fight(c):\n        if st == 2:",
@@ -97,11 +101,8 @@ MUTS = [
     ("fix6 the fight flag ignored", B, "    return bool(f) if f is not None else", "    return False if f is not None else",
      D),
     # the review's 8 survivors (item 9)
-    ("survivor: main on another map", B, '                and same_map(i.get("map"), c.my.get("map"))\n', "", D),
-    ("survivor: a dead main", B, 'isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")',
-     'isinstance(i, dict) and i.get("pos")', D),
-    ("survivor: own dry point of another map", B, 'if p.get("map") != mymap or c.now - p["t"] > DRY_FORGET_S:',
-     'if c.now - p["t"] > DRY_FORGET_S:', D),
+    # (three of them were in shore_main / shore_own, which small-4 A replaced: their checks on a member's map, life and
+    # a dry point's map are mutations_small4.py's a-rows now)
     ("survivor: dry points never forgotten", B,
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0",
      "DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 1e9", D),
@@ -280,8 +281,9 @@ MUTS = [
      '        w["seen_low"] = low or w.get("seen_low")\n', LE),
     ("fu x2 lift also when the walked step is above the floor", E,
      'w["sent"] is not None and w["sent"][2] < floor)', 'w["sent"] is not None)', LE),
-    ("fu x4 main_dry also when swimming is unknown", E, 'if mm.get("swimming") is False and age is not None:',
-     'if not mm.get("swimming") and age is not None:', LE),
+    ("fu x4 main_dry also when swimming is unknown", E,   # merge-s34: the aboard check after it
+     'if mm.get("swimming") is False and age is not None and not aboard:',
+     'if not mm.get("swimming") and age is not None and not aboard:', LE),
     ("fu x5 entry dry point at any distance", E,
      'if d and d.get("map") == mm.get("map") and d2(d["pos"], mp) <= c["surface_near_yd"]:',
      'if d and d.get("map") == mm.get("map"):', LE),
@@ -329,6 +331,69 @@ MUTS = [
     ("pa q1 a started main_up goes on with the switch off", B,
      'if began and (st == 2 or (began == "main_up" and main_above_on(c))):',
      'if began and (st == 2 or began == "main_up"):', D),
+    # "s3": small-3 fix round 4 (review-small3-followup3-20261210 item 4, Supervisor msg_314d55adc34e): a main aboard a
+    # transport (docked or sailing) is no shore for shore_main; after the merge with small-4 (its dry ways replaced
+    # shore_main) the rule is on_dry_ground's (dry_member: the main's place is a member's)
+    ("s3 on_dry_ground: a main aboard by the indicators is dry ground", B,
+     'and not i.get("transport") and not col.get("transport")\n            and col.get("swimming") is False',
+     'and not col.get("transport")\n            and col.get("swimming") is False', D),
+    ("s3 on_dry_ground: a main aboard by its own status is dry ground", B,
+     'and not i.get("transport") and not col.get("transport")\n            and col.get("swimming") is False',
+     'and not i.get("transport")\n            and col.get("swimming") is False', D),
+    # "deck": the hard rule after the merge of small-3 and small-4 (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a): a
+    # ship's deck never counts as dry land, no dry or air point is kept while aboard (test_breath.DeckNoDryLand)
+    ("deck its own dry point on a deck", B, " or mp is None or aboard(c):\n        return\n    _add_dry(c, DRY,",
+     " or mp is None:\n        return\n    _add_dry(c, DRY,", D),
+    ("deck its air point on a deck", B, "        if pos and not aboard(c):     # no air point on a deck",
+     "        if pos:     # no air point on a deck", D),
+    ("deck the main's trail on a deck", B, "    if aboard(c, name):\n        return\n    age = status_age(c, name)\n",
+     "    age = status_age(c, name)\n", D),
+    ("deck the wait ashore on a deck", B, '"ashore": c.me.get("swimming") is False and not aboard(c), "at"',
+     '"ashore": c.me.get("swimming") is False, "at"', D),
+    ("deck aboard: not its own status", B,
+     '.get("transport") or (getattr(c, "me", None) or {}).get("transport"))', '.get("transport"))', D),
+    ("deck aboard: not its indicators", B,
+     'return bool((getattr(c, "my", None) or {}).get("transport") or (getattr(c, "me", None)',
+     'return bool((getattr(c, "me", None)', D),
+    ("deck aboard: not a member's status", B,
+     'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
+     'return bool(isinstance(i, dict) and i.get("transport"))', D),
+    ("deck aboard: not a member's indicators", B,
+     'return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))',
+     'return bool((c.collected.get(name) or {}).get("transport"))', D),
+    # small-3's group 5 (test_breath.BesideTheShip): what keeps the deck out for the one beside the ship is Context's
+    # away (decide/context.py _area); without it the main on the deck leads him back to the ship
+    ("deck group5 a member aboard is here", "decide/context.py",
+     'elif n != self.name and isinstance(i, dict) and (i.get("flying") or i.get("transport")):',
+     'elif n != self.name and isinstance(i, dict) and i.get("flying"):', D),
+    # "map" (Supervisor msg_8cbe952e2525, test_breath.AirPointMap): the air point carries its map, air / air_far and the
+    # dry trails take only a point of the member's current map, both known
+    ("map the air point without its map", B, '"map": c.my.get("map"), "t": c.now}', '"t": c.now}', D),
+    ("map an air point of another map counts", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n', '        if False:\n', D),
+    ("map an air point without a map counts", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n',
+     '        if air.get("map") is not None and air["map"] != c.my.get("map"):\n', D),
+    ("map an air point counts while this map is not known", B,
+     '        if air.get("map") is None or air["map"] != c.my.get("map"):\n',
+     '        if air.get("map") is None or (c.my.get("map") is not None and air["map"] != c.my.get("map")):\n', D),
+    ("map a dry trail while this map is not known", B, "    if mymap is None:\n        return []\n", "", D),
+    # ... longmove's side (merge-s34 item 3; test_water.DeckIsNoPoint / ShoreBackAboard): W5's main_air and W6a's
+    # main_dry take no reading aboard, _shore_back neither starts for nor arrives with a main aboard
+    ("deck longmove main_air read aboard", E, 'if self._air(mm) == "ok" and age is not None and not aboard:',
+     'if self._air(mm) == "ok" and age is not None:', LW),
+    ("deck longmove main_air at a position seen aboard", E,
+     "if seen and seen[-1][2] is not None and not seen[-1][3]:", "if seen and seen[-1][2] is not None:", LW),
+    ("deck longmove main_dry read aboard", E, 'if mm.get("swimming") is False and age is not None and not aboard:',
+     'if mm.get("swimming") is False and age is not None:', LW),
+    ("deck longmove main_dry at a position seen aboard", E,
+     "if at_read and at_read[-1][2] is not None and not at_read[-1][3]:", "if at_read and at_read[-1][2] is not None:",
+     LW),
+    ("deck longmove shore_back for a main aboard", E,
+     'if not far or mm.get("swimming") is not True or mm.get("transport"):',
+     'if not far or mm.get("swimming") is not True:', LW),
+    ("deck longmove aboard is there", E, '        there = not mm.get("transport") and (d2(mp, to)',
+     '        there = (d2(mp, to)', LW),
 ]
 
 

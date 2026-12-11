@@ -41,7 +41,8 @@ that cannot be read (once), new spells found in the spellbook, the stop_follow a
 actions, failures, decide and execute time, latency from the collector's reads to the decision; mcp_conn: the MCP
 requests this guard sent and the new connections it opened, by why, collector/mcp.py keep-alive), the positioning
 lines ({"spot": ...}, decide/trees/spotlog.py) and the under-water breath lines ({"breath": ...}, decide/trees/
-breath.py: 提示 / 重要 / 警告, surfacing, breathing again) and the water hand-off lines ({"trade": ...},
+breath.py: 提示 / 重要 / 警告, surfacing, breathing again; "aboard": a gate stop's note, its bar draining aboard a
+transport, once an episode, gate_note, small-3 item 3) and the water hand-off lines ({"trade": ...},
 decide/trees/handoff.py and mage.py; a trade file that cannot be read: {"trade": "file_error"} once), and the events
 reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or an ignored one; {"events": "drained"} a
 clearing read that took lines; {"events": "read_error"} with its back-off; their counts in the summary's "events",
@@ -127,6 +128,7 @@ class Guard:
         self.observe_since = None   # since when it watches for that (a new kind starts it again)
         self.pause_since = None  # the first stopped round of this stop, whatever kinds it went through
         self.forgot = False      # this observe spell already forgot the tree's memory
+        self.noted = None        # the gate stop's note logged in this episode (gate_note), else None
         self.legacy_files = list(legacy_files or [])   # collector/config.json exclusive_with ([]: not checked)
         self.legacy_check_s = LEGACY_CHECK_S
         self._legacy_t = None
@@ -201,6 +203,17 @@ class Guard:
                 self.log({"observe": stop.why, "forgot": True, "after_s": round(now - self.observe_since, 1),
                           "text": f"连续 {round(now - self.observe_since)} 秒读不到，清空决策树记忆和标记"})
 
+    def gate_note(self, stop, info):
+        """A gate stop's note (decide/gate.py Stop.note; small-3 item 3: the transport stop's breath draining aboard):
+        written once an episode, keyed by the stop and the note's kind; a round of the same stop without it, another
+        stop or a round the tree runs (stop None) ends the episode. It never changes what is done (nothing)."""
+        note = stop.note if stop is not None else None
+        key = (stop.why, next(iter(note.items()))) if note else None
+        if key is not None and key != self.noted:
+            self.log({**note, "src": (info.get("source") or {}).get("seq"),
+                      **({"dry_run": True} if self.dry_run else {})})
+        self.noted = key
+
     def forget(self, now):
         """The tree starts fresh: memory, the last action and this guard's marks. -> True when there was anything."""
         had = any(v for k, v in self.memory.items()) or self.last is not None
@@ -255,7 +268,9 @@ class Guard:
         if stop is not None:
             res = {"action": None, "by": "observe", "errors": [], "ms": 0.0}
             self.observe(stop, now0)
+            self.gate_note(stop, info)
         else:
+            self.gate_note(None, info)
             if self.observing is not None:
                 # this round's events read clears the lines of a stop that lasted more than castwatch.STOP_DRAIN_MIN_S
                 paused = now0 - self.pause_since
@@ -322,6 +337,11 @@ class Guard:
                "second": ({k: second[k] for k in ("action", "by", "result")} if second else None),
                "errors": res["errors"] + errors2, "decide_ms": res["ms"], "latency_ms": latency,
                "dry_run": self.dry_run}   # read by the other guards (the mage hands water only to a live guard)
+        if ctx is not None and isinstance(ctx.flags.get("shore_wait"), dict):
+            # shared.b_follow's wait for the main to leave the water (small-4 B, breath.publish_shore_wait: the healer
+            # and the mage only); longmove reads it (live.Live.shore_waits; review-small4-20261210 medium 2,
+            # review-small4-followup-20261210 medium 1)
+            rec["shore_wait"] = ctx.flags["shore_wait"]
         if self.dry_run:
             rec["marks"] = self.marks_written or {}   # what a live guard would have published
         snapshot.write(rec, self.out_path)

@@ -49,34 +49,80 @@ Surfacing (the rows, in order; the guard logs <Member>/A_breath/<case>):
     a follow may also come from longmove (Owenlight, Owenblade) or another hand; the move comes the next round (a
     stop_follow and a move in one round are two movement orders, decide/pairing.py). No follow after it until it
     breathes: the rows hold every round between the moves, and b_follow holds while it is stuck;
-  - then the ways in WAYS order, each until it makes no progress (rose / came closer less than RISE_MIN_YD in RESEND_S)
-    or the server refuses it, then the next way that has a point now (a skipped way is named in the line):
-      "up"     move_to its own x, y with z + UP_YD. The game server's tool documentation gives this as the way up for
-               air ("move_to your own x, y with a z well above the surface (z + 30 is fine)"). It is the one computed
-               walk point of the guards (realspots.py: walk only to real points): straight up from where it is.
-      "air"    the last point where it could breathe (memory["breath_air"]: where it really was while the bar did not
-               drain), when it is more than ARRIVE_YD away (a ceiling, a cave).
-      "shore_main"  (W2) out of the water: where the main stands, when the main is alive, on this map, not in water
-               (its own status, not older than STALE_S, says swimming false) and more than ARRIVE_YD, at most
-               SHORE_MAX_YD away (a real point: the main stands there).
-      "shore_own"   (W2) the nearest point where its own fresh status said it was not swimming (memory["breath_dry"],
-               kept by prepare; on this map, none recorded while the map was not known) in that range. Not the trail
-               of data/guards/<member>.json: module 2's trail points do not say whether a point was in water.
-    up -> air -> shore_main -> shore_own -> up ... (W2 had one "shore" way that always took the main when it qualified:
-    on 12-09 the main stood 7.8 yd away, 2.5 yd across and 7.4 yd above, nearly the "up" direction, and the way it
-    had walked in was never tried: review-breath-w1-w5-20261209 item 1.) Progress is judged only on a status read RESEND_S
-    after the way began (an older one may still say "draining" although it is up already); before that the same way is
-    sent again.
-  - the move is sent again every RESEND_S (the shore_main one to where the main stands now); the rounds between HOLD:
-    nothing else is sent (a cast bar stops the swim, a follow or an attack would pull it back down).
+  - then a way out (small-4 A, Supervisor msg_5486c43a8f97, after 2026-12-10 08:39-08:43 UTC in the Duskwood river near
+    (-11020, 504) / (-10995, 533): on this server a swimmer's z is the server's (about 19.2 there, just under the
+    breath line: Owenheal breathed at 19.5 and drained at 19.2); every move straight up ("up", z + 30) made no
+    progress, only a move to a shore point at another x, y helped (shore_own 08:40:01-08:40:08: air within seconds);
+    in the last episode the only dry point known lay straight above at (-11020, 504.5, 21.7), the guards sent "up"
+    eleven times until 0 s were left and Owenheal and Owenfrost drowned). The first real step walks to a DRY point (a
+    real point where somebody's own fresh status said "not swimming") at least MIN_AWAY_YD in 2-D away (a dry point
+    straight above, at the same x, y, does not count), at most DRY_MAX_UP_YD (4) above where it is, a point where a
+    teammate stands right now (dry_member's, in dry_any too) at most DRY_MEMBER_MAX_UP_YD (8) (a bridge deck does not
+    count either: review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; the cap by the point's source: Supervisor
+    msg_b573c176f050 (1) as refined in msg_f00e1f36899d, review-small4-followup-20261210 low 3), that it can reach
+    (reach_yd: its 3-D distance x REACH_DETOUR within what it swims, SWIM_YD_S, in the seconds left less
+    REACH_SPARE_S), from the first source that has one:
+      "dry_own"     its own dry trail, newest first (memory["breath_dry"], kept by prepare: where its own status, at most
+                    DRY_FRESH_S old, said not swimming; one every DRY_SPACING_YD, on this map, none recorded while the
+                    map was not known): the way it came. Not module 2's trail of data/guards/<member>.json: those
+                    points do not say whether a point was in water.
+      "dry_member"  the nearest other member who stands on dry ground now (on_dry_ground: alive, here, this map, its own
+                    status at most MEMBER_DRY_FRESH_S old says swimming false): where it stands.
+      "dry_main"    the main's dry trail, newest first (memory["breath_main_dry"], kept by prepare from the main's own
+                    status the same way as its own). longmove's main_dry lives in the longmove process, which the guards
+                    do not read (they share files only); this is the guard's own copy from the same collector data
+                    (the main's status says swimming false, its position that round), a list instead of the last
+                    point, so that a last point straight above leaves the older ones.
+    Only when none of them has a point: "up" (move_to its own x, y with z + UP_YD, the game server's tool
+    documentation's way up; the guards' one computed walk point), at most UP_TRIES (1) window an episode; then "air"
+    (the last point where it breathed, memory["breath_air"], more than ARRIVE_YD away and within reach_yd as a dry
+    point: review-small4-20261210 medium 1, one out of reach is skipped "far"; on its current map only: the point
+    carries the map it was taken on, one of another map, or of a map not known (an older point without "map", or the
+    map not known then or now), is skipped "map", for air_far too: Supervisor msg_8cbe952e2525, the reviewer's probe
+    in review-small4-followup2-20261210 low 3, the tank's last air in Theramore (map 1), at Menethil (map 0) air_far
+    sent a move_to every 3 s toward Theramore, 3,954 yd off); then "dry_any" (the nearest
+    known dry point of any source at another x, y: more than ARRIVE_YD in 2-D, also one nearer than MIN_AWAY_YD or out
+    of reach, never one higher above it than its source's cap); last "air_far" (the same last point with air without the
+    reach check: "far" only orders the ways, review-small4-followup-20261210 medium 2; with nothing else known
+    b683005 held and drowned, the reviewer's probe: the air point 50 / 60 / 70 yd off with 18 / 22 / 26 s left, all
+    three reached it with 2-4 s to spare). A way's point that made no progress (rose / came closer
+    less than RISE_MIN_YD in RESEND_S; arriving there without air is none either, judged on a status read after it
+    first got there: review-small4-20261210 low 3, the row surface_there holds until then) or that the server refused
+    is failed for the episode; the next pick is the first
+    way (dry ways first again) with a point that did not fail. When every known point has failed they count again
+    (the line says again); when nothing is known at all it sends nothing (HOLD, one "surface" line with how "none") and
+    looks again every RESEND_S (a member may reach land). Progress is judged only on a status read RESEND_S after the
+    way began (an older one may still say "draining" although it is out already); before that the same way is sent
+    again.
+  - the move is sent again every RESEND_S to the same point ("up": from where it is); the rounds between HOLD: nothing
+    else is sent (a cast bar stops the swim, a follow or an attack would pull it back down).
   Once the bar no longer drains (it surfaced: "recovering", or the bar is gone) the tree decides as usual again.
+  (Before small-4: up -> air -> shore_main (the main on land within SHORE_MAX_YD) -> shore_own (its nearest own dry
+  point within SHORE_MAX_YD) -> up ..., W2 and review-breath-w1-w5-20261209 item 1.)
 
 After surfacing (review-breath-w1-w5-20261209 item 2): when A_breath took over in the episode (its stop_follow went
 out) and it is not yet out of the water with the bar gone or full, memory["breath_after"] holds until its own fresh
 status says swimming false and the bar is gone or full (surfaced_lately()): shared.b_follow sends no server follow
 meanwhile (on 12-09 the follow is what held the two under water at the main's feet; a follow at once would lead them
-back) and walks to where the main stands instead (a real point, as after a refused follow), not while the main's own
-status says its bar drains. longmove does the same for Owenlight / Owenblade (engine.py _follow).
+back) and walks to where the main stands instead (a real point, as after a refused follow). longmove does the same for
+Owenlight / Owenblade (engine.py _follow).
+While the main is in the water (small-4 B, Supervisor msg_5486c43a8f97: 2026-12-10 08:40:49 the healer and the mage,
+just surfaced at the bank, were sent "just surfaced: walk to the main" 6 yd into the river where the main still swam;
+both were under water again 2 s later): main_wet() (the main's own status, at most STALE_S old, says swimming or its
+bar drains) keeps the wait on also once it is out of the water itself (a "shore_wait" line, once), and b_follow sends
+neither a follow nor the walk to the main: still swimming itself, it walks onto dry ground (ashore_point: the nearest
+of its own dry points, else the nearest member on dry ground, more than ARRIVE_YD and at most SHORE_MAX_YD away; an
+"ashore" line for each new point), on dry ground it waits (HOLD). The wait ends ("dry", with main_wait_s) when it is
+out of the water itself with the bar gone or full and the main is not in the water any more; then it follows as usual.
+Not changed: longmove's own follow of Owenlight / Owenblade (engine.py _follow); a main on dry ground across water
+(the 08:41 rock) is walked to as before. Every pass of the wait for a main in the water that reaches b_follow's
+waiting branch it goes into the guard's decision record too (shore_wait {main, since, ashore, at}: prepare keeps it in
+flags["breath"], b_follow publishes it with publish_shore_wait, decide/runner.py writes ctx.flags["shore_wait"]):
+longmove reads it (live.Live.shore_waits) and walks the main back beside one waiting ashore, then stops, instead of
+halting in the water for him (review-small4-20261210 medium 2, Supervisor msg_ce1b1a40d89b). Only the healer's and the
+mage's trees have b_follow, and only they are not followed by longmove (its follow_skip): the paladin, the rogue and
+the tank never publish it, longmove's own follow brings them (review-small4-followup-20261210 medium 1: an Owenlight
+just ashore 31 yd from the swimming main stopped a trip that would have arrived).
 
 Log, logs/decide_<member>.jsonl, {"breath": event, ...} (decide/runner.py writes ctx.flags["breath_log"] after the
 pass; console key kind 「水下呼吸」):
@@ -88,15 +134,34 @@ pass; console key kind 「水下呼吸」):
             stood, how far it moved, seconds left, stage.
   unfollow  the stop_follow before surfacing (W1): early (true: stuck, surfacing at stage 2), following (this guard
             knew of a follow), seconds left.
-  surface   the way chosen or changed (first try, refused, no progress): how (up / air / shore_main / shore_own; older
-            lines: shore), why (first / refused / no_progress), from, to; early on the first one of a stuck episode;
-            to_ref for the shore ways (the main or its own dry point, how far); skipped (a way with no point now and
-            why: none / here).
+  surface   the way chosen or changed (first try, refused, no progress, found after none): how (dry_own / dry_member /
+            dry_main / up / air / dry_any / air_far (the air point out of reach, the last way) / none; older lines:
+            shore, shore_main, shore_own), why (first / refused /
+            no_progress / found), from, to, reach_yd; early on the first one of a stuck episode; to_ref for the dry
+            ways (source own_dry / member / main_dry, member, yd, yd_2d, age_s); skipped (a way with no point now and
+            why: none / near (all nearer than MIN_AWAY_YD in 2-D) / high (more than DRY_MAX_UP_YD above it, a
+            teammate's point more than DRY_MEMBER_MAX_UP_YD) / far (out of reach) / failed / here / tried / map (the
+            air point is of another map or of one not known));
+            again (every known point had failed: they count again).
   ok        it breathes again: how long it had no air, the lowest seconds left, whether it surfaced, the last way,
             how far it rose, whether it surfaced early, follow_wait (the follow waits until it is out of the water).
-  dry       the follow wait is over (out of the water, the bar gone or full): how long it lasted, how many walks to
-            the main b_follow sent meanwhile.
+  dry       the follow wait is over (out of the water, the bar gone or full, the main not in the water): how long it
+            lasted, how many walks to the main b_follow sent meanwhile; main_wait_s: how long of it it waited ashore for
+            the main (small-4 B), ashore_walks: its walks onto dry ground.
+  aboard    (written by the no-action gate's transport check, decide/gate.py, not by this tree; small-3 item 3) its
+            bar drains while it is aboard a ship / zeppelin / tram / elevator, where the guard never moves: one line
+            an episode (the bar draining again later, or the next ride, is a new one), no action: seconds left, the
+            bar's length, the status age, swimming, where it is, gate "transport".
+  ashore    small-4 B: just surfaced, still swimming, the main in the water: the dry point b_follow walks it to (to,
+            source own_dry / member, member, yd), once a point.
+  shore_wait  small-4 B: out of the water itself, the main still in it: it waits ashore (main, at), once a wait.
+  main_wait  small-4 B, the key event (Supervisor msg_a7f6798a3bf4 (2)): it has waited MAIN_WAIT_EVERY_S (60 s) or more
+            for a main in the water (counted from the first pass of the wait that saw the main in it, also while it
+            still floats with no point ashore), then at most one every 60 s: main, wait_s, main_yd, main_at, at,
+            ashore (its own status says not swimming), n. Not while its own bar drains or its status is stale.
   log_error a log line failed; never changes the decision."""
+import math
+
 from decide.tree import HOLD, Group, Rule
 from .shared import ARRIVE_YD, TICK_SLACK_S, dist, same_map, travel_hold
 
@@ -112,24 +177,51 @@ STALE_S = 10.0
 # warning. 1 yd: the same yard as RISE_MIN_YD and shared.FOLLOW_STILL_YD (a character the server moves at all moves
 # more).
 STUCK_S, STUCK_YD = 10.0, 1.0
-# W2: the shore at most this far. Swimming (4.7 yd/s in classic) 40 yd takes ~8.5 s: from stage 3 (20 s) after a failed
-# "up" window and a failed "air" window (3 s each) 14 s are left, so it fits with ~5 s to spare; farther points are
-# unlikely to be reached in time (2026-12-05 Loch Modan: the air point 50 yd away). 40 yd is also the guards' spell
-# range, so a main within it is one the healer still reaches. The incident's main stood 7.8 yd away, 7.4 yd above
-# (review-breath-w1-w5-20261209 item 1).
+# W2 / W6a item 4: the main above it at most this far (main_above). Until small-4 also the shore ways' range: swimming
+# (4.7 yd/s in classic) 40 yd takes ~8.5 s, from stage 3 (20 s) after two failed 3 s windows 14 s are left (2026-12-05
+# Loch Modan: the air point 50 yd away); the dry ways now take their range from the seconds left (reach_yd).
 SHORE_MAX_YD = 40.0
+# small-4 A (Supervisor msg_5486c43a8f97): a dry point counts from MIN_AWAY_YD in 2-D (closer is "straight above": on
+# 2026-12-10 the swimmers' z stayed at the server's 19.2 under a dry point 2.5 yd across, z 21.7, and a shore point 4.5 yd
+# across was reached in 3 s; 8 yd is the Supervisor's line); it reaches one whose 3-D distance x REACH_DETOUR fits in
+# what it swims in the seconds left less REACH_SPARE_S (SWIM_YD_S: the classic swim speed; 1.3: longmove's own detour
+# estimate of a straight line, engine._direct_check; 5 s: the status age, the round of the decision and the climb out).
+# With 29.5 s left (W3, stuck at stage 2) that is 89 yd, with 20 s 54 yd, with 10 s 18 yd: 08:42:02's way in, 42 yd
+# off, fits, the 40 yd of SHORE_MAX_YD did not.
+MIN_AWAY_YD = 8.0
+# review-small4-20261210 low 4 (Supervisor msg_ce1b1a40d89b): a dry point at most DRY_MAX_UP_YD higher than where it
+# is now counts (a bridge deck over the river does not: the reviewer's probe tried seven deck points from under the
+# bridge and drowned; on 2026-12-10 the rock was 2.5 yd up, the bank point that got them out 1.2 yd). The cap follows
+# the point's source (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d, review-small4-followup-20261210
+# low 3): where a teammate stands right now (dry_member's points, also when dry_any takes one) up to
+# DRY_MEMBER_MAX_UP_YD, somebody stands there, so it can be climbed (12-09 Hillsbrad: the main, Owenlight and Owenblade
+# 7.4 yd above the pair, 2.5 / 4.6 / 6.1 yd across: within 8 yd across, so only dry_any can take them); its own way in
+# and the main's DRY_MAX_UP_YD
+DRY_MAX_UP_YD = 4.0
+DRY_MEMBER_MAX_UP_YD = 8.0
+SWIM_YD_S, REACH_DETOUR, REACH_SPARE_S = 4.7, 1.3, 5.0
+# another member stands on dry ground: its own status at most this old says swimming false (the collector's default
+# status_s 2 plus a round; live status_s is 1)
+MEMBER_DRY_FRESH_S = 3.0
+UP_TRIES = 1   # "up" windows an episode (the Supervisor: at most one try, or none)
 # its own dry points (W2): a status this fresh saying "not swimming" marks where it stands now (a run of 1.5 s is ~10
 # yd: a point taken right as it walked into the water can lie that far in; the progress check then moves on); one point
 # every DRY_SPACING_YD, the newest DRY_KEEP, none older than DRY_FORGET_S; none while its map is not known
 DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0
-# the ways in turn (W2; since review-breath-w1-w5-20261209 item 1 the main's place and its own dry points are two ways:
-# a main right above it is nearly the "up" direction, its own way in is another)
-WAYS = ("up", "air", "shore_main", "shore_own")
+# the ways in turn (small-4 A): the three dry sources first, then at most one "up", the last point with air within
+# reach, any known dry point at another x, y, and last the last point with air also out of reach ("air_far":
+# review-small4-followup-20261210 medium 2, "far" only orders the ways; before small-4: up, air, shore_main, shore_own)
+DRY_WAYS = ("dry_own", "dry_member", "dry_main")
+WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")
 LEVEL = {1: ("notice", "提示"), 2: ("important", "重要"), 3: ("warning", "警告")}
 EARLY = ("stuck", "main_up")   # due()'s early surfacings (W3; W6a item 4): logged early
 MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for this character (default off)
 EPISODE, AIR, TRACK, DRY = "breath", "breath_air", "breath_track", "breath_dry"     # memory keys
 AFTER = "breath_after"   # memory key: the follow wait after a surfacing (review-breath-w1-w5-20261209 item 2)
+MAIN_DRY = "breath_main_dry"   # memory key: the main's dry trail (small-4 A, the "dry_main" way)
+# small-4 B's wait for a main in the water: one key line after this long, then at most one this often (Supervisor
+# msg_a7f6798a3bf4 (2): "在岸上等主力出水，已等 N 秒")
+MAIN_WAIT_EVERY_S = 60.0
 
 
 def _num(v):
@@ -167,10 +259,17 @@ def reading(c):
     """The breath bar now: {"left_s", "raw_s", "max_s", "draining", "swimming", "age_s", "read_t"} (read_t: about when
     the status was read); None when the bar is not shown (it breathes); {"stale": True, "age_s"} when the status is
     older than STALE_S or was never read."""
-    me = c.me
-    age_s = status_age(c)
-    if age_s is None:
+    return bar(c.me, c.info, c.now)
+
+
+def bar(me, info, now):
+    """reading() for a member as collected (me) in this round's guard file (info) at now: also for the no-action gate,
+    before any Context (decide/gate.py transport, small-3 item 3)."""
+    age = me.get("status_age_s")
+    if not _num(age):
         return {"stale": True, "age_s": None}
+    src = (info.get("source") or {}).get("ts")
+    age_s = float(age) + (max(0.0, now - float(src)) if _num(src) else 0.0)
     if age_s > STALE_S:
         return {"stale": True, "age_s": round(age_s, 1)}
     b = me.get("breath")
@@ -180,7 +279,7 @@ def reading(c):
     draining = b.get("state") == "draining"
     return {"left_s": round(max(0.0, raw - age_s) if draining else raw, 1), "raw_s": raw,
             "max_s": b.get("max_sec"), "draining": draining, "swimming": me.get("swimming"),
-            "age_s": round(age_s, 1), "read_t": c.now - age_s}
+            "age_s": round(age_s, 1), "read_t": now - age_s}
 
 
 def fighting(c):
@@ -275,11 +374,87 @@ def drains(c, name):
     return age is not None and age <= STALE_S and isinstance(b, dict) and b.get("state") == "draining"
 
 
+def main_wet(c, name):
+    """small-4 B: the main's own status, at most STALE_S old, says it swims or its bar drains (it is in the water)."""
+    if not name:
+        return False
+    col = c.collected.get(name) or {}
+    age = status_age(c, name)
+    return age is not None and age <= STALE_S and (col.get("swimming") is True or drains(c, name))
+
+
+def _main_wet(c):
+    name = (c.main or {}).get("name")
+    return bool(name) and name != c.name and main_wet(c, name)
+
+
+def ashore_point(c):
+    """small-4 B: where it walks onto dry ground while the main is in the water: the nearest of its own dry points
+    (memory["breath_dry"], this map, not older than DRY_FORGET_S), else the nearest other member on dry ground
+    (on_dry_ground), more than ARRIVE_YD (one it stands at is no step out) and at most SHORE_MAX_YD away ->
+    (point, {"source", "member"?, "yd"}) or (None, None)."""
+    pos = c.my.get("pos")
+    if not pos:
+        return None, None
+    for pts in (dry_own(c, pos), dry_member(c, pos)):
+        near = sorted((dist(pos, p), k) for k, (p, _ref) in enumerate(pts) if ARRIVE_YD < dist(pos, p) <= SHORE_MAX_YD)
+        if near:
+            d, k = near[0]
+            p, ref = pts[k]
+            return list(p), {"source": ref["source"], **({"member": ref["member"]} if "member" in ref else {}),
+                             "yd": round(d, 1)}
+    return None, None
+
+
+def note_ashore(c, after, to, ref):
+    """b_follow's walk onto dry ground: one "ashore" line a new point, counted in the wait's memory."""
+    after["ashore_walks"] = after.get("ashore_walks", 0) + 1
+    if after.get("ashore_to") != to:
+        after["ashore_to"] = list(to)
+        log(c, "ashore", lambda: {"to": _p(to), **ref, "main": (c.main or {}).get("name"), "at": _p(c.my.get("pos"))})
+
+
+def publish_shore_wait(c):
+    """b_follow's waiting branch (the main in the water: no follow, no walk to it) puts this pass's wait, as prepare
+    keeps it in flags["breath"]["shore_wait"] ({main, since, ashore, at}: a wait for a main in the water, no episode
+    open, its own bar not draining), into flags["shore_wait"]: decide/runner.py writes it into the decision record,
+    longmove (live.Live.shore_waits, engine._shore_back) walks the main back beside one waiting ashore. Only the
+    healer's and the mage's trees have b_follow, and only they are not followed by longmove (its follow_skip); the
+    paladin, the rogue and the tank surface the same way but longmove's own follow brings them once they breathe, so a
+    wait of theirs would stop a trip that arrives (review-small4-followup-20261210 medium 1: Owenlight just ashore 31
+    yd from the swimming main). Nothing when prepare kept none."""
+    rec = (c.flags.get("breath") or {}).get("shore_wait")
+    if isinstance(rec, dict):
+        c.flags["shore_wait"] = dict(rec)
+
+
+def _main_wait(c, after, pos):
+    """Supervisor msg_a7f6798a3bf4 (2), the key event of small-4 B's wait: how long it has waited for a main in the
+    water, counted from the first pass of this wait that saw the main in it (after["wet_t"]; also while it still floats
+    with no point ashore, not only once ashore: "ashore_t" would miss that); from MAIN_WAIT_EVERY_S on one "main_wait"
+    line, then at most one a MAIN_WAIT_EVERY_S (after["long_t"]; no TICK_SLACK_S: a second pass at the same time adds
+    none). Only while its own bar does not drain and no episode is open (the pass whose "ok" ends one may start a new
+    wait: counted from 0 again); nothing while its own status is stale (prepare returns before). Never changes a
+    decision."""
+    after.setdefault("wet_t", c.now)
+    waited = c.now - after["wet_t"]
+    if waited < MAIN_WAIT_EVERY_S or c.now - after.get("long_t", -1e9) < MAIN_WAIT_EVERY_S:
+        return
+    after["long_t"], after["long_n"] = c.now, after.get("long_n", 0) + 1
+    name = (c.main or {}).get("name")
+    i = c.members.get(name) if name else None
+    mpos = i.get("pos") if isinstance(i, dict) else None
+    log(c, "main_wait", lambda: {"main": name, "wait_s": round(waited, 1),
+                                 "main_yd": round(dist(pos, mpos), 1) if pos and mpos else None, "main_at": _p(mpos),
+                                 "at": _p(pos), "ashore": c.me.get("swimming") is False, "n": after["long_n"]})
+
+
 def surfaced_lately(c):
     """After a surfacing (A_breath took over this episode) until its own fresh status says it is out of the water with
     the bar gone or full (memory["breath_after"], kept by prepare): shared.b_follow sends no server follow (review-
     breath-w1-w5-20261209 item 2: the follow that held it under water would lead it back there) and walks to where the
-    main stands instead. -> that memory or None."""
+    main stands instead; while the main is in the water (main_wet, small-4 B) it stays on, also out of the water, and
+    b_follow walks it onto dry ground and waits. -> that memory or None."""
     return c.memory.get(AFTER) or None
 
 
@@ -325,17 +500,57 @@ def _keep_dry(c, pos):
     """W2: where its own status, at most DRY_FRESH_S old, says it is not in water: memory["breath_dry"] [{"pos", "map",
     "t"}], newest last, one every DRY_SPACING_YD (still near the newest: only its time is renewed), at most DRY_KEEP,
     none older than DRY_FORGET_S. None while its map is not known (review-breath-w1-w5-20261209 item 8: such a point
-    would count on any map)."""
+    would count on any map), none while it is aboard a transport (aboard; the gate keeps the tree from running there,
+    this says it here too)."""
     age = status_age(c)
     mp = c.my.get("map")
-    if not pos or c.me.get("swimming") is not False or age is None or age > DRY_FRESH_S or mp is None:
+    if not pos or c.me.get("swimming") is not False or age is None or age > DRY_FRESH_S or mp is None or aboard(c):
         return
-    pts = [p for p in c.memory.get(DRY) or [] if c.now - p["t"] <= DRY_FORGET_S]
+    _add_dry(c, DRY, pos, mp)
+
+
+def aboard(c, name=None):
+    """This character (name None) or member `name` is aboard a transport, docked or sailing: the indicators' transport
+    flag or its own status's (Supervisor msg_314d55adc34e / msg_3cd1b82ea22a, the hard rule after small-3 and small-4:
+    a ship's deck is no dry land, and no dry or air point is kept while aboard)."""
+    if name is None:
+        return bool((getattr(c, "my", None) or {}).get("transport") or (getattr(c, "me", None) or {}).get("transport"))
+    i = c.members.get(name) or {}
+    return bool((isinstance(i, dict) and i.get("transport")) or (c.collected.get(name) or {}).get("transport"))
+
+
+def _add_dry(c, key, pos, mp, **tag):
+    """One dry point into memory[key] (newest last, one every DRY_SPACING_YD: still near the newest, only its time is
+    renewed; at most DRY_KEEP, none older than DRY_FORGET_S; tag: fields every point of the list carries, e.g. who:
+    points with another value are dropped)."""
+    pts = [p for p in c.memory.get(key) or [] if c.now - p["t"] <= DRY_FORGET_S
+           and all(p.get(k) == v for k, v in tag.items())]
     if pts and pts[-1].get("map") == mp and dist(pts[-1]["pos"], pos) < DRY_SPACING_YD:
         pts[-1]["t"] = c.now
     else:
-        pts.append({"pos": [round(float(v), 2) for v in pos[:3]], "map": mp, "t": c.now})
-    c.memory[DRY] = pts[-DRY_KEEP:]
+        pts.append({"pos": [round(float(v), 2) for v in pos[:3]], "map": mp, "t": c.now, **tag})
+    c.memory[key] = pts[-DRY_KEEP:]
+
+
+def _keep_main_dry(c):
+    """small-4 A "dry_main": where the main (another member, alive, here, its map known) stood when its own status, at
+    most DRY_FRESH_S old, said it was not in water: memory["breath_main_dry"], kept as its own dry points (_add_dry),
+    every point with who = the main's name (another main starts a new list). The guard's own copy of longmove's
+    main_dry (that one lives in the longmove process): the same collector data. None while the main is aboard a
+    transport, docked or sailing (aboard: a deck is no dry land; Context counts such a main away, so another one is
+    the main here, decide/context.py _area)."""
+    name = (c.main or {}).get("name")
+    if not name or name == c.name:
+        return
+    i = c.members.get(name) or {}
+    if not isinstance(i, dict) or i.get("state") != "alive" or not i.get("pos") or i.get("map") is None:
+        return
+    if aboard(c, name):
+        return
+    age = status_age(c, name)
+    if (c.collected.get(name) or {}).get("swimming") is not False or age is None or age > DRY_FRESH_S:
+        return
+    _add_dry(c, MAIN_DRY, i["pos"], i["map"], who=name)
 
 
 def prepare(c):
@@ -345,6 +560,7 @@ def prepare(c):
     m = c.memory
     pos = c.my.get("pos")
     _track(c, pos)
+    _keep_main_dry(c)        # the main's own status: also while its own is stale
     r = reading(c)
     c.flags["breath"] = {"r": r, "due": None}
     if r is not None and r.get("stale"):
@@ -353,16 +569,38 @@ def prepare(c):
     ep = m.get(EPISODE)
     aft = m.get(AFTER)
     if aft and _dry_again(c, r):
-        m[AFTER] = None
-        log(c, "dry", lambda: {"after_s": round(c.now - aft["t"], 1), "walks": aft.get("walks", 0), "at": _p(pos)})
+        if _main_wet(c):
+            # out of the water itself, the main still in it (small-4 B): it waits ashore, no follow back into the water
+            if aft.get("ashore_t") is None:
+                aft["ashore_t"] = c.now
+                log(c, "shore_wait", lambda: {"main": (c.main or {}).get("name"), "after_s": round(c.now - aft["t"], 1),
+                                              "at": _p(pos)})
+        else:
+            m[AFTER] = None
+            log(c, "dry", lambda: {"after_s": round(c.now - aft["t"], 1), "walks": aft.get("walks", 0), "at": _p(pos),
+                                   **({"main_wait_s": round(c.now - aft["ashore_t"], 1)}
+                                      if aft.get("ashore_t") is not None else {}),
+                                   **({"ashore_walks": aft["ashore_walks"]} if aft.get("ashore_walks") else {})})
+    after = m.get(AFTER)     # (none any more when "dry" just ended it)
+    if after and not ep and _main_wet(c) and (r is None or not r["draining"]):
+        _main_wait(c, after, pos)   # not in the pass that ends an episode: its "ok" may start a new wait (below)
+        # what longmove reads of this wait (review-small4-20261210 medium 2): the main walks back beside one waiting
+        # ashore instead of halting in the water for him. Kept here, published only by b_follow's waiting branch
+        # (publish_shore_wait; review-small4-followup-20261210 medium 1)
+        # ashore: out of the water and not on a deck (aboard: Supervisor msg_314d55adc34e; the gate keeps the tree from
+        # running aboard, this says it here too)
+        c.flags["breath"]["shore_wait"] = {"main": (c.main or {}).get("name"), "since": round(after["wet_t"], 1),
+                                           "ashore": c.me.get("swimming") is False and not aboard(c), "at": _p(pos)}
     if r is None or not r["draining"]:
-        if pos:
-            m[AIR] = {"pos": [round(float(v), 2) for v in pos], "t": c.now}
+        if pos and not aboard(c):     # no air point on a deck (the gate keeps the tree from running there)
+            m[AIR] = {"pos": [round(float(v), 2) for v in pos], "map": c.my.get("map"), "t": c.now}
         if ep:
             m[EPISODE] = None
             # A_breath took over (stop_follow, surfacing): no server follow until it is out of the water with the bar
-            # gone or full (surfaced_lately, review-breath-w1-w5-20261209 item 2)
-            wait = bool(ep.get("unfollowed")) and not _dry_again(c, r)
+            # gone or full (surfaced_lately, review-breath-w1-w5-20261209 item 2) and the main is not in the water
+            # (small-4 B: out of the water already, it waits ashore from here on)
+            wet = _main_wet(c)
+            wait = bool(ep.get("unfollowed")) and (not _dry_again(c, r) or wet)
             if wait:
                 m[AFTER] = {"t": c.now, "walks": 0}
             log(c, "ok", lambda: {"no_air_s": round(c.now - ep["since"], 1), "low_s": ep["low"],
@@ -370,12 +608,12 @@ def prepare(c):
                                   "how": (ep.get("up") or {}).get("how"), "early": ep.get("surfacing") in EARLY,
                                   **({"main_up": True} if ep.get("surfacing") == "main_up" else {}),
                                   "risen_yd": _risen(pos, ep), "left_s": r["left_s"] if r else None, "at": _p(pos),
-                                  "follow_wait": wait})
+                                  "follow_wait": wait, **({"main_wet": True} if wait and wet else {})})
         return
     left, st = r["left_s"], stage_of(r["left_s"])
     if not ep:
         ep = m[EPISODE] = {"since": c.now, "stage": 0, "low": left, "warn_t": None, "up": None, "surface_z": None,
-                           "sends": 0, "unfollowed": None, "surfacing": None, "stuck_t": None}
+                           "sends": 0, "unfollowed": None, "surfacing": None, "stuck_t": None, "failed": [], "up_n": 0}
     ep["low"] = min(ep["low"], left)
     if st != ep["stage"]:
         was = ep["stage"]
@@ -394,102 +632,253 @@ def prepare(c):
         # drop to stage 3 starts over with its stop_follow. Not a surfacing begun at stage 1 because the main breathes
         # above it (main_up, W6a item 4) while the switch breath_main_above is on: that goes on until it breathes
         ep["up"] = ep["unfollowed"] = ep["surfacing"] = None
+        ep["failed"], ep["up_n"] = [], 0
     s = stuck(c, r) if not standing_fight(c) else None   # no stuck line while it stands in a fight (low 2)
     if s and ep.get("stuck_t") is None:
         ep["stuck_t"] = c.now
         log(c, "stuck", lambda: {"still_s": s["still_s"], "moved_yd": s["moved_yd"], "left_s": left, "stage": st,
                                  "at": _p(pos)})
+    _note_there(c, ep, pos)
     c.flags["breath"]["due"] = due(c, r)
 
 
-# ---------- the ways up ----------
-def shore_main(c, pos=None):
-    """W2 "shore_main": where the main stands -> (point, {"to_ref": ...}) or (None, "none"), when it is another member,
-    alive, on this map, not in water by its own status (swimming false, at most STALE_S old), more than ARRIVE_YD and
-    at most SHORE_MAX_YD away (a real point: the main stands there)."""
-    pos = pos or c.my.get("pos")
-    name = (c.main or {}).get("name")
-    if name and name != c.name:
-        i = c.members.get(name) or {}
-        age = status_age(c, name)
-        if (isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")
-                and same_map(i.get("map"), c.my.get("map"))
-                and (c.collected.get(name) or {}).get("swimming") is False and age is not None and age <= STALE_S):
-            d = dist(pos, i["pos"])
-            if ARRIVE_YD < d <= SHORE_MAX_YD:
-                return ([round(float(v), 2) for v in i["pos"][:3]],
-                        {"to_ref": {"source": "main", "member": name, "yd": round(d, 1)}})
-    return None, "none"
+def _seen_t(c):
+    """When this round's position was seen: the collector round's time (source ts), else now."""
+    src = (c.info.get("source") or {}).get("ts")
+    return min(float(src), c.now) if _num(src) else c.now
 
 
-def shore_own(c, pos=None):
-    """W2 "shore_own": the nearest of its own dry points (memory["breath_dry"]) on this map (a known one: item 8),
-    not older than DRY_FORGET_S, more than ARRIVE_YD and at most SHORE_MAX_YD away -> (point, {"to_ref": ...}) or
-    (None, "none")."""
-    pos = pos or c.my.get("pos")
+def _note_there(c, ep, pos):
+    """The first time this way's point (a dry way, air, dry_any; not up) is seen within ARRIVE_YD in 2-D: up["there_t"]
+    (review-small4-20261210 low 3: the position is this round's look, the bar a status read 0.3-1.3 s before it; one
+    read before it got there still says draining, so "there without air" waits for a status read after there_t)."""
+    up = ep.get("up")
+    if (up and up.get("how") not in (None, "up", "none") and up.get("to") and pos and up.get("there_t") is None
+            and _d2(pos, up["to"]) <= ARRIVE_YD):
+        up["there_t"] = _seen_t(c)
+
+
+# ---------- the ways out (small-4 A: dry points first) ----------
+def _d2(a, b):
+    return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
+
+
+def reach_yd(left_s):
+    """How far (3-D, straight) a dry point may lie to be one it reaches: what it swims (SWIM_YD_S) in the seconds left
+    less REACH_SPARE_S, over REACH_DETOUR (its way there is no straight line)."""
+    return max(0.0, SWIM_YD_S * (float(left_s) - REACH_SPARE_S) / REACH_DETOUR)
+
+
+def on_dry_ground(c, name):
+    """Another member stands on dry ground now: alive and here (not away), on this map, with a position, and its own
+    status, at most MEMBER_DRY_FRESH_S old, says swimming false. Not one aboard a transport, docked or sailing (its
+    transport flag, the indicators' or its status's: small-3's shore_main rule, review-small3-followup3-20261210 item 4,
+    Supervisor msg_314d55adc34e: a ship's deck is no dry land; Context counts such a member away, this says it here
+    too)."""
+    i = c.members.get(name) or {}
+    col = c.collected.get(name) or {}
+    age = status_age(c, name)
+    return (name != c.name and isinstance(i, dict) and i.get("state") == "alive" and bool(i.get("pos"))
+            and same_map(i.get("map"), c.my.get("map")) and not i.get("transport") and not col.get("transport")
+            and col.get("swimming") is False and age is not None and age <= MEMBER_DRY_FRESH_S)
+
+
+def _trail(c, key, ref, who=None):
+    """A dry trail (memory[key], newest first) on this map, none older than DRY_FORGET_S (who: only its points) ->
+    [(point, ref + age_s)]. This map known and the point's the same (a point without "map" or with the map not known
+    now: none; Supervisor msg_8cbe952e2525)."""
     mymap = c.my.get("map")
+    if mymap is None:
+        return []
+    return [(list(p["pos"]), dict(ref, age_s=round(c.now - p["t"], 1))) for p in reversed(c.memory.get(key) or [])
+            if p.get("map") == mymap and c.now - p["t"] <= DRY_FORGET_S and (who is None or p.get("who") == who)]
+
+
+def dry_own(c, pos):
+    """"dry_own": its own dry trail, newest first (the way it came)."""
+    return _trail(c, DRY, {"source": "own_dry"})
+
+
+def dry_member(c, pos):
+    """"dry_member": the other members on dry ground now (on_dry_ground), nearest first, where each stands."""
+    near = sorted((dist(pos, i["pos"]), n, i["pos"]) for n, i in c.members.items() if on_dry_ground(c, n))
+    return [([round(float(v), 2) for v in p[:3]], {"source": "member", "member": n}) for _d, n, p in near]
+
+
+def dry_main(c, pos):
+    """"dry_main": the main's dry trail, newest first (memory["breath_main_dry"], _keep_main_dry)."""
+    name = (c.main or {}).get("name")
+    if not name or name == c.name:
+        return []
+    return _trail(c, MAIN_DRY, {"source": "main_dry", "member": name}, who=name)
+
+
+SOURCES = {"dry_own": dry_own, "dry_member": dry_member, "dry_main": dry_main}
+
+
+def _failed(ep, p):
+    """This point (or one within ARRIVE_YD of it) made no progress or was refused this episode."""
+    return any(dist(p, f) <= ARRIVE_YD for f in ep.get("failed") or [])
+
+
+def _ref(ref, pos, p):
+    return {"to_ref": dict(ref, yd=round(dist(pos, p), 1), yd_2d=round(_d2(pos, p), 1))}
+
+
+def up_cap(ref):
+    """How far above where it is a dry point of this source may lie: DRY_MEMBER_MAX_UP_YD for one where a teammate
+    stands right now (source "member": dry_member's, also in dry_any), DRY_MAX_UP_YD for its own way in and the main's
+    (Supervisor msg_b573c176f050 (1) as refined in msg_f00e1f36899d; review-small4-followup-20261210 low 3)."""
+    return DRY_MEMBER_MAX_UP_YD if (ref or {}).get("source") == "member" else DRY_MAX_UP_YD
+
+
+def _high(pos, p, ref):
+    """More than its source's cap (up_cap) above where it is now (a bridge deck over the river): no dry point it climbs
+    out at (review-small4-20261210 low 4, Supervisor msg_ce1b1a40d89b; in every tier, dry_any too)."""
+    me, its = _z(pos), _z(p)
+    return me is not None and its is not None and its - me > up_cap(ref)
+
+
+def _dry(c, way, pos, r, ep):
+    """A dry way's point: the first of its source's points (in the source's order) at least MIN_AWAY_YD away in 2-D,
+    at most its source's cap above it (up_cap: 8 yd for a teammate's point, else 4), within reach_yd of the seconds
+    left, not failed this episode -> (point, {"to_ref"}) or (None, why: none (no point) / near (only points straight
+    above) / high (above the cap) / far (out of reach) / failed)."""
+    reach, seen = reach_yd(r["left_s"]), set()
+    for p, ref in SOURCES[way](c, pos):
+        if _d2(pos, p) < MIN_AWAY_YD:
+            seen.add("near")
+        elif _high(pos, p, ref):
+            seen.add("high")
+        elif dist(pos, p) > reach:
+            seen.add("far")
+        elif _failed(ep, p):
+            seen.add("failed")
+        else:
+            return list(p), _ref(ref, pos, p)
+    return None, next((w for w in ("failed", "far", "high", "near") if w in seen), "none")
+
+
+def _any_dry(c, pos, ep):
+    """"dry_any": the nearest known dry point of the three sources at another x, y (more than ARRIVE_YD in 2-D) and at
+    most its source's cap above it (up_cap: a teammate's point 8 yd, the trails 4), also one nearer than MIN_AWAY_YD or
+    out of reach, not failed -> (point, {"to_ref"}) or (None, "none")."""
     best = None
-    for p in c.memory.get(DRY) or []:
-        if p.get("map") != mymap or c.now - p["t"] > DRY_FORGET_S:   # never None (_keep_dry): its map not known, none
-            continue
-        d = dist(pos, p["pos"])
-        if ARRIVE_YD < d <= SHORE_MAX_YD and (best is None or d < best[0]):
-            best = (d, p)
-    if best:
-        d, p = best
-        return list(p["pos"]), {"to_ref": {"source": "own_dry", "yd": round(d, 1), "age_s": round(c.now - p["t"], 1)}}
-    return None, "none"
+    for way in DRY_WAYS:
+        for p, ref in SOURCES[way](c, pos):
+            if _high(pos, p, ref):
+                continue                       # a bridge deck above it: not even as the last resort (low 4)
+            if _d2(pos, p) > ARRIVE_YD and not _failed(ep, p) and (best is None or dist(pos, p) < best[0]):
+                best = (dist(pos, p), p, ref)
+    return (list(best[1]), _ref(best[2], pos, best[1])) if best else (None, "none")
 
 
-def _target(c, how, pos):
-    """-> (point, extra log fields) for a way that has a point now, else (None, why not: "none" / "here")."""
+def _up_point(pos):
+    return [round(float(pos[0]), 2), round(float(pos[1]), 2), round(_z(pos) + UP_YD, 2)]
+
+
+def _target(c, how, pos, r, ep):
+    """-> (point, extra log fields) for a way that has a point now, else (None, why not: none / near / far / failed /
+    here / tried)."""
+    if how in SOURCES:
+        return _dry(c, how, pos, r, ep)
     if how == "up":
-        return [round(float(pos[0]), 2), round(float(pos[1]), 2), round(_z(pos) + UP_YD, 2)], {}
-    if how == "air":
+        return (None, "tried") if ep.get("up_n", 0) >= UP_TRIES else (_up_point(pos), {})
+    if how in ("air", "air_far"):
         air = c.memory.get(AIR) or {}
         if not air.get("pos"):
             return None, "none"
+        if air.get("map") is None or air["map"] != c.my.get("map"):
+            # another map's (a ride, a portal) or one not known: never a point to swim to (Supervisor msg_8cbe952e2525;
+            # an older point without "map" too)
+            return None, "map"
         if dist(pos, air["pos"]) <= ARRIVE_YD:
             return None, "here"
+        if how == "air" and dist(pos, air["pos"]) > reach_yd(r["left_s"]):
+            # out of reach as a dry point would be (review-small4-20261210 medium 1): one it cannot swim to in the air
+            # left keeps making progress all the way and stood before dry_any's near points until it drowned. "far"
+            # only orders the ways: "air_far", the last one, is the same point without this check
+            # (review-small4-followup-20261210 medium 2: with nothing else known b683005 held and drowned; reach_yd
+            # is a cautious guess, 60 yd with 22 s left are 12.8 s of straight swimming)
+            return None, "far"
+        if _failed(ep, air["pos"]):
+            return None, "failed"
         return list(air["pos"]), {"air_age_s": round(c.now - air["t"], 1)}
-    if how == "shore_main":
-        return shore_main(c, pos)
-    return shore_own(c, pos)
+    return _any_dry(c, pos, ep)
 
 
-def _next_way(c, how, pos):
-    """The way after `how` in WAYS (up -> air -> shore_main -> shore_own -> up ...) that has a point now -> (way,
-    {skipped way: why})."""
-    i = WAYS.index(how) if how in WAYS else -1
-    skipped = {}
-    for k in range(1, len(WAYS) + 1):
-        way = WAYS[(i + k) % len(WAYS)]
-        to, why = _target(c, way, pos)
-        if to is not None:
-            return way, skipped
-        skipped[way] = why
-    return "up", skipped
+def _pick(c, pos, r, ep):
+    """The first way in WAYS with a point now -> (way, point, extra, {skipped way: why}, again); every known point
+    failed: they count again once (again True, ep["failed"] emptied; "up" stays tried); nothing at all: way None."""
+    for again in (False, True):
+        skipped = {}
+        for way in WAYS:
+            to, extra = _target(c, way, pos, r, ep)
+            if to is not None:
+                return way, to, extra, skipped, again
+            skipped[way] = extra
+        if again or not ep.get("failed"):
+            return None, None, {}, skipped, again
+        ep["failed"] = []
+    return None, None, {}, {}, False   # not reached
 
 
-def _send(c, how, why, keep=False, **kw):
-    """The move of this way (one without a point now becomes "up"); a "surface" line when the way is chosen or changes
-    (why not None, or another way); a new progress window unless keep (the same way sent again before a verdict)."""
+def _go(c, why, **kw):
+    """A new pick (why: first / refused / no_progress; "found" when nothing was known before) and its move, or HOLD
+    when no way is known (_move)."""
     ep, r, pos = _ep(c), _r(c), c.my["pos"]
-    to, extra = _target(c, how, pos)
-    if to is None:
-        how, (to, extra) = "up", _target(c, "up", pos)
     old = ep.get("up")
-    if why is not None or old is None or old["how"] != how:
-        log(c, "surface", lambda: {"how": how, "why": why, "from": _p(pos), "to": _p(to), "left_s": r["left_s"], **kw,
-                                   **extra})
+    if old is not None and old["how"] == "none":
+        why = "found"
+    how, to, extra, skipped, again = _pick(c, pos, r, ep)
+    if how == "up":
+        ep["up_n"] = ep.get("up_n", 0) + 1
+    return _move(c, how, to, why, **kw, **extra, **({"skipped": skipped} if skipped else {}),
+                 **({"again": True} if again else {}))
+
+
+def _move(c, how, to, why, keep=False, **kw):
+    """The move of this way to `to` (how None: no way known, HOLD); a "surface" line when the way is chosen or changes
+    (why not None, or another way; for "none" only its first one); a new progress window unless keep (the same way sent
+    again before a verdict)."""
+    ep, r, pos = _ep(c), _r(c), c.my["pos"]
+    old = ep.get("up")
     here = [float(pos[0]), float(pos[1]), _z(pos)]
-    same = keep and old is not None and old["how"] == how
-    ep["up"] = {"how": how, "to": to, "t": c.now, "since": old["since"] if same else c.now,
+    shown = how or "none"
+    same = keep and old is not None and old["how"] == shown
+    if how is None:
+        if old is None or old["how"] != "none" or why == "first":
+            log(c, "surface", lambda: {"how": "none", "why": why, "from": _p(pos), "to": None, "left_s": r["left_s"],
+                                       "reach_yd": round(reach_yd(r["left_s"]), 1), **kw})
+    elif why is not None or old is None or old["how"] != how:
+        log(c, "surface", lambda: {"how": how, "why": why, "from": _p(pos), "to": _p(to), "left_s": r["left_s"],
+                                   "reach_yd": round(reach_yd(r["left_s"]), 1), **kw})
+    ep["up"] = {"how": shown, "to": to, "t": c.now, "since": old["since"] if same else c.now,
                 "from": old["from"] if same else here}
+    if old is not None and old["how"] == shown and old.get("to") == to and old.get("there_t") is not None:
+        ep["up"]["there_t"] = old["there_t"]     # the same point again: when it first got there stays (low 3)
+    if how is None:
+        return HOLD    # nothing known to swim to: nothing else either (a follow, a cast bar); looked at again in RESEND_S
     ep["sends"] = ep.get("sends", 0) + 1
     if ep.get("surface_z") is None:
         ep["surface_z"] = _z(pos)
     return {"do": "move", "pos": to, "why": f"breath {r['left_s']:.0f} s left: surface ({how})"}
+
+
+def _again(c, keep):
+    """The same way again: "up" from where it is now, a point way to the same point, "none" a new look (_go)."""
+    up = _ep(c)["up"]
+    if up["how"] == "none":
+        return _go(c, None)
+    to = _up_point(c.my["pos"]) if up["how"] == "up" else up["to"]
+    return _move(c, up["how"], to, None, keep=keep)
+
+
+def _fail(ep):
+    """The current way's point made no progress or was refused: failed for the episode ("up" counts its tries)."""
+    up = ep.get("up") or {}
+    if up.get("how") not in (None, "up", "none") and up.get("to"):
+        ep.setdefault("failed", []).append(list(up["to"]))
 
 
 # ---------- the rows' conditions and thens ----------
@@ -507,10 +896,17 @@ def _due(c):
 
 
 def progress(c):
-    """Yards of progress in the current window: risen (up), or come closer to the point (air, shore)."""
+    """Yards of progress in the current window: risen (up), or come closer to the point (the dry ways, air); arrived
+    there (within ARRIVE_YD in 2-D: the server keeps a swimmer's z) with the bar still draining is none (the point is no
+    way out; judged only on a status read after it first got there: the row surface_there holds before, review-small4-
+    20261210 low 3); "none" (no way known) none."""
     up, pos = _ep(c)["up"], c.my["pos"]
+    if up["how"] == "none":
+        return 0.0
     if up["how"] == "up":
         return _z(pos) - up["from"][2]
+    if _d2(pos, up["to"]) <= ARRIVE_YD:
+        return 0.0
     return dist(up["from"], up["to"]) - dist(pos, up["to"])
 
 
@@ -535,13 +931,24 @@ def w_refused(c):
 
 
 def w_wait(c):
-    """Less than RESEND_S since the last surfacing move."""
+    """Less than RESEND_S since the last surfacing move (or the last look for a way)."""
     return bool(_due(c)) and c.now - _ep(c)["up"]["t"] < RESEND_S - TICK_SLACK_S
 
 
 def w_unjudged(c):
     """The status predates RESEND_S of this way: no verdict on its progress yet."""
     return bool(_due(c)) and _r(c)["read_t"] < _ep(c)["up"]["since"] + RESEND_S - TICK_SLACK_S
+
+
+def w_there_unread(c):
+    """At this way's point (within ARRIVE_YD in 2-D; there_t: _note_there) with a status read before it first got
+    there: no "there without air" verdict yet (review-small4-20261210 low 3: such a status still says draining)."""
+    if not _due(c):
+        return False
+    up = _ep(c)["up"]
+    t = up.get("there_t")
+    return (t is not None and up["how"] not in ("up", "none") and _d2(c.my["pos"], up["to"]) <= ARRIVE_YD
+            and _r(c)["read_t"] < t)
 
 
 def w_stalled(c):
@@ -561,16 +968,15 @@ def t_unfollow(c):
 
 def t_first(c):
     began = _ep(c).get("surfacing")
-    return _send(c, "up", "first", **({"early": True} if began in EARLY else {}),
-                 **({"main_up": True} if began == "main_up" else {}))
+    return _go(c, "first", **({"early": True} if began in EARLY else {}),
+               **({"main_up": True} if began == "main_up" else {}))
 
 
 def t_refused(c):
-    up, res = _ep(c)["up"], (c.last or {}).get("result") or {}
-    up["refused"] = True
-    way, skipped = _next_way(c, up["how"], c.my["pos"])
-    return _send(c, way, "refused", error=str(res.get("error") or "")[:160],
-                 **({"skipped": skipped} if skipped else {}))
+    ep, res = _ep(c), (c.last or {}).get("result") or {}
+    ep["up"]["refused"] = True
+    _fail(ep)
+    return _go(c, "refused", error=str(res.get("error") or "")[:160])
 
 
 def t_hold(c):
@@ -578,17 +984,18 @@ def t_hold(c):
 
 
 def t_resend_keep(c):
-    return _send(c, _ep(c)["up"]["how"], None, keep=True)
+    return _again(c, keep=True)
 
 
 def t_stalled(c):
-    up = _ep(c)["up"]
-    way, skipped = _next_way(c, up["how"], c.my["pos"])
-    return _send(c, way, "no_progress", progress_yd=round(progress(c), 1), **({"skipped": skipped} if skipped else {}))
+    ep = _ep(c)
+    yd = round(progress(c), 1)
+    _fail(ep)
+    return _go(c, "no_progress", progress_yd=yd)
 
 
 def t_resend(c):
-    return _send(c, _ep(c)["up"]["how"], None)
+    return _again(c, keep=False)
 
 
 # One table (the pattern of tank.py FAR_LOCK, user 2026-12-07 "简单易懂，容易扩展，容易维护"). Read it top to bottom: the
@@ -596,28 +1003,33 @@ def t_resend(c):
 # stuck / already surfacing), so outside it no row holds and the tree goes on. Tests: decide/tests/test_breath.py Table.
 #   then (always HOLD or an action, never None: a None would fall through to the next row)
 #         t_unfollow     stop_follow (W1)
-#         t_first        the first way: "up"
+#         t_first        the first way (_pick: a dry point first; HOLD when no way is known)
 #         t_refused      the next way at once (the server refused this one)
 #         t_hold         nothing this round
-#         t_resend_keep  the same way again, the same progress window
+#         t_resend_keep  the same way again, the same progress window ("none": a new look)
 #         t_stalled      the next way (no progress)
 #         t_resend       the same way again, a new progress window
 TABLE = (
     # case               condition    then
     ("unfollow",         w_unfollow,  t_unfollow),     # 上浮第一步先停掉服务器跟随：12-09 两人被跟随按在水下 75 秒；下一轮
                                                        # 再上浮 (Supervisor msg_9405d7109706 W1)
-    ("surface_first",    w_first,     t_first),        # 停了跟随的下一轮：先往正上方 z+30，服务器工具说明给的上浮法
-                                                       # (用户 2026-12-05 surface-before-drowning)
-    ("surface_refused",  w_refused,   t_refused),      # 服务器拒绝了这一步：马上换下一种 (用户 2026-12-05 surface-before-
-                                                       # drowning；"主力的位置"、"自己的岸边点"是 Supervisor
-                                                       # msg_9405d7109706 W2 加的)
+    ("surface_first",    w_first,     t_first),        # 停了跟随的下一轮：先去 8 码外够得着的干地（自己的来路 → 站在干地上
+                                                       # 的队友 → 主力的来路），都没有才往正上方试一次：12-10 杜斯伍德河里
+                                                       # 服务器把游泳的 z 定在 19.2，往上 11 次都没动 (Supervisor
+                                                       # msg_5486c43a8f97 A；以前先往正上方 z+30，用户 2026-12-05)
+    ("surface_refused",  w_refused,   t_refused),      # 服务器拒绝了这一步：这个点作废，马上换下一个 (用户 2026-12-05
+                                                       # surface-before-drowning；Supervisor msg_9405d7109706 W2、
+                                                       # msg_5486c43a8f97 A)
     ("surface_wait",     w_wait,      t_hold),         # 发出不到 3 秒：什么都不发，读条会打断游泳，跟随、攻击会把人拉回
                                                        # 水下 (用户 2026-12-05 surface-before-drowning)
     ("surface_unjudged", w_unjudged,  t_resend_keep),  # status 是这一种开始前读的，还判不了有没有进展：照原样重发
                                                        # (用户 2026-12-05 surface-before-drowning)
-    ("surface_stalled",  w_stalled,   t_stalled),      # 3 秒没上升 / 没靠近 1 码：换下一种，正上方 → 最后能呼吸的点 →
-                                                       # 主力的位置 → 自己的岸边点，循环 (Supervisor msg_9405d7109706 W2；
-                                                       # 主力和自己的点分成两种：review-breath-w1-w5-20261209 第 1 条)
+    ("surface_there",    w_there_unread, t_hold),      # 到了那个点（水平 3 码内），status 却是到之前读的（比位置旧
+                                                       # 0.3–1.3 秒）：先不动，等到了以后读的 status 再判有没有气，不把
+                                                       # 岸边点误判成没进展 (审查 review-small4-20261210 低 3)
+    ("surface_stalled",  w_stalled,   t_stalled),      # 3 秒没上升 / 没靠近 1 码（到了还没气也算）：这个点作废，重新从干地
+                                                       # 挑起，正上方只试一次 (Supervisor msg_9405d7109706 W2、
+                                                       # msg_5486c43a8f97 A)
     ("surface_on",       lambda c: bool(_due(c)), t_resend),   # 有进展：照原样每 3 秒重发 (用户 2026-12-05
                                                                # surface-before-drowning)
 )

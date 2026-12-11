@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 
 from longmove import config, danger
-from longmove.engine import AIR_WALK_S, AIR_WALK_YD, Walker, air_of, dry_again, node_ids, short_of_air
+from longmove.engine import (AIR_WALK_S, AIR_WALK_YD, DECK_FIX_S, DECK_MOVE_MARGIN_S, Walker, air_of, dry_again, node_ids,
+                             short_of_air)
 
 NAMES = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 IDS = {"Owentank": "2136", "Owenlight": "2135", "Owenheal": "2137", "Owenfrost": "2138", "Owenblade": "2139"}
@@ -4513,11 +4514,16 @@ class Riding(unittest.TestCase):
         self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
         self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
 
-    def deck_world(self, dock_s, walkers=("Owentank",) + GUARD_FOLLOW, lag=True, slow=False):
+    def deck_world(self, dock_s, walkers=("Owentank",) + GUARD_FOLLOW, lag=True, slow=False, old_end=True):
         """Menethil, 2026-12-08 04:15 (Supervisor): the docked ship's deck reaches 30 yd round its position at the pier
         point; the main's last step point lies on it, so the main and the two guards that follow it step on board by
         themselves (again 6 s after they get off, when they come back within 30 yd); Owenlight and Owenblade do not.
-        lag: the transport flag shows one tick late (status). slow: and only every 3 s (SlowStatusWorld)."""
+        lag: the transport flag shows one tick late (status). slow: and only every 3 s (SlowStatusWorld). old_end: the
+        walk to the pier ends as before small-3 item 1 (within 40 yd of the pier point, its last step on to it: onto
+        the deck), so these tests still reach the rules for those on deck too early (_ship_wait_cut taken out; the
+        walk that ends at the wait point, 40 yd off the deck, is ShipWaitPoint's)."""
+        if old_end:
+            self.enterContext(mock.patch.object(Walker, "_ship_wait_cut", lambda *a, **k: None))
         pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
         segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
                 {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
@@ -4559,6 +4565,76 @@ class Riding(unittest.TestCase):
         onto = [c for c in wd.sent("move_to") if c[1] in ("Owenlight", "Owenblade") and c[0] < t_board
                 and d3([c[3]["x"], c[3]["y"], c[3]["z"]], [100.0, 2.0, 0.0]) < 30.0]
         self.assertEqual(onto, [], "nobody was sent onto the deck while it waited")
+
+    def test_the_12_08_menethil_deck_under_the_new_default(self):
+        """review-small3-20261210 item 5: the 12-08 deck (30 yd round the docked ship; the main and the two guards step
+        on board by themselves within it) with the walk cut at the wait point 40 yd back (old_end False), 12 runs
+        (docked 14 / 18 / 26 / 60 s; the flag at once, a tick late, every 3 s): nobody steps on deck before the
+        board (none within 30 yd of it while they wait, no off_deck), no split, every board all five by
+        board_transport. The price: they first walk up to 33 yd, so with 14 s nobody boards (the wait stops after
+        boat_wait_max_s), 26 s boards the second ship, 60 s the first one with 45-49 s left (49 here)."""
+        for dock_s in (14.0, 18.0, 26.0, 60.0):
+            for lag, slow in ((False, False), (True, False), (True, True)):
+                wd, deck, seen, end = self.deck_world(dock_s=dock_s, lag=lag, slow=slow, old_end=False)
+                w = walker(wd)
+                w.start("0:650,0,0")
+                near, waits = [], []
+
+                def hook(x, w=w, near=near, waits=waits, deck=deck):
+                    deck(x)
+                    car = x.vehicle.view(x.now)
+                    if (w.r or {}).get("stage") == "dock" and car["state"] == "docked" and car["pos"][0] < 300.0:
+                        near.append(min(d3(x.m[n]["pos"], car["pos"]) for n in NAMES))
+                    waits.append((w.wait or ("", ""))[1])
+                wd.run(w, 1100, each=hook)
+                label = (dock_s, lag, slow)
+                self.assertEqual((seen["split"], w.split), ([], False), label)
+                self.assertEqual([e for e in wd.events if e["event"] in ("off_deck", "deck_fix")], [], label)
+                self.assertGreaterEqual(min(near), 30.0, label)
+                self.assertEqual([e["how"] for e in wd.events if e["event"] == "ship_wait"], ["route"], label)
+                boards = [e for e in wd.events if e["event"] == "board"]
+                self.assertTrue(all(e["members"] == sorted(NAMES) and "walked_on" not in e for e in boards), label)
+                if dock_s == 14.0 or (dock_s == 18.0 and slow):
+                    self.assertEqual((w.phase, boards), ("stopped", []), label)
+                    self.assertTrue(w.why.startswith("等了 900 秒没上船"), (label, w.why))
+                else:
+                    self.assertEqual(w.phase, "arrived", (label, w.why))
+                    self.assertEqual(len(boards), 1, label)
+                if dock_s == 26.0:
+                    self.assertGreater(boards[0]["t"], 1000.0 + 26.0, "not the first ship")
+                if dock_s == 60.0:
+                    # the first ship, the walk up first (49 s left here; small-2's slower start of each walk's first
+                    # leg, start_yd / start_s, makes it 48: review-small3-followup-20261210 item 7)
+                    left = boards[0]["departs_in_sec"]
+                    self.assertTrue(boards[0]["t"] < 1000.0 + 60.0 and 45.0 <= left <= 49.0, (label, boards[0]))
+                    self.assertTrue([x for x in waits if x.startswith("走近船")], "they walked up first")
+
+    def test_some_on_deck_without_time_to_board_get_off_unchecked(self):
+        """review item 7 r23: the main and the two guards step on deck as it docks (the old walk end), Owenlight and
+        Owenblade stand 70 yd off and do not get there (stuck): while there is time they are told to walk up and those
+        on deck stay (their flags settle); once the time is too short those on deck get off (off_deck), and the deck
+        check (only when all five show on deck) sends them nothing, though Owenheal's status says he swims there."""
+        wd, deck, seen, end = self.deck_world(dock_s=60.0, lag=False)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        on = {"t": None}
+
+        def early(x):
+            car = x.vehicle.view(x.now)
+            if on["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "docked":
+                on["t"] = x.now
+                for k, n in enumerate(("Owenlight", "Owenblade")):
+                    x.m[n]["pos"], x.m[n]["goal"], x.m[n]["follow"] = [45.0 - 3 * k, -40.0, 0.0], None, None
+            for n in ("Owenlight", "Owenblade"):
+                x.m[n]["stuck"] = on["t"] is not None and x.now - on["t"] < 70.0
+            x.m["Owenheal"]["swimming"] = bool(x.m["Owenheal"]["aboard"])
+            deck(x)
+        wd.run(w, 120, each=early)
+        offs = [e for e in wd.events if e["event"] == "off_deck"]
+        self.assertTrue(offs and "Owenheal" in offs[0]["members"], offs)
+        self.assertGreater(offs[0]["t"] - on["t"], 20.0, "after they had stood on deck while the others walked up")
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_fix"], [])
+        self.assertEqual(wd.sent("board_transport"), [])
 
     def test_on_deck_early_with_time_left_the_rest_board_and_they_are_not_boarded_again(self):
         """The server refuses board_transport to one already aboard: those count as boarded (by their flag when
@@ -4911,6 +4987,2400 @@ class Riding(unittest.TestCase):
         wd.run(w, 40)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("elevator", w.why)
+
+
+# small-3 item 1 (Supervisor msg_e1fbdb931e51 / msg_62793c5505ad): 2026-12-10 02:06-02:12 UTC, Auberdine -> Menethil
+# (logs/longmove.jsonl seq 237-299). Segment 3 walked from the flight master (6341.4, 557.7, 16.3) down to the shore and
+# north along it towards the pier point (6406.2, 823.1), the ship's stop on the water (path actual_end z -1.9); 02:08:09
+# "在码头等船" there; at 02:09:36 Serenity's Shore came in over the waiting party (board at (6400.7, 805.6, 0.0),
+# departs_in_sec null, walked_on all five, no board_transport), and Owenlight and Owenblade rode under its deck at
+# z -2.2, their breath draining (49 -> 10 s in 60 s). The live route swam the shore from (6372, 622): AubWorld water_y 620.
+AUB_ROUTE = [(6341.4, 557.7, 16.3), (6367.7, 572.8, 1.6), (6372.2, 623.9, 0.0), (6385.1, 683.2, 0.0),
+             (6399.9, 788.3, 0.0), (6406.22, 823.08, 0.0)]
+AUB_PIER = AUB_ROUTE[-1]
+AUB_DOCK = (6400.7, 805.6, 0.0)        # where the ship stands docked (the board line's position, 18 yd from the pier)
+AUB_DOCK_LIVE = (6400.0, 793.0, 0.0)   # ... on 12-10 it still moved there: it docked over the party, 30 yd from the pier
+AUB_FAR = (6200.0, 1800.0, 0.0)        # Menethil's pier here (one map: the Shuttle goes back and forth)
+AUB_END = (6240.0, 1800.0, 0.0)
+AUB_SHIP = "9223372036854952118"
+UNDER = ("Owenlight", "Owenblade")     # the two it carried under its deck
+DECK_DZ, UNDER_Z = 3.0, -2.2
+
+
+def dense(route, every=2.0):
+    out = [list(route[0])]
+    for a, b in zip(route, route[1:]):
+        n = max(1, int(d3(a, b) // every))
+        out += [[a[i] + (b[i] - a[i]) * k / n for i in range(3)] for k in range(1, n + 1)]
+    return out
+
+
+def d2(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def lerp(a, b, f):
+    return [a[i] + (b[i] - a[i]) * f for i in range(3)]
+
+
+class SlowDock(Shuttle):
+    """A Shuttle whose last SLOW_YD into its first stop (a) take SLOW_S: a ship slows to dock (12-10 02:09:31-36 the
+    five were flagged aboard while it still moved in, 5 s before the walk counted them aboard): 1 yd/s."""
+    SLOW_YD, SLOW_S = 40.0, 40.0
+
+    def view(self, now):
+        out = super().view(now)
+        t_in = (now - self.t0) % (2 * (self.dock_s + self.move_s)) - (2 * self.dock_s + self.move_s)
+        if out["state"] == "moving" and t_in >= 0:          # the leg b -> a
+            left, span = self.move_s - t_in, d3(self.a, self.b)
+            d = (self.SLOW_YD * left / self.SLOW_S if left <= self.SLOW_S else
+                 self.SLOW_YD + (span - self.SLOW_YD) * (left - self.SLOW_S) / (self.move_s - self.SLOW_S))
+            out["pos"] = [self.a[i] + (self.b[i] - self.a[i]) * d / span for i in range(3)]
+        return out
+
+
+class AubWorld(World):
+    """The Auberdine shore: the water is y > water_y (members there swim at the surface, breathing); the ship (no
+    departs_in_sec, as on 12-10) docks at `dock`, its hull covers deck_r yd (2-D) round its position: once it reaches
+    one there as it comes in (or once it docked), all standing within 4 yd more of it are carried aboard where they
+    stand in that tick (self.carried; on 12-10 all five were flagged together), UNDER members under its
+    deck at UNDER_Z (swimming, the breath bar draining 0.65 s a second), the others on deck (DECK_DZ above it).
+    board_transport (docked, within 40 yd) puts one on deck, also one aboard already unless refuse_aboard ("already
+    aboard"); first_board_under: the first board_transport of these puts them under the deck. move_to aboard while it
+    is docked to a point on the deck walks there on the deck (refuse_move: refused; move_walks_off: off the deck, the
+    hull takes him on again where he stands, on deck); to a point off it: off the deck, its hull does not take him again
+    for leave_off_s (extra fix round item 2); while it sails: refused (World). leave_transport (World: beside
+    it, 3 yd off its position): its hull does not take him again for leave_off_s (10 s: he walks away; fix round item
+    4). The transport flag shows a tick late (lag)."""
+
+    def __init__(self, water_y=800.0, deck_r=20.0, dock_s=30.0, arrive_in=90.0, refuse_aboard=False, start=None,
+                 dock=AUB_DOCK):
+        segs = [walk_seg(3, start or AUB_ROUTE[0], AUB_PIER, "米奈希尔港—奥伯丁 船 码头（Auberdine, Darkshore 附近）"),
+                {"n": 4, "kind": "boat", "from": {"name": "米奈希尔港—奥伯丁 船 码头（Auberdine）", "pos": list(AUB_PIER), "map": 0},
+                 "to": {"name": "米奈希尔港—奥伯丁 船 码头（Menethil Harbor）", "pos": list(AUB_FAR), "map": 0},
+                 "info": {"path": 295, "transport": "米奈希尔港—奥伯丁 船"}, "seconds": 204},
+                walk_seg(5, AUB_FAR, AUB_END)]
+        for s_ in segs:
+            s_["to"].setdefault("map", 0)
+        super().__init__(segs, start=start or AUB_ROUTE[0])
+        self.lag = True
+        self.water_y, self.deck_r, self.refuse_aboard, self.refuse_move = water_y, deck_r, refuse_aboard, False
+        self.first_board_under, self.move_walks_off, self.boarded_once, self.keep_departs = set(), 0.0, set(), False
+        self.leave_off_s = 10.0
+        move_s = 60.0
+        self.dock = dock
+        self.vehicle = SlowDock(AUB_SHIP, "ship", dock, AUB_FAR, 0, self.now + arrive_in - 2 * (dock_s + move_s),
+                                dock_s=dock_s, move_s=move_s, reach=40.0, seen_yd=5000.0)
+        self.dense = dense(AUB_ROUTE)
+        self.path_plan = self.shore_plan
+        self.left = {n: 60.0 for n in NAMES}
+        self.carried, self.wet_t, self.low = {}, {n: [] for n in NAMES}, {n: 60.0 for n in NAMES}
+        self.env()
+
+    def shore_plan(self, member, target):
+        """The route along the shore from the dense point nearest the member to the one nearest the target."""
+        p = self.m[member]["pos"]
+        i = min(range(len(self.dense)), key=lambda k: d3(self.dense[k], p))
+        j = min(range(len(self.dense)), key=lambda k: d3(self.dense[k], target))
+        seq = self.dense[i:j + 1] if i <= j else list(reversed(self.dense[j:i + 1]))
+        pts = seq[::4] + [list(target)]
+        return {"status": "complete", "checkpoints": [dict(zip("xyz", q)) for q in pts],
+                "actual_end": dict(zip("xyz", target))}
+
+    def call(self, member, tool, **a):
+        m = self.m[member]
+        car = self.vehicle.view(self.now)
+        was = m["aboard"] and car["state"] == "docked"     # a move_to from here to a point off it walks off it
+        if tool == "board_transport" and m["aboard"]:
+            if self.refuse_aboard:
+                self.calls.append((self.now, member, tool, a))
+                raise RuntimeError("board_transport: ERR you are already aboard")
+            if car["state"] != "docked":
+                self.calls.append((self.now, member, tool, a))
+                raise RuntimeError("board_transport: ERR moving")
+            self.calls.append((self.now, member, tool, a))
+            m["deck_off"], m["deck_goal"] = self.placed(member), None
+            return {"ok": True}
+        if tool == "move_to" and m["aboard"] and car["state"] == "docked" \
+                and d2([a["x"], a["y"]], car["pos"]) <= self.deck_r:
+            if self.move_walks_off:                            # off the deck for that long, then the hull takes him
+                m["off_until"] = self.now + self.move_walks_off
+                return super().call(member, tool, **a)
+            self.calls.append((self.now, member, tool, a))
+            if self.refuse_move:
+                raise RuntimeError("move_to: ERR you're aboard")
+            m["deck_goal"] = [a["x"] - car["pos"][0], a["y"] - car["pos"][1], a["z"] - car["pos"][2]]
+            return "OK queued moveto"
+        out = super().call(member, tool, **a)
+        if tool == "board_transport":
+            m["deck_off"], m["deck_goal"] = self.placed(member), None
+        if tool == "leave_transport" or (tool == "move_to" and was):   # beside the ship, or walking off its deck
+            m["off_until"] = max(m.get("off_until", -1e9), self.now + self.leave_off_s)   # while he walks away
+        return out
+
+    def placed(self, member):
+        """Where board_transport puts one: on deck; first_board_under: the first time under it (a bad placement)."""
+        under = member in self.first_board_under and member not in self.boarded_once
+        self.boarded_once.add(member)
+        return [1.5 * NAMES.index(member) - 3.0, 0.0, UNDER_Z if under else DECK_DZ]
+
+    def env(self):
+        """swimming / breath now (m["_swim"], m["_breath"]); the status shows the ones of a tick before (status_age_s
+        1.0: the collector reads it with the round before's look)."""
+        for n, m in self.m.items():
+            m["swimming"], m["breath"] = m.get("_swim", False), m.get("_breath")
+            m["status_age_s"] = 1.0
+            if m["aboard"]:
+                swim = m["pos"][2] < -1.0                    # under the deck, below the water line
+            else:
+                swim = m["pos"][1] > self.water_y and m["map"] == 0 and d3(m["pos"], AUB_FAR) > 50.0
+            under = (m["aboard"] and swim) or self.beside_drain(m, swim)
+            self.left[n] = max(0.0, self.left[n] - 0.65) if under else min(60.0, self.left[n] + 10.0)
+            self.low[n] = min(self.low[n], self.left[n])
+            m["_swim"] = swim
+            m["_breath"] = ({"remaining_sec": round(self.left[n], 1), "max_sec": 60, "state": "draining"} if under else
+                            None if self.left[n] >= 60.0 else {"remaining_sec": self.left[n], "max_sec": 60,
+                                                              "state": "recovering"})
+            if swim:
+                self.wet_t[n].append(self.now)
+
+    def beside_drain(self, m, swim):
+        """Whether one not aboard has no air too (BesideAub: in the water under the docked hull)."""
+        return False
+
+    def advance(self, dt=1.0):
+        super().advance(dt)
+        car = self.vehicle.view(self.now)
+        here = d2(car["pos"], self.dock) < 60.0
+        hull = here and any(not m["aboard"] and m["map"] == 0 and d2(m["pos"], car["pos"]) <= self.deck_r
+                            for m in self.m.values())
+        for n, m in self.m.items():
+            if m["aboard"]:
+                off = m.setdefault("deck_off", [0.0, 0.0, DECK_DZ])
+                if m.get("deck_goal") is not None:
+                    m["deck_off"] = off = toward(off, m["deck_goal"], RUN * dt)
+                    if d3(off, m["deck_goal"]) < 0.5:
+                        m["deck_goal"] = None
+                m["pos"] = [car["pos"][k] + off[k] for k in range(3)]
+            elif hull and m["map"] == 0 and d2(m["pos"], car["pos"]) <= self.deck_r + 4.0 \
+                    and self.now >= m.get("off_until", -1e9):
+                dz = UNDER_Z - car["pos"][2] if n in UNDER and n not in self.carried else DECK_DZ
+                m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                m["deck_off"] = [m["pos"][0] - car["pos"][0], m["pos"][1] - car["pos"][1], dz]
+                m["pos"] = [car["pos"][0] + m["deck_off"][0], car["pos"][1] + m["deck_off"][1], car["pos"][2] + dz]
+                self.carried.setdefault(n, self.now)
+        for m in self.m.values():
+            for t in m["transports"]:
+                if not self.keep_departs:
+                    t["departs_in_sec"] = None              # the 12-10 ship said nothing of when it sails
+        self.env()
+
+
+class LowDeck(AubWorld):
+    """review-small3-20261210's probe B2: board_transport always puts Owenblade on a lower deck level (DECK_DZ - 2: 2 yd
+    below the main), and the hull takes him on again at that level: he stays "low" for the whole dock, breathing
+    (extra fix round item 1: before, a retake after a move that took him off the deck put him under it, UNDER_Z)."""
+
+    def placed(self, member):
+        p = super().placed(member)
+        if member == "Owenblade":
+            p[2] = DECK_DZ - 2.0
+        return p
+
+    def env(self):
+        m = self.m["Owenblade"]               # before the status is made: so it never shows him under the deck
+        if m["aboard"] and m.get("deck_off") and m["deck_off"][2] != DECK_DZ - 2.0 and m.get("deck_goal") is None:
+            m["deck_off"][2] = DECK_DZ - 2.0
+            car = self.vehicle.view(self.now)
+            m["pos"][2] = car["pos"][2] + m["deck_off"][2]
+        super().env()
+
+
+class FreezeAub(AubWorld):
+    """review-small3-followup-20261210's probe B2 (item 3): Owenblade's status (swimming, breath, transport) stops
+    updating for freeze_s s from his first deck_fix (a status read lost or late), its status_age_s growing meanwhile
+    (within water_status_max_s); his position goes on as it is."""
+
+    def __init__(self, freeze_s=6.0, **kw):
+        super().__init__(**kw)
+        self.freeze_s, self.frozen, self.fz_t = freeze_s, None, None
+
+    def view(self):
+        out = super().view()
+        if not out:
+            return out
+        b = out["members"]["Owenblade"]
+        fx = [e for e in self.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+        if self.fz_t is None and fx:
+            self.fz_t = fx[0]["t"]
+            self.frozen = {k: copy.deepcopy(b.get(k)) for k in ("swimming", "breath", "transport", "status_age_s")}
+        if self.fz_t is not None and self.now - self.fz_t < self.freeze_s:
+            b.update({k: copy.deepcopy(x) for k, x in self.frozen.items() if k != "status_age_s"})
+            b["status_age_s"] = self.frozen["status_age_s"] + (self.now - self.fz_t)
+        return out
+
+
+class StuckAub(AubWorld):
+    """Extra fix round item 3: from `stuck`'s first leave_transport for stuck_s s he stays where he is aboard, under the
+    hull (his leave answers OK, a move_to too, neither moves him: review-small3-followup-20261210 item 5's re-take);
+    then both work as in AubWorld."""
+
+    def __init__(self, stuck="Owenblade", stuck_s=4.0, **kw):
+        super().__init__(**kw)
+        self.stuck, self.stuck_s, self.first_leave = stuck, stuck_s, None
+
+    def call(self, member, tool, **a):
+        m = self.m[member]
+        if member == self.stuck and tool == "leave_transport" and self.first_leave is None:
+            self.first_leave = self.now
+        if member == self.stuck and m["aboard"] and tool in ("leave_transport", "move_to") \
+                and self.first_leave is not None and self.now < self.first_leave + self.stuck_s:
+            self.calls.append((self.now, member, tool, a))
+            if tool == "leave_transport" and member in getattr(self, "no_leave", ()):
+                raise RuntimeError("leave_transport: ERR something in the way")
+            return {"ok": True}
+        return super().call(member, tool, **a)
+
+
+class BesideAub(AubWorld):
+    """Follow-up 2 item 3 (review-small3-followup2-20261210, its probe S with the breath): Owenblade's first
+    board_transport puts him under the deck (refuse_aboard: the fix's board_transport is refused as "already aboard"),
+    the fix's move_to walks him off the deck into the water by the main's spot and the hull never takes him again;
+    there, under the docked hull (within deck_r, 2-D), his breath drains too; his board_transport while off it: `mode`
+    "error" (refused) or "noop" (OK, nothing), until that ship sailed (then it works again: the next one takes him)."""
+
+    def __init__(self, mode="error", **kw):
+        kw.setdefault("refuse_aboard", True)
+        super().__init__(**kw)
+        self.mode, self.keep_departs, self.first_board_under, self.move_walks_off = mode, True, {"Owenblade"}, 999.0
+
+    def call(self, member, tool, **a):
+        m = self.m[member]
+        if member == "Owenblade" and tool == "board_transport" and not m["aboard"] and m.get("left_deck"):
+            self.calls.append((self.now, member, tool, a))
+            if self.mode == "error":
+                raise RuntimeError("board_transport: ERR too far / not allowed")
+            return {"ok": True}
+        car = self.vehicle.view(self.now)
+        was = m["aboard"] and car["state"] == "docked"
+        out = super().call(member, tool, **a)
+        if member == "Owenblade" and tool == "move_to" and was:
+            m["left_deck"], m["off_until"] = True, 1e9
+        return out
+
+    def beside_drain(self, m, swim):
+        car = self.vehicle.view(self.now)
+        return bool(m.get("left_deck") and swim and car["state"] == "docked" and d2(m["pos"], car["pos"]) <= self.deck_r)
+
+    def advance(self, dt=1.0):
+        super().advance(dt)
+        m = self.m["Owenblade"]
+        if m.get("left_deck") and self.vehicle.view(self.now)["state"] != "docked":
+            m["left_deck"], m["off_until"] = False, -1e9
+
+
+def old_end_and_dock(deck_check=False):
+    """The walk to the pier and the dock stage as before small-3 item 1 (the reproduction of 12-10); without item 2's
+    deck check too unless deck_check."""
+    return (mock.patch.object(Walker, "_ship_wait_cut", lambda *a, **k: None),
+            mock.patch.object(Walker, "_carried", lambda *a, **k: []),
+            mock.patch.object(Walker, "_land_check", lambda *a, **k: None),
+            mock.patch.object(Walker, "_deck_check", Walker._deck_check if deck_check else lambda *a, **k: []))
+
+
+class ShipWaitPoint(unittest.TestCase):
+    """small-3 item 1: the walk to a ship's pier ends at the land wait point (ship_wait_yd back along its route), the
+    party waits there, and boards with board_transport once the ship docked; one the ship docked around is boarded too."""
+
+    def go(self, wd, ticks=600, each=None, **over):
+        w = walker(wd, **over)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        seen = {"pre_board_wet": [], "board_t": None, "tank": {}}
+
+        def hook(x):
+            seen["tank"][x.now] = list(x.m["Owentank"]["pos"])
+            if seen["board_t"] is None and x.sent("board_transport"):
+                seen["board_t"] = x.now
+            if seen["board_t"] is None and (w.r or {}).get("kind") == "boat":
+                seen["pre_board_wet"] += [n for n, m in x.m.items() if m["swimming"] and not m["aboard"]]
+            if each:
+                each(x)
+        wd.run(w, ticks, each=hook)
+        return w, seen
+
+    def test_the_party_waits_on_land_at_the_wait_point_and_boards_with_board_transport(self):
+        wd = AubWorld()
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (sw,) = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual(sw["how"], "route")
+        self.assertAlmostEqual(d2(sw["at"], AUB_PIER), 40.0, delta=0.2)
+        self.assertLess(sw["at"][1], wd.water_y, "the wait point is on land")
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES), "everyone boards with board_transport")
+        self.assertEqual(len({c[0] for c in boards}), 1, "in one tick")
+        t_board = boards[0][0]
+        self.assertEqual(wd.vehicle.view(t_board)["state"], "docked")
+        self.assertEqual(wd.carried, {}, "the ship docked around nobody")
+        b = next(e for e in wd.events if e["event"] == "board")
+        self.assertNotIn("walked_on", b)
+        self.assertEqual(seen["pre_board_wet"], [], "nobody stood in the water before the board")
+        steps = [c for c in wd.sent("move_to", "Owentank") if c[0] < t_board]
+        self.assertTrue(all(c[3]["y"] <= sw["at"][1] + 0.5 for c in steps), "no step past the wait point")
+        seg = next(e for e in wd.events if e["event"] == "segment_done" and e["n"] == 1)
+        tank = [c for c in wd.sent("move_to", "Owentank") if c[0] <= seg["t"]][-1][3]
+        self.assertLess(d2([tank["x"], tank["y"]], sw["at"]), 0.5, "the walk's last step ends at the wait point")
+        self.assertLess(d3(seen["tank"][seg["t"]], sw["at"]), 5.5, "the walk ends there (5 yd), not 40 yd before it")
+
+    def test_without_the_fix_the_ship_docks_around_them_at_the_pier(self):
+        """The reproduction: as before, the walk ends 40 yd from the pier point with its last step on to it, the
+        party waits there (in the water), the ship comes in over them: walked_on all five, no board_transport, two
+        ride under the deck with their breath draining. The live geometry (AUB_DOCK_LIVE, water from y 620)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+        p1, p2, p3, p4 = old_end_and_dock()
+        with p1, p2, p3, p4:
+            w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(wd.sent("board_transport"), [], "nobody got board_transport")
+        b = next(e for e in wd.events if e["event"] == "board")
+        self.assertEqual(b.get("walked_on"), sorted(NAMES))
+        self.assertEqual(sorted(wd.carried), sorted(NAMES))
+        self.assertTrue(all(len(wd.wet_t[n]) > 30 for n in UNDER), "under the deck for the ride")
+        self.assertTrue(all(wd.low[n] < 40.0 for n in UNDER), wd.low)
+        self.assertFalse([e for e in wd.events if e["event"] == "ship_wait"])
+
+    def test_a_wait_point_in_the_water_moves_to_the_last_dry_checkpoint(self):
+        """The water begins 58 yd from the pier: the wait point (40 yd) is in it; the main's last dry checkpoint on
+        the way (y <= 765) becomes the wait point, the party waits there on land, walks up when the ship docked and
+        boards with board_transport."""
+        wd = AubWorld(water_y=765.0)
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        sws = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual([e["how"] for e in sws], ["route", "dry"])
+        dry = sws[1]
+        self.assertEqual(dry["why"], "wet")
+        self.assertLessEqual(dry["at"][1], 765.0, "a checkpoint where it was not swimming")
+        self.assertLessEqual(dry["dry_yd"], 250)
+        self.assertEqual((dry["dock_s"], dry["dock_from"]), (60.0, "295 Auberdine (Menethil - Auberdine)"))
+        self.assertLess(dry["walk_s"], 30.0, "back to the pier point in less than half its 60 s")
+        on_route = min(seg2(dry["at"], a, b) for a, b in zip(AUB_ROUTE, AUB_ROUTE[1:]))
+        self.assertLess(on_route, 0.1, "a point of the route (the line rounds to 0.1 yd)")
+        mv = [c for c in wd.sent("move_to", "Owentank") if c[0] >= dry["t"]][0]
+        self.assertEqual(mv[0], dry["t"], "the main walks there at once")
+        self.assertLess(d2([mv[3]["x"], mv[3]["y"]], dry["at"]), 0.1)
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES))
+        self.assertEqual(wd.carried, {})
+        t_board = boards[0][0]
+        wait = [t for t in wd.wet_t["Owentank"] if dry["t"] + 10 <= t < t_board - 8]
+        self.assertEqual(wait, [], "the main on land while they wait (the others stand round it, at the water's edge)")
+        self.assertLess(d3(seen["tank"][t_board - 9], dry["at"]), 1.0, "at the dry checkpoint")
+
+    def test_a_wet_wait_point_without_a_dry_one_near_stays_and_the_docked_around_board(self):
+        """As the live route: the shore swum from y 620, the last dry checkpoint about 200 yd from the pier: swum back
+        at SWIM_YD_S that is 47 s, more than half the 60 s Serenity's Shore waits at Auberdine (Supervisor
+        msg_09bdbef6c2cc): the party waits at the wait point in the water (logged "wet", no "slow"); the ship docks
+        over it (AUB_DOCK_LIVE) and comes in over them: the walk waits until it docked (no ride, no split while it
+        comes in), then all five board_transport."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        sws = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual([e["how"] for e in sws], ["route", "wet"])
+        self.assertEqual((sws[1]["no"], sws[1]["dock_s"], sws[1]["land_yd"]), ("slow", 60.0, 0.0))
+        self.assertGreater(sws[1]["dry_yd"], 200)
+        self.assertAlmostEqual(sws[1]["walk_s"], sws[1]["walk_yd"] / 4.35, delta=0.1)
+        self.assertGreater(sws[1]["walk_s"], 30.0)
+        self.assertEqual(sorted(wd.carried), sorted(NAMES), "it docked around all five")
+        around = next(e for e in wd.events if e["event"] == "docked_around")
+        self.assertEqual(around["state"], "moving")
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES), "all five board_transport")
+        self.assertEqual(len({c[0] for c in boards}), 1)
+        t_board = boards[0][0]
+        self.assertEqual(wd.vehicle.view(t_board)["state"], "docked")
+        self.assertGreater(t_board, around["t"])
+        b = next(e for e in wd.events if e["event"] == "board")
+        self.assertEqual((b.get("carried"), b.get("walked_on")), (sorted(NAMES), None))
+        for n in UNDER:
+            self.assertEqual([t for t in wd.wet_t[n] if t > t_board + 2], [], f"{n} on deck after the board")
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_fix"], [],
+                         "on deck after the board: judged settle s after it, not on a status from before it")
+
+    def test_docked_around_some_while_it_comes_in_is_no_split(self):
+        """It comes in over four; Owenblade stands 35 yd south: no split stop while it moves in (before: "走上了船，船开了"
+        while it still came in); once docked he walks up, all five board."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+
+        def apart(x):
+            m = x.m["Owenblade"]
+            if (wd_w.r or {}).get("kind") == "boat" and not m["aboard"] and not x.vehicle.view(x.now)["state"] == "docked" \
+                    and not x.sent("board_transport"):
+                tank = x.m["Owentank"]["pos"]
+                m["pos"], m["goal"], m["follow"] = [tank[0] - 4.0, tank[1] - 35.0, 0.0], None, None
+        wd_w = walker(wd)
+        self.assertTrue(wd_w.start("0:6240,1800,0")["ok"])
+        waits = []
+        wd.run(wd_w, 600, each=lambda x: (apart(x), waits.append((x.now, (wd_w.wait or ("", ""))[1]))))
+        self.assertEqual(wd_w.phase, "arrived", wd_w.why)
+        self.assertFalse(wd_w.split)
+        self.assertNotIn("Owenblade", wd.carried)
+        self.assertEqual(sorted(wd.carried), sorted(n for n in NAMES if n != "Owenblade"))
+        self.assertTrue([t for t, x in waits if "带上了船：等它停稳" in x], "it waited for the ship to dock")
+        self.assertTrue([t for t, x in waits if x.startswith("走近船：Owenblade")], "then he walked up")
+        boards = {c[1] for c in wd.sent("board_transport")}
+        self.assertEqual(boards, set(NAMES))
+
+    def test_no_wait_point_known_falls_back_to_the_last_dry_checkpoint_or_says_so(self):
+        """_wait_point None (unknown): the walk's last dry checkpoint within 80 yd of the pier is the wait point
+        (logged why "unknown"); none: as before, the party stays where the walk ended (logged how "none")."""
+        for dry in ([6399.0, 776.0, 0.0], None):
+            wd = AubWorld()
+            w = walker(wd)
+            self.assertTrue(w.start("0:6240,1800,0")["ok"])
+            for _ in range(200):
+                if (w.r or {}).get("kind") == "boat":
+                    break
+                wd.step(w)
+            w.r.update(land=None, land_how=None, land_checked=False, dry={"at": dry, "t": wd.now} if dry else None)
+            tank0 = list(wd.m["Owentank"]["pos"])
+            wd.step(w, 3)
+            sw = [e for e in wd.events if e["event"] == "ship_wait" and e.get("why") == "unknown"]
+            self.assertEqual(len(sw), 1, dry)
+            if dry:
+                self.assertEqual((sw[0]["how"], w.r["land"], w.r["land_how"]), ("dry", dry, "dry"))
+                self.assertLess(d3(wd.m["Owentank"]["pos"], dry), 1.0, "the main walked there")
+            else:
+                self.assertEqual((sw[0]["how"], w.r["land"]), ("none", None))
+                self.assertLess(d3(wd.m["Owentank"]["pos"], tank0), 0.5, "nobody moved the main")
+
+    def land_check(self, dry, main_dry=None, path=None, **over):
+        """_land_check alone on the live Auberdine route (12-10): the walk's route up to its wait point 40 yd (2-D)
+        back from the pier point (or `path`, ending there), the main standing there swimming (a fresh status), r's last
+        dry checkpoint `dry`, the main's last dry spot main_dry (default: dry itself, it swam from there) -> (the
+        ship_wait line, the walker)."""
+        wd = AubWorld()
+        w = walker(wd, **over)
+        w.segments, w.seg_i, w.main, w.view_age_s = wd.segments, 1, "Owentank", 0.0
+        wp, k = Walker._ring(list(AUB_PIER), [list(AUB_PIER)] + [list(q) for q in reversed(AUB_ROUTE)], 40.0)
+        if path is None:
+            path = [list(q) for q in AUB_ROUTE[:len(AUB_ROUTE) - k]] + [wp]
+        else:
+            path = [list(q) for q in path] + [wp]
+        rest = d3(wp, AUB_ROUTE[len(AUB_ROUTE) - k]) + sum(d3(a, b) for a, b in zip(AUB_ROUTE[len(AUB_ROUTE) - k:],
+                                                                                AUB_ROUTE[len(AUB_ROUTE) - k + 1:]))
+        now = wd.now
+        w.r = {"kind": "boat", "stage": "dock", "t0": now - 10.0, "land": list(wp), "land_how": "route",
+               "land_checked": False, "dry": {"at": list(dry), "t": now - 30.0}, "walk_path": path,
+               "pier_rest": round(rest, 1), "boarded": set()}
+        w.main_dry = {"pos": list(main_dry or dry), "map": 0, "t": now - 20.0}
+        mem = {"Owentank": {"pos": list(wp), "map": 0, "swimming": True, "status_age_s": 0.5, "breath": None}}
+        w._land_check({"ts": now}, mem, list(wp), now)
+        (sw,) = [e for e in wd.events if e["event"] == "ship_wait"]
+        return sw, w
+
+    def test_the_dry_point_rule_with_12_10_s_numbers(self):
+        """Supervisor msg_09bdbef6c2cc on 12-10: the last dry checkpoint (6371.1, 620.5) is 205.6 yd (2-D) from the pier
+        point (within 250); the main swam from there (02:07:30 on), so the way back is swum, about 205 yd at 4.35 yd/s:
+        47 s, not less than half the 60 s Serenity's Shore waits at Auberdine (295): the party stays at the wait point
+        (how wet, no slow) and the deck check is what helps there. Run on land up to near the wait point, the same
+        walk is about 33 s: still slow (the 40 yd past the wait point to the pier point are in the water)."""
+        sw, w = self.land_check([6371.1, 620.5, 0.0])
+        self.assertEqual((sw["how"], sw["why"], sw["no"], sw["dry_yd"]), ("wet", "wet", "slow", 206))
+        self.assertAlmostEqual(d2([6371.1, 620.5], AUB_PIER), 205.6, delta=0.05)
+        self.assertEqual((sw["dock_s"], sw["dock_from"], sw["cap_yd"], sw["land_yd"], sw["route"]),
+                         (60.0, "295 Auberdine (Menethil - Auberdine)", 250.0, 0.0, True))
+        self.assertGreater(sw["walk_yd"], 205.0, "along the route, not the straight line")
+        self.assertLess(sw["walk_yd"], 212.0)
+        self.assertAlmostEqual(sw["walk_s"], sw["walk_yd"] / 4.35, delta=0.1)
+        self.assertEqual((w.r["land_how"], w.r["land_checked"]), ("route", True), "the wait point stays")
+        near_wp = lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9)
+        sw, w = self.land_check([6371.1, 620.5, 0.0], main_dry=near_wp)
+        self.assertEqual(sw["no"], "slow")
+        self.assertGreater(sw["land_yd"], 150.0, "on land up to where the main last stood dry")
+        self.assertAlmostEqual(sw["walk_s"], sw["land_yd"] / 7.0 + (sw["walk_yd"] - sw["land_yd"]) / 4.35, delta=0.1)
+        self.assertGreater(sw["walk_s"], 30.0)
+
+    def test_the_dry_point_rule_speeds_cap_and_docked_time(self):
+        """The same rule elsewhere on that route: 141 yd back swum (32.5 s) is slow, run on land to near the wait point
+        (about 24 s) is not, the party waits there (how dry, the main walks there); 253 yd is too far however long it
+        waits; 106 yd swum (24.4 s) is in time for a 60 s stop, not for a stop not in ship_dock_s (30 s: default)."""
+        sw, w = self.land_check(AUB_ROUTE[3])
+        self.assertEqual((sw["how"], sw["no"], sw["dry_yd"]), ("wet", "slow", 141))
+        sw, w = self.land_check(AUB_ROUTE[3], main_dry=lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9))
+        self.assertEqual((sw["how"], sw["why"]), ("dry", "wet"))
+        self.assertLess(sw["walk_s"], 30.0)
+        self.assertEqual((w.r["land"], w.r["land_how"], [round(v, 1) for v in w.r["land_was"]]),
+                         (list(AUB_ROUTE[3]), "dry", sw["was"]))
+        sw, w = self.land_check(AUB_ROUTE[1], main_dry=lerp(AUB_ROUTE[3], AUB_ROUTE[4], 0.9),
+                                ship_dock_s=[{"path": 295, "at": [6406.2, 823.1], "s": 600}])
+        self.assertEqual((sw["how"], sw["no"], sw["dry_yd"], sw["dock_s"]), ("wet", "far", 253, 600.0))
+        mid = [6390.0, 718.0, 0.0]
+        sw, w = self.land_check(mid)
+        self.assertEqual((sw["how"], sw["dry_yd"], sw["dock_s"]), ("dry", 106, 60.0))
+        self.assertAlmostEqual(sw["walk_s"], 24.4, delta=0.3)
+        sw, w = self.land_check(mid, ship_dock_s=[])
+        self.assertEqual((sw["how"], sw["no"], sw["dock_s"], sw["dock_from"]), ("wet", "slow", 30.0, "default"))
+        bend = [AUB_ROUTE[0], mid, [6300.0, 718.0, 0.0], [6300.0, 783.0, 0.0]]   # 90 yd west and back: the route
+        sw, w = self.land_check(mid, path=bend)
+        self.assertEqual((sw["how"], sw["no"]), ("wet", "slow"))
+        self.assertGreater(sw["walk_yd"], 290.0, "along the route back, not the 106 yd straight line")
+
+    def test_the_docked_time_of_a_stop(self):
+        """ship_dock_s: the stop within ship_near_yd of the pier point, the segment's path first; Feathermoon 30 s, the
+        ferry's other stop and the other ships 60 s; a stop not in it: ship_dock_default_s (30); a bad table entry in
+        longmove/config.json keeps the default table."""
+        w = walker(World([]))
+
+        def seg(pos, path):
+            return {"kind": "boat", "from": {"pos": list(pos)}, "info": {"path": path}}
+        self.assertEqual(w._dock_s(seg([-4197.3, 3286.6, 0.0], 303)), (30.0, "303 Feathermoon Stronghold (Feathermoon ferry)"))
+        self.assertEqual(w._dock_s(seg([-4340.0, 2450.0, 0.0], 303))[0], 60.0)
+        self.assertEqual(w._dock_s(seg([-3709.47, -575.1, 0.0], 295)), (60.0, "295 Menethil Harbor (Menethil - Auberdine)"))
+        self.assertEqual(w._dock_s(seg([-14277.8, 582.9, 0.0], None))[0], 60.0, "no path: by the place")
+        self.assertEqual(w._dock_s(seg([100.0, 0.0, 0.0], 293)), (30.0, "default"))
+        self.assertEqual(w._dock_s(seg([-4197.3, 3200.0, 0.0], 303)), (30.0, "default"), "86 yd off: not that stop")
+        w = walker(World([]), ship_dock_s=[{"path": 1, "at": [0.0, 0.0], "s": 40}, {"path": 2, "at": [30.0, 0.0], "s": 50}])
+        self.assertEqual(w._dock_s(seg([5.0, 0.0, 0.0], 2)), (50.0, "2"), "the segment's path first")
+        self.assertEqual(w._dock_s(seg([5.0, 0.0, 0.0], 3)), (40.0, "1"), "else the nearest")
+        import json
+        import tempfile
+        from pathlib import Path
+        p = Path(tempfile.mkdtemp()) / "c.json"
+        for bad in ([{"path": 295, "at": [1.0], "s": 60}], [{"at": [1.0, 2.0], "s": 2}], [{"at": [1.0, 2.0], "s": True}],
+                    {"x": 1}, [{"path": "295", "at": [1.0, 2.0], "s": 60}]):
+            p.write_text(json.dumps({"ship_dock_s": bad, "ship_dock_default_s": 1}), encoding="utf-8")
+            cfg, errs = config.load(p)
+            self.assertEqual((cfg["ship_dock_s"], cfg["ship_dock_default_s"], len(errs)),
+                             (config.DEFAULTS["ship_dock_s"], 30.0, 2), bad)
+        p.write_text(json.dumps({"ship_dock_s": [{"at": [1.0, 2.0], "s": 45}]}), encoding="utf-8")
+        self.assertEqual(config.load(p), ({**config.DEFAULTS, "ship_dock_s": [{"at": [1.0, 2.0], "s": 45}]}, []))
+
+    def test_a_ship_missed_from_the_dry_point_the_next_wait_is_at_the_wait_point(self):
+        """The dry checkpoint 59 yd from the pier point qualifies (13.6 s swum, the table's 60 s), but the ship waits 14 s
+        here: no time to walk up from it, the ship leaves without them: the next wait is at the wait point again (how
+        back, why missed; the main walks there), not a second ship missed from the far point; the next ship boards
+        them all."""
+        wd = AubWorld(water_y=765.0, dock_s=14.0)
+        wd.keep_departs = True
+        w, seen = self.go(wd, ticks=900)
+        self.assertEqual(w.phase, "arrived", w.why)
+        sws = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual([e["how"] for e in sws], ["route", "dry", "back"])
+        route, dry, back = sws
+        self.assertEqual((back["why"], back["at"], back["dry"]), ("missed", dry["was"], dry["at"]))
+        self.assertEqual(back["at"], route["at"])
+        sails = [t for t in range(int(dry["t"]), int(back["t"]) + 1) if wd.vehicle.view(t)["state"] == "docked"
+                 and d2(wd.vehicle.view(t)["pos"], AUB_DOCK) < 1.0]
+        self.assertTrue(sails and back["t"] - max(sails) <= 2.0, "when the ship it missed left")
+        self.assertEqual([c for c in wd.sent("board_transport") if c[0] < back["t"]], [])
+        mv = [c for c in wd.sent("move_to", "Owentank") if c[0] >= back["t"]][0]
+        self.assertEqual(mv[0], back["t"], "the main walks back to the wait point at once")
+        self.assertLess(d2([mv[3]["x"], mv[3]["y"]], route["at"]), 0.1)
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES))
+        self.assertLess(d3(seen["tank"][boards[0][0]], route["at"]), 6.0, "from the wait point")
+        self.assertFalse(w.split)
+
+    def test_the_water_check_waits_while_someone_shows_on_deck(self):
+        """review item 7 r24: the wait point is in the water and a dry checkpoint qualifies, but while Owenfrost's flag
+        says he is on a deck (3 s at the dock stage's start, no ship near) the spot is not judged; once nobody shows
+        on deck it is, and the party moves to the dry point."""
+        wd = AubWorld(water_y=765.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        st = {"t0": None}
+
+        def hook(x):
+            if (w.r or {}).get("kind") == "boat" and st["t0"] is None:
+                st["t0"] = x.now
+            if st["t0"] is not None:
+                x.m["Owenfrost"]["transport"] = x.now - st["t0"] < 3.0
+        wd.run(w, 80, each=hook)
+        (dry,) = [e for e in wd.events if e["event"] == "ship_wait" and e["how"] == "dry"]
+        self.assertGreaterEqual(dry["t"], st["t0"] + 4.0, "not while the flag showed")
+        self.assertLessEqual(dry["t"], st["t0"] + 6.0)
+
+    def test_a_zeppelin_keeps_the_walk_as_before(self):
+        """A zeppelin (Horde, its pier point beside a tower top, no water): no wait point cut, the walk's tolerance
+        stays 40 yd, the wait point is _wait_point's as before and its spot is never checked for water."""
+        wd = AubWorld()
+        wd.segments[1]["info"]["transport"] = "格罗姆高—奥格瑞玛 飞艇"
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        tols = set()
+        for _ in range(200):
+            if w.r is not None:
+                break
+            if w.w:
+                tols.add(w.w["tol"])
+            wd.step(w)
+        self.assertEqual(tols, {40.0})
+        self.assertFalse([e for e in wd.events if e["event"] == "ship_wait"])
+        self.assertEqual((w.r["land_how"], w.r["land_checked"]), ("old", True))
+
+    def cut_walker(self, path, pier):
+        wd = World([walk_seg(1, path[0], pier, "码头"),
+                    {"n": 2, "kind": "boat", "from": {"name": "码头", "pos": list(pier), "map": 0},
+                     "to": {"name": "对岸", "pos": [900.0, 0.0, 0.0], "map": 0},
+                     "info": {"path": 295, "transport": "米奈希尔港—奥伯丁 船"}, "seconds": 120}])
+        w = walker(wd)
+        w.segments, w.seg_i = wd.segments, 0
+        w.w = {"path": [list(p) for p in path], "i": 0, "final": True, "target": list(pier), "tol": 40.0}
+        w._ship_wait_cut(wd.segments[0], list(path[0]))
+        return wd, w
+
+    def test_the_cut_of_the_walk_s_path(self):
+        """The ring 40 yd (2-D) from the pier: crossed between two checkpoints -> the path ends there; crossed past the
+        path's end (a final path that stops 45 yd short) -> its end, a route point; never crossed -> as before."""
+        wd, w = self.cut_walker([(0, 0, 0), (50.0, 0, 0), (100.0, 0, 0)], (100.0, 0.0, 0.0))
+        self.assertEqual([[round(v, 3) for v in p] for p in w.w["path"]], [[0, 0, 0], [50.0, 0, 0], [60.0, 0, 0]])
+        self.assertEqual(([round(v, 3) for v in w.w["target"]], w.w["tol"], w.w["ship_wait"]["how"]),
+                         ([60.0, 0.0, 0.0], 5.0, "route"))
+        wd, w = self.cut_walker([(0, 0, 0), (50.0, 0, 0)], (95.0, 0.0, 0.0))
+        self.assertEqual((w.w["path"], w.w["target"]), ([[0, 0, 0], [50.0, 0, 0]], [50.0, 0, 0]))
+        wd, w = self.cut_walker([(80.0, 0, 0), (100.0, 0, 0)], (100.0, 0.0, 0.0))
+        self.assertEqual((w.w["target"], w.w["tol"], w.w["ship_wait"]["how"]), ([100.0, 0.0, 0.0], 40.0, "inside"))
+        self.assertEqual([e["how"] for e in wd.events if e["event"] == "ship_wait"], ["inside"])
+
+    def test_the_last_dry_checkpoint(self):
+        """_track_dry: of the checkpoints up to the one it walks to, the last within 6 yd across and 3 yd up or down of
+        where the main stood when its status last said dry; a newer reading with none near keeps the one before."""
+        wd, w = self.cut_walker([(0, 0, 0), (8.0, 0, 0), (16.0, 0, 4.0), (20.0, 0, 0), (24.0, 0, 0), (32.0, 0, 0),
+                                 (100.0, 0, 0)], (100.0, 0.0, 0.0))
+        cases = [(4, [7.0, 0.0, 0.0], [8.0, 0, 0]),     # within 6 yd across
+                 (2, [16.0, 0.0, 0.0], [8.0, 0, 0]),    # (16, 0, 4) is 4 yd up: not it; the one before stays
+                 (4, [22.0, 0.0, 0.5], [24.0, 0, 0]),   # (20, 0, 0) and (24, 0, 0): the last; i itself counts
+                 (4, [29.0, 0.0, 0.0], [24.0, 0, 0])]   # (32, 0, 0) is past i: not yet
+        for k, (i, dry, want) in enumerate(cases):
+            w.w["i"] = i
+            w.main_dry = {"pos": dry, "map": 0, "t": 1000.0 + k}
+            w._track_dry({"map": 0})
+            self.assertEqual(w.w["dry_pt"]["at"], want, dry)
+        w.main_dry = {"pos": [24.0, 0.0, 0.0], "map": 1, "t": 2000.0}
+        w.w["dry_pt"] = None
+        w._track_dry({"map": 0})
+        self.assertIsNone(w.w["dry_pt"], "another map")
+
+    def test_the_spot_is_judged_on_a_fresh_status_read_there(self):
+        """The water check takes a status read since the dock stage began (one a few seconds old still says the
+        swim before) and none older than water_status_max_s."""
+        for age, ticks in ((3.0, 1), (12.0, 20)):
+            wd = AubWorld(arrive_in=140.0)
+            w = walker(wd)
+            self.assertTrue(w.start("0:6240,1800,0")["ok"])
+            for _ in range(200):
+                if (w.r or {}).get("kind") == "boat":
+                    break
+                wd.step(w)
+            for _ in range(ticks):
+                wd.advance()
+                tank = wd.m["Owentank"]
+                tank["swimming"], tank["status_age_s"] = True, age
+                w.tick()
+            self.assertEqual([e for e in wd.events if e["event"] == "ship_wait" and e["how"] != "route"], [], age)
+            self.assertFalse(w.r["land_checked"], age)
+            wd.step(w, 2)                                      # fresh again: on land
+            self.assertTrue(w.r["land_checked"], age)
+            self.assertEqual([e["how"] for e in wd.events if e["event"] == "ship_wait"], ["route"], age)
+
+    def test_a_flag_seen_just_after_it_sailed_is_a_walk_on_deck(self):
+        """A flag that shows (a tick late) once the ship moves, within settle s of its last docked reading, is someone
+        who walked on deck just before it sailed: the split stop as before, not a wait for it to dock."""
+        wd, deck, seen, end = Riding.deck_world(self, dock_s=18.0, walkers=())
+        w = walker(wd)
+        w.start("0:650,0,0")
+        st = {"t": None}
+
+        def late(x):
+            car = x.vehicle.view(x.now)
+            if st["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "docked" \
+                    and car["departs_in_sec"] <= 1.0:
+                st["t"] = x.now
+                m = x.m["Owentank"]
+                m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+        wd.run(w, 200, each=late)
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertTrue(w.split)
+        self.assertIn("Owentank 走上了船，船开了", w.why)
+        self.assertEqual([e for e in wd.events if e["event"] == "docked_around"], [])
+
+    def test_a_zeppelin_flag_while_it_comes_in_keeps_the_old_split(self):
+        """A zeppelin (look type zeppelin) is never "docked around" (it docks beside a tower top): a flag that shows
+        while it still comes in is judged as before, here the split stop once the zeppelin moves with the main on it."""
+        wd, deck, seen, end = Riding.deck_world(self, dock_s=18.0, walkers=())
+        wd.vehicle.kind, wd.vehicle.move_s = "zeppelin", 200.0   # 2.5 yd/s: within ship_near_yd of the pier 24 s
+        wd.segments[1]["info"]["transport"] = "格罗姆高—奥格瑞玛 飞艇"
+        w = walker(wd)
+        w.start("0:650,0,0")
+        st = {"t": None}
+
+        def coming(x):
+            car, soon = x.vehicle.view(x.now), x.vehicle.view(x.now + 15.0)
+            if st["t"] is None and (w.r or {}).get("stage") == "dock" and car["state"] == "moving" \
+                    and soon["state"] == "docked" and d3(soon["pos"], [100.0, 2.0, 0.0]) < 1.0:
+                st["t"] = x.now
+                m = x.m["Owentank"]
+                m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+        wd.run(w, 600, each=coming)
+        self.assertIsNotNone(st["t"])
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertTrue(w.split)
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        self.assertLess(stop["t"], st["t"] + 15, "while it still came in")
+        self.assertIn("Owentank 走上了船，船开了", w.why, "the docked zeppelin's rule (it was near), not out of sight")
+        self.assertEqual([e for e in wd.events if e["event"] == "docked_around"], [])
+
+    def test_all_refused_as_aboard_count_by_their_flags_once(self):
+        """All five docked around, the server refuses each board_transport ("already aboard"): one board round, then
+        they count as boarded by their flags (not a board round every tick while it waits)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, refuse_aboard=True)
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (b,) = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual((b["members"], sorted(b["failed"])), ([], sorted(NAMES)), "one board round, all refused")
+        fixes = {(e["t"], e["member"]) for e in wd.events if e["event"] == "deck_fix" and e["how"] == "board"}
+        rest = [c for c in wd.sent("board_transport") if c[0] != b["t"] and (c[0], c[1]) not in fixes]
+        self.assertEqual(rest, [], "no other board round (the deck check's own are item 2's)")
+        self.assertEqual(sorted(c[1] for c in wd.sent("board_transport") if c[0] == b["t"]), sorted(NAMES))
+
+
+class DeckCheck(unittest.TestCase):
+    """small-3 item 2: before the ship sails (docked where they boarded) every member counted aboard is checked
+    (swimming, breath draining, more than 1.5 yd below the main): board_transport again, then move_to where the main
+    stands on deck; while it sails nothing is sent, one deck_breath line a member ("船上 X 在水下掉气（剩 N 秒）")."""
+    go = ShipWaitPoint.go
+
+    def fixes(self, wd, n):
+        return [e for e in wd.events if e["event"] == "deck_fix" and e["member"] == n]
+
+    def test_under_the_deck_while_docked_board_transport_again_then_move_to_the_main(self):
+        """12-10 as it was: the ship docks around all five, Owenlight and Owenblade under its deck at z -2.2; the
+        server refuses their board_transport (already aboard): again once, then 3 s later move_to the main on deck
+        (the docked ship's look says when it sails: keep_departs)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, refuse_aboard=True)
+        wd.keep_departs = True
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        t_board = next(e["t"] for e in wd.events if e["event"] == "board")
+        for n in UNDER:
+            fx = self.fixes(wd, n)
+            self.assertEqual([e["how"] for e in fx], ["board", "move"], (n, fx))
+            self.assertIn("swimming", fx[0]["why"])
+            self.assertIn("breath", fx[0]["why"])
+            self.assertIn("low", fx[0]["why"])
+            self.assertEqual(fx[1]["t"] - fx[0]["t"], 3.0)
+            self.assertEqual(fx[1]["ref"], "Owentank")
+            self.assertLess(d3(fx[1]["to"], seen["tank"][fx[1]["t"]]), 0.2, "where the main stands")
+            self.assertEqual(wd.vehicle.view(fx[1]["t"])["state"], "docked")
+            self.assertTrue([c for c in wd.sent("board_transport", n) if c[0] == fx[0]["t"]])
+            mv = [c for c in wd.sent("move_to", n) if c[0] > t_board]
+            self.assertEqual([c[0] for c in mv], [fx[1]["t"]], "one move_to aboard, while it is docked")
+            ok = next(e for e in wd.events if e["event"] == "deck_ok" and e["member"] == n)
+            self.assertGreater(ok["t"], fx[1]["t"])
+            sail = min(t for t in range(int(t_board), 1400) if wd.vehicle.view(t)["state"] == "moving")
+            self.assertEqual([t for t in wd.wet_t[n] if sail <= t < sail + 50], [], f"{n} rides on deck")
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_breath"], [])
+        self.assertEqual([e for e in self.fixes(wd, "Owentank")], [], "the main on deck")
+
+    def test_the_12_10_ride_as_it_went_is_fixed_on_deck_before_it_sails(self):
+        """Item 1 taken out (the walk and the dock stage as on 12-10: walked_on all five while it still moved in, no
+        board_transport): once it docked, Owenlight and Owenblade, under the deck, get board_transport and ride on
+        deck; no key line."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+        p1, p2, p3, p4 = old_end_and_dock(deck_check=True)
+        with p1, p2, p3, p4:
+            w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        b = next(e for e in wd.events if e["event"] == "board")
+        self.assertEqual(b.get("walked_on"), sorted(NAMES), "as on 12-10")
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(UNDER), "only the two under the deck")
+        for c in boards:
+            self.assertEqual(wd.vehicle.view(c[0])["state"], "docked")
+        self.assertEqual(sorted(e["member"] for e in wd.events if e["event"] == "deck_ok"), sorted(UNDER))
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_breath"], [])
+        docked_t = min(t for t in range(int(b["t"]), 1400) if wd.vehicle.view(t)["state"] == "docked")
+        sail = min(t for t in range(docked_t, 1400) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertTrue(all(docked_t <= e["t"] < sail for e in wd.events if e["event"] == "deck_fix"))
+        for n in UNDER:
+            self.assertEqual([t for t in wd.wet_t[n] if sail <= t < sail + 50], [], f"{n} rides on deck")
+
+    def test_a_second_board_transport_puts_him_on_deck(self):
+        """On land at the wait point, all board with board_transport; the server puts Owenblade under the deck the
+        first time: the second board_transport fixes it, no move_to."""
+        wd = AubWorld()
+        wd.first_board_under = {"Owenblade"}
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        fx = self.fixes(wd, "Owenblade")
+        self.assertEqual([e["how"] for e in fx], ["board"])
+        ok = next(e for e in wd.events if e["event"] == "deck_ok")
+        self.assertEqual((ok["member"], ok["tries"]), ("Owenblade", 1))
+        t_board = next(e["t"] for e in wd.events if e["event"] == "board")
+        self.assertGreaterEqual(fx[0]["t"] - t_board, 4.0, "judged settle s after the board")
+        leave_t = next(e["t"] for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave")
+        self.assertEqual([c for c in wd.sent("move_to", "Owenblade") if t_board < c[0] < leave_t], [])
+        self.assertEqual([e for e in wd.events if e["event"] in ("deck_fix", "deck_ok") and e["member"] != "Owenblade"],
+                         [])
+
+    def test_sailing_under_the_deck_logs_one_key_event_each(self):
+        """Nothing fixes it before it sails (board_transport and move_to refused aboard) and the look says nothing of
+        when it sails (no departs_in_sec, as 12-10's: board_transport only, no last resort): board every 3 s while
+        docked; once it sails nothing is sent to them and each gets one deck_breath line; the ride goes on."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, refuse_aboard=True)
+        wd.refuse_move = True
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        sail = min(t for t in range(1000, 1400) if wd.vehicle.view(t)["state"] == "moving"
+                   and d2(wd.vehicle.view(t - 1)["pos"], AUB_DOCK_LIVE) < 1.0 and wd.vehicle.view(t - 1)["state"] == "docked")
+        keys = [e for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual(sorted(e["member"] for e in keys), sorted(UNDER), keys)
+        for e in keys:
+            self.assertGreaterEqual(e["t"], sail)
+            self.assertIn("breath", e["why"])
+            self.assertTrue(0 < e["left_s"] < 60, e)
+            self.assertEqual(e["at"][2], UNDER_Z)
+        for n in UNDER:
+            fx = self.fixes(wd, n)
+            self.assertEqual([e["how"] for e in fx][:4], ["board"] * 4)
+            self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], "no last resort")
+            self.assertTrue(all(e["t"] < sail for e in fx), "nothing while it sails")
+            self.assertTrue(all(b["t"] - a["t"] >= 3.0 for a, b in zip(fx, fx[1:])))
+            arrive = next(e["t"] for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave")
+            self.assertEqual([c for c in wd.calls if c[1] == n and sail <= c[0] < arrive], [], n)
+        self.assertFalse(w.split)
+
+    def test_a_move_that_takes_him_off_the_deck_is_no_split_while_docked(self):
+        """The move_to on deck takes him off it for 10 s, on the dry pier by the ship (the hull takes him on again): his
+        flag off while it is docked is no split, also once he stands right (under the fix "off" still counts); he
+        shows right on deck, the ride goes on."""
+        wd = AubWorld(water_y=800.0, dock=AUB_DOCK_LIVE, refuse_aboard=True)
+        wd.move_walks_off, wd.keep_departs = 10.0, True
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        for n in UNDER:
+            self.assertEqual([e["how"] for e in self.fixes(wd, n)][:2], ["board", "move"])
+            self.assertTrue([e for e in wd.events if e["event"] == "deck_ok" and e["member"] == n])
+
+    def test_the_check_also_while_others_still_board(self):
+        """The board stage (Owenlight's board_transport refused for 8 s; he stands where he is): Owenblade, put under
+        the deck by his, is checked and fixed there while Owenlight still boards."""
+        wd = AubWorld()
+        wd.first_board_under, wd.no_board = {"Owenblade"}, {"Owenlight"}
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        stages = {}
+
+        def hook(x):
+            st = (w.r or {}).get("stage")
+            stages.setdefault(st, x.now)
+            x.m["Owenlight"]["stuck"] = bool(x.no_board) and st in ("dock", "board")
+            if x.no_board and "board" in stages and x.now - stages["board"] >= 8:
+                x.no_board = set()
+        wd.run(w, 600, each=hook)
+        self.assertEqual(w.phase, "arrived", w.why)
+        fx = self.fixes(wd, "Owenblade")
+        self.assertEqual([e["how"] for e in fx], ["board"])
+        self.assertLess(fx[0]["t"], stages["ride"], "in the board stage")
+        self.assertEqual(sorted(c[1] for c in wd.sent("board_transport") if c[0] >= stages["ride"]), [])
+
+    def test_all_on_deck_without_time_to_board_are_checked_too(self):
+        """Docked around all five with too little time left to board them (departs_in_sec 10.5 s, more than ALL_OFF_S):
+        they stay on it (as before) and the two under the deck are fixed before it sails (their right place shows
+        a tick late, inside the last resort's 10 s: no last resort for a fix that went out just before)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, dock_s=10.5)
+        wd.keep_departs = True
+        w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual([e for e in wd.events if e["event"] == "board" and "walked_on" not in e], [], "no board round")
+        for n in UNDER:
+            fx = self.fixes(wd, n)
+            self.assertEqual([e["how"] for e in fx], ["board"], n)
+            self.assertEqual(fx[0]["sails_in"], 10.5)
+            self.assertTrue([e for e in wd.events if e["event"] == "deck_ok" and e["member"] == n])
+        self.assertEqual([e for e in wd.events if e["event"] in ("deck_breath", "deck_leave")], [])
+
+    def test_all_on_deck_with_no_time_for_a_fix_leave_at_once(self):
+        """Fix round item 4: docked around all five with 9 s left (within ALL_OFF_S): no fix is sent, all five
+        leave_transport in that tick, the next ship is waited for at the dry checkpoint 204 yd off however far; its 9 s
+        are too short to walk up from there (missed: back to the wait point, item 2), the one after takes them (the
+        last resort once a trip)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, dock_s=9.0)
+        wd.keep_departs = True
+        aboard = {}
+        w, seen = self.go(wd, ticks=900, each=lambda x: aboard.__setitem__(x.now, [n for n in NAMES if x.m[n]["aboard"]]))
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual((dl["members"], dl["sails_in"], dl["sent"], dl["dry_yd"]), (sorted(UNDER), 9.0, list(NAMES), 204))
+        self.assertEqual(sorted(c[1] for c in wd.sent("leave_transport") if c[0] == dl["t"]), sorted(NAMES))
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_fix" and e["t"] <= dl["t"]], [], "no fix first")
+        self.assertEqual([e["how"] for e in wd.events if e["event"] == "ship_wait"], ["route", "wet", "all_off", "back"])
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertEqual(aboard[float(sail)], [], "it sailed with nobody aboard")
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertTrue(boards and boards[0]["t"] > sail + 100, "not the ship they left")
+
+    def twelve_ten(self, each=None, setup=None, over=None, world=None, **kw):
+        """12-10 with neither of the two server behaviours the fix hopes for (field tests 1 and 2 of the review):
+        board_transport refused to one aboard, move_to refused aboard; Serenity's Shore docks over the party for its
+        60 s and its look says when it sails. -> (walker, world, {tick: who is aboard})."""
+        wd = (world or AubWorld)(water_y=620.0, dock=AUB_DOCK_LIVE, dock_s=60.0, refuse_aboard=True)
+        wd.refuse_move, wd.keep_departs = True, True
+        for k, v in kw.items():
+            setattr(wd, k, v)
+        if setup:
+            setup(wd)
+        aboard = {}
+
+        def hook(x):
+            aboard[x.now] = [n for n in NAMES if x.m[n]["aboard"]]
+            if each:
+                each(x)
+        w, seen = self.go(wd, ticks=900, each=hook, **(over or {}))
+        return w, wd, aboard
+
+    def test_the_last_resort_on_12_10_s_ship(self):
+        """Fix round item 4 (Supervisor msg_cd24e1ad16cd, a): the ship docks around all five, Owenlight and Owenblade
+        under its deck; board_transport and move_to fix nothing; 10 s before it sails all five leave_transport in one
+        tick (one deck_leave line), it sails with nobody aboard, the party waits for the next one at the dry
+        checkpoint 204 yd off (beyond the 250 yd / half docked time rule's reach: this once), walks up when it docks,
+        boards it with board_transport and rides on deck: no split, nobody's breath runs out."""
+        w, wd, aboard = self.twelve_ten()
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual((dl["members"], dl["sent"], dl["failed"]), (sorted(UNDER), list(NAMES), None))
+        self.assertTrue(8.0 <= dl["sails_in"] <= 10.0, "within 10 s, once the last fix had time to show")
+        self.assertEqual(sorted(dl["why"]), sorted(UNDER))
+        self.assertTrue(all({"swimming", "breath", "low"} <= set(x) for x in dl["why"].values()))
+        self.assertEqual(sorted(c[1] for c in wd.sent("leave_transport") if c[0] == dl["t"]), sorted(NAMES))
+        self.assertEqual([c for c in wd.sent("leave_transport") if dl["t"] < c[0] <= dl["t"] + 3.0], [],
+                         "q2: their flags off a tick late, no second leave (early_left)")
+        fixes = [e for e in wd.events if e["event"] == "deck_fix"]
+        self.assertTrue(fixes and all(not e["ok"] for e in fixes if e["t"] < dl["t"]), "nothing the fix sent worked")
+        self.assertTrue({"board", "move"} <= {e["how"] for e in fixes if e["t"] < dl["t"]})
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertEqual(sail - dl["t"], dl["sails_in"])
+        self.assertEqual(aboard[float(sail)], [], "it sailed with nobody aboard")
+        sws = [e for e in wd.events if e["event"] == "ship_wait"]
+        self.assertEqual([e["how"] for e in sws], ["route", "wet", "all_off"])
+        self.assertEqual((sws[2]["dry_yd"], sws[2]["at"], sws[2]["was"]), (204, sws[1]["dry"], sws[0]["at"]))
+        boards = [e for e in wd.events if e["event"] == "board"]
+        self.assertEqual(len(boards), 2)
+        second = boards[1]
+        self.assertGreater(second["t"], sail + 100, "the next ship")
+        self.assertEqual((second["members"], second.get("carried"), second.get("walked_on")), (sorted(NAMES), None, None))
+        self.assertEqual(wd.vehicle.view(second["t"])["state"], "docked")
+        self.assertEqual([e for e in wd.events if e["event"] in ("deck_breath", "docked_around") and e["t"] > dl["t"]], [])
+        self.assertTrue(all(wd.low[n] > 15.0 for n in NAMES), wd.low)
+        waits = [e["why"] for e in wd.events if e["event"] == "wait" and e["t"] == dl["t"]]
+        self.assertEqual(waits, ["船上 Owenblade、Owenlight 在甲板下掉气，开船前全员下船，等下一班"])
+        # extra fix round item 3: the key event once the statuses show all five off; follow-up 2 item 2 (Supervisor
+        # msg_0c11013bce27): only once the ship they left sailed settle s (4) with nobody back on it
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        self.assertEqual((ao["ok"], ao["t"] - sail, ao["sail_s"], ao["after_s"], ao["sailed"], ao.get("aboard")),
+                         (True, 4.0, 4.0, ao["t"] - dl["t"], True, None))
+        self.assertEqual({k: ao[k] for k in ("members", "why", "sails_in", "car", "how", "to", "dry_yd", "failed")},
+                         {k: dl[k] for k in ("members", "why", "sails_in", "car", "how", "to", "dry_yd", "failed")})
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_leave_still"], [])
+
+    def test_one_still_aboard_after_the_leave_is_asked_again_and_logged(self):
+        """Extra fix round item 3 (Supervisor msg_2269fa712ca3 point 3): the hull keeps Owenblade aboard for 4 s after
+        his leave (his leave and move answer OK, nothing moves him): a status read after the leave shows him aboard,
+        one deck_leave_still line; resend_s + 1 after it leave_transport and the move_to to the dry checkpoint again
+        (off_deck); the key event only once it sailed settle s with him shown off too (follow-up 2 item 2); it sails
+        with nobody aboard. Held for good:
+        asked again every 3 s while it is docked, and once it sailed with him one deck_all_off line ok false (aboard:
+        Owenblade, sailed) before the split stop."""
+        w, wd, aboard = self.twelve_ten(world=StuckAub)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        (still,) = [e for e in wd.events if e["event"] == "deck_leave_still"]
+        self.assertEqual((still["t"] - dl["t"], still["members"], still["unseen"], still["sailed"]),
+                         (2.0, ["Owenblade"], None, False))
+        again = [(c[0] - dl["t"], c[2]) for c in wd.calls if c[1] == "Owenblade" and dl["t"] < c[0] < dl["t"] + 9]
+        self.assertEqual(again[:2], [(3.0, "leave_transport"), (3.0, "move_to")])
+        mv = next(c[3] for c in wd.calls if c[1] == "Owenblade" and c[0] == dl["t"] + 3 and c[2] == "move_to")
+        self.assertLess(d3([mv[k] for k in "xyz"], dl["to"]), 0.1, "to the dry checkpoint")
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertTrue(ao["ok"] and ao["t"] == sail + 4.0, (ao, sail))
+        self.assertEqual(aboard[float(sail)], [], "it sailed with nobody aboard")
+        # held for good
+        w, wd, aboard = self.twelve_ten(world=StuckAub, stuck_s=999.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        leaves = [c[0] - dl["t"] for c in wd.sent("leave_transport", "Owenblade") if c[0] >= dl["t"]]
+        self.assertEqual(leaves, [0.0, 3.0, 6.0], "every resend_s + 1 while it is docked")
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        self.assertEqual((ao["ok"], ao["aboard"], ao["unseen"], ao["sailed"]), (False, ["Owenblade"], None, True))
+        self.assertTrue(sail <= ao["t"] <= stop["t"] and ao["seq"] < stop["seq"], (ao, stop))
+        self.assertEqual(aboard[float(sail)], ["Owenblade"])
+        # Owenheal's leave fails every time and the hull holds him 4 s: the move_to after each failed leave (off_deck)
+        # gets him off once the hull lets go, before it sails
+        st = {"sail": None}
+
+        def clear(x):
+            if [e for e in x.events if e["event"] == "deck_leave"] and st["sail"] is None \
+                    and x.vehicle.view(x.now)["state"] == "moving":
+                st["sail"], x.no_leave = x.now, set()
+        w, wd, aboard = self.twelve_ten(world=StuckAub, each=clear, stuck="Owenheal", no_leave={"Owenheal"})
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        again = [(c[0] - dl["t"], c[2]) for c in wd.calls if c[1] == "Owenheal" and dl["t"] <= c[0] < st["sail"]]
+        self.assertEqual(again[:6], [(0.0, "leave_transport"), (0.0, "move_to"), (3.0, "leave_transport"),
+                                     (3.0, "move_to"), (6.0, "leave_transport"), (6.0, "move_to")])
+        offs = [e for e in wd.events if e["event"] == "off_deck" and e["t"] > dl["t"]]
+        self.assertEqual([(e["t"] - dl["t"], e["members"], e["failed"], e["moved"]) for e in offs][:2],
+                         [(3.0, [], ["Owenheal"], ["Owenheal"]), (6.0, [], ["Owenheal"], ["Owenheal"])])
+        self.assertEqual(aboard[st["sail"]], [], "it sailed with nobody aboard")
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        self.assertEqual((ao["ok"], ao["failed"]), (True, ["Owenheal"]))
+
+    def test_the_watch_counts_a_fresh_status_read_after_the_leave_only(self):
+        """Extra fix round item 3, _all_off_watch alone; follow-up 2 item 2 (review-small3-followup2-20261210 item 2,
+        Supervisor msg_0c11013bce27): all five's flags off by a status read after the leave: nothing while the ship is
+        docked here, nor settle s (4) after it sailed; then deck_all_off ok (sail_s). A status 5 s old (older than
+        status_s + 1), one read as the leave went, or (the reviewer's surviving mutant p1) one 1 s old in a record 1.5 s
+        old: never counted, ok false settle s after it sailed (unseen); none since it sailed: ok false too."""
+        wd, w, mem, car, aboard = self.deck_walker({n: {"transport": False} for n in NAMES})
+        gone = dict(car, state="moving")
+
+        def watch(now, age, ts=None, car_=car):
+            for n in NAMES:
+                mem[n]["status_age_s"] = age
+            w._all_off_watch({"status_s": 1, "ts": now if ts is None else ts}, list(NAMES), mem, car_, now)
+            return [e for e in wd.events if e["event"] == "deck_all_off"]
+
+        def start():
+            wd.events.clear()
+            w.r["all_off_check"] = {"t": 1000.0, "car": AUB_SHIP, "seen": {}, "off": set(), "still": None,
+                                    "sail_t": None, "line": {"members": ["Owenblade"]}}
+        start()
+        self.assertEqual(watch(1006.0, 1.0), [], "all off, still docked here")
+        self.assertEqual(watch(1009.0, 1.0, car_=gone), [], "it sails")
+        self.assertEqual(watch(1012.0, 1.0, car_=gone), [], "3 s after")
+        (ao,) = watch(1013.0, 1.0, car_=gone)
+        self.assertEqual((ao["ok"], ao["after_s"], ao["sail_s"], ao["sailed"], ao["members"]),
+                         (True, 13.0, 4.0, True, ["Owenblade"]))
+        self.assertIsNone(w.r["all_off_check"])
+        for label, age, ts, view_age in (("5 s old", 5.0, None, 0.0), ("read as the leave went", 1.0, 1001.0, 0.0),
+                                         ("p1: 1 s old in a record 1.5 s old", 1.0, None, 1.5)):
+            start()
+            w.view_age_s = view_age
+            self.assertEqual(watch(1001.0, age, ts=ts, car_=gone), [], label)
+            self.assertEqual(watch(1004.0, age, ts=ts, car_=gone), [], label)
+            (ao,) = watch(1005.0, age, ts=ts, car_=gone)
+            self.assertEqual((ao["ok"], ao["aboard"], ao["unseen"], ao["sailed"]), (False, None, sorted(NAMES), True),
+                             label)
+        w.view_age_s = 0.5                                  # the control of p1: 1 s old in a record 0.5 s old
+        start()
+        watch(1002.0, 1.0, car_=gone)
+        (ao,) = watch(1006.0, 1.0, car_=gone)
+        self.assertTrue(ao["ok"], ao)
+        w.view_age_s = 0.0
+        start()                                             # off after the leave, nothing fresh since it sailed
+        watch(1006.0, 1.0)
+        watch(1009.0, 1.0, car_=gone)
+        (ao,) = watch(1013.0, 5.0, car_=gone)
+        self.assertEqual((ao["ok"], ao["unseen"]), (False, sorted(NAMES)), "no status since it sailed")
+
+    def test_the_watch_logs_one_the_hull_takes_back(self):
+        """Follow-up 2 item 2: Owenblade shows off the ship after the leave, the hull takes him back before it sails
+        (a fresh status shows him aboard again): a deck_leave_still line (retaken), off again: nothing, aboard again: one
+        more; it sails with him: ok false settle s later (aboard, retaken), not the ok of the first reading. All five
+        seen off then all five ride it (the move's final call): ok false at once, aboard also from the dock stage's
+        flags while the watch's own statuses lag (aboard=)."""
+        wd, w, mem, car, aboard = self.deck_walker({n: {"transport": False, "status_age_s": 1.0} for n in NAMES})
+        gone = dict(car, state="moving")
+        w.r["all_off_check"] = {"t": 1000.0, "car": AUB_SHIP, "seen": {}, "off": set(), "still": None,
+                                "sail_t": None, "line": {"members": ["Owenblade"]}}
+
+        def watch(now, on=(), car_=car, final=False, aboard=()):
+            for n in NAMES:
+                mem[n]["transport"] = n in on
+            w._all_off_watch({"status_s": 1, "ts": now}, list(NAMES), mem, car_, now, final=final, aboard=aboard)
+            return [e for e in wd.events if e["event"] in ("deck_all_off", "deck_leave_still")]
+        self.assertEqual(watch(1003.0), [], "all off")
+        (still,) = watch(1005.0, on=["Owenblade"])
+        self.assertEqual((still["event"], still["members"], still["retaken"], still["sailed"]),
+                         ("deck_leave_still", ["Owenblade"], ["Owenblade"], False))
+        self.assertEqual(len(watch(1006.0, on=["Owenblade"])), 1, "the same set: no second line")
+        self.assertEqual(len(watch(1007.0)), 1, "off again: no line")
+        self.assertEqual(len(watch(1008.0, on=["Owenblade"])), 2, "aboard again: one more")
+        self.assertEqual(len(watch(1009.0, on=["Owenblade"], car_=gone)), 2)
+        got = watch(1013.0, on=["Owenblade"], car_=gone)
+        ao = got[-1]
+        self.assertEqual((ao["event"], ao["ok"], ao["aboard"], ao["retaken"], ao["unseen"], ao["sailed"]),
+                         ("deck_all_off", False, ["Owenblade"], ["Owenblade"], None, True))
+        wd.events.clear()
+        w.r["all_off_check"] = {"t": 1000.0, "car": AUB_SHIP, "seen": {}, "off": set(), "still": None,
+                                "sail_t": None, "line": {"members": ["Owenblade"]}}
+        watch(1003.0)
+        for n in NAMES:
+            mem[n]["status_age_s"] = 5.0                     # the statuses lag: the watch sees nobody back on it
+        (ao,) = watch(1010.0, on=NAMES, car_=gone, final=True, aboard=list(NAMES))
+        self.assertEqual((ao["ok"], ao["aboard"], ao["retaken"], ao["sailed"]),
+                         (False, sorted(NAMES), sorted(NAMES), True))
+        self.assertIsNone(w.r["all_off_check"])
+
+    def test_the_hull_takes_all_five_back_ok_false_as_they_ride_it(self):
+        """Follow-up 2 item 2 in a run (the reviewer's probe C, its surviving mutant p5): the hull takes everyone off it
+        again 1 s after a leave; they are asked again while it is docked and still ride the ship they left: before, one
+        deck_all_off ok true 2 s after the leave and nothing once they rode it; now deck_leave_still lines (retaken) and
+        one ok false (aboard all five, retaken) as the dock stage counts them aboard, before that board line."""
+        w, wd, aboard = self.twelve_ten(leave_off_s=1.0)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        rode = next(e for e in wd.events if e["event"] == "board" and e["t"] > dl["t"])
+        self.assertEqual((ao["ok"], ao["aboard"], ao["retaken"], ao["sailed"]), (False, sorted(NAMES), sorted(NAMES), True))
+        self.assertEqual((rode["walked_on"], rode["t"]), (sorted(NAMES), ao["t"]))
+        self.assertIn("departs_in_sec", rode, "the ship still in sight near the pier (not the out-of-sight way)")
+        self.assertLess(ao["seq"], rode["seq"])
+        stills = [e for e in wd.events if e["event"] == "deck_leave_still"]
+        self.assertTrue(stills and all(e["retaken"] == sorted(NAMES) for e in stills[1:]), stills)
+
+    def out_of_sight(self, rest):
+        """The dock stage after the last resort when the ship they left is out of sight (car None) with some (rest) or
+        all five flagged aboard for long, the watch's own statuses 5 s old: -> (walker, world, now)."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        while not ((w.r or {}).get("kind") == "boat"):
+            wd.advance()
+            w.tick()
+        now, r = wd.now, w.r
+        on = [n for n in NAMES if not rest or n in UNDER]
+        far = [6400.0, 1100.0, 0.0]                     # it sailed 300 yd off
+        r.update(stage="dock", early_left={n: now - 20.0 for n in NAMES}, flags={n: (n in on, now - 10.0) for n in NAMES},
+                 all_off=now - 20.0, all_off_check={"t": now - 20.0, "car": AUB_SHIP, "sail_t": None, "still": [],
+                                                    "seen": {n: (False, now - 18.0) for n in NAMES}, "off": set(NAMES),
+                                                    "line": {"members": sorted(UNDER)}})
+        mem = {n: dict(copy.deepcopy(wd.m[n]), transport=n in on, status_age_s=5.0,
+                       pos=list(far) if n in on else list(AUB_DOCK_LIVE)) for n in NAMES}
+        for k in ("goal", "follow", "stuck", "land", "aboard"):
+            for m in mem.values():
+                m.pop(k, None)
+        cars = {AUB_SHIP: {"id": AUB_SHIP, "type": "ship", "state": "moving", "pos": list(far)}}
+        mp = mem["Owentank"]["pos"]
+        w._dock_ship({"status_s": 1, "ts": now}, list(NAMES), mem, None, cars, mp, now, 0.0, 900.0)
+        return w, wd, on
+
+    def test_the_watch_s_ok_false_out_of_sight(self):
+        """Follow-up 2 item 2 (the reviewer's surviving mutants p6 p7): the ship they left out of sight with Owenlight
+        and Owenblade flagged aboard and the rest on the pier: the split stop, one deck_all_off ok false just before it
+        (aboard: those two, from the dock stage's flags: the watch's own statuses are 5 s old); all five flagged aboard
+        and the ship near the main: they ride it, ok false (aboard all five) before that board line."""
+        w, wd, on = self.out_of_sight(rest=True)
+        self.assertTrue(w.split)
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        self.assertEqual((ao["ok"], ao["aboard"], ao["retaken"], ao["sailed"]), (False, sorted(UNDER), sorted(UNDER), True))
+        self.assertLess(ao["seq"], stop["seq"])
+        self.assertIn("在船上，", stop["why"])
+        w, wd, on = self.out_of_sight(rest=False)
+        self.assertEqual(w.r["stage"], "ride")
+        (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+        b = next(e for e in wd.events if e["event"] == "board" and e.get("walked_on"))
+        self.assertEqual((ao["ok"], ao["aboard"], b["walked_on"]), (False, sorted(NAMES), sorted(NAMES)))
+        self.assertNotIn("departs_in_sec", b, "the out-of-sight way")
+        self.assertLess(ao["seq"], b["seq"])
+
+    def beside(self, **over):
+        """deck_walker with Owenblade in the water beside the docked ship (flag off, swimming, his breath draining, his
+        status 0.5 s old) and the walk's last dry checkpoint known; -> (world, walker, mem, car, aboard, tick):
+        tick(t, age, **his status) runs the deck check at t (sails_in 40 s at 1000)."""
+        m = {"pos": [0.0, 26.0, 0.0], "transport": False, "swimming": True, "status_age_s": 0.5,
+             "breath": {"remaining_sec": 40, "max_sec": 60, "state": "draining"}}
+        m.update(over)
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": m})
+        w.segments, w.seg_i = wd.segments, 1
+        w.r.update(sent={}, dry={"at": [0.0, -200.0, 0.0], "t": 900.0}, car_type="ship")
+
+        def tick(t, age=0.5, **st):
+            wd.now = t
+            mem["Owenblade"].update(status_age_s=age, **st)
+            return w._deck_check({"status_s": 1, "ts": t}, mem, car, t, aboard, at_origin=True,
+                                 sails_in=40.0 - (t - 1000.0))
+        return wd, w, mem, car, aboard, tick
+
+    def handoffs(self, wd):
+        return [e for e in wd.events if e["event"] == "deck_handoff"]
+
+    def test_the_handoff_after_two_failed_boards(self):
+        """Follow-up 2 item 3 (review-small3-followup2-20261210 item 3, Supervisor msg_e1df68322981), _deck_check alone:
+        Owenblade in the water beside the docked ship, his flag off, swimming, his breath draining: board at 1000, move
+        at 1003, board at 1006; the fresh statuses read after each board still say he is not aboard (1001, 1007): at 1007
+        he is handed to the guards: one move_to to the walk's last dry checkpoint in that tick, one deck_handoff line,
+        then nothing (no fix, not under a fix: the last resort's trigger, _handed) while it is docked; back on its deck
+        by himself: deck_ok, the mark goes."""
+        wd, w, mem, car, aboard, tick = self.beside()
+        self.assertEqual(tick(1000.0), ["Owenblade"])
+        for t in (1001.0, 1003.0, 1006.0):
+            self.assertEqual(tick(t), ["Owenblade"], t)
+        self.assertEqual([(e["t"], e["how"]) for e in wd.events if e["event"] == "deck_fix"],
+                         [(1000.0, "board"), (1003.0, "move"), (1006.0, "board")])
+        self.assertEqual(self.handoffs(wd), [])
+        n0 = len(wd.calls)
+        self.assertEqual(tick(1007.0), [], "the guards' now")
+        (h,) = self.handoffs(wd)
+        self.assertEqual((h["member"], h["boards"], h["tries"], h["to"], h["moved"], h["sails_in"], h["then"],
+                          h["left_s"], h["car"]),
+                         ("Owenblade", 2, 3, [0.0, -200.0, 0.0], True, 33.0, "all_off", 40, AUB_SHIP))
+        self.assertTrue({"swimming", "breath", "off"} <= set(h["why"]), h)
+        self.assertEqual([(c[1], c[2], [c[3][k] for k in "xyz"]) for c in wd.calls[n0:]],
+                         [("Owenblade", "move_to", [0.0, -200.0, 0.0])], "one move_to to the shore in that tick")
+        n1 = len(wd.calls)
+        for t in range(1008, 1016):
+            self.assertEqual(tick(float(t)), [], t)
+        self.assertEqual(wd.calls[n1:], [], "nothing to him from here")
+        self.assertEqual(len(self.handoffs(wd)), 1)
+        self.assertEqual((w._handed(car), w._wet("Owenblade")), (["Owenblade"], True))
+        self.assertEqual(w._handed(dict(car, state="moving")), [], "only while it is docked")
+        moving = dict(car, state="moving")                  # it sails without him: no "船上 X 在水下掉气" line for him
+        w._deck_check({"status_s": 1, "ts": 1015.5}, mem, moving, 1015.5, aboard, at_origin=False, sails_in=None)
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_breath"], [])
+        tick(1016.0, pos=[0.0, 6.0, 3.0], transport=True, swimming=False, breath=None)
+        self.assertEqual([e["member"] for e in wd.events if e["event"] == "deck_ok"], ["Owenblade"])
+        self.assertEqual((w._handed(car), w._wet("Owenblade")), ([], False))
+
+    def test_the_handoff_s_count(self):
+        """Follow-up 2 item 3's counter cases, as the review lists them: a status read before the board (late: the
+        probe B2) or too old is no failed board; the breath not draining (swimming on the surface): board_transport
+        goes on, no handoff; a fresh status after a board that says he is aboard clears the count; the move fix neither
+        counts (a status after it saying not aboard) nor clears (one saying aboard); one aboard under the deck (swimming,
+        draining) is never handed (his board is no fail: the last resort is his way)."""
+        def first(**kw):
+            """the board at 1000 judged at 1001 (or as kw says), the move at 1003, the board at 1006 -> tick."""
+            wd, w, mem, car, aboard, tick = self.beside(**kw)
+            for t in (1000.0, 1001.0, 1003.0, 1006.0):
+                tick(t)
+            return wd, w, tick
+        wd, w, tick = first()
+        tick(1007.0, age=2.0)                              # read at 1005: before the board at 1006
+        self.assertEqual(self.handoffs(wd), [], "read before the board")
+        tick(1008.0)
+        self.assertEqual([e["t"] for e in self.handoffs(wd)], [1008.0], "the next one read after it")
+        wd, w, tick = first()
+        for t in range(1007, 1013):
+            tick(float(t), age=2.5)
+        self.assertEqual(self.handoffs(wd), [], "too old")
+        self.assertEqual([e["t"] for e in wd.events if e["event"] == "deck_fix"][-2:], [1009.0, 1012.0], "fixes go on")
+        recovering = {"remaining_sec": 50, "max_sec": 60, "state": "recovering"}
+        wd, w, tick = first(breath=recovering)
+        for t in range(1007, 1013):
+            tick(float(t))
+        self.assertEqual(self.handoffs(wd), [], "breathing")
+        self.assertEqual([(e["t"], e["how"]) for e in wd.events if e["event"] == "deck_fix"][-2:],
+                         [(1009.0, "move"), (1012.0, "board")])
+        self.assertEqual(w.r["deck"]["Owenblade"]["miss"], 2, "the boards at 1000 and 1006 (1012's not judged yet)")
+        tick(1013.0)
+        self.assertEqual(w.r["deck"]["Owenblade"]["miss"], 3)
+        tick(1014.0, transport=True, pos=[0.0, 6.0, -2.2], breath=dict(recovering, state="draining"))
+        self.assertEqual(self.handoffs(wd), [], "three failed boards, then aboard under the deck: the last resort's way")
+        wd, w, mem, car, aboard, tick = self.beside()    # aboard after a board clears one failed board
+        for t in (1000.0, 1001.0, 1003.0, 1006.0):        # 1000 failed (1001)
+            tick(t)
+        tick(1007.0, transport=True)                     # the board at 1006 worked: cleared
+        for t in (1009.0, 1012.0, 1013.0, 1015.0):        # 1012 failed (1013): one again
+            tick(t, transport=False)
+        self.assertEqual(self.handoffs(wd), [], "one failed board since")
+        tick(1018.0)
+        tick(1019.0)
+        self.assertEqual([e["t"] for e in self.handoffs(wd)], [1019.0])
+        wd, w, mem, car, aboard, tick = self.beside()    # the move's status: not aboard, no count
+        for t in (1000.0, 1001.0, 1003.0):
+            tick(t)
+        tick(1004.0)
+        tick(1005.0)
+        self.assertEqual(self.handoffs(wd), [], "a move is no failed board")
+        tick(1006.0)
+        tick(1007.0)
+        self.assertEqual([e["t"] for e in self.handoffs(wd)], [1007.0])
+        wd, w, mem, car, aboard, tick = self.beside()    # the move's status: aboard, no clear
+        for t in (1000.0, 1001.0, 1003.0):
+            tick(t)
+        tick(1004.0, transport=True)
+        tick(1005.0, transport=False)
+        tick(1006.0)
+        tick(1007.0)
+        self.assertEqual([e["t"] for e in self.handoffs(wd)], [1007.0], "a move clears nothing")
+        wd, w, mem, car, aboard, tick = self.beside(transport=True, pos=[0.0, 6.0, -2.2])   # under the deck
+        for t in range(1000, 1016):
+            tick(float(t))
+        self.assertEqual(self.handoffs(wd), [], "aboard: never")
+        self.assertEqual(w.r["deck"]["Owenblade"].get("miss"), 0)
+
+    def test_the_handoff_s_move_goes_once_the_backoff_lets_it(self):
+        """Follow-up 2 item 3: the backoff holds Owenblade's calls in the handoff's tick: the line says moved false, the
+        move_to to the shore goes on the next tick it is not held, once."""
+        wd, w, mem, car, aboard, tick = self.beside()
+        for t in (1000.0, 1001.0, 1003.0, 1006.0):
+            tick(t)
+        with mock.patch.object(Walker, "_held", lambda self_, n: n == "Owenblade"):
+            tick(1007.0)
+            tick(1008.0)
+        (h,) = self.handoffs(wd)
+        self.assertEqual((h["t"], h["moved"]), (1007.0, False))
+        self.assertEqual([c for c in wd.calls if c[0] >= 1007.0], [], "held")
+        for t in (1009.0, 1010.0, 1011.0, 1015.0):
+            tick(t)
+        self.assertEqual([(c[0], c[2], [c[3][k] for k in "xyz"]) for c in wd.calls if c[0] >= 1007.0],
+                         [(1009.0, "move_to", [0.0, -200.0, 0.0])])
+
+    def test_the_dock_stage_leaves_the_guards_one_alone(self):
+        """Follow-up 2 item 3: Owenblade handed to the guards, still in the water (wet): the dock stage's board,
+        approach, leave and gathering send him nothing (the others get theirs); a status too old, one read before the
+        handoff or one saying he swims changes nothing; a fresh one read after it saying he does not swim: one
+        deck_handoff_dry line, from then on he is treated as the others."""
+        wd, w, mem, car, aboard = self.deck_walker({n: {"transport": False, "pos": [0.0, -100.0 - 3 * k, 0.0]}
+                                                    for k, n in enumerate(NAMES)})
+        w.segments, w.seg_i = wd.segments, 1
+        w.r.update(car_type="ship", boarded=set(), sent={}, early_left={}, shaky=[], land=[0.0, -40.0, 0.0],
+                   land_how="dry", flags={n: (False, 900.0) for n in NAMES},
+                   handoff={"Owenblade": {"t": 999.0, "car": "old", "wet": True, "to": None, "moved": False}})
+        mp = mem["Owentank"]["pos"]
+
+        def sent_to(tool):
+            got = sorted({c[1] for c in wd.calls if c[2] == tool})
+            wd.calls.clear()
+            return got
+        others = sorted(n for n in NAMES if n != "Owenblade")
+        w._board(list(NAMES), car, 1000.0)
+        self.assertEqual(sent_to("board_transport"), others)
+        w.r["boarded"], w.r["sent"] = set(), {}
+        w._approach(list(NAMES), car, mem, 1000.0)
+        self.assertEqual(sent_to("move_to"), others)
+        w.r["sent"] = {}
+        w._off_deck(list(NAMES), car, 1000.0)
+        self.assertEqual(sent_to("leave_transport"), others)
+        w.r.update(sent={}, early_left={n: 900.0 for n in NAMES})      # after the last resort's leave
+        w._stay_on_land(list(NAMES), mem, car, mp, 1000.0)
+        self.assertEqual(sent_to("move_to"), others, "the main walks to the dry point, the others gather there")
+        v = {"status_s": 1, "ts": 1000.0}
+        for t0, over in ((990.0, {"status_age_s": 2.5, "swimming": False}),      # too old
+                         (999.0, {"status_age_s": 1.5, "swimming": False}),      # read before the handoff
+                         (990.0, {"status_age_s": 0.5, "swimming": True})):      # swimming
+            w.r["handoff"]["Owenblade"]["t"] = t0
+            mem["Owenblade"].update(over)
+            w._handoff_dry(v, list(NAMES), mem, 1000.0)
+            self.assertTrue(w._wet("Owenblade"), (t0, over))
+        w.r["handoff"]["Owenblade"]["t"] = 999.0
+        mem["Owenblade"].update(status_age_s=0.5, swimming=False)
+        w._handoff_dry(v, list(NAMES), mem, 1000.0)
+        self.assertFalse(w._wet("Owenblade"))
+        (dry,) = [e for e in wd.events if e["event"] == "deck_handoff_dry"]
+        self.assertEqual((dry["member"], dry["after_s"]), ("Owenblade", 1.0))
+        w.r.update(boarded=set(), sent={})
+        w._board(list(NAMES), car, 1001.0)
+        self.assertEqual(sent_to("board_transport"), sorted(NAMES))
+
+    def test_the_last_resort_for_one_the_guards_have(self):
+        """Follow-up 2 item 3, _last_resort alone: Owenblade handed to the guards on this ship counts as its trigger
+        (why handoff): 10 s or less before it sails the other four leave_transport and get the move_to to the dry
+        checkpoint, he gets neither; the lines say so; the wait "Owenblade 在船边水下上不了船（交给了守护），开船前其余的人下船".
+        More than 10 s, the last resort spent this trip, the ship moving, or the handoff on another ship: nothing."""
+        def case(sails_in=9.0, spent=False, state="docked", hcar=AUB_SHIP):
+            wd, w, mem, car, aboard_ = self.deck_walker({})
+            w.segments, w.seg_i = wd.segments, 1
+            w.r.update(car_type="ship", early_left={}, sent={}, land=[0.0, -40.0, 0.0], on_t={}, deck={},
+                       dry={"at": [0.0, -200.0, 0.0], "t": 900.0}, all_off=900.0 if spent else None,
+                       handoff={"Owenblade": {"t": 990.0, "car": hcar, "wet": True, "to": [0.0, -200.0, 0.0],
+                                              "moved": True}})
+            got = w._last_resort({"status_s": 1}, list(NAMES), dict(car, state=state), 1000.0, sails_in)
+            return got, wd, w
+        got, wd, w = case()
+        others = [n for n in NAMES if n != "Owenblade"]
+        self.assertEqual(got, ["Owenblade"])
+        self.assertEqual([c[1] for c in wd.calls if c[2] == "leave_transport"], others)
+        self.assertEqual([c[1] for c in wd.calls if c[2] == "move_to"], others)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual((dl["why"], dl["handoff"], dl["sent"] + (dl["failed"] or []), dl["moved"]),
+                         ({"Owenblade": ["handoff"]}, ["Owenblade"], others, others), "(nobody aboard in this world)")
+        self.assertEqual(w.r["all_off_check"]["line"]["handoff"], ["Owenblade"])
+        self.assertEqual(w._leave_text(got), "Owenblade 在船边水下上不了船（交给了守护），开船前其余的人下船，等下一班")
+        for kw in ({"sails_in": 10.5}, {"spent": True}, {"state": "moving"}, {"hcar": "another"}):
+            got, wd, w = case(**kw)
+            self.assertEqual((got, wd.calls), ([], []), kw)
+
+    def handoff_run(self, mode, dock_s, spent=False):
+        """BesideAub (the review's probe S with the breath): -> (walker, world, {tick: who is aboard}, sail time);
+        spent: this trip's last resort already used (the review's test 2)."""
+        wd = BesideAub(mode=mode, dock_s=float(dock_s))
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        aboard = {}
+
+        def hook(x):
+            aboard[x.now] = [n for n in NAMES if x.m[n]["aboard"]]
+            if spent and (w.r or {}).get("kind") == "boat" and "all_off" not in w.r:
+                w.r["all_off"] = -1.0
+        wd.run(w, 1200, each=hook)
+        b = next(e for e in wd.events if e["event"] == "board")
+        sail = min(t for t in range(int(b["t"]), int(b["t"]) + 90) if wd.vehicle.view(t)["state"] == "moving")
+        return w, wd, aboard, float(sail)
+
+    def test_a_handoff_with_the_last_resort_spent_is_the_split_stop(self):
+        """Follow-up 2 item 3, the review's test 2: Owenblade's board_transport puts him under the deck, the fix's move_to
+        takes him off it into the water beside it, his board_transport there fails (error) or answers OK and does
+        nothing (noop); his breath drains under the hull; this trip's last resort already used. After two failed boards
+        he is handed to the guards: from then until it sails longmove sends him only the one move_to to the shore (no
+        board_transport, leave_transport, follow); it sails with the other four, the split stop as before (its words)."""
+        for mode in ("error", "noop"):
+            for dock_s in (26, 60):
+                label = (mode, dock_s)
+                w, wd, aboard, sail = self.handoff_run(mode, dock_s, spent=True)
+                self.assertEqual(w.phase, "stopped", label)
+                self.assertTrue(w.split, label)
+                self.assertEqual(w.why, "Owenblade 不在船上，队伍分开了（船上的人到了对岸要 leave_transport 下船）", label)
+                (h,) = [e for e in wd.events if e["event"] == "deck_handoff"]
+                self.assertEqual((h["boards"], h["then"], h["moved"]), (2, "split", True), label)
+                calls = [(c[0], c[2]) for c in wd.calls if c[1] == "Owenblade" and c[0] >= h["t"]]
+                self.assertEqual(calls, [(h["t"], "move_to")], label)
+                self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], label)
+                self.assertEqual(aboard[sail], [n for n in NAMES if n != "Owenblade"], label)
+
+    def test_a_handoff_takes_the_others_off_and_all_wait_for_the_next_ship(self):
+        """Follow-up 2 item 3, the review's test 3 (Supervisor msg_e1df68322981: the others leave too while the ship is
+        still docked and this trip's last resort was not used): handed 39 / 15 s before it sails, the other four leave in
+        the last resort's time (10 s); handed within it (5 / 9 s), in that tick. Owenblade gets no leave_transport and no
+        move_to there, nothing from the handoff until a fresh status says he is out of the water (deck_handoff_dry);
+        then he gathers as usual; it sails with nobody aboard, the next ship takes all five, no split."""
+        for mode in ("error", "noop"):
+            for dock_s in (26, 30, 36, 60):
+                label = (mode, dock_s)
+                w, wd, aboard, sail = self.handoff_run(mode, dock_s)
+                self.assertEqual(w.phase, "arrived", (label, w.why))
+                self.assertFalse(w.split, label)
+                (h,) = [e for e in wd.events if e["event"] == "deck_handoff"]
+                (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+                self.assertEqual((h["then"], dl["members"], dl["why"], dl["handoff"]),
+                                 ("all_off", ["Owenblade"], {"Owenblade": ["handoff"]}, ["Owenblade"]), label)
+                self.assertEqual(dl["t"], h["t"] if h["sails_in"] <= 10.0 else sail - 10.0, label)
+                self.assertEqual(dl["sent"], [n for n in NAMES if n != "Owenblade"], label)
+                (dry,) = [e for e in wd.events if e["event"] == "deck_handoff_dry"]
+                self.assertTrue(dry["t"] > h["t"], label)
+                calls = [(c[0], c[2]) for c in wd.calls if c[1] == "Owenblade" and h["t"] <= c[0] < dry["t"]]
+                self.assertEqual(calls, [(h["t"], "move_to")], (label, "nothing more until he is out of the water"))
+                self.assertEqual(aboard[sail], [], (label, "it sailed with nobody aboard"))
+                boards = [e for e in wd.events if e["event"] == "board"]
+                self.assertEqual((len(boards), boards[1]["members"]), (2, sorted(NAMES)), label)
+                self.assertGreater(boards[1]["t"], sail + 100, label)
+                self.assertTrue(all(wd.low[n] > 40.0 for n in NAMES), (label, wd.low))
+
+    # fix round 4 (review-small3-followup3-20261210, Supervisor msg_b375513bad02): the handoff ends once a fresh status
+    # says he is aboard again (item 1), its held move_to goes from the dock stage too (item 2), the mark is for one stop
+    # of the ship (item 3)
+    def retake_run(self, dock_s, after_s, spent=False):
+        """The reviewer's probe_retake / probe_retake_spent: BesideAub (board error); after_s after the deck_handoff,
+        the ship still docked, the hull takes Owenblade back under its deck (UNDER_Z: swimming, his breath draining);
+        spent: this trip's last resort used already. -> (walker, world, {tick: who is aboard}, the handoff's time, the
+        time he was put back, the time it sails)."""
+        wd = BesideAub(mode="error", dock_s=float(dock_s))
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        st, aboard = {"h": None, "put": None}, {}
+
+        def hook(x):
+            h = [e for e in x.events if e["event"] == "deck_handoff"]
+            if h and st["h"] is None:
+                st["h"] = h[0]["t"]
+            car, m = x.vehicle.view(x.now), x.m["Owenblade"]
+            if st["h"] is not None and st["put"] is None and x.now >= st["h"] + after_s and car["state"] == "docked" \
+                    and d2(car["pos"], x.dock) < 60.0:
+                st["put"] = x.now
+                m["aboard"], m["transport"], m["goal"], m["follow"] = car["id"], True, None, None
+                m["deck_off"], m["left_deck"] = [0.0, 0.0, UNDER_Z], False
+                m["pos"] = [car["pos"][k] + m["deck_off"][k] for k in range(3)]
+            aboard[x.now] = [n for n in NAMES if x.m[n]["aboard"]]
+            if spent and (w.r or {}).get("kind") == "boat" and "all_off" not in w.r:
+                w.r["all_off"] = -1.0
+        wd.run(w, 700, each=hook)
+        self.assertIsNotNone(st["put"])
+        sail = min(t for t in range(int(st["h"]), int(st["h"]) + 90) if wd.vehicle.view(t)["state"] == "moving")
+        return w, wd, aboard, st["h"], st["put"], float(sail)
+
+    def test_one_the_hull_takes_back_after_the_handoff_is_the_deck_check_s_again(self):
+        """Fix round 4 item 1 (review-small3-followup3-20261210 item 1, the probe probe_retake, docked 60 s): handed at
+        1111, the hull takes him back under the deck. 3 s later (the ride stage): the first fresh status read after the
+        handoff that says he is aboard ends it (one deck_handoff_back), the deck check fixes him again in that tick;
+        26 s later (after the last resort's leave at 1140, the dock stage): the same there, and the dock stage's
+        leave_transport goes to him too. Both times it sails with nobody aboard and the next ship takes all five
+        (before: the split stop, Owenblade alone aboard, nothing sent to him)."""
+        for after_s, stage in ((3.0, "ride"), (26.0, "dock")):
+            w, wd, aboard, h, put, sail = self.retake_run(60, after_s)
+            label = (after_s, w.why)
+            self.assertEqual(aboard[sail], [], (label, "it sailed with nobody aboard"))
+            self.assertEqual((w.phase, w.split), ("arrived", False), label)
+            (back,) = [e for e in wd.events if e["event"] == "deck_handoff_back"]
+            self.assertEqual((back["member"], back["stage"], back["car"], back["wet"]),
+                             ("Owenblade", stage, AUB_SHIP, True), label)
+            self.assertTrue(put < back["t"] < sail, (label, back))
+            if stage == "ride":
+                self.assertEqual([e["t"] for e in self.fixes(wd, "Owenblade") if e["t"] >= back["t"]][:1],
+                                 [back["t"]], (label, "the fix again in that tick"))
+            else:
+                (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+                self.assertLess(dl["t"], back["t"], label)
+                leaves = [c[0] for c in wd.sent("leave_transport", "Owenblade") if back["t"] <= c[0] < sail]
+                self.assertEqual(len(leaves), 1, (label, "the dock stage's leave"))
+                self.assertTrue(any("Owenblade" in e["members"] for e in wd.events
+                                    if e["event"] == "off_deck" and e["t"] == leaves[0]), label)
+            boards = [e for e in wd.events if e["event"] == "board"]
+            self.assertEqual(boards[-1]["members"], sorted(NAMES), label)
+            self.assertGreater(boards[-1]["t"], sail, label)
+            self.assertTrue(all(wd.low[n] > 40.0 for n in NAMES), (label, wd.low))
+
+    def test_one_the_hull_takes_back_with_the_last_resort_spent_gets_the_fix_and_deck_breath(self):
+        """Fix round 4 item 1, the probe probe_retake_spent (this trip's last resort used): docked 30 s, put back under
+        the deck 3 s after the handoff: the handoff ends at his first fresh status aboard, he gets a board_transport fix
+        in that tick (no time for a move), rides under the deck and gets the one deck_breath line a ride (before: no
+        fix, no line). Docked 60 s: the fixes go on after the end (the move takes him off the deck again, BesideAub's
+        hull never takes him again there, two failed boards: handed again, the split stop as for any handoff with the
+        last resort spent); his breath never runs low (before: five rode, his breath went to 0)."""
+        w, wd, aboard, h, put, sail = self.retake_run(30, 3.0, spent=True)
+        self.assertEqual([e["how"] for e in self.fixes(wd, "Owenblade") if e["t"] > put], ["board"])
+        self.assertEqual(aboard[sail], list(NAMES))
+        (db,) = [e for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual((db["member"], db["car"]), ("Owenblade", AUB_SHIP))
+        self.assertGreaterEqual(db["t"], sail)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (back,) = [e for e in wd.events if e["event"] == "deck_handoff_back"]
+        self.assertEqual([(e["t"], e["how"]) for e in self.fixes(wd, "Owenblade") if e["t"] >= back["t"]],
+                         [(back["t"], "board")])
+        w, wd, aboard, h, put, sail = self.retake_run(60, 3.0, spent=True)
+        self.assertGreater(wd.low["Owenblade"], 40.0)
+        (back,) = [e for e in wd.events if e["event"] == "deck_handoff_back"]
+        self.assertEqual([e["t"] for e in self.fixes(wd, "Owenblade") if e["t"] >= back["t"]][:1], [back["t"]])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "deck_handoff"]), 2, "handed again")
+        self.assertEqual(w.why, "Owenblade 不在船上，队伍分开了（船上的人到了对岸要 leave_transport 下船）")
+
+    def test_the_handoff_s_move_held_in_the_last_resort_s_tick_goes_from_the_dock_stage(self):
+        """Fix round 4 item 2 (review-small3-followup3-20261210 item 2, the probe probe_held): docked 30 s, the backoff
+        holds Owenblade's calls 1110-1112; handed at 1111 (9 s before it sails, in the last resort's time) with the
+        move_to held, the last resort in that tick takes the party to the dock stage, where the deck check no longer
+        runs: the dock stage sends the move_to once the hold ends, once; he gets out of the water, it sails with
+        nobody aboard, the next one takes all five (before: never sent, the hull took him as it sailed, the split
+        stop)."""
+        wd = BesideAub(mode="error", dock_s=30.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        real, aboard = Walker._held, {}
+
+        def held(self_, n):
+            return (n == "Owenblade" and 1110.0 <= wd.now <= 1112.0) or real(self_, n)
+
+        def hook(x):
+            aboard[x.now] = [n for n in NAMES if x.m[n]["aboard"]]
+        with mock.patch.object(Walker, "_held", held):
+            wd.run(w, 900, each=hook)
+        (h,) = [e for e in wd.events if e["event"] == "deck_handoff"]
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual((h["t"], h["moved"], h["then"], dl["t"]), (1111.0, False, "all_off", 1111.0))
+        self.assertEqual(aboard[1120.0], [])
+        self.assertEqual((w.phase, w.split), ("arrived", False), w.why)
+        self.assertEqual([e["members"] for e in wd.events if e["event"] == "board"][-1], sorted(NAMES))
+        (dry,) = [e for e in wd.events if e["event"] == "deck_handoff_dry"]
+        calls = [(c[0], c[2], [round(c[3][k], 1) for k in "xyz"]) for c in wd.calls
+                 if c[1] == "Owenblade" and h["t"] <= c[0] < dry["t"]]
+        self.assertEqual(calls, [(1113.0, "move_to", h["to"])], "once, from the dock stage")
+
+    def test_the_mark_is_for_the_stop_it_was_made_at(self):
+        """Fix round 4 item 3 (review-small3-followup3-20261210 item 3, the probe probe_mark): handed at the ship's stop
+        at 1111 (the last resort's leave, out of the water at 1113); once the ship sails (1120) the mark's ship goes
+        (one deck_handoff_end, wet false by then). The same ship docks again and takes all five; his first board puts
+        him under the deck, its board and move fixes are refused, this trip's last resort is used: the deck check
+        fixes him there, the wait never says 交给了守护, he is not _handed, and he gets the deck_breath line once it
+        sails (before: no fix, no line, the stale mark's wait text for the whole stop)."""
+        wd = BesideAub(mode="error", dock_s=30.0)
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        st = {"armed": False, "t2": None, "texts": [], "handed": []}
+
+        def hook(x):
+            if not st["armed"] and [e for e in x.events if e["event"] == "deck_handoff"]:
+                st["armed"] = True                         # his next board_transport that works: under the deck
+                x.boarded_once.discard("Owenblade")
+                x.first_board_under = {"Owenblade"}
+            if st["t2"] is None and len([e for e in x.events if e["event"] == "board"]) == 2:
+                st["t2"] = x.now                           # the second stop: the fixes are refused there
+                x.move_walks_off, x.refuse_move = 0.0, True
+            if st["t2"] is not None:
+                st["texts"].append(w.wait[1] if w.wait else "")
+                if w.r and w.r.get("kind") == "boat" and w._handed(x.vehicle.view(x.now)):
+                    st["handed"].append(x.now)
+        wd.run(w, 1200, each=hook)
+        t2 = st["t2"]
+        self.assertEqual(wd.vehicle.view(t2)["state"], "docked")
+        self.assertEqual(st["handed"], [])
+        self.assertFalse([s for s in st["texts"] if "守护" in s], "no 交给了守护 at the next stop")
+        fx = [e for e in self.fixes(wd, "Owenblade") if e["t"] > t2]
+        self.assertGreaterEqual(len(fx), 3)
+        self.assertEqual(fx[0]["how"], "board")
+        sail2 = min(t for t in range(int(t2), int(t2) + 90) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertTrue(all(e["t"] < sail2 for e in fx))
+        (db,) = [e for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual(db["member"], "Owenblade")
+        self.assertGreaterEqual(db["t"], sail2)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (h,) = [e for e in wd.events if e["event"] == "deck_handoff"]
+        (end,) = [e for e in wd.events if e["event"] == "deck_handoff_end"]
+        self.assertEqual((end["member"], end["t"], end["car"], end["wet"]), ("Owenblade", 1120.0, AUB_SHIP, False))
+        self.assertGreater(t2, end["t"] + 100)
+
+    def test_the_handoff_ends_by_a_fresh_status_read_after_it_saying_aboard(self):
+        """Fix round 4 item 1, _deck_check and _handoff_dry alone: after the handoff (1007) a status saying he is
+        aboard that is too old (status_s + 1 s with the view's age) or read before the handoff, or a fresh one saying
+        he is not aboard, changes nothing; the first fresh one read after it saying aboard (under the deck) ends it:
+        one deck_handoff_back, not _handed, not wet, the fix this tick; the count of failed boards starts over (back in
+        the water at once: no second handoff on the next status). The dock stage (_handoff_dry) the same."""
+        wd, w, mem, car, aboard, tick = self.beside()
+        for t in (1000.0, 1001.0, 1003.0, 1006.0, 1007.0):
+            tick(t)
+        self.assertEqual(w._handed(car), ["Owenblade"])
+        under = {"transport": True, "pos": [0.0, 6.0, -2.2]}
+        self.assertEqual(tick(1008.0, age=2.5, **under), [], "too old")
+        self.assertEqual(tick(1008.5, age=1.6, **under), [], "read before the handoff")
+        self.assertEqual(tick(1009.0, transport=False, pos=[0.0, 26.0, 0.0]), [], "not aboard")
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_handoff_back"], [])
+        n0 = len(wd.calls)
+        self.assertEqual(tick(1010.0, **under), ["Owenblade"])
+        (back,) = [e for e in wd.events if e["event"] == "deck_handoff_back"]
+        self.assertEqual((back["t"], back["member"], back["after_s"], back["wet"]), (1010.0, "Owenblade", 3.0, True))
+        self.assertEqual((w._handed(car), w._wet("Owenblade")), ([], False))
+        self.assertEqual([(e["t"], e["how"]) for e in self.fixes(wd, "Owenblade")][-1], (1010.0, "move"))
+        self.assertEqual([c[2] for c in wd.calls[n0:]], ["move_to"])
+        for t in (1011.0, 1012.0):
+            tick(t, transport=False, pos=[0.0, 26.0, 0.0])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "deck_handoff"]), 1, "the count starts over")
+        v = {"status_s": 1, "ts": 1000.0}
+        for over, view_age, ends in (({"transport": True, "status_age_s": 2.5}, 0.0, False),     # too old
+                                     ({"transport": True, "status_age_s": 0.5}, 1.6, False),     # with the view's
+                                     ({"transport": True, "status_age_s": 1.5}, 0.0, False),     # read before
+                                     ({"transport": False, "status_age_s": 0.5}, 0.0, False),    # not aboard
+                                     ({"transport": True, "status_age_s": 0.5}, 0.0, True)):
+            wd, w, mem, car, aboard_ = self.deck_walker({"Owenblade": dict(over, swimming=True)})
+            w.r.update(stage="dock", handoff={"Owenblade": {"t": 999.0, "car": AUB_SHIP, "stop": (AUB_SHIP, None),
+                                                            "wet": True, "to": None, "moved": False}})
+            w.view_age_s = view_age
+            w._handoff_dry(v, list(NAMES), mem, 1000.0)
+            backs = [e for e in wd.events if e["event"] == "deck_handoff_back"]
+            self.assertEqual(("Owenblade" not in w.r["handoff"], len(backs), w._wet("Owenblade")),
+                             (ends, int(ends), not ends), (over, view_age))
+            if ends:
+                self.assertEqual((backs[0]["stage"], backs[0]["after_s"]), ("dock", 1.0))
+
+    def test_the_stops_of_a_ship_and_the_end_of_a_mark(self):
+        """Fix round 4 item 3, _ship_stops alone (settle 4 s): docked readings in a row are one stop, one more than
+        settle s after the last docked one the next (out of sight, moving, or docked again after a pause). A mark keeps
+        its ship while that stop lasts (out of sight up to settle s too); it moves, it is out of sight longer, or a
+        later stop: the ship goes (one deck_handoff_end), wet and the stop stay."""
+        def ship(state):
+            return {AUB_SHIP: {"id": AUB_SHIP, "type": "ship", "state": state, "pos": [0.0, 0.0, 0.0]}}
+        v = {"status_s": 1}
+        wd, w, mem, car, aboard = self.deck_walker({})
+        self.assertEqual(w._stop_of(AUB_SHIP), (AUB_SHIP, None))
+        for t, cars, n in ((1000.0, ship("docked"), 1), (1003.0, ship("docked"), 1), (1006.0, {}, 1),
+                           (1007.5, ship("docked"), 2), (1008.0, ship("moving"), 2), (1100.0, ship("docked"), 3),
+                           (1104.0, ship("docked"), 3)):
+            w._ship_stops(v, cars, t)
+            self.assertEqual(w._stop_of(AUB_SHIP), (AUB_SHIP, n), t)
+
+        def case(*ticks):
+            """a mark made at 1000 (the stop then); ticks (t, cars) -> (its ship, its deck_handoff_end lines)"""
+            wd, w, mem, car, aboard = self.deck_walker({})
+            w._ship_stops(v, ship("docked"), 1000.0)
+            w.r["handoff"] = {"Owenblade": {"t": 1000.0, "car": AUB_SHIP, "stop": w._stop_of(AUB_SHIP), "wet": True,
+                                            "to": None, "moved": True}}
+            for t, cars in ticks:
+                w._ship_stops(v, cars, t)
+            mark = w.r["handoff"]["Owenblade"]
+            self.assertEqual((mark["wet"], mark["stop"]), (True, (AUB_SHIP, 1)))
+            return mark["car"], [e for e in wd.events if e["event"] == "deck_handoff_end"], w
+        got, ends, w = case((1001.0, ship("docked")), (1004.0, {}), (1005.0, ship("docked")))
+        self.assertEqual((got, ends), (AUB_SHIP, []), "the stop goes on (out of sight 4 s)")
+        self.assertEqual(w._handed(dict(car, state="docked")), ["Owenblade"])
+        for ticks, why in ((((1001.0, ship("moving")),), "it moves"), (((1004.5, {}),), "out of sight 4.5 s"),
+                           (((1001.0, {}), (1100.0, ship("docked"))), "docked again after a pause")):
+            got, ends, w = case(*ticks)
+            self.assertEqual((got, [(e["member"], e["car"], e["wet"]) for e in ends]),
+                             (None, [("Owenblade", AUB_SHIP, True)]), why)
+            self.assertEqual((w._handed(dict(car, state="docked")), w._wet("Owenblade")), ([], True), why)
+
+    def test_deck_breath_for_a_handed_one_aboard_or_from_another_stop(self):
+        """Deviation b (Supervisor msg_314d55adc34e) narrowed by fix round 4 items 1 and 3: once it sails, no deck_breath
+        line only for one handed off at this stop whose status says he is not aboard; one handed off here who is
+        aboard (the hull took him back just before it sailed: swimming under the deck), or one handed off at an
+        earlier stop of the ship, gets it."""
+        def case(transport, later_stop=False):
+            wd, w, mem, car, aboard, tick = self.beside()
+            for t in (1000.0, 1001.0, 1003.0, 1006.0, 1007.0):
+                tick(t)
+            self.assertEqual(w._handed(car), ["Owenblade"])
+            if later_stop:
+                w.r["stops"] = {AUB_SHIP: {"n": 2, "t": 1015.0}}
+            mem["Owenblade"].update(transport=transport, status_age_s=0.5,
+                                    pos=[0.0, 6.0, -2.2] if transport else [0.0, 26.0, 0.0])
+            w._deck_check({"status_s": 1, "ts": 1015.5}, mem, dict(car, state="moving"), 1015.5, aboard,
+                          at_origin=False, sails_in=None)
+            return [e["member"] for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual(case(False), [], "handed off here, not aboard")
+        self.assertEqual(case(True), ["Owenblade"], "aboard")
+        self.assertEqual(case(False, later_stop=True), ["Owenblade"], "handed off at another stop")
+
+    def test_the_last_resort_s_bookkeeping(self):
+        """review-small3-followup-20261210's surviving mutants (extra fix round item 5): q8 all five's last moves went
+        1 s before (gathering): the move_to to the dry checkpoint still goes to all five in the leave's tick; q2 all
+        five marked as just told to leave (early_left: their flags count again settle s later, no second leave a tick
+        later); q9 the wait's clock starts again at the leave."""
+        wd, w, mem, car, aboard = self.deck_walker({})
+        w.segments, w.seg_i = wd.segments, 1
+        now = 1000.0
+        w.r.update(car_type="ship", early_left={}, sent={n: now - 1.0 for n in NAMES}, land=[0.0, -40.0, 0.0],
+                   dry={"at": [0.0, -200.0, 0.0], "t": 900.0}, all_off=None, on_t={}, t0=800.0,
+                   deck={"Owenblade": {"since": 990.0, "t": -math.inf, "tries": 1, "why": ["swimming"], "seen": now,
+                                       "aboard": True, "age": 1.0, "read_t": now - 1.0}})
+        self.assertEqual(w._last_resort({"status_s": 1}, list(NAMES), car, now, 9.0), ["Owenblade"])
+        moves = [c for c in wd.calls if c[2] == "move_to"]
+        self.assertEqual([c[1] for c in moves], list(NAMES), "q8: in the leave's tick")
+        self.assertTrue(all([c[3][k] for k in "xyz"] == [0.0, -200.0, 0.0] for c in moves))
+        self.assertEqual(w.r["early_left"], {n: now for n in NAMES}, "q2")
+        self.assertEqual((w.r["stage"], w.r["t0"]), ("dock", now), "q9")
+
+    def test_after_the_last_resort_the_wait_may_last_boat_wait_max_s_again(self):
+        """q9 in a run: boat_wait_max_s 200; on 12-10's ship they boarded at 1090, left it at 1141, the next one docks
+        at 1330 (240 s after the board, 189 s after the leave): they wait for it and board it, no stop."""
+        w, wd, aboard = self.twelve_ten(over={"boat_wait_max_s": 200.0})
+        self.assertEqual(w.phase, "arrived", w.why)
+        boards = [e["t"] for e in wd.events if e["event"] == "board"]
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertEqual(len(boards), 2)
+        self.assertGreater(boards[1] - boards[0], 200.0, "longer than boat_wait_max_s after the first board")
+        self.assertLess(boards[1] - dl["t"], 230.0)
+
+    def test_a_second_docking_of_the_same_ship_starts_its_carried_window_again(self):
+        """review-small3-followup-20261210 q4 (extra fix round item 5): the same ship docks here a second time after a
+        round trip, coming in over Owenlight; Owenblade's flag shows 2 s after its second first docked reading: carried
+        too (that docking's first reading, not the one of its first stop)."""
+        wd, w, mem, car, aboard = self.deck_walker({})
+        w.r = {}
+        flags, moving = {}, dict(car, state="moving")
+
+        def tick(now, car_, flagged):
+            for n in list(flags):
+                if n not in flagged:
+                    flags.pop(n)
+            for n in flagged:
+                flags.setdefault(n, (True, now))
+            return w._carried(car_, car_["state"] == "docked", flagged, flags, 4.0, now)
+        self.assertEqual(tick(1000.0, moving, ["Owentank"]), ["Owentank"])
+        tick(1001.0, car, ["Owentank"])
+        tick(1010.0, car, ["Owentank"])
+        tick(1100.0, moving, [])                      # it sails, nobody aboard
+        self.assertEqual(w.r["carried"], {})
+        self.assertEqual(tick(1200.0, moving, ["Owenlight"]), ["Owenlight"])   # back, over Owenlight
+        tick(1201.0, car, ["Owenlight"])
+        self.assertEqual(w.r["dock_from"][AUB_SHIP], 1201.0, "its first docked reading of this stop")
+        tick(1203.0, car, ["Owenlight", "Owenblade"])
+        self.assertEqual(sorted(w.r["carried"]), ["Owenblade", "Owenlight"])
+        for t in range(1204, 1210):
+            tick(float(t), car, ["Owenlight", "Owenblade"])
+        tick(1210.0, car, ["Owenlight", "Owenblade", "Owenheal"])
+        self.assertNotIn("Owenheal", w.r["carried"], "more than settle s after it docked: walked on")
+
+    def test_the_last_resort_once_a_trip(self):
+        """The next ship's board_transport puts Owenblade under its deck again and nothing fixes it: no second leave
+        (once a trip, no loop), they ride, his deck_breath line says so."""
+        st = {"t": None}
+
+        def again(x):
+            if st["t"] is None and [e for e in x.events if e["event"] == "deck_leave"]:
+                st["t"], x.first_board_under = x.now, {"Owenblade"}
+        w, wd, aboard = self.twelve_ten(each=again)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        self.assertEqual(len([e for e in wd.events if e["event"] == "deck_leave"]), 1)
+        keys = [e for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual([e["member"] for e in keys], ["Owenblade"])
+        self.assertGreater(keys[0]["t"], st["t"] + 100)
+        self.assertEqual(len([e for e in wd.events if e["event"] == "board"]), 2)
+
+    def test_the_last_resort_leaves_at_once_in_the_backoff(self):
+        """The leave goes through deps.call_now like every leave (Supervisor msg_52ca00475b5e): with all five's last
+        calls just out (the collector backing off, 3 s apart), all five leave in the last resort's tick, none waits."""
+        st = {"bo": None}
+
+        def poke(x):
+            dock = x.vehicle.view(x.now)
+            if dock["state"] == "docked" and dock.get("departs_in_sec") == 11.0 and d2(dock["pos"], AUB_DOCK_LIVE) < 1.0:
+                st["bo"]["last"].update({n: x.now for n in NAMES})
+
+        def setup(wd):
+            st["bo"] = backing_off(wd, period=0, now=True)
+        w, wd, aboard = self.twelve_ten(each=poke, setup=setup)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split, w.why)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        now = [(t, n) for t, n, tool in st["bo"]["now"] if tool == "leave_transport" and t == dl["t"]]
+        self.assertEqual(sorted(n for _, n in now), sorted(NAMES), "all five through call_now, in its tick")
+        self.assertEqual([b for b in st["bo"]["blocked"] if b[2] == "leave_transport"], [])
+
+    def test_the_last_resort_also_from_the_board_stage(self):
+        """Owenlight stands 30 yd off the docked ship (beyond its hull, within board reach) and his board_transport is
+        refused: the four it carried count by their flags and the board stage goes on for him; within 10 s of it
+        sailing Owenblade is still under the deck: all five leave from the board stage too (before: the board stage's
+        split once it sailed without Owenlight). Then he can move and board again, and all five take the next ship."""
+        st = {"left": None}
+
+        def apart(x):
+            m, car = x.m["Owenlight"], x.vehicle.view(x.now)
+            if st["left"] is None and [e for e in x.events if e["event"] == "deck_leave"]:
+                st["left"], x.no_board, m["stuck"] = x.now, set(), False
+            if st["left"] is None and not m["aboard"] and d2(car["pos"], AUB_DOCK_LIVE) < 100.0:   # as it comes in
+                m["pos"], m["goal"], m["follow"] = [AUB_DOCK_LIVE[0], AUB_DOCK_LIVE[1] - 30.0, 0.0], None, None
+                m["stuck"] = True
+        w, wd, aboard = self.twelve_ten(each=apart, no_board={"Owenlight"})
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        b = next(e for e in wd.events if e["event"] == "board")
+        self.assertEqual((b["failed"], b["carried"]), (list(NAMES), sorted(n for n in NAMES if n != "Owenlight")))
+        stage = [e for e in wd.events if e["event"] == "board" and b["t"] < e["t"] < dl["t"] and e["failed"] == ["Owenlight"]]
+        self.assertTrue(stage, "the board stage's tries for him")
+        self.assertTrue(8.0 <= dl["sails_in"] <= 10.0, dl)
+        self.assertEqual(dl["members"], ["Owenblade"])
+        self.assertIn("Owenlight", dl["failed"] or [], "he was not aboard: his leave_transport fails")
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertEqual(aboard[float(sail)], [])
+
+    def test_the_last_resort_s_conditions(self):
+        """_last_resort alone: docked where they boarded, 10 s or less before it sails, or less than a fix needs
+        (DECK_FIX_S + settle + 2: 13 s with status_s 3); someone judged this tick under the deck (extra fix round item
+        1, Supervisor msg_2269fa712ca3): his status of this tick fresh (at most status_s + 1 s old) and read after his
+        last fix and his board_transport, aboard, swimming or his breath draining; low alone or off the deck never;
+        his last fix at least 1 + status_s s old; once a trip; no departs_in_sec: never."""
+        def case(sails_in, why=("swimming", "breath", "low"), tried=None, status_s=1, seen=True, spent=False,
+                 age=1.0, read=1.0, aboard=True, on_t=None):
+            wd, w, mem, car, aboard_ = self.deck_walker({})
+            w.segments, w.seg_i = wd.segments, 1
+            now = 1000.0
+            w.r.update(car_type="ship", early_left={}, sent={}, land=[0.0, -40.0, 0.0], dry=None,
+                       all_off=900.0 if spent else None, on_t={} if on_t is None else {"Owenblade": now - on_t},
+                       deck={"Owenblade": {"since": 990.0, "t": -math.inf if tried is None else now - tried, "tries": 1,
+                                           "why": list(why), "seen": now if seen else now - 1, "aboard": aboard,
+                                           "age": age, "read_t": None if read is None else now - read}})
+            got = w._last_resort({"status_s": status_s}, list(NAMES), car, now, sails_in)
+            return got, wd
+        self.assertEqual(case(10.0)[0], ["Owenblade"])
+        got, wd = case(10.0)
+        self.assertEqual(sorted(c[1] for c in wd.calls if c[2] == "leave_transport"), sorted(NAMES))
+        self.assertEqual(case(10.5)[0], [])
+        self.assertEqual(case(12.5, status_s=3)[0], ["Owenblade"], "13 s for a fix at status_s 3")
+        self.assertEqual(case(13.0, status_s=3)[0], [])
+        self.assertEqual(case(5.0, why=("low",))[0], [], "low alone: a lower deck level, breathing")
+        self.assertEqual(case(5.0, why=("off",))[0], [], "off the deck only")
+        self.assertEqual(case(5.0, why=("off", "swimming"), aboard=False)[0], [], "in the water beside it")
+        self.assertEqual(case(5.0, why=("swimming",))[0], ["Owenblade"])
+        self.assertEqual(case(5.0, why=("breath",))[0], ["Owenblade"])
+        self.assertEqual(case(5.0, why=("breath", "low"))[0], ["Owenblade"])
+        self.assertEqual(case(5.0, age=2.0)[0], ["Owenblade"], "status_s + 1 s old")
+        self.assertEqual(case(5.0, age=2.1)[0], [], "an older snapshot")
+        self.assertEqual(case(5.0, age=4.0, status_s=3)[0], ["Owenblade"])
+        self.assertEqual(case(5.0, age=None, read=None)[0], [], "no status read")
+        self.assertEqual(case(5.0, tried=3.0, read=2.0)[0], ["Owenblade"], "read after his last fix")
+        self.assertEqual(case(5.0, tried=3.0, read=3.0)[0], [], "read as his last fix went")
+        self.assertEqual(case(5.0, tried=3.0, read=4.0, age=1.0)[0], [], "read before his last fix")
+        self.assertEqual(case(5.0, on_t=2.0, read=3.0)[0], [], "read before his board_transport")
+        self.assertEqual(case(5.0, on_t=2.0, read=1.0)[0], ["Owenblade"])
+        self.assertEqual(case(5.0, tried=1.0, read=0.5)[0], [], "his last fix 1 s ago: its effect cannot show yet")
+        self.assertEqual(case(5.0, tried=2.0)[0], ["Owenblade"])
+        self.assertEqual(case(5.0, tried=3.0, status_s=3, read=0.5)[0], [], "4 s at status_s 3")
+        self.assertEqual(case(5.0, seen=False)[0], [], "not judged this tick")
+        self.assertEqual(case(5.0, spent=True)[0], [], "once a trip")
+        self.assertEqual(case(None)[0], [], "when it sails is not known")
+
+    def test_an_old_snapshot_does_not_take_them_off(self):
+        """Extra fix round item 1 (Supervisor msg_2269fa712ca3): with 5 s left, Owenblade's status still says he swims
+        under the deck, his breath draining, but it was read 5 s ago (fresh enough for the deck check's 10 s, not for
+        the last resort) or before his last fix: no leave, no fix sent to him in the last resort's time either; a
+        status of this tick read after it: all five leave; one 2 yd below the main breathing: no leave, his
+        board_transport goes on."""
+        under = {"pos": [0.0, 6.0, -2.2], "swimming": True,
+                 "breath": {"remaining_sec": 30, "max_sec": 60, "state": "draining"}}
+
+        def run(over, fixed_s=None, view_age=0.0):
+            wd, w, mem, car, aboard = self.deck_walker({"Owenblade": dict(under, **over)})
+            w.segments, w.seg_i, w.view_age_s = wd.segments, 1, view_age
+            w.r.update(car_type="ship", early_left={}, sent={}, land=[0.0, -40.0, 0.0], dry=None, all_off=None)
+            if fixed_s is not None:
+                w.r["deck"]["Owenblade"] = {"since": 990.0, "t": 1000.0 - fixed_s, "tries": 1}
+            v = {"status_s": 1, "ts": 1000.0 - view_age}
+            fixing = w._deck_check(v, mem, car, 1000.0, aboard, at_origin=True, sails_in=5.0)
+            self.state = w.r["deck"].get("Owenblade")
+            return fixing, w._last_resort(v, list(NAMES), car, 1000.0, 5.0), wd
+        fixing, got, wd = run({"status_age_s": 5.0})
+        self.assertEqual((fixing, got), (["Owenblade"], []), "5 s old")
+        self.assertEqual(wd.calls, [], "no leave, no fix")
+        self.assertEqual({k: self.state[k] for k in ("read_t", "age", "aboard")},
+                         {"read_t": 995.0, "age": 5.0, "aboard": True}, "when his status was read")
+        fixing, got, wd = run({"status_age_s": 1.0}, view_age=1.5)
+        self.assertEqual((fixing, got), (["Owenblade"], []), "1 s old in a view 1.5 s old")
+        self.assertEqual((self.state["read_t"], self.state["age"]), (997.5, 2.5))
+        fixing, got, wd = run({"status_age_s": 4.0}, fixed_s=3.0)
+        self.assertEqual(got, [], "read 4 s ago, his fix 3 s ago")
+        self.assertEqual(wd.calls, [])
+        fixing, got, wd = run({"status_age_s": 0.5}, fixed_s=3.0)
+        self.assertEqual(got, ["Owenblade"], "read after it")
+        self.assertEqual(sorted(c[1] for c in wd.calls if c[2] == "leave_transport"), sorted(NAMES))
+        fixing, got, wd = run({"pos": [0.0, 6.0, 1.0], "swimming": False, "breath": None})
+        self.assertEqual((fixing, got), (["Owenblade"], []), "2 yd below, breathing")
+        self.assertEqual([(c[1], c[2]) for c in wd.calls], [("Owenblade", "board_transport")])
+        fixing, got, wd = run({"pos": [0.0, 26.0, 2.0], "transport": False, "breath": None}, fixed_s=3.0)
+        self.assertEqual((fixing, got, self.state["why"]), (["Owenblade"], [], ["swimming", "off"]),
+                         "a fix's move took him off the deck: in the water beside it")
+        self.assertEqual([(c[1], c[2]) for c in wd.calls], [("Owenblade", "board_transport")], "back on it")
+
+    def test_a_lower_deck_level_breathing_never_takes_them_off(self):
+        """Extra fix round item 1 (review-small3-followup-20261210 item 1, its probe LowDeck): board_transport and the
+        hull always put Owenblade on a deck level 2 yd below the main, breathing; docked 26-36 s, a move_to on deck
+        takes him off it for 4 / 8 s, and a 60 s stop (23 runs, all 23 left the ship before, 16 for low alone): no
+        leave, no split, all arrive; the 60 s stop arrives as the five on one deck level would."""
+        runs = [(dock_s, x) for dock_s in range(26, 37) for x in (4.0, 8.0)] + [(60, 0.0)]
+        for dock_s, x in runs:
+            wd = LowDeck(dock_s=float(dock_s))
+            wd.keep_departs, wd.move_walks_off = True, x
+            w = walker(wd)
+            self.assertTrue(w.start("0:6240,1800,0")["ok"])
+            wd.run(w, 1200)
+            label = (dock_s, x)
+            self.assertEqual(w.phase, "arrived", (label, w.why))
+            self.assertFalse(w.split, label)
+            self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], label)
+            self.assertTrue(all(wd.low[n] == 60.0 for n in NAMES), (label, wd.low))
+            if dock_s == 60:
+                end = next(e for e in wd.events if e["event"] == "end")
+                wd2 = AubWorld(dock_s=60.0)
+                wd2.keep_departs = True
+                w2 = walker(wd2)
+                w2.start("0:6240,1800,0")
+                wd2.run(w2, 1200)
+                self.assertEqual(end["t"], next(e for e in wd2.events if e["event"] == "end")["t"], "the first ship")
+
+    def test_a_status_late_after_a_fix_that_worked_takes_nobody_off(self):
+        """Extra fix round item 3 (review-small3-followup-20261210 item 3, its probe B2): Owenblade's first board puts
+        him under the deck, the fix's board_transport puts him on it; from that fix his status stays the one read
+        before it for 3 / 6 / 8 s (its age growing, within 10 s), docked 18-26 s (27 runs; 7 of the 18 with 6-8 s
+        left the ship before, him standing on deck): no leave, his deck_ok once a status read after it shows him
+        right, all ride the first ship, no split."""
+        for dock_s in range(18, 27):
+            for freeze in (3.0, 6.0, 8.0):
+                wd = FreezeAub(freeze_s=freeze, dock_s=float(dock_s))
+                wd.keep_departs, wd.first_board_under = True, {"Owenblade"}
+                w = walker(wd)
+                self.assertTrue(w.start("0:6240,1800,0")["ok"])
+                wd.run(w, 900)
+                label = (dock_s, freeze)
+                self.assertEqual(w.phase, "arrived", (label, w.why))
+                self.assertFalse(w.split, label)
+                self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [], label)
+                fx = [e for e in wd.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+                ok = [e for e in wd.events if e["event"] == "deck_ok" and e["member"] == "Owenblade"]
+                self.assertTrue(fx and ok and ok[0]["t"] >= fx[0]["t"] + freeze, (label, fx, ok))
+                self.assertEqual(len([e for e in wd.events if e["event"] == "board"]), 1, label)
+
+    def test_with_time_to_board_left_the_ship_they_left_is_not_boarded_again(self):
+        """With min_board_ship_s 5 a board round needs 6 s, so all five leave with time enough to board left: that
+        ship is not boarded again (skip_dock: no loop), the next one is."""
+        w, wd, aboard = self.twelve_ten(over={"min_board_ship_s": 5.0})
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse(w.split)
+        (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+        self.assertGreater(dl["sails_in"], 6.0)
+        sail = min(t for t in range(int(dl["t"]), int(dl["t"]) + 30) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertEqual([c for c in wd.sent("board_transport") if dl["t"] <= c[0] < sail], [], "not this ship again")
+        self.assertEqual(aboard[float(sail)], [])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "board"]), 2)
+
+    def test_the_last_resort_moves_all_five_also_one_whose_leave_failed(self):
+        """Extra fix round item 2 (review-small3-followup-20261210 item 2): Owenheal's leave_transport fails every time
+        (or answers OK and leaves him aboard): in the leave's tick all five get the move_to to the dry checkpoint, he
+        too (a move_to off a docked ship takes him off it); the ship sails with nobody aboard, no split (before: he
+        sailed alone, split), all five take the next one."""
+        for attr in ("no_leave", "fake_leave"):
+            st = {"sail": None}
+
+            def clear(x, attr=attr, st=st):
+                dl = [e for e in x.events if e["event"] == "deck_leave"]
+                if dl and st["sail"] is None and x.vehicle.view(x.now)["state"] == "moving":
+                    st["sail"] = x.now
+                    setattr(x, attr, set())                   # the next ship's and the far side's leaves work
+            w, wd, aboard = self.twelve_ten(each=clear, **{attr: {"Owenheal"}})
+            self.assertEqual(w.phase, "arrived", (attr, w.why))
+            self.assertFalse(w.split, attr)
+            (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+            if attr == "no_leave":
+                self.assertEqual((dl["sent"], dl["failed"]), ([n for n in NAMES if n != "Owenheal"], ["Owenheal"]))
+            else:
+                self.assertEqual((dl["sent"], dl["failed"]), (list(NAMES), None))
+            self.assertEqual((dl["how"], dl["moved"]), ("dry", list(NAMES)), attr)
+            moves = {c[1]: [c[3][k] for k in "xyz"] for c in wd.sent("move_to") if c[0] == dl["t"]}
+            self.assertEqual(sorted(moves), sorted(NAMES), attr)
+            self.assertTrue(all(d3(p, dl["to"]) < 0.1 for p in moves.values()), (attr, moves, dl["to"]))
+            self.assertEqual(aboard[st["sail"]], [], (attr, "it sailed with nobody aboard"))
+            self.assertEqual(len([e for e in wd.events if e["event"] == "board"]), 2, attr)
+
+    def test_the_last_resort_without_a_dry_point_waits_on_the_pier(self):
+        """Extra fix round item 4 (Supervisor msg_2269fa712ca3 point 4) and follow-up 2 item 1 (review-small3-followup2-
+        20261210 item 1, Supervisor msg_0c11013bce27): no dry checkpoint known (the walk kept none): all five still
+        leave (life first); the wait on the pier is off_to, ship_wait_yd (40) off the ship towards the walk's start: all
+        five get the move_to there in the leave's tick, also one whose leave failed or answered OK leaving him aboard,
+        and gather there; nobody is called back to the ship's side (every move_to until the next ship docks goes
+        there). The hull takes those within 24 yd again 5, 10 or 60 s after a leave (the reviewer's combinations: with
+        5 / 10 s 7 runs split and 4 rode the ship they left before): it sails with nobody aboard, the next one takes
+        them, no split; ship_wait how pier at off_to; the wait says so."""
+        for off in (5.0, 10.0, 60.0):
+            for fail in (None, "no_leave", "fake_leave"):
+                st = {"sail": None, "docked2": None}
+
+                def each(x, st=st, fail=fail):
+                    car_ = x.vehicle.view(x.now)
+                    if [e for e in x.events if e["event"] == "deck_leave"] and st["sail"] is None \
+                            and car_["state"] == "moving":
+                        st["sail"] = x.now
+                        if fail:
+                            setattr(x, fail, set())          # the next ship's and the far side's leaves work
+                    if st["sail"] is not None and st["docked2"] is None and car_["state"] == "docked" \
+                            and d2(car_["pos"], AUB_DOCK_LIVE) < 1.0:
+                        st["docked2"] = x.now
+                        st["at"] = {n: list(x.m[n]["pos"]) for n in NAMES}
+                label = (off, fail)
+                with mock.patch.object(Walker, "_track_dry", lambda *a, **k: None):
+                    w, wd, aboard = self.twelve_ten(each=each, leave_off_s=off, **({fail: {"Owenheal"}} if fail else {}))
+                self.assertEqual(w.phase, "arrived", (label, w.why))
+                self.assertFalse(w.split, label)
+                (dl,) = [e for e in wd.events if e["event"] == "deck_leave"]
+                self.assertEqual((dl["members"], dl["how"], dl["dry_yd"], dl["moved"], dl["off_yd"]),
+                                 (sorted(UNDER), "pier", None, list(NAMES), 40), label)
+                self.assertEqual(dl["to"], dl["off_to"], label)
+                self.assertEqual(dl["failed"], ["Owenheal"] if fail == "no_leave" else None, label)
+                ship = wd.vehicle.view(dl["t"])["pos"]
+                self.assertAlmostEqual(d2(dl["off_to"], ship), 40.0, delta=0.2)
+                self.assertLess(d2(dl["off_to"], AUB_ROUTE[0]), d2(ship, AUB_ROUTE[0]), "towards the walk's start")
+                moves = [c for c in wd.sent("move_to") if dl["t"] <= c[0] < st["docked2"]]
+                self.assertEqual(sorted(c[1] for c in moves if c[0] == dl["t"]), sorted(NAMES), label)
+                self.assertTrue(all(d3([c[3][k] for k in "xyz"], dl["off_to"]) < 0.1 for c in moves),
+                                (label, "nobody called back to the ship's side"))
+                sws = [e for e in wd.events if e["event"] == "ship_wait"]
+                self.assertEqual([e["how"] for e in sws], ["route", "wet", "pier"], label)
+                self.assertEqual((sws[2]["at"], sws[2]["was"]), (dl["off_to"], sws[0]["at"]), label)
+                self.assertEqual(aboard[st["sail"]], [], (label, "it sailed with nobody aboard"))
+                self.assertTrue(all(d2(st["at"][n], dl["off_to"]) < 12.5 for n in NAMES), (label, st["at"]))
+                second = [e for e in wd.events if e["event"] == "board"][1]
+                self.assertGreater(second["t"], st["sail"] + 100, (label, "the next ship"))
+                (ao,) = [e for e in wd.events if e["event"] == "deck_all_off"]
+                self.assertEqual((ao["ok"], ao["t"] - st["sail"], ao["how"], ao["to"]), (True, 4.0, "pier", dl["off_to"]))
+                if off == 5.0 and fail is None:
+                    waits = [e["why"] for e in wd.events if e["event"] == "wait" and e["t"] == dl["t"]]
+                    self.assertEqual(waits, ["船上 Owenblade、Owenlight 在甲板下掉气，开船前全员下船，"
+                                             "不知道岸上的点，在码头离船 40 码的地方等下一班"])
+
+    def test_the_pier_wait_gathers_at_its_point(self):
+        """Follow-up 2 item 1, _stay_on_land alone (the reviewer's surviving mutants p10 p11): after the last resort with
+        no dry point (land_how pier) the main walks to the pier wait point (off_to) once more than 3 yd off it, the
+        others more than 12 yd off it get the move_to there, never one whose flag shows him aboard or one the guards
+        have (handoff); off_to not known either: the others gather on the main where it got off, nobody while its flag
+        still shows it aboard."""
+        wd, w, mem, car, aboard = self.deck_walker({})
+        w.segments, w.seg_i = wd.segments, 1
+        off_to = [0.0, -40.0, 0.0]
+        pos = {"Owentank": [0.0, -30.0, 0.0], "Owenlight": [0.0, -45.0, 0.0], "Owenheal": [0.0, -20.0, 0.0],
+               "Owenfrost": [0.0, -10.0, 0.0], "Owenblade": [0.0, -5.0, 0.0]}
+
+        def stay(land, main_on=False, wet=()):
+            wd.calls.clear()
+            w.r.update(land=land, land_how="pier", early_left={n: 900.0 for n in NAMES}, sent={}, shaky=[],
+                       flags={n: (n == "Owentank" and main_on or n == "Owenfrost", 950.0) for n in NAMES},
+                       handoff={n: {"t": 990.0, "car": AUB_SHIP, "wet": True} for n in wet})
+            for n in NAMES:
+                mem[n]["pos"] = list(pos[n])
+            w._stay_on_land(list(NAMES), mem, car, pos["Owentank"], 1000.0)
+            return {c[1]: [c[3][k] for k in "xyz"] for c in wd.calls if c[2] == "move_to"}
+        self.assertEqual(stay(off_to), {"Owentank": off_to, "Owenheal": off_to, "Owenblade": off_to},
+                         "the main 10 yd off; Owenlight 5 yd off; Owenfrost aboard")
+        self.assertEqual(stay(off_to, wet=("Owenblade", "Owentank")), {"Owenheal": off_to}, "the guards' ones")
+        self.assertEqual(stay(off_to, main_on=True), {"Owenheal": off_to, "Owenblade": off_to},
+                         "the main's flag shows it aboard: the others still go")
+        main = pos["Owentank"]
+        self.assertEqual(stay(None), {"Owenlight": main, "Owenblade": main}, "p10: off_to not known: on the main, 12 yd")
+        self.assertEqual(stay(None, main_on=True), {}, "p11: the main still shows aboard")
+
+    def deck_walker(self, mem_over, main_aboard=True):
+        wd = AubWorld()
+        w = walker(wd)
+        w.r = {"kind": "boat", "car": AUB_SHIP, "flags": {n: (True, 900.0) for n in NAMES}, "on_t": {}, "deck": {}}
+        w.main, w.view_age_s = "Owentank", 0.0
+        mem = {n: {"pos": [0.0, 1.5 * k, 3.0], "swimming": False, "breath": None, "status_age_s": 0.2,
+                   "transport": True} for k, n in enumerate(NAMES)}
+        for n, over in mem_over.items():
+            mem[n].update(over)
+        car = {"id": AUB_SHIP, "type": "ship", "state": "docked", "pos": [0.0, 0.0, 0.0]}
+        aboard = list(NAMES) if main_aboard else [n for n in NAMES if n != "Owentank"]
+        return wd, w, mem, car, aboard
+
+    def test_what_counts_as_wrong_on_deck(self):
+        """swimming / breath from a fresh status only; more than 1.5 yd below the main; while the main itself is
+        wrong, the highest right one is the reference; one aboard less than settle s ago is not judged yet; one
+        higher than the main is not wrong (review item 7 r25)."""
+        wd, w, mem, car, aboard = self.deck_walker({"Owenfrost": {"pos": [0.0, 4.5, 5.0]}})       # 2 yd above
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
+        self.assertEqual((wd.calls, wd.events), ([], []))
+        wd, w, mem, car, aboard = self.deck_walker({"Owenlight": {"pos": [0.0, 1.5, 1.4]},          # 1.6 below
+                                                    "Owenheal": {"pos": [0.0, 3.0, 1.6]},           # 1.4 below
+                                                    "Owenfrost": {"swimming": True, "status_age_s": 12.0},
+                                                    "Owenblade": {"breath": {"remaining_sec": 30, "max_sec": 60,
+                                                                             "state": "draining"}}})
+        got = w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True)
+        self.assertEqual(got, ["Owenlight", "Owenblade"])
+        fx = {e["member"]: e for e in wd.events if e["event"] == "deck_fix"}
+        self.assertEqual((fx["Owenlight"]["why"], fx["Owenblade"]["why"]), (["low"], ["breath"]))
+        self.assertEqual({c[1] for c in wd.calls}, {"Owenlight", "Owenblade"})
+        wd, w, mem, car, aboard = self.deck_walker({"Owentank": {"swimming": True, "pos": [0.0, 0.0, -2.2]},
+                                                    "Owenheal": {"pos": [0.0, 3.0, 5.0]},
+                                                    "Owenlight": {"pos": [0.0, 1.5, 2.0]}})
+        got = w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True)
+        self.assertEqual(got, ["Owentank", "Owenlight", "Owenfrost", "Owenblade"], "below Owenheal, the highest")
+        self.assertEqual({e["ref"] for e in wd.events if e["event"] == "deck_fix"}, {"Owenheal"})
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"swimming": True}})
+        w.r["on_t"]["Owenblade"] = 997.0                   # boarded 3 s ago: settle is 4 s
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
+        wd.now = 1001.0
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1001.0, aboard, at_origin=True), ["Owenblade"])
+
+    def test_the_fix_in_turn_and_a_zeppelin_left_alone(self):
+        """board, DECK_FIX_S later move_to the main, then board again; a held one waits; deck_ok once right; a
+        zeppelin: nothing at all."""
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"pos": [0.0, 6.0, -2.2]}})
+        v = {"status_s": 1}
+        for t in (1000.0, 1001.0, 1003.0, 1006.0):
+            wd.now = t
+            w._deck_check(v, mem, car, t, aboard, at_origin=True, sails_in=40.0 - (t - 1000.0))
+        self.assertEqual([(e["t"], e["how"]) for e in wd.events if e["event"] == "deck_fix"],
+                         [(1000.0, "board"), (1003.0, "move"), (1006.0, "board")])
+        mv = next(c for c in wd.calls if c[2] == "move_to")
+        self.assertEqual([mv[3][k] for k in "xyz"], mem["Owentank"]["pos"])
+        wd.now = 1009.0
+        with mock.patch.object(Walker, "_held", lambda self_, n: True):
+            w._deck_check(v, mem, car, 1009.0, aboard, at_origin=True)
+        self.assertEqual(len([e for e in wd.events if e["event"] == "deck_fix"]), 3, "held: later")
+        mem["Owenblade"]["pos"] = [0.0, 6.0, 3.0]
+        wd.now = 1010.0
+        self.assertEqual(w._deck_check(v, mem, car, 1010.0, aboard, at_origin=True), [])
+        ok = [e for e in wd.events if e["event"] == "deck_ok"]
+        self.assertEqual([(e["member"], e["tries"], e["after_s"]) for e in ok], [("Owenblade", 3, 10.0)])
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"pos": [0.0, 6.0, -2.2], "swimming": True}})
+        car["type"] = "zeppelin"
+        self.assertEqual(w._deck_check(v, mem, car, 1000.0, aboard, at_origin=True), [])
+        car["state"] = "moving"
+        self.assertEqual(w._deck_check(v, mem, car, 1001.0, aboard, at_origin=False), [])
+        self.assertEqual((wd.calls, wd.events), ([], []))
+
+    def test_no_move_to_without_time_for_the_way_back(self):
+        """review-small3-20261210 item 1: with less than DECK_FIX_S + settle + 2 s before it sails (9 s at status_s 1,
+        13 s at 3: the collector backing off), or no departs_in_sec, the fix sends board_transport only; the time
+        left goes into each deck_fix line."""
+        for status_s, sails_in, want in ((1, 30.0, ["board", "move", "board", "move"]),
+                                         (1, 15.0, ["board", "move", "board", "board"]),   # 6 s at the 4th
+                                         (1, None, ["board"] * 4),
+                                         (1, 9.0, ["board"] * 4),                          # 6 s at the 2nd
+                                         (3, 21.0, ["board", "move", "board", "board"])):  # 12 s at the 4th
+            wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"pos": [0.0, 6.0, -2.2]}})
+            w.r["all_off"] = 900.0                         # the last resort spent this trip: the fix's own rule only
+            v = {"status_s": status_s}
+            for k in range(4):
+                t = 1000.0 + 3.0 * k
+                wd.now = t
+                w._deck_check(v, mem, car, t, aboard, at_origin=True,
+                              sails_in=None if sails_in is None else sails_in - 3.0 * k)
+            fx = [e for e in wd.events if e["event"] == "deck_fix"]
+            self.assertEqual([e["how"] for e in fx], want, (status_s, sails_in))
+            self.assertEqual([e["sails_in"] for e in fx],
+                             [None if sails_in is None else sails_in - 3.0 * k for k in range(4)])
+            self.assertEqual(len([c for c in wd.calls if c[2] == "move_to"]), want.count("move"))
+        self.assertEqual((Walker._sails_in({"departs_in_sec": 10}, 1.5), Walker._sails_in({}, 0.0),
+                          Walker._sails_in({"departs_in_sec": None}, 0.0), Walker._sails_in(None, 0.0)),
+                         (8.5, None, None, None), "departs_in_sec less the reading's age")
+
+    def test_the_reviewer_s_model_no_member_left_on_the_pier(self):
+        """review-small3-20261210 item 1, its probe B: a move_to on the docked deck takes him off it for X s (then the
+        hull takes him on again where he stands, AubWorld.move_walks_off). B2: all board on land, board_transport puts
+        Owenblade 2 yd below the main every time (LowDeck: a lower deck level), docked 26-36 s, X 4 / 8 s (22 runs; 7
+        stopped split before: the last move_to 1-5 s before it sailed). B3: the same while Owenlight's board_transport
+        is refused until 6 s before it sails (the board stage's check). B1: it docks around all five 9 s before it
+        sails, board_transport refused aboard, X 10 s (split before). Now: no split, nobody left on the pier, every
+        move_to of the fix with at least DECK_FIX_S + settle + 2 s left."""
+        runs = ([(case, dock_s, x) for case in ("B2", "B3") for dock_s in range(26, 37) for x in (4.0, 8.0)]
+                + [("B1", 9, 10.0)])
+        for case, dock_s, x in runs:
+            wd = (LowDeck(dock_s=float(dock_s)) if case != "B1" else
+                  AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, dock_s=float(dock_s), refuse_aboard=True))
+            wd.keep_departs, wd.move_walks_off = True, x
+            if case == "B3":
+                wd.no_board = {"Owenlight"}
+            w = walker(wd)
+            self.assertTrue(w.start("0:6240,1800,0")["ok"])
+            board_stage = set()
+
+            def hook(x_, w=w, board_stage=board_stage, case=case):
+                car = x_.vehicle.view(x_.now)
+                if (w.r or {}).get("stage") == "board":
+                    board_stage.add(x_.now)
+                if x_.no_board and car["state"] == "docked" and car["departs_in_sec"] <= 6.0 \
+                        and d2(car["pos"], x_.dock) < 60.0:
+                    x_.no_board = set()
+                m = x_.m["Owenlight"]
+                if case == "B3" and (w.r or {}).get("kind") == "boat" and not m["aboard"]:
+                    # 30 yd from the docked ship: board_transport reaches him, its hull (24 yd) does not
+                    m["stuck"] = bool(x_.no_board)
+                    if x_.no_board:
+                        m["pos"], m["goal"], m["follow"] = [x_.dock[0], x_.dock[1] - 30.0, 0.0], None, None
+            wd.run(w, 900, each=hook)
+            label = (case, dock_s, x)
+            self.assertEqual(w.phase, "arrived", (label, w.why))
+            self.assertFalse(w.split, label)
+            self.assertTrue(all(d3(wd.m[n]["pos"], AUB_END) < 25.0 for n in NAMES), label)
+            moves = [e for e in wd.events if e["event"] == "deck_fix" and e["how"] == "move"]
+            self.assertTrue(all(e["sails_in"] >= DECK_FIX_S + 4.0 + DECK_MOVE_MARGIN_S for e in moves), (label, moves))
+            if case == "B1":
+                self.assertEqual(moves, [], "9 s left: board_transport only")
+            if case == "B3":
+                self.assertTrue([e for e in moves if e["t"] in board_stage], (label, "a move in the board stage"))
+
+    def test_taken_off_the_deck_by_a_fix_and_left_when_it_sails_is_a_split(self):
+        """review item 7 r1: Owenblade's board_transport puts him under the deck, the fix's board_transport is refused
+        (already aboard), its move_to steps him off the deck and from then on nothing takes him on again (the hull
+        does not, his board_transport is refused): no split while it is docked here (under the fix), but once it sails
+        without him the ride stops with split."""
+        wd = AubWorld(water_y=900.0, refuse_aboard=True)
+        wd.first_board_under, wd.keep_departs, wd.move_walks_off = {"Owenblade"}, True, 999.0
+
+        def hook(x):
+            if not x.no_board and [e for e in x.events if e["event"] == "deck_fix" and e["how"] == "move"]:
+                x.no_board = {"Owenblade"}
+        w, seen = self.go(wd, each=hook)
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertTrue(w.split)
+        self.assertIn("Owenblade 不在船上，队伍分开了", w.why)
+        stop = next(e for e in wd.events if e["event"] == "stop")
+        mv = next(e for e in wd.events if e["event"] == "deck_fix" and e["how"] == "move")
+        sail = min(t for t in range(int(mv["t"]), int(stop["t"]) + 1) if wd.vehicle.view(t)["state"] == "moving")
+        self.assertGreater(stop["t"], sail, "not while it was docked here")
+        self.assertLess(stop["t"] - sail, 10.0)
+        self.assertIsNone(wd.m["Owenblade"]["aboard"])
+
+    def test_a_carried_one_held_for_the_backoff_holds_the_board(self):
+        """review item 7 r7: it docked around all five; at its first docked reading Owenlight (carried, his flag long
+        settled) is held for the collector's backoff for 3 s: nobody boards before, then all five in one tick."""
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE)
+        hold = {"t": None}
+
+        def held(self_, n):
+            car = wd.vehicle.view(wd.now)
+            if hold["t"] is None and car["state"] == "docked" and d2(car["pos"], AUB_DOCK_LIVE) < 1.0:
+                hold["t"] = wd.now
+            return n == "Owenlight" and hold["t"] is not None and wd.now < hold["t"] + 3.0
+        with mock.patch.object(Walker, "_held", held):
+            w, seen = self.go(wd)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertEqual(sorted(wd.carried), sorted(NAMES))
+        boards = wd.sent("board_transport")
+        self.assertEqual(sorted(c[1] for c in boards), sorted(NAMES))
+        self.assertEqual({c[0] for c in boards}, {hold["t"] + 3.0}, "once he is not held, all in one tick")
+
+    def test_a_flag_shown_only_once_it_docked_counts_as_carried(self):
+        """review items 6 and 7 r8: it comes in over four of them; Owenblade, kept 35 yd off until it docked, is taken
+        by its hull then, and his flag shows (a tick late) 2 s after its first docked reading: carried too (the board
+        line's carried has all five), not "walked on deck"; taken 8 s after it docked (his flag 10 s after, more
+        than settle s) he is not. The board round (held for him until his flag shows) has all five refused as
+        aboard: only the four whose flags have settled count by them, Owenblade in the board stage once his
+        settles; all five ride, no split."""
+        for delay in (0.0, 8.0):
+            self.flag_after_docked(delay)
+
+    def flag_after_docked(self, delay):
+        wd = AubWorld(water_y=620.0, dock=AUB_DOCK_LIVE, refuse_aboard=True)
+        wd.keep_departs = True
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        st = {"docked": None, "in": None, "after": None}
+
+        def hook(x):
+            car, m = x.vehicle.view(x.now), x.m["Owenblade"]
+            here = car["state"] == "docked" and d2(car["pos"], AUB_DOCK_LIVE) < 1.0
+            if here and st["docked"] is None:
+                st["docked"] = x.now
+            if (w.r or {}).get("kind") == "boat" and not m["aboard"] and st["in"] is None:
+                if st["docked"] is not None and x.now - st["docked"] >= delay:
+                    st["in"] = x.now
+                    m["pos"], m["goal"], m["follow"] = [car["pos"][0], car["pos"][1] - 10.0, 0.0], None, None
+                else:
+                    tank = x.m["Owentank"]["pos"]
+                    m["pos"], m["goal"], m["follow"] = [tank[0] - 4.0, tank[1] - 35.0, 0.0], None, None
+            if st["after"] is None and [e for e in x.events if e["event"] == "board"]:
+                st["after"] = ((w.r or {}).get("stage"), sorted((w.r or {}).get("boarded") or ()))
+
+        def held(self_, n):
+            return n == "Owenblade" and st["in"] is not None and (self_.r or {}).get("stage") == "dock" and not (
+                ((self_.r or {}).get("flags") or {}).get("Owenblade") or (False,))[0]
+        with mock.patch.object(Walker, "_held", held):
+            wd.run(w, 600, each=hook)
+        self.assertEqual(w.phase, "arrived", (delay, w.why))
+        self.assertFalse(w.split)
+        around = next(e for e in wd.events if e["event"] == "docked_around")
+        self.assertNotIn("Owenblade", around["members"])
+        b = next(e for e in wd.events if e["event"] == "board")        # the board round (then the board stage's)
+        self.assertEqual((b["members"], sorted(b["failed"])), ([], sorted(NAMES)), delay)
+        self.assertEqual(b["carried"], sorted(NAMES) if delay == 0.0 else sorted(around["members"]), delay)
+        self.assertGreaterEqual(b["t"] - st["docked"], delay + 2.0, "his flag shown after it docked")
+        self.assertEqual(st["after"], ("board", sorted(n for n in NAMES if n != "Owenblade")),
+                         (delay, "his flag not settled yet: not counted by it"))
+
+    def test_sailing_one_key_line_a_member_a_ride(self):
+        """While it sails: no call; one deck_breath line a member whose breath drains (seconds left counted down by the
+        status's age), none for one only low or swimming."""
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"pos": [0.0, 6.0, -2.2], "swimming": True,
+                                                                  "status_age_s": 1.0,
+                                                                  "breath": {"remaining_sec": 20.4, "max_sec": 60,
+                                                                             "state": "draining"}},
+                                                    "Owenlight": {"pos": [0.0, 1.5, -2.2]}})
+        car["state"] = "moving"
+        w.view_age_s = 0.5
+        for t in (1000.0, 1001.0, 1002.0):
+            wd.now = t
+            self.assertEqual(w._deck_check({"status_s": 1}, mem, car, t, aboard, at_origin=False), [])
+        keys = [e for e in wd.events if e["event"] == "deck_breath"]
+        self.assertEqual([(e["member"], e["left_s"], e["state"]) for e in keys], [("Owenblade", 19, "moving")])
+        self.assertEqual(wd.calls, [])
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"pos": [0.0, 6.0, -2.2], "swimming": True,
+                                                                  "breath": {"remaining_sec": 40, "max_sec": 60,
+                                                                             "state": "draining"}}})
+        car["state"], w.r["origin"] = "moving", [0.0, 20.0, 0.0]   # on deck as it came in: not docked yet
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=False), [])
+        self.assertEqual(wd.events, [], "still coming in: no line")
+        car["state"] = "docked"
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1001.0, aboard, at_origin=True), ["Owenblade"])
+        car["state"] = "moving"
+        w._deck_check({"status_s": 1}, mem, car, 1030.0, aboard, at_origin=False)
+        self.assertEqual([e["member"] for e in wd.events if e["event"] == "deck_breath"], ["Owenblade"], "it sails")
 
 
 class DirectWalk(unittest.TestCase):

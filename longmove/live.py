@@ -39,6 +39,11 @@ servers, the route planner, the log file.
   load_fights() / save_fights(s) the fight seconds of the last walk segments (the fight estimate),
                     data/longmove/fights.json.
   load_danger() / save_danger(d) the high-level hostile mobs seen (longmove/danger.py), data/longmove/danger.json.
+  shore_waits()     the members whose guard waits ashore for the main to leave the water (the shore_wait of its
+                    decision record data/decisions/<member>.json; review-small4-20261210 medium 2).
+  load_water() / save_water(d) where W5 stopped a move for water (longmove/water.py), data/longmove/water.json; a file
+                    that is not a JSON object is set aside as water.bad-<time>.json (load raises); written through a
+                    temp file and a replace (retried: Windows refuses a replace while a reader has the file open).
   danger_sightings() GET /api/sightings: the hostile creatures (10-minute cache) and hostile NPCs (cache and atlas)
                     that can attack, by map, for that memory.
   load_outbox() / save_outbox(e) the notify messages not sent yet (a running move's armed one, an ended move's
@@ -89,6 +94,9 @@ BUSY_RE = re.compile(r"server busy|too many open files", re.I)   # a bare "sidec
 # (Live._enter; per member, as the collector reads each member once a round: the five boards / flies of one tick stay
 # together), and a refused call is sent again once, pace_s later (no 1 / 2 s resends).
 BACKOFF_READ_S = 1.0          # Live.backoff reads the snapshot again when its last read is older than this
+# Live.shore_waits: a guard's decision record at most this old says what it does now (a guard decides about once a
+# second; 5 s: a few rounds late, not a guard that stopped)
+SHORE_WAIT_FRESH_S = 5.0
 PACE_MAX_S = 60.0             # a published period above this (the collector's own limit) is not followed
 MSG_ID = re.compile(r"\bmsg_[0-9A-Za-z]+\b")
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py: eating / drinking (loot leaves them)
@@ -451,7 +459,9 @@ class Live:
         self.nodes_path = ROOT / "data" / "longmove" / "nodes.json"
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
         self.danger_path = ROOT / "data" / "longmove" / "danger.json"
+        self.water_path = ROOT / "data" / "longmove" / "water.json"
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
+        self.decisions_dir = ROOT / "data" / "decisions"   # the guards' decision records (shore_waits)
         self.snapshot_path = snapshot.SNAPSHOT
         self.sleep = time.sleep
         self.mono = time.monotonic   # the backoff's spacing (a step of the wall clock never makes a call wait long)
@@ -537,6 +547,47 @@ class Live:
     def save_danger(self, d):
         self._write_json(self.danger_path, d)
 
+    def load_water(self):
+        """water.json (small-4 C) or None when there is none; one that is there but not a JSON object is copied to
+        water.bad-<time>.json first and the error raised (the walker logs it and starts with an empty memory)."""
+        try:
+            text = self.water_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        try:
+            d = json.loads(text)
+            if isinstance(d, dict):
+                return d
+            why = f"not a JSON object but {type(d).__name__}"
+        except ValueError as x:
+            why = f"not JSON: {x}"
+        bad = self.water_path.with_name(f"water.bad-{time.strftime('%Y%m%dT%H%M%S')}.json")
+        shutil.copyfile(self.water_path, bad)
+        raise ValueError(f"{self.water_path.name} {why}; copied to {bad.name}")
+
+    def save_water(self, d, tries=6):
+        """water.json written at once (a temp file of this writer: water.<pid>-<thread>.tmp, never one another writer
+        shares, review-small4-20261210 low 6; then a replace, retried a few times: WinError 32 / 5 while a reader has it
+        open); the last failure is raised (the walker logs water_error and keeps the memory) and the temp file goes."""
+        self.water_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.water_path.with_name(f"{self.water_path.stem}.{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        try:
+            for i in range(tries):
+                try:
+                    os.replace(tmp, self.water_path)
+                    return
+                except PermissionError:
+                    if i == tries - 1:
+                        raise
+                    time.sleep(0.05 * (i + 1))
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+
     def load_outbox(self):
         """[] when there is no file; an unreadable one is kept as notify_outbox.bad-<time>.json and raises (the
         walker logs it, outbox_bad)."""
@@ -607,6 +658,21 @@ class Live:
         rec = snapshot.read(self.snapshot_path)
         self._note_record(rec)
         return rec if isinstance(rec, dict) else None
+
+    def shore_waits(self):
+        """review-small4-20261210 medium 2: the members whose guard waits for the main to leave the water (small-4 B):
+        the "shore_wait" its last decision record carries (data/decisions/<member>.json, decide/runner.py; the guard's
+        own state, written every round), from a record at most SHORE_WAIT_FRESH_S old, not a dry run, the member alive
+        -> {member: {"main", "since", "ashore", "at"}}. A record that cannot be read counts as none."""
+        out, now = {}, self.clock()
+        for n in self.members:
+            rec = snapshot.read(self.decisions_dir / f"{n}.json")
+            if not isinstance(rec, dict) or rec.get("dry_run") or rec.get("state") != "alive":
+                continue
+            ts, sw = rec.get("ts"), rec.get("shore_wait")
+            if isinstance(ts, (int, float)) and 0.0 <= now - ts <= SHORE_WAIT_FRESH_S and isinstance(sw, dict):
+                out[n] = dict(sw)
+        return out
 
     def backoff(self):
         """The collector's backoff now (backoff_of the latest snapshot record; the snapshot is read again when the

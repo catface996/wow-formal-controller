@@ -23,7 +23,9 @@
                                 line), "出发后第一段路会停下（...）" (would_stop; review-danger-fresh-followup-20261209
                                 low 2), both first of the warnings;
                                 "ignore_danger"?: [mob names] as on start: those are not "would refuse" and not in the
-                                brief (Supervisor msg_2aa2bbba7b6f)
+                                brief (Supervisor msg_2aa2bbba7b6f); the water memory too (small-4 C): "按现在的水下记忆，
+                                出发会被拒（...）" and would_refuse {text, water} (or water / water_text added to the
+                                danger's would_refuse), not with "ignore_water": true
   POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool,
                                 "brief"?: bool, "wait_s"?: 0-300} -> plan and start walking (refused while a move
                                 runs); stop_short_yd: end that many yards (straight line) before `to`, e.g. at a mob
@@ -37,13 +39,21 @@
                                 2026-12-07 "注意，打完怪，要loot"); ignore_danger: [mob names] this move does not
                                 refuse or stop for when remembered (a start near a high-level mob is refused:
                                 danger.py, Supervisor 2026-12-08); ignore_danger_in_view: true also when one of them
-                                is in view on the way
+                                is in view on the way; ignore_water: true goes although the main sets off within
+                                water_memory_yd of a place where a move stopped for water or a walk passes within
+                                water_route_yd of one (small-4 C, water.py; review-small4-20261210 low 5; else
+                                refused)
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands); {"exit": true} (the console's
                                 quit / stop all / kill all): loot+ first stops the members it sent walking, as at
                                 the service's exit (B), then the move; "how": "stop_all" / "kill_all" (with exit
                                 true; default "exit") is what loot+'s stop line says
+  GET  /api/longmove/water      the water memory (small-4 C, water.py): {yd, route_yd, places: [{id, map, at, dives, t,
+                                last_t, stops, why, to, ago_s, first_ago_s}]}, the newest stop first
+  POST /api/longmove/water/forget  {"id": n} or {"at": [x, y, z] | "x,y,z", "map"?: n, "yd"?: 0-200 (default 10)}:
+                                forget that place / every place with a dive point within yd of at -> {forgot, left}
+                                (under the walker's lock, as the tick that remembers: it answers after a tick)
   GET  /api/loot, POST /api/loot/run | hold | release   loot+ (lootplus/http.py: its state, a run on request, the
                                 helmsman's hold), the same checks as every request here
   POST /api/longmove/nodes      {"discovered"?: [ids / names], "undiscovered"?: [...]}: what all five have (not)
@@ -91,6 +101,7 @@ MAX_BODY = 4096
 MAX_TO = 200
 MAX_AVOID = 30
 MAX_IGNORE = 10        # ignore_danger: mob names a start may pass
+FORGET_YD, MAX_FORGET_YD = 10.0, 200   # water/forget: the places with a dive point this close to `at` (small-4 C)
 MAX_SHORT_YD = 200
 MAX_WAIT_S = 300.0
 WAIT_POLL_S = 0.5
@@ -225,10 +236,12 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._wait()
             if path.rstrip("/") == "/api/longmove/danger":
                 return self._send(200, walker.danger_state())
+            if path.rstrip("/") == "/api/longmove/water":
+                return self._send(200, walker.water_state())
             if path.rstrip("/") in LOOT_GET_PATHS:
                 return self._send(*loot_get(looter, lock, path.rstrip("/")))
-            self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait, /api/longmove/danger or "
-                                                  "/api/loot"})
+            self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait, /api/longmove/danger, "
+                                                  "/api/longmove/water or /api/loot"})
 
         def _answer(self, woke, event, brief, **extra):
             """The wait answer: woke, the waking event and the state (brief: brief_of, the event without lists)."""
@@ -256,10 +269,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             path = self.path.split("?", 1)[0].rstrip("/")
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
-            if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop", "/api/longmove/nodes") \
-                    and path not in LOOT_POST_PATHS:
-                return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop | nodes, "
-                                                       "/api/loot/run | hold | release"})
+            if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop", "/api/longmove/nodes",
+                            "/api/longmove/water/forget") and path not in LOOT_POST_PATHS:
+                return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop | nodes | "
+                                                       "water/forget, /api/loot/run | hold | release"})
             try:   # the body is read first (bounded), so a refusal never cuts the client off mid-send
                 n = int(self.headers.get("Content-Length") or 0)
                 if n < 0 or n > MAX_BODY:
@@ -293,6 +306,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 # at the service's exit (B); how (msg_b3ad6ef05219) what its stop line says: "exit" (the quit), or
                 # "stop_all" / "kill_all" (the service goes on); a stop without exit is as always
                 return self._send(200, walker.request_stop(exit=True, how=how) if ex else walker.request_stop())
+            if path.endswith("/water/forget"):
+                return self._forget(req)
             if path.endswith("/nodes"):
                 disc, err1 = avoid_of(req, "discovered")
                 und, err2 = avoid_of(req, "undiscovered")
@@ -340,6 +355,9 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             in_view = req.get("ignore_danger_in_view", False) if path.endswith("/start") else False
             if not isinstance(in_view, bool):
                 return self._send(400, {"ok": False, "error": "'ignore_danger_in_view' must be true or false"})
+            ignore_water = req.get("ignore_water", False)       # start, and plan (its note): small-4 C
+            if not isinstance(ignore_water, bool):
+                return self._send(400, {"ok": False, "error": "'ignore_water' must be true or false"})
             wo = dict({"walk_only": True} if walk_only else {}, **({"allow": allow} if allow else {}))
             if path.endswith("/plan"):
                 frm = req.get("from")
@@ -348,7 +366,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._send(200, walker.make_plan(to.strip(), frm.strip() if frm else None, avoid=avoid,
                                                         refuse_note=True, **wo,   # W-D fix: "出发会被拒" when so
                                                         **({"ignore_danger": [x.strip() for x in ignore]}
-                                                           if ignore else {})))
+                                                           if ignore else {}),
+                                                        **({"ignore_water": True} if ignore_water else {})))
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)
@@ -366,12 +385,36 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                                    **({"notify": notify} if notify else {}),
                                    **({"loot": loot} if loot is not None else {}),
                                    **({"ignore_danger": [x.strip() for x in ignore]} if ignore else {}),
-                                   **({"ignore_danger_in_view": True} if in_view else {}))
+                                   **({"ignore_danger_in_view": True} if in_view else {}),
+                                   **({"ignore_water": True} if ignore_water else {}))
             started = brief_start(ans) if brief else ans
             if not wait_s or not (ans or {}).get("ok"):
                 return self._send(200, started)
             woke, event = wait_for(walker, ans.get("seq"), wait_s - (time.monotonic() - t_req), "end")
             return self._send(200, self._answer(woke, event, brief, started=started))
+
+        def _forget(self, req):
+            """POST /api/longmove/water/forget (small-4 C): {"id": n} or {"at": [x, y, z] | "x,y,z", "map"?, "yd"?}."""
+            pid, at, mp, yd = req.get("id"), req.get("at"), req.get("map"), req.get("yd", FORGET_YD)
+            if isinstance(at, str):
+                try:
+                    at = [float(v) for v in at.split(",")]
+                except ValueError:
+                    at = None
+            ok_pt = isinstance(at, list) and len(at) == 3 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in at)
+            if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int)):
+                return self._send(400, {"ok": False, "error": "'id' must be a place id (GET /api/longmove/water)"})
+            if pid is None and not ok_pt:
+                return self._send(400, {"ok": False, "error": "give 'id' or 'at': [x, y, z] (or \"x,y,z\")"})
+            if mp is not None and (isinstance(mp, bool) or not isinstance(mp, int)):
+                return self._send(400, {"ok": False, "error": "'map' must be a map id"})
+            if isinstance(yd, bool) or not isinstance(yd, (int, float)) or not 0 <= yd <= MAX_FORGET_YD:
+                return self._send(400, {"ok": False, "error": f"'yd' must be yards 0-{MAX_FORGET_YD}"})
+            with lock:   # the tick writes the memory under it too (W5's stop; review-small4-20261210 low 6)
+                ans = walker.water_forget(at=[float(v) for v in at] if ok_pt else None, map_=mp, yd=float(yd),
+                                          place_id=pid)
+            return self._send(200, ans)
 
         def log_message(self, fmt, *args):  # quiet
             pass
