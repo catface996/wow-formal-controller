@@ -2,15 +2,18 @@
 exactly as before). y3_end_still: Y3 ends once its member stood Y3_STILL_S (3 s), yield_s stays the upper bound.
 y3_regroup: within REGROUP_S (10 s) of the calm after a fight a move of Y3 (a) that ends within REGROUP_YD (10 yd) of
 the main is regrouping, no sign, unless it ends at a corpse loot+ plans; Y3 (b) (loot+'s own walker off its target)
-is untouched. The executor's (大副's) move_to is the fake world's target set by hand: not through Live, so loot+ does
-not count it as its own (Live.sent_t). python -m unittest discover -s lootplus/tests -t ."""
+is untouched. Item c (Supervisor msg_0cf42666e8ec, option A), off by default (then one automatic run a fight, as
+before): auto_retry_after_yield starts a fight's automatic run again once the Y2 / Y3 yield that stopped it ended,
+within corpse_s of that end, while a corpse it left open is still one to loot, at most AUTO_RETRY_MAX (2) retries a
+fight, never after Y4 or a loot by hand. The executor's (大副's) move_to is the fake world's target set by hand: not
+through Live, so loot+ does not count it as its own (Live.sent_t). python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
 
 from lootplus import config, runner
 from lootplus.tests.world import T0, lines, make, set_cfg, step
 
-OFF = {"y3_end_still": False, "y3_regroup": False}
+OFF = {"y3_end_still": False, "y3_regroup": False, "auto_retry_after_yield": False}
 HOME = {"Owentank": (0, 0, 0), "Owenlight": (2, 0, 0), "Owenheal": (-3, 0, 0), "Owenfrost": (-3, 2, 0),
         "Owenblade": (1, 2, 0)}                         # the fake world's own start
 
@@ -53,20 +56,27 @@ POS_2242 = {"Owentank": (0, 0, 0), "Owenlight": (3, -1, 0), "Owenheal": (-4, 1, 
 FREE_2242 = {"Owentank": 12, "Owenlight": 11, "Owenheal": 19, "Owenfrost": 25, "Owenblade": 14}
 
 
-def replay_2242(cfg):
-    """-> (w, live, lp, timeline [(s after T0, status, yield kind)])."""
-    w, live, lp = make(dict({"yield_s": 5}, **cfg), positions=POS_2242)
+def make_2242(cfg):
+    """The party as at 22:42 (positions, free slots): Owenblade is the corpse's first looter (near_free)."""
+    w, live, lp = make(cfg, positions=POS_2242)
     for n, f in FREE_2242.items():
         w.bags[n]["free"] = f
-    w.corpse("c1", (0, -6.5, 0), name="Decrepit Darkhound", entry=1547, owner="Owenlight")
+    return w, live, lp
+
+
+def replay_2242(cfg, steps=15, every=2, until=None, loot=None):
+    """-> (w, live, lp, timeline [(s after T0, status, yield kind)]). The executor's move_to every `every` s from loot+'s
+    order on, the last one at `until` s after T0 (None: all along); loot: the corpse's loot replies (item c)."""
+    w, live, lp = make_2242(dict({"yield_s": 5}, **cfg))
+    w.corpse("c1", (0, -6.5, 0), name="Decrepit Darkhound", entry=1547, owner="Owenlight", loot=loot)
     step(w, lp, 6)
     fight(w, lp)
     timeline, executor = [], False
-    for i in range(15):
+    for i in range(steps):
         step(w, lp)
         if not executor and (lp.run or {}).get("cur", {}).get("Owenblade", {}).get("order"):
-            executor = i                                  # loot+ sent him: the executor's move_to from now, every 2 s
-        if executor is not False and (i - executor) % 2 == 0:
+            executor = i                                  # loot+ sent him: the executor's move_to from now on
+        if executor is not False and (i - executor) % every == 0 and (until is None or w.t - T0 <= until):
             hand(w, "Owenblade", (3, 3, 0))
         st = lp.state()
         timeline.append((round(w.t - T0), st["status"], (st["yield"] or {}).get("kind")))
@@ -348,8 +358,260 @@ class Regroup(unittest.TestCase):
             self.assertEqual([c[1:3] for c in live.calls], [("Owenblade", "move_to"), ("Owenblade", "loot")], cfg)
 
 
+# ---------------------------------------------------------------------------------------------- c: auto_retry_after_yield
+RETRY = {"auto_retry_after_yield": True}
+LOOT_C1 = {"Owenblade": {"gold": 37, "items": [{"id": 2589, "name": "Linen Cloth", "count": 1}], "remaining": []}}
+TEXT_1 = "拾取 #1（自动，1 具，4.0 秒）：没捡到东西（让位 Y3（Owenblade））"
+
+
+def starts(lp):
+    return [(x["run"], x["why"], x.get("retry")) for x in lines(lp, "start")]
+
+
+def retry_of(n, run, kind="Y3"):
+    """A start / summary line's retry: the n-th retry of 2, after run's yield."""
+    return {"n": n, "max": 2, "after_run": run, "after_yield": kind}
+
+
+def at_s(lp, kind, i):
+    """When the i-th line of that kind was written, in s after T0."""
+    return runner.parse_utc(lines(lp, kind)[i]["t"]) - T0
+
+
+def pull(w, lp, s):
+    """The executor takes Owenblade back to (3, 3) every second for s seconds."""
+    for _ in range(s):
+        step(w, lp)
+        hand(w, "Owenblade", (3, 3, 0))
+
+
+class Retry(unittest.TestCase):
+    """The 22:42 replay (Replay2242): run #1 at 13 s, the executor's move_to at 14 s and 16 s (until 16), Y3 (b) at
+    17 s, its end by yield_s 5 at 22 s; Owenblade stands at (3, 3) from 15 s on."""
+
+    def test_off_one_run_as_today(self):
+        """Off (no key, or false): one run, its yield, no second run after it (40 s on), line for line the same."""
+        a = replay_2242({}, steps=40, until=16, loot=LOOT_C1)
+        b = replay_2242({"auto_retry_after_yield": False}, steps=40, until=16, loot=LOOT_C1)
+        for w, live, lp, timeline in (a, b):
+            Replay2242.check_today(self, w, live, lp, timeline)
+            self.assertEqual((starts(lp), yields(lp)), ([(1, "auto", None)], [("Y3", "Owenblade", False)]))
+            self.assertEqual({x[1] for x in timeline if x[0] >= 22}, {"idle"})
+        self.assertEqual((kinds(a[2]), a[1].calls, a[3]), (kinds(b[2]), b[1].calls, b[3]))
+
+    def test_on_the_run_starts_again_once_the_yield_ended_and_loots(self):
+        """On: the yield ends at 22 s (yield_s 5): the run starts again there (start why auto_retry, retry 1 of 2 after
+        #1's Y3), Owenblade walks and loots; the summary says so. With y3_end_still the yield ends at 18 s (he stood
+        3 s at (3, 3)): the retry starts at 18 s."""
+        for cfg, t_end in ((RETRY, 22.0), (dict(RETRY, y3_end_still=True), 18.0)):
+            w, live, lp, timeline = replay_2242(cfg, steps=30, until=16, loot=LOOT_C1)
+            self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto_retry", retry_of(1, 1))], cfg)
+            self.assertEqual(at_s(lp, "start", 1), t_end, cfg)
+            self.assertEqual([(x["run"], x["who"], x["ok"], x.get("gold")) for x in lines(lp, "corpse")],
+                             [(2, "Owenblade", True, 37)], cfg)
+            s = lines(lp, "summary")
+            self.assertEqual(s[0]["text"], TEXT_1, cfg)
+            self.assertEqual((s[1]["how"], s[1]["why"], s[1]["retry"]), ("done", "auto_retry", retry_of(1, 1)), cfg)
+            self.assertEqual(s[1]["text"], "拾取 #2（自动重试 1/2，#1 让位 Y3 之后，1 具，3.0 秒）：Owenblade 拾 Decrepit Darkhound "
+                             "(L20)：37 铜、Linen Cloth（选 Owenblade：空格 14 最多（15 码内）；Owentank 空格 12，可用 8）", cfg)
+            self.assertEqual([c[1:3] for c in live.calls],
+                             [("Owenblade", "move_to"), ("Owenblade", "move_to"), ("Owenblade", "loot")], cfg)
+            self.assertEqual((len(lines(lp, "start")), lp.run), (2, None), cfg)
+
+    def test_at_most_two_retries_a_fight(self):
+        """On, the executor takes Owenblade off his way every second all along: #1 yields, its retries #2 (1/2) and #3
+        (2/2) yield too; no fourth run (the corpse still there, 20 s more). The next fight's own automatic run (why
+        auto, as today) yields as well: its retry is 1/2 again and loots (the executor done)."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=45, every=1)
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto_retry", retry_of(1, 1)),
+                                      (3, "auto_retry", retry_of(2, 2))])
+        self.assertEqual([x["how"] for x in lines(lp, "stop")], ["yield"] * 3)
+        self.assertEqual([x["text"] for x in lines(lp, "summary")], [
+            TEXT_1, "拾取 #2（自动重试 1/2，#1 让位 Y3 之后，1 具，4.0 秒）：没捡到东西（让位 Y3（Owenblade））",
+            "拾取 #3（自动重试 2/2，#2 让位 Y3 之后，1 具，4.0 秒）：没捡到东西（让位 Y3（Owenblade））"])
+        pull(w, lp, 20)
+        self.assertEqual((len(lines(lp, "start")), lp.state()["status"]), (3, "idle"))
+        self.assertEqual(lp.run_done(3)["how"], "yield")
+        fight(w, lp)
+        step(w, lp, 4)
+        self.assertEqual(starts(lp)[3:], [])
+        pull(w, lp, 6)
+        self.assertEqual(starts(lp)[3:], [(4, "auto", None)])
+        self.assertEqual(lp.run_done(4)["how"], "yield")
+        step(w, lp, 10)
+        self.assertEqual(starts(lp)[4:], [(5, "auto_retry", retry_of(1, 4))])
+        self.assertEqual([(x["run"], x["who"], x["ok"]) for x in lines(lp, "corpse")], [(5, "Owenblade", True)])
+
+    def test_no_retry_once_corpse_s_after_the_yield_s_end_passed(self):
+        """On: a hold (Y1) from 20 s keeps the retry off like any start gate: released by its time at 34 s (corpse_s
+        12 after the yield's end at 22 s) the retry starts then; at 35 s (13 s after) it never does (30 s more);
+        corpse_s 20: it starts at 35 s."""
+        for cfg, s, start in ((RETRY, 14, 34.0), (RETRY, 15, None), (dict(RETRY, corpse_s=20), 15, 35.0)):
+            w, live, lp, timeline = replay_2242(cfg, steps=12, until=16, loot=LOOT_C1)
+            self.assertEqual((w.t - T0, lp.state()["status"]), (20.0, "yielded"))
+            lp.hold("舵手", s)
+            step(w, lp, 13)
+            self.assertEqual(len(lines(lp, "start")), 1, (cfg, s))
+            step(w, lp, 30)
+            if start is None:
+                self.assertEqual((starts(lp), len(live.calls)), ([(1, "auto", None)], 1), (cfg, s))
+            else:
+                self.assertEqual((starts(lp)[1], at_s(lp, "start", 1)), ((2, "auto_retry", retry_of(1, 1)), start))
+                self.assertEqual(lp.run_done(2)["how"], "done")
+
+    def test_an_enemy_near_the_corpse_keeps_it_off_until_it_leaves(self):
+        """On: a living hostile 13.5 yd from the corpse (enemy_yd 20) from 20 s to 30 s: no retry at the yield's end
+        (22 s); it starts once the hostile is gone (30 s, 8 s after the end)."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        w.mobs = [{"id": "m1", "name": "Decrepit Darkhound", "pos": [0, -20, 0], "reaction": "hostile", "alive": True}]
+        step(w, lp, 9)
+        self.assertEqual(len(lines(lp, "start")), 1)
+        w.mobs = []
+        step(w, lp)
+        self.assertEqual((starts(lp)[1], at_s(lp, "start", 1)), ((2, "auto_retry", retry_of(1, 1)), 30.0))
+
+    def test_only_for_the_stopped_run_s_own_corpses(self):
+        """On: a second corpse 25 yd off has a living hostile 20 yd from it at #1's plan (skipped: not #1's); during the
+        yield the hostile leaves and Decrepit Darkhound despawns: no retry (20 s more): the corpse #1 left open is
+        gone, the other one waits for the next fight's run or a request."""
+        w, live, lp = make_2242(dict(RETRY, yield_s=5))
+        w.corpse("c1", (0, -6.5, 0), name="Decrepit Darkhound", owner="Owenlight")
+        w.corpse("c2", (25, 0, 0), name="Decrepit Darkhound")
+        w.mobs = [{"id": "m1", "name": "Decrepit Darkhound", "pos": [45, 0, 0], "reaction": "hostile", "alive": True}]
+        step(w, lp, 6)
+        fight(w, lp)
+        step(w, lp, 6)
+        self.assertEqual([t["corpse"] for t in lines(lp, "start")[0]["tasks"]], ["c1"])
+        self.assertEqual([c["id"] for c in lines(lp, "start")[0]["corpses"]], ["c1"])
+        hand(w, "Owenblade", (3, 3, 0))
+        pull(w, lp, 3)
+        self.assertEqual(lp.state()["yield"], {"kind": "Y3", "who": "Owenblade"})
+        w.mobs = []
+        del w.corpses["c1"]
+        step(w, lp, 20)
+        self.assertEqual(starts(lp), [(1, "auto", None)])
+
+    def test_no_retry_once_a_corpse_was_looted_by_hand(self):
+        """On: at 20 s the helmsman loots Decrepit Darkhound by hand as Owenblade (Owenblade sees it looted, no can;
+        Owenlight still sees can, so it is still one to loot): no retry (plan.hand_looted, as Y4)."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        c = w.corpses["c1"]
+        c["can"], c["looted"] = {"Owenlight"}, {"Owenblade"}
+        step(w, lp, 25)
+        self.assertEqual((starts(lp), len(live.calls)), ([(1, "auto", None)], 1))
+        self.assertEqual(w.record()["corpses"][0]["can"], ["Owenlight"])
+
+    def test_y4_no_retry_after_hand_yield_s_either(self):
+        """On: Owenblade walks slowly (1 yd/s), the helmsman loots the corpse by hand as Owenblade at 16 s (Owenlight
+        still sees can): Y4, the run ends; hand_yield_s 10: no retry after it either (30 s more): the helmsman loots
+        this fight's corpses by hand. Owenblade's corpse_view is off from the Y4 on (no record shows him the corpse
+        again, so the Y4 alone keeps the retry off). The next fight's own automatic run, as today, sends Owenlight."""
+        w, live, lp = make_2242(dict(RETRY, yield_s=5, hand_yield_s=10))
+        w.speed["Owenblade"] = 1.0
+        c = w.corpse("c1", (0, -6.5, 0), name="Decrepit Darkhound", owner="Owenlight")
+        step(w, lp, 6)
+        fight(w, lp)
+        step(w, lp, 8)
+        self.assertEqual([t["who"] for t in lines(lp, "start")[0]["tasks"]], ["Owenblade"])
+        c["can"], c["looted"] = {"Owenlight"}, {"Owenblade"}
+        step(w, lp)
+        self.assertEqual((yields(lp), lp.run_done(1)["how"]), ([("Y4", "Owenblade", False)], "yield"))
+        w.corpse_view["Owenblade"] = False
+        step(w, lp, 30)
+        self.assertEqual(starts(lp), [(1, "auto", None)])
+        self.assertEqual(w.record()["corpses"][0]["can"], ["Owenlight"])
+        fight(w, lp)
+        step(w, lp, 6)
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto", None)])
+        self.assertEqual([t["who"] for t in lines(lp, "start")[1]["tasks"]], ["Owenlight"])
+
+    def test_a_new_fight_while_the_retry_waits(self):
+        """On: a fight starts during #1's yield (its record at 20 s, the calm at 21 s): no run while it lasts nor at the
+        yield's end (22 s, calm_s not over); the run at 26 s is that fight's own automatic run (why auto, no retry), as
+        today."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=11, until=16, loot=LOOT_C1)
+        w.combat.add("Owenheal")
+        step(w, lp)
+        w.combat.discard("Owenheal")
+        step(w, lp, 4)
+        self.assertEqual((w.t - T0, len(lines(lp, "start"))), (24.0, 1))
+        step(w, lp, 10)
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto", None)])
+        self.assertEqual(at_s(lp, "start", 1), 26.0)
+        self.assertEqual(lines(lp, "summary")[1]["text"][:13], "拾取 #2（自动，1 具，")
+
+    def test_a_request_s_run_takes_the_retry_and_gets_none(self):
+        """On: at 20 s, during #1's yield, the helmsman's request (POST /api/loot/run) starts #2 (it clears the yield);
+        the executor takes Owenblade off his way again: #2 yields too. A request's run gets no retry, and #1's went
+        with the request (20 s more: no third run)."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        self.assertEqual(lp.start_run("api", by="舵手")["run"], 2)
+        pull(w, lp, 6)
+        self.assertEqual(lp.run_done(2)["how"], "yield")
+        step(w, lp, 20)
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "api", None)])
+
+    def test_y2_retry_once_the_main_stood(self):
+        """On: someone walks the main 6 yd while #1 runs (travel travelling): Y2, the run ends; once he stood Y2_STILL_S
+        (8 s) the yield ends (its end line) and the retry starts there, after #1's Y2; Owenblade loots."""
+        w, live, lp = make_2242(RETRY)
+        w.corpse("c1", (0, -6.5, 0), name="Decrepit Darkhound", owner="Owenlight", loot=LOOT_C1)
+        step(w, lp, 6)
+        fight(w, lp)
+        step(w, lp, 5)
+        self.assertIsNotNone(lp.run)
+        w.travel, w.target["Owentank"] = "travelling", [6, 0, 0]
+        step(w, lp)
+        self.assertEqual((yields(lp), lp.run_done(1)["how"]), ([("Y2", "Owentank", False)], "yield"))
+        w.travel = "idle"
+        step(w, lp, 30)
+        self.assertEqual(yields(lp), [("Y2", "Owentank", False), ("Y2", "Owentank", True)])
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto_retry", retry_of(1, 1, "Y2"))])
+        self.assertEqual(at_s(lp, "start", 1), at_s(lp, "yield", 1))
+        self.assertEqual((at_s(lp, "yield", 0), at_s(lp, "yield", 1)), (14.0, 23.0))
+        self.assertEqual([(x["run"], x["who"], x["ok"]) for x in lines(lp, "corpse")], [(2, "Owenblade", True)])
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenblade", "move_to"), ("Owenblade", "loot")])
+
+    def test_switched_mid_way(self):
+        """On at the yield, off at 20 s: no retry at its end (22 s); on again at 40 s (18 s after the end, past
+        corpse_s): none either (the end is watched with the switch off too). Off at the yield, on at 20 s: the retry
+        starts at 22 s. mode off during the yield (19-25 s), live again: no retry (an off drops it)."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        set_cfg(w, lp, auto_retry_after_yield=False)
+        step(w, lp, 20)
+        set_cfg(w, lp, auto_retry_after_yield=True)
+        step(w, lp, 10)
+        self.assertEqual(starts(lp), [(1, "auto", None)])
+        w, live, lp, timeline = replay_2242({}, steps=12, until=16, loot=LOOT_C1)
+        set_cfg(w, lp, auto_retry_after_yield=True)
+        step(w, lp, 2)
+        self.assertEqual((starts(lp)[1:], at_s(lp, "start", 1)), ([(2, "auto_retry", retry_of(1, 1))], 22.0))
+        w, live, lp, timeline = replay_2242(RETRY, steps=11, until=16, loot=LOOT_C1)
+        set_cfg(w, lp, mode="off")
+        step(w, lp, 6)
+        set_cfg(w, lp, mode="live")
+        step(w, lp, 10)
+        self.assertEqual(starts(lp), [(1, "auto", None)])
+
+
 # ---------------------------------------------------------------------------------------------- config
 class Config(unittest.TestCase):
+    def test_auto_retry_after_yield(self):
+        """Off by default, not in the package file, a bad value reported; the config line has it."""
+        c, bad = config.parse({})
+        self.assertEqual((c["auto_retry_after_yield"], bad), (False, []))
+        c, bad = config.parse({"auto_retry_after_yield": 1})
+        self.assertEqual((c["auto_retry_after_yield"], bad), (False, ["bad value for auto_retry_after_yield: 1"]))
+        self.assertTrue(config.parse({"auto_retry_after_yield": True})[0]["auto_retry_after_yield"])
+        c, bad = config.load(config.CONFIG)
+        self.assertEqual((c["auto_retry_after_yield"], bad), (False, []))
+        self.assertNotIn("auto_retry_after_yield", json.loads(config.CONFIG.read_text(encoding="utf-8")))
+        w, live, lp = make({})
+        self.assertIs(lines(lp, "config")[0]["auto_retry_after_yield"], False)
+        set_cfg(w, lp, auto_retry_after_yield=True)
+        step(w, lp)
+        self.assertIs(lines(lp, "config")[-1]["auto_retry_after_yield"], True)
+
     def test_defaults_bad_values_and_the_config_line(self):
         c, bad = config.parse({})
         self.assertEqual((c["y3_end_still"], c["y3_regroup"], c["yield_s"], bad), (False, False, 30.0, []))

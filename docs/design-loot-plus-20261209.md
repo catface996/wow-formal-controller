@@ -85,7 +85,7 @@ longmove 的战后拾取（2026-12-07 起）只管赶路中的战斗、只让一
    - **接受**：walker 进入等待（wait key `loot`，"loot+ 拾取中"），每个 tick 看 `looter.run_done(run)`；这一轮结束（包括 loot+ 因为变 off 或出错结束这一轮，`how` 是 `off` / `error`），或者 walker 自己计时等满 `loot_max_s` + 5 秒（loot+ 卡住也能出来），就照常休息 / 停下 / 继续走。walker 结束等待时 loot+ 这一轮按 3.3 A 类结束（不发调用）。
    - **walker 等 loot+ 时的暂停、停止和 abort**：walker 自己的暂停分支照旧每个 tick 先跑（`engine.py:1105-1130`）。判成 fight / retreat / transport 时，walker 结束等待并调 `looter.stop("longmove pause: <原因>")`，loot+ 按 3.3 A 类结束（零调用）；walker 照旧在 travel 不是 released / fight、主力没被打时用 `call_now` 停主力（`_halt_main`，这是 walker 的调用，不算 loot+ 的），不停拾取人。walker 被停止 / abort（`stop`、`abort`、出错时的 `stop_or_abort`）时，先 `looter.stop("longmove stop")`，loot+ 按 A 类结束；walker 自己的停止照旧停主力。
    - 开关关着或 loot+ 不是 `live`：longmove 自己的拾取和现在一模一样（有测试逐个事件比对）。
-3. **自动**（`auto: true`）：长途移动之外的每场战斗后，满足 3.2 的条件就开始。
+3. **自动**（`auto: true`）：长途移动之外的每场战斗后，满足 3.2 的条件就开始。一场战斗一次；small-10 第 3 项的开关 `auto_retry_after_yield` 开着时，被 Y2 / Y3 让位停下的自动轮在让位结束后再开，一场战斗最多 2 次（3.4）。
 
 ### 3.2 自动开始的条件（全部满足，每个 tick 从记录判断）
 
@@ -99,6 +99,8 @@ longmove 的战后拾取（2026-12-07 起）只管赶路中的战斗、只让一
 8. 有可捡的尸体（3.6、3.7），至少有一个能捡的人（活着、在附近、没在交水）。
 
 每轮有编号；捡过或放弃的尸体 id 记 15 分钟，不会捡第二遍（除非 5.3 里说的"腾出空格再捡一次"）。
+
+一场战斗只开一次自动轮（runner 的 `auto_seq`；任何一轮开始都算用掉）。被让位停下的那一轮要等下一场战斗、长途移动的交接或 `POST /api/loot/run` 才会再捡；small-10 第 3 项 `auto_retry_after_yield` 开着时例外：被 Y2 / Y3 停下的自动轮在让位结束后 `corpse_s` 秒内再开，上面 8 条照样都要满足，一场战斗最多重试 2 次（3.4）。
 
 ### 3.3 停止条件（每个 tick 检查，A 类先查）
 
@@ -144,7 +146,13 @@ loot+ 每个 tick 记下三样东西：
 - **small-10 的两个开关**（Supervisor msg_c784e1577409 / msg_05e9d91e37fd，`lootplus/config.json` 的布尔键，默认都关；关着时上表照旧）。起因：2026-12-10 22:42:17 自动轮 #1 派 Owenblade 去 6.5 码外的尸体，大副每 2 秒一条 move_to 把他带走，4 秒后 Y3 (b)"偏离 loot+ 的目标点（停在目标外）"，这一轮没捡到东西，`yield_s` 当时是 5。
   - `y3_end_still`：Y3 在被移动的人**站住 3 秒**后结束（像 Y2 的"主力停下 8 秒"）：这份记录里有他，往前到一份至少 3 秒前的记录，他每份记录的位置离现在都 < 1 码。结束写一行 `yield`（`end: true`、`still_s: 3`）。`yield_s` 仍是上限（从最后一次迹象算）。
   - `y3_regroup`：一场战斗后脱战 **10 秒内**（runner 的脱战时刻 `calm_t`，这个服务见过这场战斗开始），Y3 (a) 的移动**结束在离主力 10 码内**算归队，不算迹象；结束在 10 码外，或结束在 loot+ 计划的尸体旁（`reach_yd` 内：正在跑的一轮计划了、没关闭的尸体，加上这份记录里下一次自动轮会计划的尸体）照旧让位。"结束"按记录算：他最新一份记录的位置；他还在走（最后两份记录相距 ≥ 1 码）又比 3 秒窗口开头离主力近了 ≥ 1 码时算还没走完，下一份记录再判断；站住后 3 秒窗口里还有这次移动，所以站住的地方一定会被判断。10 秒以后只算 10 秒那一刻以后的移动。
-  - 两个开关都不改 Y3 (b)：loot+ 有命令在身（或 5 秒内给他发过调用）的人 Y3 (a) 从不判断，只看他偏离 loot+ 的目标点没有。22:42 的 #1 是 Y3 (b)，开了 `y3_regroup` 也照样让位；开了 `y3_end_still` 让位早一点结束，但一场战斗只开一次自动轮（3.2），这一轮已经用掉了。
+  - 两个开关都不改 Y3 (b)：loot+ 有命令在身（或 5 秒内给他发过调用）的人 Y3 (a) 从不判断，只看他偏离 loot+ 的目标点没有。22:42 的 #1 是 Y3 (b)，开了 `y3_regroup` 也照样让位；开了 `y3_end_still` 让位早一点结束，但一场战斗只开一次自动轮（3.2），这一轮已经用掉了（开了下面的 `auto_retry_after_yield` 就在让位结束时再开）。
+- **small-10 第 3 项 `auto_retry_after_yield`**（Supervisor msg_0cf42666e8ec，方案 A；`lootplus/config.json` 的布尔键，默认关；关着时一场战斗只开一次自动轮，和以前完全一样）。起因同上：22:42 的 #1 让位以后这场战斗再没有自动轮。
+  - 一场战斗的自动轮（或者它的重试）因为 **Y2 或 Y3**（(a)、(b) 都算）让位停下，**让位结束以后 `corpse_s` 秒内**（Y3：`yield_s` 到了，或开了 `y3_end_still` 时他站住 3 秒；Y2：主力站住 8 秒；结束的时刻是第一个没有让位的 tick），这一轮计划了、还没捡完的尸体（派了人、第一拾取人没捡、没关闭）还有一具是自动轮现在会计划的（3.2 第 8 条、3.6、3.7 同一个判法），就再开一次自动轮。3.2 的其他条件照样都要满足；`corpse_s` 里一直不满足就不再重试。**一场战斗最多重试 2 次**，第 2 次重试再让位就不开了。
+  - 日志：`start` 行 `why: auto_retry`、`retry: {"n": 第几次, "max": 2, "after_run": 跟在哪一轮后面, "after_yield": "Y2" / "Y3"}`；`summary` 行带同样的 `retry`，汇总句"拾取 #2（自动重试 1/2，#1 让位 Y3 之后，1 具，3.0 秒）：…"。
+  - **Y4 之后不重试**：Y4 说明舵手在手动捡这场战斗的尸体，`hand_yield_s` 120 秒里本来就不开自动轮；到期时早已过了 `corpse_s`（12 秒），也就不是"让位一结束接着捡"了，这场战斗交给舵手，剩下的等下一场战斗的自动轮或请求。同理，让位期间这一轮留下的尸体被人手动捡了（每份新记录按 Y4 的 `plan.hand_looted` 看一次），也不重试。
+  - 也不重试：按请求的轮、长途移动交给 loot+ 的轮、演练、Y1 hold 结束的轮（hold 不是让位）、还没计划就让位的轮（在等尸体数据）、`mode` 变 off 或自动变 off 时（这期间不看让位什么时候结束）。新的一场战斗开始以后开的是那场战斗自己的自动轮（和以前一样），重试次数从它重新算；请求或长途移动的交接开的轮拿走这次重试。
+  - 开关在要开重试的那一刻读：让位时关着、让位结束后 `corpse_s` 内打开也会重试；让位结束的时刻不管开关都记下，打开得晚了不重试。
 
 ### 3.5 开关
 
@@ -522,7 +530,7 @@ Owentank 捡尸体，回复的 `master_loot` 列出留给 master 分的物品 `{
 | 种类 | 内容 |
 |---|---|
 | `config` | 启动和开关变化：mode、auto、parts、每个部分的实际级别（含 `capped` 铁律原因、`auto_off`）、阈值 |
-| `start` | 轮号、原因（auto / longmove / api）、各部分实际级别、尸体来源 `corpses: "record" / "sightings"`、写没写 corpse_request、尸体表（名字、id、entry、距离、owner、谁看到 can）、每人空格、拾取方式（`method` 配置的方式、`method_from`、`method_place`，12.6）、任务（`tasks`：尸体、谁、`rule`、陪走、`why` 为什么选他，Supervisor msg_06691eefe720） |
+| `start` | 轮号、原因（auto / longmove / api；small-10 第 3 项的重试是 auto_retry，带 `retry`：第几次、最多几次、跟在哪一轮的哪种让位后面，3.4）、各部分实际级别、尸体来源 `corpses: "record" / "sightings"`、写没写 corpse_request、尸体表（名字、id、entry、距离、owner、谁看到 can）、每人空格、拾取方式（`method` 配置的方式、`method_from`、`method_place`，12.6）、任务（`tasks`：尸体、谁、`rule`、陪走、`why` 为什么选他，Supervisor msg_06691eefe720） |
 | `refuse` | `start_run` / `run` 请求被拒：原因（held、yielding、backoff、off、auto_off、running、stale、main、fighting、retreat、travel、longmove）、谁请求的 |
 | `corpse` | 一个人捡一具：谁（`who`）、尸体（`corpse` 怪名、`id`、`level` 等级：记录读得到时才有）、ok、gold、items（每件 id、name、count，对上的任务（Q、have→/need），loot 那一刻物品缓存里有的再加 `quality` 数字 0–6 和 `class`；Supervisor msg_beb3531da368）、remaining（原因）、错误 |
 | `after` | 第一拾取人捡完、判断之后的人时每具尸体一行（Supervisor msg_adabd22f49ee (b)）：尸体（`corpse`、`id`、`level`、`entry`）、派了谁（`sent`：`who`、`rule` per_person / learn / rest、`why`）、不派谁（`not_sent`：`who`、`why`）、学习期时 `learning: {"misses", "of", "sent"}`（`sent`：这一轮已经派过学习期之后的人的同种尸体，0 不写）；学习期在这一具重开时 `reopened`（新的收集目标，"人:任务 id:物品 id"）。不进控制台的 `only` 列表，不进汇总 |
@@ -711,6 +719,7 @@ mode、auto、parts、每个部分的实际级别（含 `capped`、`auto_off`）
 | `drink_wait_s` | 20 | 等喝水的人 |
 | `yield_s` / `hand_yield_s` / `hold_max_s` | 30 / 120 / 900 | 让位 |
 | `y3_end_still` / `y3_regroup` | false / false | small-10（3.4）：Y3 在被移动的人站住 3 秒后结束（`yield_s` 是上限）/ 战后脱战 10 秒内结束在主力 10 码内的移动算归队，不算 Y3 (a) |
+| `auto_retry_after_yield` | false | small-10 第 3 项（3.2、3.4）：被 Y2 / Y3 停下的自动轮在让位结束后 `corpse_s` 秒内再开，一场战斗最多 2 次；Y4 之后不重试 |
 | ~~`quest_fresh_s`、`dryrun_fresh_s`、`destroy_max_run` / `destroy_max_day`、`cheap_copper`、`recheck_max_s`、`keep_ids`~~ | — | 已删除（清理删除，msg_6391c15f140f）；旧配置里有就写一条配置问题、忽略 |
 | `min_gain` | 0.5 | 非拾取绑定的 `upgrade` / `spare` 分界（5.5 第 5 条，不改变收方）；拾取绑定不看它，`min_gain_bop` 已删掉 |
 | `tie_pct` | 10 | 装备分配的平局组：提升和第一名相差在第一名提升的这么多 % 以内（5.5 第 4 条） |

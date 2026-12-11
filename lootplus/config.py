@@ -55,7 +55,7 @@ DEFAULTS_RANGED = {
                                            # this far, both to the same step point (3.7; msg_14ef9eec177f, msg_d9cb4599082c)
     "reach_yd": (4.0, 1.0, 5.0),
     "resend_s": (3.0, 1.0, 10.0),
-    "corpse_s": (12.0, 3.0, 60.0),
+    "corpse_s": (12.0, 3.0, 60.0),         # also auto_retry_after_yield's window after the yield's end (3.4)
     "run_max_s": (60.0, 5.0, 300.0),
     "tick_budget_s": (1.5, 0.2, 10.0),     # a tick sends no more calls once this long since it began (2.2: so a tick
                                            # is at most this plus one call)
@@ -75,8 +75,13 @@ DEFAULTS_RANGED = {
 DEFAULTS_BOOL = {"auto": False, "longmove_delegate": False, "set_loot_method": False, "roll_answer": False,
                  # small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd), 3.4 Y3; both off: Y3 as before
                  "y3_end_still": False,   # a: Y3 ends once the moved member stood still 3 s (yield_s the upper bound)
-                 "y3_regroup": False}     # b: within 10 s of the calm a move ending within 10 yd of the main is no Y3
+                 "y3_regroup": False,     # b: within 10 s of the calm a move ending within 10 yd of the main is no Y3
                                           # (a) sign, unless it ends at a corpse loot+ plans
+                 # small-10 item c (Supervisor msg_0cf42666e8ec, option A), 3.2 / 3.4; off: one automatic run a fight
+                 "auto_retry_after_yield": False}   # an automatic run stopped by Y2 / Y3 starts again once the yield
+                                                    # ended (within corpse_s of its end, this fight's corpses still
+                                                    # unlooted, the usual start gates), at most 2 retries a fight;
+                                                    # never after Y4 (the helmsman loots by hand)
 DEFAULTS_PATH = {
     "stat_profiles": str(ORCA / "stat_profiles.json"),     # gear.score weights (read only)
     "orca_item_cache": str(ORCA / "item_info_cache.json"),  # items.from_orca imports it once (read only)

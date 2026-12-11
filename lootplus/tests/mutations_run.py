@@ -464,7 +464,10 @@ MUTATIONS = [
      "lp"),
     # review-lootplus-1b-postapproval-20261209: items 2-4, and its own mutants that survived (item 5: Y1-Y4, Y7-Y9, Y14)
     ("P2 auto: the walker's loots of the last 10 s keep the automatic run waiting", R,
-     "        done = set(self.done_ids) | set(self._walker_loots())", "        done = set(self.done_ids)", "lp"),
+     "        # here too (as in _plan), so a fight's one automatic run waits for them instead of being spent on an empty plan\n"
+     "        done = set(self.done_ids) | set(self._walker_loots())",
+     "        # here too (as in _plan), so a fight's one automatic run waits for them instead of being spent on an empty plan\n"
+     "        done = set(self.done_ids)", "lp"),
     ("Y2 nothing: a reply with money or items is no nothing", R,
      '        if not (r["gold"] or r["items"] or r["remaining"] or r["master_loot"] or r["rolling"]) \\',
      '        if not (r["remaining"] or r["master_loot"] or r["rolling"]) \\', "lp"),
@@ -514,8 +517,8 @@ MUTATIONS = [
     ("V3 vendor: what did not fit asks too", R, '        self._vendor("own", rec, now)', "        pass", "lp"),
     ("V3 vendor: in the state", R, '"need_vendor": None if self.vendor is None else',
      '"need_vendor": None if True else', "lp"),
-    ("V3 vendor: in the summary", R, '"skipped": skipped, "vendor": run["vendor"]})',
-     '"skipped": skipped, "vendor": None})', "lp"),
+    ("V3 vendor: in the summary", R, '"skipped": skipped, "vendor": run["vendor"],',
+     '"skipped": skipped, "vendor": None,', "lp"),
     # review-lootplus-1b-neverdestroy-20261210 (APPROVED, 4 low; Supervisor msg_6391c15f140f, msg_9dfc03ceb94a):
     # low 4, the review's own mutants that survived (X1-X6, X12; X8 and X10 were killed already)
     ("X1 (neverdestroy) vendor: one unread member counts as full", R,

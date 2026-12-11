@@ -55,7 +55,7 @@ BIG_RANKS = ("elite", "rare_elite", "boss")      # twice the margins (longmove.e
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as collector/drinks.py and decide/trees/shared.py
 FFA = "free_for_all"                             # config.loot_method's free for all (wow-loot-method-free-for-all)
 MASTER = "master"                                # ... master loot: the corpses are config.master_looter's
-WHY_LABEL = {"auto": "自动", "longmove": "长途移动", "api": "按请求"}
+WHY_LABEL = {"auto": "自动", "longmove": "长途移动", "api": "按请求", "auto_retry": "自动重试"}
 
 
 def pt(p):
@@ -973,8 +973,12 @@ def summary_text(run):
     "manual": [gear.manual_entry / after_looters' entries, "corpse_name" and "level" when known], "skipped": [{"name",
     "level", "who", "why"}], "vendor": the need-a-vendor text or None (5.3)}. Supervisor msg_beb3531da368: one part per
     corpse looted, "<who> 拾 <corpse_text>：<money>、<items>", the items of one id together (merged_items), equipment
-    with its quality (quality_tag)."""
+    with its quality (quality_tag). small-10 c: "retry" {"n", "max", "after_run", "after_yield"} (an automatic run's
+    retry after a yield) -> "自动重试 1/2，#1 让位 Y3 之后" at the head."""
     head = [WHY_LABEL.get(run.get("why"), str(run.get("why") or ""))]
+    r = run.get("retry")
+    if isinstance(r, dict):
+        head = [f"{head[0]} {r.get('n')}/{r.get('max')}", f"#{r.get('after_run')} 让位 {r.get('after_yield')} 之后"]
     if run.get("dry_run"):
         head.insert(0, "演练")
     head.append(f"{run.get('corpses', 0)} 具")

@@ -69,6 +69,8 @@ MAIN_MOVED_YD = 1.0      # 3.4 Y2 (a) / Y3 (a): the main moved this much between
 Y3_STILL_S = 3.0         # y3_end_still: Y3 ends once its member stood this long (his records < MAIN_MOVED_YD apart)
 REGROUP_S = 10.0         # y3_regroup: this long after the calm (calm_t, after a fight) a move is judged as regrouping:
 REGROUP_YD = 10.0        # ... no Y3 (a) sign when it ends this close to the main (and not at a corpse loot+ plans)
+AUTO_RETRY_MAX = 2       # small-10 c (Supervisor msg_0cf42666e8ec, auto_retry_after_yield): retries a fight at most
+AUTO_WHYS = ("auto", "auto_retry")   # the automatic runs (3.1 item 3); only they get a retry
 FOLLOW_MAX_YD = 10.0     # 3.7 item 6: the one walked with is this far from the main at most to start
 DONE_KEEP_S = 900.0      # 3.2: looted / given-up corpses are not looted again for 15 minutes
 EQUIP_MAX_AGE_S = 600.0  # 4 / 5.5: a candidate's equipment older than this is read again
@@ -246,6 +248,8 @@ class Looter:
         self.last_view = None         # the last tick's view (the exit's B stop)
         self.calm_t = None            # out of the fight since (record ts)
         self.fight_seq = self.auto_seq = 0
+        self.retry = None             # small-10 c: {"run", "kind", "n", "corpses", "end_t"}: this fight's automatic run
+        #                               stopped for Y2 / Y3, the retry it may get (_retry_after, _retry_due)
         self.fighting = True
         self.retreat_on, self.retreat_end_t = False, now   # 3.2 item 4: the service start counts as a retreat
         self.gained = {n: set() for n in MEMBERS}          # 5.3: new item ids loot+ made him take since his bag read
@@ -338,6 +342,7 @@ class Looter:
                 "parts": dict(c["parts"]), "levels": self.levels(), "auto_off": bool(self.auto_off) or None,
                 "problems": list(bad) or None,
                 "y3_end_still": c["y3_end_still"], "y3_regroup": c["y3_regroup"],      # small-10 (3.4 Y3)
+                "auto_retry_after_yield": c["auto_retry_after_yield"],                 # small-10 c (3.2 / 3.4)
                 "limits": {k: c[k] for k in ("calm_s", "loot_yd", "enemy_yd", "line_yd", "reach_yd", "corpse_s",
                                              "run_max_s", "escort_yd", "escort_step_yd", "tick_budget_s",
                                              "yield_s")}}
@@ -508,6 +513,7 @@ class Looter:
         try:
             self._reload()
             if self.cfg["mode"] == "off" or self.auto_off:
+                self.retry = None      # small-10 c: no retry from before an off (its yield's end not watched meanwhile)
                 if self.run is not None:
                     self._end("off", "开关关了" if not self.auto_off else "自动变 off", halt=True)
                 self._flush_summary()
@@ -572,8 +578,10 @@ class Looter:
             if new or run["phase"] == "loot":
                 self._run_tick(rec, view, now, new)
             return
-        if self._auto_ok(rec, view, now):
-            self._begin("auto", rec, view, now)
+        self._retry_end(now)
+        why = self._auto_ok(rec, view, now)
+        if why:
+            self._begin(why, rec, view, now)
 
     # ------------------------------------------------------------------------------------------- records, yields
     def _note_record(self, rec, view, now):
@@ -621,6 +629,7 @@ class Looter:
                     if p is not None:
                         o["readings"].append((ts, p))
         self._yield_signs(rec, view, now)
+        self._retry_watch(rec)
 
     def _since(self, n, now):
         """loot+ or the long move sent him a call in the last MOVED_S (Live's own mark of his last call)."""
@@ -757,6 +766,8 @@ class Looter:
         return bool(self.run and self.run["level"] == "live" and (self.run["cur"].get(n) or {}).get("order"))
 
     def _yield(self, kind, who, now, why):
+        if self.run is not None:
+            self.run["yield"] = kind      # small-10 c: the yield this run ends for (_retry_after: Y2 / Y3, not Y4)
         if kind == "Y4":
             self._log("yield", kind=kind, who=who, why=why, until=utc(self.hand_until))
             self.y4_hit = (who, why)
@@ -888,12 +899,18 @@ class Looter:
             self.escort_watch = None
 
     def _auto_ok(self, rec, view, now):
-        """3.2: an automatic run (live: auto on) or the dry run after each fight (mode dryrun, 1a)."""
+        """3.2: an automatic run (live: auto on) or the dry run after each fight (mode dryrun, 1a) -> "auto"; or
+        "auto_retry" (small-10 c, Supervisor msg_0cf42666e8ec): this fight's automatic run stopped for Y2 / Y3, its
+        retry is due (_retry_due) and a corpse it left open is still one to loot; else False. The same gates for
+        both."""
         lv = self.level("loot")
         if lv == "off" or (lv == "live" and not self.cfg["auto"]):
             return False
+        retry = None
         if self.fight_seq <= self.auto_seq:
-            return False                     # once a fight
+            retry = self._retry_due(now)
+            if retry is None:
+                return False                     # once a fight (small-10 c: and its retries)
         if not isinstance(rec, dict) or now - (rec.get("ts") or 0) > FRESH_S or not view:
             return False
         if self.fighting or self.calm_t is None or rec["ts"] - self.calm_t < self.cfg["calm_s"]:
@@ -911,7 +928,51 @@ class Looter:
         # review-lootplus-1b-postapproval item 2: the corpses the walker looted within LONGMOVE_LOOT_S are left out
         # here too (as in _plan), so a fight's one automatic run waits for them instead of being spent on an empty plan
         done = set(self.done_ids) | set(self._walker_loots())
-        return bool(plan.filter_corpses(rec, view["main"], self.cfg, done, self._recent(now))[0])
+        found = plan.filter_corpses(rec, view["main"], self.cfg, done, self._recent(now))[0]
+        if retry is not None:
+            return "auto_retry" if any(c["id"] in retry["corpses"] for c in found) else False
+        return "auto" if found else False
+
+    def _retry_after(self, run, how):
+        """small-10 c: the retry an automatic run that stopped for Y2 / Y3 may get -> {"run", "kind", "n", "corpses"
+        (the corpses it planned and left open: not looted, not closed -> their planned members), "end_t"} or None.
+        Kept with the switch off as well (it is read when the retry would start: switched on while the yield lasts,
+        the retry comes). None after Y4 (the helmsman loots this fight's corpses by hand: hand_yield_s keeps loot+ off,
+        then the next fight's own run or a request), after the AUTO_RETRY_MAX-th retry, or with no corpse left open
+        (a run that yielded before its plan planned none)."""
+        if how != "yield" or run["why"] not in AUTO_WHYS or run["dry"] or run.get("yield") not in ("Y2", "Y3"):
+            return None
+        n = (run["retry"] or {}).get("n", 0) + 1
+        corpses = {cid: set(cs["planned"]) for cid, cs in run["corpses"].items()
+                   if cs["planned"] and not cs["first_done"] and not cs["closed"]}
+        if n > AUTO_RETRY_MAX or not corpses:
+            return None
+        return {"run": run["n"], "kind": run["yield"], "n": n, "corpses": corpses, "end_t": None}
+
+    def _retry_end(self, now):
+        """small-10 c: when the yield that stopped the run ended (the first tick without one, switch on or off: switched
+        on later, the window still counts from there): Y3 by yield_s or y3_end_still, Y2 once the main stood
+        Y2_STILL_S. A later yield does not move it."""
+        r = self.retry
+        if r is not None and r["end_t"] is None and not self.yielding(now):
+            r["end_t"] = now
+
+    def _retry_due(self, now):
+        """small-10 c (auto_retry_after_yield) -> the pending retry while it may start, else None: the switch on now,
+        the yield over at most corpse_s ago."""
+        r = self.retry
+        if r is None or not self.cfg["auto_retry_after_yield"] or r["end_t"] is None:
+            return None
+        return r if now - r["end_t"] <= self.cfg["corpse_s"] else None
+
+    def _retry_watch(self, rec):
+        """small-10 c, every new record: a corpse the stopped run left open looted by hand since (plan.hand_looted, as
+        Y4: one of its planned members saw its can, loot+ had nobody loot it since, he sees it without can or looted
+        now): no retry, the helmsman loots this fight's corpses himself."""
+        r = self.retry
+        if r is not None and any(plan.hand_looted(cid, n, rec, self.can_seen.get((cid, n)), self.loot_t.get(cid))
+                                 for cid, planned in r["corpses"].items() for n in planned):
+            self.retry = None
 
     def _recent(self, now):
         return plan.retreat_recent("retreating" if self.retreat_on else "idle", self.retreat_end_t, now, self.cfg)
@@ -974,6 +1035,8 @@ class Looter:
     def _begin(self, reason, rec, view, now, by=None, text=None, loot_yd=None, enemy_yd=None, max_s=None):
         self.n += 1
         self.auto_seq = self.fight_seq
+        retry = self.retry if reason == "auto_retry" else None
+        self.retry = None             # small-10 c: any run takes the pending retry (a request's / the walker's too)
         lv = self.level("loot")
         c = self.cfg
         cap = c["run_max_s"] if max_s is None else float(max_s)
@@ -990,7 +1053,11 @@ class Looter:
                "loot_yd": float(loot_yd) if loot_yd else c["loot_yd"], "enemy_yd": enemy_yd,
                "recent": self._recent(now), "requested": False, "corpses": {}, "queues": {}, "cur": {},
                "got": {}, "skipped": [], "manual": [], "unsure": [], "assigned": [], "vendor": None,
-               "levels": {}, "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts")}
+               "levels": {}, "escort_hit": 0, "gear_q": [], "ts0": (rec or {}).get("ts"),
+               # small-10 c: which retry this is, of how many, after which run's yield (start / summary lines)
+               "retry": None if retry is None else {"n": retry["n"], "max": AUTO_RETRY_MAX,
+                                                    "after_run": retry["run"], "after_yield": retry["kind"]},
+               "yield": None}
         self.run = run
         if lv == "live" and source == "record":
             until = now + min(cap, 120.0)
@@ -1088,6 +1155,7 @@ class Looter:
         run["skipped"] += [{"name": s.get("name"), "who": None, "why": s["why"], "id": s.get("id")}
                            for s in p["skipped"] if s.get("id")]
         self._log("start", run=run["n"], why=run["why"], by=run["by"], text=run["text"], levels=self.levels(),
+                  retry=run["retry"],                 # small-10 c: {"n", "max", "after_run", "after_yield"}
                   dry_run=run["dry"] or None, corpses_from=run["source"], requested=run["requested"] or None,
                   main=run["main"], loot_yd=run["loot_yd"], enemy_yd=run["enemy_yd"],
                   corpses=[{"id": cp["id"], "name": cp.get("name"), "entry": cp.get("entry"), "yd": cp.get("yd"),
@@ -2236,7 +2304,8 @@ class Looter:
         manual = [dict(m, level=lv.get(str(m.get("corpse")))) for m in run["manual"]]
         text = plan.summary_text({"n": run["n"], "why": run["why"], "corpses": len(run["corpses"]), "secs": secs,
                                   "dry_run": run["dry"], "got": got, "unsure": run["unsure"],
-                                  "manual": manual, "skipped": skipped, "vendor": run["vendor"]})
+                                  "manual": manual, "skipped": skipped, "vendor": run["vendor"],
+                                  "retry": run["retry"]})
         if how not in ("done",):
             text += f"（{why}）"
         self._log("stop", run=run["n"], how=how, why=why, kind="B" if halt else "A", halted=stopped or None,
@@ -2246,7 +2315,7 @@ class Looter:
                    "dry_run": run["dry"] or None, "corpses": len(run["corpses"]), "quests": progress or None,
                    "need_vendor": run["vendor"], "manual": run["manual"] or None,
                    "escort_hit": {"n": run["escort_hit"], "max_s": None} if run["escort_hit"] else None,
-                   "corpses_from": run["source"]}
+                   "corpses_from": run["source"], "retry": run["retry"]}
         w = self.escort_watch
         if run["escort_hit"] and w and w.get("run") == run["n"] and how != "exit":
             w["summary"] = summary       # 7.1: written with module 2's release delay (_watch_escort_hit, 15 s at most)
@@ -2259,6 +2328,7 @@ class Looter:
         for cs in run["corpses"].values():
             if cs["first_done"] or cs["closed"]:
                 self._mark_done(cs, now)
+        self.retry = self._retry_after(run, how)          # small-10 c
         return {"run": run["n"], "halted": stopped}
 
     def _write_summary(self, summary):

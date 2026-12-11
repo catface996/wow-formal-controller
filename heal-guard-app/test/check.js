@@ -392,6 +392,10 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
     (f) => f.text === '拾取 #12 开始（自动）：3 具尸体，已请求采集器的尸体窗口' && f.label === '开始');
   ok('start dry, sightings', L({ loot: 'start', run: 3, why: 'api', dry_run: true, corpses: [], corpses_from: 'sightings', by: '舵手' }),
     (f) => f.text === '拾取 #3 开始（按请求，演练）：0 具尸体（来自视野缓存）（舵手）');
+  // small-10 c (Supervisor msg_0cf42666e8ec): auto_retry_after_yield's retry of an automatic run after a yield
+  ok('start retry', L({ loot: 'start', run: 2, why: 'auto_retry', retry: { n: 1, max: 2, after_run: 1, after_yield: 'Y3' },
+    corpses: [{ id: 'c1' }], requested: true }),
+  (f) => f.text === '拾取 #2 开始（自动重试 1/2，#1 让位 Y3 之后）：1 具尸体，已请求采集器的尸体窗口' && f.label === '开始');
   ok('refuse', L({ loot: 'refuse', why: 'held', by: '大副', reason: 'api' }), (f) => f.text === '按请求拾取没开始：有人手动锁住了（大副 请求的）');
   ok('refuse unknown', L({ loot: 'refuse', why: 'zzz' }), (f) => f.text.includes('zzz'));
   ok('corpse', L({ loot: 'corpse', run: 1, who: 'Owenheal', corpse: 'Murloc', ok: true, gold: 37,
@@ -516,7 +520,9 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
     "拾取 #2（长途移动，1 具，1.9 秒）：Owenlight 拾 Ravenclaw Servant (L14)：16 铜、Linen Cloth、[白] Soldier's Cloak",
     '拾取 #11（长途移动，0 具，0.0 秒）：没拾取：Worg (L10)（20 码内有活着的敌人 Worg）',
     // Supervisor msg_06691eefe720: why the first looter was picked, after his part
-    '拾取 #13（长途移动，1 具，6.3 秒）：Owenblade 拾 Vampiric Duskbat：Dried Bat Blood、Patch of Bat Hair（选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2 ≤ 4，主力不拾）']) {
+    '拾取 #13（长途移动，1 具，6.3 秒）：Owenblade 拾 Vampiric Duskbat：Dried Bat Blood、Patch of Bat Hair（选 Owenblade：空格 19 最多（15 码内）；Owentank 空格 2 ≤ 4，主力不拾）',
+    // small-10 c: an automatic run's retry after a yield (lootplus/plan.py summary_text)
+    '拾取 #2（自动重试 1/2，#1 让位 Y3 之后，1 具，3.0 秒）：Owenblade 拾 Decrepit Darkhound (L20)：37 铜、Linen Cloth（选 Owenblade：空格 14 最多（15 码内）；Owentank 空格 12，可用 8）']) {
     ok(`summary ${text.slice(0, 6)}`, L({ loot: 'summary', run: 1, how: 'done', text }), (f) => f.label === '汇总' && f.text === text);
   }
   ok('stats', L({ loot: 'stats', seconds: 3600, calls: { move_to: 12, loot: 9 }, held: 2, over_budget: 1, deferred: 0, lost: 1,

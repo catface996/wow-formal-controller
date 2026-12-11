@@ -919,7 +919,7 @@ function eventsSummary(e) {
 // main.js passes its key lines only (LOOT_ONLY: summary, yield, stop, unsure, manual, destroy, method, auto_off, error,
 // need_vendor). loot+ never destroys an item (Supervisor msg_6391c15f140f): no new destroy / plan_diff line is written,
 // old ones still format; a need_vendor line: nobody in the party has room (5.3), "需要卖店", and its end
-const LOOT_WHY = { auto: '自动', api: '按请求', longmove: '长途移动' };
+const LOOT_WHY = { auto: '自动', api: '按请求', longmove: '长途移动', auto_retry: '自动重试' };
 const LOOT_REFUSE = { off: '开关没开（mode 或 parts.loot 不是 live）', auto_off: '连续出错已自动关闭', held: '有人手动锁住了', yielding: '正在给舵手让位',
   backoff: '后端退避中', fighting: '有人在战斗（或刚打完不到 5 秒）', retreat: '大撤退中或刚撤退完', travel: '模块 2 的赶路状态不是 idle', longmove: '长途移动在走',
   main: '主力死了 / 在飞 / 在船上 / 不在大陆', running: '已经在一轮里', stale: '记录或模块 2 的输出不新鲜' };
@@ -955,8 +955,9 @@ function formatLoot(r, t) {
       return { t, type: 'sys', cls: 'c-event', label: '设置', text: `loot+ 开关：mode ${r.mode ?? '?'}，自动${r.auto ? '开' : '关'}，长途移动交给它${r.longmove_delegate ? '开' : '关'}；`
         + `${part('loot', '拾取')}${lv.clear ? ' / ' + part('clear', '清理') : ''} / ${part('gear', '装备')}${cap ? `（${cap}）` : ''}${r.auto_off ? '；已自动关闭' : ''}${(r.problems || []).length ? '；配置问题：' + r.problems.join('、') : ''}` };
     }
+    // small-10 c (Supervisor msg_0cf42666e8ec): an automatic run's retry after a yield says which one, after which run's yield
     case 'start': return { t, type: 'event', cls: 'c-event', label: '开始', key: null,
-      text: `拾取 ${run}开始（${LOOT_WHY[r.why] || r.why || '?'}${r.dry_run ? '，演练' : ''}）：${(r.corpses || []).length} 具尸体${r.corpses_from === 'sightings' ? '（来自视野缓存）' : ''}${r.requested ? '，已请求采集器的尸体窗口' : ''}${r.by ? `（${r.by}）` : ''}` };
+      text: `拾取 ${run}开始（${LOOT_WHY[r.why] || r.why || '?'}${r.retry ? ` ${q(r.retry.n)}/${q(r.retry.max)}，#${q(r.retry.after_run)} 让位 ${q(r.retry.after_yield)} 之后` : ''}${r.dry_run ? '，演练' : ''}）：${(r.corpses || []).length} 具尸体${r.corpses_from === 'sightings' ? '（来自视野缓存）' : ''}${r.requested ? '，已请求采集器的尸体窗口' : ''}${r.by ? `（${r.by}）` : ''}` };
     case 'refuse': return { t, type: 'event', cls: 'c-tick', label: '拒绝', key: null,
       text: `${LOOT_WHY[r.reason] || r.reason || ''}拾取没开始：${LOOT_REFUSE[r.why] || r.why || '?'}${r.by ? `（${r.by} 请求的）` : ''}` };
     case 'corpse': {
