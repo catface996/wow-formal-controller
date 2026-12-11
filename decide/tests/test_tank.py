@@ -1838,6 +1838,20 @@ class StatusOnly(unittest.TestCase):
         self.assertEqual(got, [("far_lock/coming", None), ("far_lock/coming", None), ("far_lock/on_healer", "attack")],
                          "a position: coming, on_healer, as any lock (the status distance is not read)")
 
+    # ---- review-guard-hp0-20261211 detail 4: no "inf yd" in a why ----
+    def test_a_lock_without_a_position_never_reads_inf_yd(self):
+        for map_ in (33, 0):                                            # hidden_on_member / unseen, then the chase
+            s, _ = self.far_rounds(map_, 5, 2.0)
+            whys = []
+            for _ in range(5):
+                d = s.round()
+                whys.append(act(d).get("why"))
+            self.assertIn("chase Wall Mob no position: attack again", whys, f"map {map_}: the 4 s chase refresh")
+            log = (s.tmp / "logs" / "decide_Owentank.jsonl").read_text(encoding="utf-8")
+            self.assertNotIn("inf yd", log, f"map {map_}")
+        self.assertEqual((tank.yd_text(12.4), tank.yd_text(4.26, ".1f"), tank.yd_text(float("inf"))),
+                         ("12 yd", "4.3 yd", "no position"))
+
     # ---- review-guard-hp0-20261211 low 1: a status older than the kill does not lock the corpse again ----
     def kill_then_listed(self, who, age0):
         """Lock A 2 yd from the tank, on `who`; then A dies (gone from the record next to the tank) while `who`'s

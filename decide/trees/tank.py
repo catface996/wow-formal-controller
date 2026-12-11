@@ -810,25 +810,32 @@ def taunt(c):
     if not names:
         return None  # both cooling, no rage, or out of their range: the round goes to the attack / threat
     m["taunt_t"] = c.now
-    return cast(names, x["id"], f"taunt {x['name']} off {v} ({c.flags['yd']:.1f} yd)")
+    return cast(names, x["id"], f"taunt {x['name']} off {v} ({yd_text(c.flags['yd'], '.1f')})")
 
 
 def attack(c):
     x, m, d = lock(c), c.memory, c.flags["yd"]
     if m.get("attacking") != x["id"] or m.get("attack_stale") == x["id"]:
         pick = c.flags.get("lock_pick")
-        return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {d:.0f} yd" + (f" ({pick})" if pick else "")}
+        return {"do": "attack", "target": x["id"], "why": f"lock {x['name']} {yd_text(d)}" + (f" ({pick})" if pick else "")}
     far = taunt_far(c, x)
     if far is not None and m.get("attack_t", -1e9) < far:
-        return {"do": "attack", "target": x["id"], "why": f"taunt out of range on {x['name']} {d:.1f} yd: attack, walk in"}
+        return {"do": "attack", "target": x["id"],
+                "why": f"taunt out of range on {x['name']} {yd_text(d, '.1f')}: attack, walk in"}
     if d > TAUNT_REACH_YD and c.now - m.get("attack_t", -1e9) >= ATTACK_REFRESH_S - S.TICK_SLACK_S:
-        return {"do": "attack", "target": x["id"], "why": f"chase {x['name']} {d:.0f} yd: attack again"}
+        return {"do": "attack", "target": x["id"], "why": f"chase {x['name']} {yd_text(d)}: attack again"}
     v = victim(x)
     if v is not None and v != SELF and taunt_reach_any(c) < d <= TAUNT_REACH_YD \
             and c.now - m.get("attack_t", -1e9) >= ATTACK_CLOSE_S - S.TICK_SLACK_S:
         # user: the attack is what brings the tank in for the taunt; still short of it: attack again (the chase)
         return {"do": "attack", "target": x["id"], "why": f"close in on {x['name']} {d:.1f} yd for the taunt off {v}"}
     return None
+
+
+def yd_text(d, spec=".0f"):
+    """A distance for a why text, "12 yd"; "no position" for none (math.inf: a lock only a status lists that gave
+    no position; review-guard-hp0-20261211 detail 4: the chase read "chase Wall Mob inf yd")."""
+    return f"{d:{spec}} yd" if math.isfinite(d) else "no position"
 
 
 def taunt_reach_any(c):
@@ -1139,7 +1146,7 @@ def hold_count_wait(c):
 def go(c):
     x = lock(c)
     return {"do": "attack", "target": x["id"],
-            "why": f"step out to {x['name']} {c.flags['yd']:.0f} yd (on {victim(x) or 'nobody'})"}
+            "why": f"step out to {x['name']} {yd_text(c.flags['yd'])} (on {victim(x) or 'nobody'})"}
 
 
 def go_outranked(c):
@@ -1147,7 +1154,7 @@ def go_outranked(c):
     elite 29 over elite 25, on Owenheal"), later rounds "G1 lock"."""
     x = lock(c)
     return {"do": "attack", "target": x["id"],
-            "why": f"step out to {x['name']} {c.flags['yd']:.0f} yd ({c.flags.get('lock_pick') or 'G1 lock'})"}
+            "why": f"step out to {x['name']} {yd_text(c.flags['yd'])} ({c.flags.get('lock_pick') or 'G1 lock'})"}
 
 
 def release_outranked(c):

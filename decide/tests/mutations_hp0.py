@@ -14,7 +14,8 @@ review-guard-hp0-20261211 (Supervisor msg_172a340b7198): f3y a hidden lock gives
 fights the party (item 1); f3u the far-lock rows with the status's distance from the member it attacks: in an
 instance by id only within 8 yd of that member (hidden_on_member, never G2), on a continent without a position
 30 yd and the 4 s wait (unseen after in_instance) (item 2); f3k a status read no later than the round the tank
-saw its lock die does not lock that corpse again (read_before_kill, low 1). Left out as equivalent: f3k taking
+saw its lock die does not lock that corpse again (read_before_kill, low 1); f3d no "inf yd" in a why (yd_text,
+detail 4). Left out as equivalent: f3k taking
 c.now for the record's ts (the Sims' records carry ts = the guard's clock); f3
 dropping `name in away` from status_only's member check (decide/context.py gives an away member the state "away",
 which the state check already leaves out); in decide/notarget.py the same check is pinned by its unit test's fake
@@ -184,6 +185,11 @@ MUTS = [
      '    k = next(({"t": e["t"], "src": e["t"]} for e in c.memory.get("lock_ended") or []\n'
      '              if str(e["id"]) == aid), None)', F3),
     ("f3k only the last kill kept", T, 'if c.now - v["t"] <= S.DEAD_FORGET_S}', "if False}", F3),
+    # f3 fix round, detail 4: no "inf yd" in a why
+    ("f3d inf yd again", T, '    return f"{d:{spec}} yd" if math.isfinite(d) else "no position"',
+     '    return f"{d:{spec}} yd"', F3),
+    ("f3d the chase without yd_text", T, '"why": f"chase {x[\'name\']} {yd_text(d)}: attack again"}',
+     '"why": f"chase {x[\'name\']} {d:.0f} yd: attack again"}', F3),
 ]
 
 
