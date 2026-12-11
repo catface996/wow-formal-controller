@@ -1650,8 +1650,9 @@ class Walker:
         if self.stop_req:
             why, self.stop_req = self.stop_req, None
             return self._stop(why)
-        c, now = self.cfg, self.deps.clock()
+        c = self.cfg
         v = self.deps.view()
+        now = self.deps.clock()   # review-small11 low 1: after the view (live.view may wait 1.5 s for /api/party)
         if not v or now - float(v.get("ts") or 0) > c["snapshot_max_age_s"]:
             if self.stale_since is None:
                 self.stale_since = now

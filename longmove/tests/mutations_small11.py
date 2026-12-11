@@ -12,7 +12,8 @@ CARROT_AHEAD_YD); B a data gap pauses the no-progress clock (_wait, _restart_pro
 wait on the 3rd tick in a row (STALE_TICKS), live.view's own snapshot age and /api/party's last answer; D the
 collector's minute summary: gap_ms_max, post_ms_avg / post_ms_max (collector/runner.py).
 Fix round (review-small11-20261210), f: the backoff's record freshness by the walker's snapshot_max_age_s too
-(live.backoff_fresh, Live.backoff).
+(live.backoff_fresh, Live.backoff); the record's age checked again after /api/party (Live.view, _record_age) and
+the walker's clock read after the view (Walker.tick).
 Left out as equivalent: b the gap's seconds as 0 (the same as not moving the clock on: b3); _restart_progress() in the
 pause branch (a fight / retreat / transport pause always ends in the rest's _resumed with replan, which restarts the
 clock too); a the leg's yards into it as 0 (the same as a4). Not tested on their own (the same pattern as the
@@ -135,6 +136,13 @@ MUTS = [
     ("f4 the backoff: is_stale's standard dropped", L,
      "    if not snapshot.is_stale(rec, now):\n        return True\n    age = snapshot.age_s(rec, now)\n",
      "    age = snapshot.age_s(rec, now)\n", LG),
+    # low 1: the record's age once /api/party has answered
+    ("f5 live: the age not checked again after /api/party (ea211a4)", L,
+     "        if self._record_age(rec) is None:\n            return None\n        return compose(",
+     "        return compose(", LG),
+    ("f6 the walker's clock before the view (ea211a4)", E,
+     "        c = self.cfg\n        v = self.deps.view()\n        now = self.deps.clock()   # review-small11 low 1:",
+     "        c, now = self.cfg, self.deps.clock()\n        v = self.deps.view()\n        # review-small11 low 1:", LG),
 ]
 
 

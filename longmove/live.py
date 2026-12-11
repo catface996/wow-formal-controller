@@ -656,11 +656,11 @@ class Live:
         which dropped it first and left the walker's setting with nothing to do (22:11: records 3.0-3.7 s old made
         most of the stale ticks). /api/party failing (a timeout, a refused or broken answer) reuses the last good
         answer with its age_s grown by the time since it came; compose's snapshot_max_age_s check on that age
-        bounds the reuse."""
+        bounds the reuse. The record's age is checked again once /api/party has answered or failed
+        (review-small11-20261210 low 1: a 1.5 s timeout before the reuse made a 4.9 s record 6.4 s old)."""
         rec = snapshot.read(self.snapshot_path)
         self._note_record(rec)
-        age = snapshot.age_s(rec, self.clock()) if isinstance(rec, dict) else None
-        if age is None or age > self.cfg["snapshot_max_age_s"] or age < -snapshot.FUTURE_S:
+        if self._record_age(rec) is None:
             return None
         try:
             party = self._get("/api/party")
@@ -671,7 +671,17 @@ class Live:
         else:
             if isinstance(party, dict) and party.get("ok") and isinstance(party.get("age_s"), (int, float)):
                 self.party_last = (party, self.mono())
+        if self._record_age(rec) is None:
+            return None
         return compose(rec, party, self.cfg["snapshot_max_age_s"])
+
+    def _record_age(self, rec):
+        """small-11 C: the record's age now while the walker may act on it (at most snapshot_max_age_s, not more than
+        snapshot.FUTURE_S in the future), else None."""
+        age = snapshot.age_s(rec, self.clock()) if isinstance(rec, dict) else None
+        if age is None or age > self.cfg["snapshot_max_age_s"] or age < -snapshot.FUTURE_S:
+            return None
+        return age
 
     def _party_again(self):
         """small-11 C: the last good /api/party answer, its age_s plus the seconds since it came; None without one."""

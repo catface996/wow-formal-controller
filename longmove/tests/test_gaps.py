@@ -450,7 +450,7 @@ class StaleTolerance(unittest.TestCase):
 
 class LiveCase(unittest.TestCase):
     """A Live with a fake clock (t: the wall clock, m: mono), its snapshot in a temp folder and /api/party's answers
-    from a list (an exception is raised)."""
+    from a list (an exception is raised; ("late", s, answer): the clocks move s on before it comes)."""
 
     def live(self, **cfg):
         import tempfile
@@ -468,6 +468,10 @@ class LiveCase(unittest.TestCase):
         def get(path, **q):
             self.assertEqual(path, "/api/party")
             a = answers.pop(0)
+            if isinstance(a, tuple) and a[0] == "late":
+                clk["t"] += a[1]
+                clk["m"] += a[1]
+                a = a[2]
             if isinstance(a, Exception):
                 raise a
             return a
@@ -609,6 +613,61 @@ class TheBackoffOnTheWalkersRecords(LiveCase):
         self.assertFalse([e for e in wd.events if e["event"] == "step" and e["again"]])
         self.assertFalse([e for e in wd.events if e["event"] == "stuck"])
         self.assertEqual([e["backoff"] for e in wd.events if e["event"] == "backoff"], ["start"])
+
+
+class ThePartyWaitCounts(LiveCase):
+    """review-small11-20261210 low 1: the record's age once /api/party has answered or failed (live.view checks it
+    again; the walker's clock for the tick is read after the view)."""
+
+    def test_a_timeout_before_the_reuse_ages_the_record(self):
+        """A good answer first; then a 1.5 s timeout and the reuse: a record 4.9 s old when view began is 6.4 s old
+        by then: no view; one 3.4 s old (4.9 s by then): the view, with the reused answer."""
+        live, clk, answers = self.live()
+        self.write(live, clk, 0.5)
+        answers.append(self.party(age=0.3))
+        self.assertIsNotNone(live.view())
+        self.write(live, clk, 4.9)
+        answers.append(("late", 1.5, OSError("timed out")))
+        self.assertIsNone(live.view(), "6.4 s old once the reuse came")
+        self.write(live, clk, 3.4)
+        answers.append(("late", 1.5, OSError("timed out")))
+        v = live.view()
+        self.assertIsNotNone(v)
+        self.assertEqual(v["main"], "Owentank")
+
+    def test_a_slow_good_answer_too(self):
+        live, clk, answers = self.live()
+        self.write(live, clk, 4.0)
+        answers.append(("late", 1.5, self.party()))
+        self.assertIsNone(live.view(), "5.5 s old once the answer came")
+        self.write(live, clk, 3.0)
+        answers.append(("late", 1.5, self.party()))
+        self.assertIsNotNone(live.view())
+
+    def test_the_walker_s_clock_after_the_view(self):
+        """World's view taking 1.5 s (the clock moves on inside it): a record 3 s old is 4.5 s old for the walker
+        (view_age_s, air_of's age); one 4 s old is 5.5 s old: no usable view (the 1st stale tick)."""
+        class SlowView(World):
+            slow = 0.0
+
+            def view(self):
+                v = super().view()
+                self.now += self.slow
+                return v
+        wd = SlowView(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 5)
+        self.assertEqual((w.phase, w.stale_n), ("moving", 0))
+        wd.slow, wd.age = 1.5, 3.0
+        w.tick()
+        self.assertAlmostEqual(w.view_age_s, 4.5)
+        self.assertEqual(w.stale_n, 0)
+        wd.advance()
+        wd.age = 4.0
+        w.tick()
+        self.assertEqual(w.stale_n, 1)
+        self.assertAlmostEqual(w.view_age_s, 4.5, msg="the last usable view's")
 
 
 if __name__ == "__main__":
