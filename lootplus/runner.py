@@ -65,6 +65,10 @@ Y2_STILL_S = 8.0         # 3.4 Y2: the yield ends once the main stood this long
 Y3_WINDOW_S, Y3_YD = 3.0, 3.0      # 3.4 Y3 (a): 3 yd in 3 s
 FOLLOW_GAP_YD = 8.0      # 3.4 Y3 (a) for Owenheal / Owenfrost: at least this far from a standing main
 MAIN_MOVED_YD = 1.0      # 3.4 Y2 (a) / Y3 (a): the main moved this much between two records
+# small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd), 3.4 Y3, each behind its switch (default off: as before):
+Y3_STILL_S = 3.0         # y3_end_still: Y3 ends once its member stood this long (his records < MAIN_MOVED_YD apart)
+REGROUP_S = 10.0         # y3_regroup: this long after the calm (calm_t, after a fight) a move is judged as regrouping:
+REGROUP_YD = 10.0        # ... no Y3 (a) sign when it ends this close to the main (and not at a corpse loot+ plans)
 FOLLOW_MAX_YD = 10.0     # 3.7 item 6: the one walked with is this far from the main at most to start
 DONE_KEEP_S = 900.0      # 3.2: looted / given-up corpses are not looted again for 15 minutes
 EQUIP_MAX_AGE_S = 600.0  # 4 / 5.5: a candidate's equipment older than this is read again
@@ -333,8 +337,10 @@ class Looter:
         return {"mode": c["mode"], "auto": c["auto"], "longmove_delegate": c["longmove_delegate"],
                 "parts": dict(c["parts"]), "levels": self.levels(), "auto_off": bool(self.auto_off) or None,
                 "problems": list(bad) or None,
+                "y3_end_still": c["y3_end_still"], "y3_regroup": c["y3_regroup"],      # small-10 (3.4 Y3)
                 "limits": {k: c[k] for k in ("calm_s", "loot_yd", "enemy_yd", "line_yd", "reach_yd", "corpse_s",
-                                             "run_max_s", "escort_yd", "escort_step_yd", "tick_budget_s")}}
+                                             "run_max_s", "escort_yd", "escort_step_yd", "tick_budget_s",
+                                             "yield_s")}}
 
     def _reload(self):
         key = self._cfg_key()
@@ -624,13 +630,72 @@ class Looter:
         except Exception:  # noqa: BLE001
             return False
 
-    def _moved(self, n, ts, window):
+    def _moved(self, n, ts, window, since=None):
+        """How far he got over the last window s (his first and last record in it). since (small-10 b, after the
+        regroup window): from his last record at or before it on (what he moved inside it was judged as regrouping)."""
         h = [(t, p) for t, p in self.hist.get(n, ()) if ts - t <= window + 0.01]
+        if since is not None:
+            h = [x for x in h if x[0] <= since][-1:] + [x for x in h if x[0] > since]
         return plan.d3(h[0][1], h[-1][1]) if len(h) >= 2 else 0.0
+
+    def _stood(self, n, ts, s):
+        """small-10 a (y3_end_still): he is in this record, and his records back to one at least s old all lie within
+        MAIN_MOVED_YD of where he is now (he stood that long)."""
+        h = self.hist.get(n) or []
+        if not h or h[-1][0] != ts:
+            return False
+        here = h[-1][1]
+        for t, p in reversed(h):
+            if plan.d3(p, here) >= MAIN_MOVED_YD:
+                return False
+            if ts - t >= s - 0.01:
+                return True
+        return False
+
+    def _regroup_window(self, ts):
+        """small-10 b (y3_regroup) -> (inside, since): inside while this record is at most REGROUP_S after the calm
+        that followed a fight (calm_t, fight_seq); after it, since = its end (Y3 (a) then counts only what he moved
+        from there on); (False, None) with the switch off, in a fight, or before this service saw one."""
+        if not self.cfg["y3_regroup"] or self.fight_seq < 1 or self.calm_t is None:
+            return False, None
+        end = self.calm_t + REGROUP_S
+        return (True, None) if ts <= end else (False, end)
+
+    def _regrouping(self, n, rec, main, ts, now):
+        """small-10 b: his move of Y3 (a)'s 3 s window is regrouping, no sign: it ends within REGROUP_YD of the main
+        and not within reach_yd of a corpse loot+ plans (_loot_spots); or it has not ended yet: he still walks (his
+        last two records MAIN_MOVED_YD or more apart) and is that much closer to the main than at the window's start
+        (judged again at the next record). Its end is his newest record: where he stands once he stood (the 3 s
+        window still holds the move then, so the place he stopped at is always judged)."""
+        mp = pos_of(((rec.get("members") or {}).get(main)))
+        h = [(t, p) for t, p in self.hist.get(n, ()) if ts - t <= Y3_WINDOW_S + 0.01]
+        if mp is None or len(h) < 2:
+            return False
+        end = h[-1][1]
+        if any(plan.d3(end, c) <= self.cfg["reach_yd"] for c in self._loot_spots(rec, main, now)):
+            return False                                      # at a corpse loot+ plans: someone may loot it by hand
+        d_end = plan.d3(end, mp)
+        if d_end <= REGROUP_YD:
+            return True
+        walking = plan.d3(h[-2][1], end) >= MAIN_MOVED_YD
+        return walking and plan.d3(h[0][1], mp) - d_end >= MAIN_MOVED_YD
+
+    def _loot_spots(self, rec, main, now):
+        """small-10 b: where the corpses loot+ plans lie: the running run's (planned for someone, not closed: the
+        record need not show them, e.g. the collector's alternate rounds) and those the next automatic run would plan
+        from this record (plan.filter_corpses with the done set and the walker's recent loots, as _auto_ok)."""
+        out = [cs["pos"] for cs in ((self.run or {}).get("corpses") or {}).values()
+               if cs["planned"] and not cs["closed"]]
+        done = set(self.done_ids) | set(self._walker_loots())
+        out += [c["pos"] for c in plan.filter_corpses(rec, main, self.cfg, done, self._recent(now))[0]]
+        return [p for p in out if p is not None]
 
     def _yield_signs(self, rec, view, now):
         """3.4 Y2 (a) / Y3 (a) from the records, Y2 (b) / Y3 (b) against the target of loot+'s last move_to, Y4.
-        Judged while the long move does not move the party (walker phase not moving)."""
+        Judged while the long move does not move the party (walker phase not moving). small-10: y3_end_still ends Y3
+        once its member stood Y3_STILL_S (yield_s stays the upper bound); y3_regroup lets a move of Y3 (a) within
+        REGROUP_S of the calm through as regrouping (_regrouping). Neither touches Y3 (b): a member loot+ has an order
+        out for is never judged by Y3 (a) (_since / _ordered), only by his deviation from loot+'s target."""
         ts = rec["ts"]
         if self.yield_ and self.yield_["kind"] == "Y2":
             if self._moved(view.get("main") if view else None, ts, 1.5) >= 0.5:
@@ -642,6 +707,10 @@ class Looter:
                 self.yield_ = None
         if self.yield_ and self.yield_["kind"] == "Y3" and now >= self.yield_["until"]:
             self.yield_ = None
+        if self.yield_ and self.yield_["kind"] == "Y3" and self.cfg["y3_end_still"] \
+                and self._stood(self.yield_["who"], ts, Y3_STILL_S):
+            self._log("yield", kind="Y3", end=True, who=self.yield_["who"], still_s=Y3_STILL_S)
+            self.yield_ = None
         walking = getattr(self.walker, "phase", None) == "moving" and not self._delegated()
         if not view or walking:
             return
@@ -651,18 +720,21 @@ class Looter:
                 and not self._ordered(main):
             return self._yield("Y2", main, now, "主力被别人走动（travelling，loot+ / 长途移动 5 秒没给他发移动）")
         main_still = self._moved(main, ts, Y3_WINDOW_S) < MAIN_MOVED_YD
+        regroup, since = self._regroup_window(ts)
         for n in MEMBERS:
             m = members.get(n) or {}
             if n == main or m.get("combat") or m.get("attacked") or m.get("flying") or m.get("transport"):
                 continue
             if self._since(n, now) or self.guard_moved(n, now) or self._ordered(n) or not main_still:
                 continue
-            if self._moved(n, ts, Y3_WINDOW_S) < Y3_YD:
+            if self._moved(n, ts, Y3_WINDOW_S, since) < Y3_YD:
                 continue
             if n in FOLLOWERS:
                 mp, p = pos_of(members.get(main)), pos_of(m)
                 if mp is None or p is None or plan.d3(mp, p) < FOLLOW_GAP_YD:
                     continue
+            if regroup and self._regrouping(n, rec, main, ts, now):
+                continue
             return self._yield("Y3", n, now, f"{n} 被别人移动（脱战 3 秒内 ≥ 3 码）")
         if self.run is None or self.run["level"] != "live":
             return

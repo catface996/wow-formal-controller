@@ -18,7 +18,7 @@
 | `runner.py` | `Looter`：每个 tick 的开始 / 停止 / 让位 / 拾取 / 陪走 / 背包满时改派和"需要卖店" / 分配、日志、`corpse_request.json`（见下面"运行"）；`NeverDestroy`：发调用的那层，拒绝 `FORBIDDEN_TOOLS` |
 | `http.py` | `/api/loot*` 的处理函数（由 `longmove/http.py` 转发） |
 | `tests/` | stdlib unittest；`tests/fixtures/` 是物品缓存（从 orca 缓存抄的一部分 + 手写的几件）和 `stat_profiles.json` 的一份拷贝；`tests/world.py` 是 runner 测试的假世界（假 Live、假 walker、假守护） |
-| `tests/mutations.py`、`tests/mutations_run.py` | 变异检查（不是测试模块） |
+| `tests/mutations.py`、`tests/mutations_run.py`、`tests/mutations_small10.py` | 变异检查（不是测试模块） |
 
 ## 开关和铁律上限（`config.py`）
 
@@ -29,6 +29,7 @@
 - 配置键照附录 B：`escort_step_yd` 10、`tick_budget_s` 1.5、`corpse_wait_s` 5。
 - **拾取方式 `loot_method`**（Supervisor msg_bba252347100，设计 12.6）：`{"continent": "free_for_all", "instance": "master"}`（默认值，`config.json` 里也写明）；地图 0 / 1 算 `continent`，其余（或地图读不到）算 `instance`（`config.loot_method(cfg, 地图)` → `(方式, 地方)`）。可用的值：`free_for_all`、`round_robin`、`master`、`group`、`need_before_greed`；不认识的值保留默认并报告。**记录里的 `loot_owner` 不再用来推断拾取方式**（1a 演练：它是"打第一下的人"，FFA 下也有）。
 - **master looter `master_looter`**（审查 review-lootplus-1b 第 2 条，Supervisor msg_b3ad6ef05219）：默认 `"Owentank"`（`config.json` 里也写明）；master 下每具尸体的第一拾取人就是他，不是 loot_owner。要写队伍里五人之一，写了别人 master 下的尸体都关闭（"拾取者 X 不在队伍里"）；不是非空字符串保留默认并报告。
+- **Y3 的两个开关 `y3_end_still` / `y3_regroup`**（small-10，Supervisor msg_c784e1577409 / msg_05e9d91e37fd）：布尔，默认 false，不是布尔的值保留默认并报告；`config.json` 里不写。两个都关时 Y3 和以前完全一样。做什么见下面"运行"的"让位"一条；`config` 日志行写这两个键，`limits` 里有 `yield_s`。
 
 ## 空格和值得捡的东西（`bags.py`）
 
@@ -75,6 +76,10 @@ loot+ 跑在 longmove 服务进程里（`longmove/__main__.py`：同一把锁里
 - **停止**（3.3）：A 类零调用（有人在打 / 被打 / 被怪盯上、大撤退、travel 不是 idle / travelling、让位、hold、记录不新鲜、整轮读不到、主力换人、主力读不到 3 秒、`stop("longmove …")`）；B 类（超时 `run_max_s` / 方式 2 用 `loot_max_s`、开关改低、出错 / 自动变 off、服务退出）只停 loot+ 正在派去走、还没到的非主力（`call_now(m, "move_to", 他自己的位置)`），主力不停；A、B 同时成立按 A。**服务退出**（Supervisor msg_50a4f69a2f1f）：排在 walker 停止之前，每人只发一次 `Live.call_now_once`（不受间隔限制、丢了回答也不重发；等这个人的锁和会话超时都不超过剩下的时间；没有会话就不开新的），一共 1 秒（`EXIT_HALT_S`），超了剩下的人放弃。位置和模块 2 的状态用**上一个 tick 的 view**，退出时不再读 view（Supervisor msg_da4ee6e50882：读 `/api/party` 最多要 1.5 秒）；记录（本机文件）照样现读，上一个 tick 之后才开打的也按 A 类不停人；`stop` 行写 `halted`（停了谁）、`halt_failed`（发了没成）、`halt_late`（超时放弃）。会话超时按每次 socket 操作算：每次 socket 操作各不超过剩下的时间，保持的连接闲了 4 秒以上（`collector/mcp.py` 的 `IDLE_REOPEN_S`）时第一个人要先重连，connect 和 TLS 握手也各算一次，所以最坏约为剩下时间的 3–4 倍（实测卡住的服务器每人约 `limit_s` 就放弃）。**控制台退出、一键停止全部、结束全部**（Supervisor msg_bba252347100）：控制台的 `POST /api/longmove/stop` 带 `{"exit": true}`，walker 下一个 tick 先 `looter.stop(how, halt=True)`（上面的 B 类停人），再停自己（停主力），所以方式 2 的委托轮在控制台退出时也按 B 类停人；walker 没在走时，下一个 tick 照样先这样停 loot+ 自己的一轮；下一个 tick 之前先来了开始新行程（`Walker.start`），开始时先这样停（审查 review-lootplus-1b 第 1 条），这趟移动之后的停止不再多停一次。`how`（Supervisor msg_b3ad6ef05219）：只有控制台退出（服务真的退出）写 `exit`；一键停止全部写 `stop_all`、结束全部写 `kill_all`（请求体 `{"exit": true, "how": "stop_all" / "kill_all"}`，longmove 服务没退出），停人的做法和 `exit` 一样（每人一次 `call_now_once`、一共 1 秒、上一个 tick 的 view），`stop` 行 / `run_done` 的 `how` 写它；等着模块 2 放开的 summary 只在 `exit` 时立刻写。服务的 `shutdown` 照旧 `exit`。walker 自己的停止（不带 `exit` 的请求停止、abort、开始新行程、暂停）照旧 A 类。
 - **读不到**（3.3，审查第 2 条）：被移动的人读不到满 3 秒才停他的队列；**主力**这一份读不到时这个 tick 什么都不发、不丢任何任务，满 3 秒按 A 类结束这一轮；"换了地图"只在两个人的地图都读得到又不同时才算；之后的人一份读不到也照等，满 3 秒才不等他。
 - **让位**（3.4）：Y1 hold；Y2 (a) travel 是 travelling、主力两份记录之间走了 ≥ 1 码、5 秒内 loot+ / longmove 没给他发过调用（`Live.sent_t`）；Y2 (b) / Y3 (b) 按 loot+ 发给这个人的**这一条 move_to 的目标点**（`plan.deviation`）；Y3 (a) Owentank / Owenlight / Owenblade 脱战 3 秒内移动 ≥ 3 码、5 秒内没有我们的调用、他的守护 5 秒内没有 move / follow（读 `logs/decide_<m>.jsonl`，从上次的字节位置读整行，文件变短从头读，启动时从文件尾开始），Owenheal / Owenfrost 还要离主力 ≥ 8 码；Y4 看到过 can 之后被别人捡了（`plan.hand_looted`），`hand_yield_s` 120 秒内不开自动轮。让位期间一个调用都不发（包括 item_info）。长途移动自己在走（不是方式 2）时不判断 Y2 / Y3。
+  - **small-10 的两个开关**（Supervisor msg_c784e1577409 / msg_05e9d91e37fd；起因：2026-12-10 22:42:17 自动轮 #1 派 Owenblade，大副每 2 秒的 move_to 把他带走，4 秒后"Owenblade 偏离 loot+ 的目标点（停在目标外）"，让位 Y3）。默认都关，关着时和上面完全一样。
+  - `y3_end_still`：Y3 在被移动的人**站住 3 秒**（`Y3_STILL_S`）后结束：这份记录里有他，往前直到一份至少 3 秒前的记录，他每份记录的位置都离现在的位置 < 1 码（`MAIN_MOVED_YD`；`_stood`）。结束时写一行 `yield`（`kind: Y3`、`end: true`、`still_s: 3`，控制台显示"Y3 让位结束（X 站住了）"）。`yield_s` 照旧是上限（从最后一次迹象算；他一直站不稳、读不到，到时也结束，这时不写结束行，和以前一样）。他读不到的那几份记录不算站住；读不到很久以后回来，从回来那份记录起再算 3 秒。
+  - `y3_regroup`：一场战斗之后脱战（runner 的 `calm_t`；要这个服务见过一场战斗开始，`fight_seq` ≥ 1）**10 秒内**（`REGROUP_S`，看记录的 ts），Y3 (a) 的移动如果**结束在离主力 10 码内**（`REGROUP_YD`）就算归队，不算迹象；结束在 10 码外，或者结束在 loot+ 计划的尸体旁（`reach_yd` 4 码内：正在跑的这一轮计划了、没关闭的尸体，记录里这一份看不到它也算；加上这份记录里下一次自动轮会计划的尸体，`plan.filter_corpses`，和 `_auto_ok` 一样去掉已完成和 walker 刚拾取过的）照旧是 Y3。**"结束"的位置**：他在 3 秒窗口里最新一份记录的位置；他还在走（最后两份记录相距 ≥ 1 码）而且比窗口开头离主力近了 ≥ 1 码时，算还没走完（往主力走回来），这份记录不判断，下一份再看；站住以后 3 秒窗口里还有这次移动，所以站住的地方一定会被判断（`_regrouping`）。10 秒过了以后，Y3 (a) 只算他从 10 秒那一刻（那之前最后一份记录）以后的移动，窗口里按归队放过的移动不再判一次（`_moved` 的 `since`）。Owenheal / Owenfrost 离主力 < 8 码本来就不算，所以对他们只有 8–10 码这一段有区别。
+  - 两个开关都**不改 Y3 (b)**：loot+ 有命令在身的人（`_ordered`），或 5 秒内 loot+ / longmove 给他发过调用的人（`_since`），Y3 (a) 从不判断（已经是这样，small-10 核对过），只按偏离 loot+ 这一条 move_to 的目标点判断（`plan.deviation`）；偏离了照旧让位，`y3_regroup` 开着、他停在主力旁边也一样（22:42 的 #1 就是这种：开了 `y3_regroup` 也会让位；开了 `y3_end_still`，他站住 3 秒后让位结束，但这场战斗的自动轮已经用掉了，要等下一场战斗或者请求才会再捡）。
 - **分步陪走**（3.7）：Owenheal / Owenfrost 去离主力 > 4 码的尸体：两人走同一个分步点（每步 ≤ 10 码），同一个 tick 先主力后他；有一个人的 pace 没到两条都不发；主力那条失败不发他的；他的那条推迟，下一个 tick 只补他；两人都到点（≤ 2 码）才发下一步，先到的人等；3 秒只给没到的人补发同一个点；他开始时离主力 > 10 码先等守护带回来；每一步一行 `escort`。
 - **拾取和之后的人**（5.1、5.2）：第一拾取人捡完后，下一份记录里有自己 corpse_view、看到这具尸体的人才判断（没有的冻结；3 份 corpse_view 记录都看不到它、或者死了 / 太远 / 读不到满 3 秒的不等）；剩余里有蓝色拾取绑定 / 读不到的 → 关闭尸体写 `manual`；剩余物品没见过的先 `item_info` 一次（回来之前不派之后的人）。掉落表 `data/lootplus/drops.json` 从 loot 回复学（同一具尸体两个人都拿到 → 每人一份）。
 - **一次 loot 留下的东西**（审查第 1 条，Supervisor msg_50a4f69a2f1f）：任何人的 loot 回复里 `remaining` 的**全部**物品（`bags_full`、`unique`、`round_robin` 等任何原因）都先按铁律上限查（`plan.capped_left`），然后才派别人去：缓存里没有的先等 `item_info`（这期间谁都不 loot 这具尸体；item_info 只在运行中的一轮里发，让位时这一轮已经结束，所以让位期间不发），item_info 失败或没有 id 的按上限算；有受限物品时这具尸体对所有人关闭，每件一条 `manual`（带 `reason` 和放弃的任务份额）。都不受限时再按 5.3 处理放不下的（`bags_full`）。**这一轮在等 item_info 时就结束了**（A 类、B 类、超时；复审 followup 第 2 条）：还没查到的物品（和同一份里已知受限的、没有 id 的）照样每件写一条 `manual`，原因"物品未知，可能是蓝色拾取绑定（这一轮在等 item_info 时结束了）"，尸体关闭；只写本机日志，不发调用。
@@ -110,6 +115,9 @@ loot+ 跑在 longmove 服务进程里（`longmove/__main__.py`：同一把锁里
     $env:PYTHONIOENCODING='utf-8'; python -m unittest discover -s lootplus/tests -t .
     python lootplus/tests/mutations.py      # 纯函数的变异检查，在临时副本里改，不碰工作目录
     python lootplus/tests/mutations_run.py  # runner / longmove 宿主 / Live.call_once 和锁外等待的变异检查（同样在临时副本里）
+    python lootplus/tests/mutations_small10.py  # small-10（Y3 的 y3_end_still / y3_regroup）的变异检查，同样的做法，只跑 test_small10
+
+`test_small10.py`：small-10 的两个开关，包括 22:42 自动轮 #1 的重放（开关关着时和以前一样让位）。
 
 runner 的测试（`test_runner.py`）用 `tests/world.py` 的假世界：五个人按 7 码/秒走向自己最后一条 move_to，尸体带每个人的 can，假 Live 的 `call_once` 在 pace 没到时抛 `Deferred`（从不 sleep），假守护按 `shared.b_follow` 的距离发 follow 并写 `logs/decide_<m>.jsonl`。`World.can_stays = True` 时 loot 之后谁的 can 都不消失（一直显示 can 的服务器；审查 review-lootplus-1b-fixround 低 3 的变异 Z9：之后的人只减不加，每人只 loot 一次，这条测试用它；Z13：视野缓存来源时第一拾取人回"没东西可拾"，这一轮当场结束）。那份审查的 Z5（清理读取的忙按人和调用计）随清理读取一起删除。
 

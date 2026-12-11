@@ -64,7 +64,7 @@ DEFAULTS_RANGED = {
     "drink_wait_s": (20.0, 0.0, 120.0),    # a drinking member waits this long after the others are done (5.2)
     "quests_max_age_s": (1200.0, 60.0, 7200.0),  # an older quest read: his needs are "not known" (5.2)
     "bags_max_age_s": (300.0, 30.0, 3600.0),     # an older bag read: his free slots are not known (5.3)
-    "yield_s": (30.0, 0.0, 600.0),
+    "yield_s": (30.0, 0.0, 600.0),         # Y3 lasts this long after its last sign (y3_end_still: at most this long)
     "hand_yield_s": (120.0, 0.0, 900.0),
     "hold_max_s": (900.0, 0.0, 3600.0),
 
@@ -72,7 +72,11 @@ DEFAULTS_RANGED = {
                                            # "upgrade", else a "spare"; it never changes who gets it (min_gain_bop is gone)
     "tie_pct": (10.0, 0.0, 100.0),         # gains within this % of the first one's tie (5.5 items 3-5, 2 decimals)
 }
-DEFAULTS_BOOL = {"auto": False, "longmove_delegate": False, "set_loot_method": False, "roll_answer": False}
+DEFAULTS_BOOL = {"auto": False, "longmove_delegate": False, "set_loot_method": False, "roll_answer": False,
+                 # small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd), 3.4 Y3; both off: Y3 as before
+                 "y3_end_still": False,   # a: Y3 ends once the moved member stood still 3 s (yield_s the upper bound)
+                 "y3_regroup": False}     # b: within 10 s of the calm a move ending within 10 yd of the main is no Y3
+                                          # (a) sign, unless it ends at a corpse loot+ plans
 DEFAULTS_PATH = {
     "stat_profiles": str(ORCA / "stat_profiles.json"),     # gear.score weights (read only)
     "orca_item_cache": str(ORCA / "item_info_cache.json"),  # items.from_orca imports it once (read only)

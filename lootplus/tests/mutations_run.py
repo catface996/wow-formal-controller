@@ -65,7 +65,7 @@ MUTATIONS = [
      'if main in MEMBERS and view.get("travel") == "never" and main_moved and not self._since(main, now) \\', "lp"),
     ("Y2 (b): the main off its step point", R, "            if dev and (n == main or not self.guard_moved(n, now)):",
      "            if dev and n != main and not self.guard_moved(n, now):", "lp"),
-    ("Y3 (a): 3 yd in 3 s", R, "            if self._moved(n, ts, Y3_WINDOW_S) < Y3_YD:\n                continue",
+    ("Y3 (a): 3 yd in 3 s", R, "            if self._moved(n, ts, Y3_WINDOW_S, since) < Y3_YD:\n                continue",
      "            if True:\n                continue", "lp"),
     ("Y3 (a): his guard's own move", R,
      "            if self._since(n, now) or self.guard_moved(n, now) or self._ordered(n) or not main_still:",
