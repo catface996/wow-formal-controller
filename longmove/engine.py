@@ -242,8 +242,7 @@ SURFACE_CONFIRM_YD = 0.5   # W6a: someone breathing at the floor less this or hi
 # floating is ~2.4 yd above the breath line, so 3 yd keeps the real surface)
 SURFACE_FRESH_S, SURFACE_ABOVE_YD = 1.5, 3.0
 SURFACE_RAISE_YD = 0.5   # W6a item 3: in a W5 wait the main goes up again to a floor found or raised by this much
-SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport", "sheep")   # no "swim" text
-#                                                                                                 in these waits
+SWIM_QUIET = ("fight", "retreat", "rest", "rest_start", "loot", "grace", "transport")   # no "swim" text in these waits
 # request_stop(exit=True, how): what loot+'s exit-like stop (B) says in its stop line (Supervisor msg_b3ad6ef05219):
 # "exit" the console's quit (the service exits), "stop_all" / "kill_all" its 一键停止全部 / 结束全部 (the service goes on)
 EXIT_HOWS = ("exit", "stop_all", "kill_all")
