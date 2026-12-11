@@ -139,11 +139,15 @@ const WHY = { cooldown: '冷却', gcd: '公共冷却', gcd_stuck: '公共冷却�
   // Supervisor msg_01d4ec619ba4 A1 / A3 / A4 (decide/execute.py classify): casting something, its school locked out, the server busy
   busy: '正在施法，这一轮不再试，整轮等', school: '法术系被锁', server_busy: '服务器忙，不锁，换下一个' };
 const DETAIL = { sight: '视线被挡', range: '距离不够', facing: '没面对目标', invalid: '目标无效' };
-// same_target (A2): a spell before it on the same target was refused for sight / an invalid target this round
-const SKIP = { not_ready: '未就绪', unknown: '未学会', disabled: '技能文件里禁用', same_target: '同一目标刚失败，跳过' };
+// same_target (A2): a spell before it on the same target was refused for sight / an invalid target this round;
+// invalid_on (Supervisor msg_dd11195372cd option B): a type-restricted spell (Polymorph ...) the server called this mob,
+// or 2 mobs of its name, an invalid target for ("by" id / name); school: its school was reported locked out this round
+const SKIP = { not_ready: '未就绪', unknown: '未学会', disabled: '技能文件里禁用', same_target: '同一目标刚失败，跳过',
+  invalid_on: '对这种怪无效，跳过', school: '同系被锁，跳过' };
+const INVALID_BY = { id: '这只怪被拒过', name: '同名怪被拒过 2 只' };
 const TRIED_HOLD = { gcd: '公共冷却', busy: '正在施法' };   // what holds every spell of the guard (skip not_ready with "hold")
-const failText = (t) => `${DETAIL[t.detail] || WHY[t.why] || t.why}${t.left_ms != null ? ` ${t.left_ms} 毫秒` : ''}${t.lock_s != null ? `，锁 ${t.lock_s} 秒` : ''}`;
-const skipText = (t) => `${SKIP[t.skip] || t.skip}${t.hold ? `：${TRIED_HOLD[t.hold] || t.hold}` : ''}${t.after ? `（${DETAIL[t.after] || t.after}）` : ''}`;
+const failText = (t) => `${DETAIL[t.detail] || WHY[t.why] || t.why}${t.marked === 'type' ? '（类型限制，这只怪不再放，链接着试）' : ''}${t.left_ms != null ? ` ${t.left_ms} 毫秒` : ''}${t.lock_s != null ? `，锁 ${t.lock_s} 秒` : ''}`;
+const skipText = (t) => `${SKIP[t.skip] || t.skip}${t.hold ? `：${TRIED_HOLD[t.hold] || t.hold}` : ''}${t.after ? `（${DETAIL[t.after] || t.after}）` : ''}${t.by ? `（${INVALID_BY[t.by] || t.by}）` : ''}${t.school ? `（${t.school}）` : ''}`;
 // the spells (or bag items) the executor tried, in order: [{c, s}] (c = c-ok / c-bad / c-skip / c-dry)
 const triedParts = (r) => (r.tried || []).map((t) => { const n = t.spell || t.item; return (t.ok ? { c: 'c-ok', s: `${n}✓` } : t.dry_run ? { c: 'c-dry', s: `${n}` }
   : t.skip ? { c: 'c-skip', s: `${n}(${skipText(t)})` } : { c: 'c-bad', s: `${n}(${failText(t)})` }); });

@@ -211,6 +211,14 @@ check('tried: school lock with its time', f.parts.map((p) => p.s).join('|').incl
 f = g({ action: { do: 'cast', spell: 'Taunt', target: '1', fallback: [{ spell: 'Sunder Armor', target: '1' }] }, by: 'Owentank/C_fight/taunt',
   result: { ok: true, ms: 150, tried: [{ spell: 'Taunt', ok: false, why: 'server_busy', error: "cast: {'code': 'server_busy'}" }, { spell: 'Sunder Armor', ok: true }] } }, 'tank', 'Owentank');
 check('tried: server busy, next one', f.parts.map((p) => p.s).join('|').includes('Taunt(服务器忙，不锁，换下一个)|→ Sunder Armor✓'), f.parts);
+// review-skill-fallback-batch1-20261211 fix round (Supervisor msg_dd11195372cd): a type-restricted spell's invalid target
+// marks that mob and the chain goes on; its later skip says by what; a school lock-out skips the same school's others
+f = g({ action: { do: 'cast', spell: 'Polymorph', target: '1', fallback: [{ spell: 'Frostbolt', target: '1' }] }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: true, ms: 120, tried: [{ spell: 'Polymorph', ok: false, why: 'target', detail: 'invalid', marked: 'type', target: '1', error: 'cast: ERR invalid target for that spell' }, { spell: 'Frostbolt', ok: true }] } }, 'frost', 'Owenfrost');
+check('tried: type-restricted invalid target, the chain goes on', f.parts.map((p) => p.s).join('|').includes('Polymorph(目标无效（类型限制，这只怪不再放，链接着试）)|→ Frostbolt✓'), f.parts);
+f = g({ action: { do: 'cast', spell: 'Polymorph', target: '1', fallback: [{ spell: 'Fire Blast', target: '2' }] }, by: 'Owenfrost/C_fight/C4_nuke',
+  result: { ok: true, ms: 70, tried: [{ spell: 'Polymorph', skip: 'invalid_on', by: 'name', target: '1' }, { spell: 'Scorch', skip: 'school', school: 'fire', for_s: 4.9 }, { spell: 'Fire Blast', ok: true }] } }, 'frost', 'Owenfrost');
+check('tried: invalid_on and school skips named', f.parts.map((p) => p.s).join('|').includes('Polymorph(对这种怪无效，跳过（同名怪被拒过 2 只）)|→ Scorch(同系被锁，跳过（fire）)|→ Fire Blast✓'), f.parts);
 f = g({ action: { do: 'move', pos: [1.4, 2.6, 3] }, by: 'Owenheal/C_fight/C3_safe_spot', result: { ok: true, tool: 'move_to', ms: 50 } });
 check('move', f.key === null && f.text.includes('移动到 (1, 3, 3)') && f.label === '安全站位', f);
 f = g({ action: { do: 'follow', target: '2136', target_name: 'Owentank', why: 'Owentank 10 yd' }, by: 'Owenheal/B_out_of_combat/follow_main',
