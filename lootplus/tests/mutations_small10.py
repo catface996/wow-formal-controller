@@ -1,6 +1,8 @@
 """Mutation check for small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd): loot+'s Y3 switches y3_end_still
 (a) and y3_regroup (b), and Y3 (b) left alone; item c (Supervisor msg_0cf42666e8ec, option A): auto_retry_after_yield
-(r) (not a test module: unittest discover skips it). Each mutation breaks one rule by changing one line (or a few);
+(r); the follow-up (Supervisor msg_0a2247774d4f, review-small10-20261211 medium 1 / low 3 / low 4): y3_end_still's
+3 s from the yield's start on, readable records covering it (a9-a17), a hold drops the pending retry (h) (not a test
+module: unittest discover skips it). Each mutation breaks one rule by changing one line (or a few);
 lootplus.tests.test_small10 must fail.
 
     python lootplus/tests/mutations_small10.py [LABEL ...]     # from the repository root
@@ -13,7 +15,10 @@ mutation survives.
 
 Left out as equivalent: the yield_s bound under y3_end_still (Looter.yielding() ends a Y3 at its until whatever
 _yield_signs does); REGROUP_S's boundary as "<" (the record at the window's end is then the base of what counts
-after it, and it is the last one judged inside it). Item c: _retry_after's "not first_done and not closed" (a
+after it, and it is the last one judged inside it); _stood's "after - t > Y3_GAP_S" as ">=" (the fake world's records
+are whole seconds apart, never 2.5 s) and "t <= lo" as "t < lo" (he has no record in hist at the ts of one he was
+unreadable in); a6 of 4c21525 (_stood without "his newest record is this one": a record he is not in is one he was
+unreadable in, so unread_ts already rules it out). Item c: _retry_after's "not first_done and not closed" (a
 corpse loot+ looted or closed is in the done set at the run's end, so _auto_ok's filter_corpses leaves it out
 anyway); _begin's `self.retry = None` (_end sets self.retry again for every run; it only matters when _end itself
 raises)."""
@@ -38,12 +43,26 @@ MUTATIONS = [
     ("a5 still by his first and last record (Y2's way)", R, "        here = h[-1][1]\n",
      "        here = h[-1][1]\n        return self._moved(n, ts, s) < MAIN_MOVED_YD and ts - h[0][0] >= s - 0.01\n",
      "s10"),
-    ("a6 his newest record need not be this one", R, "        if not h or h[-1][0] != ts:\n", "        if not h:\n", "s10"),
     ("a7 his records need not reach back 3 s", R,
-     "            if ts - t >= s - 0.01:\n                return True\n        return False\n",
-     "            if ts - t >= s - 0.01:\n                return True\n        return True\n", "s10"),
+     "            if ts - t >= s - 0.01:\n                return True\n            after = t\n        return False\n",
+     "            if ts - t >= s - 0.01:\n                return True\n            after = t\n        return True\n", "s10"),
     ("a8 no end line", R, '            self._log("yield", kind="Y3", end=True, who=self.yield_["who"], still_s=Y3_STILL_S)\n',
      "", "s10"),
+    # a, review-small10-20261211 medium 1 (Supervisor msg_0a2247774d4f): the 3 s from the yield's start on
+    ("a9 the 3 s from before the yield too", R, "            if t < since or (lo is not None and t <= lo) or",
+     "            if (lo is not None and t <= lo) or", "s10"),
+    ("a10 from the record after the yield's", R, "            if t < since or (lo is not None and t <= lo) or",
+     "            if t <= since or (lo is not None and t <= lo) or", "s10"),
+    ("a11 the yield's start by loot+'s clock, not the record's ts", R, '"since": now, "since_ts": ts,',
+     '"since": now, "since_ts": now,', "s10"),
+    # a, low 3: readable records covering it
+    ("a12 records before an unreadable one count", R, " or (lo is not None and t <= lo) or ", " or ", "s10"),
+    ("a13 an unreadable record not noted", R, "                self.unread_ts[n] = ts\n", "", "s10"),
+    ("a14 no gap bound", R, " or after - t > Y3_GAP_S:\n", ":\n", "s10"),
+    ("a15 gap bound 1.5 s (a record not seen breaks it)", R, "Y3_GAP_S = 2.5 ", "Y3_GAP_S = 1.5 ", "s10"),
+    ("a16 gap bound 4.5 s", R, "Y3_GAP_S = 2.5 ", "Y3_GAP_S = 4.5 ", "s10"),
+    ("a17 the gap from this record, not the one after it", R, "                return True\n            after = t\n",
+     "                return True\n", "s10"),
     # b: y3_regroup
     ("b1 the switch never lets a move through", R, "            if regroup and self._regrouping(n, rec, main, ts, now):",
      "            if False:", "s10"),
@@ -157,6 +176,19 @@ MUTATIONS = [
     ("r26 every retry counted as the first", R, '        n = (run["retry"] or {}).get("n", 0) + 1', "        n = 1", "s10"),
     ("r27 the yield it follows always Y3", R, '"after_run": retry["run"], "after_yield": retry["kind"]}',
      '"after_run": retry["run"], "after_yield": "Y3"}', "s10"),
+    # item c, review-small10-20261211 low 4 (Supervisor msg_0a2247774d4f): a hold drops the pending retry
+    ("h1 a hold keeps the pending retry (only its start waits)", R,
+     "        r = self._retry_pending(now)\n        self.retry = None\n", "        r = self._retry_pending(now)\n", "s10"),
+    ("h2 the hold line without retry_dropped", R,
+     '                  retry_dropped=None if r is None else {"n": r["n"], "after_run": r["run"], "after_yield": r["kind"]})',
+     "                  retry_dropped=None)", "s10"),
+    ("h3 retry_dropped with the switch off too", R,
+     '        if r is not None and self.cfg["auto_retry_after_yield"] and r["end_t"] is None:',
+     '        if r is not None and r["end_t"] is None:', "s10"),
+    ("h4 retry_dropped for a retry whose window is over", R, "        return self._retry_due(now)\n",
+     '        return r if self.cfg["auto_retry_after_yield"] else None\n', "s10"),
+    ("h5 retry_dropped only while its yield lasts", R, "        return self._retry_due(now)\n", "        return None\n",
+     "s10"),
 ]
 
 

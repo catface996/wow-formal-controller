@@ -67,6 +67,8 @@ FOLLOW_GAP_YD = 8.0      # 3.4 Y3 (a) for Owenheal / Owenfrost: at least this fa
 MAIN_MOVED_YD = 1.0      # 3.4 Y2 (a) / Y3 (a): the main moved this much between two records
 # small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd), 3.4 Y3, each behind its switch (default off: as before):
 Y3_STILL_S = 3.0         # y3_end_still: Y3 ends once its member stood this long (his records < MAIN_MOVED_YD apart)
+#                          from the yield's start on (review-small10-20261211 medium 1), readable records covering it:
+Y3_GAP_S = 2.5           # ... two of them this far apart at most (one record not seen, 2 s, still counts; low 3)
 REGROUP_S = 10.0         # y3_regroup: this long after the calm (calm_t, after a fight) a move is judged as regrouping:
 REGROUP_YD = 10.0        # ... no Y3 (a) sign when it ends this close to the main (and not at a corpse loot+ plans)
 AUTO_RETRY_MAX = 2       # small-10 c (Supervisor msg_0cf42666e8ec, auto_retry_after_yield): retries a fight at most
@@ -231,7 +233,7 @@ class Looter:
         self.summaries, self.manuals = [], []
         self.last_refuse = None
         self.hold_ = None             # Y1 {"by", "until", "why"}
-        self.yield_ = None            # Y2 / Y3 {"kind", "who", "until", "since", "still_t"}
+        self.yield_ = None            # Y2 / Y3 {"kind", "who", "until", "since", "since_ts" (record ts), "still_t"}
         self.y4_hit = None            # Y4 seen in this record: (who, why), ends the run (A)
         self.hand_until = None        # Y4: no automatic run before this
         self.done_ids = {}            # corpse id -> when it was looted / given up
@@ -239,6 +241,7 @@ class Looter:
         self.loot_t = {}              # corpse id -> when loot+ last had someone loot it
         self.hist = {n: [] for n in MEMBERS}   # [(record ts, pos)] of the last ~6 s
         self.unread_t = {}            # member -> since when his record entry is unreadable
+        self.unread_ts = {}           # member -> the ts of the last record he was unreadable in (y3_end_still)
         self.guard = {n: [] for n in MEMBERS}  # [(t, do)] of the guards' actions, the last GUARD_S
         self.guard_pos = {}           # member -> (path, offset): where the action log was read up to
         self.party = {}               # data/party_items.json
@@ -596,6 +599,7 @@ class Looter:
                 self.unread_t.pop(n, None)
             else:
                 self.unread_t.setdefault(n, ts)
+                self.unread_ts[n] = ts
             age = _num((m.get("bags") or {}).get("age_s"))
             if age is not None:                            # 5.3: a new bag read already counts what loot+ did
                 read_t = ts - age
@@ -647,18 +651,25 @@ class Looter:
             h = [x for x in h if x[0] <= since][-1:] + [x for x in h if x[0] > since]
         return plan.d3(h[0][1], h[-1][1]) if len(h) >= 2 else 0.0
 
-    def _stood(self, n, ts, s):
-        """small-10 a (y3_end_still): he is in this record, and his records back to one at least s old all lie within
-        MAIN_MOVED_YD of where he is now (he stood that long)."""
+    def _stood(self, n, ts, s, since):
+        """small-10 a (y3_end_still): he stood s by this record: he is in it, and his records back to one at least s old
+        all lie within MAIN_MOVED_YD of where he is now, all of them from since on (the record the yield started on: as
+        Y2's 8 s, only the yield's own time counts, not how long he stood before it; review-small10-20261211 medium 1)
+        and readable records covering it (low 3): none at or before a record he was unreadable in (unread_ts), no two
+        more than Y3_GAP_S apart (no record seen between)."""
         h = self.hist.get(n) or []
         if not h or h[-1][0] != ts:
             return False
         here = h[-1][1]
+        lo, after = self.unread_ts.get(n), ts
         for t, p in reversed(h):
+            if t < since or (lo is not None and t <= lo) or after - t > Y3_GAP_S:
+                return False
             if plan.d3(p, here) >= MAIN_MOVED_YD:
                 return False
             if ts - t >= s - 0.01:
                 return True
+            after = t
         return False
 
     def _regroup_window(self, ts):
@@ -702,9 +713,10 @@ class Looter:
     def _yield_signs(self, rec, view, now):
         """3.4 Y2 (a) / Y3 (a) from the records, Y2 (b) / Y3 (b) against the target of loot+'s last move_to, Y4.
         Judged while the long move does not move the party (walker phase not moving). small-10: y3_end_still ends Y3
-        once its member stood Y3_STILL_S (yield_s stays the upper bound); y3_regroup lets a move of Y3 (a) within
-        REGROUP_S of the calm through as regrouping (_regrouping). Neither touches Y3 (b): a member loot+ has an order
-        out for is never judged by Y3 (a) (_since / _ordered), only by his deviation from loot+'s target."""
+        once its member stood Y3_STILL_S from its start on (_stood; yield_s stays the upper bound); y3_regroup lets a
+        move of Y3 (a) within REGROUP_S of the calm through as regrouping (_regrouping). Neither touches Y3 (b): a
+        member loot+ has an order out for is never judged by Y3 (a) (_since / _ordered), only by his deviation from
+        loot+'s target."""
         ts = rec["ts"]
         if self.yield_ and self.yield_["kind"] == "Y2":
             if self._moved(view.get("main") if view else None, ts, 1.5) >= 0.5:
@@ -717,7 +729,7 @@ class Looter:
         if self.yield_ and self.yield_["kind"] == "Y3" and now >= self.yield_["until"]:
             self.yield_ = None
         if self.yield_ and self.yield_["kind"] == "Y3" and self.cfg["y3_end_still"] \
-                and self._stood(self.yield_["who"], ts, Y3_STILL_S):
+                and self._stood(self.yield_["who"], ts, Y3_STILL_S, self.yield_["since_ts"]):
             self._log("yield", kind="Y3", end=True, who=self.yield_["who"], still_s=Y3_STILL_S)
             self.yield_ = None
         walking = getattr(self.walker, "phase", None) == "moving" and not self._delegated()
@@ -727,7 +739,7 @@ class Looter:
         main_moved = self._moved(main, ts, 1.5) >= MAIN_MOVED_YD
         if main in MEMBERS and view.get("travel") == "travelling" and main_moved and not self._since(main, now) \
                 and not self._ordered(main):
-            return self._yield("Y2", main, now, "主力被别人走动（travelling，loot+ / 长途移动 5 秒没给他发移动）")
+            return self._yield("Y2", main, now, "主力被别人走动（travelling，loot+ / 长途移动 5 秒没给他发移动）", ts)
         main_still = self._moved(main, ts, Y3_WINDOW_S) < MAIN_MOVED_YD
         regroup, since = self._regroup_window(ts)
         for n in MEMBERS:
@@ -744,7 +756,7 @@ class Looter:
                     continue
             if regroup and self._regrouping(n, rec, main, ts, now):
                 continue
-            return self._yield("Y3", n, now, f"{n} 被别人移动（脱战 3 秒内 ≥ 3 码）")
+            return self._yield("Y3", n, now, f"{n} 被别人移动（脱战 3 秒内 ≥ 3 码）", ts)
         if self.run is None or self.run["level"] != "live":
             return
         for n, t in self.run["cur"].items():
@@ -754,18 +766,19 @@ class Looter:
             dev = plan.deviation(o, o["readings"], self.cfg)
             if dev and (n == main or not self.guard_moved(n, now)):
                 o["y"] = "Y2" if n == main else "Y3"
-                return self._yield(o["y"], n, now, f"{n} 偏离 loot+ 的目标点（{'走远' if dev == 'away' else '停在目标外'}）")
+                return self._yield(o["y"], n, now, f"{n} 偏离 loot+ 的目标点（{'走远' if dev == 'away' else '停在目标外'}）", ts)
         for cid, cs in self.run["corpses"].items():
             for n in cs["planned"]:
                 if plan.hand_looted(cid, n, rec, self.can_seen.get((cid, n)), self.loot_t.get(cid)):
                     self.hand_until = now + self.cfg["hand_yield_s"]
-                    return self._yield("Y4", n, now, f"{cs.get('name') or cid} 被别人手动捡了（{n} 看到过 can）")
+                    return self._yield("Y4", n, now, f"{cs.get('name') or cid} 被别人手动捡了（{n} 看到过 can）", ts)
 
     def _ordered(self, n):
         """loot+ has an order out for him in the running live run (his walk is loot+'s)."""
         return bool(self.run and self.run["level"] == "live" and (self.run["cur"].get(n) or {}).get("order"))
 
-    def _yield(self, kind, who, now, why):
+    def _yield(self, kind, who, now, why, ts):
+        """ts: the record it is seen in (small-10 a: y3_end_still counts his standing from it on, _stood)."""
         if self.run is not None:
             self.run["yield"] = kind      # small-10 c: the yield this run ends for (_retry_after: Y2 / Y3, not Y4)
         if kind == "Y4":
@@ -776,7 +789,7 @@ class Looter:
         if self.yield_ and self.yield_["kind"] == kind and self.yield_["who"] == who:
             self.yield_["until"] = until
             return
-        self.yield_ = {"kind": kind, "who": who, "since": now, "until": until, "still_t": None}
+        self.yield_ = {"kind": kind, "who": who, "since": now, "since_ts": ts, "until": until, "still_t": None}
         self._log("yield", kind=kind, who=who, why=why, until=utc(until) if kind == "Y3" else None)
 
     def yielding(self, now):
@@ -964,6 +977,14 @@ class Looter:
         if r is None or not self.cfg["auto_retry_after_yield"] or r["end_t"] is None:
             return None
         return r if now - r["end_t"] <= self.cfg["corpse_s"] else None
+
+    def _retry_pending(self, now):
+        """small-10 c -> the pending retry while it might still start, else None: the switch on, its yield still on
+        (its end not taken yet) or over at most corpse_s ago (_retry_due). hold()'s retry_dropped."""
+        r = self.retry
+        if r is not None and self.cfg["auto_retry_after_yield"] and r["end_t"] is None:
+            return r
+        return self._retry_due(now)
 
     def _retry_watch(self, rec):
         """small-10 c, every new record: a corpse the stopped run left open looted by hand since (plan.hand_looted, as
@@ -2346,7 +2367,12 @@ class Looter:
         now = self.clock()
         s = max(0.0, min(float(s), self.cfg["hold_max_s"]))
         self.hold_ = {"by": by, "until": now + s, "why": why}
-        self._log("hold", by=by, until=utc(now + s), s=s, why=why)
+        # small-10 c (review-small10-20261211 low 4): a hold drops the pending retry, not only its start (the helmsman
+        # loots or moves them himself); the line says which one while it might still have started (_retry_pending)
+        r = self._retry_pending(now)
+        self.retry = None
+        self._log("hold", by=by, until=utc(now + s), s=s, why=why,
+                  retry_dropped=None if r is None else {"n": r["n"], "after_run": r["run"], "after_yield": r["kind"]})
         if self.run is not None:
             self._end("held", f"{by} 锁住了", halt=False)
         return {"ok": True, "hold": {"by": by, "until": utc(now + s), "why": why}}

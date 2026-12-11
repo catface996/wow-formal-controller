@@ -74,14 +74,15 @@ DEFAULTS_RANGED = {
 }
 DEFAULTS_BOOL = {"auto": False, "longmove_delegate": False, "set_loot_method": False, "roll_answer": False,
                  # small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd), 3.4 Y3; both off: Y3 as before
-                 "y3_end_still": False,   # a: Y3 ends once the moved member stood still 3 s (yield_s the upper bound)
+                 "y3_end_still": False,   # a: Y3 ends once the moved member stood still 3 s from its start on
+                 #                          (readable records of him covering it; yield_s the upper bound)
                  "y3_regroup": False,     # b: within 10 s of the calm a move ending within 10 yd of the main is no Y3
                                           # (a) sign, unless it ends at a corpse loot+ plans
                  # small-10 item c (Supervisor msg_0cf42666e8ec, option A), 3.2 / 3.4; off: one automatic run a fight
                  "auto_retry_after_yield": False}   # an automatic run stopped by Y2 / Y3 starts again once the yield
                                                     # ended (within corpse_s of its end, this fight's corpses still
                                                     # unlooted, the usual start gates), at most 2 retries a fight;
-                                                    # never after Y4 (the helmsman loots by hand)
+                                                    # never after Y4 (the helmsman loots by hand); a hold drops it
 DEFAULTS_PATH = {
     "stat_profiles": str(ORCA / "stat_profiles.json"),     # gear.score weights (read only)
     "orca_item_cache": str(ORCA / "item_info_cache.json"),  # items.from_orca imports it once (read only)

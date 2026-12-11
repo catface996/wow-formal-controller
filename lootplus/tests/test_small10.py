@@ -1,12 +1,14 @@
 """small-10 (Supervisor msg_c784e1577409 / msg_05e9d91e37fd): two switches on 3.4 Y3, both off by default (then Y3 is
-exactly as before). y3_end_still: Y3 ends once its member stood Y3_STILL_S (3 s), yield_s stays the upper bound.
-y3_regroup: within REGROUP_S (10 s) of the calm after a fight a move of Y3 (a) that ends within REGROUP_YD (10 yd) of
-the main is regrouping, no sign, unless it ends at a corpse loot+ plans; Y3 (b) (loot+'s own walker off its target)
-is untouched. Item c (Supervisor msg_0cf42666e8ec, option A), off by default (then one automatic run a fight, as
-before): auto_retry_after_yield starts a fight's automatic run again once the Y2 / Y3 yield that stopped it ended,
+exactly as before). y3_end_still: Y3 ends once its member stood Y3_STILL_S (3 s) from the yield's start on, readable
+records covering it (Supervisor msg_0a2247774d4f, review-small10-20261211 medium 1 / low 3), yield_s stays the upper
+bound. y3_regroup: within REGROUP_S (10 s) of the calm after a fight a move of Y3 (a) that ends within REGROUP_YD
+(10 yd) of the main is regrouping, no sign, unless it ends at a corpse loot+ plans; Y3 (b) (loot+'s own walker off its
+target) is untouched. Item c (Supervisor msg_0cf42666e8ec, option A), off by default (then one automatic run a fight,
+as before): auto_retry_after_yield starts a fight's automatic run again once the Y2 / Y3 yield that stopped it ended,
 within corpse_s of that end, while a corpse it left open is still one to loot, at most AUTO_RETRY_MAX (2) retries a
-fight, never after Y4 or a loot by hand. The executor's (大副's) move_to is the fake world's target set by hand: not
-through Live, so loot+ does not count it as its own (Live.sent_t). python -m unittest discover -s lootplus/tests -t ."""
+fight, never after Y4 or a loot by hand; a hold drops a pending one (review low 4). The executor's (大副's) move_to is
+the fake world's target set by hand: not through Live, so loot+ does not count it as its own (Live.sent_t).
+python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
 
@@ -114,13 +116,16 @@ class Replay2242(unittest.TestCase):
         self.check_today(w, live, lp, timeline)
 
     def test_end_still_on_ends_once_he_stood_3s(self):
-        """y3_end_still on: he stands at (3, 3) from 15 s on; the yield (17 s) ends at 18 s, once he stood 3 s, with an
-        end line; yield_s (5 s, until 22 s) is not waited for."""
+        """y3_end_still on: he stands at (3, 3) from 15 s on; the yield (17 s) ends at 20 s, once he stood 3 s from its
+        start on (review-small10-20261211 medium 1: as Y2's 8 s, what he stood before the yield does not count; at
+        e4f8ede it ended at 18 s, one record after its start), with an end line; yield_s (5 s, until 22 s) is not
+        waited for."""
         w, live, lp, timeline = replay_2242({"y3_end_still": True})
         self.assertEqual(yields(lp), [("Y3", "Owenblade", False), ("Y3", "Owenblade", True)])
         self.assertEqual(lines(lp, "yield")[1]["still_s"], 3.0)
-        self.assertEqual(runner.parse_utc(lines(lp, "yield")[1]["t"]) - T0, 18.0)
-        self.assertEqual([x[1:] for x in timeline if x[0] in (17, 18)], [("yielded", "Y3"), ("idle", None)])
+        self.assertEqual(runner.parse_utc(lines(lp, "yield")[1]["t"]) - T0, 20.0)
+        self.assertEqual([x[1:] for x in timeline if x[0] in range(17, 21)],
+                         [("yielded", "Y3"), ("yielded", "Y3"), ("yielded", "Y3"), ("idle", None)])
         self.assertEqual(len(lines(lp, "start")), 1, "the fight's one automatic run is spent: no second one after it")
 
 
@@ -181,6 +186,56 @@ class EndStill(unittest.TestCase):
         self.assertEqual(lp.state()["status"], "yielded", "his records reach back 2 s")
         step(w, lp)
         self.assertEqual((lp.state()["yield"], yields(lp)[-1]), (None, ("Y3", "Owenlight", True)))
+
+    def test_unread_records_are_no_standing(self):
+        """On (review-small10-20261211 low 3): he stands 2 s (T0 + 8 to + 10), his entry cannot be read for 1, 3 or 5
+        records, then he is back where he stood: the records before the unreadable ones do not count (at e4f8ede the
+        first record back ended it): it ends 3 s after his first record back, from readable records alone."""
+        for k in (1, 3, 5):
+            w, live, lp = self.moved({"y3_end_still": True})
+            step(w, lp, 2)
+            w.unread.add("Owenlight")
+            step(w, lp, k)
+            w.unread.discard("Owenlight")
+            back = w.t + 1
+            step(w, lp, 3)
+            self.assertEqual((w.t - back, lp.state()["status"]), (2.0, "yielded"), k)
+            step(w, lp)
+            self.assertEqual((lp.state()["yield"], yields(lp)),
+                             (None, [("Y3", "Owenlight", False), ("Y3", "Owenlight", True)]), k)
+            self.assertEqual(runner.parse_utc(lines(lp, "yield")[1]["t"]), back + 3, k)
+
+    def test_records_not_seen(self):
+        """On: no record of anyone between two records of him: one missed (2 s apart: loot+'s tick and the collector's
+        round both every second) still counts, it ends at T0 + 11 as always; the collector stalled 4 s (T0 + 8 to + 12,
+        more than Y3_GAP_S): nothing read him meanwhile, it ends 3 s after the record after the gap."""
+        w, live, lp = self.moved({"y3_end_still": True})
+        step(w, lp)
+        step(w, lp, dt=2.0)
+        self.assertEqual((w.t - T0, lp.state()["yield"], yields(lp)[-1]), (11.0, None, ("Y3", "Owenlight", True)))
+        w, live, lp = self.moved({"y3_end_still": True})
+        step(w, lp, dt=4.0)
+        step(w, lp, 2)
+        self.assertEqual((w.t - T0, lp.state()["status"]), (14.0, "yielded"))
+        step(w, lp)
+        self.assertEqual((lp.state()["yield"], yields(lp)[-1]), (None, ("Y3", "Owenlight", True)))
+
+    def test_counted_in_record_time_from_the_yield_s_record(self):
+        """On, every record 1.5 s old (its ts behind loot+'s clock): the 3 s count in the records' ts from the record
+        the yield started on, so it ends at the same tick as with fresh records (T0 + 11)."""
+        w, live, lp = make({"y3_end_still": True})
+        fresh = live.record
+        live.record = lambda: dict(fresh(), ts=w.t - 1.5)
+        step(w, lp, 6)
+        hand(w, "Owenlight", (10, 0, 0))
+        step(w, lp, 2)
+        self.assertEqual(lp.state()["yield"], {"kind": "Y3", "who": "Owenlight"})
+        step(w, lp, 2)
+        self.assertEqual(lp.state()["status"], "yielded")
+        step(w, lp)
+        self.assertEqual((lp.state()["yield"], yields(lp)),
+                         (None, [("Y3", "Owenlight", False), ("Y3", "Owenlight", True)]))
+        self.assertEqual(runner.parse_utc(lines(lp, "yield")[1]["t"]) - T0, 11.0)
 
     def test_switched_mid_yield(self):
         """Switched off before he stood 3 s: the yield lasts yield_s after its last sign; switched on while one lasts
@@ -401,9 +456,9 @@ class Retry(unittest.TestCase):
 
     def test_on_the_run_starts_again_once_the_yield_ended_and_loots(self):
         """On: the yield ends at 22 s (yield_s 5): the run starts again there (start why auto_retry, retry 1 of 2 after
-        #1's Y3), Owenblade walks and loots; the summary says so. With y3_end_still the yield ends at 18 s (he stood
-        3 s at (3, 3)): the retry starts at 18 s."""
-        for cfg, t_end in ((RETRY, 22.0), (dict(RETRY, y3_end_still=True), 18.0)):
+        #1's Y3), Owenblade walks and loots; the summary says so. With y3_end_still the yield ends at 20 s (he stood
+        3 s at (3, 3) from its start on): the retry starts at 20 s."""
+        for cfg, t_end in ((RETRY, 22.0), (dict(RETRY, y3_end_still=True), 20.0)):
             w, live, lp, timeline = replay_2242(cfg, steps=30, until=16, loot=LOOT_C1)
             self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto_retry", retry_of(1, 1))], cfg)
             self.assertEqual(at_s(lp, "start", 1), t_end, cfg)
@@ -442,22 +497,88 @@ class Retry(unittest.TestCase):
         self.assertEqual(starts(lp)[4:], [(5, "auto_retry", retry_of(1, 4))])
         self.assertEqual([(x["run"], x["who"], x["ok"]) for x in lines(lp, "corpse")], [(5, "Owenblade", True)])
 
+    def test_with_end_still_each_yield_lasts_3s(self):
+        """On with y3_end_still (review-small10-20261211 medium 1, its probe E2), the executor taking Owenblade back to
+        (3, 3) every second: each Y3 (b) ("停在目标外", 4 s after its run's start, he stood at (3, 3) long before)
+        lasts 3 s from its start, not one record: the runs start at 13 / 20 / 27 s (at e4f8ede 13 / 18 / 23 s, the same
+        member sent again 1 s after each yield began); still three runs, three move_to, then none."""
+        w, live, lp, timeline = replay_2242(dict(RETRY, y3_end_still=True), steps=45, every=1)
+        self.assertEqual(starts(lp), [(1, "auto", None), (2, "auto_retry", retry_of(1, 1)),
+                                      (3, "auto_retry", retry_of(2, 2))])
+        self.assertEqual([at_s(lp, "start", i) for i in range(3)], [13.0, 20.0, 27.0])
+        self.assertEqual([(at_s(lp, "yield", i), x["kind"], x["who"], bool(x.get("end")))
+                          for i, x in enumerate(lines(lp, "yield"))],
+                         [(17.0, "Y3", "Owenblade", False), (20.0, "Y3", "Owenblade", True),
+                          (24.0, "Y3", "Owenblade", False), (27.0, "Y3", "Owenblade", True),
+                          (31.0, "Y3", "Owenblade", False), (34.0, "Y3", "Owenblade", True)])
+        self.assertEqual([c[1:3] for c in live.calls], [("Owenblade", "move_to")] * 3)
+        self.assertEqual(lp.state()["status"], "idle")
+
     def test_no_retry_once_corpse_s_after_the_yield_s_end_passed(self):
-        """On: a hold (Y1) from 20 s keeps the retry off like any start gate: released by its time at 34 s (corpse_s
-        12 after the yield's end at 22 s) the retry starts then; at 35 s (13 s after) it never does (30 s more);
-        corpse_s 20: it starts at 35 s."""
-        for cfg, s, start in ((RETRY, 14, 34.0), (RETRY, 15, None), (dict(RETRY, corpse_s=20), 15, 35.0)):
+        """On: travel travelling (module 2) from 21 s keeps the retry off like any start gate: idle again at 34 s
+        (corpse_s 12 after the yield's end at 22 s) the retry starts then; at 35 s (13 s after) it never does (30 s
+        more); corpse_s 20: it starts at 35 s. (At e4f8ede this test held the retry off by a hold; a hold now drops
+        it: test_a_hold_drops_the_pending_retry.)"""
+        for cfg, idle, start in ((RETRY, 34, 34.0), (RETRY, 35, None), (dict(RETRY, corpse_s=20), 35, 35.0)):
             w, live, lp, timeline = replay_2242(cfg, steps=12, until=16, loot=LOOT_C1)
             self.assertEqual((w.t - T0, lp.state()["status"]), (20.0, "yielded"))
-            lp.hold("舵手", s)
-            step(w, lp, 13)
-            self.assertEqual(len(lines(lp, "start")), 1, (cfg, s))
+            w.travel = "travelling"
+            step(w, lp, idle - 21)
+            self.assertEqual(len(lines(lp, "start")), 1, (cfg, idle))
+            w.travel = "idle"
             step(w, lp, 30)
             if start is None:
-                self.assertEqual((starts(lp), len(live.calls)), ([(1, "auto", None)], 1), (cfg, s))
+                self.assertEqual((starts(lp), len(live.calls)), ([(1, "auto", None)], 1), (cfg, idle))
             else:
                 self.assertEqual((starts(lp)[1], at_s(lp, "start", 1)), ((2, "auto_retry", retry_of(1, 1)), start))
                 self.assertEqual(lp.run_done(2)["how"], "done")
+
+    def test_a_hold_drops_the_pending_retry(self):
+        """On (review-small10-20261211 low 4): a hold, the helmsman's "I loot or move them myself", drops the pending
+        retry, not only its start: one at 20 s during #1's yield, expiring at 34 s (corpse_s 12 after the yield's end
+        at 22 s): no retry then or later (at e4f8ede it started at 34 s); its hold line says which retry it dropped.
+        One at 24 s, after the yield's end, while a hostile 13.5 yd from the corpse keeps the retry off (20 s to 30 s),
+        expiring at 26 s: none at 30 s either."""
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        lp.hold("舵手", 14)
+        self.assertIsNone(lp.retry)
+        self.assertEqual(lines(lp, "hold")[0]["retry_dropped"], {"n": 1, "after_run": 1, "after_yield": "Y3"})
+        step(w, lp, 43)
+        self.assertEqual((starts(lp), len(live.calls), lp.state()["status"]), ([(1, "auto", None)], 1, "idle"))
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        w.mobs = [{"id": "m1", "name": "Decrepit Darkhound", "pos": [0, -20, 0], "reaction": "hostile", "alive": True}]
+        step(w, lp, 4)
+        self.assertEqual((w.t - T0, lp.state()["status"], len(lines(lp, "start"))), (24.0, "idle", 1))
+        lp.hold("舵手", 2)
+        self.assertEqual(lines(lp, "hold")[0]["retry_dropped"], {"n": 1, "after_run": 1, "after_yield": "Y3"})
+        step(w, lp, 5)
+        w.mobs = []
+        step(w, lp, 20)
+        self.assertEqual((starts(lp), len(live.calls)), ([(1, "auto", None)], 1))
+
+    def test_a_hold_s_line_without_a_retry_that_may_start(self):
+        """The hold line has retry_dropped only for a retry that might still start with the switch on: off (no key, or
+        false) the line is as before, and switching it on within corpse_s of the yield's end brings no retry (the hold
+        dropped it all the same); on, but its window over (travelling until 40 s, 18 s after the end) or no retry at
+        all: no key either."""
+        for cfg in ({}, {"auto_retry_after_yield": False}):
+            w, live, lp, timeline = replay_2242(cfg, steps=12, until=16, loot=LOOT_C1)
+            lp.hold("舵手", 1)
+            self.assertEqual(sorted(lines(lp, "hold")[0]), ["by", "loot", "s", "t", "until"], cfg)
+            self.assertIsNone(lp.retry, cfg)
+            step(w, lp, 2)
+            set_cfg(w, lp, auto_retry_after_yield=True)
+            step(w, lp, 20)
+            self.assertEqual(starts(lp), [(1, "auto", None)], cfg)
+        w, live, lp, timeline = replay_2242(RETRY, steps=12, until=16, loot=LOOT_C1)
+        w.travel = "travelling"
+        step(w, lp, 20)
+        self.assertIsNotNone(lp.retry)
+        lp.hold("舵手", 1)
+        self.assertNotIn("retry_dropped", lines(lp, "hold")[0])
+        w, live, lp = make(RETRY)
+        lp.hold("舵手", 1)
+        self.assertNotIn("retry_dropped", lines(lp, "hold")[0])
 
     def test_an_enemy_near_the_corpse_keeps_it_off_until_it_leaves(self):
         """On: a living hostile 13.5 yd from the corpse (enemy_yd 20) from 20 s to 30 s: no retry at the yield's end
