@@ -147,5 +147,39 @@ class Detection(unittest.TestCase):
         self.assertEqual(lines(p, "Owentank"), [])
 
 
+class ZeroHp(unittest.TestCase):
+    """Supervisor msg_a988fd77cfd8 F1 (Gnomeregan 2026-12-11 03:55:28: a Caverndeep Burrower fled at 1 %, read 0 % and
+    left every guard's list, flee "end" "gone"): the record lists no corpses, so a fleeing mob read with hp 0 still
+    flees and is still a target, by the same rules as at 12 %."""
+
+    def flee0(self, p, x):
+        flee(p, x)
+        next(m for m in p.mobs if m["id"] == "A")["hp_pct"] = 0
+
+    def test_nothing_ahead_the_melee_chase_it_the_mage_shoots_it(self):
+        p = setup(idle_at=(-40, 0, 0))
+        self.flee0(p, 6)
+        res = p.round()
+        for n in MELEE:
+            self.assertNotEqual(act(res[n]).get("do"), "stop_attack", n)
+            self.assertEqual(p.guards[n].memory.get("attacking"), "A", n)
+        self.assertEqual(p.guards["Owentank"].memory["lock"]["id"], "A", "the lock is kept")
+        self.assertEqual((node(res["Owenfrost"]), act(res["Owenfrost"]).get("target")), ("C4_flee", "A"))
+        self.assertEqual([(x["flee"], x["hp"]) for x in lines(p, "Owentank")], [("start", 0)])
+
+    def test_a_mob_ahead_no_melee_chases_it_the_mage_shoots_it(self):
+        p = setup(idle_at=(30, 0, 0))
+        self.flee0(p, 6)
+        res = p.round()
+        for n in MELEE:
+            self.assertEqual(act(res[n]).get("do"), "stop_attack", n)
+        self.assertEqual((act(res["Owenfrost"]).get("spell"), act(res["Owenfrost"]).get("target"), node(res["Owenfrost"])),
+                         (SPELL["Owenfrost"]["Fire Blast"], "A", "C4_flee"))
+        flee(p, 10)
+        next(m for m in p.mobs if m["id"] == "A")["hp_pct"] = 0
+        p.round()
+        self.assertFalse([x for x in lines(p, "Owenfrost") if x["flee"] == "end"], "still fleeing, not gone")
+
+
 if __name__ == "__main__":
     unittest.main()

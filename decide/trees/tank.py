@@ -137,7 +137,9 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - issue 4: no taunt / threat cast inside the global cooldown (shared.gcd); the attack still goes out.
   - issue 6: Thunder Clap / Demoralizing Shout only without an idle hostile within their radius + 2 yd.
   - issue 12: only a sheep counts as a mob again in its last SHEEP_REENGAGE_S; a gouge is kept off to its end.
-  - a mob read with hp 0 or called dead by the server is dropped (shared.drop_dead): the lock ends as dead.
+  - a mob called dead by the server is dropped (shared.drop_dead): the lock ends as dead. A mob read with hp 0 is
+    alive (the record lists no corpses) and is locked and hit like any other (Supervisor msg_a988fd77cfd8 F1, after
+    Gnomeregan 2026-12-11 03:55: a 0 % elite hit the tank ~95 s while the tank stood in no_target).
 
 Rotation of 2026-12-05 (user "优化技能组合", "先从盗贼和坦克开始"; today since 00:00 UTC: Shield Bash 199 accepted,
 Demoralizing Shout 47, Sunder Armor 43, Heroic Strike 0; a Deadmines fight read live at 13:07-13:08: the tank's rage

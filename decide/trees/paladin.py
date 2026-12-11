@@ -77,8 +77,9 @@ again once the hold ends. self_save stays first: it is cast while rooted too, no
 refused; shared.stunned_in_retreat), at once when the stun ends.
 
 Changes of 2026-12-04: the attack is sent again when the mob is still farther than MELEE_YD ATTACK_RESEND_S after the
-last one (the server's chase can stop, issue 15); a mob read with hp 0 or called dead by the server is no target
-(shared.drop_dead). The rescue stays as it was (user: "骑士照旧救治疗"); a mob on the mage is not rescued (the
+last one (the server's chase can stop, issue 15); a mob called dead by the server is no target (shared.drop_dead;
+since 2026-12-11 a mob read with hp 0 is alive and assisted as usual, Supervisor msg_a988fd77cfd8 F1). The rescue
+stays as it was (user: "骑士照旧救治疗"); a mob on the mage is not rescued (the
 rescue is only for Owenheal: "怪在打法师，血量不低的时候，不需要tank或者骑士救")."""
 from decide.tree import HOLD, Group, Rule
 from . import breath

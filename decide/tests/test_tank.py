@@ -1686,11 +1686,15 @@ class Marks(unittest.TestCase):
         d = s.round()
         self.assertEqual((d["by"], s.lock()), (P + "drop_sheep", "C"))
 
-    def test_a_dead_mob_is_never_attacked(self):
+    def test_a_mob_read_with_hp_0_is_alive_one_the_server_called_dead_is_never_attacked(self):
+        """Supervisor msg_a988fd77cfd8 F1: the record lists no corpses, so 0 % is a living mob with less than 1 % left
+        (Gnomeregan 2026-12-11 03:55: a 0 % Caverndeep Burrower hit the tank ~95 s while it stood in no_target). It
+        is locked and attacked the same round, and as the quickest kill it goes before a full-hp one."""
         s = Sim()
         s.fight([mob("A", (2, 0, 0), "Owentank", hp=0), mob("C", (3, 1, 0), "Owenlight")])
         d = s.round()
-        self.assertEqual((s.lock(), act(d)["target"]), ("C", "C"), "hp 0: not a lock")
+        self.assertEqual((s.lock(), d["by"], act(d).get("do"), act(d).get("target")), ("A", P + "attack", "attack", "A"),
+                         "hp 0: alive, the lock")
         s = Sim()
         s.fight([mob("A", (2, 0, 0), "Owentank"), mob("C", (3, 1, 0), "Owenlight")])
         s.game.fail["attack"] = "ERR target is already dead"

@@ -58,7 +58,8 @@ Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - issue 14: a cast on a mob refused for a target reason (facing, range, sight): within TARGET_REFUSED_S the round
     goes to attack on it first (the attack turns it to the mob and the server walks in), then casts again.
   - issue 4: no cast inside the global cooldown (shared.gcd): the attack and the moves still go.
-  - a mob read with hp 0 or called dead by the server is no target (shared.drop_dead).
+  - a mob called dead by the server is no target (shared.drop_dead); since 2026-12-11 a mob read with hp 0 is alive
+    and hit as usual (Supervisor msg_a988fd77cfd8 F1: the record lists no corpses).
 
 Rotation of 2026-12-05 (user "优化技能组合", "先从盗贼和坦克开始"; today's logs since 00:00 UTC: 261 accepted Slice and
 Dice at 1 cp, 24 at 2 cp, 4 Eviscerates in all):

@@ -2,10 +2,11 @@
 marks directory, a fake game per character that can keep a global cooldown, members that can walk), one test per
 scenario of reviews/review-trees-20261204.md (its scripts s1-s9 in %TEMP%\\review_trees) plus the user rules of
 2026-12-04 on the mob that hits Owenheal. Run from the project root: python -m unittest discover -s decide/tests -t ."""
+import json
 import math
 import unittest
 
-from decide.tests.party import Party, SPELL, act, mob, node
+from decide.tests.party import IDS, Party, SPELL, act, dmg_targets, mob, node
 from decide.trees import shared as S
 
 POLY = SPELL["Owenfrost"]["Polymorph"]
@@ -394,14 +395,71 @@ class S4S6S8Others(unittest.TestCase):
 
 
 class DeadMobs(unittest.TestCase):
-    def test_nobody_attacks_a_mob_read_with_hp_0(self):
+    """Supervisor msg_a988fd77cfd8 F1: the record lists living units only (the collector's look asks alive: true), so a
+    mob read with hp 0 is alive with less than 1 % left. Replay of Gnomeregan 2026-12-11 03:55:28-03:57:03: Caverndeep
+    Burrower 747 (elite 27) fled from 7 % to 1 %, read 0 %, turned on Owentank and hit it ~95 s while all five guards
+    left it out of their mob lists (shared.drop_dead) and idled: tank C_fight/no_target, rogue C5_assist/no_target,
+    mage C6_nothing (tank_target_not_fighting), paladin assist/idle."""
+
+    def burrower(self, hp=0, at=(2.5, 0, 0), on="Owentank"):
+        m = mob("747", at, on, hp=hp)
+        m.update(name="Caverndeep Burrower", level=27, rank="elite")
+        return m
+
+    def test_the_0355_burrower_at_0_percent_on_the_tank_is_locked_and_hit(self):
         p = Party()
-        start_s1(p)
-        p.mobs = [mob("A", (1, 0, 0), "Owentank", hp=0), mob("B", (-13, 4, 0), "Owenheal")]
-        for _ in range(3):
+        for n, pos in (("Owentank", (0, 0, 0)), ("Owenlight", (0, -3, 0)), ("Owenblade", (-2, 0, 0)),
+                       ("Owenheal", (-15, 5, 0)), ("Owenfrost", (-10, -5, 0))):
+            p.set(n, pos=pos, combat=True)
+        p.set("Owentank", hp=88, attackers=["747"])
+        p.mobs = [self.burrower()]
+        res = p.round()
+        self.assertEqual((node(res["Owentank"]), act(res["Owentank"]).get("do"), act(res["Owentank"]).get("target")),
+                         ("attack", "attack", "747"), "the tank locks it and attacks it the same round")
+        self.assertEqual(p.guards["Owentank"].memory["lock"]["id"], "747")
+        hit = {}
+        for _ in range(8):
+            follow_targets(p)    # the world: the tank's selection is the mob it attacks
             res = p.round()
-            for n, d in res.items():
-                self.assertNotEqual(act(d).get("target"), "A", n)
+            for n, t in dmg_targets(res).items():
+                if t in IDS.values():
+                    continue     # a heal or buff on a member
+                self.assertEqual(t, "747", f"{n}: {act(res[n])}")
+                hit.setdefault(n, node(res[n]))
+            self.assertEqual(p.guards["Owentank"].memory["lock"]["id"], "747", "one lock, kept")
+        for n in ("Owenblade", "Owenfrost", "Owenlight"):
+            self.assertIn(n, hit, f"{n} assists the tank as usual: {hit}")
+
+    def test_it_fled_at_1_percent_then_turned_on_the_tank_at_0(self):
+        """03:55:26.89 it fled at 7 % with Burrower 765 (not started) near its path ahead: the melee stopped (no chase,
+        user 2026-12-05) and the mage shot it; 03:55:27.73 1 %, 03:55:28.75 0 % (until now: gone from every list,
+        flee "end" "gone"), then it turned on the tank."""
+        p = Party(who=("Owentank", "Owenblade", "Owenfrost"))
+        for n, pos in (("Owentank", (0, 0, 0)), ("Owenblade", (-2, 0, 0)), ("Owenfrost", (-10, -5, 0))):
+            p.set(n, pos=pos, combat=True)
+        p.set("Owentank", attackers=["747"], target="747")
+        p.mobs = [self.burrower(hp=20), mob("765", (30, 0, 0))]
+        p.guards["Owenblade"].memory["threat_held"] = {"747": (p.now[0] - 5, p.now[0], True)}
+        for _ in range(2):
+            p.round()
+            follow_targets(p)
+        mage = []
+        for hp, x in ((7, 5), (1, 7), (0, 9)):    # running off along +x toward 765 with no target, 2 yd a second
+            p.mobs = [self.burrower(hp=hp, at=(x, 0, 0), on=None), mob("765", (30, 0, 0))]
+            p.set("Owentank", attackers=[])
+            res = p.round()
+            follow_targets(p)
+            mage.append((node(res["Owenfrost"]), act(res["Owenfrost"]).get("target")))
+        self.assertEqual(mage[-1][0], "C4_flee", f"at 0 % it still flees: the mage is on it (ranged only): {mage}")
+        self.assertIn(("C4_flee", "747"), mage, mage)
+        self.assertIn(mage[-1][1], ("747", None), mage)
+        ends = [json.loads(x) for x in (p.tmp / "logs" / "decide_Owentank.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertFalse([x for x in ends if x.get("flee") == "end" and x.get("why") == "gone"], "it never left the list")
+        p.mobs = [self.burrower(hp=0, at=(2.5, 0, 0)), mob("765", (30, 0, 0))]   # it turns on the tank, 2.5 yd off
+        p.set("Owentank", attackers=["747"])
+        res = p.round()
+        self.assertEqual((act(res["Owentank"]).get("do"), act(res["Owentank"]).get("target")), ("attack", "747"),
+                         "locked and attacked the round it turns on the tank")
 
 
 if __name__ == "__main__":

@@ -136,15 +136,24 @@ class AroundAndDead(unittest.TestCase):
         self.assertEqual(S.idle_near(c, [0, 0, 0], 6), [])
 
     def test_drop_dead(self):
+        """Only the server's word makes a mob dead: a mob read with hp 0 is alive (the record lists no corpses;
+        Supervisor msg_a988fd77cfd8 F1, Gnomeregan 2026-12-11 03:55: a 0 % elite hit the tank ~95 s while every
+        guard left it out)."""
         c = Ctx(mobs=[mob("A", (1, 0, 0), "Owentank", hp=0), mob("B", (2, 0, 0), "Owentank")])
-        self.assertEqual(S.drop_dead(c), {"A"})
-        self.assertEqual([x["id"] for x in c.mobs], ["B"])
+        self.assertEqual(S.drop_dead(c), set(), "hp 0 is alive")
+        self.assertEqual([x["id"] for x in c.mobs], ["A", "B"])
+        self.assertIn("A", S.fighting_ids(c))
+        c = Ctx(mobs=[mob("A", (1, 0, 0), hp=0)])
+        self.assertEqual((S.drop_dead(c), [x["id"] for x in c.mobs]), (set(), ["A"]), "with no target too")
         c = Ctx(mobs=[mob("B", (2, 0, 0), "Owentank")])
         S.learn_common(c, {"action": {"do": "attack", "target": "B"},
                            "result": {"ok": False, "error": "attack: ERR target is already dead"}, "t": 100.0})
         S.drop_dead(c)
         self.assertEqual(c.mobs, [], "the server said so")
         self.assertNotIn("B", S.fighting_ids(c))
+        c = Ctx(mobs=[mob("B", (2, 0, 0), "Owentank", hp=0)])
+        c.memory["dead"] = {"B": 100.0 - S.DEAD_FORGET_S - 1}
+        self.assertEqual((S.drop_dead(c), c.memory["dead"]), (set(), {}), "the server's word is forgotten after 60 s")
 
 
 if __name__ == "__main__":

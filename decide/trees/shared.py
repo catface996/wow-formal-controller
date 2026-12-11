@@ -36,7 +36,9 @@ Fixes of 2026-12-04 (reviews/review-trees-20261204.md):
     fighting the party, >= SPOT_IDLE_YD from hostile mobs that have not started (crowd-controlled mobs count as such:
     they wake up), the straight walk >= SPOT_PATH_YD from them; no such spot -> no walk (never a straight fallback).
   - issue 6: idle_near: an AoE must not reach a mob that has not started (radius + AOE_IDLE_MARGIN_YD).
-  - dead mobs: a mob read with hp 0, or one the server called dead, is left out of the pass (drop_dead)."""
+  - dead mobs: a mob the server called dead is left out of the pass (drop_dead). Since 2026-12-11 (Supervisor
+    msg_a988fd77cfd8 F1) a mob read with hp 0 is no longer one of them: the record lists only living units, so 0 %
+    is a living mob with less than 1 % left."""
 import math
 import re
 
@@ -183,13 +185,18 @@ def idle_near(c, center, radius, margin=AOE_IDLE_MARGIN_YD):
 
 
 def drop_dead(c):
-    """Leave dead mobs out of this pass: hp 0 in the record, or the server answered "target is (already) dead" to an
-    attack / cast on it within DEAD_FORGET_S (memory["dead"]). -> the ids left out (also flags["dead"])."""
+    """Leave dead mobs out of this pass: the server answered "target is (already) dead" to an attack / cast on it
+    within DEAD_FORGET_S (memory["dead"], learn_common). -> the ids left out (also flags["dead"]).
+    A mob read with hp 0 stays (Supervisor msg_a988fd77cfd8 F1): the record lists living units only (the collector's
+    look asks alive: true, collector/runner.py LOOK_ARGS; record.is_mob leaves alive: false out, the corpse window's
+    looks go through record.alive_only), so 0 % is a living mob with less than 1 % left. Gnomeregan 2026-12-11
+    03:55:28-03:57:03: a fleeing Caverndeep Burrower (elite 27) read 0 % and hit Owentank for ~95 s while all five
+    guards left it out here and idled (tank C_fight/no_target, rogue C5_assist/no_target, mage C6_nothing, paladin
+    assist/idle)."""
     dead = c.memory.setdefault("dead", {})
     for k in [k for k, t in dead.items() if c.now - t > DEAD_FORGET_S]:
         del dead[k]
-    out = {x["id"] for x in c.mobs if x["id"] in dead
-           or (isinstance(x.get("hp_pct"), (int, float)) and not isinstance(x.get("hp_pct"), bool) and x["hp_pct"] <= 0)}
+    out = {x["id"] for x in c.mobs if x["id"] in dead}
     if out:
         c.info["collected"]["mobs"] = [x for x in c.mobs if x["id"] not in out]
     c.flags["dead"] = out

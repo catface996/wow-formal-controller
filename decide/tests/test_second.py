@@ -156,15 +156,17 @@ class Live(unittest.TestCase):
             self.assertEqual(got[True][1][:2], ("Taunt", True), dt)
 
     def test_a_dead_mob_stays_dead_in_the_second_pass(self):
-        """Review item 2: B at 1 yd with 0 hp is still among the healer's attackers; the first pass leaves it out (and
-        edits its data doing so); the second pass gets the data as it came, leaves it out too: no walk to a safe spot
-        for a dead mob."""
+        """Review item 2: B at 1 yd, which the server called dead (memory["dead"]: a mob read with hp 0 is alive since
+        Supervisor msg_a988fd77cfd8 F1), is still among the healer's attackers; the first pass leaves it out (and edits
+        its data doing so); the second pass gets the data as it came, leaves it out too: no walk to a safe spot for a
+        dead mob."""
         p = Party(who=("Owenheal",), gcd_s=1.5, call_dt=0.09)
         p.settings = ON
         p.walked("Owenheal", [(-8, 0, 0), (-4, 0, 0)])
         p.set("Owentank", pos=(5, 0, 0), combat=True, hp=85, target="A")
         p.set("Owenheal", pos=(0, 0, 0), combat=True, attackers=["B"])
-        p.mobs = [mob("A", (6, 0, 0), "Owentank"), mob("B", (1, 0, 0), "Owenheal", hp=0)]
+        p.mobs = [mob("A", (6, 0, 0), "Owentank"), mob("B", (1, 0, 0), "Owenheal")]
+        p.guards["Owenheal"].memory["dead"] = {"B": p.now[0] - 1.0}   # "ERR target is already dead" a second ago
         d = p.round()["Owenheal"]
         self.assertEqual(d["action"]["spell"], 6074)
         self.assertIsNone(d["second"], d["second"])
