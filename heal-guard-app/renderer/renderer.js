@@ -896,7 +896,9 @@ const CAST_CANCEL = { gcd: '公共冷却等待', cast_bar: '读条等待', gcd_b
   renew_timer: '给他的 Renew 计时（可以马上再放）', shield_timer: '给他的盾计时（不再当他有虚弱灵魂）',
   // Supervisor msg_777e679c135d (review-events-d-followup F3)
   loh_cooldown: 'Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）', dot_mark: 'Shadow Word: Pain 的 dot 标记（法师可以羊它）',
-  swp_timer: '给它的 Shadow Word: Pain 计时（可以再上）' };
+  swp_timer: '给它的 Shadow Word: Pain 计时（可以再上）',
+  // the rogue's builder (Backstab / Sinister Strike) that failed after all: its point goes again (msg_01d4ec619ba4 batch 1 R)
+  combo_point: '它加上的 1 个连击点（盗贼不再算它）' };
 // the same spell failing on the same target again (Supervisor msg_b58c6bbc6e8c item 2): what waits wait_s instead
 const CAST_WAITED = { renew_timer: '给他的 Renew', shield_timer: '给他的盾', swp_timer: '给它的 Shadow Word: Pain' };
 // why a read only cleared the queue (its lines are of unknown age: they match nothing)

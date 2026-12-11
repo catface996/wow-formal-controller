@@ -18,8 +18,10 @@
          "追的前提是前方没有更多的怪"); nothing ahead: chased as before
       C1 survive: a mob on it, hp < 35 %, no Evasion aura -> Evasion
       C2 interrupt: interruptible casts at Owenheal > at other members > heals / buffs on mobs, the shortest cast
-         first. Within 5 yd: Kick (Gouge as fallback when the cast ends within 1.5 s and the mob is not controlled;
-         neither ready: hold, the caster owns the round as in v1). Farther: walk to it when it can get there in
+         first. Within 5 yd: ONE cast Kick -> Kidney Shot (only with 1+ combo points on that mob: a finisher, the count
+         goes to 0) -> Gouge (only when the cast ends within 1.5 s, the mob is not controlled and it faces the rogue:
+         record facing, the front half); Supervisor msg_01d4ec619ba4 batch 1 R. Kick cooling: the rest alone; none
+         ready: hold, the caster owns the round as in v1. Farther: walk to it when it can get there in
          time (yd / 7 yd/s + 0.4 s < left) and the caster is within 30 yd of the anchor (the tank, else the main,
          else itself)
       C3 protect Owenheal: the nearest mob on Owenheal that is not asleep: hit it ([hit]: attack, the server walks
@@ -43,8 +45,10 @@ attack/move_to/follow supersedes it"), so after a move (interrupt run, to the ta
 stop_attack clears it, so nothing that breaks on damage is hit by a swing still going. memory["engaged"] is the
 standing attack order: an attack sets it, a move, follow or stop_attack clears it.
 
-Combo points are counted here (status has none): +1 per builder the server accepted, 0 after a finisher or on a
-new target.
+Combo points are counted here (status has none): +1 per builder the server accepted, 0 after a finisher (Eviscerate,
+Slice and Dice, Kidney Shot) or on a new target; since 2026-12-11 (Supervisor msg_01d4ec619ba4 batch 1 R) a builder
+the server reports failed after all (events, e.g. Backstab not_behind) gives its point back, and a refusal "needs
+combo points" sets the count to 0.
 
 Changes of 2026-12-04 (user rules and reviews/review-trees-20261204.md):
   - user: "打治疗的怪...否则，让法师攻击" with the follow-up default the user accepted: Owenblade no longer Gouges the
@@ -75,6 +79,7 @@ Dice at 1 cp, 24 at 2 cp, 4 Eviscerates in all):
     buff pays (Deadmines trash: normal, level 18); the points go to Eviscerate.
   - a combo spell the energy last read does not pay is left out (a refusal for power kept the spell off 3 s)."""
 import math
+import re
 
 from decide.tree import HOLD, Group, Rule
 from . import breath
@@ -86,8 +91,9 @@ from .shared import dist, go, top
 SELF, TANK, PALADIN, HEALER = "Owenblade", "Owentank", "Owenlight", "Owenheal"
 SS, BACKSTAB, EVISCERATE, SND = "Sinister Strike", "Backstab", "Eviscerate", "Slice and Dice"
 KICK, GOUGE, FEINT, EVASION = "Kick", "Gouge", "Feint", "Evasion"
+KIDNEY = "Kidney Shot"
 BUILDERS = (BACKSTAB, SS)
-FINISHERS = (EVISCERATE, SND)
+FINISHERS = (EVISCERATE, SND, KIDNEY)   # an accepted one: the count goes to 0 (Kidney Shot: msg_01d4ec619ba4 batch 1 R)
 MAX_CP, FINISH_CP, EXECUTE_HP = 5, 4, 25
 SND_MIN_CP = 2               # Slice and Dice at 2-3 cp (12-15 s), never at 1 (9 s)
 LONG_FIGHT_RANKS = ("elite", "rare", "rare_elite", "boss")   # Slice and Dice only on these: a normal mob dies first
@@ -95,6 +101,10 @@ MELEE_YD = 5.0
 RUN_YD_S = 7.0
 INTERRUPT_SLACK_MS = 400     # walk to a caster only when yd / RUN_YD_S + this < the cast left
 GOUGE_INTERRUPT_MS = 1500    # Gouge as the interrupt fallback only when the cast ends sooner than this
+GOUGE_FRONT_DEG = 90.0       # ... and only when the rogue stands within this of straight ahead of the mob (1.12: the
+                             # target must face the caster, the front half; 2026-12-11: 19 of 44 accepted interrupt
+                             # Gouges then failed "facing": a caster faces whom it casts at)
+KIDNEY_MIN_CP = 1            # Kidney Shot as the interrupt's second spell only with this many points on that mob
 EVASION_HP = 35
 ASSIST_HOLD_S = 2.5
 BEHIND_DEG = 60.0            # within this of straight behind the mob: Backstab (it no longer walks there)
@@ -105,6 +115,8 @@ ATTACK_RETRY_S = 3.0         # an attack the server refused is not sent again on
 ATTACK_RESEND_S = 4.0        # engaged but still out of melee (the server chasing, or it gave up): attack again
 TARGET_REFUSED_S = 3.0       # a cast on a mob refused for facing / range / sight: attack it first for this long
 TARGET_REASONS = ("facing", "range", "sight")
+# "cast: ERR that ability needs combo points on your target (build them with a combo-builder first, ..." (2026-12-11)
+NO_CP = re.compile(r"needs? combo points?", re.IGNORECASE)
 
 
 # ---------- what the rules look at ----------
@@ -180,6 +192,23 @@ def is_behind(me, x):
     a = math.atan2(me[1] - x["pos"][1], me[0] - x["pos"][0])
     off = abs(((a - (f + math.pi)) + math.pi) % (2 * math.pi) - math.pi)
     return math.degrees(off) <= BEHIND_DEG
+
+
+def faces(me, x):
+    """The mob faces this point: within GOUGE_FRONT_DEG of straight ahead of it (its facing known), the record's facing
+    read as is_behind reads it (radians, the direction it looks in). Facing not known: no."""
+    f = x.get("facing")
+    if f is None:
+        return False
+    a = math.atan2(me[1] - x["pos"][1], me[0] - x["pos"][0])
+    off = abs(((a - f) + math.pi) % (2 * math.pi) - math.pi)
+    return math.degrees(off) <= GOUGE_FRONT_DEG
+
+
+def cp_on(c, x):
+    """The combo points this guard counts on mob x (0 on any other mob than the one they were built on)."""
+    m = c.memory
+    return m.get("cp", 0) if m.get("cp_target") == x["id"] else 0
 
 
 def tank_spot(c, tpos, mob_pos):
@@ -311,6 +340,7 @@ def prepare(c):
         m["last_t"] = c.last.get("t")
         learn(c, c.last)
     S.undo_failed_cast(c)  # the server reported an accepted cast failed (events): its waits end (decide/castwatch.py)
+    give_back_cp(c)        # ... a builder that failed so: its point goes again
     S.held_end(c)  # a hold of the retreat-rooted rules is over: its rooted_end line (switch retreat_rooted)
     check = S.self_buff_check(c, SND)
     if check and check[0] == "missed" and m.get("cp_target") == check[1].get("target"):
@@ -333,22 +363,48 @@ def learn(c, last):
             m["attack_refused"] = (str(a.get("target")), t)
     elif do in ("move", "follow", "stop_attack") and ok:
         m["engaged"] = None  # move_to / follow supersede the attack order
-    elif do == "cast" and ok:
-        name = entry.get("name")
-        if name in BUILDERS:
-            if m.get("cp_target") != tid:
-                m["cp_target"], m["cp"] = tid, 0
-            m["cp"] = min(MAX_CP, m.get("cp", 0) + 1)
-        elif name in FINISHERS:
-            if name == SND:  # judged on the next status reads; a miss gives the points back (nothing was spent)
-                S.self_buff_cast(c, SND, t, cp=m.get("cp", 0), target=m.get("cp_target"))
-            m["cp"] = 0
     elif do == "cast":
-        tried = [tr for tr in r.get("tried") or [] if tr.get("ok") is False]
-        if tried and all(tr.get("why") == "target" and tr.get("detail") in TARGET_REASONS for tr in tried):
-            tgt = str(tried[0].get("target") or a.get("target") or "")
-            if tgt:
-                m.setdefault("cast_refused", {})[tgt] = t
+        if any(tr.get("ok") is False and NO_CP.search(str(tr.get("error") or "")) for tr in r.get("tried") or []):
+            # "that ability needs combo points on your target": the server counts none there, so neither does this
+            # guard (a builder accepted that never landed, Backstab not_behind: 14 such refusals on 2026-12-11)
+            m["cp"] = 0
+            m.pop("cp_gain", None)
+        if ok:
+            name = entry.get("name")
+            if name in BUILDERS:
+                if m.get("cp_target") != tid:
+                    m["cp_target"], m["cp"] = tid, 0
+                before = m.get("cp", 0)
+                m["cp"] = min(MAX_CP, before + 1)
+                # what it added, so a failure the server reports later (events) gives it back (prepare)
+                m["cp_gain"] = {"t": t, "target": tid, "n": m["cp"] - before}
+            elif name in FINISHERS:
+                if name == SND:  # judged on the next status reads; a miss gives the points back (nothing was spent)
+                    S.self_buff_cast(c, SND, t, cp=m.get("cp", 0), target=m.get("cp_target"))
+                m["cp"] = 0
+                m.pop("cp_gain", None)
+        else:
+            tried = [tr for tr in r.get("tried") or [] if tr.get("ok") is False]
+            if tried and all(tr.get("why") == "target" and tr.get("detail") in TARGET_REASONS for tr in tried):
+                tgt = str(tried[0].get("target") or a.get("target") or "")
+                if tgt:
+                    m.setdefault("cast_refused", {})[tgt] = t
+
+
+def give_back_cp(c):
+    """prepare, right after shared.undo_failed_cast: the server reported the last accepted builder (Backstab /
+    Sinister Strike) failed after all (events: not_behind, out of range ...): the point it added goes again
+    (Supervisor msg_01d4ec619ba4 batch 1 R; 16 Backstabs not_behind on 2026-12-11 left the count too high and
+    Eviscerate / Slice and Dice were refused for no combo points). Only that cast's own point (memory cp_gain, learn),
+    on the mob it was built on; logged with the runner's cast_failed line (cancelled "combo_point")."""
+    m = c.memory
+    f, g = S.failed_cast(c, *BUILDERS), m.get("cp_gain")
+    if not f or not g or g.get("t") != f.get("t") or m.get("cp_target") != g.get("target"):
+        return
+    m.pop("cp_gain")
+    if g.get("n"):
+        m["cp"] = max(0, m.get("cp", 0) - g["n"])
+        S.undo_note(c, "combo_point")
 
 
 # ---------- [C] rules ----------
@@ -368,7 +424,8 @@ def c1_survive(c):
 
 
 def c2_interrupt(c):
-    """Kick (Gouge fallback) a caster in melee; a cast on it just refused for facing / range / sight: attack it first
+    """Kick -> Kidney Shot (1+ combo points on it) -> Gouge (ends within GOUGE_INTERRUPT_MS, not controlled, it faces
+    the rogue) on a caster in melee; a cast on it just refused for facing / range / sight: attack it first
     (issue 14); inside the global cooldown: wait (it owns the round, v1). A farther caster: walk to it when in time,
     within LEASH_YD of the anchor, and the spot and the walk keep clear of idle mobs (issue 5)."""
     here, anc, walking = c.my["pos"], anchor(c), None
@@ -381,8 +438,13 @@ def c2_interrupt(c):
                 return {"do": "attack", "target": x["id"], "why": f"interrupt {what}: a cast was refused, face it"}
             if S.gcd(c):
                 return HOLD
+            # Kick -> Kidney Shot (a finisher: only with points on this mob) -> Gouge (the cast ends within
+            # GOUGE_INTERRUPT_MS, the mob not controlled, and it faces the rogue: Gouge fails from beside or behind);
+            # Supervisor msg_01d4ec619ba4 batch 1 R
             opts = [(top(c, KICK), x["id"])]
-            if left < GOUGE_INTERRUPT_MS and x["id"] not in controlled(c):
+            if cp_on(c, x) >= KIDNEY_MIN_CP:
+                opts.append((top(c, KIDNEY), x["id"]))
+            if left < GOUGE_INTERRUPT_MS and x["id"] not in controlled(c) and faces(here, x):
                 opts.append((top(c, GOUGE), x["id"]))
             opts = [(s, t) for s, t in opts if s]
             return cast(opts, f"interrupt {what}") if opts else HOLD  # v1: the caster in melee owns the round

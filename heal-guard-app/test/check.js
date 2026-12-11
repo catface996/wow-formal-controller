@@ -1130,6 +1130,8 @@ f = g({ cast_failed: 'Shadow Word: Pain', reason: 'line of sight', kind: 'other'
 check('cast failed: Shadow Word: Pain taken back', f.text.endsWith('取消 公共冷却等待、Shadow Word: Pain 的 dot 标记（法师可以羊它）、给它的 Shadow Word: Pain 计时（可以再上）') && !f.text.includes('连续失败'), f);
 f = g({ cast_failed: 'Lay on Hands', reason: 'out of range', kind: 'other', key: 'out_of_range', after_s: 1.0, read: 'first', cancelled: ['gcd_backstop', 'own_cooldown', 'gcd', 'loh_cooldown'] }, 'light', 'Owenlight');
 check('cast failed: Lay on Hands cooldown record taken back', f.text.endsWith('技能冷却标记、公共冷却等待、Lay on Hands 的 1 小时冷却记录（留给治疗最后 15%）'), f);
+f = g({ cast_failed: 'Backstab', reason: 'not_behind', kind: 'other', key: 'not_behind', after_s: 1.0, read: 'first', cancelled: ['gcd', 'combo_point'] }, 'rogue', 'Owenblade');
+check('cast failed: the rogue\'s combo point given back', f.text.endsWith('取消 公共冷却等待、它加上的 1 个连击点（盗贼不再算它）') && f.who === 'Owenblade', f);
 
 // its own cast bar as the teammates' looks show it (decide/trees/shared.py follow_cast_bar / cut_cast_bar, A,
 // Supervisor msg_93b5c09eaa35): pushed back, seen ended, nobody sees it, cut by its own later cast

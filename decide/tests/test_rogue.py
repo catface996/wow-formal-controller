@@ -149,12 +149,12 @@ class Interrupt(unittest.TestCase):
         self.assertEqual((act(d)["spell"], act(d)["target"], fb(d), by(d)), (KICK, "C", [], "C_fight/C2_interrupt"))
 
     def test_gouge_fallback_when_the_cast_ends_within_1_5_s(self):
-        s = Sim()
-        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        s = Sim()                                                # C casts at Owenheal (-20, 0): it faces -x, the rogue
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 1000))])
         d = s.round()
         self.assertEqual((act(d)["spell"], fb(d)), (KICK, [GOUGE]))
         s = Sim()
-        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 1000))])
         s.ex.unavailable["Kick"] = s.now[0] + 8                 # Kick cooling
         self.assertEqual(act(s.round())["spell"], GOUGE)
 
@@ -167,7 +167,7 @@ class Interrupt(unittest.TestCase):
 
     def test_no_gouge_on_a_controlled_caster(self):
         s = Sim()
-        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owenheal", 1000))])
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owenheal", 1000))])
         marks.write("Owenlight", {"stun": {"C": 9e9}}, s.now[0], s.guard.marks_dir)
         d = s.round()
         self.assertEqual((act(d)["spell"], fb(d)), (KICK, []))
@@ -207,7 +207,7 @@ class Interrupt(unittest.TestCase):
 
     def test_the_interrupt_gouge_writes_no_mark(self):
         s = Sim()
-        s.fight([mob("C", (1, 0, 0), "Owentank", cast=casting("Owentank", 1000))])
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=math.pi, cast=casting("Owentank", 1000))])
         s.ex.unavailable["Kick"] = s.now[0] + 8
         self.assertEqual(act(s.round())["spell"], GOUGE)
         s.round()                                                    # learns it
@@ -238,6 +238,148 @@ class Interrupt(unittest.TestCase):
         d = s.round()
         self.assertEqual((d["action"], by(d), s.sent), (None, "C_fight/C2_interrupt", []))
         self.assertEqual(act(s.round())["spell"], KICK)
+
+
+KIDNEY = 408
+
+
+class InterruptChain(unittest.TestCase):
+    """Supervisor msg_01d4ec619ba4 batch 1 R: Kick -> Kidney Shot (only with 1+ combo points on that mob; a finisher,
+    the count goes to 0) -> Gouge (only when the mob faces the rogue: 19 of 44 accepted interrupt Gouges failed
+    "facing" on 2026-12-11; GOUGE_INTERRUPT_MS kept). C at (1, 0) casts at Owenheal (-20, 0); the rogue at (-2, 0)."""
+
+    def sim(self, left=1000, facing=math.pi, cp=None):
+        s = Sim()
+        s.fight([mob("C", (1, 0, 0), "Owentank", facing=facing, cast=casting("Owenheal", left))])
+        if cp is not None:
+            s.guard.memory.update(cp_target=cp[0], cp=cp[1])
+        return s
+
+    def test_kick_kidney_shot_gouge(self):
+        d = self.sim(cp=("C", 2)).round()
+        self.assertEqual((act(d)["spell"], fb(d), act(d)["target"]), (KICK, [KIDNEY, GOUGE], "C"))
+        self.assertEqual([f["target"] for f in act(d)["fallback"]], ["C", "C"], "the same mob")
+
+    def test_kidney_shot_only_with_combo_points_on_that_mob(self):
+        self.assertEqual(fb(self.sim(cp=("C", 1)).round()), [KIDNEY, GOUGE], "1 point is enough")
+        self.assertEqual(fb(self.sim(cp=("C", 0)).round()), [GOUGE], "none on it")
+        self.assertEqual(fb(self.sim(cp=("X", 3)).round()), [GOUGE], "the points are on another mob")
+        self.assertEqual(fb(self.sim().round()), [GOUGE])
+        self.assertEqual(fb(self.sim(left=2500, cp=("C", 2)).round()), [KIDNEY], "a long cast: no Gouge, Kidney Shot")
+
+    def test_gouge_only_when_the_mob_faces_the_rogue(self):
+        """The mob's facing read as rogue.is_behind reads it: within 90 deg of straight at the rogue."""
+        got = {f: fb(self.sim(facing=f).round()) for f in (math.pi, math.pi / 2 + 0.3, -math.pi / 2 - 0.3, 0.0,
+                                                           math.pi / 2 - 0.3, None)}
+        self.assertEqual(got, {math.pi: [GOUGE], math.pi / 2 + 0.3: [GOUGE], -math.pi / 2 - 0.3: [GOUGE],
+                               0.0: [], math.pi / 2 - 0.3: [], None: []})
+
+    def test_gouge_front_is_wider_than_60_and_narrower_than_120_deg(self):
+        """75 deg off its face: Gouge; 105 deg: none (the front half of 1.12's facing check)."""
+        on = fb(self.sim(facing=math.pi - math.radians(75)).round())
+        off = fb(self.sim(facing=math.pi - math.radians(105)).round())
+        self.assertEqual((on, off), ([GOUGE], []))
+
+    def test_kick_cooling_kidney_shot_first(self):
+        s = self.sim(left=2500, cp=("C", 3))
+        s.ex.unavailable["Kick"] = s.now[0] + 8
+        d = s.round()
+        self.assertEqual((act(d)["spell"], fb(d)), (KIDNEY, []))
+        self.assertEqual(s.sent, [("cast", {"spell": KIDNEY, "target": "C"})])
+
+    def test_an_accepted_kidney_shot_ends_the_combo_points(self):
+        """A finisher (rogue.FINISHERS): the 3 points are spent; Kick refused for energy, Kidney Shot went."""
+        s = self.sim(left=2500, cp=("C", 3))
+        s.game.fail[("cast", KICK)] = "ERR not enough power (energy)"
+        d = s.round()
+        self.assertEqual([c[1]["spell"] for c in s.sent], [KICK, KIDNEY])
+        self.assertTrue(d["result"]["ok"])
+        s.round()                                                    # learns it
+        self.assertEqual((s.guard.memory["cp"], s.guard.memory["cp_target"]), (0, "C"))
+        self.assertIn("Kidney Shot", rogue.FINISHERS)
+
+    def test_a_kick_out_of_sight_skips_the_rest_on_that_mob(self):
+        """Executor A2: the same target fails the same way, Kidney Shot and Gouge are not sent (points kept)."""
+        s = self.sim(cp=("C", 2))
+        s.game.fail[("cast", KICK)] = "ERR no line of sight to target"
+        d = s.round()
+        self.assertEqual(([c[1]["spell"] for c in s.sent], d["result"]["ok"]), ([KICK], False))
+        self.assertEqual([t.get("skip") for t in d["result"]["tried"]], [None, "same_target", "same_target"])
+        s.round()
+        self.assertEqual(s.guard.memory["cp"], 2, "nothing was spent")
+
+
+class ComboPointFixes(unittest.TestCase):
+    """Supervisor msg_01d4ec619ba4 batch 1 R: an accepted builder the server then reports failed (events, e.g.
+    Backstab not_behind, 16 on 2026-12-11) gives its point back; a refusal "needs combo points" (14 that day) sets the
+    count to 0. A at (0, 0) faces +x: the rogue at (-2, 0) stands behind it (Backstab)."""
+    NO_CP = "ERR that ability needs combo points on your target (build them with a combo-builder first, and cast it at the same target)"
+
+    def setup(self, jump=0.0):
+        s = Sim()
+        s.now[0] += jump        # past castwatch.START_LINES_S: a failure line counts (not taken for the last process's)
+        s.fight([mob("A", (0, 0, 0), "Owentank", facing=0.0)], me=(-2, 0, 0), tank_target="A")
+        s.set("Owentank", pos=(1.5, 0, 0))
+        s.skip_threat_wait("A")
+        self.assertEqual(act(s.round())["do"], "attack")
+        return s
+
+    def test_needs_combo_points_sets_0_then_the_fallback_builder_counts(self):
+        s = self.setup()
+        s.guard.memory.update(cp_target="A", cp=4)                      # counted 4: Eviscerate
+        s.game.fail[("cast", EVIS)] = self.NO_CP
+        d = s.round()
+        self.assertEqual((act(d)["spell"], [c[1]["spell"] for c in s.sent], d["result"]["ok"]), (EVIS, [EVIS, BACKSTAB], True))
+        s.round()                                                       # learns it
+        self.assertEqual(s.guard.memory["cp"], 1, "0 from the refusal, then the Backstab's point")
+
+    def test_needs_combo_points_with_nothing_cast_sets_0(self):
+        s = self.setup()
+        s.guard.memory.update(cp_target="A", cp=4)
+        s.game.fail[("cast", EVIS)] = self.NO_CP
+        s.game.fail[("cast", BACKSTAB)] = "ERR target is dodging"
+        s.game.fail[("cast", SS)] = "ERR target is dodging"
+        s.round()
+        s.round()
+        self.assertEqual(s.guard.memory["cp"], 0)
+
+    def test_another_refusal_keeps_the_count(self):
+        s = self.setup()
+        s.guard.memory.update(cp_target="A", cp=4)
+        for sp in (EVIS, BACKSTAB, SS):
+            s.game.fail[("cast", sp)] = "ERR target is dodging"
+        s.round()
+        s.round()
+        self.assertEqual(s.guard.memory["cp"], 4)
+
+    def test_a_builder_that_failed_after_all_gives_its_point_back(self):
+        s = self.setup(jump=5.0)
+        d = s.round()
+        self.assertEqual((act(d)["spell"], d["result"]["ok"]), (BACKSTAB, True))
+        s.game.lines = ["cast failed: Backstab (code 10 SPELL_FAILED_NOT_BEHIND — You must be behind your target.)"]
+        s.round()                                                      # learns +1, reads the failure: -1
+        self.assertEqual(s.guard.memory["cp"], 0)
+        lines = [json.loads(x) for x in s.guard.log_path.read_text(encoding="utf-8").splitlines()]
+        failed = [x for x in lines if "cast_failed" in x and "ignored" not in x]
+        self.assertEqual(len(failed), 1, lines[-5:])
+        self.assertIn("combo_point", failed[0]["cancelled"])
+
+    def test_a_builder_that_landed_keeps_its_point(self):
+        s = self.setup(jump=5.0)
+        self.assertEqual(act(s.round())["spell"], BACKSTAB)
+        s.round()
+        self.assertEqual(s.guard.memory["cp"], 1)
+
+    def test_only_the_point_it_added(self):
+        """At 5 points (the cap) a builder adds none: its failure takes none back."""
+        s = self.setup(jump=5.0)
+        s.guard.memory.update(cp_target="A", cp=5)
+        s.ex.unavailable["Eviscerate"] = s.now[0] + 30                  # no finisher now: a builder at 5 cp
+        d = s.round()
+        self.assertEqual(act(d)["spell"], BACKSTAB)
+        s.game.lines = ["cast failed: Backstab (code 10 SPELL_FAILED_NOT_BEHIND — You must be behind your target.)"]
+        s.round()
+        self.assertEqual(s.guard.memory["cp"], 5, "it added none, it takes none back")
 
 
 class Protect(unittest.TestCase):

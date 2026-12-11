@@ -41,4 +41,5 @@ ROGUE = _book([
     (6770, "Sap", "Rank 1", 65, 5, 0), (1966, "Feint", "Rank 1", 20, 5, 10000),
     (1784, "Stealth", "Rank 1", 0, 0, 10000), (2589, "Backstab", "Rank 2", 60, 5, 0),
     (6761, "Eviscerate", "Rank 3", 35, 5, 0), (6603, "Attack", "", 0, 0, 0),
+    (408, "Kidney Shot", "Rank 1", 25, 5, 20000),   # learnt 2026-12-11 (level 30): the interrupt's second spell
 ])
