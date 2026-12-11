@@ -88,7 +88,7 @@ def reached(r, place, max_dz=None):
 class Components:
     """What path_plan has shown about which points share one walkable area: joined (union-find), apart (pairs of
     areas shown to be separate) and dead (a point not on walkable ground at all). Points are EdgeCache.point keys.
-    safe (protect): flight nodes and docks, never dead."""
+    safe (protect): flight nodes, docks and link ends, never dead."""
 
     def __init__(self, safe=None):
         self.parent = {}
@@ -134,9 +134,10 @@ class Components:
                 self.apart.add((a, b))
 
     def protect(self, places):
-        """Flight nodes and docks (and any point within their tolerance of one) are never dead, whatever the cache
-        says: a flight master or a pier is where people stand (2026-12-11: one wrong verdict on the Ironforge flight
-        master blocked every route to and from it). Dead points already noted there are dropped."""
+        """Flight nodes, docks and link ends (and any point within their tolerance of one) are never dead, whatever
+        the cache says: a flight master, a pier or a link's end is where people stand (2026-12-11: one wrong verdict
+        on the Ironforge flight master blocked every route to and from it; the same misjudged batch left the Deeprun
+        Tram entrance dead, no actual_end to judge it by). Dead points already noted there are dropped."""
         for p in places:
             self.safe.setdefault(p.map_id, []).append((p.pos, p.tol))
         self.dead = {k for k in self.dead if not self.spared(k)}
@@ -209,7 +210,7 @@ class EdgeCache:
         return self.comp.joined(self.point(a), self.point(b))
 
     def protect(self, places):
-        """Places (flight nodes, docks) never marked dead here: Components.protect."""
+        """Places (flight nodes, docks, link ends) never marked dead here: Components.protect."""
         with self.lock:
             self.comp.protect(places)
 

@@ -14,7 +14,7 @@ from route.service import RouteService
 from route.verify import EdgeCache, Prober, check_walk, reached
 from route.verify import Components
 from route.world import Place, World
-from route.world import load_data
+from route.world import load_data, load_links
 
 
 def node(i, name, m, x, y, z=0.0, faction="alliance"):
@@ -434,6 +434,10 @@ class ServiceTests(unittest.TestCase):
 IRONFORGE_CACHE = pathlib.Path(__file__).with_name("verify_cache_ironforge.json")  # 5 entries of the live cache
 KNOWN = [2, 4, 5, 6, 7, 8, 12, 14, 16, 19, 26, 27, 28, 32, 33, 37]                  # before its 2026-12-11 clean-up
 IF_FM = (-4821.78, -1155.44, 502.21)    # the Ironforge flight master, node 6
+TRAM_CACHE = pathlib.Path(__file__).with_name("verify_cache_tram.json")  # the 11 entries of the 2026-12-11 03:14:36
+                                        # backup (verify_cache.before-20261211-031436-deadfix.json) touching IF_TRAM
+IF_TRAM = "0:-4840,-1330,508"           # their key of the Deeprun Tram's Ironforge end (longmove/links.json a, 0.55 yd)
+LONGMOVE_LINKS = rc.ROOT / "longmove" / "links.json"
 
 
 def no_path(end=None, yd=0.0):
@@ -448,12 +452,20 @@ class DeadPointTests(unittest.TestCase):
     master had marked it dead (not on walkable ground), and a dead point blocked every walk touching it
     (Supervisor msg_1a611ef148a4 b)."""
 
-    def cache_copy(self):
+    def cache_copy(self, src=IRONFORGE_CACHE):
         d = tempfile.mkdtemp(prefix="route-test-")
         self.addCleanup(shutil.rmtree, d, True)
         p = pathlib.Path(d) / "verify_cache.json"
-        shutil.copyfile(IRONFORGE_CACHE, p)
+        shutil.copyfile(src, p)
         return EdgeCache(p)
+
+    def live_service(self, cache):
+        """The real data and config with longmove's links (as longmove.live.make_route builds it), path_plan unused."""
+        cfg = rc.load()
+        links = load_links(rc.path_of(cfg, "links")) + load_links(LONGMOVE_LINKS)
+        self.assertIn("Deeprun Tram", [ln["name"] for ln in links])
+        return RouteService(cfg, data=load_data(rc.path_of(cfg, "data")), links=links,
+                            prober=FakeProber({}, lambda n, p: complete()), cache=cache)
 
     # 1. an end within the place's tolerance is not off
     def test_no_path_ending_on_the_point_is_not_off(self):
@@ -501,12 +513,16 @@ class DeadPointTests(unittest.TestCase):
 
     def test_cached_off_entries_of_the_live_cache(self):
         ec = self.cache_copy()
+        self.assertIn(IF_TRAM, ec.comp.dead)      # the bare cache, nothing protected: no actual_end to judge it by
+        self.live_service(ec)
         self.assertEqual({"0:-4825,-1258,0",      # the ground 722.9 yd above
-                          "0:-4840,-1330,508",    # no actual_end: nothing to judge by
                           "0:-3500,-1950,80"},    # a real gap: the ground 22.2 yd above
-                         ec.comp.dead)            # spared: -4822,-1155,502 (0.54 yd), -4614,-919,501 (0.06 yd)
+                         ec.comp.dead)
+        # spared by their actual_end: -4822,-1155,502 (0.54 yd), -4614,-919,501 (0.06 yd); as a link end: IF_TRAM
+        # (no actual_end, ts 1796768205: the batch that misjudged the flight master)
         spot = Place("P", "probe", "Owentank", 0, -4928, 651, 249, 5)
         self.assertFalse(ec.blocked(spot, Place("f:6", "flight", "Ironforge", 0, *IF_FM, 10)))
+        self.assertFalse(ec.blocked(spot, pt("T", 0, -4840.26, -1330.46, 508.17)))     # 0083aa9: blocked
         self.assertTrue(ec.blocked(spot, pt("X", 0, -3500, -1950, 80)))
 
     def test_ironforge_from_the_live_cache(self):
@@ -519,7 +535,7 @@ class DeadPointTests(unittest.TestCase):
                          [(s["kind"], s["from"]["name"], s["info"]["node"]) for s in out["segments"]])
         self.assertEqual(104, out["total_s"])                                # 飞行 1分44秒
 
-    # 2. flight nodes and docks are never dead
+    # 2. flight nodes, docks and link ends are never dead
     def test_flight_nodes_and_docks_are_never_dead(self):
         off = {"state": "unreachable", "off_side": "b"}          # the old check's "off", no actual_end to judge by
         node = Place("f:6", "flight", "Ironforge", 0, *IF_FM, 10)
@@ -554,6 +570,53 @@ class DeadPointTests(unittest.TestCase):
         self.assertIsNot(svc.cache, fresh)
         fresh.put(pt("P", 1, 500, 500), pt("N", 1, 0, 0), off)
         self.assertEqual(set(), fresh.comp.dead)
+
+    def test_link_ends_are_never_dead(self):
+        # review-route-dead-fix-20261211 medium 1: both ends of every link, whatever its faction, within its tolerance
+        links = [{"name": "Lift", "type": "elevator", "faction": "alliance", "seconds": 20,
+                  "a": {"map": 1, "x": 1000, "y": 0, "z": 0}, "b": {"map": 1, "x": 1000, "y": 0, "z": 90}},
+                 {"name": "Portal", "type": "portal", "faction": "horde", "seconds": 5,
+                  "a": {"map": 1, "x": 2000, "y": 2000, "z": 0}, "b": {"map": 0, "x": 2000, "y": 2000, "z": 0}},
+                 {"name": "Tram", "type": "tram", "faction": "both", "seconds": 240, "both_ways": False,
+                  "a": {"map": 0, "x": 3000, "y": 0, "z": 0, "tol": 3}, "b": {"map": 0, "x": 6000, "y": 0, "z": 0}}]
+        off = {"state": "unreachable", "off_side": "b"}          # no actual_end to judge by
+        kb = EdgeCache(None)
+        for m, x, y, z in ((1, 1000, 0, 0), (1, 1000, 0, 90),    # the lift's two ends
+                           (1, 1000, 7, 90), (1, 1009, 0, 0),    # 7 yd from its b end, 9 yd from its a end (tol 8)
+                           (1, 2000, 2000, 0), (0, 2000, 2000, 0),   # the horde portal's ends, on two maps
+                           (0, 3000, 0, 0), (0, 3002, 0, 0), (0, 3004, 0, 0),   # the tram's a end (its own tol 3)
+                           (0, 6000, 0, 0)):                     # the end a one-way link arrives at
+            kb.put(pt("P", m, 500, 500), pt("N", m, x, y, z), off)
+        svc = RouteService(CFG, data=copy.deepcopy(DATA), links=links, prober=FakeProber({}, lambda n, p: complete()),
+                           cache=kb)
+        self.assertEqual({"1:1009,0,0", "0:3004,0,0"}, svc.cache.comp.dead)
+        out = svc.route({"from": "0:3000,20,0", "to": "0:6000,20,0", "verify": False})
+        self.assertEqual(["walk", "link", "walk"], [s["kind"] for s in out["segments"]], out)  # 0083aa9: one walk
+        fresh = svc.knowledge(fresh=True)
+        fresh.put(pt("P", 0, 500, 500), pt("N", 0, 6000, 0), off)
+        self.assertEqual(set(), fresh.comp.dead)
+
+    def test_tram_from_the_backup_cache(self):
+        # the reviewer's probe: 20 yd from the Ironforge tram entrance to 20 yd from Stormwind's, knowing only the
+        # Ironforge flight node. Two off_side entries without actual_end (ts 1796768205) left the entrance dead
+        svc = self.live_service(self.cache_copy(TRAM_CACHE))
+        self.assertEqual(set(), svc.cache.comp.dead)
+        req = {"from": "0:-4835,-1310,502", "to": "0:-8340,530,96", "verify": False, "known": [6]}
+        out = svc.route(req)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual([("walk", 4), ("link", 240), ("walk", 3)],
+                         [(s["kind"], round(s["seconds"])) for s in out["segments"]], out)
+        self.assertEqual("Deeprun Tram", out["segments"][1]["info"]["link"])
+        self.assertEqual(247, out["total_s"])                                # 步行 4 秒 + 地铁 240 秒 + 步行 3 秒
+        out = svc.route({"from": "node:Ironforge", "to": "0:-8340,530,96", "verify": False, "known": [6]})
+        self.assertEqual([("walk", "Ironforge, Dun Morogh", "Ironforge, Deeprun Tram entrance", "connected"),
+                          ("link", "Ironforge, Deeprun Tram entrance", "Stormwind, Deeprun Tram entrance", None)],
+                         [(s["kind"], s["from"]["name"], s["to"]["name"], s.get("basis")) for s in out["segments"]][:2])
+        self.assertEqual(276, out["total_s"])            # the flight master -> the entrance: connected, 311.8 yd bound
+        svc.cache.comp.dead.add(IF_TRAM)                 # the entrance dead, as at 0083aa9
+        out = svc.route(req)
+        self.assertEqual([("walk", 739)], [(s["kind"], round(s["seconds"])) for s in out["segments"]], out)
+        self.assertEqual(739, out["total_s"])
 
     # 3. a 0 yd walk is never blocked
     def test_zero_yd_walk_is_never_blocked(self):

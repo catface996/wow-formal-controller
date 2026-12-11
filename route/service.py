@@ -37,9 +37,10 @@ class RouteService:
         self.worlds = {}
         self.recent = {}     # edge key -> (time, verdict) for undecided walks, see RECENT_S
         self.lock = threading.Lock()
-        # every flight node and dock of both factions: never dead in what any request uses (verify.Components.protect)
+        # every flight node, dock and link end (both ends of every link) of both factions: never dead in what any
+        # request uses (verify.Components.protect)
         self.fixed = [p for f in ("alliance", "horde") for p in self.world(f).places.values()
-                      if p.kind in ("flight", "dock")]
+                      if p.kind in ("flight", "dock", "link")]
         self.cache.protect(self.fixed)
 
     # --- the graph ----------------------------------------------------------------------------------------------
@@ -51,7 +52,8 @@ class RouteService:
         return self.worlds[k]
 
     def knowledge(self, fresh=False):
-        """What one request may use: the cache, or (fresh) an empty one; flight nodes and docks stay safe in both."""
+        """What one request may use: the cache, or (fresh) an empty one; flight nodes, docks and link ends stay safe
+        in both."""
         if not fresh:
             return self.cache
         kb = EdgeCache(None)
