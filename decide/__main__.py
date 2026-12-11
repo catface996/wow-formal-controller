@@ -45,6 +45,8 @@ def main(argv=None):
     sk, sk_err = skills.load(args.member)   # decide/skills/<member>.json: which spells it may cast, its tables
     if not sk_err:
         ex.allowed = set(skills.enabled(sk))
+        ex.type_restricted = set(skills.type_restricted(sk))   # "invalid target" = the mob's kind (msg_dd11195372cd)
+        ex.schools = skills.schools(sk)                         # a school lock-out skips that school's other spells
     g = Guard(args.member, TREES[args.member], ex, skills=sk, skills_error=sk_err, legacy_files=legacy,
               cast_time=CAST_TIME.get(args.member))
     other = running_pid(g.pid_file)

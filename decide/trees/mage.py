@@ -1152,6 +1152,9 @@ def sheep_candidate(c, ctr=None, pack_n=0):
     skip |= {k for k, t in (m.get("sheep_los") or {}).items() if t > c.now}
     no_names = {n for n, k in (m.get("no_sheep_names") or {}).items() if k >= NO_SHEEP_NAME_AFTER}
     skip |= {x["id"] for x in c.mobs if x.get("name") in no_names}
+    # the executor's mark too (Polymorph is "type_restricted" in the skill file, Supervisor msg_dd11195372cd option B):
+    # it outlives this memory (cleared when the mage dies) and skips such a Polymorph without a call
+    skip |= {x["id"] for x in c.mobs if not c.usable_on(POLY, x["id"])}
     healer, me = member_id(c, HEALER), c.my["id"]
     rng = float(s.get("range") or 30)
     cands = []

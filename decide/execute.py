@@ -54,14 +54,29 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
                          cooldown, 2-15 s
   not enough power    -> 3 s
   range / sight / facing / invalid target -> not marked (the target is the problem), the next spell is tried. After
-                         "no line of sight", "invalid target" or "target is already dead" (detail sight / invalid:
-                         SAME_TARGET_DETAILS) on target X the rest of the chain aimed at the SAME X is skipped without a
-                         call (skip "same_target", "after": the detail; Supervisor msg_01d4ec619ba4 A2: today 381 of 385
-                         second spells after a sight refusal failed the same way, 4 calls a median 266 ms); a fallback
-                         with another target, a ground point or no target (a range-0 spell, on itself) is still tried.
+                         "no line of sight" or an invalid / dead target ("invalid target", "no such target", "target is
+                         dead", "no target", "already dead": detail sight / invalid, SAME_TARGET_DETAILS) on target X
+                         the rest of the chain aimed at the SAME X is skipped without a call (skip "same_target",
+                         "after": the detail; Supervisor msg_01d4ec619ba4 A2: on 2026-12-11 none of the 1057 spells
+                         sent at the same target after a sight refusal landed, review-skill-fallback-batch1-20261211;
+                         each call ~60 ms); a fallback with another target, a ground point or no target (a range-0
+                         spell, on itself) is still tried.
                          The skip entry keeps its "target": shared.learn_common counts a skip after sight as a sight
                          failure on him, so the trees' los_fails stay what they were when every spell was sent.
                          "out of range" is not in it: a longer-reaching spell may work. Facing as before.
+  type-restricted     -> "invalid target for that spell" to a spell its skill file flags "type_restricted" (Polymorph,
+                         Exorcism ...; decide/skills.py) at target X (Supervisor msg_dd11195372cd option B): the spell
+                         is not sent at X again (skip "invalid_on", "by": "id"), after such refusals on
+                         INVALID_NAME_AFTER mobs of one name at no mob of that name ("by": "name"; the name is looked up
+                         in the next round's living mobs, see_mobs, so a mob that had just died is not counted: the
+                         mage's no-sheep learning), and the chain goes ON this round, the same X included (the tried
+                         entry carries "marked": "type"; the trees' filters read the same mark: ctx.usable_on). Every
+                         other spell keeps the same-target skip above: this server answers "invalid target for that
+                         spell" for a mob that just died too (all 225 such refusals on 2026-12-11, none "already dead";
+                         none of the 105 spells sent at the same target after one landed), and learning by name for
+                         every spell would have banned 47 of the 50 (spell, name) pairs that reached 2 mobs that day,
+                         damage spells on mobs that were dead (review-skill-fallback-batch1-20261211). Only that text:
+                         "no such target", "already dead" ... keep the skip for flagged spells too.
   casting             -> the character is casting something ({'casting': {..., 'left_ms': N, 'name': ...}, 'code':
                          'spell_in_progress'}: its own bar, an item, another hand's cast) -> why "busy" (Supervisor
                          msg_01d4ec619ba4 A1): every other spell fails the same way now, so the chain ends there and
@@ -73,7 +88,10 @@ and ctx.ready() tells the tree, so it never keeps pressing a spell that is cooli
   school locked out   -> "that spell's school is locked out by an interrupt (N ms left)" -> why "school": that spell
                          off N ms (at most SCHOOL_LOCK_MAX_S; no N: OTHER_WAIT_S), the next spell is tried (another
                          school may go: the mage's fire locked, Frostbolt cast 5 of 5 today). msg_01d4ec619ba4 A3: 2 s
-                         let a 5-6 s lock put the fire spells first again 2 s later.
+                         let a 5-6 s lock put the fire spells first again 2 s later. The chain's later spells of the
+                         same school (the skill file's "school": the spellbook has none) are skipped without a call
+                         and locked as long (skip "school"; each would be refused so: review-skill-fallback-batch1-
+                         20261211 item 4); a spell whose school the file does not name is tried as before.
   server busy         -> {'code': 'server_busy', ...}: the server did not run it -> why "server_busy": nothing marked
                          (not the spell's fault), the next spell is tried (msg_01d4ec619ba4 A4; 2 of 2 today went)
   transport           -> the call itself failed (timeout, dropped connection: infra review item 5). The server may
@@ -140,6 +158,11 @@ _SCHOOL_LEFT = re.compile(r"school is locked[^(]*\((\d+)\s*ms left\)", re.IGNORE
 SCHOOL_LOCK_MAX_S = 10.0   # a reported school lock-out holds that spell at most this long (1.12's longest: Counterspell 10 s)
 # a refusal for these on target X: the rest of the chain aimed at X is skipped (A2); "range" and "facing" are not
 SAME_TARGET_DETAILS = ("sight", "invalid")
+# "cast: ERR invalid target for that spell": to a type-restricted spell (skill file "type_restricted") the mob's kind,
+# not a mob that just died (Supervisor msg_dd11195372cd option B); the other "invalid" texts are not
+_TYPE_REFUSAL = re.compile(r"invalid target", re.IGNORECASE)
+INVALID_NAME_AFTER = 2   # a type-restricted spell refused so on this many mobs of one name: no mob of that name
+                         # (mage.NO_SHEEP_NAME_AFTER: one refusal alone may be a mob that died just then)
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
@@ -272,6 +295,14 @@ class Executor:
         self.all_ranks = {}     # name -> every rank, lowest first
         self.unavailable = {}   # spell name -> until
         self.allowed = None     # names the skill file enables (decide/skills); None: every spell is allowed
+        # the skill file's "type_restricted" spells (an "invalid target" refusal is the mob's kind) and "school"s,
+        # set like allowed (decide/__main__.py); empty: every "invalid target" skips the same target, no school skip
+        self.type_restricted = set()
+        self.schools = {}
+        self.invalid_on = {}    # type-restricted spell -> {mob id: when it was refused "invalid target" on it}
+        self.invalid_names = {}  # type-restricted spell -> {mob name: {ids of such mobs refused so}}
+        self.invalid_pending = []  # (spell, mob id) refused so since the last see_mobs: their names not looked up yet
+        self.mob_names = {}     # mob id -> name of this round's living mobs (see_mobs)
         self._book_t = None     # last spellbook read tried
         self._book_ok_t = None  # last spellbook read that listed spells
         self.book_news = []     # spells (name rank) a later read found that the one before did not: logged by the guard
@@ -365,6 +396,38 @@ class Executor:
         now = self.clock() if now is None else now
         return self.unavailable.get(f"item:{item}", 0.0) <= now
 
+    # ---- type-restricted spells: "invalid target" is the mob's kind (Supervisor msg_dd11195372cd option B) -------------
+    def see_mobs(self, mobs):
+        """Each round the tree runs, before it decides (decide/runner.py): this round's living mobs (the record lists
+        living units only, shared.drop_dead). The refusals since the last call are looked up here once: a mob still
+        here counts for its name (INVALID_NAME_AFTER), one gone (it had just died, or is out of sight) does not; its
+        id stays marked either way. The names are kept for usable_on this round."""
+        names = {str(x["id"]): x["name"] for x in mobs or () if isinstance(x, dict) and x.get("id") and x.get("name")}
+        for spell, mid in self.invalid_pending:
+            if mid in names:
+                self.invalid_names.setdefault(spell, {}).setdefault(names[mid], set()).add(mid)
+        self.invalid_pending = []
+        self.mob_names = names
+
+    def usable_on(self, name_or_id, target):
+        """False when this spell is type-restricted and the server called `target` (a mob id) an invalid target for
+        it, or INVALID_NAME_AFTER mobs of its name (this round's name, see_mobs); else True."""
+        s = self.spell(name_or_id)
+        name = s["name"] if s else str(name_or_id)
+        return self.usable_why(name, target) is None
+
+    def usable_why(self, name, target):
+        """-> None, or "id" / "name": why this type-restricted spell is not sent at `target`."""
+        if name not in self.type_restricted or target is None:
+            return None
+        tid = str(target)
+        if tid in self.invalid_on.get(name, {}):
+            return "id"
+        nm = self.mob_names.get(tid)
+        if nm and len(self.invalid_names.get(name, {}).get(nm, ())) >= INVALID_NAME_AFTER:
+            return "name"
+        return None
+
     def book(self):
         """Every spellbook entry read (all ranks), for comparing with the skill file."""
         return [s for rs in self.all_ranks.values() for s in rs]
@@ -425,6 +488,7 @@ class Executor:
         options = [action] + [o for o in action.get("fallback") or [] if isinstance(o, dict)]
         tried = []
         refused_on = {}   # target id -> sight / invalid: what the server said of a spell on it this round (A2)
+        locked = {}       # school -> until: a school this round's refusal said is locked out (A3, review item 4)
         for opt in options:
             if self.spell(opt.get("spell")) is None:
                 self.load_spellbook(force=True)  # maybe a spell learnt since the book was read
@@ -453,6 +517,16 @@ class Executor:
                 # target: the trees count a skip after sight as a sight failure on him (shared.learn_common "los")
                 tried.append({"spell": name, "skip": "same_target", "after": refused_on[args["target"]],
                               "target": opt.get("target")})
+                continue
+            marked = self.usable_why(name, args.get("target"))
+            if marked:   # a type-restricted spell the server called this mob (its kind) an invalid target for (option B)
+                tried.append({"spell": name, "skip": "invalid_on", "by": marked, "target": opt.get("target")})
+                continue
+            school = self.schools.get(name)
+            if school in locked:   # its school was reported locked out this round: refused so too, locked as long
+                self.unavailable[name] = max(self.unavailable.get(name, 0.0), locked[school])
+                tried.append({"spell": name, "skip": "school", "school": school,
+                              "for_s": round(locked[school] - now, 1)})
                 continue
             if self.dry_run:
                 tried.append({"spell": name, "dry_run": True})
@@ -523,11 +597,21 @@ class Executor:
                 left = _ms(_SCHOOL_LEFT, reply)
                 lock = min(left / 1000.0, SCHOOL_LOCK_MAX_S) if left is not None else OTHER_WAIT_S
                 self.unavailable[name] = now + lock
+                if school:   # the skill file names it: the chain's other spells of that school are skipped (above)
+                    locked[school] = now + lock
                 extra = {"lock_s": round(lock, 1)}
             elif why == "other":
                 self.unavailable[name] = now + OTHER_WAIT_S
             # server_busy (A4): the server did not run it, nothing is marked; the next spell is tried
-            if why == "target" and detail in SAME_TARGET_DETAILS and args.get("target") is not None:
+            if why == "target" and detail == "invalid" and name in self.type_restricted \
+                    and args.get("target") is not None and _TYPE_REFUSAL.search(str(reply)):
+                # option B (Supervisor msg_dd11195372cd): to a type-restricted spell "invalid target" is the mob's kind:
+                # not at this mob again, by its name after INVALID_NAME_AFTER of them (see_mobs), and the chain goes on,
+                # the same target included (another spell may hit it: Frostbolt on the golem Polymorph cannot change)
+                self.invalid_on.setdefault(name, {})[args["target"]] = now
+                self.invalid_pending.append((name, args["target"]))
+                extra = {"marked": "type"}
+            elif why == "target" and detail in SAME_TARGET_DETAILS and args.get("target") is not None:
                 refused_on[args["target"]] = detail
             tried.append({"spell": name, "ok": False, "why": why, "detail": detail,
                           "target": opt.get("target"), **extra, "error": _short(reply, 120)})

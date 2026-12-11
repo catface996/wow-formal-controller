@@ -129,6 +129,8 @@ class Party:
             sk, err = skills.load(n)
             if not err:
                 ex.allowed = set(skills.enabled(sk))
+                ex.type_restricted = set(skills.type_restricted(sk))   # as python -m decide does
+                ex.schools = skills.schools(sk)
             self.games[n] = g
             self.guards[n] = runner.Guard(n, TREES[n], ex, in_path=self.tmp / f"{n}.json",
                                           out_path=self.tmp / "out" / f"{n}.json", log_dir=self.tmp / "logs",

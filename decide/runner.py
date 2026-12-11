@@ -289,6 +289,9 @@ class Guard:
                 if getattr(ex, "book_news", None):
                     self.log({"spellbook": "updated", "new": ex.book_news, "spells": len(ex.spells)})
                     ex.book_news = []
+                see = getattr(ex, "see_mobs", None)
+                if see is not None:   # the type-restricted spells' "invalid target" learning (decide/execute.py)
+                    see((info.get("collected") or {}).get("mobs") or [])
             # did its last accepted cast fail after all? one events read when one is due (decide/castwatch.py): a
             # failure found gives the executor's marks back now, the tree's waits in its prepare (ctx.cast_failed)
             try:
