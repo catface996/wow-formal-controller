@@ -16,7 +16,8 @@
 
 树根的 `prepare`：
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记 `memory["attacking"]`（自动攻击可能还开着，只有 stop_attack 清掉它）、公共冷却 0.8 秒、死怪等。attack 被受理：`memory["engaged"]` = 这只怪（服务器上挂着的攻击命令）；被拒：3 秒内不再对它发 attack。move、follow、stop_attack 被受理：`engaged` 清空（新的移动会取代攻击命令）。Backstab、Sinister Strike 被受理：连击点 +1（最多 5，换目标从 0 算）；Eviscerate、Slice and Dice 被受理：连击点清零，Slice and Dice 另交给 `self_buff_check` 核对（记下当时的连击点和目标）。施法失败、而且每个都是因为朝向、距离或视线：记 `cast_refused[怪]`。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记 `memory["attacking"]`（自动攻击可能还开着，只有 stop_attack 清掉它）、公共冷却 0.8 秒、死怪等。attack 被受理：`memory["engaged"]` = 这只怪（服务器上挂着的攻击命令）；被拒：3 秒内不再对它发 attack。move、follow、stop_attack 被受理：`engaged` 清空（新的移动会取代攻击命令）。Backstab、Sinister Strike 被受理：连击点 +1（最多 5，换目标从 0 算），记下这次加了几点（`cp_gain`）；Eviscerate、Slice and Dice、Kidney Shot 被受理（`FINISHERS`）：连击点清零，Slice and Dice 另交给 `self_buff_check` 核对（记下当时的连击点和目标）。服务器回"that ability needs combo points on your target"：连击点先清零（同一轮的后备建点技能受理了再 +1）。施法失败、而且每个都是因为朝向、距离或视线：记 `cast_refused[怪]`。
+1a. `give_back_cp`（紧跟 `shared.undo_failed_cast`）：上一个受理的 Backstab / Sinister Strike 服务器在 events 里报失败了（比如 not_behind），退回它加的那 1 点（已经 5 点、没加上的不退），`cast_failed` 行的 `cancelled` 记 `combo_point`（Supervisor msg_01d4ec619ba4 batch 1 R）。
 2. `self_buff_check(Slice and Dice)`：受理 1.5 秒后的状态里没有它，算没上身，连击点还回去（服务器什么都没扣），30 秒内不再放，连续没上身每次翻倍，最多 240 秒。
 3. `drop_dead`、`fleeing`、`fight_clock`、`walk_state`。
 4. 清掉自己的 `gouge` 标记：2026-12-04 起盗贼不写 Gouge 标记（审查问题 12）。
@@ -44,7 +45,7 @@ flowchart TD
     CS -- 否 --> C1{"C1_survive：有怪打我，血量低于 35%，没有 Evasion？"}
     C1 -- 是 --> C1Y["Evasion"]
     C1 -- 否 --> C2{"C2_interrupt：有可打断的读条，近身或跑得过去？"}
-    C2 -- 是 --> C2Y["Kick，回退 Gouge；或 attack 转身；或 move 跑过去；或不动"]
+    C2 -- 是 --> C2Y["Kick → Kidney Shot（有连击点）→ Gouge（面朝盗贼）；或 attack 转身；或 move 跑过去；或不动"]
     C2 -- 否 --> C3{"C3_protect_healer：有怪在打 Owenheal？"}
     C3 -- 是 --> C3Y["hit 出手打它"]
     C3 -- 否 --> C4{"C4_threat：有怪打我、坦克活着，Feint 或走向坦克？"}
@@ -83,7 +84,7 @@ flowchart TD
 | 5.1 | 　`C0_drop_controlled` | `memory["attacking"]` 是羊或被 Gouge 的怪 | `stop_attack` | v1 |
 | 5.2 | 　`C0_stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；前方没怪照常追 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 5.3 | 　`C1_survive` | 有没被控的怪的目标是自己；血量 < 35%；身上没有 Evasion；Evasion 就绪；不在公共冷却里 | Evasion | v1 |
-| 5.4 | 　`C2_interrupt` | 有怪在读可打断的法术（细节见下） | 近身：Kick，回退 Gouge；更远、来得及：跑过去 | 审查问题 5、7、14 |
+| 5.4 | 　`C2_interrupt` | 有怪在读可打断的法术（细节见下） | 近身：Kick → Kidney Shot → Gouge（一个施法，条件见下）；更远、来得及：跑过去 | 审查问题 5、7、14；Supervisor msg_01d4ec619ba4 batch 1 R |
 | 5.5 | 　`C3_protect_healer` | 有怪的目标是 Owenheal、在打队伍、不是羊或被 Gouge | 离自己最近的那只：出手（`hit`）。不 Gouge、不限距离 | 用户 2026-12-04："打治疗的怪，如果是tank主抗的，tank自己抢回来，否则，让法师攻击"（盗贼直接打，法师的伤害会打醒 Gouge） |
 | 5.6 | 　`C4_threat` | 坦克活着；有没被控的怪的目标是自己（取最近的） | 5 码内、Feint 就绪、不在公共冷却：Feint。否则离坦克 > 4 码：走到坦克的轨迹点或坦克站的位置（离坦克 ≤ 3.5 码、不比坦克更靠近那只怪，走得最近的），每 1.5 秒重发；不到重发时间就标记"在走向坦克"，往下看（下面的出手只施法，不发 attack） | 用户 2026-12-04："优先用真实的点位，不要自己算"；审查 review-real-points 第 2 条 |
 | 5.7 | 　`C5_assist` | `prepare` 先选协助目标 | | |
@@ -96,7 +97,7 @@ flowchart TD
 **打断**（`C2_interrupt`）：
 
 - 读条的怪：读的是可打断的法术，是敌对的或在打队伍。分三级：读条目标是 Owenheal → 0；是别的队员，或没有读条目标但它在打队伍 → 1；是一只怪（给怪加血、加 buff）→ 2，但只在施法怪自己在打队伍、或读条目标在打队伍时才算（审查问题 7）。按级别、读条剩余短的先。
-- 按上面的顺序一只一只看。在 5 码内：对它的施法 3 秒内因朝向、距离、视线被拒过（之后没 attack 过）→ attack 它，转身走近（审查问题 14）；在公共冷却里 → 不动；否则 Kick，读条剩 < 1.5 秒且怪没被控时 Gouge 作回退；两个都放不了 → 不动（近身的施法怪占住这一轮，v1）。这一只就决定了这一轮。
+- 按上面的顺序一只一只看。在 5 码内：对它的施法 3 秒内因朝向、距离、视线被拒过（之后没 attack 过）→ attack 它，转身走近（审查问题 14）；在公共冷却里 → 不动；否则一个施法 Kick → Kidney Shot（这只怪身上按自己的计数有 ≥ 1 个连击点时；终结技，受理后连击点清零）→ Gouge（读条剩 < 1.5 秒、怪没被控、并且怪面朝盗贼：记录里怪的 `facing`，和 `is_behind` 同一种读法，盗贼在它正前方 90° 以内；1.12 的 Gouge 要目标面朝自己，2026-12-11 打断用的 Gouge 受理 44 次、事后 19 次报 facing 失败），Supervisor msg_01d4ec619ba4 batch 1 R；Kick 冷却时剩下的照发；一个都放不了 → 不动（近身的施法怪占住这一轮，v1）。Kick 因视线、目标无效被拒时，同一只怪的 Kidney Shot、Gouge 这一轮不再发（执行器 A2）。这一只就决定了这一轮。
 - 在 5 码外：跑过去来得及（距离 ÷ 7 码/秒 + 0.4 秒 < 读条剩余），施法怪离锚点（活着的坦克，否则主力，否则自己）≤ 30 码，而且它 15 码内、直线路线 10 码内没有没开打或被控的怪（审查问题 5）→ 走到施法怪的位置，每 1.5 秒重发；不到重发时间就记下"正在跑过去"，看下一只。不满足的看下一只。
 - 看完了：正在跑向某只施法怪 → 不动（别的动作会打断这段路）；否则往下看。
 
@@ -119,6 +120,8 @@ flowchart TD
 | `EVASION_HP` | 35% | 保命 |
 | `RUN_YD_S` / `INTERRUPT_SLACK_MS` | 7 码/秒 / 400 毫秒 | 判断跑过去打断来不来得及 |
 | `GOUGE_INTERRUPT_MS` | 1500 毫秒 | 读条剩这么少才用 Gouge 作打断的回退 |
+| `GOUGE_FRONT_DEG` | 90° | 盗贼在怪正前方这么多度以内才用 Gouge 打断（怪面朝盗贼） |
+| `KIDNEY_MIN_CP` | 1 | 这只怪身上至少这么多连击点才把 Kidney Shot 放进打断 |
 | `LEASH_YD` | 30 码 | 施法怪离锚点、协助目标离主力的上限 |
 | `MOVE_EVERY_S` | 1.5 秒 | 跑去打断、走向坦克的重发间隔（按轮几乎每轮） |
 | `TANK_NEAR_YD` | 4 码 | 离坦克超过这么远才走过去；点要在坦克 3.5 码内 |

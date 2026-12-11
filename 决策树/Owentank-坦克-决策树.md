@@ -14,7 +14,7 @@
 
 ### 1. 每轮准备（`prepare`，挂在树根上，在所有节点之前跑）
 
-1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令（`memory["attacking"]`、`attack_t`）、公共冷却（坦克 0.8 秒）、视线失败、服务器说"已经死了"的怪；Battle Shout 被受理，交给 `self_buff_check` 核对；Demoralizing Shout 被受理，记下时间和当时半径内的怪（`memory["demo_shout"]`）；嘲讽因距离或视线被拒，记 `memory["taunt_far"][怪]`。
+1. 上一个动作有新结果就记账（`learn`）：`shared.learn_common` 记攻击命令（`memory["attacking"]`、`attack_t`）、公共冷却（坦克 0.8 秒）、视线失败、服务器说"已经死了"的怪；Battle Shout 被受理，交给 `self_buff_check` 核对；Demoralizing Shout 被受理，记下时间和当时半径内的怪（`memory["demo_shout"]`）；嘲讽因距离或视线被拒、而这次没有嘲讽技能被受理（后备 Sunder / Heroic Strike 被受理也算没有），记 `memory["taunt_far"][怪]`；嘲讽动作受理的是后备而不是嘲讽技能，`taunt_t` 退回 `taunt()` 记下的前一个值（`taunt_before`）。
 2. `self_buff_check(Battle Shout)`：受理 1.5 秒后的状态里没有它，算没上身，30 秒内不再放，连续没上身每次翻倍，最多 240 秒。
 3. `drop_dead`、`fleeing`（每轮都跑，怪的轨迹才连续）、`fight_clock`。
 4. 不在战斗中：锁定以 `fight_over` 结束，这场的击杀计数清零，撤掉 `focus` 标记，准备结束。
@@ -78,7 +78,7 @@ flowchart TD
     C3 -- 否 --> C4{"no_target：没有锁定？"}
     C4 -- 是 --> C4Y["不动"]
     C4 -- 否 --> C5{"taunt：锁定在打别的队员、平A已受理 0.8 秒、嘲讽够得着？"}
-    C5 -- 是 --> C5Y["Taunt，回退 Mocking Blow（战斗姿态时）"]
+    C5 -- 是 --> C5Y["Taunt → Mocking Blow（战斗姿态时）→ Sunder Armor（≥ 15 怒）→ Heroic Strike"]
     C5 -- 否 --> C6{"attack：6 码内或攻击已挂在锁定上，并且该发 attack？"}
     C6 -- 是 --> C6Y["attack 锁定"]
     C6 -- 否 --> C7{"interrupt：6 码内，锁定在读可打断的法术？"}
@@ -101,7 +101,7 @@ flowchart TD
 | 5.2 | 　`stop_chase` | 攻击命令挂在逃跑的怪上、它前方有怪、它已在 5 码外（`shared.b_stop_chase`） | `stop_attack`；5 码内这条不管 | 用户 2026-12-05："所有近战，都要是一样的逻辑，追的前提是前方没有更多的怪" |
 | 5.3 | 　`lock_out_of_view` | 锁定消失不到 3 秒 | 不动，不换目标 | v1 |
 | 5.4 | 　`no_target` | 没有锁定（没有在打队伍的怪，或都被控） | 不动 | |
-| 5.5 | 　`taunt` | 不在公共冷却里；锁定的目标是别的队员（不论血量）；坦克对它的 attack 已受理 ≥ 0.8 秒；3 秒内没因距离 / 视线被拒；离上次嘲讽 ≥ 2.5 秒；有射程够（技能书射程 − 0.5 码，Taunt 5 码 → 4.5 码）、怒气付得起的嘲讽 | Taunt，回退 Mocking Blow（只在战斗姿态，2026-12-08），目标是锁定 | 用户 2026-12-04："打治疗的怪，如果是tank主抗的，tank自己抢回来"；"先普通攻击，再嘲讽，保证普通攻击是让tank近身到目标，确保嘲讽生效"；"先进行平A一次…必须判断距离够，才能用嘲讽"；不是锁定的怪不去管："怪在打法师，血量不低的时候，不需要tank或者骑士救"；实战 13:57:53–13:58:23 连发 31 次 out of range |
+| 5.5 | 　`taunt` | 不在公共冷却里；锁定的目标是别的队员（不论血量）；坦克对它的 attack 已受理 ≥ 0.8 秒；3 秒内没因距离 / 视线被拒；离上次嘲讽 ≥ 2.5 秒；有射程够（技能书射程 − 0.5 码，Taunt 5 码 → 4.5 码）、怒气付得起的嘲讽 | 一个施法 Taunt → Mocking Blow（只在战斗姿态，2026-12-08）→ Sunder Armor（怒气 ≥ 15，`TAUNT_SUNDER_RAGE`）→ Heroic Strike（只当后备，不受仇恨技能 45 怒的泄怒线限制），目标都是锁定；一个嘲讽技能都放不了就不发（Sunder / Heroic Strike 不单独当嘲讽发）。受理的是后备而不是嘲讽技能：`taunt_t` 退回之前的值，下一次嘲讽不用等 2.5 秒；嘲讽因距离 / 视线被拒、这次没有嘲讽技能打出去（后备打出去也算）：照旧记 `taunt_far`，3 秒内先 attack；视线被拒时同一只怪的 Sunder / Heroic Strike 不再发（执行器 A2） | 用户 2026-12-04："打治疗的怪，如果是tank主抗的，tank自己抢回来"；"先普通攻击，再嘲讽，保证普通攻击是让tank近身到目标，确保嘲讽生效"；"先进行平A一次…必须判断距离够，才能用嘲讽"；不是锁定的怪不去管："怪在打法师，血量不低的时候，不需要tank或者骑士救"；实战 13:57:53–13:58:23 连发 31 次 out of range；后备：Supervisor msg_01d4ec619ba4 batch 1 T（用户规则：攻击类决策至少两个技能） |
 | 5.6 | 　`attack` | 6 码内，或攻击已挂在锁定上（（开关 `heal_reach` 打开时，默认关）旧攻击命令不算"挂在锁定上"） | 按顺序：攻击还没挂在锁定上 → attack；嘲讽被拒（距离 / 视线）之后还没 attack 过 → attack；锁定在 6 码外、离上次 attack ≥ 4 秒 → attack；锁定在打别的队员、在 4.5–6 码之间、离上次 attack ≥ 2 秒 → attack（继续走近好嘲讽）；都不是就往下看 | 用户 2026-12-04 同上 |
 | 5.7 | 　`interrupt` | 6 码内、不在公共冷却里；锁定在读可打断的法术，在 Shield Bash 射程 − 0.5 码内 | Shield Bash 锁定。只打断锁定，别的怪不管 | 2026-12-05 技能组合调整 |
 | 5.8 | 　`threat` | 6 码内、不在公共冷却里、离上次仇恨技能 ≥ 1.2 秒 | 一个施法，顺序见下表，怒气付不起的不放进去；一个都付不起就往下看 | 2026-12-05 用户"优化技能组合""先从盗贼和坦克开始"；审查问题 4、6 |
@@ -151,6 +151,7 @@ flowchart TD
 | `TAUNT_AFTER_ATTACK_S` | 0.8 秒 | attack 受理这么久以后才嘲讽 |
 | `TAUNT_RETRY_S` | 2.5 秒（约 2 秒） | 两次嘲讽的最小间隔 |
 | `TAUNT_FAR_S` | 3 秒 | 嘲讽被拒（距离 / 视线）后，这么久不嘲讽它，先 attack |
+| `TAUNT_SUNDER_RAGE` | 150（15 怒气） | 嘲讽后备里的 Sunder Armor 只在怒气 ≥ 这么多时列入 |
 | `ATTACK_REFRESH_S` / `ATTACK_CLOSE_S` | 4 秒 / 2 秒（约 3.5 / 1.5 秒） | 追不上时重发 attack / 要嘲讽但还差一点时重发 attack |
 | `THREAT_EVERY_S` | 1.2 秒 | 仇恨技能间隔，严格比较，实际每两轮一次 |
 | `THUNDER_YD` / `DEMO_YD` / `DEMO_DURATION_S` | 8 码 / 10 码 / 30 秒 | 群体技能的半径、Demoralizing Shout 不重放的时间（技能文件优先） |
