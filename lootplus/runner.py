@@ -13,7 +13,14 @@ lock). It shares the long move's Live: one set of MCP sessions, one pace per mem
                          key brings it back, 3.5).
   start_run(reason, **k) -> {"accepted", "why", "run"}: "api" (POST /api/loot/run, 3.1 item 1) or "longmove" (the
                          walker's loot step, 3.1 item 2); refusals: off, auto_off, held, yielding, backoff, fighting,
-                         retreat, travel, longmove, main, running, stale.
+                         retreat, travel, longmove, sheep, main, running, stale.
+  a live sheep           (G2, Supervisor msg_b282b61c5973; the user's rule via msg_15b81ba90095 "当还有被变羊后的怪没有击杀
+                         的时候，不能向下一个目标移动，要把变羊后的怪物也击杀"): while the live guards' marks show a sheep
+                         (Live.sheep: data/marks merged by decide/marks.py read_all, never data/marks-dry, expired ones
+                         dropped, one the tank opened on left out; judged by longmove/sheep.py SheepWatch) no run starts
+                         (refusal "sheep", no automatic run: it starts once none is left) and a running one ends A (how
+                         "sheep", no call). A read that fails: the last good read's sheep still running count; none
+                         known, READ_TRIES reads at most, then as if none were left (sheep_read lines failed / gave_up).
   run_done(run)          None while that run goes on, else {"how", "summary", "looted": [corpse ids]} (how: done /
                          nodata / timeout / stop / off / error / ...).
   stop(why, halt=False)  end the run: A (no call at all) or, halt, B: the members loot+ sent walking (not the main) are
@@ -47,6 +54,7 @@ from pathlib import Path
 from collector import logfile
 from collector import party_items as pitems
 from longmove.live import Deferred, GameError
+from longmove.sheep import SheepWatch
 from lootplus import bags, config, gear, plan
 from lootplus import items as items_mod
 from lootplus.items import info_of, item_id
@@ -156,7 +164,8 @@ class NeverDestroy:
     """The layer every send of loot+ goes through (Looter.live). Fail closed (review-lootplus-1b-neverdestroy-20261210
     low 1): only what loot+ uses of Live is open. SENDS (call_once, call_now, call_now_once) look at their tool first,
     passed by position or as tool=: forbidden_tool -> a GameError (refused) before anything is sent, on_refuse(member,
-    tool) told first. READS pass through (none sends a game call); _get only for READ_PATHS (the collector's sightings,
+    tool) told first. READS pass through (none sends a game call; sheep: the guards' marks files, G2); _get only for
+    READ_PATHS (the collector's sightings,
     a local HTTP read). Every other name (Live.call, call_patient, _send, clients, client_factory, members, plan,
     notify, flight_masters ...) raises AttributeError: nothing reaches them through here by name. By name only
     (review-lootplus-1b-postapproval2-20261210 low 4): Python's introspection still reaches the wrapped Live (a read
@@ -165,7 +174,7 @@ class NeverDestroy:
     recent_loots only); the source scan (tests: NeverDestroy.test_no_source_sends_it) guards the tool's name."""
 
     SENDS = ("call_once", "call_now", "call_now_once")
-    READS = ("record", "view", "pace_wait", "mono", "sent_t")
+    READS = ("record", "view", "pace_wait", "mono", "sent_t", "sheep")
     READ_PATHS = ("/api/sightings",)
 
     def __init__(self, live, on_refuse=None):
@@ -260,6 +269,7 @@ class Looter:
         self.vendor = None            # 5.3: {"since", "t", "need", "free", "text"} while nobody has room (需要卖店)
         self.info_q, self.info_failed = [], set()
         self.escort_watch = None      # {"t", "run"}: someone was hit during an escort step: the delay is watched
+        self.sheep_watch = SheepWatch()   # G2: the live sheep marks (Live.sheep), a read failure's bounded wait
         self.tick_m0 = self.mono()
         self.acted = set()
         self.calls_tick = 0
@@ -871,6 +881,9 @@ class Looter:
                 self._flush_summary()                     # an older run's summary still waiting: out first
                 self.escort_watch = {"t": now, "run": self.run["n"]}
             return a
+        sheep = self._sheep_why(now)
+        if sheep:
+            return "sheep", sheep                         # G2: no walk to a corpse while a sheep is left (A)
         if self.y4_hit:
             who, why = self.y4_hit
             self.y4_hit = None
@@ -885,6 +898,25 @@ class Looter:
         main = self.run["main"]
         if self._unread((rec.get("members") or {}).get(main)) and now - self.unread_t.get(main, now) >= UNREAD_S:
             return "unread", f"主力 {main} 读不到 {UNREAD_S:.0f} 秒"     # 3.3 (review item 2): under 3 s it waits
+        return None
+
+    def _sheep_why(self, now):
+        """G2 (Supervisor msg_b282b61c5973): a live sheep in the guards' marks (Live.sheep, judged by SheepWatch) -> the
+        why text, else None; a read that fails with nothing known: the text for READ_TRIES reads at most, then None
+        (one sheep_read line when a failure streak starts, one when it gives up). A Live without sheep (an old one, a
+        test's): None, as before."""
+        read = getattr(self.live, "sheep", None)
+        if read is None:
+            return None
+        got = self.sheep_watch.check(now, read)
+        if got["error"] and got["fails"] == 1:
+            self._log("sheep_read", how="failed", error=got["error"], known=len(got["sheep"]))
+        if got["gave_up"]:
+            self._log("sheep_read", how="gave_up", fails=got["fails"], error=got["error"])
+        if got["sheep"]:
+            return f"还有 {len(got['sheep'])} 只被变羊的怪没杀，杀完再去捡"
+        if got["unknown"]:
+            return f"读不到变羊标记（第 {got['fails']}/{self.sheep_watch.tries} 次），先不去捡"
         return None
 
     @staticmethod
@@ -938,6 +970,8 @@ class Looter:
             return False
         if self._main_reason(rec, view):
             return False
+        if self._sheep_why(now):
+            return False                         # G2: a sheep left: the run starts once none is (not spent meanwhile)
         # review-lootplus-1b-postapproval item 2: the corpses the walker looted within LONGMOVE_LOOT_S are left out
         # here too (as in _plan), so a fight's one automatic run waits for them instead of being spent on an empty plan
         done = set(self.done_ids) | set(self._walker_loots())
@@ -1049,6 +1083,8 @@ class Looter:
                 return "travel"
             if getattr(self.walker, "phase", None) == "moving":
                 return "longmove"
+        if self._sheep_why(now):
+            return "sheep"                       # G2: a sheep left, nobody walks to a corpse
         if self._main_reason(rec, view):
             return "main"
         return None

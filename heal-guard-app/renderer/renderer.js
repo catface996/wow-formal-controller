@@ -972,9 +972,12 @@ function eventsSummary(e) {
 const LOOT_WHY = { auto: '自动', api: '按请求', longmove: '长途移动', auto_retry: '自动重试' };
 const LOOT_REFUSE = { off: '开关没开（mode 或 parts.loot 不是 live）', auto_off: '连续出错已自动关闭', held: '有人手动锁住了', yielding: '正在给舵手让位',
   backoff: '后端退避中', fighting: '有人在战斗（或刚打完不到 5 秒）', retreat: '大撤退中或刚撤退完', travel: '模块 2 的赶路状态不是 idle', longmove: '长途移动在走',
-  main: '主力死了 / 在飞 / 在船上 / 不在大陆', running: '已经在一轮里', stale: '记录或模块 2 的输出不新鲜' };
+  main: '主力死了 / 在飞 / 在船上 / 不在大陆', running: '已经在一轮里', stale: '记录或模块 2 的输出不新鲜',
+  // G2 (Supervisor msg_b282b61c5973): a sheep the guards' marks show is still alive (or the marks cannot be read, 3 reads at most)
+  sheep: '还有被变羊的怪没杀' };
 const LOOT_HOW = { done: '完成', nodata: '采集器没有给尸体数据', look_full: '视野满了', timeout: '超时', off: '开关关了', error: '出错', exit: '服务退出', stop_all: '一键停止', kill_all: '结束全部', longmove: '长途移动接管',
-  fighting: '有人开打', retreat: '大撤退', travel: '赶路状态变了', held: '手动锁', yield: '让位', stale: '数据不新鲜', unread: '读不到', main: '主力换人', stop: '停止' };
+  fighting: '有人开打', retreat: '大撤退', travel: '赶路状态变了', held: '手动锁', yield: '让位', stale: '数据不新鲜', unread: '读不到', main: '主力换人', stop: '停止',
+  sheep: '还有被变羊的怪没杀' };
 const LOOT_LEVEL = { off: '关', dryrun: '演练', live: '开' };
 const LOOT_RULE = { A1: '灰', A2: '空包', A3: '材料' };
 // Supervisor msg_beb3531da368: equipment (class armor / weapon) with its quality, a corpse with its level, as the

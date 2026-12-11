@@ -545,6 +545,10 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
     (f) => f.key === 'loot' && f.text === '拾取 #9 结束：结束全部（kill_all），停下了 没人');
   ok('stop exit', L({ loot: 'stop', run: 10, how: 'exit', why: 'exit', kind: 'B', halted: ['Owenblade'] }),
     (f) => f.key === 'loot' && f.text === '拾取 #10 结束：服务退出（exit），停下了 Owenblade');
+  // G2 (Supervisor msg_b282b61c5973): a sheep left, loot+ walks nobody to a corpse (a run ends A, a start is refused)
+  ok('stop sheep', L({ loot: 'stop', run: 11, how: 'sheep', why: '还有 1 只被变羊的怪没杀，杀完再去捡', kind: 'A' }),
+    (f) => f.key === 'loot' && f.text === '拾取 #11 结束：还有被变羊的怪没杀（还有 1 只被变羊的怪没杀，杀完再去捡）');
+  ok('refuse sheep', L({ loot: 'refuse', why: 'sheep', by: '舵手', reason: 'api' }), (f) => f.text === '按请求拾取没开始：还有被变羊的怪没杀（舵手 请求的）');
   ok('auto_off', L({ loot: 'auto_off', error: 'RuntimeError: boom', count: 3 }), (f) => f.key === 'error' && f.type === 'fail'
     && f.text === 'loot+ 连续出错 3 次，自己变 off（改 mode 或重启才恢复）：RuntimeError: boom');
   ok('summary', L({ loot: 'summary', run: 12, how: 'done', text: '拾取 #12（自动，3 具，8.4 秒）：Owenheal 拾 Murloc (L9)：Murloc Head（Q559 4→5/10）' }),
