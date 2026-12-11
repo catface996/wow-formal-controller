@@ -1562,13 +1562,13 @@ class FarLock(unittest.TestCase):
     # ---- the order ----
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in tank.FAR_LOCK],
-                         ["outranked", "outranked_blocked", "instance_on_member", "in_instance", "next_in_fight",
-                          "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
+                         ["unseen", "outranked", "outranked_blocked", "instance_on_member", "in_instance",
+                          "next_in_fight", "coming", "on_healer", "near_mob", "healer_far", "other_wait"])
         far = next(n for n in tank.TREE.children[-1].children if n.name == "far_lock")
         self.assertEqual([r.name for r in far.children], [row[0] for row in tank.FAR_LOCK], "the tree is the table")
         self.assertLessEqual({row[2] for row in tank.FAR_LOCK},
                              {tank.hold, tank.hold_restart_wait, tank.hold_count_wait, tank.go, tank.wait_then_go,
-                              tank.take_near, tank.go_outranked, tank.release_outranked},
+                              tank.take_near, tank.go_outranked, tank.release_outranked, tank.go_unseen},
                              "every then gives HOLD or an action, never None (a None would fall through)")
 
 
@@ -1702,6 +1702,131 @@ class Marks(unittest.TestCase):
         s.game.fail.clear()
         d = s.round()                                                   # the server said dead: the lock moves on
         self.assertEqual((s.lock(), act(d).get("target"), s.ended()[-1]), ("C", "C", "dead"))
+
+
+def hidden(s, who, mid, pos=None, distance=2.0, level=24, name="Wall Mob"):
+    """An attacker only `who`'s own status lists (collector/record.py attackers_of: seen false, nobody's look shows it,
+    the status's position when it gave one)."""
+    s.party[who]["attackers"] = s.party[who]["attackers"] + [
+        {"id": mid, "name": name, "level": level, "pos": [float(v) for v in pos] if pos else None,
+         "distance": distance, "seen": False}]
+    s.party[who]["attacked"] = True
+
+
+class StatusOnly(unittest.TestCase):
+    """Supervisor msg_a988fd77cfd8 F3: an attacker only a member's status lists (no look shows it, e.g. behind a wall)
+    was never a lock candidate (rule 1 read only the record's mobs): with nothing else fighting the party it is the
+    lock now; with a position it goes through the rules like any lock, without one it is attacked by id."""
+
+    def test_with_a_position_it_is_locked_attacked_and_taunted_off_the_healer(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(3, 0, 0))
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], act(d)), ("W", P + "attack", {
+            "do": "attack", "target": "W", "why": "lock Wall Mob 3 yd (only Owenheal's status lists it, 3 yd)"}))
+        self.assertTrue(s.guard.memory["lock"]["status_only"])
+        self.assertEqual(s.marks().get("focus"), {"W": 1004.0}, "the focus mark: the mage does not sheep it")
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("spell"), act(d).get("target")), (P + "taunt", TAUNT, "W"),
+                         "on the healer: taunted off after the attack, as any lock")
+
+    def test_without_a_position_attacked_by_id_never_walked_to(self):
+        for map_ in (0, 33):                                            # a continent, an instance: the same
+            s = Sim()
+            s.map_ = map_
+            s.set("Owentank", combat=True)
+            hidden(s, "Owenheal", "W", pos=None, distance=2.0)
+            s.game.fail["attack"] = "ERR target not in line of sight"
+            got = []
+            for _ in range(6):                                          # 1000 .. 1005
+                d = s.round()
+                got.append((d["by"], act(d).get("do")))
+            self.assertEqual(got, [(P + "far_lock/unseen", "attack")] + [(P + "far_lock/unseen", None)] * 3
+                             + [(P + "far_lock/unseen", "attack"), (P + "far_lock/unseen", None)],
+                             f"map {map_}: refused, again 4 s later, HOLD between")
+            s.game.fail.clear()
+            s.now[0] += 3.0
+            d = s.round()                                               # accepted now
+            self.assertEqual((d["by"], act(d).get("do"), act(d).get("target")), (P + "far_lock/unseen", "attack", "W"))
+            self.assertIn("only its status lists it, no position", act(d)["why"])
+            for _ in range(3):
+                d = s.round()
+                self.assertEqual((d["by"], d["action"]), (P + "chase", None), "on it: the server chases, no taunt")
+            d = s.round()
+            self.assertEqual((d["by"], act(d).get("do")), (P + "attack", "attack"), "the 4 s refresh of the chase")
+            self.assertFalse([c for c in s.game.acts() if c[1] in ("move_to", "move")], "never a walk to a guessed point")
+            self.assertEqual(s.lock(), "W")
+
+    def test_a_mob_the_record_lists_goes_first(self):
+        s = Sim()
+        s.fight([mob("A", (8, 0, 0), "Owenfrost")])
+        hidden(s, "Owenheal", "W", pos=(3, 0, 0))
+        s.round()
+        self.assertEqual(s.lock(), "A")
+
+    def test_kept_while_a_status_lists_it_a_look_showing_it_makes_it_a_plain_lock(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(3, 0, 0))
+        s.round()
+        s.fight([mob("A", (2, 0, 0), "Owentank")])                      # a mob a look shows: rule 1 keeps W
+        for _ in range(4):
+            s.round()
+            self.assertEqual((s.lock(), s.ended()), ("W", []))
+        s.mobs = [mob("A", (2, 0, 0), "Owentank"), dict(mob("W", (3, 0, 0), "Owenheal"), name="Wall Mob")]
+        s.party["Owenheal"]["attackers"] = [{"id": "W", "name": "Wall Mob", "seen": True}]
+        s.round()
+        self.assertEqual(s.lock(), "W")
+        self.assertNotIn("status_only", s.guard.memory["lock"])
+
+    def test_gone_from_every_status_after_3_s(self):
+        s = Sim()
+        s.set("Owentank", combat=True)                                  # its own combat keeps the fight on
+        hidden(s, "Owenheal", "W", pos=(30, 0, 0))
+        s.round()
+        self.assertEqual(s.lock(), "W")
+        s.party["Owenheal"]["attackers"] = []
+        s.party["Owenheal"]["attacked"] = False
+        for _ in range(3):                                              # 1001 .. 1003: < 3 s
+            d = s.round()
+            self.assertEqual((s.lock(), d["by"]), ("W", P + "lock_out_of_view"))
+        s.round()
+        self.assertEqual((s.lock(), s.ended()), (None, ["gone"]))
+
+    def test_the_server_calls_it_dead_the_lock_ends_dead(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=None)
+        s.round()
+        self.assertEqual(s.lock(), "W")
+        s.game.fail["attack"] = "ERR target is already dead"
+        s.now[0] += 4.0
+        s.round()                                                       # the 4 s refresh: refused, dead
+        s.game.fail.clear()
+        d = s.round()
+        self.assertEqual((s.lock(), s.ended(), d["by"]), (None, ["dead"], P + "no_target"))
+        self.assertEqual(s.guard.memory.get("kills"), 1)
+
+    def test_not_from_a_member_dead_or_away_nor_one_the_server_called_dead(self):
+        s = Sim()
+        s.set("Owentank", combat=True)
+        s.set("Owenheal", alive=False, hp=0)
+        hidden(s, "Owenheal", "W", pos=(3, 0, 0))
+        s.round()
+        self.assertIsNone(s.lock(), "a dead member's attackers")
+        s = Sim()
+        s.set("Owentank", combat=True)
+        s.set("Owenheal", pos=(500, 0, 0))                              # 500 yd off: away (context.AREA_YD)
+        hidden(s, "Owenheal", "W", pos=(501, 0, 0))
+        s.round()
+        self.assertIsNone(s.lock(), "an away member's attackers")
+        s = Sim()
+        s.set("Owentank", combat=True)
+        hidden(s, "Owenheal", "W", pos=(3, 0, 0))
+        s.guard.memory["dead"] = {"W": s.now[0] - 1.0}
+        s.round()
+        self.assertIsNone(s.lock(), "the server called it dead")
 
 
 class Rounds(unittest.TestCase):

@@ -30,6 +30,9 @@ is a draft with open questions: not implemented. One action a pass (since 2026-1
                         Armor -> Bloodrage (less than 15 rage, hp 50 %+): ONE cast with the rest as fallback
       hit / chase       engaged, nothing to send this round
       far_lock          the lock out of reach, the tank not on it: the FAR_LOCK table, first case that holds decides
+                        unseen        a lock only a member's status lists, the status gave no position -> attack it by
+                                      id (the server walks the tank in; never a walk to a point nobody knows), again
+                                      every ATTACK_REFRESH_S until accepted (Supervisor msg_a988fd77cfd8 F3)
                         outranked     a G1 lock (memory lock "outrank", until an attack on it is accepted) still
                                       on an endangered member within OUTRANK_YD, the walk there still pulls nobody
                                       new (walk_clear), not healer_far     -> go now (G1, the user's scorecard 2026-12-08)
@@ -86,7 +89,14 @@ The lock (rule 1, user 2026-12-04: "每次只锁定一个目标，直到目标�
 next mob fighting the party, chosen (user 2026-12-05 "按这个改，目标就是尽快干死一个，但是不能招惹更多") as the quickest
 kill within EASY_PICK_YD of the tank: least hp % x RANK_COST (normal 1, elite / rare 3, boss 10), then the nearest;
 never one whose spot has a hostile mob that has not started within PICK_IDLE_YD while that mob is farther than
-PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the nearest, as before. The first lock
+PICK_IDLE_YD from the tank now (walking there would stir it); none of them: the nearest, as before. No mob of the
+record fights the party, but a member's status lists an attacker nobody's look shows (seen: false, e.g. behind a
+wall; Supervisor msg_a988fd77cfd8 F3): that one is the lock (status_only / hidden_lock: the one the tank already
+attacks, else the nearest with a position), read from the status entry (name, level, the position when the status
+gave one; no hp, no rank: a normal mob); with a position it goes through the rules like any lock, without one the
+far-lock row unseen attacks it by id. A mob the record lists always goes first: a hidden one is taken only when
+there is no other; locked, it is kept as any lock (rule 1) until it dies, leaves every status and look for
+LOCK_GONE_S, or a look shows it (then a lock like any other). The first lock
 of a fight is the mob the tank already attacks, if it fights (with heal_reach on: not a stale order's mob unless it
 stands within TAUNT_REACH_YD). A mob
 hitting Owenheal (or anyone) never makes the tank switch, except under G1 (live by the user's scorecard decision
@@ -399,9 +409,15 @@ def update_lock(c):
     lk, ended = m.get("lock"), None
     if lk:
         x = next((y for y in c.mobs if y["id"] == lk["id"]), None)
+        if x is not None:
+            lk.pop("status_only", None)   # somebody's look shows it now: a lock like any other
+        elif lk.get("status_only"):
+            x = next((y for y in status_only(c) if y["id"] == lk["id"]), None)   # still only in a status: kept
         if x is None:
             low = lk.get("hp") is not None and lk["hp"] <= DEAD_HP
-            if low or lk.get("yd", math.inf) <= DEAD_NEAR_YD or lk["id"] in (c.flags.get("dead") or ()):
+            said = lk["id"] in (c.flags.get("dead") or ()) or \
+                (lk.get("status_only") and lk["id"] in (c.memory.get("dead") or {}))   # an unlisted one: memory only
+            if low or lk.get("yd", math.inf) <= DEAD_NEAR_YD or said:
                 ended = "dead"
             else:
                 lk.setdefault("away", now)
@@ -424,7 +440,7 @@ def update_lock(c):
         end_lock(c, lk, ended)
     cands = [y for y in c.mobs if victim(y) and y.get("pos") and usable(c, y, sleep)]
     if not cands:
-        return None, ended
+        return hidden_lock(c, sleep, ended)
     cur = m.get("attacking")
     # the mob the tank already attacks is the first lock, unless that order is stale (end_lock): then pick_lock
     # chooses, e.g. a mob hitting the tank point-blank rather than the old one far off (follow-up review item 1)
@@ -442,6 +458,56 @@ def take_lock(c, x, pick_why):
     c.flags["lock_pick"] = pick_why
     c.memory["lock"] = {"id": x["id"], "name": x.get("name"), "t0": c.now, "seen": c.now, "hp": x.get("hp_pct"),
                         "yd": dist(x["pos"], c.my["pos"])}
+
+
+# ---------- rule 1's last resort: an attacker only a status lists (Supervisor msg_a988fd77cfd8 F3) -------------
+def status_only(c):
+    """The attackers only a member's own status lists (seen: false: nobody's look shows them, e.g. behind a wall;
+    collector/record.py attackers_of: id, name, level, pos when the status gave one, its distance from that member),
+    as mobs the lock rules read: {"id", "name", "level", "rank" None, "reaction" "hostile", "pos" (None: not given),
+    "hp_pct" None, "cast" None, "target" {that member's id and name}, "attacking" (that member), "status_only" True}.
+    Members not here (away, not alive, not read) are left out, and so are mobs the record lists or the server called
+    dead (memory["dead"]: drop_dead's flags["dead"] holds only listed ones); a mob two statuses list: the first member
+    by name. Once a pass (flags)."""
+    if "status_only" in c.flags:
+        return c.flags["status_only"]
+    listed = {y["id"] for y in c.mobs}
+    dead = set(c.flags.get("dead") or ()) | {str(k) for k in c.memory.get("dead") or {}}
+    away, out, taken = getattr(c, "away", ()), [], set()
+    for name in sorted(c.collected):
+        rec, ind = c.collected[name], c.members.get(name) or {}
+        if name in away or not isinstance(rec, dict) or not rec.get("ok") or ind.get("state") != "alive":
+            continue
+        for a in rec.get("attackers") or []:
+            aid = str(a.get("id")) if isinstance(a, dict) and a.get("id") is not None else None
+            if aid is None or a.get("seen") is not False or aid in listed or aid in dead or aid in taken:
+                continue
+            taken.add(aid)
+            pos = a.get("pos")
+            out.append({"id": aid, "name": a.get("name"), "level": a.get("level"), "rank": None, "reaction": "hostile",
+                        "pos": list(pos) if isinstance(pos, (list, tuple)) and len(pos) >= 2 and None not in pos[:2]
+                        else None, "hp_pct": None, "cast": None, "target": {"id": rec.get("id") or ind.get("id"),
+                                                                            "name": name},
+                        "attacking": name, "status_only": True})
+    c.flags["status_only"] = out
+    return out
+
+
+def hidden_lock(c, sleep, ended):
+    """Rule 1 with no mob of the record fighting the party: an attacker only a status lists (status_only) becomes
+    the lock; the one the tank already attacks first, else the nearest of those with a position, else the first.
+    -> (lock, why) as update_lock; (None, ended) when there is none. memory["lock"]["status_only"]: update_lock looks
+    for it among the status attackers too while no look shows it."""
+    hidden = [y for y in status_only(c) if usable(c, y, sleep)]
+    if not hidden:
+        return None, ended
+    me, cur = c.my["pos"], c.memory.get("attacking")
+    x = next((y for y in hidden if y["id"] == cur), None) or \
+        min(hidden, key=lambda y: (dist(y.get("pos"), me), y["id"]))
+    where = f"{dist(x['pos'], me):.0f} yd" if x.get("pos") else "no position"
+    take_lock(c, x, f"only {victim(x)}'s status lists it, {where}")
+    c.memory["lock"]["status_only"] = True
+    return x, ended or "first"
 
 
 # ---------- G1: a more dangerous mob on the healer takes the lock (live: the user's scorecard, 2026-12-08) -------
@@ -813,6 +879,7 @@ def interrupt(c):
 #         hold_count_wait    stay; the TANK_WAIT_S count runs on (the lock stands, the tank may not go there yet)
 #         take_near          the far lock gives way to a mob in melee reach: lock it and attack it
 #         go                 attack it: the server walks the tank there (no move_to is ever sent)
+#         go_unseen          go for a lock without a position (only a status lists it): every ATTACK_REFRESH_S
 #         wait_then_go       stay until the lock has stood TANK_WAIT_S since it stopped coming, then go
 def in_instance(c):
     """On a map that is not one of the continents (a dungeon, a raid; an unknown map counts as one, as in
@@ -1008,8 +1075,31 @@ def wait_then_go(c):
     return HOLD if waited < TANK_WAIT_S - S.TICK_SLACK_S else go(c)
 
 
+def unseen(c):
+    """The lock is an attacker only a member's status lists (status_only) and that status gave no position: every
+    row below reads the lock's position (the walk there, whether it comes, how far it stands from Owenheal)."""
+    x = lock(c)
+    return bool(x.get("status_only")) and not x.get("pos")
+
+
+def go_unseen(c):
+    """Attack it by id (Supervisor msg_a988fd77cfd8 F3): the server walks the tank to it as for any attack, never a
+    move_to toward a point nobody knows. Not accepted (refused, or not on it yet): again every ATTACK_REFRESH_S
+    (memory["unseen_t"], stamped when the row picks it), HOLD in between; once accepted the attack rule's 4 s chase
+    refresh takes over (engaged)."""
+    x, m = lock(c), c.memory
+    t = (m.get("unseen_t") or {}).get(x["id"])
+    if t is not None and c.now - t < ATTACK_REFRESH_S - S.TICK_SLACK_S:
+        return HOLD
+    m["unseen_t"] = {x["id"]: c.now}
+    return {"do": "attack", "target": x["id"],
+            "why": f"{x.get('name')} on {victim(x)}: only its status lists it, no position: attack, the server walks in"}
+
+
 FAR_LOCK = (
     # case            condition        then                # why, and whose rule
+    ("unseen",        unseen,          go_unseen),         # 只在队员 status 里、没有坐标的攻击者（比如墙后）：按 id attack，
+                                                           # 服务器带坦克走过去，不往不知道的点走 (Supervisor msg_a988fd77cfd8 F3)
     ("outranked",     outranked_far,   go_outranked),
     ("outranked_blocked", outranked_blocked, release_outranked),  # G1 换来的远处锁定，走过去会惊怪了：放掉它，下轮重新选                # G1 换来的锁定（打治疗或血 <50% 的队员，比原锁定更危险）在
                                                            # 6-15 码外、走过去不惊动没开打的怪：马上过去 (用户 2026-12-08 按评分表定)
