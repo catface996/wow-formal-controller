@@ -48,7 +48,9 @@ reads' lines ({"cast_failed": ...} a matched failure with what it cancelled, or 
 clearing read that took lines; {"events": "read_error"} with its back-off; their counts in the summary's "events",
 decide/castwatch.py), and the cast bar lines ({"cast_bar": "pushed" / "ended" / "unseen" / "cut" / "dropped" / "adopted"}: its
 own bar's wait follows the server's bar as the teammates' looks show it, decide/trees/shared.py follow_cast_bar; "dropped":
-the retreat's walk cut it, shared.drop_cast_bar; "adopted": 撤退 b keeps it, healer.b_adopt)."""
+the retreat's walk cut it, shared.drop_cast_bar; "adopted": 撤退 b keeps it, healer.b_adopt), and the no-target watch
+({"no_target": {...}}: the character in a fight, its tree with nothing to hit for 5 s, at most one line in 10 s;
+decide/notarget.py, Supervisor msg_a988fd77cfd8 F2; a log line only, it changes no action)."""
 import copy
 import json
 import os
@@ -61,6 +63,7 @@ from common.runner import guard_file
 from . import castwatch
 from . import gate
 from . import marks as marks_mod
+from . import notarget
 from . import trade as trade_mod
 from . import pairing
 from . import settings
@@ -141,6 +144,8 @@ class Guard:
         self.parent = ParentWatch()   # __main__ sets the app's pid (--parent-pid)
         # its own accepted casts: when to read events, which reported failure is whose (decide/castwatch.py)
         self.watch = castwatch.CastWatch(self.log, clock)
+        # in a fight with nothing to hit for 5 s: one log line (decide/notarget.py, Supervisor msg_a988fd77cfd8 F2)
+        self.notarget = notarget.Watch(name)
 
     def log(self, rec):
         try:   # archived at a day change or past 20 MB, archives kept 30 days (collector/logfile.py)
@@ -374,6 +379,9 @@ class Guard:
             self.log({"action": second["action"], "by": second["by"], "src": src.get("seq"), "result": second["result"],
                       "second": True, "after": res["by"]})
             spot_lines = spot_lines + second["lines"]
+        idle = self.no_target(ctx if stop is None else None, res, second, now0)
+        if idle:
+            spot_lines = spot_lines + [idle]
         for line_ in spot_lines:  # positioning, breath, rotation and fleeing lines, after the action they came with
             self.log({**line_, "src": src.get("seq"), **({"dry_run": True} if self.dry_run else {})})
         errors = res["errors"] + errors2
@@ -382,6 +390,18 @@ class Guard:
             if self.error_count in (1, 10) or self.error_count % 60 == 0:
                 self.log({"rule_errors": errors, "count": self.error_count})
         return rec
+
+    def no_target(self, ctx, res, second, now):
+        """The no-target watch's line for this round, or None (decide/notarget.py). ctx None: a stop of the gate, the
+        clock is cleared. Never raises: a watch error clears the clock and logs nothing (no action depends on it)."""
+        try:
+            if ctx is None:
+                self.notarget.reset()
+                return None
+            return self.notarget.round(ctx, res["by"], [res["action"], (second or {}).get("action")], now)
+        except Exception:  # noqa: BLE001
+            self.notarget.reset()
+            return None
 
     @staticmethod
     def _flag_lines(ctx):

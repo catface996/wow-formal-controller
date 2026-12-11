@@ -791,6 +791,22 @@ function formatFlee(r, t, member) {
   return { t, type: 'event', cls, label: '逃跑', text: (r.dry_run ? '【演练】' : '') + fleeText(r), key: 'flee', who: member };
 }
 
+// ---------------------------------------------------------------- the no-target watch (decide/notarget.py, Supervisor
+// msg_a988fd77cfd8 F2): its own character in a fight, its tree with nothing to hit for 5 s (a log line, no action)
+const NO_TARGET_WHY = { tank_target_not_fighting: '坦克的目标没在打队伍', no_main: '没有主力', idle: '没有可打的怪',
+  dead: '上一个锁定死了', gone: '上一个锁定看不见了', fled: '上一个锁定逃跑了（前方有怪，不追）', controlled: '上一个锁定被控住了',
+  not_fighting: '上一个锁定不打队员了', fight_over: '上一场打完了', outrank_blocked: 'G1 换来的锁定走不过去' };
+function noTargetText(r) {
+  const n = r.no_target || {};
+  const mobs = (n.attackers || []).map((a) => `${a.name || who(a.id) || '?'}（打 ${a.on || '?'}${a.seen === false ? '，只在 status 里' : ''}`
+    + `${a.listed === false ? '，不在本守护的怪物列表里' : ''}${a.dead ? '，服务器说已死' : ''}）`).join('、') || '?';
+  const why = n.why ? `，${NO_TARGET_WHY[n.why] || n.why}` : '';
+  return `${n.attacked ? '被攻击' : '战斗中'} ${n.since_s ?? '?'} 秒没有目标（${nodePath(n.node) || '?'}${why}）：在打队伍的有 ${mobs}；只记日志，不改动作`;
+}
+function formatNoTarget(r, t, member) {
+  return { t, type: 'event', cls: 'c-incident', label: '没目标', text: (r.dry_run ? '【演练】' : '') + noTargetText(r), key: null, who: member };
+}
+
 // ---------------------------------------------------------------- the water hand-off lines (decide/trees/mage.py,
 // decide/trees/handoff.py, 2026-12-08): the giver's (to) and the receiver's (from)
 const TRADE_STEP = { opening: '等对方开窗', offered: '等对方核对接受', accepted: '等成交', seen: '刚看到', opened: '窗口已开' };
@@ -1035,6 +1051,7 @@ function formatGuard(r, t, member) {
   if (r.breath) return formatBreath(r, t, member);
   if (r.rotation) return formatRotation(r, t, member);
   if (r.flee) return formatFlee(r, t, member);
+  if (r.no_target) return formatNoTarget(r, t, member);
   if (r.retreat) return formatRetreat(r, t, member);
   if (r.cast_failed) return formatCastFailed(r, t, member);
   if (r.cast_bar) return formatCastBar(r, t, member);

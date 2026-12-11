@@ -1137,6 +1137,18 @@ f = g({ action: { do: 'stop_attack', why: 'Defias Miner flees (12 %, 6 yd): Defi
 check('stop chase is a flee key event', f.key === 'flee' && f.text.includes('不追逃跑的怪'), f);
 f = g({ action: { do: 'cast', spell: 2137, target: '1', why: 'fleeing Defias Miner (12 %, 16 yd): a mob ahead, ranged only' }, by: 'Owenfrost/C_fight/C4_flee', result: { ok: true } }, 'frost', 'Owenfrost');
 check('the mage shooting a fleeing mob is a flee key event', f.key === 'flee' && f.text.includes('打逃跑的怪'), f);
+// the no-target watch (decide/notarget.py, Supervisor msg_a988fd77cfd8 F2): Gnomeregan 2026-12-11 03:55, a 0 % mob on
+// the tank that every tree had dropped
+f = g({ no_target: { since_s: 5.0, node: 'Owentank/C_fight/no_target', why: 'fled', combat: true, attacked: true,
+  attackers: [{ id: '17379390965411746134', name: 'Caverndeep Burrower', on: 'Owentank', seen: true, listed: false, dead: false }] }, src: 7 }, 'tank', 'Owentank');
+check('no target: an event with what attacks whom', f.label === '没目标' && f.type === 'event' && f.cls === 'c-incident' && f.key === null
+  && f.text === '被攻击 5 秒没有目标（战斗 › 没有目标，上一个锁定逃跑了（前方有怪，不追））：在打队伍的有 Caverndeep Burrower（打 Owentank，不在本守护的怪物列表里）；只记日志，不改动作', f);
+f = g({ no_target: { since_s: 15.0, node: 'Owenfrost/C_fight/C6_nothing', why: 'tank_target_not_fighting', combat: true, attacked: false,
+  attackers: [{ id: '17379390965411746134', name: null, on: 'Owentank', seen: false, listed: true, dead: true }, { id: 'W', name: 'Wall Mob', on: 'Owenheal', seen: true, listed: true, dead: false }] }, dry_run: true }, 'frost', 'Owenfrost');
+check('no target: the mage, a mob only a status lists, the server called dead', f.text.startsWith('【演练】战斗中 15 秒没有目标（战斗 › 无事可做，坦克的目标没在打队伍）')
+  && f.text.includes('#746134（打 Owentank，只在 status 里，服务器说已死）、Wall Mob（打 Owenheal）') && !/undefined/.test(f.text), f);
+f = g({ no_target: { since_s: 5.0, node: 'Owenlight/assist/idle', why: null, combat: true, attacked: false, attackers: [] } }, 'paladin', 'Owenlight');
+check('no target: no reason, no attackers listed', f.text === '战斗中 5 秒没有目标（协助主力 › 待命）：在打队伍的有 ?；只记日志，不改动作', f);
 // the rotation lines (decide/trees/shared.py self_buff_check)
 f = g({ rotation: 'buff_missed', spell: 'Slice and Dice', misses: 2, retry_in_s: 60 });
 check('rotation: a buff that did not land', f.label === '技能' && f.cls === 'c-incident' && f.text.includes('Slice and Dice') && f.text.includes('连续第 2 次') && f.text.includes('60 秒内不再放') && !/undefined/.test(f.text), f);
