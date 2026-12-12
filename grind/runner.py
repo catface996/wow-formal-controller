@@ -95,6 +95,7 @@ class Grind:
         cs = self.cfg.get("centers") or []
         if cs and self.center is None:
             self.center = [float(cs[0][1]), float(cs[0][2])]
+        self.first_go = bool(cs)   # the first ready tick: the main far from centres[0] -> the long move walks there
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
         self.loot_mark = None    # loot+'s last summary when a fight ended: wait for a newer one (loot_wait_s)
 
@@ -275,6 +276,11 @@ class Grind:
         r = core.ready(rec, self.main, self.cfg)
         if r:
             return self._wait(r)
+        if self.first_go:
+            self.first_go = False
+            mp = (ms.get(self.main) or {}).get("pos")
+            if mp and core.d2(mp, self.center) > self.cfg["near_center_yd"]:
+                return self.go_center(0, now, f"启动时主力离第一个中心 {core.d2(mp, self.center):.0f} 码")
         self.skip = {k: v for k, v in self.skip.items() if v > now}
         mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones)
         if mob is None:
@@ -300,8 +306,12 @@ class Grind:
 
     def next_center(self, now, why):
         """This centre ran dry: the long move walks the party to the next one of cfg["centers"] (state moving)."""
+        return self.go_center((self.ci + 1) % len(self.cfg["centers"]), now, why)
+
+    def go_center(self, i, now, why):
+        """The long move walks the party to cfg["centers"][i] (state moving); grind picks round it from then."""
         cs = self.cfg["centers"]
-        self.ci = (self.ci + 1) % len(cs)
+        self.ci = i
         m, x, y, z = cs[self.ci]
         self.center = [float(x), float(y)]
         to = f"{int(m)}:{x:g},{y:g},{z:g}"

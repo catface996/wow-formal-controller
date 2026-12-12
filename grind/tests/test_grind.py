@@ -284,6 +284,29 @@ class Loop(unittest.TestCase):
         g.tick()
         self.assertEqual([c[1] for c in w.calls], ["attack"])
 
+    def test_it_walks_to_the_first_centre_when_far_from_it(self):
+        w = World()                                         # the main stands at 0,0; a mob 30 yd off
+        g, log = grind(w, center=None, centers=[[1, 500.0, 0.0, 5.0], [1, 900.0, 0.0, 5.0]], empty_s=60.0)
+        g.tick()
+        self.assertEqual(w.calls, [])                       # no pull round the start
+        self.assertEqual(w.posts[0][1]["to"], "1:500,0,5")
+        self.assertEqual((g.state, g.ci, g.center), ("moving", 0, [500.0, 0.0]))
+        self.assertTrue(any(x.get("center") == "move" and x.get("center_n") == 1 for x in lines(log)))
+        w.lm = {"phase": "arrived"}
+        w.t += 4
+        g.tick()
+        self.assertEqual(g.state, "idle")
+        w.rec = record([mob(1, 520)])
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
+        self.assertEqual(len(w.posts), 1)                   # only once
+
+    def test_no_first_walk_when_at_the_first_centre(self):
+        w = World()
+        g, _ = grind(w, center=None, centers=[[0, 10.0, 0.0, 0.0], [0, 500.0, 0.0, 0.0]])
+        g.tick()
+        self.assertEqual((w.posts, [c[1] for c in w.calls]), ([], ["attack"]))
+
     def test_a_stop_beside_the_centre_counts_as_there(self):
         w = World()
         w.rec = record([])
