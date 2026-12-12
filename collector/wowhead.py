@@ -22,7 +22,7 @@ from .mapcoord import Zones
 
 URL = "https://www.wowhead.com/classic/npc={}"
 _MAPPER = re.compile(r"g_mapperData\s*=\s*(\{.*?\});", re.S)
-_TITLE = re.compile(r"<title>\s*([^<]*?)\s+-\s+NPC\b")
+_TITLE = re.compile(r"<title>\s*([^<]*?)\s+-\s+(?:NPC|Object)\b")   # an object page too (quest starts)
 _LEVEL = re.compile(r"Level:\s*(\d+)(?:\s*-\s*(\d+))?")
 
 

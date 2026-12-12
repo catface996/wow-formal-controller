@@ -40,6 +40,7 @@ QUEST = {
 }
 NPC = {4794: '<title>Morgan Stern - NPC - Classic</title>g_mapperData = {"15":[{"count":1,"coords":[[66.6,45.4]]}]};',
        4880: '<title>Stinky - NPC - Classic</title>no map'}
+OBJECT = {1: '<title>Loose Dirt - Object - Classic</title>g_mapperData = {"15":[{"count":2,"coords":[[55.4,26.0],[55.5,26.0]]}]};'}
 
 
 def fake(urls):
@@ -47,7 +48,8 @@ def fake(urls):
         urls.append(url)
         kind, iid = url.rsplit("/", 1)[1].split("=")
         iid = int(iid)
-        return {"zone": lambda: ZONE, "quest": lambda: QUEST.get(iid, ""), "npc": lambda: NPC.get(iid, "")}[kind]()
+        return {"zone": lambda: ZONE, "quest": lambda: QUEST.get(iid, ""), "npc": lambda: NPC.get(iid, ""),
+                "object": lambda: OBJECT.get(iid, "")}[kind]()
     return fetch
 
 
@@ -175,6 +177,9 @@ class Query(unittest.TestCase):
         self.assertEqual((at["zone"], at["map"], at["spawns"]), ("Dustwallow Marsh", 1, 1))
         self.assertAlmostEqual(at["x"], -2033.33 - 45.4 * 35, delta=0.2)
         self.assertIsNone(by[1222]["start_at"])                # no map data on its page
+        obj = by[1949]["start_at"]                              # a world object's spawn points (msg_7d45ef87c6a3)
+        self.assertEqual((obj["spawns"], round(obj["x"]), round(obj["y"])), (2, -2943, -3884))
+        self.assertIn("起 Loose Dirt[物体](-2943,-3884)x2 |", quests.line(by[1949]))
         self.assertNotIn(1166, by)                             # horde
         self.assertNotIn(1950, by)                             # a hunter's
         self.assertNotIn(81570, by)                            # Season of Discovery id

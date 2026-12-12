@@ -22,6 +22,7 @@ class Parse(unittest.TestCase):
         p = wowhead.parse("<title>Captain Garran Vimes - NPC - Classic</title> Level: 57")
         self.assertEqual((p["name"], p["levels"], p["zones"]), ("Captain Garran Vimes", [57, 57], {}))
         self.assertEqual(wowhead.parse("")["zones"], {})
+        self.assertEqual(wowhead.parse("<title>Black Shield - Object - Classic WoW</title>")["name"], "Black Shield")
         self.assertEqual(wowhead.parse("g_mapperData = {bad json};")["zones"], {})
 
 

@@ -202,7 +202,8 @@ def _get(url, timeout=30, pacer=None, opener=None):
 
 
 def npc_place(page, zones):
-    """An NPC page -> {"zone", "map", "x", "y", "spawns"} at its first spawn point, or None (no map data)."""
+    """An NPC's or an object's page -> {"zone", "map", "x", "y", "spawns"} at its first spawn point, or None (no map
+    data)."""
     p = wowhead.parse(page)
     for area, pts in (p.get("zones") or {}).items():
         try:
@@ -241,13 +242,16 @@ def query(zone_names, lo=None, hi=None, side="alliance", kinds=None, cache=None,
     if kinds:
         rows = [r for r in rows if r["kind"] in kinds]
     if npc:
-        ids = sorted({r["start"]["id"] for r in rows if (r.get("start") or {}).get("kind") == "npc"})
+        # the start's position: an NPC's or a world object's spawn points (Black Shield, Hoofprints ...: the wow
+        # commander 2026-12-12 msg_7d45ef87c6a3), from its Wowhead page; an item start has none
+        keys = sorted({(r["start"]["kind"], r["start"]["id"]) for r in rows
+                       if (r.get("start") or {}).get("kind") in ("npc", "object")})
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            places = dict(zip(ids, ex.map(lambda i: _safe(cache.get, log, "npc", i, lambda p: npc_place(p, zones)),
-                                          ids)))
+            places = dict(zip(keys, ex.map(lambda k: _safe(cache.get, log, k[0], k[1], lambda p: npc_place(p, zones)),
+                                           keys)))
         for r in rows:
             s = r.get("start") or {}
-            r["start_at"] = places.get(s.get("id")) if s.get("kind") == "npc" else None
+            r["start_at"] = places.get((s.get("kind"), s.get("id")))
     order = {zones.find(z)["zone"]: i for i, z in enumerate(zone_names)}
     rows.sort(key=lambda r: (order.get(r["zone"], 99), -r["rating"], r["level"] or 0, r["id"]))
     return rows
@@ -264,9 +268,11 @@ def _safe(fn, log, *a):
 
 def line(r):
     s, at = r.get("start") or {}, r.get("start_at")
-    giver = f"{s.get('name')}" + (f"({at['x']:.0f},{at['y']:.0f})" if at else "") if s else "?"
+    giver = f"{s.get('name')}" if s else "?"
     if s and s.get("kind") != "npc":
         giver += f"[{ {'object': '物体', 'item': '物品'}.get(s.get('kind'), s.get('kind')) }]"
+    if at:
+        giver += f"({at['x']:.0f},{at['y']:.0f})" + (f"x{at['spawns']}" if (at.get("spawns") or 1) > 1 else "")
     stars = "✗" if r["rating"] == 0 else "★" * r["rating"]
     extra = (f" {r['type']}" if r.get("type") else "") + (f" 职业:{'/'.join(r['classes'])}" if r.get("classes") else "")
     if at and at.get("zone") != r.get("zone"):
