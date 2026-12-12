@@ -72,13 +72,14 @@ class Geometry(unittest.TestCase):
 class Store(unittest.TestCase):
     def test_add_remove_and_kept(self):
         p = Path(tempfile.mkdtemp()) / "zones.json"
-        s = Z.Store(p, clock=lambda: 1000.0)
+        no_seed = p.with_name("no-seed.json")
+        s = Z.Store(p, clock=lambda: 1000.0, seed=no_seed)
         r = s.add({"map": 0, "x": -1345, "y": -2755, "r": 45, "name": "Thundering Exile 营地"})
         self.assertTrue(r["ok"])
-        self.assertEqual(Z.Store(p).zones[0]["name"], "Thundering Exile 营地")
-        self.assertEqual(Z.Store(p).on(1), [])
+        self.assertEqual(Z.Store(p, seed=no_seed).zones[0]["name"], "Thundering Exile 营地")
+        self.assertEqual(Z.Store(p, seed=no_seed).on(1), [])
         self.assertTrue(s.remove(r["zone"]["id"])["ok"])
-        self.assertEqual(Z.Store(p).zones, [])
+        self.assertEqual(Z.Store(p, seed=no_seed).zones, [])
 
     def test_bad_input(self):
         s = Z.Store()
@@ -95,6 +96,26 @@ class Store(unittest.TestCase):
         self.assertTrue(s.error)
         self.assertFalse(s.add(zone(1, 2, 30))["ok"])
         self.assertEqual(p.read_text(), "{not json")
+
+    def test_seed_zones_are_merged_once_and_a_dropped_one_stays_out(self):
+        d = Path(tempfile.mkdtemp())
+        seed = d / "seed.json"
+        seed.write_text(json.dumps({"zones": [{"map": 0, "x": 1, "y": 2, "r": 30, "name": "营地"},
+                                              {"map": 0, "x": 9, "y": 9, "r": 1, "name": "坏的"}]}))
+        p = d / "zones.json"
+        s = Z.Store(p, seed=seed)
+        self.assertEqual([(z["name"], z.get("seed")) for z in s.zones], [("营地", True)])   # r 1: not a zone
+        s.add({"map": 0, "x": 5, "y": 5, "r": 20, "name": "手加的"})          # a change writes the seed one too
+        again = Z.Store(p, seed=seed)
+        self.assertEqual(sorted(z["name"] for z in again.zones), ["手加的", "营地"])
+        camp = next(z for z in again.zones if z["name"] == "营地")
+        self.assertTrue(again.remove(camp["id"])["ok"])
+        self.assertEqual([z["name"] for z in Z.Store(p, seed=seed).zones], ["手加的"])   # dropped stays out
+
+    def test_the_shipped_seed_file(self):
+        names = [z["name"] for z in json.loads(Z.SEED.read_text(encoding="utf-8"))["zones"]]
+        self.assertIn("暮色森林河段·呼吸线", names)
+        self.assertEqual(len(Z.Store(Path(tempfile.mkdtemp()) / "zones.json").zones), len(names))
 
     def test_avoid_zones_of_a_request(self):
         zs, err = Z.norm_zones([{"x": 1, "y": 2, "r": 30}])

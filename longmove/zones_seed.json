@@ -1,0 +1,21 @@
+{
+ "note": "No-go zones shipped with the project (zones.py Store.merge_seed): merged into data/longmove/zones.json at the long move's start, by name. wow commander 2026-12-12.",
+ "zones": [
+  {
+   "map": 0,
+   "x": -1345.0,
+   "y": -2755.0,
+   "r": 45.0,
+   "name": "Thundering Exile 营地（阿拉希）",
+   "why": "2026-12-12 09:48 五人在这里团灭；38-39 级 Thundering Exile 成群（指挥官 msg_c68c1cb72e3b）"
+  },
+  {
+   "map": 0,
+   "x": -10995.0,
+   "y": 533.0,
+   "r": 40.0,
+   "name": "暮色森林河段·呼吸线",
+   "why": "游泳高度在呼吸线下，主力 2026-12-10 和 2026-12-12 12:15 都在这里潜到水下没气（指挥官 msg_71d04e7c6293）"
+  }
+ ]
+}

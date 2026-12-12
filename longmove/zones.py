@@ -26,6 +26,7 @@ MAX_MOVE_ZONES = 20    # avoid_zones of one request
 R_RANGE = (5.0, 300.0)
 MAX_DEPTH = 4          # zones gone round one after another on one line
 MAX_NAME = 80
+SEED = Path(__file__).with_name("zones_seed.json")   # the zones shipped with the project (wow commander 2026-12-12)
 
 
 def d2(a, b):
@@ -189,11 +190,15 @@ def label(z):
 
 
 class Store:
-    """data/longmove/zones.json: {"zones": [{id, map, x, y, r, name, why?, t}]}. Kept zones count always."""
+    """data/longmove/zones.json: {"zones": [{id, map, x, y, r, name, why?, t}], "dropped_seeds"?: [name]}. Kept zones
+    count always. The project's longmove/zones_seed.json ({"zones": [{map, x, y, r, name, why?}]}, in git) is merged
+    in at load: a seed zone whose name no kept zone has is added (seed: true; written with the next change); one
+    removed by hand is named in dropped_seeds and not added again."""
 
-    def __init__(self, path=None, clock=time.time):
+    def __init__(self, path=None, clock=time.time, seed=None):
         self.path, self.clock = (Path(path) if path else None), clock   # None: in memory only (tests)
-        self.zones, self.error = [], None
+        self.seed = Path(seed) if seed else (SEED if self.path else None)
+        self.zones, self.error, self.dropped = [], None, []
         self.load()
 
     def load(self):
@@ -211,15 +216,37 @@ class Store:
             n, err = norm_zone(z if isinstance(z, dict) else None)
             if err or not isinstance(z.get("id"), int):
                 continue
-            out.append(dict(n, id=z["id"], t=z.get("t") if isinstance(z.get("t"), (int, float)) else None))
+            out.append(dict(n, id=z["id"], t=z.get("t") if isinstance(z.get("t"), (int, float)) else None,
+                            **({"seed": True} if z.get("seed") is True else {})))
         self.zones = out
+        d = raw.get("dropped_seeds") if isinstance(raw, dict) else None
+        self.dropped = [str(x) for x in d] if isinstance(d, list) else []
+        self.merge_seed()
+
+    def merge_seed(self):
+        """The shipped seed zones not kept yet (by name) and not dropped by hand -> added (seed: true)."""
+        if self.seed is None:
+            return
+        try:
+            raw = json.loads(self.seed.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        names = {z.get("name") for z in self.zones}
+        for z in (raw.get("zones") if isinstance(raw, dict) else None) or []:
+            n, err = norm_zone(z if isinstance(z, dict) else None)
+            if err or not n.get("name") or n["name"] in names or n["name"] in self.dropped:
+                continue
+            zid = max([q["id"] for q in self.zones] + [0]) + 1
+            self.zones.append(dict(n, id=zid, t=None, seed=True))
+            names.add(n["name"])
 
     def save(self):
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps({"zones": self.zones}, ensure_ascii=False, indent=1), encoding="utf-8")
+        body = {"zones": self.zones, **({"dropped_seeds": self.dropped} if self.dropped else {})}
+        tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
     def add(self, z):
@@ -241,10 +268,12 @@ class Store:
             return {"ok": False, "error": f"禁行区文件读不了（{self.error}），没有改；先修好或删掉它"}
         if isinstance(zid, bool) or not isinstance(zid, int):
             return {"ok": False, "error": "'remove' must be a zone id (GET /api/longmove/zones)"}
-        left = [q for q in self.zones if q["id"] != zid]
-        if len(left) == len(self.zones):
+        gone = [q for q in self.zones if q["id"] == zid]
+        if not gone:
             return {"ok": False, "error": f"没有禁行区 #{zid}"}
-        self.zones = left
+        self.zones = [q for q in self.zones if q["id"] != zid]
+        if gone[0].get("seed") and gone[0].get("name") not in self.dropped:
+            self.dropped.append(gone[0]["name"])     # a shipped one: not merged in again
         self.save()
         return {"ok": True, "removed": zid, "zones": len(self.zones)}
 
