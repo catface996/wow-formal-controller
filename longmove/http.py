@@ -42,7 +42,9 @@
                                 is in view on the way; ignore_water: true goes although the main sets off within
                                 water_memory_yd of a place where a move stopped for water or a walk passes within
                                 water_route_yd of one (small-4 C, water.py; review-small4-20261210 low 5; else
-                                refused)
+                                refused); allow_no_guards: true starts although a guard is not running live (guards.py:
+                                by default a start is refused, 400, while one of the five is stopped, stale or in
+                                --dry-run; wow commander 2026-12-12 B)
 Every plan also avoids the flight nodes a member is known to lack (learnt from flight_map, data/longmove/nodes.json).
 An unexpected error answers 500 with {"ok": false, "error"} (never an empty reply).
   POST /api/longmove/stop       stop the move (the main is stopped where it stands); {"exit": true} (the console's
@@ -74,6 +76,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from longmove import guards as guards_mod
+from longmove import zones as zones_mod
 from longmove.engine import EXIT_HOWS, brief_event, brief_of, brief_start, wakes
 
 try:
@@ -185,8 +189,10 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = False   # Windows SO_REUSEADDR would let a second instance bind the same port
 
 
-def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
-    """looter: loot+'s Looter (lootplus/runner.py) whose /api/loot* this server forwards (None: 503)."""
+def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, guard_check=None):
+    """looter: loot+'s Looter (lootplus/runner.py) whose /api/loot* this server forwards (None: 503). guard_check:
+    () -> guards.check()'s problems; a start is refused (400) while it names any, unless "allow_no_guards": true
+    (None: no check, the tests' fake walkers; the service passes guards.check)."""
     class Handler(BaseHTTPRequestHandler):
         def _host_ok(self):
             port_now = self.server.server_address[1]
@@ -238,6 +244,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._send(200, walker.danger_state())
             if path.rstrip("/") == "/api/longmove/water":
                 return self._send(200, walker.water_state())
+            if path.rstrip("/") == "/api/longmove/zones" and hasattr(walker, "zones"):
+                return self._send(200, walker.zones.state())
             if path.rstrip("/") in LOOT_GET_PATHS:
                 return self._send(*loot_get(looter, lock, path.rstrip("/")))
             self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait, /api/longmove/danger, "
@@ -270,7 +278,7 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             if not self._host_ok():
                 return self._send(403, {"ok": False, "error": "unexpected Host"})
             if path not in ("/api/longmove/plan", "/api/longmove/start", "/api/longmove/stop", "/api/longmove/nodes",
-                            "/api/longmove/water/forget") and path not in LOOT_POST_PATHS:
+                            "/api/longmove/water/forget", "/api/longmove/zones") and path not in LOOT_POST_PATHS:
                 return self._send(404, {"ok": False, "error": "POST /api/longmove/plan | start | stop | nodes | "
                                                        "water/forget, /api/loot/run | hold | release"})
             try:   # the body is read first (bounded), so a refusal never cuts the client off mid-send
@@ -308,6 +316,15 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                 return self._send(200, walker.request_stop(exit=True, how=how) if ex else walker.request_stop())
             if path.endswith("/water/forget"):
                 return self._forget(req)
+            if path.endswith("/zones"):     # no-go zones kept in data/longmove/zones.json (zones.py)
+                if not hasattr(walker, "zones"):
+                    return self._send(404, {"ok": False, "error": "no zones here"})
+                if ("add" in req) == ("remove" in req):
+                    return self._send(400, {"ok": False, "error": "give 'add': {x, y, r, map, name?, why?} or "
+                                                                  "'remove': id"})
+                with lock:
+                    ans = walker.zones.add(req["add"]) if "add" in req else walker.zones.remove(req["remove"])
+                return self._send(200 if ans.get("ok") else 400, ans)
             if path.endswith("/nodes"):
                 disc, err1 = avoid_of(req, "discovered")
                 und, err2 = avoid_of(req, "undiscovered")
@@ -358,7 +375,11 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
             ignore_water = req.get("ignore_water", False)       # start, and plan (its note): small-4 C
             if not isinstance(ignore_water, bool):
                 return self._send(400, {"ok": False, "error": "'ignore_water' must be true or false"})
-            wo = dict({"walk_only": True} if walk_only else {}, **({"allow": allow} if allow else {}))
+            zs, err = zones_mod.norm_zones(req.get("avoid_zones"))   # this move's own (zones.py); no map: the main's
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            wo = dict({"walk_only": True} if walk_only else {}, **({"allow": allow} if allow else {}),
+                      **({"avoid_zones": zs} if zs else {}))
             if path.endswith("/plan"):
                 frm = req.get("from")
                 if frm is not None and (not isinstance(frm, str) or not frm.strip() or len(frm) > MAX_TO):
@@ -368,6 +389,13 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                                                         **({"ignore_danger": [x.strip() for x in ignore]}
                                                            if ignore else {}),
                                                         **({"ignore_water": True} if ignore_water else {})))
+            no_guards = req.get("allow_no_guards", False)   # wow commander 2026-12-12 B: guards.py
+            if not isinstance(no_guards, bool):
+                return self._send(400, {"ok": False, "error": "'allow_no_guards' must be true or false"})
+            if guard_check is not None and not no_guards:
+                refused = guards_mod.refusal(guard_check())
+                if refused:
+                    return self._send(400, refused)
             bad = walker.check_start()
             if bad:
                 return self._send(200, bad)
@@ -376,7 +404,8 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None):
                     if getattr(walker, "notify_target_ok", lambda _h: None)(h) is False:
                         return self._send(400, {"ok": False, "error": f"notify: Orca 里没有终端 {h}（已关闭或 handle "
                                                                       f"写错），没有出发；请检查 handle"})
-            plan = walker.make_plan(to.strip(), avoid=avoid, **wo)   # seconds (path_plan checks): outside the lock
+            plan = walker.make_plan(to.strip(), avoid=avoid, **wo,   # seconds (path_plan checks): outside the lock
+                                    **({"ignore_danger": [x.strip() for x in ignore]} if ignore else {}))
             if not plan.get("ok"):
                 return self._send(200, plan)
             with lock:

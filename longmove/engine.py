@@ -176,11 +176,13 @@ at most one a minute)."""
 import hashlib
 import json
 import math
+import os
 import threading
 import time
 
 from longmove import danger as danger_mod
 from longmove import water as water_mod
+from longmove import zones as zones_mod
 from longmove.sheep import SheepWatch
 try:            # pure: loot+'s first-looter rule for the walker's own looting (B); loot+'s trouble never stops the move
     from lootplus import bags as lp_bags
@@ -505,6 +507,10 @@ class Walker:
         self.danger_lock = threading.Lock()   # the memory: its writers (the tick, a start: both under the service's
         #                                       lock) and its readers outside that lock (make_plan's brief, GET danger)
         self.danger = self._load_danger()  # high-level hostile mobs seen (danger.py): a start is refused near them
+        # no-go zones (zones.py): the kept ones (data/longmove/zones.json; deps.zones_path, none: in memory only)
+        zp = getattr(self.deps, "zones_path", None)
+        self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
+        self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
@@ -831,7 +837,8 @@ class Walker:
         """danger.Levels from the config: normal mobs danger_levels, elites / rares / bosses / hostile NPCs
         danger_levels_elite (Supervisor 2026-12-08: 7 and 3), hostile NPC guards at any level with danger_guards_all."""
         return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"],
-                                 self.cfg["danger_guards_all"])
+                                 self.cfg["danger_guards_all"], self.cfg.get("danger_pack_levels", 0),
+                                 self.cfg.get("danger_pack_n", 3), self.cfg.get("danger_pack_yd", 30.0))
 
     def _danger_capitals(self):
         """danger.Capitals from the config: a rare / elite creature seen in danger_capitals counts only within
@@ -1385,8 +1392,133 @@ class Walker:
         per_yd = self.cfg["walk_factor"] / RUN_YD_S + rate["s_per_100yd"] / 100.0
         return {"yd_s": round(1.0 / per_yd, 2), "fight_s_per_100yd": rate["s_per_100yd"], "map": m}
 
+    # --- no-go zones and detours (zones.py; wow commander 2026-12-12) ------------------------------------------------
+    def _zones_on(self, map_, move_zones=None, v=None, main=None, ignore=(), danger=True):
+        """The zones on map_: the kept ones, this move's avoid_zones (move_zones; else the running move's) and, with
+        zone_detour_danger, the danger check's places that count now (radius danger_path_yd; a place the main stands
+        within is left out by the detour itself)."""
+        mz = (self.req or {}).get("avoid_zones") if move_zones is None else move_zones
+        out = self.zones.on(map_) + [z for z in mz or [] if z.get("map") == map_]
+        c = self.cfg
+        if danger and c["zone_detour_danger"] and self._danger_levels() and v is not None and main:
+            lv = self._level_of(v, main)
+            since = self._fresh_since()
+            if lv is not None:
+                for e in list(self.danger.entries.values()):
+                    if e["map"] != map_ or not danger_mod.entry_counts(e, lv, self._danger_levels()) or \
+                            danger_mod.ignored(e["name"], ignore):
+                        continue
+                    always = self.danger.always(e)
+                    for q in e["pts"]:
+                        if since is None or always or q[3] >= since:
+                            out.append({"map": map_, "x": q[0], "y": q[1], "r": float(c["danger_path_yd"]),
+                                        "name": e["name"], "danger": True})
+        return out
+
+    def _split_walk(self, seg, points, why):
+        """A walk segment -> the walks through `points` (the detour), the last one keeping the segment's end and check."""
+        frm, to = dict(seg.get("from") or {}), dict(seg.get("to") or {})
+        m = to.get("map", frm.get("map"))
+        a = pt(frm.get("pos"))
+        speed = (float(seg["yd"]) / float(seg["seconds"])) if seg.get("yd") and seg.get("seconds") else RUN_YD_S
+        stops = [{"key": "Z", "kind": "point", "name": f"绕开{why}", "map": m, "pos": list(p)} for p in points]
+        out, prev = [], frm
+        for i, nxt in enumerate(stops + [to]):
+            pa, pb = pt(prev.get("pos")) or a, pt(nxt.get("pos"))
+            yd = d3(pa, pb) * 1.15 if pa is not None and pb is not None else 0.0
+            last = i == len(stops)
+            out.append({"n": 0, "kind": "walk", "from": dict(prev), "to": dict(nxt), "yd": round(yd),
+                        "seconds": round(yd / speed), "copper": 0, "basis": "detour",
+                        "check": dict(seg.get("check") or {}) if last else
+                        {"state": "unknown", "detail": f"绕开{why}的点（走到这里再 path_plan）"}})
+            prev = nxt
+        return out
+
+    def _with_detours(self, plan, v, main, move_zones, ignore=()):
+        """Every walk of the plan on the main's map whose straight line passes a zone (_zones_on) goes round it
+        (zones.detour_line): split into walks through the detour points. One that cannot: a warning, the walk as it
+        was (the start then refuses: _zone_start). -> the plan (detours: [{n, zone, points}])."""
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        here_map = mm.get("map")
+        segs = list(plan.get("segments") or [])
+        if not segs:
+            return plan
+        out, notes, warn = [], [], []
+        for s in segs:
+            m = (s.get("to") or {}).get("map", (s.get("from") or {}).get("map", here_map))
+            a, b = pt((s.get("from") or {}).get("pos")), pt((s.get("to") or {}).get("pos"))
+            zs = self._zones_on(m, move_zones, v, main, ignore) if s.get("kind") == "walk" and a and b else []
+            hit = zones_mod.line_hits(a, b, zs) if zs else []
+            if not hit:
+                out.append(s)
+                continue
+            names = "、".join(dict.fromkeys(zones_mod.label(z) for z in hit))
+            pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"])
+            if not pts:
+                warn.append(f"第 {s.get('n')} 段步行穿过 {names}，找不到绕开的路")
+                out.append(dict(s, zone_blocked=[zones_mod.label(z) for z in hit]))
+                continue
+            notes.append({"n": s.get("n"), "zone": names, "points": pts})
+            warn.append(f"第 {s.get('n')} 段步行绕开 {names}（多走 {len(pts)} 个点）")
+            out += self._split_walk(s, pts, names)
+        if not notes and not warn:
+            return plan
+        for i, s in enumerate(out):
+            out[i] = dict(s, n=i + 1)
+        return dict(plan, segments=out, total_s=sum(float(x.get("seconds") or 0) for x in out),
+                    detours=notes, warnings=list(plan.get("warnings") or []) + warn)
+
+    def _zone_start(self, plan, v, main, move_zones):
+        """-> a refusal when the end lies in a kept zone or one of avoid_zones, or a walk (not the main's first, which
+        its path_plan route judges) still passes one after the detours, else None. The danger places are the danger
+        check's (_danger_start)."""
+        mm = ((v or {}).get("members") or {}).get(main) or {}
+        here_map, here = mm.get("map"), pt(mm.get("pos"))
+        segs = list(plan.get("segments") or [])
+        end = (segs[-1].get("to") if segs else None) or plan.get("to") or {}
+        ep, em = pt(end.get("pos")), end.get("map", here_map)
+        if ep is not None:
+            for z in self._zones_on(em, move_zones, danger=False):
+                if zones_mod.inside(ep, z) and not (here is not None and em == here_map and zones_mod.inside(here, z)):
+                    return {"ok": False, "error": f"没有出发：终点在禁行区 {zones_mod.label(z)} 里（{z['x']:.0f}, "
+                                                  f"{z['y']:.0f}，半径 {z['r']:.0f} 码）；换个终点，或去掉这个禁行区",
+                            "zone": z}
+        for s in segs:
+            if s.get("zone_blocked"):
+                return {"ok": False, "error": f"没有出发：第 {s.get('n')} 段步行穿过禁行区 "
+                                              f"{'、'.join(s['zone_blocked'])}，找不到绕开的路；换路线或目标",
+                        "zone": s["zone_blocked"]}
+        return None
+
+    def _detour_now(self, mp, seg, force=None, why="禁行区"):
+        """Walking: the server's route of this walk passes a zone (force: that one, the straight line may miss it)
+        -> the walk from here through detour points replaces the rest of this segment (True), or False when none is
+        found or zone_detour_max is used up."""
+        c = self.cfg
+        if self.zone_detours >= c["zone_detour_max"] or not self.w:
+            return False
+        v = self.view_now
+        m = (((v or {}).get("members") or {}).get(self.main) or {}).get("map")
+        zs = self._zones_on(m, None, v, self.main, (self.req or {}).get("ignore_danger") or [])
+        if force is not None and force not in zs:
+            zs = zs + [force]
+        t = self.w["target"]
+        pts = zones_mod.detour_line(list(mp), list(t), zs, c["zone_detour_margin"], force=force)
+        if not pts:
+            return False
+        here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
+        pieces = self._split_walk(dict(seg, **{"from": here}), pts, why)
+        self.zone_detours += 1
+        self.log("detour", n=self.seg_i + 1, why=why, points=pts, at=r1(mp), detours=self.zone_detours)
+        self.segments[self.seg_i:self.seg_i + 1] = pieces
+        for i, x in enumerate(self.segments):
+            x["n"] = i + 1
+        self._eta()
+        self._begin_segment()
+        return True
+
     def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None,
-                  ignore_water=False):
+                  ignore_water=False, avoid_zones=None):
         """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
         _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
         memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
@@ -1403,6 +1535,14 @@ class Walker:
         main = (v or {}).get("main")
         if not main or (frm and str(frm).strip().lower() != f"char:{main}".lower()):
             return plan
+        here_map = (((v or {}).get("members") or {}).get(main) or {}).get("map")
+        if avoid_zones:   # a zone without its map: the main's
+            avoid_zones[:] = [dict(z, map=here_map) if z.get("map") is None else z for z in avoid_zones]
+        try:      # no-go zones (zones.py): a walk that passes one goes round it
+            with self.danger_lock:
+                plan = self._with_detours(plan, v, main, avoid_zones, [str(x) for x in ignore_danger or []])
+        except Exception as x:  # noqa: BLE001  a help: the plan as route made it (the start still checks the zones)
+            self.log("zone_error", error=f"detour: {type(x).__name__}: {str(x)[:160]}")
         if self._danger_levels():
             ignore = [str(x) for x in ignore_danger or []]
             with self.danger_lock:
@@ -1543,7 +1683,7 @@ class Walker:
         return None
 
     def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None, notify=None,
-              loot=None, ignore_danger=None, ignore_danger_in_view=False, ignore_water=False):
+              loot=None, ignore_danger=None, ignore_danger_in_view=False, ignore_water=False, avoid_zones=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
         walk_only: one walk (make_plan). notify: {to, reply_to?, subject_prefix?, cc?} (checked by the HTTP side):
@@ -1559,11 +1699,16 @@ class Walker:
         if bad:
             return bad
         main = self.deps.view()["main"]
-        plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only, allow=allow)
+        plan = plan if plan is not None else self.make_plan(to, avoid=avoid, walk_only=walk_only, allow=allow,
+                                                            ignore_danger=ignore_danger, avoid_zones=avoid_zones)
         if not plan.get("ok"):
             return plan
         ignore = [str(x) for x in ignore_danger or []]
         v0 = self.deps.view()
+        blocked = self._zone_start(plan, v0, main, avoid_zones or [])
+        if blocked:
+            self.log("zone_refused", to=to, main=main, why=blocked["error"])
+            return blocked
         if self._danger_levels():         # review npc 7: the start judges the end and later walks by the memory, which
             self.danger_sight_t = 0.0     # idle reads the cache only every 15 s: read it now (two GETs, ~36 ms)
             try:
@@ -1592,7 +1737,8 @@ class Walker:
                                           "loot": bool(self.cfg["loot"]) if loot is None else bool(loot),
                                           "ignore_danger": ignore,
                                           "ignore_danger_in_view": bool(ignore_danger_in_view),
-                                          "ignore_water": bool(ignore_water)}, plan, main
+                                          "ignore_water": bool(ignore_water),
+                                          "avoid_zones": list(avoid_zones or [])}, plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
         self.mage_wait, self.rest_saved = False, None
@@ -1605,6 +1751,7 @@ class Walker:
         self.w = self.f = None
         self._reset_timers()
         self.replans, self.t0 = 0, t0
+        self.zone_detours = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.danger_hit = self.water_hit = None
@@ -3701,7 +3848,26 @@ class Walker:
                  last_path=path)                       # kept when a pause clears the path (a boat's wait point)
         self._restart_progress()
         self._ship_wait_cut(seg, mp)                # small-3 item 1: a ship's pier: the walk ends at the wait point
-        bad = self._danger_path(mp, w["path"], seg) or self._water_path(mp, w["path"])   # small-4 C: water on it
+        zs = self._zones_on((((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"), None,
+                            danger=False)
+        crossed = zones_mod.path_hits([list(mp)] + [list(q) for q in w["path"]], zs)
+        if crossed:   # no-go zones: go round (zones.py), else stop
+            z = crossed[0]
+            if self._detour_now(mp, seg, force=z, why=f"禁行区 {zones_mod.label(z)}"):
+                return
+            return self._stop(f"规划的路线穿过禁行区 {zones_mod.label(z)}（{z['x']:.0f}, {z['y']:.0f}，半径 "
+                              f"{z['r']:.0f} 码），找不到绕开的路：交回给执行者")
+        dbad = self._danger_path(mp, w["path"], seg)
+        if dbad and self.cfg["zone_detour_danger"] and (self.danger_hit or {}).get("where") == "path":
+            first = (self.danger_hit.get("hits") or [None])[0]
+            if first and first.get("at"):
+                z = {"map": (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"),
+                     "x": float(first["at"][0]), "y": float(first["at"][1]), "r": float(self.cfg["danger_path_yd"]),
+                     "name": first["name"], "danger": True}
+                if self._detour_now(mp, seg, force=z, why=f"高等级怪 {first['name']}"):
+                    self.danger_hit = None
+                    return
+        bad = dbad or self._water_path(mp, w["path"])   # small-4 C: water on it
         if bad:
             return self._stop(bad)
         mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path's depth below the main
@@ -3823,7 +3989,9 @@ class Walker:
                     return self._stop(why + f"；已经重新规划 {self.replans} 次")
                 self.busy = "重新规划路线"
                 try:
-                    plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"), allow=self.req.get("allow"))
+                    plan = self.make_plan(self.req["to"], avoid=self.req.get("avoid"), allow=self.req.get("allow"),
+                                          ignore_danger=self.req.get("ignore_danger"),
+                                          avoid_zones=self.req.get("avoid_zones"))
                 finally:
                     self.busy = None
                 if not plan.get("ok"):

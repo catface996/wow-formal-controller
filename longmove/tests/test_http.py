@@ -1104,7 +1104,8 @@ class Backoff(unittest.TestCase):
         self.assertEqual(live.pace_wait("Owenlight"), 0.0, "no call yet")
         live.call_patient("Owentank", "move_to", x=1, y=2, z=3)
         self.assertEqual(slept, [3.0, 2.0])
-        tank = [m for m, s, _ in sent if s == "wow_owenzb"]
+        tank_server = sent[0][1]                             # Owentank's server in collector/config.json
+        tank = [m for m, s, _ in sent if s == tank_server]
         self.assertEqual([round(b - a, 3) for a, b in zip(tank, tank[1:])], [3.0, 3.0])
 
     def test_call_now_is_not_held_by_the_backoff_and_counts_for_the_next(self):

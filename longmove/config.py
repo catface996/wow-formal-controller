@@ -159,6 +159,17 @@ DEFAULTS_RANGED = {
     # kind since 2026-12-08 16:12 ("精英、稀有、敌对 NPC 比主力高 3 级以上就拒绝或停下；普通怪要高 7 级以上才拦")
     "danger_levels": (7, 0, 30),        # a normal mob this many levels above the main counts (0: normal mobs never)
     "danger_levels_elite": (3, 0, 30),  # an elite / rare / boss or a hostile NPC (0: never)
+    # packs (wow commander 2026-12-12, msg_c68c1cb72e3b plan 3; danger.py in_packs): normal mobs this many levels
+    # above the main count when danger_pack_n of them (itself included) stand within danger_pack_yd (0: no packs)
+    "danger_pack_levels": (3, 0, 30),
+    # no-go zones and detours (wow commander 2026-12-12; zones.py): a walk round the kept zones (zones.json), a move's
+    # avoid_zones and (zone_detour_danger 1) the danger check's places; zone_detour_margin yd beyond a zone's edge;
+    # zone_detour_max detours inserted while walking one move (then it stops as before)
+    "zone_detour_danger": (1, 0, 1),
+    "zone_detour_margin": (10.0, 2.0, 100.0),
+    "zone_detour_max": (6, 0, 50),
+    "danger_pack_n": (3, 2, 20),
+    "danger_pack_yd": (30.0, 5.0, 100.0),
     # hostile NPC guards (Supervisor 2026-12-08 after the Tarren Mill Deathguards: "敌对阵营城镇的守卫一律算危险，用更大的
     # 范围"; then "危险 NPC 只算守卫类，也就是敌对、而且除了 gossip 没有任何服务角色的 ... 80 码只在主力还在 80 码外时用")
     "danger_guards_all": (1, 0, 1),       # 1: a hostile NPC guard (roles gossip alone or none) counts whatever its

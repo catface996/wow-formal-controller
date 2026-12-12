@@ -477,6 +477,7 @@ class Live:
         self.fights_path = ROOT / "data" / "longmove" / "fights.json"
         self.danger_path = ROOT / "data" / "longmove" / "danger.json"
         self.water_path = ROOT / "data" / "longmove" / "water.json"
+        self.zones_path = ROOT / "data" / "longmove" / "zones.json"   # no-go zones (zones.py)
         self.outbox_path = ROOT / "data" / "longmove" / "notify_outbox.json"
         self.decisions_dir = ROOT / "data" / "decisions"   # the guards' decision records (shore_waits)
         self.marks_dir = ROOT / "data" / "marks"   # the live guards' mob marks (sheep): never data/marks-dry

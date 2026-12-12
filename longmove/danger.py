@@ -49,6 +49,12 @@ capital (the zone of its nearest viewer, as the sightings cache keeps it, stored
 Capitals.yd (15) when that is smaller than the usual radius, inside-its-range included; hostile NPCs and guards keep
 their rules. The place alone decides, not where the main or the route point is: a move to Stormwind starts outside it.
 
+Packs (wow commander 2026-12-12, user confirmed, msg_c68c1cb72e3b plan 3; 09:47 the five walked into a camp of level
+38-39 Thundering Exiles in Arathi with a level 35 main and all died): a normal-rank hostile creature (no NPC, no
+elite / rare / boss: those have their own line) at least pack_levels above the main counts when at least pack_n such
+mobs (itself included) stand within pack_yd of it in one view; one alone does not. Its memory entry gets the pack flag
+and then counts at pack_levels like the view did (its places keep the 120 s like every other normal mob).
+
 path_plan cannot avoid an area, so "绕开" is left to the executor: the walker refuses or stops and names the mob."""
 import math
 
@@ -154,17 +160,19 @@ class Levels:
     or a hostile NPC, `normal` for the rest; 0 turns that kind off (Supervisor 2026-12-08: 3 and 7). guards_all: a
     hostile NPC guard (is_guard) counts whatever its level. All three off: the whole check is off."""
 
-    def __init__(self, normal, big, guards_all=False):
+    def __init__(self, normal, big, guards_all=False, pack_levels=0, pack_n=3, pack_yd=30.0):
         self.normal, self.big, self.guards_all = normal, big, bool(guards_all)
+        self.pack_levels, self.pack_n, self.pack_yd = pack_levels, int(pack_n), float(pack_yd)   # 0: no packs
 
     def of(self, rank=None, npc=False):
         return self.big if npc or str(rank or "").lower() in BIG_RANKS else self.normal
 
     def __bool__(self):
-        return bool(self.normal or self.big or self.guards_all)
+        return bool(self.normal or self.big or self.guards_all or self.pack_levels)
 
     def to_json(self):
-        return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_guard": self.guards_all}
+        return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_guard": self.guards_all,
+                "pack": {"levels": self.pack_levels, "n": self.pack_n, "yd": self.pack_yd}}
 
 
 def counts(level, main_level, levels, rank=None, npc=False, guard=False):
@@ -175,6 +183,31 @@ def counts(level, main_level, levels, rank=None, npc=False, guard=False):
     n = levels.of(rank, npc or guard) if isinstance(levels, Levels) else levels
     return (bool(n) and isinstance(level, (int, float)) and not isinstance(level, bool)
             and isinstance(main_level, (int, float)) and level >= main_level + n)
+
+
+def pack_counts(level, main_level, levels):
+    """A pack mob of this level counts for a main of main_level (Levels.pack_levels above it; 0: packs off)."""
+    return (isinstance(levels, Levels) and bool(levels.pack_levels) and isinstance(level, (int, float))
+            and not isinstance(level, bool) and isinstance(main_level, (int, float))
+            and level >= main_level + levels.pack_levels)
+
+
+def in_packs(mobs, main_level, levels):
+    """The id()s of the view's hostile mobs that count as a pack (see the module's text): normal-rank creatures, no
+    NPC or guard, pack_counts, with at least pack_n of them (itself included) within pack_yd (2-D)."""
+    if not isinstance(levels, Levels) or not levels.pack_levels:
+        return set()
+    cand = [m for m in hostile_mobs(mobs) if m.get("kind") != "npc" and not is_guard(m)
+            and str(m.get("rank") or "").lower() not in BIG_RANKS and pack_counts(m["level"], main_level, levels)]
+    if len(cand) < levels.pack_n:
+        return set()
+    return {id(m) for m in cand if sum(1 for o in cand if d2(m["pos"], o["pos"]) <= levels.pack_yd) >= levels.pack_n}
+
+
+def entry_counts(e, main_level, levels):
+    """A memory entry counts for the main now: by its kind's line, or as a pack mob (its pack flag)."""
+    return (counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard"))
+            or (bool(e.get("pack")) and pack_counts(e["level"], main_level, levels)))
 
 
 def any_level(levels, guard):
@@ -255,6 +288,8 @@ def describe(h, main, main_level):
         rel = (f"比主力 {main} 高 {over} 级" if over > 0 else f"比主力 {main} 低 {-over} 级" if over < 0
                else f"和主力 {main} 同级")
     tail = "，守卫不论等级都算" if h.get("any_level") else ""
+    if h.get("pack"):
+        tail += "，成群出现，几只聚在一起才算"
     if h.get("capital_yd") is not None:
         tail += f"，主城 {h.get('zone')} 里只算 {h['capital_yd']:g} 码内"
     return f"{h['name']}（{h['level']:g} 级{rank}，{rel}{tail}）"
@@ -297,6 +332,8 @@ class Memory:
                 self.entries[key] = {"name": str(e["name"]), "map": int(e["map"]), "level": float(e["level"]),
                                      "rank": e.get("rank"), "t": float(e.get("t") or 0), "pts": pts,
                                      "npc": bool(e.get("npc")), "guard": bool(e.get("guard"))}
+                if e.get("pack") is True:
+                    self.entries[key]["pack"] = True
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
             if e.get("seed") is True or seeded(e["name"]):
@@ -322,6 +359,7 @@ class Memory:
         if map_ is None or not levels or not isinstance(main_level, (int, float)):
             return False
         changed = False
+        packs = in_packs(mobs, main_level, levels)
         for m in hostile_mobs(mobs):
             key = f"{int(map_)}|{m['name']}"
             e = self.entries.get(key)
@@ -332,7 +370,8 @@ class Memory:
                 e["guard"], changed = g, True      # its roles say so: also when it does not count now (follow-up
                 #                                    review: a quest NPC below the main once read without roles stayed
                 #                                    a guard, every later ["questgiver"] reading skipped before this)
-            if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc, guard):
+            if not counts(m["level"], main_level, levels, m.get("rank") or (e or {}).get("rank"), npc, guard) \
+                    and id(m) not in packs:
                 continue
             p = [float(m["pos"][0]), float(m["pos"][1]), float(m["pos"][2]) if len(m["pos"]) > 2 else 0.0]
             t = m.get("t") if isinstance(m.get("t"), (int, float)) and not isinstance(m.get("t"), bool) else now
@@ -347,6 +386,8 @@ class Memory:
                 e["seed"], changed = True, True
             if m.get("kind") == "npc" and not e.get("npc"):
                 e["npc"], changed = True, True
+            if id(m) in packs and e.get("pack") is not True:
+                e["pack"], changed = True, True
             if bool(e.get("guard")) != guard:
                 e["guard"], changed = guard, True
             e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), \
@@ -393,8 +434,7 @@ class Memory:
             return []
         out = []
         for e in list(self.entries.values()):
-            if e["map"] != map_ or not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"),
-                                              e.get("guard")) or ignored(e["name"], ignore):
+            if e["map"] != map_ or not entry_counts(e, main_level, levels) or ignored(e["name"], ignore):
                 continue
             always = self.always(e)
             if always and before is not None:
@@ -414,6 +454,9 @@ class Memory:
                 h = max(found, key=lambda h: h["seen_t"]) if latest else min(found, key=lambda h: h["yd"])
                 if always and since is not None and h["seen_t"] < since:
                     h["always"] = always
+                if e.get("pack") and not counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"),
+                                                e.get("guard")):
+                    h["pack"] = True                # it counts only as a pack mob
                 out.append(h)
         return sorted(out, key=lambda h: h["yd"])
 
@@ -530,7 +573,7 @@ class Memory:
             return max(e["pts"], key=lambda q: q[3]) if e["pts"] else None
         return [{"name": e["name"], "map": e["map"], "level": e["level"], "rank": e.get("rank"),
                  "npc": e.get("npc"), "guard": e.get("guard"), "seed": bool(e.get("seed")), "always": self.always(e),
-                 "counts_now": counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard")),
+                 "pack": bool(e.get("pack")), "counts_now": entry_counts(e, main_level, levels),
                  "places": len(e["pts"]),
                  "fresh_places": sum(1 for q in e["pts"] if since is None or self.always(e) or q[3] >= since),
                  "gone_places": len(e.get("gone") or ()),
@@ -552,10 +595,12 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radiu
     if not levels or not isinstance(main_level, (int, float)) or mp is None or not ahead:
         return []
     out = []
+    packs = in_packs(mobs, main_level, levels)
     for m in hostile_mobs(mobs):
         guard = is_guard(m)
         npc = m.get("kind") == "npc" or guard
-        if not counts(m["level"], main_level, levels, m.get("rank"), npc, guard) or ignored(m["name"], ignore):
+        if not (counts(m["level"], main_level, levels, m.get("rank"), npc, guard) or id(m) in packs) \
+                or ignored(m["name"], ignore):
             continue
         p = m["pos"]
         d_main, d_path = d2(p, mp), line_d2(p, [mp] + list(ahead))
@@ -566,6 +611,8 @@ def live_hits(mobs, mp, ahead, path_yd, main_level, levels, ignore=(), npc_radiu
             h = {"name": m["name"], "level": m["level"], "rank": m.get("rank"), "npc": npc, "guard": guard,
                  "any_level": any_level(levels, guard), "at": [round(float(c), 1) for c in p[:3]], "yd": round(d_path),
                  "from_main_yd": round(d_main), "in_view": True, "zone": zone}
+            if id(m) in packs:
+                h["pack"] = True
             if small < r:
                 h["capital_yd"] = small
             out.append(h)

@@ -16,7 +16,7 @@ import traceback
 
 from collector.runner import ParentWatch, running_pid
 
-from . import config
+from . import config, guards
 from .engine import Walker
 from .live import Live, utc
 
@@ -187,7 +187,8 @@ def main(argv=None):
     looter = make_looter(live, walker, live.log)
     try:
         srv = make_server(walker, lock := threading.Lock(), port,
-                          info={"pid": os.getpid(), "parent_pid": args.parent_pid or None}, looter=looter)
+                          info={"pid": os.getpid(), "parent_pid": args.parent_pid or None}, looter=looter,
+                          guard_check=guards.check)
     except OSError as e:
         print(f"longmove: cannot listen on 127.0.0.1:{port}: {e}", file=sys.stderr)
         return 2

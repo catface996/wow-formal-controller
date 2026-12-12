@@ -1,0 +1,247 @@
+"""No-go zones and detours (zones.py; wow commander 2026-12-12): kept zones, a move's avoid_zones and the danger
+check's places are gone round, at the plan and while walking; no way round refuses / stops as before."""
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from longmove import config
+from longmove import zones as Z
+from longmove.engine import Walker
+from longmove.http import make_server, serve_in_thread
+from longmove.tests.test_engine import World, walk_seg
+
+
+def zone(x, y, r, **kw):
+    return dict({"map": 0, "x": float(x), "y": float(y), "r": float(r)}, **kw)
+
+
+class Geometry(unittest.TestCase):
+    A, B = [0.0, 0.0, 0.0], [200.0, 0.0, 10.0]
+
+    def clear(self, a, pts, b, zones):
+        legs = [a] + pts + [b]
+        return all(not Z.line_hits(p, q, zones) for p, q in zip(legs, legs[1:]))
+
+    def test_a_line_that_misses(self):
+        self.assertEqual(Z.detour_line(self.A, self.B, [zone(100, 80, 30)]), [])
+
+    def test_one_zone(self):
+        zs = [zone(100, 0, 30)]
+        pts = Z.detour_line(self.A, self.B, zs)
+        self.assertEqual(len(pts), 1)
+        self.assertAlmostEqual(abs(pts[0][1]), 40.0)                 # r + margin beside the centre
+        self.assertAlmostEqual(pts[0][2], 5.0)                       # z along the line
+        self.assertTrue(self.clear(self.A, pts, self.B, zs))
+
+    def test_the_other_side_when_one_is_blocked(self):
+        zs = [zone(100, 0, 30), zone(100, 45, 20)]
+        pts = Z.detour_line(self.A, self.B, zs)
+        self.assertLess(pts[0][1], 0)
+        self.assertTrue(self.clear(self.A, pts, self.B, zs))
+
+    def test_two_in_a_row(self):
+        zs = [zone(60, 0, 25), zone(140, 0, 25)]
+        pts = Z.detour_line(self.A, self.B, zs)
+        self.assertGreaterEqual(len(pts), 2)
+        self.assertTrue(self.clear(self.A, pts, self.B, zs))
+
+    def test_no_way_round(self):
+        wall = [zone(100, y, 30) for y in range(-600, 601, 40)]
+        self.assertIsNone(Z.detour_line(self.A, self.B, wall))
+
+    def test_a_zone_holding_an_end_does_not_count(self):
+        self.assertEqual(Z.detour_line(self.A, self.B, [zone(200, 0, 30)]), [])
+        self.assertEqual(Z.detour_line(self.A, self.B, [zone(0, 0, 30)]), [])
+
+    def test_force_a_zone_the_line_misses(self):
+        z = zone(100, 35, 30)                                   # the line passes 35 yd off: misses r 30
+        self.assertEqual(Z.detour_line(self.A, self.B, [z]), [])
+        pts = Z.detour_line(self.A, self.B, [z], force=z)
+        self.assertTrue(pts)
+
+    def test_path_hits(self):
+        path = [[0, 0, 0], [100, 0, 0], [200, 0, 0]]
+        got = Z.path_hits(path, [zone(100, 20, 30, name="a"), zone(0, 0, 10, name="here"), zone(300, 0, 10)])
+        self.assertEqual([z["name"] for z in got], ["a"])          # not the one the main stands in
+
+
+class Store(unittest.TestCase):
+    def test_add_remove_and_kept(self):
+        p = Path(tempfile.mkdtemp()) / "zones.json"
+        s = Z.Store(p, clock=lambda: 1000.0)
+        r = s.add({"map": 0, "x": -1345, "y": -2755, "r": 45, "name": "Thundering Exile 营地"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(Z.Store(p).zones[0]["name"], "Thundering Exile 营地")
+        self.assertEqual(Z.Store(p).on(1), [])
+        self.assertTrue(s.remove(r["zone"]["id"])["ok"])
+        self.assertEqual(Z.Store(p).zones, [])
+
+    def test_bad_input(self):
+        s = Z.Store()
+        for bad in ({"x": 1, "y": 2, "r": 30}, {"map": 0, "x": 1, "y": 2, "r": 1}, {"map": 0, "x": "1", "y": 2, "r": 30},
+                    {"map": True, "x": 1, "y": 2, "r": 30}, None):
+            self.assertFalse(s.add(bad)["ok"], bad)
+        self.assertFalse(s.remove(99)["ok"])
+        self.assertFalse(s.remove("1")["ok"])
+
+    def test_a_broken_file_is_not_written_over(self):
+        p = Path(tempfile.mkdtemp()) / "zones.json"
+        p.write_text("{not json")
+        s = Z.Store(p)
+        self.assertTrue(s.error)
+        self.assertFalse(s.add(zone(1, 2, 30))["ok"])
+        self.assertEqual(p.read_text(), "{not json")
+
+    def test_avoid_zones_of_a_request(self):
+        zs, err = Z.norm_zones([{"x": 1, "y": 2, "r": 30}])
+        self.assertIsNone(err)
+        self.assertIsNone(zs[0]["map"])                         # the engine puts the main's map there
+        self.assertTrue(Z.norm_zones([{"x": 1}])[1])
+        self.assertTrue(Z.norm_zones("x")[1])
+        self.assertTrue(Z.norm_zones([zone(1, 2, 30)] * 21)[1])
+
+
+def walker(world, **over):
+    return Walker(world, dict(config.DEFAULTS, **over))
+
+
+ACROSS = [walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))]
+
+
+class Plan(unittest.TestCase):
+    def test_a_kept_zone_on_the_walk_is_gone_round(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        p = w.make_plan("0:400,0,0")
+        self.assertTrue(p["ok"])
+        self.assertEqual([s["kind"] for s in p["segments"]], ["walk", "walk"])
+        mid = p["segments"][0]["to"]["pos"]
+        self.assertAlmostEqual(abs(mid[1]), 50.0)
+        self.assertIn("绕开 营地", " ".join(p["warnings"]))
+        self.assertEqual(p["detours"][0]["zone"], "营地")
+        self.assertEqual([s["n"] for s in p["segments"]], [1, 2])
+
+    def test_avoid_zones_without_a_map_take_the_mains(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        zs, _ = Z.norm_zones([{"x": 200, "y": 0, "r": 40}])
+        p = w.make_plan("0:400,0,0", avoid_zones=zs)
+        self.assertEqual(len(p["segments"]), 2)
+        self.assertEqual(zs[0]["map"], 0)
+
+    def test_a_zone_on_another_map_is_left_alone(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        w.zones.add({"map": 1, "x": 200, "y": 0, "r": 40})
+        self.assertEqual(len(w.make_plan("0:400,0,0")["segments"]), 1)
+
+    def test_the_end_in_a_zone_refuses_the_start(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        w.zones.add({"map": 0, "x": 400, "y": 0, "r": 30, "name": "营地"})
+        r = w.start("0:400,0,0")
+        self.assertFalse(r["ok"])
+        self.assertIn("终点在禁行区 营地 里", r["error"])
+        self.assertEqual(w.phase, "idle")
+
+    def test_no_way_round_refuses_the_start(self):
+        wd = World([walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0)), walk_seg(2, (100.0, 0.0, 0.0), (400.0, 0.0, 0.0))])
+        w = walker(wd)
+        for y in range(-600, 601, 40):
+            w.zones.add({"map": 0, "x": 250, "y": y, "r": 30, "name": "墙"})
+        r = w.start("0:400,0,0")
+        self.assertFalse(r["ok"])
+        self.assertIn("找不到绕开的路", r["error"])
+
+    def test_a_danger_place_on_a_later_walk_is_gone_round(self):
+        from longmove.tests.test_engine import remembered
+        segs = [walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0)), walk_seg(2, (100.0, 0.0, 0.0), (500.0, 0.0, 0.0))]
+        wd = World(segs)
+        wd.danger_in = remembered(("Mor'Ladim", 35, (300.0, 0.0, 0.0)))
+        refused = walker(wd, zone_detour_danger=0).start("0:500,0,0")
+        self.assertFalse(refused["ok"])                       # as before: refused
+        w = walker(wd)
+        r = w.start("0:500,0,0")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(w.segments), 3)
+        self.assertGreater(abs(w.segments[1]["to"]["pos"][1]), 40.0)
+
+
+class Walking(unittest.TestCase):
+    def test_a_route_through_a_zone_goes_round_and_arrives(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])           # no zone yet: one walk
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving")
+        self.assertEqual(len(w.segments), 2, [s.get("to") for s in w.segments])
+        self.assertEqual(w.zone_detours, 1)
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_no_way_round_stops(self):
+        wd = World(ACROSS)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        for y in range(-600, 601, 40):
+            w.zones.add({"map": 0, "x": 200, "y": y, "r": 30, "name": "墙"})
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("穿过禁行区", w.why)
+
+    def test_detours_are_capped(self):
+        wd = World(ACROSS)
+        w = walker(wd, zone_detour_max=0)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        wd.run(w, 5)
+        self.assertEqual(w.phase, "stopped")
+
+
+class Http(unittest.TestCase):
+    def setUp(self):
+        self.wd = World(ACROSS)
+        self.w = walker(self.wd)
+        self.srv = make_server(self.w, threading.Lock(), 0)
+        serve_in_thread(self.srv)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def req(self, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        r = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": "application/json"},
+                                   method="GET" if body is None else "POST")
+        try:
+            with urllib.request.urlopen(r, timeout=5) as x:
+                return x.status, json.loads(x.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_zones_api(self):
+        code, r = self.req("/api/longmove/zones", {"add": {"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"}})
+        self.assertEqual((code, r["ok"]), (200, True))
+        code, st = self.req("/api/longmove/zones")
+        self.assertEqual([z["name"] for z in st["zones"]], ["营地"])
+        self.assertEqual(self.req("/api/longmove/zones", {"add": {"x": 1}})[0], 400)
+        self.assertEqual(self.req("/api/longmove/zones", {})[0], 400)
+        code, r = self.req("/api/longmove/zones", {"remove": st["zones"][0]["id"]})
+        self.assertEqual((code, r["ok"]), (200, True))
+
+    def test_plan_with_avoid_zones(self):
+        code, p = self.req("/api/longmove/plan", {"to": "0:400,0,0", "avoid_zones": [{"x": 200, "y": 0, "r": 40}]})
+        self.assertEqual((code, len(p["segments"])), (200, 2))
+        code, p = self.req("/api/longmove/plan", {"to": "0:400,0,0", "avoid_zones": [{"x": 200}]})
+        self.assertEqual(code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -339,7 +339,9 @@ IF_EXIT, SW_EXIT = (76.03, 10.5, -4.3), (80.16, 2490.88, -1.86)
 
 
 def walker(world, **over):
-    cfg = dict(config.DEFAULTS, **over)
+    # the danger checks' tests judge the refusal / stop itself: no detour round a danger place unless a test asks
+    # (zone_detour_danger 1 is the service's default; zones.py, tests/test_zones.py)
+    cfg = dict(config.DEFAULTS, **dict({"zone_detour_danger": 0}, **over))
     return Walker(world, cfg)
 
 
@@ -2883,7 +2885,8 @@ class Danger(unittest.TestCase):
                          "hostile, normal 7 or more above (not the 6 above), elite 3 or more (not the 2 above)")
         self.assertEqual(sorted(m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]),
                          ["Boulderfist Mauler", "Sky Shadow"])
-        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True})
+        self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True,
+                                                       "pack": {"levels": 3, "n": 3, "yd": 30.0}})
         self.assertEqual(w.danger_state()["npc_yd"], 80.0)
         again = walker(World(LONG))
         again.deps.danger_in = wd.saved_danger
@@ -4525,7 +4528,9 @@ class Riding(unittest.TestCase):
         the deck), so these tests still reach the rules for those on deck too early (_ship_wait_cut taken out; the
         walk that ends at the wait point, 40 yd off the deck, is ShipWaitPoint's)."""
         if old_end:
-            self.enterContext(mock.patch.object(Walker, "_ship_wait_cut", lambda *a, **k: None))
+            patch = mock.patch.object(Walker, "_ship_wait_cut", lambda *a, **k: None)
+            patch.start()                    # = self.enterContext(patch), which needs Python 3.11
+            self.addCleanup(patch.stop)
         pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
         segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
                 {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
