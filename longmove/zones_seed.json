@@ -40,6 +40,14 @@
    "r": 80.0,
    "name": "Zul'Kunda 遗迹",
    "why": "巨魔遗迹（指挥官 msg_854532b2f4c0）"
+  },
+  {
+   "map": 0,
+   "x": -12525.0,
+   "y": -715.0,
+   "r": 120.0,
+   "name": "Skullsplitter 巨魔营地",
+   "why": "39-40 级 Skullsplitter 巨魔 5 只以上成群（大副 msg_af0aaec53776，指挥官 msg_612a9130bba1）"
   }
  ]
 }
