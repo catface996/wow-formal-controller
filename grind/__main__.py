@@ -23,6 +23,8 @@ def main(argv=None):
     ap.add_argument("--centers", help="map:x,y,z;map:x,y,z;...: grind at the first, the long move takes the party to the "
                                       "next when one runs dry (--empty-s)")
     ap.add_argument("--empty-s", type=float, default=None, help="no mob to pick this long: next centre (default 60)")
+    ap.add_argument("--avoid", help="x,y,r;x,y,r...: places no mob is picked in or pulled across (besides the long "
+                                    "move's kept no-go zones)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -60,6 +62,16 @@ def main(argv=None):
             return 2
         cfg["centers"] = cs
         center = [cs[0][1], cs[0][2]]
+    avoid = []
+    for part in (a.avoid or "").split(";"):
+        if not part.strip():
+            continue
+        try:
+            x, y, r = (float(v) for v in part.split(","))
+        except ValueError:
+            print(f"grind: --avoid: bad '{part}' (x,y,r)", file=sys.stderr)
+            return 2
+        avoid.append({"x": x, "y": y, "r": r, "name": f"avoid {x:g},{y:g}"})
     if a.empty_s is not None:
         cfg["empty_s"] = a.empty_s
     if a.radius is not None:
@@ -71,7 +83,9 @@ def main(argv=None):
     pid_file = LOGS / "grind.pid"
     pid_file.write_text(f"{os.getpid()} {utc()}", encoding="utf-8")
     try:
-        why = Grind(cfg, center=center, notify=a.notify, parent_pid=a.parent_pid).run()
+        g = Grind(cfg, center=center, notify=a.notify, parent_pid=a.parent_pid)
+        g.zones = list(g.zones) + avoid
+        why = g.run()
     finally:
         try:
             if pid_file.read_text().split()[0] == str(os.getpid()):
