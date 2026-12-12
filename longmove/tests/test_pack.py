@@ -116,3 +116,38 @@ class Config(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Crowds(unittest.TestCase):
+    """Crowds (wow commander 2026-12-12 msg_d65f7a852fe8, the 17:42 Mirefin wipe): crowd_n normal mobs within crowd_yd
+    at crowd_levels or more above the main (here 6, -2, 30) count, even when none is 3 above it."""
+    C = D.Levels(7, 3, True, 3, 3, 30.0, 6, -2, 30.0)
+    NEST = [mob(i, i * 4, level=35 + i % 4, name="Mirefin Murloc") for i in range(8)]   # 35-38, 28 yd wide
+
+    def test_a_nest_of_eight_counts_a_pack_rule_alone_does_not(self):
+        self.assertEqual(D.in_packs(self.NEST, 35, L), set(), "none of them 3+ above except one 38")
+        self.assertEqual(len(D.in_crowds(self.NEST, 35, self.C)), 8)
+        self.assertEqual(len(D.in_packs(self.NEST, 35, self.C)), 8, "in_packs counts the crowd's too")
+
+    def test_too_few_too_low_or_spread_do_not(self):
+        self.assertEqual(D.in_crowds(self.NEST[:5], 35, self.C), set())
+        self.assertEqual(D.in_crowds([mob(i, i, level=32) for i in range(8)], 35, self.C), set(), "3 below")
+        self.assertEqual(D.in_crowds([mob(i, i * 40, level=36) for i in range(8)], 35, self.C), set())
+
+    def test_off_by_default(self):
+        self.assertEqual(D.in_crowds(self.NEST, 35, L), set())
+        self.assertEqual(config.DEFAULTS_RANGED["danger_crowd_n"][0] if hasattr(config, "DEFAULTS_RANGED") else 0, 0)
+        self.assertTrue(D.Levels(0, 0, False, 0, 3, 30.0, 6))
+
+    def test_learnt_with_the_crowd_flag_counts_at_the_crowd_line(self):
+        m = D.Memory()
+        self.assertTrue(m.learn(self.NEST, 1, 35, self.C, 1000.0))
+        e = m.entries["1|Mirefin Murloc"]
+        self.assertTrue(e["crowd"])
+        self.assertTrue(D.entry_counts(e, 35, self.C))
+        self.assertTrue(D.entry_counts(e, 40, self.C), "38 >= 40 - 2")
+        self.assertFalse(D.entry_counts(e, 41, self.C))
+        again = D.Memory(json.loads(json.dumps(m.to_json())))
+        self.assertTrue(again.entries["1|Mirefin Murloc"]["crowd"])
+        h = m.hits(1, [[-60.0, 0.0, 0.0], [60.0, 0.0, 0.0]], 40, 35, self.C, here=[-300.0, 0.0, 0.0])
+        self.assertEqual([x["name"] for x in h], ["Mirefin Murloc"])

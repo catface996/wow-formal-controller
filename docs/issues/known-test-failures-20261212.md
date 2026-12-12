@@ -37,3 +37,10 @@ switched it to dryrun with auto off for 13 s at 15:32.
 
 Give `config.load()` an `overlay=False` switch, or point it at a temp path in tests, so the tests never read
 `*.local.json`. The test_mcp timing failures need a separate look.
+
+## common: an intermittent hang (seen 2026-12-12 17:55)
+
+`common.tests.test_retreat.MainUnreadable` (test_a_round_without_the_main_writes_all_five_files) sometimes never
+returns and spins one CPU. It happened in 1 of 6 runs of the old code too (stash), so it predates the
+retreat_chase_hopeless change. Until it is fixed, run the suite with a timeout, e.g. `timeout 60 python3 -m unittest
+discover -s common/tests -t .`.

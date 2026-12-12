@@ -524,6 +524,32 @@ class Chased(unittest.TestCase):
             self.assertFalse(p.round(-3.0)["on"], "the party fights: no second retreat in this episode")
         self.assertEqual(len(self.ends(p)), 1)
 
+    def test_a_hopeless_fight_is_not_stopped_for(self):
+        """retreat_chase_hopeless (2026-12-12 17:41, 10 Mirefin murlocs, threat 9.8 against 6.0: 撤退 a ended it and the
+        five died): while the threat is still that many times the line, the chased end is withheld; once the most of
+        them are shed it ends as before. 0: as before (the default is 1.5, the commander msg_17d2245a01b6)."""
+        many = ("x",) + tuple(f"m{i}" for i in range(10))
+        p = self.retreat(retreat_chase_hopeless=1.5)
+        p.att["Owenheal"] = many
+        on = []
+        for k in range(30):
+            if k == 25:
+                p.att["Owenheal"] = ("x",)          # shed all but the one on him
+            on.append(p.round(-3.0)["on"])
+            if not on[-1]:
+                break
+        held = [x for x in p.log if x["retreat"] == "chase_withheld" and x.get("why") == "hopeless"]
+        self.assertTrue(held, p.log)
+        self.assertGreaterEqual(held[0]["score"], held[0]["line"] * 1.5)
+        self.assertEqual(held[0]["member"], "Owenheal")
+        self.assertTrue(all(on[:25]), "running on while it is hopeless (past 20 s)")
+        self.assertEqual([x["how"] for x in self.ends(p)], ["chased"], "then 撤退 a ends it as before")
+        p = self.retreat(retreat_chase_hopeless=0)
+        p.att["Owenheal"] = many
+        self.until_off(p)
+        self.assertEqual([x["how"] for x in self.ends(p)], ["chased"], "off: as before")
+        self.assertFalse([x for x in p.log if x.get("why") == "hopeless"])
+
     def test_less_than_20_s_does_not_end_it(self):
         """The chaser drops off after 15 s: the retreat ends out of combat, 3 s later, not chased."""
         p = self.retreat()
@@ -969,7 +995,7 @@ class Strong(unittest.TestCase):
         p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_levels": 3}
         self.assertIsNone(self.rounds(p, 25))
         p = self.retreat(level=40)
-        p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_levels_elite": 0}
+        p.pipe.cfg = {**p.pipe.cfg, "retreat_danger_levels_elite": 0, "retreat_chase_hopeless": 0}   # (one level-40 elite is hopeless)
         self.assertEqual(self.rounds(p, 25), 20, "0: that kind never counts (longmove's rule)")
 
     # Supervisor msg_fc2927e4bdde no. 2: a hostile NPC guard counts whatever its level, as longmove counts it

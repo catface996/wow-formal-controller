@@ -2886,7 +2886,8 @@ class Danger(unittest.TestCase):
         self.assertEqual(sorted(m["name"] for m in w.danger_state()["mobs"] if m["counts_now"]),
                          ["Boulderfist Mauler", "Sky Shadow"])
         self.assertEqual(w.danger_state()["levels"], {"normal": 7, "elite_rare_npc": 3, "every_hostile_guard": True,
-                                                       "pack": {"levels": 3, "n": 3, "yd": 30.0}})
+                                                       "pack": {"levels": 3, "n": 3, "yd": 30.0},
+                                                       "crowd": {"n": 0, "levels": -2, "yd": 30.0}})
         self.assertEqual(w.danger_state()["npc_yd"], 80.0)
         again = walker(World(LONG))
         again.deps.danger_in = wd.saved_danger

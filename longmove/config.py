@@ -175,6 +175,12 @@ DEFAULTS_RANGED = {
     "zone_detour_max": (6, 0, 50),
     "danger_pack_n": (3, 2, 20),
     "danger_pack_yd": (30.0, 5.0, 100.0),
+    # crowds (wow commander 2026-12-12 msg_d65f7a852fe8, the 17:42 Mirefin wipe; danger.py in_crowds): danger_crowd_n
+    # normal mobs (itself included) within danger_crowd_yd at danger_crowd_levels or more above the main (below 0:
+    # under it) count too; danger_crowd_n 0: off
+    "danger_crowd_n": (0, 0, 40),
+    "danger_crowd_levels": (-2, -10, 30),
+    "danger_crowd_yd": (30.0, 5.0, 100.0),
     # hostile NPC guards (Supervisor 2026-12-08 after the Tarren Mill Deathguards: "敌对阵营城镇的守卫一律算危险，用更大的
     # 范围"; then "危险 NPC 只算守卫类，也就是敌对、而且除了 gossip 没有任何服务角色的 ... 80 码只在主力还在 80 码外时用")
     "danger_guards_all": (1, 0, 1),       # 1: a hostile NPC guard (roles gossip alone or none) counts whatever its

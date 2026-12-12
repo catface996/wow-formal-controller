@@ -55,6 +55,11 @@ elite / rare / boss: those have their own line) at least pack_levels above the m
 mobs (itself included) stand within pack_yd of it in one view; one alone does not. Its memory entry gets the pack flag
 and then counts at pack_levels like the view did (its places keep the 120 s like every other normal mob).
 
+Crowds (wow commander 2026-12-12 msg_d65f7a852fe8, after the 17:42 wipe at a Mirefin murloc nest: ~10 normal murlocs
+at 35-38 for a level 35 main, none 3 above it, so no pack): the same, with crowd_n mobs (itself included) within
+crowd_yd at crowd_levels or more above the main (may be below 0: -2 = two levels below it); crowd_n 0: off. Its
+entry gets the crowd flag (and the pack flag, for the text) and counts at crowd_levels.
+
 path_plan cannot avoid an area, so "绕开" is left to the executor: the walker refuses or stops and names the mob."""
 import math
 
@@ -160,19 +165,22 @@ class Levels:
     or a hostile NPC, `normal` for the rest; 0 turns that kind off (Supervisor 2026-12-08: 3 and 7). guards_all: a
     hostile NPC guard (is_guard) counts whatever its level. All three off: the whole check is off."""
 
-    def __init__(self, normal, big, guards_all=False, pack_levels=0, pack_n=3, pack_yd=30.0):
+    def __init__(self, normal, big, guards_all=False, pack_levels=0, pack_n=3, pack_yd=30.0, crowd_n=0,
+                 crowd_levels=-2, crowd_yd=30.0):
         self.normal, self.big, self.guards_all = normal, big, bool(guards_all)
         self.pack_levels, self.pack_n, self.pack_yd = pack_levels, int(pack_n), float(pack_yd)   # 0: no packs
+        self.crowd_n, self.crowd_levels, self.crowd_yd = int(crowd_n), crowd_levels, float(crowd_yd)  # 0: no crowds
 
     def of(self, rank=None, npc=False):
         return self.big if npc or str(rank or "").lower() in BIG_RANKS else self.normal
 
     def __bool__(self):
-        return bool(self.normal or self.big or self.guards_all or self.pack_levels)
+        return bool(self.normal or self.big or self.guards_all or self.pack_levels or self.crowd_n)
 
     def to_json(self):
         return {"normal": self.normal, "elite_rare_npc": self.big, "every_hostile_guard": self.guards_all,
-                "pack": {"levels": self.pack_levels, "n": self.pack_n, "yd": self.pack_yd}}
+                "pack": {"levels": self.pack_levels, "n": self.pack_n, "yd": self.pack_yd},
+                "crowd": {"n": self.crowd_n, "levels": self.crowd_levels, "yd": self.crowd_yd}}
 
 
 def counts(level, main_level, levels, rank=None, npc=False, guard=False):
@@ -192,22 +200,44 @@ def pack_counts(level, main_level, levels):
             and level >= main_level + levels.pack_levels)
 
 
+def crowd_counts(level, main_level, levels):
+    """A crowd mob of this level counts for a main of main_level (Levels.crowd_levels above it; crowd_n 0: off)."""
+    return (isinstance(levels, Levels) and bool(levels.crowd_n) and isinstance(level, (int, float))
+            and not isinstance(level, bool) and isinstance(main_level, (int, float))
+            and level >= main_level + levels.crowd_levels)
+
+
+def _grouped(mobs, ok, n, yd):
+    cand = [m for m in hostile_mobs(mobs) if m.get("kind") != "npc" and not is_guard(m)
+            and str(m.get("rank") or "").lower() not in BIG_RANKS and ok(m["level"])]
+    if len(cand) < n:
+        return set()
+    return {id(m) for m in cand if sum(1 for o in cand if d2(m["pos"], o["pos"]) <= yd) >= n}
+
+
+def in_crowds(mobs, main_level, levels):
+    """The id()s of the view's hostile mobs that count as a crowd (see the module's text)."""
+    if not isinstance(levels, Levels) or not levels.crowd_n:
+        return set()
+    return _grouped(mobs, lambda lv: crowd_counts(lv, main_level, levels), levels.crowd_n, levels.crowd_yd)
+
+
 def in_packs(mobs, main_level, levels):
     """The id()s of the view's hostile mobs that count as a pack (see the module's text): normal-rank creatures, no
-    NPC or guard, pack_counts, with at least pack_n of them (itself included) within pack_yd (2-D)."""
-    if not isinstance(levels, Levels) or not levels.pack_levels:
+    NPC or guard, pack_counts, with at least pack_n of them (itself included) within pack_yd (2-D); a crowd's too."""
+    if not isinstance(levels, Levels):
         return set()
-    cand = [m for m in hostile_mobs(mobs) if m.get("kind") != "npc" and not is_guard(m)
-            and str(m.get("rank") or "").lower() not in BIG_RANKS and pack_counts(m["level"], main_level, levels)]
-    if len(cand) < levels.pack_n:
-        return set()
-    return {id(m) for m in cand if sum(1 for o in cand if d2(m["pos"], o["pos"]) <= levels.pack_yd) >= levels.pack_n}
+    out = in_crowds(mobs, main_level, levels)
+    if levels.pack_levels:
+        out |= _grouped(mobs, lambda lv: pack_counts(lv, main_level, levels), levels.pack_n, levels.pack_yd)
+    return out
 
 
 def entry_counts(e, main_level, levels):
     """A memory entry counts for the main now: by its kind's line, or as a pack mob (its pack flag)."""
     return (counts(e["level"], main_level, levels, e.get("rank"), e.get("npc"), e.get("guard"))
-            or (bool(e.get("pack")) and pack_counts(e["level"], main_level, levels)))
+            or (bool(e.get("pack")) and pack_counts(e["level"], main_level, levels))
+            or (bool(e.get("crowd")) and crowd_counts(e["level"], main_level, levels)))
 
 
 def any_level(levels, guard):
@@ -334,6 +364,8 @@ class Memory:
                                      "npc": bool(e.get("npc")), "guard": bool(e.get("guard"))}
                 if e.get("pack") is True:
                     self.entries[key]["pack"] = True
+                if e.get("crowd") is True:
+                    self.entries[key]["crowd"] = True
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 continue                    # one bad entry does not cost the rest
             if e.get("seed") is True or seeded(e["name"]):
@@ -360,6 +392,7 @@ class Memory:
             return False
         changed = False
         packs = in_packs(mobs, main_level, levels)
+        crowds = in_crowds(mobs, main_level, levels)
         for m in hostile_mobs(mobs):
             key = f"{int(map_)}|{m['name']}"
             e = self.entries.get(key)
@@ -388,6 +421,8 @@ class Memory:
                 e["npc"], changed = True, True
             if id(m) in packs and e.get("pack") is not True:
                 e["pack"], changed = True, True
+            if id(m) in crowds and e.get("crowd") is not True:
+                e["crowd"], changed = True, True
             if bool(e.get("guard")) != guard:
                 e["guard"], changed = guard, True
             e["level"], e["rank"], e["t"] = max(e["level"], float(m["level"])), m.get("rank") or e.get("rank"), \

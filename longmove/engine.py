@@ -841,7 +841,9 @@ class Walker:
         danger_levels_elite (Supervisor 2026-12-08: 7 and 3), hostile NPC guards at any level with danger_guards_all."""
         return danger_mod.Levels(self.cfg["danger_levels"], self.cfg["danger_levels_elite"],
                                  self.cfg["danger_guards_all"], self.cfg.get("danger_pack_levels", 0),
-                                 self.cfg.get("danger_pack_n", 3), self.cfg.get("danger_pack_yd", 30.0))
+                                 self.cfg.get("danger_pack_n", 3), self.cfg.get("danger_pack_yd", 30.0),
+                                 self.cfg.get("danger_crowd_n", 0), self.cfg.get("danger_crowd_levels", -2),
+                                 self.cfg.get("danger_crowd_yd", 30.0))
 
     def _danger_capitals(self):
         """danger.Capitals from the config: a rare / elite creature seen in danger_capitals counts only within

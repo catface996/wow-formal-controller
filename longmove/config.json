@@ -1,3 +1,6 @@
 {
-  "danger_levels": 6
+  "danger_levels": 6,
+  "danger_crowd_n": 6,
+  "danger_crowd_levels": -2,
+  "danger_crowd_yd": 30
 }

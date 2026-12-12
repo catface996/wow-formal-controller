@@ -249,6 +249,7 @@ class Retreat:
         #                       that member close by (撤退 a: the first counted round, the latest; a gap > CHASE_GAP_S
         #                       starts it again)
         self.withheld = None  # the last chase_withheld line: {"t", "id" (its strongest chaser)} (rate limit)
+        self.hopeless_t = None  # the last chase_withheld "hopeless" line (retreat_chase_hopeless; rate limit)
         self.strong_seen = {}  # mob id -> {"t" (the last round it was too strong), "rank", "npc", "guard", "level"
         #                        (the highest seen), "entry" (its strong() entry then)}: the too strong mobs seen
         #                        fighting the party in this retreat (follow-up review item 1; a new retreat: empty)
@@ -417,11 +418,22 @@ class Retreat:
                 # unless a too strong mob fights the party, or did within CHASE_GAP_S (decision 4 and the follow-up
                 # review item 1: it is withheld, the retreat runs on)
                 chased = self._chased(ts, counted, here, cfg.get("retreat_chase_s") or CHASE_S)
+                hopeless = cfg.get("retreat_chase_hopeless") or 0.0
                 if chased:
                     if strong:
                         line_w = self._withheld(ts, chased, strong, party_level, normal, big, guards_all)
                         if line_w:
                             logs.append(line_w)
+                        chased = None
+                    elif hopeless and line > 0 and score >= line * hopeless:
+                        # still far too many to fight (retreat_chase_hopeless x the line): running on is the only
+                        # chance (they may leash), stopping here is the wipe of 2026-12-12 17:42
+                        if ts - (self.hopeless_t or -1e9) >= WITHHELD_LOG_S:
+                            self.hopeless_t = ts
+                            logs.append({"retreat": "chase_withheld", "why": "hopeless",
+                                         "after_s": round(ts - (self.since or ts), 1), "member": chased["member"],
+                                         "mobs": chased["mobs"], "score": score, "line": round(line, 2),
+                                         "hopeless": hopeless})
                         chased = None
                     else:
                         how = "chased"
