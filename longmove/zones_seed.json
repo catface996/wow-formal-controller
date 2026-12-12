@@ -48,6 +48,14 @@
    "r": 120.0,
    "name": "Skullsplitter 巨魔营地",
    "why": "39-40 级 Skullsplitter 巨魔 5 只以上成群（大副 msg_af0aaec53776，指挥官 msg_612a9130bba1）"
+  },
+  {
+   "map": 1,
+   "x": -2580.0,
+   "y": -3965.0,
+   "r": 150.0,
+   "name": "Mirefin 鱼人巢穴（尘泥沼泽北海岸）",
+   "why": "2026-12-12 17:42 五人在这里团灭：去 Shady Rest 路上被 10 只左右 35-38 级 Mirefin 鱼人围攻，撤退 20 秒后 chased 结束（指挥官 msg_d65f7a852fe8，r150）"
   }
  ]
 }
