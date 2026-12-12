@@ -1458,10 +1458,26 @@ $('#msg-x').onclick = () => say('');
 
 const label = (id) => (lastStatus?.daemons.find((d) => d.id === id) || {}).label || ({ legacy: '旧版脚本', query: '进程查询' }[id] || id);
 
+// top bar alert (wow commander 2026-12-12 C; the 09:48 wipe: a long move walked into mobs with all five guards in
+// --dry-run): a guard that is not running live while the long move walks or a member fights -> one line, else ''
+function guardAlert(s) {
+  const off = (s.daemons || []).filter((d) => !d.infra && !(d.running && d.mode !== 'dry'));
+  if (!off.length) return '';
+  const moving = s.longmove === 'moving';
+  const fighting = (s.collector && s.collector.ageS < 10 && s.collector.fighting) || [];
+  if (!moving && !fighting.length) return '';
+  const who = off.map((d) => `${d.label}${d.running ? '（演练）' : '（没在运行）'}`).join('、');
+  const what = [moving ? '长途移动在走' : '', fighting.length ? `${fighting.join('、')} 在战斗` : ''].filter(Boolean).join('，');
+  return `⚠ ${what}，但守护 ${who} 不在实战：打架没人加血、拉怪、输出`;
+}
+
 async function refresh() {
   const s = await window.guard.status();
   lastStatus = s;
   renderCards(s);
+  const alert = guardAlert(s);
+  $('#alert').textContent = alert;
+  $('#alert').classList.toggle('show', !!alert);
   const stopped = s.daemons.filter((d) => d.stopFile).map((d) => d.label);
   const c = s.collector;
   const live = c && c.ageS < Math.max(3, 2.5 * (c.pollS || 1));

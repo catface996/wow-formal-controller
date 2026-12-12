@@ -14,7 +14,11 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+
+// Windows: processes via PowerShell / CIM, killed with taskkill. Linux (and other Unix): ps and SIGKILL.
+const IS_WIN = process.platform === 'win32';
 
 const APP_NAME = 'WOW-蜥蜴脑'; // the console's name (user 2026-12-06): window title, page header, productName, shortcut
 // productName renames the app, and with it Electron's default userData folder: keep the settings where they were
@@ -22,10 +26,16 @@ const APP_NAME = 'WOW-蜥蜴脑'; // the console's name (user 2026-12-06): windo
 app.setPath('userData', path.join(app.getPath('appData'), 'heal-guard-app'));
 
 const HERE = path.resolve(__dirname, '..'); // this app lives in the project (a packaged build does not)
-const DEFAULTS = {
+// Linux: the first python 3 found on the usual paths
+const unixPython = () => ['/usr/bin/python3', '/usr/local/bin/python3', '/usr/bin/python'].find((p) => fs.existsSync(p)) || '/usr/bin/python3';
+const DEFAULTS = IS_WIN ? {
   projectDir: fs.existsSync(path.join(HERE, 'collector', '__main__.py')) ? HERE : 'C:\\Users\\Administrator\\Desktop\\wow-formal-control',
   python: 'C:\\Program Files\\Python312\\python.exe',
   legacyDir: 'C:\\Users\\Administrator\\Desktop\\wow\\teamfight', // only to list / kill the old guards
+} : {
+  projectDir: fs.existsSync(path.join(HERE, 'collector', '__main__.py')) ? HERE : path.join(os.homedir(), 'wow-formal-control'),
+  python: unixPython(),
+  legacyDir: path.join(os.homedir(), 'wow', 'teamfight'),
 };
 const POLL_RANGE = [1, 60]; // collector/config.json poll_s (collector/config.py TUNABLES)
 const STATUS_RANGE = [1, 600]; // collector/config.json status_s
@@ -136,7 +146,20 @@ function collectorNow() {
   const m = readJson(files().mainFile);
   return { seq: d.seq, ageS: Math.round((Date.now() / 1000 - d.ts) * 10) / 10, pollS: d.poll_s, statusS: d.status_s, ms: d.round_ms,
     ok: (d.ok || []).length, total: Object.keys(d.members || {}).length, failed: d.failed || [], mobs: (d.mobs || []).length,
-    main: m && m.main ? m.main.name ?? null : undefined };
+    main: m && m.main ? m.main.name ?? null : undefined,
+    fighting: Object.entries(d.members || {}).filter(([, v]) => v && v.combat === true).map(([k]) => k) };
+}
+
+// the long move's phase for the top bar's guard alert (wow commander 2026-12-12 C): status() is synchronous, so it
+// answers the last phase read and starts a new read when that is older than 2 s (null: not known / not running)
+const moveSeen = { t: 0, phase: null, busy: false };
+function longmovePhase() {
+  if (!moveSeen.busy && Date.now() - moveSeen.t > 2000) {
+    moveSeen.busy = true;
+    longmoveState(longmoveUrl()).then((st) => { moveSeen.phase = st && typeof st.phase === 'string' ? st.phase : null; },
+      () => { moveSeen.phase = null; }).finally(() => { moveSeen.t = Date.now(); moveSeen.busy = false; });
+  }
+  return moveSeen.phase;
 }
 
 function paths(id) {
@@ -155,7 +178,11 @@ function paths(id) {
 
 function pidAlive(pid) {
   if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } // signal 0 only tests existence
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; } // signal 0 only tests existence
+  if (!IS_WIN) { // Linux: a killed process stays a zombie until its parent reaps it; that is not running
+    try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); if (s.slice(s.lastIndexOf(')') + 2, s.lastIndexOf(')') + 3) === 'Z') return false; } catch { /* no /proc */ }
+  }
+  return true;
 }
 
 function daemonStatus(id) {
@@ -174,7 +201,7 @@ function daemonStatus(id) {
 function status() {
   return {
     daemons: Object.keys(DAEMONS).map(daemonStatus), config, settings: projectSettings(), files: files(),
-    children: [...children.keys()], appPid: process.pid, collector: collectorNow(),
+    children: [...children.keys()], appPid: process.pid, collector: collectorNow(), longmove: longmovePhase(),
   };
 }
 
@@ -301,31 +328,54 @@ async function stop(id, waitS = 15) {
     error: `${waitS} 秒内没有退出（可能在等 MCP 响应），可以再等或强制结束` };
 }
 
+// Windows: taskkill /T /F. Linux: SIGKILL to the process and everything under it (the same tree taskkill /T ends),
+// then up to 3 s for it to be gone. -> { error } (null when the signal went out)
+function killTree(pid) {
+  if (IS_WIN) {
+    return new Promise((resolve) => execFile('taskkill', ['/PID', String(pid), '/T', '/F'], (e, _so, se) => resolve({ error: e ? String(se || e).trim() : null })));
+  }
+  return new Promise((resolve) => {
+    execFile('ps', ['-e', '-o', 'pid=,ppid='], { timeout: 15000, env: { ...process.env, LC_ALL: 'C' } }, async (_e, so) => {
+      const kids = new Map(); // ppid -> [pid]
+      for (const line of String(so || '').split('\n')) {
+        const m = /^\s*(\d+)\s+(\d+)/.exec(line);
+        if (m) { if (!kids.has(+m[2])) kids.set(+m[2], []); kids.get(+m[2]).push(+m[1]); }
+      }
+      const tree = [pid];
+      for (let i = 0; i < tree.length; i++) for (const k of kids.get(tree[i]) || []) if (!tree.includes(k)) tree.push(k);
+      let error = null;
+      for (const p of tree) {
+        try { process.kill(p, 'SIGKILL'); } catch (e) { if (p === pid && e.code !== 'ESRCH') error = `kill ${p}: ${e.code || e.message}`; }
+      }
+      for (let i = 0; i < 30 && pidAlive(pid); i++) await sleep(100);
+      resolve({ error });
+    });
+  });
+}
+
 function killPid(row) {
   const { pid } = row;
-  return new Promise((resolve) => {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], (e, _so, se) => {
-      // a killed process never runs its finally: clear its pid file (and an old guard's team lock) if it held them
-      const cleared = [];
-      if (!pidAlive(pid)) {
-        const pf = isDaemon(row.daemon) ? paths(row.daemon).pid
-          : row.script ? path.join(config.legacyDir, 'logs', row.script.replace(/\.py$/, '.pid')) : null;
-        const lock = row.daemon === 'legacy' ? path.join(config.legacyDir, '.lock') : null;
-        for (const f of [pf, lock].filter(Boolean)) {
-          if ((readText(f) || '').trim().split(/\s+/)[0] === String(pid)) { fs.rmSync(f, { force: true }); cleared.push(path.basename(f)); }
-        }
+  return killTree(pid).then(({ error }) => {
+    // a killed process never runs its finally: clear its pid file (and an old guard's team lock) if it held them
+    const cleared = [];
+    if (!pidAlive(pid)) {
+      const pf = isDaemon(row.daemon) ? paths(row.daemon).pid
+        : row.script ? path.join(config.legacyDir, 'logs', row.script.replace(/\.py$/, '.pid')) : null;
+      const lock = row.daemon === 'legacy' ? path.join(config.legacyDir, '.lock') : null;
+      for (const f of [pf, lock].filter(Boolean)) {
+        if ((readText(f) || '').trim().split(/\s+/)[0] === String(pid)) { fs.rmSync(f, { force: true }); cleared.push(path.basename(f)); }
       }
-      procChanged();
-      notify();
-      resolve({ ok: !pidAlive(pid), pid, cleared, error: e ? String(se || e).trim() : null });
-    });
+    }
+    procChanged();
+    notify();
+    return { ok: !pidAlive(pid), pid, cleared, error };
   });
 }
 
 // a positive whole PID, or null
 function toPid(v) { return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null; }
 
-// Force kill (taskkill /T /F), always against a fresh process query:
+// Force kill (Windows taskkill /T /F, Linux SIGKILL to the tree), always against a fresh process query:
 //   kill(pid)            that one process (a module or an old teamfight script: the per-row button)
 //   kill({ pids: [...] }) "kill all" with the list its confirm dialog showed: only those that are still this project's
 //                         modules now (list ∩ fresh query ∩ not old); the old scripts are never ended this way
@@ -388,7 +438,31 @@ function classify(r) {
   return null;
 }
 
+// Linux: `ps` lists every process (pid, ppid, seconds since start, full command line); the same filter as CIM_FILTER
+// is applied here: the program is python*, the command line names one of the four kinds (case-insensitive like CIM)
+const PS_ARGS = ['-ww', '-e', '-o', 'pid=,ppid=,etimes=,args='];
+const PS_FILTER = /-m collector|-m common|-m decide|teamfight/i;
+function psRows(text, now = Date.now()) {
+  const rows = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    if (!m) continue;
+    const cl = m[4].trim();
+    if (!/^python/i.test(path.basename(cl.split(/\s/)[0])) || !PS_FILTER.test(cl)) continue;
+    rows.push({ ProcessId: +m[1], ParentProcessId: +m[2], CommandLine: cl, Created: new Date(now - +m[3] * 1000).toISOString() });
+  }
+  return rows;
+}
+
 function runQuery() {
+  if (!IS_WIN) {
+    return new Promise((resolve, reject) => {
+      execFile('ps', PS_ARGS, { timeout: 15000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } }, (e, so, se) => {
+        if (e) { reject(new Error(String(se || e.message || e).trim().split(/\r?\n/)[0] || 'ps failed')); return; }
+        resolve(psRows(so).map(classify).filter(Boolean));
+      });
+    });
+  }
   return new Promise((resolve, reject) => {
     execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', CIM_CMD], { windowsHide: true, timeout: 15000 }, (e, so, se) => {
       if (e) { reject(new Error(String(se || e.message || e).trim().split(/\r?\n/)[0] || 'powershell failed')); return; }
@@ -592,7 +666,7 @@ ipcMain.handle('config:save', (_e, c) => {
   if (!fs.existsSync(path.join(next.projectDir, 'collector', '__main__.py'))) return { ok: false, error: `不是项目目录（没有 collector 模块）：${next.projectDir}` };
   let pyFile = false;
   try { pyFile = path.isAbsolute(next.python) && fs.statSync(next.python).isFile(); } catch { pyFile = false; }
-  if (!pyFile) return { ok: false, error: `找不到 Python：${next.python}（填 python.exe 的完整路径）` };
+  if (!pyFile) return { ok: false, error: `找不到 Python：${next.python}（${IS_WIN ? '填 python.exe 的完整路径' : '填 python3 的完整路径，比如 /usr/bin/python3'}）` };
   config = next;
   saveConfig();
   startTail();
@@ -679,9 +753,21 @@ function longmoveStop(how = null) {
     req.end(!how ? '{}' : JSON.stringify(how === 'exit' ? { exit: true } : { exit: true, how }));
   });
 }
+// the service's own pid file names a live longmove process: it runs (its HTTP may just be slow to answer: an 800 ms
+// timeout under a busy server made this app start a second one, which failed on the port, 2026-12-12)
+function longmovePidRunning() {
+  const pid = parseInt((readText(path.join(config.projectDir, 'logs', 'longmove.pid')) || '').trim().split(/\s+/)[0], 10) || null;
+  if (!pid || !pidAlive(pid)) return null;
+  if (!IS_WIN) {
+    try { if (!/longmove/.test(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8'))) return null; } catch { /* no /proc: trust the pid */ }
+  }
+  return pid;
+}
 async function ensureLongmove() {
   const url = longmoveUrl();
   if (await httpOk(url)) return { ok: true, url };
+  const running = longmovePidRunning();
+  if (running) return { ok: true, url, pid: running };
   if (!moveChild || moveChild.exitCode !== null) {
     let err = '';
     const logs = path.join(config.projectDir, 'logs');

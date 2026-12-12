@@ -141,7 +141,7 @@ const rsandbox = {
   setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
-;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards,
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert,
     TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
@@ -1745,7 +1745,7 @@ async function processChecks() {
       return child;
     },
   };
-  const fakeProcess = { pid: 99990, env: {}, argv: [], execPath: process.execPath,
+  const fakeProcess = { pid: 99990, env: {}, argv: [], execPath: process.execPath, platform: 'win32',
     kill(pid, sig) { if (sig !== 0) throw new Error('only signal 0'); if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } return true; } };
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
   const handlers = {};
@@ -1756,7 +1756,7 @@ async function processChecks() {
   const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: fakeProcess, console, URL,
     __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
-;({ setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, listProcesses, procChanged, CIM_CMD, toPid, isDaemon })`,
+;({ setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, listProcesses, procChanged, CIM_CMD, toPid, isDaemon, ensureLongmove })`,
   sandbox, { filename: 'main.js' });
   const K = handlers;
   const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-proc-'));
@@ -1875,6 +1875,16 @@ async function processChecks() {
   check('config:save checks python', bad1.ok === false && /找不到 Python/.test(bad1.error) && bad2.ok === false && good.ok === true
     && S.getConfig().python === process.execPath, [bad1, bad2, good]);
 
+  // G0. a live longmove pid in its pid file: no second service is started (its HTTP may be slow, 2026-12-12)
+  reset();
+  st.alive.add(77001);
+  fs.writeFileSync(path.join(proj, 'logs', 'longmove.pid'), '77001 2026-12-12T00:00:00Z');
+  const before = st.kids.length;
+  const ens = j(await S.ensureLongmove());
+  check('longmove pid file alive: nothing spawned', st.kids.length === before && ens.ok === true && ens.pid === 77001, [ens, st.spawn]);
+  fs.rmSync(path.join(proj, 'logs', 'longmove.pid'));
+  st.alive.delete(77001);
+
   // G. quit with the long move's service running (review-lootplus-code-followup-20261209 item 1, Supervisor
   // msg_bba252347100): its stop says exit (loot+ stops the members it sent walking first, B, then the move), and
   // only after that answer its stop file is written; the service still not gone is killed
@@ -1897,9 +1907,98 @@ async function processChecks() {
   fs.rmSync(userData, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- main.js on Linux, with stubs: ps instead of
+// PowerShell / CIM, SIGKILL to the process tree instead of taskkill. Nothing is listed or killed for real.
+async function linuxChecks() {
+  const UPY = '/usr/bin/python3';
+  const st = { alive: new Set([99990]), killed: [], ps: [], psErr: null };
+  let table = []; // [pid, ppid, etimes, args]
+  const cp = {
+    execFile(cmd, args, opts, cb) {
+      if (typeof opts === 'function') { cb = opts; opts = {}; }
+      if (cmd !== 'ps') throw new Error(`unexpected execFile ${cmd}`);
+      st.ps.push(args.join(' '));
+      const rows = table.filter((r) => st.alive.has(r[0]));
+      const out = args.join(' ').includes('args=') ? rows.map((r) => `${String(r[0]).padStart(7)} ${String(r[1]).padStart(7)} ${String(r[2]).padStart(7)} ${r[3]}`)
+        : rows.map((r) => `${String(r[0]).padStart(7)} ${String(r[1]).padStart(7)}`);
+      setImmediate(() => (st.psErr ? cb(new Error(st.psErr), '', st.psErr) : cb(null, out.join('\n') + '\n', '')));
+    },
+    spawn() { throw new Error('unexpected spawn'); },
+  };
+  const fakeProcess = { pid: 99990, env: {}, argv: [], execPath: process.execPath, platform: 'linux',
+    kill(pid, sig) {
+      if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; }
+      if (sig === 'SIGKILL') { st.killed.push(pid); st.alive.delete(pid); } else if (sig !== 0) throw new Error(`signal ${sig}`);
+      return true;
+    } };
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-user-'));
+  const handlers = {};
+  const electron = { app: { on() {}, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() {} },
+    BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
+  const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
+  const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: fakeProcess, console, URL,
+    __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
+  const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
+;({ setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, listProcesses, procChanged, psRows, PS_ARGS, IS_WIN, DEFAULTS })`,
+  sandbox, { filename: 'main.js' });
+  const K = handlers;
+  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-linux-'));
+  for (const d of ['collector', 'common', 'decide', 'data', 'logs']) fs.mkdirSync(path.join(proj, d), { recursive: true });
+  for (const d of ['collector', 'common', 'decide']) fs.writeFileSync(path.join(proj, d, '__main__.py'), '');
+  S.setConfig({ projectDir: proj, legacyDir: path.join(proj, 'teamfight') });
+
+  check('linux: not windows', S.IS_WIN === false);
+  check('linux: default python is a unix path', S.DEFAULTS.python.startsWith('/') && !/\.exe$/i.test(S.DEFAULTS.python), S.DEFAULTS.python);
+  check('linux: ps lists full command lines', j(S.PS_ARGS).join(' ') === '-ww -e -o pid=,ppid=,etimes=,args=', S.PS_ARGS);
+  // the ps filter: python programs only, the four kinds only
+  const pr = j(S.psRows([
+    '    101       1      60 /usr/bin/python3 -m collector --quiet --parent-pid 99990',
+    '    102       1       5 python3.12 -m decide Owenheal --quiet',
+    '    103       1       5 /usr/bin/bash -c python3 -m collector', // not a python program
+    '    104       1       5 /usr/bin/python3 -m http.server', // python, but none of the four
+    '    105       1       5 /home/u/venv/bin/python /home/u/wow/teamfight/team_fight.py',
+    'garbage',
+  ].join('\n'), Date.UTC(2026, 11, 12, 0, 1, 0)));
+  check('linux: ps rows filtered', pr.map((r) => r.ProcessId).join() === '101,102,105', pr);
+  check('linux: ps row fields', pr[0] && pr[0].ParentProcessId === 1 && pr[0].Created === '2026-12-12T00:00:00.000Z'
+    && pr[0].CommandLine === '/usr/bin/python3 -m collector --quiet --parent-pid 99990', pr[0]);
+
+  // the query classifies like on Windows
+  table = [[101, 1, 60, `${UPY} -m collector --quiet --parent-pid 99990`], [102, 1, 60, `${UPY} -m common --quiet --parent-pid 99990`],
+    [103, 1, 60, `${UPY} -m decide Owenheal --quiet --parent-pid 99990`], [104, 103, 30, '/usr/bin/sleep 100'], // a child of the guard
+    [202, 1, 60, `${UPY} /home/u/wow/teamfight/team_fight.py --target defend`]];
+  for (const r of table) st.alive.add(r[0]);
+  const listed = j(await S.listProcesses(true));
+  check('linux: query classifies', listed.map((x) => `${x.pid}:${x.daemon}`).join() === '101:collector,102:common,103:heal,202:legacy'
+    && listed.find((x) => x.pid === 202).script === 'team_fight.py', listed);
+
+  // kill all: the modules and their children, never the old script
+  let r = j(await K['guard:kill'](null, undefined));
+  check('linux: kill all = SIGKILL to the module trees', r.ok && st.killed.join() === '101,102,103,104' && st.alive.has(202), [r, st.killed]);
+  // one old script by its pid
+  st.killed.length = 0;
+  r = j(await K['guard:kill'](null, 202));
+  check('linux: kill an old script by its pid', r.ok && st.killed.join() === '202', [r, st.killed]);
+  // a pid not in the list is never killed
+  st.killed.length = 0; st.alive.add(4242); table.push([4242, 1, 1, '/usr/bin/vim']);
+  r = j(await K['guard:kill'](null, 4242));
+  check('linux: a pid not in the list is refused', r.ok === false && !st.killed.length, r);
+  // ps fails: start all is refused, nothing is killed
+  st.psErr = 'ps: boom';
+  const bAll = j(await K['guard:startAll'](null, {}));
+  check('linux: query failed, startAll refused', bAll.ok === false && bAll.failed[0].id === 'query' && /ps: boom/.test(bAll.failed[0].error), bAll);
+  st.psErr = null;
+  // config:save asks for a unix path
+  const bad = j(K['config:save'](null, { projectDir: proj, python: '/no/such/python3' }));
+  check('linux: config:save hint', bad.ok === false && /python3 的完整路径/.test(bad.error), bad);
+  fs.rmSync(proj, { recursive: true, force: true });
+  fs.rmSync(userData, { recursive: true, force: true });
+}
+
 // ---- the panes with the real logs (stub DOM): first load, then lines one batch at a time
 (async () => {
   try { await processChecks(); } catch (e) { check('process checks run', false, e.stack); }
+  try { await linuxChecks(); } catch (e) { check('linux checks run', false, e.stack); }
   let threw = null;
   try {
     onLines({ lines: realLines.slice(0, Math.max(1, realLines.length - 20)), reset: true });
@@ -1938,6 +2037,20 @@ async function processChecks() {
   check('module block: not running', coll && coll.st.textContent.startsWith('未运行') && coll.el.className.includes('s-') && coll.go.disabled === false && coll.sp.disabled === true, coll && [coll.st.textContent, coll.el.className]);
   check('process summary warns', els['#procs'].classList.contains('warn') && /旧版/.test(els['#proc-warn'].textContent) && /4 个在运行/.test(els['#proc-summary'].textContent),
     [els['#procs'].className, els['#proc-summary'].textContent, els['#proc-warn'].textContent]);
+
+  // top bar alert (wow commander 2026-12-12 C): a guard not live while the long move walks or a member fights
+  const G = (mode, running = true) => ({ id: 'heal', label: '治疗', infra: false, running, mode });
+  const INF = { id: 'collector', label: '采集', infra: true, running: false, mode: null };
+  const col = (fighting) => ({ ageS: 1, fighting });
+  check('alert: all live, moving and fighting -> none', R.guardAlert({ daemons: [G('live'), INF], longmove: 'moving', collector: col(['Owentank']) }) === '');
+  check('alert: dry but idle -> none', R.guardAlert({ daemons: [G('dry')], longmove: 'idle', collector: col([]) }) === '');
+  const a1 = R.guardAlert({ daemons: [G('dry'), INF], longmove: 'moving', collector: col([]) });
+  check('alert: dry while the long move walks', /长途移动在走/.test(a1) && /治疗（演练）/.test(a1) && !/采集/.test(a1), a1);
+  const a2 = R.guardAlert({ daemons: [G(null, false)], longmove: null, collector: col(['Owenblade']) });
+  check('alert: stopped guard while a member fights', /Owenblade 在战斗/.test(a2) && /治疗（没在运行）/.test(a2), a2);
+  check('alert: an old collector record does not count', R.guardAlert({ daemons: [G('dry')], longmove: null, collector: { ageS: 60, fighting: ['Owenblade'] } }) === '');
+  try { await R.refresh(); } catch (e) { threw = e; }
+  check('alert element follows refresh', !threw && els['#alert'] && typeof els['#alert'].textContent === 'string', threw && threw.stack);
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`${passed} passed, ${failed} failed (${lines} real log lines, ${other} without a format, ${realGroups.length} rows after folding)`);

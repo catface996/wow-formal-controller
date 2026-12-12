@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 
 const appDir = path.resolve(__dirname, '..');
-const exe = path.join(appDir, 'node_modules', 'electron', 'dist', 'electron.exe');
+const exe = require('electron'); // the platform's binary (electron.exe on Windows, electron on Linux)
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-smoke-'));
 const shots = path.join(__dirname, 'shots');
 const PORT = 9333;
