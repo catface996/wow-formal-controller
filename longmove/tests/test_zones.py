@@ -57,6 +57,19 @@ class Geometry(unittest.TestCase):
         self.assertEqual(Z.detour_line(self.A, self.B, [zone(200, 0, 30)]), [])
         self.assertEqual(Z.detour_line(self.A, self.B, [zone(0, 0, 30)]), [])
 
+    def test_detour_points_may_lie_in_a_zone_it_stands_in(self):
+        """2026-12-12 18:26 north of Theramore (wow commander msg_3bfc6bf9aa70): the main stood inside the operator's
+        r250 avoid zone, a danger place lay ahead; every point beside it was in the big zone too -> "找不到绕开的路".
+        A zone holding the start is walked out of anyway: its inside is no obstacle for the detour points."""
+        big = zone(50, 0, 250)                      # holds A
+        small = zone(100, 0, 30)
+        pts = Z.detour_line(self.A, self.B, [big, small])
+        self.assertTrue(pts, "a way round the small one")
+        self.assertTrue(self.clear(self.A, pts, self.B, [small]))
+        self.assertIsNone(Z.detour_line(self.A, [400.0, 0.0, 0.0], [zone(50, 0, 30), small,
+                                                                     *[zone(100, y, 30) for y in range(-600, 601, 40)]]),
+                          "a zone it does not stand in still blocks the points")
+
     def test_force_a_zone_the_line_misses(self):
         z = zone(100, 35, 30)                                   # the line passes 35 yd off: misses r 30
         self.assertEqual(Z.detour_line(self.A, self.B, [z]), [])

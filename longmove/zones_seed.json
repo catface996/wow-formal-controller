@@ -56,6 +56,14 @@
    "r": 150.0,
    "name": "Mirefin 鱼人巢穴（尘泥沼泽北海岸）",
    "why": "2026-12-12 17:42 五人在这里团灭：去 Shady Rest 路上被 10 只左右 35-38 级 Mirefin 鱼人围攻，撤退 20 秒后 chased 结束（指挥官 msg_d65f7a852fe8，r150）"
+  },
+  {
+   "map": 1,
+   "x": -3500.0,
+   "y": -3730.0,
+   "r": 160.0,
+   "name": "塞拉摩北面水道（尘泥沼泽）",
+   "why": "2026-12-12 18:24 去 Shady Rest 的路线穿过这条水道，主力潜水没气停下；Murk Thresher、Muckshell 40-43 级，Darkfang Venomspitter 37-38 级。半径 160：塞拉摩出城的大路最近约 194 码（指挥官 msg_3bfc6bf9aa70）"
   }
  ]
 }

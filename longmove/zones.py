@@ -120,8 +120,11 @@ def detour_line(a, b, zones, margin=10.0, depth=0, force=None):
     best = None
     for pts in _candidates(a, b, z, margin):
         pts3 = [[round(p[0], 1), round(p[1], 1), round(_z_at(a, b, p), 1)] for p in pts]
-        if any(any(inside(p, q) for q in zones) for p in pts3):
-            continue                                   # a point inside another zone
+        if any(any(inside(p, q) for q in zones if not inside(a, q)) for p in pts3):
+            continue                                   # a point inside another zone (not one it already stands in:
+            #                                            2026-12-12 18:26 north of Theramore the main stood inside the
+            #                                            operator's r250 avoid zone, every point beside the Murk
+            #                                            Thresher place was in it too, "找不到绕开的路")
         legs = [a] + pts3 + [b]
         full, ok = [], True
         for i in range(len(legs) - 1):
