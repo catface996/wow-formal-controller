@@ -424,6 +424,47 @@ class Table(unittest.TestCase):
         self.assertEqual((d["by"], act(d)["pos"]), ("Owenheal/A_breath/surface_stalled", [30.0, 0.0, 1.0]))
         self.assertEqual(lines(p, HEAL)[-1]["progress_yd"], 0.5)
 
+    def test_row_unstuck(self):
+        """wow commander 2026-12-12 msg_b7cea7cbbe26: surfacing due, two ways without progress -> the server's unstuck
+        (a warning line); its answer: accepted -> not again for 10 min; refused with ready_in_s -> not before."""
+        p = self.p
+        under(p, HEAL, None, pos=(30, 0, 1))
+        p.round()
+        surface_start(self, p, HEAL, 20, (10, 0, -15))
+        seen, k = [], 0
+        while "unstuck" not in seen and k < 20:
+            under(p, HEAL, 18 - k * 0.5, pos=(10, 0, -15))
+            seen.append(case(p.round()[HEAL]))
+            k += 1
+        self.assertIn("unstuck", seen, seen)
+        self.assertEqual(tools(p, HEAL)[-1], "unstuck")
+        warn = [x for x in lines(p, HEAL) if x["breath"] == "unstuck"][-1]
+        self.assertEqual(warn["level"], "警告")
+        self.assertGreaterEqual(warn["failed_ways"], 2)
+        self.assertLessEqual(seen.count("surface_stalled"), 2, "two failed ways, then unstuck")
+        under(p, HEAL, 8, pos=(10, 0, -15))
+        d = p.round()[HEAL]
+        self.assertNotEqual(case(d), "unstuck", "learnt: on cooldown, the surfacing rows go on")
+        u = p.guards[HEAL].memory["breath_unstuck"]
+        self.assertGreater(u["until"] - p.now[0], 500, "accepted (the fake says OK): 10 minutes")
+
+    def test_no_unstuck_in_a_fight(self):
+        from decide.trees import breath
+        import types
+        c = types.SimpleNamespace(memory={}, flags={"breath": {"due": "warning"}}, now=100.0, my={"pos": [0, 0, -5]},
+                                  me={"attackers": [{"id": "1"}]})
+        orig = breath.fighting
+        try:
+            breath.fighting = lambda c: True
+            self.assertFalse(breath.w_unstuck(c))
+            breath.fighting = lambda c: False
+            c.memory[breath.EPISODE] = {"stalls": 2}
+            self.assertTrue(breath.w_unstuck(c))
+            c.memory[breath.UNSTUCK_KEY] = {"until": 200.0}
+            self.assertFalse(breath.w_unstuck(c), "on cooldown")
+        finally:
+            breath.fighting = orig
+
     def test_row_surface_on(self):
         """Progress: the same way again every 3 s (without the row nothing would be sent: the tree goes on)."""
         p = self.p
@@ -444,12 +485,12 @@ class Table(unittest.TestCase):
 
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in breath.TABLE],
-                         ["unfollow", "surface_first", "surface_refused", "surface_wait", "surface_unjudged",
+                         ["unfollow", "unstuck", "surface_first", "surface_refused", "surface_wait", "surface_unjudged",
                           "surface_there", "surface_stalled", "surface_on"])
         self.assertEqual(breath.RULE.name, "A_breath")
         self.assertEqual([r.name for r in breath.RULE.children], [row[0] for row in breath.TABLE], "the tree is the table")
         self.assertEqual([r.then for r in breath.RULE.children], [row[2] for row in breath.TABLE])
-        self.assertLessEqual({row[2] for row in breath.TABLE},
+        self.assertLessEqual({row[2] for row in breath.TABLE} - {breath.t_unstuck},
                              {breath.t_unfollow, breath.t_first, breath.t_refused, breath.t_hold, breath.t_resend_keep,
                               breath.t_stalled, breath.t_resend},
                              "every then gives HOLD or an action, never None (a None would fall through)")
@@ -959,6 +1000,8 @@ class MainAboveSwitch(unittest.TestCase):
         self.assertIsNone(seen[False][1], "and A_breath ends it: the tree decides")
 
 
+@mock.patch.object(breath, "UNSTUCK_FAILS", 99)     # these replay the surfacing ways themselves; the unstuck row
+@mock.patch.object(breath, "UNSTUCK_STILL_S", 1e9)  # (2026-12-12) is tested in Table.test_row_unstuck
 class Dry(unittest.TestCase):
     """Small-4 A (Supervisor msg_5486c43a8f97, 2026-12-10 Duskwood): the first real step walks to a dry point at least
     MIN_AWAY_YD (8) yd away in 2-D that it can reach (reach_yd), from its own dry trail (newest first), else the
@@ -1866,6 +1909,8 @@ MAIN_LIVE = (-780.0, -280.0, 20.0)
 PAIR = (HEAL, FROST)
 
 
+@mock.patch.object(breath, "UNSTUCK_FAILS", 99)     # these replay the surfacing ways themselves; the unstuck row
+@mock.patch.object(breath, "UNSTUCK_STILL_S", 1e9)  # (2026-12-12) is tested in Table.test_row_unstuck
 class Hillsbrad20261209(unittest.TestCase):
     """Rebuilt from logs/decide_Owenheal.jsonl, decide_Owenfrost.jsonl, longmove.jsonl: both stood at SPOT (they
     breathed there until 12:09:56, so the last point with air is where they stand), the bar from 60 s down, the server
@@ -2226,6 +2271,8 @@ class Lake(DuskRiver):
         return "shallows" if math.hypot(pos[0] - LAKE_AIR[0], pos[1] - LAKE_AIR[1]) <= 2.5 else "deep"
 
 
+@mock.patch.object(breath, "UNSTUCK_FAILS", 99)     # these replay the surfacing ways themselves; the unstuck row
+@mock.patch.object(breath, "UNSTUCK_STILL_S", 1e9)  # (2026-12-12) is tested in Table.test_row_unstuck
 class AirFarLastWay(unittest.TestCase):
     """review-small4-followup-20261210 medium 2: the air point out of reach is skipped "far" only to put the other ways
     first; when nothing else is known it is the last way ("air_far", WAYS' last). The reviewer's probe: it breathed last
@@ -2544,6 +2591,8 @@ def _road_at(yd):
     return pts[0] if yd <= math.dist(pts[0], MN_STUCK) else pts[-1]
 
 
+@mock.patch.object(breath, "UNSTUCK_FAILS", 99)     # these replay the surfacing ways themselves; the unstuck row
+@mock.patch.object(breath, "UNSTUCK_STILL_S", 1e9)  # (2026-12-12) is tested in Table.test_row_unstuck
 class Menethil20261210(unittest.TestCase):
     """Supervisor msg_d6a82e1f14ae: what small-4's tree does for Owentank with that day's data, one round a second from
     17:36:20.5. As it happened: nothing until 17:37:02 (stage 1, then stuck at stage 1: surfacing is due at 30 s left,
@@ -2972,6 +3021,8 @@ class BesideTheShip(unittest.TestCase):
                             (who, sent))
 
 
+@mock.patch.object(breath, "UNSTUCK_FAILS", 99)     # these replay the surfacing ways themselves; the unstuck row
+@mock.patch.object(breath, "UNSTUCK_STILL_S", 1e9)  # (2026-12-12) is tested in Table.test_row_unstuck
 class AirPointMap(unittest.TestCase):
     """Supervisor msg_8cbe952e2525 (review-small4-followup2-20261210 low 3, the reviewer's probe_airmap.py): the last
     point with air carries the map it was taken on, and air / air_far (and every dry way) take only a point of the

@@ -161,6 +161,7 @@ pass; console key kind 「水下呼吸」):
             ashore (its own status says not swimming), n. Not while its own bar drains or its status is stale.
   log_error a log line failed; never changes the decision."""
 import math
+import re
 
 from decide.tree import HOLD, Group, Rule
 from .shared import ARRIVE_YD, TICK_SLACK_S, dist, same_map, travel_hold
@@ -559,6 +560,12 @@ def prepare(c):
     "due": due()} for the rows."""
     m = c.memory
     pos = c.my.get("pos")
+    last = getattr(c, "last", None) or {}
+    u = m.get(UNSTUCK_KEY) or {}
+    if (last.get("action") or {}).get("do") == "unstuck" and (last.get("t") or 0) > (u.get("learned_t") or 0):
+        learn_unstuck(c, last.get("action"), last.get("result"))
+        m.setdefault(UNSTUCK_KEY, {})["learned_t"] = last.get("t")
+    _note_still(c, pos)
     _track(c, pos)
     _keep_main_dry(c)        # the main's own status: also while its own is stale
     r = reading(c)
@@ -974,9 +981,75 @@ def t_first(c):
 
 def t_refused(c):
     ep, res = _ep(c), (c.last or {}).get("result") or {}
+    ep["stalls"] = (ep.get("stalls") or 0) + 1
     ep["up"]["refused"] = True
     _fail(ep)
     return _go(c, "refused", error=str(res.get("error") or "")[:160])
+
+
+# unstuck under water (wow commander 2026-12-12 msg_b7cea7cbbe26: 23:4x Owenheal stuck at z -21 with 33 s of air,
+# move_to / decide.manual no help, the server's unstuck freed him; Owentank and Owenlight drowned at -4451,-4241):
+# surfacing due and either UNSTUCK_FAILS ways tried without progress or still (STUCK_YD) for UNSTUCK_STILL_S -> the
+# server's unstuck (out of combat only, once every 10 min): refused or on cooldown -> the surfacing rows go on.
+UNSTUCK_FAILS, UNSTUCK_STILL_S = 2, 30.0
+UNSTUCK_KEY = "breath_unstuck"   # memory: {"t": its last try, "until": not before (the server's ready_in_s / 600 s)}
+UNSTUCK_COOLDOWN_S = 600.0
+STILL = "breath_still"           # memory: {"pos", "since"}: where it has stood (within STUCK_YD) and since when
+
+
+def _still_for(c):
+    """Seconds it has stayed within STUCK_YD of one place (memory STILL, kept by prepare)."""
+    st = c.memory.get(STILL) or {}
+    return c.now - st["since"] if st.get("since") is not None else 0.0
+
+
+def _note_still(c, pos):
+    st = c.memory.get(STILL)
+    if not pos:
+        return
+    if not st or dist(st["pos"], pos) >= STUCK_YD:
+        c.memory[STILL] = {"pos": list(pos), "since": c.now}
+
+
+def w_unstuck(c):
+    """Surfacing due, out of combat, the server's unstuck not on cooldown (memory), and stuck: UNSTUCK_FAILS ways failed
+    this episode, or still for UNSTUCK_STILL_S."""
+    if not _due(c) or fighting(c):
+        return False
+    u = c.memory.get(UNSTUCK_KEY) or {}
+    if c.now < (u.get("until") or 0.0):
+        return False
+    ep = _ep(c)
+    # still for 30 s counts once a surfacing way was tried this episode (the dry ways first: they are usually nearer)
+    return (ep.get("stalls") or 0) >= UNSTUCK_FAILS or (ep.get("up") is not None and _still_for(c) >= UNSTUCK_STILL_S)
+
+
+def t_unstuck(c):
+    r, ep = _r(c), _ep(c)
+    c.memory[UNSTUCK_KEY] = {"t": c.now, "until": c.now + RESEND_S * 2}   # the result's learn sets the cooldown
+    log(c, "unstuck", lambda: {"level": "警告", "left_s": r.get("left_s"), "at": _p(c.my.get("pos")),
+                               "failed_ways": ep.get("stalls") or 0, "still_s": round(_still_for(c), 1)})
+    return {"do": "unstuck", "why": f"breath {r.get('left_s', 0):.0f} s left, stuck under water: unstuck"}
+
+
+def learn_unstuck(c, action, result):
+    """After an unstuck: accepted -> not again for UNSTUCK_COOLDOWN_S; refused -> its ready_in_s (or the cooldown)
+    and a warning line; the surfacing rows go on either way."""
+    if (action or {}).get("do") != "unstuck":
+        return
+    u = c.memory.setdefault(UNSTUCK_KEY, {})
+    res = result or {}
+    if res.get("ok"):
+        u["until"] = c.now + UNSTUCK_COOLDOWN_S
+        log(c, "unstuck_done", lambda: {"reply": str(res.get("reply") or "")[:160]})
+        ep = _ep(c)
+        if ep:
+            ep["failed"], ep["up_n"], ep["up"], ep["stalls"] = [], 0, None, 0   # a new place: the ways count again
+    else:
+        m = re.search(r"ready_in_s['\"]?\s*[:=]\s*(\d+)", str(res.get("error") or ""))
+        u["until"] = c.now + (float(m.group(1)) if m else UNSTUCK_COOLDOWN_S)
+        log(c, "unstuck_refused", lambda: {"level": "警告", "error": str(res.get("error") or "")[:160],
+                                           "retry_in_s": round(u["until"] - c.now)})
 
 
 def t_hold(c):
@@ -989,6 +1062,7 @@ def t_resend_keep(c):
 
 def t_stalled(c):
     ep = _ep(c)
+    ep["stalls"] = (ep.get("stalls") or 0) + 1
     yd = round(progress(c), 1)
     _fail(ep)
     return _go(c, "no_progress", progress_yd=yd)
@@ -1013,6 +1087,9 @@ TABLE = (
     # case               condition    then
     ("unfollow",         w_unfollow,  t_unfollow),     # 上浮第一步先停掉服务器跟随：12-09 两人被跟随按在水下 75 秒；下一轮
                                                        # 再上浮 (Supervisor msg_9405d7109706 W1)
+    ("unstuck",          w_unstuck,   t_unstuck),      # 卡在水下：上浮试了 2 个点没进展，或 30 秒没动、不在战斗：用服务器的
+                                                       # unstuck（10 分钟一次）；冷却中或被拒：照常上浮、往岸点走 (指挥官
+                                                       # 2026-12-12 msg_b7cea7cbbe26)
     ("surface_first",    w_first,     t_first),        # 停了跟随的下一轮：先去 8 码外够得着的干地（自己的来路 → 站在干地上
                                                        # 的队友 → 主力的来路），都没有才往正上方试一次：12-10 杜斯伍德河里
                                                        # 服务器把游泳的 z 定在 19.2，往上 11 次都没动 (Supervisor
