@@ -10,6 +10,9 @@ when each member gets his own share; a one-per-corpse item (Q1204's Forked Mudro
     whose corpses each let at most one member loot (can, ROUND_ROBIN_CORPSES of them or more) -> single (round robin:
     only the member whose turn it is can loot, so the others never get one; 2026-12-12 15:44 the Q1204 tongue corpse
     let only Owenblade loot it while all five had the quest).
+  - a "corpse" line's remaining with reason round_robin (the server kept that item for the member whose turn it is:
+    gold is free for all, so every member's can is set; 2026-12-12 16:36 Witherbark Witch Doctor, the Medicine Pouch
+    left by Owenlight and taken by Owentank alone while all five had Q691) and one member got it -> single.
   - else unknown; "round_robin" in the answer says the party's last corpses each let one member loot at most (so a new
     item is most likely one per corpse too).
 
@@ -45,8 +48,9 @@ def _lines(path):
 
 def scan(lines):
     """loot+ log records -> {"kinds": {entry: {"name", "corpses", "max_can", "one_can"}}, "got": {(corpse id, item id):
-    {member, ...}}, "entry_of": {corpse id: entry}, "names": {item id: name}, "cans": [len(can) per corpse, in order]}. Dry-run corpse lines are skipped."""
-    kinds, got, entry_of, names, seen, cans = {}, {}, {}, {}, set(), []
+    {member, ...}}, "entry_of": {corpse id: entry}, "names": {item id: name}, "cans": [len(can) per corpse, in order;
+    a 1 for a corpse whose items went by turn], "rr": {item id: {corpse id, ...} it was left "round_robin" on}}. Dry-run corpse lines are skipped."""
+    kinds, got, entry_of, names, seen, cans, rr = {}, {}, {}, {}, set(), [], {}
     for r in lines:
         if r.get("loot") == "start":
             for c in r.get("corpses") or []:
@@ -62,18 +66,26 @@ def scan(lines):
                 k["max_can"] = max(k["max_can"], n)
                 k["one_can"] += n <= 1
         elif r.get("loot") == "corpse" and r.get("ok") and not r.get("dry_run"):
+            for it in r.get("remaining") or []:
+                iid = plan.item_id(it.get("id"))
+                if iid is not None and it.get("reason") == "round_robin":
+                    rr.setdefault(iid, set()).add(str(r.get("id")))
+                    names.setdefault(iid, it.get("name"))
+                    cans.append(1)        # the items of this corpse went by turn: round robin
             for it in r.get("items") or []:
                 iid = plan.item_id(it.get("id"))
                 if iid is None:
                     continue
                 names.setdefault(iid, it.get("name"))
                 got.setdefault((str(r.get("id")), iid), set()).add(r.get("who"))
-    return {"kinds": kinds, "got": got, "entry_of": entry_of, "names": names, "cans": cans}
+    return {"kinds": kinds, "got": got, "entry_of": entry_of, "names": names, "cans": cans, "rr": rr}
 
 
 def round_robin(seen, last=ROUND_ROBIN_CORPSES * 5):
-    """The party's last `last` corpses (all kinds) each let one member loot at most, and there were ROUND_ROBIN_CORPSES
-    of them or more."""
+    """The party loots by turn: an item was seen left "round_robin" on a corpse, or the party's last `last` corpses
+    (all kinds) each let one member loot at most, ROUND_ROBIN_CORPSES of them or more."""
+    if seen.get("rr"):               # an item kept for the member whose turn it is: the server loots by turn
+        return True
     cans = seen.get("cans") or []
     tail = cans[-last:]
     return len(tail) >= ROUND_ROBIN_CORPSES and max(tail) <= 1
@@ -94,6 +106,12 @@ def mode(item, drops, seen):
     for (c, i), who in seen["got"].items():
         if i == item and len(who) >= 2:
             return {"mode": "per_person", "why": f"日志：尸体 {c} 上 {'、'.join(sorted(who))} 各拿到一个", "kinds": kinds}
+    for c in sorted((seen.get("rr") or {}).get(item) or ()):
+        who = seen["got"].get((c, item)) or set()
+        if len(who) == 1:
+            k = seen["kinds"].get(seen["entry_of"].get(c)) or {}
+            return {"mode": "single", "why": f"轮流拾取：{k.get('name') or '尸体'} {c[-4:]} 上它只留给轮到的人，"
+                                             f"只有 {next(iter(who))} 拿到", "kinds": kinds}
     for e in sorted(entries):
         if plan.learn_misses(drops, e) >= plan.LEARN_CORPSES:
             return {"mode": "single", "why": f"掉落表：{e} 学习期连续 {plan.learn_misses(drops, e)} 具没人拿到第二份",

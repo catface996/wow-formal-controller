@@ -29,6 +29,20 @@ class Mode(unittest.TestCase):
         self.assertIn("Mudrock Spikeshell 的 3 具尸体每具最多一人能拾", m["why"])
         self.assertEqual(m["kinds"], [{"entry": 4397, "name": "Mudrock Spikeshell", "corpses": 3, "max_can": 1}])
 
+    def test_items_left_for_the_one_whose_turn_it_is_are_single(self):
+        five = ["Owenblade", "Owenfrost", "Owenheal", "Owenlight", "Owentank"]
+        lines = [start("c1", 2555, "Witherbark Witch Doctor", five),
+                 dict(corpse("c1", "Owenlight"), remaining=[{"id": 4522, "name": "Witherbark Medicine Pouch",
+                                                             "reason": "round_robin"}]),
+                 corpse("c1", "Owentank", 4522)]
+        seen = dropmode.scan(lines)
+        m = dropmode.mode(4522, {}, seen)
+        self.assertEqual(m["mode"], "single")
+        self.assertIn("只有 Owentank 拿到", m["why"])
+        self.assertTrue(dropmode.round_robin(dict(seen, cans=[1, 1, 1])))
+        lines.append(corpse("c1", "Owenheal", 4522))         # two got one from it after all: per member
+        self.assertEqual(dropmode.mode(4522, {}, dropmode.scan(lines))["mode"], "per_person")
+
     def test_two_members_from_one_corpse_is_per_person(self):
         lines = [start("c1", 3, "Murloc", ["A", "B"]), corpse("c1", "A", 730), corpse("c1", "B", 730)]
         self.assertEqual(dropmode.mode(730, {}, dropmode.scan(lines))["mode"], "per_person")
