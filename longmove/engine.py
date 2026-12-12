@@ -216,7 +216,7 @@ WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wa
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
               "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "busy_retries",
-              "outbox_error", "error", "swim")
+              "outbox_error", "error", "swim", "stragglers")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
@@ -511,6 +511,7 @@ class Walker:
         zp = getattr(self.deps, "zones_path", None)
         self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
+        self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
@@ -1367,6 +1368,7 @@ class Walker:
                     "replans": self.replans, "avoid": (self.req or {}).get("avoid") or [], "lacking": self.lacking(),
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
+                    "stragglers": self.stragglers,
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                 **({"danger": self.danger_hit} if self.danger_hit else {}),
                     **({"water": self.water_hit} if self.water_hit else {}),
@@ -1755,6 +1757,7 @@ class Walker:
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.danger_hit = self.water_hit = None
+        self.gather_t, self.stragglers = {}, None
         self.retreat_seen = self.retreated = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
@@ -3088,7 +3091,19 @@ class Walker:
             # lead him back to where he was held; he walks to where the main stands (a real point) while the main
             # breathes, as the guard's b_follow does then: again whenever the main is AIR_WALK_YD from where he was
             # sent or after AIR_WALK_S, not every follow_every_s (review-breath-w1-w5-followup-20261209 low 3)
-            if d > c["follow_yd"] and mid and n not in c["follow_skip"] and self._air(m) != "short":
+            if d > c["group_yd"] and main_ok and self._air(m) != "short" and n not in self.surfaced:
+                # gathering (wow commander 2026-12-12): out of a follow's reach (out of sight: "no such target here")
+                # he walks to where the main stands, the healer / the mage too (their guards' follow fails as well)
+                if now - self.gather_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
+                    first = n not in self.gather_t
+                    self.gather_t[n] = now
+                    try:
+                        self._call(n, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
+                        if first:
+                            self.log("gather", member=n, to=r1(mp), yd=round(d))
+                    except Exception:  # noqa: BLE001  logged; next time again
+                        pass
+            elif d > c["follow_yd"] and mid and n not in c["follow_skip"] and self._air(m) != "short":
                 if n not in self.surfaced:
                     if now - self.follow_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
                         self.follow_t[n] = now
@@ -3105,6 +3120,8 @@ class Walker:
                         pass
             if d > c["group_yd"]:
                 far.append((n, d, p))
+            elif n in self.gather_t:
+                del self.gather_t[n]                   # with the main again: the next gather is logged anew
         return far
 
     def _air_walk_due(self, n, mp, now):
@@ -3398,9 +3415,14 @@ class Walker:
                 self.far_since = now
                 self._halt_main(mp)                 # wait here, do not walk the step on
                 w["sent"] = None
-            if now - self.far_since > c["straggle_max_s"]:
-                return self._stop(f"{n} 掉队 {d:.0f} 码，等了 {c['straggle_max_s']:.0f} 秒没跟上，停在 {r1(p)}")
-            return self._wait("group", f"等 {n}（离主力 {d:.0f} 码）")
+            if now - self.far_since > c["gather_max_s"]:
+                self.stragglers = [{"member": x, "yd": round(dd), "at": r1(pp)}
+                                   for x, dd, pp in sorted(far, key=lambda x: -x[1])]
+                who = "、".join(f"{x['member']} 离主力 {x['yd']} 码" for x in self.stragglers)
+                return self._stop(f"没到齐：{who}，叫他们走到主力身边等了 {c['gather_max_s']:.0f} 秒没跟上"
+                                  f"（{n} 掉队，停在 {r1(p)}）")
+            return self._wait("group", f"集合：等 {'、'.join(f'{x}（离主力 {dd:.0f} 码）' for x, dd, _ in far)}"
+                                       f"走到主力身边")
         self.far_since = None
         if self.wait and self.wait[0] == "group":
             self.log("resume", key="group")
