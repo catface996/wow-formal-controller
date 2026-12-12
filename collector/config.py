@@ -8,6 +8,9 @@ import json
 from pathlib import Path
 
 CONFIG = Path(__file__).with_name("config.json")
+# this machine's own settings (git-ignored; wow commander 2026-12-12): e.g. the MCP server names and mcp_config of a
+# Linux host, exclusive_with [] where no old teamfight scripts exist. Layered over config.json (read_raw)
+LOCAL_CONFIG = CONFIG.with_name("config.local.json")
 SIGHTINGS_PORT = 8771   # the sightings page / API on 127.0.0.1
 TUNABLES = {  # name: (default, lowest, highest), whole numbers
     "poll_s": (1, 1, 60),        # seconds between two rounds
@@ -69,11 +72,42 @@ def members_of(raw):
     return out
 
 
-def load(path=CONFIG):
-    """The whole config at start. Raises OSError / ValueError when it is missing or invalid."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+def source_paths(path=CONFIG):
+    """The files a config comes from: the canonical config.json also has its optional config.local.json."""
+    path = Path(path)
+    return (path, LOCAL_CONFIG) if path.resolve() == CONFIG.resolve() else (path,)
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(out.get(k), dict) and isinstance(v, dict) else v
+    return out
+
+
+def read_raw(path=CONFIG):
+    """The parsed config: path's JSON object, with config.local.json layered over the canonical one (nested objects
+    merged key by key, e.g. members.<name>.server; anything else replaced). A missing overlay is none. Raises
+    OSError / ValueError when a file cannot be read or is not a JSON object."""
+    paths = source_paths(path)
+    raw = json.loads(Path(paths[0]).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("config: a JSON object is expected")
+    for extra in paths[1:]:
+        try:
+            over = json.loads(Path(extra).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        if not isinstance(over, dict):
+            raise ValueError(f"{Path(extra).name}: a JSON object is expected")
+        raw = _merge(raw, over)
+    return raw
+
+
+def load(path=CONFIG):
+    """The whole config at start (read_raw: config.local.json over config.json). Raises OSError / ValueError when it
+    is missing or invalid."""
+    raw = read_raw(path)
     ex = raw.get("exclusive_with") or []
     port = whole(raw.get("sightings_port", SIGHTINGS_PORT), 0, 65535)
     return {**tunables(raw), "members": members_of(raw), "sightings_port": SIGHTINGS_PORT if port is None else port,

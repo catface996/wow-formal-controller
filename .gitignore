@@ -17,6 +17,7 @@ data/lootplus/
 *.pid
 *.stop
 lootplus/config.local.json
+collector/config.local.json
 
 # Python
 __pycache__/

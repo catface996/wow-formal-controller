@@ -55,7 +55,8 @@ def path_of(cfg, key):
 
 def members(cfg):
     """-> ({name: server}, mcp_config path) from the collector's config (the five characters and their servers)."""
-    raw = json.loads(path_of(cfg, "members_from").read_text(encoding="utf-8"))
+    from collector import config as collector_config   # its config.local.json too (wow commander 2026-12-12)
+    raw = collector_config.read_raw(path_of(cfg, "members_from"))
     ms = {name: m["server"] for name, m in (raw.get("members") or {}).items() if isinstance(m, dict) and m.get("server")}
     return ms, str(Path(raw.get("mcp_config") or "~/.kiro/settings/mcp.json").expanduser())
 

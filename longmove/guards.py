@@ -26,7 +26,8 @@ def _alive(pid):
 def members(root=ROOT):
     """The party's names from collector/config.json, [] when it cannot be read."""
     try:
-        ms = json.loads((Path(root) / "collector" / "config.json").read_text(encoding="utf-8")).get("members")
+        from collector import config as ccfg      # config.local.json too
+        ms = ccfg.read_raw(Path(root) / "collector" / "config.json").get("members")
     except (OSError, ValueError, AttributeError):
         return []
     return list(ms) if isinstance(ms, dict) else []

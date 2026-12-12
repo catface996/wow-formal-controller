@@ -302,11 +302,16 @@ class Collector:
 
     # ---- config, log ------------------------------------------------------------------------------------------
     def _file_key(self):
-        try:
-            st = self.config_path.stat()
-            return st.st_mtime_ns, st.st_size
-        except OSError:
-            return None
+        keys = []
+        for p in config.source_paths(self.config_path):   # config.json and its config.local.json
+            try:
+                st = p.stat()
+                keys.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                if p == self.config_path:
+                    return None
+                keys.append(None)
+        return tuple(keys)
 
     def reload_config(self):
         """Apply a changed poll_s / status_s / range_yd; a config that cannot be read keeps the current values."""
@@ -315,9 +320,7 @@ class Collector:
             return
         self._cfg_key = key
         try:
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                raise ValueError("not a JSON object")
+            raw = config.read_raw(self.config_path)
         except (OSError, ValueError) as e:
             self._cfg_key = None  # caught mid-write: read again next time
             self.log({"config_error": f"{type(e).__name__}: {str(e)[:120]}"})
