@@ -661,12 +661,14 @@ class Looter:
 
     def _grind_pulls(self, n, now):
         """grind's mark {"member", "t", "until"} (epoch s; written by grind/runner.py at each attack it sends): the
-        member walks to the mob grind gave him, which is no one else moving him (no Y2 / Y3 yield for it)."""
+        member walks to the mob grind gave him, which is no one else moving him (no Y2 / Y3 yield for it); nor is a
+        companion walking into that fight (his guard's assist attack: the server walks him there; 2026-12-12 15:25
+        north Dustwallow, Owenlight / Owenblade Y3 six times in 2 minutes, 3 of 4 Spikeshell corpses unlooted)."""
         try:
             g = json.loads((self.root / "data" / "grind" / "pull.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        if not isinstance(g, dict) or g.get("member") != n:
+        if not isinstance(g, dict) or g.get("member") not in MEMBERS or n not in MEMBERS:
             return False
         t, until = g.get("t"), g.get("until")
         return isinstance(t, (int, float)) and isinstance(until, (int, float)) and t - 1.0 <= now <= until

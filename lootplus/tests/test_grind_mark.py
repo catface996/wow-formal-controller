@@ -31,7 +31,14 @@ class Mark(unittest.TestCase):
         self.assertTrue(lp._since("Owentank", 1010.0))
         self.assertFalse(lp._since("Owentank", 1021.0))
         self.assertFalse(lp._since("Owentank", 990.0))
-        self.assertFalse(lp._since("Owenheal", 1010.0))
+        self.assertTrue(lp._since("Owenlight", 1010.0))      # a companion walking into grind's fight
+        self.assertTrue(lp._since("Owenblade", 1019.0))
+        self.assertFalse(lp._since("Owenlight", 1021.0))
+        self.assertFalse(lp._since("Somebody", 1010.0))       # not one of the five
+
+    def test_a_mark_by_no_member(self):
+        self.mark.write_text(json.dumps({"member": "Stranger", "t": 1000.0, "until": 1020.0}))
+        self.assertFalse(looter(self.root)._since("Owenlight", 1010.0))
 
     def test_a_broken_mark(self):
         for bad in ("{", "[1]", json.dumps({"member": "Owentank", "t": "x", "until": 2})):
