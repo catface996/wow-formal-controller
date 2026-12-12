@@ -93,7 +93,9 @@ end (how, after how long, how far the main got; chased: the member, the mobs wit
 strength, party level), chase_withheld (撤退 a held back by a too strong chaser or a hostile guard), and one assess
 line per danger episode (its peak threat against the line, the mobs at the peak, whether it retreated), so the
 threshold can be checked against real fights."""
+import json
 import math
+from pathlib import Path
 
 from . import samemap
 
@@ -106,7 +108,9 @@ except Exception:  # noqa: BLE001  module 2 starts all the same: no mob is a gua
 COMING_YD, COMING_YD_S = 40.0, 2.0
 RANK_WEIGHT = {"normal": 1.0, "rare": 2.0, "elite": 3.0, "rare_elite": 4.0, "boss": 10.0}
 LEVEL_UP, LEVEL_DOWN, LEVEL_MIN = 1.2, 0.8, 0.3
-HERE_YD = 100.0
+HERE_YD = 100.0       # the default of config retreat_here_yd (160 since 2026-12-12, wow commander msg_143ab8e4e5f9)
+FAR_YD = 400.0        # a member farther than retreat_here_yd but within this of the main gets a way too: to the main,
+#                       then the main's way back (22:34 Owenblade, 135 yd off, got none and died alone)
 BLOCK_YD, BLOCK_LEG_YD, MELEE_YD = 20.0, 30.0, 8.0
 ROUTE_SKIP_YD = 4.0
 JOIN_SKIP_YD = 8.0     # join_route: the main's points this close to a member are behind him already (the five stand
@@ -251,8 +255,22 @@ def join_route(route, pos):
     return out
 
 
+FORCE_FILE = Path(__file__).resolve().parents[1] / "data" / "retreat_force.json"
+
+
 class Retreat:
+    def forced(self, ts):
+        """A forced retreat asked for (data/retreat_force.json {"until": epoch s}, written by collector/reenter.py when
+        a member is in combat right after entering the world; wow commander 2026-12-12 msg_143ab8e4e5f9): while it
+        lasts any threat starts the retreat, not only one at the line."""
+        try:
+            until = float(json.loads(Path(self.force_path).read_text(encoding="utf-8")).get("until"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return False
+        return until > ts
+
     def __init__(self):
+        self.force_path = FORCE_FILE
         self.track = {}       # mob id -> [(ts, pos)] of the last seconds
         self.state = "idle"   # idle / retreat / done (until the danger episode is over)
         self.since = None
@@ -342,9 +360,10 @@ class Retreat:
         # only "no way back" kept it from a retreat that would have run on after landing): nobody carried is here,
         # and while the main is carried nothing is judged
         carried = lambda i: bool(i.get("flying") or i.get("transport"))  # noqa: E731
+        here_yd = float(cfg.get("retreat_here_yd") or HERE_YD)
         here = [n for n, i in members.items() if isinstance(i, dict) and i.get("state") == "alive" and i.get("pos")
                 and not carried(i)
-                and (not mpos or (i.get("map") == mmap and _d3(i["pos"], mpos) <= HERE_YD))]
+                and (not mpos or (i.get("map") == mmap and _d3(i["pos"], mpos) <= here_yd))]
         if mi and carried(mi):
             here = []
         weights = cfg.get("retreat_weights") or DEFAULT_WEIGHTS
@@ -381,7 +400,7 @@ class Retreat:
                              "episode_s": round(ts - self.ep_start, 1), "party_level": _r(party_level)})
             self.ep_start, self.peak = None, None
             self.state, self.routes = "idle", {}
-        elif self.state == "idle" and score >= line and line > 0:
+        elif self.state == "idle" and ((score >= line and line > 0) or (score > 0 and self.forced(ts))):
             dry = bool(cfg.get("retreat_skip_water"))
             route_main = route_of(trails.get(main).queue(mmap) if main in trails else None, mpos, dry) if mi else []
             why_not = None
@@ -411,8 +430,14 @@ class Retreat:
                         continue
                     r = route_of(trails[n].queue(mmap), members[n]["pos"], dry) if n in trails else []
                     self.routes[n] = r or route_main
+                for n, i in members.items():   # alive farther off on this map: run to the main, then his way back
+                    if n in self.routes or not isinstance(i, dict) or i.get("state") != "alive" or not i.get("pos") \
+                            or carried(i) or i.get("map") != mmap or not mpos or _d3(i["pos"], mpos) > FAR_YD:
+                        continue
+                    self.routes[n] = [list(mpos)] + join_route(route_main, mpos)
                 self.state, self.since, self.retreated = "retreat", ts, True
-                self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"
+                self.why = (f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})" if score >= line
+                            else f"forced (collector.reenter: in combat right after entering the world), threat {score:g}")
                 self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
                 self.chase, self.withheld, self.strong_seen = {}, None, {}
                 self._chase_note(ts, counted)

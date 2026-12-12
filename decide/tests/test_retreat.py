@@ -63,6 +63,23 @@ def retreating(b, rounds=3):
     raise AssertionError(f"no retreat: {b.p.pipe.retreat.state}")
 
 
+class RogueEscape(unittest.TestCase):
+    def test_hit_in_a_retreat_it_sprints_then_walks(self):
+        """wow commander 2026-12-12 msg_143ab8e4e5f9: the rogue, hit while the party retreats, uses Sprint first (not
+        already running), then walks back as before."""
+        b = Back()
+        retreating(b)
+        m = b.p.mobs[0]
+        bx = b.p.pos("Owenblade")
+        m["pos"], m["attacking"], m["target"] = [bx[0] + 2.0, bx[1], 0.0], "Owenblade", {"id": IDS["Owenblade"],
+                                                                                        "name": "Owenblade"}
+        b.p.set("Owenblade", combat=True)
+        res = b.p.round()
+        a = act(res["Owenblade"])
+        self.assertEqual((a.get("do"), a.get("spell"), res["Owenblade"]["by"]),
+                         ("cast", SPELL["Owenblade"]["Sprint"], "Owenblade/R_retreat/escape"), res["Owenblade"])
+
+
 class Walk(unittest.TestCase):
     def test_everyone_walks_its_way_back_and_nobody_attacks(self):
         b = Back()

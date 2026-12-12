@@ -64,6 +64,14 @@
    "r": 160.0,
    "name": "塞拉摩北面水道（尘泥沼泽）",
    "why": "2026-12-12 18:24 去 Shady Rest 的路线穿过这条水道，主力潜水没气停下；Murk Thresher、Muckshell 40-43 级，Darkfang Venomspitter 37-38 级。半径 160：塞拉摩出城的大路最近约 194 码（指挥官 msg_3bfc6bf9aa70）"
+  },
+  {
+   "map": 1,
+   "x": -4450.0,
+   "y": -4170.0,
+   "r": 150.0,
+   "name": "Muckshell Pincer 海岸（尘泥沼泽南部）",
+   "why": "2026-12-12 22:33 服务器重启后五人进世界就在这里被 42 级 Muckshell Pincer 围攻，三人阵亡（指挥官 msg_143ab8e4e5f9）"
   }
  ]
 }

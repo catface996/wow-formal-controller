@@ -36,7 +36,10 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     "retreat_one_route": (1, 0, 1, True),
     # 1: the way back leaves out the trail points where the member swam (retreat.route_of dry; wow commander 2026-12-12
     # msg_9ef44d8b2db5: 17:41 the retreat through shallow water made 17 yd in 20 s); 0: every point as before
-    "retreat_skip_water": (1, 0, 1, True),   # 1.5: the commander, msg_17d2245a01b6
+    "retreat_skip_water": (1, 0, 1, True),
+    # the members within this many yd of the main make the party's strength and walk the retreat with it (retreat.py
+    # "here"; 100 before 2026-12-12, wow commander msg_143ab8e4e5f9); farther ones up to retreat.FAR_YD run to the main
+    "retreat_here_yd": (160.0, 30.0, 400.0, False),   # 1.5: the commander, msg_17d2245a01b6
 }
 # each member's part of the party's strength (retreat.py; user 2026-12-06 "队伍没了tank，没人抗，不容打赢，没了治疗，也不容易
 # 打赢"): name -> weight, 0-10; a member not listed weighs 1

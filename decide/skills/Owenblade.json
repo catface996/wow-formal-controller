@@ -121,9 +121,9 @@
       "note": "2026-12-08 新学会，还没配置用途"
     },
     "Vanish": {
-      "use": "unconfigured",
-      "enabled": true,
-      "note": "2026-12-08 新学会，还没配置用途"
+      "use": "utility",
+      "target": "self",
+      "note": "撤退时被打、血量低于 40% 用（指挥官 2026-12-12 msg_143ab8e4e5f9）"
     },
     "Ambush": {
       "use": "unconfigured",

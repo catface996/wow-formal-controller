@@ -171,6 +171,30 @@ class Start(unittest.TestCase):
             r = p.round()
         self.assertEqual([round(pt[0]) for pt in r["routes"]["Owenheal"][:3]], [77, 66, 55])
 
+    def test_a_forced_retreat_starts_below_the_line(self):
+        """collector.reenter's data/retreat_force.json (wow commander 2026-12-12 msg_143ab8e4e5f9): while it lasts any
+        threat starts the retreat; over or absent: the line as before."""
+        import json as _json
+        import tempfile as _tf
+        p = Party()
+        p.pipe.retreat.force_path = Path(_tf.mkdtemp()) / "retreat_force.json"
+        p.walk_in()
+        p.coming(2)                                   # score 2 < 6
+        for _ in range(3):
+            r = p.round()
+        self.assertFalse(r["on"], "not forced: the line")
+        p = Party()
+        f = Path(_tf.mkdtemp()) / "retreat_force.json"
+        p.pipe.retreat.force_path = f
+        f.write_text(_json.dumps({"until": p.ts + 60}))
+        p.walk_in()
+        p.coming(2)
+        for _ in range(3):
+            r = p.round()
+        self.assertTrue(r["on"], p.log)
+        start = [x for x in p.log if x["retreat"] == "start"][0]
+        self.assertIn("forced", start["why"])
+
     def test_five_normal_mobs_are_not_enough_and_the_episode_is_assessed(self):
         p = Party()
         p.walk_in()
@@ -729,16 +753,35 @@ class Chased(unittest.TestCase):
         self.assertEqual(self.ends(p), [])
 
     def test_a_member_farther_than_100_yd_from_the_main_is_not_counted(self):
-        """Review item 2 / 6: Owenheal left 150 yd behind with x on it: not here, so 撤退 a does not see it (its mob
-        still keeps the fight going); the same mob on it within 100 yd ends the retreat at 20 s."""
+        """Review item 2 / 6: Owenheal left 200 yd behind with x on it: beyond retreat_here_yd (160 since 2026-12-12),
+        not here, so 撤退 a does not see it (its mob still keeps the fight going); the same mob on it within range
+        ends the retreat at 20 s."""
         p = self.retreat()
-        p.away["Owenheal"] = 150.0
+        p.away["Owenheal"] = 200.0
         for _ in range(30):
             self.assertTrue(p.round(-3.0)["on"])
         self.assertEqual(self.ends(p), [])
         p = self.retreat()
         p.away["Owenheal"] = 90.0
         self.assertEqual(round(self.until_off(p)), 20)
+
+    def test_a_far_member_gets_a_way_to_the_main(self):
+        """wow commander 2026-12-12 msg_143ab8e4e5f9 (22:34 Owenblade 135 yd off died alone): a member beyond
+        retreat_here_yd but within FAR_YD runs to the main, then along his way back; 150 yd is here now."""
+        p = Party()
+        p.walk_in(rounds=20)
+        p.away["Owenblade"] = 250.0
+        p.away["Owenheal"] = 150.0
+        p.coming(6)
+        for _ in range(2):
+            r = p.round()
+        self.assertTrue(r["on"], p.log)
+        start = [x for x in p.log if x["retreat"] == "start"][0]
+        self.assertIn("Owenheal", start["here"], "150 yd: within retreat_here_yd 160")
+        self.assertNotIn("Owenblade", start["here"])
+        way = r["routes"]["Owenblade"]
+        self.assertEqual(way[0][0], p.x, "first to where the main stands")
+        self.assertTrue(len(way) > 1)
 
     def test_the_mobs_on_him_that_long_are_named_the_longest_member_first(self):
         p = self.retreat()

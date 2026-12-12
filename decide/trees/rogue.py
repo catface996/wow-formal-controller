@@ -96,6 +96,9 @@ from .shared import dist, go, top
 SELF, TANK, PALADIN, HEALER = "Owenblade", "Owentank", "Owenlight", "Owenheal"
 SS, BACKSTAB, EVISCERATE, SND = "Sinister Strike", "Backstab", "Eviscerate", "Slice and Dice"
 KICK, GOUGE, FEINT, EVASION = "Kick", "Gouge", "Feint", "Evasion"
+SPRINT, VANISH = "Sprint", "Vanish"
+VANISH_HP = 40       # in a retreat (wow commander 2026-12-12 msg_143ab8e4e5f9): a mob on it and hp below this: Vanish
+#                      (it drops the fight; the walk goes on next round), else Sprint while it is hit
 KIDNEY = "Kidney Shot"
 BUILDERS = (BACKSTAB, SS)
 # what an accepted cast adds a combo point for: the builders, and Gouge (1.12: "Awards 1 combo point", classicdb.ch
@@ -450,6 +453,22 @@ def c0_drop_controlled(c):
     return None
 
 
+def r_escape(c):
+    """The retreat's first step for the rogue (wow commander 2026-12-12 msg_143ab8e4e5f9: 22:34 Owenblade, 135 yd from
+    the main, died alone): hit by a mob and below VANISH_HP: Vanish; hit: Sprint (not already running); else None (the
+    walk). Neither in the global cooldown."""
+    if not on_me(c) or S.gcd(c):
+        return None
+    hp = c.my["hp_pct"] if c.my["hp_pct"] is not None else 100
+    v = top(c, VANISH)
+    if v and hp < VANISH_HP:
+        return cast([(v, None)], f"retreat: vanish, hp {hp}%")
+    s = top(c, SPRINT)
+    if s and SPRINT not in my_auras(c):
+        return cast([(s, None)], "retreat: sprint")
+    return None
+
+
 def c1_survive(c):
     hp = c.my["hp_pct"] if c.my["hp_pct"] is not None else 100
     s = top(c, EVASION)
@@ -576,7 +595,7 @@ def fight(c):
 TREE = Group(
     "Owenblade",
     breath.RULE,  # under water and about to drown: surface first (all five guards, 2026-12-05)
-    S.retreat_group(rooted=(S.HIT_BACK,)),  # the party retreats (module 2 decides, user 2026-12-06): walk the way
+    S.retreat_group(rooted=(S.HIT_BACK,), before=(Rule("escape", lambda c: True, r_escape),)),  # the party retreats (module 2 decides, user 2026-12-06): walk the way
                                             # back, no attack; rooted: hit back the nearest mob on it, a stun:
                                             # nothing (Supervisor 2026-12-08, msg_1f58903c6869)
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack
