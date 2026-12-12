@@ -16,6 +16,7 @@
 | `bags.py` | 空格（`free_slots`、`need_free`、`partial_stack`）、尸体上剩下的东西值不值得派第二个人捡（`kept_kind`，原来禁止名单的类别）；清理计划、允许名单、售价分档、调用前复查都已删除 |
 | `gear.py` | 能不能用、打分（照搬 orca `gear_optimizer`）、提升、master loot 分配 |
 | `runner.py` | `Looter`：每个 tick 的开始 / 停止 / 让位 / 拾取 / 陪走 / 背包满时改派和"需要卖店" / 分配、日志、`corpse_request.json`（见下面"运行"）；`NeverDestroy`：发调用的那层，拒绝 `FORBIDDEN_TOOLS` |
+| `dropmode.py` | 任务物品的掉落方式：每人一份 / 一只怪一份 / 未知。只读 `drops.json` 和 `logs/lootplus.jsonl`（每具尸体的 can 和谁拾到了什么），不调用游戏。轮流拾取时每具尸体最多一人能拾，判为一只怪一份；同一具尸体两个人各拿到一个，判为每人一份。用法：`python3 -m lootplus.dropmode [--item 5883] [--json]`。grind 读任务时写一行 `drop_mode`。起因：2026-12-12 Q1204（指挥官的接任务规则 7） |
 | `http.py` | `/api/loot*` 的处理函数（由 `longmove/http.py` 转发） |
 | `tests/` | stdlib unittest；`tests/fixtures/` 是物品缓存（从 orca 缓存抄的一部分 + 手写的几件）和 `stat_profiles.json` 的一份拷贝；`tests/world.py` 是 runner 测试的假世界（假 Live、假 walker、假守护） |
 | `tests/mutations.py`、`tests/mutations_run.py`、`tests/mutations_small10.py` | 变异检查（不是测试模块） |

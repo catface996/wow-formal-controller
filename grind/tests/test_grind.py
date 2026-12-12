@@ -403,6 +403,29 @@ class Loop(unittest.TestCase):
         self.assertIn("运行满", g.tick())
 
 
+class DropModes(unittest.TestCase):
+    def test_a_drop_mode_line(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "data" / "lootplus").mkdir(parents=True)
+        (root / "logs").mkdir()
+        q = {"collect": [{"quest": 1204, "title": "Mudrock Soup and Bugs", "item": 5883, "name": "Forked Mudrock Tongue",
+                          "have": 1, "need": 8, "done": False}, {"quest": 2, "item": 9, "name": "Never Seen", "need": 1}]}
+        (root / "data" / "party_items.json").write_text(json.dumps({"members": {"Owenblade": {"quests": q}}}))
+        lines = [{"loot": "start", "corpses": [{"id": f"c{i}", "entry": 4397, "name": "Mudrock Spikeshell", "can": ["A"]}]}
+                 for i in range(3)]
+        lines.append({"loot": "corpse", "id": "c1", "who": "A", "ok": True, "items": [{"id": 5883}]})
+        (root / "logs" / "lootplus.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+        w = World()
+        g, log = grind(w)
+        g.log_drop_modes(root)
+        line = [x for x in lines_of(log) if "drop_mode" in x][0]
+        self.assertEqual([(r["item"], r["mode"], r["need"]) for r in line["drop_mode"]], [(5883, "single", 1)])
+
+
+def lines_of(log):
+    return [json.loads(x) for x in log.read_text().splitlines()]
+
+
 class Cli(unittest.TestCase):
     def test_level_above_out_of_range_is_refused(self):
         from unittest import mock

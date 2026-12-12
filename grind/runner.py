@@ -360,8 +360,21 @@ class Grind:
         q = core.quest_targets(logs, drops, names)
         if set(q) != set(self.quest):
             self.log(quest_targets=sorted(q), why=q)
+            self.log_drop_modes(root)
         self.quest = q
         self.cfg["_quest"] = sorted(q)
+
+    def log_drop_modes(self, root):
+        """One drop_mode line: each open collect objective's drop mode as loot+ saw it (lootplus.dropmode; wow
+        commander 2026-12-12: one per corpse items only for 1-2 members)."""
+        try:
+            from lootplus import dropmode
+            rows = dropmode.report(root)
+        except Exception as e:  # noqa: BLE001
+            self.log(error=f"drop_mode: {type(e).__name__}: {str(e)[:120]}")
+            return
+        self.log(drop_mode=[{"item": r["item"], "name": r["name"], "mode": r["mode"], "need": len(r["need"]),
+                             "why": r["why"]} for r in rows if r["kinds"]])
 
     def mark_pull(self, now):
         """data/grind/pull.json {member, t, until}: lootplus/runner.py _grind_pulls treats the main's walk to the
