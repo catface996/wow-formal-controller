@@ -73,6 +73,17 @@ class Parse(unittest.TestCase):
         self.assertEqual((q["prev"], q["sharable"]), ([], False))
         self.assertEqual(quests.parse_quest(QUEST[1949])["start"]["kind"], "object")
 
+    def test_required_items(self):
+        page = ('<h1 class="heading-size-1">Search for Tyranis</h1>Find Tyranis Malem in <a href="/z">Desolace</a>.'
+                '<table class="icon-list"><tr data-icon-list-quantity="1"><th></th><td><a href="/classic/item=6767/x" '
+                'class="q1">Tyranis\' Pendant</a><span>&nbsp;(1)</span></td></tr></table>')
+        q = quests.parse_quest(page)
+        self.assertEqual(q["requires"], [{"id": 6767, "name": "Tyranis' Pendant", "count": 1, "provided": False}])
+        self.assertEqual(q["objective"], "Find Tyranis Malem in Desolace.")
+        given = page.replace("</a><span>", "</a> (Provided)<span>")
+        self.assertTrue(quests.parse_quest(given)["requires"][0]["provided"])
+        self.assertEqual(quests.parse_quest(QUEST[1204])["requires"], [], "the cut-down page lists none")
+
     def test_classify(self):
         for text, kind in (("Bring 8 Forked Mudrock Tongues to Morgan Stern.", "collect"),
                            ("Kill 12 Mana Surges in the allowed time limit.", "kill"),
@@ -158,6 +169,26 @@ class Fetch(unittest.TestCase):
         self.assertEqual(quests.query(["15"], cache=cache, zones=Zones(), log=logged.append), [])
         self.assertTrue(any("zone 15" in m for m in logged))
         self.assertFalse((cache.root / "zone-15.json").exists())
+
+
+class Requires(unittest.TestCase):
+    def test_a_talk_quest_that_needs_an_item_is_collect_and_old_cache_is_read_again(self):
+        page = ('<h1 class="heading-size-1">Hidden Secrets</h1>Speak with Magus Tirth in the Shimmering Flats.'
+                '<table class="icon-list"><tr data-icon-list-quantity="2"><th></th><td><a href="/classic/item=9/x">'
+                'Odd Thing</a><span>&nbsp;(2)</span></td></tr></table>')
+        root = Path(tempfile.mkdtemp())
+        (root / "quest-1949.json").write_text(json.dumps({"objective": "Speak with Magus Tirth.", "requires": []}))
+        urls = []
+
+        def fetch(url):
+            urls.append(url)
+            return page if "quest=1949" in url else fake([])(url)
+        rows = quests.query(["15"], 38, 38, cache=quests.Cache(root, fetch=fetch), zones=Zones(), workers=1,
+                            npc=False, classes=["法师"])
+        r = [x for x in rows if x["id"] == 1949][0]
+        self.assertTrue(any("quest=1949" in u for u in urls), "a cache without _v 2 is fetched again")
+        self.assertEqual((r["kind"], r["requires"][0]["name"]), ("collect", "Odd Thing"))
+        self.assertIn("要交:Odd Thing x2", quests.line(r))
 
 
 class Query(unittest.TestCase):

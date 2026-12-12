@@ -56,6 +56,10 @@ _OBJECTIVE = re.compile(r'<h1 class="heading-size-1">[^<]*</h1>(.*?)(?:<table|<h
 _SERIES = re.compile(r'<table class="series">(.*?)</table>', re.S)
 _SERIES_ROW = re.compile(r"<tr><th>\d+\.</th><td><div>(.*?)</div></td></tr>", re.S)
 _QUEST_LINK = re.compile(r"/classic/quest=(\d+)")
+_REQ_TABLE = re.compile(r'<h1 class="heading-size-1">[^<]*</h1>[^<]*(?:<(?!table)[^>]*>[^<]*)*<table class="icon-list">(.*?)</table>',
+                        re.S)
+_REQ_ROW = re.compile(r'<tr data-icon-list-quantity="(\d+)">.*?/classic/item=(\d+)/[^"]*"[^>]*>([^<]*)</a>([^<]*)', re.S)
+QUEST_V = 2       # the parse's version: a cached quest page parsed by an older one is read again (requires: v2)
 
 
 def _text(fragment):
@@ -84,9 +88,15 @@ def parse_zone(page):
 
 
 def parse_quest(page):
-    """A quest page -> {"objective", "start", "end" ({"kind", "id", "name"} or None), "prev": [quest id], "sharable"}.
+    """A quest page -> {"objective", "start", "end" ({"kind", "id", "name"} or None), "prev": [quest id], "sharable",
+    "requires": [{"id", "name", "count", "provided"}] (the items to hand in), "_v"}.
     prev: the series entry right before this quest (the bold one), [] when it is the first or there is no series."""
-    out = {"objective": None, "start": None, "end": None, "prev": [], "sharable": "Sharable[" in (page or "")}
+    out = {"objective": None, "start": None, "end": None, "prev": [], "sharable": "Sharable[" in (page or ""),
+           "requires": [], "_v": QUEST_V}
+    t = _REQ_TABLE.search(page or "")
+    if t:   # the items to hand in, listed under the objective ("(Provided)": given at the start, a delivery)
+        out["requires"] = [{"id": int(i), "name": _text(n), "count": int(c), "provided": "(Provided)" in tail}
+                           for c, i, n, tail in _REQ_ROW.findall(t.group(1))]
     for which, kind, iid, name in _START.findall(page or ""):
         key = "start" if which == "Start" else "end"
         if out[key] is None:
@@ -140,11 +150,13 @@ class Cache:
         self.fetch = fetch or _get
         self.refresh = refresh
 
-    def get(self, kind, iid, parse):
+    def get(self, kind, iid, parse, version=None):
         path = self.root / f"{kind}-{int(iid)}.json"
         if not self.refresh:
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                v = json.loads(path.read_text(encoding="utf-8"))
+                if version is None or (isinstance(v, dict) and v.get("_v") == version):
+                    return v
             except (OSError, ValueError):
                 pass
         value = parse(self.fetch(BASE.format(kind, int(iid))))
@@ -231,12 +243,16 @@ def query(zone_names, lo=None, hi=None, side="alliance", kinds=None, cache=None,
                 and (side in (None, "any") or q["side"] in (side, "both")) and (all_ids or q["id"] < MAX_ID)
                 and (not q.get("classes") or classes is None or set(q["classes"]) & set(classes))]
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            details = list(ex.map(lambda q: _safe(cache.get, log, "quest", q["id"], parse_quest), keep))
+            details = list(ex.map(lambda q: _safe(cache.get, log, "quest", q["id"], parse_quest, QUEST_V), keep))
         for q, d in zip(keep, details):
             d = d or {}
             kind = classify(d.get("objective"))
+            if kind in ("talk", "deliver", "explore", "other") and \
+                    any(not x.get("provided") for x in d.get("requires") or []):
+                kind = "collect"   # an item to hand in that is not given at the start (Q1439 Tyranis' Pendant)
             row = dict(q, zone=z["zone"], objective=d.get("objective"), start=d.get("start"), end=d.get("end"),
-                       prev=d.get("prev") or [], sharable=d.get("sharable"), kind=kind, kind_zh=KIND_ZH[kind])
+                       prev=d.get("prev") or [], sharable=d.get("sharable"), kind=kind, kind_zh=KIND_ZH[kind],
+                       requires=[x for x in d.get("requires") or [] if not x.get("provided")])
             row["rating"] = rating(row)
             rows.append(row)
     if kinds:
@@ -266,6 +282,12 @@ def _safe(fn, log, *a):
         return None
 
 
+def _needs(r):
+    """" 要交:Tyranis' Pendant x1" for the items to hand in (none: "")."""
+    items = r.get("requires") or []
+    return (" 要交:" + "、".join(f"{x['name']} x{x['count']}" for x in items)) if items else ""
+
+
 def line(r):
     s, at = r.get("start") or {}, r.get("start_at")
     giver = f"{s.get('name')}" if s else "?"
@@ -279,7 +301,8 @@ def line(r):
         giver += f"@{at['zone']}"
     pre = ",".join(f"Q{p}" for p in r.get("prev") or []) or "-"
     return (f"[{r['zone']}] {stars} Q{r['id']} {r['name']} L{r['level']}(需{r['reqlevel']}){extra} {r['kind_zh']}"
-            f"{'（查掉落方式）' if r['kind'] == 'collect' else ''} | 起 {giver} | 前置 {pre}"
+            f"{'（查掉落方式）' if r['kind'] == 'collect' else ''}"
+            + _needs(r) + f" | 起 {giver} | 前置 {pre}"
             + (f" | {r['party_text']}" if r.get("party_text") else "") + f" | {r.get('objective') or ''}")
 
 
