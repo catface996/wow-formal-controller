@@ -3415,11 +3415,11 @@ class Walker:
                 self.far_since = now
                 self._halt_main(mp)                 # wait here, do not walk the step on
                 w["sent"] = None
-            if now - self.far_since > c["gather_max_s"]:
+            if now - self.far_since > c["regroup_max_s"]:
                 self.stragglers = [{"member": x, "yd": round(dd), "at": r1(pp)}
                                    for x, dd, pp in sorted(far, key=lambda x: -x[1])]
                 who = "、".join(f"{x['member']} 离主力 {x['yd']} 码" for x in self.stragglers)
-                return self._stop(f"没到齐：{who}，叫他们走到主力身边等了 {c['gather_max_s']:.0f} 秒没跟上"
+                return self._stop(f"没到齐：{who}，叫他们走到主力身边等了 {c['regroup_max_s']:.0f} 秒没跟上"
                                   f"（{n} 掉队，停在 {r1(p)}）")
             return self._wait("group", f"集合：等 {'、'.join(f'{x}（离主力 {dd:.0f} 码）' for x, dd, _ in far)}"
                                        f"走到主力身边")

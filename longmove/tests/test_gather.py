@@ -1,5 +1,5 @@
 """Gathering (wow commander 2026-12-12): a member farther than group_yd from the main walks to it (move_to, the
-healer / the mage too), the main waits gather_max_s at most, then the stop names everyone still off."""
+healer / the mage too), the main waits regroup_max_s at most, then the stop names everyone still off."""
 import unittest
 
 from longmove import config
@@ -31,15 +31,18 @@ class Gather(unittest.TestCase):
     def test_one_who_cannot_come_stops_it_with_the_list(self):
         wd, w = far_start()
         wd.m["Owenblade"]["stuck"] = True
-        wd.run(w, int(config.DEFAULTS["gather_max_s"]) + 5)
+        wd.run(w, int(config.DEFAULTS["regroup_max_s"]) + 5)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("没到齐：Owenblade 离主力 150 码", w.why)
         st = w.state()["stragglers"]
         self.assertEqual([x["member"] for x in st], ["Owenblade"])
         self.assertEqual(brief_of(w.state())["stragglers"][0]["yd"], 150)
 
-    def test_it_waits_gather_max_s_not_straggle_max_s(self):
-        wd, w = far_start(gather_max_s=60.0, straggle_max_s=20.0)
+    def test_the_default_is_60_s_and_the_flight_gather_keeps_its_own(self):
+        self.assertEqual((config.DEFAULTS["regroup_max_s"], config.DEFAULTS["gather_max_s"]), (60.0, 30.0))
+
+    def test_it_waits_regroup_max_s_not_straggle_max_s(self):
+        wd, w = far_start(regroup_max_s=60.0, straggle_max_s=20.0)
         wd.m["Owenblade"]["stuck"] = True
         wd.run(w, 30)
         self.assertEqual(w.phase, "moving")

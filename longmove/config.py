@@ -29,9 +29,9 @@ DEFAULTS_RANGED = {
     "straggle_max_s": (40.0, 5.0, 300.0),
     # gathering (wow commander 2026-12-12, msg_28ab035621b4 / msg_7ad71289abb8, 11:22 Stormwind: Owenlight 222 yd and
     # Owenblade 153 yd off after a tram ride, out of sight for a follow): a member farther than group_yd walks to the
-    # main (move_to where it stands, every follow_every_s, also the healer / the mage), the main waits; gather_max_s
-    # at most, then the stop names everyone still off (stragglers)
-    "gather_max_s": (60.0, 5.0, 300.0),
+    # main (move_to where it stands, every follow_every_s, also the healer / the mage), the main waits; regroup_max_s
+    # at most, then the stop names everyone still off (stragglers). (gather_max_s below is the flight master's gather.)
+    "regroup_max_s": (60.0, 5.0, 300.0),
     # D' (Supervisor msg_9399531c52e9, 2026-12-10 00:39:40 Thunder Axe Fortress: the five stood on one point, the
     # first step went 31 yd off, Owenheal's server follow had silently ended and it stood): the start of the move's
     # first walk segment and of the walk after a ride (engine.START_AFTER; not a walk after a walk), until the main

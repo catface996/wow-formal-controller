@@ -2082,7 +2082,7 @@ class Water(unittest.TestCase):
         m.update(swimming=False, breath=None)                # he breathes; still 35 yd behind, not moving
         wd.run(w, 3)
         self.assertEqual((w.phase, w.wait[0]), ("moving", "group"))
-        wd.run(w, int(config.DEFAULTS["straggle_max_s"]) + 3)
+        wd.run(w, int(config.DEFAULTS["regroup_max_s"]) + 3)
         self.assertEqual(w.phase, "stopped")
         self.assertIn("掉队", w.why)
 
