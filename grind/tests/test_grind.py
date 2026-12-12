@@ -403,5 +403,20 @@ class Loop(unittest.TestCase):
         self.assertIn("运行满", g.tick())
 
 
+class Cli(unittest.TestCase):
+    def test_level_above_out_of_range_is_refused(self):
+        from unittest import mock
+        from grind import __main__ as cli
+        with mock.patch.object(cli, "running_pid", return_value=None), mock.patch("sys.stderr"):
+            for bad in ("5", "-1"):
+                self.assertEqual(cli.main(["--level-above", bad, "--minutes", "1"]), 2, bad)
+
+    def test_level_above_widens_the_pick(self):
+        m = mob(1, 30, level=38, name="Mudrock Spikeshell", reaction="neutral")
+        c = dict(C, targets=["Mudrock Spikeshell"])
+        self.assertIsNone(core.pick(record([m]), "Owentank", c, [0, 0])[0])
+        self.assertEqual(core.pick(record([m]), "Owentank", dict(c, level_above=3), [0, 0])[0]["id"], "1")
+
+
 if __name__ == "__main__":
     unittest.main()

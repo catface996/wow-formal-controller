@@ -27,6 +27,8 @@ def main(argv=None):
                                     "move's kept no-go zones)")
     ap.add_argument("--bounds", help="x_min,x_max,y_min,y_max (an empty one: open), e.g. --bounds=-11850,,,470: no mob "
                                      "picked outside")
+    ap.add_argument("--level-above", type=int, default=None,
+                    help="pick mobs up to the main's level + this (default 2, at most 4: the danger rules stop at 6)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -87,6 +89,11 @@ def main(argv=None):
         cfg["empty_s"] = a.empty_s
     if a.radius is not None:
         cfg["radius_yd"] = a.radius
+    if a.level_above is not None:
+        if not 0 <= a.level_above <= 4:
+            print("grind: --level-above must be 0..4", file=sys.stderr)
+            return 2
+        cfg["level_above"] = a.level_above
     LOGS.mkdir(parents=True, exist_ok=True)
     stop = LOGS / "grind.stop"
     if stop.exists():
