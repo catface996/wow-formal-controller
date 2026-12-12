@@ -16,7 +16,11 @@ filter the user approved (2026-12-12, msg_89ed32c49faa): 对话 / 送信 5, 击�
 lootplus.dropmode), 精英 / 组队 / 副本 0.
 
   python3 -m collector.quests --zone "Dustwallow Marsh" --zone 45 --min 30 --max 41 [--side alliance] [--type kill]
-                              [--json] [--refresh] [--no-npc]
+                              [--json] [--refresh] [--no-npc] [--no-party] [--show-done]
+
+Each row also shows each member's state from the game (collector/questparty.py: 完 turned in, 日志 in his log, 可接
+can take it now, 不可 + why); quests all five have turned in are hidden (--show-done keeps them, --no-party skips the
+game reads).
 
 One GET per page not cached yet, at most one a second (a 403 / 429 from Wowhead: wait 20 / 60 / 120 s and try
 again; a page still failing is skipped and not cached, the next run fetches it); nothing is sent to the game."""
@@ -269,10 +273,27 @@ def line(r):
         giver += f"@{at['zone']}"
     pre = ",".join(f"Q{p}" for p in r.get("prev") or []) or "-"
     return (f"[{r['zone']}] {stars} Q{r['id']} {r['name']} L{r['level']}(需{r['reqlevel']}){extra} {r['kind_zh']}"
-            f"{'（查掉落方式）' if r['kind'] == 'collect' else ''} | 起 {giver} | 前置 {pre} | {r.get('objective') or ''}")
+            f"{'（查掉落方式）' if r['kind'] == 'collect' else ''} | 起 {giver} | 前置 {pre}"
+            + (f" | {r['party_text']}" if r.get("party_text") else "") + f" | {r.get('objective') or ''}")
 
 
-def main(argv=None, cache=None, zones=None):
+def add_party(rows, party, show_done=False):
+    """Each row gets "party" ({member: {"status", "reason"?}}) and "party_text"; rows every member has turned in are
+    dropped unless show_done. -> (rows, hidden count)."""
+    from . import questparty
+    st = party.statuses([r["id"] for r in rows])
+    kept, hidden = [], 0
+    for r in rows:
+        r["party"] = st.get(r["id"]) or {}
+        r["party_text"] = questparty.text(r["party"], party.members)
+        if questparty.all_done(r["party"]) and not show_done:
+            hidden += 1
+            continue
+        kept.append(r)
+    return kept, hidden
+
+
+def main(argv=None, cache=None, zones=None, party=None):
     ap = argparse.ArgumentParser(prog="python3 -m collector.quests", description=__doc__.split("\n\n")[0])
     ap.add_argument("--zone", action="append", required=True, help="a zone name or area id; repeat for several")
     ap.add_argument("--min", type=int, help="lowest quest level")
@@ -285,6 +306,9 @@ def main(argv=None, cache=None, zones=None):
     ap.add_argument("--all-ids", action="store_true", help=f"keep quest ids >= {MAX_ID} (Season of Discovery)")
     ap.add_argument("--no-npc", action="store_true", help="skip the start NPCs' positions (fewer pages)")
     ap.add_argument("--refresh", action="store_true", help="fetch the pages again (ignore data/wowhead/)")
+    ap.add_argument("--no-party", action="store_true",
+                    help="skip each member's state (rewarded / in log / available / unavailable) from the game")
+    ap.add_argument("--show-done", action="store_true", help="keep the quests all five have turned in")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     cache = cache or Cache(refresh=a.refresh)
@@ -297,12 +321,23 @@ def main(argv=None, cache=None, zones=None):
         return 2
     if a.no_group:
         rows = [r for r in rows if not r.get("type")]
+    hidden = 0
+    if not a.no_party and rows:
+        try:
+            if party is None:
+                from . import questparty
+                party = questparty.Party(log=lambda m: print(f"quests: {m}", file=sys.stderr))
+            rows, hidden = add_party(rows, party, a.show_done)
+        except Exception as e:  # noqa: BLE001
+            print(f"quests: party state not read ({type(e).__name__}: {str(e)[:120]}); listing without it",
+                  file=sys.stderr)
     if a.json:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
     else:
         for r in rows:
             print(line(r))
-        print(f"共 {len(rows)} 个任务", file=sys.stderr)
+        print(f"共 {len(rows)} 个任务" + (f"（另有 {hidden} 个五人都已完成，已隐藏；--show-done 显示）" if hidden else ""),
+              file=sys.stderr)
     return 0
 
 

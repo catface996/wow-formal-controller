@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 import unittest.mock
+from pathlib import Path
 from contextlib import redirect_stdout
 
 from collector import quests
@@ -208,11 +209,101 @@ class Query(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(quests.main(["--zone", "Dustwallow Marsh", "--min", "30", "--max", "41", "--no-group",
-                                          "--json"], cache=cache, zones=Zones()), 0)
+                                          "--json", "--no-party"], cache=cache, zones=Zones()), 0)
         rows = json.loads(out.getvalue())
         self.assertNotIn(1955, [r["id"] for r in rows])
         with redirect_stdout(io.StringIO()), unittest.mock.patch("sys.stderr"):
-            self.assertEqual(quests.main(["--zone", "Nowhere Land"], cache=cache, zones=Zones()), 2)
+            self.assertEqual(quests.main(["--zone", "Nowhere Land", "--no-party"], cache=cache, zones=Zones()), 2)
+
+
+class FakeMember:
+    def __init__(self, log_ids, detail, calls):
+        self.log_ids, self.detail, self.calls = log_ids, detail, calls
+
+    def call(self, tool, **a):
+        self.calls.append((tool, a.get("quest")))
+        if tool == "quest_log":
+            return {"quests": [{"id": i} for i in self.log_ids]}
+        d = self.detail.get(a["quest"])
+        if isinstance(d, Exception):
+            raise d
+        return d
+
+
+class PartyState(unittest.TestCase):
+    def party(self, data, now=1000.0, path=None):
+        from collector import questparty
+        calls = []
+        p = questparty.Party(members=list(data), client=lambda m: FakeMember(*data[m], calls),
+                             cache_path=path or Path(tempfile.mkdtemp()) / "party.json", pause_s=0,
+                             clock=lambda: now, sleep=lambda s: None)
+        return p, calls
+
+    def test_states_cache_and_hiding(self):
+        from collector import questparty
+        data = {"Owentank": ([691], {536: {"status": "rewarded"}, 691: {"status": "available"},
+                                     1220: {"status": "unavailable", "status_reason": "needs a prerequisite quest"}}),
+                "Owenheal": ([], {536: {"status": "rewarded"}, 691: {"status": "available"},
+                                  1220: {"status": "available"}})}
+        path = Path(tempfile.mkdtemp()) / "party.json"
+        p, calls = self.party(data, path=path)
+        st = p.statuses([536, 691, 1220])
+        self.assertEqual(st[691]["Owentank"], {"status": "in_log"}, "quest_log first: quest_detail said available")
+        self.assertEqual(st[1220]["Owentank"], {"status": "unavailable", "reason": "needs a prerequisite quest"})
+        self.assertTrue(questparty.all_done(st[536]))
+        self.assertFalse(questparty.all_done(st[691]))
+        self.assertEqual(questparty.text(st[1220], p.members), "坦不可(缺前置) 牧可接")
+        self.assertEqual(questparty.text(st[536], p.members), "全员完")
+        five = {m: {"status": "available"} for m in questparty.SHORT}
+        self.assertEqual(questparty.text(five, list(questparty.SHORT)), "五人可接")
+        # a second run inside the ttl: only the two quest_logs
+        p2, calls2 = self.party(data, now=1100.0, path=path)
+        p2.statuses([536, 691, 1220])
+        self.assertEqual([c[0] for c in calls2], ["quest_log", "quest_log"])
+        # after the ttl: the rewarded ones stay cached, the others are asked again
+        p3, calls3 = self.party(data, now=1000.0 + questparty.TTL_S + 1, path=path)
+        p3.statuses([536, 691, 1220])
+        asked = sorted(c[1] for c in calls3 if c[0] == "quest_detail")
+        self.assertEqual(asked, [691, 1220, 1220], "536 rewarded for both: not asked; 691 in Owentank's log")
+
+    def test_a_failing_member_is_unknown_and_skipped(self):
+        boom = OSError("server busy")
+        data = {"Owentank": ([], {q: boom for q in range(1, 8)}), "Owenheal": ([], {q: {"status": "rewarded"}
+                                                                                    for q in range(1, 8)})}
+        p, calls = self.party(data)
+        st = p.statuses(list(range(1, 8)))
+        self.assertEqual(st[1]["Owentank"], {"status": "unknown"})
+        from collector import questparty
+        tank_calls = [c for c in calls if c[1] is not None and st[c[1]].get("Owentank")]
+        self.assertLessEqual(sum(1 for c in calls[:20] if c[0] == "quest_detail" and c[1] in range(1, 8)), 14)
+        self.assertEqual(p.fails["Owentank"], questparty.FAIL_MAX, "stops calling him after FAIL_MAX")
+        self.assertFalse(questparty.all_done(st[1]), "unknown is not done")
+        del tank_calls
+
+    def test_rows_all_done_hidden_unless_asked(self):
+        urls = []
+        cache = quests.Cache(tempfile.mkdtemp(), fetch=fake(urls))
+        data = {"Owentank": ([], {1204: {"status": "rewarded"}, 1135: {"status": "available"},
+                                  1222: {"status": "rewarded"}, 1955: {"status": "rewarded"}}),
+                "Owenheal": ([], {1204: {"status": "rewarded"}, 1135: {"status": "rewarded"},
+                                  1222: {"status": "rewarded"}, 1955: {"status": "available"}})}
+        p, _ = self.party(data)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), unittest.mock.patch("sys.stderr", err):
+            quests.main(["--zone", "15", "--min", "30", "--max", "41", "--no-npc", "--classes", "战士"],
+                        cache=cache, zones=Zones(), party=p)
+        text = out.getvalue()
+        self.assertNotIn("Q1204", text)
+        self.assertNotIn("Q1222", text)
+        self.assertIn("Q1135", text)
+        self.assertIn("坦可接 牧完", text)
+        self.assertIn("另有 2 个五人都已完成", err.getvalue())
+        p2, _ = self.party(data)
+        out = io.StringIO()
+        with redirect_stdout(out), unittest.mock.patch("sys.stderr", io.StringIO()):
+            quests.main(["--zone", "15", "--min", "30", "--max", "41", "--no-npc", "--show-done"],
+                        cache=cache, zones=Zones(), party=p2)
+        self.assertIn("Q1204", out.getvalue())
 
 
 if __name__ == "__main__":
