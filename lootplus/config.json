@@ -5,6 +5,7 @@
   "parts": {"loot": "live", "gear": "dryrun"},
   "loot_method": {"continent": "free_for_all", "instance": "master"},
   "master_looter": "Owentank",
+  "loot_yd": 60,
   "set_loot_method": false,
   "roll_answer": false
 }

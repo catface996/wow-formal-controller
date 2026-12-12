@@ -327,11 +327,14 @@ class Looter:
         return line
 
     def _cfg_key(self):
-        try:
-            st = self.cfg_path.stat()
-            return st.st_mtime_ns, st.st_size
-        except OSError:
-            return None
+        stamps = []
+        for path in config.source_paths(self.cfg_path):
+            try:
+                st = path.stat()
+                stamps.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamps.append(None)
+        return tuple(stamps)
 
     def levels(self):
         """Each part's level now (3.5): the file's, with the iron rule's cap; all off once loot+ turned itself off."""
@@ -646,12 +649,27 @@ class Looter:
         self._retry_watch(rec)
 
     def _since(self, n, now):
-        """loot+ or the long move sent him a call in the last MOVED_S (Live's own mark of his last call)."""
+        """loot+ or the long move sent him a call in the last MOVED_S (Live's own mark of his last call), or grind
+        (grind/, wow commander 2026-12-12) is pulling with him now (its mark data/grind/pull.json)."""
+        if self._grind_pulls(n, now):
+            return True
         last = getattr(self.live, "sent_t", {}).get(n)
         try:
             return last is not None and self.live.mono() - last < MOVED_S
         except Exception:  # noqa: BLE001
             return False
+
+    def _grind_pulls(self, n, now):
+        """grind's mark {"member", "t", "until"} (epoch s; written by grind/runner.py at each attack it sends): the
+        member walks to the mob grind gave him, which is no one else moving him (no Y2 / Y3 yield for it)."""
+        try:
+            g = json.loads((self.root / "data" / "grind" / "pull.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(g, dict) or g.get("member") != n:
+            return False
+        t, until = g.get("t"), g.get("until")
+        return isinstance(t, (int, float)) and isinstance(until, (int, float)) and t - 1.0 <= now <= until
 
     def _moved(self, n, ts, window, since=None):
         """How far he got over the last window s (his first and last record in it). since (small-10 b, after the

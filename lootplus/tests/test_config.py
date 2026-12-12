@@ -34,8 +34,10 @@ class Defaults(unittest.TestCase):
     def test_package_config_json_is_never_live(self):
         """The shipped lootplus/config.json: off, or dryrun once phase 1a runs on the live party (Supervisor
         msg_2aae0b91473f: zero calls); never live, nothing automatic, no hand-off from longmove, no loot method or
-        roll answers, until the Supervisor turns them on for phase 1b and later."""
-        c, bad = config.load(config.CONFIG)
+        roll answers, until the Supervisor turns them on for phase 1b and later. The file alone: a machine turns live on
+        in its own git-ignored config.local.json (wow commander 2026-12-12), which is not shipped."""
+        import json as _json
+        c, bad = config.parse(_json.loads(config.CONFIG.read_text(encoding="utf-8")))
         self.assertEqual(bad, [])
         self.assertIn(c["mode"], ("off", "dryrun"))
         self.assertEqual((c["auto"], c["longmove_delegate"], c["set_loot_method"], c["roll_answer"]),

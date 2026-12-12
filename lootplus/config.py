@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parent / "config.json"
+LOCAL_CONFIG = CONFIG.with_name("config.local.json")
 ORCA = Path(r"C:\Users\Administrator\Desktop\orca")
 
 LEVELS = ("off", "dryrun", "live")
@@ -187,18 +188,49 @@ def parse(raw):
     return cfg, bad
 
 
+def source_paths(path=CONFIG):
+    """Files that supply a config; the canonical config also watches its optional local overlay."""
+    path = Path(path)
+    if path.resolve() == CONFIG.resolve():
+        return path, LOCAL_CONFIG
+    return (path,)
+
+
+def _merge(base, override):
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(merged.get(key), dict) and isinstance(value, dict):
+            merged[key] = _merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def read(path=CONFIG):
-    """Read lootplus/config.json -> (cfg, problems); a missing file is the defaults; one that cannot be read or is
-    no JSON object (half written, a typo) -> (None, [the problem]): the caller keeps its last good values (3.5, as
-    decide/settings.py; review-lootplus-code-20261209 item 4)."""
+    """Read a config -> (cfg, problems), layering config.local.json over the canonical config when present.
+
+    A missing file is empty; one that cannot be read or is no JSON object (half written, a typo) -> (None, [the
+    problem]): the caller keeps its last good values (3.5, as decide/settings.py; review-lootplus-code-20261209 item 4).
+    """
+    path = Path(path)
     try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raw = {}
     except (OSError, ValueError) as e:
         return None, [f"{path}: {e}"]
     if not isinstance(raw, dict):
         return None, [f"{path}: a JSON object is expected"]
+    if path.resolve() == CONFIG.resolve():
+        try:
+            local = json.loads(LOCAL_CONFIG.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            local = {}
+        except (OSError, ValueError) as e:
+            return None, [f"{LOCAL_CONFIG}: {e}"]
+        if not isinstance(local, dict):
+            return None, [f"{LOCAL_CONFIG}: a JSON object is expected"]
+        raw = _merge(raw, local)
     return parse(raw)
 
 

@@ -2,7 +2,7 @@
 
 设计：`docs/design-loot-plus-20261209.md`（**照正文写**；第 11 节是 Supervisor 的决定记录，12.4 是纯函数要跟着改的点和还没写的部分）。审查：`reviews/review-lootplus-design-20261209.md`、`reviews/review-lootplus-design-followup-20261209.md`；代码审查 `reviews/review-lootplus-code-20261209.md`、`reviews/review-lootplus-host-20261209.md`（修改轮按 Supervisor msg_50a4f69a2f1f、msg_3dd6f82ec015）。
 
-`config.json` 的 `mode` 是 `off`：loot+ 在 longmove 服务里只写一行 `config` 日志，零调用，longmove 的行为和以前完全一样。
+仓库中的 `config.json` 默认使用 `dryrun`。运行时若有同目录的 `config.local.json`，会递归覆盖对应配置项；它被 Git 忽略，适合存放本机的 live 开关。服务会监视这两个文件并热重载更改。没有本地覆盖时，loot+ 只生成计划、不发游戏调用。
 
 **loot+ 永远不销毁物品**（用户的决定，Supervisor msg_6391c15f140f；本体规则 `wow:team:owen-five:rule:loot-never-destroy:v1`；设计开头的"设计变化"一节）：清理功能整个删掉了（不是靠 dryrun 开关挡着），loot+ 在任何模式下都不调 `destroy_item`。发调用的那层 `runner.NeverDestroy` 收到它直接拒绝；背包满的人不派，他的那份改派给有空格的人；五个人都没空格时写一行 `need_vendor`，`GET /api/loot` 的状态里提示"需要卖店"。
 
@@ -10,7 +10,7 @@
 
 | 文件 | 内容 |
 |---|---|
-| `config.py` | 读 `config.json`、默认值（附录 B）、级别 off < dryrun < live 的合成、铁律上限（只管蓝色及以上拾取绑定的分配）；`parts.clear` 和清理用的键已删除 |
+| `config.py` | 读 `config.json` 和可选的 `config.local.json` 覆盖、默认值（附录 B）、级别 off < dryrun < live 的合成、铁律上限（只管蓝色及以上拾取绑定的分配）；`parts.clear` 和清理用的键已删除 |
 | `items.py` | 物品属性缓存的纯部分：从 orca `item_info_cache.json` 导入（按 id，去掉 `usable_by_you`）、按 id 查、加一条 item_info 回复 |
 | `plan.py` | 尸体筛选（3.6）、不惊动活怪（3.7，含路线检查）、第一拾取人三条规则和之后的人（5.2）、尸体关闭、喝水、陪走、分步点、偏离判断、尸体不见了的计数、看到过 can 的基线和 Y4、交水中不派、汇总行 |
 | `bags.py` | 空格（`free_slots`、`need_free`、`partial_stack`）、尸体上剩下的东西值不值得派第二个人捡（`kept_kind`，原来禁止名单的类别）；清理计划、允许名单、售价分档、调用前复查都已删除 |

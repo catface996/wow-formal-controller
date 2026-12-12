@@ -16,6 +16,7 @@ data/party_items.json
 data/lootplus/
 *.pid
 *.stop
+lootplus/config.local.json
 
 # Python
 __pycache__/
