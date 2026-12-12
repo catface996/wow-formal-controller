@@ -1,0 +1,310 @@
+"""Quest data from Wowhead Classic, with a cache: query by zone, level, side and objective type.
+
+Why (2026-12-12, the user: "蜥蜴脑不是有任务库的吗"): the repo has no quest database (no quest_template / Questie), so the
+operator picked quests by walking to NPCs and asking. This tool reads what Wowhead Classic publishes:
+  - a zone page (https://www.wowhead.com/classic/zone=<area id>): its quest list (id, name, level, required level,
+    side, type: 1 group / 41 PvP / 62 raid / 81 dungeon);
+  - a quest page (/classic/quest=<id>): the objective line, the start and end (an NPC, an object or an item), the
+    series (the quest before it: the prerequisite), "Sharable";
+  - the start NPC's page (/classic/npc=<id>): its spawn points -> world x, y (collector/wowhead.py + mapcoord).
+Pages are parsed once and the result kept in data/wowhead/ (JSON per page, git-ignored; --refresh fetches again).
+
+The objective type comes from the objective line (English, Wowhead's text): 对话 talk ("Speak with", "Report to"...),
+送信 deliver ("Take / Bring X to Y" with no count), 击杀 kill ("Kill / Slay N ..."), 收集 collect ("Bring / Collect N
+..."), 探索 explore ("Explore", "Scout", "Find ..." with no count), 护送 escort, 其他 other. Its rating follows the quest
+filter the user approved (2026-12-12, msg_89ed32c49faa): 对话 / 送信 5, 击杀 4, 探索 4, 护送 2, 收集 1-3 ("查掉落方式":
+lootplus.dropmode), 精英 / 组队 / 副本 0.
+
+  python3 -m collector.quests --zone "Dustwallow Marsh" --zone 45 --min 30 --max 41 [--side alliance] [--type kill]
+                              [--json] [--refresh] [--no-npc]
+
+One GET per page not cached yet, at most one a second (a 403 / 429 from Wowhead: wait 20 / 60 / 120 s and try
+again; a page still failing is skipped and not cached, the next run fetches it); nothing is sent to the game."""
+import argparse
+import concurrent.futures
+import html as htmlmod
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from . import wowhead
+from .mapcoord import Zones
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHE = ROOT / "data" / "wowhead"
+BASE = "https://www.wowhead.com/classic/{}={}"
+WORKERS = 2
+SIDES = {1: "alliance", 2: "horde", 3: "both"}
+TYPES = {1: "group", 41: "pvp", 62: "raid", 81: "dungeon"}    # Wowhead quest "type"; none: normal
+CLASSES = {1: "战士", 2: "圣骑士", 4: "猎人", 8: "盗贼", 16: "牧师", 64: "萨满", 128: "法师", 256: "术士", 1024: "德鲁伊"}
+MAX_ID = 10000        # 1.12's quests end below this; Wowhead Classic also lists Season of Discovery ones (Q81570 ...)
+KIND_ZH = {"talk": "对话", "deliver": "送信", "kill": "击杀", "collect": "收集", "explore": "探索", "escort": "护送",
+           "other": "其他"}
+RATING = {"talk": 5, "deliver": 5, "kill": 4, "explore": 4, "escort": 2, "collect": 2, "other": 2}
+
+_ZONE_QUESTS = re.compile(r"template: 'quest', id: 'quests'.*?data:\s*(\[.*?\])\s*\}\);", re.S)
+_START = re.compile(r"(Start|End): \[url=\\?/classic\\?/(npc|object|item)=(\d+)[^\]]*\]([^\[]*)\[\\?/url\]")
+_OBJECTIVE = re.compile(r'<h1 class="heading-size-1">[^<]*</h1>(.*?)(?:<table|<h2|<script)', re.S)
+_SERIES = re.compile(r'<table class="series">(.*?)</table>', re.S)
+_SERIES_ROW = re.compile(r"<tr><th>\d+\.</th><td><div>(.*?)</div></td></tr>", re.S)
+_QUEST_LINK = re.compile(r"/classic/quest=(\d+)")
+
+
+def _text(fragment):
+    t = htmlmod.unescape(re.sub(r"<[^>]+>", "", fragment or "")).replace('\\"', '"').replace("\\/", "/")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def parse_zone(page):
+    """A zone page -> [{"id", "name", "level", "reqlevel", "side", "type", "xp"}] (its quest list)."""
+    m = _ZONE_QUESTS.search(page or "")
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return []
+    out = []
+    for q in data:
+        if not isinstance(q, dict) or not isinstance(q.get("id"), int):
+            continue
+        rc = q.get("reqclass") if isinstance(q.get("reqclass"), int) else 0
+        out.append({"id": q["id"], "name": q.get("name"), "level": q.get("level"), "reqlevel": q.get("reqlevel"),
+                    "side": SIDES.get(q.get("side"), "?"), "type": TYPES.get(q.get("type")), "xp": q.get("xp"),
+                    "classes": [v for k, v in CLASSES.items() if rc & k]})
+    return out
+
+
+def parse_quest(page):
+    """A quest page -> {"objective", "start", "end" ({"kind", "id", "name"} or None), "prev": [quest id], "sharable"}.
+    prev: the series entry right before this quest (the bold one), [] when it is the first or there is no series."""
+    out = {"objective": None, "start": None, "end": None, "prev": [], "sharable": "Sharable[" in (page or "")}
+    for which, kind, iid, name in _START.findall(page or ""):
+        key = "start" if which == "Start" else "end"
+        if out[key] is None:
+            out[key] = {"kind": kind, "id": int(iid), "name": _text(name)}
+    m = _OBJECTIVE.search(page or "")
+    if m:
+        out["objective"] = _text(m.group(1))
+    s = _SERIES.search(page or "")
+    if s:
+        rows = _SERIES_ROW.findall(s.group(1))
+        for i, row in enumerate(rows):
+            if "<b>" in row and i > 0:
+                q = _QUEST_LINK.search(rows[i - 1])
+                if q:
+                    out["prev"] = [int(q.group(1))]
+                break
+    return out
+
+
+def classify(objective):
+    """The objective line -> talk / deliver / kill / collect / explore / escort / other."""
+    t = (objective or "").lower()
+    if not t:
+        return "other"
+    counted = re.search(r"\b(bring|collect|gather|obtain|retrieve|recover|get|acquire|wants?|needs?)\s+(\d+)\b", t)
+    if re.search(r"\b(escort|protect|guide)\b", t):
+        return "escort"
+    if re.search(r"\b(kill|slay|destroy|defeat|slaughter)\b", t) and not counted:
+        return "kill"
+    if counted:
+        return "collect"
+    if re.search(r"\b(bring|take|deliver|return|give|show|carry)\b[^.]*\bto\b", t):
+        return "deliver"
+    if re.search(r"\b(explore|scout|investigate|search|locate)\b", t):
+        return "explore"
+    if re.search(r"\b(speak|talk|report|seek out|meet|visit|find|get information|ask)\b", t):
+        return "talk"
+    return "other"
+
+
+def rating(row):
+    """The user's quest filter (msg_89ed32c49faa) as a number: 0 for group / raid / dungeon / PvP quests."""
+    if row.get("type"):
+        return 0
+    return RATING.get(row.get("kind"), 2)
+
+
+class Cache:
+    def __init__(self, root=CACHE, fetch=None, refresh=False):
+        self.root = Path(root)
+        self.fetch = fetch or _get
+        self.refresh = refresh
+
+    def get(self, kind, iid, parse):
+        path = self.root / f"{kind}-{int(iid)}.json"
+        if not self.refresh:
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+        value = parse(self.fetch(BASE.format(kind, int(iid))))
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        return value
+
+
+class Pacer:
+    """At most one request every min_s across all threads (Wowhead answers 403 to a burst: 2026-12-12 16:09, 4
+    threads, ~170 pages, then every page 403); a 403 / 429 waits backoff_s, longer each time, and tries again."""
+    def __init__(self, min_s=1.0, backoff_s=(20.0, 60.0, 120.0), sleep=time.sleep, clock=time.monotonic):
+        import threading
+        self.min_s, self.backoff_s, self.sleep, self.clock = min_s, backoff_s, sleep, clock
+        self.lock, self.next_t = threading.Lock(), 0.0
+
+    def wait(self):
+        with self.lock:
+            now = self.clock()
+            t = max(now, self.next_t)
+            self.next_t = t + self.min_s
+        if t > now:
+            self.sleep(t - now)
+
+    def hold(self, s):
+        with self.lock:
+            self.next_t = max(self.next_t, self.clock() + s)
+
+
+PACER = Pacer()
+
+
+def _get(url, timeout=30, pacer=None, opener=None):
+    pacer = pacer or PACER
+    opener = opener or urllib.request.urlopen
+    tries = (0.0,) + tuple(pacer.backoff_s)
+    err = None
+    for back in tries:
+        if back:
+            pacer.hold(back)
+        pacer.wait()
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with opener(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            err = e
+            if e.code not in (403, 429, 503):
+                raise
+        except (OSError, ValueError) as e:
+            err = e
+    raise err
+
+
+def npc_place(page, zones):
+    """An NPC page -> {"zone", "map", "x", "y", "spawns"} at its first spawn point, or None (no map data)."""
+    p = wowhead.parse(page)
+    for area, pts in (p.get("zones") or {}).items():
+        try:
+            row, world = wowhead.to_world(zones, area, pts[:1])
+        except ValueError:
+            continue
+        return {"zone": row["zone"], "map": row["map_id"], "x": world[0][0], "y": world[0][1], "spawns": len(pts)}
+    return None
+
+
+def query(zone_names, lo=None, hi=None, side="alliance", kinds=None, cache=None, zones=None, npc=True,
+          workers=WORKERS, log=None, classes=None, all_ids=False):
+    """-> rows sorted by zone (as given), rating (high first), level: each {"zone", "id", "name", "level",
+    "reqlevel", "side", "type", "kind", "kind_zh", "rating", "objective", "start", "start_at", "end", "prev",
+    "sharable", "xp"}."""
+    cache = cache or Cache()
+    zones = zones or Zones()
+    rows = []
+    for zname in zone_names:
+        z = zones.find(zname)
+        listed = _safe(cache.get, log, "zone", z["area_id"], parse_zone)
+        if listed is None:
+            continue
+        keep = [q for q in listed if (lo is None or (q["level"] or 0) >= lo) and (hi is None or (q["level"] or 0) <= hi)
+                and (side in (None, "any") or q["side"] in (side, "both")) and (all_ids or q["id"] < MAX_ID)
+                and (not q.get("classes") or classes is None or set(q["classes"]) & set(classes))]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            details = list(ex.map(lambda q: _safe(cache.get, log, "quest", q["id"], parse_quest), keep))
+        for q, d in zip(keep, details):
+            d = d or {}
+            kind = classify(d.get("objective"))
+            row = dict(q, zone=z["zone"], objective=d.get("objective"), start=d.get("start"), end=d.get("end"),
+                       prev=d.get("prev") or [], sharable=d.get("sharable"), kind=kind, kind_zh=KIND_ZH[kind])
+            row["rating"] = rating(row)
+            rows.append(row)
+    if kinds:
+        rows = [r for r in rows if r["kind"] in kinds]
+    if npc:
+        ids = sorted({r["start"]["id"] for r in rows if (r.get("start") or {}).get("kind") == "npc"})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            places = dict(zip(ids, ex.map(lambda i: _safe(cache.get, log, "npc", i, lambda p: npc_place(p, zones)),
+                                          ids)))
+        for r in rows:
+            s = r.get("start") or {}
+            r["start_at"] = places.get(s.get("id")) if s.get("kind") == "npc" else None
+    order = {zones.find(z)["zone"]: i for i, z in enumerate(zone_names)}
+    rows.sort(key=lambda r: (order.get(r["zone"], 99), -r["rating"], r["level"] or 0, r["id"]))
+    return rows
+
+
+def _safe(fn, log, *a):
+    try:
+        return fn(*a)
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"{a[0]} {a[1]}: {type(e).__name__}: {e}")
+        return None
+
+
+def line(r):
+    s, at = r.get("start") or {}, r.get("start_at")
+    giver = f"{s.get('name')}" + (f"({at['x']:.0f},{at['y']:.0f})" if at else "") if s else "?"
+    if s and s.get("kind") != "npc":
+        giver += f"[{ {'object': '物体', 'item': '物品'}.get(s.get('kind'), s.get('kind')) }]"
+    stars = "✗" if r["rating"] == 0 else "★" * r["rating"]
+    extra = (f" {r['type']}" if r.get("type") else "") + (f" 职业:{'/'.join(r['classes'])}" if r.get("classes") else "")
+    if at and at.get("zone") != r.get("zone"):
+        giver += f"@{at['zone']}"
+    pre = ",".join(f"Q{p}" for p in r.get("prev") or []) or "-"
+    return (f"[{r['zone']}] {stars} Q{r['id']} {r['name']} L{r['level']}(需{r['reqlevel']}){extra} {r['kind_zh']}"
+            f"{'（查掉落方式）' if r['kind'] == 'collect' else ''} | 起 {giver} | 前置 {pre} | {r.get('objective') or ''}")
+
+
+def main(argv=None, cache=None, zones=None):
+    ap = argparse.ArgumentParser(prog="python3 -m collector.quests", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--zone", action="append", required=True, help="a zone name or area id; repeat for several")
+    ap.add_argument("--min", type=int, help="lowest quest level")
+    ap.add_argument("--max", type=int, help="highest quest level")
+    ap.add_argument("--side", default="alliance", choices=["alliance", "horde", "any"])
+    ap.add_argument("--type", action="append", choices=sorted(KIND_ZH), help="objective types to keep; repeatable")
+    ap.add_argument("--no-group", action="store_true", help="drop group / raid / dungeon / PvP quests")
+    ap.add_argument("--classes", default="战士,圣骑士,牧师,法师,盗贼",
+                    help="class quests kept only for these classes (default: the five's; 'all': every class)")
+    ap.add_argument("--all-ids", action="store_true", help=f"keep quest ids >= {MAX_ID} (Season of Discovery)")
+    ap.add_argument("--no-npc", action="store_true", help="skip the start NPCs' positions (fewer pages)")
+    ap.add_argument("--refresh", action="store_true", help="fetch the pages again (ignore data/wowhead/)")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    cache = cache or Cache(refresh=a.refresh)
+    try:
+        classes = None if a.classes == "all" else [c.strip() for c in a.classes.split(",") if c.strip()]
+        rows = query(a.zone, a.min, a.max, a.side, set(a.type or ()), cache=cache, zones=zones, npc=not a.no_npc,
+                     log=lambda m: print(f"quests: {m}", file=sys.stderr), classes=classes, all_ids=a.all_ids)
+    except ValueError as e:
+        print(f"quests: {e}", file=sys.stderr)
+        return 2
+    if a.no_group:
+        rows = [r for r in rows if not r.get("type")]
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+    else:
+        for r in rows:
+            print(line(r))
+        print(f"共 {len(rows)} 个任务", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
