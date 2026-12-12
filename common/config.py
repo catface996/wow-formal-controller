@@ -33,7 +33,10 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     "retreat_chase_hopeless": (1.5, 0.0, 10.0, False),
     # 1: every member retreats along the main's way back (retreat.join_route; wow commander 2026-12-12 msg_bed3986416f3,
     # 17:55 the five split up on their own trails); 0: each along his own trail as before
-    "retreat_one_route": (1, 0, 1, True),   # 1.5: the commander, msg_17d2245a01b6
+    "retreat_one_route": (1, 0, 1, True),
+    # 1: the way back leaves out the trail points where the member swam (retreat.route_of dry; wow commander 2026-12-12
+    # msg_9ef44d8b2db5: 17:41 the retreat through shallow water made 17 yd in 20 s); 0: every point as before
+    "retreat_skip_water": (1, 0, 1, True),   # 1.5: the commander, msg_17d2245a01b6
 }
 # each member's part of the party's strength (retreat.py; user 2026-12-06 "队伍没了tank，没人抗，不容打赢，没了治疗，也不容易
 # 打赢"): name -> weight, 0-10; a member not listed weighs 1

@@ -213,19 +213,25 @@ def hostile_guard(x):
     return bool(longmove_hostile_mobs([x])) and bool(longmove_is_guard(x))
 
 
-def route_of(trail, pos):
-    """A member's way back: its trail's points newest first, up to a break, leaving out the ones next to `pos`."""
+def route_of(trail, pos, dry=False):
+    """A member's way back: its trail's points newest first, up to a break, leaving out the ones next to `pos`. dry
+    (retreat_skip_water): the points where he swam are left out too (2026-12-12 17:41, the way back through shallow
+    water: 17 yd in 20 s, the murlocs swam after them), unless that leaves none; the guard's move_to finds the way
+    to the next dry point on the server's navmesh."""
     if trail is None or not pos:
         return []
-    pts = [p["pos"] for p in reversed(list(trail.points))]
-    out, prev = [], None
-    for p in pts:
+    pts = [(p["pos"], bool(p.get("swim"))) for p in reversed(list(trail.points))]
+    out, wet, prev = [], [], None
+    for p, swim in pts:
         if prev is not None and _d3(prev, p) > trail.jump_yd:
             break
         out.append(list(p))
+        wet.append(swim)
         prev = p
     if out and _d3(out[0], pos) > trail.jump_yd:
         return []        # not on this path (a teleport since the last point)
+    if dry and any(wet) and not all(wet):
+        out = [p for p, w in zip(out, wet) if not w]
     while out and _d3(out[0], pos) <= ROUTE_SKIP_YD:
         out.pop(0)
     return out
@@ -374,7 +380,8 @@ class Retreat:
             self.ep_start, self.peak = None, None
             self.state, self.routes = "idle", {}
         elif self.state == "idle" and score >= line and line > 0:
-            route_main = route_of(trails.get(main).queue(mmap) if main in trails else None, mpos) if mi else []
+            dry = bool(cfg.get("retreat_skip_water"))
+            route_main = route_of(trails.get(main).queue(mmap) if main in trails else None, mpos, dry) if mi else []
             why_not = None
             if mi is None:
                 why_not = "no main"
@@ -400,7 +407,7 @@ class Retreat:
                         # his own trail, the five split up, Owenblade's led back into the Mirefin nest and he died)
                         self.routes[n] = join_route(route_main, members[n]["pos"]) or route_main
                         continue
-                    r = route_of(trails[n].queue(mmap), members[n]["pos"]) if n in trails else []
+                    r = route_of(trails[n].queue(mmap), members[n]["pos"], dry) if n in trails else []
                     self.routes[n] = r or route_main
                 self.state, self.since, self.retreated = "retreat", ts, True
                 self.why = f"threat {score:g} >= {line:.1f} (strength {strength:.1f} of {full:.1f})"

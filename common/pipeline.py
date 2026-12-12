@@ -123,7 +123,7 @@ class Pipeline:
                 # flight path, a ship / zeppelin / tram / elevator: those points are no walked ground, user 2026-12-04
                 # "真实的点位是走过的")
                 if i["state"] == "alive" and not i.get("flying") and not i.get("transport"):
-                    q.add(i["pos"], ts, i["map"])
+                    q.add(i["pos"], ts, i["map"], bool(i.get("swimming")))
                     cut = q.take_cut()
                     if cut:
                         cuts.append({"trail_cut": name, "map": cut["map"], "dropped": cut["dropped"],

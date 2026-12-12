@@ -15,5 +15,6 @@
   "retreat_chase_s": 20,
   "retreat_chase_hopeless": 1.5,
   "retreat_one_route": 1,
+  "retreat_skip_water": 1,
   "retreat_weights": {"Owentank": 1.5, "Owenheal": 1.5, "Owenlight": 0.8, "Owenfrost": 0.6, "Owenblade": 0.6}
 }

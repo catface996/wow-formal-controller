@@ -137,6 +137,32 @@ class Start(unittest.TestCase):
         self.assertEqual(retreat.join_route([[0, 0, 0], [10, 0, 0]], [50, 0, 0]), [[10, 0, 0]])
         self.assertEqual(retreat.join_route([], [1, 1, 1]), [])
 
+    def test_the_way_back_leaves_out_where_they_swam(self):
+        """retreat_skip_water (default 1; wow commander 2026-12-12 msg_9ef44d8b2db5): the trail points recorded while
+        swimming are left out of the way back (move_to finds the way to the next dry one); all wet: kept; 0: kept."""
+        from common import trail as T
+        t = T.Trail()
+        for x, swim in ((0, False), (15, False), (30, True), (45, True), (60, False)):
+            t.add([x, 0, 0], x, 1, swim)
+        self.assertEqual([p.get("swim", False) for p in t.points], [False, False, True, True, False])
+        self.assertEqual([p[0] for p in retreat.route_of(t, [61, 0, 0], dry=True)], [15, 0])
+        self.assertEqual([p[0] for p in retreat.route_of(t, [61, 0, 0])], [45, 30, 15, 0], "off: every point")
+        wet = T.Trail()
+        for x in (0, 15, 30):
+            wet.add([x, 0, 0], x, 1, True)
+        self.assertEqual([p[0] for p in retreat.route_of(wet, [31, 0, 0], dry=True)], [15, 0], "all wet: kept")
+        self.assertNotIn("swim", T.Trail(points=[{"t": 0, "pos": [0, 0, 0], "map": 1}]).points[0])
+
+    def test_the_pipeline_records_swimming_on_the_trail(self):
+        p = Party()
+        p.walk_in(rounds=3)
+        rec = p.record(11.0)
+        rec["members"]["Owenheal"]["swimming"] = True
+        p.processed(p.pipe.process(rec, p.ts))
+        heal = p.pipe.queue("Owenheal").queue().points
+        self.assertTrue(heal[-1].get("swim"), heal[-1])
+        self.assertFalse(p.pipe.queue("Owentank").queue().points[-1].get("swim"))
+
     def test_own_trails_when_one_route_is_off(self):
         p = Party(retreat_one_route=0)
         p.walk_in()

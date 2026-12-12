@@ -27,7 +27,8 @@ def member(m):
             "attackers": len(m.get("attackers") or []) if ok else None,
             "pos": m.get("pos") if ok else None, "map": m.get("map") if ok else None,
             "flying": bool(m.get("flying")) if ok else None,  # on a flight path: the server takes no moves or casts
-            "transport": bool(m.get("transport")) if ok else None}  # aboard a ship / zeppelin / tram / elevator
+            "transport": bool(m.get("transport")) if ok else None,  # aboard a ship / zeppelin / tram / elevator
+            "swimming": (m.get("swimming") is True) if ok else None}  # in water (status; the retreat skips it)
 
 
 def compute(rec):
