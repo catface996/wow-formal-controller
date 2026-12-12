@@ -1,0 +1,86 @@
+"""python -m grind [--center x,y] [--radius 80] [--minutes 10] [--targets "A,B"] [--quest-targets] [--only-targets]
+                  [--centers "0:x,y,z;0:x,y,z"] [--empty-s 60] [--notify term_...]
+                  [--parent-pid N]
+
+Stops on logs/grind.stop, --minutes, its parent gone, a death or abnormal_max abnormal fights in a row."""
+import argparse
+import os
+import sys
+
+from .runner import LOGS, Grind, running_pid, utc
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m grind")
+    ap.add_argument("--center", help="x,y (default: where the main stands at the start)")
+    ap.add_argument("--radius", type=float, default=None, help="yd round the centre (default 80)")
+    ap.add_argument("--minutes", type=float, default=0.0, help="stop after this long (0: until stopped)")
+    ap.add_argument("--notify", help="an Orca terminal handle told when grind stops")
+    ap.add_argument("--targets", help="mob names picked first, comma separated (a kill quest's)")
+    ap.add_argument("--only-targets", action="store_true", help="only the --targets names (and --quest-targets')")
+    ap.add_argument("--quest-targets", action="store_true",
+                    help="also pick first the mobs the five's quest logs still need (kill objectives, learnt drops)")
+    ap.add_argument("--centers", help="map:x,y,z;map:x,y,z;...: grind at the first, the long move takes the party to the "
+                                      "next when one runs dry (--empty-s)")
+    ap.add_argument("--empty-s", type=float, default=None, help="no mob to pick this long: next centre (default 60)")
+    ap.add_argument("--parent-pid", type=int, default=0)
+    a = ap.parse_args(argv)
+    other = running_pid()
+    if other:
+        print(f"grind: already running (pid {other})", file=sys.stderr)
+        return 2
+    center = None
+    if a.center:
+        try:
+            x, y = (float(v) for v in a.center.split(","))
+        except ValueError:
+            print("grind: --center must be x,y", file=sys.stderr)
+            return 2
+        center = [x, y]
+    cfg = {"minutes": a.minutes}
+    if a.targets:
+        cfg["targets"] = [x.strip() for x in a.targets.split(",") if x.strip()]
+    cfg["quest_targets"] = bool(a.quest_targets)
+    if a.only_targets and not (a.targets or a.quest_targets):
+        print("grind: --only-targets needs --targets or --quest-targets", file=sys.stderr)
+        return 2
+    cfg["only_targets"] = bool(a.only_targets)
+    if a.centers:
+        cs = []
+        for part in a.centers.split(";"):
+            try:
+                m, xyz = part.strip().split(":", 1)
+                x, y, z = (float(v) for v in xyz.split(","))
+                cs.append([int(m), x, y, z])
+            except ValueError:
+                print(f"grind: --centers: bad '{part}' (map:x,y,z)", file=sys.stderr)
+                return 2
+        if a.center:
+            print("grind: --center and --centers: give one", file=sys.stderr)
+            return 2
+        cfg["centers"] = cs
+        center = [cs[0][1], cs[0][2]]
+    if a.empty_s is not None:
+        cfg["empty_s"] = a.empty_s
+    if a.radius is not None:
+        cfg["radius_yd"] = a.radius
+    LOGS.mkdir(parents=True, exist_ok=True)
+    stop = LOGS / "grind.stop"
+    if stop.exists():
+        stop.unlink()
+    pid_file = LOGS / "grind.pid"
+    pid_file.write_text(f"{os.getpid()} {utc()}", encoding="utf-8")
+    try:
+        why = Grind(cfg, center=center, notify=a.notify, parent_pid=a.parent_pid).run()
+    finally:
+        try:
+            if pid_file.read_text().split()[0] == str(os.getpid()):
+                pid_file.unlink()
+        except (OSError, IndexError):
+            pass
+    print(f"grind: stopped: {why}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,29 @@
+# 自动刷怪（grind）
+
+wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d023610749，用户确认）。主力一次只拉一只合适的怪，打架由守护负责，拾取交给 loot+。grind 自己只发一种动作：主力的 `attack`，开怪没成功时补一个 `stop_attack`。另外还会做这几件事：每 10 分钟读一次五人的 `status`（算经验），开了 `--quest-targets` 时读任务日志（`quest_log`），开了 `--centers` 时调用长途移动去下一个中心点。
+
+    python3 -m grind [--center x,y | --centers "0:x,y,z;0:x,y,z"] [--radius 80] [--minutes 10]
+                     [--targets "A,B"] [--quest-targets] [--only-targets] [--empty-s 60]
+                     [--notify term_...] [--parent-pid <控制台 pid>]
+
+停止：写 `logs/grind.stop`，或者 `--minutes` 到时、父进程退出、有人死亡、连续 3 场异常战斗时自己停下。停下时用 `--notify` 发一条 orca 消息。日志在 `logs/grind.jsonl`。
+
+## 每秒一轮（`runner.py`；规则是纯函数，在 `core.py`）
+
+- **开怪的条件**：全队活着、都读得到；没人在战斗；离上一场打完已过 `calm_s`（4）秒；loot+ 已经为上一场写出新一轮的汇总（最多等 `loot_wait_s` 20 秒）；长途移动不在走；loot+ 不是 running / waiting 状态，也没加锁（让位 yielded 不算忙）；所有人血量 ≥ `hp_min`（70%）；治疗、法师蓝 ≥ `mana_min`（60%）。
+- **挑怪**（`core.pick`）：离中心 `radius_yd`（80）码内；敌对的普通 creature，不挑精英、稀有、首领、NPC；等级在主力 −`level_below`（5）到 +`level_above`（2）之间；没目标、满血（没被别人动过）；`alone_yd`（20）码内没有别的敌对怪；主力到它的直线 `line_yd`（15）码内没有别的敌对怪；不在禁行区（`data/longmove/zones.json`）里，主力到它的直线也不穿过禁行区。`--targets` 里的名字和 `--quest-targets` 算出的任务怪排最前，然后按离主力从近到远；加 `--only-targets` 时只挑这些名字。
+- **开怪**：先写 `data/grind/pull.json`（`{member, t, until}`）。loot+ 看到这个标记，就知道主力往怪那边走是 grind 的移动，不会当成别人在移动他而让位。然后发 `attack`，坦克自己跑过去。`pull_s`（15）秒内没进入战斗，就发 `stop_attack`，这只怪 `skip_s`（300）秒内不再挑。
+- **战斗中**：记录异常（`core.fight_trouble`）：2 只以上在打队伍、精英 / 稀有 / NPC 在打队伍、有人血量低于 `low_hp`（30%）。有人死亡立刻停。打完一场有异常就计数，连续 `abnormal_max`（3）场异常就停。不是 grind 拉的怪打过来时，交给守护打，打完再继续。
+- **经验**：开始时、之后每 `xp_every_s`（600）秒、停下时，各记一行五人的经验增量和每小时经验（`status` 的 `xp.cur` / `xp.next` 和 `level_num`；升级也能算对）。
+
+## 任务怪（`--quest-targets`，`core.quest_targets`）
+
+每 `quest_s`（120）秒读一次五人的任务日志，算出还需要哪些怪：① 击杀目标（`type: kill`，have < need，任务还没完成）的怪名；② 收集目标（`type: collect`）的物品，在 loot+ 学到的掉落表（`data/lootplus/drops.json`）里查哪种怪掉过它，怪名从 loot+ 日志的尸体记录里按 entry 取。名单有变化时记一行 `quest_targets`。掉落表只认 loot+ 拾到过的怪，所以从没拾过的任务怪要用 `--targets` 手动写上名字。
+
+## 轮换中心点（`--centers`）
+
+从第一个中心点开始刷。全队可以开怪、却 `empty_s`（60）秒都挑不到怪时，调用长途移动 `POST /api/longmove/start` 去下一个中心点（到最后一个后再从第一个开始），等它到达（或停下）再接着刷。长途移动拒绝出发（比如守护不在实战）或者没走到，连续次数达到 `max(2, 中心点个数)` 时 grind 停下。
+
+## 测试
+
+    python3 -m unittest discover -s grind/tests -t .

@@ -1,0 +1,342 @@
+"""grind v1: the pick / ready / trouble rules and the loop (a fake record, fake game, fake long move / loot+)."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from grind import core
+from grind.runner import Grind
+
+C = dict(core.DEFAULTS)
+NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
+IDS = {n: str(2136 + i) for i, n in enumerate(NAMES)}
+
+
+def member(n, pos=(0.0, 0.0, 0.0), hp=100, mana=100, combat=False, life="alive"):
+    power = {"type": "mana", "pct": mana} if n in ("Owenheal", "Owenfrost", "Owenlight") else {"type": "rage", "pct": 0}
+    return {"id": IDS[n], "ok": True, "level": 35, "pos": list(pos), "hp": {"pct": hp}, "power": power,
+            "combat": combat, "alive": life == "alive", "life": life}
+
+
+def mob(i, x, y=0.0, level=35, rank="normal", **kw):
+    return dict({"id": str(i), "name": f"Mob{i}", "level": level, "rank": rank, "reaction": "hostile",
+                 "kind": "creature", "pos": [float(x), float(y), 0.0], "hp_pct": 100, "target": None,
+                 "attacking": None}, **kw)
+
+
+def record(mobs=(), **over):
+    ms = {n: member(n) for n in NAMES}
+    for n, m in over.items():
+        ms[n].update(m)
+    return {"ts": 0, "members": ms, "mobs": list(mobs)}
+
+
+class Pick(unittest.TestCase):
+    def test_the_nearest_alone_one(self):
+        m, why = core.pick(record([mob(1, 30, y=60), mob(2, 30)]), "Owentank", C, [0, 0])
+        self.assertEqual(m["id"], "2")
+        self.assertIn("离主力 30 码", why)
+
+    def test_levels(self):
+        for lv, ok in ((37, True), (38, False), (30, True), (29, False)):
+            m, _ = core.pick(record([mob(1, 30, level=lv)]), "Owentank", C, [0, 0])
+            self.assertEqual(m is not None, ok, lv)
+
+    def test_not_alone_not_on_the_line_not_far(self):
+        self.assertIsNone(core.pick(record([mob(1, 30), mob(2, 45)]), "Owentank", C, [0, 0])[0])   # 15 yd apart
+        got, _ = core.pick(record([mob(1, 60), mob(2, 30, y=10)]), "Owentank", C, [0, 0])
+        self.assertEqual(got["id"], "2")      # 1 is behind 2 (on the line): only 2
+        self.assertIsNone(core.pick(record([mob(1, 90)]), "Owentank", C, [0, 0])[0])               # > 80 from centre
+
+    def test_no_elites_npcs_touched_or_skipped(self):
+        for m in (mob(1, 30, rank="elite"), mob(1, 30, kind="npc"), mob(1, 30, hp_pct=60),
+                  mob(1, 30, target={"id": "2137"}), mob(1, 30, reaction="neutral")):
+            self.assertIsNone(core.pick(record([m]), "Owentank", C, [0, 0])[0], m)
+        self.assertIsNone(core.pick(record([mob(1, 30)]), "Owentank", C, [0, 0], skip={"1"})[0])
+
+    def test_targets_first(self):
+        mobs = [mob(1, 20, y=60, name="Jungle Stalker"), mob(2, 60, name="Stranglethorn Tiger")]
+        c = dict(C, targets=["stranglethorn tiger"])
+        m, why = core.pick(record(mobs), "Owentank", c, [0, 0])
+        self.assertEqual(m["id"], "2")
+        self.assertIn("任务目标", why)
+        m, _ = core.pick(record(mobs[:1]), "Owentank", c, [0, 0])
+        self.assertEqual(m["id"], "1")                  # none of them: the others still
+        m, _ = core.pick(record(mobs[:1]), "Owentank", dict(c, only_targets=True), [0, 0])
+        self.assertIsNone(m)
+
+    def test_zones(self):
+        z = [{"x": 30.0, "y": 0.0, "r": 10.0}]
+        self.assertIsNone(core.pick(record([mob(1, 30)]), "Owentank", C, [0, 0], zones=z)[0])
+        z = [{"x": 15.0, "y": 0.0, "r": 5.0}]                   # on the way there
+        self.assertIsNone(core.pick(record([mob(1, 30)]), "Owentank", C, [0, 0], zones=z)[0])
+
+
+class QuestTargets(unittest.TestCase):
+    LOG = {"quests": [
+        {"id": 185, "title": "Tiger Mastery", "status": "incomplete", "objectives_progress": [
+            {"type": "kill", "entry": 682, "name": "Young Stranglethorn Tiger", "have": 3, "need": 10, "done": False}]},
+        {"id": 186, "title": "Done one", "status": "incomplete", "objectives_progress": [
+            {"type": "kill", "entry": 1, "name": "Old Kill", "have": 10, "need": 10, "done": True}]},
+        {"id": 691, "title": "Worth Its Weight in Gold", "status": "incomplete", "objectives_progress": [
+            {"type": "collect", "item": 4503, "name": "Witherbark Tusk", "have": 0, "need": 10, "done": False}]},
+        {"id": 9, "title": "Complete", "status": "complete", "objectives_progress": [
+            {"type": "kill", "name": "Gone", "have": 0, "need": 1}]}]}
+
+    def test_kills_and_learnt_drops(self):
+        drops = {"2554": {"4503": {"per_person": False}}, "2565": {"878": {}}}
+        q = core.quest_targets({"Owenheal": self.LOG}, drops, {"2554": "Witherbark Axe Thrower", "2565": "X"})
+        self.assertEqual(set(q), {"young stranglethorn tiger", "witherbark axe thrower"})
+        self.assertIn("3/10", q["young stranglethorn tiger"])
+        self.assertIn("Witherbark Tusk", q["witherbark axe thrower"])
+
+    def test_pick_uses_them(self):
+        mobs = [mob(1, 20, y=60, name="Jungle Stalker"), mob(2, 60, name="Young Stranglethorn Tiger")]
+        m, why = core.pick(record(mobs), "Owentank", dict(C, _quest=["young stranglethorn tiger"]), [0, 0])
+        self.assertEqual(m["id"], "2")
+
+    def test_bad_logs(self):
+        self.assertEqual(core.quest_targets({"a": None, "b": {"quests": [None, {"objectives_progress": [None]}]}}), {})
+
+
+class Ready(unittest.TestCase):
+    def test_ready(self):
+        self.assertIsNone(core.ready(record(), "Owentank", C))
+
+    def test_not_ready(self):
+        self.assertIn("血量", core.ready(record(Owenblade={"hp": {"pct": 69}}), "Owentank", C))
+        self.assertIn("蓝", core.ready(record(Owenheal={"power": {"type": "mana", "pct": 59}}), "Owentank", C))
+        self.assertIsNone(core.ready(record(Owenlight={"power": {"type": "mana", "pct": 10}}), "Owentank", C))
+        self.assertIn("战斗", core.ready(record(Owenfrost={"combat": True}), "Owentank", C))
+        self.assertIn("活着", core.ready(record(Owenheal={"life": "ghost", "alive": False}), "Owentank", C))
+        self.assertIn("战斗", core.ready(record([mob(1, 30, attacking="Owenheal")]), "Owentank", C))
+
+
+class Trouble(unittest.TestCase):
+    def test_trouble(self):
+        self.assertEqual(core.fight_trouble(record([mob(1, 3, attacking="Owentank")]), "Owentank", C), [])
+        t = core.fight_trouble(record([mob(1, 3, attacking="Owentank"), mob(2, 4, target={"id": "2137"})]),
+                               "Owentank", C)
+        self.assertIn("2 只怪在打队伍", t)
+        t = core.fight_trouble(record([mob(1, 3, attacking="Owentank", rank="elite")]), "Owentank", C)
+        self.assertTrue(any("elite" in x for x in t))
+        t = core.fight_trouble(record(Owenheal={"hp": {"pct": 25}}), "Owentank", C)
+        self.assertEqual(t, ["Owenheal 血量 25%"])
+
+
+class Xp(unittest.TestCase):
+    def test_gain(self):
+        self.assertEqual(core.xp_gain({"level": 35, "cur": 100, "max": 1000}, {"level": 35, "cur": 400, "max": 1000}), 300)
+        self.assertEqual(core.xp_gain({"level": 35, "cur": 900, "max": 1000}, {"level": 36, "cur": 50, "max": 1100}), 150)
+        self.assertIsNone(core.xp_gain(None, {"level": 35, "cur": 1, "max": 2}))
+        self.assertEqual(core.xp_of({"xp": {"cur": 11405, "next": 67100}, "level_num": 35}),
+                         {"level": 35, "cur": 11405, "max": 67100})
+        self.assertIsNone(core.xp_of({"xp": "x"}))
+
+
+class Game:
+    def __init__(self, world):
+        self.world = world
+
+    def __call__(self, member):
+        world = self.world
+
+        class Cl:
+            def call(self, tool, **a):
+                world.calls.append((member, tool, a))
+                if tool == "status":
+                    return {"xp": {"cur": world.xp, "next": 67100}, "level_num": 35}
+                return "OK"
+        return Cl()
+
+
+class World:
+    def __init__(self):
+        self.t = 1000.0
+        self.rec = record([mob(1, 30)])
+        self.calls = []
+        self.xp = 1000
+        self.lm = {"phase": "idle"}
+        self.lp = {"status": "idle", "hold": None}
+        self.posts, self.post_answer = [], {"ok": True}
+
+    def http(self, url, timeout=1.5):
+        return self.lp if url.endswith("/api/loot") else self.lm
+
+    def post(self, url, body):
+        self.posts.append((url, body))
+        if self.post_answer.get("ok"):
+            self.lm = {"phase": "moving"}
+        return self.post_answer
+
+
+def grind(world, center=(0.0, 0.0), **cfg):
+    d = Path(tempfile.mkdtemp())
+    log = d / "grind.jsonl"
+    g = Grind(dict({"calm_s": 0.0}, **cfg), center=list(center) if center else None, clock=lambda: world.t,
+              sleep=lambda s: None, client=Game(world), http=world.http, record=lambda: world.rec, log_path=log,
+              zones=[], pull_mark=d / "pull.json", post=world.post)
+    g.calm_t = world.t - 100
+    g.xp_t = world.t                                  # no xp line in the middle of a test
+    return g, log
+
+
+def lines(log):
+    return [json.loads(x) for x in log.read_text().splitlines()]
+
+
+class Loop(unittest.TestCase):
+    def test_pull_fight_end(self):
+        w = World()
+        g, log = grind(w)
+        self.assertIsNone(g.tick())
+        self.assertEqual([c[1:] for c in w.calls], [("attack", {"target": "1"})])
+        self.assertEqual(g.state, "pulling")
+        w.t += 2
+        w.rec = record([mob(1, 2, attacking="Owentank", hp_pct=80)], Owentank={"combat": True})
+        g.tick()
+        self.assertEqual(g.state, "fight")
+        w.t += 5
+        w.rec = record([])
+        g.tick()                                       # calm for < 1 s
+        w.t += 1.5
+        g.tick()
+        self.assertEqual((g.state, g.kills, g.abnormal), ("idle", 1, 0))
+        self.assertTrue(any(x.get("fight") == "end" for x in lines(log)))
+
+    def test_a_pull_marks_it_for_loot_plus(self):
+        w = World()
+        g, _ = grind(w)
+        g.tick()
+        m = json.loads(g.pull_mark.read_text())
+        self.assertEqual((m["member"], m["t"], m["until"]), ("Owentank", w.t, w.t + 20.0))
+
+    def test_a_pull_that_does_not_start_is_given_up(self):
+        w = World()
+        g, log = grind(w)
+        g.tick()
+        w.t += 16
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack", "stop_attack"])
+        self.assertIn("1", g.skip)
+        self.assertEqual(g.state, "idle")
+        g.tick()                                       # the only mob is skipped now
+        self.assertEqual([c[1] for c in w.calls], ["attack", "stop_attack"])
+
+    def test_after_a_fight_it_waits_for_loot_plus(self):
+        w = World()
+        w.lp = {"status": "idle", "hold": None, "summaries": ["#1"]}
+        g, _ = grind(w)
+        g.tick()
+        w.rec = record([mob(1, 2, attacking="Owentank")], Owentank={"combat": True})
+        w.t += 1
+        g.tick()
+        w.rec = record([mob(2, 30)])
+        w.t += 2
+        g.tick()                                       # the fight ends: loot+'s summary #1 noted
+        self.assertEqual(g.state, "idle")
+        w.t += 1
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])     # no new summary yet: no pull
+        w.lp = {"status": "yielded", "hold": None, "summaries": ["#1", "#2"]}
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack", "attack"])
+
+    def test_it_waits_no_longer_than_loot_wait_s(self):
+        w = World()
+        w.lp = {"status": "idle", "hold": None, "summaries": ["#1"]}
+        g, _ = grind(w)
+        g.loot_mark, g.calm_t = "#1", w.t - 21
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_centres_rotate_when_one_runs_dry(self):
+        w = World()
+        w.rec = record([])                                  # nothing to pull here
+        cs = [[0, 0.0, 0.0, 0.0], [0, 500.0, 0.0, 10.0]]
+        g, log = grind(w, center=None, centers=cs, empty_s=60.0)
+        self.assertEqual(g.center, [0.0, 0.0])
+        g.tick()
+        w.t += 59
+        g.tick()
+        self.assertEqual(w.posts, [])
+        w.t += 2
+        g.tick()
+        self.assertEqual(w.posts[0][1]["to"], "0:500,0,10")
+        self.assertEqual((g.state, g.center), ("moving", [500.0, 0.0]))
+        w.t += 5
+        g.tick()
+        self.assertEqual(g.state, "moving")                 # still walking
+        w.lm = {"phase": "arrived"}
+        g.tick()
+        self.assertEqual(g.state, "idle")
+        w.rec = record([mob(1, 530)])
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_centre_moves_that_fail_stop_it(self):
+        w = World()
+        w.rec = record([])
+        w.post_answer = {"ok": False, "error": "守护没有全部在实战模式运行"}
+        g, _ = grind(w, center=None, centers=[[0, 0, 0, 0], [0, 500, 0, 0]], empty_s=10.0)
+        why = None
+        for _ in range(5):
+            w.t += 11
+            why = g.tick() or why
+        self.assertIn("去不了下一个中心点", why)
+
+    def test_others_lead(self):
+        for lm, lp in (({"phase": "moving"}, {"status": "idle"}), ({"phase": "idle"}, {"status": "running"}),
+                       ({"phase": "idle"}, {"status": "idle", "hold": {"by": "helmsman"}}), (None, {"status": "idle"})):
+            w = World()
+            w.lm, w.lp = lm, lp
+            g, _ = grind(w)
+            g.tick()
+            self.assertEqual(w.calls, [], (lm, lp))
+
+    def test_abnormal_fights_stop_it(self):
+        w = World()
+        g, log = grind(w, abnormal_max=2)
+        why = None
+        for _ in range(2):
+            w.rec = record([mob(1, 30)])
+            g.tick()
+            w.t += 1
+            w.rec = record([mob(1, 2, attacking="Owentank"), mob(2, 3, attacking="Owenheal")],
+                           Owentank={"combat": True})
+            g.tick()
+            g.tick()
+            w.t += 2
+            w.rec = record([])
+            why = g.tick() or why
+            w.t += 2
+            why = g.tick() or why
+        self.assertIn("连续 2 场异常战斗", why)
+
+    def test_a_death_stops_it(self):
+        w = World()
+        g, _ = grind(w)
+        g.tick()
+        w.rec = record([mob(1, 2, attacking="Owentank")], Owentank={"combat": True})
+        g.tick()
+        w.rec = record([mob(1, 2, attacking="Owentank")], Owentank={"combat": True},
+                       Owenblade={"life": "dead", "alive": False})
+        self.assertIn("Owenblade 死了", g.tick())
+
+    def test_minutes_and_xp_lines(self):
+        w = World()
+        g, log = grind(w, minutes=1.0, xp_every_s=30.0)
+        g.xp_line(w.t)
+        w.xp += 500
+        w.t += 31
+        w.rec = record([])
+        g.tick()
+        xs = [x for x in lines(log) if "xp" in x]
+        self.assertEqual(xs[-1]["members"]["Owentank"]["gain"], 500)
+        self.assertGreater(xs[-1]["members"]["Owentank"]["per_hour"], 0)
+        w.t += 30
+        self.assertIn("运行满", g.tick())
+
+
+if __name__ == "__main__":
+    unittest.main()

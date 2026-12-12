@@ -1,0 +1,236 @@
+"""grind v1: the decisions, pure functions (wow commander 2026-12-12 msg_7b69551d12a9 / msg_5fd0df4502a0, user
+confirmed). The runner (runner.py) reads the collector's record, the long move's and loot+'s state, and sends ONE
+kind of call: the main's attack on the mob picked here (and stop_attack when a pull does not start). The guards fight.
+
+  pick(record, main, cfg, center, skip, zones) -> the mob to pull or None, with why
+  ready(record, main, cfg) -> None when the party may pull now, else why not
+  fight_trouble(record, main, cfg) -> a list of reasons a fight is abnormal (elites, packs, 2+ mobs, someone low)
+  xp_gain(before, after) -> xp gained between two status readings (a level-up included)"""
+import math
+
+HEALERS = ("Owenheal", "Owenfrost")   # the healer and the mage: their mana gates the next pull
+BIG = {"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"}
+
+DEFAULTS = {
+    "radius_yd": 80.0,        # mobs this close to the centre (2-D)
+    "level_above": 2,         # a mob at most this many levels above the main
+    "level_below": 5,         # ... and at most this many below (less xp)
+    "alone_yd": 20.0,         # no other living hostile this close to it
+    "line_yd": 15.0,          # no other living hostile this close to the main's straight line to it
+    "hp_min": 70,             # every member at or above this hp % before a pull
+    "mana_min": 60,           # the healer and the mage at or above this mana %
+    "low_hp": 30,             # a member below this in a fight: abnormal
+    "pull_s": 15.0,           # a pull that has not started a fight by then: stop_attack, the next mob
+    "skip_s": 300.0,          # a mob given up is not picked again for this long
+    "calm_s": 4.0,            # after a fight: this long out of combat before the next pull (loot+ starts first)
+    "loot_wait_s": 20.0,      # ... and until loot+ has written a new run summary (it looted this fight), at most this
+    "abnormal_max": 3,        # this many abnormal fights in a row: grind stops
+    "xp_every_s": 600.0,      # the xp line
+    "minutes": 0.0,           # run this long, 0 = until stopped
+    "targets": [],            # mob names (any case) picked first, the nearest of them; then the others ...
+    "only_targets": False,    # ... unless only_targets: then only these names
+    "quest_targets": False,   # also the mobs the five's quest logs still need (quest_targets(); --quest-targets)
+    "quest_s": 120.0,         # ... the quest logs read this often
+    "centers": [],            # [[map, x, y, z], ...]: rotate (the long move walks there) when one runs dry
+    "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
+    "near_center_yd": 30.0,   # the main this close to a centre counts as there
+}
+
+
+def d2(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def seg_dist(c, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L2 = dx * dx + dy * dy
+    if L2 <= 1e-9:
+        return d2(c, a)
+    t = max(0.0, min(1.0, ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / L2))
+    return math.hypot(c[0] - (a[0] + t * dx), c[1] - (a[1] + t * dy))
+
+
+def _pos(x):
+    p = (x or {}).get("pos")
+    return p if isinstance(p, (list, tuple)) and len(p) >= 2 and all(isinstance(c, (int, float)) for c in p[:2]) else None
+
+
+def _pct(v):
+    if isinstance(v, dict):
+        v = v.get("pct")
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def hostile_alive(mobs):
+    """The record's mobs that may attack: hostile and with a position (the record keeps only living ones)."""
+    return [m for m in mobs or [] if isinstance(m, dict) and m.get("reaction") == "hostile" and _pos(m)
+            and m.get("alive") is not False]
+
+
+def fighting(record):
+    """Any member in combat, or a mob attacking a member."""
+    ms = (record or {}).get("members") or {}
+    if any(m.get("combat") for m in ms.values() if isinstance(m, dict)):
+        return True
+    return any(m.get("attacking") or ((m.get("target") or {}).get("id") in {x.get("id") for x in ms.values()})
+               for m in hostile_alive((record or {}).get("mobs")))
+
+
+def ready(record, main, cfg):
+    """None when the party may pull now, else why not (Chinese text)."""
+    ms = (record or {}).get("members") or {}
+    if main not in ms:
+        return "没有主力的读数"
+    for n, m in ms.items():
+        if not m.get("ok", True):
+            return f"{n} 读不到"
+        if m.get("alive") is False or m.get("life") not in (None, "alive"):
+            return f"{n} 不是活着（{m.get('life')}）"
+    if fighting(record):
+        return "在战斗"
+    for n, m in ms.items():
+        hp = _pct(m.get("hp"))
+        if hp is None or hp < cfg["hp_min"]:
+            return f"{n} 血量 {hp}% < {cfg['hp_min']}%"
+    for n in HEALERS:
+        p = (ms.get(n) or {}).get("power") or {}
+        if p.get("type") == "mana" and (_pct(p) is None or _pct(p) < cfg["mana_min"]):
+            return f"{n} 蓝 {_pct(p)}% < {cfg['mana_min']}%"
+    return None
+
+
+def inside_zone(p, zones):
+    return next((z for z in zones or () if d2(p, (z["x"], z["y"])) <= z["r"]), None)
+
+
+def line_zone(a, b, zones):
+    return next((z for z in zones or () if seg_dist((z["x"], z["y"]), a, b) <= z["r"]
+                 and d2(a, (z["x"], z["y"])) > z["r"]), None)
+
+
+def pick(record, main, cfg, center, skip=(), zones=()):
+    """The mob to pull -> (mob, why) or (None, why not). A hostile normal creature within radius_yd of center (2-D),
+    level main-level_below .. main+level_above, untouched (no target, full hp), no other living hostile within
+    alone_yd of it nor within line_yd of the main's straight line to it, not in / behind a no-go zone; a mob named in
+    targets (a kill quest's, any case) before any other, then the nearest to the main; only_targets: no other."""
+    names = {str(x).strip().lower() for x in cfg.get("targets") or [] if str(x).strip()} | set(cfg.get("_quest") or ())
+    ms = (record or {}).get("members") or {}
+    mm = ms.get(main) or {}
+    mp, lv = _pos(mm), mm.get("level")
+    if mp is None or not isinstance(lv, (int, float)):
+        return None, "主力位置或等级读不到"
+    mobs = hostile_alive((record or {}).get("mobs"))
+    out, why = [], {}
+    for m in mobs:
+        p, mlv = _pos(m), m.get("level")
+        wanted = str(m.get("name") or "").lower() in names
+        if names and cfg.get("only_targets") and not wanted:
+            continue
+        if m.get("id") in skip:
+            why["skip"] = why.get("skip", 0) + 1
+            continue
+        if m.get("kind") not in (None, "creature") or str(m.get("rank") or "normal").lower() in BIG:
+            continue
+        if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"]:
+            continue
+        if d2(p, center) > cfg["radius_yd"]:
+            continue
+        if m.get("target") or m.get("attacking") or (_pct(m.get("hp_pct")) or 100) < 100:
+            continue
+        others = [o for o in mobs if o is not m]
+        if any(d2(_pos(o), p) <= cfg["alone_yd"] for o in others):
+            why["not_alone"] = why.get("not_alone", 0) + 1
+            continue
+        if any(seg_dist(_pos(o), mp, p) <= cfg["line_yd"] for o in others):
+            why["line"] = why.get("line", 0) + 1
+            continue
+        if inside_zone(p, zones) or line_zone(mp, p, zones):
+            why["zone"] = why.get("zone", 0) + 1
+            continue
+        out.append((0 if wanted else 1, d2(mp, p), m))
+    if not out:
+        return None, "没有合适的怪" + (f"（{why}）" if why else "")
+    w, d, m = min(out, key=lambda x: (x[0], x[1]))
+    return m, f"{m.get('name')}（{m.get('level')} 级，离主力 {d:.0f} 码{'，任务目标' if names and not w else ''}）"
+
+
+def fight_trouble(record, main, cfg):
+    """What makes this fight abnormal now: an elite / rare / boss or NPC on the party, 2+ mobs on the party, a member
+    below low_hp, a member dead. -> [text]"""
+    ms = (record or {}).get("members") or {}
+    ids = {str(m.get("id")): n for n, m in ms.items() if isinstance(m, dict)}
+    on = [m for m in hostile_alive((record or {}).get("mobs"))
+          if m.get("attacking") in ms or str((m.get("target") or {}).get("id")) in ids]
+    out = []
+    if len(on) >= 2:
+        out.append(f"{len(on)} 只怪在打队伍")
+    for m in on:
+        if str(m.get("rank") or "").lower() in BIG or m.get("kind") == "npc":
+            out.append(f"{m.get('name')}（{m.get('rank') or m.get('kind')}）在打队伍")
+    for n, m in ms.items():
+        hp = _pct(m.get("hp"))
+        if m.get("alive") is False or m.get("life") not in (None, "alive"):
+            out.append(f"{n} 死了")
+        elif hp is not None and hp < cfg["low_hp"]:
+            out.append(f"{n} 血量 {hp}%")
+    return out
+
+
+def xp_gain(before, after):
+    """Two status xp readings {level, cur, max} -> xp gained (a level-up: the rest of the old level plus the new
+    cur); None when either is not known."""
+    try:
+        if after["level"] == before["level"]:
+            return max(0, after["cur"] - before["cur"])
+        if after["level"] == before["level"] + 1:
+            return (before["max"] - before["cur"]) + after["cur"]
+    except (KeyError, TypeError):
+        return None
+    return None
+
+
+def xp_of(status):
+    """A status answer -> {level, cur, max} or None ("xp": {"cur", "next"} and "level_num")."""
+    if not isinstance(status, dict):
+        return None
+    x, lv = status.get("xp"), status.get("level_num")
+    if not isinstance(x, dict) or not isinstance(lv, int):
+        return None
+    cur, mx = x.get("cur"), x.get("next", x.get("max"))   # the server: {"cur", "next"} (xp to the next level)
+    if not isinstance(cur, int) or not isinstance(mx, int):
+        return None
+    return {"level": lv, "cur": cur, "max": mx}
+
+
+def quest_targets(logs, drops=None, entry_names=None):
+    """What the five's quest logs still need -> {mob name (lower case): why}: a kill objective's name (have < need,
+    its quest not complete), and for a collect objective's item the mobs the learnt drop table (loot+'s
+    data/lootplus/drops.json: {entry: {item id: ...}}) has seen drop it, named by entry_names ({entry: name}, from
+    loot+'s corpse lines). logs: {member: quest_log reply}."""
+    out = {}
+    need_items = {}
+    for n, r in (logs or {}).items():
+        qs = r.get("quests") if isinstance(r, dict) else r
+        for q in qs or []:
+            if not isinstance(q, dict) or q.get("status") == "complete":
+                continue
+            for o in q.get("objectives_progress") or []:
+                if not isinstance(o, dict) or o.get("done"):
+                    continue
+                have, need = o.get("have"), o.get("need")
+                if isinstance(have, int) and isinstance(need, int) and have >= need:
+                    continue
+                if o.get("type") == "kill" and isinstance(o.get("name"), str):
+                    out.setdefault(o["name"].strip().lower(),
+                                   f"{n}：{q.get('title')} 杀 {o['name']} {have}/{need}")
+                elif o.get("type") == "collect" and o.get("item") is not None:
+                    need_items.setdefault(str(o["item"]), f"{n}：{q.get('title')} {o.get('name')} {have}/{need}")
+    for entry, items in (drops or {}).items():
+        if not isinstance(items, dict):
+            continue
+        hit = next((need_items[i] for i in items if i in need_items), None)
+        name = (entry_names or {}).get(str(entry))
+        if hit and isinstance(name, str):
+            out.setdefault(name.strip().lower(), f"掉 {hit}")
+    return out
+
