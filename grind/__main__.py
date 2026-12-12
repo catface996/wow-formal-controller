@@ -25,6 +25,8 @@ def main(argv=None):
     ap.add_argument("--empty-s", type=float, default=None, help="no mob to pick this long: next centre (default 60)")
     ap.add_argument("--avoid", help="x,y,r;x,y,r...: places no mob is picked in or pulled across (besides the long "
                                     "move's kept no-go zones)")
+    ap.add_argument("--bounds", help="x_min,x_max,y_min,y_max (an empty one: open), e.g. --bounds=-11850,,,470: no mob "
+                                     "picked outside")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -72,6 +74,15 @@ def main(argv=None):
             print(f"grind: --avoid: bad '{part}' (x,y,r)", file=sys.stderr)
             return 2
         avoid.append({"x": x, "y": y, "r": r, "name": f"avoid {x:g},{y:g}"})
+    if a.bounds:
+        try:
+            parts = [float(v) if v.strip() else None for v in a.bounds.split(",")]
+            if len(parts) != 4:
+                raise ValueError
+        except ValueError:
+            print("grind: --bounds must be x_min,x_max,y_min,y_max (empty = open)", file=sys.stderr)
+            return 2
+        cfg["bounds"] = parts
     if a.empty_s is not None:
         cfg["empty_s"] = a.empty_s
     if a.radius is not None:

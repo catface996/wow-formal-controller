@@ -249,9 +249,12 @@ class Grind:
             lm = self.http(f"{LONGMOVE}/api/longmove?brief=1") or {}
             if lm.get("phase") == "moving" or now - self.t_state < 3.0:
                 return None
-            if lm.get("phase") == "arrived":
+            mp = ((self.read_record() or {}).get("members", {}).get(self.main) or {}).get("pos")
+            near = mp is not None and core.d2(mp, self.center) <= self.cfg["near_center_yd"]
+            if lm.get("phase") == "arrived" or near:   # a stop beside it (a fight 3 yd off: "终点附近有怪") is there
                 self.moved_fail = 0
-                self.log(center="arrived", center_n=self.ci + 1, at=self.center)
+                self.log(center="arrived", center_n=self.ci + 1, at=self.center,
+                         **({} if lm.get("phase") == "arrived" else {"stopped_near": lm.get("why")}))
             else:
                 self.moved_fail += 1
                 self.log(center="not_arrived", center_n=self.ci + 1, why=lm.get("why"), phase=lm.get("phase"))

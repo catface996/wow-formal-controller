@@ -30,7 +30,8 @@ DEFAULTS = {
     "targets": [],            # mob names (any case) picked first, the nearest of them; then the others ...
     "only_targets": False,    # ... unless only_targets: then only these names
     "quest_targets": False,   # also the mobs the five's quest logs still need (quest_targets(); --quest-targets)
-    "quest_s": 120.0,         # ... the quest logs read this often
+    "quest_s": 300.0,         # ... the quest logs read this often (5 calls; fewer under a busy server)
+    "bounds": None,           # [x_min, x_max, y_min, y_max] (None each: open): no mob picked outside
     "centers": [],            # [[map, x, y, z], ...]: rotate (the long move walks there) when one runs dry
     "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
     "near_center_yd": 30.0,   # the main this close to a centre counts as there
@@ -134,6 +135,11 @@ def pick(record, main, cfg, center, skip=(), zones=()):
         if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"]:
             continue
         if d2(p, center) > cfg["radius_yd"]:
+            continue
+        b = cfg.get("bounds")
+        if b and not all(lim is None or ok for lim, ok in ((b[0], p[0] >= (b[0] or 0)), (b[1], p[0] <= (b[1] or 0)),
+                                                         (b[2], p[1] >= (b[2] or 0)), (b[3], p[1] <= (b[3] or 0)))):
+            why["bounds"] = why.get("bounds", 0) + 1
             continue
         if m.get("target") or m.get("attacking") or (_pct(m.get("hp_pct")) or 100) < 100:
             continue

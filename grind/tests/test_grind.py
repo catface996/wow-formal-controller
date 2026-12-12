@@ -65,6 +65,16 @@ class Pick(unittest.TestCase):
         m, _ = core.pick(record(mobs[:1]), "Owentank", dict(c, only_targets=True), [0, 0])
         self.assertIsNone(m)
 
+    def test_bounds(self):
+        mobs = [mob(1, 30, y=10), mob(2, -30, y=-40)]
+        c = dict(C, bounds=[-20.0, None, None, 20.0])        # x >= -20, y <= 20
+        m, _ = core.pick(record(mobs), "Owentank", c, [0, 0])
+        self.assertEqual(m["id"], "1")
+        m, _ = core.pick(record(mobs), "Owentank", dict(C, bounds=[None, 0.0, None, None]), [0, 0])
+        self.assertEqual(m["id"], "2")                       # x <= 0: only the one at -30
+        m, _ = core.pick(record([mob(1, 30, y=30)]), "Owentank", c, [0, 0])
+        self.assertIsNone(m)                                 # y 30 > 20
+
     def test_zones(self):
         z = [{"x": 30.0, "y": 0.0, "r": 10.0}]
         self.assertIsNone(core.pick(record([mob(1, 30)]), "Owentank", C, [0, 0], zones=z)[0])
@@ -273,6 +283,20 @@ class Loop(unittest.TestCase):
         w.rec = record([mob(1, 530)])
         g.tick()
         self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_a_stop_beside_the_centre_counts_as_there(self):
+        w = World()
+        w.rec = record([])
+        g, log = grind(w, center=None, centers=[[0, 0, 0, 0], [0, 10.0, 0.0, 0.0]], empty_s=10.0)
+        g.tick()                                             # nothing to pick: the dry clock starts
+        w.t += 11
+        g.tick()
+        self.assertEqual(g.state, "moving")
+        w.lm = {"phase": "stopped", "why": "终点附近有怪"}       # stopped 10 yd off: the main stands at 0,0
+        w.t += 4
+        g.tick()
+        self.assertEqual((g.state, g.moved_fail), ("idle", 0))
+        self.assertTrue(any(x.get("stopped_near") for x in lines(log)))
 
     def test_centre_moves_that_fail_stop_it(self):
         w = World()
