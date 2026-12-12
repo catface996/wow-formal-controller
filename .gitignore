@@ -14,6 +14,7 @@ data/atlas.json
 data/atlas.json.tmp
 data/party_items.json
 data/lootplus/
+data/grind/
 *.pid
 *.stop
 lootplus/config.local.json
