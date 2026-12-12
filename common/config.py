@@ -30,7 +30,10 @@ NUMBERS = {  # name: (default, lowest, highest, whole number)
     # ... but not while the threat is still at least this many times the line (a fight that cannot be won: 2026-12-12
     # 17:41 north Dustwallow, 10 Mirefin murlocs, threat 9.8 against 6.0 when 撤退 a ended it, the five died; wow
     # commander msg_d65f7a852fe8); 0: off (撤退 a as before)
-    "retreat_chase_hopeless": (1.5, 0.0, 10.0, False),   # 1.5: the commander, msg_17d2245a01b6
+    "retreat_chase_hopeless": (1.5, 0.0, 10.0, False),
+    # 1: every member retreats along the main's way back (retreat.join_route; wow commander 2026-12-12 msg_bed3986416f3,
+    # 17:55 the five split up on their own trails); 0: each along his own trail as before
+    "retreat_one_route": (1, 0, 1, True),   # 1.5: the commander, msg_17d2245a01b6
 }
 # each member's part of the party's strength (retreat.py; user 2026-12-06 "队伍没了tank，没人抗，不容打赢，没了治疗，也不容易
 # 打赢"): name -> weight, 0-10; a member not listed weighs 1

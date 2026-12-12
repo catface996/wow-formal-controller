@@ -34,7 +34,8 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
            running never sheds them, and the agents pull elites there on purpose); the main has no way back (its
            trail on this map); a coming mob within BLOCK_YD of the first BLOCK_LEG_YD of the way back (they come from
            behind: running back runs into them, fight here). A skip is logged when its reason changes.
-  routes   at the start, each member's own trail on the main's map, newest point first, up to a break (a jump of more
+  routes   (retreat_one_route 1, the default since 2026-12-12 msg_bed3986416f3: every member takes the main's way,
+           from its point nearest to him on: join_route) else at the start, each member's own trail on the main's map, newest point first, up to a break (a jump of more
            than the trail's jump_yd), points within ROUTE_SKIP_YD of where it stands left out; a member without one
            takes the main's. Fixed for the retreat: the guards walk them point by point (decide/trees/shared.py
            r_walk).
@@ -230,6 +231,18 @@ def route_of(trail, pos):
     return out
 
 
+def join_route(route, pos):
+    """The main's way back for a member at pos (retreat_one_route): from its point nearest to him on, leaving out the
+    ones next to him (he walks there first, then along it with the main)."""
+    if not route or not pos:
+        return list(route or [])
+    i = min(range(len(route)), key=lambda k: _d3(route[k], pos))
+    out = [list(p) for p in route[i:]]
+    while len(out) > 1 and _d3(out[0], pos) <= ROUTE_SKIP_YD:
+        out.pop(0)
+    return out
+
+
 class Retreat:
     def __init__(self):
         self.track = {}       # mob id -> [(ts, pos)] of the last seconds
@@ -380,7 +393,13 @@ class Retreat:
                                  "strength": round(strength, 2), "mobs": threats[:8]})
             else:
                 self.routes = {}
+                one = cfg.get("retreat_one_route")
                 for n in here:
+                    if one and n != main:
+                        # every member along the main's way (wow commander 2026-12-12 msg_bed3986416f3: 17:55 each took
+                        # his own trail, the five split up, Owenblade's led back into the Mirefin nest and he died)
+                        self.routes[n] = join_route(route_main, members[n]["pos"]) or route_main
+                        continue
                     r = route_of(trails[n].queue(mmap), members[n]["pos"]) if n in trails else []
                     self.routes[n] = r or route_main
                 self.state, self.since, self.retreated = "retreat", ts, True

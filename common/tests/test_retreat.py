@@ -123,6 +123,28 @@ class Start(unittest.TestCase):
         guard = p.out["Owenblade"]["retreat"]
         self.assertEqual(guard, r, "one judgement for all five")
 
+    def test_every_member_takes_the_main_s_way_back(self):
+        """retreat_one_route (default 1; wow commander 2026-12-12 msg_bed3986416f3, 17:55 the five split up on their
+        own trails): the others walk the main's way from its point nearest to them; 0: their own trails."""
+        p, r = started()
+        main = r["routes"]["Owentank"]
+        for n in NAMES:
+            self.assertTrue(r["routes"][n], n)
+            self.assertEqual(r["routes"][n][-1], main[-1], f"{n} ends where the main does")
+            self.assertTrue(all(pt in main for pt in r["routes"][n]), f"{n}: the main's points only")
+        self.assertEqual(retreat.join_route([[0, 0, 0], [10, 0, 0], [20, 0, 0]], [11, 1, 0]), [[20, 0, 0]],
+                         "from the nearest (10, 0) on, the one next to him left out")
+        self.assertEqual(retreat.join_route([[0, 0, 0], [10, 0, 0]], [50, 0, 0]), [[10, 0, 0]])
+        self.assertEqual(retreat.join_route([], [1, 1, 1]), [])
+
+    def test_own_trails_when_one_route_is_off(self):
+        p = Party(retreat_one_route=0)
+        p.walk_in()
+        p.coming(6)
+        for _ in range(2):
+            r = p.round()
+        self.assertEqual([round(pt[0]) for pt in r["routes"]["Owenheal"][:3]], [77, 66, 55])
+
     def test_five_normal_mobs_are_not_enough_and_the_episode_is_assessed(self):
         p = Party()
         p.walk_in()
