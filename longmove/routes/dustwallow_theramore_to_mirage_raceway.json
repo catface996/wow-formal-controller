@@ -103,8 +103,10 @@
  ],
  "made": "2026-12-12 23:18:07",
  "warnings": [
+  "不安全，不要用：经过 Onyxia 巢穴入口与 Wyrmbog（指挥官 2026-12-12 msg_2a5c33b9a498 决定不走这条通道；该处已设永久禁区）",
   "only points 1-7 were walked (16:04 Theramore -> Tabetha); the rest is path_plan or a straight line",
   "the only navmesh corridor south (path_plan 23:20) passes 31 yd from Onyxia's Lair and 70 yd from the Wyrmbog",
   "path_plan stopped (truncated) at (-5120,-3904); the last leg to Mirage Raceway is not checked"
- ]
+ ],
+ "unsafe": true
 }

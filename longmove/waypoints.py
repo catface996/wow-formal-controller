@@ -233,6 +233,10 @@ def main(argv=None):
         except (OSError, ValueError) as e:
             print(f"waypoints: no route {a.name}: {e}", file=sys.stderr)
             return 2
+        if route.get("unsafe"):
+            print("waypoints: 这条路线标记为不安全，不要用：" + "；".join(route.get("warnings") or []), file=sys.stderr)
+            if a.cmd == "walk":
+                return 2
         if a.cmd == "walk" and getattr(a, "backwards", False):
             route = dict(route, points=list(reversed(route["points"])))
         zs = zones_now()
