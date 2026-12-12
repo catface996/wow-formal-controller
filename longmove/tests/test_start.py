@@ -606,3 +606,46 @@ class UnderTheDefaults(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StepWorld(World):
+    """2026-12-12 14:28 Menethil: Owenheal 11 yd off on a step, her guard's follow answers OK but she does not move;
+    a move_to walks her over (path_plan complete). Here: `on_step` moves only while it has a move_to goal."""
+
+    on_step = ()
+
+    def advance(self, *a, **k):
+        for n in self.on_step:
+            self.m[n]["stuck"] = not self.m[n]["goal"]
+        return super().advance(*a, **k)
+
+
+class NudgeTheStill(unittest.TestCase):
+    def start(self):
+        wd = StepWorld(LONG)
+        wd.on_step = ("Owenheal",)
+        wd.m["Owenheal"]["pos"] = [-11.0, 0.0, 0.0]          # 11 yd behind the main at the start
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        return wd, w
+
+    def test_one_who_does_not_move_is_walked_over_and_the_move_goes_on(self):
+        wd, w = self.start()
+        wd.run(w, 2)
+        self.assertEqual(w.wait[0], "start")
+        self.assertFalse([e for e in wd.events if e["event"] == "nudge"], "not before 3 s still")
+        wd.run(w, 6)
+        nudges = [e for e in wd.events if e["event"] == "nudge"]
+        self.assertEqual([e["member"] for e in nudges][:1], ["Owenheal"])
+        self.assertTrue(wd.sent("move_to", "Owenheal"))
+        self.assertFalse(any(e["member"] == "Owentank" for e in nudges), "never the main")
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_one_who_walks_gets_nothing(self):
+        wd = World(LONG)
+        wd.m["Owenheal"]["pos"] = [-11.0, 0.0, 0.0]          # her guard's follow walks her in
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        wd.run(w, 10)
+        self.assertFalse([e for e in wd.events if e["event"] == "nudge"])

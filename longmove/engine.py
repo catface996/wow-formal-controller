@@ -203,6 +203,7 @@ DANGER_RECENT_S = 30.0     # walking: memory NPC places seen this recently count
 #                            a fresh look does not drop them either (review-danger-fresh-20261209 1)
 DANGER_DROP_QUIET_S = 300.0  # a place dropped again within this of its last drop there: no second danger_dropped line
 #                              (review-danger-fresh 4: an NPC only an NPC-only look sees now and then)
+NUDGE_STILL_YD, NUDGE_STILL_S = 1.0, 3.0   # the start's wait: one who moved less than this for this long walks over
 START_AT_MAIN_YD = 15.0  # a walk starting this close to the main is the walk from the main (danger: its route)
 START_AWAY_YD = 100.0   # D': a companion farther than this from the main is not waited for at the start (as the
                         # guards' "away", decide/context.py AREA_YD; the group_yd wait holds the walk anyway)
@@ -512,6 +513,7 @@ class Walker:
         self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
         self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
+        self.nudge = {}            # the start's wait: member -> {"at", "t" (still since), "sent"} (_nudge_still)
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
         self.danger_sight_t, self.danger_sight_err = 0.0, None   # the last sightings read; its error (logged once)
         self.danger_hit = None       # {why, hits}: this move stopped (or its start was refused) for a high-level mob
@@ -1758,6 +1760,7 @@ class Walker:
         self.near_fight = self.near_target = None
         self.danger_hit = self.water_hit = None
         self.gather_t, self.stragglers = {}, None
+        self.nudge = {}
         self.retreat_seen = self.retreated = None
         self.seg_i, self.phase, self.why, self.wait, self.split, self.stop_req = 0, "moving", None, None, False, None
         self._eta()
@@ -3598,6 +3601,7 @@ class Walker:
         if self._shore_back(mem.get(self.main) or {}, mp, now, loose):
             w["start_wait"] = None
             return True
+        self._nudge_still(loose, mem, mp, now)
         n, d, p = max(loose, key=lambda x: x[1])
         if w.get("start_wait") is None:
             w["start_wait"] = now
@@ -3606,6 +3610,35 @@ class Walker:
             return True
         self._wait("start", f"刚出发，等 {n} 跟上（离主力 {d:.0f} 码，出发这一段要 {r:.0f} 码内）")
         return True
+
+    def _nudge_still(self, loose, mem, mp, now):
+        """The start's wait (wait key start): a companion it waits for who has not moved NUDGE_STILL_YD for
+        NUDGE_STILL_S (his guard's follow stuck on a step: 2026-12-12 14:28 Menethil, Owenheal 11 yd off for 40 s
+        while every follow answered OK) walks to where the main stands (move_to, every follow_every_s); one short of
+        air is left to the water rules (wow commander msg_b3fd5f376696: only him, never the main)."""
+        c = self.cfg
+        keep = {n for n, _, _ in loose}
+        for n in [k for k in self.nudge if k not in keep]:
+            del self.nudge[n]
+        for n, d, p in loose:
+            if self._air(mem.get(n) or {}) == "short" or n in self.surfaced:
+                continue
+            st = self.nudge.get(n)
+            if st is None or d3(st["at"], p) >= NUDGE_STILL_YD:
+                self.nudge[n] = {"at": list(p), "t": now, "sent": (st or {}).get("sent")}
+                continue
+            if now - st["t"] < NUDGE_STILL_S:
+                continue
+            if st.get("sent") is not None and now - st["sent"] < c["follow_every_s"]:
+                continue
+            if self._held(n):
+                continue
+            st["sent"] = now
+            try:
+                self._call(n, "move_to", x=round(mp[0], 2), y=round(mp[1], 2), z=round(mp[2], 2))
+                self.log("nudge", member=n, yd=round(d, 1), still_s=round(now - st["t"], 1), to=r1(mp))
+            except Exception:  # noqa: BLE001  logged; next time again
+                pass
 
     def _start_resume(self, now):
         """The start's wait is over (everyone with the main, or the start over): one resume line. -> False."""
