@@ -109,6 +109,8 @@ LEVEL_UP, LEVEL_DOWN, LEVEL_MIN = 1.2, 0.8, 0.3
 HERE_YD = 100.0
 BLOCK_YD, BLOCK_LEG_YD, MELEE_YD = 20.0, 30.0, 8.0
 ROUTE_SKIP_YD = 4.0
+JOIN_SKIP_YD = 8.0     # join_route: the main's points this close to a member are behind him already (the five stand
+#                        a few yd apart; decide's retreat walk wants the first point back the way they came)
 ARRIVE_YD = 4.0
 STUCK_YD, STUCK_S = 2.0, 6.0
 CALM_S = 3.0
@@ -244,8 +246,8 @@ def join_route(route, pos):
         return list(route or [])
     i = min(range(len(route)), key=lambda k: _d3(route[k], pos))
     out = [list(p) for p in route[i:]]
-    while len(out) > 1 and _d3(out[0], pos) <= ROUTE_SKIP_YD:
-        out.pop(0)
+    while len(out) > 1 and _d3(out[0], pos) <= JOIN_SKIP_YD:
+        out.pop(0)       # the one he stands by (a few yd beside the main's line): the next one back is his first
     return out
 
 

@@ -118,7 +118,10 @@ class Party:
         # the trees' tests lay their trail points out exactly (walked(), walk-ins 5 yd a round): every point counts here,
         # also one that comes back near an older one; how module 2 spaces the points it records (10 yd, 5 yd up / down)
         # and drops an out-and-back is tested in common/tests/test_common.py
-        self.pipe = Pipeline({**common_config.defaults(), "trail_same_yd": 2.0, "trail_return_yd": 0.0})
+        # each member's own trail back (retreat_one_route 0): the guards' retreat scenarios here are laid out on their
+        # own trails; common/tests/test_retreat.py covers the one-route way back (the default since 2026-12-12)
+        self.pipe = Pipeline({**common_config.defaults(), "trail_same_yd": 2.0, "trail_return_yd": 0.0,
+                              "retreat_one_route": 0})
         self.guards, self.games = {}, {}
         self.walkers, self.dest = {}, {}
         for n in who:

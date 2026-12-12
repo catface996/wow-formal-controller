@@ -129,6 +129,7 @@ A transport error on any call ends the action there (why "transport"). A dry run
 import json
 import re
 import time
+from pathlib import Path
 
 from collector import mcp
 from . import trade as trade_mod
@@ -235,6 +236,7 @@ SIMPLE = {  # do -> (game tool, arguments from the action)
     "stop_follow": ("stop_follow", lambda a: {}),
 }
 TRADE = ("trade_open", "trade_offer", "trade_accept_if", "trade_cancel")
+MANUAL_HELD = ("move", "follow")   # what the operator's manual hold keeps the guard from sending (decide/manual.py)
 ACTIONS = ("cast", "use_item") + tuple(SIMPLE) + TRADE
 
 
@@ -299,6 +301,10 @@ class Executor:
         self.client_factory = client_factory or (lambda s: mcp.Client(s, mcp_config))
         self.clock, self.dry_run, self.sleep = clock, dry_run, sleep
         self.client = None
+        # the operator's manual hold (decide/manual.py, wow commander 2026-12-12 msg_35ffffe5fa6c): while its file says
+        # so, this guard sends no move / follow (the operator walks the character) and stops its follow once
+        self.manual_path = None
+        self.manual_stopped = None   # the hold ("until") the stop_follow was sent for
         self.spells = {}        # name -> the highest rank the book lists: {id, name, rank, cost, power, range, cooldown_ms}
         self.by_id = {}         # spell id -> its entry, every rank
         self.all_ranks = {}     # name -> every rank, lowest first
@@ -447,6 +453,16 @@ class Executor:
         "tried" (casts), "ms"}"""
         t0 = time.perf_counter()
         do = action.get("do") if isinstance(action, dict) else None
+        held = self.manual_until() if do in MANUAL_HELD else None
+        if held:
+            res = {"ok": False, "tool": SIMPLE[do][0], "why": "manual",
+                   "error": f"manual hold until {time.strftime('%H:%M:%S', time.gmtime(held))}Z: the operator moves it"}
+            if self.manual_stopped != held and not self.dry_run:
+                self.manual_stopped = held       # its server follow would walk it back to the main: stop it once
+                ok, reply, _t = self._call("stop_follow", {})
+                res["stop_follow"] = "ok" if ok else _short(reply, 80)
+            res["ms"] = round((time.perf_counter() - t0) * 1000)
+            return res
         try:
             if do == "cast":
                 res = self._cast(action)
@@ -470,6 +486,18 @@ class Executor:
             res = {"ok": False, "error": f"bad {do} action: {e}"}
         res["ms"] = round((time.perf_counter() - t0) * 1000)
         return res
+
+    def manual_until(self):
+        """The operator's manual hold on this character: its "until" (epoch s) while it lasts, else None (no file, a
+        bad one, or over)."""
+        if self.manual_path is None:
+            return None
+        try:
+            d = json.loads(Path(self.manual_path).read_text(encoding="utf-8"))
+            until = float(d.get("until"))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+        return until if until > time.time() else None
 
     def _gcd_stuck(self, name, reply, now):
         """A refusal of `name` naming the global cooldown: is it the second in a row (GCD_STUCK_WINDOW_S, no accepted

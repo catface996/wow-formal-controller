@@ -16,6 +16,7 @@ data/party_items.json
 data/lootplus/
 data/grind/
 data/wowhead/
+data/manual/
 *.pid
 *.stop
 lootplus/config.local.json

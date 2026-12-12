@@ -42,6 +42,8 @@ def main(argv=None):
     # the party's ids: the only players a trade action (the water hand-off) may involve
     party_ids = [m.get("id") for m in cfg["members"].values() if isinstance(m, dict) and m.get("id")]
     ex = Executor(server, dry_run=args.dry_run, mcp_config=cfg["mcp_config"], party_ids=party_ids)
+    from . import manual
+    ex.manual_path = manual.path_of(args.member)   # the operator's manual hold (decide/manual.py)
     sk, sk_err = skills.load(args.member)   # decide/skills/<member>.json: which spells it may cast, its tables
     if not sk_err:
         ex.allowed = set(skills.enabled(sk))
