@@ -69,6 +69,7 @@ request must name this server in its Host header (no DNS rebinding). The state i
 and a stop only flags the walker (both answer while a tick waits for the game); a start plans first and takes the
 lock only to commit."""
 import json
+import os
 import re
 import threading
 import time
@@ -186,7 +187,11 @@ CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; 
 
 
 class _Server(ThreadingHTTPServer):
-    allow_reuse_address = False   # Windows SO_REUSEADDR would let a second instance bind the same port
+    # Windows SO_REUSEADDR would let a second instance bind the same port: off there. Linux / Unix SO_REUSEADDR only
+    # lets a new server bind over the old one's TIME_WAIT connections (a second listener still fails): without it a
+    # restarted service could not listen for about 60 s after the old one exited ("Address already in use",
+    # 2026-12-12: the console's restarts kept failing on this host)
+    allow_reuse_address = os.name != "nt"
 
 
 def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, guard_check=None):

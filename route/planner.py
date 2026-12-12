@@ -4,7 +4,9 @@ Walking edges are made on the fly between any two places on one map; walk_cost(a
 (-> (seconds, yd, basis) or None when the walk is known to be impossible). A walk longer than max_walk_yd in a
 straight line is left out (None = no limit): on a whole continent most long straight lines cross water or mountains.
 Chains of walks are allowed (what is known about connectivity, verify.Components, keeps them honest), except through
-a dock: one reached on foot is left only by ship."""
+a dock: one reached on foot is left only by ship; and except through a link end (a portal, an elevator, the tram's
+entrance): one reached on foot is left only by its link (2026-12-12 11:35 Stormwind: a walk to the bank went through
+the Deeprun Tram entrance 14 yd from the main, and the five stepped into the tram's instance)."""
 import heapq
 from dataclasses import dataclass, field
 
@@ -79,6 +81,8 @@ def plan(world, start, end, walk_cost, max_walk_yd=None, home=None, hearth_s=30.
         for seg in neighbours(u):
             if u.kind == "dock" and ((came == "walk" and seg.kind == "walk") or (came == "boat" and seg.kind == "boat")):
                 continue
+            if u.kind == "link" and came == "walk" and seg.kind == "walk":
+                continue          # walked into a link end: only its link goes on (a portal's area takes you through)
             used = ships
             if seg.kind == "boat":
                 if seg.info["path"] in ships:

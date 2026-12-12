@@ -163,6 +163,23 @@ class PlannerTests(unittest.TestCase):
             if k == "walk" and to == "dock":
                 self.assertEqual("boat", kinds[i + 1][0], kinds)
 
+    def test_no_walk_through_a_link_end(self):
+        # 2026-12-12 11:35 Stormwind: S -> the tram entrance (14 yd) -> E was planned and walked into the instance
+        from route.world import Edge
+        w = world()
+        ent = pt("l:9:a", 0, 0, 14, kind="link")
+        far = pt("l:9:b", 0, 5000, 5000, kind="link")
+        for p in (ent, far):
+            w.places[p.key] = p
+            w.by_map.setdefault(0, []).append(p.key)
+        w.out.setdefault(ent.key, []).append(Edge("link", ent.key, far.key, 60.0, info={"link": "Tram", "type": "tram"}))
+        # only via the entrance: S -> E direct is "impossible", every other place too (the flight node Delta)
+        via = lambda a, b: estimate(a, b) if ent.key in (a.key, b.key) else None  # noqa: E731
+        segs = plan(w, pt("S", 0, 0, 0), pt("E", 0, 0, 600, kind="end"), via)
+        self.assertIsNone(segs, [(s.kind, s.b.key) for s in segs or []])   # S -> entrance -> E is no route
+        ok = plan(w, pt("S", 0, 0, 0), pt("E", 0, 0, 600, kind="end"), estimate)
+        self.assertEqual([("walk", "E")], [(s.kind, s.b.key) for s in ok])
+
     def test_no_ship_round_trip(self):
         # sailing there and straight back must not serve as a way to reach the dock "by ship" and walk on
         w = world()
