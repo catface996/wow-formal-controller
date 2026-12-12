@@ -152,6 +152,11 @@ GCD_STUCK_CAP_S = 1.0  # the time between two refusals counts up to this much (h
 GCD_STUCK_S = 1.5      # review-gcd-stuck item 1: 3 s hid the shield the server took again 17:49:06.96 (Owenheal at
                        # 9 %); shorter than the window, so the next refusal while it still sticks counts as stuck again
 GCD_HOLD_MAX_S = 2.0   # a reported "ms left" holds every spell at most this long (a bad reading never stalls longer)
+# a refusal with this little of the global cooldown left: wait it out (+ the pad) and send the same spell once more in
+# this round (wow commander 2026-12-12 msg_5daf3a17b6bb: the rogue's 0.8 s guard GCD at one round a second, 47 of 308
+# casts refused with <= 200 ms left, median 61 ms; each cost a round, ~1 s)
+GCD_RETRY_MS = 200
+GCD_RETRY_PAD_MS = 30
 _GCD_LEFT = re.compile(r"global cooldown \((\d+)\s*ms left\)", re.IGNORECASE)
 # the reply while the character casts something (Supervisor msg_01d4ec619ba4 A1): "cast: {'casting': {'channel': False,
 # 'left_ms': 1112, 'name': 'Frostbolt', 'spell_id': 837}, 'code': 'spell_in_progress', ...}" (the 2026-12-11 logs)
@@ -286,13 +291,13 @@ def _timed_out(e):
 
 class Executor:
     def __init__(self, server, client_factory=None, clock=time.time, dry_run=False, mcp_config=mcp.DEFAULT_CONFIG,
-                 party_ids=()):
+                 party_ids=(), sleep=time.sleep):
         self.server = server
         # the party's member ids (collector/config.json members): the only players a trade action may involve; none
         # given: every trade action is refused
         self.party_ids = {trade_mod.gid(i) for i in party_ids or ()} - {None}
         self.client_factory = client_factory or (lambda s: mcp.Client(s, mcp_config))
-        self.clock, self.dry_run = clock, dry_run
+        self.clock, self.dry_run, self.sleep = clock, dry_run, sleep
         self.client = None
         self.spells = {}        # name -> the highest rank the book lists: {id, name, rank, cost, power, range, cooldown_ms}
         self.by_id = {}         # spell id -> its entry, every rank
@@ -493,6 +498,7 @@ class Executor:
         tried = []
         refused_on = {}   # target id -> sight / invalid: what the server said of a spell on it this round (A2)
         locked = {}       # school -> until: a school this round's refusal said is locked out (A3, review item 4)
+        retried = False   # one GCD_RETRY_MS retry a round
         for opt in options:
             if self.spell(opt.get("spell")) is None:
                 self.load_spellbook(force=True)  # maybe a spell learnt since the book was read
@@ -536,6 +542,16 @@ class Executor:
                 tried.append({"spell": name, "dry_run": True})
                 return {"ok": None, "dry_run": True, "tool": "cast", "args": args, "tried": tried}
             ok, reply, transport = self._call("cast", args)
+            if not ok and not transport and not retried and classify(reply)[0] == "gcd":
+                left = _ms(_GCD_LEFT, reply)
+                if left is not None and left <= GCD_RETRY_MS:
+                    # nearly over: wait it out and send it again now, not a round later (GCD_RETRY_MS)
+                    retried = True
+                    tried.append({"spell": name, "ok": False, "why": "gcd_retry", "left_ms": left,
+                                  "error": _short(reply, 120)})
+                    self.sleep((left + GCD_RETRY_PAD_MS) / 1000.0)
+                    now = self.clock()
+                    ok, reply, transport = self._call("cast", args)
             own_cd = float(s.get("cooldown_ms") or 0) / 1000.0
             if ok:
                 before = {"ok_before": self.cast_ok_t, "at_before": self.cast_at.get(name),

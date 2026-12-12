@@ -331,7 +331,8 @@ class Execute(unittest.TestCase):
     def test_a_global_cooldown_that_runs_down_still_ends_the_round(self):
         self.ex.cast_ok_t = self.now[0] - 60.0
         _r1, r2 = self.gcd_rounds([1426, 200], [1.5])
-        self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd"]))
+        # 200 ms left: waited out and sent once more (GCD_RETRY_MS); refused again (this fake): the round ends
+        self.assertEqual((r2["ok"], [t["why"] for t in r2["tried"]]), (False, ["gcd_retry", "gcd"]))
 
     def test_the_half_of_the_time_that_passed_is_the_line(self):
         """Review item 5: 1 s apart, 400 ms less is stuck (< 500), 600 ms less is a running GCD."""
@@ -406,6 +407,64 @@ class Execute(unittest.TestCase):
             r = self.ex.execute({"do": "cast", "spell": "Fade", "fallback": [{"spell": "Renew", "target": "2137"}]})
             self.now[0] += 1.0
         self.assertEqual([t["why"] for t in r["tried"]], ["gcd"], "no time left in the reply: nothing to compare")
+
+    # ---- nearly over: wait it out and send it again this round (wow commander 2026-12-12 msg_5daf3a17b6bb) ----
+    def retry_ex(self):
+        slept = []
+        ex = Executor("x", client_factory=self.game.client, clock=lambda: self.now[0],
+                      sleep=lambda s: (slept.append(round(s, 3)), self.now.__setitem__(0, self.now[0] + s)))
+        ex.load_spellbook()
+        ex.cast_ok_t = self.now[0] - 60.0
+        return ex, slept
+
+    def test_a_gcd_nearly_over_is_waited_out_and_cast_again(self):
+        ex, slept = self.retry_ex()
+        answers = ["cast: ERR on the global cooldown (61 ms left)"]
+        real = self.game.client("x")
+
+        class Once:
+            def call(self, tool, **a):
+                if tool == "cast" and answers:
+                    self_calls.append(tool)
+                    raise mcp.ToolError(answers.pop(0))
+                return real.call(tool, **a)
+
+            def close(self):
+                pass
+        self_calls = []
+        ex.client_factory = lambda server: Once()
+        ex.client = None
+        t0 = self.now[0]
+        r = ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})
+        self.assertTrue(r["ok"])
+        self.assertEqual([t.get("why", "ok") for t in r["tried"]], ["gcd_retry", "ok"])
+        self.assertEqual(r["tried"][0]["left_ms"], 61)
+        self.assertEqual(slept, [0.091])
+        self.assertAlmostEqual(ex.cast_at["Renew"], t0 + 0.091)
+        self.assertLessEqual(ex.gcd_hold_until, t0, "no hold: it went through")
+
+    def test_one_retry_a_round_then_as_before(self):
+        ex, slept = self.retry_ex()
+        self.game.fail[("cast", 139)] = "cast: ERR on the global cooldown (150 ms left)"
+        n = sum(1 for c in self.game.calls if c[0] == "cast")
+        r = ex.execute({"do": "cast", "spell": "Renew", "target": "2137",
+                        "fallback": [{"spell": "Renew", "target": "2136"}]})
+        self.assertFalse(r["ok"])
+        self.assertEqual([t.get("why") for t in r["tried"]], ["gcd_retry", "gcd"])
+        self.assertEqual(sum(1 for c in self.game.calls if c[0] == "cast") - n, 2, "the first and one retry")
+        self.assertEqual(slept, [0.18])
+        self.assertGreater(ex.gcd_hold_until, self.now[0], "the second refusal holds as before")
+
+    def test_more_time_left_is_not_retried(self):
+        ex, slept = self.retry_ex()
+        self.game.fail[("cast", 139)] = "cast: ERR on the global cooldown (201 ms left)"
+        r = ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})
+        self.assertEqual(([t.get("why") for t in r["tried"]], slept), (["gcd"], []))
+        self.game.fail[("cast", 139)] = "cast: ERR on the global cooldown"
+        self.now[0] += 5.0
+        ex.gcd_hold_until = 0.0
+        r = ex.execute({"do": "cast", "spell": "Renew", "target": "2137"})
+        self.assertEqual(([t.get("why") for t in r["tried"]], slept), (["gcd"], []), "no time in the reply")
 
     # ---- the reported global cooldown holds every spell (Supervisor 2026-12-08 msg_3802a0a2cb2e) ----
     def test_a_reported_gcd_holds_every_spell_that_long_then_it_goes(self):
