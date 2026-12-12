@@ -65,6 +65,24 @@ class Pick(unittest.TestCase):
         m, _ = core.pick(record(mobs[:1]), "Owentank", dict(c, only_targets=True), [0, 0])
         self.assertIsNone(m)
 
+    def test_a_neutral_one_only_when_named(self):
+        shell = mob(1, 30, name="Mudrock Spikeshell", reaction="neutral")
+        c = dict(C, targets=["Mudrock Spikeshell"], only_targets=True)
+        m, why = core.pick(record([shell]), "Owentank", c, [0, 0])
+        self.assertEqual(m["id"], "1")
+        self.assertIn("任务目标", why)
+        self.assertIsNone(core.pick(record([dict(shell, name="Mudrock Tortoise")]), "Owentank", c, [0, 0])[0])
+        got, _ = core.pick(record([shell, mob(2, 40, name="Mudrock Spikeshell", reaction="neutral")]),
+                           "Owentank", c, [0, 0])
+        self.assertEqual(got["id"], "1")              # a neutral one beside it does not make it "not alone"
+        self.assertIsNone(core.pick(record([shell, mob(3, 40)]), "Owentank", c, [0, 0])[0])  # a hostile one does
+
+    def test_a_neutral_one_hitting_back_is_a_fight(self):
+        shell = mob(1, 3, name="Mudrock Spikeshell", reaction="neutral", attacking="Owentank")
+        self.assertTrue(core.fighting(record([shell])))
+        t = core.fight_trouble(record([shell, dict(shell, id="2")]), "Owentank", C)
+        self.assertIn("2 只怪在打队伍", t)
+
     def test_bounds(self):
         mobs = [mob(1, 30, y=10), mob(2, -30, y=-40)]
         c = dict(C, bounds=[-20.0, None, None, 20.0])        # x >= -20, y <= 20

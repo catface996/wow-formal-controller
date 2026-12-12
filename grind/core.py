@@ -68,13 +68,19 @@ def hostile_alive(mobs):
             and m.get("alive") is not False]
 
 
+def alive_mobs(mobs):
+    """Hostile and neutral mobs with a position: a neutral one (Mudrock Spikeshell, 2026-12-12) fights back once hit."""
+    return [m for m in mobs or [] if isinstance(m, dict) and m.get("reaction") in ("hostile", "neutral") and _pos(m)
+            and m.get("alive") is not False]
+
+
 def fighting(record):
     """Any member in combat, or a mob attacking a member."""
     ms = (record or {}).get("members") or {}
     if any(m.get("combat") for m in ms.values() if isinstance(m, dict)):
         return True
     return any(m.get("attacking") or ((m.get("target") or {}).get("id") in {x.get("id") for x in ms.values()})
-               for m in hostile_alive((record or {}).get("mobs")))
+               for m in alive_mobs((record or {}).get("mobs")))
 
 
 def ready(record, main, cfg):
@@ -110,7 +116,7 @@ def line_zone(a, b, zones):
 
 
 def pick(record, main, cfg, center, skip=(), zones=()):
-    """The mob to pull -> (mob, why) or (None, why not). A hostile normal creature within radius_yd of center (2-D),
+    """The mob to pull -> (mob, why) or (None, why not). A hostile (or, named in targets, neutral) normal creature within radius_yd of center (2-D),
     level main-level_below .. main+level_above, untouched (no target, full hp), no other living hostile within
     alone_yd of it nor within line_yd of the main's straight line to it, not in / behind a no-go zone; a mob named in
     targets (a kill quest's, any case) before any other, then the nearest to the main; only_targets: no other."""
@@ -121,8 +127,10 @@ def pick(record, main, cfg, center, skip=(), zones=()):
     if mp is None or not isinstance(lv, (int, float)):
         return None, "主力位置或等级读不到"
     mobs = hostile_alive((record or {}).get("mobs"))
+    named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
+             and str(m.get("name") or "").lower() in names]       # a neutral one only when it is a target
     out, why = [], {}
-    for m in mobs:
+    for m in mobs + named:
         p, mlv = _pos(m), m.get("level")
         wanted = str(m.get("name") or "").lower() in names
         if names and cfg.get("only_targets") and not wanted:
@@ -165,7 +173,7 @@ def fight_trouble(record, main, cfg):
     below low_hp, a member dead. -> [text]"""
     ms = (record or {}).get("members") or {}
     ids = {str(m.get("id")): n for n, m in ms.items() if isinstance(m, dict)}
-    on = [m for m in hostile_alive((record or {}).get("mobs"))
+    on = [m for m in alive_mobs((record or {}).get("mobs"))
           if m.get("attacking") in ms or str((m.get("target") or {}).get("id")) in ids]
     out = []
     if len(on) >= 2:
