@@ -1953,7 +1953,10 @@ async function processChecks() {
   for (let i = 0; i < 400 && !st.quit; i++) await new Promise((r) => setTimeout(r, 5));
   const quitStop = httpCalls.find((c) => c.method === 'POST' && c.path === '/api/longmove/stop');
   check('quit: the long move is told to stop with exit first', prevented && st.quit && !!quitStop && quitStop.body === '{"exit":true}', [prevented, st.quit, httpCalls]);
-  check('quit: its stop file after that stop', !!quitStop && fs.existsSync(stopFile) && fs.statSync(stopFile).mtimeMs >= quitStop.at - 1, fs.existsSync(stopFile));
+  // 50 ms, not 1 ms (commander msg_b3ab7318e7be): Linux file timestamps come from the kernel's coarse clock, a few ms
+  // behind Date.now(), so a stop file written after the stop could read as older (about every second run here)
+  check('quit: its stop file after that stop', !!quitStop && fs.existsSync(stopFile) && fs.statSync(stopFile).mtimeMs >= quitStop.at - 50,
+    [fs.existsSync(stopFile), quitStop && fs.existsSync(stopFile) ? fs.statSync(stopFile).mtimeMs - quitStop.at : null]);
   check('quit: the service still there is killed', !!mover && st.taskkill.includes(mover.pid), st.taskkill);
   fs.rmSync(proj, { recursive: true, force: true });
   fs.rmSync(userData, { recursive: true, force: true });
