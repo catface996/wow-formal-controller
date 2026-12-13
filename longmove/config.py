@@ -216,6 +216,17 @@ DEFAULTS_RANGED = {
     "water_detour": (1, 0, 1),
     "water_detour_min_yd": (15.0, 0.0, 300.0),
     "water_wet_depth_yd": (2.0, 0.5, 20.0),
+    # a walk's path_plan that cannot leave the start (wow commander 2026-12-13 msg_cc656844fa69: 10:15 Nesingwary camp,
+    # the five on a ledge at z 15 over ground at z 11, path_plan partial 5.7-8.9 yd from the main, three stops; jumped
+    # down, the same end planned through): its end within start_jump_yd of the main (or no path at all), and the main
+    # or a member start_jump_dz or more above the lowest point known near (a member within 30 yd, the main's own
+    # walked points within 20 yd) -> each of those jumps forward once toward that point, then one more plan; still
+    # not -> the stop as before, saying a jump was tried. 0: off. 10 yd, 2 yd (the commander said 5 and 3): at 10:15
+    # the plan's end lay 5.7-8.9 yd from the main, and the main read 14.0-14.4 over its own walked point at 11.7
+    # (2.3-2.7 yd: the snapshot's z is the feet a little above the ledge's floor)
+    "start_jump": (1, 0, 1),
+    "start_jump_yd": (10.0, 1.0, 50.0),
+    "start_jump_dz": (2.0, 1.0, 20.0),
     "danger_pack_n": (3, 2, 20),
     "danger_pack_yd": (30.0, 5.0, 100.0),
     # crowds (wow commander 2026-12-12 msg_d65f7a852fe8, the 17:42 Mirefin wipe; danger.py in_crowds): danger_crowd_n

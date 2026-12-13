@@ -233,6 +233,10 @@ STALE_FLAG_S = 30.0      # leave stage: after the ship sails, this long for a fl
 LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from him is stale (_left_behind)
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
+JUMP_NEAR_YD = 30.0     # start jump: members this close (2-D) to the main are looked at / jump
+JUMP_TRAIL_YD = 20.0    # ... the main's own walked points this close (2-D) count for the ground
+JUMP_SETTLE_S = 2.0     # ... the plan again this long after the jumps (they land)
+JUMP_TRAIL_N = 120      # ... the main's walked points kept (one every 2 yd it moved; across moves)
 WET_NEAR_YD = 20.0      # water detours: the remembered water within this of the main is the water it is leaving
 DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
 DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
@@ -532,6 +536,7 @@ class Walker:
         self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
         self.wet_zones = []                # the water zones this move goes round (_water_path leaves their water out)
+        self.main_trail = []               # [(map, [x, y, z])]: the main's walked points, kept across moves (_jump_off)
         self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
         self.nudge = {}            # the start's wait: member -> {"at", "t" (still since), "sent"} (_nudge_still)
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
@@ -3556,6 +3561,7 @@ class Walker:
 
     def _walk(self, v, mem, mp, seg, now):
         c, w = self.cfg, self.w
+        self._trail_note((mem.get(self.main) or {}).get("map"), mp)
         if w["target"] is None:
             return self._stop(f"第 {seg.get('n')} 段步行没有终点坐标")
         if w.get("start_at") is None:
@@ -4224,6 +4230,8 @@ class Walker:
 
     def _plan_walk(self, mem, mp, seg):
         w, t = self.w, self.w["target"]
+        if w.get("jump_t") is not None and self.deps.clock() - w["jump_t"] < JUMP_SETTLE_S:
+            return self._wait("jump", "起点可能在高处：跳下去以后再规划")
         try:
             r = self._call(self.main, "path_plan", patient=True, x=t[0], y=t[1], z=t[2])
         except Exception as e:  # noqa: BLE001
@@ -4234,6 +4242,12 @@ class Walker:
         pts = [p for p in (pt(c) for c in r.get("checkpoints") or []) if p]
         end = pt(r.get("actual_end"))
         near = end is not None and d2(end, t) <= max(w["tol"], 5.0) and abs(end[2] - t[2]) <= self.cfg["arrive_dz"]
+        jumped = ""
+        if st in ("partial", "no_path") and not near and (end is None or d2(end, mp) <= self.cfg["start_jump_yd"]):
+            if self._jump_off(mem, mp, st, end):
+                return                              # off the ledge first, then this plan again (msg_cc656844fa69)
+            if w.get("jumped"):
+                jumped = f"；起点可能在高处或卡位，已尝试 jump（{w['jumped']}）"
         self.log("path", status=st, checkpoints=len(pts), total_yd=r.get("total_yd"), actual_end=r1(end),
                  at=r1(self._real(mp)))                # W6a item 7: where the main is, not the path's depth
         if r.get("portal") and st != "complete":
@@ -4250,9 +4264,9 @@ class Walker:
         elif st == "partial":
             path, final = pts or ([end] if end else []), False
             partial = (f"path_plan 只能走到 {r1(end)}，离第 {seg.get('n')} 段终点还有 "
-                       f"{d3(end, t) if end else 0:.0f} 码（地形走不通）：走到这里停下，交回给执行者")
+                       f"{d3(end, t) if end else 0:.0f} 码（地形走不通）：走到这里停下，交回给执行者{jumped}")
         else:
-            return self._stop(f"path_plan 回答 {st}：第 {seg.get('n')} 段走不了，交回给执行者")
+            return self._stop(f"path_plan 回答 {st}：第 {seg.get('n')} 段走不了，交回给执行者{jumped}")
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[],
@@ -4300,6 +4314,60 @@ class Walker:
         if self._held(self.main):
             return                                  # ... or, while the collector backs off, once the spacing allows
         return self._send_step(mp, carrot)
+
+    # --- start jump (wow commander 2026-12-13 msg_cc656844fa69) ------------------------------------------------------
+    def _trail_note(self, map_, mp):
+        """The main's walked points (one every 2 yd), across moves: where the ground was before it got onto a ledge."""
+        if map_ is None or mp is None:
+            return
+        tr = self.main_trail
+        if not tr or tr[-1][0] != map_ or d3(tr[-1][1], mp) >= 2.0:
+            tr.append((map_, [round(x, 1) for x in mp]))
+            del tr[:-JUMP_TRAIL_N]
+
+    def _jump_off(self, mem, mp, st, end):
+        """The walk's plan cannot leave the start (st partial / no_path, its end within start_jump_yd of the main):
+        the main and the members within JUMP_NEAR_YD that stand start_jump_dz or more above the lowest point known
+        near (a member within JUMP_NEAR_YD, the main's walked points within JUMP_TRAIL_YD) each jump forward once
+        toward that point; the plan goes again JUMP_SETTLE_S later -> True. Once a walk (w["jumped"]: what came of
+        it, for the stop's text); start_jump 0, nothing higher than the rest, or tried already -> False."""
+        c, w = self.cfg, self.w
+        if not c["start_jump"] or w.get("jumped"):
+            return False
+        mm = mem.get(self.main) or {}
+        m = mm.get("map")
+        here = {}
+        for n, x in mem.items():
+            p = pt(x.get("pos"))
+            if p is None or x.get("map") != m or x.get("flying") or x.get("transport") or \
+                    x.get("life", "alive") != "alive" or d2(p, mp) > JUMP_NEAR_YD:
+                continue
+            here[n] = p
+        here[self.main] = list(mp)
+        ground = list(here.values()) + [q for mm_, q in self.main_trail if mm_ == m and d2(q, mp) <= JUMP_TRAIL_YD]
+        low = min(ground, key=lambda q: q[2])
+        high = {n: p for n, p in here.items() if p[2] - low[2] >= c["start_jump_dz"] and d2(p, low) >= 1.0}
+        if not high:
+            return False
+        sent = {}
+        for n, p in high.items():
+            f = math.atan2(low[1] - p[1], low[0] - p[0]) % (2 * math.pi)
+            try:
+                r = self._call(n, "jump", mode="forward", facing=round(f, 2))
+                sent[n] = "ok" if not isinstance(r, dict) or r.get("ok", True) else str(r.get("error") or r)[:80]
+            except Exception as e:  # noqa: BLE001  one that cannot jump: the others still do
+                sent[n] = str(e)[:80]
+        ok = [n for n, v in sent.items() if v == "ok"]
+        w["jumped"] = (f"{'、'.join(ok)} 已跳" if ok else "没人跳成") + \
+            "".join(f"；{n}：{v}" for n, v in sent.items() if v != "ok")
+        w["jump_t"] = self.deps.clock()
+        w["path"] = None
+        self.log("start_jump", status=st, end=r1(end) if end else None, at=r1(mp), low=r1(low),
+                 high={n: round(p[2] - low[2], 1) for n, p in high.items()}, sent=sent)
+        if not ok:
+            return False                              # nobody moved: the stop now, with what came of it
+        self._wait("jump", "起点可能在高处：跳下去以后再规划")
+        return True
 
     def _carrot(self, mp, w, step):
         """The point `step` yd ahead of the main along the path (checkpoints it already reached skipped).
