@@ -27,7 +27,21 @@ const fakeReq = (rec) => {
   return ee;
 };
 const fakeHttp = {
-  request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET', at: Date.now() }),
+  request: (u, opts, cb) => {
+    const a = httpAnswers[String(u && u.href ? u.href : u)];
+    if (a && typeof cb === 'function') { // a canned answer (the 发送模拟消息 checks)
+      const rec = { path: String(u.href || u), method: (opts && opts.method) || 'GET', headers: opts && opts.headers };
+      httpCalls.push(rec);
+      const req = new (require('events'))(); req.destroy = () => {};
+      req.end = (body) => {
+        rec.body = body === undefined ? undefined : String(body);
+        const res = new (require('events'))(); res.statusCode = a.status; res.setEncoding = () => {};
+        setImmediate(() => { cb(res); res.emit('data', typeof a.body === 'function' ? a.body(rec) : a.body); res.emit('end'); });
+      };
+      return req;
+    }
+    return fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET', at: Date.now() });
+  },
   get: (u, opts, cb) => {
     const a = httpAnswers[String(u)];
     if (a && typeof cb === 'function') { // a canned answer (the 会话 panel's checks)
@@ -41,6 +55,7 @@ const fakeHttp = {
   },
 };
 const httpAnswers = {}; // url -> {status, body}: answered instead of failing
+let simChecks = Promise.resolve(); // the renderer's 发送模拟消息 checks (async)
 
 // ---------------------------------------------------------------- main.js
 const setPaths = {}; // app.setPath calls of main.js
@@ -193,7 +208,7 @@ const rsandbox = {
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
 ;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, offMapAlert, manualHint, allVisible,
-    TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss, renderSessions, refreshSessions, shortHandle, ORCA_REFRESH_MS, KEY_LABEL })`, rsandbox, { filename: 'renderer.js' });
+    TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss, renderSessions, refreshSessions, shortHandle, ORCA_REFRESH_MS, KEY_LABEL, sendSim, bagsLine })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
 // every line of the project's real logs formats without an error
@@ -454,8 +469,8 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
     && g.text === `Owenfrost 在 Stranglethorn Vale (-1234,568,30) 181.2 秒没动（travel idle，longmove moving，grind 在跑），已发给 term_09c83348…`, g);
   g = fc({ idle: 'alert', members: [{ name: 'A', pos: [1, 2, 3], zone: 'Z', still_s: 200 }, { name: 'B', pos: [4, 5, 6], zone: 'Z', still_s: 190 }],
     state: {}, sent_to: [], dropped: [HN] });
-  check('idle alert merged: no single who; nobody subscribed; dropped', g.key === 'idle' && g.who === null
-    && g.text === 'A 在 Z (1,2,3) 200 秒没动；B 在 Z (4,5,6) 190 秒没动（travel ?，longmove ?，grind 没在跑），没有会话订阅 idle（没发），term_0000aaaa… 在退避中没发', g);
+  check('idle alert merged: no single who; all in backoff (not "nobody subscribed")', g.key === 'idle' && g.who === null
+    && g.text === 'A 在 Z (1,2,3) 200 秒没动；B 在 Z (4,5,6) 190 秒没动（travel ?，longmove ?，grind 没在跑），term_0000aaaa… 在退避中没发', g);
   g = fc({ idle: 'config', config: { enabled: true, distance_yd: 3, after_s: 180, min_gap_s: 60, report_dead: false, report_combat: false, members: { Owenheal: { after_s: 300 } } } });
   check('idle config: a plain row', g.type === 'sys' && g.key === null && g.text === '静止检测开启：3 码内超过 180 秒算静止，两条消息至少隔 60 秒；单独设置 Owenheal 3 码 300 秒', g);
   g = fc({ idle_error: 'KeyError: pos' });
@@ -473,6 +488,14 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
     && g.text === 'grind 消息发给 term_09c83348… 失败：exit 1: no such terminal（连续 2 次，120 秒内不再发给它）', g);
   g = fc({ orca_send: 'dropped', event: 'idle', handles: [HC, HN] });
   check('orca send dropped', g.key === null && g.text === 'idle 消息没发给 term_09c83348…、term_0000aaaa…：在退避中（或队列满）', g);
+  g = fc({ orca_send: 'dropped', event: 'idle', handles: [HC], why: 'unregistered' });
+  check('orca send dropped: unregistered', g.text === 'idle 消息没发给 term_09c83348…：已经注销', g);
+  g = fc({ orca_send: 'dropped', handles: [HC], count: 3, why: 'close' });
+  check('orca send dropped at close', g.text === '消息没发给 term_09c83348…：采集退出时还在队列里（3 条）', g);
+  g = fc({ orca_send: 'ok', event: 'bags', handle: HC, message_id: 'msg_7', simulate: true });
+  check('orca simulated send ok', g.text === 'bags 模拟消息已发给 term_09c83348…（msg_7）', g);
+  g = fc({ orca_send: 'failed', event: 'idle', handle: HC, error: 'x', kind: 'error' });
+  check('orca send failed for a session gone meanwhile', g.text === 'idle 消息发给 term_09c83348… 失败：x（会话已注销）', g);
   g = fc({ orca_error: 'orca_sessions.json 读不了' });
   check('orca error', g.type === 'fail' && g.key === 'error', g);
 
@@ -484,8 +507,8 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
     && g.cls === 'c-incident' && g.text === 'Owenheal 快满：剩 4/80 格（≤ 4 格算快满），在 Z (10,21,3)，已发给 term_09c83348…', g);
   g = fc({ bags_watch: 'alert', members: [{ name: 'A', level: 'full', free: 0, total: 80, low_free: 4, pos: null, zone: null },
     { name: 'B', level: 'low', free: 3, total: 60, low_free: 6 }], sent_to: [], dropped: [HN] });
-  check('bags full merged: 包裹已满, nobody subscribed, dropped', g.key === 'bagsfull' && g.label === '包裹已满' && g.cls === 'c-error' && g.who === null
-    && g.text === 'A 已满：剩 0/80 格（≤ 4 格算快满），在 ?；B 快满：剩 3/60 格（≤ 6 格算快满），在 ?，没有会话订阅 bags（没发），term_0000aaaa… 在退避中没发', g);
+  check('bags full merged: 包裹已满, all in backoff', g.key === 'bagsfull' && g.label === '包裹已满' && g.cls === 'c-error' && g.who === null
+    && g.text === 'A 已满：剩 0/80 格（≤ 4 格算快满），在 ?；B 快满：剩 3/60 格（≤ 6 格算快满），在 ?，term_0000aaaa… 在退避中没发', g);
   g = fc({ bags_watch: 'config', config: { enabled: true, low_free: 4, members: { Owenfrost: { low_free: 10 } } } });
   check('bags config: a plain row', g.type === 'sys' && g.key === null && g.text === '包裹快满检测开启：空格 ≤ 4 格算快满，0 格算已满；单独设置 Owenfrost 10 格', g);
   g = fc({ bags_watch_error: 'TypeError' });
@@ -521,6 +544,58 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
   rows = R.renderSessions({ ok: false, error: '连不上采集（http://127.0.0.1:8771/）：ECONNREFUSED' }, now);
   check('sessions: collector down -> 读取失败, not an empty list', rows === null && els['#orca-summary'].textContent === '读取失败'
     && body.children.length === 1 && /^读取失败：连不上采集/.test(body.children[0].children[0].textContent) && els['#orca'].classList.contains('warn'));
+  // 发送模拟消息 (commander msg_4aadfe710fe6); awaited before the final count
+  simChecks = (async () => {
+    const sess = { ok: true, sessions: [{ handle: HC, role: 'commander', events: ['all'], registered_t: now, send: {} },
+      { handle: HN, role: 'navigator', events: ['idle'], registered_t: now, send: {} }] };
+    R.renderSessions(sess, now);
+    const cell = (i) => body.children[i].children[7];
+    check('simulate: a button a session', cell(0).children[0].textContent === '发送模拟消息' && cell(1).children[0].textContent === '发送模拟消息'
+      && els['#orca-sim-all'] && typeof els['#orca-sim-all'].onclick === 'function');
+    let asked = null;
+    rsandbox.window.guard.orcaSimulate = async (a) => { asked = j(a); return { ok: true, results: [{ handle: a.handle, ok: true, message_id: 'msg_abc', t: now }] }; };
+    cell(0).children[0].onclick();
+    check('simulate: the form opens with its defaults', !els['#orca-form'].classList.contains('hidden') && els['#orca-form-subject'].value === '模拟消息测试'
+      && els['#orca-form-event'].value === 'idle' && /^【模拟】这是一条模拟消息，用于验证发送链路。时间 \d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ。不需要处理。$/.test(els['#orca-form-text'].value)
+      && els['#orca-form-to'].textContent.includes(HC), [els['#orca-form-subject'].value, els['#orca-form-text'].value]);
+    els['#orca-form-event'].value = 'bags';
+    els['#orca-form-text'].value = '我改过的正文';
+    await R.sendSim();
+    check('simulate: what goes to main.js', asked && asked.handle === HC && asked.event === 'bags' && asked.text === '我改过的正文' && asked.subject === '模拟消息测试', asked);
+    check('simulate: the form closes; the result next to its button', els['#orca-form'].classList.contains('hidden')
+      && /^ 已发送 msg_abc（.+）$/.test(cell(0).children[1].textContent) && cell(0).children[1].className.includes('good') && cell(1).children[1].textContent === '',
+      cell(0).children[1].textContent);
+    R.renderSessions(sess, now);
+    check('simulate: the result survives the 10 s refresh', /已发送 msg_abc/.test(cell(0).children[1].textContent));
+    rsandbox.window.guard.orcaSimulate = async (a) => ({ ok: true, results: [{ handle: a.handle, ok: false, t: now, error: '退避中，60 秒后再试（上次失败：exit 1）' }] });
+    cell(1).children[0].onclick();
+    await R.sendSim();
+    check('simulate: a failure and why', cell(1).children[1].textContent === ' 失败：退避中，60 秒后再试（上次失败：exit 1）' && cell(1).children[1].className.includes('bad'),
+      cell(1).children[1].textContent);
+    rsandbox.window.guard.orcaSimulate = async () => ({ ok: false, error: 'term_x 没有注册' });
+    cell(1).children[0].onclick();
+    await R.sendSim();
+    check('simulate: refused (404)', cell(1).children[1].textContent === ' 失败：term_x 没有注册');
+    let stopped = false;
+    rsandbox.window.guard.orcaSimulate = async (a) => { asked = j(a); return { ok: true, results: [{ handle: HC, ok: true, message_id: 'msg_1', t: now }, { handle: HN, ok: false, t: now, error: '10 秒内' }] }; };
+    els['#orca-sim-all'].onclick({ stopPropagation: () => { stopped = true; } });
+    check('simulate all: opens the form for every subscriber, the panel does not toggle', stopped && !els['#orca-form'].classList.contains('hidden')
+      && /全部会话/.test(els['#orca-form-to'].textContent));
+    await R.sendSim();
+    check('simulate all: no handle; each row and the summary', asked.handle === null && els['#orca-sim-all-result'].textContent === 'idle：1/2 个发送成功'
+      && /已发送 msg_1/.test(cell(0).children[1].textContent) && /失败：10 秒内/.test(cell(1).children[1].textContent), [asked, els['#orca-sim-all-result'].textContent]);
+    let release;
+    rsandbox.window.guard.orcaSimulate = () => new Promise((res) => { release = res; });
+    cell(0).children[0].onclick();
+    const pending = R.sendSim();
+    cell(1).children[0].onclick();                       // another row's form while the first one sends
+    release({ ok: true, results: [{ handle: HC, ok: true, message_id: 'msg_late', t: now }] });
+    await pending;
+    check('simulate: a form opened meanwhile stays open', !els['#orca-form'].classList.contains('hidden') && els['#orca-form-to'].textContent.includes(HN));
+    els['#orca-form-cancel'].onclick();
+    check('simulate: cancel closes', els['#orca-form'].classList.contains('hidden'));
+    check('simulate: never orca from the renderer', !/orchestration|child_process|spawn\(/.test(fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')));
+  })();
   check('sessions: refreshed every 10 s', R.ORCA_REFRESH_MS === 10000 && intervals.some((x) => x.ms === 10000 && x.fn === R.refreshSessions), intervals.map((x) => x.ms));
   const rsrc = fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8');
   const psrc = fs.readFileSync(path.join(appDir, 'preload.js'), 'utf8');
@@ -2389,6 +2464,14 @@ async function linuxChecks() {
   Object.assign(realStatus, keep);
   try { await R.refresh(); } catch (e) { threw = e; }
   check('alert element follows refresh', !threw && els['#alert'] && typeof els['#alert'].textContent === 'string', threw && threw.stack);
+  realStatus.collector = { ...(keep.collector || {}), ...rc(1), seq: 10, ok: 5, total: 5, failed: [], mobs: 0,
+    bags: [{ name: 'Owenfrost', free: 2, total: 58, level: 'low' }, { name: 'Owenheal', free: 9, total: 58, level: 'ok' }] };
+  realStatus.daemons = keep.daemons.map((d) => (d.id === 'collector' ? { ...d, running: true, pid: 4242, mode: 'live', heartbeatAge: 1 } : d));
+  try { await R.refresh(); } catch (e) { threw = e; }
+  check('collector card shows the bags line', !threw && R.cards.collector.bg.textContent === '包裹：1 人快满（最少 Owenfrost 2/58）'
+    && R.cards.collector.bg.className === 'bags low', threw ? threw.stack : R.cards.collector.bg.textContent);
+  Object.assign(realStatus, keep);
+  try { await R.refresh(); } catch (e) { threw = e; }
 
   // main.js: the 会话 panel's read (GET 127.0.0.1:8771/api/orca/sessions); the collector down is an error, not "none"
   {
@@ -2405,7 +2488,46 @@ async function linuxChecks() {
     r = j(await H['orca:sessions']());
     check('orca:sessions: not JSON', r.ok === false && /不是 JSON/.test(r.error), r);
     delete httpAnswers[url];
+    // 发送模拟消息: JSON, no Origin, simulate true; checks before the post
+    const nurl = `${M.sightingsUrl()}api/orca/notify`;
+    httpAnswers[nurl] = { status: 200, body: JSON.stringify({ ok: true, results: [{ handle: 'term_09c83348-b7ba-43f1-a328-35d3367235b5', ok: true, message_id: 'msg_z', t: 1 }] }) };
+    r = j(await H['orca:simulate'](null, { handle: 'term_09c83348-b7ba-43f1-a328-35d3367235b5', event: 'idle', subject: '', text: 'hi' }));
+    const call = httpCalls.filter((c) => c.path === nurl).pop();
+    const sent = JSON.parse(call.body);
+    check('orca:simulate: the post', r.ok && r.results[0].message_id === 'msg_z' && call.method === 'POST' && call.headers['Content-Type'] === 'application/json'
+      && !('Origin' in call.headers) && sent.simulate === true && sent.subject === '模拟消息测试' && sent.event === 'idle' && sent.text === 'hi', [r, call]);
+    httpAnswers[nurl] = { status: 404, body: JSON.stringify({ ok: false, error: 'term_x 没有注册', code: 404 }) };
+    r = j(await H['orca:simulate'](null, { handle: 'term_09c83348-b7ba-43f1-a328-35d3367235b5', event: 'idle', text: 'hi' }));
+    check('orca:simulate: 404 passes the reason', r.ok === false && r.error === 'term_x 没有注册', r);
+    const before = httpCalls.length;
+    for (const bad of [{ event: 'all', text: 'x' }, { event: 'idle', text: ' ' }, { event: 'idle', text: 'x', handle: 'term_x' }, null]) {
+      r = j(await H['orca:simulate'](null, bad));
+      check(`orca:simulate refuses ${JSON.stringify(bad)}`, r.ok === false && httpCalls.length === before, r);
+    }
+    delete httpAnswers[nurl];
   }
+  // the collector card's 包裹 line (wow commander msg_c45577553b67 item 2)
+  {
+    check('bags line: no read yet', R.bagsLine({ bags: [] }) === null && R.bagsLine(null) === null);
+    const bl = j(R.bagsLine({ bags: [{ name: 'Owentank', free: 3, total: 56, level: 'low' }, { name: 'Owenfrost', free: 2, total: 58, level: 'low' },
+      { name: 'Owenheal', free: 20, total: 58, level: 'ok' }] }));
+    check('bags line: how many low, the fewest', bl.low === true && bl.text === '包裹：2 人快满（最少 Owenfrost 2/58）'
+      && bl.tip.includes('Owentank 3/56（快满）') && bl.tip.includes('Owenheal 20/58'), bl);
+    const ok = j(R.bagsLine({ bags: [{ name: 'A', free: 10, total: 16, level: 'ok' }] }));
+    check('bags line: all with room', ok.low === false && ok.text === '包裹：都有空位（最少 A 10/16）', ok);
+    const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-bags-'));
+    fs.mkdirSync(path.join(snapDir, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(snapDir, 'data', 'snapshot.json'), JSON.stringify({ seq: 3, ts: Date.now() / 1000, ok: ['A'], members: {
+      A: { ok: true, bags: { free: 2, total: 16, level: 'low', age_s: 5 } }, B: { ok: true, bags: null }, C: { ok: true, bags: { free: 'x', total: 16 } } } }));
+    const keepDir = M.getConfig().projectDir;
+    M.setConfig({ projectDir: snapDir });
+    const mc = j(M.collectorNow());
+    M.setConfig({ projectDir: keepDir });
+    check('collectorNow: bags from the snapshot (unread / bad ones left out)', mc && JSON.stringify(mc.bags) === JSON.stringify([{ name: 'A', free: 2, total: 16, level: 'low', ageS: 5 }]), mc && mc.bags);
+    const cc = R.cards.collector;
+    check('collector card has its bags line element', cc && cc.bg && typeof cc.bg.textContent === 'string');
+  }
+  try { await simChecks; } catch (e) { check('simulate checks ran', false, e.stack); }
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`${passed} passed, ${failed} failed (${lines} real log lines, ${other} without a format, ${realGroups.length} rows after folding)`);
   process.exit(failed ? 1 : 0);

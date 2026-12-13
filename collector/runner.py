@@ -197,6 +197,16 @@ def full_look(lk):
     return isinstance(ents, list) and len(ents) >= LOOK_ARGS["limit"]
 
 
+
+def longmove_port():
+    """The long move's port: longmove/config.json "port", else 8772 (review-524fae4 item 7)."""
+    try:
+        c = json.loads((Path(__file__).resolve().parent.parent / "longmove" / "config.json").read_text(encoding="utf-8"))
+        p = c.get("port")
+        return p if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536 else 8772
+    except (OSError, ValueError, AttributeError):
+        return 8772
+
 class Collector:
     def __init__(self, config_path=config.CONFIG, snapshot_path=snapshot.SNAPSHOT, log_dir=LOGS,
                  client_factory=None, clock=time.time, sleep=time.sleep, out=print):
@@ -961,6 +971,8 @@ class Collector:
             if not alert:
                 return None
             sent = self.orca.notify("idle", alert["text"], subject="角色静止")
+            if not sent.get("to"):
+                self.idle.gate.release(alert["gate_prev"])   # it reached nobody: the next alert need not wait
             self.log({"idle": "alert", "members": [{k: x.get(k) for k in ("name", "pos", "zone", "still_s")}
                                                    for x in alert["members"]],
                       "state": alert["state"], "sent_to": sent.get("to"), "dropped": sent.get("dropped") or None})
@@ -979,6 +991,8 @@ class Collector:
                 return None
             full = any(x["level"] == "full" for x in alert["members"])
             sent = self.orca.notify("bags", alert["text"], subject="包裹已满" if full else "包裹快满")
+            if not sent.get("to"):
+                self.bagwatch.gate.release(alert["gate_prev"])
             self.log({"bags_watch": "alert", "members": [{k: x.get(k) for k in ("name", "level", "free", "total",
                                                                                  "low_free", "pos", "zone")}
                                                           for x in alert["members"]],
@@ -998,7 +1012,7 @@ class Collector:
             st["travel"] = None
         try:
             import urllib.request
-            with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove?brief=1", timeout=1.0) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{longmove_port()}/api/longmove?brief=1", timeout=1.0) as r:
                 st["longmove"] = json.loads(r.read().decode("utf-8")).get("phase")
         except Exception:  # noqa: BLE001
             st["longmove"] = None
@@ -1028,6 +1042,7 @@ class Collector:
 
     def start_sightings_http(self):
         """The sightings page / API on 127.0.0.1:sightings_port; a port that is taken is logged, the collector runs on."""
+        self.orca.start()        # its sender thread (collector/orca.py); also without the HTTP side (review-524fae4 item 6)
         if not self.sightings_port:
             return None
         try:
@@ -1042,7 +1057,6 @@ class Collector:
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
         if self.atlas is not None:
             self.atlas.start()   # its writer thread: data/atlas.json when something changed
-        self.orca.start()        # its sender thread (collector/orca.py)
         return self.http
 
     def _count(self, rec, looks, statuses, waiting):

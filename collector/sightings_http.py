@@ -267,6 +267,19 @@ def _do_write(handler, method):
     try:
         if not handler._host_ok():
             return handler._json({"error": "unexpected Host"}, 403)
+        # review-524fae4 item 1 (blocker): a page in a local browser posts text/plain with no preflight and its own
+        # Origin; the Host check alone lets it through. As longmove/http.py: an Origin other than this server's own
+        # -> 403, a POST that is not application/json -> 415 (the CLI and grind send JSON and no Origin). The
+        # connection is closed on a refusal (its body is not read)
+        port = handler.server.server_address[1]
+        origin = handler.headers.get("Origin")
+        if origin is not None and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
+            handler.close_connection = True
+            return handler._json({"ok": False, "error": "only this server's own page may write"}, 403)
+        if method == "POST" and (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower() \
+                != "application/json":
+            handler.close_connection = True
+            return handler._json({"ok": False, "error": "Content-Type application/json is required"}, 415)
         u = urlparse(handler.path)
         orca, idle = handler.server.orca, handler.server.idle
         if method == "POST" and u.path == "/api/orca/register" and orca is not None:
@@ -274,11 +287,18 @@ def _do_write(handler, method):
             r = orca.register(b.get("handle"), b.get("role"), b.get("events"))
             return handler._json(r, 200 if r.get("ok") else 400)
         if method == "DELETE" and u.path.startswith("/api/orca/register/") and orca is not None:
-            return handler._json(orca.unregister(u.path.rsplit("/", 1)[1]))
+            r = orca.unregister(u.path.rsplit("/", 1)[1])
+            return handler._json(r, 200 if r.get("ok") else 400)
         if method == "POST" and u.path == "/api/orca/notify" and orca is not None:
             b = _body(handler)
-            r = orca.notify(b.get("event"), b.get("text"), subject=b.get("subject"), role=b.get("role"))
-            return handler._json(r, 200 if r.get("ok") else 400)
+            if not isinstance(b.get("simulate", False), bool):   # review-batch2 item 5: 1 is no true
+                return handler._json({"ok": False, "error": "simulate 要 true 或 false"}, 400)
+            if b.get("simulate"):   # commander msg_4aadfe710fe6: the console's 发送模拟消息, answered once sent
+                r = orca.simulate(b.get("event"), b.get("text"), subject=b.get("subject"), handle=b.get("handle"))
+            else:
+                r = orca.notify(b.get("event"), b.get("text"), subject=b.get("subject"), role=b.get("role"),
+                                handle=b.get("handle"))
+            return handler._json(r, 200 if r.get("ok") else r.get("code", 400))
         if method == "POST" and u.path == "/api/idle/config" and idle is not None:
             r = idle.set_config(_body(handler))
             return handler._json(r, 200 if r.get("ok") else 400)

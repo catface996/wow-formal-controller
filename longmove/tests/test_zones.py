@@ -10,7 +10,7 @@ from pathlib import Path
 
 from longmove import config
 from longmove import zones as Z
-from longmove.engine import Walker
+from longmove.engine import Walker, d3
 from longmove.http import make_server, serve_in_thread
 from longmove.tests.test_engine import World, d2, walk_seg
 
@@ -209,6 +209,72 @@ class DetourPointCheck(unittest.TestCase):
         p, _ = self.plan(zones=False, end_check="unknown")
         self.assertIs(p["verified"], False)
         self.assertEqual([(u["n"], u["state"]) for u in p["unverified"]], [(1, "unknown")])
+
+
+class DetourGround(unittest.TestCase):
+    """wow commander 2026-12-13 msg_c45577553b67: 21:34:45 STV, a grind centre move to (-11611, -119, 16.6) went round
+    Samantha Swifthoof through (-11599.2, -307.8) at the end's z 16.6; the ground there is z 39.6 (path_plan's
+    actual_end, end_level dz -23 across 0). Owentank stood on that x,y at z 39.6, every step sent z 16.6: "23 yd left",
+    3 x still, stuck, stop. A detour point of ours takes the z of its plan-time path_plan actual_end; an end the
+    executor gives is never changed."""
+    MAIN, END = (-11659.3, -328.9, 16.6), (-11611.0, -119.0, 16.6)
+    SAM = {"map": 0, "x": -11630.0, "y": -250.0, "r": 40.0, "name": "Samantha Swifthoof"}
+
+    def plan(self, ground_z=39.6):
+        seg = walk_seg(1, self.MAIN, self.END)
+        seg["check"] = {"state": "verified"}
+        wd = World([seg], start=self.MAIN)
+        wd.m["Owentank"]["pos"] = list(self.MAIN)
+        wd.plans = lambda req: {"ok": True, "segments": [dict(seg)], "total_s": 60, "warnings": [], "verified": True}
+
+        def pp(member, t):
+            end = (t[0], t[1], ground_z) if d2(t, self.END) > 1.0 else tuple(t)
+            return {"status": "complete", "checkpoints": [dict(zip("xyz", self.MAIN)), dict(zip("xyz", end))],
+                    "actual_end": dict(zip("xyz", end))}
+        wd.path_plan = pp
+        w = walker(wd)
+        w.zones.zones = [dict(self.SAM)]
+        return w.make_plan(f"0:{self.END[0]},{self.END[1]},{self.END[2]}"), w, wd
+
+    def test_the_detour_point_takes_the_ground_z(self):
+        p, _, _ = self.plan()
+        self.assertTrue(p["ok"])
+        mids = p["segments"][:-1]
+        self.assertTrue(mids)
+        self.assertEqual([q[2] for q in p["detours"][0]["points"]], [39.6] * len(mids), "the note follows")
+        for s in p["segments"]:
+            a, b = s["from"]["pos"], s["to"]["pos"]
+            self.assertEqual(s["yd"], round(d3(a, b) * 1.15), "yd from the new z")
+        for i, s in enumerate(mids):
+            self.assertEqual(s["to"]["pos"][2], 39.6, s["to"])
+            self.assertEqual(s["check"]["ground_from"], 16.6)
+            self.assertEqual(p["segments"][i + 1]["from"]["pos"], s["to"]["pos"], "the next walk starts there")
+        self.assertEqual(p["segments"][-1]["to"]["pos"], list(self.END), "the executor's end is untouched")
+
+    def test_a_truncated_answer_or_a_far_end_keeps_the_z(self):
+        p, _, _ = self.plan(ground_z=16.6)
+        self.assertTrue(all("ground_from" not in s["check"] for s in p["segments"]), "the same ground: nothing changes")
+
+    def test_the_walk_arrives_at_the_detour_point(self):
+        """The 21:35 case at the walk: the main on the point's x,y at the ground's z: arrived, not stuck."""
+        p, w, wd = self.plan()
+        first = p["segments"][0]
+        x, y, z = first["to"]["pos"]
+        self.assertEqual(z, 39.6)
+        self.assertLess(abs(39.6 - z), w.cfg["arrive_dz"], "the main standing at z 39.6 is within arrive_dz of it")
+
+    def test_a_walk_time_check_too(self):
+        """Should a point still carry a guessed z (plan made before this fix), _end_ground at the walk takes the
+        ground for a connected point of ours as well."""
+        _, w, _ = self.plan()
+        w.w = {"target": [-11599.2, -307.8, 16.6]}
+        seg = {"n": 1, "to": {"key": "Z", "name": "绕开Samantha Swifthoof", "pos": [-11599.2, -307.8, 16.6]},
+               "check": {"state": "connected"}}
+        self.assertTrue(w._end_ground(seg, [-11599.2, -307.8, 16.6], [-11599.2, -307.8, 39.6]))
+        self.assertEqual(w.w["target"], [-11599.2, -307.8, 39.6])
+        seg["to"] = {"key": "P", "pos": [-11599.2, -307.8, 16.6]}         # an end the executor gave
+        w.w = {"target": [-11599.2, -307.8, 16.6]}
+        self.assertFalse(w._end_ground(seg, [-11599.2, -307.8, 16.6], [-11599.2, -307.8, 39.6]))
 
 
 class Plan(unittest.TestCase):

@@ -10,6 +10,7 @@ Config (all optional): collector config.local.json "idle": {"enabled", "distance
 /api/idle/config (the same fields, applied at once, kept in data/idle_config.json over config.local.json)."""
 import json
 import math
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,7 +89,13 @@ class Gate:
         return now - self.last >= gap
 
     def mark(self, now):
-        self.last = now
+        """-> the time it held before (release() it when nothing was sent after all)."""
+        prev, self.last = self.last, now
+        return prev
+
+    def release(self, prev):
+        """An alert that reached no session does not hold the next one back (review-bagwatch item 3)."""
+        self.last = prev
 
 
 class IdleWatch:
@@ -118,6 +125,7 @@ class IdleWatch:
         self.track = {}         # name -> {"pos", "since", "reported"}
         self.pending = {}       # name -> facts of one due but not sent yet (min_gap_s)
         self.gate = gate or Gate()
+        self.cfg_lock = threading.Lock()
 
     @property
     def last_sent(self):
@@ -127,18 +135,21 @@ class IdleWatch:
         return _merge(_merge(DEFAULTS, self.local), self.override)
 
     def set_config(self, cfg):
-        """POST /api/idle/config: -> {ok, config} or {ok: False, error}; kept in override_path."""
+        """POST /api/idle/config: -> {ok, config} or {ok: False, error}; kept in override_path. One writer at a time,
+        applied only once saved (review-bagwatch item 7)."""
         c, why = check(cfg, self.members)
         if why:
             return {"ok": False, "error": why}
-        self.override = _merge(self.override, c)
-        try:
-            self.override_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.override_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.override, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.override_path)
-        except OSError as e:
-            return {"ok": False, "error": f"保存失败：{e}"}
+        with self.cfg_lock:
+            new = _merge(self.override, c)
+            try:
+                self.override_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.override_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(new, ensure_ascii=False, indent=1), encoding="utf-8")
+                tmp.replace(self.override_path)
+            except OSError as e:
+                return {"ok": False, "error": f"保存失败，没有改：{e}"}
+            self.override = new
         self.log({"idle": "config", "config": self.config()})
         return {"ok": True, "config": self.config()}
 
@@ -187,7 +198,7 @@ class IdleWatch:
             return None
         who = sorted(self.pending.values(), key=lambda x: x["name"])
         self.pending = {}
-        self.gate.mark(now)
+        prev = self.gate.mark(now)
         st = {}
         try:
             st = state() or {}
@@ -195,7 +206,7 @@ class IdleWatch:
             st = {"error": f"{type(e).__name__}"}
         for x in who:
             x["still_s"] = round(now - x["since"], 1)
-        return {"members": who, "state": st, "text": self.text(who, st)}
+        return {"members": who, "state": st, "text": self.text(who, st), "gate_prev": prev}
 
     @staticmethod
     def text(who, st):

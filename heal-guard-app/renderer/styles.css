@@ -59,6 +59,9 @@ input:focus,select:focus{outline:none;border-color:var(--acc)}
 .mod .nm{font-weight:600;margin-right:5px}
 .mod .who{color:var(--mut);font-size:11px}
 .mod .st{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut)}
+.mod .bags{display:block;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut)}
+.mod .bags:empty{display:none}
+.mod .bags.low{color:var(--warn)}
 .mod button{width:24px;height:24px;padding:0;border-radius:5px;border:1px solid var(--line);background:transparent;cursor:pointer;font-size:10px;flex-shrink:0;line-height:1}
 .mod button.go{color:var(--ok);border-color:rgba(46,204,113,.55)}
 .mod button.go:hover:not(:disabled){background:var(--ok);color:#06240f}
@@ -97,6 +100,15 @@ input:focus,select:focus{outline:none;border-color:var(--acc)}
 .procs .none td{color:var(--mut);text-align:center}
 .procs td.handle{font-family:Consolas,monospace;cursor:help}
 .procs td.bad{color:var(--bad)}.procs td.good{color:var(--ok)}
+.sim-result{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px}
+.sim-result.good{color:var(--ok)}.sim-result.bad{color:var(--bad)}
+.orca-form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:12px}
+.orca-form.hidden{display:none}
+.orca-form label{display:flex;align-items:center;gap:4px}
+.orca-form label.wide{flex:1 1 100%}
+.orca-form textarea{flex:1;font:12px Consolas,monospace}
+.orca-form .fixed{color:var(--mut);white-space:nowrap}
+.orca-form-to{flex:1 1 100%;color:var(--mut)}
 tr.legacy td{color:var(--warn)}
 
 /* ---- log panes */

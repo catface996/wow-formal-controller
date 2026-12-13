@@ -16,5 +16,6 @@ contextBridge.exposeInMainWorld('guard', {
   openSightings: () => ipcRenderer.invoke('sightings:open'),
   openLongmove: () => ipcRenderer.invoke('longmove:open'),
   orcaSessions: () => ipcRenderer.invoke('orca:sessions'),
+  orcaSimulate: (a) => ipcRenderer.invoke('orca:simulate', a),
   onLines: (fn) => ipcRenderer.on('log:lines', (_e, msg) => fn(msg)),
 });

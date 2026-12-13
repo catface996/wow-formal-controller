@@ -19,6 +19,14 @@ data/gear/
 data/questrate/
 data/wowhead/
 data/manual/
+# the collector's Orca sessions (terminal handles) and the watches' settings set over HTTP (2026-12-13)
+data/orca_sessions.json
+data/orca_sessions.bad
+data/orca_sessions.tmp
+data/idle_config.json
+data/idle_config.tmp
+data/bags_config.json
+data/bags_config.tmp
 run/
 *.pid
 *.stop

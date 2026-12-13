@@ -1672,8 +1672,8 @@ class Walker:
             # STV: "绕开Grom'gol 部落营地" (-12419.6, 356.6) on the camp's sea side answered shortcut at the walk);
             # one off the ground: the other side / the wider offsets; none on the ground: the unchecked one as before,
             # the plan unverified with the reason
-            seen = {}
-            accept = self._point_check(main, m, here_map, seen)
+            seen, grounds = {}, {}
+            accept = self._point_check(main, m, here_map, seen, grounds)
             pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"], accept=accept)
             bad = None
             if pts is None and accept is not None:
@@ -1695,9 +1695,25 @@ class Walker:
             warn.append(f"第 {s.get('n')} 段步行绕开 {names}（多走 {len(pts)} 个点）")
             pieces = self._split_walk(s, pts, names)
             if accept is not None and not bad:
-                for x in pieces[:-1]:                     # every point on the ground, reachable from the main
-                    st = seen.get(tuple(x["to"]["pos"]))
+                for i, x in enumerate(pieces[:-1]):       # every point on the ground, reachable from the main
+                    key = tuple(round(float(c), 1) for c in x["to"]["pos"])
+                    st = seen.get(key)
                     x["check"] = dict(x["check"], state="connected", detail=f"绕开{names}的点：path_plan {st}")
+                    # wow commander msg_c45577553b67 (21:34:45 STV): the point's z was the end's (16.6), the ground
+                    # there 39.6; path_plan's actual_end at plan time is the ground: the point takes its z
+                    g = grounds.get(key)
+                    if g is not None and d2(g, x["to"]["pos"]) < END_GROUND_D2 and abs(g[2] - x["to"]["pos"][2]) > 0.5:
+                        x["check"]["ground_from"] = round(float(x["to"]["pos"][2]), 1)
+                        x["to"]["pos"] = [x["to"]["pos"][0], x["to"]["pos"][1], round(float(g[2]), 1)]
+                        pieces[i + 1]["from"] = dict(pieces[i + 1]["from"], pos=list(x["to"]["pos"]))
+                # review-batch2 item 7: the walks' yd / seconds and the note's points follow the new z
+                for x in pieces:
+                    fa, tb = pt((x.get("from") or {}).get("pos")), pt((x.get("to") or {}).get("pos"))
+                    if fa is not None and tb is not None and x.get("yd") and x.get("seconds"):
+                        speed = float(x["yd"]) / float(x["seconds"])
+                        x["yd"] = round(d3(fa, tb) * 1.15)
+                        x["seconds"] = round(x["yd"] / speed)
+                note["points"] = [list(x["to"]["pos"]) for x in pieces[:-1]]
             elif bad:
                 for x in pieces[:-1]:
                     x["check"] = dict(x["check"], state="unknown", unverified=note["unverified"])
@@ -1709,10 +1725,11 @@ class Walker:
         return dict(plan, segments=out, total_s=sum(float(x.get("seconds") or 0) for x in out),
                     detours=notes, warnings=list(plan.get("warnings") or []) + warn)
 
-    def _point_check(self, main, m, here_map, seen):
+    def _point_check(self, main, m, here_map, seen, grounds=None):
         """msg_891c0eb736c3 A: accept(point) for zones.detour_line: path_plan from the main to the point (on the
         main's map only, once a point: seen {point: status}) is complete or truncated (POINT_OK); shortcut, no_path,
-        partial or a failed call: not. None (nothing checked) off the main's map or without a main."""
+        partial or a failed call: not. None (nothing checked) off the main's map or without a main. grounds {point:
+        actual_end} of the complete answers (msg_c45577553b67: the ground's z there)."""
         if not main or m != here_map:
             return None
 
@@ -1722,6 +1739,8 @@ class Walker:
                 try:
                     r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
                     seen[key] = (r or {}).get("status") if isinstance(r, dict) else None
+                    if grounds is not None and seen[key] == "complete" and pt(r.get("actual_end")) is not None:
+                        grounds[key] = pt(r.get("actual_end"))
                 except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
                     seen[key] = f"error: {str(e)[:60]}"
             return seen[key] in POINT_OK
@@ -3446,7 +3465,8 @@ class Walker:
         z 0, the detour point (-12675.8, -227.9) at z 10.2, the ground there 37.9). The walk's target takes the plan's
         end (the ground) and one end_ground line says so. -> True when it did."""
         to, chk = seg.get("to") if isinstance(seg.get("to"), dict) else {}, seg.get("check") or {}
-        if (end is None or t is None or to.get("key") != "Z" or not isinstance(chk, dict) or chk.get("state") != "unknown"
+        if (end is None or t is None or to.get("key") != "Z" or not isinstance(chk, dict)
+                or chk.get("state") not in ("unknown", "connected")   # connected: checked at plan time (msg_c45577553b67)
                 or d2(end, t) >= END_GROUND_D2 or abs(end[2] - t[2]) < self.cfg["arrive_dz"]):
             return False
         self.log("end_ground", segment=seg.get("n"), name=to.get("name"), was=r1(t), to=r1(end),

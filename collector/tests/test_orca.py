@@ -167,7 +167,44 @@ class Notify(unittest.TestCase):
         r = orca.send_once(H1, "s", "b", exe="/usr/bin/orca", popen=Bad)
         self.assertEqual((r["ok"], r["kind"]), (False, "error"))
         self.assertIn("unknown terminal", r["error"])
-        self.assertFalse(orca.send_once(H1, "s", "b", exe="", popen=Bad)["ok"] if orca.orca_exe() is None else False)
+        real = orca.orca_exe
+        orca.orca_exe = lambda: None      # review-524fae4 item 5: no orca on this machine, whatever PATH holds
+        try:
+            r = orca.send_once(H1, "s", "b", popen=Bad)
+        finally:
+            orca.orca_exe = real
+        self.assertEqual((r["ok"], r["kind"]), (False, "error"))
+        self.assertIn("orca CLI not found", r["error"])
+
+    def test_a_timeout_kills_reaps_and_cleans_up(self):
+        seen = {}
+
+        class Hang:
+            def __init__(self, argv, **kw):
+                seen["file"] = Path(argv[argv.index("--body-file") + 1])
+                seen["waits"], seen["killed"] = [], False
+
+            def wait(self, timeout=None):
+                seen["waits"].append(timeout)
+                if not seen["killed"]:
+                    raise orca.subprocess.TimeoutExpired("orca", timeout)
+                return -9
+
+            def kill(self):
+                seen["killed"] = True
+        r = orca.send_once(H1, "s", "b", exe="/usr/bin/orca", timeout=0.5, popen=Hang)
+        self.assertEqual((r["ok"], r["kind"]), (False, "timeout"))
+        self.assertTrue(seen["killed"])
+        self.assertEqual(seen["waits"], [0.5, 5], "killed, then reaped")
+        self.assertFalse(seen["file"].exists(), "the temp file is gone after a timeout")
+
+        class Boom:
+            def __init__(self, argv, **kw):
+                seen["file2"] = Path(argv[argv.index("--body-file") + 1])
+                raise OSError("exec format error")
+        r = orca.send_once(H1, "s", "b", exe="/usr/bin/orca", popen=Boom)
+        self.assertFalse(r["ok"])
+        self.assertFalse(seen["file2"].exists(), "and after a failure to start")
 
 
 def rec(**over):
@@ -240,8 +277,9 @@ class Idle(unittest.TestCase):
         self.run_for(w, 179, step=1.0)
         a = w.feed(rec(Owenheal={"pos": [-11544.4, -591.2, 29.0]}), 180.0,
                    state=lambda: {"travel": "idle", "longmove": "idle", "grind": True})
-        heal = [x for x in a["text"].splitlines() if "Owenheal" in x]
-        self.assertTrue(heal == [] or "Owenheal" in heal[0])
+        # review-524fae4 item 5: Owenheal moved away at 180 s (his clock starts again), the other four are told
+        self.assertEqual(sorted(x["name"] for x in a["members"]), sorted(n for n in NAMES if n != "Owenheal"))
+        self.assertNotIn("Owenheal", a["text"])
         w = self.watch()
         w.feed(rec(Owenheal={"pos": [-11544.4, -591.2, 29.0]}), 0.0)
         a = w.feed(rec(Owenheal={"pos": [-11544.4, -591.2, 29.0]}), 192.0,
@@ -279,11 +317,15 @@ class Http(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
 
-    def req(self, method, path, body=None, host=None):
+    def req(self, method, path, body=None, host=None, ctype="application/json", origin=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
-        c.request(method, path, body=data, headers={"Host": host or f"127.0.0.1:{self.port}",
-                                                    "Content-Type": "application/json"})
+        h = {"Host": host or f"127.0.0.1:{self.port}"}
+        if ctype:
+            h["Content-Type"] = ctype
+        if origin:
+            h["Origin"] = origin
+        c.request(method, path, body=data, headers=h)
         r = c.getresponse()
         out = (r.status, json.loads(r.read().decode() or "{}"))
         c.close()
@@ -312,12 +354,364 @@ class Http(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/orca/register", b"[1,2]")[0], 400)
         self.assertEqual(self.req("POST", "/api/nothing", {})[0], 404)
 
+    def test_cross_site_writes_refused(self):
+        """review-524fae4 item 1: a browser page's no-preflight POST (text/plain, its own Origin) is refused; nothing
+        is queued or saved. The server's own Origin and no Origin (the CLI, grind) still work."""
+        self.reg.register(H1, "commander")
+        evil = "https://evil.example"
+        for path, body in (("/api/orca/notify", {"event": "idle", "text": "做点坏事"}),
+                           ("/api/idle/config", {"enabled": False}),
+                           ("/api/orca/register", {"handle": H2, "role": "lizard"})):
+            self.assertEqual(self.req("POST", path, body, ctype="text/plain", origin=evil)[0], 403, path)
+            self.assertEqual(self.req("POST", path, body, ctype="text/plain")[0], 415, path)
+            self.assertEqual(self.req("POST", path, body, ctype=None)[0], 415, path)
+            self.assertEqual(self.req("POST", path, body, origin=evil)[0], 403, path)
+            self.assertEqual(self.req("POST", path, body, origin="http://localhost:1")[0], 403, "another port")
+        self.assertEqual(self.req("POST", "/api/orca/notify", {"event": "idle", "text": "x"}, origin="null")[0], 403,
+                         "a sandboxed page's Origin: null")
+        self.assertEqual(self.req("DELETE", f"/api/orca/register/{H1}", origin=evil)[0], 403)
+        self.assertEqual(self.req("DELETE", f"/api/orca/register/{H1}", origin="null")[0], 403)
+        self.assertTrue(self.reg.q.empty(), "nothing queued")
+        self.assertTrue(self.idle.config()["enabled"], "nothing saved")
+        self.assertEqual([s["handle"] for s in self.reg.list()["sessions"]], [H1])
+        self.assertEqual(self.req("POST", "/api/idle/config", {"after_s": 200}, ctype="application/json; charset=utf-8",
+                                  origin=f"http://127.0.0.1:{self.port}")[0], 200, "its own page")
+        self.assertEqual(self.req("POST", "/api/orca/notify", {"event": "idle", "text": "ok"})[0], 200, "no Origin")
+
     def test_the_command_line_goes_through_http(self):
         out = orca._call("POST", "/api/orca/register", {"handle": H2, "role": "lizard", "events": ["idle"]},
                          port=self.port)
         self.assertTrue(out["ok"])
         self.assertTrue(orca.notify_http("idle", "x", port=self.port)["ok"])
         self.assertEqual(orca._call("GET", "/api/orca/sessions", port=self.port)["sessions"][0]["handle"], H2)
+
+
+class ReviewFixes(unittest.TestCase):
+    """review-524fae4 items 2-4, 6, 8, 9."""
+
+    def test_queued_messages_respect_a_backoff_that_began_after_queueing(self):
+        clock = Clock()
+        calls = []
+
+        def send(h, s, b):
+            calls.append(b)
+            return {"ok": False, "error": "exit 1", "kind": "error"}
+        r, _, lines = registry(send=send, clock=clock)
+        r.register(H1, "commander")
+        for i in range(5):
+            r.notify("idle", f"m{i}")
+        while not r.q.empty():
+            r.send_now(*r.q.get())
+        self.assertEqual(calls, ["【采集自动通知】m0"], "one try; the other four meet the backoff")
+        st = r.state[H1]
+        self.assertEqual((st["fails"], st["dropped"], st["until"]), (1, 4, 1060.0))
+        self.assertEqual([x.get("why") for x in lines if x.get("orca_send") == "dropped"], ["backoff"] * 4)
+
+    def test_backoff_doubles_up_to_900(self):
+        clock = Clock()
+        r, _, _ = registry(send=lambda h, s, b: {"ok": False, "error": "x"}, clock=clock)
+        r.register(H1, "commander")
+        waits = []
+        for _ in range(7):
+            clock.t = r.state.get(H1, {}).get("until", clock.t) + 1
+            r.send_now(H1, "s", "t", "idle")
+            waits.append(r.state[H1]["until"] - clock.t)
+        self.assertEqual(waits, [60.0, 120.0, 240.0, 480.0, 900.0, 900.0, 900.0])
+
+    def test_unregistered_not_sent_and_no_state_inherited(self):
+        r, sent, lines = registry()
+        r.register(H1, "commander")
+        r.notify("idle", "a")
+        r.notify("idle", "b")
+        r.state[H1]["until"] = 0.0
+        r.unregister(H1)
+        while not r.q.empty():
+            self.assertIsNone(r.send_now(*r.q.get()))
+        self.assertEqual(sent, [])
+        self.assertNotIn(H1, r.state)
+        r.register(H1, "commander")
+        self.assertEqual(r.list()["sessions"][0]["send"], {}, "a fresh start")
+        self.assertEqual([x.get("why") for x in lines if x.get("orca_send") == "dropped"], ["unregistered"] * 2)
+
+    def test_unregistered_while_sending_keeps_no_state(self):
+        r = None
+
+        def send(h, s, b):
+            r.unregister(h)
+            return {"ok": False, "error": "x"}
+        r, _, _ = registry(send=send)
+        r.register(H1, "commander")
+        r.notify("idle", "a")
+        r.send_now(*r.q.get())
+        self.assertNotIn(H1, r.state)
+
+    def test_queue_full_drops_and_counts(self):
+        r, _, lines = registry()
+        r.register(H1, "commander")
+        for i in range(orca.QUEUE_MAX):
+            self.assertEqual(r.notify("idle", f"m{i}")["to"], [H1])
+        out = r.notify("idle", "one too many")
+        self.assertEqual((out["to"], out["dropped"]), ([], [H1]))
+        self.assertEqual(r.state[H1]["dropped"], 1)
+
+    def test_sender_thread_sends_and_close_counts_what_is_left(self):
+        done = threading.Event()
+        sent = []
+
+        def send(h, s, b):
+            sent.append(b)
+            done.set()
+            return {"ok": True, "message_id": "msg_9"}
+        r, _, lines = registry(send=send)
+        r.register(H1, "commander")
+        r.start()
+        r.notify("idle", "hello")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(sent, ["【采集自动通知】hello"])
+        r.close()
+        r.thread.join(5)
+        self.assertFalse(r.thread.is_alive(), "the sender stops")
+        r2, _, lines2 = registry()     # not started: close counts what is still queued
+        r2.register(H1, "commander")
+        r2.notify("idle", "x")
+        r2.notify("idle", "y")
+        r2.close()
+        self.assertEqual([(x["count"], x["why"]) for x in lines2 if x.get("orca_send") == "dropped"], [(2, "close")])
+
+    def test_register_and_unregister_edge_cases(self):
+        r, _, _ = registry()
+        self.assertFalse(r.unregister("garbage")["ok"])
+        self.assertFalse(r.unregister("../../etc/passwd")["ok"])
+        self.assertFalse(r.notify("idle", "x", subject=5)["ok"])
+        out = r.register(H1, "commander")
+        self.assertEqual(out["session"]["handle"], H1)
+        out["session"]["role"] = "changed"
+        self.assertEqual(r.list()["sessions"][0]["role"], "commander", "the answer is a copy")
+
+    def test_a_failed_save_registers_nothing(self):
+        r, _, _ = registry()
+        r.register(H1, "commander")
+
+        def boom():
+            raise OSError("disk full")
+        r.save = boom
+        self.assertFalse(r.register(H2, "lizard")["ok"])
+        self.assertFalse(r.register(H1, "navigator")["ok"])
+        self.assertEqual([(s["handle"], s["role"]) for s in r.list()["sessions"]], [(H1, "commander")])
+        self.assertFalse(r.unregister(H1)["ok"])
+        self.assertEqual(len(r.list()["sessions"]), 1, "memory = file")
+
+    def test_one_bad_entry_keeps_the_others_a_broken_file_is_kept(self):
+        d = Path(tempfile.mkdtemp())
+        p = d / "orca_sessions.json"
+        p.write_text(json.dumps({"schema": 1, "sessions": [
+            {"handle": H1, "role": "commander", "events": ["all"], "registered_t": 1.0}, "junk",
+            {"handle": "term_x", "role": "lizard"}, {"handle": H2, "role": "lizard", "events": ["idle"]}]}))
+        r, _, lines = registry(path=p)
+        self.assertEqual(sorted(r.sessions), sorted([H1, H2]))
+        self.assertTrue(any("跳过 2 条" in x.get("orca_error", "") for x in lines))
+        p.write_text("{not json")
+        r, _, lines = registry(path=p)
+        self.assertEqual(r.sessions, {})
+        self.assertEqual(p.with_suffix(".bad").read_text(), "{not json", "kept before a save replaces it")
+
+    def test_http_bodies(self):
+        reg, _, _ = registry()
+        srv = sightings_http.start(Sightings(), 0, orca=reg)
+        port = srv.server_address[1]
+        try:
+            def post(body, n=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.putrequest("POST", "/api/orca/register", skip_host=True)
+                c.putheader("Host", f"127.0.0.1:{port}")
+                c.putheader("Content-Type", "application/json")
+                c.putheader("Content-Length", str(len(body) if n is None else n))
+                c.endheaders()
+                if body:
+                    c.send(body)
+                st = c.getresponse().status
+                c.close()
+                return st
+            self.assertEqual(post(b""), 400, "no body")
+            self.assertEqual(post(b"x" * 16385), 400, "over 16 KB")
+            self.assertEqual(post(json.dumps({"handle": H1, "role": "commander"}).encode()), 200)
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("DELETE", "/api/orca/register/garbage", headers={"Host": f"127.0.0.1:{port}"})
+            self.assertEqual(c.getresponse().status, 400)
+            c.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_cli_main(self):
+        reg, _, _ = registry()
+        srv = sightings_http.start(Sightings(), 0, orca=reg)
+        port = srv.server_address[1]
+        real = orca._port
+        orca._port = lambda: port
+        import contextlib
+        import io
+        try:
+            def run(*argv):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = orca.main(list(argv))
+                return rc, json.loads(buf.getvalue())
+            self.assertEqual(run("register", H1, "navigator", "--events", "idle,bags")[0], 0)
+            rc, out = run("list")
+            self.assertEqual((rc, out["sessions"][0]["events"]), (0, ["bags", "idle"]))
+            self.assertEqual(run("notify", "bags", "--x 测试")[1]["to"], [H1])
+            self.assertEqual(run("unregister", H1)[1]["removed"], True)
+            self.assertEqual(run("unregister", "nope")[0], 1)
+        finally:
+            orca._port = real
+            srv.shutdown()
+            srv.server_close()
+
+
+class Simulate(unittest.TestCase):
+    """commander msg_4aadfe710fe6: the console's 发送模拟消息 and the fixed source mark of every message."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.results = []
+        self.sent = []
+
+        def send(h, subject, body):
+            self.sent.append((h, subject, body))
+            return self.results.pop(0) if self.results else {"ok": True, "message_id": "msg_5"}
+        self.r, _, self.lines = registry(send=send, clock=self.clock)
+        self.r.register(H1, "commander")
+        self.r.register(H2, "navigator", ["grind"])
+
+    def test_every_auto_message_says_where_it_is_from(self):
+        self.r.notify("idle", "【静止】x")
+        self.assertEqual(self.r.q.get()[2], "【采集自动通知】【静止】x")
+
+    def test_one_handle_by_name_and_unregistered_404(self):
+        out = self.r.notify("idle", "x", handle=H2)        # H2 does not take idle: by name it still gets it
+        self.assertEqual(out["to"], [H2])
+        out = self.r.notify("idle", "x", handle=H3)
+        self.assertEqual((out["ok"], out["code"]), (False, 404))
+        self.assertEqual(self.r.notify("idle", "x", handle="nope")["code"], 400)
+        out = self.r.simulate("idle", "x", handle=H3)
+        self.assertEqual((out["ok"], out["code"]), (False, 404))
+
+    def test_the_mark_cannot_be_removed(self):
+        out = self.r.simulate("idle", "随便写", subject="模拟消息测试", handle=H1)
+        self.assertEqual(out["results"][0]["ok"], True)
+        self.assertEqual(out["results"][0]["message_id"], "msg_5")
+        self.assertEqual(self.sent[-1], (H1, "模拟消息测试", "【采集自动通知·模拟】随便写"))
+        self.clock.t += 11
+        self.r.simulate("idle", "", handle=H1)
+        self.assertEqual(len(self.sent), 1, "an empty text is refused")
+        self.r.simulate("idle", "【采集自动通知·模拟】", handle=H1)
+        self.assertTrue(self.sent[-1][2].startswith("【采集自动通知·模拟】【采集自动通知·模拟】"), "always put first")
+
+    def test_ten_seconds_a_session(self):
+        self.assertTrue(self.r.simulate("idle", "a", handle=H1)["results"][0]["ok"])
+        self.clock.t += 9.9
+        res = self.r.simulate("idle", "b", handle=H1)["results"][0]
+        self.assertEqual(res["ok"], False)
+        self.assertIn("10 秒内只发一条", res["error"])
+        self.assertTrue(self.r.simulate("idle", "c", handle=H2)["results"][0]["ok"], "another session: its own 10 s")
+        self.clock.t += 0.1
+        self.assertTrue(self.r.simulate("idle", "d", handle=H1)["results"][0]["ok"])
+        self.assertEqual([b for _, _, b in self.sent], ["【采集自动通知·模拟】a", "【采集自动通知·模拟】c", "【采集自动通知·模拟】d"])
+
+    def test_to_every_subscriber(self):
+        out = self.r.simulate("grind", "g")
+        self.assertEqual([x["handle"] for x in out["results"]], sorted([H1, H2]))
+        self.assertEqual(self.r.simulate("longmove", "x", handle=None)["results"][0]["handle"], H1)
+        r2, _, _ = registry()
+        self.assertEqual(r2.simulate("idle", "x")["code"], 404, "nobody takes it")
+
+    def test_failure_and_backoff_shown(self):
+        self.results = [{"ok": False, "error": "exit 1: unknown terminal", "kind": "error"}]
+        res = self.r.simulate("idle", "a", handle=H1)["results"][0]
+        self.assertEqual((res["ok"], res["error"]), (False, "exit 1: unknown terminal"))
+        self.clock.t += 11
+        res = self.r.simulate("idle", "b", handle=H1)["results"][0]
+        self.assertFalse(res["ok"])
+        self.assertIn("退避中", res["error"])
+        self.assertEqual(len(self.sent), 1, "not tried while backing off")
+
+    def test_not_the_shared_send_time(self):
+        """A simulated message in a running collector leaves the idle / bags send time alone."""
+        from collector.tests import test_runner
+        b = test_runner.Base("setUp")
+        b.setUp()
+        try:
+            c = b.c
+            c.orca.send = lambda h, s, t: {"ok": True, "message_id": "msg_s"}
+            c.orca.register(H1, "commander")
+            c.idle.gate.mark(1000.0)
+            self.assertTrue(c.orca.simulate("idle", "a", handle=H1)["results"][0]["ok"])
+            self.assertEqual((c.idle.gate.last, c.bagwatch.gate.last), (1000.0, 1000.0))
+        finally:
+            b.tearDown()
+
+    def test_http(self):
+        srv = sightings_http.start(Sightings(), 0, orca=self.r)
+        port = srv.server_address[1]
+        try:
+            def post(body):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                c.request("POST", "/api/orca/notify", body=json.dumps(body).encode(),
+                          headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/json"})
+                resp = c.getresponse()
+                out = (resp.status, json.loads(resp.read().decode()))
+                c.close()
+                return out
+            st, d = post({"event": "idle", "text": "t", "simulate": True, "handle": H1})
+            self.assertEqual((st, d["results"][0]["ok"]), (200, True))
+            self.assertEqual(post({"event": "idle", "text": "t", "simulate": True, "handle": H3})[0], 404)
+            self.assertEqual(post({"event": "idle", "text": "t", "handle": H3})[0], 404)
+            self.assertEqual(post({"event": "idle", "text": "t", "simulate": "yes"})[0], 400)
+            self.assertEqual(post({"event": "idle", "text": "t", "simulate": 1})[0], 400, "1 is no true")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class RunnerIdle(unittest.TestCase):
+    """collector/runner.py idle_tick: an alert goes to notify("idle") and the log; never breaks the round."""
+
+    def test_idle_tick(self):
+        from collector.tests import test_runner
+        b = test_runner.Base("setUp")
+        b.setUp()
+        try:
+            c = b.c
+            sent = []
+            c.orca.notify = lambda ev, text, subject=None, role=None: sent.append((ev, subject)) or {"ok": True,
+                                                                                                "to": [H1]}
+            c.idle_state = lambda: {"travel": "idle", "longmove": "idle", "grind": False}
+            r = {"members": {"Owenheal": {"ok": True, "pos": [1.0, 2.0, 3.0], "zone": "Z", "alive": True}}}
+            self.assertIsNone(c.idle_tick(r, now=0.0))
+            self.assertIsNotNone(c.idle_tick(r, now=180.0))
+            self.assertEqual(sent, [("idle", "角色静止")])
+            line = [json.loads(x) for x in (b.tmp / "logs" / "collector.jsonl").read_text(encoding="utf-8").splitlines()
+                    if '"idle": "alert"' in x][-1]
+            self.assertEqual((line["members"][0]["name"], line["sent_to"]), ("Owenheal", [H1]))
+            self.assertIsNone(c.idle_tick({"members": "broken"}, now=400.0))
+        finally:
+            b.tearDown()
+
+    def test_sender_starts_without_the_http_side(self):
+        from collector.tests import test_runner
+        b = test_runner.Base("setUp")
+        b.setUp()
+        try:
+            self.assertEqual(b.c.sightings_port, 0)
+            b.c.start_sightings_http()
+            self.assertIsNotNone(b.c.orca.thread, "review-524fae4 item 6")
+        finally:
+            b.tearDown()
+
+    def test_longmove_port_from_its_config(self):
+        from collector import runner
+        self.assertIsInstance(runner.longmove_port(), int)
 
 
 if __name__ == "__main__":

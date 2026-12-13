@@ -44,6 +44,11 @@ SEND_TIMEOUT_S = 10.0
 BACKOFF_S, BACKOFF_MAX_S = 60.0, 900.0
 QUEUE_MAX = 64
 MSG_ID = re.compile(r"msg_[0-9a-f]+")
+# commander msg_4aadfe710fe6 item 4: the collector sends from the shell that started the console (its
+# ORCA_TERMINAL_HANDLE), so the sender shows as that terminal; every message says where it is from, fixed here
+PREFIX = "【采集自动通知】"
+SIM_PREFIX = "【采集自动通知·模拟】"
+SIM_GAP_S = 10.0        # one simulated message a session every 10 s at most (a double click is no flood)
 
 
 def orca_exe():
@@ -93,6 +98,10 @@ def send_once(handle, subject, body, exe=None, timeout=SEND_TIMEOUT_S, popen=sub
                 rc = p.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 p.kill()
+                try:
+                    p.wait(timeout=5)   # reap it (review-524fae4 item 9)
+                except subprocess.TimeoutExpired:
+                    pass
                 return {"ok": False, "kind": "timeout", "error": f"orca did not answer in {timeout:g} s"}
             out.seek(0)
             err.seek(0)
@@ -127,20 +136,35 @@ class Registry:
 
     # ---- the sessions
     def load(self):
+        """The sessions in path. A bad entry is skipped (and logged), the others kept; a file that is no JSON is kept
+        as <name>.bad before the first save replaces it (review-524fae4 item 8)."""
         try:
             d = json.loads(self.path.read_text(encoding="utf-8"))
-            ss = d.get("sessions") if isinstance(d, dict) else None
-            out = {}
-            for s in ss or []:
-                ok, _ = valid(s.get("handle"), s.get("role"), s.get("events"))
-                if ok:
-                    out[ok["handle"]] = dict(ok, registered_t=s.get("registered_t"))
-            self.sessions = out
         except FileNotFoundError:
             self.sessions = {}
-        except (OSError, ValueError, AttributeError) as e:
+            return
+        except (OSError, ValueError) as e:
             self.sessions = {}
-            self.log({"orca_error": f"{self.path.name} 读不了，当作没有会话：{type(e).__name__}: {str(e)[:120]}"})
+            try:
+                shutil.copyfile(self.path, self.path.with_suffix(".bad"))
+            except OSError:
+                pass
+            self.log({"orca_error": f"{self.path.name} 读不了，当作没有会话（原文件留在 .bad）：{type(e).__name__}: {str(e)[:120]}"})
+            return
+        ss = d.get("sessions") if isinstance(d, dict) else None
+        out, bad = {}, 0
+        for x in ss if isinstance(ss, list) else []:
+            ok, _ = valid(x.get("handle"), x.get("role"), x.get("events")) if isinstance(x, dict) else (None, None)
+            if ok:
+                t = x.get("registered_t")
+                out[ok["handle"]] = dict(ok, registered_t=t if isinstance(t, (int, float)) else None)
+            else:
+                bad += 1
+        if not isinstance(ss, list):
+            bad += 1
+        self.sessions = out
+        if bad:
+            self.log({"orca_error": f"{self.path.name}：跳过 {bad} 条不合格的记录，其余 {len(out)} 个会话照用"})
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,32 +174,50 @@ class Registry:
         tmp.replace(self.path)
 
     def register(self, handle, role, events=None):
-        """-> {ok, session, updated} or {ok: False, error}."""
+        """-> {ok, session, updated} or {ok: False, error}. Not saved: not registered either (memory = file)."""
         s, why = valid(handle, role, events)
         if s is None:
             return {"ok": False, "error": why}
         with self.lock:
-            updated = s["handle"] in self.sessions
+            was = self.sessions.get(s["handle"])
+            updated = was is not None
             if not updated and len(self.sessions) >= MAX_SESSIONS:
                 return {"ok": False, "error": f"最多 {MAX_SESSIONS} 个会话"}
-            self.sessions[s["handle"]] = dict(s, registered_t=round(self.clock(), 3))
-            self.save()
+            self.sessions[s["handle"]] = one = dict(s, registered_t=round(self.clock(), 3))
+            try:
+                self.save()
+            except OSError as e:
+                if was is None:
+                    self.sessions.pop(s["handle"], None)
+                else:
+                    self.sessions[s["handle"]] = was
+                return {"ok": False, "error": f"保存失败，没有注册：{e}"}
+            out = {"ok": True, "session": dict(one), "updated": updated}
         self.log({"orca": "register", **s, "updated": updated})
-        return {"ok": True, "session": self.sessions[s["handle"]], "updated": updated}
+        return out
 
     def unregister(self, handle):
+        """-> {ok, removed} or {ok: False, error} (not a handle). Its send state goes with it, and what is still
+        queued for it is not sent (send_now)."""
+        if not isinstance(handle, str) or not HANDLE.match(handle):
+            return {"ok": False, "error": "handle 必须是 term_<uuid>"}
         with self.lock:
-            removed = self.sessions.pop(handle, None) is not None
-            self.state.pop(handle, None)
-            if removed:
-                self.save()
-        if removed:
+            was = self.sessions.pop(handle, None)
+            if was is not None:
+                try:
+                    self.save()
+                except OSError as e:
+                    self.sessions[handle] = was
+                    return {"ok": False, "error": f"保存失败，没有注销：{e}"}
+                self.state.pop(handle, None)
+        if was is not None:
             self.log({"orca": "unregister", "handle": handle})
-        return {"ok": True, "removed": removed}
+        return {"ok": True, "removed": was is not None}
 
     def list(self):
         with self.lock:
-            return {"sessions": [dict(s, send=dict(self.state.get(h) or {})) for h, s in sorted(self.sessions.items())]}
+            return {"sessions": [dict(s, send=json.loads(json.dumps(self.state.get(h) or {})))
+                                 for h, s in sorted(self.sessions.items())]}
 
     def targets(self, event, role=None):
         """The handles that get `event`: its events hold it or "all", and role when given."""
@@ -184,47 +226,127 @@ class Registry:
                     if (event in s["events"] or "all" in s["events"]) and (role is None or s["role"] == role)]
 
     # ---- sending
-    def notify(self, event, text, subject=None, role=None):
-        """Queue `text` for every target of `event` (and role). -> {ok, to: [handles queued], dropped: [handles in
-        backoff], error?}. The event must be one of EVENTS but "all"; the text at most MAX_TEXT."""
+    def _check(self, event, text, subject, role, handle):
+        """-> (the handles it goes to, None) or (None, {ok: False, error, code}); code 404: handle not registered."""
         if event not in EVENTS or event == "all":
-            return {"ok": False, "error": f"event 只能是 {'、'.join(e for e in EVENTS if e != 'all')}"}
+            return None, {"ok": False, "error": f"event 只能是 {'、'.join(e for e in EVENTS if e != 'all')}", "code": 400}
         if role is not None and role not in ROLES:
-            return {"ok": False, "error": f"role 只能是 {'、'.join(ROLES)}"}
+            return None, {"ok": False, "error": f"role 只能是 {'、'.join(ROLES)}", "code": 400}
         if not isinstance(text, str) or not text.strip():
-            return {"ok": False, "error": "text 不能为空"}
-        text = text[:MAX_TEXT]
+            return None, {"ok": False, "error": "text 不能为空", "code": 400}
+        if subject is not None and not isinstance(subject, str):
+            return None, {"ok": False, "error": "subject 要是字符串", "code": 400}
+        if handle is not None:
+            if not isinstance(handle, str) or not HANDLE.match(handle):
+                return None, {"ok": False, "error": "handle 必须是 term_<uuid>", "code": 400}
+            with self.lock:
+                if handle not in self.sessions:
+                    return None, {"ok": False, "error": f"{handle} 没有注册", "code": 404}
+            return [handle], None      # one session by name: whatever events it takes
+        return self.targets(event, role), None
+
+    def notify(self, event, text, subject=None, role=None, handle=None):
+        """Queue `text` (after PREFIX) for every target of `event` (and role), or for the one registered `handle`.
+        -> {ok, to: [handles queued], dropped: [handles in backoff]} or {ok: False, error, code}. The event must be
+        one of EVENTS but "all"; the text at most MAX_TEXT."""
+        hs, bad = self._check(event, text, subject, role, handle)
+        if bad:
+            return bad
+        text = (PREFIX + text)[:MAX_TEXT]
         now, to, dropped = self.clock(), [], []
-        for h in self.targets(event, role):
-            st = self.state.setdefault(h, {"fails": 0, "until": 0.0, "dropped": 0, "last": None})
-            if now < st["until"]:
-                st["dropped"] += 1
-                dropped.append(h)
-                continue
-            try:
-                self.q.put_nowait((h, subject or f"controller：{event}", text, event))
-                to.append(h)
-            except queue.Full:
-                st["dropped"] += 1
-                dropped.append(h)
+        for h in hs:
+            with self.lock:
+                st = self._st(h)
+                if now < st["until"]:
+                    st["dropped"] += 1
+                    dropped.append(h)
+                    continue
+                try:
+                    self.q.put_nowait((h, subject or f"controller：{event}", text, event))
+                    to.append(h)
+                except queue.Full:
+                    st["dropped"] += 1
+                    dropped.append(h)
         if dropped:
             self.log({"orca_send": "dropped", "event": event, "handles": dropped})
         return {"ok": True, "to": to, "dropped": dropped}
 
-    def send_now(self, h, subject, text, event):
-        """One send and its bookkeeping (the sender thread; tests call it directly)."""
+    def simulate(self, event, text, subject=None, handle=None):
+        """A simulated message the user sends to check the way out (commander msg_4aadfe710fe6): to `handle`, or to
+        every session that takes `event`; sent now, in this thread, one after the other, each answered: -> {ok,
+        results: [{handle, ok, message_id?, t, error?}]} or {ok: False, error, code}. SIM_PREFIX is always put
+        first. Not the idle / bags send time; one a session every SIM_GAP_S; a session backing off is not tried."""
+        hs, bad = self._check(event, text, subject, None, handle)
+        if bad:
+            return bad
+        if not hs:
+            return {"ok": False, "error": f"没有会话订阅 {event}", "code": 404}
+        body = (SIM_PREFIX + text)[:MAX_TEXT]
+        out = []
+        for h in hs:
+            now = self.clock()
+            with self.lock:
+                st = self._st(h)
+                last = st.get("sim_t")
+                if last is not None and now - last < SIM_GAP_S:
+                    why = f"{SIM_GAP_S - (now - last):.0f} 秒后才能再发（同一会话 10 秒内只发一条模拟消息）"
+                elif now < st["until"]:
+                    why = f"退避中，{st['until'] - now:.0f} 秒后再试（上次失败：{(st.get('last') or {}).get('error') or '?'}）"
+                else:
+                    why = None
+                    st["sim_t"] = now
+            if why:
+                out.append({"handle": h, "ok": False, "t": round(now, 1), "error": why})
+                continue
+            r = self.send_now(h, subject or "模拟消息测试", body, event, simulate=True)
+            if r is None:
+                out.append({"handle": h, "ok": False, "t": round(self.clock(), 1), "error": "没有发：刚注销或刚进入退避"})
+            elif r.get("ok"):
+                out.append({"handle": h, "ok": True, "t": round(self.clock(), 1), "message_id": r.get("message_id")})
+            else:
+                out.append({"handle": h, "ok": False, "t": round(self.clock(), 1), "error": r.get("error") or "发送失败"})
+        return {"ok": True, "results": out}
+
+    def _st(self, h):
+        """Its send state (under the lock)."""
+        return self.state.setdefault(h, {"fails": 0, "until": 0.0, "dropped": 0, "last": None})
+
+    def send_now(self, h, subject, text, event, simulate=False):
+        """One send and its bookkeeping (the sender thread; tests call it directly). Checked again when its turn
+        comes (review-524fae4 items 2-3): no longer registered -> not sent; backing off since it was queued (an
+        earlier message failed) -> dropped and counted, never tried. -> the send's result, or None when skipped."""
+        with self.lock:
+            if h not in self.sessions:
+                skip = "unregistered"
+            elif self.clock() < self._st(h)["until"]:
+                self._st(h)["dropped"] += 1
+                skip = "backoff"
+            else:
+                skip = None
+        if skip:
+            self.log({"orca_send": "dropped", "event": event, "handles": [h], "why": skip,
+                      **({"simulate": True} if simulate else {})})
+            return None
         r = self.send(h, subject, text)
         now = self.clock()
-        st = self.state.setdefault(h, {"fails": 0, "until": 0.0, "dropped": 0, "last": None})
+        with self.lock:
+            if h not in self.sessions:   # unregistered while it was sent: no state comes back for it
+                st = None
+            else:
+                st = self._st(h)
+                if r.get("ok"):
+                    st.update(fails=0, until=0.0, last={"t": round(now, 1), "ok": True, "message_id": r.get("message_id")})
+                else:
+                    st["fails"] += 1
+                    wait = min(BACKOFF_MAX_S, BACKOFF_S * 2 ** (st["fails"] - 1))
+                    st.update(until=now + wait, last={"t": round(now, 1), "ok": False, "error": r.get("error")})
         if r.get("ok"):
-            st.update(fails=0, until=0.0, last={"t": round(now, 1), "ok": True, "message_id": r.get("message_id")})
-            self.log({"orca_send": "ok", "event": event, "handle": h, "message_id": r.get("message_id")})
+            self.log({"orca_send": "ok", "event": event, "handle": h, "message_id": r.get("message_id"),
+                      **({"simulate": True} if simulate else {})})
         else:
-            st["fails"] += 1
-            wait = min(BACKOFF_MAX_S, BACKOFF_S * 2 ** (st["fails"] - 1))
-            st.update(until=now + wait, last={"t": round(now, 1), "ok": False, "error": r.get("error")})
-            self.log({"orca_send": "failed", "event": event, "handle": h, "error": r.get("error"),
-                      "kind": r.get("kind"), "fails": st["fails"], "backoff_s": wait})
+            self.log({"orca_send": "failed", "event": event, "handle": h, "error": r.get("error"), "kind": r.get("kind"),
+                      **({"simulate": True} if simulate else {}),
+                      **({"fails": st["fails"], "backoff_s": st["until"] - now} if st else {})})
         return r
 
     def start(self):
@@ -244,6 +366,17 @@ class Registry:
                 self.log({"orca_error": f"send: {type(e).__name__}: {str(e)[:160]}"})
 
     def close(self):
+        """Stop the sender: what is still queued is not sent, it is counted in one log line (review-524fae4 item 9)."""
+        left = []
+        while True:
+            try:
+                item = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if item is not None:
+                left.append(item[0])
+        if left:
+            self.log({"orca_send": "dropped", "handles": sorted(set(left)), "count": len(left), "why": "close"})
         if self.thread is not None:
             try:
                 self.q.put_nowait(None)
@@ -273,6 +406,8 @@ def _call(method, path, body=None, port=None):
             return json.loads(e.read().decode("utf-8"))
         except ValueError:
             return {"ok": False, "error": f"HTTP {e.code}"}
+        finally:
+            e.close()
     except (urllib.error.URLError, OSError) as e:
         return {"ok": False, "error": f"采集的 HTTP 服务连不上（127.0.0.1:{port}）：{e}"}
 

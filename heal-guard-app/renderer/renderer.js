@@ -264,8 +264,9 @@ function formatCollector(r, t) {
     const st = r.state || {};
     const who = ms.map((x) => `${x.name || '?'} 在 ${x.zone || '?'}${Array.isArray(x.pos) ? ` (${x.pos.slice(0, 3).map((v) => Math.round(v)).join(',')})` : ''} ${x.still_s ?? '?'} 秒没动`).join('；');
     const to = Array.isArray(r.sent_to) ? r.sent_to : [];
-    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : '，没有会话订阅 idle（没发）';
-    const dropped = Array.isArray(r.dropped) && r.dropped.length ? `，${r.dropped.map(shortHandle).join('、')} 在退避中没发` : '';
+    const drop = Array.isArray(r.dropped) ? r.dropped : [];
+    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : drop.length ? '' : '，没有会话订阅 idle（没发）';
+    const dropped = drop.length ? `，${drop.map(shortHandle).join('、')} 在退避中没发` : '';
     return { t, type: 'event', cls: 'c-incident', label: '静止', key: 'idle', who: ms.length === 1 ? ms[0].name : null,
       text: `${who || '?'}（travel ${st.travel || '?'}，longmove ${st.longmove || '?'}，grind ${st.grind ? '在跑' : '没在跑'}）${sent}${dropped}` };
   }
@@ -281,8 +282,9 @@ function formatCollector(r, t) {
     const full = ms.some((x) => x.level === 'full');
     const who = ms.map((x) => `${x.name || '?'} ${x.level === 'full' ? '已满' : '快满'}：剩 ${x.free ?? '?'}/${x.total ?? '?'} 格（≤ ${x.low_free ?? '?'} 格算快满），在 ${x.zone || '?'}${Array.isArray(x.pos) ? ` (${x.pos.slice(0, 3).map((v) => Math.round(v)).join(',')})` : ''}`).join('；');
     const to = Array.isArray(r.sent_to) ? r.sent_to : [];
-    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : '，没有会话订阅 bags（没发）';
-    const dropped = Array.isArray(r.dropped) && r.dropped.length ? `，${r.dropped.map(shortHandle).join('、')} 在退避中没发` : '';
+    const drop = Array.isArray(r.dropped) ? r.dropped : [];
+    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : drop.length ? '' : '，没有会话订阅 bags（没发）';
+    const dropped = drop.length ? `，${drop.map(shortHandle).join('、')} 在退避中没发` : '';
     return { t, type: 'event', cls: full ? 'c-error' : 'c-incident', label: full ? '包裹已满' : '包裹快满', key: 'bagsfull',
       who: ms.length === 1 ? ms[0].name : null, text: `${who || '?'}${sent}${dropped}` };
   }
@@ -297,12 +299,16 @@ function formatCollector(r, t) {
   if (r.orca === 'register') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null,
     text: `${r.updated ? '更新' : '注册'}会话 ${shortHandle(r.handle)}：${r.role || '?'}，收 ${(r.events || []).join('、') || '?'}` };
   if (r.orca === 'unregister') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null, text: `注销会话 ${shortHandle(r.handle)}` };
+  const sim = r.simulate ? '模拟' : '';
   if (r.orca_send === 'ok') return { t, type: 'event', cls: 'c-event', label: '会话', key: null,
-    text: `${r.event || '?'} 消息已发给 ${shortHandle(r.handle)}${r.message_id ? `（${r.message_id}）` : ''}` };
+    text: `${r.event || '?'} ${sim}消息已发给 ${shortHandle(r.handle)}${r.message_id ? `（${r.message_id}）` : ''}` };
   if (r.orca_send === 'failed') return { t, type: 'fail', cls: 'c-error', label: '会话', key: null,
-    text: `${r.event || '?'} 消息发给 ${shortHandle(r.handle)} 失败：${r.error || '?'}（连续 ${r.fails ?? '?'} 次，${r.backoff_s ?? '?'} 秒内不再发给它）` };
-  if (r.orca_send === 'dropped') return { t, type: 'event', cls: 'c-incident', label: '会话', key: null,
-    text: `${r.event || '?'} 消息没发给 ${(r.handles || []).map(shortHandle).join('、') || '?'}：在退避中（或队列满）` };
+    text: `${r.event || '?'} ${sim}消息发给 ${shortHandle(r.handle)} 失败：${r.error || '?'}${r.fails != null ? `（连续 ${r.fails} 次，${Math.round(r.backoff_s ?? 0)} 秒内不再发给它）` : '（会话已注销）'}` };
+  if (r.orca_send === 'dropped') {
+    const why = { backoff: '在退避中', unregistered: '已经注销', close: `采集退出时还在队列里（${r.count ?? '?'} 条）` }[r.why] || '在退避中（或队列满）';
+    return { t, type: 'event', cls: 'c-incident', label: '会话', key: null,
+      text: `${r.event ? r.event + ' ' : ''}${sim}消息没发给 ${(r.handles || []).map(shortHandle).join('、') || '?'}：${why}` };
+  }
   if (r.orca_error) return { t, type: 'fail', cls: 'c-error', label: '会话', key: 'error', text: `会话出错（不影响采集）：${r.orca_error}` };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}${lootplusTun(r.config, r.was, '每')}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
@@ -1743,7 +1749,8 @@ function makeCard(d) {
   const l1 = span('l1');
   l1.append(span('nm', d.label), span('who', d.who));
   const st = span('st', '');
-  info.append(l1, st);
+  const bg = span('bags', '');   // the collector's card only (bagsLine)
+  info.append(l1, st, bg);
   const go = document.createElement('button'); go.className = 'go'; go.textContent = '▶'; go.title = `启动${d.label}`;
   const sp = document.createElement('button'); sp.className = 'stop'; sp.textContent = '■'; sp.title = `停止${d.label}`;
   go.onclick = () => busy(go, async () => {
@@ -1760,7 +1767,19 @@ function makeCard(d) {
     say(r.ok ? (r.already ? `${d.label}本来就没有在运行` : `${d.label}已停止（PID ${r.pids.join(', ')}）`) : r.error, r.ok);
   });
   el.append(dot, info, go, sp);
-  return { el, st, go, sp };
+  return { el, st, go, sp, bg };
+}
+
+// the collector card's 包裹 line (wow commander msg_c45577553b67 item 2, display only): how many are low by the
+// collector's bags_low_free (the snapshot's level), and who has the fewest free slots; null: no bag read yet
+function bagsLine(c) {
+  const bs = c && Array.isArray(c.bags) ? c.bags : [];
+  if (!bs.length) return null;
+  const low = bs.filter((b) => b.level === 'low');
+  const min = bs.reduce((a, b) => (b.free < a.free ? b : a));
+  const all = bs.map((b) => `${b.name} ${b.free}/${b.total}${b.level === 'low' ? '（快满）' : ''}`).join('\n');
+  return { low: low.length > 0, text: `包裹：${low.length ? `${low.length} 人快满` : '都有空位'}（最少 ${min.name} ${min.free}/${min.total}）`,
+    tip: `每人包裹空格 / 总格（采集最近一次读到的；快满按 collector/config.json 的 bags_low_free）：\n${all}` };
 }
 
 function renderCards(s) {
@@ -1780,6 +1799,12 @@ function renderCards(s) {
       blind: blind ? `连续 ${blind.rounds} 轮读不到任何人 · ${blind.error}` : '',
     }[state] + (mine.length > 1 ? ` · ${mine.length} 个进程！` : '') + (ext ? ' · 外部启动' : '');
     c.st.textContent = text;
+    const bl = d.id === 'collector' && d.running ? bagsLine(s.collector) : null;
+    if (c.bg) {
+      c.bg.textContent = bl ? bl.text : '';
+      c.bg.className = 'bags' + (bl && bl.low ? ' low' : '');
+      c.bg.title = bl ? bl.tip : '';
+    }
     c.el.title = [`${d.label}（${d.who}）：${text}`,
       d.running ? `模式：${d.mode === 'dry' ? '演练（不操作游戏）' : '实战'}` : '',
       blind ? `第一条错误：${blind.error}` : '',
@@ -1921,13 +1946,62 @@ function sessionRow(x, nowS) {
     until: until ? `${until}（连续失败 ${st.fails ?? '?'} 次）` : '', dropped: String(st.dropped || 0),
   };
 }
+// 发送模拟消息 (commander msg_4aadfe710fe6): a button a session and one for every subscriber; a small form (subject,
+// text, event); main.js posts it to the collector, which puts 【采集自动通知·模拟】 first (shown, not editable) and
+// answers when sent. The result stays next to the button (kept across the 10 s refresh)
+const SIM_SUBJECT = '模拟消息测试';
+const simText = (d = new Date()) => `【模拟】这是一条模拟消息，用于验证发送链路。时间 ${d.toISOString().slice(0, 19).replace('T', ' ')}Z。不需要处理。`;
+const simResults = {}; // handle or '*' -> {ok, text}
+let simTarget; // the form's target: a handle, null = every subscriber, undefined = closed
+let lastSessions = null;
+function simResultText(x) {
+  return x.ok ? `已发送 ${x.message_id || '(没有 message id)'}（${clock(Number(x.t)) || '?'}）` : `失败：${x.error || '?'}`;
+}
+function openSim(handle) {
+  simTarget = handle;
+  $('#orca-form-to').textContent = handle ? `发给 ${handle}（不管它订阅了哪些事件）` : '发给订阅了所选事件的全部会话（每个会话 10 秒内只能发一条）';
+  $('#orca-form-event').value = 'idle';
+  $('#orca-form-subject').value = SIM_SUBJECT;
+  $('#orca-form-text').value = simText();
+  $('#orca-form-send').disabled = false;
+  $('#orca-form').classList.remove('hidden');
+  if ($('#orca').classList.contains('closed')) toggleSessions();
+}
+function closeSim() { simTarget = undefined; $('#orca-form').classList.add('hidden'); }
+async function sendSim() {
+  if (simTarget === undefined) return null;
+  const target = simTarget;
+  const key = target || '*';
+  const a = { event: $('#orca-form-event').value, subject: $('#orca-form-subject').value, text: $('#orca-form-text').value, handle: target };
+  $('#orca-form-send').disabled = true;
+  simResults[key] = { ok: null, text: '发送中…' };
+  if (lastSessions) renderSessions(lastSessions);
+  let r;
+  try { r = window.guard.orcaSimulate ? await window.guard.orcaSimulate(a) : { ok: false, error: '这个窗口的程序太旧，重启控制台后才有' }; }
+  catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  if (!r || !r.ok) simResults[key] = { ok: false, text: `失败：${(r && r.error) || '?'}` };
+  else {
+    for (const x of r.results) simResults[x.handle] = { ok: !!x.ok, text: simResultText(x) };
+    if (!target) {
+      const good = r.results.filter((x) => x.ok).length;
+      simResults['*'] = { ok: good === r.results.length, text: `${a.event}：${good}/${r.results.length} 个发送成功` };
+    }
+  }
+  const top = simResults['*'];
+  $('#orca-sim-all-result').textContent = top ? top.text : '';
+  $('#orca-sim-all-result').className = 'sim-result' + (top && top.ok === true ? ' good' : top && top.ok === false ? ' bad' : '');
+  if (simTarget === target) closeSim();   // review-batch2 item 6: a form opened for another row meanwhile stays
+  if (lastSessions) renderSessions(lastSessions);
+  return r;
+}
 function renderSessions(r, nowS = Date.now() / 1000) {
+  lastSessions = r;
   const body = $('#orca-rows');
   body.replaceChildren();
   const bad = !r || !r.ok;
   if (bad) {
     const tr = document.createElement('tr'); tr.className = 'none';
-    const c = td(`读取失败：${(r && r.error) || '?'}`, 'bad'); c.colSpan = 7; tr.append(c); body.append(tr);
+    const c = td(`读取失败：${(r && r.error) || '?'}`, 'bad'); c.colSpan = 8; tr.append(c); body.append(tr);
     $('#orca-summary').textContent = '读取失败';
     $('#orca-warn').textContent = (r && r.error) || '';
     $('#orca').classList.add('warn');
@@ -1939,11 +2013,19 @@ function renderSessions(r, nowS = Date.now() / 1000) {
     const h = td(x.handle, 'handle'); h.title = x.full;
     tr.append(h, td(x.role), td(x.events), td(x.registered), td(x.last, x.lastOk === false ? 'bad' : x.lastOk ? 'good' : ''),
       td(x.until, x.until ? 'bad' : ''), td(x.dropped, x.dropped !== '0' ? 'bad' : ''));
+    const k = document.createElement('td');
+    const b = document.createElement('button'); b.className = 'btn small'; b.textContent = '发送模拟消息';
+    b.title = `给 ${x.full} 发一条模拟消息（先填表）`;
+    b.onclick = () => openSim(x.full);
+    const res = simResults[x.full];
+    const sp = document.createElement('span'); sp.className = 'sim-result' + (res && res.ok === true ? ' good' : res && res.ok === false ? ' bad' : '');
+    sp.textContent = res ? ` ${res.text}` : '';
+    k.append(b, sp); tr.append(k);
     body.append(tr);
   }
   if (!rows.length) {
     const tr = document.createElement('tr'); tr.className = 'none';
-    const c = td('没有注册的会话（python3 -m collector.orca register <handle> <role>）'); c.colSpan = 7; tr.append(c); body.append(tr);
+    const c = td('没有注册的会话（python3 -m collector.orca register <handle> <role>）'); c.colSpan = 8; tr.append(c); body.append(tr);
   }
   const backoff = rows.filter((x) => x.until).length;
   $('#orca-summary').textContent = rows.length ? `${rows.length} 个会话` : '没有会话';
@@ -1964,6 +2046,9 @@ function toggleSessions() {
   if (!closed) refreshSessions();
 }
 $('#orca-toggle').onclick = toggleSessions;
+$('#orca-sim-all').onclick = (e) => { if (e && e.stopPropagation) e.stopPropagation(); openSim(null); };
+$('#orca-form-send').onclick = () => sendSim();
+$('#orca-form-cancel').onclick = () => closeSim();
 $('#orca-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSessions(); } };
 $('#btn-settings').onclick = () => $('#settings').classList.toggle('hidden');
 $('#btn-longmove').onclick = async () => {

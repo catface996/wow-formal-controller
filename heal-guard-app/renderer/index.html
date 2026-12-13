@@ -58,10 +58,20 @@
     <span class="count" id="orca-summary">读取中…</span>
     <span id="orca-warn" class="warn-text"></span>
     <span class="spacer"></span>
+    <button id="orca-sim-all" class="btn small" title="给订阅了所选事件的所有会话各发一条模拟消息（先填表）">发给全部订阅者</button>
+    <span class="sim-result" id="orca-sim-all-result"></span>
     <span class="hint" id="orca-hint">展开</span>
   </div>
   <div class="proc-table" id="orca-table">
-    <table><thead><tr><th>会话</th><th>角色</th><th>收哪些事件</th><th>注册时间</th><th>上次发送</th><th>退避到</th><th>丢弃</th></tr></thead><tbody id="orca-rows"></tbody></table>
+    <div class="orca-form hidden" id="orca-form">
+      <div class="orca-form-to" id="orca-form-to"></div>
+      <label>事件 <select id="orca-form-event"><option value="idle">idle</option><option value="grind">grind</option><option value="longmove">longmove</option><option value="bags">bags</option></select></label>
+      <label>主题 <input id="orca-form-subject" spellcheck="false" maxlength="80"></label>
+      <label class="wide">正文 <span class="fixed" title="采集固定加在正文开头，去不掉">【采集自动通知·模拟】</span><textarea id="orca-form-text" rows="2" spellcheck="false" maxlength="3900"></textarea></label>
+      <button id="orca-form-send" class="btn small go">发送</button>
+      <button id="orca-form-cancel" class="btn small ghost">取消</button>
+    </div>
+    <table><thead><tr><th>会话</th><th>角色</th><th>收哪些事件</th><th>注册时间</th><th>上次发送</th><th>退避到</th><th>丢弃</th><th>模拟消息</th></tr></thead><tbody id="orca-rows"></tbody></table>
   </div>
 </section>
 

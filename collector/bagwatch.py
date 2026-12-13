@@ -4,13 +4,16 @@ slots or fewer is "low", with none "full". Told to the Orca sessions that take "
 once when it gets low, once more when it gets full; it can be told again only after its free slots are back to
 low_free + 2 or more (hysteresis: no flapping at the threshold). Several at once: one message. The send time is
 shared with the standing-still watch (collector/idle.py Gate, its min_gap_s): one due meanwhile waits, never dropped.
-Not judged (its state kept): never read, the last read older than 3 x bags_s, or no slot counts.
+Not judged (its state kept): never read, the last read older than 3 x bags_s, or no slot counts. At the start
+(one bag read a round) nothing is judged until all five have a read, or 2 x bags_s passed (commander
+msg_894bf3392719). The state is in memory only: a collector restart tells again whoever is still low / full.
 
 Config (all optional): collector config.local.json "bags_watch": {"enabled", "low_free" (0-30),
 "members": {name: {"low_free"}}}; GET /api/bags/config, POST /api/bags/config (the same fields, applied at once,
 kept in data/bags_config.json over config.local.json). Separate from collector/config.json bags_low_free (the
 console's 包裹 rows), by the commander's choice."""
 import json
+import threading
 from pathlib import Path
 
 from .idle import Gate, _merge
@@ -20,6 +23,7 @@ OVERRIDE = ROOT / "data" / "bags_config.json"
 DEFAULTS = {"enabled": True, "low_free": 4, "members": {}}
 LOW_RANGE = (0, 30)
 RESET_ABOVE = 2          # back to ok at low_free + 2 free slots or more
+WAIT_ALL_READS = 2       # at the start, judge only once all five have a read, or after 2 x bags_s
 STALE_READS = 3          # a read older than 3 x bags_s is not judged
 HINT = "请领航员在下一个空档清理灰色杂物和低价值材料，或回城出售；保留任务物品、食物饮料、装备候选。"
 
@@ -88,6 +92,10 @@ class BagWatch:
         self.gate = gate or Gate()
         self.level = {}     # name -> "ok" / "low" / "full": what it was last judged (told when it became low / full)
         self.pending = {}   # name -> facts of one due but not sent yet (the shared gap)
+        self.told = {}      # name -> the level last told (review-batch2 item 1: what a held alert is compared with)
+        self.seen = set()   # who has had a usable read since the start (commander msg_894bf3392719: judge after all)
+        self.t0 = None      # the first feed: after WAIT_ALL_READS x bags_s it judges whoever it has
+        self.cfg_lock = threading.Lock()
 
     def config(self):
         return _merge(_merge(DEFAULTS, self.local), self.override)
@@ -97,14 +105,16 @@ class BagWatch:
         c, why = check(cfg, self.members)
         if why:
             return {"ok": False, "error": why}
-        self.override = _merge(self.override, c)
-        try:
-            self.override_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.override_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.override, ensure_ascii=False, indent=1), encoding="utf-8")
-            tmp.replace(self.override_path)
-        except OSError as e:
-            return {"ok": False, "error": f"保存失败：{e}"}
+        with self.cfg_lock:   # one writer at a time; applied only once saved (review-bagwatch item 7)
+            new = _merge(self.override, c)
+            try:
+                self.override_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.override_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(new, ensure_ascii=False, indent=1), encoding="utf-8")
+                tmp.replace(self.override_path)
+            except OSError as e:
+                return {"ok": False, "error": f"保存失败，没有改：{e}"}
+            self.override = new
         self.log({"bags_watch": "config", "config": self.config()})
         return {"ok": True, "config": self.config()}
 
@@ -128,15 +138,24 @@ class BagWatch:
     def feed(self, record, now, bags_s=120, gap=60.0):
         cfg = self.config()
         if not cfg["enabled"]:
-            self.level, self.pending = {}, {}
+            self.level, self.pending, self.told = {}, {}, {}
             return None
-        for n, m in ((record or {}).get("members") or {}).items():
+        if self.t0 is None:
+            self.t0 = now
+        ms = (record or {}).get("members") or {}
+        reads = {}
+        for n, m in ms.items():
             if self.members is not None and n not in self.members:
                 continue
             r = self._read(m, bags_s)
-            if r is None:
-                continue                      # not judged: the state stays
-            free, total = r
+            if r is not None:
+                reads[n] = r
+                self.seen.add(n)
+        if self.members is not None and not set(self.members) <= self.seen \
+                and now - self.t0 < WAIT_ALL_READS * (bags_s or 0):
+            return None                       # the start: one bag read a round; wait for all five (or 2 x bags_s)
+        for n, (free, total) in reads.items():
+            m = ms[n]
             low = self.low_free(cfg, n)
             was = self.level.get(n, "ok")
             if free <= 0:
@@ -150,10 +169,21 @@ class BagWatch:
             self.level[n] = now_lv
             if now_lv == "ok":
                 self.pending.pop(n, None)
+                self.told[n] = "ok"
             elif now_lv != was:
                 self.pending[n] = {"name": n, "level": now_lv, "free": free, "total": total, "low_free": low}
             elif n in self.pending:
-                self.pending[n].update(free=free, total=total, low_free=low)
+                # held for the gap (review-bagwatch item 1, review-batch2 item 1): the latest read decides what is
+                # said, and the level follows what is (or was) told: above the threshold now, or back at the level
+                # already told -> nothing to say, the level is the told one again
+                lv = "full" if free <= 0 else "low"
+                told = self.told.get(n, "ok")
+                if free > low or lv == told:
+                    self.pending.pop(n)
+                    self.level[n] = told
+                else:
+                    self.pending[n].update(level=lv, free=free, total=total, low_free=low)
+                    self.level[n] = lv
             if n in self.pending:
                 p = m.get("pos")
                 self.pending[n]["pos"] = [round(float(v), 1) for v in p[:3]] if p else None
@@ -162,8 +192,10 @@ class BagWatch:
             return None
         who = sorted(self.pending.values(), key=lambda x: x["name"])
         self.pending = {}
-        self.gate.mark(now)
-        return {"members": who, "text": self.text(who)}
+        for x in who:
+            self.told[x["name"]] = x["level"]
+        prev = self.gate.mark(now)
+        return {"members": who, "text": self.text(who), "gate_prev": prev}
 
     @staticmethod
     def text(who):

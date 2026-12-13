@@ -184,6 +184,11 @@ function collectorNow() {
     main: m && m.main ? m.main.name ?? null : undefined, ...offMap(d, m && m.main ? m.main.name : null),
     mainPos: (() => { const v = (d.members || {})[m && m.main ? m.main.name : '']; return v && Array.isArray(v.pos) ? v.pos : null; })(),
     ts: d.ts,
+    // msg_c45577553b67 item 2: every member's last bag read (the collector card's 包裹 line)
+    bags: Object.entries(d.members || {}).map(([n, v]) => {
+      const b = v && v.bags;
+      return b && Number.isInteger(b.free) && Number.isInteger(b.total) ? { name: n, free: b.free, total: b.total, level: b.level || null, ageS: b.age_s ?? null } : null;
+    }).filter(Boolean),
     fighting: Object.entries(d.members || {}).filter(([, v]) => v && v.combat === true).map(([k]) => k) };
 }
 
@@ -797,6 +802,40 @@ function orcaSessions() {
   });
 }
 ipcMain.handle('orca:sessions', () => orcaSessions());
+// 发送模拟消息 (commander msg_4aadfe710fe6): POST /api/orca/notify {simulate: true} from this main process (JSON, no
+// Origin), never orca from the renderer. The collector adds 【采集自动通知·模拟】 and answers once each is sent (up to
+// 16 sessions, each up to 10 s plus 5 s to reap a timed-out orca: 240 s; the wait 300 s, review-batch2 item 2). -> {ok, results: [{handle, ok, message_id?, t, error?}]} or {ok: false, error}
+const SIM_EVENTS = ['idle', 'grind', 'longmove', 'bags'];
+const HANDLE_RE = /^term_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function orcaSimulate(a) {
+  const base = sightingsUrl();
+  if (!base) return Promise.resolve({ ok: false, error: '采集的 HTTP 服务关着（sightings_port 是 0）' });
+  const o = a && typeof a === 'object' ? a : {};
+  if (o.handle != null && !(typeof o.handle === 'string' && HANDLE_RE.test(o.handle))) return Promise.resolve({ ok: false, error: 'handle 不对' });
+  if (!SIM_EVENTS.includes(o.event)) return Promise.resolve({ ok: false, error: `事件只能是 ${SIM_EVENTS.join('、')}` });
+  if (typeof o.text !== 'string' || !o.text.trim()) return Promise.resolve({ ok: false, error: '正文不能为空' });
+  const body = JSON.stringify({ event: o.event, text: o.text.slice(0, 3900), subject: typeof o.subject === 'string' && o.subject.trim() ? o.subject.slice(0, 80) : '模拟消息测试',
+    simulate: true, ...(o.handle ? { handle: o.handle } : {}) });
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(`${base}api/orca/notify`); } catch { resolve({ ok: false, error: '采集地址不对' }); return; }
+    const req = require('http').request(u, { method: 'POST', timeout: 300000, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+      let txt = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { txt += c; });
+      res.on('end', () => {
+        let j = null;
+        try { j = JSON.parse(txt); } catch { /* */ }
+        if (j && j.ok && Array.isArray(j.results)) resolve({ ok: true, results: j.results });
+        else resolve({ ok: false, error: (j && j.error) || `HTTP ${res.statusCode}${res.statusCode === 404 ? '（没注册，或采集还是旧版本）' : ''}` });
+      });
+    });
+    req.on('error', (e) => resolve({ ok: false, error: `连不上采集（${base}）：${e.code || e.message}` }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '采集 300 秒没回答（可能还在发）' }); });
+    req.end(body);
+  });
+}
+ipcMain.handle('orca:simulate', (_e, a) => orcaSimulate(a));
 
 // ---- 长途移动 (longmove/: python -m longmove serve, 127.0.0.1:<port of longmove/config.json, default 8772): plans with
 // the route module and walks the five. Started on first use as this app's child (--parent-pid: it exits with the

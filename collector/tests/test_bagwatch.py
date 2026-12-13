@@ -179,9 +179,113 @@ class Wiring(unittest.TestCase):
             self.assertEqual((st, d2["config"]["low_free"]), (200, 6))
             self.assertEqual(req("POST", "/api/bags/config", {"low_free": 31})[0], 400)
             self.assertEqual(req("GET", "/api/bags/config")[1]["config"]["low_free"], 6)
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)   # cross-site (review-batch2 item 10)
+            c.request("POST", "/api/bags/config", body=b'{"enabled": false}',
+                      headers={"Host": f"127.0.0.1:{port}", "Content-Type": "text/plain", "Origin": "https://evil.example"})
+            self.assertEqual(c.getresponse().status, 403)
+            c.close()
+            self.assertTrue(bw.config()["enabled"])
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class ReviewFixes(unittest.TestCase):
+    """review-bagwatch items 1-3, 7; commander msg_894bf3392719 (wait for all five at the start)."""
+
+    def test_threshold_zero_only_full(self):
+        w = watch({"low_free": 0})
+        self.assertIsNone(w.feed(only("Owenheal", 1), 0.0))
+        self.assertEqual(w.feed(only("Owenheal", 0), 100.0)["members"][0]["level"], "full")
+        self.assertIsNone(w.feed(only("Owenheal", 1), 200.0), "1 = 0 + 1: no reset")
+        self.assertIsNone(w.feed(only("Owenheal", 2), 300.0), "2 = 0 + 2: reset")
+        self.assertEqual(w.level["Owenheal"], "ok")
+
+    def test_held_low_then_full_is_one_full_line(self):
+        w = watch()
+        w.feed(only("Owenfrost", 3), 0.0, gap=60)            # sent: the gap starts
+        self.assertIsNone(w.feed(only("Owenheal", 3), 10.0, gap=60))
+        self.assertIsNone(w.feed(only("Owenheal", 0), 20.0, gap=60))
+        a = w.feed(only("Owenheal", 0), 60.0, gap=60)
+        self.assertEqual([(x["name"], x["level"], x["free"]) for x in a["members"]], [("Owenheal", "full", 0)])
+
+    def test_held_full_then_freed_says_what_is_true(self):
+        w = watch()
+        w.feed(only("Owenfrost", 3), 0.0, gap=60)
+        w.feed(only("Owenheal", 0), 10.0, gap=60)
+        w.feed(only("Owenheal", 2), 30.0, gap=60)             # sold some: 2 free (still <= 4)
+        a = w.feed(only("Owenheal", 2), 60.0, gap=60)
+        self.assertEqual([(x["level"], x["free"]) for x in a["members"]], [("low", 2)])
+        self.assertIn("【包裹快满】Owenheal：剩 2/80 格", a["text"])
+        self.assertNotIn("已满", a["text"])
+        w2 = watch()
+        w2.feed(only("Owenfrost", 3), 0.0, gap=60)
+        w2.feed(only("Owenheal", 0), 10.0, gap=60)
+        w2.feed(only("Owenheal", 5), 30.0, gap=60)            # threshold + 1: no reset, but nothing true to say
+        self.assertIsNone(w2.feed(only("Owenheal", 5), 60.0, gap=60))
+        self.assertEqual(w2.level["Owenheal"], "ok", "never told: back to what was told (review-batch2 item 1)")
+        self.assertEqual(w2.feed(only("Owenheal", 4), 120.0, gap=60)["members"][0]["level"], "low", "so low is told")
+
+    def test_told_low_held_full_back_to_low_then_full_is_told(self):
+        """review-batch2 item 1: t0 low told; t10 full held; t30 back to 3 (low, as told): nothing; t130 full: told."""
+        w = watch()
+        self.assertEqual(w.feed(only("Owenheal", 3), 0.0, gap=60)["members"][0]["level"], "low")
+        self.assertIsNone(w.feed(only("Owenheal", 0), 10.0, gap=60))
+        self.assertIsNone(w.feed(only("Owenheal", 3), 30.0, gap=60))
+        self.assertIsNone(w.feed(only("Owenheal", 3), 60.0, gap=60), "no second 快满")
+        self.assertEqual(w.level["Owenheal"], "low")
+        a = w.feed(only("Owenheal", 0), 130.0, gap=60)
+        self.assertEqual([(x["name"], x["level"]) for x in a["members"]], [("Owenheal", "full")])
+
+    def test_disable_then_enable_tells_again(self):
+        w = watch()
+        self.assertIsNotNone(w.feed(only("Owenheal", 3), 0.0))
+        w.set_config({"enabled": False})
+        self.assertIsNone(w.feed(only("Owenheal", 3), 100.0))
+        w.set_config({"enabled": True})
+        self.assertIsNotNone(w.feed(only("Owenheal", 3), 200.0), "a fresh start")
+
+    def test_per_member_threshold_changed_while_low(self):
+        w = watch()
+        self.assertIsNotNone(w.feed(only("Owenheal", 4), 0.0))
+        w.set_config({"members": {"Owenheal": {"low_free": 1}}})
+        self.assertIsNone(w.feed(only("Owenheal", 4), 100.0), "4 >= 1 + 2: back to ok, nothing said")
+        self.assertEqual(w.level["Owenheal"], "ok")
+        self.assertEqual(w.feed(only("Owenheal", 1), 200.0)["members"][0]["low_free"], 1)
+
+    def test_start_waits_for_all_five_or_two_periods(self):
+        w = watch()
+        one = rec(None, Owenfrost=2)
+        self.assertIsNone(w.feed(one, 0.0, bags_s=120), "only one read so far")
+        self.assertIsNone(w.feed(rec(None, Owenfrost=2, Owenheal=3), 1.0, bags_s=120))
+        a = w.feed(rec(20, Owenfrost=2, Owenheal=3), 4.0, bags_s=120)
+        self.assertEqual([x["name"] for x in a["members"]], ["Owenfrost", "Owenheal"], "one message for both")
+        w = watch()
+        self.assertIsNone(w.feed(one, 0.0, bags_s=120))
+        self.assertIsNone(w.feed(one, 239.0, bags_s=120))
+        self.assertIsNotNone(w.feed(one, 240.0, bags_s=120), "2 x bags_s: whoever it has")
+
+    def test_a_failed_save_changes_nothing(self):
+        d = Path(tempfile.mkdtemp())
+        blocker = d / "file"
+        blocker.write_text("x")
+        w = bagwatch.BagWatch(None, override_path=blocker / "bags_config.json", members=NAMES)
+        self.assertFalse(w.set_config({"low_free": 9})["ok"])
+        self.assertEqual(w.config()["low_free"], 4)
+        iw = idle.IdleWatch(None, override_path=blocker / "idle_config.json", members=NAMES)
+        self.assertFalse(iw.set_config({"after_s": 300})["ok"])
+        self.assertEqual(iw.config()["after_s"], 180.0)
+
+    def test_concurrent_posts_both_kept(self):
+        import threading
+        w = watch()
+        ts = [threading.Thread(target=w.set_config, args=({"members": {n: {"low_free": 7}}},)) for n in NAMES]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        w2 = bagwatch.BagWatch(None, override_path=w.override_path, members=NAMES)
+        self.assertEqual(sorted(w2.config()["members"]), sorted(NAMES))
 
 
 class Runner(unittest.TestCase):
@@ -205,6 +309,42 @@ class Runner(unittest.TestCase):
                     if "bags_watch" in x][-1]
             self.assertEqual((line["bags_watch"], line["members"][0]["level"], line["sent_to"]), ("alert", "full", [H1]))
             self.assertIsNone(c.bags_tick({"members": "broken"}, now=2000.0), "a bad record never breaks the loop")
+        finally:
+            b.tearDown()
+
+    def test_idle_and_bags_in_one_round_and_nobody_subscribed(self):
+        """Idle first, bags waits the shared gap; an alert that reached no session does not hold the gate."""
+        from collector.tests import test_runner
+        b = test_runner.Base("setUp")
+        b.setUp()
+        try:
+            c = b.c
+            sent = []
+            answer = {"to": [H1]}
+            c.orca.notify = lambda ev, text, subject=None, role=None: sent.append(ev) or dict(ok=True, **answer)
+            c.idle_state = lambda: {}
+            def r(free):
+                return {"members": {n: {"ok": True, "pos": [1.0, 2.0, 3.0], "zone": "Z", "alive": True,
+                                        "bags": {"free": free, "total": 80, "age_s": 1.0}} for n in c.members}}
+            c.idle_tick(r(3), now=0.0)
+            c.bags_tick(r(3), now=0.0)
+            self.assertEqual(sent, ["bags"], "bags at once: idle not due yet")
+            c.idle_tick(r(3), now=180.0)
+            self.assertEqual(sent, ["bags", "idle"])
+            sent.clear()
+            c2 = c.bagwatch
+            c2.level, c2.told = {}, {}
+            c.idle_tick(r(3), now=200.0)
+            c.bags_tick(r(3), now=200.0)
+            self.assertEqual(sent, [], "inside the shared gap")
+            c.bags_tick(r(3), now=240.0)
+            self.assertEqual(sent, ["bags"], "the gap from the idle message at 180")
+            answer["to"] = []
+            sent.clear()
+            c2.level, c2.told = {}, {}
+            c.bags_tick(r(3), now=400.0)
+            self.assertEqual(sent, ["bags"])
+            self.assertEqual(c.idle.gate.last, 240.0, "reached nobody: the gate is released")
         finally:
             b.tearDown()
 
