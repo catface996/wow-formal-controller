@@ -113,6 +113,31 @@ class StartJump(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertFalse(wd.jumps)
 
+    def test_each_jump_logs_its_result_and_the_review_tool_reads_it(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from longmove import jumps
+        for opens, ok in ((True, True), (False, False)):
+            wd = Ledge(on_ledge=("Owentank",), opens=opens)
+            w = go(wd)
+            self.assertTrue(w.start("0:300,0,11", walk_only=True)["ok"])
+            wd.run(w, 30)
+            res = [e for e in wd.events if e["event"] == "start_jump_result"]
+            self.assertEqual([e["ok"] for e in res], [ok], opens)
+            log = Path(tempfile.mkdtemp()) / "longmove.jsonl"
+            log.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in wd.events), encoding="utf-8")
+            rows = jumps.read(log)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["result"]["ok"], ok)
+            self.assertEqual(rows[0]["high"], {"Owentank": 4.0})
+            out = io.StringIO()
+            with redirect_stdout(out):
+                jumps.main([], path=log)
+            self.assertIn(f"共 1 次，跳后规划通 {1 if ok else 0} 次", out.getvalue())
+
     def test_the_defaults(self):
         self.assertEqual((config.DEFAULTS["start_jump"], config.DEFAULTS["start_jump_yd"],
                           config.DEFAULTS["start_jump_dz"]), (1, 10.0, 2.0))

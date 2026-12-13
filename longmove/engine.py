@@ -4243,7 +4243,15 @@ class Walker:
         end = pt(r.get("actual_end"))
         near = end is not None and d2(end, t) <= max(w["tol"], 5.0) and abs(end[2] - t[2]) <= self.cfg["arrive_dz"]
         jumped = ""
-        if st in ("partial", "no_path") and not near and (end is None or d2(end, mp) <= self.cfg["start_jump_yd"]):
+        stuck_here = st in ("partial", "no_path") and not near and \
+            (end is None or d2(end, mp) <= self.cfg["start_jump_yd"])
+        if w.get("jump_t") is not None and not w.get("jump_judged"):
+            # the plan after the jumps (wow commander msg_8621aacae4fd: 2 yd is loose, every jump's why and result
+            # logged for a review of the false ones; python3 -m longmove.jumps)
+            w["jump_judged"] = True
+            self.log("start_jump_result", ok=not stuck_here, status=st, end=r1(end) if end else None, at=r1(mp),
+                     total_yd=r.get("total_yd"), jumped=w.get("jumped"))
+        if stuck_here:
             if self._jump_off(mem, mp, st, end):
                 return                              # off the ledge first, then this plan again (msg_cc656844fa69)
             if w.get("jumped"):
