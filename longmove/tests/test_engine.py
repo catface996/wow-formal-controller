@@ -359,7 +359,8 @@ def walker(world, **over):
     # the danger checks' tests judge the refusal / stop itself: no detour round a danger place unless a test asks
     # (zone_detour_danger 1 is the service's default; zones.py, tests/test_zones.py); the same for the water
     # memory's refusal / stop: no water detour unless a test asks (water_detour 1 is the default; tests/test_wetroute.py)
-    cfg = dict(config.DEFAULTS, **dict({"zone_detour_danger": 0, "water_detour": 0}, **over))
+    # trail_via 0 too: the real walked points library (built from the project's logs) is not read in a test
+    cfg = dict(config.DEFAULTS, **dict({"zone_detour_danger": 0, "water_detour": 0, "trail_via": 0}, **over))
     return Walker(world, cfg)
 
 

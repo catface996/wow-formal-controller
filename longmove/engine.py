@@ -183,6 +183,7 @@ import threading
 import time
 
 from longmove import danger as danger_mod
+from longmove import trail as trail_mod
 from longmove import water as water_mod
 from longmove import zones as zones_mod
 from longmove.sheep import SheepWatch
@@ -233,6 +234,7 @@ STALE_FLAG_S = 30.0      # leave stage: after the ship sails, this long for a fl
 LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from him is stale (_left_behind)
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
+TRAIL_BUILD_S = 600.0   # the walked points library is rebuilt from the logs at most this often (_trail_lib)
 JUMP_NEAR_YD = 30.0     # start jump: members this close (2-D) to the main are looked at / jump
 JUMP_TRAIL_YD = 20.0    # ... the main's own walked points this close (2-D) count for the ground
 JUMP_SETTLE_S = 2.0     # ... the plan again this long after the jumps (they land)
@@ -537,6 +539,7 @@ class Walker:
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
         self.wet_zones = []                # the water zones this move goes round (_water_path leaves their water out)
         self.walk_fallbacks = 0            # walk fallbacks this move (_walk_fallback: once)
+        self.trail_vias = 0                # walks along the walked points this move (_trail_via, trail_max)
         self.main_trail = []               # [(map, [x, y, z])]: the main's walked points, kept across moves (_jump_off)
         self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
         self.nudge = {}            # the start's wait: member -> {"at", "t" (still since), "sent"} (_nudge_still)
@@ -1924,6 +1927,7 @@ class Walker:
         self.zone_detours = 0
         self.wet_zones = []
         self.walk_fallbacks = 0
+        self.trail_vias = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.near_resumes = 0
@@ -4257,7 +4261,8 @@ class Walker:
         w["sent"], w["sent_t"], w["sent_pos"] = carrot, self.deps.clock(), mp
         raised = {} if out is carrot else {"swim_z": round(floor, 1), "path_z": round(carrot[2], 1)}
         at = mp if floor is None else (self.last_mp or mp)
-        self.log("step", to=r1(out), at=r1(at), again=again, left_yd=round(d3(mp, w["target"])), **raised,
+        self.log("step", to=r1(out), at=r1(at), map=w.get("map"), again=again, left_yd=round(d3(mp, w["target"])),
+                 **raised,
                  **({"lift": True} if lift else {}))
 
     def _plan_walk(self, mem, mp, seg):
@@ -4295,6 +4300,8 @@ class Walker:
                 return                              # off the ledge first, then this plan again (msg_cc656844fa69)
             if w.get("jumped"):
                 jumped = f"；起点可能在高处或卡位，已尝试 jump（{w['jumped']}）"
+        if st in ("partial", "no_path") and not near and self._trail_via(seg, mp, t, st):
+            return                                  # along the walked points (wow commander msg_46562b7779ec)
         if st in ("partial", "no_path") and not near:
             fb = self._walk_fallback(seg, mp, t, st)
             if fb is True:
@@ -4360,6 +4367,53 @@ class Walker:
         if self._held(self.main):
             return                                  # ... or, while the collector backs off, once the spacing allows
         return self._send_step(mp, carrot)
+
+    # --- walked points (wow commander 2026-12-13 msg_46562b7779ec; longmove/trail.py) --------------------------------
+    def _trail_lib(self):
+        """The walked points library (data/longmove/trail.json), rebuilt from the logs at most every TRAIL_BUILD_S."""
+        now = self.deps.clock()
+        lib = getattr(self, "_trail", None)
+        if lib is None or now - getattr(self, "_trail_t", -1e18) >= TRAIL_BUILD_S:
+            loader = getattr(self.deps, "trail", None)
+            lib = loader() if loader else trail_mod.fresh()
+            self._trail, self._trail_t = lib, now
+        return lib
+
+    def _trail_via(self, seg, mp, t, st):
+        """The walk's plan cannot get there (partial / no_path): a way along the points the party walked before,
+        from the one nearest to the main (trail_start_yd) to the one nearest to the walk's end that is joined to it
+        (within trail_end_yd of it, and trail_gain_yd nearer than the main is) -> the walk goes through them, one
+        about every 100 yd (True); else False. Once a walk, trail_max a move."""
+        c, w = self.cfg, self.w
+        if not c["trail_via"] or w.get("trail_tried") or self.trail_vias >= c["trail_max"]:
+            return False
+        w["trail_tried"] = True
+        m = w.get("map")
+        if m is None:
+            return False
+        try:
+            got = self._trail_lib().way(m, list(mp), list(t), c["trail_start_yd"], c["trail_end_yd"])
+        except Exception as e:  # noqa: BLE001  a help only
+            self.log("trail_error", error=f"{type(e).__name__}: {str(e)[:160]}")
+            return False
+        if not got:
+            self.log("trail_via", ok=False, status=st, at=r1(mp), why="走过的点里没有从这里接到终点附近的路")
+            return False
+        pts, left = got
+        if d2(mp, t) - left < c["trail_gain_yd"]:
+            self.log("trail_via", ok=False, status=st, at=r1(mp), left_yd=round(left), why="走过的路离终点不比现在近")
+            return False
+        via = trail_mod.thin(pts)
+        here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
+        pieces = self._split_walk(dict(seg, **{"from": here}), via, "沿走过的路")
+        self.trail_vias += 1
+        self.log("trail_via", ok=True, status=st, at=r1(mp), points=[r1(q) for q in via], left_yd=round(left))
+        self.segments[self.seg_i:self.seg_i + 1] = pieces
+        for i, x in enumerate(self.segments):
+            x["n"] = i + 1
+        self._eta()
+        self._begin_segment()
+        return True
 
     # --- walk fallback (wow commander 2026-12-13 msg_e419e2e5559b) ---------------------------------------------------
     # 12:15 Ironforge's Mystic Ward -> node:Menethil Harbor: route's estimate walked it (1,245 yd straight through the

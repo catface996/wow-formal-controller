@@ -224,6 +224,17 @@ DEFAULTS_RANGED = {
     # not -> the stop as before, saying a jump was tried. 0: off. 10 yd, 2 yd (the commander said 5 and 3): at 10:15
     # the plan's end lay 5.7-8.9 yd from the main, and the main read 14.0-14.4 over its own walked point at 11.7
     # (2.3-2.7 yd: the snapshot's z is the feet a little above the ledge's floor)
+    # a walk whose path_plan cannot get there (partial / no_path): first along the points the party walked before
+    # (longmove/trail.py; wow commander msg_46562b7779ec: 12:30 Southshore -> Alterac, path_plan no_path for nine z
+    # values, the morning's walked points gave the way): from the walked point within trail_start_yd of the main to
+    # the one nearest the walk's end joined to it (within trail_end_yd: 500, Crushridge lay 235 yd past the last walked
+    # point; trail_gain_yd nearer than the main); from there the walk plans to its end again;
+    # trail_max a move. 0: off
+    "trail_via": (1, 0, 1),
+    "trail_start_yd": (40.0, 5.0, 200.0),
+    "trail_end_yd": (500.0, 10.0, 3000.0),
+    "trail_gain_yd": (50.0, 0.0, 1000.0),
+    "trail_max": (2, 0, 10),
     # a walk whose path_plan cannot get there (partial / no_path), at least walk_fallback_min_yd long: the move is
     # planned again from there with no single walk that long (wow commander msg_e419e2e5559b: 12:15 Ironforge's
     # Mystic Ward -> node:Menethil Harbor walked into the mountain instead of flying from the city's flight master);
