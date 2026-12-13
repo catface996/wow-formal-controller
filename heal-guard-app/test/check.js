@@ -376,6 +376,13 @@ check('longmove call_failed', f.type === 'fail' && f.key === 'error' && f.label 
   for (const r of rows) { const p = place(r); if (!p.merged && !p.absorbed) gsCF.push(p.group); }
   check('longmove call_failed folds: same member, tool, error (any point)', gsCF.map((x) => x.count).join(',') === '4,1,1', gsCF.map((x) => x.count));
 }
+check('longmove: end_level passes main.js', moveOnly({ event: 'end_level' }));
+f = g({ event: 'end_level', segment: 2, ref: 'start', ref_pos: [-8840.6, 489.7, 109.6], end: [-8839, 492, 81], dz: -28.6, across_yd: 2.8,
+  why: '终点 z 81 比Stormwind, Elwynn（z 110）低 29 码，水平只差 3 码：可能是另一层，确认 z' }, 'longmove', null);
+check('longmove end_level: a key event', f.key === 'error' && f.label === '终点高度'
+  && f.text === '长途移动第 2 段：终点 z 81 比Stormwind, Elwynn（z 110）低 29 码，水平只差 3 码：可能是另一层，确认 z', f);
+f = g({ event: 'end_level' }, 'longmove', null);
+check('longmove end_level without its fields', !/undefined|null/.test(f.text), f);
 f = g({ event: 'ride_astray', kind: 'tram', stage: 'station', members: { Owenfrost: '在飞行', Owenheal: '在 map 0' }, ride_map: 369 }, 'longmove', null);
 check('longmove ride_astray', f.key === 'error' && f.label === '分开'
   && f.text.startsWith('长途移动：Owenfrost（在飞行）、Owenheal（在 map 0） 不在地铁站（这次乘坐的地图 map 369，阶段 station）'), f);

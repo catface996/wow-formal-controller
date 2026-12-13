@@ -403,6 +403,11 @@ function formatLongmove(r, t) {
       text: `长途移动给 ${r.member || '?'} 的 ${r.tool || '?'}${a} 被拒绝：${err}`,
       foldAs: `longmove:${r.member || ''}`, sig: `call_failed|${r.member || ''}|${r.tool || ''}|${err}` };
   }
+  // commander msg_81c854748ec7: the asked end 15+ yd above / below the walk's start or the plan's end, < 50 yd across
+  if (r.event === 'end_level') {
+    return { t, type: 'event', cls: 'c-incident', label: '终点高度', key: 'error',
+      text: `长途移动${r.segment != null ? `第 ${r.segment} 段` : ''}：${r.why || `终点 ${xyz(r.end)} 和 ${xyz(r.ref_pos)} 高度差 ${r.dz ?? '?'} 码，确认 z`}` };
+  }
   if (r.event === 'ride_astray') {
     const who = Object.entries(r.members || {}).map(([n, w]) => `${n}（${w}）`).join('、') || '?';
     return { t, type: 'event', cls: 'c-error', label: '分开', key: 'error',

@@ -75,6 +75,44 @@ class EndHigh(unittest.TestCase):
         self.assertEqual(len(lines(wd, "end_high")), 1)
 
 
+class EndLevel(unittest.TestCase):
+    """wow commander 2026-12-13 msg_81c854748ec7 (log only): 17:35 Stormwind, segment 2 from the flight master
+    (-8840.6, 489.7, 109.6) to (-8839, 492, 81), 2.8 yd across, 28.6 yd lower: one end_level line and a warning."""
+    FM, LOW = (-8840.6, 489.7, 109.6), (-8839.0, 492.0, 81.0)
+
+    def walk(self, frm, to, actual=None, ticks=3):
+        wd = World([walk_seg(1, frm, to)], start=frm)
+        wd.path_plan = lambda member, target: {"status": "truncated" if actual else "complete",
+                                               "checkpoints": [dict(zip("xyz", frm)), dict(zip("xyz", actual or to))],
+                                               "actual_end": dict(zip("xyz", actual or to))}
+        w = walker(wd, **START_OFF)
+        assert w.start("0:1,2,3")["ok"]
+        wd.run(w, ticks)
+        return wd, w
+
+    def test_stormwind_17_35_the_canal_z(self):
+        wd, w = self.walk(self.FM, self.LOW, actual=(-8856.8, 474.9, 80.6))
+        e = lines(wd, "end_level")
+        self.assertEqual([(x["ref"], x["dz"], x["across_yd"]) for x in e], [("start", -28.6, 2.8)], e)
+        self.assertEqual(e[0]["why"], "终点 z 81 比起点（z 110）低 29 码，水平只差 3 码：可能是另一层，确认 z")
+        self.assertIn(e[0]["why"], w.state()["warnings"])
+
+    def test_the_plan_ending_on_another_level_is_warned_too(self):
+        """The plan's actual_end 20 yd above the asked end, 4 yd across (the start far off: not that one)."""
+        wd, _ = self.walk((-8700.0, 489.7, 81.0), self.LOW, actual=(-8842.0, 490.0, 101.0))
+        self.assertEqual([(x["ref"], x["dz"]) for x in lines(wd, "end_level")], [("actual_end", -20.0)])
+
+    def test_no_line_when_far_across_or_under_15_yd_or_again(self):
+        for frm, to in (((-8788.0, 489.7, 109.6), self.LOW),                      # 51 yd across
+                        (self.FM, (-8839.0, 492.0, 95.0))):                       # 14.6 yd lower
+            wd, _ = self.walk(frm, to)
+            self.assertFalse(lines(wd, "end_level"), (frm, to))
+        wd, w = self.walk(self.FM, self.LOW)
+        for _ in range(3):
+            w._end_level(w.segments[0], self.FM, list(self.LOW), None)
+        self.assertEqual(len(lines(wd, "end_level")), 1, "once a move per end")
+
+
 class EndProbe(unittest.TestCase):
     def test_no_way_back_marks_the_end_a_trap(self):
         wd, w, probes = run(END, back_status="no_path")

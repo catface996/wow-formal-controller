@@ -290,6 +290,10 @@ DRY_MAX_YD, SWIM_YD_S = 250.0, 4.35
 # deck, the main on it) gets board_transport again, then, while it still does not show right DECK_FIX_S later, move_to
 # where the main stands on deck (a real point), the two in turn every DECK_FIX_S
 DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
+# wow commander 2026-12-13 msg_81c854748ec7 (log only): a walk's asked end END_LEVEL_DZ or more above / below the point
+# it starts from (the segment's from point, else the main) or path_plan's actual_end, within END_LEVEL_D2 across: one
+# end_level line (17:35 Stormwind: z 81 asked 2.8 yd across from the flight master's 109.6, 25 s round before heading)
+END_LEVEL_DZ, END_LEVEL_D2 = 15.0, 50.0
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -492,6 +496,7 @@ class Walker:
         self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
         self.end_trap = None         # the end's way back (_end_probe) when it failed: {"to", "status", ...} or None
         self.end_high_said = set()   # the ends _end_high warned of this move (rounded x, y, z)
+        self.end_level_said = set()   # the ends _end_level warned of this move
         self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
         self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
@@ -1989,6 +1994,7 @@ class Walker:
         self.portal_hops = 0
         self.heading = self.end_trap = None
         self.end_high_said = set()
+        self.end_level_said = set()   # the ends _end_level warned of this move
         self.danger_hit = self.water_hit = None
         self.gather_t, self.stragglers = {}, None
         self.nudge = {}
@@ -3320,6 +3326,35 @@ class Walker:
                 return list(path[k - 1])
         return None
 
+    def _end_level(self, seg, mp, t, end):
+        """wow commander msg_81c854748ec7 (log only, nothing decided on it): the asked end t at least END_LEVEL_DZ above
+        / below the walk's start (the segment's from point, else where the main stands) or path_plan's actual_end, and
+        within END_LEVEL_D2 of it across: one end_level line a move per end and reference, and a plan warning. ->
+        the lines' dicts (tests)."""
+        out = []
+        fr = seg.get("from") if isinstance(seg.get("from"), dict) else {}
+        start = pt(fr.get("pos")) or (list(mp) if mp else None)
+        for ref, q in (("start", start), ("actual_end", end)):
+            if q is None or t is None or len(t) < 3 or d2(q, t) >= END_LEVEL_D2 or abs(t[2] - q[2]) < END_LEVEL_DZ:
+                continue
+            key = (ref, *(round(x) for x in t))
+            if key in self.end_level_said:
+                continue
+            self.end_level_said.add(key)
+            dz = t[2] - q[2]
+            name = (fr.get("name") or "起点") if ref == "start" else "path_plan 给的终点"
+            text = (f"终点 z {t[2]:.0f} 比{name}（z {q[2]:.0f}）{'高' if dz > 0 else '低'} {abs(dz):.0f} 码，水平只差 "
+                    f"{d2(q, t):.0f} 码：可能是另一层，确认 z")
+            rec = {"segment": seg.get("n"), "ref": ref, "ref_pos": r1(q), "end": r1(t), "dz": round(dz, 1),
+                   "across_yd": round(d2(q, t), 1), "why": text}
+            self.log("end_level", **rec)
+            out.append(rec)
+            if self.plan is not None:
+                ws = self.plan.setdefault("warnings", [])
+                if text not in ws:
+                    ws.append(text)
+        return out
+
     def _end_high(self, w):
         """A final route whose last end_check_yd rise / fall more than end_rise_yd (the end on another level: a floor
         up, a ledge, a roof; wow commander msg_8a9fe2021053, 02:46 Ironforge: 501.3 -> 513.7 in the last 25 yd): one
@@ -4356,6 +4391,7 @@ class Walker:
                 jumped = f"；起点可能在高处或卡位，已尝试 jump（{w['jumped']}）"
         self.log("path", status=st, checkpoints=len(pts), total_yd=r.get("total_yd"), actual_end=r1(end),
                  at=r1(self._real(mp)))                # W6a item 7: where the main is, not the path's depth
+        self._end_level(seg, mp, t, end)            # log only (msg_81c854748ec7)
         if r.get("portal") and st != "complete":
             if self._via_portal(seg, mp, r["portal"]):
                 return                              # the walk goes to the portal now (_via_portal)
