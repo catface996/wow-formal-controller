@@ -14,6 +14,10 @@
                                 at the timeout; the answer is the state plus woke and event (user 2026-12-07: fewer
                                 polls, fewer tokens); &until=end: only when the move ends / stops (the sync mode,
                                 user 2026-12-07 "同步就相当于到达目的地会返回结果"); &brief=1: the short state
+  GET  /api/longmove/preview    ?from=<map>:x,y,z|node:<name>&to=...[&avoid=..][&allow=..]: the trip preview
+                                (longmove/preview.py, wow commander msg_ca18b11a0fe1): route's graph only (no path_plan,
+                                no game call), each segment's way and time, the zones / water memory a walk's straight
+                                line passes; nothing moves
   POST /api/longmove/plan       {"to": "<map>:x,y,z" | "node:<name>", "from"?: same forms or "char:<name>",
                                 "avoid"?: [flight node ids / name fragments]} -> the route plan, nothing moves (from:
                                 default the main where it stands); from the main its warnings also hold the danger
@@ -249,12 +253,23 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, gu
                 return self._send(200, walker.danger_state())
             if path.rstrip("/") == "/api/longmove/water":
                 return self._send(200, walker.water_state())
+            if path.rstrip("/") == "/api/longmove/preview":
+                # the trip preview (wow commander msg_ca18b11a0fe1; longmove/preview.py): read-only, no game call
+                from . import preview as preview_mod
+                q = parse_qs(urlparse(self.path).query)
+                try:
+                    ans = preview_mod.preview((q.get("from") or [""])[0], (q.get("to") or [""])[0],
+                                              q.get("avoid") or None, q.get("allow") or None,
+                                              cfg=getattr(walker, "cfg", None))
+                except Exception as e:  # noqa: BLE001
+                    ans = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+                return self._send(200, ans)
             if path.rstrip("/") == "/api/longmove/zones" and hasattr(walker, "zones"):
                 return self._send(200, walker.zones.state())
             if path.rstrip("/") in LOOT_GET_PATHS:
                 return self._send(*loot_get(looter, lock, path.rstrip("/")))
             self._send(404, {"ok": False, "error": "GET /, /api/longmove, /api/longmove/wait, /api/longmove/danger, "
-                                                  "/api/longmove/water or /api/loot"})
+                                                  "/api/longmove/water, /api/longmove/preview or /api/loot"})
 
         def _answer(self, woke, event, brief, **extra):
             """The wait answer: woke, the waking event and the state (brief: brief_of, the event without lists)."""
