@@ -16,6 +16,18 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
 - **战斗中**：记录异常（`core.fight_trouble`）：2 只以上在打队伍、精英 / 稀有 / NPC 在打队伍、有人血量低于 `low_hp`（30%）。有人死亡立刻停。打完一场有异常就计数，连续 `abnormal_max`（3）场异常就停。不是 grind 拉的怪打过来时，交给守护打，打完再继续。
 - **经验**：开始时、之后每 `xp_every_s`（600）秒、停下时，各记一行五人的经验增量和每小时经验（`status` 的 `xp.cur` / `xp.next` 和 `level_num`；升级也能算对）。
 
+## 启动时先走到中心（指挥官 msg_acadce7ef10c）
+
+11:25 在 Swamp of Sorrows，中心 (-10450,-2860)、半径 80 码，五人却站在 145 码外，grind 只在中心附近找怪，空转了 2 分钟。现在第一次可以开怪时，主力离中心（`--center` 或 `--centers` 的第一个）超过 `radius_yd`，就先调用长途移动 `POST /api/longmove/start` 把队伍带过去，记一行 `move_to_center`（`start`：`to`、`from_yd`、`radius_yd`；`arrived`；`not_arrived`；`refused`）。`--center x,y` 没有 z，就用主力现在的 z。以下情况直接停下并写明原因，不空转：
+
+- 中心离长途移动的水下记忆（`data/longmove/water.json`）不到 15 码："中心在水里"；
+- 长途移动拒绝出发，或者没走到（停下、没到中心 30 码内）；
+- 走到时主力在游泳。
+
+换中心（`--centers` 轮换）和以前一样。
+
+**找不到怪时写清原因**：挑不到怪时，等待原因写成"没有合适的怪：半径 80 码内没有 Sorrow Crocolisk（视野里最近的在中心 200 码外）；视野里的怪：在半径外 5 只、等级不合适 2 只……"。`--targets` 和任务怪里每个在半径内找不到的名字都会列出来（视野里也没有时写"视野里也没有"），后面是视野里每条规则各排除了几只。这一行在缺的目标变了时就写，否则最多 30 秒写一次，带 `no_target_s`（已经多久没找到怪）。
+
 ## 任务怪（`--quest-targets`，`core.quest_targets`）
 
 每 `quest_s`（120）秒读一次五人的任务日志，算出还需要哪些怪：① 击杀目标（`type: kill`，have < need，任务还没完成）的怪名；② 收集目标（`type: collect`）的物品，在 loot+ 学到的掉落表（`data/lootplus/drops.json`）里查哪种怪掉过它，怪名从 loot+ 日志的尸体记录里按 entry 取。名单有变化时记一行 `quest_targets`。掉落表只认 loot+ 拾到过的怪，所以从没拾过的任务怪要用 `--targets` 手动写上名字。

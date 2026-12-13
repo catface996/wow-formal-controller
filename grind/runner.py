@@ -29,6 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT / "logs"
 SNAPSHOT = ROOT / "data" / "snapshot.json"
 ZONES = ROOT / "data" / "longmove" / "zones.json"
+WATER = ROOT / "data" / "longmove" / "water.json"
+EMPTY_LOG_S = 30.0       # no mob to pull: its reason logged at most this often (unless the missing targets change)
+WATER_YD = 15.0          # a centre this close (2-D) to a remembered water place lies in the water
 LONGMOVE = "http://127.0.0.1:8772"
 ORCA = os.environ.get("ORCA_CLI") or shutil.which("orca") or "orca"   # --notify: the Orca CLI
 
@@ -69,7 +72,7 @@ def live_sheep():
 class Grind:
     def __init__(self, cfg, center=None, notify=None, parent_pid=0, clock=time.time, sleep=time.sleep,
                  client=None, http=get_json, record=None, log_path=None, zones=None, pull_mark=None,
-                 lootplus_root=None, post=post_json, sheep=None):
+                 lootplus_root=None, post=post_json, sheep=None, water=None):
         self.cfg = dict(core.DEFAULTS, **(cfg or {}))
         self.clock, self.sleep, self.http = clock, sleep, http
         c = ccfg.load()
@@ -98,15 +101,43 @@ class Grind:
         self.ci = 0                # the centre of cfg["centers"] now
         self.empty_t = None        # no mob to pick since
         self.moved_fail = 0        # centre moves in a row that did not arrive
+        self.empty_key, self.empty_log_t = None, -1e18   # the no-target reason last logged (EMPTY_LOG_S)
         cs = self.cfg.get("centers") or []
         if cs and self.center is None:
             self.center = [float(cs[0][1]), float(cs[0][2])]
-        self.first_go = bool(cs)   # the first ready tick: the main far from centres[0] -> the long move walks there
+        # the first ready tick: the main farther than radius_yd from the centre (centres[0], or --center) -> the long
+        # move walks the party there first (wow commander msg_acadce7ef10c: 11:25 Swamp of Sorrows, the five 145 yd
+        # off the centre, grind idled 2 minutes)
+        self.first_go = True
+        self.start_move = False    # the move now is that first one: not getting there ends grind
+        self.water = water or self._water
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
         self.loot_mark = None    # loot+'s last summary when a fight ended: wait for a newer one (loot_wait_s)
         self.sheep = sheep or live_sheep   # -> {mob id: until} of the live guards' sheep marks
 
     # ---- io
+    def _water(self):
+        """The long move's water memory places [{id, map, dives}] (data/longmove/water.json; none when unreadable)."""
+        try:
+            return [p for p in (json.loads(WATER.read_text(encoding="utf-8")).get("places") or [])
+                    if isinstance(p, dict)]
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    def in_water(self, map_, c):
+        """The remembered water place within WATER_YD of centre c on map_ -> its id, else None."""
+        try:
+            places = self.water() or []
+        except Exception:  # noqa: BLE001  unreadable: not known
+            return None
+        for p in places:
+            if p.get("map") != map_:
+                continue
+            for d in p.get("dives") or []:
+                if isinstance(d, (list, tuple)) and len(d) >= 2 and core.d2(d, c) <= WATER_YD:
+                    return p.get("id")
+        return None
+
     def log(self, **rec):
         logfile.append(self.log_path, json.dumps(dict({"t": utc(self.clock())}, **rec), ensure_ascii=False))
 
@@ -268,11 +299,20 @@ class Grind:
                 return None
             mp = ((self.read_record() or {}).get("members", {}).get(self.main) or {}).get("pos")
             near = mp is not None and core.d2(mp, self.center) <= self.cfg["near_center_yd"]
+            first, self.start_move = self.start_move, False
             if lm.get("phase") == "arrived" or near:   # a stop beside it (a fight 3 yd off: "终点附近有怪") is there
+                mm = (self.read_record() or {}).get("members", {}).get(self.main) or {}
+                if first:
+                    self.log(move_to_center="arrived", at=self.center, main=mp)
+                    if mm.get("swimming"):
+                        return f"走到中心 ({self.center[0]:g}, {self.center[1]:g}) 时主力在游泳：中心在水里，换一个岸上的中心"
                 self.moved_fail = 0
                 self.log(center="arrived", center_n=self.ci + 1, at=self.center,
                          **({} if lm.get("phase") == "arrived" else {"stopped_near": lm.get("why")}))
                 self.z_check(mp)
+            elif first:
+                self.log(move_to_center="not_arrived", why=lm.get("why"), phase=lm.get("phase"))
+                return f"没走到中心 ({self.center[0]:g}, {self.center[1]:g})：{lm.get('why') or lm.get('phase')}"
             else:
                 self.moved_fail += 1
                 self.log(center="not_arrived", center_n=self.ci + 1, why=lm.get("why"), phase=lm.get("phase"))
@@ -295,16 +335,23 @@ class Grind:
             return self._wait(r)
         if self.first_go:
             self.first_go = False
-            mp = (ms.get(self.main) or {}).get("pos")
-            if mp and core.d2(mp, self.center) > self.cfg["near_center_yd"]:
-                return self.go_center(0, now, f"启动时主力离第一个中心 {core.d2(mp, self.center):.0f} 码")
+            mm = ms.get(self.main) or {}
+            mp = mm.get("pos")
+            if mp and core.d2(mp, self.center) > self.cfg["radius_yd"]:
+                return self.move_to_center(now, mm, mp)
         self.skip = {k: v for k, v in self.skip.items() if v > now}
         mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones)
         if mob is None:
             self.empty_t = now if self.empty_t is None else self.empty_t
             if self.cfg["centers"] and now - self.empty_t >= self.cfg["empty_s"]:
                 return self.next_center(now, why)
-            return self._wait(why)
+            # why names the missing targets and counts the mobs each rule left out: the counts change every tick, so
+            # a line when the rest changes, else every EMPTY_LOG_S (with how long nothing was found)
+            key = why.split("；视野里的怪")[0].split("：视野里的怪")[0]
+            if key != self.empty_key or now - self.empty_log_t >= EMPTY_LOG_S:
+                self.empty_key, self.empty_log_t, self.why_wait = key, now, why
+                self.log(wait=why, no_target_s=round(now - self.empty_t))
+            return None
         self.empty_t = None
         self.mark_pull(now)                 # loot+ reads it: the main walking there is grind's (no yield)
         try:
@@ -319,6 +366,30 @@ class Grind:
         self.why_wait = None
         self.log(pull="attack", mob=self.mob, why=why)
         self._set("pulling", now)
+        return None
+
+    def move_to_center(self, now, mm, mp):
+        """grind's start with the main farther than radius_yd from the centre: in the water (the long move's memory)
+        -> grind ends; else the long move walks the party there (one move_to_center line), not getting there ends
+        grind too (state moving, start_move)."""
+        d = core.d2(mp, self.center)
+        cs = self.cfg.get("centers") or []
+        if cs:
+            m, x, y, z = cs[0]
+        else:
+            m, (x, y), z = mm.get("map", 0), self.center, float(mp[2]) if len(mp) > 2 and mp[2] is not None else 0.0
+        wid = self.in_water(int(m), [x, y])
+        if wid is not None:
+            self.log(move_to_center="refused", center=[x, y], map=m, why=f"中心在水里（水下记忆第 {wid} 处）")
+            return f"中心 ({x:g}, {y:g}) 在水里（长途移动的水下记忆第 {wid} 处 {WATER_YD:g} 码内）：换一个岸上的中心"
+        to = f"{int(m)}:{x:g},{y:g},{z:g}"
+        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True}) or {}
+        self.log(move_to_center="start", to=to, from_yd=round(d), radius_yd=self.cfg["radius_yd"], ok=r.get("ok"),
+                 error=r.get("error"))
+        if not r.get("ok"):
+            return f"主力离中心 {d:.0f} 码（半径 {self.cfg['radius_yd']:g}），长途移动去不了中心：{r.get('error')}"
+        self.ci, self.start_move, self.empty_t = 0, True, None
+        self._set("moving", now)
         return None
 
     def next_center(self, now, why):
@@ -348,6 +419,8 @@ class Grind:
         """After a centre move (wow commander 2026-12-13 msg_2980f8a1cbf3): the main more than center_dz_yd above /
         below the centre's z -> a warning line (center z_far, dz), nothing else (the long move's own heading check
         stops a walk that climbs away). A centre z of 0 is a z left out: no check."""
+        if not self.cfg.get("centers"):
+            return None                         # --center x,y: no z given
         z = float(self.cfg["centers"][self.ci][3])
         if mp is None or len(mp) < 3 or mp[2] is None or z == 0:
             return None

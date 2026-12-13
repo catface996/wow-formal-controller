@@ -140,10 +140,13 @@ def pick(record, main, cfg, center, skip=(), zones=()):
             why["skip"] = why.get("skip", 0) + 1
             continue
         if m.get("kind") not in (None, "creature") or str(m.get("rank") or "normal").lower() in BIG:
+            why["big"] = why.get("big", 0) + 1
             continue
         if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"]:
+            why["level"] = why.get("level", 0) + 1
             continue
         if d2(p, center) > cfg["radius_yd"]:
+            why["far"] = why.get("far", 0) + 1
             continue
         b = cfg.get("bounds")
         if b and not all(lim is None or ok for lim, ok in ((b[0], p[0] >= (b[0] or 0)), (b[1], p[0] <= (b[1] or 0)),
@@ -151,6 +154,7 @@ def pick(record, main, cfg, center, skip=(), zones=()):
             why["bounds"] = why.get("bounds", 0) + 1
             continue
         if m.get("target") or m.get("attacking") or (_pct(m.get("hp_pct")) or 100) < 100:
+            why["busy"] = why.get("busy", 0) + 1
             continue
         others = [o for o in mobs if o is not m]
         if any(d2(_pos(o), p) <= cfg["alone_yd"] for o in others):
@@ -164,9 +168,36 @@ def pick(record, main, cfg, center, skip=(), zones=()):
             continue
         out.append((0 if wanted else 1, d2(mp, p), m))
     if not out:
-        return None, "没有合适的怪" + (f"（{why}）" if why else "")
+        disp = {str(x).strip().lower(): str(x).strip() for x in cfg.get("targets") or [] if str(x).strip()}
+        return None, "没有合适的怪" + empty_why(why, names, mobs + named, center, cfg, disp)
     w, d, m = min(out, key=lambda x: (x[0], x[1]))
     return m, f"{m.get('name')}（{m.get('level')} 级，离主力 {d:.0f} 码{'，任务目标' if names and not w else ''}）"
+
+
+WHY_ZH = (("far", "在半径外"), ("level", "等级不合适"), ("big", "精英 / 稀有 / 首领 / 非生物"), ("busy", "已被别人打"),
+          ("not_alone", "旁边还有怪"), ("line", "路上有怪"), ("zone", "在禁行区"), ("bounds", "在范围外"),
+          ("skip", "刚放弃过"))
+
+
+def empty_why(why, names, mobs, center, cfg, disp=None):
+    """No mob to pull -> why, in words (wow commander msg_acadce7ef10c: grind ran on finding no target and said
+    nothing useful): the target names that are not within radius_yd of the centre ("半径 80 码内没有 X（视野里
+    最近的在中心 N 码外）" / "视野里没有 X"), then how many mobs in view each rule left out."""
+    parts = []
+    r = cfg["radius_yd"]
+    for n in sorted(names):
+        seen = [d2(_pos(m), center) for m in mobs if str(m.get("name") or "").lower() == n and _pos(m)]
+        inside = [d for d in seen if d <= r]
+        nm = (disp or {}).get(n, n)
+        if not inside:
+            parts.append(f"半径 {r:g} 码内没有 {nm}（视野里最近的在中心 {min(seen):.0f} 码外）" if seen
+                         else f"半径 {r:g} 码内没有 {nm}（视野里也没有）")
+    counts = "、".join(f"{zh} {why[k]} 只" for k, zh in WHY_ZH if why.get(k))
+    if counts:
+        parts.append(f"视野里的怪：{counts}")
+    elif not mobs:
+        parts.append("视野里没有敌对的怪")
+    return "：" + "；".join(parts) if parts else ""
 
 
 def fight_trouble(record, main, cfg):

@@ -362,7 +362,7 @@ class Loop(unittest.TestCase):
         self.assertEqual(w.calls, [])                       # no pull round the start
         self.assertEqual(w.posts[0][1]["to"], "1:500,0,5")
         self.assertEqual((g.state, g.ci, g.center), ("moving", 0, [500.0, 0.0]))
-        self.assertTrue(any(x.get("center") == "move" and x.get("center_n") == 1 for x in lines(log)))
+        self.assertTrue(any(x.get("move_to_center") == "start" and x.get("to") == "1:500,0,5" for x in lines(log)))
         w.lm = {"phase": "arrived"}
         w.t += 4
         g.tick()
@@ -371,6 +371,72 @@ class Loop(unittest.TestCase):
         g.tick()
         self.assertEqual([c[1] for c in w.calls], ["attack"])
         self.assertEqual(len(w.posts), 1)                   # only once
+
+    def test_a_single_centre_far_off_the_party_walks_there_first(self):
+        """wow commander msg_acadce7ef10c: 11:25 Swamp of Sorrows, --center 145 yd off the five, grind idled."""
+        w = World()
+        w.rec = record([mob(1, 30)], Owentank={"pos": [0.0, 0.0, 12.0], "map": 0})
+        g, log = grind(w, center=(145.0, 0.0))
+        g.tick()
+        self.assertEqual(w.calls, [], "no pull round where it stands")
+        self.assertEqual(w.posts[0][1]["to"], "0:145,0,12", "the main's z: --center gives none")
+        self.assertEqual(g.state, "moving")
+        st = [x for x in lines(log) if x.get("move_to_center") == "start"][0]
+        self.assertEqual((st["from_yd"], st["radius_yd"]), (145, 80.0))
+        w.lm = {"phase": "arrived"}
+        w.rec = record([mob(1, 160)], Owentank={"pos": [145.0, 0.0, 12.0]})
+        w.t += 4
+        g.tick()
+        self.assertTrue(any(x.get("move_to_center") == "arrived" for x in lines(log)))
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_within_the_radius_no_walk(self):
+        w = World()
+        g, _ = grind(w, center=(70.0, 0.0))
+        g.tick()
+        self.assertEqual((w.posts, [c[1] for c in w.calls]), ([], ["attack"]))
+
+    def test_a_centre_in_the_water_ends_grind(self):
+        w = World()
+        g, log = grind(w, center=(145.0, 0.0))
+        g.water = lambda: [{"id": 8, "map": 0, "dives": [[150.0, 5.0, -3.0]]}]
+        why = g.tick()
+        self.assertIn("在水里（长途移动的水下记忆第 8 处", why)
+        self.assertEqual(w.posts, [])
+        self.assertTrue(any(x.get("move_to_center") == "refused" for x in lines(log)))
+
+    def test_not_getting_there_ends_grind(self):
+        w = World()
+        g, log = grind(w, center=(145.0, 0.0))
+        g.tick()
+        w.lm = {"phase": "stopped", "why": "path_plan 回答 no_path"}
+        w.t += 4
+        why = g.tick()
+        self.assertEqual(why, "没走到中心 (145, 0)：path_plan 回答 no_path")
+        w2 = World()
+        w2.post_answer = {"ok": False, "error": "没有出发：守护不在实战"}
+        g2, _ = grind(w2, center=(145.0, 0.0))
+        self.assertIn("长途移动去不了中心：没有出发：守护不在实战", g2.tick())
+
+    def test_arriving_swimming_ends_grind(self):
+        w = World()
+        g, _ = grind(w, center=(145.0, 0.0))
+        g.tick()
+        w.lm = {"phase": "arrived"}
+        w.rec = record([], Owentank={"pos": [145.0, 0.0, -5.0], "swimming": True})
+        w.t += 4
+        self.assertIn("主力在游泳：中心在水里", g.tick())
+
+    def test_the_empty_reason_names_the_missing_targets(self):
+        rec = record([mob(1, 200, name="Sorrow Crocolisk"), mob(2, 30, level=50)])
+        m, why = core.pick(rec, "Owentank", dict(C, targets=["Sorrow Crocolisk"], only_targets=False), [0, 0])
+        self.assertIsNone(m)
+        self.assertIn("半径 80 码内没有 Sorrow Crocolisk（视野里最近的在中心 200 码外）", why)
+        self.assertIn("等级不合适 1 只", why)
+        m, why = core.pick(record([]), "Owentank", dict(C, targets=["Marsh Murloc"]), [0, 0])
+        self.assertIn("半径 80 码内没有 Marsh Murloc（视野里也没有）", why)
+        self.assertIn("视野里没有敌对的怪", why)
 
     def test_no_first_walk_when_at_the_first_centre(self):
         w = World()
