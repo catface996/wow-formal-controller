@@ -219,7 +219,12 @@ DRY_FRESH_S, DRY_SPACING_YD, DRY_KEEP, DRY_FORGET_S = 1.5, 5.0, 20, 600.0
 DRY_WAYS = ("dry_own", "dry_member", "dry_main")
 WAYS = DRY_WAYS + ("up", "air", "dry_any", "air_far")
 LEVEL = {1: ("notice", "提示"), 2: ("important", "重要"), 3: ("warning", "警告")}
-EARLY = ("stuck", "main_up")   # due()'s early surfacings (W3; W6a item 4): logged early
+EARLY = ("stuck", "main_up", "shallow")   # due()'s early surfacings (W3; W6a item 4; msg_7aad48169489): logged early
+# wow commander 2026-12-13 msg_7aad48169489 (1): stuck at stage 1 in shallow water (its own last point with air at most
+# SHALLOW_AIR_S old, on this map, within SHALLOW_YD, less than SHALLOW_UP_YD above it and not more than SHALLOW_DOWN_YD
+# below): it surfaces then, the usual ways, not at stage 2. 17:46 / 17:58 Westfall: all five stood 1 yd under the
+# surface, stuck from ~49 s left, surfaced at 30 s; the first step of a dry way gave them air within 1 s
+SHALLOW_AIR_S, SHALLOW_YD, SHALLOW_UP_YD, SHALLOW_DOWN_YD = 20.0, 15.0, 3.0, 0.5
 MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for this character (default off)
 EPISODE, AIR, TRACK, DRY = "breath", "breath_air", "breath_track", "breath_dry"     # memory keys
 AFTER = "breath_after"   # memory key: the follow wait after a surfacing (review-breath-w1-w5-20261209 item 2)
@@ -342,14 +347,29 @@ def due(c, r=None):
     if st == 3:
         return "warning"
     began = (c.memory.get(EPISODE) or {}).get("surfacing")
-    if began and (st == 2 or began == "aboard" or (began == "main_up" and main_above_on(c))):
+    if began and (st == 2 or began in ("aboard", "shallow") or (began == "main_up" and main_above_on(c))):
         return "on"           # (begun aboard: on at every stage until it breathes)
     if stuck(c, r) and not standing_fight(c):
         if st == 2:
             return "stuck"
+        if shallow(c):
+            return "shallow"
         if main_above_on(c) and main_above(c):
             return "main_up"
     return None
+
+
+def shallow(c):
+    """msg_7aad48169489 (1): its own last point with air (memory[AIR]) at most SHALLOW_AIR_S old, on this map, within
+    SHALLOW_YD, less than SHALLOW_UP_YD above where it is and not more than SHALLOW_DOWN_YD below -> that point's
+    {"air_yd", "air_dz", "air_age_s"} or None."""
+    air, pos = c.memory.get(AIR) or {}, c.my.get("pos")
+    if not air.get("pos") or not pos or air.get("map") is None or air["map"] != c.my.get("map"):
+        return None
+    age, dz, d = c.now - float(air.get("t") or -1e9), _z(air["pos"]) - _z(pos), dist(pos, air["pos"])
+    if age > SHALLOW_AIR_S or d > SHALLOW_YD or dz >= SHALLOW_UP_YD or dz < -SHALLOW_DOWN_YD:
+        return None
+    return {"air_yd": round(d, 1), "air_dz": round(dz, 1), "air_age_s": round(age, 1)}
 
 
 def main_above_on(c):
@@ -693,6 +713,7 @@ def prepare(c):
                                   "surfaced": ep.get("surface_z") is not None, "sends": ep.get("sends", 0),
                                   "how": (ep.get("up") or {}).get("how"), "early": ep.get("surfacing") in EARLY,
                                   **({"main_up": True} if ep.get("surfacing") == "main_up" else {}),
+                                  **({"shallow": True} if ep.get("surfacing") == "shallow" else {}),
                                   "risen_yd": _risen(pos, ep), "left_s": r["left_s"] if r else None, "at": _p(pos),
                                   "follow_wait": wait, **({"main_wet": True} if wait and wet else {})})
         return
@@ -713,8 +734,8 @@ def prepare(c):
                                    "how": (ep.get("up") or {}).get("how"), "sends": ep["sends"],
                                    "risen_yd": _risen(pos, ep), **_facts(c, r, ep)})
         ep["warn_t"] = c.now
-    if st == 1 and not (ep.get("surfacing") == "main_up" and main_above_on(c)) and ep.get("surfacing") != "aboard" \
-            and not aboard(c):
+    if st == 1 and not (ep.get("surfacing") == "main_up" and main_above_on(c)) \
+            and ep.get("surfacing") not in ("aboard", "shallow") and not aboard(c):
         # more than IMPORTANT_S left (a potion of Underwater Breathing): not about to drown, the tree decides; a later
         # drop to stage 3 starts over with its stop_follow. Not a surfacing begun at stage 1 because the main breathes
         # above it (main_up, W6a item 4) while the switch breath_main_above is on: that goes on until it breathes;
@@ -1049,7 +1070,8 @@ def t_unfollow(c):
     ep["unfollowed"], ep["surfacing"] = c.now, why
     early, pos = why in EARLY, c.my.get("pos")
     log(c, "unfollow", lambda: {"early": early, "following": bool(c.memory.get("follow")), "left_s": r["left_s"],
-                                "at": _p(pos), **({"main_up": True} if why == "main_up" else {})})
+                                "at": _p(pos), **({"main_up": True} if why == "main_up" else {}),
+                                **({"shallow": shallow(c) or True} if why == "shallow" else {})})
     stuck_note = " (stuck under water)" if early else ""
     return {"do": "stop_follow", "why": f"breath {r['left_s']:.0f} s left{stuck_note}: stop following, then surface"}
 

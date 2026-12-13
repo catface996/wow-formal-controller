@@ -796,7 +796,8 @@ function breathText(r, member) {
   const held = r.no_air_s != null ? `，已憋气 ${r.no_air_s} 秒` : '';
   const better = r.from && r.stage && r.from > r.stage ? `（从${BREATH_LEVEL[r.from] || r.from}好转，气变长了）` : '';
   const how = (h) => BREATH_HOW[h] || h || '?';
-  const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : '（卡住提前）') : '';   // W6a item 4: main_up (switch breath_main_above, default off)
+  const sh = r.shallow && typeof r.shallow === 'object' ? `，${r.shallow.air_age_s ?? '?'} 秒前在 ${r.shallow.air_yd ?? '?'} 码外能呼吸` : '';
+  const early = r.early ? (r.main_up ? '（卡住提前：主力在上面的水面能呼吸）' : r.shallow ? `（浅水卡住提前${sh}）` : '（卡住提前）') : ''; // msg_7aad48169489 (1)   // W6a item 4: main_up (switch breath_main_above, default off)
   const ref = r.to_ref || {};
   const across = ref.yd_2d != null ? `，水平 ${ref.yd_2d} 码` : '';
   const shore = ref.source === 'main' ? `（主力 ${ref.member || '?'} 站的位置，${ref.yd ?? '?'} 码）`

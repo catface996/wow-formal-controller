@@ -1694,6 +1694,11 @@ check('breath no_follow_high: no dry point', f.text.includes('没有能游到的
   const other = R.format({ raw: '', rec: { t: T2(30), breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [0, 0, 0] }, daemon: 'heal', member: 'Owenheal' });
   check('breath shore_wait does not fold as ashore', !other.foldAs && !other.sig, other);
 }
+// msg_7aad48169489 (1): stuck at stage 1 in shallow water
+f = g({ breath: 'unfollow', early: true, following: true, left_s: 49.6, at: [-11049.4, 522.4, 19.3], shallow: { air_yd: 4.7, air_dz: 0.2, air_age_s: 11 } });
+check('breath unfollow shallow', f.text.includes('（浅水卡住提前，11 秒前在 4.7 码外能呼吸）'), f);
+f = g({ breath: 'ok', no_air_s: 12, low_s: 48, surfaced: true, sends: 1, how: 'dry_own', early: true, shallow: true, risen_yd: 0, left_s: null, at: [0, 0, 0] });
+check('breath ok shallow', f.text.includes('浅水卡住提前') && !/undefined|null|\[object/.test(f.text), f);
 f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
 check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
 f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });

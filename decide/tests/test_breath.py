@@ -74,6 +74,10 @@ def surface_start(t, p, name, left, pos, **kw):
     return act(d)
 
 
+# msg_7aad48169489 (1): the replays below written for W3's stage-2 timing run with the shallow-water rule off
+NO_SHALLOW = mock.patch.object(breath, "SHALLOW_YD", -1.0)
+
+
 class Stages(unittest.TestCase):
     def setUp(self):
         self.p = Party(who=(HEAL,))
@@ -1839,6 +1843,76 @@ class ShoreWait(unittest.TestCase):
         self.assertEqual((to, ref), ([5.0, 0.0, 0.0], {"source": "member", "member": "Owenlight", "yd": 5.0}))
 
 
+class ShallowStuck(unittest.TestCase):
+    """wow commander 2026-12-13 msg_7aad48169489 (1): stuck at stage 1 in shallow water (its own last point with air at
+    most 20 s old, on this map, within 15 yd, less than 3 yd above and not more than 0.5 yd below it): A_breath
+    surfaces then, the usual ways, not at stage 2 (30 s). 17:58 Westfall: Owentank breathed at (-11052.0, 518.5, 19.5),
+    1 s later the bar drained at (-11049.4, 522.4, 19.3) (4.7 yd, 0.2 yd lower) and stood there; stuck at 48.8 s,
+    surfaced at 29.6 s; the first step of its way in gave it air within 1 s."""
+    AIR, STUCK = (-11052.0, 518.5, 19.5), (-11049.4, 522.4, 19.3)
+
+    def replay(self, air=AIR, at=STUCK, gap_s=0, air_map=0, rounds=40):
+        p = Party(who=(HEAL,))
+        p.set(HEAL, auras=buffed(HEAL))
+        on_land(p, TANK, pos=(-11040.0, 540.0, 22.0))
+        p.set(TANK, auras=buffed(TANK))
+        for pt in ((-11046.3, 537.2, 21.3), (-11048.0, 528.0, 20.5)):      # its way in, dry
+            on_land(p, HEAL, pos=pt)
+            p.round()
+        under(p, HEAL, None, pos=air)                                       # it breathes here
+        p.party[HEAL]["map"] = air_map
+        p.round()
+        p.party[HEAL]["map"] = 0
+        p.now[0] += gap_s
+        first = None
+        for k in range(rounds):
+            under(p, HEAL, 60 - k, pos=at)
+            d = p.round()[HEAL]
+            if first is None and case(d):
+                first = (60 - k, case(d), act(d).get("do"))
+        return p, first
+
+    def test_westfall_17_58_surfaces_once_stuck_at_stage_1(self):
+        p, first = self.replay()
+        self.assertEqual(first, (50, "unfollow", "stop_follow"), "stuck after 10 s still: 50 s left, not 30")
+        u = next(r for r in lines(p, HEAL) if r["breath"] == "unfollow")
+        self.assertTrue(u["early"])
+        self.assertEqual(u["shallow"], {"air_yd": 4.7, "air_dz": 0.2, "air_age_s": 11.0})
+        surf = next(r for r in lines(p, HEAL) if r["breath"] == "surface")
+        self.assertEqual((surf["how"], surf["why"], surf["early"], round(surf["left_s"])), ("dry_own", "first", True, 49))
+        self.assertFalse([r for r in lines(p, HEAL) if r["breath"] == "warning"], "never down to 20 s")
+
+    def test_stage_1_surfacing_goes_on_until_it_breathes(self):
+        p, _ = self.replay(rounds=14)
+        under(p, HEAL, 46, pos=(-11048.0, 528.0, 19.6))                     # it moved, still draining: stage 1
+        d = p.round()[HEAL]
+        self.assertIsNotNone(case(d), "the surfacing begun at stage 1 is not dropped")
+        under(p, HEAL, None, pos=(-11048.0, 528.0, 20.5))
+        p.round()
+        ok = next(r for r in lines(p, HEAL) if r["breath"] == "ok")
+        self.assertEqual((ok["surfaced"], ok["early"], ok["shallow"]), (True, True, True))
+
+    def test_not_shallow_waits_for_stage_2_as_before(self):
+        for kw, why in (({"air": (-11064.5, 522.4, 19.3)}, "15.1 yd off"),
+                        ({"air": (-11049.4, 522.4, 22.4)}, "3.1 yd above"),
+                        ({"air": (-11049.4, 522.4, 18.7)}, "0.6 yd below"),
+                        ({"gap_s": 10}, "21 s old"),
+                        ({"air_map": 1}, "another map")):
+            p, first = self.replay(**kw)
+            self.assertEqual(first, (30, "unfollow", "stop_follow"), why)
+            u = next(r for r in lines(p, HEAL) if r["breath"] == "unfollow")
+            self.assertNotIn("shallow", u, why)
+
+    def test_hillsbrad_12_09_with_the_rule(self):
+        """The 12-09 replay (they breathed where they stand) with the rule on: the surfacing starts once stuck."""
+        t = Hillsbrad20261209()
+        t.setUp()
+        t.run_for(45)
+        for n in PAIR:
+            k, left, d = t.first(n, lambda d: case(d) is not None)
+            self.assertEqual((left, case(d)), (56, "unfollow"), n)
+
+
 class AshoreLock(unittest.TestCase):
     """wow commander 2026-12-13 msg_39a7304723dc (2): 17:59:13-17:59:21 Westfall, Owenheal turned between its own dry
     points A (-11046.3, 537.2, 21.3) and B (-11038.3, 548.9, 22.3) every 1-2 s (7 ashore walks): the nearest point
@@ -2154,6 +2228,7 @@ class Hillsbrad20261209(unittest.TestCase):
             self.assertEqual(len([m for m in moves if m["z"] > 30]), 1, f"{n}: up only once")
             self.assertGreaterEqual(len(moves), 8, f"{n}: a teammate's point every 3 s")
 
+    @NO_SHALLOW   # the stage-2 way as before (shallow water surfaces at stage 1: ShallowStuck)
     def test_w3_stuck_10_s_it_starts_at_30_s_not_20_and_no_follow_meanwhile(self):
         self.run_for(45)
         for n in PAIR:
@@ -2287,6 +2362,7 @@ class Duskwood20261210(unittest.TestCase):
                 break
         return got
 
+    @NO_SHALLOW   # the stage-2 way as before (shallow water surfaces at stage 1: ShallowStuck)
     def test_08_39_their_way_in_first_air_within_seconds(self):
         p = self.p
         self.walk_in()
@@ -2831,6 +2907,7 @@ class Menethil20261210(unittest.TestCase):
     def surface_lines(self, p):
         return [r for r in lines(p, TANK) if r["breath"] == "surface"]
 
+    @NO_SHALLOW   # the stage-2 way as before (shallow water surfaces at stage 1: ShallowStuck)
     def test_as_it_happened_nothing_before_17_37_02_then_up_once_and_no_dry_point_known(self):
         p, got = self.replay()
         self.assertFalse([s for s, d in got.items() if s < 62.5 and case(d)], "stage 1 (and stuck at stage 1): no row")
@@ -2856,6 +2933,7 @@ class Menethil20261210(unittest.TestCase):
         self.assertEqual({d["map"] for d in mem.get(breath.DRY) or []}, {1}, "its own dry points: map 1 only")
         self.assertEqual(mem[breath.AIR]["pos"], list(MN_SURF), "its last air straight above")
 
+    @NO_SHALLOW   # the stage-2 way as before (shallow water surfaces at stage 1: ShallowStuck)
     def test_the_four_still_on_the_pier_dry_member_7_5_yd_up(self):
         """As at 17:36:23-17:36:32, the four on dry ground at MN_PIER when his surfacing is due: the first way is the
         point where they stand, not up."""
