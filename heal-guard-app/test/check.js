@@ -154,7 +154,7 @@ const rsandbox = {
   setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
-;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert,
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, allVisible,
     TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
@@ -963,6 +963,16 @@ f = g({ retreat: 'skip', why: 'mobs on the way back: Murloc', main: 'Owentank', 
 check('retreat skip', f.text === '威胁 7 到了门槛 6，但不撤：来路上有怪过来：Murloc', f);
 f = g({ retreat: 'end', how: 'no more points', after_s: 12, score: 4, main_moved_yd: 80, hp: {}, dead: ['Owenblade'] }, 'common', null);
 check('retreat end', f.key === 'retreat' && f.text === '大撤退结束：来路的点用完了，原地开打（12 秒，主力退了 80 码，倒下：Owenblade）', f);
+// retreat assess far below the line, no retreat: quiet, hidden in the full log while no search runs (msg_ba445030eadb)
+{
+  const a = (ratio, retreated = false) => g({ retreat: 'assess', peak: ratio * 6, line: 6, ratio, retreated, strength: 5, here: [], mobs: [] }, 'common', null);
+  const q = a(0.05);
+  check('assess 0.05, no retreat: quiet and hidden', q.quiet === true && R.allVisible({ ...q, daemon: 'common' }) === false, q);
+  check('assess 0.5: shown', !a(0.5).quiet && R.allVisible({ ...a(0.5), daemon: 'common' }) === true);
+  check('assess below 0.5 that retreated: shown', !a(0.3, true).quiet);
+  check('assess without a ratio: shown', !g({ retreat: 'assess', peak: 1, line: 6, retreated: false }, 'common', null).quiet);
+  check('other retreat lines: never quiet', !g({ retreat: 'tick', after_s: 3, score: 1 }, 'common', null).quiet);
+}
 f = g({ retreat: 'assess', peak: 5, line: 6, ratio: 0.83, retreated: false, strength: 5, here: [], mobs: [], episode_s: 20 }, 'common', null);
 check('retreat assess is no key event', f.key === null && f.type === 'sys' && f.text === '这一波威胁最高 5，门槛 6（0.83 倍），没撤', f);
 f = g({ retreat: 'tick', main: 'Owentank', after_s: 5, score: 6, chasers: 2, coming: 3, main_left: 4, hp: {} }, 'common', null);

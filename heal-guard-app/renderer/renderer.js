@@ -541,8 +541,13 @@ function formatRetreat(r, t, who) {
   const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end', 'mobbed', 'mobbed_end', 'mobbed_cap', 'chase_withheld'].includes(r.retreat) ? 'retreat' : null;
   const type = ['leg', 'tick', 'assess'].includes(r.retreat) ? 'sys' : 'event';
   const cls = ['start', 'stuck_skip', 'stuck_to', 'rooted', 'mobbed'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
-  return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null };
+  // a wave far below the retreat line, no retreat (one line a fight, 19 in 15 minutes; commander msg_ba445030eadb):
+  // quiet, the full log shows it only while a search runs (allVisible)
+  const quiet = r.retreat === 'assess' && !r.retreated && typeof r.ratio === 'number' && r.ratio < ASSESS_SHOW_RATIO;
+  return { t, type, cls, label: '大撤退', text: (r.dry_run ? '【演练】' : '') + retreatText(r), key, who: who || r.main || null,
+    ...(quiet ? { quiet: true } : {}) };
 }
+const ASSESS_SHOW_RATIO = 0.5; // retreat assess lines from half the retreat line up (or a retreat) are shown
 // travelling, hold fire (common/travel.py): hold / release / end / fight lines in common.jsonl
 function travelWhy(w) {
   const s = String(w || '').replace(/[:,] fought$/, '');
@@ -1248,7 +1253,7 @@ function placer(on, gapS) {
 // ---------------------------------------------------------------- log panes
 function allVisible(f) {
   if (hide.who.has(f.daemon) || hide.type.has(f.type)) return false;
-  if (!query) return true;
+  if (!query) return !f.quiet;
   if (f.hay === undefined) f.hay = `${SRC_LABEL[f.daemon] || ''} ${f.member || ''} ${f.label} ${f.text}`.toLowerCase();
   return f.hay.includes(query);
 }
