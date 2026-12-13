@@ -2028,6 +2028,9 @@ def b_follow(c, drink_hold=True):
     (breath.ashore_point), on dry ground it waits (HOLD) until the main is out of the water; then as usual. Every pass
     of that branch publishes the wait for longmove (breath.publish_shore_wait: the decision record's shore_wait; only
     here, the healer's and the mage's trees, review-small4-followup-20261210 medium 1).
+    Under water below a main on dry ground (breath.under_dry_main: swimming, the bar draining, the main's fresh status
+    out of the water, it FOLLOW_HIGH_YD or more higher; wow commander msg_5fc309f1d59c (2), 2026-12-13 17:08 Menethil):
+    no follow; it walks to a real dry point (breath.dry_point), none: nothing (a follow still on is stopped once).
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
     here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
     Only when there is really no main (none here, or the main is this character itself): a main that is there
@@ -2066,6 +2069,19 @@ def b_follow(c, drink_hold=True):
         if act:
             after["walks"] = after.get("walks", 0) + 1
         return act or HOLD
+    high = breath.under_dry_main(c, main)
+    if high:
+        # wow commander 2026-12-13 msg_5fc309f1d59c (2): 17:08 Menethil, Owenheal 11 yd under the pier with his bar
+        # draining, the main on it 17 yd above: a follow every 3 s for 40 s held him there. Onto a real dry point
+        # instead (breath.dry_point: one A_breath's dry ways would swim to); none: no follow (A_breath surfaces him)
+        to, ref = breath.dry_point(c, high)
+        breath.note_high(c, high, to, ref)
+        if to:
+            return go(c, to, f"under water, {main['name']} {high['up_yd']:.0f} yd above on dry ground: no follow, onto "
+                             f"dry ground ({ref['source']})") or HOLD
+        return {"do": "stop_follow", "why": f"under water, {main['name']} {high['up_yd']:.0f} yd above on dry ground, "
+                                            f"no dry point: no follow"} if f else HOLD
+    m.pop(breath.HIGH, None)
     if not f and "follow_lost" in m:
         if not main_steady(c):
             return HOLD   # the main may be a one-round flip of its own position: wait for it to stay

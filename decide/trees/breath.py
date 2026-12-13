@@ -154,6 +154,10 @@ pass; console key kind 「水下呼吸」):
             bar's length, the status age, swimming, where it is, gate "transport".
   ashore    small-4 B: just surfaced, still swimming, the main in the water: the dry point b_follow walks it to (to,
             source own_dry / member, member, yd), once a point.
+  no_follow_high  wow commander msg_5fc309f1d59c (2): out of a fight, swimming with the bar draining, the main out of
+            the water and FOLLOW_HIGH_YD (5) or more higher: b_follow sends no follow (main, up_yd, left_s, at) and
+            walks to a real dry point (dry_point: to, source, member, yd, way), none: nothing (skipped: each dry way's
+            why not); once at the start and once a new point.
   shore_wait  small-4 B: out of the water itself, the main still in it: it waits ashore (main, at), once a wait.
   main_wait  small-4 B, the key event (Supervisor msg_a7f6798a3bf4 (2)): it has waited MAIN_WAIT_EVERY_S (60 s) or more
             for a main in the water (counted from the first pass of the wait that saw the main in it, also while it
@@ -220,6 +224,10 @@ MAIN_ABOVE_SWITCH = "breath_main_above"   # decide/config.json: main_up on for t
 EPISODE, AIR, TRACK, DRY = "breath", "breath_air", "breath_track", "breath_dry"     # memory keys
 AFTER = "breath_after"   # memory key: the follow wait after a surfacing (review-breath-w1-w5-20261209 item 2)
 MAIN_DRY = "breath_main_dry"   # memory key: the main's dry trail (small-4 A, the "dry_main" way)
+# wow commander 2026-12-13 msg_5fc309f1d59c (2): swimming with the bar draining and the main on dry ground at least
+# this much higher: b_follow sends no follow (under_dry_main); HIGH: its memory key (note_high)
+FOLLOW_HIGH_YD = 5.0
+HIGH = "breath_high"
 # small-4 B's wait for a main in the water: one key line after this long, then at most one this often (Supervisor
 # msg_a7f6798a3bf4 (2): "在岸上等主力出水，已等 N 秒")
 MAIN_WAIT_EVERY_S = 60.0
@@ -407,6 +415,58 @@ def ashore_point(c):
             return list(p), {"source": ref["source"], **({"member": ref["member"]} if "member" in ref else {}),
                              "yd": round(d, 1)}
     return None, None
+
+
+def under_dry_main(c, main):
+    """wow commander 2026-12-13 msg_5fc309f1d59c (2), for shared.b_follow (the healer's and the mage's follow): its
+    own fresh status says it swims with the bar draining, the main is out of the water (main_dry) and stands at least
+    FOLLOW_HIGH_YD higher -> {"up_yd", "left_s"} or None (no position, a stale status, the bar not draining)."""
+    r = reading(c)
+    mine, its = _z(c.my.get("pos")), _z((main or {}).get("pos"))
+    if (not r or r.get("stale") or not r["draining"] or r.get("swimming") is not True or mine is None or its is None
+            or not main.get("name") or main["name"] == c.name or not main_dry(c, main["name"])
+            or its - mine < FOLLOW_HIGH_YD):
+        return None
+    return {"up_yd": round(its - mine, 1), "left_s": r["left_s"], "r": r}
+
+
+def main_dry(c, name):
+    """The main's own status, at most STALE_S old, says it does not swim and its bar does not drain (under_dry_main:
+    "the main not in the water" known, not only not known to be in it)."""
+    col = c.collected.get(name) or {}
+    age = status_age(c, name)
+    return age is not None and age <= STALE_S and col.get("swimming") is False and not drains(c, name)
+
+
+def dry_point(c, high):
+    """b_follow's point under a main on dry ground (under_dry_main): the first point of A_breath's dry ways in their
+    order (dry_own, dry_member, dry_main) that A_breath itself would swim to (_dry: at least MIN_AWAY_YD across, at
+    most its source's cap above, within reach of the air left, not failed this episode) -> (point, ref) or (None,
+    {way: why not}, as A_breath's "skipped"). On 2026-12-13 17:08 the only dry points were the members on the pier 17 yd above him: "high", none (the
+    nearest member's spot, longmove's leave_ashore, was straight up under the planks)."""
+    pos, ep, why = c.my.get("pos"), c.memory.get(EPISODE) or {}, {}
+    for way in DRY_WAYS:
+        to, ref = _dry(c, way, pos, high["r"], ep)
+        if to:
+            return to, dict(ref["to_ref"], way=way)
+        why[way] = ref
+    return None, why
+
+
+def note_high(c, high, to, ref):
+    """b_follow's no-follow under a main on dry ground (under_dry_main): one "no_follow_high" line when it starts and
+    one each new point (memory[HIGH]; b_follow drops it once the case is over)."""
+    seen = c.memory.get(HIGH)
+    key = list(to) if to else None
+    if seen is not None and seen.get("to") == key:
+        return
+    c.memory[HIGH] = {"to": key, "t": c.now}
+    log(c, "no_follow_high", lambda: {"main": (c.main or {}).get("name"), "up_yd": high["up_yd"],
+                                      "left_s": high["left_s"], "to": _p(to) if to else None,
+                                      **({"source": ref["source"], "yd": ref["yd"], "way": ref["way"],
+                                          **({"member": ref["member"]} if "member" in ref else {})} if to
+                                         else {"skipped": ref}),
+                                      "at": _p(c.my.get("pos"))})
 
 
 def note_ashore(c, after, to, ref):

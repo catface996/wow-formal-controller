@@ -1469,6 +1469,92 @@ class FollowWhileStuck(unittest.TestCase):
         self.assertEqual((d["by"], d["action"]), ("Owenheal/B_out_of_combat/follow_main", None))
 
 
+class FollowUnderDryMain(unittest.TestCase):
+    """wow commander 2026-12-13 msg_5fc309f1d59c (2): the healer / the mage out of a fight, swimming with the bar
+    draining, the main out of the water (its own fresh status) and at least 5 yd higher: shared.b_follow sends no
+    follow; it walks to a real dry point (breath.dry_point: one A_breath's dry ways would swim to), none: nothing (no
+    follow; a follow still on is stopped once), and A_breath surfaces it as usual."""
+
+    PIER = (-3895.6, -596.1, 5.5)   # 17:08 Menethil: the main on the pier, Owenheal 17 yd below it in the water
+
+    def party(self, who=HEAL, main=PIER, light=(-3896.0, -596.4, 5.6)):
+        p = Party(who=(who,))
+        p.set(who, auras=buffed(who))
+        on_land(p, TANK, pos=main)
+        p.set(TANK, auras=buffed(TANK))
+        if light:
+            on_land(p, "Owenlight", pos=light)
+        return p
+
+    def test_menethil_17_08_no_follow_under_the_pier(self):
+        """The 17:08:00-17:08:39 case: a follow every 3 s from 40 yd down to 16 yd (14 follows) held him 11 yd under
+        the pier until the warning. Now: no follow at all; the only dry points are the members on the pier 17 yd up
+        (above dry_member's 8 yd cap), so it does nothing itself and A_breath surfaces it at the warning."""
+        for who in (HEAL, FROST):
+            p = self.party(who)
+            dos, first = [], None
+            for k, left in enumerate(range(60, 17, -1)):
+                under(p, who, left, pos=(-3916.8 + k * 0.6, -581.6 - k * 0.4, -11.5))   # it drifts: not stuck
+                on_land(p, TANK)
+                on_land(p, "Owenlight")
+                d = p.round()[who]
+                dos.append(act(d).get("do"))
+                if first is None and case(d):
+                    first = (left, case(d))
+            self.assertNotIn("follow", dos, who)
+            self.assertEqual((first, dos[-3:-1]), ((20, "unfollow"), ["stop_follow", "move"]), who)   # A_breath as usual
+            hi = [r for r in lines(p, who) if r["breath"] == "no_follow_high"]
+            self.assertEqual(len(hi), 1, (who, hi))
+            self.assertEqual((hi[0]["main"], hi[0]["up_yd"], hi[0]["to"], hi[0]["skipped"]["dry_member"]),
+                             (TANK, 17.0, None, "high"), who)
+
+    def test_a_real_dry_point_is_walked_to_not_the_main(self):
+        """A member on the bank 20 yd across and 1.5 yd up: the step goes there (a move, no follow), one line."""
+        p = self.party(light=(20.0, 0.0, -4.5))
+        moves = []
+        for left in range(58, 50, -1):
+            under(p, HEAL, left, pos=(0.0, 0.0, -6.0 + (58 - left) * 0.01))
+            on_land(p, TANK, pos=(2.0, 0.0, 6.0))
+            on_land(p, "Owenlight")
+            d = p.round()[HEAL]
+            self.assertNotEqual(act(d).get("do"), "follow", left)
+            if act(d).get("do") == "move":
+                moves.append((act(d)["pos"], act(d)["why"]))
+        self.assertTrue(moves and all(m == [20.0, 0.0, -4.5] for m, _ in moves), moves)
+        self.assertEqual(moves[0][1], "under water, Owentank 12 yd above on dry ground: no follow, onto dry ground (member)")
+        hi = [r for r in lines(p, HEAL) if r["breath"] == "no_follow_high"]
+        self.assertEqual([(r["to"], r["source"], r["member"], r["way"]) for r in hi],
+                         [([20.0, 0.0, -4.5], "member", "Owenlight", "dry_member")])
+
+    def test_a_follow_on_is_stopped_once(self):
+        p = self.party(main=(10.0, 0.0, -3.0), light=None)
+        under(p, HEAL, 59, pos=(0.0, 0.0, -6.0))                  # the main 3 yd up: follows as before
+        d = p.round()[HEAL]
+        self.assertEqual(act(d).get("do"), "follow")
+        got = []
+        for k, left in enumerate(range(58, 52, -1)):
+            under(p, HEAL, left, pos=(0.0, 0.0, -6.0 - 0.5 * k))
+            on_land(p, TANK, pos=(10.0, 0.0, 6.0))                # now 12+ yd up: no dry point (8 yd cap)
+            got.append(act(p.round()[HEAL]).get("do"))
+        self.assertEqual(got[0], "stop_follow")
+        self.assertNotIn("follow", got)
+        self.assertEqual(got.count("stop_follow"), 1, got)
+
+    def test_as_before_when_the_main_is_not_5_yd_up_or_its_status_is_not_fresh_or_it_swims(self):
+        for main_z, age, swims in ((-2.0, 0.2, False), (6.0, 11.0, False), (6.0, 0.2, True)):
+            p = self.party(main=(30.0, 0.0, main_z), light=None)
+            n = 0
+            for left in range(58, 46, -1):
+                under(p, HEAL, left, pos=(-(58 - left) * 1.0, 0.0, -6.0))    # it moves: not stuck
+                if swims:
+                    under(p, TANK, None, pos=(30.0, 0.0, main_z))
+                else:
+                    on_land(p, TANK, pos=(30.0, 0.0, main_z), age=age)
+                n += act(p.round()[HEAL]).get("do") == "follow"
+            self.assertGreaterEqual(n, 3, (main_z, age, swims))
+            self.assertFalse([r for r in lines(p, HEAL) if r["breath"] == "no_follow_high"], (main_z, age, swims))
+
+
 class FollowAfterSurfacing(unittest.TestCase):
     """Review-breath-w1-w5-20261209 item 2: after a surfacing (A_breath took over: its stop_follow went out) no server
     follow until its own status says it is out of the water with the bar gone or full (breath.surfaced_lately);

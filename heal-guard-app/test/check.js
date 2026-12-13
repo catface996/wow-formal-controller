@@ -1633,6 +1633,12 @@ check('breath ashore: onto its own dry point', f.key === 'breath' && f.cls === '
   && f.text.startsWith('浮上来了，主力 Owentank 还在水里：不跟随、不走向主力，先上岸：走到自己待过的干地 (-10977, 535, 24)（9.7 码）'), f);
 f = g({ breath: 'ashore', to: [25, 5, 3], source: 'member', member: 'Owenlight', yd: 18, main: 'Owentank', at: [8, 0, 0] });
 check('breath ashore: to a member on dry ground', f.text.includes('走到站在干地上的 Owenlight 那里 (25, 5, 3)（18 码）'), f);
+// wow commander 2026-12-13 msg_5fc309f1d59c (2): under water, the main on dry ground 5+ yd above: no follow
+f = g({ breath: 'no_follow_high', main: 'Owentank', up_yd: 17.3, left_s: 57.5, to: [-3896, -596.4, 5.6], source: 'member', member: 'Owenlight', yd: 17.4, at: [-3895, -594, -11.5] });
+check('breath no_follow_high: to a member on dry ground', f.key === 'breath' && f.cls === 'c-event'
+  && f.text.startsWith('在水下掉气，主力 Owentank 在干地上、高 17.3 码：不跟随，走到站在干地上的 Owenlight 那里 (-3896, -596, 6)（17.4 码）；剩 57.5 秒气'), f);
+f = g({ breath: 'no_follow_high', main: 'Owentank', up_yd: 17, left_s: 57.5, to: null, skipped: { dry_own: 'none', dry_member: 'high', dry_main: 'high' }, at: [0, 0, -11.5] }, 'frost', 'Owenfrost');
+check('breath no_follow_high: no dry point', f.text.includes('没有能游到的干地点：原地不动，等上浮；剩 57.5 秒气；跳过') && !/undefined|null/.test(f.text), f);
 f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
 check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
 f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });

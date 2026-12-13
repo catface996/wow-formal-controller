@@ -770,7 +770,7 @@ const BREATH_SKIP = { here: '就在脚下', none: '没有', near: '都在正上�
 // review-small4-followup-20261210 low 3): a teammate's point 8 yd, the trails 4 yd
 const breathSkip = (h, w) => (w === 'high' && h === 'dry_member' ? '队友站的点比自己高 8 码以上' : BREATH_SKIP[w] || w);
 const BREATH_CLS = { notice: 'c-event', important: 'c-incident', warning: 'c-error', surface: 'c-incident', ok: 'c-event', log_error: 'c-error',
-  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', aboard: 'c-error', ashore: 'c-event', shore_wait: 'c-event', main_wait: 'c-incident' };
+  stuck: 'c-incident', unfollow: 'c-incident', dry: 'c-event', aboard: 'c-error', ashore: 'c-event', no_follow_high: 'c-event', shore_wait: 'c-event', main_wait: 'c-incident' };
 function breathText(r, member) {
   const left = r.left_s != null ? `剩 ${r.left_s} 秒${r.max_s ? `（满 ${r.max_s} 秒）` : ''}` : '';
   const where = r.at ? `，在 ${xyz(r.at)}` : '';
@@ -812,6 +812,10 @@ function breathText(r, member) {
       + `${r.main_wait_s != null ? `，在岸上等主力出水 ${r.main_wait_s} 秒` : ''}${r.ashore_walks ? `，上岸走了 ${r.ashore_walks} 次` : ''}${where}`;
     // small-4 B (Supervisor msg_5486c43a8f97, 2026-12-10 08:40:49): just surfaced, the main still in the water
     case 'ashore': return `浮上来了，主力 ${r.main || '?'} 还在水里：不跟随、不走向主力，先上岸：走到${r.source === 'member' ? `站在干地上的 ${r.member || '?'} 那里` : '自己待过的干地'} ${xyz(r.to)}（${r.yd ?? '?'} 码）${where}`;
+    // wow commander 2026-12-13 msg_5fc309f1d59c (2): under water, the main on dry ground 5+ yd above: no follow
+    case 'no_follow_high': return `在水下掉气，主力 ${r.main || '?'} 在干地上、高 ${r.up_yd ?? '?'} 码：不跟随，`
+      + `${r.to ? `走到${r.source === 'member' ? `站在干地上的 ${r.member || '?'} 那里` : r.source === 'main_dry' ? `主力 ${r.member || '?'} 待过的干地` : '自己待过的干地'} ${xyz(r.to)}（${r.yd ?? '?'} 码）` : '没有能游到的干地点：原地不动，等上浮'}`
+      + `${r.left_s != null ? `；剩 ${r.left_s} 秒气` : ''}${skipped}${where}`;
     case 'shore_wait': return `上岸了，主力 ${r.main || '?'} 还在水里：在岸上等它出水再跟随（浮上来 ${r.after_s ?? '?'} 秒）${where}`;
     // Supervisor msg_a7f6798a3bf4 (2): the key event of that wait, after 60 s, then at most one every 60 s
     case 'main_wait': return `【等主力出水】${member || '?'} ${r.ashore ? '在岸上' : '浮在水面（没有上岸的点）'}等主力 ${r.main || '?'} 出水，已等 ${r.wait_s ?? '?'} 秒`
