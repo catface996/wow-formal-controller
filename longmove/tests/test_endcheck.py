@@ -113,6 +113,54 @@ class EndLevel(unittest.TestCase):
         self.assertEqual(len(lines(wd, "end_level")), 1, "once a move per end")
 
 
+class EndGround(unittest.TestCase):
+    """wow commander 2026-12-13 msg_c978cdb08615: 18:59 STV, the end asked at z 0 gave the plan's detour point
+    "绕开Se'Jib（50 级）" (-12675.8, -227.9) z 10.2; path_plan answered complete with its end there at z 37.9 (the
+    ground). A detour point of ours (key Z, check unknown) takes that z (end_ground); an end the executor gave is
+    never changed (end_level only); nor one 2 yd or more across."""
+    START, POINT, GROUND = (-12533.4, -273.0, 14.2), (-12675.8, -227.9, 10.2), (-12675.8, -227.9, 37.9)
+
+    def walk(self, detour=True, ground=GROUND, ticks=60):
+        seg = walk_seg(1, self.START, self.POINT)
+        if detour:
+            seg["to"].update(key="Z", kind="point", name="绕开Se'Jib（50 级）")
+            seg["check"], seg["basis"] = {"state": "unknown", "detail": "绕开Se'Jib（50 级）的点（走到这里再 path_plan）"}, "detour"
+        wd = World([seg], start=self.START)
+        wd.path_plan = lambda member, target: {"status": "complete",
+                                               "checkpoints": [dict(zip("xyz", wd.m[member]["pos"])), dict(zip("xyz", ground))],
+                                               "actual_end": dict(zip("xyz", ground))}
+        w = walker(wd, **START_OFF)
+        assert w.start("0:1,2,3")["ok"]
+        wd.run(w, ticks)
+        return wd, w
+
+    def test_stv_18_59_the_detour_point_takes_the_ground_z(self):
+        wd, w = self.walk()
+        g = lines(wd, "end_ground")
+        self.assertEqual([(x["was"], x["to"], x["dz"], x["across_yd"], x["name"]) for x in g],
+                         [(list(self.POINT), list(self.GROUND), 27.7, 0.0, "绕开Se'Jib（50 级）")])
+        self.assertFalse([x for x in lines(wd, "end_level") if x["ref"] == "actual_end"], "nothing left to warn of")
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertLess(d3(wd.m["Owentank"]["pos"], self.GROUND), 6.0)
+        moves = [c[3] for c in wd.sent("move_to", "Owentank")]
+        self.assertAlmostEqual(moves[-1]["z"], 37.9, delta=0.5, msg="the last step goes to the ground's z")
+
+    def test_an_end_the_executor_gave_is_not_changed(self):
+        wd, w = self.walk(detour=False, ticks=5)
+        self.assertFalse(lines(wd, "end_ground"))
+        self.assertEqual(w.w["target"], list(self.POINT))
+        self.assertEqual([x["ref"] for x in lines(wd, "end_level")], ["actual_end"], "only the warning, as before")
+
+    def test_2_yd_or_more_across_is_not_changed(self):
+        wd, w = self.walk(ground=(-12675.8, -225.9, 37.9), ticks=5)   # 2.0 yd across
+        self.assertFalse(lines(wd, "end_ground"))
+        self.assertEqual(w.w["target"], list(self.POINT))
+
+    def test_less_than_arrive_dz_is_not_changed(self):
+        wd, w = self.walk(ground=(-12675.8, -227.9, 25.1), ticks=5)   # 14.9 yd up, arrive_dz 15
+        self.assertFalse(lines(wd, "end_ground"))
+
+
 class EndProbe(unittest.TestCase):
     def test_no_way_back_marks_the_end_a_trap(self):
         wd, w, probes = run(END, back_status="no_path")

@@ -294,6 +294,8 @@ DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
 # it starts from (the segment's from point, else the main) or path_plan's actual_end, within END_LEVEL_D2 across: one
 # end_level line (17:35 Stormwind: z 81 asked 2.8 yd across from the flight master's 109.6, 25 s round before heading)
 END_LEVEL_DZ, END_LEVEL_D2 = 15.0, 50.0
+# msg_c978cdb08615: a detour point of ours this close across to path_plan's complete end takes that end's z (_end_ground)
+END_GROUND_D2 = 2.0
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -3326,6 +3328,21 @@ class Walker:
                 return list(path[k - 1])
         return None
 
+    def _end_ground(self, seg, t, end):
+        """wow commander 2026-12-13 msg_c978cdb08615: a walk to a point the plan worked out itself (a detour point:
+        its "to" key Z, its check unknown; never an end the executor gave) whose complete path_plan ends less than
+        END_GROUND_D2 across from it but arrive_dz or more above / below: its z was a guess (18:59 STV, the end asked at
+        z 0, the detour point (-12675.8, -227.9) at z 10.2, the ground there 37.9). The walk's target takes the plan's
+        end (the ground) and one end_ground line says so. -> True when it did."""
+        to, chk = seg.get("to") if isinstance(seg.get("to"), dict) else {}, seg.get("check") or {}
+        if (end is None or t is None or to.get("key") != "Z" or not isinstance(chk, dict) or chk.get("state") != "unknown"
+                or d2(end, t) >= END_GROUND_D2 or abs(end[2] - t[2]) < self.cfg["arrive_dz"]):
+            return False
+        self.log("end_ground", segment=seg.get("n"), name=to.get("name"), was=r1(t), to=r1(end),
+                 dz=round(end[2] - t[2], 1), across_yd=round(d2(end, t), 1))
+        self.w["target"] = list(end)
+        return True
+
     def _end_level(self, seg, mp, t, end):
         """wow commander msg_81c854748ec7 (log only, nothing decided on it): the asked end t at least END_LEVEL_DZ above
         / below the walk's start (the segment's from point, else where the main stands) or path_plan's actual_end, and
@@ -4438,6 +4455,8 @@ class Walker:
         st = r.get("status")
         pts = [p for p in (pt(c) for c in r.get("checkpoints") or []) if p]
         end = pt(r.get("actual_end"))
+        if st == "complete" and self._end_ground(seg, t, end):
+            t = w["target"]                         # msg_c978cdb08615: a detour point of ours, on the ground there
         near = end is not None and d2(end, t) <= max(w["tol"], 5.0) and abs(end[2] - t[2]) <= self.cfg["arrive_dz"]
         jumped = ""
         stuck_here = st in ("partial", "no_path") and not near and \
