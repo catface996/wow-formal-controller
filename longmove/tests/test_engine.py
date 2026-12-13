@@ -4549,6 +4549,58 @@ class Riding(unittest.TestCase):
         self.assertTrue(w.split)
         self.assertIn("Owenblade", w.why)
 
+    def test_one_flying_or_back_on_map_0_at_the_station_gets_no_move_to_and_it_splits(self):
+        """wow commander 2026-12-13 msg_f81c2d4d0d70 (2): 17:13 Ironforge, the station stage began, then Owenheal
+        flipped back to map 0 and Owenfrost flew: 24 move_to to the platform went to him, all refused. Now neither
+        gets a move_to or a board, the ride waits (key astray, one ride_astray line a change) and stops split after
+        enter_max_s (60 s)."""
+        wd, _ = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+        mark = {}
+
+        def astray(x):
+            if (w.r or {}).get("stage") == "station" and "t" not in mark:
+                mark["t"] = x.now
+            if "t" in mark:
+                x.m["Owenfrost"].update(map=0, pos=[-4252.0, -1203.0, 395.0], flying=True, land=x.now + 1e6)
+                x.m["Owenheal"].update(map=0, pos=[-4839.5, -1317.7, 501.9])
+        wd.run(w, 300, each=astray)
+        self.assertIn("t", mark)
+        self.assertEqual(w.phase, "stopped")
+        self.assertTrue(w.split)
+        self.assertIn("Owenfrost（在飞行）", w.why)
+        self.assertIn("Owenheal（在 map 0）", w.why)
+        for n in ("Owenfrost", "Owenheal"):
+            self.assertFalse(wd.sent("move_to", n, since=mark["t"] + 1), n)
+        self.assertFalse(wd.sent("board_transport", since=mark["t"] + 1))
+        lines = [e for e in wd.events if e["event"] == "ride_astray"]
+        self.assertEqual([(e["stage"], e["members"], e["ride_map"]) for e in lines],
+                         [("station", {"Owenfrost": "在飞行", "Owenheal": "在 map 0"}, 369)])
+        waits = [e for e in wd.events if e["event"] == "wait" and e["key"] == "astray"]
+        self.assertEqual(len(waits), 1)
+        self.assertIn("不给他发 move_to", waits[0]["why"])
+
+    def test_one_back_in_the_station_in_time_and_the_ride_goes_on(self):
+        wd, sw_fp = self.tram_world()
+        w = walker(wd)
+        w.start("node:Stormwind")
+        mark = {}
+
+        def away(x):
+            if (w.r or {}).get("stage") == "station" and "t" not in mark:
+                mark["t"], mark["pos"] = x.now, list(x.m["Owenfrost"]["pos"])
+            if "t" in mark and x.now - mark["t"] < 20:
+                x.m["Owenfrost"].update(map=0, flying=True, land=x.now + 1e6)
+            elif "t" in mark and "back" not in mark:
+                mark["back"] = x.now
+                x.m["Owenfrost"].update(map=369, flying=False, pos=mark["pos"])
+        wd.run(w, 600, each=away)
+        self.assertEqual(w.phase, "arrived", w.why)
+        early = [c for c in wd.sent("move_to", "Owenfrost", since=mark["t"] + 1) if c[0] < mark["back"]]
+        self.assertFalse(early, "nothing to him while he was away")
+        self.assertTrue([e for e in wd.events if e["event"] == "ride_astray"])
+
     def test_a_loading_screen_during_the_ride_is_waited_out(self):
         wd, _ = self.tram_world()
         w = walker(wd)
@@ -4583,6 +4635,36 @@ class Riding(unittest.TestCase):
         car = wd.vehicle.view(boards[0][0])
         self.assertGreaterEqual(car["departs_in_sec"], 10, "boarded with time left")
         self.assertLess(d3(wd.m["Owentank"]["pos"], end), 10.0)
+
+    def test_a_boat_waits_for_one_flying_at_the_pier_no_board_for_anyone(self):
+        """msg_f81c2d4d0d70 (2), the ship's half: Owenblade on a flight while the party waits at the pier: no
+        board_transport (it would sail without him), no move_to to him, a wait; back before 60 s: the boat as usual."""
+        pier_a, pier_b, end = (100.0, 0.0, 0.0), (600.0, 0.0, 0.0), (650.0, 0.0, 0.0)
+        segs = [walk_seg(1, (0, 0, 0), pier_a, "Menethil"),
+                {"n": 2, "kind": "boat", "from": {"name": "Menethil", "pos": list(pier_a), "map": 0},
+                 "to": {"name": "Auberdine", "pos": list(pier_b), "map": 0},
+                 "info": {"path": 293, "transport": "Bravery"}, "seconds": 120},
+                walk_seg(3, pier_b, end, "终点")]
+        wd = World(segs)
+        wd.vehicle = Shuttle("s1", "ship", (100.0, 25.0, 0.0), (600.0, 25.0, 0.0), 0, wd.now, dock_s=30.0,
+                             move_s=60.0, reach=40.0, seen_yd=5000.0)
+        w = walker(wd)
+        w.start("0:650,0,0")
+        mark = {}
+
+        def fly(x):
+            if (w.r or {}).get("stage") == "dock" and "t" not in mark:
+                mark["t"], mark["pos"] = x.now, list(x.m["Owenblade"]["pos"])
+            if "t" in mark and x.now - mark["t"] < 40:
+                x.m["Owenblade"].update(flying=True, land=x.now + 1e6)
+            elif "t" in mark and "back" not in mark:
+                mark["back"] = x.now
+                x.m["Owenblade"].update(flying=False, pos=mark["pos"])
+        wd.run(w, 900, each=fly)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse([c for c in wd.sent("board_transport", since=mark["t"] + 1) if c[0] < mark["back"]])
+        self.assertFalse([c for c in wd.sent("move_to", "Owenblade", since=mark["t"] + 1) if c[0] < mark["back"]])
+        self.assertEqual([e["members"] for e in wd.events if e["event"] == "ride_astray"], [{"Owenblade": "在飞行"}])
 
     def deck_world(self, dock_s, walkers=("Owentank",) + GUARD_FOLLOW, lag=True, slow=False, old_end=True):
         """Menethil, 2026-12-08 04:15 (Supervisor): the docked ship's deck reaches 30 yd round its position at the pier

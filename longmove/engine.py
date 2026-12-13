@@ -5711,6 +5711,19 @@ class Walker:
             self.log("off_deck", members=sent, car=str(car["id"]), to=r1(land) if land is not None else None,
                      **({"failed": failed or None, "moved": moved, "all_off": True} if watch else {}))
 
+    def _astray(self, mem, alive, tram, mp):
+        """_ride's station / dock / board stages: the alive ones flying, or not on the ride's map (the tram's
+        tram_map; a ship's: the main's map) -> {name: why ("在飞行" / "在 map N")}."""
+        want = self.cfg["tram_map"] if tram else (mem.get(self.main) or {}).get("map")
+        out = {}
+        for n in alive:
+            m = mem[n]
+            if m.get("flying"):
+                out[n] = "在飞行"
+            elif want is not None and m.get("map") is not None and m.get("map") != want:
+                out[n] = f"在 map {m.get('map')}"
+        return out
+
     def _split_maps(self, mem, alive):
         maps = {mem[n].get("map") for n in alive}
         return len(maps) > 1
@@ -5825,6 +5838,25 @@ class Walker:
         age = max(0.0, now - float(v.get("ts") or now))       # how old these readings are
         if not tram:
             self._ship_stops(v, cars, now)                     # fix round 4 item 3: the stop a handoff's mark is for
+        if r["stage"] in ("station", "dock", "board"):
+            # wow commander 2026-12-13 msg_f81c2d4d0d70 (2): 17:13 Deeprun Tram, Owenheal / Owenfrost flipped back to
+            # map 0 after the station stage began, Owenfrost then flew: 24 move_to to the platform (map 369 points)
+            # went to him, all refused (on a flight path). One flying or not on the ride's map gets nothing; the ride
+            # waits for him, ASTRAY_MAX_S (enter_max_s) on: stop, split
+            astray = self._astray(mem, alive, tram, mp)
+            if astray:
+                r.setdefault("astray_t", now)
+                txt = "、".join(f"{n}（{w}）" for n, w in sorted(astray.items()))
+                if r.get("astray_log") != astray:
+                    r["astray_log"] = dict(astray)
+                    self.log("ride_astray", stage=r["stage"], members=astray, ride_map=c["tram_map"] if tram else
+                             (mem.get(self.main) or {}).get("map"))
+                if now - r["astray_t"] > c["enter_max_s"]:
+                    return self._stop(f"{txt} 不在{'地铁站' if tram else '码头'} {c['enter_max_s']:.0f} 秒，队伍分开了",
+                                      split=True)
+                return self._wait("astray", f"等{txt}回来：不在{'地铁站' if tram else '码头'}，不给他发 move_to")
+            r.pop("astray_t", None)
+            r.pop("astray_log", None)
         if r["stage"] == "enter":                              # tram: everyone into the entrance trigger
             entrance = pt((seg.get("from") or {}).get("pos"))
             if entrance is None:
