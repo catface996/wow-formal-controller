@@ -7,9 +7,9 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
 
     python3 -m grind [--center x,y | --centers "0:x,y,z;0:x,y,z"] [--radius 80] [--minutes 10]
                      [--targets "A,B"] [--quest-targets] [--only-targets] [--empty-s 60]
-                     [--notify term_...] [--parent-pid <控制台 pid>]
+                     [--notify term_...] [--notify-role commander] [--parent-pid <控制台 pid>]
 
-停止：写 `logs/grind.stop`，或者 `--minutes` 到时、父进程退出、有人死亡、连续 3 场异常战斗时自己停下。停下时用 `--notify` 发一条 orca 消息。日志在 `logs/grind.jsonl`。
+停止：写 `logs/grind.stop`，或者 `--minutes` 到时、父进程退出、有人死亡、连续 3 场异常战斗时自己停下。停下时用 `--notify` 发一条 orca 消息；`--notify-role <角色>`（可以给多个）经采集发给注册了这个角色、收 grind 事件的会话（`collector/README.md`「Orca 会话注册和静止检测」）。日志在 `logs/grind.jsonl`。
 
 ## 每秒一轮（`runner.py`；规则是纯函数，在 `core.py`）
 

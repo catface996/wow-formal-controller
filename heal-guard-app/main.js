@@ -774,6 +774,30 @@ async function openSightings() {
 }
 ipcMain.handle('sightings:open', () => openSightings());
 
+// ---- the Orca sessions (collector/orca.py, commander msg_047cc16917c9): GET /api/orca/sessions of the collector, read
+// only. -> {ok, sessions} or {ok: false, error} (the collector down or too old: the panel says 读取失败, not "none")
+function orcaSessions() {
+  const base = sightingsUrl();
+  if (!base) return Promise.resolve({ ok: false, error: 'collector/config.json 里 sightings_port 是 0：采集的 HTTP 服务关着' });
+  return new Promise((resolve) => {
+    const req = require('http').get(`${base}api/orca/sessions`, { timeout: 1500 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve({ ok: false, error: `HTTP ${res.statusCode}（采集还是旧版本？重启后才有会话）` });
+        try {
+          const j = JSON.parse(body);
+          resolve(Array.isArray(j.sessions) ? { ok: true, sessions: j.sessions } : { ok: false, error: '回答里没有 sessions' });
+        } catch { resolve({ ok: false, error: '回答不是 JSON' }); }
+      });
+    });
+    req.on('error', (e) => resolve({ ok: false, error: `连不上采集（${base}）：${e.code || e.message}` }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '采集 1.5 秒没回答' }); });
+  });
+}
+ipcMain.handle('orca:sessions', () => orcaSessions());
+
 // ---- 长途移动 (longmove/: python -m longmove serve, 127.0.0.1:<port of longmove/config.json, default 8772): plans with
 // the route module and walks the five. Started on first use as this app's child (--parent-pid: it exits with the
 // app; at quit it also gets its stop file, so a running move stops the main first). Its own page in an owned window.

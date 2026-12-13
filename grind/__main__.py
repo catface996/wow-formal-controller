@@ -16,6 +16,9 @@ def main(argv=None):
     ap.add_argument("--radius", type=float, default=None, help="yd round the centre (default 80)")
     ap.add_argument("--minutes", type=float, default=0.0, help="stop after this long (0: until stopped)")
     ap.add_argument("--notify", help="an Orca terminal handle told when grind stops")
+    ap.add_argument("--notify-role", action="append", default=[], choices=("commander", "navigator", "lizard", "supervisor"),
+                    help="also tell the Orca sessions registered with this role (the collector's /api/orca/notify, "
+                         "event grind); may be given more than once (wow commander msg_67bb4cbac3b0)")
     ap.add_argument("--targets", help="mob names picked first, comma separated (a kill quest's)")
     ap.add_argument("--only-targets", action="store_true", help="only the --targets names (and --quest-targets')")
     ap.add_argument("--quest-targets", action="store_true",
@@ -109,7 +112,7 @@ def main(argv=None):
     pid_file = LOGS / "grind.pid"
     pid_file.write_text(f"{os.getpid()} {utc()}", encoding="utf-8")
     try:
-        g = Grind(cfg, center=center, notify=a.notify, parent_pid=a.parent_pid)
+        g = Grind(cfg, center=center, notify=a.notify, parent_pid=a.parent_pid, notify_roles=a.notify_role)
         g.zones = list(g.zones) + avoid
         why = g.run()
     finally:

@@ -225,6 +225,10 @@ class _Handler(BaseHTTPRequestHandler):
             if u.path == "/api/party_items":
                 # 2026-12-09 (loot+ phase 0): bags, quest collect objectives, equipment, weapon skills, read only
                 return self._json(self.server.party_items())
+            if u.path == "/api/orca/sessions" and self.server.orca is not None:
+                return self._json(self.server.orca.list())
+            if u.path == "/api/idle/config" and self.server.idle is not None:
+                return self._json({"ok": True, "config": self.server.idle.config()})
             if u.path == "/api/quests/givers":
                 # 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): who has a quest for whom, cache and atlas together
                 return self._json(s.quest_givers(**quest_args(q, self.server.where, self.server.map_of,
@@ -242,11 +246,64 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
 
+def _body(handler, limit=16384):
+    """The request's JSON object body -> dict; raises ValueError (a 400) when it is not one."""
+    n = int(handler.headers.get("Content-Length") or 0)
+    if n <= 0 or n > limit:
+        raise ValueError("请求要一个 JSON 对象（Content-Length 1–16384）")
+    try:
+        d = json.loads(handler.rfile.read(n).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError("请求体不是合法的 JSON") from None
+    if not isinstance(d, dict):
+        raise ValueError("请求要一个 JSON 对象")
+    return d
+
+
+def _do_write(handler, method):
+    """POST / DELETE (2026-12-13, wow commander msg_67bb4cbac3b0): the Orca sessions and the idle watch's config."""
+    try:
+        if not handler._host_ok():
+            return handler._json({"error": "unexpected Host"}, 403)
+        u = urlparse(handler.path)
+        orca, idle = handler.server.orca, handler.server.idle
+        if method == "POST" and u.path == "/api/orca/register" and orca is not None:
+            b = _body(handler)
+            r = orca.register(b.get("handle"), b.get("role"), b.get("events"))
+            return handler._json(r, 200 if r.get("ok") else 400)
+        if method == "DELETE" and u.path.startswith("/api/orca/register/") and orca is not None:
+            return handler._json(orca.unregister(u.path.rsplit("/", 1)[1]))
+        if method == "POST" and u.path == "/api/orca/notify" and orca is not None:
+            b = _body(handler)
+            r = orca.notify(b.get("event"), b.get("text"), subject=b.get("subject"), role=b.get("role"))
+            return handler._json(r, 200 if r.get("ok") else 400)
+        if method == "POST" and u.path == "/api/idle/config" and idle is not None:
+            r = idle.set_config(_body(handler))
+            return handler._json(r, 200 if r.get("ok") else 400)
+        return handler._json({"error": f"no such path: {u.path}"}, 404)
+    except ValueError as e:
+        try:
+            handler._json({"ok": False, "error": str(e)[:200]}, 400)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        try:
+            handler._json({"ok": False, "error": f"{type(e).__name__}: {str(e)[:160]}"}, 500)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_Handler.do_POST = lambda self: _do_write(self, "POST")      # noqa: N815  (http.server's names)
+_Handler.do_DELETE = lambda self: _do_write(self, "DELETE")  # noqa: N815
+
+
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None, party_items=None):
+    def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None, party_items=None,
+                 orca=None, idle=None):
         super().__init__(addr, _Handler)
+        self.orca, self.idle = orca, idle   # collector/orca.py Registry, collector/idle.py IdleWatch (or None)
         self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
         self.party, self.bags = party, bags
         self.party_items = party_items or (lambda: {"ok": False, "error": "no party items here"})
@@ -261,13 +318,14 @@ class _Server(ThreadingHTTPServer):
 
 def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
           zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"},
-          bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None, party_items=None):
+          bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None, party_items=None, orca=None,
+          idle=None):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
     zone_of(member) -> its status zone now, or None (for /api/mappct?near=); party() -> the dict /api/party
     answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers; members: the party's names
     (/api/quests/givers checks member= and near=<member> against them; None: not checked); party_items() -> the dict
     /api/party_items answers (None: {"ok": false})."""
-    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members, party_items)
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members, party_items, orca, idle)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

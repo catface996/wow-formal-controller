@@ -28,8 +28,19 @@ const fakeReq = (rec) => {
 };
 const fakeHttp = {
   request: (u, opts) => fakeReq({ path: u && u.pathname ? u.pathname : String(u), method: (opts && opts.method) || 'GET', at: Date.now() }),
-  get: (u) => { const r = fakeReq({ path: String(u), method: 'GET' }); r.end(); return r; },
+  get: (u, opts, cb) => {
+    const a = httpAnswers[String(u)];
+    if (a && typeof cb === 'function') { // a canned answer (the 会话 panel's checks)
+      httpCalls.push({ path: String(u), method: 'GET' });
+      const req = new (require('events'))(); req.destroy = () => {};
+      const res = new (require('events'))(); res.statusCode = a.status; res.setEncoding = () => {};
+      setImmediate(() => { cb(res); res.emit('data', a.body); res.emit('end'); });
+      return req;
+    }
+    const r = fakeReq({ path: String(u), method: 'GET' }); r.end(); return r;
+  },
 };
+const httpAnswers = {}; // url -> {status, body}: answered instead of failing
 
 // ---------------------------------------------------------------- main.js
 const setPaths = {}; // app.setPath calls of main.js
@@ -172,16 +183,17 @@ let onLines = null;
 const realStatus = s;
 let fakeProcs = [];
 const timers = [];
+const intervals = []; // renderer.js setInterval calls
 const rsandbox = {
   document: { querySelector: (q) => (els[q] = els[q] || el()), querySelectorAll: () => [], createElement: el, createTextNode: el,
     createDocumentFragment: el, addEventListener() {}, activeElement: null },
   window: { guard: { onLines: (fn) => { onLines = fn; }, status: async () => realStatus, processes: async () => fakeProcs, subscribe() {}, onProcChanged() {} } },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
+  setInterval: (fn, ms) => { intervals.push({ fn, ms }); }, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
 ;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, offMapAlert, manualHint, allVisible,
-    TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
+    TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss, renderSessions, refreshSessions, shortHandle, ORCA_REFRESH_MS, KEY_LABEL })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
 // every line of the project's real logs formats without an error
@@ -427,6 +439,75 @@ for (const [m, sec] of [['Owentank', '30.45'], ['Owenlight', '30.96'], ['Owenbla
 f = j(R.format({ raw: '', rec: { t: T(1), member: 'Owenheal', questrate: 'accept', quest: 202 }, daemon: 'collector', member: null }));
 check('questrate of another kind: its fields, no error', f.type === 'event' && f.key === null
   && f.text === 'Owenheal 任务记录：{"questrate":"accept","quest":202}', f);
+
+// the standing-still watch and the Orca sessions (collector/idle.py, collector/orca.py; commander msg_67bb4cbac3b0,
+// msg_047cc16917c9): an alert is the key event 静止; sends and registrations plain rows; the 会话 panel read only
+{
+  const HC = 'term_09c83348-b7ba-43f1-a328-35d3367235b5';
+  const HN = 'term_0000aaaa-1111-2222-3333-444455556666';
+  const fc = (rec) => j(R.format({ raw: '', rec: { t: T(1), ...rec }, daemon: 'collector', member: null }));
+  check('shortHandle: term_ and 8 of the uuid', R.shortHandle(HC) === 'term_09c83348…' && R.shortHandle('x') === 'x' && R.shortHandle(null) === '?');
+  check('key kind 静止 exists', R.KEY_LABEL.idle === '静止');
+  let g = fc({ idle: 'alert', members: [{ name: 'Owenfrost', pos: [-1234.4, 567.6, 30.2], zone: 'Stranglethorn Vale', still_s: 181.2 }],
+    state: { travel: 'idle', longmove: 'moving', grind: true }, sent_to: [HC], dropped: null });
+  check('idle alert: key event 静止, who, text', g.type === 'event' && g.key === 'idle' && g.label === '静止' && g.who === 'Owenfrost'
+    && g.text === `Owenfrost 在 Stranglethorn Vale (-1234,568,30) 181.2 秒没动（travel idle，longmove moving，grind 在跑），已发给 term_09c83348…`, g);
+  g = fc({ idle: 'alert', members: [{ name: 'A', pos: [1, 2, 3], zone: 'Z', still_s: 200 }, { name: 'B', pos: [4, 5, 6], zone: 'Z', still_s: 190 }],
+    state: {}, sent_to: [], dropped: [HN] });
+  check('idle alert merged: no single who; nobody subscribed; dropped', g.key === 'idle' && g.who === null
+    && g.text === 'A 在 Z (1,2,3) 200 秒没动；B 在 Z (4,5,6) 190 秒没动（travel ?，longmove ?，grind 没在跑），没有会话订阅 idle（没发），term_0000aaaa… 在退避中没发', g);
+  g = fc({ idle: 'config', config: { enabled: true, distance_yd: 3, after_s: 180, min_gap_s: 60, report_dead: false, report_combat: false, members: { Owenheal: { after_s: 300 } } } });
+  check('idle config: a plain row', g.type === 'sys' && g.key === null && g.text === '静止检测开启：3 码内超过 180 秒算静止，两条消息至少隔 60 秒；单独设置 Owenheal 3 码 300 秒', g);
+  g = fc({ idle_error: 'KeyError: pos' });
+  check('idle error: an error, not a member row', g.type === 'fail' && g.key === 'error' && /静止检测出错/.test(g.text), g);
+  g = fc({ orca: 'register', handle: HC, role: 'commander', events: ['all'], updated: false });
+  check('orca register', g.type === 'sys' && g.key === null && g.text === '注册会话 term_09c83348…：commander，收 all', g);
+  g = fc({ orca: 'register', handle: HC, role: 'lizard', events: ['grind', 'idle'], updated: true });
+  check('orca register again: 更新', g.text === '更新会话 term_09c83348…：lizard，收 grind、idle', g);
+  g = fc({ orca: 'unregister', handle: HC });
+  check('orca unregister', g.text === '注销会话 term_09c83348…', g);
+  g = fc({ orca_send: 'ok', event: 'idle', handle: HC, message_id: 'msg_1' });
+  check('orca send ok', g.type === 'event' && g.key === null && g.text === 'idle 消息已发给 term_09c83348…（msg_1）', g);
+  g = fc({ orca_send: 'failed', event: 'grind', handle: HC, error: 'exit 1: no such terminal', kind: 'error', fails: 2, backoff_s: 120 });
+  check('orca send failed: a failure row, not a key event', g.type === 'fail' && g.key === null
+    && g.text === 'grind 消息发给 term_09c83348… 失败：exit 1: no such terminal（连续 2 次，120 秒内不再发给它）', g);
+  g = fc({ orca_send: 'dropped', event: 'idle', handles: [HC, HN] });
+  check('orca send dropped', g.key === null && g.text === 'idle 消息没发给 term_09c83348…、term_0000aaaa…：在退避中（或队列满）', g);
+  g = fc({ orca_error: 'orca_sessions.json 读不了' });
+  check('orca error', g.type === 'fail' && g.key === 'error', g);
+
+  // the panel
+  const now = 1765650000;
+  let rows = j(R.renderSessions({ ok: true, sessions: [
+    { handle: HN, role: 'navigator', events: ['grind', 'idle'], registered_t: now - 600, send: {} },
+    { handle: HC, role: 'commander', events: ['all'], registered_t: now - 900,
+      send: { fails: 3, until: now + 240, dropped: 4, last: { t: now - 20, ok: false, error: 'timeout' } } },
+  ] }, now));
+  const body = els['#orca-rows'];
+  check('sessions: one row each, handle cut, full on hover', rows.length === 2 && body.children.length === 2
+    && body.children[1].children[0].textContent === 'term_09c83348…' && body.children[1].children[0].title === HC, rows);
+  check('sessions: role, events, never sent', rows[0].role === 'navigator' && rows[0].events === 'grind、idle' && rows[0].last === '还没发过'
+    && rows[0].until === '' && rows[0].dropped === '0', rows[0]);
+  check('sessions: last failure, backoff until, dropped', /失败：timeout$/.test(rows[1].last) && rows[1].lastOk === false
+    && /（连续失败 3 次）$/.test(rows[1].until) && rows[1].dropped === '4' && rows[1].registered !== '?', rows[1]);
+  check('sessions: summary and backoff warning', els['#orca-summary'].textContent === '2 个会话' && els['#orca-warn'].textContent === '1 个在退避中'
+    && els['#orca'].classList.contains('warn'));
+  rows = j(R.renderSessions({ ok: true, sessions: [{ handle: HC, role: 'commander', events: ['all'], registered_t: now,
+    send: { fails: 1, until: now - 5, dropped: 0, last: { t: now - 65, ok: true, message_id: 'msg_2' } } }] }, now));
+  check('sessions: a backoff that ended is not shown; success', rows[0].until === '' && / 成功$/.test(rows[0].last)
+    && !els['#orca'].classList.contains('warn'), rows);
+  rows = R.renderSessions({ ok: true, sessions: [] }, now);
+  check('sessions: none registered', rows.length === 0 && els['#orca-summary'].textContent === '没有会话'
+    && /没有注册的会话/.test(body.children[0].children[0].textContent));
+  rows = R.renderSessions({ ok: false, error: '连不上采集（http://127.0.0.1:8771/）：ECONNREFUSED' }, now);
+  check('sessions: collector down -> 读取失败, not an empty list', rows === null && els['#orca-summary'].textContent === '读取失败'
+    && body.children.length === 1 && /^读取失败：连不上采集/.test(body.children[0].children[0].textContent) && els['#orca'].classList.contains('warn'));
+  check('sessions: refreshed every 10 s', R.ORCA_REFRESH_MS === 10000 && intervals.some((x) => x.ms === 10000 && x.fn === R.refreshSessions), intervals.map((x) => x.ms));
+  const rsrc = fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8');
+  const psrc = fs.readFileSync(path.join(appDir, 'preload.js'), 'utf8');
+  check('sessions: read only (no register / delete from the UI)', !/orca:(register|unregister|delete)|api\/orca\/register|method:\s*'(POST|DELETE)'.*orca/.test(rsrc + psrc)
+    && /orcaSessions: \(\) => ipcRenderer\.invoke\('orca:sessions'\)/.test(psrc));
+}
 check('grind: pull_pair passes', grindOnly({ pull_pair: [{ name: 'a' }, { name: 'b' }] }));
 f = g({ pull_pair: [{ name: 'Kurzen Medicine Man', level: 33, yd: 20 }, { name: 'Kurzen Jungle Fighter', level: 33, yd: 26 }], apart_yd: 6, waited_s: 61 }, 'grind', null);
 check('grind pull_pair', f.label === '刷怪' && f.key === null
@@ -2290,6 +2371,22 @@ async function linuxChecks() {
   try { await R.refresh(); } catch (e) { threw = e; }
   check('alert element follows refresh', !threw && els['#alert'] && typeof els['#alert'].textContent === 'string', threw && threw.stack);
 
+  // main.js: the 会话 panel's read (GET 127.0.0.1:8771/api/orca/sessions); the collector down is an error, not "none"
+  {
+    const url = `${M.sightingsUrl()}api/orca/sessions`;
+    let r = j(await H['orca:sessions']());
+    check('orca:sessions: collector down -> ok false', r.ok === false && /连不上采集/.test(r.error) && httpCalls.some((c) => c.path === url), r);
+    httpAnswers[url] = { status: 200, body: JSON.stringify({ sessions: [{ handle: 'term_09c83348-b7ba-43f1-a328-35d3367235b5', role: 'commander', events: ['all'] }] }) };
+    r = j(await H['orca:sessions']());
+    check('orca:sessions: the list', r.ok === true && r.sessions.length === 1 && r.sessions[0].role === 'commander', r);
+    httpAnswers[url] = { status: 404, body: 'not found' };
+    r = j(await H['orca:sessions']());
+    check('orca:sessions: an old collector (404)', r.ok === false && /HTTP 404/.test(r.error), r);
+    httpAnswers[url] = { status: 200, body: '<html>' };
+    r = j(await H['orca:sessions']());
+    check('orca:sessions: not JSON', r.ok === false && /不是 JSON/.test(r.error), r);
+    delete httpAnswers[url];
+  }
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`${passed} passed, ${failed} failed (${lines} real log lines, ${other} without a format, ${realGroups.length} rows after folding)`);
   process.exit(failed ? 1 : 0);

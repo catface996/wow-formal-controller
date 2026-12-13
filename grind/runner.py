@@ -80,7 +80,8 @@ def live_sheep():
 class Grind:
     def __init__(self, cfg, center=None, notify=None, parent_pid=0, clock=time.time, sleep=time.sleep,
                  client=None, http=get_json, record=None, log_path=None, zones=None, pull_mark=None,
-                 lootplus_root=None, post=post_json, sheep=None, water=None, mob_zones_path=None, seed_logs=None):
+                 lootplus_root=None, post=post_json, sheep=None, water=None, mob_zones_path=None, seed_logs=None,
+                 notify_roles=(), notify_http=None):
         self.cfg = dict(core.DEFAULTS, **(cfg or {}))
         self.clock, self.sleep, self.http = clock, sleep, http
         c = ccfg.load()
@@ -122,6 +123,11 @@ class Grind:
         self.water = water or self._water
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
         self.quest_dropped = {}                # msg_1b34a830e981: targets of other zones (name -> their zones)
+        # msg_67bb4cbac3b0: --notify-role: the sessions of these roles, through the collector (collector/orca.py)
+        self.notify_roles = list(notify_roles or [])
+        if notify_http is None:
+            from collector.orca import notify_http
+        self.notify_http = notify_http
         self.here_zone = None                  # the main's zone in the last record
         self.mob_zones_path = MOB_ZONES if mob_zones_path is None else mob_zones_path
         self.seed_logs = LOGS if seed_logs is None else Path(seed_logs)
@@ -618,6 +624,12 @@ class Grind:
         return why
 
     def tell(self, text):
+        for role in self.notify_roles:
+            try:
+                r = self.notify_http("grind", text, role=role, subject="grind 停了")
+                self.log(notify=role, ok=bool((r or {}).get("ok")), to=(r or {}).get("to"), error=(r or {}).get("error"))
+            except Exception as e:  # noqa: BLE001
+                self.log(notify=role, ok=False, error=f"{type(e).__name__}: {str(e)[:120]}")
         if not self.notify:
             return
         try:

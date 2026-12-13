@@ -414,6 +414,18 @@ Supervisor msg_3430340156c4 D（只加日志，不改行为）：2026-12-11 07:0
 - **写失败不影响这一轮**：`Trace.write` 兜住所有异常，记录、快照、统计照常；每分钟统计里多 `mobtrace: {"lines", "failed", "error"}`（这一分钟写了几行、失败几次、最后一次失败的原因；这一分钟没有战斗轮时没有这一项）。控制台统计行加"，怪物目标追踪 N 行（写入失败 K 次：原因）"。控制台不读这个文件（`heal-guard-app/main.js` 只读各模块自己的日志和 `EXTRA_LOGS`）。
 - 读：`python scripts/mobtrace.py --since 2026-12-11T07:04 --until 2026-12-11T07:06 [--mob <id 或名字的一部分>] [--member Owenheal] [--logs <目录>]`：先读 `mobtrace.jsonl` 再读 `mobtrace.1.jsonl`（审查 review-spot-trail-cd-20261211 第 6 条：两次读之间正好改名时，刚读的当前文件就是改名后的 `.1`，不会漏掉；`.1` 在读的过程中变了，两份都重读，最多 3 次，同一轮的行只列一次），每只怪一段、每轮一行：时间、目标（队员写名字）、`attacking`、有没有位置、血量、谁看到、`nearest`、标记（种类和剩余秒数），和上一轮不同的字段后面打 `*`（标记只比种类，秒数每轮都变），中间有一轮这一行里没有它时（记录里没有它，或它在远处闲着、没写）写一行"(not in this round's line)"，每段最后数每个字段变了几次；有 `marks_error` 的轮次在开头数一下；`--member` 另列这个队员每轮的 `combat` / `attacked` / 攻击者，不给 `--mob` 时只列打过或盯过它的怪。
 
+## Orca 会话注册和静止检测（2026-12-13，wow 指挥官 msg_67bb4cbac3b0、msg_de7aeecb0fca、msg_047cc16917c9）
+
+采集进程里登记 Orca 会话（`orca.py`），出事时直接发 orca 消息给它们；第一种事件是有人站着不动（`idle.py`）。接口在视野缓存的 HTTP 服务上（只绑 127.0.0.1，`sightings_port`，默认 8771），代码里不预设任何会话。
+
+- **注册**：`POST /api/orca/register {"handle": "term_<uuid>", "role": "commander|navigator|lizard|supervisor", "events": ["idle","grind","longmove"] 或 ["all"]（默认）}`；同一个 handle 再注册是替换（回答 `updated: true`）；最多 16 个。`DELETE /api/orca/register/<handle>` 注销，`GET /api/orca/sessions` 列出（每个会话的 `send`：`fails`、`until`（退避到的时刻）、`dropped`、`last`（上次发送的时间、成功与否、message_id 或错误））。存在 `data/orca_sessions.json`，采集重启后照用。
+- **命令行**（走上面的 HTTP，采集要在运行）：`python3 -m collector.orca register <handle> <role> [--events idle,grind]`、`unregister <handle>`、`list`、`notify <event> <text> [--role R] [--subject S]`。
+- **发送**：`POST /api/orca/notify {"event", "text", "role"?, "subject"?}` 发给收这个事件（或 all）的会话，role 给了只发这个角色。后台线程排队（最多 64 条），每条 `orca orchestration send --to <handle> --type status --subject … --body-file <临时文件>`：参数列表、不经 shell，正文放文件里（正文里的 `--` 不会被当成参数），主题开头的 `-` 换成全角，最长 80 字；不带 `--from`。失败后这个会话退避 60 秒，每再失败一次翻倍，最多 900 秒；退避期间的消息直接丢掉、计数（`dropped`），不重试。日志：`orca`（register / unregister）、`orca_send`（ok / failed / dropped）、`orca_error`。
+- **grind**：`--notify-role commander`（可以给多个）停下时经 `/api/orca/notify` 发 `grind` 事件；原来的 `--notify <handle>` 照旧。
+- **静止**：一个人 `distance_yd`（默认 3）码内超过 `after_s`（默认 180）秒，算静止。每次站住只报一次，走出 `distance_yd` 码重新计时；几个人同时到点合成一条，两条之间至少隔 `min_gap_s`（默认 60）秒（这期间到点的并进下一条）。飞行、坐船、读不到不算（重新计时）；死亡、战斗中默认也不算（`report_dead`、`report_combat` 默认 false）。消息（主题「角色静止」）写谁、在哪个区域和坐标、多久没动、战斗 / 生死，加上模块 2 的 travel 状态、长途移动的阶段、grind 在不在跑，最后一句「请领航员确认是否卡住，必要时 unstuck 或重新 longmove」。日志一行 `{"idle": "alert", members, state, sent_to, dropped}`，控制台关键事件「静止」（只显示）。
+- **静止的设置**：`config.local.json` 的 `"idle": {"enabled", "distance_yd" (1–50), "after_s" (30–3600), "min_gap_s" (10–3600), "report_dead", "report_combat", "members": {"Owenheal": {"distance_yd", "after_s"}}}`；`GET /api/idle/config` 看，`POST /api/idle/config`（同样的键，只改给出的）改，改的存在 `data/idle_config.json`，盖过 `config.local.json`，立即生效（日志 `{"idle": "config"}`）。
+- 测试：`collector/tests/test_orca.py`。
+
 ## 读取（给其他模块）
 
 ```python
@@ -432,6 +444,7 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
 - `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；每个会话复用一条 HTTPS 连接（见上面"MCP 客户端：复用连接"）；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
+- `orca.py` / `idle.py`：Orca 会话注册和发送、静止检测（见上）。
 - `party_items.py`：`data/party_items.json` 的格式，把 `inventory` / `quest_log` / `equipment` / `skills` 的回复变成文件里的各节（纯函数，见上面"队员物品"）。
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。

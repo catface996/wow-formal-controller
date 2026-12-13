@@ -8,7 +8,7 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', idle: '静止', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条；在船、电车上（守护只观察）气在掉：每次一条；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
@@ -16,6 +16,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   retreat: '大撤退（公共模块统一判断，2026-12-06）：开始（威胁、门槛、队伍实力、每只怪的分量）、不撤的原因、结束（脱离战斗 / 来路用完 / 走不动 / 撤了 20 秒同一只怪还在打同一个人）；各人来路走完、冰霜新星、停止攻击、撤退中的瞬发治疗、有人被 3 只以上围着打且血低于 50% 时治疗停下照常加血',
   trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
   loot: '战后拾取 loot+（lootplus，默认关）：每轮的汇总、待人工分配、让位、停止、需要卖店、拾取方式警告（loot 永远不销毁物品；旧日志里的清理行照样显示）',
+  idle: '静止（采集，collector/idle.py）：有人 N 码内超过 T 秒没动（默认 3 码、180 秒；飞行、坐船、死亡、战斗中不算），每次站住只报一次，多人合并，至少隔 60 秒；同时发给订阅 idle 的 Orca 会话（只显示，不做动作）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取', grind: '刷怪' };
 // row types of the full pane (format() sets f.type)
@@ -244,6 +245,9 @@ function mobtraceSummary(s) {
   return `，怪物目标追踪 ${m.lines ?? 0} 行${m.failed ? `（写入失败 ${m.failed} 次${m.error ? '：' + m.error : ''}）` : ''}`;
 }
 
+// an Orca terminal handle cut for a row: term_ and the first 8 of its uuid (the full one on hover in the 会话 panel)
+function shortHandle(h) { return typeof h === 'string' && /^term_[0-9a-f]{8}-/.test(h) ? h.slice(0, 13) + '…' : String(h ?? '?'); }
+
 function formatCollector(r, t) {
   if (r.started) return { t, type: 'sys', cls: 'c-event', label: '启动', text: `每 ${r.poll_s} 秒读一次 ${(r.members || []).length} 人的 look，status（${(r.status_fields || []).join('/')}）每人每 ${r.status_s} 秒一次，怪物范围 ${r.range_yd} 码${r.bags_s ? `，包裹每人每 ${r.bags_s} 秒看一次（≤ ${r.bags_low_free} 格提醒）` : r.bags_s === 0 ? '，不看包裹' : ''}${lootplusTun(r, null, '每人每')}${r.sightings ? '，视野缓存 ' + r.sightings : ''}${r.parent_pid ? '' : '（不是应用启动的）'}` };
   if (r.summary) {
@@ -252,6 +256,35 @@ function formatCollector(r, t) {
     return { t, type: 'sys', cls: 'c-event', label: '统计', text: `${s.seconds} 秒 ${s.rounds} 轮，每秒 ${s.calls_per_s} 次调用（look ${s.look}，status ${s.status}${s.wide_look != null ? `，宽视野 look ${s.wide_look}` : ''}），每轮平均 ${s.round_ms_avg} ms、最慢 ${s.round_ms_max} ms${roundTiming(s)}`
       + `${lf ? '，look 失败 ' + lf : ''}${s.timeouts ? '，超时 ' + s.timeouts + ' 人次' : ''}${s.status_failed ? '，status 失败 ' + s.status_failed : ''}${s.write_failed ? '，写入失败 ' + s.write_failed : ''}${s.errors ? '，出错 ' + s.errors : ''}${s.bags ? `，看包裹 ${s.bags} 次${s.bags_failed ? `（失败 ${s.bags_failed}）` : ''}` : ''}${lootplusSummary(s)}${mobtraceSummary(s)}${backoffSummary(s.backoff)}${s.mcp_conn ? '，' + connText(s.mcp_conn) : ''}` };
   }
+  // the standing-still watch and the Orca sessions (collector/idle.py, collector/orca.py; commander msg_67bb4cbac3b0):
+  // an idle alert is the key event 静止 (display only); sends, registrations and their errors are plain rows
+  if (r.idle === 'alert') {
+    const ms = Array.isArray(r.members) ? r.members : [];
+    const st = r.state || {};
+    const who = ms.map((x) => `${x.name || '?'} 在 ${x.zone || '?'}${Array.isArray(x.pos) ? ` (${x.pos.slice(0, 3).map((v) => Math.round(v)).join(',')})` : ''} ${x.still_s ?? '?'} 秒没动`).join('；');
+    const to = Array.isArray(r.sent_to) ? r.sent_to : [];
+    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : '，没有会话订阅 idle（没发）';
+    const dropped = Array.isArray(r.dropped) && r.dropped.length ? `，${r.dropped.map(shortHandle).join('、')} 在退避中没发` : '';
+    return { t, type: 'event', cls: 'c-incident', label: '静止', key: 'idle', who: ms.length === 1 ? ms[0].name : null,
+      text: `${who || '?'}（travel ${st.travel || '?'}，longmove ${st.longmove || '?'}，grind ${st.grind ? '在跑' : '没在跑'}）${sent}${dropped}` };
+  }
+  if (r.idle === 'config') {
+    const c = r.config || {};
+    const per = c.members && Object.keys(c.members).length ? `；单独设置 ${Object.entries(c.members).map(([n, v]) => `${n} ${v.distance_yd ?? c.distance_yd} 码 ${v.after_s ?? c.after_s} 秒`).join('、')}` : '';
+    return { t, type: 'sys', cls: 'c-event', label: '静止', key: null,
+      text: `静止检测${c.enabled === false ? '关闭' : '开启'}：${c.distance_yd ?? '?'} 码内超过 ${c.after_s ?? '?'} 秒算静止，两条消息至少隔 ${c.min_gap_s ?? '?'} 秒${c.report_combat ? '，战斗中也报' : ''}${c.report_dead ? '，死亡也报' : ''}${per}` };
+  }
+  if (r.idle_error) return { t, type: 'fail', cls: 'c-error', label: '静止', key: 'error', text: `静止检测出错（不影响采集）：${r.idle_error}` };
+  if (r.orca === 'register') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null,
+    text: `${r.updated ? '更新' : '注册'}会话 ${shortHandle(r.handle)}：${r.role || '?'}，收 ${(r.events || []).join('、') || '?'}` };
+  if (r.orca === 'unregister') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null, text: `注销会话 ${shortHandle(r.handle)}` };
+  if (r.orca_send === 'ok') return { t, type: 'event', cls: 'c-event', label: '会话', key: null,
+    text: `${r.event || '?'} 消息已发给 ${shortHandle(r.handle)}${r.message_id ? `（${r.message_id}）` : ''}` };
+  if (r.orca_send === 'failed') return { t, type: 'fail', cls: 'c-error', label: '会话', key: null,
+    text: `${r.event || '?'} 消息发给 ${shortHandle(r.handle)} 失败：${r.error || '?'}（连续 ${r.fails ?? '?'} 次，${r.backoff_s ?? '?'} 秒内不再发给它）` };
+  if (r.orca_send === 'dropped') return { t, type: 'event', cls: 'c-incident', label: '会话', key: null,
+    text: `${r.event || '?'} 消息没发给 ${(r.handles || []).map(shortHandle).join('、') || '?'}：在退避中（或队列满）` };
+  if (r.orca_error) return { t, type: 'fail', cls: 'c-error', label: '会话', key: 'error', text: `会话出错（不影响采集）：${r.orca_error}` };
   if (r.config) return { t, type: 'sys', cls: 'c-event', label: '设置', text: `轮询 ${r.config.poll_s} 秒，status 每 ${r.config.status_s} 秒，范围 ${r.config.range_yd} 码（原来 ${r.was?.poll_s} 秒 / ${r.was?.status_s} 秒 / ${r.was?.range_yd} 码）${r.config.bags_s ? `，包裹每 ${r.config.bags_s} 秒、≤ ${r.config.bags_low_free} 格提醒` : r.config.bags_s === 0 ? '，不看包裹' : ''}${r.config.bags_s != null ? `（原来${r.was?.bags_s ? ` ${r.was.bags_s} 秒、${r.was?.bags_low_free} 格` : '不看'}）` : ''}${lootplusTun(r.config, r.was, '每')}` };
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `collector/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.sightings_error) return { t, type: 'fail', cls: 'c-error', label: '视野缓存', text: `视野缓存出错（不影响采集）：${r.sightings_error}（第 ${r.count} 次）`, key: 'error' };
@@ -1853,6 +1886,66 @@ function toggleProcs() {
 $('#proc-toggle').onclick = toggleProcs;
 $('#proc-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleProcs(); } };
 window.guard.onProcChanged(() => refreshProcs());
+
+// ---- the 会话 panel (commander msg_047cc16917c9): the Orca sessions registered in the collector, read only (register /
+// unregister with python3 -m collector.orca); every 10 s. The collector down: 读取失败 and why, never an empty table
+const ORCA_REFRESH_MS = 10000;
+const clock = (sec) => (Number.isFinite(sec) && sec > 0 ? new Date(sec * 1000).toLocaleString('zh-CN', { hour12: false }) : '');
+function sessionRow(x, nowS) {
+  const st = x.send || {};
+  const last = st.last;
+  const until = Number(st.until) > nowS ? clock(Number(st.until)) : '';
+  return {
+    handle: shortHandle(x.handle), full: String(x.handle ?? '?'), role: x.role || '?', events: (x.events || []).join('、') || '?',
+    registered: clock(Number(x.registered_t)) || '?',
+    last: last ? `${clock(Number(last.t))} ${last.ok ? '成功' : '失败：' + (last.error || '?')}` : '还没发过', lastOk: last ? !!last.ok : null,
+    until: until ? `${until}（连续失败 ${st.fails ?? '?'} 次）` : '', dropped: String(st.dropped || 0),
+  };
+}
+function renderSessions(r, nowS = Date.now() / 1000) {
+  const body = $('#orca-rows');
+  body.replaceChildren();
+  const bad = !r || !r.ok;
+  if (bad) {
+    const tr = document.createElement('tr'); tr.className = 'none';
+    const c = td(`读取失败：${(r && r.error) || '?'}`, 'bad'); c.colSpan = 7; tr.append(c); body.append(tr);
+    $('#orca-summary').textContent = '读取失败';
+    $('#orca-warn').textContent = (r && r.error) || '';
+    $('#orca').classList.add('warn');
+    return null;
+  }
+  const rows = r.sessions.map((x) => sessionRow(x, nowS));
+  for (const x of rows) {
+    const tr = document.createElement('tr');
+    const h = td(x.handle, 'handle'); h.title = x.full;
+    tr.append(h, td(x.role), td(x.events), td(x.registered), td(x.last, x.lastOk === false ? 'bad' : x.lastOk ? 'good' : ''),
+      td(x.until, x.until ? 'bad' : ''), td(x.dropped, x.dropped !== '0' ? 'bad' : ''));
+    body.append(tr);
+  }
+  if (!rows.length) {
+    const tr = document.createElement('tr'); tr.className = 'none';
+    const c = td('没有注册的会话（python3 -m collector.orca register <handle> <role>）'); c.colSpan = 7; tr.append(c); body.append(tr);
+  }
+  const backoff = rows.filter((x) => x.until).length;
+  $('#orca-summary').textContent = rows.length ? `${rows.length} 个会话` : '没有会话';
+  $('#orca-warn').textContent = backoff ? `${backoff} 个在退避中` : '';
+  $('#orca').classList.toggle('warn', !!backoff);
+  return rows;
+}
+async function refreshSessions() {
+  let r;
+  try { r = window.guard.orcaSessions ? await window.guard.orcaSessions() : { ok: false, error: '这个窗口的程序太旧，重启控制台后才有' }; }
+  catch (e) { r = { ok: false, error: String(e && e.message || e) }; }
+  return renderSessions(r);
+}
+function toggleSessions() {
+  const closed = $('#orca').classList.toggle('closed');
+  $('#orca-caret').textContent = closed ? '▸' : '▾';
+  $('#orca-hint').textContent = closed ? '展开' : '收起';
+  if (!closed) refreshSessions();
+}
+$('#orca-toggle').onclick = toggleSessions;
+$('#orca-toggle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSessions(); } };
 $('#btn-settings').onclick = () => $('#settings').classList.toggle('hidden');
 $('#btn-longmove').onclick = async () => {
   say('打开长途移动…', true);
@@ -1906,3 +1999,5 @@ window.guard.subscribe();
 refresh().then(refreshProcs);
 setInterval(refresh, 2000);
 setInterval(refreshProcs, 4000);
+refreshSessions();
+setInterval(refreshSessions, ORCA_REFRESH_MS);

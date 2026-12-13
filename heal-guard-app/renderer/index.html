@@ -51,6 +51,20 @@
   </div>
 </section>
 
+<section class="procs closed" id="orca">
+  <div class="procs-hd" id="orca-toggle" role="button" tabindex="0" title="点击展开 / 收起会话表：在采集里注册、收提醒的 Orca 会话（只读；注册和注销用 python3 -m collector.orca）">
+    <span class="caret" id="orca-caret">▸</span>
+    <h2>会话</h2>
+    <span class="count" id="orca-summary">读取中…</span>
+    <span id="orca-warn" class="warn-text"></span>
+    <span class="spacer"></span>
+    <span class="hint" id="orca-hint">展开</span>
+  </div>
+  <div class="proc-table" id="orca-table">
+    <table><thead><tr><th>会话</th><th>角色</th><th>收哪些事件</th><th>注册时间</th><th>上次发送</th><th>退避到</th><th>丢弃</th></tr></thead><tbody id="orca-rows"></tbody></table>
+  </div>
+</section>
+
 <main>
   <section class="pane">
     <div class="pane-hd">

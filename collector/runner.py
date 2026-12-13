@@ -117,7 +117,9 @@ from pathlib import Path
 from . import config, logfile, mcp, record, sightings_http, snapshot
 from . import atlas as atlas_mod
 from . import drinks as drinks_mod
+from . import idle as idle_mod
 from . import mobtrace
+from . import orca as orca_mod
 from . import party_items as items_mod
 from . import sightings as sightings_mod
 from questrate import core as questrate
@@ -271,6 +273,15 @@ class Collector:
         self.items_err = {}       # (member, read) -> why its reads of that kind fail, while they do
         self.http = None
         self.last_pos = {}        # member -> pos in the last record (the page's ?near=)
+        # wow commander 2026-12-13 msg_67bb4cbac3b0 / msg_de7aeecb0fca: the Orca sessions to tell things to
+        # (data/orca_sessions.json next to the snapshot) and the standing-still watch of the five
+        self.orca = orca_mod.Registry(self.snapshot_path.with_name("orca_sessions.json"), log=self.log)
+        try:
+            idle_local = (config.read_raw(self.config_path) or {}).get("idle")
+        except (OSError, ValueError):
+            idle_local = None
+        self.idle = idle_mod.IdleWatch(idle_local, override_path=self.snapshot_path.with_name("idle_config.json"),
+                                       members=list(self.members), log=self.log)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
         self.sight_errors = 0
         self.stats = self._new_stats()
@@ -934,6 +945,43 @@ class Collector:
                 self.log({"sightings_error": f"{type(e).__name__}: {str(e)[:200]}", "count": self.sight_errors,
                           "at": where(e)})
 
+    def idle_tick(self, rec, now=None):
+        """The standing-still watch's round (collector/idle.py): an alert goes to the sessions that take "idle"
+        (collector/orca.py) and into the log ({"idle": "alert"}: the console's key event). Never breaks the loop."""
+        try:
+            alert = self.idle.feed(rec, self.clock() if now is None else now, state=self.idle_state)
+            if not alert:
+                return None
+            sent = self.orca.notify("idle", alert["text"], subject="角色静止")
+            self.log({"idle": "alert", "members": [{k: x.get(k) for k in ("name", "pos", "zone", "still_s")}
+                                                   for x in alert["members"]],
+                      "state": alert["state"], "sent_to": sent.get("to"), "dropped": sent.get("dropped") or None})
+            return alert
+        except Exception as e:  # noqa: BLE001
+            self.log({"idle_error": f"{type(e).__name__}: {str(e)[:160]}"})
+            return None
+
+    def idle_state(self):
+        """An idle alert's state: module 2's travel state, the long move's phase (127.0.0.1:8772, 1 s), grind running."""
+        st = {}
+        try:
+            p = self.party_state()
+            st["travel"] = (p.get("travel") or {}).get("state") if p.get("ok") else None
+        except Exception:  # noqa: BLE001
+            st["travel"] = None
+        try:
+            import urllib.request
+            with urllib.request.urlopen("http://127.0.0.1:8772/api/longmove?brief=1", timeout=1.0) as r:
+                st["longmove"] = json.loads(r.read().decode("utf-8")).get("phase")
+        except Exception:  # noqa: BLE001
+            st["longmove"] = None
+        try:
+            pid = int((self.log_dir / "grind.pid").read_text().split()[0])
+            st["grind"] = pid_alive(pid)
+        except (OSError, ValueError, IndexError):
+            st["grind"] = False
+        return st
+
     def party_state(self):
         """/api/party (2026-12-06, add-only): module 2's travel hold and retreat as it last wrote them for the guards
         (data/guards/<member>.json next to the snapshot; the five files carry the same judgement, the newest one is
@@ -960,12 +1008,13 @@ class Collector:
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
                                              zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
                                              party=self.party_state, bags=self.bags_state, members=list(self.members),
-                                             party_items=self.items_state)
+                                             party_items=self.items_state, orca=self.orca, idle=self.idle)
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
         if self.atlas is not None:
             self.atlas.start()   # its writer thread: data/atlas.json when something changed
+        self.orca.start()        # its sender thread (collector/orca.py)
         return self.http
 
     def _count(self, rec, looks, statuses, waiting):
@@ -1139,6 +1188,7 @@ class Collector:
                     rec = self.round()
                     if not quiet:
                         self._print(line(rec))
+                    self.idle_tick(rec)
                 except Exception as e:  # noqa: BLE001  one bad round must not stop the party's eyes
                     self.stats["errors"] += 1
                     if self.stats["errors"] in (1, 10) or self.stats["errors"] % 60 == 0:
@@ -1159,6 +1209,7 @@ class Collector:
         return 0
 
     def close(self):
+        self.orca.close()
         if self.http is not None:
             try:
                 self.http.shutdown()
