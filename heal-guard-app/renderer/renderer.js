@@ -396,7 +396,13 @@ function formatCommon(r, t) {
   if (r.config_error) return { t, type: 'fail', cls: 'c-error', label: '设置', text: `common/config.json 读不了：${r.config_error}`, key: 'error' };
   if (r.stage_error || r.stage_ok) return stageText(r, t);
   if (r.retreat) return formatRetreat(r, t, null);
-  if (r.trail_cut) return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} 走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`, who: r.trail_cut };
+  // one line per member, all at one moment (202 lines in 15 minutes, commander msg_483546fe01a4 b1): `join` folds the
+  // lines of one cut (same time, point, counts) into one row naming everybody (placer)
+  if (r.trail_cut) {
+    const rest = `走了回头路：来路去掉 ${r.dropped} 个点，回到 ${xyz(r.back_to)}，还剩 ${r.left} 个点`;
+    return { t, type: 'sys', cls: 'c-tick', label: '来路', text: `${r.trail_cut} ${rest}`, who: r.trail_cut,
+      join: `trail_cut|${t}|${r.map ?? ''}|${xyz(r.back_to)}|${r.dropped}|${r.left}`, joinName: r.trail_cut, joinRest: rest };
+  }
   // a member's own map flips back and forth (common/flips.py, Supervisor msg_1a21e54db47f D): one line an episode, nothing stops
   if (r.map_flip) return { t, type: 'event', cls: 'c-incident', label: '位置', key: 'error', who: r.map_flip,
     text: `${r.map_flip} ${r.text || '位置在两地来回跳，像传送没走完，建议炉石（刚进出副本可忽略）'}（${r.within_s ?? '?'} 秒内地图换了 ${r.changes ?? '?'} 次：${(r.maps || []).join(' ↔ ') || '?'}；现在地图 ${r.map ?? '?'} ${xyz(r.pos)}；守护照常决策）` };
@@ -1192,9 +1198,18 @@ function format(line) {
 // into it: the count goes up, the time range grows, the row shows the latest details. A wait at the node of the action
 // just shown (the guard waits between two re-sends) is absorbed into it. Any other row of that member ends the run,
 // except its minute summary. gapS > 0: only merge rows at most that many seconds apart.
+// A row with `join` (trail_cut: one line per member at one moment) goes into the last such row with the same join key:
+// one row naming every member ("Owentank、Owenheal 走了回头路…"), not a count.
 function placer(on, gapS) {
   const last = new Map(); // member -> its last group
+  let joined = null; // the last group of rows with a join key
   return (f) => {
+    if (on && f.join && joined && !joined.dead && joined.join === f.join) {
+      if (!joined.names.includes(f.joinName)) joined.names.push(f.joinName);
+      joined.lastF = { ...f, text: `${joined.names.join('、')} ${f.joinRest}`, parts: undefined };
+      joined.endT = f.t; joined.endSeq = f.seq;
+      return { group: joined, merged: true };
+    }
     const m = f.member;
     const g = m ? last.get(m) : null;
     if (on && g && !g.dead && (!gapS || secs(f.t) - secs(g.endT) <= gapS)) {
@@ -1203,6 +1218,7 @@ function placer(on, gapS) {
     }
     const n = { f, lastF: f, count: 1, holds: 0, sig: f.sig || null, by: f.by || null, tick: !!f.tick, firstSeq: f.seq, endSeq: f.seq,
       endT: f.t, el: null, x: null, gen: 0 };
+    if (f.join) { n.join = f.join; n.names = [f.joinName]; joined = n; }
     if (m && !(f.type === 'sys' && f.label === '统计')) last.set(m, n);
     return { group: n, merged: false };
   };

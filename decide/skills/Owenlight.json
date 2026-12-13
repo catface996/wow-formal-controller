@@ -1,7 +1,7 @@
 {
   "character": "Owenlight",
   "class": "paladin",
-  "updated": "2026-12-11",
+  "updated": "2026-12-13",
   "note": "圣骑士技能配置。守护启动时读一次；改了要重启守护。",
   "skills": {
     "Blessing of Might": {
@@ -194,6 +194,11 @@
       "use": "unconfigured",
       "enabled": false,
       "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Fire Resistance Aura": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-13 学会（skills_sync），未进规则；同一时间只能开一个光环，现用 Devotion / Retribution"
     }
   }
 }

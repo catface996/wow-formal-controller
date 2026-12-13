@@ -1707,6 +1707,18 @@ check('fold: collector / common rows never fold', groups([row({ summary: { secon
   first.dead = true;
   check('fold: nothing folds into a dropped row', place(follow('b', 2)).merged === false);
 }
+{ // trail_cut: one line per member at one moment -> one row naming them all (commander msg_483546fe01a4 b1)
+  const cut = (who, sec, back = [-3780.8, -4369.7, 16.8], left = 22) => row({ trail_cut: who, map: 1, dropped: 1, back_to: back, at: [0, 0, 0], left }, sec, 'common', null);
+  const five = ['Owentank', 'Owenlight', 'Owenheal', 'Owenfrost', 'Owenblade'].map((w) => cut(w, 5));
+  const gs = groups(five);
+  check('trail_cut: five of one moment -> one row', gs.length === 1 && gs[0].count === 1
+    && gs[0].lastF.text.startsWith('Owentank、Owenlight、Owenheal、Owenfrost、Owenblade 走了回头路') && /还剩 22 个点/.test(gs[0].lastF.text), gs.map((x) => x.lastF.text));
+  check('trail_cut: another moment -> its own row', groups([cut('Owentank', 5), cut('Owenheal', 5), cut('Owentank', 6), cut('Owenheal', 6)]).length === 2);
+  check('trail_cut: another point or count -> its own row', groups([cut('Owentank', 5), cut('Owenheal', 5, [1, 2, 3]), cut('Owenfrost', 5, undefined, 21)]).length === 3);
+  check('trail_cut: folding off -> a row each', groups(five, false).length === 5);
+  check('trail_cut: a guard row between does not split it', groups([cut('Owentank', 5), follow('a', 5), cut('Owenheal', 5)]).length === 2);
+  check('trail_cut: one alone keeps its own text', groups([cut('Owenblade', 7)])[0].lastF.text.startsWith('Owenblade 走了回头路'));
+}
 check('time format', R.hhmmss('2026-12-04T10:00:07.25Z').endsWith(':00:07.2') && R.hhmmss('') === '', R.hhmmss('2026-12-04T10:00:07.25Z'));
 // on the real logs
 const realRows = realLines.map((l) => { const r = R.format(l); r.daemon = l.daemon; r.member = l.member; r.seq = ++seq; return r; });
