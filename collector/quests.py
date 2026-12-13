@@ -22,8 +22,12 @@ Each row also shows each member's state from the game (collector/questparty.py: 
 can take it now, 不可 + why); quests all five have turned in are hidden (--show-done keeps them, --no-party skips the
 game reads).
 
-One GET per page not cached yet, at most one a second (a 403 / 429 from Wowhead: wait 20 / 60 / 120 s and try
-again; a page still failing is skipped and not cached, the next run fetches it); nothing is sent to the game."""
+One GET per page not cached yet, at most one a second (a 403 / 429 / 503 from Wowhead: one wait of 5 s, or its
+Retry-After when longer but never over 5 s, the user's rule wow:team:owen-five:rule:no-sleep-over-5s:v1, and one try
+more). A page still blocked after that trips the run's breaker (wow commander 2026-12-13 msg_3003217ccec2: a query
+over seven zones sat on 403s for over 6 minutes, each page waiting 200 s): from then on this run fetches nothing new, every page not cached is skipped at once, and the answer is what
+the cache has, with a note of how many pages were skipped (rerun later for them). --cache-only never fetches. A
+skipped page is not cached, the next run fetches it; nothing is sent to the game."""
 import argparse
 import concurrent.futures
 import html as htmlmod
@@ -144,11 +148,17 @@ def rating(row):
     return RATING.get(row.get("kind"), 2)
 
 
+class Offline(RuntimeError):
+    """No fetch this run: --cache-only, or the breaker tripped (Wowhead kept refusing)."""
+
+
 class Cache:
-    def __init__(self, root=CACHE, fetch=None, refresh=False):
+    def __init__(self, root=CACHE, fetch=None, refresh=False, offline=False):
         self.root = Path(root)
         self.fetch = fetch or _get
         self.refresh = refresh
+        self.offline = offline    # True: cache only (--cache-only)
+        self.skipped = 0          # pages not cached and not fetched (offline or the breaker)
 
     def get(self, kind, iid, parse, version=None):
         path = self.root / f"{kind}-{int(iid)}.json"
@@ -159,7 +169,15 @@ class Cache:
                     return v
             except (OSError, ValueError):
                 pass
-        value = parse(self.fetch(BASE.format(kind, int(iid))))
+        if self.offline:
+            self.skipped += 1
+            raise Offline("只用缓存")
+        try:
+            page = self.fetch(BASE.format(kind, int(iid)))
+        except Offline:
+            self.skipped += 1           # the breaker had tripped: no fetch, counted for the closing note
+            raise
+        value = parse(page)
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
@@ -169,11 +187,14 @@ class Cache:
 
 class Pacer:
     """At most one request every min_s across all threads (Wowhead answers 403 to a burst: 2026-12-12 16:09, 4
-    threads, ~170 pages, then every page 403); a 403 / 429 waits backoff_s, longer each time, and tries again."""
-    def __init__(self, min_s=1.0, backoff_s=(20.0, 60.0, 120.0), sleep=time.sleep, clock=time.monotonic):
+    threads, ~170 pages, then every page 403); a 403 / 429 waits backoff_s (each at most max_wait_s, 5 s: the user's
+    no-sleep-over-5s rule) and tries again; still refused: broken (the run's breaker, _get)."""
+    def __init__(self, min_s=1.0, backoff_s=(5.0,), sleep=time.sleep, clock=time.monotonic, max_wait_s=5.0):
         import threading
         self.min_s, self.backoff_s, self.sleep, self.clock = min_s, backoff_s, sleep, clock
+        self.max_wait_s = max_wait_s
         self.lock, self.next_t = threading.Lock(), 0.0
+        self.broken = False       # a page still refused after every back-off: no more fetches this run
 
     def wait(self):
         with self.lock:
@@ -191,14 +212,31 @@ class Pacer:
 PACER = Pacer()
 
 
+def _retry_after(e):
+    """An HTTPError's Retry-After in seconds (a number only), else None."""
+    try:
+        v = (e.headers or {}).get("Retry-After")
+        return float(v) if v is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def _get(url, timeout=30, pacer=None, opener=None):
+    """One page. Refused (403 / 429 / 503): the pacer's back-offs (Retry-After when longer, at most max_wait_s);
+    still refused after the last: the breaker trips (pacer.broken) and the error is raised; once broken, raises
+    Offline at once."""
     pacer = pacer or PACER
     opener = opener or urllib.request.urlopen
+    if pacer.broken:
+        raise Offline("Wowhead 一直拒绝（403/429），本次不再取新页")
     tries = (0.0,) + tuple(pacer.backoff_s)
-    err = None
-    for back in tries:
+    err, blocked = None, False
+    for k, back in enumerate(tries):
+        if pacer.broken:
+            raise Offline("Wowhead 一直拒绝（403/429），本次不再取新页")
         if back:
-            pacer.hold(back)
+            ra = _retry_after(err) if blocked else None
+            pacer.hold(min(max(back, ra or 0.0), pacer.max_wait_s))
         pacer.wait()
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -208,8 +246,11 @@ def _get(url, timeout=30, pacer=None, opener=None):
             err = e
             if e.code not in (403, 429, 503):
                 raise
+            blocked = True
         except (OSError, ValueError) as e:
-            err = e
+            err, blocked = e, False
+    if blocked:
+        pacer.broken = True
     raise err
 
 
@@ -276,6 +317,8 @@ def query(zone_names, lo=None, hi=None, side="alliance", kinds=None, cache=None,
 def _safe(fn, log, *a):
     try:
         return fn(*a)
+    except Offline:
+        return None                     # not fetched on purpose: counted in Cache.skipped, one note at the end
     except Exception as e:  # noqa: BLE001
         if log:
             log(f"{a[0]} {a[1]}: {type(e).__name__}: {e}")
@@ -335,12 +378,16 @@ def main(argv=None, cache=None, zones=None, party=None):
     ap.add_argument("--all-ids", action="store_true", help=f"keep quest ids >= {MAX_ID} (Season of Discovery)")
     ap.add_argument("--no-npc", action="store_true", help="skip the start NPCs' positions (fewer pages)")
     ap.add_argument("--refresh", action="store_true", help="fetch the pages again (ignore data/wowhead/)")
+    ap.add_argument("--cache-only", action="store_true",
+                    help="never fetch: only what data/wowhead/ has (quests without a cached page show no details)")
     ap.add_argument("--no-party", action="store_true",
                     help="skip each member's state (rewarded / in log / available / unavailable) from the game")
     ap.add_argument("--show-done", action="store_true", help="keep the quests all five have turned in")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    cache = cache or Cache(refresh=a.refresh)
+    if a.refresh and a.cache_only:
+        ap.error("--refresh and --cache-only exclude each other")
+    cache = cache or Cache(refresh=a.refresh, offline=a.cache_only)
     try:
         classes = None if a.classes == "all" else [c.strip() for c in a.classes.split(",") if c.strip()]
         rows = query(a.zone, a.min, a.max, a.side, set(a.type or ()), cache=cache, zones=zones, npc=not a.no_npc,
@@ -366,6 +413,10 @@ def main(argv=None, cache=None, zones=None, party=None):
         for r in rows:
             print(line(r))
         print(f"共 {len(rows)} 个任务" + (f"（另有 {hidden} 个五人都已完成，已隐藏；--show-done 显示）" if hidden else ""),
+              file=sys.stderr)
+    if getattr(cache, "skipped", 0):
+        why = "只用缓存（--cache-only）" if getattr(cache, "offline", False) else "Wowhead 一直拒绝（403/429），后面的页没再取"
+        print(f"quests: {cache.skipped} 页没有缓存、这次没取到（{why}）：那些任务缺目标 / 起点等详情，过几分钟再跑一次补上",
               file=sys.stderr)
     return 0
 

@@ -106,7 +106,7 @@ class Fetch(unittest.TestCase):
         def sleep(s):
             t["slept"].append(round(s, 2))
             t["now"] += s
-        return quests.Pacer(min_s=1.0, backoff_s=(20.0, 60.0), sleep=sleep, clock=lambda: t["now"]), t
+        return quests.Pacer(min_s=1.0, backoff_s=(2.0, 5.0), sleep=sleep, clock=lambda: t["now"]), t
 
     def test_one_request_a_second(self):
         p, t = self.pacer()
@@ -138,7 +138,7 @@ class Fetch(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
             return R(a)
         self.assertEqual(quests._get("https://x/quest=1", pacer=p, opener=opener), "page")
-        self.assertEqual(t["slept"], [20.0, 60.0])
+        self.assertEqual(t["slept"], [2.0, 5.0])
 
     def test_404_is_not_retried_and_403_gives_up(self):
         import urllib.error
@@ -159,6 +159,69 @@ class Fetch(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             quests._get("https://x/quest=1", pacer=p, opener=always403)
         self.assertEqual(len(calls), 3)
+        self.assertTrue(p.broken, "still refused after every back-off: the breaker trips")
+        calls.clear()
+        with self.assertRaises(quests.Offline):
+            quests._get("https://x/quest=2", pacer=p, opener=always403)
+        self.assertEqual(calls, [], "once broken, no request and no wait")
+
+    def test_retry_after_is_honoured_up_to_the_cap(self):
+        import urllib.error
+        p, t = self.pacer()
+        answers = [("429", "4"), ("429", "9999"), "page"]
+
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b"page"
+
+        def opener(req, timeout):
+            a = answers.pop(0)
+            if isinstance(a, tuple):
+                raise urllib.error.HTTPError(req.full_url, int(a[0]), "x", {"Retry-After": a[1]}, None)
+            return R()
+        self.assertEqual(quests._get("https://x/quest=1", pacer=p, opener=opener), "page")
+        self.assertEqual(t["slept"], [4.0, 5.0], "max(back-off, Retry-After), at most max_wait_s (5 s)")
+        self.assertFalse(p.broken)
+
+    def test_the_defaults_never_wait_over_5_s(self):
+        p = quests.Pacer()
+        self.assertLessEqual(max(p.backoff_s), 5.0)
+        self.assertLessEqual(p.max_wait_s, 5.0)
+
+    def test_a_network_error_does_not_trip_the_breaker(self):
+        p, _t = self.pacer()
+
+        def down(req, timeout):
+            raise OSError("down")
+        with self.assertRaises(OSError):
+            quests._get("https://x/quest=1", pacer=p, opener=down)
+        self.assertFalse(p.broken)
+
+    def test_cache_only_and_breaker_answer_from_the_cache(self):
+        root = tempfile.mkdtemp()
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return ""
+        cache = quests.Cache(root, fetch=fetch, offline=True)
+        (cache.root / "zone-15.json").write_text("[]", encoding="utf-8")
+        self.assertEqual(cache.get("zone", 15, lambda p: p), [])
+        with self.assertRaises(quests.Offline):
+            cache.get("quest", 1, lambda p: p)
+        self.assertEqual((calls, cache.skipped), ([], 1))
+
+        def tripped(url):
+            raise quests.Offline("x")
+        cache = quests.Cache(root, fetch=tripped)
+        self.assertIsNone(quests._safe(cache.get, None, "quest", 2, lambda p: p))
+        self.assertEqual(cache.skipped, 1)
 
     def test_a_zone_that_fails_is_skipped(self):
         logged = []
