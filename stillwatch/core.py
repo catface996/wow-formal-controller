@@ -9,13 +9,23 @@ transport, the long move moving (its own waits and timeouts govern it: a ship, a
 running, the member's quest log changed (a quest handed in or taken: talking to an NPC). A dead member is an alarm of
 its own (once until he lives again).
 
-Watch.judge(now, snap, lm, loot, quests, decisions) -> the alarms of this tick (a list of dicts, maybe empty). One
+Intentional waits (wow commander msg_a61b06b33905): a maintenance window (run/maintenance.json, written by whoever
+restarts the services: python3 -m stillwatch.maint on --minutes N --why ...) or the operator's manual hold on a
+member (data/manual/<member>.json, python3 -m decide.manual: his guard sends no follow) is no stillness while it lasts,
+but only up to WAIT_GRACE times its expected length: past that the still time counts from where he stopped (so the
+alarm comes at once) and the alarm says the wait ran over. A maintenance window holds the long move's stopped alarm
+the same way. A death is always an alarm.
+
+Watch.judge(now, snap, lm, loot, quests, decisions, waits) -> the alarms of this tick (a list of dicts, maybe empty). One
 alarm per member and kind until it moves again / the condition changes; the party's still members in one alarm."""
 import math
 
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 DEAD_TICKS = 2           # a death alarm once read dead this many ticks in a row (a reading can flicker)
+WAIT_GRACE = 2.0         # an intentional wait counts up to this many times its expected length
+WAIT_DEFAULT_MIN = 10.0  # a maintenance record without its expected length
+WAIT_MAX_MIN = 120.0     # an expected length is capped: a forgotten marker cannot hide a stall for long
 DEFAULTS = {"still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
 
 
@@ -43,6 +53,36 @@ def reasons_of(m):
     return out
 
 
+def wait_of(rec, kind):
+    """A maintenance record {"start", "expect_min", "why"} or a manual hold {"set", "until"} -> {"why", "start",
+    "expect_s", "end"} (end: start + WAIT_GRACE x expected), or None (no record, a bad one)."""
+    if not isinstance(rec, dict):
+        return None
+    try:
+        if kind == "manual":
+            start = float(rec["set"])
+            expect = float(rec["until"]) - start
+            why = "人工接管（decide.manual 暂停跟随）"
+        else:
+            start = float(rec["start"])
+            em = rec.get("expect_min")
+            expect = (float(em) if em is not None else WAIT_DEFAULT_MIN) * 60.0
+            why = "维护：" + str(rec.get("why") or "重启服务")
+    except (KeyError, TypeError, ValueError):
+        return None
+    if expect <= 0:
+        return None
+    expect = min(expect, WAIT_MAX_MIN * 60.0)
+    return {"why": why, "start": start, "expect_s": expect, "end": start + WAIT_GRACE * expect}
+
+
+def member_waits(waits, n):
+    """The intentional waits that apply to member n: the maintenance window and his own manual hold."""
+    w = waits or {}
+    out = [wait_of(w.get("maintenance"), "maintenance"), wait_of((w.get("manual") or {}).get(n), "manual")]
+    return [x for x in out if x]
+
+
 def quest_sig(section):
     """A member's quest log reading -> a comparable signature (quest id, status) or None."""
     log = (section or {}).get("log")
@@ -63,8 +103,9 @@ class Watch:
         self.qsig, self.qchange_t = {}, {}
         self.lm_seen = None    # (seq, t): the long move's last event seen
         self.lm_alarmed = None
+        self.waiting = {}      # member -> the intentional wait holding him now (text), for the log / tests
 
-    def judge(self, now, snap, lm=None, loot=None, quests=None, decisions=None):
+    def judge(self, now, snap, lm=None, loot=None, quests=None, decisions=None, waits=None):
         c = self.cfg
         alarms = []
         if not isinstance(snap, dict) or not isinstance(snap.get("ts"), (int, float)) \
@@ -116,19 +157,31 @@ class Watch:
             if why:
                 self.reason_t[n], self.reason[n] = now, "、".join(why)
                 self.alarmed.discard(n)
+                self.waiting.pop(n, None)
                 continue
+            mw = member_waits(waits, n)
+            live = [x for x in mw if x["start"] <= now <= x["end"]]
+            if live:
+                self.waiting[n] = "、".join(x["why"] for x in live)   # no stillness; the still time is not reset
+                continue
+            self.waiting.pop(n, None)
             since = max(a["t"], self.reason_t.get(n, -math.inf))
             if now - since >= c["still_min"] * 60.0 and n not in self.alarmed:
-                still.append((n, now - since, m))
+                over = [x for x in mw if x["end"] < now and x["end"] > since]   # a wait that covered this stop ran over
+                still.append((n, now - since, m, over))
         if still:
-            for n, _s, _m in still:
+            for n, *_ in still:
                 self.alarmed.add(n)
-            alarms.append({"kind": "still", "members": [n for n, _s, _m in still],
+            alarms.append({"kind": "still", "members": [n for n, *_ in still],
                            "detail": {n: {"still_s": round(s), "where": _where(m),
                                           "last_reason": self.reason.get(n),
-                                          "last_action": _action((decisions or {}).get(n))} for n, s, m in still},
+                                          "wait_over": [{"why": x["why"], "expect_min": round(x["expect_s"] / 60.0, 1)}
+                                                        for x in over],
+                                          "last_action": _action((decisions or {}).get(n))} for n, s, m, over in still},
                            "all": len(still) == len([x for x in MEMBERS if isinstance(mem.get(x), dict)])})
-        alarms += self._longmove(now, lm)
+        mt = wait_of((waits or {}).get("maintenance"), "maintenance")
+        if not (mt and mt["start"] <= now <= mt["end"]):   # services restarting: the long move stopped on purpose
+            alarms += self._longmove(now, lm)
         return alarms
 
     def _longmove(self, now, lm):
@@ -174,10 +227,12 @@ def text(alarm, lm=None):
         return (f"longmove 停下 {alarm['stopped_s'] // 60} 分钟没有新动作（最后一条事件 {alarm['event']}）："
                 f"{alarm['why']}")
     head = "全队静止" if alarm.get("all") else "、".join(alarm["members"]) + " 静止"
-    lines = [f"{head}（没有战斗、吃喝、飞行、交通工具、长途移动、拾取、任务日志变化这些原因）。{lmtxt}"]
+    lines = [f"{head}（没有战斗、吃喝、飞行、交通工具、长途移动、拾取、任务日志变化、有意等待这些原因）。{lmtxt}"]
     for n, d in alarm["detail"].items():
         w, a = d["where"], d.get("last_action") or {}
         lines.append(f"- {n}：静止 {d['still_s'] // 60} 分 {d['still_s'] % 60} 秒，地图 {w['map']} {w['zone']} {w['pos']}；"
                      f"守护最近：{a.get('time') or '?'} {a.get('by') or '-'} {a.get('do') or '无动作'}"
-                     + (f"；之前的原因：{d['last_reason']}" if d.get("last_reason") else ""))
+                     + (f"；之前的原因：{d['last_reason']}" if d.get("last_reason") else "")
+                     + "".join(f"；有意等待超时：{x['why']}，预计 {x['expect_min']:g} 分钟，已超过 {WAIT_GRACE:g} 倍"
+                               for x in d.get("wait_over") or []))
     return "\n".join(lines)

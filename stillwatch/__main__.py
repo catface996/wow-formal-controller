@@ -1,6 +1,7 @@
 """python -m stillwatch [--parent-pid N] [--once]: the stillness watch's loop (read-only). One tick every TICK_S
 (5 s: the user's no-sleep-over-5s rule): read data/snapshot.json, GET 127.0.0.1:8772 /api/longmove and /api/loot,
-data/party_items.json, data/decisions/<member>.json; Watch.judge; each alarm -> one logs/stillwatch.jsonl line and
+data/party_items.json, data/decisions/<member>.json, the intentional waits (run/maintenance.json, data/manual/<member>.json);
+Watch.judge; each alarm -> one logs/stillwatch.jsonl line and
 one Orca status to stillwatch/config.json's notify_to (at most one message every min_gap_s; alarms meanwhile go into
 the next one). Stops on logs/stillwatch.stop or when the parent process is gone."""
 import argparse
@@ -22,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = Path(__file__).with_name("config.json")
 LOGS = ROOT / "logs"
 DATA = ROOT / "data"
+RUN = ROOT / "run"
+SUBJECT = "[stillwatch] 静止检测："   # the commander tells the automatic alarm from the agent's own messages
 LONGMOVE = "http://127.0.0.1:8772"
 TICK_S = 5.0
 SHIM = "/home/catface/.config/orca/linux-orca-cli-shim/orca"
@@ -59,10 +62,10 @@ def orca_exe(cfg):
 
 class Runner:
     def __init__(self, cfg=None, clock=time.time, read=read_json, http=get_json, send=None, log_path=None,
-                 data=DATA):
+                 data=DATA, run=RUN):
         self.cfg = dict({"min_gap_s": 300.0, "notify_to": None, "notify_from": None}, **(cfg or load_cfg()))
         self.watch = core.Watch({k: v for k, v in self.cfg.items() if k in core.DEFAULTS})
-        self.clock, self.read, self.http, self.data = clock, read, http, Path(data)
+        self.clock, self.read, self.http, self.data, self.run = clock, read, http, Path(data), Path(run)
         self.send = send or self._send
         self.log_path = log_path or LOGS / "stillwatch.jsonl"
         self.pending, self.sent_t = [], -1e18
@@ -92,14 +95,16 @@ class Runner:
         items = (self.read(self.data / "party_items.json") or {}).get("members") or {}
         quests = {n: (v or {}).get("quests") for n, v in items.items()}
         decisions = {n: self.read(self.data / "decisions" / f"{n}.json") for n in core.MEMBERS}
-        alarms = self.watch.judge(now, snap, lm, loot, quests, decisions)
+        waits = {"maintenance": self.read(self.run / "maintenance.json"),
+                 "manual": {n: self.read(self.data / "manual" / f"{n}.json") for n in core.MEMBERS}}
+        alarms = self.watch.judge(now, snap, lm, loot, quests, decisions, waits)
         for a in alarms:
             body = core.text(a, lm)
             self.log(alarm=a["kind"], members=a.get("members"), body=body)
             self.pending.append(body)
         if self.pending and now - self.sent_t >= self.cfg["min_gap_s"]:
             body = "\n\n".join(self.pending)
-            ok = self.send("静止检测：" + body.split("\n")[0][:60], body)
+            ok = self.send(SUBJECT + body.split("\n")[0][:60], body)
             self.log(notify="sent" if ok else "failed", alarms=len(self.pending))
             if ok:
                 self.pending, self.sent_t = [], now

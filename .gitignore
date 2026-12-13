@@ -19,6 +19,7 @@ data/gear/
 data/questrate/
 data/wowhead/
 data/manual/
+run/
 *.pid
 *.stop
 lootplus/config.local.json

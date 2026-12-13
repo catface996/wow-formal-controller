@@ -21,11 +21,11 @@ def snap(t, **over):
     return {"ts": t, "members": ms}
 
 
-def run(w, t0, t1, step=5.0, make=None, lm=None, loot=None, quests=None):
+def run(w, t0, t1, step=5.0, make=None, lm=None, loot=None, quests=None, waits=None):
     """Ticks from t0 to t1 -> every alarm."""
     out, t = [], t0
     while t <= t1:
-        out += w.judge(t, make(t) if make else snap(t), lm, loot, quests or {}, {})
+        out += w.judge(t, make(t) if make else snap(t), lm, loot, quests or {}, {}, waits)
         t += step
     return out
 
@@ -96,6 +96,80 @@ class Still(unittest.TestCase):
         self.assertEqual(run(w, 0, 400, make=lambda t: snap(t - 60)), [])
 
 
+class IntentionalWait(unittest.TestCase):
+    """wow commander msg_a61b06b33905: a maintenance window or a manual hold is no stillness up to 2x its length."""
+    MT = {"maintenance": {"start": 0.0, "expect_min": 5, "why": "重启守护"}}
+
+    def test_maintenance_holds_the_still_alarm(self):
+        w = core.Watch()
+        self.assertEqual(run(w, 0, 600, waits=self.MT), [], "10 min = 2 x 5 min: still within")
+        self.assertIn("维护：重启守护", w.waiting["Owentank"])
+
+    def test_past_twice_the_length_it_alarms_at_once_and_says_why(self):
+        w = core.Watch()
+        run(w, 0, 600, waits=self.MT)
+        got = run(w, 605, 605, waits=self.MT)
+        self.assertEqual([a["kind"] for a in got], ["still"], "the still time counts from where they stopped")
+        d = got[0]["detail"]["Owenheal"]
+        self.assertGreaterEqual(d["still_s"], 600)
+        self.assertEqual(d["wait_over"], [{"why": "维护：重启守护", "expect_min": 5.0}])
+        self.assertIn("有意等待超时：维护：重启守护，预计 5 分钟，已超过 2 倍", core.text(got[0]))
+
+    def test_marker_removed_then_normal_rules(self):
+        w = core.Watch()
+        run(w, 0, 120, waits=self.MT)
+        got = run(w, 125, 300)
+        self.assertEqual(len(got), 1, "marker gone: the still time since they stopped (0 s) counts")
+        self.assertEqual(got[0]["detail"]["Owentank"]["wait_over"], [])
+
+    def test_a_manual_hold_holds_only_its_member(self):
+        w = core.Watch()
+        waits = {"manual": {"Owenheal": {"set": 0.0, "until": 300.0}}}
+        got = run(w, 0, 400, waits=waits)
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("Owenheal", got[0]["members"])
+        self.assertIn("Owentank", got[0]["members"])
+        self.assertIn("人工接管", w.waiting["Owenheal"])
+        got = run(w, 405, 605, waits=waits)
+        self.assertEqual([a["members"] for a in got], [["Owenheal"]], "past 2 x 5 min: alarmed")
+
+    def test_an_old_expired_hold_is_not_mentioned(self):
+        w = core.Watch()
+        waits = {"manual": {n: {"set": -20000.0, "until": -19700.0} for n in core.MEMBERS}}
+        got = run(w, 0, 200, waits=waits)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["detail"]["Owentank"]["wait_over"], [], "a hold from hours ago: no part of this")
+
+    def test_bad_records_and_the_cap(self):
+        self.assertIsNone(core.wait_of({"start": "x"}, "maintenance"))
+        self.assertIsNone(core.wait_of({"set": 10, "until": 5}, "manual"))
+        self.assertEqual(core.wait_of({"start": 0}, "maintenance")["expect_s"], core.WAIT_DEFAULT_MIN * 60)
+        self.assertEqual(core.wait_of({"start": 0, "expect_min": 9999}, "maintenance")["expect_s"],
+                         core.WAIT_MAX_MIN * 60)
+
+    def test_a_death_is_still_an_alarm(self):
+        w = core.Watch()
+        got = run(w, 0, 30, waits=self.MT, make=lambda t: snap(t, Owenheal={"life": "dead"}))
+        self.assertEqual([a["kind"] for a in got], ["dead"])
+
+    def test_maintenance_holds_the_longmove_stopped_alarm(self):
+        lm = {"phase": "stopped", "why": "停止（请求）", "events": [{"event": "stop", "seq": 3, "t": 0.0}]}
+        fight = lambda t: snap(t, **{n: {"combat": True} for n in core.MEMBERS})  # noqa: E731
+        w = core.Watch()
+        self.assertEqual(run(w, 0, 600, lm=lm, make=fight, waits=self.MT), [])
+        self.assertEqual([a["kind"] for a in run(w, 605, 605, lm=lm, make=fight, waits=self.MT)],
+                         ["longmove_stopped"])
+
+    def test_the_marker_cli(self):
+        from stillwatch import maint
+        d = Path(tempfile.mkdtemp())
+        rec = maint.on(5, "重启守护", now=100.0, root=d)
+        self.assertEqual(maint.show(d), rec)
+        self.assertEqual(core.wait_of(rec, "maintenance")["end"], 100.0 + 600.0)
+        maint.off(d)
+        self.assertIsNone(maint.show(d))
+
+
 class Longmove(unittest.TestCase):
     def test_stopped_five_minutes_is_one_alarm_a_stop(self):
         w = core.Watch()
@@ -132,11 +206,29 @@ class RunnerTests(unittest.TestCase):
             r.tick()
             t["now"] += 5
         self.assertEqual(len(sent), 1)
-        self.assertTrue(sent[0][0].startswith("静止检测："))
+        self.assertTrue(sent[0][0].startswith("[stillwatch] 静止检测："))
         lines = (d / "stillwatch.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertTrue(any('"alarm": "still"' in x for x in lines))
         self.assertTrue(any('"notify": "sent"' in x for x in lines))
         del files
+
+    def test_the_runner_reads_the_marker_and_the_manual_holds(self):
+        t = {"now": 1000.0}
+        sent = []
+        d = Path(tempfile.mkdtemp())
+        files = {"maintenance.json": {"start": 1000.0, "expect_min": 5}}
+
+        def read(p):
+            if p.name == "snapshot.json":
+                return snap(t["now"])
+            return files.get(p.name)
+        r = runner.Runner(cfg={"min_gap_s": 300, "notify_to": "x"}, clock=lambda: t["now"], read=read,
+                          http=lambda url: None, send=lambda s, b: sent.append((s, b)) or True,
+                          log_path=d / "stillwatch.jsonl", data=d, run=d)
+        for _ in range(80):                      # 400 s within the 5 min window (x2)
+            r.tick()
+            t["now"] += 5
+        self.assertEqual(sent, [])
 
     def test_no_game_call_in_the_package(self):
         src = "".join(p.read_text(encoding="utf-8") for p in Path(core.__file__).parent.glob("*.py"))
