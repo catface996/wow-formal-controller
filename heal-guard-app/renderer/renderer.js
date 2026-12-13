@@ -803,6 +803,10 @@ function spotText(r) {
       return `${rule}：接着走向之前选的点 ${xyz(r.to)}（还差 ${r.gap_yd} 码）`;
     case 'log_error':
       return `站位日志出错（${r.where}）：${r.error}；不影响决策，这个点不再跟踪`;
+    // commander msg_c80c16075d5c (2): moved too often with the same mob on him: stand and fight a while
+    case 'hold':
+      return `${rule}：${spotWhy(r.why)}，${r.window_s ?? '?'} 秒内已经换位 ${r.moves ?? '?'} 次：原地打 ${r.hold_s ?? '?'} 秒（交给坦克嘲讽），之后才再走位`
+        + `${r.hp != null ? `；自己血量 ${r.hp}%` : ''}${r.at ? `，在 ${xyz(r.at)}` : ''}`;
     default:
       return `${rule}：${r.spot}`;
   }

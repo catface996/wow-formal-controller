@@ -596,6 +596,45 @@ class Threat(unittest.TestCase):
             moves += act(s.round()).get("do") == "move"
         self.assertEqual(moves, 0, "no more walks once by the tank")
 
+    def chased(self, hp=95, rounds=10):
+        """msg_c80c16075d5c (2), 19:27:44-47 STV: one Jungle Stalker on Owenblade follows him to every spot by the tank,
+        the tank moving on 6 yd a round; Feint cooling -> [(round, do, by)] and the spot lines."""
+        s = Sim()
+        s.ex.unavailable["Feint"] = s.now[0] + 60
+        me, tank = [0.0, 0.0, 0.0], [12.0, 0.0, 0.0]
+        s.set("Owentank", pos=tuple(tank))
+        s.fight([mob("J", tuple(me), "Owenblade")], me=tuple(me))
+        s.set("Owenblade", hp=hp)
+        got = []
+        for k in range(rounds):
+            d = s.round()
+            got.append((k, act(d).get("do"), by(d)))
+            if act(d).get("do") == "move":
+                me = list(act(d)["pos"])                         # he gets there
+            tank = [tank[0] + 6.0, 0.0, 0.0]                     # the tank moves on
+            s.set("Owentank", pos=tuple(tank))
+            s.set("Owenblade", pos=tuple(me), hp=hp)
+            s.mobs = [mob("J", (me[0] - 1.0, 0.0, 0.0), "Owenblade")]   # it follows him and hits again
+        logs = [json.loads(x) for x in (s.tmp / "logs" / "decide_Owenblade.jsonl").read_text().splitlines()]
+        return got, [r for r in logs if "spot" in r]
+
+    def test_19_27_two_moves_in_3_s_then_he_stands_5_s(self):
+        got, spots = self.chased()
+        moves = [k for k, do, b in got if do == "move" and b == "C_fight/C4_threat"]
+        self.assertEqual(moves[:2], [0, 1], got)
+        self.assertTrue(all(k >= 7 for k in moves[2:]), f"no C4 move for 5 s after the 2nd: {moves}")
+        stand = [(do, b) for k, do, b in got if 2 <= k <= 6]
+        self.assertTrue(stand and all(b == "C_fight/C4_threat" and do in ("attack", "cast") for do, b in stand), stand)
+        self.assertTrue(len(moves) >= 3, "and then he may move again")
+        hold = [r for r in spots if r["spot"] == "hold"]
+        self.assertEqual([(h["rule"], h["moves"], h["hold_s"], h["hp"]) for h in hold][:1], [("C4_threat", 2, 5.0, 95)])
+
+    def test_below_40_pct_he_moves_as_before(self):
+        got, spots = self.chased(hp=35)
+        self.assertFalse([r for r in spots if r["spot"] == "hold"])
+        moves = [k for k, do, b in got if do == "move" and b == "C_fight/C4_threat"]
+        self.assertGreaterEqual(len(moves), 5, got)
+
     def test_near_the_tank_goes_on_to_assist(self):
         s = Sim()
         s.set("Owentank", pos=(3, 0, 0))

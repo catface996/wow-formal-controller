@@ -537,6 +537,40 @@ def c3_hit(c):
     return hit(c, x, "protect Owenheal")
 
 
+# wow commander 2026-12-13 msg_c80c16075d5c (2): 19:27:44-47 STV, one Jungle Stalker on Owenblade, C4_threat moved
+# him four times in 3 s (each move it followed and hit again; hp 95 -> 79): C4_MOVES_MAX moves within C4_WINDOW_S with
+# the same mob on him -> he stays and fights C4_HOLD_S (the tank taunts it), then may move again; below C4_HOLD_HP %
+# hp none of that (he moves or retreats as before)
+C4_WINDOW_S, C4_MOVES_MAX, C4_HOLD_S, C4_HOLD_HP = 3.0, 2, 5.0, 40
+C4_MOVES, C4_HOLD = "c4_moves", "c4_hold"   # memory keys
+
+
+def c4_held(c, x):
+    """C4_threat's stand (msg_c80c16075d5c (2)): True while a hold for mob x runs, or when it starts now (moves
+    within C4_WINDOW_S with x on him >= C4_MOVES_MAX, hp >= C4_HOLD_HP: one "hold" spot line); False below C4_HOLD_HP
+    (and the hold is over then)."""
+    m = c.memory
+    hp = c.my["hp_pct"] if c.my.get("hp_pct") is not None else 100
+    if hp < C4_HOLD_HP:
+        m.pop(C4_HOLD, None)
+        return False
+    h = m.get(C4_HOLD)
+    if h and c.now < h["until"] and h["mob"] == x["id"]:
+        return True
+    if h and c.now >= h["until"]:
+        m.pop(C4_HOLD, None)
+        m[C4_MOVES] = []                      # the stand is over: moves count afresh
+        return False
+    moves = [e for e in m.get(C4_MOVES) or [] if c.now - e[0] <= C4_WINDOW_S and e[1] == x["id"]]
+    m[C4_MOVES] = moves
+    if len(moves) < C4_MOVES_MAX:
+        return False
+    m[C4_HOLD] = {"until": c.now + C4_HOLD_S, "mob": x["id"]}
+    spotlog.emit(c, "hold", rule="C4_threat", why=f"{x['name']} on me", mob=x.get("name"), moves=len(moves),
+                 window_s=C4_WINDOW_S, hold_s=C4_HOLD_S, hp=hp, at=[round(float(v), 1) for v in c.my["pos"]])
+    return True
+
+
 def c4_threat(c):
     tp, mobs = tank_pos(c), on_me(c)
     if not tp or not mobs:
@@ -545,12 +579,16 @@ def c4_threat(c):
     s = top(c, FEINT)
     if s and dist(c.my["pos"], x["pos"]) <= MELEE_YD and not S.gcd(c):
         return cast([(s, x["id"])], f"threat: Feint {x['name']}")
+    if dist(c.my["pos"], tp) > TANK_NEAR_YD and c4_held(c, x):
+        return hit(c, x, f"threat: stand and fight {x['name']} (moved {C4_MOVES_MAX}x in {C4_WINDOW_S:g} s; the tank "
+                         f"taunts)")
     if dist(c.my["pos"], tp) > TANK_NEAR_YD:
         to, cands = tank_spot(c, tp, x["pos"])
         spotlog.pick(c, "C4_threat", to, RS.source(cands) or "member", anchor=TANK, why=f"{x['name']} on me",
                      cands=cands)
         mv = go(c, to, f"threat: to the tank ({x['name']} on me)", MOVE_EVERY_S)
         if mv:
+            c.memory.setdefault(C4_MOVES, []).append((c.now, x["id"]))
             return mv
         c.flags["to_tank"] = True  # walking there: the hit below may cast, not attack or move
     return None

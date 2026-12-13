@@ -1756,6 +1756,9 @@ f = g({ breath: 'unfollow', early: true, following: true, left_s: 49.6, at: [-11
 check('breath unfollow shallow', f.text.includes('（浅水卡住提前，11 秒前在 4.7 码外能呼吸）'), f);
 f = g({ breath: 'ok', no_air_s: 12, low_s: 48, surfaced: true, sends: 1, how: 'dry_own', early: true, shallow: true, risen_yd: 0, left_s: null, at: [0, 0, 0] });
 check('breath ok shallow', f.text.includes('浅水卡住提前') && !/undefined|null|\[object/.test(f.text), f);
+// commander msg_c80c16075d5c (2): the rogue's C4_threat stands and fights after 2 moves in 3 s
+f = g({ spot: 'hold', rule: 'C4_threat', why: 'Jungle Stalker on me', mob: 'Jungle Stalker', moves: 2, window_s: 3, hold_s: 5, hp: 95, at: [-12965.8, 235.2, 18.8] }, 'rogue', 'Owenblade');
+check('spot hold', f.key === 'spot' && f.text.includes('3 秒内已经换位 2 次：原地打 5 秒（交给坦克嘲讽），之后才再走位') && f.text.includes('自己血量 95%') && !/undefined|null/.test(f.text), f);
 f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
 check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
 f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });
