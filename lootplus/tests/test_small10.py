@@ -11,6 +11,7 @@ the fake world's target set by hand: not through Live, so loot+ does not count i
 python -m unittest discover -s lootplus/tests -t ."""
 import json
 import unittest
+from unittest import mock
 
 from lootplus import config, runner
 from lootplus.tests.world import T0, lines, make, set_cfg, step
@@ -748,7 +749,10 @@ class Config(unittest.TestCase):
         self.assertEqual((x["y3_end_still"], x["y3_regroup"], x["limits"]["yield_s"]), (True, True, 7.0))
 
     def test_the_package_file_leaves_them_off(self):
-        c, bad = config.load(config.CONFIG)
+        # the package file alone: this machine's git-ignored config.local.json may turn them on (2026-12-13, wow
+        # commander msg_7fd0c11ec4a3: y3_end_still true here), which is not the package's default
+        with mock.patch.object(config, "LOCAL_CONFIG", config.CONFIG.with_name("config.local.absent.json")):
+            c, bad = config.load(config.CONFIG)
         self.assertEqual((c["y3_end_still"], c["y3_regroup"], bad), (False, False, []))
         self.assertNotIn("y3_end_still", json.loads(config.CONFIG.read_text(encoding="utf-8")))
 

@@ -31,6 +31,7 @@ SNAPSHOT = ROOT / "data" / "snapshot.json"
 ZONES = ROOT / "data" / "longmove" / "zones.json"
 WATER = ROOT / "data" / "longmove" / "water.json"
 EMPTY_LOG_S = 30.0       # no mob to pull: its reason logged at most this often (unless the missing targets change)
+MARK_TAIL_S = 5.0     # the pull mark holds this long past a fight's last tick (keep_mark)
 WATER_YD = 15.0          # a centre this close (2-D) to a remembered water place lies in the water
 LONGMOVE = "http://127.0.0.1:8772"
 ORCA = os.environ.get("ORCA_CLI") or shutil.which("orca") or "orca"   # --notify: the Orca CLI
@@ -96,6 +97,7 @@ class Grind:
         self.t0 = clock()
         self.why_wait = None
         self.pull_mark = pull_mark
+        self.mark_t = self.mark_until = None   # the pull mark's t (the pull) and its until (mark_pull / keep_mark)
         self.lootplus_root = lootplus_root
         self.post = post
         self.ci = 0                # the centre of cfg["centers"] now
@@ -271,6 +273,7 @@ class Grind:
             return None
         if self.state == "fight":
             if fight:
+                self.keep_mark(now)
                 t = core.fight_trouble(rec, self.main, self.cfg)
                 for x in t:
                     if x not in self.trouble:
@@ -283,6 +286,8 @@ class Grind:
             if now - self.calm_t < 1.0:
                 return None
             self.kills += 1
+            if self.mark_t is not None and (self.mark_until or 0.0) < now + MARK_TAIL_S:
+                self.mark_pull(now, until=now + MARK_TAIL_S)   # the regroup right after the fight is grind's too
             self.calm_t = now                # out of combat from here (calm_s, loot_wait_s count from it)
             lp = self.http(f"{LONGMOVE}/api/loot") or {}
             self.loot_mark = (lp.get("summaries") or [None])[-1]
@@ -481,18 +486,31 @@ class Grind:
         self.log(drop_mode=[{"item": r["item"], "name": r["name"], "mode": r["mode"], "need": len(r["need"]),
                              "why": r["why"]} for r in rows if r["kinds"]])
 
-    def mark_pull(self, now):
+    def mark_pull(self, now, until=None):
         """data/grind/pull.json {member, t, until}: lootplus/runner.py _grind_pulls treats the main's walk to the
-        mob as grind's own, not someone else moving him (wow commander 2026-12-12)."""
+        mob as grind's own, not someone else moving him (wow commander 2026-12-12). until: the pull's pull_s + 5 s;
+        a fight going on keeps it MARK_TAIL_S ahead (keep_mark; its t stays the pull's)."""
         p = self.pull_mark or (ROOT / "data" / "grind" / "pull.json")
+        if until is None:
+            self.mark_t, until = now, now + self.cfg["pull_s"] + 5.0
+        self.mark_until = until
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_name(p.name + ".tmp")
-            tmp.write_text(json.dumps({"member": self.main, "t": round(now, 2),
-                                       "until": round(now + self.cfg["pull_s"] + 5.0, 2)}), encoding="utf-8")
+            tmp.write_text(json.dumps({"member": self.main, "t": round(self.mark_t, 2),
+                                       "until": round(until, 2)}), encoding="utf-8")
             tmp.replace(p)
         except OSError as e:
             self.log(error=f"pull mark: {e}")
+
+    def keep_mark(self, now):
+        """The fight goes on (or just ended): the mark holds MARK_TAIL_S past now (wow commander 2026-12-13
+        msg_7fd0c11ec4a3: 13:50:48 a pull, an add at 13:51:04, a 22 s fight; at 13:51:11 Owenblade's guard went for the
+        add, 4.4 s after the fixed 20 s ran out loot+ saw him moved by someone else, Y3 for 30 s). Written only when
+        less than MARK_TAIL_S / 2 is left, a fight keeps it alive without a write every tick."""
+        if self.mark_t is None or (self.mark_until or 0.0) - now >= MARK_TAIL_S / 2:
+            return
+        self.mark_pull(now, until=now + MARK_TAIL_S)
 
     def _set(self, state, now):
         self.state, self.t_state = state, now

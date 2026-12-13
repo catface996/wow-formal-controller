@@ -262,6 +262,57 @@ class Loop(unittest.TestCase):
         m = json.loads(g.pull_mark.read_text())
         self.assertEqual((m["member"], m["t"], m["until"]), ("Owentank", w.t, w.t + 20.0))
 
+    def test_a_long_fight_keeps_the_mark_and_the_end_adds_its_tail(self):
+        """wow commander 2026-12-13 msg_7fd0c11ec4a3: a 22 s fight with an add ran past the pull's fixed 20 s; the mark
+        now holds MARK_TAIL_S (5) past every fighting tick, its t the pull's, and 5 s past the fight's end."""
+        w = World()
+        g, _ = grind(w)
+        t0 = w.t
+        g.tick()
+        fight = record([mob(1, 2, attacking="Owentank", hp_pct=80)], Owentank={"combat": True})
+        w.t += 2
+        w.rec = fight
+        g.tick()
+        self.assertEqual(g.state, "fight")
+        for _ in range(30):                            # 30 s of fighting, one tick a second
+            w.t += 1
+            g.tick()
+            m = json.loads(g.pull_mark.read_text())
+            self.assertEqual(m["t"], t0)
+            self.assertGreaterEqual(m["until"], w.t + 2.5, (w.t - t0, m))
+        self.assertLess(json.loads(g.pull_mark.read_text())["until"], w.t + 5.01, "never more than the tail ahead")
+        w.rec = record([])
+        end = None
+        for _ in range(3):                             # the fight ends on the first tick calm for 1 s
+            w.t += 1
+            g.tick()
+            if g.state == "idle" and end is None:
+                end = w.t
+        self.assertIsNotNone(end)
+        m = json.loads(g.pull_mark.read_text())
+        self.assertEqual((m["t"], m["until"]), (t0, end + 5.0))
+
+    def test_a_short_fight_leaves_the_pull_s_mark(self):
+        """A fight within the pull's 20 s writes nothing new while fighting (more than 2.5 s left) and at its end
+        keeps the later of the two."""
+        w = World()
+        g, _ = grind(w)
+        t0 = w.t
+        g.tick()
+        w.t += 2
+        w.rec = record([mob(1, 2, attacking="Owentank", hp_pct=80)], Owentank={"combat": True})
+        g.tick()
+        w.t += 3
+        g.tick()
+        self.assertEqual(json.loads(g.pull_mark.read_text())["until"], t0 + 20.0)
+        w.rec = record([])
+        w.t += 1
+        g.tick()
+        w.t += 1.5
+        g.tick()
+        self.assertEqual(g.state, "idle")
+        self.assertEqual(json.loads(g.pull_mark.read_text())["until"], t0 + 20.0)
+
     def test_a_pull_that_does_not_start_is_given_up(self):
         w = World()
         g, log = grind(w)
