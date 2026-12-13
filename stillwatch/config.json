@@ -1,0 +1,8 @@
+{
+  "still_min": 3,
+  "longmove_stopped_min": 5,
+  "move_yd": 3,
+  "min_gap_s": 300,
+  "notify_to": "term_39060950-2d8c-4f50-b8a6-4d6fb539c8b5",
+  "notify_from": "term_a8394d6e-eebe-4a80-ab67-2af63277439e"
+}

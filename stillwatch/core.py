@@ -1,0 +1,179 @@
+"""Stillness watch (wow commander 2026-12-13 msg_fd89cb7e1b81, the user's request): a member whose position has not
+changed for still_min minutes without a good reason, or the long move stopped with no new event for
+longmove_stopped_min minutes, is an alarm. Read-only: the collector's snapshot, the long move's / loot+'s state, the
+party's quest-log readings and the guards' decision records; never a game call, never a character moved. No place is
+special-cased.
+
+Good reasons (any one seen during the still time resets it): in combat or attacked, eating / drinking, flying, on a
+transport, the long move moving (its own waits and timeouts govern it: a ship, a tram, a rest, a straggler), loot+
+running, the member's quest log changed (a quest handed in or taken: talking to an NPC). A dead member is an alarm of
+its own (once until he lives again).
+
+Watch.judge(now, snap, lm, loot, quests, decisions) -> the alarms of this tick (a list of dicts, maybe empty). One
+alarm per member and kind until it moves again / the condition changes; the party's still members in one alarm."""
+import math
+
+DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py
+MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
+DEFAULTS = {"still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
+
+
+def d2(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _pos(m):
+    p = (m or {}).get("pos")
+    return [float(p[0]), float(p[1]), float(p[2] if len(p) > 2 and p[2] is not None else 0.0)] \
+        if isinstance(p, (list, tuple)) and len(p) >= 2 and p[0] is not None and p[1] is not None else None
+
+
+def reasons_of(m):
+    """A member's own good reasons now (snapshot record member)."""
+    out = []
+    if m.get("combat") or m.get("attacked") or m.get("attackers"):
+        out.append("战斗")
+    if any(isinstance(a, dict) and a.get("name") in DRINK_AURAS for a in m.get("auras") or []):
+        out.append("吃喝")
+    if m.get("flying"):
+        out.append("飞行")
+    if m.get("transport"):
+        out.append("交通工具")
+    return out
+
+
+def quest_sig(section):
+    """A member's quest log reading -> a comparable signature (quest id, status) or None."""
+    log = (section or {}).get("log")
+    if not isinstance(log, list):
+        return None
+    return tuple(sorted((str(q.get("quest")), str(q.get("status"))) for q in log if isinstance(q, dict)))
+
+
+class Watch:
+    def __init__(self, cfg=None):
+        self.cfg = dict(DEFAULTS, **(cfg or {}))
+        self.anchor = {}       # member -> {"pos", "map", "t"}: where he stands since when (moved < move_yd)
+        self.reason_t = {}     # member -> the last time a good reason held
+        self.reason = {}       # member -> that reason's text
+        self.alarmed = set()   # members whose still alarm went out (until they move / a reason)
+        self.dead = set()      # members whose death alarm went out
+        self.qsig, self.qchange_t = {}, {}
+        self.lm_seen = None    # (seq, t): the long move's last event seen
+        self.lm_alarmed = None
+
+    def judge(self, now, snap, lm=None, loot=None, quests=None, decisions=None):
+        c = self.cfg
+        alarms = []
+        if not isinstance(snap, dict) or not isinstance(snap.get("ts"), (int, float)) \
+                or now - snap["ts"] > c["snapshot_max_age_s"]:
+            return alarms                                   # no fresh view: nothing judged (the collector's business)
+        mem = snap.get("members") or {}
+        party = []
+        lm_phase = (lm or {}).get("phase")
+        if lm_phase == "moving":
+            party.append("长途移动进行中")
+        if (loot or {}).get("status") in ("running", "waiting"):
+            party.append("loot+ 拾取中")
+        for n, sec in (quests or {}).items():
+            sig = quest_sig(sec)
+            if sig is None:
+                continue
+            if n in self.qsig and self.qsig[n] != sig:
+                self.qchange_t[n] = now
+            self.qsig[n] = sig
+        still = []
+        for n in MEMBERS:
+            m = mem.get(n)
+            if not isinstance(m, dict) or not m.get("ok", True):
+                continue
+            life = m.get("life")
+            if life in ("dead", "ghost"):
+                if n not in self.dead:
+                    self.dead.add(n)
+                    alarms.append({"kind": "dead", "members": [n], "life": life, "where": _where(m)})
+                self.anchor.pop(n, None)
+                continue
+            self.dead.discard(n)
+            p = _pos(m)
+            if p is None:
+                continue
+            a = self.anchor.get(n)
+            if a is None or a["map"] != m.get("map") or d2(a["pos"], p) >= c["move_yd"]:
+                self.anchor[n] = {"pos": p, "map": m.get("map"), "t": now}
+                self.alarmed.discard(n)
+                continue
+            why = reasons_of(m) + party
+            qt = self.qchange_t.get(n)
+            if qt is not None and qt > self.reason_t.get(n, -math.inf):
+                # a quest handed in / taken (talking to an NPC): activity at that moment, the still time counts from it
+                self.reason_t[n], self.reason[n] = qt, "任务日志有变化（交 / 接任务）"
+                self.alarmed.discard(n)
+            if why:
+                self.reason_t[n], self.reason[n] = now, "、".join(why)
+                self.alarmed.discard(n)
+                continue
+            since = max(a["t"], self.reason_t.get(n, -math.inf))
+            if now - since >= c["still_min"] * 60.0 and n not in self.alarmed:
+                still.append((n, now - since, m))
+        if still:
+            for n, _s, _m in still:
+                self.alarmed.add(n)
+            alarms.append({"kind": "still", "members": [n for n, _s, _m in still],
+                           "detail": {n: {"still_s": round(s), "where": _where(m),
+                                          "last_reason": self.reason.get(n),
+                                          "last_action": _action((decisions or {}).get(n))} for n, s, m in still},
+                           "all": len(still) == len([x for x in MEMBERS if isinstance(mem.get(x), dict)])})
+        alarms += self._longmove(now, lm)
+        return alarms
+
+    def _longmove(self, now, lm):
+        """The long move stopped (phase stopped) and no new event for longmove_stopped_min -> one alarm a stop."""
+        if not isinstance(lm, dict):
+            return []
+        ev = (lm.get("events") or [None])[-1] or {}
+        seq, t = ev.get("seq"), ev.get("t")
+        if lm.get("phase") != "stopped" or not isinstance(t, (int, float)):
+            self.lm_alarmed = None
+            return []
+        if self.lm_alarmed == seq:
+            return []
+        if now - t >= self.cfg["longmove_stopped_min"] * 60.0:
+            self.lm_alarmed = seq
+            return [{"kind": "longmove_stopped", "stopped_s": round(now - t), "why": lm.get("why") or ev.get("why"),
+                     "event": ev.get("event")}]
+        return []
+
+
+def _where(m):
+    p = _pos(m)
+    return {"map": m.get("map"), "zone": m.get("zone"), "pos": [round(x, 1) for x in p] if p else None}
+
+
+def _action(d):
+    """A guard's decision record -> {"time", "by", "do", "why"} of its last action (None: none)."""
+    if not isinstance(d, dict):
+        return None
+    a = d.get("action") or {}
+    return {"time": d.get("time"), "by": d.get("by"), "do": a.get("do") if isinstance(a, dict) else None,
+            "why": (a.get("why") if isinstance(a, dict) else None)}
+
+
+def text(alarm, lm=None):
+    """An alarm -> the message body (Chinese, for the commander)."""
+    lmtxt = f"longmove：{(lm or {}).get('phase')}" + (f"（{(lm or {}).get('why')}）" if (lm or {}).get("why") else "")
+    k = alarm["kind"]
+    if k == "dead":
+        n, w = alarm["members"][0], alarm["where"]
+        return f"{n} {alarm['life']}：在地图 {w['map']} {w['zone']} {w['pos']}。{lmtxt}"
+    if k == "longmove_stopped":
+        return (f"longmove 停下 {alarm['stopped_s'] // 60} 分钟没有新动作（最后一条事件 {alarm['event']}）："
+                f"{alarm['why']}")
+    head = "全队静止" if alarm.get("all") else "、".join(alarm["members"]) + " 静止"
+    lines = [f"{head}（没有战斗、吃喝、飞行、交通工具、长途移动、拾取、任务日志变化这些原因）。{lmtxt}"]
+    for n, d in alarm["detail"].items():
+        w, a = d["where"], d.get("last_action") or {}
+        lines.append(f"- {n}：静止 {d['still_s'] // 60} 分 {d['still_s'] % 60} 秒，地图 {w['map']} {w['zone']} {w['pos']}；"
+                     f"守护最近：{a.get('time') or '?'} {a.get('by') or '-'} {a.get('do') or '无动作'}"
+                     + (f"；之前的原因：{d['last_reason']}" if d.get("last_reason") else ""))
+    return "\n".join(lines)
