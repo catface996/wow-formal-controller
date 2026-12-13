@@ -3791,8 +3791,11 @@ class Walker:
             round, away from the end for a while, is no wrong way: 2026-12-11 Stranglethorn, test_engine.DangerFresh);
             with a truncated / partial one the straight line (its route is the server's guess and may lead away, as
             the 01:45 one did, and the yards along it shrink all the same);
-          - the main's height gap to the end's z: the ground a complete path_plan found there, else the asked z (an
-            asked z of 0 with no complete plan: no height check, 0 is how a z is left out); none while it swims.
+          - the main's height gap: with a complete plan to the route's own z where the main is (the route's leg
+            nearest to it, its z there: wow commander 2026-12-13 msg_c1e933a0c6f8, 10:45 Stranglethorn -> Duskwood the
+            complete route climbed over a hill to z 90 and down to the end at z 27, and the climb stopped as "高度不对";
+            following the planned heights is no wrong way), with a truncated / partial one to the end's z (the asked
+            z; an asked z of 0: no height check, 0 is how a z is left out); none while it swims.
         A wait going on (self.wait: the start's wait for a companion is decided after this, the same tick) takes
         no sample and starts them again, so does more than DIR_GAP_S since the last one (a pause: no walking tick);
         the route's yards also start again with each new plan (w["plan_n"]: its length jumps), the straight line and
@@ -3807,9 +3810,10 @@ class Walker:
         if t is None:
             return None
         real = self._real(mp)
-        ge = w.get("ground_end")
-        tz = ge[2] if ge is not None else (t[2] if t[2] != 0 else None)
         route = self._route_left(mp) if w.get("final") else None
+        pz = self._path_z(real, w) if w.get("final") else None
+        tz = pz if pz is not None else (t[2] if t[2] != 0 else None)
+        against = "路线" if pz is not None else f"第 {self.seg_i + 1} 段终点"
         left = d3(mp, t) if route is None else route
         gap = abs(real[2] - tz) if tz is not None and not mm.get("swimming") else None
         if self.wait:
@@ -3835,7 +3839,8 @@ class Walker:
         self.heading = {"ok": True, "dist_trend": trend if len(h) > 1 else None, "left_yd": round(left),
                         "by": "route" if route is not None else "straight", "from_yd": round(first[1]),
                         "over_s": round(now - first[0], 1),
-                        **({"dz": round(gap, 1), "end_z": round(tz, 1)} if gap is not None else {})}
+                        **({"dz": round(gap, 1), ("route_z" if pz is not None else "end_z"): round(tz, 1)}
+                           if gap is not None else {})}
         why = None
         if b is not None and min(x[1] for x in h if x[0] > b[0]) > b[1] - c["dir_gain_yd"]:
             how = "沿路线" if route is not None else "直线"
@@ -3844,8 +3849,9 @@ class Walker:
         bz = base(c["dir_dz_s"], hz)
         if why is None and gap is not None and bz is not None and bz[2] is not None and gap > c["dir_dz_yd"] \
                 and gap - bz[2] >= c["dir_dz_grow_yd"]:
-            why = (f"高度不对：{now - bz[0]:.0f} 秒里离第 {self.seg_i + 1} 段终点的高度差从 {bz[2]:.0f} 码变 {gap:.0f} 码"
-                   f"（主力 z {real[2]:.0f}，终点 z {tz:.0f}），离终点 {d3(real, t):.0f} 码，停在 {r1(real)}，交回执行者")
+            why = (f"高度不对：{now - bz[0]:.0f} 秒里离{against}的高度差从 {bz[2]:.0f} 码变 {gap:.0f} 码"
+                   f"（主力 z {real[2]:.0f}，{'这里的路线' if pz is not None else '终点'} z {tz:.0f}），"
+                   f"离终点 {d3(real, t):.0f} 码，停在 {r1(real)}，交回执行者")
         if why:
             self.heading["ok"] = False
             hist = [x for x in getattr(self, "heading_stops", []) if now - x[0] <= HEADING_HINT_S
@@ -3857,6 +3863,28 @@ class Walker:
             self.log("heading", ok=False, why=why, stops_here=len(hist),
                      **{k: v for k, v in self.heading.items() if k != "ok"})
         return why
+
+    @staticmethod
+    def _path_z(p, w):
+        """A complete plan's z where the main is: the leg of w["path"] (from the main's start to it, then the
+        checkpoints) nearest to p in 2-D, around the path index (w["i"] - 2 .. + 8), its z interpolated there.
+        None without a path."""
+        path = w.get("path") or []
+        if not path:
+            return None
+        i = int(w.get("i") or 0)
+        lo, hi = max(0, i - 2), min(len(path) - 1, i + 8)
+        legs = [(path[j], path[j + 1]) for j in range(lo, hi)] or [(path[lo], path[lo])]
+        best = None
+        for a, b in legs:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L2 = dx * dx + dy * dy
+            u = 0.0 if L2 <= 1e-9 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2))
+            q = (a[0] + u * dx, a[1] + u * dy, a[2] + u * (b[2] - a[2]))
+            d = math.hypot(p[0] - q[0], p[1] - q[1])
+            if best is None or d < best[0]:
+                best = (d, q[2])
+        return best[1]
 
     def _lead(self, mem):
         """How close to its step point the main is when the next step goes (wow commander 2026-12-13

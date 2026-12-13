@@ -56,6 +56,58 @@ class Witherbark0145(unittest.TestCase):
         self.assertIs(brief_of(st)["heading_ok"], False)
 
 
+class OverTheHill1045(unittest.TestCase):
+    """wow commander 2026-12-13 msg_c1e933a0c6f8: 10:45 Stranglethorn -> Duskwood, path_plan's complete route climbed
+    a hill to z 90 and down to the end at z 27; the climb stopped as "高度不对" (34 -> 51 yd over the end's z). A
+    complete plan's heights are now the route's own: over the hill it arrives; a main that leaves the route's
+    heights still stops."""
+
+    @staticmethod
+    def hill(here, target, top=150.0):
+        """A complete route from here: up to z `top` halfway (steeper than 10:45's, so the old check stops it
+        sooner), down to the end's z."""
+        n = 20
+        pts = []
+        for k in range(n + 1):
+            u = k / n
+            z = here[2] + (top - here[2]) * (u / 0.5) if u <= 0.5 else top + (target[2] - top) * ((u - 0.5) / 0.5)
+            pts.append({"x": here[0] + (target[0] - here[0]) * u, "y": here[1] + (target[1] - here[1]) * u, "z": z})
+        return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", target))}
+
+    def test_over_the_hill_it_arrives(self):
+        wd, w = run_walk((0.0, 0.0, 40.0), (500.0, 0.0, 27.0), self.hill, ticks=200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse([e for e in heading_lines(wd) if not e["ok"]])
+
+    def test_control_the_old_check_against_the_end_would_stop_it(self):
+        """The same route answered truncated (no plan heights to follow): the end's z, the climb stops."""
+        def trunc(here, target):
+            return dict(self.hill(here, target), status="truncated")
+        _wd, w = run_walk((0.0, 0.0, 40.0), (500.0, 0.0, 27.0), trunc, ticks=200)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("离第 1 段终点的高度差", w.why)
+
+    def test_leaving_the_routes_heights_still_stops(self):
+        """A flat complete route at z 27, the main climbing 3 yd a second off it (a wrong way up a slope)."""
+        flat = lambda here, target: {"status": "complete", "checkpoints": line(here, target, 10.0),  # noqa: E731
+                                     "actual_end": dict(zip("xyz", target))}
+        wd = World([walk_seg(1, (0.0, 0.0, 27.0), (500.0, 0.0, 27.0))], start=(0.0, 0.0, 27.0))
+        wd.path_plan = lambda member, target: flat(wd.m[member]["pos"], target)
+        adv, t0 = wd.advance, wd.now
+
+        def climb(dt=1.0):
+            adv(dt)
+            wd.m["Owentank"]["pos"][2] = 27.0 + 3.0 * (wd.now - t0)   # up a slope the route does not go
+        wd.advance = climb
+        w = walker(wd)
+        self.assertTrue(w.start("0:1,2,3")["ok"])
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("高度不对", w.why)
+        self.assertIn("离路线的高度差", w.why)
+        self.assertIn("这里的路线 z 27", w.why)
+
+
 class Straight(unittest.TestCase):
     def test_a_truncated_route_leading_away_stops_after_dir_check_s(self):
         start, end = (0.0, 0.0, 0.0), (100.0, 0.0, 0.0)

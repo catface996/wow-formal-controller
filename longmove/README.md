@@ -283,6 +283,7 @@ flowchart TD
 两条停下的规则（停下后交回执行者，`why` 写明，日志记一行 `heading`）：
 - `dir_check_s`（25）秒里离终点没有近 `dir_gain_yd`（3）码 → "方向不对：走了 25 秒，直线离第 1 段终点从 95 码变 97 码（没有近 3 码），停在 …，交回执行者"。
 - 高度差超过 `dir_dz_yd`（40）码，并且比 `dir_dz_s`（8）秒前大了 `dir_dz_grow_yd`（15）码以上 → "高度不对：8 秒里离第 1 段终点的高度差从 56 码变 76 码（主力 z 136，终点 z 60），离终点 86 码，停在 …，交回执行者"。01:45 那次的回放（`longmove/tests/test_heading.py`）在开走后 12 秒、z 136 停下，没有爬到山顶。
+- **高度差和谁比**（指挥官 2026-12-13 msg_c1e933a0c6f8：10:45 从 STV 北部去 Duskwood，path_plan 的完整路线要翻一座山到 z 90 再下到终点 z 27，主力爬山时离终点的高度差从 34 码变 51 码，被当成"高度不对"停下）：path_plan 是 complete 的时候，和主力所在处路线自己的 z 比（离主力最近的那一段路线，插值出那里的 z），照着规划的高度走就算正常，翻山、上下坡都不会误停；离开路线的高度往坡上爬照样会停，原因写"离路线的高度差……（主力 z N，这里的路线 z M）"。truncated / partial 的路线还是和终点的 z 比（服务器给的路线可能就是往山上去的，01:45 那次就是）。状态里 `heading.route_z`（和路线比）或 `heading.end_z`（和终点比）。
 
 状态里的 `heading_ok`（true / false）和 `dist_trend`（closer 变近 / same 差不多 / farther 变远，最多看最近 25 秒），完整状态里还有 `heading`：`left_yd`（离终点多远）、`by`（route 按路线 / straight 按直线）、`from_yd`、`over_s`、`dz`、`end_z`。两个秒数设成 0 就关掉对应的检查。
 
