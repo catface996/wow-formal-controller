@@ -937,19 +937,27 @@ class A600YdWalk(unittest.TestCase):
         waits = [e for e in wd.events if e["event"] == "wait" and e.get("key") == "group"]
         return w.phase, round(wd.now - t0), by, waits
 
+    # 2026-12-13 (wow commander msg_31a7a72d0a53 / msg_919519359d8a): two later longmove changes moved these numbers.
+    # 770a013 (its gather, msg_28ab035621b4): a move_to to Owenheal every 6 s once 30 yd off kept her moving, the stall
+    # was never seen, no follow_stalled walk at all, the main waited 15 times (113 s); now the gather leaves the healer /
+    # the mage to their guards up to gather_guarded_yd (60), and the walks are back. 3332f04 (the start's nudge,
+    # msg_b3fd5f376696): during the start (20 s) a move_to at 5 / 11 / 17 s to the still Owenheal, its guard re-sending
+    # the follow in the same rounds: the first stall shows at 27 s (before: earlier), 2 more stalled re-sends (4 not
+    # 2), one walk less (6 not 7), one wait more (6 not 5), 113 s not 101 (group_yd 24: 116 s not 102, 7 walks). The
+    # nudge is meant for her (the 14:28 Menethil case: her follow said OK and she stood), kept.
     def test_the_follow_never_moves_it(self):
         phase, secs, by, waits = self.run_walk(False)
         self.assertEqual(phase, "arrived")
-        self.assertLessEqual(abs(secs - 101), 2, secs)
-        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 2, by)
-        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 7, by)
-        self.assertEqual(len(waits), 5, waits)
+        self.assertLessEqual(abs(secs - 113), 2, secs)
+        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 4, by)
+        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 6, by)
+        self.assertEqual(len(waits), 6, waits)
 
     def test_the_follow_never_moves_it_group_yd_24(self):
         phase, secs, by, _waits = self.run_walk(False, group_yd=24.0)
         self.assertEqual(phase, "arrived")
-        self.assertLessEqual(abs(secs - 102), 2, secs)
-        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 2, by)
+        self.assertLessEqual(abs(secs - 116), 2, secs)
+        self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "follow")), 4, by)
         self.assertEqual(by.get(("B_out_of_combat/follow_stalled", "move")), 7, by)
 
     def test_a_follow_that_works(self):

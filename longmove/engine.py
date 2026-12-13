@@ -3350,10 +3350,15 @@ class Walker:
             # lead him back to where he was held; he walks to where the main stands (a real point) while the main
             # breathes, as the guard's b_follow does then: again whenever the main is AIR_WALK_YD from where he was
             # sent or after AIR_WALK_S, not every follow_every_s (review-breath-w1-w5-followup-20261209 low 3)
+            # the healer / the mage (follow_skip: their guards follow the main) only beyond gather_guarded_yd (wow
+            # commander 2026-12-13 msg_919519359d8a): within it their guards' own follow, and its walk once that follow
+            # stalls (decide follow_stalled), keep up; a gather move_to every few seconds hid the stall from the guard
+            # (600 yd: 113 s, the main stopped 15 times, the guard's walk never came; without: 98 s, none)
+            gather_yd = max(c["group_yd"], c["gather_guarded_yd"]) if n in c["follow_skip"] else c["group_yd"]
             if d > c["group_yd"] and main_ok and self._air(m) != "short" and n not in self.surfaced:
                 # gathering (wow commander 2026-12-12): out of a follow's reach (out of sight: "no such target here")
                 # he walks to where the main stands, the healer / the mage too (their guards' follow fails as well)
-                if now - self.gather_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
+                if d > gather_yd and now - self.gather_t.get(n, -1e9) >= c["follow_every_s"] and not self._held(n):
                     first = n not in self.gather_t
                     self.gather_t[n] = now
                     try:

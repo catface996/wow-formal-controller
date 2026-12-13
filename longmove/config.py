@@ -56,6 +56,9 @@ DEFAULTS_RANGED = {
     # main (move_to where it stands, every follow_every_s, also the healer / the mage), the main waits; regroup_max_s
     # at most, then the stop names everyone still off (stragglers). (gather_max_s below is the flight master's gather.)
     "regroup_max_s": (60.0, 5.0, 300.0),
+    # ... the healer / the mage (follow_skip) only beyond this (wow commander 2026-12-13 msg_919519359d8a): between
+    # group_yd and here their guards' follow (and its walk once that stalls) brings them; the main waits as before
+    "gather_guarded_yd": (60.0, 10.0, 300.0),
     # D' (Supervisor msg_9399531c52e9, 2026-12-10 00:39:40 Thunder Axe Fortress: the five stood on one point, the
     # first step went 31 yd off, Owenheal's server follow had silently ended and it stood): the start of the move's
     # first walk segment and of the walk after a ride (engine.START_AFTER; not a walk after a walk), until the main

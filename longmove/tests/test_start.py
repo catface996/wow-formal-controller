@@ -623,14 +623,43 @@ class StepWorld(World):
         return super().advance(*a, **k)
 
 
+class GuardWalkWorld(StepWorld):
+    """... and her guard's follow_stalled (decide/trees/shared.py): a follow that has not moved her for 3 s and the
+    main more than 8 yd off -> a walk (here: a move_to goal) to where the main stands."""
+
+    def advance(self, *a, **k):
+        main = self.m["Owentank"]["pos"]
+        for n in self.on_step:
+            m = self.m[n]
+            st = m.setdefault("still", [list(m["pos"]), self.now])
+            if d3(m["pos"], st[0]) > 1.0:
+                m["still"] = [list(m["pos"]), self.now]
+            elif not m["goal"] and self.now - st[1] >= 3.0 and d3(m["pos"], main) > 8.0:
+                m["goal"], m["still"] = list(main), [list(m["pos"]), self.now]
+        return super().advance(*a, **k)
+
+
 class NudgeTheStill(unittest.TestCase):
-    def start(self):
-        wd = StepWorld(LONG)
+    def start(self, world=StepWorld, **over):
+        wd = world(LONG)
         wd.on_step = ("Owenheal",)
         wd.m["Owenheal"]["pos"] = [-11.0, 0.0, 0.0]          # 11 yd behind the main at the start
-        w = walker(wd)
+        # no guard here: after the start nothing but the long move walks her (gather); the healer is a follow_skip
+        # member, gathered only beyond gather_guarded_yd (wow commander 2026-12-13 msg_919519359d8a), here from
+        # group_yd on as before (GuardWalkWorld: the default, her guard walks her)
+        w = walker(wd, **(over if world is not StepWorld else dict({"gather_guarded_yd": 30.0}, **over)))
         self.assertTrue(w.start("0:400,0,0")["ok"])
         return wd, w
+
+    def test_with_her_guard_s_walk_the_default_needs_no_gather(self):
+        """gather_guarded_yd 60 (the default) and her guard walking her when the follow stalls: the move arrives,
+        the nudge at the start as before, no gather move_to to her."""
+        wd, w = self.start(GuardWalkWorld)
+        wd.run(w, 8)
+        self.assertEqual([e["member"] for e in wd.events if e["event"] == "nudge"][:1], ["Owenheal"])
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "gather"])
 
     def test_one_who_does_not_move_is_walked_over_and_the_move_goes_on(self):
         wd, w = self.start()
