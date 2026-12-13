@@ -16,6 +16,7 @@ data/party_items.json
 data/lootplus/
 data/grind/
 data/gear/
+data/questrate/
 data/wowhead/
 data/manual/
 *.pid

@@ -16,9 +16,10 @@ items_failed).
               The reply (orca inv.json, 2026-12-05): slots_free / slots_total / slots_used, items (each with container
               backpack / bag1..bag4 / keyring and slot), containers (each with container, free, size, and id + name
               for a bag; its items again, left out here)
-  quests     (quest_log, every quests_s) {t, collect: [{quest, title, item, name, have, need, done, status}]}: the
-              collect objectives of every quest in the log (done ones too: an item of a full but not handed-in
-              objective is still the quest's)
+  quests     (quest_log, every quests_s) {t, collect: [{quest, title, item, name, have, need, done, status}],
+              log: [{quest, title, status}]}: the collect objectives of every quest in the log (done ones too: an
+              item of a full but not handed-in objective is still the quest's); log: every quest in it (questrate:
+              one that was complete and is gone was handed in)
   equipment  (equipment, every equip_s) {t, slots: {slot: {id, name, quality, suffix}}}: empty slots are not in it
   skills     (skills, every skills_s) {t, weapons: {skill name: value}}: the weapon skills (WEAPON_SKILLS) trained,
               value > 0 (orca gear_optimizer.py: "a weapon class only counts if the character has actually TRAINED
@@ -73,16 +74,17 @@ def quests(reply, t):
     qs = _list_of(reply, "quests")
     if qs is None:
         return None
-    collect = []
+    collect, log = [], []
     for q in qs:
         if not isinstance(q, dict):
             continue
+        log.append({"quest": q.get("id"), "title": q.get("title"), "status": q.get("status")})
         for o in q.get("objectives_progress") or []:
             if isinstance(o, dict) and o.get("type") == "collect":
                 collect.append({"quest": q.get("id"), "title": q.get("title"), "item": o.get("item"),
                                 "name": o.get("name"), "have": o.get("have"), "need": o.get("need"),
                                 "done": bool(o.get("done")), "status": q.get("status")})
-    return {"t": round(t, 3), "collect": collect}
+    return {"t": round(t, 3), "collect": collect, "log": log}
 
 
 def equipment(reply, t):

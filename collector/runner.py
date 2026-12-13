@@ -120,6 +120,7 @@ from . import drinks as drinks_mod
 from . import mobtrace
 from . import party_items as items_mod
 from . import sightings as sightings_mod
+from questrate import core as questrate
 
 LOGS = snapshot.ROOT / "logs"
 # creatures and NPCs for the mobs, players for the party (their targets, who sees whom): one look, friendly units
@@ -260,6 +261,10 @@ class Collector:
         self.items_written = None  # when the file was last written
         self.items_hold_t = None  # a write failed (the file held open): no new try before then (ITEMS_HOLD_S)
         self.items_tried = {k: {n: None for n in self.members} for k in items_mod.ORDER}   # read -> member -> asked
+        # each quest_log reading -> questrate's hand-in lines (data/questrate/, wow commander msg_b21dfa4eeced)
+        qdir = self.snapshot_path.parent / "questrate"
+        self.questrate = questrate.Tracker(qdir / "turnins.jsonl", qdir / "state.json")
+        self.questrate_err = None
         self.items_lost = set()   # (member, read): its last read was not sent or not answered in time (ITEMS_LOST_S)
         self.items_turn = dict.fromkeys(items_mod.ORDER, 0)   # read (qlog / equip / skills) -> whose turn it is
         self.items_kind = 0       # which read goes first when several reads are due (they take turns)
@@ -630,6 +635,22 @@ class Collector:
         if self.items_err.pop((name, key), None) is not None:
             self.log({"member": name, "items": tool, "recovered": True})
         self.put_items(name, section, value)
+        if key == "qlog":
+            self.note_quests(name, value, t0)
+
+    def note_quests(self, name, value, t0):
+        """questrate (wow commander 2026-12-13 msg_b21dfa4eeced): a quest that was complete in the member's last
+        reading and is gone from this one was handed in -> data/questrate/turnins.jsonl (questrate/core.py). With
+        the member's last good status (xp). A failure is logged once per kind of error and never stops the round."""
+        try:
+            for x in self.questrate.note(name, value, (self.slow.get(name) or {}).get("st"), t0):
+                self.log({"member": name, "questrate": x["event"], "quest": x["quest"], "title": x["title"]})
+            self.questrate_err = None
+        except Exception as e:  # noqa: BLE001
+            text = f"{type(e).__name__}: {str(e)[:160]}"
+            if text != self.questrate_err:
+                self.log({"member": name, "questrate_error": text})
+            self.questrate_err = text
 
     def write_items(self, now):
         """data/party_items.json when a reading came this round (items_new): one try, no sleep (snapshot.write

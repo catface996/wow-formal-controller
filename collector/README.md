@@ -288,6 +288,7 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
 设计第 4 节（loot+ 第 0 阶段）和审查第 9 条。每个队员带着什么、任务的收集目标、身上穿的、练过的武器技能，给 loot+ 和 Supervisor 看。
 
 - 只有采集器写，先写临时文件再改名替换（`snapshot.write`，`tries=1`：**只试一次、不睡**），在这一轮读到了新数据或者读失败了时写（不是每轮）。Windows 上目标被别的进程打开着时（例如 `Get-Content -Wait` 盯着它：.NET 打开文件时不带 FileShare.Delete）替换会失败：这时数据留在内存里（`GET /api/party_items` 照样是新的），`ITEMS_HOLD_S`（30 秒）后再试一次，期间不再试（审查 review-lootplus-p0-20261209 第 3 条：以前每轮重试 6 次、睡 0.63 秒，四个开关全关时包裹读数也会这样）；每分钟统计的 `items.write_failed` 记失败的次数。每秒的 `snapshot.json` 不变大。采集重启后从空开始：到期的读数会在头十几轮里读完，在那之前文件里还是重启前的内容，第一次写入后只有已经重新读到的人。
+- 交任务计数（2026-12-13，指挥官 msg_b21dfa4eeced）：`quests` 一节多了 `log`（日志里的每个任务：任务号、标题、状态）。每次读到新的任务日志，采集器把它和这个人上一次的读数比：上次是 `complete`、这次不见了，就在 `data/questrate/turnins.jsonl` 记一次交付（`questrate/core.py`，日志行 `questrate`）。统计用 `python3 -m questrate`，见 `questrate/README.md`。
 - 格式（`collector/party_items.py`；每一节的 `t` 是读到它的那一轮的 `ts`）：
 
 ```json
@@ -296,7 +297,8 @@ Supervisor（替用户定，msg_93b5c09eaa35）："A：collector 记队友 look 
    "inventory": {"t": 0, "free": 3, "total": 54,
                  "items": [{"id": 6948, "name": "Hearthstone", "count": 1, "quality": 1, "container": "backpack", "slot": 0}],
                  "containers": [{"container": "bag1", "id": 5573, "name": "Green Leather Bag", "size": 8, "free": 1}]},
-   "quests": {"t": 0, "collect": [{"quest": 559, "title": "...", "item": 3716, "name": "Murloc Head", "have": 4, "need": 10, "done": false, "status": "incomplete"}]},
+   "quests": {"t": 0, "collect": [{"quest": 559, "title": "...", "item": 3716, "name": "Murloc Head", "have": 4, "need": 10, "done": false, "status": "incomplete"}],
+              "log": [{"quest": 559, "title": "...", "status": "incomplete"}]},
    "equipment": {"t": 0, "slots": {"main_hand": {"id": 2489, "name": "...", "quality": 1, "suffix": null}}},
    "skills": {"t": 0, "weapons": {"Swords": 95}}}}}
 ```

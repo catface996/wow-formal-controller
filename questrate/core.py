@@ -1,0 +1,173 @@
+"""Quest hand-ins per member per hour (wow commander 2026-12-13 msg_b21dfa4eeced, the user's rule "1小时内每个角色至少交付
+3个任务"). Read-only: it never sends a game call. Two halves:
+
+Tracker (run inside the collector, collector/runner.py learn_items): every quest_log reading the collector already
+makes (quests_s, 60 s) comes here as its data/party_items.json section ({t, collect, log: [{quest, title, status}]})
+with the member's last status reply (xp, level). A quest in the member's last reading that is gone from this one:
+  - its status was "complete" -> a hand-in: one line {"event": "turnin", "t", "time", "member", "quest", "title",
+    "xp_gain", "level", "gap_s"} in data/questrate/turnins.jsonl (xp_gain: the member's xp since the last reading,
+    kills included, None when not known; gap_s: how far apart the two readings were);
+  - any other status (incomplete, failed) -> {"event": "gone", ...}: abandoned or failed, not counted.
+A quest handed in within one reading period of being taken (taken and handed in between two readings) is not seen.
+The last reading per member is kept in data/questrate/state.json, so a collector restart compares with the reading
+before it (gap_s says how long ago that was).
+
+summary (the CLI, python -m questrate): from turnins.jsonl, per member the hand-ins of the last `window` minutes,
+how many are still missing to `need` (3), the minutes since the last hand-in; the party's total; and how old each
+member's last quest_log reading is (data/party_items.json: a stale reading counts nothing new)."""
+import json
+import os
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIR = ROOT / "data" / "questrate"
+TURNINS = DIR / "turnins.jsonl"
+STATE = DIR / "state.json"
+PARTY_ITEMS = ROOT / "data" / "party_items.json"
+MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
+NEED = 3
+WINDOW_MIN = 60.0
+STALE_READ_S = 300.0     # a member's quest_log reading older than this: its count may miss hand-ins (summary "stale")
+
+
+def utc(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def xp_of(status):
+    """A status reply -> (level, xp now) or (None, None)."""
+    if not isinstance(status, dict):
+        return None, None
+    lv = status.get("level_num", status.get("level"))
+    lv = lv if isinstance(lv, int) and not isinstance(lv, bool) else None
+    x = status.get("xp")
+    cur = x.get("cur") if isinstance(x, dict) else None
+    return lv, (cur if isinstance(cur, (int, float)) and not isinstance(cur, bool) else None)
+
+
+class Tracker:
+    def __init__(self, turnins=TURNINS, state=STATE):
+        self.turnins, self.state_path = Path(turnins), Path(state)
+        self.last = {}            # member -> {"t", "quests": {id: {"title", "status"}}, "level", "xp"}
+        try:
+            d = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and isinstance(d.get("members"), dict):
+                self.last = {n: v for n, v in d["members"].items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            pass
+
+    def note(self, member, section, status, t):
+        """One quest_log reading of a member (its party_items quests section; None / no log: nothing) and its last
+        status reply. -> the lines written (a list, maybe empty)."""
+        log = (section or {}).get("log")
+        if not isinstance(log, list):
+            return []
+        now = {str(q.get("quest")): {"title": q.get("title"), "status": q.get("status")}
+               for q in log if isinstance(q, dict) and q.get("quest") is not None}
+        level, xp = xp_of(status)
+        prev = self.last.get(member)
+        out = []
+        if prev:
+            gain = None
+            if xp is not None and prev.get("xp") is not None:
+                gain = xp - prev["xp"] if level == prev.get("level") else None   # a level up: the bar starts again
+            for qid, q in (prev.get("quests") or {}).items():
+                if qid in now:
+                    continue
+                ev = "turnin" if q.get("status") == "complete" else "gone"
+                out.append({"event": ev, "t": round(t, 3), "time": utc(t), "member": member, "quest": _int(qid),
+                            "title": q.get("title"), "status_before": q.get("status"), "xp_gain": gain,
+                            "level": level, "level_before": prev.get("level"), "gap_s": round(t - prev["t"], 1)})
+        self.last[member] = {"t": round(t, 3), "quests": now, "level": level, "xp": xp}
+        if out:
+            self.turnins.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.turnins, "a", encoding="utf-8") as f:
+                for x in out:
+                    f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        self._save()
+        return out
+
+    def _save(self):
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"members": self.last}, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass              # the next reading writes it again
+
+
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return v
+
+
+def read_turnins(path=TURNINS):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    x = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(x, dict) and x.get("event") == "turnin" and isinstance(x.get("t"), (int, float)):
+                    out.append(x)
+    except OSError:
+        pass
+    return out
+
+
+def read_ages(now, path=PARTY_ITEMS):
+    """member -> seconds since its last quest_log reading (data/party_items.json), None when never read."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for n, v in ((d or {}).get("members") or {}).items():
+        t = ((v or {}).get("quests") or {}).get("t")
+        out[n] = round(now - t, 1) if isinstance(t, (int, float)) else None
+    return out
+
+
+def summary(now=None, window_min=WINDOW_MIN, need=NEED, members=MEMBERS, turnins=None, ages=None):
+    """-> {"now", "window_min", "need", "members": {name: {"count", "missing", "ok", "last_min", "last",
+    "quests": [...], "read_age_s", "stale"}}, "party": {"count", "ok_members", "missing"}}."""
+    now = time.time() if now is None else now
+    rows = read_turnins() if turnins is None else turnins
+    ages = read_ages(now) if ages is None else ages
+    lo = now - window_min * 60.0
+    out = {}
+    for n in members:
+        mine = sorted((x for x in rows if x.get("member") == n), key=lambda x: x["t"])
+        win = [x for x in mine if lo <= x["t"] <= now]
+        last = mine[-1] if mine else None
+        age = ages.get(n)
+        out[n] = {"count": len(win), "missing": max(0, need - len(win)), "ok": len(win) >= need,
+                  "last_min": round((now - last["t"]) / 60.0, 1) if last else None,
+                  "last": {k: last.get(k) for k in ("time", "quest", "title")} if last else None,
+                  "quests": [{"time": x.get("time"), "quest": x.get("quest"), "title": x.get("title")} for x in win],
+                  "read_age_s": age, "stale": age is None or age > STALE_READ_S}
+    party = {"count": sum(v["count"] for v in out.values()), "ok_members": sum(1 for v in out.values() if v["ok"]),
+             "missing": sum(v["missing"] for v in out.values())}
+    return {"now": utc(now), "window_min": window_min, "need": need, "members": out, "party": party}
+
+
+def text(s):
+    lines = [f"最近 {s['window_min']:g} 分钟交任务（每人至少 {s['need']} 个，{s['now']}）"]
+    for n, v in s["members"].items():
+        last = "没有记录" if v["last_min"] is None else f"上次 {v['last_min']:g} 分钟前（Q{v['last']['quest']} {v['last']['title']}）"
+        mark = "达标" if v["ok"] else f"还差 {v['missing']}"
+        stale = ""
+        if v["stale"]:
+            stale = "；任务日志读数没有" if v["read_age_s"] is None else f"；任务日志读数已 {v['read_age_s']:.0f} 秒没更新"
+        lines.append(f"  {n}: {v['count']} 个，{mark}，{last}{stale}")
+        for q in v["quests"]:
+            lines.append(f"      {q['time'][11:16]} Q{q['quest']} {q['title']}")
+    p = s["party"]
+    lines.append(f"全队：{p['count']} 个，{p['ok_members']}/{len(s['members'])} 人达标，共还差 {p['missing']} 个")
+    return "\n".join(lines)

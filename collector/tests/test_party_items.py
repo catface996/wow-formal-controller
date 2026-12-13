@@ -78,9 +78,13 @@ class Parse(unittest.TestCase):
             {"quest": 559, "title": "Murloc Heads", "item": 3716, "name": "Murloc Head", "have": 4, "need": 10,
              "done": False, "status": "incomplete"},
             {"quest": 92, "title": "Redridge Goulash", "item": 1080, "name": "Tough Condor Meat", "have": 10,
-             "need": 10, "done": True, "status": "complete"}]},
-            "the collect objectives only, done ones too (a full objective not handed in: its item is the quest's)")
-        self.assertEqual(party_items.quests({"quests": []}, 2.0), {"t": 2.0, "collect": []})
+             "need": 10, "done": True, "status": "complete"}], "log": [
+            {"quest": 559, "title": "Murloc Heads", "status": "incomplete"},
+            {"quest": 92, "title": "Redridge Goulash", "status": "complete"},
+            {"quest": 7, "title": "Kobold Camp Cleanup", "status": "incomplete"}]},
+            "the collect objectives only, done ones too (a full objective not handed in: its item is the quest's); "
+            "log: every quest (questrate)")
+        self.assertEqual(party_items.quests({"quests": []}, 2.0), {"t": 2.0, "collect": [], "log": []})
         for bad in (None, {"_error": "quest_log: busy"}, {"ok": False}, {"quests": "none"}):
             self.assertIsNone(party_items.quests(bad, 1.0), bad)
 
@@ -397,6 +401,48 @@ class Reads(Base):
             self.c.fighting, self.c.last_round_ms = set(), 0       # (no round ran in this test: nobody read yet)
             due = self.c.items_due(1000.0 + 61, busy=(), skip=())
             self.assertEqual(due == ("Owentank", "skills"), lost, (text, due))
+
+
+class QuestRate(Base):
+    """wow commander 2026-12-13 msg_b21dfa4eeced: a quest complete in the last quest_log reading and gone from this
+    one was handed in -> data/questrate/turnins.jsonl (beside the snapshot); an incomplete one gone: "gone"."""
+
+    def turnins(self):
+        p = self.tmp / "data" / "questrate" / "turnins.jsonl"
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+    def test_a_complete_quest_gone_is_a_turnin(self):
+        self.make()
+        self.c.learn_items("Owentank", "qlog", QLOG, 1000.0)
+        self.assertEqual(self.turnins(), [])
+        rest = {"quests": [q for q in QLOG["quests"] if q["id"] != 92]}
+        self.c.learn_items("Owentank", "qlog", rest, 1060.0)
+        got = self.turnins()
+        self.assertEqual([(x["event"], x["member"], x["quest"], x["title"], x["gap_s"]) for x in got],
+                         [("turnin", "Owentank", 92, "Redridge Goulash", 60.0)])
+        self.assertTrue(any(x.get("questrate") == "turnin" and x.get("quest") == 92 for x in self.lines()))
+
+    def test_an_incomplete_quest_gone_is_not_counted(self):
+        self.make()
+        self.c.learn_items("Owentank", "qlog", QLOG, 1000.0)
+        self.c.learn_items("Owentank", "qlog", {"quests": [q for q in QLOG["quests"] if q["id"] != 559]}, 1060.0)
+        self.assertEqual([(x["event"], x["quest"]) for x in self.turnins()], [("gone", 559)])
+
+    def test_a_failed_read_compares_nothing(self):
+        self.make()
+        self.c.learn_items("Owentank", "qlog", QLOG, 1000.0)
+        self.c.learn_items("Owentank", "qlog", {"_error": "quest_log: busy"}, 1060.0)
+        self.assertEqual(self.turnins(), [])
+        self.c.learn_items("Owentank", "qlog", QLOG, 1120.0)
+        self.assertEqual(self.turnins(), [])
+
+    def test_a_restart_compares_with_the_reading_before_it(self):
+        self.make()
+        self.c.learn_items("Owentank", "qlog", QLOG, 1000.0)
+        self.make()                                              # a new collector: state.json has the last reading
+        self.c.learn_items("Owentank", "qlog", {"quests": []}, 1300.0)
+        self.assertEqual(sorted((x["event"], x["quest"], x["gap_s"]) for x in self.turnins()),
+                         [("gone", 7, 300.0), ("gone", 559, 300.0), ("turnin", 92, 300.0)])
 
 
 class File(Base):
