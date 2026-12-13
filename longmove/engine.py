@@ -290,6 +290,7 @@ DRY_MAX_YD, SWIM_YD_S = 250.0, 4.35
 # deck, the main on it) gets board_transport again, then, while it still does not show right DECK_FIX_S later, move_to
 # where the main stands on deck (a real point), the two in turn every DECK_FIX_S
 DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
+DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
 # (the flag off a tick or two late, judged settle s after it changed, then board_transport) must be done before it
@@ -5106,7 +5107,10 @@ class Walker:
             # only low (no swimming, no breath draining, no off) with his flag on this ship: a lower level of the deck,
             # breathing; DECK_LOW_FIX_MAX fixes and no more (wow commander 2026-12-13 msg_081f0a7b4bc3: 14:01 Menethil,
             # Owenheal / Owenfrost / Owenblade at z 6.1, the main 7.7, 17 fixes each until it sailed, all fine aboard)
-            if w == ["low"] and mem[n].get("transport") and st["tries"] >= DECK_LOW_FIX_MAX:
+            # ... only less than DECK_LOW_CAP_YD low (wow commander 2026-12-13 msg_5fc309f1d59c: 17:05 Theramore Owenheal
+            # 2.6 yd low, capped, came off the ship at Menethil 11 yd under water): lower than that, fixed as before
+            if w == ["low"] and mem[n].get("transport") and st["tries"] >= DECK_LOW_FIX_MAX \
+                    and ref is not None and ref[2] - p[2] < DECK_LOW_CAP_YD:
                 if not st.get("low_capped"):
                     st["low_capped"] = True
                     self.log("deck_low_capped", member=n, tries=st["tries"], at=r1(p), ref=ref_n,

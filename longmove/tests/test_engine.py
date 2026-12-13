@@ -5256,16 +5256,18 @@ class LowDeck(AubWorld):
     below the main), and the hull takes him on again at that level: he stays "low" for the whole dock, breathing
     (extra fix round item 1: before, a retake after a move that took him off the deck put him under it, UNDER_Z)."""
 
+    low_dz = 2.0                               # how far below the main's deck level he stands
+
     def placed(self, member):
         p = super().placed(member)
         if member == "Owenblade":
-            p[2] = DECK_DZ - 2.0
+            p[2] = DECK_DZ - self.low_dz
         return p
 
     def env(self):
         m = self.m["Owenblade"]               # before the status is made: so it never shows him under the deck
-        if m["aboard"] and m.get("deck_off") and m["deck_off"][2] != DECK_DZ - 2.0 and m.get("deck_goal") is None:
-            m["deck_off"][2] = DECK_DZ - 2.0
+        if m["aboard"] and m.get("deck_off") and m["deck_off"][2] != DECK_DZ - self.low_dz and m.get("deck_goal") is None:
+            m["deck_off"][2] = DECK_DZ - self.low_dz
             car = self.vehicle.view(self.now)
             m["pos"][2] = car["pos"][2] + m["deck_off"][2]
         super().env()
@@ -7057,6 +7059,7 @@ class DeckCheck(unittest.TestCase):
         lines, one deck_low_capped, no more board_transport / move_to to him while docked; no leave, all arrive."""
         from longmove.engine import DECK_LOW_FIX_MAX
         wd = LowDeck(dock_s=60.0)
+        wd.low_dz = 1.6                                       # 14:01 Menethil: 1.6 yd (under DECK_LOW_CAP_YD)
         wd.keep_departs = True
         w = walker(wd)
         self.assertTrue(w.start("0:6240,1800,0")["ok"])
@@ -7073,6 +7076,22 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual(len(sails), DECK_LOW_FIX_MAX, "only the two fixes after the board")
         self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [])
         self.assertTrue(all(wd.low[n] == 60.0 for n in NAMES), wd.low)
+
+    def test_low_2_yd_or_more_is_fixed_until_it_sails(self):
+        """wow commander 2026-12-13 msg_5fc309f1d59c: 17:05 Theramore Owenheal 2.6 yd low, capped after 2 fixes, came off
+        at Menethil 11 yd under water. DECK_LOW_CAP_YD (2.0) or more below: no cap, the fixes go on (in turn) while it
+        is docked; still nobody is sent off (low alone never is), all arrive."""
+        wd = LowDeck(dock_s=60.0)
+        wd.low_dz = 2.6
+        wd.keep_departs = True
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        wd.run(w, 1200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        fixes = [e for e in wd.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+        self.assertGreater(len(fixes), 2, fixes)
+        self.assertFalse([e for e in wd.events if e["event"] == "deck_low_capped"])
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [])
 
     def test_a_status_late_after_a_fix_that_worked_takes_nobody_off(self):
         """Extra fix round item 3 (review-small3-followup-20261210 item 3, its probe B2): Owenblade's first board puts
