@@ -81,6 +81,11 @@ class Still(unittest.TestCase):
         self.assertEqual(run(w, 105, 250, quests=q2), [], "handed in at 105 s: talking to an NPC")
         self.assertEqual(len(run(w, 255, 400, quests=q2)), 1)
 
+    def test_a_one_tick_death_reading_is_no_alarm(self):
+        w = core.Watch()
+        got = run(w, 0, 0, make=lambda t: snap(t, Owenheal={"life": "dead"})) + run(w, 5, 30)
+        self.assertEqual([a for a in got if a["kind"] == "dead"], [])
+
     def test_dead_once(self):
         w = core.Watch()
         got = run(w, 0, 30, make=lambda t: snap(t, Owenheal={"life": "dead"}))

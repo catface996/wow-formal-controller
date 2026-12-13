@@ -15,6 +15,7 @@ import math
 
 DRINK_AURAS = ("Drink", "Food", "Refreshment")   # as decide/trees/shared.py
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
+DEAD_TICKS = 2           # a death alarm once read dead this many ticks in a row (a reading can flicker)
 DEFAULTS = {"still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
 
 
@@ -58,6 +59,7 @@ class Watch:
         self.reason = {}       # member -> that reason's text
         self.alarmed = set()   # members whose still alarm went out (until they move / a reason)
         self.dead = set()      # members whose death alarm went out
+        self.dead_ticks = {}   # member -> ticks in a row read dead (DEAD_TICKS)
         self.qsig, self.qchange_t = {}, {}
         self.lm_seen = None    # (seq, t): the long move's last event seen
         self.lm_alarmed = None
@@ -89,12 +91,14 @@ class Watch:
                 continue
             life = m.get("life")
             if life in ("dead", "ghost"):
-                if n not in self.dead:
+                self.dead_ticks[n] = self.dead_ticks.get(n, 0) + 1
+                if n not in self.dead and self.dead_ticks[n] >= DEAD_TICKS:   # one reading can flicker
                     self.dead.add(n)
                     alarms.append({"kind": "dead", "members": [n], "life": life, "where": _where(m)})
                 self.anchor.pop(n, None)
                 continue
             self.dead.discard(n)
+            self.dead_ticks.pop(n, None)
             p = _pos(m)
             if p is None:
                 continue
