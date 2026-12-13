@@ -463,6 +463,12 @@ function formatGrind(r, t) {
   if (typeof r.wait === 'string') {
     return { t, type: 'event', cls: 'c-incident', label: '刷怪', key: null, text: `刷怪 ${r.no_target_s ?? '?'} 秒没有合适的怪：${r.wait.replace(/^没有合适的怪：/, '')}` };
   }
+  // commander msg_79054a65455f / msg_2e5d2ee3bf10: after the wait, two mobs pulled together
+  if (Array.isArray(r.pull_pair)) {
+    const two = r.pull_pair.map((x) => `${(x && x.name) || '?'}${x && x.level != null ? `（${x.level} 级${x.yd != null ? `，离主力 ${x.yd} 码` : ''}）` : ''}`).join(' + ');
+    return { t, type: 'event', cls: 'c-incident', label: '刷怪', key: null,
+      text: `空等${r.waited_s != null ? ` ${r.waited_s} 秒` : ''}后拉 2 只一组：${two || '?'}${r.apart_yd != null ? `，两只相距 ${r.apart_yd} 码` : ''}` };
+  }
   if (r.fight === 'trouble' || r.fight === 'end') {
     const what = r.fight === 'trouble' ? r.what : (typeof r.trouble === 'string' ? r.trouble : r.trouble && (r.trouble.what || JSON.stringify(r.trouble)));
     return { t, type: 'event', cls: 'c-incident', label: '刷怪', key: 'error',

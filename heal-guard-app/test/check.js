@@ -418,6 +418,12 @@ check('longmove shallow_swim without its fields', !/undefined|null/.test(f.text)
 check('grind: key lines pass main.js', grindOnly({ started: true }) && grindOnly({ stopped: '停止文件' }) && grindOnly({ center: 'move' })
   && grindOnly({ move_to_center: 'start' }) && grindOnly({ wait: '没有合适的怪：x', no_target_s: 60 }) && grindOnly({ fight: 'trouble', what: 'x' })
   && grindOnly({ fight: 'end', trouble: '2 只怪在打队伍' }), 'pass');
+check('grind: pull_pair passes', grindOnly({ pull_pair: [{ name: 'a' }, { name: 'b' }] }));
+f = g({ pull_pair: [{ name: 'Kurzen Medicine Man', level: 33, yd: 20 }, { name: 'Kurzen Jungle Fighter', level: 33, yd: 26 }], apart_yd: 6, waited_s: 61 }, 'grind', null);
+check('grind pull_pair', f.label === '刷怪' && f.key === null
+  && f.text === '空等 61 秒后拉 2 只一组：Kurzen Medicine Man（33 级，离主力 20 码） + Kurzen Jungle Fighter（33 级，离主力 26 码），两只相距 6 码', f);
+f = g({ pull_pair: [{}, null] }, 'grind', null);
+check('grind pull_pair without its fields', !/undefined|null/.test(f.text), f);
 check('grind: the rest does not', !grindOnly({ wait: '没有合适的怪：x', no_target_s: 30 }) && !grindOnly({ wait: 'loot+ running' })
   && !grindOnly({ fight: 'end', trouble: null }) && !grindOnly({ fight: 'start' }) && !grindOnly({ pull: 'attack' }) && !grindOnly({ xp: 'start' }), 'drop');
 f = g({ started: true, cfg: { radius_yd: 80, level_above: 4 }, center: [-12892.0, 170.0], pid: 1 }, 'grind', null);

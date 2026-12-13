@@ -669,6 +669,7 @@ const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff',
 // grind (grind/runner.py; commander msg_7a83e9aaab8d): its key lines only: started / stopped, a new center (center,
 // move_to_center), no fit mob for 60 s or more (a wait with no_target_s >= 60, one every 30 s), a fight's trouble
 const grindKey = (rec) => !!rec && (rec.started === true || rec.stopped != null || rec.center != null || rec.move_to_center != null
+  || Array.isArray(rec.pull_pair) // a pair pulled after the wait (commander msg_2e5d2ee3bf10)
   || (typeof rec.wait === 'string' && typeof rec.no_target_s === 'number' && rec.no_target_s >= 60)
   || rec.fight === 'trouble' || (rec.fight === 'end' && rec.trouble != null));
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
