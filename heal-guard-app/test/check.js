@@ -107,6 +107,19 @@ check('member name', rec.action.target_name === 'Owentank', rec);
 check('mob name', rec.action.fallback[0].target_name === 'Skeletal Horror', rec);
 const now = j(M.collectorNow());
 check('collector now', now.seq === 5 && now.ok === 1 && now.mobs === 1 && now.pollS === 1, now);
+// the collector read nobody: rounds in a row and the first error (commander msg_aec226122a6e)
+const snap = (seq, ok, ts = Date.now() / 1000) => fs.writeFileSync(path.join(tmp, 'data', 'snapshot.json'), JSON.stringify({ seq, ts, poll_s: 1, ok,
+  members: { Owentank: ok.length ? { id: '2136', ok: true } : { id: '2136', ok: false, error: "connect: KeyError: 'wow_owenzb is not in /x/mcp.json'" },
+    Owenheal: { id: '2137', ok: false, error: 'other' } }, mobs: [] }));
+snap(10, []); const f1 = j(M.collectorNow());
+check('read fail: first round', f1.allFailRounds === 1 && /^Owentank：connect: KeyError: 'wow_owenzb/.test(f1.firstError) && f1.allFailS === 0, f1);
+check('read fail: same record twice counts once', j(M.collectorNow()).allFailRounds === 1);
+snap(11, []); snap(13, []); const f3 = j(M.collectorNow());
+check('read fail: a skipped seq still counts', f3.allFailRounds === 2, f3);
+snap(14, ['Owentank']); const f0 = j(M.collectorNow());
+check('read fail: one member read -> 0', f0.allFailRounds === 0 && f0.allFailS === null && f0.firstError === 'Owenheal：other', f0);
+snap(15, []); snap(2, []); check('read fail: a restarted collector (lower seq) counts from 1', j(M.collectorNow()).allFailRounds === 1);
+M.collectorNow(); snap(5, ['Owentank']); M.collectorNow(); // leave a good record for the checks below
 const s = j(M.status());
 check('status has 7 modules', s.daemons.length === 7 && s.daemons.every((d) => d.paths.log.startsWith(tmp)), s.daemons.map((d) => d.paths.log));
 check('status heartbeat from pulse file', s.daemons.find((d) => d.id === 'collector').heartbeatAge !== null);
@@ -141,7 +154,7 @@ const rsandbox = {
   setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
-;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert,
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert,
     TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
@@ -2049,6 +2062,23 @@ async function linuxChecks() {
   const a2 = R.guardAlert({ daemons: [G(null, false)], longmove: null, collector: col(['Owenblade']) });
   check('alert: stopped guard while a member fights', /Owenblade 在战斗/.test(a2) && /治疗（没在运行）/.test(a2), a2);
   check('alert: an old collector record does not count', R.guardAlert({ daemons: [G('dry')], longmove: null, collector: { ageS: 60, fighting: ['Owenblade'] } }) === '');
+  // the collector read nobody for 3 records in a row: a red block and an alert line (commander msg_aec226122a6e)
+  const RUN = { id: 'collector', label: '采集', infra: true, running: true, mode: 'live' };
+  const rc = (rounds, ageS = 1) => ({ ageS, pollS: 1, fighting: [], allFailRounds: rounds, allFailS: rounds * 1, firstError: "Owentank：connect: KeyError: 'wow_owenzb is not in /x/mcp.json'" });
+  check('read fail: 2 rounds -> none', R.readFail({ daemons: [RUN], collector: rc(2) }) === null);
+  check('read fail: an old record -> none', R.readFail({ daemons: [RUN], collector: rc(9, 60) }) === null);
+  check('read fail: collector not running -> none', R.readFail({ daemons: [{ ...RUN, running: false }], collector: rc(9) }) === null);
+  const ra = R.readFailAlert({ daemons: [RUN], collector: rc(3) });
+  check('read fail: alert names rounds and the error', /连续 3 轮一个人都读不到/.test(ra) && /wow_owenzb is not in/.test(ra), ra);
+  const keep = { collector: realStatus.collector, daemons: realStatus.daemons };
+  realStatus.collector = { ...(keep.collector || {}), ...rc(5), seq: 9, ok: 0, total: 5, failed: [], mobs: 0 };
+  realStatus.daemons = keep.daemons.map((d) => (d.id === 'collector' ? { ...d, running: true, pid: 4242, mode: 'live', heartbeatAge: 1 } : d));
+  try { await R.refresh(); } catch (e) { threw = e; }
+  const cb = R.cards.collector;
+  check('read fail: collector block red with the error', !threw && cb.el.className.includes('s-blind') && /连续 5 轮读不到任何人/.test(cb.st.textContent)
+    && /wow_owenzb/.test(cb.el.title), threw ? threw.stack : [cb.el.className, cb.st.textContent]);
+  check('read fail: top alert shown', els['#alert'].classList.contains('show') && /一个人都读不到/.test(els['#alert'].textContent), els['#alert'].textContent);
+  Object.assign(realStatus, keep);
   try { await R.refresh(); } catch (e) { threw = e; }
   check('alert element follows refresh', !threw && els['#alert'] && typeof els['#alert'].textContent === 'string', threw && threw.stack);
 

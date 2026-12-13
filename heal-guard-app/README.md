@@ -8,6 +8,13 @@
     npm install      # 第一次
     npm start        # 或 npx electron . --start-all（启动后直接一键启动；再加 --dry-run 守护用演练模式）
 
+Linux 上第一次运行要注意两件事（2026-12-13，蜥蜴脑）：
+
+- npm 11 默认不执行依赖的安装脚本，`npm install` 之后 `node_modules/electron/dist` 可能是空的。这时运行一次 `node node_modules/electron/install.js` 下载 Electron 本体。
+- `npm start` 如果报 `The SUID sandbox helper binary was found, but is not configured correctly` 然后崩溃（SIGTRAP），说明 `chrome-sandbox` 需要属主是 root、权限是 4755。执行一次
+  `sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox`，
+  或者不开沙箱启动：`npx electron . --no-sandbox`（可以和 `--start-all` 一起用）。
+
 | 模块 | 进程（在项目根目录运行） | 日志 |
 |---|---|---|
 | 采集 | `python -m collector --quiet --parent-pid <应用>` | `logs/collector.jsonl` |
@@ -28,7 +35,7 @@
 
 从上到下：顶栏（采集状态、两个采集设置、演练、一键启动 / 停止 / 强制结束、设置）→ 模块条 → 进程摘要 → 两个日志区。
 
-- **模块条**：一排 7 个小块（采集、共享信息、五个守护），每块是状态点、名字、角色名、状态和 ▶ 启动 / ■ 停止。左边框和状态点的颜色：绿 = 运行中，黄 = 演练中 / N 秒没有新数据 / 有进程但不是 pid 文件里记的，灰 = 未运行，红字 = 上次异常退出；整块红框 = 同一模块有多个进程或有外部启动的进程。名字的颜色是角色色（和日志里的标签一样）。鼠标停在块上看 PID、模式、心跳、模块和日志路径。
+- **模块条**：一排 7 个小块（采集、共享信息、五个守护），每块是状态点、名字、角色名、状态和 ▶ 启动 / ■ 停止。左边框和状态点的颜色：绿 = 运行中，黄 = 演练中 / N 秒没有新数据 / 有进程但不是 pid 文件里记的，灰 = 未运行，红字 = 上次异常退出；整块红框 = 同一模块有多个进程或有外部启动的进程。采集在运行但连续 3 轮一个人都读不到时（比如 `connect: KeyError: '<服务名>' is not in .../mcp.json`，服务名或 `mcp_config` 不对），采集块整块变红，写出第一个人的错误，顶栏红条也写一行「采集连续 N 轮一个人都读不到……」（2026-12-13，指挥官 msg_aec226122a6e）。名字的颜色是角色色（和日志里的标签一样）。鼠标停在块上看 PID、模式、心跳、模块和日志路径。
 - **进程摘要**：默认收起，只有一行："N 个在运行（本应用 · 其他窗口 · 外部 · 旧版）"和警告。旧版 teamfight 守护在跑、同一模块有多个进程时整行变红；有不是本应用启动的进程时也写出来。点这一行展开 / 收起进程表（PID、模式、启动时间、归属、命令行、结束按钮）。
 - 消息条（启动 / 停止的结果）：成功的 15 秒后自动消失，失败的留着，点 × 关掉。
 - 顶栏副标题是采集的实时状态：第几轮、几秒前、几人读到（读不到谁）、怪几只、主力是谁。项目目录和设置文件路径在最下面一行。

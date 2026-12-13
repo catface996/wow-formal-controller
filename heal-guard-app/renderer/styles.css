@@ -34,7 +34,7 @@ input:not([type=checkbox]),select{background:#0b0d12;border:1px solid var(--line
 input:focus,select:focus{outline:none;border-color:var(--acc)}
 
 /* ---- message bar */
-.alert{display:none;padding:6px 14px;font-size:13px;font-weight:600;color:#fff;background:var(--bad)}
+.alert{display:none;white-space:pre-line;padding:6px 14px;font-size:13px;font-weight:600;color:#fff;background:var(--bad)}
 .alert.show{display:block}
 .msg{display:none;align-items:flex-start;gap:10px;padding:5px 14px;font-size:12px;border-bottom:1px solid var(--line);white-space:pre-wrap}
 .msg.show{display:flex}
@@ -68,6 +68,7 @@ input:focus,select:focus{outline:none;border-color:var(--acc)}
 .mod.s-stale{border-left-color:var(--warn);background:rgba(245,184,75,.1)}.mod.s-stale .dot{background:var(--warn)}.mod.s-stale .st{color:var(--warn);font-weight:600}
 .mod.s-other{border-left-color:var(--warn)}.mod.s-other .dot{background:var(--warn)}.mod.s-other .st{color:var(--warn)}
 .mod.s-dead .st{color:#ff8a8a}
+.mod.s-blind{border-left-color:var(--bad);border-color:var(--bad);background:rgba(255,92,92,.12)}.mod.s-blind .dot{background:var(--bad);animation:pulse 1.6s infinite}.mod.s-blind .st{color:#ff8a8a;font-weight:600}
 .mod[class*=r-] .nm{color:var(--rc)}
 .mod.s-off .nm,.mod.s-dead .nm{opacity:.7}
 .mod.dup,.mod.ext{border-color:var(--bad);background:rgba(255,92,92,.08)}

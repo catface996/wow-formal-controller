@@ -1471,11 +1471,27 @@ function guardAlert(s) {
   return `⚠ ${what}，但守护 ${who} 不在实战：打架没人加血、拉怪、输出`;
 }
 
+// the collector runs but read nobody for READ_FAIL_ROUNDS records in a row (lizard brain 2026-12-13, commander
+// msg_aec226122a6e: five "connect: KeyError ... is not in mcp.json" for 13 minutes while its block stayed green and
+// every guard sat at observe=unreadable): -> the first member's error, else null. An old record does not count.
+const READ_FAIL_ROUNDS = 3;
+function readFail(s) {
+  const c = s && s.collector;
+  const run = (s && s.daemons || []).find((d) => d.id === 'collector');
+  if (!c || !run || !run.running || !(c.ageS < Math.max(3, 2.5 * (c.pollS || 1))) || !((c.allFailRounds || 0) >= READ_FAIL_ROUNDS)) return null;
+  return { rounds: c.allFailRounds, seconds: c.allFailS, error: c.firstError || '没有错误信息' };
+}
+
+function readFailAlert(s) {
+  const f = readFail(s);
+  return f ? `⚠ 采集连续 ${f.rounds} 轮一个人都读不到${f.seconds != null ? `（${f.seconds} 秒）` : ''}，守护全部看不见游戏：${f.error}` : '';
+}
+
 async function refresh() {
   const s = await window.guard.status();
   lastStatus = s;
   renderCards(s);
-  const alert = guardAlert(s);
+  const alert = [readFailAlert(s), guardAlert(s)].filter(Boolean).join('\n');
   $('#alert').textContent = alert;
   $('#alert').classList.toggle('show', !!alert);
   const stopped = s.daemons.filter((d) => d.stopFile).map((d) => d.label);
@@ -1533,15 +1549,18 @@ function renderCards(s) {
     const mine = procs.filter((x) => x.daemon === d.id);
     const ext = mine.filter((x) => x.owner === 'external').length;
     const stale = d.running && d.heartbeatAge != null && d.heartbeatAge > 30;
-    const state = !d.running ? (mine.length ? 'other' : d.stalePidFile ? 'dead' : 'off') : stale ? 'stale' : d.mode === 'dry' ? 'dry' : 'on';
+    const blind = d.id === 'collector' ? readFail(s) : null;
+    const state = !d.running ? (mine.length ? 'other' : d.stalePidFile ? 'dead' : 'off') : blind ? 'blind' : stale ? 'stale' : d.mode === 'dry' ? 'dry' : 'on';
     c.el.className = `mod s-${state} r-${d.id}${mine.length > 1 ? ' dup' : ''}${ext ? ' ext' : ''}`;
     const text = {
       off: '未运行', dead: '未运行 · 上次异常退出', other: `有进程 · PID ${mine.map((x) => x.pid).join(', ')}`,
       stale: `${d.heartbeatAge} 秒没有新数据`, dry: `演练中 · PID ${d.pid}`, on: `运行中 · PID ${d.pid}`,
+      blind: blind ? `连续 ${blind.rounds} 轮读不到任何人 · ${blind.error}` : '',
     }[state] + (mine.length > 1 ? ` · ${mine.length} 个进程！` : '') + (ext ? ' · 外部启动' : '');
     c.st.textContent = text;
     c.el.title = [`${d.label}（${d.who}）：${text}`,
       d.running ? `模式：${d.mode === 'dry' ? '演练（不操作游戏）' : '实战'}` : '',
+      blind ? `第一条错误：${blind.error}` : '',
       d.heartbeatAge != null ? `心跳：${d.heartbeatAge} 秒前（${d.paths.pulse}）` : '',
       mine.length ? `进程：${mine.map((x) => `PID ${x.pid}（${OWNER[x.owner] || x.owner}）`).join('、')}` : '',
       d.stopFile ? `停止文件存在：${d.paths.stop}` : '',

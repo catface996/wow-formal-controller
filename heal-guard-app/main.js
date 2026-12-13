@@ -139,13 +139,31 @@ function writeCollectorConfig(pollS, statusS) {
   return next === text || writeAtomic(f, next);
 }
 
+// rounds in a row in which the collector read nobody (lizard brain 2026-12-13, commander msg_aec226122a6e: all five
+// "connect: KeyError ... is not in mcp.json" for 13 minutes while the block stayed green): counted by record seq
+// (records this app saw: the window may poll slower than the rounds) and since when (the first such record's ts)
+const readFail = { seq: null, rounds: 0, since: null };
+
 // what the collector is doing now, from its last record; who is main, from common's file
 function collectorNow() {
   const d = readJson(files().snapshot);
   if (!d) return null;
   const m = readJson(files().mainFile);
+  const okN = (d.ok || []).length;
+  const total = Object.keys(d.members || {}).length;
+  if (d.seq !== readFail.seq) {
+    const none = total > 0 && !okN;
+    const restarted = readFail.seq == null || !(d.seq > readFail.seq); // a new collector counts from 1 again
+    readFail.rounds = none ? (restarted ? 1 : readFail.rounds + 1) : 0;
+    readFail.since = none ? (readFail.rounds === 1 ? d.ts : readFail.since) : null;
+    readFail.seq = d.seq;
+  }
+  // the first member's error of this record (e.g. "connect: KeyError: 'wow_owenzb is not in .../mcp.json'")
+  const firstError = Object.entries(d.members || {}).map(([n, v]) => (v && v.ok === false && v.error ? `${n}：${String(v.error).slice(0, 300)}` : null))
+    .find(Boolean) || null;
   return { seq: d.seq, ageS: Math.round((Date.now() / 1000 - d.ts) * 10) / 10, pollS: d.poll_s, statusS: d.status_s, ms: d.round_ms,
-    ok: (d.ok || []).length, total: Object.keys(d.members || {}).length, failed: d.failed || [], mobs: (d.mobs || []).length,
+    ok: okN, total, failed: d.failed || [], mobs: (d.mobs || []).length, allFailRounds: readFail.rounds,
+    allFailS: readFail.since != null ? Math.max(0, Math.round(Date.now() / 1000 - readFail.since)) : null, firstError,
     main: m && m.main ? m.main.name ?? null : undefined,
     fighting: Object.entries(d.members || {}).filter(([, v]) => v && v.combat === true).map(([k]) => k) };
 }
