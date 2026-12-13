@@ -30,7 +30,9 @@
                                 brief (Supervisor msg_2aa2bbba7b6f); the water memory too (small-4 C): "按现在的水下记忆，
                                 出发会被拒（...）" and would_refuse {text, water} (or water / water_text added to the
                                 danger's would_refuse), not with "ignore_water": true
-  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "walk_only"?: bool,
+  POST /api/longmove/start      {"to": ..., "avoid"?: [...], "stop_short_yd"?: 0-200, "near_fight_yd"?: 0-400 (this
+                                move's own, grind's 40: a fight farther out stops it only for a crowd at the end),
+                                "walk_only"?: bool,
                                 "brief"?: bool, "wait_s"?: 0-300} -> plan and start walking (refused while a move
                                 runs); stop_short_yd: end that many yards (straight line) before `to`, e.g. at a mob
                                 camp's edge; walk_only (also on plan): one walk from the main, no flights; brief: the
@@ -363,6 +365,10 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, gu
             if path.endswith("/start") and short is not None and (
                     isinstance(short, bool) or not isinstance(short, (int, float)) or not 0 <= short <= MAX_SHORT_YD):
                 return self._send(400, {"ok": False, "error": f"'stop_short_yd' must be a number of yards 0-{MAX_SHORT_YD}"})
+            near_yd = req.get("near_fight_yd")       # wow commander msg_c80c16075d5c (1): grind's moves to its centres
+            if path.endswith("/start") and near_yd is not None and (
+                    isinstance(near_yd, bool) or not isinstance(near_yd, (int, float)) or not 0 <= near_yd <= 400):
+                return self._send(400, {"ok": False, "error": "'near_fight_yd' must be a number of yards 0-400"})
             walk_only = req.get("walk_only", False)
             if not isinstance(walk_only, bool):
                 return self._send(400, {"ok": False, "error": "'walk_only' must be true or false"})
@@ -431,6 +437,7 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, gu
             with lock:
                 ans = walker.start(to.strip(), plan=plan, avoid=avoid, **wo,
                                    **({"stop_short_yd": float(short)} if short else {}),
+                                   **({"near_fight_yd": float(near_yd)} if near_yd is not None else {}),
                                    **({"notify": notify} if notify else {}),
                                    **({"loot": loot} if loot is not None else {}),
                                    **({"ignore_danger": [x.strip() for x in ignore]} if ignore else {}),

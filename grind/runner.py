@@ -28,6 +28,9 @@ from . import core
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT / "logs"
 SNAPSHOT = ROOT / "data" / "snapshot.json"
+# wow commander 2026-12-13 msg_c80c16075d5c (1): its moves to a centre stop for a fight only this close to the end
+# (longmove's own 100 for other moves); farther, at its calm, only a crowd at the end stops it (longmove _crowd_at_end)
+NEAR_FIGHT_YD = 40.0
 ZONES = ROOT / "data" / "longmove" / "zones.json"
 WATER = ROOT / "data" / "longmove" / "water.json"
 EMPTY_LOG_S = 30.0       # no mob to pull: its reason logged at most this often (unless the missing targets change)
@@ -388,7 +391,7 @@ class Grind:
             self.log(move_to_center="refused", center=[x, y], map=m, why=f"中心在水里（水下记忆第 {wid} 处）")
             return f"中心 ({x:g}, {y:g}) 在水里（长途移动的水下记忆第 {wid} 处 {WATER_YD:g} 码内）：换一个岸上的中心"
         to = f"{int(m)}:{x:g},{y:g},{z:g}"
-        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True}) or {}
+        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}) or {}
         self.log(move_to_center="start", to=to, from_yd=round(d), radius_yd=self.cfg["radius_yd"], ok=r.get("ok"),
                  error=r.get("error"))
         if not r.get("ok"):
@@ -408,7 +411,7 @@ class Grind:
         m, x, y, z = cs[self.ci]
         self.center = [float(x), float(y)]
         to = f"{int(m)}:{x:g},{y:g},{z:g}"
-        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True}) or {}
+        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}) or {}
         self.log(center="move", center_n=self.ci + 1, to=to, why=why, ok=r.get("ok"), error=r.get("error"))
         if not r.get("ok"):
             self.moved_fail += 1

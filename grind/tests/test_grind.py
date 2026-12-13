@@ -365,6 +365,7 @@ class Loop(unittest.TestCase):
         w.t += 2
         g.tick()
         self.assertEqual(w.posts[0][1]["to"], "0:500,0,10")
+        self.assertEqual(w.posts[0][1]["near_fight_yd"], 40.0, "msg_c80c16075d5c (1): a fight only within 40 yd stops it")
         self.assertEqual((g.state, g.center), ("moving", [500.0, 0.0]))
         w.t += 5
         g.tick()
@@ -412,6 +413,7 @@ class Loop(unittest.TestCase):
         g.tick()
         self.assertEqual(w.calls, [])                       # no pull round the start
         self.assertEqual(w.posts[0][1]["to"], "1:500,0,5")
+        self.assertEqual(w.posts[0][1]["near_fight_yd"], 40.0)
         self.assertEqual((g.state, g.ci, g.center), ("moving", 0, [500.0, 0.0]))
         self.assertTrue(any(x.get("move_to_center") == "start" and x.get("to") == "1:500,0,5" for x in lines(log)))
         w.lm = {"phase": "arrived"}

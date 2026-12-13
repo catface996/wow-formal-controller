@@ -619,6 +619,62 @@ class Pauses(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertFalse([e for e in wd.events if e["event"] in ("near_resume", "near_blocked")])
 
+    def grind_move(self, mobs, left=98.0, near=40.0, level=28):
+        """A grind move (near_fight_yd 40, msg_c80c16075d5c (1)) or a hand one (near None): a fight `left` yd short
+        of the end, the view's mobs `mobs` once it is over -> (wd, w) after the calm."""
+        wd = World(LONG)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0", **({"near_fight_yd": near} if near is not None else {}))["ok"])
+        self.walk_until(wd, w, left)
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 4)
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.view_mobs = [a_mob(n, p, level=level, rank=r) for n, p, r in mobs]
+        for _ in range(int(config.DEFAULTS["calm_s"]) + 8):
+            wd.step(w, 1)
+            if w.phase != "moving" or not w.wait:
+                break
+        return wd, w
+
+    TWO_STALKERS = [("Jungle Stalker", (400.0, 7.0, 0.0), "normal"), ("Jungle Stalker", (392.0, 24.0, 0.0), "normal")]
+
+    def test_grind_19_16_a_fight_98_yd_short_walks_on(self):
+        """19:16:09 / 19:28:38 STV: a grind centre among the Jungle Stalkers it came for; a fight 98 yd short of it,
+        two of them 7 and 25 yd from the end afterwards: the walk goes on (no crowd), one near_crowd line."""
+        wd, w = self.grind_move(self.TWO_STALKERS)
+        self.assertEqual((w.phase, w.wait), ("moving", None), w.why)
+        c = [e for e in wd.events if e["event"] == "near_crowd"]
+        self.assertEqual([(e["stop"], e["count"]) for e in c], [(False, 0)])
+        self.assertTrue([e for e in wd.events if e["event"] == "near_fight" and e.get("crowd_check")])
+
+    def test_grind_c2_a_crowd_at_the_end_stops_as_before(self):
+        """16:26:59 Badlands C2: a fight 82 yd short, a dozen mobs round the centre: the stop as before (a crowd)."""
+        crowd = [("Crag Coyote", (400.0 + (k % 4) * 8.0, -20.0 + (k // 4) * 15.0, 0.0), "normal") for k in range(12)]
+        wd, w = self.grind_move(crowd, left=82.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("终点附近有怪堆", w.why)
+        self.assertIn("12 只敌对", w.why)
+        self.assertEqual(w.state()["near_target"]["crowd"], 12)
+
+    def test_grind_an_elite_at_the_end_stops_too(self):
+        wd, w = self.grind_move([("Bangalash Guard", (410.0, 30.0, 0.0), "elite")])
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("Bangalash Guard（elite）", w.why)
+
+    def test_grind_a_fight_within_40_yd_stops_as_before(self):
+        wd, w = self.grind_move(self.TWO_STALKERS, left=35.0)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("near_fight_yd 40", w.why)
+        self.assertFalse([e for e in wd.events if e["event"] == "near_crowd"])
+
+    def test_a_hand_move_is_unchanged(self):
+        """The executor's own start (no near_fight_yd): the same 98 yd fight with a mob by the end stops as before."""
+        wd, w = self.grind_move(self.TWO_STALKERS, near=None)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("near_fight_yd 100", w.why)
+        self.assertTrue([e for e in wd.events if e["event"] == "near_blocked"])
+        self.assertFalse([e for e in wd.events if e["event"] == "near_crowd"])
+
     def test_a_fight_far_from_the_end_or_before_the_last_segment_walks_on(self):
         wd, w = started(LONG, 10)
         wd.m["Owenheal"]["attacked"], wd.travel = True, "released"

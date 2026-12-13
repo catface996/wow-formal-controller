@@ -18,7 +18,7 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
 
 ## 启动时先走到中心（指挥官 msg_acadce7ef10c）
 
-11:25 在 Swamp of Sorrows，中心 (-10450,-2860)、半径 80 码，五人却站在 145 码外，grind 只在中心附近找怪，空转了 2 分钟。现在第一次可以开怪时，主力离中心（`--center` 或 `--centers` 的第一个）超过 `radius_yd`，就先调用长途移动 `POST /api/longmove/start` 把队伍带过去，记一行 `move_to_center`（`start`：`to`、`from_yd`、`radius_yd`；`arrived`；`not_arrived`；`refused`）。`--center x,y` 没有 z，就用主力现在的 z。以下情况直接停下并写明原因，不空转：
+11:25 在 Swamp of Sorrows，中心 (-10450,-2860)、半径 80 码，五人却站在 145 码外，grind 只在中心附近找怪，空转了 2 分钟。现在第一次可以开怪时，主力离中心（`--center` 或 `--centers` 的第一个）超过 `radius_yd`，就先调用长途移动 `POST /api/longmove/start` 把队伍带过去，记一行 `move_to_center`（`start`：`to`、`from_yd`、`radius_yd`；`arrived`；`not_arrived`；`refused`）。grind 发给长途移动的换中心 / 回中心都带 `near_fight_yd: 40`（`NEAR_FIGHT_YD`，wow 指挥官 msg_c80c16075d5c 第 1 条）：离中心 40 码内打起来照旧停下交回；更远的只有中心 60 码内有 3 只以上敌对或有精英 / 稀有（怪堆）才停，否则打完接着走（见 longmove/README.md 的 `near_fight_yd`）。`--center x,y` 没有 z，就用主力现在的 z。以下情况直接停下并写明原因，不空转：
 
 - 中心离长途移动的水下记忆（`data/longmove/water.json`）不到 15 码："中心在水里"；
 - 长途移动拒绝出发，或者没走到（停下、没到中心 30 码内）；

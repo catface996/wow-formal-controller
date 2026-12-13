@@ -358,6 +358,15 @@ class Api(unittest.TestCase):
             self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "stop_short_yd": bad})[0], 400, bad)
         self.assertEqual(len(self.w.calls), n, "a refused start reaches neither the planner nor the walker")
 
+    def test_near_fight_yd_reaches_the_walker_and_bad_values_are_refused(self):
+        """wow commander msg_c80c16075d5c (1): grind's moves to its centres ask for near_fight_yd 40."""
+        self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "near_fight_yd": 40})[0], 200)
+        self.assertEqual(self.w.calls[-1], ("start", "0:1,2,3", None, {"near_fight_yd": 40.0}))
+        n = len(self.w.calls)
+        for bad in (-1, 401, "40", True, [40]):
+            self.assertEqual(self.post("/api/longmove/start", {"to": "0:1,2,3", "near_fight_yd": bad})[0], 400, bad)
+        self.assertEqual(len(self.w.calls), n)
+
     def test_nodes_teaches_the_walker_and_allow_reaches_the_planner(self):
         """Field note 8: plans fly only to nodes all five have; the executor says which ones it knows."""
         self.assertEqual(self.post("/api/longmove/nodes", {"discovered": ["Menethil", 26], "undiscovered": [19]})[0], 200)

@@ -296,6 +296,9 @@ DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
 END_LEVEL_DZ, END_LEVEL_D2 = 15.0, 50.0
 # msg_c978cdb08615: a detour point of ours this close across to path_plan's complete end takes that end's z (_end_ground)
 END_GROUND_D2 = 2.0
+# msg_c80c16075d5c (1): a grind move's crowd at its end: this many living hostiles within this many yd of it, or an
+# elite / rare there, stops it as before (2026-12-13 16:26 Badlands C2: 12 mobs round the centre)
+NEAR_CROWD_YD, NEAR_CROWD_N = 60.0, 3
 # msg_891c0eb736c3 A: a detour point is on the ground when path_plan from the main to it answers one of these
 POINT_OK = ("complete", "truncated")
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
@@ -494,6 +497,8 @@ class Walker:
         self.pause_t0 = None         # a fight / retreat pause began then (closed when the walk goes on)
         self.seg_paused = 0.0        # fight seconds in this segment
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
+        self.near_crowd = None       # left_yd: a grind move's fight past its own near_fight_yd: the crowd check due
+        self.near_crowd_stop = None  # the crowd that turned it into the stop (its text)
         self.near_resumes = 0        # near fights this move walked on after (near_resume_max)
         self.portal_hops = 0         # path_plan portals spliced in this move (_via_portal)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
@@ -1403,15 +1408,41 @@ class Walker:
         return seg.get("kind") == "walk" and self.seg_i == len(self.segments) - 1 and bool(self.w) \
             and self.w.get("target") is not None
 
+    def _near_lim(self):
+        """near_fight_yd of the request (grind's moves to its centres: 40, msg_c80c16075d5c (1)), else the config's."""
+        own = (self.req or {}).get("near_fight_yd")
+        return self.cfg["near_fight_yd"] if own is None else float(own)
+
     def _near_check(self, seg, mp):
         """A fight within near_fight_yd of the move's end (field report 5: the end was a camp's centre, the walk
-        went on after the first fight and pulled four more; Owenheal died): once it is over, stop and hand back."""
-        lim = self.cfg["near_fight_yd"]
-        if self.near_fight is None and lim > 0 and self._last_walk(seg):
+        went on after the first fight and pulled four more; Owenheal died): once it is over, stop and hand back.
+        A request's own near_fight_yd (grind) below the config's: a fight between the two marks a crowd check at
+        its calm instead (near_crowd: _crowd_at_end)."""
+        lim, base = self._near_lim(), self.cfg["near_fight_yd"]
+        if self.near_fight is None and self._last_walk(seg):
             left = d3(mp, self.w["target"])
-            if left <= lim:
+            if lim > 0 and left <= lim:
                 self.near_fight = round(left)
                 self.log("near_fight", left_yd=self.near_fight, limit_yd=lim)
+            elif lim < base and left <= base and self.near_crowd is None:
+                self.near_crowd = round(left)
+                self.log("near_fight", left_yd=self.near_crowd, limit_yd=lim, crowd_check=True)
+
+    def _crowd_at_end(self, v):
+        """msg_c80c16075d5c (1): living hostile mobs in view within NEAR_CROWD_YD (2-D) of the end -> them when they
+        are NEAR_CROWD_N or more or one is an elite / rare (the crowd that stops a grind move as before), else []."""
+        t = (self.w or {}).get("target")
+        if t is None:
+            return []
+        near = []
+        for x in (v or {}).get("mobs") or []:
+            p = pt((x or {}).get("pos")) if isinstance(x, dict) else None
+            if p is None or x.get("reaction") != "hostile" or (x.get("hp_pct") is not None and x["hp_pct"] <= 0):
+                continue
+            if d2(p, t) <= NEAR_CROWD_YD:
+                near.append({"name": x.get("name"), "rank": x.get("rank"), "at": r1(p), "yd": round(d2(p, t))})
+        strong = [mb for mb in near if str(mb.get("rank") or "normal").lower() not in ("normal", "trivial", "minus")]
+        return near if (len(near) >= NEAR_CROWD_N or strong) else []
 
     def _near_clear(self, v, mp):
         """After a fight near the move's end (near_fight), at its calm (wow commander 2026-12-13 msg_c47b10b7ecad):
@@ -1442,8 +1473,15 @@ class Walker:
     def _stop_near(self, now):
         self._pause_close(now)
         self.near_target = {"left_yd": self.near_fight}
+        crowd, self.near_crowd_stop = self.near_crowd_stop, None
+        if crowd:
+            self.near_target["crowd"] = len(crowd)
+            who = "、".join(f"{mb['name']}{'（' + str(mb['rank']) + '）' if mb.get('rank') not in (None, 'normal') else ''}"
+                           for mb in crowd[:5])
+            return self._stop(f"终点附近有怪堆：离终点 {self.near_fight} 码时打了一架，终点 {NEAR_CROWD_YD:g} 码内看到 "
+                              f"{len(crowd)} 只敌对（{who}），不再自动往里走；请手动靠近（先休息）")
         return self._stop(f"终点附近有怪：离终点 {self.near_fight} 码时打了一架（near_fight_yd "
-                          f"{self.cfg['near_fight_yd']:g}），终点可能就在怪堆里，不再自动往里走；请手动靠近（先休息）")
+                          f"{self._near_lim():g}），终点可能就在怪堆里，不再自动往里走；请手动靠近（先休息）")
 
     def _stop_retreat(self, now):
         """Field report 6 (2026-12-07 00:31-00:33 UTC, Raven Hill road): after each retreat from Mor'Ladim (elite 35)
@@ -1980,7 +2018,8 @@ class Walker:
         return None
 
     def start(self, to, plan=None, avoid=None, stop_short_yd=0.0, walk_only=False, allow=None, notify=None,
-              loot=None, ignore_danger=None, ignore_danger_in_view=False, ignore_water=False, avoid_zones=None):
+              loot=None, ignore_danger=None, ignore_danger_in_view=False, ignore_water=False, avoid_zones=None,
+              near_fight_yd=None):
         """Start a move. plan: one made outside the lock by make_plan (the HTTP side plans first, then commits).
         stop_short_yd: the move ends this many yards (straight line) before `to`, the main stopped there.
         walk_only: one walk (make_plan). notify: {to, reply_to?, subject_prefix?, cc?} (checked by the HTTP side):
@@ -2035,7 +2074,10 @@ class Walker:
                                           "ignore_danger": ignore,
                                           "ignore_danger_in_view": bool(ignore_danger_in_view),
                                           "ignore_water": bool(ignore_water),
-                                          "avoid_zones": list(avoid_zones or [])}, plan, main
+                                          "avoid_zones": list(avoid_zones or []),
+                                          # wow commander msg_c80c16075d5c (1): grind's moves to its centres
+                                          "near_fight_yd": None if near_fight_yd is None else float(near_fight_yd)}, \
+            plan, main
         self.notified = {"to": notify["to"], "state": "armed"} if notify else None
         self.lt, self.post_stop, self.rested, self.loot_due, self.loot_retreat = None, False, None, False, False
         self.mage_wait, self.rest_saved = False, None
@@ -2052,6 +2094,7 @@ class Walker:
         self.wet_zones = []
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
+        self.near_crowd, self.near_crowd_stop = None, None   # msg_c80c16075d5c (1)
         self.near_resumes = 0
         self.portal_hops = 0
         self.heading = self.end_trap = None
@@ -2234,7 +2277,15 @@ class Walker:
             self.loot_due = (self.wait[0] in FIGHT_KEYS and seg.get("kind") == "walk"
                              and bool((self.req or {}).get("loot", c["loot"])))
             self.loot_retreat = self.wait[0] == "retreat" or bool(self.retreat_seen)
-            if self.near_fight is not None and not (self.retreat_seen and not c["resume_after_retreat"]) \
+            crowd = []
+            if self.near_crowd is not None:           # msg_c80c16075d5c (1): a grind move's fight past its 40 yd
+                crowd = self._crowd_at_end(v)
+                self.log("near_crowd", left_yd=self.near_crowd, stop=bool(crowd), mobs=crowd[:6] or None,
+                         count=len(crowd), crowd_yd=NEAR_CROWD_YD)
+                if crowd:
+                    self.near_fight, self.near_crowd_stop = self.near_crowd, crowd
+                self.near_crowd = None
+            if self.near_fight is not None and not crowd and not (self.retreat_seen and not c["resume_after_retreat"]) \
                     and self._near_clear(v, mp):
                 self.near_fight = None                # the way on is clear: rest, then walk on (_near_clear)
             if (self.retreat_seen and not c["resume_after_retreat"]) or self.near_fight is not None:
