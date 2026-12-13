@@ -238,6 +238,7 @@ JUMP_TRAIL_YD = 20.0    # ... the main's own walked points this close (2-D) coun
 JUMP_SETTLE_S = 2.0     # ... the plan again this long after the jumps (they land)
 JUMP_TRAIL_N = 120      # ... the main's walked points kept (one every 2 yd it moved; across moves)
 WET_NEAR_YD = 20.0      # water detours: the remembered water within this of the main is the water it is leaving
+DETOUR_SAME_YD, DETOUR_WIDER = 15.0, (3.0, 9.0)   # _detour_same: the same detour point again; wider margins
 DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
 DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
@@ -1578,13 +1579,16 @@ class Walker:
                                         "name": e["name"], "danger": True})
         return out
 
-    def _split_walk(self, seg, points, why):
-        """A walk segment -> the walks through `points` (the detour), the last one keeping the segment's end and check."""
+    def _split_walk(self, seg, points, why, zone=None, margin_k=1.0):
+        """A walk segment -> the walks through `points` (the detour), the last one keeping the segment's end and check.
+        zone / margin_k: the no-go zone these points go round and the margin's factor they took (_detour_same)."""
         frm, to = dict(seg.get("from") or {}), dict(seg.get("to") or {})
         m = to.get("map", frm.get("map"))
         a = pt(frm.get("pos"))
         speed = (float(seg["yd"]) / float(seg["seconds"])) if seg.get("yd") and seg.get("seconds") else RUN_YD_S
-        stops = [{"key": "Z", "kind": "point", "name": f"绕开{why}", "map": m, "pos": list(p)} for p in points]
+        extra = {"detour_zone": [zone["x"], zone["y"], zone["r"]], "margin_k": margin_k} if zone is not None else {}
+        stops = [dict({"key": "Z", "kind": "point", "name": f"绕开{why}", "map": m, "pos": list(p)}, **extra)
+                 for p in points]
         out, prev = [], frm
         for i, nxt in enumerate(stops + [to]):
             pa, pb = pt(prev.get("pos")) or a, pt(nxt.get("pos"))
@@ -1653,11 +1657,13 @@ class Walker:
                         "zone": s["zone_blocked"]}
         return None
 
-    def _detour_now(self, mp, seg, force=None, why="禁行区", via=None):
+    def _detour_now(self, mp, seg, force=None, why="禁行区", via=None, same_stop=False):
         """Walking: the server's route of this walk passes a zone (force: that one, the straight line may miss it)
         -> the walk from here through detour points replaces the rest of this segment (True), or False when none is
         found or zone_detour_max is used up. via: a point to walk back to first, the detour from there (the main's
-        last dry point when it has just walked into water: _wet_ahead)."""
+        last dry point when it has just walked into water: _wet_ahead). same_stop (the no-go zone check of a planned
+        walk): this walk goes to a detour point already and the new one is that point again (_detour_same) -> wider
+        ones, else the stop here (True, phase stopped)."""
         c = self.cfg
         if self.zone_detours >= c["zone_detour_max"] or not self.w:
             return False
@@ -1669,6 +1675,13 @@ class Walker:
         t = self.w["target"]
         a = list(via) if via is not None else list(mp)
         pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force)
+        k = 1.0
+        if same_stop and force is not None and via is None:
+            same = self._detour_same(mp, seg, pts, t, zs, force, why)
+            if same is None:
+                return True                              # stopped (_detour_same)
+            if same is not False:
+                seg, pts, k = same                       # this detour point skipped: wider points to the walk after it
         if not pts:
             return False
         if via is not None:
@@ -1680,7 +1693,7 @@ class Walker:
             self.log("detour_here", n=self.seg_i + 1, why=why, points=pts, at=r1(mp))
             return False
         here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
-        pieces = self._split_walk(dict(seg, **{"from": here}), pts, why)
+        pieces = self._split_walk(dict(seg, **{"from": here}), pts, why, zone=force, margin_k=k)
         self.zone_detours += 1
         self.log("detour", n=self.seg_i + 1, why=why, points=pts, at=r1(mp), detours=self.zone_detours)
         self.segments[self.seg_i:self.seg_i + 1] = pieces
@@ -1689,6 +1702,49 @@ class Walker:
         self._eta()
         self._begin_segment()
         return True
+
+    def _detour_same(self, mp, seg, pts, t, zs, force, why):
+        """wow commander 2026-12-13 msg_fc1ff4085858 (14:04:58-14:05:04 Dustwallow: the route to a detour point 10 yd
+        outside the Mirefin camp cut into the camp's edge; the detour found for that walk was the same point, six
+        times, then the stop): this walk goes to a detour point made for this very zone (basis detour, its end a
+        "point" with detour_zone, a walk after it) and its route crosses that zone again -> the next wider margin
+        (x 3, then x 9 of zone_detour_margin; the point keeps the factor it took, margin_k) from here to the walk after
+        it, this detour point skipped: (that walk, the points, the factor); none left, or each still the same point
+        (within DETOUR_SAME_YD of it) -> the stop now with its reason (None); not this case: False. One detour_same
+        line either way. The zone itself is never made smaller (msg_fc1ff4085858: no edge tolerance)."""
+        c = self.cfg
+        to = seg.get("to") or {}
+        nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+        if seg.get("basis") != "detour" or to.get("kind") != "point" or not nxt or nxt.get("kind") != "walk" \
+                or to.get("detour_zone") != [force["x"], force["y"], force["r"]]:
+            return False
+        chk = nxt.get("check") or {}
+        t2 = (pt(chk.get("actual_end")) if chk.get("state") == "verified" else None) or pt((nxt.get("to") or {}).get("pos"))
+        k0 = float(to.get("margin_k") or 1.0)
+        tried, found, k = [], None, None
+        for kk in (1.0,) + DETOUR_WIDER:
+            if kk <= k0:
+                tried.append(c["zone_detour_margin"] * kk)
+                continue
+            mg = c["zone_detour_margin"] * kk
+            tried.append(mg)
+            p2 = zones_mod.detour_line(list(mp), list(t2), zs, mg, force=force) if t2 is not None else None
+            if p2 and d2(p2[0], t) > DETOUR_SAME_YD:
+                found, k = p2, kk
+                break
+        self.log("detour_same", n=self.seg_i + 1, why=why, at=r1(mp), point=r1(t), again=r1(pts[0]) if pts else None,
+                 margins=tried, points=found, ok=found is not None)
+        if found is None:
+            self._stop(f"去绕行点 {r1(t)} 的路线本身也穿过{why}（服务器寻路切进了区域边缘），"
+                       f"换更远的绕行点（余量 {'、'.join(f'{x:g}' for x in tried)} 码）也不行：交回给执行者，请手动给一个中转点")
+            return None
+        here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
+        del self.segments[self.seg_i]                    # this detour point: skipped
+        self.segments[self.seg_i] = dict(nxt, **{"from": here})
+        for i, x in enumerate(self.segments):
+            x["n"] = i + 1
+        self._begin_segment()
+        return self.segments[self.seg_i], found, k
 
     def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None,
                   ignore_water=False, avoid_zones=None):
@@ -4333,7 +4389,7 @@ class Walker:
         crossed = zones_mod.path_hits([list(mp)] + [list(q) for q in w["path"]], zs)
         if crossed:   # no-go zones: go round (zones.py), else stop
             z = crossed[0]
-            if self._detour_now(mp, seg, force=z, why=f"禁行区 {zones_mod.label(z)}"):
+            if self._detour_now(mp, seg, force=z, why=f"禁行区 {zones_mod.label(z)}", same_stop=True):
                 return
             return self._stop(f"规划的路线穿过禁行区 {zones_mod.label(z)}（{z['x']:.0f}, {z['y']:.0f}，半径 "
                               f"{z['r']:.0f} 码），找不到绕开的路：交回给执行者")

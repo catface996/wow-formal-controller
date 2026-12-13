@@ -246,6 +246,58 @@ class Walking(unittest.TestCase):
         self.assertEqual(w.zone_detours, 0)
         self.assertEqual(len([e for e in wd.events if e["event"] == "detour_here"]), 1)
 
+    def clipping(self, clip_yd):
+        """A world whose path_plan to a point within clip_yd of the camp's centre (200, 0, r 40) cuts its edge: a
+        checkpoint 5 yd inside the edge on the way from the centre to the point, then the point (2026-12-13 14:04:58
+        Dustwallow, the Mirefin camp: the route to a detour point 10 yd outside cut in before it)."""
+        from longmove.tests.test_engine import d3, line
+        wd = World(ACROSS)
+
+        def plan(member, target):
+            p = wd.m[member]["pos"]
+            dx, dy = 200.0 - target[0], 0.0 - target[1]
+            far = (dx * dx + dy * dy) ** 0.5
+            if 0.5 < far <= clip_yd and d3(p, target) > 20.0:
+                cut = [200.0 - dx / far * 35.0, 0.0 - dy / far * 35.0, target[2]]
+                pts = line(p, cut) + [dict(zip("xyz", target))]
+            else:
+                pts = line(p, target)
+            return {"status": "complete", "checkpoints": pts, "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = plan
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        return wd, w
+
+    def test_the_same_detour_point_again_takes_a_wider_one_and_arrives(self):
+        """wow commander 2026-12-13 msg_fc1ff4085858: the route to the detour point (50 yd from the centre) cuts the
+        edge; the next detour would be the same point -> margin 30 (70 yd): its route stays out, the walk arrives,
+        one detour_same line (ok), the first detour point skipped, two detours used."""
+        wd, w = self.clipping(clip_yd=55.0)
+        wd.run(w, 400)
+        self.assertEqual(w.phase, "arrived", w.why)
+        (e,) = [x for x in wd.events if x["event"] == "detour_same"]
+        self.assertEqual((e["ok"], e["margins"]), (True, [10.0, 30.0]))
+        self.assertGreater(abs(e["points"][0][1]), 65.0, e)
+        self.assertEqual(w.zone_detours, 2)
+        legs = [e for e in wd.events if e["event"] == "detour"]
+        self.assertEqual([abs(x["points"][0][1]) for x in legs], [50.0, 70.0], "the 50 yd point, then the 70 yd one")
+
+    def test_no_wider_detour_stops_with_its_reason(self):
+        """Every detour point (50, 70, 130 yd) gets a route cutting the edge: each crossing takes the next wider one
+        (no ordinary detour in between), after the 90 yd one the stop with the reason: 3 detours (one a margin),
+        not zone_detour_max (6)."""
+        wd, w = self.clipping(clip_yd=140.0)
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("去绕行点", w.why)
+        self.assertIn("余量 10、30、90 码", w.why)
+        self.assertEqual([abs(x["points"][0][1]) for x in wd.events if x["event"] == "detour"], [50.0, 70.0, 130.0])
+        same = [x for x in wd.events if x["event"] == "detour_same"]
+        self.assertEqual([(x["ok"], x["margins"]) for x in same],
+                         [(True, [10.0, 30.0]), (True, [10.0, 30.0, 90.0]), (False, [10.0, 30.0, 90.0])])
+        self.assertEqual(w.zone_detours, 3)
+
     def test_detours_are_capped(self):
         wd = World(ACROSS)
         w = walker(wd, zone_detour_max=0)
