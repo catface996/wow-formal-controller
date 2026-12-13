@@ -345,6 +345,31 @@ class Yields(unittest.TestCase):
         step(w, lp, 2)
         self.assertIsNone(lp.state()["yield"], "his guard moved him")
 
+    def test_the_long_move_s_followers_settle_after_it_stops(self):
+        """Patrol #1 (wow commander msg_87e9e23450c0): a long move stops, Owenblade it sent a follow 7 s ago still
+        catches up with the main: within SETTLE_S of the stop that is its follow, no Y3; later, or a member it never
+        called, as before."""
+        class Walker:
+            phase = "moving"
+
+            def recent_loots(self, within_s=10.0):
+                return {}
+        for called, wait, yields in ((True, 0, False), (False, 0, True), (True, 9, True)):
+            wk = Walker()
+            w, live, lp = make(walker=wk)
+            warm(w, lp)
+            if called:
+                live.sent_t["Owenblade"] = w.m - 7.0      # the long move's follow, 7 s before it stops
+            step(w, lp)
+            wk.phase = "arrived"                          # the move ends
+            step(w, lp, 1 + wait)
+            if called:
+                live.sent_t["Owenblade"] = w.m - 7.0 - wait   # (still that one call)
+            w.target["Owenblade"] = [10, 0, 0]            # he walks on to the main
+            step(w, lp, 2)
+            got = lp.state()["yield"]
+            self.assertEqual(bool(got and got["who"] == "Owenblade"), yields, (called, wait, got))
+
     def test_guard_logs_are_read_from_their_end_whole_lines_and_again_after_a_rotation(self):
         w, live, lp = make()
         p = w.root / "logs" / "decide_Owenblade.jsonl"

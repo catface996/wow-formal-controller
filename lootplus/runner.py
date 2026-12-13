@@ -68,6 +68,11 @@ STALE_S = 5.0            # 3.3: a record older than this ends a run (A)
 UNREAD_S = 3.0           # 3.3: a member loot+ moves unreadable this long: his queue stops
 RETREAT_CALM_S = 5.0     # 3.2 item 4: this long after a big retreat ended
 MOVED_S = 5.0            # 3.4: "loot+ / longmove sent him no call in the last 5 s"
+# the long move's settle (wow commander 2026-12-13 msg_87e9e23450c0, patrol #1: 16 Y3 yields since 05:00, most the
+# moment a long move ended, its followers still catching up with the main on the server follow it had sent them more
+# than MOVED_S before): for SETTLE_S after a long move stops moving, a member it sent a call within the move's last
+# MOVED_S + SETTLE_S is moved by it, not by someone else (_since)
+SETTLE_S = 8.0
 GUARD_S = 5.0            # 3.4: the guards' actions of the last 5 s
 Y2_STILL_S = 8.0         # 3.4 Y2: the yield ends once the main stood this long
 Y3_WINDOW_S, Y3_YD = 3.0, 3.0      # 3.4 Y3 (a): 3 yd in 3 s
@@ -252,6 +257,8 @@ class Looter:
         self.unread_t = {}            # member -> since when his record entry is unreadable
         self.unread_ts = {}           # member -> the ts of the last record he was unreadable in (y3_end_still)
         self.guard = {n: [] for n in MEMBERS}  # [(t, do)] of the guards' actions, the last GUARD_S
+        self.walker_was = None        # the walker's phase at the last tick (_note_walker)
+        self.walk_end_m = None        # mono time the long move last stopped moving (SETTLE_S)
         self.guard_pos = {}           # member -> (path, offset): where the action log was read up to
         self.party = {}               # data/party_items.json
         self.party_key = None
@@ -565,8 +572,28 @@ class Looter:
         if self.profiles is None:
             self.profiles = gear.load_profiles(self.cfg["stat_profiles"])
 
+    def _note_walker(self):
+        """When the long move stops moving (its phase leaves "moving"): walk_end_m (SETTLE_S, _since)."""
+        ph = getattr(self.walker, "phase", None)
+        if self.walker_was == "moving" and ph != "moving":
+            self.walk_end_m = self.mono()
+        self.walker_was = ph
+
+    def _settling(self, n):
+        """SETTLE_S after the long move stopped moving, n had a call from it (Live's sent_t: the long move's and
+        loot+'s own calls) within MOVED_S + SETTLE_S before now: his move is the long move's follow catching up."""
+        end = getattr(self, "walk_end_m", None)
+        if end is None:
+            return False
+        m = self.mono()
+        if m - end > SETTLE_S:
+            return False
+        last = getattr(self.live, "sent_t", {}).get(n)
+        return last is not None and m - last <= MOVED_S + SETTLE_S
+
     def _tick(self, now):
         self._ensure()
+        self._note_walker()
         rec = self.live.record()
         view = self.live.view()
         self.last_view = view         # the exit's B stop: this view, no /api/party read then (msg_da4ee6e50882)
@@ -650,8 +677,9 @@ class Looter:
 
     def _since(self, n, now):
         """loot+ or the long move sent him a call in the last MOVED_S (Live's own mark of his last call), or grind
-        (grind/, wow commander 2026-12-12) is pulling with him now (its mark data/grind/pull.json)."""
-        if self._grind_pulls(n, now):
+        (grind/, wow commander 2026-12-12) is pulling with him now (its mark data/grind/pull.json), or the long move
+        has just stopped and its follow still carries him (_settling, SETTLE_S)."""
+        if self._grind_pulls(n, now) or self._settling(n):
             return True
         last = getattr(self.live, "sent_t", {}).get(n)
         try:
