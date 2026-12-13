@@ -17,7 +17,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
   loot: '战后拾取 loot+（lootplus，默认关）：每轮的汇总、待人工分配、让位、停止、需要卖店、拾取方式警告（loot 永远不销毁物品；旧日志里的清理行照样显示）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
-const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取' };
+const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取', grind: '刷怪' };
 // row types of the full pane (format() sets f.type)
 const TYPE_LABEL = { act: '动作', fail: '失败', hold: '等待', event: '事件', sys: '系统' };
 const TYPE_TIP = { act: '守护发出的动作（含演练）', fail: '没成功的动作、读取失败、规则错误、进程退出',
@@ -435,6 +435,38 @@ function formatLongmove(r, t) {
     const why = r.how === 'stale' ? '采集的记录不新鲜（采集没在运行？），当作没有退避' : '采集器的退避结束了';
     return { t, type: 'event', cls: 'c-event', label: '退避', key: null,
       text: `${why}，长途移动回到平常的节奏（跟了 ${r.after_s ?? '?'} 秒）${more}` };
+  }
+  return null;
+}
+
+// grind's key lines (main.js grindKey; commander msg_7a83e9aaab8d): started / stopped, a new center, no fit mob for 60 s
+// or more, a fight's trouble. Display only
+function formatGrind(r, t) {
+  const mob = (m) => (m ? `${m.name || m.id || '?'}${m.level != null ? `（${m.level} 级）` : ''}` : '?');
+  if (r.started === true) {
+    const c = r.cfg || {};
+    return { t, type: 'sys', cls: 'c-event', label: '刷怪', key: null,
+      text: `刷怪开始${Array.isArray(r.center) ? `：中心 ${xyz(r.center)}` : ''}${c.radius_yd != null ? `，半径 ${c.radius_yd} 码` : ''}${c.level_above != null ? `，最多比主力高 ${c.level_above} 级` : ''}` };
+  }
+  if (r.stopped != null) {
+    return { t, type: 'sys', cls: 'c-event', label: '刷怪', key: null,
+      text: `刷怪停止（${typeof r.stopped === 'string' ? r.stopped : '?'}）：拉 ${r.pulls ?? '?'} 只、打 ${r.fights ?? '?'} 场、杀 ${r.kills ?? '?'} 只` };
+  }
+  if (r.center != null || r.move_to_center != null) {
+    const how = r.center ?? r.move_to_center;
+    const where = r.to ? String(r.to).replace(/^\d+:/, '') : r.at ? xyz(r.at) : '';
+    const text = how === 'move' ? `没有合适的怪，换第 ${r.center_n ?? '?'} 个中心：去 ${where}${r.ok === false ? `（发不出去：${r.error || '?'}）` : ''}`
+      : how === 'start' ? `走回刷怪中心 ${where}${r.from_yd != null ? `（离中心 ${r.from_yd} 码）` : ''}`
+        : how === 'arrived' ? `到了刷怪中心 ${where}` : how === 'not_arrived' ? `没走到刷怪中心：${r.why || '?'}` : `中心：${how}`;
+    return { t, type: 'event', cls: how === 'not_arrived' || r.ok === false ? 'c-incident' : 'c-event', label: '刷怪', key: how === 'not_arrived' ? 'error' : null, text };
+  }
+  if (typeof r.wait === 'string') {
+    return { t, type: 'event', cls: 'c-incident', label: '刷怪', key: null, text: `刷怪 ${r.no_target_s ?? '?'} 秒没有合适的怪：${r.wait.replace(/^没有合适的怪：/, '')}` };
+  }
+  if (r.fight === 'trouble' || r.fight === 'end') {
+    const what = r.fight === 'trouble' ? r.what : (typeof r.trouble === 'string' ? r.trouble : r.trouble && (r.trouble.what || JSON.stringify(r.trouble)));
+    return { t, type: 'event', cls: 'c-incident', label: '刷怪', key: 'error',
+      text: `刷怪的这一场不正常${r.mob ? `（${mob(r.mob)}${r.s != null ? `，${r.s} 秒` : ''}）` : ''}：${what || '?'}${r.abnormal_in_a_row ? `；连续 ${r.abnormal_in_a_row} 场` : ''}` };
   }
   return null;
 }
@@ -1258,7 +1290,8 @@ function format(line) {
   if (!r) return { t: '', type: 'fail', cls: 'c-error', label: '原始', text: line.raw };
   const t = r.t;
   const f = line.daemon === 'collector' ? formatCollector(r, t) : line.daemon === 'common' ? formatCommon(r, t)
-    : line.daemon === 'longmove' ? formatLongmove(r, t) : line.daemon === 'lootplus' ? formatLoot(r, t) : formatGuard(r, t, line.member);
+    : line.daemon === 'longmove' ? formatLongmove(r, t) : line.daemon === 'lootplus' ? formatLoot(r, t)
+    : line.daemon === 'grind' ? formatGrind(r, t) : formatGuard(r, t, line.member);
   if (f) return f;
   if (r.round_error) return { t, type: 'fail', cls: 'c-error', label: '错误', text: `${r.round_error}${r.count ? `（第 ${r.count} 次）` : ''}${Array.isArray(r.at) && r.at.length ? ' @ ' + r.at.join(' → ') : ''}`, key: 'error', who: line.member };
   if (r.exit) return { t, type: 'fail', cls: 'c-error', label: '退出', text: r.exit === 'parent_gone' ? `启动它的应用（PID ${r.parent_pid}）已不在，自动退出` : r.exit, key: 'error', who: line.member };

@@ -192,8 +192,10 @@ const lootSrc = M.sources().find((x) => x.src === 'lootplus');
 const lootOnly = (rec) => !!lootSrc && !!lootSrc.only && lootSrc.only(rec); // the same filter as main.js
 const moveSrc = M.sources().find((x) => x.src === 'longmove');
 const moveOnly = (rec) => !!moveSrc && !!moveSrc.only && moveSrc.only(rec); // ... and main.js LONGMOVE_ONLY
+const grindSrc = M.sources().find((x) => x.src === 'grind');
+const grindOnly = (rec) => !!grindSrc && !!grindSrc.only && grindSrc.only(rec);
 for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common', 'common.jsonl'], ['longmove', 'longmove.jsonl'],
-  ['lootplus', 'lootplus.jsonl'],
+  ['lootplus', 'lootplus.jsonl'], ['grind', 'grind.jsonl'],
   ...['Owenheal', 'Owentank', 'Owenlight', 'Owenfrost', 'Owenblade'].map((m) => [m === 'Owenheal' ? 'heal' : m === 'Owentank' ? 'tank' : m === 'Owenlight' ? 'paladin' : m === 'Owenfrost' ? 'frost' : 'rogue', `decide_${m}.jsonl`, m])]) {
   const text = fs.existsSync(path.join(project, 'logs', file)) ? fs.readFileSync(path.join(project, 'logs', file), 'utf8') : '';
   for (const raw of text.split(/\r?\n/).filter((x) => x.trim())) {
@@ -203,6 +205,7 @@ for (const [daemon, file, member] of [['collector', 'collector.jsonl'], ['common
     try { rec = JSON.parse(raw); } catch { /* the raw line */ }
     if (daemon === 'longmove' && !moveOnly(rec)) continue; // main.js passes only these of it (LONGMOVE_ONLY)
     if (daemon === 'lootplus' && !lootOnly(rec)) continue; // ... and loot+'s key lines (LOOT_ONLY)
+    if (daemon === 'grind' && !grindOnly(rec)) continue; // ... and grind's (grindKey)
     realLines.push({ raw, rec, src: daemon, daemon, member: member || null });
     try { f = R.format({ raw, rec, daemon, member: member || null }); } catch (e) { check(`format ${file}`, false, `${e.message}: ${raw.slice(0, 160)}`); continue; }
     if (f.label === '其他') { other++; console.log(`  unformatted ${file}: ${raw.slice(0, 160)}`); }
@@ -411,6 +414,32 @@ f = g({ event: 'shallow_swim', state: 'done', after_s: 6 }, 'longmove', null);
 check('longmove shallow_swim done', f.key === null && f.text === '长途移动：浅水游过去了，大家都能呼吸（6 秒）', f);
 f = g({ event: 'shallow_swim' }, 'longmove', null);
 check('longmove shallow_swim without its fields', !/undefined|null/.test(f.text), f);
+// grind's key lines (commander msg_7a83e9aaab8d)
+check('grind: key lines pass main.js', grindOnly({ started: true }) && grindOnly({ stopped: '停止文件' }) && grindOnly({ center: 'move' })
+  && grindOnly({ move_to_center: 'start' }) && grindOnly({ wait: '没有合适的怪：x', no_target_s: 60 }) && grindOnly({ fight: 'trouble', what: 'x' })
+  && grindOnly({ fight: 'end', trouble: '2 只怪在打队伍' }), 'pass');
+check('grind: the rest does not', !grindOnly({ wait: '没有合适的怪：x', no_target_s: 30 }) && !grindOnly({ wait: 'loot+ running' })
+  && !grindOnly({ fight: 'end', trouble: null }) && !grindOnly({ fight: 'start' }) && !grindOnly({ pull: 'attack' }) && !grindOnly({ xp: 'start' }), 'drop');
+f = g({ started: true, cfg: { radius_yd: 80, level_above: 4 }, center: [-12892.0, 170.0], pid: 1 }, 'grind', null);
+check('grind started', f.label === '刷怪' && f.text === '刷怪开始：中心 (-12892, 170)，半径 80 码，最多比主力高 4 级', f);
+f = g({ stopped: '停止文件', pulls: 3, fights: 3, kills: 3 }, 'grind', null);
+check('grind stopped', f.text === '刷怪停止（停止文件）：拉 3 只、打 3 场、杀 3 只', f);
+f = g({ center: 'move', center_n: 3, to: '0:-13041,380,19.5532', why: 'x', ok: true, error: null }, 'grind', null);
+check('grind center move', f.text === '没有合适的怪，换第 3 个中心：去 -13041,380,19.5532' && f.key === null, f);
+f = g({ center: 'not_arrived', center_n: 1, why: '终点附近有怪', phase: 'stopped' }, 'grind', null);
+check('grind center not arrived: a key error', f.key === 'error' && f.text === '没走到刷怪中心：终点附近有怪', f);
+f = g({ move_to_center: 'arrived', at: [-6704.0, -3372.0] }, 'grind', null);
+check('grind back at the center', f.text === '到了刷怪中心 (-6704, -3372)', f);
+f = g({ wait: '没有合适的怪：半径 80 码内没有 buzzard（视野里也没有）', no_target_s: 90 }, 'grind', null);
+check('grind no mob 90 s', f.text === '刷怪 90 秒没有合适的怪：半径 80 码内没有 buzzard（视野里也没有）', f);
+f = g({ fight: 'trouble', what: '2 只怪在打队伍' }, 'grind', null);
+check('grind fight trouble: a key error', f.key === 'error' && f.text === '刷怪的这一场不正常：2 只怪在打队伍', f);
+f = g({ fight: 'end', mob: { name: 'Jungle Stalker', level: 40 }, s: 30, trouble: '有人血量低于 30%', abnormal_in_a_row: 2 }, 'grind', null);
+check('grind fight end with trouble', f.text === '刷怪的这一场不正常（Jungle Stalker（40 级），30 秒）：有人血量低于 30%；连续 2 场', f);
+for (const rec of [{ started: true }, { stopped: null, center: 'x' }, { fight: 'end', trouble: {} }, { wait: 'x' }]) {
+  const ff = g(rec, 'grind', null);
+  check('grind without its fields', ff && !/undefined|null/.test(ff.text), [rec, ff]);
+}
 f = g({ event: 'ride_astray', kind: 'tram', stage: 'station', members: { Owenfrost: '在飞行', Owenheal: '在 map 0' }, ride_map: 369 }, 'longmove', null);
 check('longmove ride_astray', f.key === 'error' && f.label === '分开'
   && f.text.startsWith('长途移动：Owenfrost（在飞行）、Owenheal（在 map 0） 不在地铁站（这次乘坐的地图 map 369，阶段 station）'), f);
@@ -714,8 +743,8 @@ for (const ev of ['deck_fix', 'deck_ok', 'ship_wait', 'docked_around', 'deck_lea
   check('... only its backoff, deck_breath, deck_all_off, deck_handoff, deck_handoff_back and sheep_read lines, as module longmove', got.length === 7
     && got.every((l) => l.daemon === 'longmove' && l.member === null)
     && got.map((l) => l.rec.backoff || l.rec.event).join() === 'start,deck_breath,deck_all_off,deck_handoff,deck_handoff_back,sheep_read,end', got);
-  check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus'].includes(x.src)).every((x) => !x.only)
-    && j(M.sources()).length === 9, j(M.sources()));
+  check('the modules\' logs are passed whole as before', j(M.sources()).filter((x) => !['longmove', 'lootplus', 'grind'].includes(x.src)).every((x) => !x.only)
+    && j(M.sources()).length === 10, j(M.sources()));   // grind: its key lines (commander msg_7a83e9aaab8d)
   // logs/mobtrace.jsonl (collector/mobtrace.py) is for scripts/mobtrace.py only: the console never tails it
   check('the console does not tail logs/mobtrace.jsonl', !j(M.sources()).some((x) => /mobtrace/.test(String(x.file))), j(M.sources()));
   // ... and logs/lootplus.jsonl: loot+'s key lines only (docs/design-loot-plus-20261209.md 7.2; an escort step is not one)

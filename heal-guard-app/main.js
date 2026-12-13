@@ -666,8 +666,13 @@ const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff',
   'call_failed', 'ride_astray', // its refused game calls, folded in the renderer, and a ride's member away (msg_f81c2d4d0d70)
   'end_level', // a walk's end on another level than its start / the plan's end (msg_81c854748ec7)
   'shallow_swim']; // the shallow-water swim on / off / no / done (msg_7aad48169489 (2))
+// grind (grind/runner.py; commander msg_7a83e9aaab8d): its key lines only: started / stopped, a new center (center,
+// move_to_center), no fit mob for 60 s or more (a wait with no_target_s >= 60, one every 30 s), a fight's trouble
+const grindKey = (rec) => !!rec && (rec.started === true || rec.stopped != null || rec.center != null || rec.move_to_center != null
+  || (typeof rec.wait === 'string' && typeof rec.no_target_s === 'number' && rec.no_target_s >= 60)
+  || rec.fight === 'trouble' || (rec.fight === 'end' && rec.trouble != null));
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
-  { src: 'lootplus', base: 'lootplus', only: lootKey }];
+  { src: 'lootplus', base: 'lootplus', only: lootKey }, { src: 'grind', base: 'grind', only: grindKey }];
 function sources() {
   return [...Object.keys(DAEMONS).map((id) => ({ src: id, file: paths(id).log })),
     ...EXTRA_LOGS.map((x) => ({ src: x.src, file: P('logs', `${x.base}.jsonl`), only: x.only }))];
