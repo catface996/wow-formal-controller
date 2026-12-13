@@ -1,5 +1,5 @@
 {
-  "note": "Links the long move adds to route's planning (route/links.json is someone else's and stays untouched); same format as route/links.json. type tram is ridden by longmove/engine.py (Deeprun Tram: into the entrance, a docked car in map 369, off at the far station, into the exit there). Entrance coordinates: client AreaTrigger.dbc 2175 (Ironforge) and 2173 (Stormwind), data/coords-1.12.1/coords/out/area_triggers.csv; the exits and platforms in map 369 are in longmove/config.py (tram_exits, tram_platforms). The executor rode it 2026-12-06 (field test 2). seconds: walking in the station, waiting for a car and the ride, a guess until measured.",
+  "note": "Links the long move adds to route's planning (route/links.json is someone else's and stays untouched); same format as route/links.json. type tram is ridden by longmove/engine.py (Deeprun Tram: into the entrance, a docked car in map 369, off at the far station, into the exit there). Entrance coordinates: client AreaTrigger.dbc 2175 (Ironforge) and 2173 (Stormwind), data/coords-1.12.1/coords/out/area_triggers.csv; the exits and platforms in map 369 are in longmove/config.py (tram_exits, tram_platforms). The executor rode it 2026-12-06 (field test 2). seconds: walking in the station, waiting for a car and the ride, a guess until measured. type portal / teleport (2026-12-13, wow commander msg_9fdc1d479278) is walked into: everyone move_to its a end (the area trigger) until he stands within 40 yd of its b end (longmove/engine.py _teleport); add one only with points someone stood on (a: the client's AreaTrigger.dbc centre, data/coords-1.12.1/coords/out/area_triggers.csv; b: where the party landed, from the long move's log). both_ways only when the way back was seen too.",
   "links": [
     {
       "name": "Deeprun Tram",
@@ -7,9 +7,47 @@
       "faction": "both",
       "seconds": 240,
       "both_ways": true,
-      "a": {"map": 0, "x": -4840.26, "y": -1330.46, "z": 508.17, "name": "Ironforge, Deeprun Tram entrance", "tol": 8},
-      "b": {"map": 0, "x": -8346.46, "y": 514.03, "z": 96.6, "name": "Stormwind, Deeprun Tram entrance", "tol": 8},
+      "a": {
+        "map": 0,
+        "x": -4840.26,
+        "y": -1330.46,
+        "z": 508.17,
+        "name": "Ironforge, Deeprun Tram entrance",
+        "tol": 8
+      },
+      "b": {
+        "map": 0,
+        "x": -8346.46,
+        "y": 514.03,
+        "z": 96.6,
+        "name": "Stormwind, Deeprun Tram entrance",
+        "tol": 8
+      },
       "how": "longmove rides it: walk into the entrance, wait on the platform, all board a docked car, all leave at the far station, walk into the exit"
+    },
+    {
+      "name": "Rut'theran Village portal to Darnassus",
+      "type": "portal",
+      "faction": "both",
+      "seconds": 10,
+      "both_ways": false,
+      "a": {
+        "map": 1,
+        "x": 8799.41,
+        "y": 969.79,
+        "z": 30.24,
+        "name": "Rut'theran Village, portal to Darnassus",
+        "tol": 8
+      },
+      "b": {
+        "map": 1,
+        "x": 9946.2,
+        "y": 2613.0,
+        "z": 1316.5,
+        "name": "Darnassus, portal landing",
+        "tol": 15
+      },
+      "how": "walk into the portal (AreaTrigger.dbc 542, radius 10); 2026-12-13 07:49:49 the party landed at the b point"
     }
   ]
 }

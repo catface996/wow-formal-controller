@@ -224,6 +224,13 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+# teleport links (wow commander 2026-12-13 msg_9fdc1d479278: 07:4x Rut'theran, the walks to Darnassus went round the
+# tree's roots on the ground; the portal takes one there): a links.json entry of one of these types is walked into
+# (its a end: an area trigger) and lands at its b end; no car, no boarding (_teleport)
+TELEPORT_TYPES = ("portal", "teleport")
+TELEPORT_LAND_YD = 40.0  # a member this close to the b end (its map) has come through
+PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
+HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
 DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
 DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
@@ -465,6 +472,7 @@ class Walker:
         self.seg_paused = 0.0        # fight seconds in this segment
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
         self.near_resumes = 0        # near fights this move walked on after (near_resume_max)
+        self.portal_hops = 0         # path_plan portals spliced in this move (_via_portal)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
         self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
         self.end_trap = None         # the end's way back (_end_probe) when it failed: {"to", "status", ...} or None
@@ -1804,6 +1812,7 @@ class Walker:
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.near_resumes = 0
+        self.portal_hops = 0
         self.heading = self.end_trap = None
         self.end_high_said = set()
         self.danger_hit = self.water_hit = None
@@ -3027,6 +3036,9 @@ class Walker:
         prev_w = self.w
         self.w = self.f = self.r = None
         self.wait, self.far_since = None, None
+        if seg.get("kind") == "link" and (seg.get("info") or {}).get("type") in TELEPORT_TYPES:
+            self.r = {"kind": "teleport", "stage": "enter", "t0": self.deps.clock(), "sent": {}, "boarded": set(),
+                      "left": set()}          # nobody boards anything: the ride fields _stop and state read stay empty
         if seg.get("kind") == "link" and (seg.get("info") or {}).get("type") == "tram":
             self.r = {"kind": "tram", "stage": "enter", "t0": self.deps.clock(), "sent": {}, "car": None,
                       "origin": None, "boarded": set(), "left": set(), "t_board": None, "off_since": None,
@@ -3449,6 +3461,9 @@ class Walker:
             w["map"], w["zone"] = here_map, mm.get("zone")
         if nxt and nxt.get("kind") == "link" and here_map is not None and here_map != (seg.get("to") or {}).get("map"):
             return self._next()                     # it walked into the entrance: the ride takes over
+        if nxt and nxt.get("kind") == "link" and (nxt.get("info") or {}).get("type") in TELEPORT_TYPES \
+                and self._landed(mm, nxt):
+            return self._next()                     # the main came through the portal on its way to it
         if self._arrived(mp, w) or self._hand_over(mem, mp, w, nxt):
             if w.get("short") is not None:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
@@ -3718,7 +3733,14 @@ class Walker:
                    f"（主力 z {real[2]:.0f}，终点 z {tz:.0f}），离终点 {d3(real, t):.0f} 码，停在 {r1(real)}，交回执行者")
         if why:
             self.heading["ok"] = False
-            self.log("heading", ok=False, why=why, **{k: v for k, v in self.heading.items() if k != "ok"})
+            hist = [x for x in getattr(self, "heading_stops", []) if now - x[0] <= HEADING_HINT_S
+                    and d2(x[1], real) <= HEADING_HINT_YD] + [(now, list(real))]
+            self.heading_stops = hist
+            if len(hist) >= HEADING_HINT_N:
+                why += (f"（这附近 {HEADING_HINT_S / 60:.0f} 分钟内第 {len(hist)} 次方向不对：地面可能走不过去，"
+                        f"可能有传送门或升降梯，先 look 找一下，找到后把它写进 longmove/links.json）")
+            self.log("heading", ok=False, why=why, stops_here=len(hist),
+                     **{k: v for k, v in self.heading.items() if k != "ok"})
         return why
 
     def _lead(self, mem):
@@ -4106,7 +4128,10 @@ class Walker:
         self.log("path", status=st, checkpoints=len(pts), total_yd=r.get("total_yd"), actual_end=r1(end),
                  at=r1(self._real(mp)))                # W6a item 7: where the main is, not the path's depth
         if r.get("portal") and st != "complete":
-            return self._stop(f"路上要穿过传送门 {r.get('portal')}：v1 不会做，交回给执行者")
+            if self._via_portal(seg, mp, r["portal"]):
+                return                              # the walk goes to the portal now (_via_portal)
+            return self._stop(f"路上要穿过传送门 {r.get('portal')}：传送门信息不全或这趟已经穿过 "
+                              f"{PORTAL_HOPS_MAX} 次，交回给执行者")
         if st == "complete" or (st == "partial" and near):
             path, final, partial = pts or [t], True, None
             if d3(path[-1], t) > 1.0 and st == "complete":
@@ -5285,8 +5310,78 @@ class Walker:
         maps = {mem[n].get("map") for n in alive}
         return len(maps) > 1
 
+    def _via_portal(self, seg, mp, portal):
+        """path_plan's answer names a portal on the way (wow commander 2026-12-13 msg_e0b7776dcb3c: the server knows
+        the triggers, {"area_trigger", "x", "y", "z", "radius", "lands_at": {x, y, z}}): this walk becomes a walk to
+        the portal, a teleport link (_teleport) to where it lands, and a walk from there to this walk's end (planned
+        there afresh). At most PORTAL_HOPS_MAX a move. -> True when spliced in, False (the stop as before) when the
+        answer lacks a point or a landing, or the hops are used up."""
+        try:
+            at = [float(portal["x"]), float(portal["y"]), float(portal["z"])]
+            la = portal["lands_at"]
+            land = [float(la["x"]), float(la["y"]), float(la["z"])]
+        except (KeyError, TypeError, ValueError):
+            return False
+        if self.portal_hops >= PORTAL_HOPS_MAX:
+            return False
+        self.portal_hops += 1
+        frm, to = dict(seg.get("from") or {}), dict(seg.get("to") or {})
+        m = to.get("map", frm.get("map"))
+        name = f"传送门（area trigger {portal.get('area_trigger')}）"
+        here = dict(frm, name=self.main, pos=[round(x, 2) for x in mp])
+        door = {"key": "P", "kind": "link", "name": name, "map": m, "pos": at}
+        landing = {"key": "L", "kind": "point", "name": f"{name}落点", "map": la.get("map", m), "pos": land}
+        walk_to = {"n": 0, "kind": "walk", "from": here, "to": door, "yd": round(d3(mp, at)),
+                   "seconds": round(d3(mp, at) / RUN_YD_S), "copper": 0, "basis": "portal",
+                   "check": {"state": "verified", "detail": "path_plan 给出的传送门"}}
+        ride = {"n": 0, "kind": "link", "from": dict(door), "to": landing, "seconds": 10, "copper": 0,
+                "info": {"link": name, "type": "portal", "how": "path_plan 的 portal：走进去，传送到 lands_at"}}
+        rest = dict(seg, **{"n": 0, "from": dict(landing), "check": {"state": "unknown",
+                                                                      "detail": "传送落地后再 path_plan"}})
+        rest["yd"] = round(d3(land, pt(to.get("pos")) or land))
+        rest["seconds"] = round(rest["yd"] / RUN_YD_S)
+        self.log("portal_route", n=self.seg_i + 1, area_trigger=portal.get("area_trigger"), at=r1(at),
+                 lands_at=r1(land), hops=self.portal_hops)
+        self.segments[self.seg_i:self.seg_i + 1] = [walk_to, ride, rest]
+        for i, x in enumerate(self.segments):
+            x["n"] = i + 1
+        self._eta()
+        self._begin_segment()
+        return True
+
+    def _landed(self, m, seg):
+        """A member at a teleport link's b end: on its map, within TELEPORT_LAND_YD of it."""
+        to = seg.get("to") or {}
+        b, p = pt(to.get("pos")), pt((m or {}).get("pos"))
+        return b is not None and p is not None and (to.get("map") is None or m.get("map") == to.get("map")) \
+            and d3(p, b) <= TELEPORT_LAND_YD
+
+    def _teleport(self, v, mem, mp, seg, now):
+        """A teleport link (TELEPORT_TYPES; longmove/links.json or route/links.json, data, never code): everyone alive
+        walks into its a end (move_to its point, again every resend_s + 1 s) until he stands at its b end
+        (_landed); all through -> the next segment (one teleported line); not all within enter_max_s -> the stop."""
+        c, r = self.cfg, self.r
+        alive = [n for n, m in mem.items() if m.get("life") == ALIVE]
+        entrance = pt((seg.get("from") or {}).get("pos"))
+        if entrance is None or pt((seg.get("to") or {}).get("pos")) is None:
+            return self._stop(f"第 {seg.get('n')} 段传送没有入口或落点坐标")
+        out = [n for n in alive if not self._landed(mem[n], seg)]
+        if not out:
+            self.log("teleported", link=(seg.get("info") or {}).get("link"), after_s=round(now - r["t0"], 1),
+                     at=r1(mp))
+            return self._next()
+        if now - r["t0"] > c["enter_max_s"]:
+            return self._stop(f"{'、'.join(out)} {c['enter_max_s']:.0f} 秒没穿过传送"
+                              f"（{(seg.get('info') or {}).get('link')}，入口 {r1(entrance)}）",
+                              split=self._split_maps(mem, alive))
+        for n in out:
+            self._resend(n, entrance, now)
+        return self._wait("enter", f"走进传送入口 {(seg.get('info') or {}).get('link')}：" + "、".join(out))
+
     def _ride(self, v, mem, mp, seg, now):
         c, r = self.cfg, self.r
+        if r["kind"] == "teleport":
+            return self._teleport(v, mem, mp, seg, now)
         alive = [n for n, m in mem.items() if m.get("life") == ALIVE]
         tram = r["kind"] == "tram"
         what = "车" if tram else "船"
