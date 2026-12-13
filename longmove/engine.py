@@ -219,7 +219,7 @@ WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wa
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
               "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "busy_retries",
-              "outbox_error", "error", "swim", "stragglers", "heading_ok", "dist_trend")
+              "outbox_error", "error", "swim", "stragglers", "heading_ok", "dist_trend", "end_trap")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
@@ -465,6 +465,7 @@ class Walker:
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
         self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
+        self.end_trap = None         # the end's way back (_end_probe) when it failed: {"to", "status", ...} or None
         self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
         self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
@@ -1378,6 +1379,7 @@ class Walker:
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "stragglers": self.stragglers,
                     "heading_ok": (self.heading or {}).get("ok"), "dist_trend": (self.heading or {}).get("dist_trend"),
+                    **({"end_trap": dict(self.end_trap)} if self.end_trap else {}),
                     **({"heading": dict(self.heading)} if self.heading else {}),
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                 **({"danger": self.danger_hit} if self.danger_hit else {}),
@@ -1766,7 +1768,7 @@ class Walker:
         self.zone_detours = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
-        self.heading = None
+        self.heading = self.end_trap = None
         self.danger_hit = self.water_hit = None
         self.gather_t, self.stragglers = {}, None
         self.nudge = {}
@@ -2553,12 +2555,15 @@ class Walker:
             self._loot_end(self.deps.clock(), f"the move {phase}", halt=True)
         if self.lp is not None:
             self._lp_end(self.deps.clock(), "longmove stop")
+        if phase == "arrived" and self.end_trap:
+            why = f"{why}；注意：{self.end_trap['why']}"   # the end's way back failed (_end_probe)
         self.phase, self.why, self.wait, self.stop_req = phase, why, None, None
         self.log("end" if phase == "arrived" else "stop", why=why, segment=self.seg_i + 1, split=self.split or None,
                  after_s=round(self.deps.clock() - (self.t0 or self.deps.clock()), 1),
                  plan_s=(self.plan or {}).get("total_s"), eta_s=self.eta_s,
                  **({"near_target": self.near_target} if self.near_target else {}),
                  **({"retreated": self.retreated} if self.retreated else {}),
+                 **({"end_trap": self.end_trap} if self.end_trap else {}),
                  **({"danger": self.danger_hit} if self.danger_hit and phase == "stopped" else {}))
         self._notify(phase)
 
@@ -3076,6 +3081,62 @@ class Walker:
         self.seg_i += 1
         self._begin_segment()
 
+    def _back_point(self, w):
+        """The route's point end_check_yd before its end (along the path, walking back from the end), at least half
+        of that from the end in a straight line; None when the path is shorter."""
+        path, want = w.get("last_path") or w.get("path") or [], self.cfg["end_check_yd"]
+        if not want or len(path) < 2:
+            return None
+        end, along = path[-1], 0.0
+        for k in range(len(path) - 1, 0, -1):
+            along += d3(path[k], path[k - 1])
+            if along >= want and d3(path[k - 1], end) >= want / 2:
+                return list(path[k - 1])
+        return None
+
+    def _end_high(self, w):
+        """A final route whose last end_check_yd rise / fall more than end_rise_yd (the end on another level: a floor
+        up, a ledge, a roof; wow commander msg_8a9fe2021053, 02:46 Ironforge: 501.3 -> 513.7 in the last 25 yd): one
+        end_high line and a warning in the state. -> the rise (yd) or None."""
+        b = self._back_point(w)
+        if b is None or not w.get("path"):
+            return None
+        rise = w["path"][-1][2] - b[2]
+        if abs(rise) <= self.cfg["end_rise_yd"]:
+            return None
+        text = (f"终点比路线 {self.cfg['end_check_yd']:g} 码前{'高' if rise > 0 else '低'} {abs(rise):.0f} 码（z {b[2]:.0f} → "
+                f"{w['path'][-1][2]:.0f}）：终点可能在楼上 / 台子上 / 另一层，确认 z 是对的")
+        self.log("end_high", rise_yd=round(rise, 1), at=r1(b), end=r1(w["path"][-1]), why=text)
+        if self.plan is not None:
+            ws = self.plan.setdefault("warnings", [])
+            if text not in ws:
+                ws.append(text)
+        return rise
+
+    def _end_probe(self, mp, w):
+        """At the move's end (its last walk arrived): a path_plan from the main back to the route's point
+        end_check_yd before the end (_back_point). Complete and there: nothing more; else the end line and the state
+        say the main may stand in a pocket it cannot walk out of (self.end_trap; 02:46 Ironforge: the next walk from
+        that end got no_path). One call, not patient; none while the collector backs off (self.bo). A failed call
+        says nothing (no line). -> the trap dict or None."""
+        b = self._back_point(w)
+        if b is None or self.bo is not None or self._held(self.main):
+            return None                             # nor while the collector backs off: no call more then
+        try:
+            r = self._call(self.main, "path_plan", x=b[0], y=b[1], z=b[2])   # once (not patient: a check only)
+        except Exception:  # noqa: BLE001  logged in _call; the move ends as it would
+            return None
+        st = (r or {}).get("status") if isinstance(r, dict) else None
+        end = pt((r or {}).get("actual_end")) if isinstance(r, dict) else None
+        ok = st == "complete" and (end is None or d3(end, b) <= 5.0)
+        self.log("end_probe", ok=ok, status=st, to=r1(b), at=r1(self._real(mp)), actual_end=r1(end))
+        if ok:
+            return None
+        self.end_trap = {"to": r1(b), "status": st, "at": r1(self._real(mp)), "actual_end": r1(end),
+                         "why": f"从终点回不到路线 {self.cfg['end_check_yd']:g} 码前的点 {r1(b)}（path_plan 回答 {st}）："
+                                f"主力可能站在走不出去的死角里"}
+        return self.end_trap
+
     def _hand_over(self, mem, mp, w, nxt):
         """A walk segment followed by another walk (a detour's point, the next leg) ends _lead yd from its end, while
         the main still walks there: the next one's path_plan (about 0.8 s) and first step go out before it stands
@@ -3348,6 +3409,8 @@ class Walker:
             if w.get("short") is not None:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
+            elif nxt is None:
+                self._end_probe(mp, w)              # the move's end: can the main walk back from there?
             return self._next()
         self._swim_floor(mem, mp)                   # W6a: the lowest z of its steps while the main swims
         # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
@@ -4019,6 +4082,9 @@ class Walker:
                  plan_n=w.get("plan_n", 0) + 1)        # the heading check: a new route
         # the heading check's end height: the ground a complete plan found at the end (else the asked z)
         w["ground_end"] = list(end) if st == "complete" and end is not None else None
+        if final and self.seg_i == len(self.segments) - 1 and not w.get("end_high_seen"):
+            w["end_high_seen"] = True
+            self._end_high(w)                       # the move's end on another level: a warning (msg_8a9fe2021053)
         self._restart_progress()
         self._ship_wait_cut(seg, mp)                # small-3 item 1: a ship's pier: the walk ends at the wait point
         zs = self._zones_on((((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"), None,

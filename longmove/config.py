@@ -19,6 +19,13 @@ DEFAULTS_RANGED = {
     # walk segment followed by another walk hands over this far from its end, and a truncated plan plans its next
     # piece this far from its end, while the main still walks. 0: as before (reach_yd)
     "step_lead_yd": (20.0, 0.0, 60.0),
+    # the end's level (wow commander 2026-12-13 msg_8a9fe2021053: 02:46 Ironforge, the walk's last 25 yd climbed from
+    # the street, z 501.3, to the asked end at z 513.7, and the next walk from there got no_path): a final route whose
+    # last end_check_yd rise / fall more than end_rise_yd -> a warning line (end_high) and the state's warnings; at
+    # the move's end a path_plan back to the route's point end_check_yd before the end: not complete -> the end
+    # line says so (end_probe, state end_trap). 0: off
+    "end_check_yd": (25.0, 0.0, 100.0),
+    "end_rise_yd": (8.0, 2.0, 60.0),
     "swim_step_yd": (8.0, 3.0, 40.0),  # shorter steps while the main swims (navmesh holes at the shore)
     "reach_yd": (6.0, 2.0, 20.0),      # the main this close to its step point: the next one is sent
     "resend_s": (2.0, 1.0, 10.0),      # the main stopped this long short of its step point: the step is sent again
