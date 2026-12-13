@@ -137,5 +137,77 @@ class Cli(unittest.TestCase):
             self.assertNotIn(bad, src, "questrate is read-only: local files only")
 
 
+class Signals(unittest.TestCase):
+    """wow commander msg_6037960de8e2: a hand-in between two readings; receipts and the rewarded set, merged once."""
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp()) / "turnins.jsonl"
+
+    def log_line(self, member, quest, t, event="turnin"):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"event": event, "t": t, "time": core.utc(t), "member": member, "quest": quest,
+                                "title": "Hints of a New Plague?"}) + "\n")
+
+    def test_a_receipt_counts_and_takes_the_title_from_an_earlier_line(self):
+        self.log_line("Owenheal", 657, 1000.0)
+        x = core.record("Owenlight", 657, t=1010.0, path=self.path)
+        self.assertEqual((x["title"], x["source"]), ("Hints of a New Plague?", "receipt"))
+        self.assertEqual([(y["member"], y["quest"]) for y in core.read_turnins(self.path)],
+                         [("Owenheal", 657), ("Owenlight", 657)])
+
+    def test_a_receipt_and_the_logs_line_are_one_hand_in(self):
+        core.record("Owenheal", 657, t=1000.0, path=self.path)
+        self.log_line("Owenheal", 657, 1055.0)
+        got = core.read_turnins(self.path)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["t"], 1000.0, "the first one (the receipt, the exact time) is kept")
+
+    def test_rewarded_after_a_logged_hand_in_is_the_same(self):
+        self.log_line("Owenheal", 657, 2000.0)
+        core.record("Owenheal", 657, t=5000.0, source="rewarded", since=1000.0, path=self.path)
+        self.assertEqual(len(core.read_turnins(self.path)), 1)
+
+    def test_rewarded_with_no_other_line_counts_at_a_gone_lines_time(self):
+        self.log_line("Owenfrost", 658, 2000.0, event="gone")
+        core.record("Owenfrost", 658, t=5000.0, source="rewarded", since=1000.0, path=self.path)
+        got = core.read_turnins(self.path)
+        self.assertEqual([(y["t"], y.get("time_from")) for y in got], [(2000.0, "gone")])
+
+    def test_rewarded_alone_is_approx_at_the_moment_learned(self):
+        core.record("Owenlight", 657, t=5000.0, source="rewarded", since=1000.0, path=self.path)
+        got = core.read_turnins(self.path)
+        self.assertEqual([(y["t"], y.get("approx")) for y in got], [(5000.0, True)])
+
+    def test_an_older_hand_in_before_since_does_not_hide_a_new_one(self):
+        self.log_line("Owenlight", 657, 500.0)
+        core.record("Owenlight", 657, t=5000.0, source="rewarded", since=1000.0, path=self.path)
+        self.assertEqual(len(core.read_turnins(self.path)), 2, "a repeatable quest done again")
+
+    def test_two_receipts_far_apart_are_two(self):
+        core.record("Owenlight", 1, t=1000.0, title="A", path=self.path)
+        core.record("Owenlight", 1, t=1000.0 + core.DUP_S + 1, title="A", path=self.path)
+        self.assertEqual(len(core.read_turnins(self.path)), 2)
+
+    def test_the_summary_counts_merged(self):
+        core.record("Owenlight", 657, t=1000.0, path=self.path)
+        self.log_line("Owenlight", 657, 1050.0)
+        s = core.summary(now=1100.0, turnins=core.read_turnins(self.path), ages={})
+        self.assertEqual(s["members"]["Owenlight"]["count"], 1)
+
+    def test_the_receipt_cli(self):
+        from questrate import receipt
+        self.log_line("Owenheal", 657, 1797154383.0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            receipt.main(["Owenlight", "Owenblade", "--quest", "657", "--time", "2026-12-13T09:33:00Z",
+                          "--source", "backfill", "--note", "x"], path=self.path)
+        rows = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertEqual([(r["member"], r["time"], r["source"], r["title"]) for r in rows],
+                         [("Owenlight", "2026-12-13T09:33:00Z", "backfill", "Hints of a New Plague?"),
+                          ("Owenblade", "2026-12-13T09:33:00Z", "backfill", "Hints of a New Plague?")])
+        self.assertEqual(len(core.read_turnins(self.path)), 3)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            receipt.main(["Owenlight", "--quest", "657", "--time", "yesterday"], path=self.path)
+
+
 if __name__ == "__main__":
     unittest.main()

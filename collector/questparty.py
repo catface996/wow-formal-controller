@@ -9,10 +9,17 @@ Owentank's log, 2026-12-12 17:15).
 Server load: one quest_log per member per run, and quest_detail only for what the cache does not know; the cache
 (data/wowhead/party.json, git-ignored) keeps "rewarded" for good (a turned-in quest stays turned in) and the other
 states ttl_s (30 min: levels and prerequisites change). Calls go one at a time with pause_s between them; a member
-whose server fails is "unknown" for this run (no retry storm: after FAIL_MAX failures in a row he is skipped)."""
+whose server fails is "unknown" for this run (no retry storm: after FAIL_MAX failures in a row he is skipped).
+
+A quest the cache had not rewarded (available, unavailable, in_log) that quest_detail now says is rewarded was handed
+in since that cache entry: one questrate line (source "rewarded", since = the entry's time) in
+data/questrate/turnins.jsonl (wow commander msg_6037960de8e2: a quest taken and handed in between two of the
+collector's quest_log readings was not counted). questrate merges it with the log's own line when there is one."""
 import json
 import time
 from pathlib import Path
+
+from questrate import core as questrate
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "data" / "wowhead" / "party.json"
@@ -34,12 +41,14 @@ def _client_factory():
 
 class Party:
     def __init__(self, members=None, client=None, cache_path=CACHE, ttl_s=TTL_S, pause_s=PAUSE_S, clock=time.time,
-                 sleep=time.sleep, log=None):
+                 sleep=time.sleep, log=None, turnins=None):
         if members is None or client is None:
             ms, make = _client_factory()
             members, client = members or ms, client or make
         self.members, self.client = list(members), client
         self.cache_path, self.ttl_s, self.pause_s = Path(cache_path), ttl_s, pause_s
+        self.turnins = Path(turnins) if turnins else \
+            (questrate.TURNINS if self.cache_path == CACHE else self.cache_path.with_name("turnins.jsonl"))
         self.clock, self.sleep, self.log = clock, sleep, log or (lambda m: None)
         try:
             self.cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
@@ -103,6 +112,14 @@ class Party:
                 if st == "unavailable" and r.get("status_reason"):
                     e["reason"] = r["status_reason"]
                 if st != "unknown":
+                    before = mine.get(str(q))
+                    if st == "rewarded" and isinstance(before, dict) and before.get("status") != "rewarded" \
+                            and isinstance(before.get("t"), (int, float)):
+                        try:
+                            questrate.record(m, q, t=now, source="rewarded", since=before["t"],
+                                             note=f"缓存里 {before.get('status')}，现在已领奖", path=self.turnins)
+                        except OSError as ex:
+                            self.log(f"{m} questrate {q}: {ex}")
                     mine[str(q)] = e
                 out[q][m] = {k: v for k, v in e.items() if k != "t"}
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)

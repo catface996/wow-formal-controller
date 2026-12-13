@@ -8,7 +8,16 @@ with the member's last status reply (xp, level). A quest in the member's last re
     "xp_gain", "level", "gap_s"} in data/questrate/turnins.jsonl (xp_gain: the member's xp since the last reading,
     kills included, None when not known; gap_s: how far apart the two readings were);
   - any other status (incomplete, failed) -> {"event": "gone", ...}: abandoned or failed, not counted.
-A quest handed in within one reading period of being taken (taken and handed in between two readings) is not seen.
+A quest handed in within one reading period of being taken (taken and handed in between two readings) is not seen
+by the log alone (wow commander msg_6037960de8e2: Q657 taken at Quae and handed in to Kinelory seconds later); two more
+signals write the same turnin line with a "source" (the log's own lines have none: "log"):
+  - "rewarded": collector.quests (collector/questparty.py) learns from quest_detail that a member's quest is now
+    rewarded where its cache (data/wowhead/party.json) had it not rewarded at "since" -> handed in after "since";
+  - "receipt": python3 -m questrate.receipt <member...> --quest N, run by the operating session right after a
+    complete_quest succeeds ("backfill" with --time for one missed earlier).
+Every signal only appends; read_turnins merges them (dedupe): one hand-in per member and quest within DUP_S of
+another, and a "rewarded" line is the same hand-in as any line of that member and quest after its "since" (its time is
+then that line's; with none, the time of a "gone" line in between, else the moment it was learned, "approx").
 The last reading per member is kept in data/questrate/state.json, so a collector restart compares with the reading
 before it (gap_s says how long ago that was).
 
@@ -28,6 +37,7 @@ PARTY_ITEMS = ROOT / "data" / "party_items.json"
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 NEED = 3
 WINDOW_MIN = 60.0
+DUP_S = 900.0            # two lines of one member and quest this close (s): one hand-in (a receipt and the log's line)
 STALE_READ_S = 300.0     # a member's quest_log reading older than this: its count may miss hand-ins (summary "stale")
 
 
@@ -105,7 +115,34 @@ def _int(v):
         return v
 
 
-def read_turnins(path=TURNINS):
+def record(member, quest, t=None, title=None, source="receipt", since=None, note=None, path=TURNINS):
+    """One hand-in line from a signal other than the log (source "receipt" / "backfill" / "rewarded"; since: the
+    last time it was known not handed in). Always appended; read_turnins merges duplicates. -> the line."""
+    t = time.time() if t is None else float(t)
+    path = Path(path)
+    title = title or title_of(quest, path)
+    x = {"event": "turnin", "t": round(t, 3), "time": utc(t), "member": member, "quest": _int(quest), "title": title,
+         "source": source}
+    if since is not None:
+        x["since"] = round(float(since), 3)
+    if note:
+        x["note"] = note
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(x, ensure_ascii=False) + "\n")
+    return x
+
+
+def title_of(quest, path=TURNINS):
+    """A quest's title from any earlier line (a receipt need not carry one)."""
+    for x in reversed(read_rows(path)):
+        if str(x.get("quest")) == str(quest) and x.get("title"):
+            return x["title"]
+    return None
+
+
+def read_rows(path=TURNINS):
+    """Every line (turnin and gone), as written."""
     out = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -114,11 +151,39 @@ def read_turnins(path=TURNINS):
                     x = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(x, dict) and x.get("event") == "turnin" and isinstance(x.get("t"), (int, float)):
+                if isinstance(x, dict) and x.get("event") in ("turnin", "gone") and isinstance(x.get("t"), (int, float)):
                     out.append(x)
     except OSError:
         pass
     return out
+
+
+def merge(rows):
+    """The turnin lines of all signals -> one per hand-in (see the module doc)."""
+    groups, gone = {}, {}
+    for x in rows:
+        k = (x.get("member"), str(x.get("quest")))
+        (groups if x.get("event") == "turnin" else gone).setdefault(k, []).append(x)
+    out = []
+    for k, xs in groups.items():
+        kept = []
+        for x in sorted((x for x in xs if x.get("source") != "rewarded"), key=lambda x: x["t"]):
+            if not any(abs(x["t"] - y["t"]) <= DUP_S for y in kept):
+                kept.append(x)
+        for x in sorted((x for x in xs if x.get("source") == "rewarded"), key=lambda x: x["t"]):
+            since = x.get("since") if isinstance(x.get("since"), (int, float)) else x["t"] - DUP_S
+            if any(since <= y["t"] <= x["t"] + DUP_S for y in kept):
+                continue
+            g = [y for y in gone.get(k, []) if since <= y["t"] <= x["t"]]
+            x = dict(x, t=g[-1]["t"], time=g[-1]["time"], time_from="gone") if g else dict(x, approx=True)
+            kept.append(x)
+        out += kept
+    return sorted(out, key=lambda x: x["t"])
+
+
+def read_turnins(path=TURNINS):
+    """The hand-ins (all signals merged)."""
+    return merge(read_rows(path))
 
 
 def read_ages(now, path=PARTY_ITEMS):

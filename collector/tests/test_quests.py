@@ -315,6 +315,11 @@ class Query(unittest.TestCase):
             self.assertEqual(quests.main(["--zone", "Nowhere Land", "--no-party"], cache=cache, zones=Zones()), 2)
 
 
+def questparty_ttl():
+    from collector import questparty
+    return questparty.TTL_S
+
+
 class FakeMember:
     def __init__(self, log_ids, detail, calls):
         self.log_ids, self.detail, self.calls = log_ids, detail, calls
@@ -378,6 +383,26 @@ class PartyState(unittest.TestCase):
         self.assertEqual(p.fails["Owentank"], questparty.FAIL_MAX, "stops calling him after FAIL_MAX")
         self.assertFalse(questparty.all_done(st[1]), "unknown is not done")
         del tank_calls
+
+    def test_a_quest_newly_rewarded_is_a_questrate_hand_in(self):
+        """wow commander msg_6037960de8e2: available in the cache at 1000, rewarded at 3000 -> one "rewarded" line."""
+        from questrate import core as qr
+        path = Path(tempfile.mkdtemp()) / "party.json"
+        p, _ = self.party({"Owenlight": ([], {657: {"status": "available"}, 536: {"status": "rewarded"}})},
+                          path=path)
+        p.statuses([657, 536])
+        turnins = path.with_name("turnins.jsonl")
+        self.assertFalse(turnins.exists(), "first sight of a rewarded quest: no hand-in (could be long ago)")
+        p2, _ = self.party({"Owenlight": ([], {657: {"status": "rewarded"}, 536: {"status": "rewarded"}})},
+                           now=1000.0 + questparty_ttl() + 1, path=path)
+        p2.statuses([657, 536])
+        rows = qr.read_rows(turnins)
+        self.assertEqual([(x["member"], x["quest"], x["source"], x["since"]) for x in rows],
+                         [("Owenlight", 657, "rewarded", 1000.0)])
+        p3, _ = self.party({"Owenlight": ([], {657: {"status": "rewarded"}})}, now=9000.0 + questparty_ttl(),
+                           path=path)
+        p3.statuses([657])
+        self.assertEqual(len(qr.read_rows(turnins)), 1, "rewarded stays cached: never again")
 
     def test_rows_all_done_hidden_unless_asked(self):
         urls = []
