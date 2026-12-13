@@ -286,6 +286,17 @@ function formatCollector(r, t) {
   // lootplus-p0-20261209 item 1: these fell into the member branch below, "读取失败：undefined")
   if (r.member && r.items_error) return { t, type: 'fail', cls: 'c-error', label: '队员物品', key: null, who: r.member,
     text: `${r.member} 读不了${ITEMS_ZH[r.read] || r.read || '队员物品'}：${r.items_error}（${r.again_s ?? '?'} 秒后再试，沿用上次的读数）` };
+  // collector/questparty.py's quest rate lines (commander msg_19e7353a3420: 19:53 the five's "turnin" of Raptor Mastery
+  // fell into the member branch below, "读取失败：undefined" as key errors): a turn-in is a plain event; another kind
+  // shows its fields as they are, no error either
+  if (r.member && r.questrate != null) {
+    if (r.questrate === 'turnin') {
+      return { t, type: 'event', cls: 'c-event', label: '任务', key: null, who: r.member,
+        text: `${r.member} 交了任务 ${r.title || '?'}${r.quest != null ? `（${r.quest}）` : ''}` };
+    }
+    const { t: _t, member: _m, ...rest } = r;
+    return { t, type: 'event', cls: 'c-event', label: '任务', key: null, who: r.member, text: `${r.member} 任务记录：${JSON.stringify(rest)}` };
+  }
   if (r.member && r.items && r.recovered) return { t, type: 'event', cls: 'c-event', label: '队员物品', key: null, who: r.member,
     text: `${r.member} 又能读${ITEMS_ZH[r.items] || r.items}了` };
   if (r.member) {

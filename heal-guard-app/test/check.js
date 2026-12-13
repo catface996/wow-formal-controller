@@ -418,6 +418,15 @@ check('longmove shallow_swim without its fields', !/undefined|null/.test(f.text)
 check('grind: key lines pass main.js', grindOnly({ started: true }) && grindOnly({ stopped: '停止文件' }) && grindOnly({ center: 'move' })
   && grindOnly({ move_to_center: 'start' }) && grindOnly({ wait: '没有合适的怪：x', no_target_s: 60 }) && grindOnly({ fight: 'trouble', what: 'x' })
   && grindOnly({ fight: 'end', trouble: '2 只怪在打队伍' }), 'pass');
+// commander msg_19e7353a3420: the collector's quest rate lines (19:53, the five's Raptor Mastery turn-in) are no read error
+for (const [m, sec] of [['Owentank', '30.45'], ['Owenlight', '30.96'], ['Owenblade', '31.47'], ['Owenheal', '32.51'], ['Owenfrost', '35.41']]) {
+  const ff = j(R.format({ raw: '', rec: { t: `2026-12-13T19:53:${sec}Z`, member: m, questrate: 'turnin', quest: 196, title: 'Raptor Mastery' }, daemon: 'collector', member: null }));
+  check(`questrate turnin ${m}`, ff.type === 'event' && ff.key === null && ff.label === '任务' && ff.who === m
+    && ff.text === `${m} 交了任务 Raptor Mastery（196）`, ff);
+}
+f = j(R.format({ raw: '', rec: { t: T(1), member: 'Owenheal', questrate: 'accept', quest: 202 }, daemon: 'collector', member: null }));
+check('questrate of another kind: its fields, no error', f.type === 'event' && f.key === null
+  && f.text === 'Owenheal 任务记录：{"questrate":"accept","quest":202}', f);
 check('grind: pull_pair passes', grindOnly({ pull_pair: [{ name: 'a' }, { name: 'b' }] }));
 f = g({ pull_pair: [{ name: 'Kurzen Medicine Man', level: 33, yd: 20 }, { name: 'Kurzen Jungle Fighter', level: 33, yd: 26 }], apart_yd: 6, waited_s: 61 }, 'grind', null);
 check('grind pull_pair', f.label === '刷怪' && f.key === null
