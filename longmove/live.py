@@ -255,6 +255,8 @@ def member_view(m):
     return {"id": m.get("id"), "pos": m.get("pos"), "map": m.get("map"), "zone": m.get("zone"), "life": m.get("life"),
             "combat": bool(m.get("combat")), "attacked": bool(m.get("attacked") or m.get("attackers")),
             "flying": bool(m.get("flying")), "transport": bool(m.get("transport")),
+            # the transport's guid when the status gives one (engine._on_this: swimming never overrules being on it)
+            "transport_id": m.get("transport_id"),
             "swimming": bool(m.get("swimming")), "level": m.get("level"),
             # the record's bag read ({free, total, age_s}): the walker's own looting picks by loot+'s rule, the most
             # usable free slots (engine.loot_pick, Supervisor msg_32f5906e5ee8 B)

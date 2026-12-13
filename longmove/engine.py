@@ -4668,6 +4668,16 @@ class Walker:
             return []
         return sorted(n for n, t in carried.items() if seen.get(cid, -math.inf) < t)
 
+    @staticmethod
+    def _on_this(m, car, r):
+        """His status says a transport carries him (the record's transport, status.transport.on) and, when the record
+        gives its guid (transport_id), it is this ship's (car, else the one boarded: r["car"])."""
+        if not m.get("transport"):
+            return False
+        tid = m.get("transport_id")
+        want = str((car or {}).get("id") or r.get("car") or "")
+        return tid is None or not want or str(tid) == want
+
     def _deck_check(self, v, mem, car, now, aboard, at_origin, sails_in=None):
         """small-3 item 2 (Supervisor msg_e1fbdb931e51 / msg_62793c5505ad): those counted aboard a ship (aboard), each
         once settle s after he came aboard (an accepted board_transport, r["on_t"], or his flag's change): wrong when a
@@ -4701,7 +4711,11 @@ class Walker:
         for n in judged:
             m, w = mem[n], []
             if self._air(m) is not None:
-                if m.get("swimming"):
+                # swimming never overrules "on this transport" (wow commander 2026-12-13 msg_fd89cb7e1b81: 08:06-08:07
+                # Auberdine, all five boarded Serenity's Shore, their transport flag on, their status said swimming the
+                # whole time; 15 fixes each, then everyone was sent off the deck and the ship sailed): with the flag on
+                # (and its guid, when the record has one, this ship's) only a draining breath bar says he is under it
+                if m.get("swimming") and not self._on_this(m, car, r):
                     w.append("swimming")
                 b = m.get("breath")
                 if isinstance(b, dict) and b.get("state") == "draining":

@@ -5841,7 +5841,7 @@ class DeckCheck(unittest.TestCase):
         for n in UNDER:
             fx = self.fixes(wd, n)
             self.assertEqual([e["how"] for e in fx], ["board", "move"], (n, fx))
-            self.assertIn("swimming", fx[0]["why"])
+            # (swimming, their flag on, no longer counts: 2026-12-13 msg_fd89cb7e1b81; the bar and the depth do)
             self.assertIn("breath", fx[0]["why"])
             self.assertIn("low", fx[0]["why"])
             self.assertEqual(fx[1]["t"] - fx[0]["t"], 3.0)
@@ -6030,7 +6030,7 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual((dl["members"], dl["sent"], dl["failed"]), (sorted(UNDER), list(NAMES), None))
         self.assertTrue(8.0 <= dl["sails_in"] <= 10.0, "within 10 s, once the last fix had time to show")
         self.assertEqual(sorted(dl["why"]), sorted(UNDER))
-        self.assertTrue(all({"swimming", "breath", "low"} <= set(x) for x in dl["why"].values()))
+        self.assertTrue(all({"breath", "low"} <= set(x) for x in dl["why"].values()))   # (not swimming: flag on)
         self.assertEqual(sorted(c[1] for c in wd.sent("leave_transport") if c[0] == dl["t"]), sorted(NAMES))
         self.assertEqual([c for c in wd.sent("leave_transport") if dl["t"] < c[0] <= dl["t"] + 3.0], [],
                          "q2: their flags off a tick late, no second leave (early_left)")
@@ -7228,17 +7228,34 @@ class DeckCheck(unittest.TestCase):
         fx = {e["member"]: e for e in wd.events if e["event"] == "deck_fix"}
         self.assertEqual((fx["Owenlight"]["why"], fx["Owenblade"]["why"]), (["low"], ["breath"]))
         self.assertEqual({c[1] for c in wd.calls}, {"Owenlight", "Owenblade"})
-        wd, w, mem, car, aboard = self.deck_walker({"Owentank": {"swimming": True, "pos": [0.0, 0.0, -2.2]},
+        wd, w, mem, car, aboard = self.deck_walker({"Owentank": {"swimming": True, "pos": [0.0, 0.0, -2.2],
+                                                                 "transport": False},     # off it: under the deck
                                                     "Owenheal": {"pos": [0.0, 3.0, 5.0]},
                                                     "Owenlight": {"pos": [0.0, 1.5, 2.0]}})
         got = w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True)
         self.assertEqual(got, ["Owentank", "Owenlight", "Owenfrost", "Owenblade"], "below Owenheal, the highest")
         self.assertEqual({e["ref"] for e in wd.events if e["event"] == "deck_fix"}, {"Owenheal"})
-        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"swimming": True}})
+        wd, w, mem, car, aboard = self.deck_walker({"Owenblade": {"swimming": True, "transport": False}})
         w.r["on_t"]["Owenblade"] = 997.0                   # boarded 3 s ago: settle is 4 s
         self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
         wd.now = 1001.0
         self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1001.0, aboard, at_origin=True), ["Owenblade"])
+
+    def test_swimming_never_overrules_the_transport_flag(self):
+        """wow commander 2026-12-13 msg_fd89cb7e1b81: 08:06-08:07 Auberdine, all five boarded Serenity's Shore, the
+        flag on, their status said swimming the whole time: 15 fixes each, then all were sent off and it sailed. With
+        the flag on, swimming alone is no sign of being under the deck; a draining breath bar still is; with a guid
+        that is another ship's, swimming counts again."""
+        wd, w, mem, car, aboard = self.deck_walker({n: {"swimming": True} for n in NAMES})
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
+        self.assertEqual((wd.calls, [e for e in wd.events if e["event"] == "deck_fix"]), ([], []))
+        wd, w, mem, car, aboard = self.deck_walker({"Owenfrost": {"swimming": True, "breath": {
+            "remaining_sec": 40, "max_sec": 60, "state": "draining"}}})
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), ["Owenfrost"])
+        wd, w, mem, car, aboard = self.deck_walker({"Owenfrost": {"swimming": True, "transport_id": "other-ship"}})
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), ["Owenfrost"])
+        wd, w, mem, car, aboard = self.deck_walker({"Owenfrost": {"swimming": True, "transport_id": str(car["id"])}})
+        self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
 
     def test_the_fix_in_turn_and_a_zeppelin_left_alone(self):
         """board, DECK_FIX_S later move_to the main, then board again; a held one waits; deck_ok once right; a
