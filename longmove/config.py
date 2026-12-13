@@ -85,6 +85,18 @@ DEFAULTS_RANGED = {
     # ... and the main short of air for the water_dives_max-th time within stuck_reset_yd of where it was the time
     # before (the route goes under water: back up and on again dives again): the move stops there and hands back
     "water_dives_max": (2, 1, 10),
+    # wow commander 2026-12-13 msg_7aad48169489 (2): shallow water (the main short of air at most shallow_dz_yd under
+    # the swim floor, or its last air point; the route's next shallow_ahead_yd not more than shallow_deep_yd under it):
+    # no halt, no dive count, the walk swims on at the floor in its swim steps while every one short of air has at
+    # least shallow_min_air_s left and the main made shallow_progress_yd in each shallow_check_s; else as before
+    # (17:46 / 17:58 / 18:01 Westfall: halted 1-2 yd under the surface, all sank, the 2nd dive stopped the move)
+    "shallow_swim": (1, 0, 1),
+    "shallow_dz_yd": (2.0, 0.0, 10.0),
+    "shallow_deep_yd": (3.0, 0.0, 20.0),
+    "shallow_ahead_yd": (60.0, 10.0, 400.0),
+    "shallow_min_air_s": (40.0, 0.0, 60.0),
+    "shallow_progress_yd": (2.0, 0.0, 20.0),
+    "shallow_check_s": (3.0, 1.0, 30.0),
     # small-4 C (Supervisor msg_5486c43a8f97, 2026-12-10 Duskwood: after W5's stop "这段路线在水下" the same route was
     # started again twice into the same river): such a stop is remembered (data/longmove/water.json, longmove/water.py);
     # a later start whose walks (their straight lines, the walk from the main from where it stands) pass within this many

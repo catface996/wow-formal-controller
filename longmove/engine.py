@@ -3647,6 +3647,64 @@ class Walker:
             w["water_air"], w["water_how"] = to, "floor"
         self._halt_main(to, air_from=mp, floor=True)
 
+    def _path_low(self, w, mp, ahead):
+        """The lowest z of the route from where the main is (w["path"] from w["i"]) over the next `ahead` yd, or None."""
+        path = w.get("path") or []
+        low, along, prev = None, 0.0, list(mp)
+        for q in path[w.get("i") or 0:]:
+            along += d3(prev, q)
+            if along > ahead:
+                break
+            low = q[2] if low is None else min(low, q[2])
+            prev = q
+        return low
+
+    def _shallow_on(self, w, wet, mm, mp, now):
+        """wow commander msg_7aad48169489 (2): someone short of air (wet) in shallow water: True -> the walk goes on
+        (no halt, no dive count, the swim steps at the floor). Shallow: the reference (the swim floor, else the main's
+        last point with air on this map) at most shallow_dz_yd above the main, the route's next shallow_ahead_yd not
+        more than shallow_deep_yd under it, every one short of air with shallow_min_air_s or more left, and the main
+        shallow_progress_yd on in each shallow_check_s. Any of that failing: False, as before, until everyone breathes
+        again (w["shallow"]["off"]); one shallow_swim line on / off / no."""
+        c = self.cfg
+        if not c["shallow_swim"] or mp is None:
+            return False
+        st = w.get("shallow")
+        if st and st.get("off"):
+            return False
+        ref = w.get("swim_floor")
+        if ref is None:
+            a = self.main_air
+            ref = a["pos"][2] if a and a.get("map") == mm.get("map") else None
+        why, low = None, None
+        if ref is None:
+            why = "no_surface"
+        elif ref - mp[2] > c["shallow_dz_yd"]:
+            why = "deep_here"
+        else:
+            low = self._path_low(w, mp, c["shallow_ahead_yd"])
+            if low is not None and ref - low > c["shallow_deep_yd"]:
+                why = "deep_ahead"
+            elif any(left is None or left < c["shallow_min_air_s"] for _n, _d, left in wet):
+                why = "air"
+            elif st and now - st["t"] >= c["shallow_check_s"] - 0.05:   # (a tick a little early)
+                if d3(mp, st["at"]) < c["shallow_progress_yd"]:
+                    why = "no_progress"
+                else:
+                    st["at"], st["t"] = list(mp), now
+        facts = {"ref_z": round(ref, 1) if ref is not None else None, "at": r1(mp),
+                 "low_z": round(low, 1) if low is not None else None,
+                 "wet": {n: (round(left) if left is not None else None) for n, _d, left in wet}}
+        if why:
+            w["shallow"] = {"off": True, "since": (st or {}).get("since", now)}
+            self.log("shallow_swim", state="off" if st else "no", why=why, **facts,
+                     **({"after_s": round(now - st["since"], 1)} if st else {}))
+            return False
+        if not st:
+            w["shallow"] = {"since": now, "t": now, "at": list(mp)}
+            self.log("shallow_swim", state="on", **facts)
+        return True
+
     def _under_water(self, mem, mp):
         """W5: the members short of air under water (short_of_air, a status at most water_status_max_s old), the main
         itself included, wherever they are (the Supervisor's first version waited only for one farther than 5 yd from
@@ -3699,6 +3757,12 @@ class Walker:
         # short of air goes back to its last point with air instead (review-breath-w1-w5-20261209 item 3: stopped in
         # the water, all five waited for their guards' surfacing at 30 s), when that is within water_air_yd
         wet = self._under_water(mem, mp)
+        if wet and self._shallow_on(w, wet, mm, mp, now):
+            wet = []                                # msg_7aad48169489 (2): shallow, air enough: swim on at the floor
+        elif not wet and w.get("shallow"):
+            st = w.pop("shallow")                   # everyone breathes: the next shortness is judged afresh
+            if not st.get("off"):
+                self.log("shallow_swim", state="done", after_s=round(now - st["since"], 1), at=r1(mp))
         if wet:
             main_wet = any(n == self.main for n, _d, _l in wet)
             swims = bool(mm.get("swimming"))

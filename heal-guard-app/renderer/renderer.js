@@ -408,6 +408,16 @@ function formatLongmove(r, t) {
     return { t, type: 'event', cls: 'c-incident', label: '终点高度', key: 'error',
       text: `长途移动${r.segment != null ? `第 ${r.segment} 段` : ''}：${r.why || `终点 ${xyz(r.end)} 和 ${xyz(r.ref_pos)} 高度差 ${r.dz ?? '?'} 码，确认 z`}` };
   }
+  // msg_7aad48169489 (2): shallow water, the walk swims on instead of the W5 wait; off / no: the wait as before
+  if (r.event === 'shallow_swim') {
+    const WHY = { no_surface: '不知道水面', deep_here: '主力离水面超过 2 码', deep_ahead: '前面的路线比水面低 3 码以上', air: '有人的气不到 40 秒', no_progress: '3 秒没前进 2 码' };
+    const wet = Object.entries(r.wet || {}).map(([n, v]) => `${n}${v != null ? ` ${v} 秒` : ''}`).join('、');
+    const facts = `${r.ref_z != null ? `水面参考 z ${r.ref_z}` : ''}${r.at ? `，主力 ${xyz(r.at)}` : ''}${wet ? `；掉气：${wet}` : ''}`;
+    if (r.state === 'on') return { t, type: 'event', cls: 'c-event', label: '浅水', key: 'breath', text: `长途移动：浅水，不停下等，沿水面继续游（${facts}）` };
+    if (r.state === 'done') return { t, type: 'event', cls: 'c-event', label: '浅水', key: null, text: `长途移动：浅水游过去了，大家都能呼吸（${r.after_s ?? '?'} 秒）` };
+    return { t, type: 'event', cls: 'c-incident', label: '浅水', key: 'breath',
+      text: `长途移动：${r.state === 'off' ? '浅水游泳中止' : '不按浅水游'}（${WHY[r.why] || r.why || '?'}），照旧停下等人浮上来（${facts}）` };
+  }
   if (r.event === 'ride_astray') {
     const who = Object.entries(r.members || {}).map(([n, w]) => `${n}（${w}）`).join('、') || '?';
     return { t, type: 'event', cls: 'c-error', label: '分开', key: 'error',

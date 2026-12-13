@@ -636,7 +636,8 @@ const lootKey = (rec) => !!rec && (LOOT_ONLY.includes(rec.loot) || (rec.loot ===
 const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff', 'deck_handoff_back', 'sheep_read',
   'stop', 'dive', 'stuck', 'dock_wet', // those four: commander msg_1bfdbec8e649 b1
   'call_failed', 'ride_astray', // its refused game calls, folded in the renderer, and a ride's member away (msg_f81c2d4d0d70)
-  'end_level']; // a walk's end on another level than its start / the plan's end (msg_81c854748ec7)
+  'end_level', // a walk's end on another level than its start / the plan's end (msg_81c854748ec7)
+  'shallow_swim']; // the shallow-water swim on / off / no / done (msg_7aad48169489 (2))
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
   { src: 'lootplus', base: 'lootplus', only: lootKey }];
 function sources() {

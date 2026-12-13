@@ -383,6 +383,15 @@ check('longmove end_level: a key event', f.key === 'error' && f.label === '终�
   && f.text === '长途移动第 2 段：终点 z 81 比Stormwind, Elwynn（z 110）低 29 码，水平只差 3 码：可能是另一层，确认 z', f);
 f = g({ event: 'end_level' }, 'longmove', null);
 check('longmove end_level without its fields', !/undefined|null/.test(f.text), f);
+check('longmove: shallow_swim passes main.js', moveOnly({ event: 'shallow_swim' }));
+f = g({ event: 'shallow_swim', state: 'on', ref_z: 20.3, at: [-11049.4, 522.4, 19.2], low_z: 19.2, wet: { Owentank: 58 } }, 'longmove', null);
+check('longmove shallow_swim on', f.key === 'breath' && f.label === '浅水' && f.text === '长途移动：浅水，不停下等，沿水面继续游（水面参考 z 20.3，主力 (-11049, 522, 19)；掉气：Owentank 58 秒）', f);
+f = g({ event: 'shallow_swim', state: 'off', why: 'no_progress', ref_z: 20.3, at: [0, 0, 19], wet: { Owentank: 50, Owenheal: null } }, 'longmove', null);
+check('longmove shallow_swim off', f.cls === 'c-incident' && f.text.startsWith('长途移动：浅水游泳中止（3 秒没前进 2 码），照旧停下等人浮上来'), f);
+f = g({ event: 'shallow_swim', state: 'done', after_s: 6 }, 'longmove', null);
+check('longmove shallow_swim done', f.key === null && f.text === '长途移动：浅水游过去了，大家都能呼吸（6 秒）', f);
+f = g({ event: 'shallow_swim' }, 'longmove', null);
+check('longmove shallow_swim without its fields', !/undefined|null/.test(f.text), f);
 f = g({ event: 'ride_astray', kind: 'tram', stage: 'station', members: { Owenfrost: '在飞行', Owenheal: '在 map 0' }, ride_map: 369 }, 'longmove', null);
 check('longmove ride_astray', f.key === 'error' && f.label === '分开'
   && f.text.startsWith('长途移动：Owenfrost（在飞行）、Owenheal（在 map 0） 不在地铁站（这次乘坐的地图 map 369，阶段 station）'), f);
