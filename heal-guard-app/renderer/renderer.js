@@ -8,7 +8,7 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', idle: '静止', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', idle: '静止', bagsfull: '包裹快满', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条；在船、电车上（守护只观察）气在掉：每次一条；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
@@ -17,6 +17,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   trade: '法师给牧师、骑士交水（2026-12-08，默认关，decide/config.json water_handoff）：开始（给谁、几瓶、双方的水和空格）、成交、取消 / 超时（原因、在哪一步、多久不再给）；收方核对没过（原因、是否取消了交易）',
   loot: '战后拾取 loot+（lootplus，默认关）：每轮的汇总、待人工分配、让位、停止、需要卖店、拾取方式警告（loot 永远不销毁物品；旧日志里的清理行照样显示）',
   idle: '静止（采集，collector/idle.py）：有人 N 码内超过 T 秒没动（默认 3 码、180 秒；飞行、坐船、死亡、战斗中不算），每次站住只报一次，多人合并，至少隔 60 秒；同时发给订阅 idle 的 Orca 会话（只显示，不做动作）',
+  bagsfull: '包裹快满 / 已满（采集，collector/bagwatch.py）：有人包裹空格 ≤ 阈值（默认 4 格，可按角色设）算快满，0 格算已满；快满报一次、变成已满再报一次，空格回到阈值 + 2 以上才重新算；多人合并，和静止共用限频；同时发给订阅 bags 的 Orca 会话（只显示，不做动作）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取', grind: '刷怪' };
 // row types of the full pane (format() sets f.type)
@@ -274,6 +275,24 @@ function formatCollector(r, t) {
     return { t, type: 'sys', cls: 'c-event', label: '静止', key: null,
       text: `静止检测${c.enabled === false ? '关闭' : '开启'}：${c.distance_yd ?? '?'} 码内超过 ${c.after_s ?? '?'} 秒算静止，两条消息至少隔 ${c.min_gap_s ?? '?'} 秒${c.report_combat ? '，战斗中也报' : ''}${c.report_dead ? '，死亡也报' : ''}${per}` };
   }
+  // the bag watch (collector/bagwatch.py; commander msg_23e599596ca3): low / full is the key event 包裹快满 (display only)
+  if (r.bags_watch === 'alert') {
+    const ms = Array.isArray(r.members) ? r.members : [];
+    const full = ms.some((x) => x.level === 'full');
+    const who = ms.map((x) => `${x.name || '?'} ${x.level === 'full' ? '已满' : '快满'}：剩 ${x.free ?? '?'}/${x.total ?? '?'} 格（≤ ${x.low_free ?? '?'} 格算快满），在 ${x.zone || '?'}${Array.isArray(x.pos) ? ` (${x.pos.slice(0, 3).map((v) => Math.round(v)).join(',')})` : ''}`).join('；');
+    const to = Array.isArray(r.sent_to) ? r.sent_to : [];
+    const sent = to.length ? `，已发给 ${to.map(shortHandle).join('、')}` : '，没有会话订阅 bags（没发）';
+    const dropped = Array.isArray(r.dropped) && r.dropped.length ? `，${r.dropped.map(shortHandle).join('、')} 在退避中没发` : '';
+    return { t, type: 'event', cls: full ? 'c-error' : 'c-incident', label: full ? '包裹已满' : '包裹快满', key: 'bagsfull',
+      who: ms.length === 1 ? ms[0].name : null, text: `${who || '?'}${sent}${dropped}` };
+  }
+  if (r.bags_watch === 'config') {
+    const c = r.config || {};
+    const per = c.members && Object.keys(c.members).length ? `；单独设置 ${Object.entries(c.members).map(([n, v]) => `${n} ${v.low_free ?? c.low_free} 格`).join('、')}` : '';
+    return { t, type: 'sys', cls: 'c-event', label: '包裹快满', key: null,
+      text: `包裹快满检测${c.enabled === false ? '关闭' : '开启'}：空格 ≤ ${c.low_free ?? '?'} 格算快满，0 格算已满${per}` };
+  }
+  if (r.bags_watch_error) return { t, type: 'fail', cls: 'c-error', label: '包裹快满', key: 'error', text: `包裹快满检测出错（不影响采集）：${r.bags_watch_error}` };
   if (r.idle_error) return { t, type: 'fail', cls: 'c-error', label: '静止', key: 'error', text: `静止检测出错（不影响采集）：${r.idle_error}` };
   if (r.orca === 'register') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null,
     text: `${r.updated ? '更新' : '注册'}会话 ${shortHandle(r.handle)}：${r.role || '?'}，收 ${(r.events || []).join('、') || '?'}` };

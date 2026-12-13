@@ -18,7 +18,7 @@ TUNABLES = {  # name: (default, lowest, highest), whole numbers
     "range_yd": (100, 1, 500),   # mobs farther than this from every member are left out
     # bag space (user 2026-12-07: "只检查包裹是不是快满了", "剩4格子"): each member's inventory every bags_s
     # seconds (0 = never), one member a round, not while it fights; bags_low_free free slots or fewer = low
-    "bags_s": (300, 0, 3600),
+    "bags_s": (120, 0, 3600),   # 300 until 2026-12-13 (commander msg_32e795e65d63: the bag watch)
     "bags_low_free": (4, 0, 100),
     # quest givers and the hostile NPCs' early warning (Supervisor 2026-12-08): each member's NPC-only look at most
     # every quest_look_s seconds (0 = never), QUEST_PER_ROUND members a round, not while it fights

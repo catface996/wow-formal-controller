@@ -193,7 +193,7 @@ class Config(Base):
     def test_defaults(self):
         self.cfg.write_text(json.dumps({"members": MEMBERS}), encoding="utf-8")
         self.assertEqual(config.tunables(json.loads(self.cfg.read_text())),
-                         {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 300, "bags_low_free": 4,
+                         {"poll_s": 1, "status_s": 2, "range_yd": 100, "bags_s": 120, "bags_low_free": 4,
                           "quest_look_s": 2, "loot_window_s": 0, "quests_s": 0, "equip_s": 0, "skills_s": 0})
 
     def test_bad_members_refused(self):

@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SESSIONS = ROOT / "data" / "orca_sessions.json"
 HANDLE = re.compile(r"^term_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 ROLES = ("commander", "navigator", "lizard", "supervisor")
-EVENTS = ("idle", "grind", "longmove", "all")
+EVENTS = ("idle", "grind", "longmove", "bags", "all")
 MAX_SESSIONS = 16
 MAX_TEXT = 4000
 MAX_SUBJECT = 80
@@ -290,7 +290,7 @@ def main(argv=None):
     r = sub.add_parser("register")
     r.add_argument("handle")
     r.add_argument("role", choices=ROLES)
-    r.add_argument("--events", default="all", help="逗号分开：idle,grind,longmove 或 all（默认）")
+    r.add_argument("--events", default="all", help="逗号分开：idle,grind,longmove,bags 或 all（默认）")
     u = sub.add_parser("unregister")
     u.add_argument("handle")
     sub.add_parser("list")

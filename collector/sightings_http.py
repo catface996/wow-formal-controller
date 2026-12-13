@@ -229,6 +229,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(self.server.orca.list())
             if u.path == "/api/idle/config" and self.server.idle is not None:
                 return self._json({"ok": True, "config": self.server.idle.config()})
+            if u.path == "/api/bags/config" and self.server.bagwatch is not None:
+                return self._json({"ok": True, "config": self.server.bagwatch.config()})
             if u.path == "/api/quests/givers":
                 # 2026-12-08 (Supervisor: "找任务 NPC 太费时间"): who has a quest for whom, cache and atlas together
                 return self._json(s.quest_givers(**quest_args(q, self.server.where, self.server.map_of,
@@ -280,6 +282,10 @@ def _do_write(handler, method):
         if method == "POST" and u.path == "/api/idle/config" and idle is not None:
             r = idle.set_config(_body(handler))
             return handler._json(r, 200 if r.get("ok") else 400)
+        bw = handler.server.bagwatch
+        if method == "POST" and u.path == "/api/bags/config" and bw is not None:
+            r = bw.set_config(_body(handler))
+            return handler._json(r, 200 if r.get("ok") else 400)
         return handler._json({"error": f"no such path: {u.path}"}, 404)
     except ValueError as e:
         try:
@@ -301,9 +307,10 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, addr, sightings, where, map_of, zone_of, party, bags, members=None, party_items=None,
-                 orca=None, idle=None):
+                 orca=None, idle=None, bagwatch=None):
         super().__init__(addr, _Handler)
         self.orca, self.idle = orca, idle   # collector/orca.py Registry, collector/idle.py IdleWatch (or None)
+        self.bagwatch = bagwatch            # collector/bagwatch.py BagWatch (or None)
         self.sightings, self.where, self.map_of, self.zone_of = sightings, where, map_of, zone_of
         self.party, self.bags = party, bags
         self.party_items = party_items or (lambda: {"ok": False, "error": "no party items here"})
@@ -319,13 +326,14 @@ class _Server(ThreadingHTTPServer):
 def start(sightings, port, where=lambda name: None, host="127.0.0.1", map_of=lambda name: None,
           zone_of=lambda name: None, party=lambda: {"ok": False, "error": "no party state here"},
           bags=lambda: {"ok": False, "error": "no bag reads here"}, members=None, party_items=None, orca=None,
-          idle=None):
+          idle=None, bagwatch=None):
     """Serve on host:port in a daemon thread. -> the server (call .shutdown() to stop). Raises OSError when the port
     is taken. where(member) -> [x, y, z] of that member now, or None (for ?near=); map_of(member) -> its map id now,
     zone_of(member) -> its status zone now, or None (for /api/mappct?near=); party() -> the dict /api/party
     answers (module 2's travel hold and retreat); bags() -> the dict /api/bags answers; members: the party's names
     (/api/quests/givers checks member= and near=<member> against them; None: not checked); party_items() -> the dict
     /api/party_items answers (None: {"ok": false})."""
-    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members, party_items, orca, idle)
+    srv = _Server((host, int(port)), sightings, where, map_of, zone_of, party, bags, members, party_items, orca, idle,
+                  bagwatch)
     threading.Thread(target=srv.serve_forever, name="sightings-http", daemon=True).start()
     return srv

@@ -77,11 +77,25 @@ def _fmt_s(s):
     return f"{s // 60} 分 {s % 60} 秒" if s >= 60 else f"{s} 秒"
 
 
+class Gate:
+    """The send time the standing-still and the bag watches share (commander msg_32e795e65d63): two Orca alerts of
+    either kind at least min_gap_s apart; one due meanwhile waits for the next free moment, never dropped."""
+
+    def __init__(self):
+        self.last = -1e18
+
+    def ready(self, now, gap):
+        return now - self.last >= gap
+
+    def mark(self, now):
+        self.last = now
+
+
 class IdleWatch:
     """feed(record, now, state=lambda: {...}) once a round -> the alert dict when one was due now (None otherwise);
     the caller sends its "text". state() (asked only for an alert): {"travel", "longmove", "grind"}."""
 
-    def __init__(self, local=None, override_path=OVERRIDE, members=None, log=lambda rec: None):
+    def __init__(self, local=None, override_path=OVERRIDE, members=None, log=lambda rec: None, gate=None):
         self.members = list(members) if members is not None else None
         self.override_path = Path(override_path)
         self.log = log
@@ -103,7 +117,11 @@ class IdleWatch:
             log({"idle_error": f"{self.override_path.name} 读不了：{type(e).__name__}"})
         self.track = {}         # name -> {"pos", "since", "reported"}
         self.pending = {}       # name -> facts of one due but not sent yet (min_gap_s)
-        self.last_sent = -1e18
+        self.gate = gate or Gate()
+
+    @property
+    def last_sent(self):
+        return self.gate.last
 
     def config(self):
         return _merge(_merge(DEFAULTS, self.local), self.override)
@@ -165,11 +183,11 @@ class IdleWatch:
                                    "since": tr["since"], "distance_yd": d_lim, "combat": bool(m.get("combat") or
                                                                                              m.get("attacked")),
                                    "alive": m.get("alive") is not False}
-        if not self.pending or now - self.last_sent < cfg["min_gap_s"]:
+        if not self.pending or not self.gate.ready(now, cfg["min_gap_s"]):
             return None
         who = sorted(self.pending.values(), key=lambda x: x["name"])
         self.pending = {}
-        self.last_sent = now
+        self.gate.mark(now)
         st = {}
         try:
             st = state() or {}

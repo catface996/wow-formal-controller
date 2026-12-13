@@ -476,6 +476,25 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
   g = fc({ orca_error: 'orca_sessions.json 读不了' });
   check('orca error', g.type === 'fail' && g.key === 'error', g);
 
+  // the bag watch (collector/bagwatch.py; commander msg_23e599596ca3)
+  check('key kind 包裹快满 exists', R.KEY_LABEL.bagsfull === '包裹快满' && !!R.KEY_TIP.bagsfull);
+  g = fc({ bags_watch: 'alert', members: [{ name: 'Owenheal', level: 'low', free: 4, total: 80, low_free: 4, pos: [10.4, 20.6, 3], zone: 'Z' }],
+    sent_to: [HC], dropped: null });
+  check('bags low: key event 包裹快满, who, text', g.type === 'event' && g.key === 'bagsfull' && g.label === '包裹快满' && g.who === 'Owenheal'
+    && g.cls === 'c-incident' && g.text === 'Owenheal 快满：剩 4/80 格（≤ 4 格算快满），在 Z (10,21,3)，已发给 term_09c83348…', g);
+  g = fc({ bags_watch: 'alert', members: [{ name: 'A', level: 'full', free: 0, total: 80, low_free: 4, pos: null, zone: null },
+    { name: 'B', level: 'low', free: 3, total: 60, low_free: 6 }], sent_to: [], dropped: [HN] });
+  check('bags full merged: 包裹已满, nobody subscribed, dropped', g.key === 'bagsfull' && g.label === '包裹已满' && g.cls === 'c-error' && g.who === null
+    && g.text === 'A 已满：剩 0/80 格（≤ 4 格算快满），在 ?；B 快满：剩 3/60 格（≤ 6 格算快满），在 ?，没有会话订阅 bags（没发），term_0000aaaa… 在退避中没发', g);
+  g = fc({ bags_watch: 'config', config: { enabled: true, low_free: 4, members: { Owenfrost: { low_free: 10 } } } });
+  check('bags config: a plain row', g.type === 'sys' && g.key === null && g.text === '包裹快满检测开启：空格 ≤ 4 格算快满，0 格算已满；单独设置 Owenfrost 10 格', g);
+  g = fc({ bags_watch_error: 'TypeError' });
+  check('bags watch error', g.type === 'fail' && g.key === 'error' && /包裹快满检测出错/.test(g.text), g);
+  {
+    const rows = j(R.renderSessions({ ok: true, sessions: [{ handle: HN, role: 'navigator', events: ['bags', 'idle'], registered_t: 1, send: {} }] }, 2));
+    check('sessions: a bags subscriber shows bags', rows[0].events === 'bags、idle', rows);
+  }
+
   // the panel
   const now = 1765650000;
   let rows = j(R.renderSessions({ ok: true, sessions: [

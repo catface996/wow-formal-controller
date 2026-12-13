@@ -118,6 +118,7 @@ from . import config, logfile, mcp, record, sightings_http, snapshot
 from . import atlas as atlas_mod
 from . import drinks as drinks_mod
 from . import idle as idle_mod
+from . import bagwatch as bagwatch_mod
 from . import mobtrace
 from . import orca as orca_mod
 from . import party_items as items_mod
@@ -282,6 +283,13 @@ class Collector:
             idle_local = None
         self.idle = idle_mod.IdleWatch(idle_local, override_path=self.snapshot_path.with_name("idle_config.json"),
                                        members=list(self.members), log=self.log)
+        # commander msg_32e795e65d63: bags nearly full, from the bag reads above; one send time with the idle watch
+        try:
+            bags_local = (config.read_raw(self.config_path) or {}).get("bags_watch")
+        except (OSError, ValueError):
+            bags_local = None
+        self.bagwatch = bagwatch_mod.BagWatch(bags_local, override_path=self.snapshot_path.with_name("bags_config.json"),
+                                              members=list(self.members), log=self.log, gate=self.idle.gate)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
         self.sight_errors = 0
         self.stats = self._new_stats()
@@ -961,6 +969,25 @@ class Collector:
             self.log({"idle_error": f"{type(e).__name__}: {str(e)[:160]}"})
             return None
 
+    def bags_tick(self, rec, now=None):
+        """The bag watch's round (collector/bagwatch.py): an alert goes to the sessions that take "bags" and into
+        the log ({"bags_watch": "alert"}: the console's key event). After idle_tick: they share one send time."""
+        try:
+            alert = self.bagwatch.feed(rec, self.clock() if now is None else now, bags_s=self.bags_s,
+                                       gap=self.idle.config()["min_gap_s"])
+            if not alert:
+                return None
+            full = any(x["level"] == "full" for x in alert["members"])
+            sent = self.orca.notify("bags", alert["text"], subject="包裹已满" if full else "包裹快满")
+            self.log({"bags_watch": "alert", "members": [{k: x.get(k) for k in ("name", "level", "free", "total",
+                                                                                 "low_free", "pos", "zone")}
+                                                          for x in alert["members"]],
+                      "sent_to": sent.get("to"), "dropped": sent.get("dropped") or None})
+            return alert
+        except Exception as e:  # noqa: BLE001
+            self.log({"bags_watch_error": f"{type(e).__name__}: {str(e)[:160]}"})
+            return None
+
     def idle_state(self):
         """An idle alert's state: module 2's travel state, the long move's phase (127.0.0.1:8772, 1 s), grind running."""
         st = {}
@@ -1008,7 +1035,8 @@ class Collector:
                                              map_of=lambda m: (self.last_place.get(m) or {}).get("map"),
                                              zone_of=lambda m: (self.last_place.get(m) or {}).get("zone"),
                                              party=self.party_state, bags=self.bags_state, members=list(self.members),
-                                             party_items=self.items_state, orca=self.orca, idle=self.idle)
+                                             party_items=self.items_state, orca=self.orca, idle=self.idle,
+                                             bagwatch=self.bagwatch)
         except OSError as e:
             self.http = None
             self.log({"sightings_http_error": f"{type(e).__name__}: {str(e)[:160]}", "port": self.sightings_port})
@@ -1189,6 +1217,7 @@ class Collector:
                     if not quiet:
                         self._print(line(rec))
                     self.idle_tick(rec)
+                    self.bags_tick(rec)
                 except Exception as e:  # noqa: BLE001  one bad round must not stop the party's eyes
                     self.stats["errors"] += 1
                     if self.stats["errors"] in (1, 10) or self.stats["errors"] % 60 == 0:
