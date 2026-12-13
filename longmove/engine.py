@@ -289,6 +289,7 @@ DRY_MAX_YD, SWIM_YD_S = 250.0, 4.35
 # deck, the main on it) gets board_transport again, then, while it still does not show right DECK_FIX_S later, move_to
 # where the main stands on deck (a real point), the two in turn every DECK_FIX_S
 DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
+DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
 # (the flag off a tick or two late, judged settle s after it changed, then board_transport) must be done before it
 # sails: with less than DECK_FIX_S + settle + this many seconds left, or none known, the fix sends board_transport only
@@ -5046,6 +5047,15 @@ class Walker:
             st["read_t"] = num(v.get("ts"), now) - age if age is not None else None
             if self._handoff(n, st, w, v, mem, car, now, sails_in, p):
                 continue                                 # follow-up 2 item 3: the guards' now, nothing from here
+            # only low (no swimming, no breath draining, no off) with his flag on this ship: a lower level of the deck,
+            # breathing; DECK_LOW_FIX_MAX fixes and no more (wow commander 2026-12-13 msg_081f0a7b4bc3: 14:01 Menethil,
+            # Owenheal / Owenfrost / Owenblade at z 6.1, the main 7.7, 17 fixes each until it sailed, all fine aboard)
+            if w == ["low"] and mem[n].get("transport") and st["tries"] >= DECK_LOW_FIX_MAX:
+                if not st.get("low_capped"):
+                    st["low_capped"] = True
+                    self.log("deck_low_capped", member=n, tries=st["tries"], at=r1(p), ref=ref_n,
+                             ref_z=round(ref[2], 1) if ref else None, low_yd=round(ref[2] - p[2], 1) if ref else None)
+                continue
             fixing.append(n)
             # in the last resort's time no fix for one under the deck (aboard, swimming or his breath draining): the
             # leave waits for a status read after his last fix (_last_resort); one only low or off the deck still gets

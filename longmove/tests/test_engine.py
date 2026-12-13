@@ -7051,6 +7051,29 @@ class DeckCheck(unittest.TestCase):
                 wd2.run(w2, 1200)
                 self.assertEqual(end["t"], next(e for e in wd2.events if e["event"] == "end")["t"], "the first ship")
 
+    def test_low_alone_aboard_breathing_gets_two_fixes_then_none(self):
+        """wow commander 2026-12-13 msg_081f0a7b4bc3 (14:01 Menethil: three 1.6 yd below the main, 17 fixes each until it
+        sailed): Owenblade on the lower deck level (LowDeck), his flag on, breathing: DECK_LOW_FIX_MAX (2) deck_fix
+        lines, one deck_low_capped, no more board_transport / move_to to him while docked; no leave, all arrive."""
+        from longmove.engine import DECK_LOW_FIX_MAX
+        wd = LowDeck(dock_s=60.0)
+        wd.keep_departs = True
+        w = walker(wd)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        wd.run(w, 1200)
+        self.assertEqual(w.phase, "arrived", w.why)
+        fixes = [e for e in wd.events if e["event"] == "deck_fix" and e["member"] == "Owenblade"]
+        self.assertEqual(len(fixes), DECK_LOW_FIX_MAX, fixes)
+        self.assertTrue(all(e["why"] == ["low"] for e in fixes), fixes)
+        (cap,) = [e for e in wd.events if e["event"] == "deck_low_capped"]
+        self.assertEqual((cap["member"], cap["tries"]), ("Owenblade", 2))
+        self.assertGreaterEqual(cap["low_yd"], 1.5)
+        board = next(e for e in wd.events if e["event"] == "board")["t"]
+        sails = [c for c in wd.calls if c[1] == "Owenblade" and c[2] in ("board_transport", "move_to") and c[0] > board]
+        self.assertEqual(len(sails), DECK_LOW_FIX_MAX, "only the two fixes after the board")
+        self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [])
+        self.assertTrue(all(wd.low[n] == 60.0 for n in NAMES), wd.low)
+
     def test_a_status_late_after_a_fix_that_worked_takes_nobody_off(self):
         """Extra fix round item 3 (review-small3-followup-20261210 item 3, its probe B2): Owenblade's first board puts
         him under the deck, the fix's board_transport puts him on it; from that fix his status stays the one read
@@ -7258,6 +7281,7 @@ class DeckCheck(unittest.TestCase):
         wd, w, mem, car, aboard = self.deck_walker({"Owenfrost": {"swimming": True, "transport_id": str(car["id"])}})
         self.assertEqual(w._deck_check({"status_s": 1}, mem, car, 1000.0, aboard, at_origin=True), [])
 
+    @mock.patch("longmove.engine.DECK_LOW_FIX_MAX", 99)   # the turns themselves; low alone's cap: low_alone below
     def test_the_fix_in_turn_and_a_zeppelin_left_alone(self):
         """board, DECK_FIX_S later move_to the main, then board again; a held one waits; deck_ok once right; a
         zeppelin: nothing at all."""
@@ -7286,6 +7310,7 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual(w._deck_check(v, mem, car, 1001.0, aboard, at_origin=False), [])
         self.assertEqual((wd.calls, wd.events), ([], []))
 
+    @mock.patch("longmove.engine.DECK_LOW_FIX_MAX", 99)   # the turns themselves; low alone's cap: low_alone
     def test_no_move_to_without_time_for_the_way_back(self):
         """review-small3-20261210 item 1: with less than DECK_FIX_S + settle + 2 s before it sails (9 s at status_s 1,
         13 s at 3: the collector backing off), or no departs_in_sec, the fix sends board_transport only; the time
