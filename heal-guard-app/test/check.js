@@ -351,6 +351,23 @@ f = g({ event: 'backoff', backoff: 'end', how: 'stale', after_s: 12.0 }, 'longmo
 check('longmove backoff end: no fresh record', f.text === '采集的记录不新鲜（采集没在运行？），当作没有退避，长途移动回到平常的节奏（跟了 12 秒）', f);
 f = g({ event: 'backoff', backoff: 'end' }, 'longmove', null);
 check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f.text.includes('跟了 ? 秒'), f);
+// the long move's stops, dives, strikes and an unmeasured pier's dry end reach the console (commander msg_1bfdbec8e649 b1)
+check('longmove: stop / dive / stuck / dock_wet pass main.js', ['stop', 'dive', 'stuck', 'dock_wet'].every((e) => moveOnly({ event: e }))
+  && !moveOnly({ event: 'step' }) && !moveOnly({ event: 'path' }));
+f = g({ event: 'stop', seq: 47, why: '前方有高等级怪：Coral Shark（47 级精英）', segment: 1, split: null, after_s: 79.8 }, 'longmove', null);
+check('longmove stop: a key error', f.type === 'fail' && f.key === 'error' && f.label === '长途停下'
+  && f.text === '长途移动停下（第 1 段，出发 80 秒后）：前方有高等级怪：Coral Shark（47 级精英）', f);
+f = g({ event: 'stop' }, 'longmove', null);
+check('longmove stop without its numbers', !/undefined|null/.test(f.text) && f.text === '长途移动停下（）：?', f);
+f = g({ event: 'dive', seq: 65, at: [-3873.2, -4647.6, -2.9], n: 2, air: [-3873.2, -4647.6, -1.2], floor: true }, 'longmove', null);
+check('longmove dive: a key breath line', f.key === 'breath' && f.text.startsWith('长途移动：主力第 2 次潜到水下 (-3873, -4648, -3)')
+  && f.text.includes('上次有气的点') && f.text.endsWith('（按水面高度走）'), f);
+f = g({ event: 'stuck', at: [-3866.4, -4650.7, -1.9], strike: 1, sent: [-3865.8, -4644.7, 3.4], how: 'still', route_left_yd: 147 }, 'longmove', null);
+check('longmove stuck: not a key event', f.key === null && f.text.includes('卡住（第 1 次，没有动）') && f.text.endsWith('路线还剩 147 码'), f);
+f = g({ event: 'dock_wet', at: [-3860.6, -4653.9, 0.7], wet: [-3934.2, -4704.3, -1.5], pier: [-4016.4, -4740.6, 0], pier_yd: 165,
+  name: '米奈希尔港—塞拉摩 船 码头' }, 'longmove', null);
+check('longmove dock_wet', f.key === 'breath' && f.label === '码头' && f.text.includes('米奈希尔港—塞拉摩 船 码头 的码头点是船在水上的停靠点')
+  && f.text.includes('离停船点 165 码'), f);
 // small-3 item 2 (longmove/engine.py _deck_check): under a sailing ship's deck, the breath draining: one key line a ride
 f = g({ event: 'deck_breath', seq: 300, member: 'Owenlight', left_s: 10, why: ['swimming', 'breath', 'low'], at: [6401.2, 783.9, -2.2],
   main_z: 3.0, car: '9223372036854952118', state: 'moving' }, 'longmove', null);

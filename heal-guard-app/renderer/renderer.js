@@ -373,6 +373,27 @@ function formatLongmove(r, t) {
         + `${r.at ? `，在 ${xyz(r.at)}` : ''}${r.main_z != null ? `（主力 z ${r.main_z}）` : ''}` };
   }
   if (r.event === 'sheep_read') return sheepRead(r, t, '长途移动', '等它们被杀了（或变羊到期）再走', '先等一下');
+  // its stops, dives, strikes and the unmeasured pier's dry end (commander msg_1bfdbec8e649 b1: 13:21:50 Coral Shark and
+  // 13:22:36 the main out of air stopped it, neither showed here); stop and dive are key events, stuck is not
+  if (r.event === 'stop') {
+    return { t, type: 'fail', cls: 'c-error', label: '长途停下', key: 'error',
+      text: `长途移动停下${r.segment != null ? `（第 ${r.segment} 段` : '（'}${r.after_s != null ? `，出发 ${Math.round(r.after_s)} 秒后` : ''}）：${r.why || '?'}`
+        + `${r.split ? '；队伍分开停下' : ''}` };
+  }
+  if (r.event === 'dive') {
+    return { t, type: 'event', cls: 'c-error', label: '呼吸', key: 'breath',
+      text: `长途移动：主力第 ${r.n ?? '?'} 次潜到水下 ${xyz(r.at)}${r.air ? `，上次有气的点 ${xyz(r.air)}` : ''}${r.floor ? '（按水面高度走）' : ''}` };
+  }
+  if (r.event === 'stuck') {
+    return { t, type: 'event', cls: 'c-incident', label: '卡住', key: null,
+      text: `长途移动：主力在 ${xyz(r.at)} 卡住（第 ${r.strike ?? '?'} 次${r.how === 'still' ? '，没有动' : r.how ? `，${r.how}` : ''}），`
+        + `发的点 ${xyz(r.sent)}${r.route_left_yd != null ? `，路线还剩 ${r.route_left_yd} 码` : ''}` };
+  }
+  if (r.event === 'dock_wet') {
+    return { t, type: 'event', cls: 'c-error', label: '码头', key: 'breath',
+      text: `长途移动：${r.name || '码头'} 的码头点是船在水上的停靠点 ${xyz(r.pier)}（没有实测的栈桥点），路线在 ${xyz(r.wet)} 下到水里；`
+        + `停在最后一个干燥的路点 ${xyz(r.at)}（离停船点 ${r.pier_yd ?? '?'} 码），到了就交回执行者` };
+  }
   if (r.event !== 'backoff') return null;
   const more = `${r.flips ? `；这一分钟里还变过 ${r.flips} 次` : ''}${r.late_s ? `；${r.late_s} 秒前就变了（一分钟只记一行）` : ''}`;
   if (r.backoff === 'start') {
