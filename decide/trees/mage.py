@@ -1079,6 +1079,50 @@ def r_nova(c):
     return cast(top(c, NOVA), why=f"retreat: Frost Nova on {', '.join(str(x.get('name')) for x in near)}")
 
 
+BLINK, MANA_SHIELD = "Blink", "Mana Shield"
+CHASED_YD = 5.0            # r_chased: a mob fighting the party, its target this mage, this close: it is being hit
+NOVA_HOLD_S = 1.5          # ... Frost Nova this long ago and the mob still that close: it did not hold (resisted)
+SHIELD_HP_PCT = 50.0       # ... Mana Shield below this much health, mana enough for it, not on already
+
+
+def usable(c, name):
+    """Known, ready, paid for and enabled in the skill file (enabled false: never)."""
+    return top(c, name) if c.skill(name).get("enabled", True) is not False else None
+
+
+def r_chased(c):
+    """Retreating and chased (wow commander 2026-12-13 msg_266b31f88c5c; 15:55 Badlands, Anathemus, a rare elite 45,
+    killed Owenfrost in 11 s of walking, nothing cast: r_nova wants 2 mobs, Blink and Mana Shield were off): a mob
+    fighting the party whose target is this mage within CHASED_YD -> Frost Nova (one mob is enough: nova_ok, not
+    within its cooldown); Frost Nova cooling or cast NOVA_HOLD_S ago with the mob still on it (it did not hold) ->
+    Blink (the walk faces the way back: it jumps along it); below SHIELD_HP_PCT -> Mana Shield. One a round, not in the
+    global cooldown; else None (the walk). Each logs a retreat line (chased_save)."""
+    if S.gcd(c):
+        return None
+    me_id = c.my["id"]
+    on = [x for x in fighting(c) if (x.get("target") or {}).get("id") == me_id and dist(x["pos"], c.my["pos"]) <= CHASED_YD]
+    if not on:
+        return None
+    names = [x.get("name") for x in on]
+    hp = c.my.get("hp_pct")
+    nova = usable(c, NOVA)
+    if nova and nova_ok(c, need_on_me=True):
+        c.memory["chased_nova_t"] = c.now
+        S.retreat_log(c, {"retreat": "chased_save", "how": "frost_nova", "mobs": names, "hp": hp})
+        return cast(nova, why=f"retreat, chased by {', '.join(str(n) for n in names)}: Frost Nova")
+    held_ok = c.now - c.memory.get("chased_nova_t", -1e9) < NOVA_HOLD_S
+    blink = usable(c, BLINK)
+    if blink and not held_ok:
+        S.retreat_log(c, {"retreat": "chased_save", "how": "blink", "mobs": names, "hp": hp,
+                          "nova": "cooling" if not nova else "did not hold"})
+        return cast(blink, why=f"retreat, chased by {', '.join(str(n) for n in names)}: Blink")
+    shield = usable(c, MANA_SHIELD)
+    if shield and hp is not None and hp < SHIELD_HP_PCT and not S.has_aura(c, c.name, MANA_SHIELD):
+        S.retreat_log(c, {"retreat": "chased_save", "how": "mana_shield", "mobs": names, "hp": hp})
+        return cast(shield, why=f"retreat, chased, {hp}%: Mana Shield")
+    return None
+
+
 ROOTED_NUKES = (BLAST, "Frostbolt", "Fireball")   # instant first (as FLEE_NUKES); the bars are fine, it cannot move
 
 
@@ -2136,7 +2180,8 @@ TREE = Group(
     # Frost Nova cuts it, the walk's move drops it (Supervisor msg_d1208f0117a9 "撤退例外——大撤退开始时马上走，丢掉
     # 正在读的条"; shared.bar_drop_mark)
     S.retreat_group(before=(S.rooted_bar_group(SELF_SAVE_IN_BAR),   # 定身时读的条，定身结束后读完再走
-                            Rule("frost_nova", lambda c: True, r_nova)),
+                            Rule("frost_nova", lambda c: True, r_nova),
+                            Rule("chased", lambda c: True, r_chased)),     # 被追：冰霜新星 → 闪现 → 法力护盾
                     rooted=tuple(Rule(n, w, S.bar_marked(t, "root")) for n, w, t in ROOTED)),
     # travelling, hold fire (module 2 judges it, user 2026-12-06): no cast, keep following the main
     S.travel_group(Rule("casting", lambda c: c.now < c.memory.get("busy_until", 0), lambda c: HOLD),

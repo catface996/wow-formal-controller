@@ -922,9 +922,10 @@ class MageBar(unittest.TestCase):
                          [("dropped", "retreat", "Frostbolt")])
         self.assertNotIn("cast_bar", b.p.guards["Owenfrost"].memory)
 
-    def test_in_danger_with_a_bar_in_a_retreat_it_walks_rather_than_novas_one_mob(self):
-        """Low, out of Owenheal's reach, one mob on it in melee (its fight's survive Frost Nova would cut the bar,
-        C0_self_save): in the retreat no self-save row waits for the bar either, the walk goes and drops it."""
+    def test_in_danger_with_a_bar_in_a_retreat_one_mob_on_it_gets_frost_nova_at_once(self):
+        """Low, out of Owenheal's reach, one mob on it in melee: in the retreat no row waits for the bar; since
+        2026-12-13 (wow commander msg_266b31f88c5c, r_chased) a mob on it in melee gets the retreat's Frost Nova, one
+        mob is enough (before: the walk; 15:55 Anathemus killed it walking), which cuts the bar at once."""
         b, _res, _t = retreat_with_bar("Owenfrost", spell="Frostbolt", sid=SPELL["Owenfrost"]["Frostbolt"])
         g = b.p.guards["Owenfrost"]
         mx, my = b.p.pos("Owenfrost")[0], b.p.pos("Owenfrost")[1]
@@ -934,7 +935,8 @@ class MageBar(unittest.TestCase):
         bar_from_before(g, b.p.now[0], spell="Frostbolt", sid=SPELL["Owenfrost"]["Frostbolt"], ago=2.0)
         walk_due(g)
         res = b.round()
-        self.assertEqual((res["Owenfrost"]["by"], act(res["Owenfrost"]).get("do")), ("Owenfrost/R_retreat/walk", "move"))
+        self.assertEqual((res["Owenfrost"]["by"], act(res["Owenfrost"]).get("spell")),
+                         ("Owenfrost/R_retreat/chased", SPELL["Owenfrost"]["Frost Nova"]))
 
 
 class PaladinBar(unittest.TestCase):
@@ -1557,8 +1559,8 @@ class Rows(unittest.TestCase):
         fight = next(n for n in mage.TREE.children if n.name == "C_fight")
         self.assertEqual([n.name for n in fight.children[:3]], ["C0_self_save", "C0_casting", "C2_survive"])
         r = next(n for n in mage.TREE.children if n.name == "R_retreat")
-        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "rooted_bar", "frost_nova", "walk",
-                                                         "hold"])
+        self.assertEqual([n.name for n in r.children], ["rooted", "stop_attack", "rooted_bar", "frost_nova", "chased",
+                                                         "walk", "hold"])
         rb = r.children[2]
         self.assertEqual([n.name for n in rb.children], ["self_save", "casting"])
         self.assertIs(rb.children[0].then, mage.SELF_SAVE_IN_BAR)
@@ -1577,3 +1579,58 @@ class Rows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MageChased(unittest.TestCase):
+    """wow commander 2026-12-13 msg_266b31f88c5c: 15:55:19 Badlands, Anathemus (rare elite 45) chased Owenfrost in the
+    retreat, 100 -> 52 -> 32 % -> dead in 11 s, nothing cast (r_nova wants 2 mobs; Blink and Mana Shield were off).
+    Now r_chased: one mob on it in melee -> Frost Nova; it cooling and the mob still on it NOVA_HOLD_S later -> Blink;
+    below 50 % -> Mana Shield."""
+
+    def chased(self, hp=100):
+        b = retreat_back()
+        g = b.p.guards["Owenfrost"]
+        mx, my = b.p.pos("Owenfrost")[0], b.p.pos("Owenfrost")[1]
+        a = pmob("a", (mx + 2, my, 0), "Owenfrost")
+        a.update(name="Anathemus", rank="rare_elite", level=45)
+        b.p.mobs += [a]
+        b.p.set("Owenfrost", hp=hp, attackers=["a"], combat=True)
+        return b, g
+
+    def spells(self, res):
+        return res["Owenfrost"]["by"], act(res["Owenfrost"]).get("spell") if res["Owenfrost"].get("action") else None
+
+    def test_the_15_55_scene_frost_nova_then_blink_then_mana_shield(self):
+        b, g = self.chased()
+        res = b.round()
+        self.assertEqual(self.spells(res), ("Owenfrost/R_retreat/chased", SPELL["Owenfrost"]["Frost Nova"]))
+        # resisted: Anathemus keeps up with it in melee; Frost Nova cooling (25 s): Blink once the global cooldown is over
+        a = next(m for m in b.p.mobs if m["id"] == "a")
+
+        def stick():
+            mx, my = b.p.pos("Owenfrost")[0], b.p.pos("Owenfrost")[1]
+            a["pos"] = [mx + 2, my, 0.0]
+        got = []
+        for _ in range(4):
+            stick()
+            got.append(self.spells(b.round()))
+        self.assertIn(("Owenfrost/R_retreat/chased", SPELL["Owenfrost"]["Blink"]), got, got)
+        b.p.set("Owenfrost", hp=40)
+        got = []
+        for _ in range(4):
+            stick()
+            got.append(self.spells(b.round()))
+        self.assertIn(("Owenfrost/R_retreat/chased", SPELL["Owenfrost"]["Mana Shield"]), got, got)
+        lines = [x["how"] for x in TR.Back.lines(b, "Owenfrost") if x["retreat"] == "chased_save"]
+        self.assertEqual(lines[:3], ["frost_nova", "blink", "mana_shield"], lines)
+
+    def test_blink_off_in_the_skill_file_is_never_cast(self):
+        b, g = self.chased()
+        g.skills["skills"]["Blink"]["enabled"] = False
+        got = [self.spells(b.round()) for _ in range(6)]
+        self.assertNotIn(SPELL["Owenfrost"]["Blink"], [s for _b, s in got], got)
+
+    def test_nobody_on_it_it_walks(self):
+        b = retreat_back()
+        res = b.round()
+        self.assertNotEqual(res["Owenfrost"]["by"], "Owenfrost/R_retreat/chased")

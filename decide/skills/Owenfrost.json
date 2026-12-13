@@ -246,9 +246,11 @@
       "note": "2026-12-11 训练学会，未进规则"
     },
     "Blink": {
-      "use": "unconfigured",
-      "enabled": false,
-      "note": "2026-12-11 训练学会，未进规则"
+      "use": "defensive",
+      "target": "self",
+      "cast_s": 0,
+      "school": "arcane",
+      "note": "2026-12-13 撤退被追时用（mage.r_chased，指挥官 msg_266b31f88c5c）：冰霜新星冷却中或没定住时往撤退方向闪 20 码"
     },
     "Blizzard": {
       "use": "unconfigured",
@@ -276,9 +278,11 @@
       "note": "2026-12-11 训练学会，未进规则"
     },
     "Mana Shield": {
-      "use": "unconfigured",
-      "enabled": false,
-      "note": "2026-12-11 训练学会，未进规则"
+      "use": "defensive",
+      "target": "self",
+      "cast_s": 0,
+      "school": "arcane",
+      "note": "2026-12-13 撤退被追、血低于 50% 时开（mage.r_chased，指挥官 msg_266b31f88c5c）"
     },
     "Presence of Mind": {
       "use": "unconfigured",

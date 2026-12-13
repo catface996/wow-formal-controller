@@ -27,6 +27,9 @@ MAGE = {"spells": [
     {"id": 2120, "name": "Flamestrike", "rank": "Rank 1", "cost": 195, "range": 30, "cooldown_ms": 0},
     {"id": 1449, "name": "Arcane Explosion", "rank": "Rank 1", "cost": 75, "range": 0, "cooldown_ms": 0},
     {"id": 5019, "name": "Shoot", "rank": "", "cost": 0, "range": 30, "cooldown_ms": 0},
+    # 2026-12-13 (r_chased, wow commander msg_266b31f88c5c): classic 1.12 Blink (15 s) and Mana Shield rank 2
+    {"id": 1953, "name": "Blink", "rank": "", "cost": 85, "range": 0, "cooldown_ms": 15000},
+    {"id": 8494, "name": "Mana Shield", "rank": "Rank 2", "cost": 175, "range": 0, "cooldown_ms": 0},
 ]}
 FB, FBALL, FBOLT, POLY, NOVA, FS = 2137, 3140, 837, 118, 122, 2120
 # the buffs it knows (2026-12-08 audit: Arcane Intellect rank 2, Frost Armor rank 2; ids, costs and ranges are the
