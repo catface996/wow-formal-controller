@@ -56,6 +56,7 @@ class Portal(unittest.TestCase):
         d = json.loads((Path(engine.__file__).with_name("links.json")).read_text(encoding="utf-8"))
         p = [x for x in d["links"] if x["type"] in engine.TELEPORT_TYPES]
         self.assertTrue(any(x["a"]["x"] == PORTAL[0] and x["b"]["z"] == LANDING[2] for x in p))
+        self.assertTrue(any(x["a"]["x"] == 9947.5 and x["b"]["x"] == 8785.8 for x in p), "and the way back (trigger 527)")
         self.assertFalse(any("Darnassus" in s for s in Path(engine.__file__).read_text(encoding="utf-8").splitlines()
                              if not s.lstrip().startswith("#")), "no place name in the code: data only")
 

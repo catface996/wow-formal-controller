@@ -48,6 +48,30 @@
         "tol": 15
       },
       "how": "walk into the portal (AreaTrigger.dbc 542, radius 10); 2026-12-13 07:49:49 the party landed at the b point"
+    },
+    {
+      "name": "Darnassus portal to Rut'theran Village",
+      "type": "portal",
+      "faction": "both",
+      "seconds": 10,
+      "both_ways": false,
+      "a": {
+        "map": 1,
+        "x": 9947.5,
+        "y": 2630.0,
+        "z": 1318.6,
+        "name": "Darnassus, portal to Rut'theran Village",
+        "tol": 8
+      },
+      "b": {
+        "map": 1,
+        "x": 8785.8,
+        "y": 967.0,
+        "z": 30.2,
+        "name": "Rut'theran Village, portal landing",
+        "tol": 15
+      },
+      "how": "walk into the portal (AreaTrigger 527, radius 10; path_plan's portal answer and the 2026-12-13 walk: lands at the b point)"
     }
   ]
 }

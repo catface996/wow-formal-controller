@@ -221,7 +221,7 @@ flowchart TD
 指挥官 msg_9fdc1d479278 / msg_e0b7776dcb3c。07:4x 在 Rut'theran 去 Darnassus：长途移动只会走地面，绕到树根底下，连续因为"方向不对"停下，领航员放弃了这一趟。其实那里有传送门可以直接进城。现在：
 
 - **优先用 path_plan 给的传送门**：path_plan 回答 partial / no_path 并带 `portal`（`area_trigger`、`x`、`y`、`z`、`radius`、`lands_at`）时，以前直接停下交回；现在把这一段步行换成三段：走到传送门 → 传送（`portal` 类型的连接）→ 从落点走到原来的终点（落地后再 path_plan）。日志 `portal_route`。每趟移动最多这样用 3 次（`PORTAL_HOPS_MAX`）；`portal` 缺少坐标或落点时照旧停下。
-- **path_plan 没给的，用数据补**：`longmove/links.json`（以及 `route/links.json`）里 `type` 为 `portal` / `teleport` 的条目，规划路线时会被当作一条连接（和地铁一样）。条目写 a 端（触发点：客户端 `AreaTrigger.dbc` 的中心，在 `data/coords-1.12.1/coords/out/area_triggers.csv` 里）、b 端（真正落地的位置）、`both_ways`（看到过反方向才写 true）。现在有一条：Rut'theran Village 去 Darnassus 的传送门（AreaTrigger 542 → 07:49:49 全队实际落地的点）。代码里不写任何地名。
+- **path_plan 没给的，用数据补**：`longmove/links.json`（以及 `route/links.json`）里 `type` 为 `portal` / `teleport` 的条目，规划路线时会被当作一条连接（和地铁一样）。条目写 a 端（触发点：客户端 `AreaTrigger.dbc` 的中心，在 `data/coords-1.12.1/coords/out/area_triggers.csv` 里）、b 端（真正落地的位置）、`both_ways`（看到过反方向才写 true）。现在有两条：Rut'theran Village 去 Darnassus（AreaTrigger 542 → 07:49:49 全队实际落地的点），Darnassus 回 Rut'theran Village（AreaTrigger 527 (9947.5, 2630, 1318.6) → 落点 (8785.8, 967, 30.2)，操作会话实际走过，path_plan 也给出同样的触发点）。两个方向的触发点和落点都不同，所以各写一条单向的。代码里不写任何地名。
 - **怎么穿过**（`_teleport`）：每个活着的人都 `move_to` 传送门的点（每 `resend_s` + 1 秒重发），直到他站在 b 端 40 码内（同一张地图）。全员到了就进入下一段（日志 `teleported`）；`enter_max_s`（60 秒）内没全到就停下交回，why 写明谁没过来。主力在走向传送门的路上就已经被传过去时，直接进入下一段。
 - **方向不对的提示**：同一个地方附近（400 码内）15 分钟内第 3 次因为方向不对停下时，why 后面加"地面可能走不过去，可能有传送门或升降梯，先 look 找一下，找到后把它写进 longmove/links.json"。
 - 测试 `longmove/tests/test_portal.py`。
