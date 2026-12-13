@@ -36,6 +36,8 @@ input:focus,select:focus{outline:none;border-color:var(--acc)}
 /* ---- message bar */
 .alert{display:none;white-space:pre-line;padding:6px 14px;font-size:13px;font-weight:600;color:#fff;background:var(--bad)}
 .alert.show{display:block}
+.hint{display:none;padding:4px 14px;font-size:12px;color:#eee;background:#6b6b6b}
+.hint.show{display:block}
 .msg{display:none;align-items:flex-start;gap:10px;padding:5px 14px;font-size:12px;border-bottom:1px solid var(--line);white-space:pre-wrap}
 .msg.show{display:flex}
 .msg #msg-text{flex:1}

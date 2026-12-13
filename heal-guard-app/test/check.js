@@ -46,7 +46,7 @@ function loadMain() {
     setInterval, clearInterval, Buffer, SharedArrayBuffer, Int32Array, Atomics };
   const api = vm.runInNewContext(`${src}
 ;({ DAEMONS, setConfig: (c) => { config = { ...config, ...c }; }, getConfig: () => config, projectSettings, writeCollectorConfig,
-    collectorNow, annotate, refreshNames, names, paths, status, launch, sources, readNew, sightingsUrl })`, sandbox, { filename: 'main.js' });
+    collectorNow, annotate, refreshNames, names, paths, status, launch, sources, readNew, sightingsUrl, manualMove, grindRunning })`, sandbox, { filename: 'main.js' });
   return { api, handlers };
 }
 
@@ -126,6 +126,25 @@ fs.writeFileSync(path.join(tmp, 'data', 'snapshot.json'), JSON.stringify({ seq: 
 const om = j(M.collectorNow());
 check('off map: the two on map 0, by the majority (no main file)', om.mainMap === 369 && om.offMap.map((x) => `${x.name}/${x.map}/${x.flying}`).join(',') === 'Owenheal/0/false,Owenfrost/0/true'
   && om.offMap.every((x) => x.offS === 0), om);
+// the party walked by hand (commander msg_289d382a1192): since when the main moves while the long move does not walk
+{
+  const T0 = 1797188000;
+  const cAt = (ts, x, ageS = 1) => ({ ageS, ts: T0 + ts, mainPos: [x, 0, 0] });
+  const run = (steps) => steps.map(([ts, x, phase, grind, nowS]) => M.manualMove(cAt(ts, x), phase, grind, (T0 + nowS) * 1000));
+  let r = run(Array.from({ length: 26 }, (_, k) => [k, 2 * k, 'idle', false, k]));
+  check('manual move: moving 2 yd/s while idle counts from the 3rd s', r[2] === null && r[3] === 0 && r[23] === 20 && r[25] === 22, r);
+  r = run([[26, 52, 'moving', false, 26], [27, 54, 'idle', false, 27]]);
+  check('manual move: the long move walking resets it', r[0] === null, r);
+  M.manualMove(null, 'idle', false);
+  r = run([[100, 0, 'idle', false, 100], [101, 2, 'idle', false, 101], [102, 4, 'idle', false, 102], [103, 6, 'idle', true, 103]]);
+  check('manual move: grind running is no manual move', r[3] === null, r);
+  M.manualMove(null, 'idle', false);
+  r = run([[200, 0, 'stopped', false, 200], [201, 0.5, 'stopped', false, 201], [202, 1, 'stopped', false, 202], [203, 1.5, 'stopped', false, 203]]);
+  check('manual move: standing (1.5 yd in 3 s) is none', r.every((x) => x === null), r);
+  check('manual move: an old record is none', M.manualMove({ ageS: 30, ts: T0, mainPos: [0, 0, 0] }, 'idle', false) === null);
+  check('grind running: no pid file -> false', M.grindRunning() === false);
+  M.manualMove(null, 'idle', false);
+}
 M.collectorNow(); snap(5, ['Owentank']); M.collectorNow(); // leave a good record for the checks below
 const s = j(M.status());
 check('status has 7 modules', s.daemons.length === 7 && s.daemons.every((d) => d.paths.log.startsWith(tmp)), s.daemons.map((d) => d.paths.log));
@@ -161,7 +180,7 @@ const rsandbox = {
   setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
-;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, offMapAlert, allVisible,
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, offMapAlert, manualHint, allVisible,
     TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
@@ -2210,6 +2229,8 @@ async function linuxChecks() {
   check('off map: none off -> none', R.offMapAlert({ collector: { ageS: 1, pollS: 1, offMap: [] } }) === '' && R.offMapAlert({ collector: { ageS: 1 } }) === '');
   const oa = R.offMapAlert({ collector: oc(5) });
   check('off map: the alert', oa === '⚠ Owenheal（map 0 Dun Morogh）、Owenfrost（map 0，在飞行） 不在同一张图：主力 Owentank 在 map 369，队伍分开了', oa);
+  check('manual hint: 20 s or more', R.manualHint({ manualS: 20 }) === '手动移动中：没有长途移动的前方危险检查' && R.manualHint({ manualS: 19.9 }) === ''
+    && R.manualHint({ manualS: null }) === '' && R.manualHint({}) === '');
   const keep = { collector: realStatus.collector, daemons: realStatus.daemons };
   realStatus.collector = { ...(keep.collector || {}), ...rc(5), seq: 9, ok: 0, total: 5, failed: [], mobs: 0 };
   realStatus.daemons = keep.daemons.map((d) => (d.id === 'collector' ? { ...d, running: true, pid: 4242, mode: 'live', heartbeatAge: 1 } : d));

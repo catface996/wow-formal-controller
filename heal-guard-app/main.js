@@ -182,6 +182,8 @@ function collectorNow() {
     ok: okN, total, failed: d.failed || [], mobs: (d.mobs || []).length, allFailRounds: readFail.rounds,
     allFailS: readFail.since != null ? Math.max(0, Math.round(Date.now() / 1000 - readFail.since)) : null, firstError,
     main: m && m.main ? m.main.name ?? null : undefined, ...offMap(d, m && m.main ? m.main.name : null),
+    mainPos: (() => { const v = (d.members || {})[m && m.main ? m.main.name : '']; return v && Array.isArray(v.pos) ? v.pos : null; })(),
+    ts: d.ts,
     fighting: Object.entries(d.members || {}).filter(([, v]) => v && v.combat === true).map(([k]) => k) };
 }
 
@@ -233,10 +235,36 @@ function daemonStatus(id) {
   };
 }
 
+// the party walked by hand (commander msg_289d382a1192): the main moves (MANUAL_MOVE_YD or more over the last
+// MANUAL_WINDOW_S of collector records) while the long move does not walk (not "moving") and grind does not run
+// (logs/grind.pid alive): since when (ms), for the renderer's grey hint; display only
+const MANUAL_MOVE_YD = 3, MANUAL_WINDOW_S = 3;
+const manual = { track: [], since: null };
+function grindRunning() {
+  const pid = parseInt((readText(P('logs', 'grind.pid')) || '').trim().split(/\s+/)[0], 10) || null;
+  return pidAlive(pid);
+}
+function manualMove(c, phase, grind, nowMs = Date.now()) {
+  const fresh = c && c.ageS < 10 && Array.isArray(c.mainPos) && typeof c.ts === 'number';
+  if (!fresh) { manual.track = []; manual.since = null; return null; }
+  const tr = manual.track;
+  if (!tr.length || tr[tr.length - 1].ts !== c.ts) tr.push({ ts: c.ts, pos: c.mainPos });
+  while (tr.length && c.ts - tr[0].ts > MANUAL_WINDOW_S + 1) tr.shift();
+  const old = tr.find((x) => c.ts - x.ts >= MANUAL_WINDOW_S - 0.5);
+  const moving = !!old && Math.hypot(...[0, 1, 2].map((k) => (c.mainPos[k] ?? 0) - (old.pos[k] ?? 0))) >= MANUAL_MOVE_YD;
+  if (moving && phase !== 'moving' && !grind) {
+    if (manual.since == null) manual.since = nowMs;
+  } else if (!moving || phase === 'moving' || grind) manual.since = null;
+  return manual.since == null ? null : Math.round((nowMs - manual.since) / 100) / 10;
+}
+
 function status() {
+  const collector = collectorNow();
+  const longmove = longmovePhase();
   return {
     daemons: Object.keys(DAEMONS).map(daemonStatus), config, settings: projectSettings(), files: files(),
-    children: [...children.keys()], appPid: process.pid, collector: collectorNow(), longmove: longmovePhase(),
+    children: [...children.keys()], appPid: process.pid, collector, longmove,
+    manualS: manualMove(collector, longmove, grindRunning()),
   };
 }
 

@@ -1593,6 +1593,13 @@ function offMapAlert(s) {
   return `⚠ ${who} 不在同一张图：主力${c.main ? ' ' + c.main + ' ' : ''}在 map ${c.mainMap ?? '?'}，队伍分开了`;
 }
 
+// commander msg_289d382a1192: the party walked by hand MANUAL_HINT_S or more (main.js manualMove: the main moves, the
+// long move does not walk, grind does not run): a grey line under the top bar; display only
+const MANUAL_HINT_S = 20;
+function manualHint(s) {
+  return s && typeof s.manualS === 'number' && s.manualS >= MANUAL_HINT_S ? '手动移动中：没有长途移动的前方危险检查' : '';
+}
+
 async function refresh() {
   const s = await window.guard.status();
   lastStatus = s;
@@ -1600,6 +1607,9 @@ async function refresh() {
   const alert = [readFailAlert(s), offMapAlert(s), guardAlert(s)].filter(Boolean).join('\n');
   $('#alert').textContent = alert;
   $('#alert').classList.toggle('show', !!alert);
+  const hint = manualHint(s);
+  $('#hint').textContent = hint;
+  $('#hint').classList.toggle('show', !!hint);
   const stopped = s.daemons.filter((d) => d.stopFile).map((d) => d.label);
   const c = s.collector;
   const live = c && c.ageS < Math.max(3, 2.5 * (c.pollS || 1));
