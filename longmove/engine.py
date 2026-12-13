@@ -278,6 +278,11 @@ LOOT_SEEN_KEEP_S = 60.0  # the walker's loot times (recent_loots) are kept this 
 # takes less than half the time the ship waits docked there (longmove config ship_dock_s; on land at RUN_YD_S, in the
 # water at SWIM_YD_S: 2026-12-10 02:07:30-02:08:05 the main swam 152 yd of the Auberdine shore in 35 s)
 SHIP_WAIT_TOL_YD, DRY_DZ_YD = 5.0, 3.0
+# wow commander 2026-12-13 msg_daeb828f71f6 (_dock_wet_cut): a pier point this close (2-D) to a ship_dock_s stop is the
+# ship's own stop on the water, its z the surface; a route point more than DOCK_WET_DZ below it is on the sea floor (the
+# 13:20 path to Theramore's stop ended at z -1.9, the members swam at z -2; the shore it walked down to was z 0.7, the
+# jetty's planks some yd higher); not within DOCK_START_YD of where the main stands
+DOCK_STOP_YD, DOCK_WET_DZ, DOCK_START_YD = 1.0, 1.0, 5.0
 DRY_MAX_YD, SWIM_YD_S = 250.0, 4.35
 # small-3 item 2: before the ship sails (docked where they boarded) a member counted aboard who is swimming, whose
 # breath drains, or who stands more than DECK_LOW_YD below the main (12-10: Owenlight and Owenblade at z -2.2 under the
@@ -3582,6 +3587,8 @@ class Walker:
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
             elif nxt is None:
                 self._end_probe(mp, w)              # the move's end: can the main walk back from there?
+            if w.get("dock_stop"):
+                return self._stop(w["dock_stop"])   # the last dry point before an unmeasured pier (_dock_wet_cut)
             return self._next()
         self._swim_floor(mem, mp)                   # W6a: the lowest z of its steps while the main swims
         if w.get("swim_start") and not w.get("wet_tried") and self._wet_ahead(mm, mp, seg):
@@ -4669,6 +4676,8 @@ class Walker:
         pier = pt((nxt.get("from") or {}).get("pos"))
         if pier is None:
             return
+        if self._dock_wet_cut(nxt, pier, mp):
+            return
         path, yd = w["path"], self.cfg["ship_wait_yd"]
         hit = self._ring(pier, [pier] + list(reversed(path)), yd)
         if hit is None:
@@ -4686,6 +4695,47 @@ class Walker:
         w["ship_wait"] = {"at": wp, "how": "route", "rest_yd": round(rest_yd, 1)}
         self.log("ship_wait", how="route", at=r1(wp), pier=r1(pier), pier_yd=round(d2(wp, pier), 1), yd=yd,
                  main=r1(self._real(mp)), rest_yd=round(rest_yd, 1))
+
+    def _dock_wet_cut(self, nxt, pier, mp):
+        """Walking into the sea at a pier nobody measured (wow commander 2026-12-13 msg_321817d0bb96 / msg_daeb828f71f6:
+        13:20 to Refuge Pointe the walk's end was route's d:292:21 Theramore dock, the ship's own stop at
+        (-4016.4, -4740.6, 0.0) on the water; path_plan's route left the bank for the shore water instead of the
+        jetty, all five went in, Coral Shark stopped them there). The pier point is a ship's stop (within
+        DOCK_STOP_YD, 2-D, of a ship_dock_s stop: route has no dock_points entry for it, a measured point lies
+        on the planks, Auberdine's 13.7 yd away) and the route gets down to the sea before ship_wait_yd from it (a
+        checkpoint, not within DOCK_START_YD of the main, more than DOCK_WET_DZ below the stop's z: the stop lies on
+        the surface, a route point under it is on the sea floor; a beach at the surface's height is walked): the walk ends at the checkpoint before (the last dry one; the main where it stands when the
+        first is wet), and there the move stops, handed back to the executor (board_transport reaches no deck
+        from beyond ship_board_yd, every way on from there leads through the water). ignore_water: as before.
+        -> True when it cut (w["ship_wait"] how "dry_cut", w["dock_stop"] the stop text), else False."""
+        w, c = self.w, self.cfg
+        if (self.req or {}).get("ignore_water"):
+            return False
+        if not any(d2(e["at"], pier) <= DOCK_STOP_YD for e in c.get("ship_dock_s") or []):
+            return False                                # a measured pier point (route dock_points): as before
+        path, level = list(w["path"]), pier[2] - DOCK_WET_DZ
+        k = next((i for i, q in enumerate(path) if q[2] < level and d2(q, mp) > DOCK_START_YD), None)
+        if k is None:
+            return False                                # dry all the way: the wait point as before
+        if d2(path[k], pier) <= c["ship_wait_yd"]:
+            return False                                # wet only within the wait ring: the wait point is before it
+        dry = list(path[k - 1]) if k else [float(x) for x in mp]
+        cut = [list(q) for q in path[:k]] or [dry]
+        w.update(path=cut, target=dry, tol=SHIP_WAIT_TOL_YD, last_path=cut, final=True,
+                 i=min(int(w.get("i") or 0), len(cut) - 1))
+        w["ship_wait"] = {"at": dry, "how": "dry_cut"}
+        name = (nxt.get("from") or {}).get("name") or "码头"
+        wet, pier_yd = path[k], round(d2(dry, pier))
+        w["dock_stop"] = (f"停下：{name} 的码头点是船在水上的停靠点 {r1(pier)}（route 没有实测的栈桥点），规划的路线在 "
+                          f"{r1(wet)} 下到水里（z {wet[2]:.1f}，水面约是停船点的 z {pier[2]:.1f}）；队伍停在最后一个干燥的路点 "
+                          f"{r1(dry)}，离停船点 {pier_yd} 码，从这里上不了船（board_transport 最远 {c['ship_board_yd']:g} 码）。"
+                          f"请手动走栈桥上船，或在 route/config.json 的 dock_points 配上实测的栈桥点；"
+                          f"确实要走这条路就带 ignore_water: true 重新出发")
+        self.log("dock_wet", at=r1(dry), wet=r1(wet), pier=r1(pier), pier_yd=pier_yd, level_z=round(level, 1),
+                 main=r1(self._real(mp)), name=name)
+        self.log("ship_wait", how="dry_cut", at=r1(dry), pier=r1(pier), pier_yd=pier_yd, yd=c["ship_wait_yd"],
+                 main=r1(self._real(mp)))
+        return True
 
     def _track_dry(self, mm):
         """small-3 item 1: on the walk to a ship's pier, the last checkpoint of its path_plan route where the main was
