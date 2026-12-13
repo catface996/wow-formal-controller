@@ -34,6 +34,7 @@ DIR = ROOT / "data" / "questrate"
 TURNINS = DIR / "turnins.jsonl"
 STATE = DIR / "state.json"
 PARTY_ITEMS = ROOT / "data" / "party_items.json"
+WOWHEAD = ROOT / "data" / "wowhead"      # collector.quests' cache: zone-<area>.json lists [{id, name, ...}]
 MEMBERS = ("Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade")
 NEED = 3
 WINDOW_MIN = 60.0
@@ -133,12 +134,49 @@ def record(member, quest, t=None, title=None, source="receipt", since=None, note
     return x
 
 
-def title_of(quest, path=TURNINS):
-    """A quest's title from any earlier line (a receipt need not carry one)."""
+def title_of(quest, path=TURNINS, state=None, party_items=None, wowhead=None):
+    """A quest's title (a receipt need not carry one; wow commander msg_ef4a4c1693a3: "11:04 Q225 None"): an earlier
+    line, the members' last quest_log readings (data/questrate/state.json, data/party_items.json), collector.quests'
+    zone lists (data/wowhead/zone-*.json); None when none knows it."""
+    q = str(quest)
     for x in reversed(read_rows(path)):
-        if str(x.get("quest")) == str(quest) and x.get("title"):
+        if str(x.get("quest")) == q and x.get("title"):
             return x["title"]
+    path = Path(path)
+    st = Path(state) if state else path.with_name("state.json")
+    try:
+        for v in (json.loads(st.read_text(encoding="utf-8")).get("members") or {}).values():
+            t = ((v or {}).get("quests") or {}).get(q, {}).get("title")
+            if t:
+                return t
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        d = json.loads(Path(party_items or PARTY_ITEMS).read_text(encoding="utf-8"))
+        for v in (d.get("members") or {}).values():
+            for e in (((v or {}).get("quests") or {}).get("log") or []):
+                if str(e.get("quest")) == q and e.get("title"):
+                    return e["title"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        files = sorted(Path(wowhead or WOWHEAD).glob("zone-*.json"))
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            rows = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for r in rows if isinstance(rows, list) else []:
+            if isinstance(r, dict) and str(r.get("id")) == q and r.get("name"):
+                return r["name"]
     return None
+
+
+def title_text(quest, title):
+    """How a hand-in's quest shows: "Q225 The Weathered Grave", or "Q225（标题未知）"."""
+    return f"Q{quest} {title}" if title else f"Q{quest}（标题未知）"
 
 
 def read_rows(path=TURNINS):
@@ -199,11 +237,25 @@ def read_ages(now, path=PARTY_ITEMS):
     return out
 
 
+def _fill_titles(rows, path=TURNINS):
+    """Rows without a title get one from title_of (once per quest)."""
+    seen = {}
+    out = []
+    for x in rows:
+        if not x.get("title"):
+            k = str(x.get("quest"))
+            if k not in seen:
+                seen[k] = title_of(x.get("quest"), path)
+            x = dict(x, title=seen[k]) if seen[k] else x
+        out.append(x)
+    return out
+
+
 def summary(now=None, window_min=WINDOW_MIN, need=NEED, members=MEMBERS, turnins=None, ages=None):
     """-> {"now", "window_min", "need", "members": {name: {"count", "missing", "ok", "last_min", "last",
     "quests": [...], "read_age_s", "stale"}}, "party": {"count", "ok_members", "missing"}}."""
     now = time.time() if now is None else now
-    rows = read_turnins() if turnins is None else turnins
+    rows = _fill_titles(read_turnins()) if turnins is None else turnins
     ages = read_ages(now) if ages is None else ages
     lo = now - window_min * 60.0
     out = {}
@@ -225,14 +277,15 @@ def summary(now=None, window_min=WINDOW_MIN, need=NEED, members=MEMBERS, turnins
 def text(s):
     lines = [f"最近 {s['window_min']:g} 分钟交任务（每人至少 {s['need']} 个，{s['now']}）"]
     for n, v in s["members"].items():
-        last = "没有记录" if v["last_min"] is None else f"上次 {v['last_min']:g} 分钟前（Q{v['last']['quest']} {v['last']['title']}）"
+        last = "没有记录" if v["last_min"] is None else \
+            f"上次 {v['last_min']:g} 分钟前（{title_text(v['last']['quest'], v['last']['title'])}）"
         mark = "达标" if v["ok"] else f"还差 {v['missing']}"
         stale = ""
         if v["stale"]:
             stale = "；任务日志读数没有" if v["read_age_s"] is None else f"；任务日志读数已 {v['read_age_s']:.0f} 秒没更新"
         lines.append(f"  {n}: {v['count']} 个，{mark}，{last}{stale}")
         for q in v["quests"]:
-            lines.append(f"      {q['time'][11:16]} Q{q['quest']} {q['title']}")
+            lines.append(f"      {q['time'][11:16]} {title_text(q['quest'], q['title'])}")
     p = s["party"]
     lines.append(f"全队：{p['count']} 个，{p['ok_members']}/{len(s['members'])} 人达标，共还差 {p['missing']} 个")
     return "\n".join(lines)

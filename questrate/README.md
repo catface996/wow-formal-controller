@@ -29,7 +29,7 @@ JSON 的结构：`{"now", "window_min", "need", "members": {名字: {"count", "m
     python3 -m questrate.receipt Owenlight Owenblade --quest 657
     python3 -m questrate.receipt Owenlight --quest 657 --time 2026-12-13T09:33:00Z --source backfill --note "补记"
     ```
-    标题不写会从之前的记录里找。不调用游戏。
+    标题不写会按任务号依次找：之前的记录、每人最后一次任务日志读数（`data/questrate/state.json`、`data/party_items.json`）、`collector.quests` 的缓存（`data/wowhead/zone-*.json`）；都找不到就显示成 `Q225（标题未知）`，不会显示 None（指挥官 msg_ef4a4c1693a3）。已经写进去、没有标题的旧记录，统计时也按同样的办法补上。不调用游戏。
 - 三个信号只追加，读的时候合并（`questrate/core.py` 的 `merge`），同一次交付只算一次：同一人同一任务相隔 15 分钟（`DUP_S`）以内的算一次；`rewarded` 行和它 `since` 之后的任何一行算一次；只有 `rewarded` 一行时，用中间那条 `gone` 的时间，没有就用发现的时间（标 `approx`）。
 - 记录写在 `data/questrate/turnins.jsonl`；每人最后一次读数存在 `data/questrate/state.json`，collector 重启后和重启前的那次读数比（`gap_s` 是两次读数隔了多久）。collector 日志里也有一行 `questrate`。
 - `xp_gain`（两次读数之间涨了多少经验，包括杀怪的经验）只有 status 回复里带经验时才有值；collector 的 status 只读部分字段，所以现在是 null，不影响计数。

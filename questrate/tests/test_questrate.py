@@ -209,5 +209,35 @@ class Signals(unittest.TestCase):
             receipt.main(["Owenlight", "--quest", "657", "--time", "yesterday"], path=self.path)
 
 
+class Titles(unittest.TestCase):
+    """wow commander msg_ef4a4c1693a3: a receipt without a title showed "Q225 None"."""
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.path = self.d / "turnins.jsonl"
+        self.none = self.d / "none.json"
+
+    def test_from_the_wowhead_zone_lists(self):
+        wh = self.d / "wh"
+        wh.mkdir()
+        (wh / "zone-10.json").write_text(json.dumps([{"id": 225, "name": "The Weathered Grave"}]), encoding="utf-8")
+        self.assertEqual(core.title_of(225, self.path, party_items=self.none, wowhead=wh), "The Weathered Grave")
+        self.assertIsNone(core.title_of(9999, self.path, party_items=self.none, wowhead=wh))
+
+    def test_from_the_last_readings(self):
+        (self.d / "state.json").write_text(json.dumps({"members": {"Owenheal": {"quests": {
+            "225": {"title": "The Weathered Grave", "status": "complete"}}}}}), encoding="utf-8")
+        self.assertEqual(core.title_of(225, self.path, party_items=self.none, wowhead=self.d / "x"),
+                         "The Weathered Grave")
+
+    def test_unknown_shows_so_never_none(self):
+        self.assertEqual(core.title_text(225, None), "Q225（标题未知）")
+        self.assertEqual(core.title_text(225, "The Weathered Grave"), "Q225 The Weathered Grave")
+        s = core.summary(now=1100.0, turnins=[{"event": "turnin", "t": 1000.0, "time": "2026-12-13T11:04:00Z",
+                                              "member": "Owenheal", "quest": 225, "title": None}], ages={})
+        t = core.text(s)
+        self.assertIn("Q225（标题未知）", t)
+        self.assertNotIn("None", t)
+
+
 if __name__ == "__main__":
     unittest.main()
