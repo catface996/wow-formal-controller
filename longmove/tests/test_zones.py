@@ -229,6 +229,23 @@ class Walking(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("穿过禁行区", w.why)
 
+    def test_a_detour_to_where_the_main_stands_stops_at_once(self):
+        """2026-12-13 05:20:18-05:20:28 Dustwallow: the detour point lay 1 yd from the main, the same plan crossed the
+        same zone again, five detours every 2 s, then the stop. Now no such detour: the stop the first time."""
+        from unittest import mock
+        from longmove import zones as zones_mod
+        wd = World(ACROSS)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        here = lambda frm, to, zs, margin, force=None: [[frm[0] + 1.0, frm[1], frm[2]]]  # noqa: E731
+        with mock.patch.object(zones_mod, "detour_line", here):
+            wd.run(w, 5)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("穿过禁行区", w.why)
+        self.assertEqual(w.zone_detours, 0)
+        self.assertEqual(len([e for e in wd.events if e["event"] == "detour_here"]), 1)
+
     def test_detours_are_capped(self):
         wd = World(ACROSS)
         w = walker(wd, zone_detour_max=0)

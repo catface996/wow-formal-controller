@@ -67,6 +67,14 @@ class EndHigh(unittest.TestCase):
         self.assertFalse(lines(wd, "end_high"))
 
 
+    def test_warned_once_a_move_per_end(self):
+        """05:19-05:20 Dustwallow: every detour planned the last segment again, seven end_high lines in one move."""
+        wd, w, _ = run(END, ticks=3)
+        for _ in range(3):
+            w._end_high(w.w)
+        self.assertEqual(len(lines(wd, "end_high")), 1)
+
+
 class EndProbe(unittest.TestCase):
     def test_no_way_back_marks_the_end_a_trap(self):
         wd, w, probes = run(END, back_status="no_path")

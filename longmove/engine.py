@@ -224,6 +224,7 @@ BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
 DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
 # W5: a just-surfaced member's walk to where the main stands (air_walk) goes again once the main is AIR_WALK_YD from
@@ -466,6 +467,7 @@ class Walker:
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
         self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
         self.end_trap = None         # the end's way back (_end_probe) when it failed: {"to", "status", ...} or None
+        self.end_high_said = set()   # the ends _end_high warned of this move (rounded x, y, z)
         self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
         self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
@@ -1520,6 +1522,12 @@ class Walker:
         pts = zones_mod.detour_line(list(mp), list(t), zs, c["zone_detour_margin"], force=force)
         if not pts:
             return False
+        if all(d2(q, mp) <= DETOUR_HERE_YD for q in pts):
+            # a detour to where the main stands gets nowhere: the same plan, the same zone, the same detour again
+            # (2026-12-13 05:20:18-05:20:28 Dustwallow: five detours 1 yd from the main every 2 s, then the stop);
+            # the stop now, the first time
+            self.log("detour_here", n=self.seg_i + 1, why=why, points=pts, at=r1(mp))
+            return False
         here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
         pieces = self._split_walk(dict(seg, **{"from": here}), pts, why)
         self.zone_detours += 1
@@ -1769,6 +1777,7 @@ class Walker:
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.heading = self.end_trap = None
+        self.end_high_said = set()
         self.danger_hit = self.water_hit = None
         self.gather_t, self.stragglers = {}, None
         self.nudge = {}
@@ -3106,6 +3115,10 @@ class Walker:
             return None
         text = (f"终点比路线 {self.cfg['end_check_yd']:g} 码前{'高' if rise > 0 else '低'} {abs(rise):.0f} 码（z {b[2]:.0f} → "
                 f"{w['path'][-1][2]:.0f}）：终点可能在楼上 / 台子上 / 另一层，确认 z 是对的")
+        end_key = tuple(round(x) for x in w["path"][-1])
+        if end_key in self.end_high_said:
+            return rise                               # once a move per end (a detour plans the last segment again)
+        self.end_high_said.add(end_key)
         self.log("end_high", rise_yd=round(rise, 1), at=r1(b), end=r1(w["path"][-1]), why=text)
         if self.plan is not None:
             ws = self.plan.setdefault("warnings", [])
