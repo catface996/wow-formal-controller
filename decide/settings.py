@@ -12,7 +12,9 @@ main_above_on: stuck under water while the main breathes in the water above, sur
 Supervisor msg_92a96be42322: behind a switch, default off), missing or anything but true = off; spot_path_check, Owenheal and
 Owenfrost (decide/trees/realspots.py path_check: when the trail connectivity filter leaves no point for a retreat walk,
 the best dropped one is asked of path_plan, at most once per 10 s per guard; Supervisor msg_3430340156c4 C2: behind a
-switch, default off), missing or anything but true = off. Re-read when the file
+switch, default off), missing or anything but true = off; far_follow, Owenlight and Owenblade (decide/trees/farfollow.py:
+out of combat more than 40 yd from the main and loot+ with nothing waiting, walk to him; wow commander msg_89a4076ab030,
+default on), missing or anything but false = on. Re-read when the file
 changes (no restart); unreadable: the last good values."""
 import json
 from pathlib import Path

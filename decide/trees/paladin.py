@@ -83,6 +83,7 @@ stays as it was (user: "骑士照旧救治疗"); a mob on the mage is not rescue
 rescue is only for Owenheal: "怪在打法师，血量不低的时候，不需要tank或者骑士救")."""
 from decide.tree import HOLD, Group, Rule
 from . import breath
+from . import farfollow
 from . import handoff as H
 from . import shared as S
 from .shared import dist, top
@@ -824,6 +825,7 @@ TREE = Group(
           when=lambda c: casting(c) or c.flags.get("emergency") is not None),
     # Owenfrost hands it water out of combat (2026-12-08): the trade takes the rounds, no buffs meanwhile
     H.take_group(when=lambda c: not c.flags.get("fight")),
+    farfollow.GROUP,  # out of combat > 40 yd from the main, loot+ idle: walk to him (commander 2026-12-13 msg_89a4076ab030)
     Rule("buffs", lambda c: not gcd(c), r_buffs),
     Group("assist",
           Rule("idle", lambda c: c.flags.get("tgt") is None, lambda c: HOLD),

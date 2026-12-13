@@ -653,8 +653,9 @@ class EmergencyHeal(unittest.TestCase):
 
     def test_tree_order(self):
         names = [n.name for n in paladin.TREE.children]
-        self.assertEqual(names[names.index("rescue"):], ["rescue", "emergency_heal", "W_handoff", "buffs", "assist"],
-                         "the water hand-off (2026-12-08) before the buffs")
+        self.assertEqual(names[names.index("rescue"):],
+                         ["rescue", "emergency_heal", "W_handoff", "far_follow", "buffs", "assist"],
+                         "the water hand-off (2026-12-08) before the buffs; the far follow (2026-12-13) before them too")
         g = next(n for n in paladin.TREE.children if n.name == "emergency_heal")
         self.assertEqual([n.name for n in g.children], ["casting", "heal"])
         t = next(n for n in paladin.TREE.children if n.name == "T_travel")

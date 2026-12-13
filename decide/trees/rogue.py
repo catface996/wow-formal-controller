@@ -88,6 +88,7 @@ import re
 
 from decide.tree import HOLD, Group, Rule
 from . import breath
+from . import farfollow
 from . import shared as S
 from . import realspots as RS
 from . import spotlog
@@ -599,6 +600,7 @@ TREE = Group(
                                             # back, no attack; rooted: hit back the nearest mob on it, a stun:
                                             # nothing (Supervisor 2026-12-08, msg_1f58903c6869)
     S.travel_group(),  # travelling, hold fire (module 2 judges it, user 2026-12-06): no attack
+    farfollow.GROUP,  # out of combat > 40 yd from the main, loot+ idle: walk to him (commander 2026-12-13 msg_89a4076ab030)
     Rule("B_out_of_combat", lambda c: not fight(c), lambda c: HOLD),
     Group("C_fight",
           Rule("C0_drop_controlled", lambda c: True, c0_drop_controlled),

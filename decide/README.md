@@ -163,7 +163,7 @@
 | `ctx.last` | 上一次发出的动作和执行结果 `{action, result, t}`，用来记账（读条到什么时候、给谁上过 Renew、视线失败） |
 | `ctx.cast_failed` | 这一轮读 events 认出的、上一次受理的施法又失败了：`{spell, reason, kind, t, ...}`，没有时为 `None`；prepare 里的 `shared.undo_failed_cast` 用它取消等待 |
 | `ctx.now` | 当前时间 |
-| `ctx.setting("名字")` | 这个角色在 `decide/config.json` 里的设置（`second_action`；法师的 `water_handoff`，交水的开关，默认关；五个角色的 `breath_main_above`，主力在上面的水面能呼吸时卡住提前上浮，默认关） |
+| `ctx.setting("名字")` | 这个角色在 `decide/config.json` 里的设置（`second_action`；法师的 `water_handoff`，交水的开关，默认关；五个角色的 `breath_main_above`，主力在上面的水面能呼吸时卡住提前上浮，默认关；骑士、盗贼的 `far_follow`，脱战离主力超过 40 码走回去，默认开） |
 | `ctx.trades` | 每个守护的交水文件（`data/trade/*.json`，`trade.py`）：`{角色名: {ts, trade}}` |
 | `ctx.skill("Heal")` | 这个技能在技能文件 `decide/skills/<角色名>.json` 里的条目 |
 | `ctx.skill_value("Heal", "heal")` | 技能文件里按等级的数值表（cast_s、damage、heal、duration_s、dot、radius_yd），取角色当前会的等级 |
@@ -503,12 +503,12 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 
 ## 盗贼决策树（`trees/rogue.py`）
 
-按 `决策树\Owenblade-盗贼-决策树.md` 第二部分（当前代码，v1）移植。第一部分（v2）还没确认，没有实现。没有设置项。
+按 `决策树\Owenblade-盗贼-决策树.md` 第二部分（当前代码，v1）移植。第一部分（v2）还没确认，没有实现。设置项只有 `far_follow`（脱战离主力超过 40 码走回去，见"骑士、盗贼脱战离主力太远就走回去"）。
 
 规则，从高到低，一轮只出一个动作：
 
 1. 没有坐标：不动。
-2. 没开打：不动（v1 就不跟随、不退后）。
+2. 没开打：不动（v1 就不跟随、不退后）；离主力超过 40 码、loot+ 没有待拾的东西时先走回主力身边（`far_follow`，2026-12-13，见"骑士、盗贼脱战离主力太远就走回去"）。
 3. 正在自动攻击羊或被 Gouge 的怪：`stop_attack`。
 3a. 攻击命令挂在一只逃跑的怪上、它前方有怪、已跑出 5 码：`stop_attack`（`C0_stop_chase`，见上面"残血逃跑的怪"）。前方没有怪就照常追。
 4. 保命：有怪在打自己、血量 < 35%、身上没有 Evasion：Evasion。
@@ -551,6 +551,19 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 | 走向施法怪、坦克的途中，别的规则也发 attack 或移动 | 走向施法怪时不动；走向坦克时只放技能 | 新的 attack 或移动会打断这段路 |
 | "有怪在打我"包括羊 | 不算被羊、Gouge、眩晕的怪 | 羊会一直把最后打它的人当目标 |
 | 每 1.5 秒最多发一次移动 | 按"大约第 1.5 秒的那一轮"算（少算半秒，`shared.go`），采集每秒一轮，所以走路时每轮都重发 | 和其他角色一致 |
+
+## 骑士、盗贼脱战离主力太远就走回去（`trees/farfollow.py`，2026-12-13）
+
+指挥官 msg_89a4076ab030（方案 c，默认开）："圣骑士和盗贼脱战，离主力超过 40 码，而且 loot+ 没有待拾的尸体时，就 follow 主力（40 码内照旧，不影响 loot+）"。那天晚上有三次是有人掉队出的问题。v1 里骑士、盗贼脱战不跟随（loot+ 要带他们去捡尸体，长途移动时由长途移动带）。
+
+节点 `far_follow`，在两棵树里排在赶路不还手（`T_travel`）后面：盗贼在 `B_out_of_combat`（不动）前面，骑士在补 buff 前面（走的时候不补 buff，到了再补）。
+- 开始：没在打架（`fight_clock`），模块 2 的主力是别人、在同一张地图、活着、不在飞行或交通工具上，离自己超过 40 码（`FAR_YD`）、不超过 400 码（`MAX_YD`，再远交给操作员）；主力不在水里（`breath.main_wet`），自己没卡在水下（`breath.stuck`）；loot+ 没有待拾的东西（见下）。主力在 100 码外（`context.AREA_YD`，守护眼里"不在这里"）时也用模块 2 的主力。
+- 做法：`move_to` 主力站的位置（`shared.go`：每 1.5 秒重发一次，主力走开 4 码以上马上重发），走到 8 码内（`STOP_YD`）结束，之后照旧（40 码内不会重新开始）。用走路而不用服务器 follow：follow 会在守护不发命令时一直带着人走，loot+ 会把它当成"被别人移动"（Y3）而让开；守护自己每 1.5 秒发的移动，loot+ 认作守护的移动（`GUARD_MOVES`），不算让开的信号。
+- 结束：开打、loot+ 有待拾的东西、换了主力或没了主力、开关关掉、到了 8 码内，或者超过 400 码。已经发出去的那一步不撤回；loot+ 自己的 `move_to` 会盖掉它。
+- loot+ 有待拾的东西：loot+ 的尸体请求还有效（`data/lootplus/corpse_request.json` 的 `until` 在未来，最多到文件修改时间 + 120 秒，和采集读它的规则一样；只有真实执行的 loot+ 运行会写），或者采集的记录（`data/snapshot.json`）尸体窗口开着（`loot_window.until` 在未来）、里面有尸体还有人能捡（`can` 不为空）。文件存在但读不了，这一轮算有东西（下一轮再读）；文件不存在算没有。只在其他条件都满足、要走的时候才读这两个文件。
+- 开关：`decide/config.json` 里 Owenlight、Owenblade 的 `far_follow`，默认 `true`；改成 `false` 就关，下一轮生效，不用重启。
+- 日志节点 `Owenlight/far_follow/walk`、`Owenblade/far_follow/walk`，原因 `far follow: walk to Owentank 52 yd`；走的途中不用重发的那几轮也记在这个节点（不动）。
+- 测试 `decide/tests/test_far_follow.py`。
 
 ## 决策输出 `data/decisions/<角色名>.json`
 
@@ -648,7 +661,7 @@ MCP 单次请求超时 2.5 秒（原来 8 秒）。连接出错时丢掉旧会�
 - `skills/<角色名>.json` / `skills.py`：每个角色的技能文件（哪些技能可用、按等级的数值表），启动时加载；`python -m decide.skills_sync [--write] [--who Owenfrost]` 对照技能书，把升级后新学的技能加进去。两个可选字段（2026-12-11 修复轮，Supervisor msg_dd11195372cd）：`"type_restricted": true`：技能只对某些种类的怪有效（1.12 的说明里写着：Polymorph 野兽 / 人形 / 小动物，Exorcism 亡灵 / 恶魔，Turn Undead、Shackle Undead 亡灵，Mind Soothe、Mind Control、Sap 人形；来源 classicdb.ch），服务器回 "invalid target for that spell" 时按这只怪的种类处理（见"施法失败时换下一个技能"）。现在标了的：Owenfrost 的 Polymorph，Owenlight 的 Exorcism、Turn Undead，Owenheal 的 Shackle Undead、Mind Soothe、Mind Control，Owenblade 的 Sap；Owentank 没有。`"school"`：1.12 的法术系（holy / fire / frost / arcane / shadow / nature / physical，classicdb.ch 的 School），法术系被锁时跳过链里同系的其余技能；写了的：Owenfrost 的 12 个（火：Fireball、Fire Blast、Scorch、Flamestrike；冰：Frostbolt、Frost Nova、Frost Armor；奥术：Polymorph、Arcane Explosion、Arcane Missiles、Arcane Intellect、Conjure Water），Owenlight 的 18 个（全部 holy，Turn Undead 没写：classicdb 写它是 Nature，没核实），Owenheal 的 16 个（holy，Fade、Shadow Word: Pain、Mind Blast 是 shadow）；坦克、盗贼的技能是物理技能，不受法术系锁定，没写。执行器从 `skills.type_restricted` / `skills.schools` 取（`__main__.py`，和 `allowed` 一样）。
 - `trade.py`：交水的文件（每个守护写 `data/trade/<角色名>.json`，演练写 `data/trade-dry/`）和交易窗口的核对（`view` 读 `trade_status`、`check` 对照约定）；`trees/handoff.py`：交水的常数、收方的规则和日志（给的一方在 `trees/mage.py`）。
 - `marks.py`：怪的标记（羊、凿击、昏迷、DoT、坦克锁定），每个守护写 `data/marks/<角色名>.json`，读的时候合并。一个文件读不了（不是 JSON、结构不对）只跳过它，不影响其他文件。演练模式的守护写到 `data/marks-dry/`，真实执行的守护不读这个目录，演练守护两个目录都读。
-- `settings.py` / `config.json`：决策树的设置，每个角色一节，改动后立即生效：`second_action`（一轮第二个动作），`Owenfrost.water_handoff`（交水，默认 `false`），`breath_main_above`（五个角色，水下卡住时主力在上面的水面能呼吸就提前上浮，默认 `false`）。
+- `settings.py` / `config.json`：决策树的设置，每个角色一节，改动后立即生效：`second_action`（一轮第二个动作），`Owenfrost.water_handoff`（交水，默认 `false`），`breath_main_above`（五个角色，水下卡住时主力在上面的水面能呼吸就提前上浮，默认 `false`），`far_follow`（Owenlight、Owenblade，脱战离主力超过 40 码走回去，默认 `true`）。
 - `gate.py`：免动作检查的责任链（数据过期、旧脚本、死亡、读不到、飞行、交通工具、没有位置），第一条成立就停。
 - `notarget.py`：没目标日志（自己的角色在战斗中、树停在"没有可打的"节点满 5 秒写一行，每 10 秒最多一行；只记日志，见"没目标日志"）。
 - `runner.py`：后台进程主循环，先过 `gate.py`，再决策、执行、写结果、记日志；按停下的原因处理记忆（清空或保留）、退出时停止跟随也在这里。
