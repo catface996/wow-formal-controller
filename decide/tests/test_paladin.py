@@ -503,8 +503,11 @@ class Assist(unittest.TestCase):
         self.assertEqual(s.round()["by"], "Owenlight/assist/idle")
 
     def test_out_of_combat_follows_nobody(self):
+        # within farfollow.FAR_YD (40) of the main: no follow and no walk (v1). Beyond it the far follow walks back
+        # (0de8832, commander msg_89a4076ab030; decide/tests/test_far_follow.py): 50 yd here judged by the real
+        # data/lootplus and data/snapshot.json files whether loot+ had something waiting
         s = Sim()
-        s.set("Owentank", pos=(50, 0, 0))
+        s.set("Owentank", pos=(30, 0, 0))
         for _ in range(3):
             d = s.round()
             self.assertEqual((d["by"], d["action"]), ("Owenlight/assist/idle", None))
