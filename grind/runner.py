@@ -32,6 +32,10 @@ SNAPSHOT = ROOT / "data" / "snapshot.json"
 # (longmove's own 100 for other moves); farther, at its calm, only a crowd at the end stops it (longmove _crowd_at_end)
 NEAR_FIGHT_YD = 40.0
 ZONES = ROOT / "data" / "longmove" / "zones.json"
+# msg_1b34a830e981: the zones each mob name was seen in (learnt from the records while grind runs; seeded once from
+# logs/grind.jsonl's pulls, their points' zone by data/coords-1.12.1's zone rectangles)
+MOB_ZONES = ROOT / "data" / "grind" / "mob_zones.json"
+MOB_ZONES_SAVE_S = 60.0
 WATER = ROOT / "data" / "longmove" / "water.json"
 EMPTY_LOG_S = 30.0       # no mob to pull: its reason logged at most this often (unless the missing targets change)
 MARK_TAIL_S = 5.0     # the pull mark holds this long past a fight's last tick (keep_mark)
@@ -76,7 +80,7 @@ def live_sheep():
 class Grind:
     def __init__(self, cfg, center=None, notify=None, parent_pid=0, clock=time.time, sleep=time.sleep,
                  client=None, http=get_json, record=None, log_path=None, zones=None, pull_mark=None,
-                 lootplus_root=None, post=post_json, sheep=None, water=None):
+                 lootplus_root=None, post=post_json, sheep=None, water=None, mob_zones_path=None, seed_logs=None):
         self.cfg = dict(core.DEFAULTS, **(cfg or {}))
         self.clock, self.sleep, self.http = clock, sleep, http
         c = ccfg.load()
@@ -117,10 +121,54 @@ class Grind:
         self.start_move = False    # the move now is that first one: not getting there ends grind
         self.water = water or self._water
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
+        self.quest_dropped = {}                # msg_1b34a830e981: targets of other zones (name -> their zones)
+        self.here_zone = None                  # the main's zone in the last record
+        self.mob_zones_path = MOB_ZONES if mob_zones_path is None else mob_zones_path
+        self.seed_logs = LOGS if seed_logs is None else Path(seed_logs)
+        self.mob_zones, self.mob_zones_dirty, self.mob_zones_t = self._load_mob_zones(), False, -1e18
         self.loot_mark = None    # loot+'s last summary when a fight ended: wait for a newer one (loot_wait_s)
         self.sheep = sheep or live_sheep   # -> {mob id: until} of the live guards' sheep marks
 
     # ---- io
+    def _load_mob_zones(self):
+        """{name: [zones]} from mob_zones_path; missing: seeded from logs/grind.jsonl (seed_mob_zones), written."""
+        p = Path(self.mob_zones_path)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            return {str(k): list(v) for k, v in (d.get("mobs") or {}).items() if isinstance(v, list)}
+        except (OSError, ValueError, AttributeError):
+            pass
+        d = seed_mob_zones(self.seed_logs / "grind.jsonl")
+        self._save_mob_zones(d)
+        return d
+
+    def _save_mob_zones(self, d=None):
+        try:
+            p = Path(self.mob_zones_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"schema": 1, "mobs": d if d is not None else self.mob_zones},
+                                      ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+            tmp.replace(p)
+        except OSError as e:
+            self.log(error=f"mob_zones: {type(e).__name__}: {str(e)[:120]}")
+
+    def learn_zones(self, rec, now):
+        """msg_1b34a830e981: every living mob name in the record is seen in the main's zone; saved at most every
+        MOB_ZONES_SAVE_S when something new was learnt."""
+        mm = (rec.get("members") or {}).get(self.main) or {}
+        here = mm.get("zone") if isinstance(mm.get("zone"), str) and mm.get("zone") else None
+        self.here_zone = here
+        if here:
+            for m in rec.get("mobs") or []:
+                n = str((m or {}).get("name") or "").strip().lower()
+                if n and here not in self.mob_zones.setdefault(n, []):
+                    self.mob_zones[n].append(here)
+                    self.mob_zones_dirty = True
+        if self.mob_zones_dirty and now - self.mob_zones_t >= MOB_ZONES_SAVE_S:
+            self._save_mob_zones()
+            self.mob_zones_dirty, self.mob_zones_t = False, now
+
     def _water(self):
         """The long move's water memory places [{id, map, dives}] (data/longmove/water.json; none when unreadable)."""
         try:
@@ -249,6 +297,7 @@ class Grind:
         rec = self.read_record()
         if rec is None:
             return self._wait("采集记录不新鲜")
+        self.learn_zones(rec, now)
         ms = rec.get("members") or {}
         if self.center is None:
             p = (ms.get(self.main) or {}).get("pos")
@@ -471,10 +520,16 @@ class Grind:
         except OSError:
             pass
         q = core.quest_targets(logs, drops, names)
-        if set(q) != set(self.quest):
-            self.log(quest_targets=sorted(q), why=q)
+        if self.here_zone is None:            # the first read comes before any record: the zone from one now
+            rec = self.read_record() or {}
+            z = ((rec.get("members") or {}).get(self.main) or {}).get("zone")
+            self.here_zone = z if isinstance(z, str) and z else None
+        q, dropped = core.zone_filter(q, self.mob_zones, self.here_zone)   # msg_1b34a830e981
+        if set(q) != set(self.quest) or dropped != self.quest_dropped:
+            self.log(quest_targets=sorted(q), why=q, **({"other_zones": dropped, "zone": self.here_zone}
+                                                         if dropped else {}))
             self.log_drop_modes(root)
-        self.quest = q
+        self.quest, self.quest_dropped = q, dropped
         self.cfg["_quest"] = sorted(q)
 
     def log_drop_modes(self, root):
@@ -559,6 +614,95 @@ class Grind:
                             "--subject", "grind 停了", "--body", text], timeout=10, capture_output=True)
         except Exception:  # noqa: BLE001
             pass
+
+
+def seed_mob_zones(path, zones=None):
+    """msg_1b34a830e981: {mob name (lower case): [zones]} from a grind log's pull / fight lines (the mob's point; the
+    map: the session's, from its centre moves "M:x,y,z", else 0), each point's zone by the zone rectangles
+    (collector.mapcoord, the smallest rectangle first). Nothing readable: {}."""
+    try:
+        if zones is None:
+            from collector.mapcoord import Zones
+            zones = Zones()
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, ValueError, ImportError):
+        return {}
+    out, map_ = {}, 0
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        to = r.get("to") if isinstance(r.get("to"), str) else None
+        if r.get("started"):
+            cs = (r.get("cfg") or {}).get("centers") or []
+            map_ = int(cs[0][0]) if cs and isinstance(cs[0], list) and cs[0] else 0
+        elif to and ":" in to and (r.get("center") == "move" or r.get("move_to_center") == "start"):
+            try:
+                map_ = int(to.split(":", 1)[0])
+            except ValueError:
+                pass
+        m = r.get("mob") if isinstance(r.get("mob"), dict) else None
+        if not m or not m.get("name") or not isinstance(m.get("pos"), list) or len(m["pos"]) < 2:
+            continue
+        try:
+            hit = zones.to_pct(map_, float(m["pos"][0]), float(m["pos"][1]))
+        except (TypeError, ValueError):
+            continue
+        if hit:
+            z = hit[0]["zone"]
+            lst = out.setdefault(str(m["name"]).strip().lower(), [])
+            if z not in lst:
+                lst.append(z)
+    _seed_corpses(out, zones, Path(path).parent)
+    return out
+
+
+def _iso(t):
+    try:
+        import datetime
+        return datetime.datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _seed_corpses(out, zones, logs, near_s=120.0):
+    """seed_mob_zones' second source: loot+'s corpse lines (name, time) placed where the long move's main stood
+    nearest in time (its lines' "at", within near_s; the map of its last start "M:..."), that point's zone."""
+    import bisect
+    pts = []
+    map_ = 0
+    try:
+        for line in (logs / "longmove.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            to = r.get("to") if isinstance(r.get("to"), str) else None
+            if r.get("event") == "start" and to and ":" in to and to.split(":", 1)[0].isdigit():
+                map_ = int(to.split(":", 1)[0])
+            at, t = r.get("at"), _iso(r.get("t"))
+            if t is not None and isinstance(at, list) and len(at) >= 2:
+                pts.append((t, map_, float(at[0]), float(at[1])))
+        corpses = [json.loads(x) for x in (logs / "lootplus.jsonl").read_text(encoding="utf-8", errors="replace")
+                   .splitlines() if '"corpse"' in x]
+    except (OSError, ValueError):
+        return
+    pts.sort()
+    ts = [p[0] for p in pts]
+    for r in corpses:
+        name, t = r.get("corpse"), _iso(r.get("t"))
+        if r.get("loot") != "corpse" or not isinstance(name, str) or t is None or not pts:
+            continue
+        k = bisect.bisect_left(ts, t)
+        best = min((pts[i] for i in (k - 1, k) if 0 <= i < len(pts)), key=lambda p: abs(p[0] - t))
+        if abs(best[0] - t) > near_s:
+            continue
+        hit = zones.to_pct(best[1], best[2], best[3])
+        if hit:
+            lst = out.setdefault(name.strip().lower(), [])
+            if hit[0]["zone"] not in lst:
+                lst.append(hit[0]["zone"])
 
 
 def running_pid():

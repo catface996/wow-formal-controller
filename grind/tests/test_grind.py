@@ -166,6 +166,70 @@ class Xp(unittest.TestCase):
         self.assertIsNone(core.xp_of({"xp": "x"}))
 
 
+BADLANDS_QUESTS = {"quests": [
+    {"id": 703, "title": "Barbecued Buzzard Wings", "status": "incomplete",
+     "objectives_progress": [{"type": "kill", "name": "Buzzard", "have": 1, "need": 4}]},
+    {"id": 710, "title": "Study of the Elements: Rock", "status": "incomplete",
+     "objectives_progress": [{"type": "kill", "name": "Lesser Rock Elemental", "have": 6, "need": 10}]},
+    {"id": 202, "title": "Colonel Kurzen", "status": "incomplete",
+     "objectives_progress": [{"type": "kill", "name": "Kurzen Medicine Man", "have": 2, "need": 8}]},
+    {"id": 999, "title": "Something New", "status": "incomplete",
+     "objectives_progress": [{"type": "kill", "name": "Never Seen Beast", "have": 0, "need": 5}]}]}
+SEEN = {"buzzard": ["Badlands"], "lesser rock elemental": ["Badlands", "Searing Gorge"],
+        "kurzen medicine man": ["Stranglethorn Vale"]}
+
+
+class QuestZones(unittest.TestCase):
+    """wow commander 2026-12-13 msg_1b34a830e981: quest targets only of the zone the main is in (a target seen only in
+    other zones is left out; one never seen anywhere stays). 20:12 STV: Badlands' buzzard and lesser rock elemental
+    were in every "没有合适的怪" line."""
+
+    def test_zone_filter(self):
+        q = {"buzzard": "a", "lesser rock elemental": "b", "kurzen medicine man": "c", "never seen beast": "d"}
+        kept, dropped = core.zone_filter(q, SEEN, "Stranglethorn Vale")
+        self.assertEqual(sorted(kept), ["kurzen medicine man", "never seen beast"])
+        self.assertEqual(dropped, {"buzzard": ["Badlands"], "lesser rock elemental": ["Badlands", "Searing Gorge"]})
+        kept, dropped = core.zone_filter(q, SEEN, "Badlands")
+        self.assertEqual(sorted(kept), ["buzzard", "lesser rock elemental", "never seen beast"])
+        self.assertEqual(list(dropped), ["kurzen medicine man"])
+        self.assertEqual(core.zone_filter(q, SEEN, None), (q, {}), "the zone not known: all kept")
+
+    def run_in(self, zone):
+        w = World()
+        w.rec = record([mob(1, 30)], **{n: {"zone": zone} for n in NAMES})
+        g, log = grind(w, quest_targets=True)
+        Path(g.mob_zones_path).write_text(json.dumps({"schema": 1, "mobs": SEEN}), encoding="utf-8")
+        g.mob_zones = g._load_mob_zones()
+        g.call = lambda member, tool, **a: BADLANDS_QUESTS if tool == "quest_log" else "OK"
+        g.read_quests(w.t)
+        return g, lines(log)
+
+    def test_stv_no_badlands_targets(self):
+        g, out = self.run_in("Stranglethorn Vale")
+        self.assertEqual(g.cfg["_quest"], ["kurzen medicine man", "never seen beast"])
+        q = [x for x in out if "quest_targets" in x][-1]
+        self.assertEqual((q["zone"], sorted(q["other_zones"])), ("Stranglethorn Vale", ["buzzard", "lesser rock elemental"]))
+
+    def test_badlands_lists_them_as_before(self):
+        g, out = self.run_in("Badlands")
+        self.assertEqual(g.cfg["_quest"], ["buzzard", "lesser rock elemental", "never seen beast"])
+
+    def test_it_learns_where_it_sees_mobs_and_seeds_from_its_log(self):
+        w = World()
+        w.rec = record([dict(mob(1, 30), name="Jungle Stalker")], **{n: {"zone": "Stranglethorn Vale"} for n in NAMES})
+        g, log = grind(w)
+        g.learn_zones(w.rec, w.t)
+        self.assertEqual(g.mob_zones.get("jungle stalker"), ["Stranglethorn Vale"])
+        self.assertEqual(json.loads(Path(g.mob_zones_path).read_text(encoding="utf-8"))["mobs"]["jungle stalker"],
+                         ["Stranglethorn Vale"], "saved")
+        from grind.runner import seed_mob_zones
+        d = Path(tempfile.mkdtemp())
+        (d / "grind.jsonl").write_text("\n".join(json.dumps(x) for x in (
+            {"t": "x", "started": True, "cfg": {"centers": [[0, -6790.0, -3333.0, 0.0]]}},
+            {"t": "x", "pull": "attack", "mob": {"name": "Buzzard", "pos": [-6790.0, -3333.0, 240.0]}})), encoding="utf-8")
+        self.assertEqual(seed_mob_zones(d / "grind.jsonl"), {"buzzard": ["Badlands"]})
+
+
 class Game:
     def __init__(self, world):
         self.world = world
@@ -208,7 +272,8 @@ def grind(world, center=(0.0, 0.0), **cfg):
     log = d / "grind.jsonl"
     g = Grind(dict({"calm_s": 0.0}, **cfg), center=list(center) if center else None, clock=lambda: world.t,
               sleep=lambda s: None, client=Game(world), http=world.http, record=lambda: world.rec, log_path=log,
-              zones=[], pull_mark=d / "pull.json", post=world.post, sheep=lambda: dict(world.sheep))
+              zones=[], pull_mark=d / "pull.json", post=world.post, sheep=lambda: dict(world.sheep),
+              mob_zones_path=d / "mob_zones.json", seed_logs=d)   # never the live data/grind, never the live logs
     g.calm_t = world.t - 100
     g.xp_t = world.t                                  # no xp line in the middle of a test
     return g, log

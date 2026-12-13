@@ -248,6 +248,21 @@ def xp_of(status):
     return {"level": lv, "cur": cur, "max": mx}
 
 
+def zone_filter(targets, mob_zones, here):
+    """wow commander 2026-12-13 msg_1b34a830e981: a quest target is kept only when it is known to live in the zone the
+    main is in (mob_zones: {name (lower case): [zones it was seen in]}), or when nothing is known of it (never seen
+    anywhere, or the zone here not known). -> (kept {name: why}, dropped {name: [its zones]}). 19:12 STV: Badlands'
+    buzzard and lesser rock elemental were still targets and filled every "没有合适的怪" line."""
+    kept, dropped = {}, {}
+    for name, why in (targets or {}).items():
+        zs = sorted((mob_zones or {}).get(name) or [])
+        if here and zs and here not in zs:
+            dropped[name] = zs
+        else:
+            kept[name] = why
+    return kept, dropped
+
+
 def quest_targets(logs, drops=None, entry_names=None):
     """What the five's quest logs still need -> {mob name (lower case): why}: a kill objective's name (have < need,
     its quest not complete), and for a collect objective's item the mobs the learnt drop table (loot+'s
