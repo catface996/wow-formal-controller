@@ -221,6 +221,39 @@ class Grind(unittest.TestCase):
         self.assertIn(runner.grind_alive(), (True, False))
 
 
+class Unreadable(unittest.TestCase):
+    """wow commander msg_aa15907a3f19: 11:33 the gateway's 502, then every member "not in world"."""
+    LM = {"phase": "stopped", "why": "x", "events": [{"event": "stop", "seq": 4, "t": 0.0}]}
+
+    def down(self, t):
+        return snap(t, **{n: {"ok": False, "error": "look: not in world — enter_world first"} for n in core.MEMBERS})
+
+    def test_one_alarm_no_still_or_longmove_alarm_then_back(self):
+        w = core.Watch()
+        got = []
+        t = 0.0
+        while t <= 900:
+            got += w.judge(t, self.down(t), self.LM, None, {}, {})
+            t += 5
+        self.assertEqual([a["kind"] for a in got], ["unreadable"])
+        self.assertIn("python3 -m collector.reenter", core.text(got[0]))
+        self.assertIn("都是：look: not in world", core.text(got[0]))
+        back = w.judge(905, snap(905), self.LM, None, {}, {})
+        self.assertEqual([a["kind"] for a in back], ["readable"])
+        got = run(w, 910, 1080, lm=self.LM)
+        self.assertEqual(got, [], "the still and the long move's times start again at 905")
+        got = run(w, 1085, 1300, lm=self.LM)
+        self.assertIn("still", [a["kind"] for a in got])
+
+    def test_a_short_gap_no_alarm(self):
+        w = core.Watch()
+        got = []
+        for t in range(0, 100, 5):
+            got += w.judge(float(t), self.down(float(t)), None, None, {}, {})
+        got += w.judge(100.0, snap(100.0), None, None, {}, {})
+        self.assertEqual(got, [])
+
+
 class Longmove(unittest.TestCase):
     def test_stopped_five_minutes_is_one_alarm_a_stop(self):
         w = core.Watch()

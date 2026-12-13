@@ -21,6 +21,11 @@ grind (wow commander msg_ec97549c1082: 10:31 the operator ran python3 -m grind, 
 grind_active_s (pulls, fights, loot waits, centres...) is a good reason for everyone and holds the long move's stopped
 alarm; the process there but nothing new for grind_active_s (180 s) is no reason: grind is stuck, the alarms go.
 
+Nobody readable (wow commander msg_aa15907a3f19: 11:33 the game gateway answered 502, then every member "not in
+world"): no still or long move alarm while no member's reading is ok (the long move's stopped time counts from the
+last readable tick); one "unreadable" alarm after unreadable_min with the members' errors, one "readable" note when
+they read again.
+
 Watch.judge(now, snap, lm, loot, quests, decisions, waits) -> the alarms of this tick (a list of dicts, maybe empty). One
 alarm per member and kind until it moves again / the condition changes; the party's still members in one alarm."""
 import math
@@ -31,7 +36,7 @@ DEAD_TICKS = 2           # a death alarm once read dead this many ticks in a row
 WAIT_GRACE = 2.0         # an intentional wait counts up to this many times its expected length
 WAIT_DEFAULT_MIN = 10.0  # a maintenance record without its expected length
 WAIT_MAX_MIN = 120.0     # an expected length is capped: a forgotten marker cannot hide a stall for long
-DEFAULTS = {"grind_active_s": 180.0, "still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
+DEFAULTS = {"unreadable_min": 2.0, "grind_active_s": 180.0, "still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
 
 
 def d2(a, b):
@@ -110,6 +115,7 @@ class Watch:
         self.lm_alarmed = None
         self.waiting = {}      # member -> the intentional wait holding him now (text), for the log / tests
         self.grind_t = None    # the last tick grind was at work (the long move's stopped time counts from it)
+        self.unread_t, self.unread_alarmed = None, False   # nobody readable since / its alarm went out
 
     def grinding(self, now, grind):
         """grind = {"alive": bool, "last_t": epoch of its log's last line} -> it is at work now."""
@@ -124,6 +130,25 @@ class Watch:
                 or now - snap["ts"] > c["snapshot_max_age_s"]:
             return alarms                                   # no fresh view: nothing judged (the collector's business)
         mem = snap.get("members") or {}
+        oks = [n for n in MEMBERS if isinstance(mem.get(n), dict) and mem[n].get("ok", True)]
+        if not oks:
+            if self.unread_t is None:
+                self.unread_t = now
+            if not self.unread_alarmed and now - self.unread_t >= c["unreadable_min"] * 60.0:
+                self.unread_alarmed = True
+                errs = {n: str((mem.get(n) or {}).get("error") or "没有读数")[:120] for n in MEMBERS}
+                return [{"kind": "unreadable", "members": list(MEMBERS), "since_s": round(now - self.unread_t),
+                         "errors": errs}]
+            return alarms
+        if self.unread_t is not None:
+            back = self.unread_alarmed
+            gone = now - self.unread_t
+            self.unread_t, self.unread_alarmed = None, False
+            self.grind_t = now if self.grind_t is None else max(self.grind_t, now)   # lm stopped time restarts
+            for n in MEMBERS:                                   # positions start again: no stillness from before
+                self.anchor.pop(n, None)
+            if back:
+                alarms.append({"kind": "readable", "members": oks, "after_s": round(gone)})
         party = []
         lm_phase = (lm or {}).get("phase")
         if lm_phase == "moving":
@@ -242,6 +267,15 @@ def text(alarm, lm=None):
     if k == "dead":
         n, w = alarm["members"][0], alarm["where"]
         return f"{n} {alarm['life']}：在地图 {w['map']} {w['zone']} {w['pos']}。{lmtxt}"
+    if k == "unreadable":
+        es = alarm["errors"]
+        same = len(set(es.values())) == 1
+        detail = f"都是：{next(iter(es.values()))}" if same else "；".join(f"{n}：{e}" for n, e in es.items())
+        hint = "（not in world：游戏服务器重启过，要 enter_world，python3 -m collector.reenter）" \
+            if any("not in world" in e for e in es.values()) else ""
+        return f"五人都读不到已 {alarm['since_s'] // 60} 分 {alarm['since_s'] % 60} 秒，{detail}{hint}。这段时间不报静止和 longmove 停滞"
+    if k == "readable":
+        return f"五人恢复读数（读不到持续了 {alarm['after_s'] // 60} 分 {alarm['after_s'] % 60} 秒），静止检测重新开始计时"
     if k == "longmove_stopped":
         return (f"longmove 停下 {alarm['stopped_s'] // 60} 分钟没有新动作（最后一条事件 {alarm['event']}）："
                 f"{alarm['why']}")
