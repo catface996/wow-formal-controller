@@ -115,6 +115,12 @@ DEFAULTS_RANGED = {
     "rest_mage_full_pct": (95, 0, 100),
     "near_fight_yd": (100.0, 0.0, 400.0),  # a fight this close to the move's end: stop once it is over (0 = off;
                                            # field report 5: the end was a camp's centre)
+    # ... unless the way on is clear (wow commander 2026-12-13 msg_c47b10b7ecad: 07:08-07:16 Thunder Axe Fortress, eight
+    # moves stopped after a fight 31-90 yd short, each needing the operator): once the fight is over (and the rest),
+    # no living hostile in view within near_clear_yd of the end or of the straight way there -> the walk goes on, at
+    # most near_resume_max times a move (then the stop as before); 0: always stop (as before)
+    "near_resume_max": (2, 0, 10),
+    "near_clear_yd": (30.0, 5.0, 100.0),
     "resume_after_retreat": (0, 0, 1),  # 0: a big retreat stops the move once over (field report 6); 1: walk on
     "detour_ratio": (1.5, 1.0, 10.0),   # a route that flies but walks more than this x the straight line: one direct
                                         # path_plan decides (field report 7)

@@ -464,6 +464,7 @@ class Walker:
         self.pause_t0 = None         # a fight / retreat pause began then (closed when the walk goes on)
         self.seg_paused = 0.0        # fight seconds in this segment
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
+        self.near_resumes = 0        # near fights this move walked on after (near_resume_max)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
         self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
         self.end_trap = None         # the end's way back (_end_probe) when it failed: {"to", "status", ...} or None
@@ -1281,6 +1282,32 @@ class Walker:
                 self.near_fight = round(left)
                 self.log("near_fight", left_yd=self.near_fight, limit_yd=lim)
 
+    def _near_clear(self, v, mp):
+        """After a fight near the move's end (near_fight), at its calm (wow commander 2026-12-13 msg_c47b10b7ecad):
+        the walk may go on when no living hostile mob in view (the record's mobs: the living ones only) is within
+        near_clear_yd of the end or of the straight way from the main to it, and this move has walked on after fewer
+        than near_resume_max such fights. The rest after the fight comes first, as after any fight (hp, the healer's
+        and the mage's mana); the danger, zone, water and heading checks judge the way on as any. A camp at the end
+        (field report 5) shows its idle mobs near it: the stop as before. -> True to walk on (a near_resume line)."""
+        c, w = self.cfg, self.w or {}
+        t = w.get("target")
+        if not c["near_resume_max"] or self.near_resumes >= c["near_resume_max"] or t is None or mp is None:
+            return False
+        lim, near = c["near_clear_yd"], []
+        for x in (v or {}).get("mobs") or []:
+            p = pt((x or {}).get("pos")) if isinstance(x, dict) else None
+            if p is None or x.get("reaction") != "hostile" or (x.get("hp_pct") is not None and x["hp_pct"] <= 0):
+                continue
+            d_end, (d_way, _) = d2(p, t), seg_near(p, mp, t)
+            if min(d_end, d_way) <= lim:
+                near.append({"name": x.get("name"), "at": r1(p), "yd": round(min(d_end, d_way))})
+        if near:
+            self.log("near_blocked", left_yd=self.near_fight, mobs=near[:5], clear_yd=lim)
+            return False
+        self.near_resumes += 1
+        self.log("near_resume", left_yd=self.near_fight, n=self.near_resumes, max=c["near_resume_max"], clear_yd=lim)
+        return True
+
     def _stop_near(self, now):
         self._pause_close(now)
         self.near_target = {"left_yd": self.near_fight}
@@ -1776,6 +1803,7 @@ class Walker:
         self.zone_detours = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
+        self.near_resumes = 0
         self.heading = self.end_trap = None
         self.end_high_said = set()
         self.danger_hit = self.water_hit = None
@@ -1955,6 +1983,9 @@ class Walker:
             self.loot_due = (self.wait[0] in FIGHT_KEYS and seg.get("kind") == "walk"
                              and bool((self.req or {}).get("loot", c["loot"])))
             self.loot_retreat = self.wait[0] == "retreat" or bool(self.retreat_seen)
+            if self.near_fight is not None and not (self.retreat_seen and not c["resume_after_retreat"]) \
+                    and self._near_clear(v, mp):
+                self.near_fight = None                # the way on is clear: rest, then walk on (_near_clear)
             if (self.retreat_seen and not c["resume_after_retreat"]) or self.near_fight is not None:
                 self.post_stop = True
                 if self.loot_due:

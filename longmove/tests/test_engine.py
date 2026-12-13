@@ -550,6 +550,7 @@ class Pauses(unittest.TestCase):
         walk went on, pulled four more and Owenheal died in the retreat. Now: hand back instead of walking in."""
         wd, w = started(LONG, 0)
         self.walk_until(wd, w, 70.0)
+        wd.view_mobs = [a_mob("Camp Guard", (395.0, 8.0, 0.0), rank="normal")]   # the camp at the end (2026-12-13)
         wd.m["Owentank"]["attacked"], wd.travel = True, "released"
         t_fight = wd.now
         wd.step(w, 6)
@@ -571,6 +572,49 @@ class Pauses(unittest.TestCase):
         for _ in range(15):
             wd.advance()
         self.assertLess(d3(wd.m["Owentank"]["pos"], here), 1.0, "it stays where the fight left it")
+
+    def test_a_fight_near_the_end_with_the_way_clear_walks_on(self):
+        """wow commander 2026-12-13 msg_c47b10b7ecad (07:08-07:16 Thunder Axe Fortress: eight moves stopped after a
+        fight 31-90 yd short): the fight over, nothing hostile within near_clear_yd of the end or the way there ->
+        rest, then on; a near_resume line; at most near_resume_max times a move, then the stop as before."""
+        wd, w = started(LONG, 0)
+        wd.view_mobs = [a_mob("Behind", (200.0, 60.0, 0.0), rank="normal")]   # far from the way: not in the way
+        self.walk_until(wd, w, 95.0)
+        for k in (1, 2, 3):
+            wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+            wd.step(w, 4)
+            wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+            for _ in range(20):                       # until the walk goes on (or the stop)
+                wd.step(w, 1)
+                if w.phase != "moving" or not w.wait:
+                    break
+            if k < 3:
+                self.assertEqual((w.phase, w.wait), ("moving", None), (k, w.why))
+        self.assertEqual(w.phase, "stopped", "the third near fight: the stop as before")
+        self.assertIn("终点附近有怪", w.why)
+        self.assertEqual([e["n"] for e in wd.events if e["event"] == "near_resume"], [1, 2])
+
+    def test_a_hostile_by_the_way_on_still_stops(self):
+        wd, w = started(LONG, 0)
+        self.walk_until(wd, w, 70.0)
+        wd.view_mobs = [a_mob("Idle", (398.0, 20.0, 0.0), rank="normal")]   # 20 yd from the end, ahead
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 4)
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 3)
+        self.assertEqual(w.phase, "stopped")
+        b = [e for e in wd.events if e["event"] == "near_blocked"]
+        self.assertEqual((len(b), b[0]["mobs"][0]["name"], b[0]["mobs"][0]["yd"]), (1, "Idle", 20))
+
+    def test_near_resume_off_stops_as_before(self):
+        wd, w = started(LONG, 0, near_resume_max=0)
+        self.walk_until(wd, w, 70.0)
+        wd.m["Owentank"]["attacked"], wd.travel = True, "released"
+        wd.step(w, 4)
+        wd.m["Owentank"]["attacked"], wd.travel = False, "idle"
+        wd.step(w, int(config.DEFAULTS["calm_s"]) + 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertFalse([e for e in wd.events if e["event"] in ("near_resume", "near_blocked")])
 
     def test_a_fight_far_from_the_end_or_before_the_last_segment_walks_on(self):
         wd, w = started(LONG, 10)
@@ -7982,6 +8026,8 @@ class Loot(unittest.TestCase):
 
     def test_near_the_end_it_loots_then_stops_and_hands_back(self):
         wd, w = started(LONG, 0)
+        wd.view_mobs = [{"id": "camp", "name": "Camp Guard", "level": 28, "rank": "normal", "reaction": "hostile",
+                         "pos": [398.0, 5.0, 0.0]}]   # the camp at the end: the stop (near_clear, 2026-12-13)
         wd.run(w, 200, each=lambda x: None if d3(x.m["Owentank"]["pos"], (400.0, 0.0, 0.0)) > 60 else
                setattr(x, "travel", "released") or x.m["Owentank"].update(attacked=True))
         self.assertEqual(w.wait[0], "fight")
