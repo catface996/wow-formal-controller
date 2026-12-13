@@ -150,7 +150,8 @@ class DetourPointCheck(unittest.TestCase):
     """wow commander 2026-12-13 msg_891c0eb736c3: 19:22-19:23 STV, a plan "verified" (only its last walk was) went
     round the Grom'gol camp (-12407, 147, r 200) through (-12419.6, 356.6), the camp's sea side; at the walk path_plan
     answered shortcut and the move stopped. A: every detour point is path_plan'd from the main at plan time; shortcut /
-    no_path / partial -> the other side; neither -> the unchecked point as before, the plan unverified with the reason.
+    no_path -> the other side; neither -> no move (msg_666d77ec56aa A; a partial within detour_partial_yd, a far point
+    or a failed call are taken: msg_666d77ec56aa B).
     B: a plan is verified only when every walk is (verified / connected / portal)."""
     MAIN, END = (-13009.8, 310.8, 18.5), (-11628.0, -51.0, 10.9)
     CAMP = {"map": 0, "x": -12407.0, "y": 147.0, "r": 200.0, "name": "Grom'gol 部落营地"}
@@ -185,15 +186,118 @@ class DetourPointCheck(unittest.TestCase):
         self.assertIn("shortcut", [c["status"] for c in d["checked"]])
         self.assertNotIn("unverified", d)
 
-    def test_both_sides_off_the_ground_the_plan_is_unverified_with_the_reason(self):
+    def test_both_sides_off_the_ground_the_move_is_refused_with_the_reason(self):
+        """wow commander msg_666d77ec56aa A (2026-12-13 23:03:33: the unchecked point was walked to and answered no_path
+        811 yd on): both sides refused at plan time -> no move; the reason names each point and its answer."""
         p, _ = self.plan(bad=lambda t: d2(t, self.MAIN) > 1.0 and d2(t, self.END) > 1.0)
-        self.assertTrue(p["ok"])
-        self.assertGreaterEqual(len(p["segments"]), 2, "the unchecked detour as before")
-        self.assertIs(p["verified"], False)
-        self.assertTrue(p["unverified"] and all(u["state"] == "unknown" for u in p["unverified"]), p["unverified"])
-        self.assertIn("两侧的绕路点 path_plan 都不行", p["unverified"][0]["why"])
         self.assertIn("两侧的绕路点 path_plan 都不行", " ".join(p["warnings"]))
-        self.assertIn("unverified", p["detours"][0])
+        seg = [x for x in p["segments"] if x.get("zone_blocked")]
+        self.assertTrue(seg and "两侧的绕路点 path_plan 都不行" in seg[0]["zone_why"], p["segments"])
+        wd = World([walk_seg(1, self.MAIN, self.END)], start=self.MAIN)
+        wd.m["Owentank"]["pos"] = list(self.MAIN)
+        w = walker(wd)
+        r = w._zone_start(p, {"members": {"Owentank": {"map": 0, "pos": list(self.MAIN)}}}, "Owentank", [])
+        self.assertFalse(r["ok"])
+        self.assertIn("找不到绕开的路（两侧的绕路点 path_plan 都不行：", r["error"])
+        self.assertIn("shortcut", r["error"])
+
+    def test_23_03_33_a_partial_close_to_the_point_passes_and_takes_its_end(self):
+        """wow commander msg_666d77ec56aa B (2026-12-13 23:03:33 STV: the King Bangalash points answered no_path /
+        partial, all refused, the unchecked one walked to and no_path): a partial ending within detour_partial_yd (20)
+        of the point passes at plan time and the point becomes that end."""
+        from longmove.tests.test_engine import line
+        seg = walk_seg(1, self.MAIN, self.END)
+        seg["check"] = {"state": "verified"}
+        wd = World([seg], start=self.MAIN)
+        wd.m["Owentank"]["pos"] = list(self.MAIN)
+        wd.plans = lambda req: {"ok": True, "segments": [dict(seg)], "total_s": 600, "warnings": [], "verified": True}
+
+        def pp(member, t):
+            if d2(t, self.MAIN) < 1.0 or d2(t, self.END) < 1.0:
+                return {"status": "complete", "checkpoints": line(self.MAIN, t), "actual_end": dict(zip("xyz", t))}
+            end = [t[0] + 12.0, t[1], t[2] + 3.0]                  # 12 yd short: partial
+            return {"status": "partial", "checkpoints": line(self.MAIN, end), "actual_end": dict(zip("xyz", end))}
+        wd.path_plan = pp
+        w = walker(wd)
+        w.zones.zones = [dict(self.CAMP)]
+        p = w.make_plan(f"0:{self.END[0]},{self.END[1]},{self.END[2]}")
+        self.assertTrue(p["ok"], p)
+        mids = p["segments"][:-1]
+        self.assertTrue(mids)
+        for s in mids:
+            self.assertEqual(s["check"]["state"], "connected")
+            self.assertIn("partial_from", s["check"])
+            a = s["check"]["partial_from"]
+            self.assertEqual(s["to"]["pos"], [round(a[0] + 12.0, 1), round(a[1], 1), round(a[2] + 3.0, 1)])
+        self.assertFalse(any(x.get("zone_blocked") for x in p["segments"]))
+
+    def partial_plan(self, short_yd=None, inside=False, fail=False):
+        """The plan with every detour point answering partial short_yd short (inside: ending in the camp), or failing."""
+        from longmove.tests.test_engine import line
+        seg = walk_seg(1, self.MAIN, self.END)
+        seg["check"] = {"state": "verified"}
+        wd = World([seg], start=self.MAIN)
+        wd.m["Owentank"]["pos"] = list(self.MAIN)
+        wd.plans = lambda req: {"ok": True, "segments": [dict(seg)], "total_s": 600, "warnings": [], "verified": True}
+
+        def pp(member, t):
+            if d2(t, self.MAIN) < 1.0 or d2(t, self.END) < 1.0:
+                return {"status": "complete", "checkpoints": line(self.MAIN, t), "actual_end": dict(zip("xyz", t))}
+            if fail:
+                raise RuntimeError("server busy")
+            if inside:
+                c = self.CAMP
+                dx, dy = c["x"] - t[0], c["y"] - t[1]
+                k = 15.0 / (dx * dx + dy * dy) ** 0.5           # 15 yd towards the camp: 5 yd inside (r 200, margin 10)
+                end = [t[0] + dx * k, t[1] + dy * k, t[2]]
+            else:
+                end = [t[0] + short_yd, t[1], t[2]]
+            return {"status": "partial", "checkpoints": line(self.MAIN, end), "actual_end": dict(zip("xyz", end))}
+        wd.path_plan = pp
+        w = walker(wd)
+        w.zones.zones = [dict(self.CAMP)]
+        return w.make_plan(f"0:{self.END[0]},{self.END[1]},{self.END[2]}"), w
+
+    def test_23_03_33_a_partial_too_far_is_refused(self):
+        p, _ = self.partial_plan(short_yd=25.0)
+        seg = [x for x in p["segments"] if x.get("zone_blocked")]
+        self.assertTrue(seg, p["segments"])
+        self.assertIn("partial", seg[0]["zone_why"])
+
+    def test_a_partial_end_inside_a_zone_is_refused(self):
+        """review-plan-detour item 2: B never takes an end inside a no-go zone (the camp itself here)."""
+        p, _ = self.partial_plan(inside=True)
+        took = [x for x in p["segments"] if "partial_from" in (x.get("check") or {})]
+        for x in took:                   # the 2 x margin candidates (20 yd out) end 5 yd outside: those may be taken
+            self.assertFalse(Z.inside(x["to"]["pos"], self.CAMP), x["to"])
+        refused = [c for d in p.get("detours") or [] for c in d.get("checked") or [] if c["status"] == "partial"]
+        self.assertTrue(refused, "the 10 yd ones end 5 yd inside: refused (status stays partial)")
+
+    def test_a_failed_check_at_plan_time_never_refuses(self):
+        """review-plan-detour item 1: every point's path_plan fails (server busy): the move goes, those walks are
+        checked when walked to."""
+        p, w = self.partial_plan(fail=True)
+        self.assertTrue(p["ok"])
+        self.assertFalse(any(x.get("zone_blocked") for x in p["segments"]))
+        mids = p["segments"][:-1]
+        self.assertTrue(mids and all("检查失败" in s["check"]["detail"] for s in mids), mids)
+        r = w._zone_start(p, {"members": {"Owentank": {"map": 0, "pos": list(self.MAIN)}}}, "Owentank", [])
+        self.assertIsNone(r)
+
+    def test_a_point_far_from_the_main_is_left_to_the_walk(self):
+        """msg_666d77ec56aa: a detour point farther than PLAN_CHECK_FAR_YD from the main is not path_plan'd at plan time
+        (one long path_plan fails by distance); its walk is marked to check it when near."""
+        from longmove import engine
+        real = engine.PLAN_CHECK_FAR_YD
+        engine.PLAN_CHECK_FAR_YD = 100.0
+        try:
+            p, asked = self.plan(bad=lambda t: True)
+        finally:
+            engine.PLAN_CHECK_FAR_YD = real
+        self.assertTrue(p["ok"])
+        self.assertEqual(asked, [], "no plan-time path_plan of a far point")
+        self.assertTrue(all("走到附近再查" in s["check"]["detail"] for s in p["segments"][:-1]), p["segments"])
+        self.assertTrue(all(s["to"].get("detour_zone") for s in p["segments"][:-1]), "the zone kept for the walk")
 
     def test_a_complete_plan_is_untouched(self):
         p, asked = self.plan(zones=False)
@@ -569,6 +673,59 @@ class Walking(unittest.TestCase):
         self.assertNotIn("detour_partial", [x["event"] for x in wd.events])
         self.assertEqual(w.phase, "stopped", w.why)
         self.assertIn("只能走到", w.why)
+
+    def test_a_plan_time_point_refused_at_the_walk_goes_round_from_here(self):
+        """msg_666d77ec56aa: a plan-time detour point (unchecked then, far) answers no_path when its walk starts: from
+        here round the same zone again (_detour_same: wider points to the next walk, each checked), not the stop."""
+        from longmove.tests.test_engine import line
+        wd = World(ACROSS)
+        w = walker(wd)
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        from longmove import engine
+        real = engine.PLAN_CHECK_FAR_YD
+        engine.PLAN_CHECK_FAR_YD = 10.0                       # every plan-time point is "far": unchecked
+        try:
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+        finally:
+            engine.PLAN_CHECK_FAR_YD = real
+        first = [s["to"]["pos"] for s in w.segments[:-1]]
+        self.assertTrue(first)
+
+        def pp(member, target):
+            here = wd.m[member]["pos"]
+            if any(d2(target, q) < 1.0 for q in first):
+                return {"status": "no_path", "checkpoints": [], "actual_end": dict(zip("xyz", target))}
+            return {"status": "complete", "checkpoints": line(here, target), "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = pp
+        wd.run(w, 300)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertTrue([e for e in wd.events if e["event"] == "detour_same"])
+
+    def test_a_plan_time_point_refused_and_no_way_round_says_why(self):
+        """review-plan-detour item 3: the go-round finds nothing: the stop names the point and path_plan's answer."""
+        from longmove.tests.test_engine import line
+        wd = World(ACROSS)
+        w = walker(wd)
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        from longmove import engine
+        real = engine.PLAN_CHECK_FAR_YD
+        engine.PLAN_CHECK_FAR_YD = 10.0
+        try:
+            self.assertTrue(w.start("0:400,0,0")["ok"])
+        finally:
+            engine.PLAN_CHECK_FAR_YD = real
+
+        def pp(member, target):
+            here = wd.m[member]["pos"]
+            if d2(target, [400.0, 0.0, 0.0]) > 1.0 and d2(target, here) > 1.0:
+                return {"status": "no_path", "checkpoints": [], "actual_end": dict(zip("xyz", target))}
+            return {"status": "complete", "checkpoints": line(here, target), "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = pp
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("时 path_plan 回答 no_path", w.why)
+        self.assertNotIn("服务器寻路切进了区域边缘", w.why)
+        self.assertLessEqual(w.zone_detours, w.cfg["zone_detour_max"])
 
     def test_a_detour_to_where_the_main_stands_stops_at_once(self):
         """2026-12-13 05:20:18-05:20:28 Dustwallow: the detour point lay 1 yd from the main, the same plan crossed the

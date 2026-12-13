@@ -301,11 +301,16 @@ END_GROUND_D2 = 2.0
 NEAR_CROWD_YD, NEAR_CROWD_N = 60.0, 3
 # msg_891c0eb736c3 A: a detour point is on the ground when path_plan from the main to it answers one of these
 POINT_OK = ("complete", "truncated")
+PLAN_TAKEN = ("partial_near", "far")   # msg_666d77ec56aa: plan-time answers taken too (_point_check)
 # review-detour-bc item 3: a walk-time detour path_plans at most this many points (each about 1 s in the tick, about
 # pace_s ~3 s while the collector backs off; not patient: a busy answer is an error, the point taken unchecked); past
 # it, or once a stop is asked, no point is taken (the detour_refused stop names the ones checked). 24: one zone's
 # candidates at x1, x3 and x9 (8 each; review-detour-bc2 item 2)
 WALK_POINT_CHECKS = 24
+# wow commander msg_666d77ec56aa: a plan-time detour point farther than this (2-D) from the main is not path_plan'd
+# then: checked when the walk to it starts closer (_detour_now from there, same_stop). 2026-12-13's path_plans by the
+# 2-D distance to their target: up to 1,500 yd 275 of 290 complete / truncated, beyond it 2 of 8 no_path
+PLAN_CHECK_FAR_YD = 1500.0
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -1674,18 +1679,22 @@ class Walker:
                 out.append(s)
                 continue
             names = "、".join(dict.fromkeys(zones_mod.label(z) for z in hit))
-            # wow commander 2026-12-13 msg_891c0eb736c3 A: every detour point is path_plan'd from the main now (19:23
+            # wow commander 2026-12-13 msg_891c0eb736c3 A: every detour point is path_plan'd from the main (19:23
             # STV: "绕开Grom'gol 部落营地" (-12419.6, 356.6) on the camp's sea side answered shortcut at the walk);
-            # one off the ground: the other side / the wider offsets; none on the ground: the unchecked one as before,
-            # the plan unverified with the reason
+            # one off the ground: the other side / the wider offsets. msg_666d77ec56aa: a partial ending within
+            # detour_partial_yd passes (B), a point far from the main or a failed call is left to the walk, and none
+            # on the ground on either side: no move, the reason names each point (A)
             seen, grounds = {}, {}
-            accept = self._point_check(main, m, here_map, seen, grounds)
+            accept = self._point_check(main, m, here_map, seen, grounds,
+                                       origin=pt((((v or {}).get("members") or {}).get(main) or {}).get("pos")),
+                                       avoid=zs)
             pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"], accept=accept)
             bad = None
             if pts is None and accept is not None:
                 pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"])
-                if pts:
-                    bad = {p: st for p, st in seen.items() if st not in POINT_OK}
+                if pts:   # refused ones only (not the far / partial_near / failed ones it took)
+                    bad = {p: st for p, st in seen.items() if st not in POINT_OK + PLAN_TAKEN
+                           and not str(st).startswith("error")}
             if not pts:
                 warn.append(f"第 {s.get('n')} 段步行穿过 {names}，找不到绕开的路")
                 out.append(dict(s, zone_blocked=[zones_mod.label(z) for z in hit]))
@@ -1694,18 +1703,19 @@ class Walker:
             if seen:
                 note["checked"] = [{"point": list(p), "status": st} for p, st in seen.items()]
             if bad:
-                note["unverified"] = "两侧的绕路点 path_plan 都不行：" + "、".join(
+                # wow commander msg_666d77ec56aa A (2026-12-13 23:03:33: the unchecked point was walked to and
+                # answered no_path 811 yd on): no move with points refused on both sides; the reason names each
+                why_bad = "两侧的绕路点 path_plan 都不行：" + "、".join(
                     f"({p[0]:.0f}, {p[1]:.0f}) {st}" for p, st in bad.items())
-                warn.append(f"第 {s.get('n')} 段步行绕开 {names}：{note['unverified']}，用的点没验证过，走到时可能停下")
+                warn.append(f"第 {s.get('n')} 段步行绕开 {names}：{why_bad}")
+                out.append(dict(s, zone_blocked=[zones_mod.label(z) for z in hit], zone_why=why_bad))
+                continue
             notes.append(note)
             warn.append(f"第 {s.get('n')} 段步行绕开 {names}（多走 {len(pts)} 个点）")
-            pieces = self._split_walk(s, pts, names)
+            pieces = self._split_walk(s, pts, names, zone=hit[0])   # the zone: _detour_same at the walk
             if accept is not None and not bad:
                 self._ground_pieces(pieces, seen, grounds, names)   # every point on the ground, reachable
                 note["points"] = [list(x["to"]["pos"]) for x in pieces[:-1]]
-            elif bad:
-                for x in pieces[:-1]:
-                    x["check"] = dict(x["check"], state="unknown", unverified=note["unverified"])
             out += pieces
         if not notes and not warn:
             return plan
@@ -1723,6 +1733,20 @@ class Walker:
         for i, x in enumerate(pieces[:-1]):
             key = tuple(round(float(c), 1) for c in x["to"]["pos"])
             st = seen.get(key)
+            if st == "far":                             # msg_666d77ec56aa: checked when the walk to it starts
+                x["check"] = dict(x["check"], state="unknown", detail=f"绕开{names}的点：离主力超过 "
+                                  f"{PLAN_CHECK_FAR_YD:.0f} 码，走到附近再查")
+                continue
+            if str(st).startswith("error"):             # a failed check: as unchecked (review-plan-detour item 1)
+                x["check"] = dict(x["check"], state="unknown", detail=f"绕开{names}的点：path_plan 检查失败（{st}），走到时再查")
+                continue
+            if st == "partial_near":                    # B: the point becomes the partial end (the ground there)
+                g = grounds.get(key)[1]
+                x["check"] = dict(x["check"], state="connected", partial_from=list(x["to"]["pos"]),
+                                  detail=f"绕开{names}的点：path_plan partial，终点离点 {d3(g, key):.0f} 码，用这个终点")
+                x["to"]["pos"] = [round(float(c), 1) for c in g]
+                pieces[i + 1]["from"] = dict(pieces[i + 1]["from"], pos=list(x["to"]["pos"]))
+                continue
             if st not in POINT_OK:
                 continue                                # not one of the checked points (a via point)
             x["check"] = dict(x["check"], state="connected", detail=f"绕开{names}的点：path_plan {st}")
@@ -1738,13 +1762,18 @@ class Walker:
                 x["yd"] = round(d3(fa, tb) * 1.15)
                 x["seconds"] = round(x["yd"] / speed)
 
-    def _point_check(self, main, m, here_map, seen, grounds=None, walk=False):
+    def _point_check(self, main, m, here_map, seen, grounds=None, walk=False, origin=None, avoid=None):
         """msg_891c0eb736c3 A: accept(point) for zones.detour_line: path_plan from the main to the point (on the
-        main's map only, once a point: seen {point: status}) is complete or truncated (POINT_OK); shortcut, no_path,
-        partial or a failed call: not. None (nothing checked) off the main's map or without a main. grounds {point:
+        main's map only, once a point: seen {point: status}) is complete or truncated (POINT_OK); shortcut, no_path:
+        not; a partial / a far point / a failed call: see below. None (nothing checked) off the main's map or without a main. grounds {point:
         actual_end} of the complete answers (msg_c45577553b67: the ground's z there). walk (the tick's detours,
         review-detour-bc items 2-3): a failed / busy call accepts the point unchecked (as before this check), at most
-        WALK_POINT_CHECKS calls, and none once a stop is asked (each point after that refused)."""
+        WALK_POINT_CHECKS calls, and none once a stop is asked (each point after that refused). Plan time (wow
+        commander msg_666d77ec56aa B): a partial answer ending within detour_partial_yd of the point passes, the point
+        becomes that end (grounds: ("partial", end)); a point farther than PLAN_CHECK_FAR_YD from origin (the main)
+        passes unchecked ("far": checked when the walk to it starts); a failed / busy call at plan time too
+        (review-plan-detour item 1: a server error never refuses a move). avoid: the zones a partial end must not lie
+        in (review-plan-detour item 2, as the walk-time rule)."""
         if not main or m != here_map:
             return None
 
@@ -1752,15 +1781,24 @@ class Walker:
             key = tuple(round(float(x), 1) for x in p)
             if walk and key not in seen and (len(seen) >= WALK_POINT_CHECKS or self.stop_req):
                 return False                            # not checked any more: not taken (the tick is not held longer)
+            if not walk and key not in seen and origin is not None and d2(origin, key) > PLAN_CHECK_FAR_YD:
+                seen[key] = "far"                       # checked when the walk to it starts closer
+                return True
             if key not in seen:
                 try:
                     r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
                     seen[key] = (r or {}).get("status") if isinstance(r, dict) else None
                     if grounds is not None and seen[key] == "complete" and pt(r.get("actual_end")) is not None:
                         grounds[key] = pt(r.get("actual_end"))
+                    end = pt(r.get("actual_end")) if isinstance(r, dict) else None
+                    if not walk and seen[key] == "partial" and end is not None \
+                            and d3(end, key) <= self.cfg["detour_partial_yd"] and grounds is not None \
+                            and not any(zones_mod.inside(end, z) for z in avoid or []):
+                        seen[key] = "partial_near"      # B: the partial end is the point
+                        grounds[key] = ("partial", end)
                 except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
                     seen[key] = f"error: {str(e)[:60]}"
-            return seen[key] in POINT_OK or (walk and str(seen[key]).startswith("error"))
+            return seen[key] in POINT_OK + PLAN_TAKEN or str(seen[key]).startswith("error")
         return accept
 
     @staticmethod
@@ -1773,7 +1811,13 @@ class Walker:
         open_ = [{"n": x.get("n"), "state": (x.get("check") or {}).get("state"),
                   "why": (x.get("check") or {}).get("unverified") or (x.get("check") or {}).get("detail")}
                  for x in plan.get("segments") or [] if x.get("kind") == "walk"
-                 and (x.get("check") or {}).get("state") not in ("verified", "connected", "portal")]
+                 and ((x.get("check") or {}).get("state") not in ("verified", "connected", "portal")
+                      or x.get("zone_blocked"))]   # review-plan-detour2 nit 5: a refused walk is no verified one
+        for u, x in zip(open_, [x for x in plan.get("segments") or [] if x.get("kind") == "walk"
+                                and ((x.get("check") or {}).get("state") not in ("verified", "connected", "portal")
+                                     or x.get("zone_blocked"))]):
+            if x.get("zone_why"):
+                u["why"] = x["zone_why"]
         return dict(plan, verified=False, unverified=open_) if open_ else plan
 
     def _zone_start(self, plan, v, main, move_zones):
@@ -1794,11 +1838,12 @@ class Walker:
         for s in segs:
             if s.get("zone_blocked"):
                 return {"ok": False, "error": f"没有出发：第 {s.get('n')} 段步行穿过禁行区 "
-                                              f"{'、'.join(s['zone_blocked'])}，找不到绕开的路；换路线或目标",
+                                              f"{'、'.join(s['zone_blocked'])}，找不到绕开的路"
+                                              + (f"（{s['zone_why']}）" if s.get("zone_why") else "") + "；换路线或目标",
                         "zone": s["zone_blocked"]}
         return None
 
-    def _detour_now(self, mp, seg, force=None, why="禁行区", via=None, same_stop=False):
+    def _detour_now(self, mp, seg, force=None, why="禁行区", via=None, same_stop=False, cause=None):
         """Walking: the server's route of this walk passes a zone (force: that one, the straight line may miss it)
         -> the walk from here through detour points replaces the rest of this segment (True), or False when none is
         found or zone_detour_max is used up. via: a point to walk back to first, the detour from there (the main's
@@ -1828,7 +1873,7 @@ class Walker:
         pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force)   # as before (the same check)
         k = 1.0
         if same_stop and force is not None and via is None:
-            same = self._detour_same(mp, seg, pts, t, zs, force, why, accept=accept)   # its points checked too
+            same = self._detour_same(mp, seg, pts, t, zs, force, why, accept=accept, cause=cause)   # checked too
             if same is None:
                 return True                              # stopped (_detour_same)
             if same is not False:
@@ -1882,7 +1927,7 @@ class Walker:
         self._begin_segment()
         return True
 
-    def _detour_same(self, mp, seg, pts, t, zs, force, why, accept=None):
+    def _detour_same(self, mp, seg, pts, t, zs, force, why, accept=None, cause=None):
         """wow commander 2026-12-13 msg_fc1ff4085858 (14:04:58-14:05:04 Dustwallow: the route to a detour point 10 yd
         outside the Mirefin camp cut into the camp's edge; the detour found for that walk was the same point, six
         times, then the stop): this walk goes to a detour point made for this very zone (basis detour, its end a
@@ -1914,9 +1959,16 @@ class Walker:
                 break
         self.log("detour_same", n=self.seg_i + 1, why=why, at=r1(mp), point=r1(t), again=r1(pts[0]) if pts else None,
                  margins=tried, points=found, ok=found is not None)
+        if found is None and self.stop_req:              # review-plan-detour2 nit 1: the operator's stop, as asked
+            self._stop(self.stop_req)
+            return None
         if found is None:
-            self._stop(f"去绕行点 {r1(t)} 的路线本身也穿过{why}（服务器寻路切进了区域边缘），"
-                       f"换更远的绕行点（余量 {'、'.join(f'{x:g}' for x in tried)} 码）也不行：交回给执行者，请手动给一个中转点")
+            if cause:   # review-plan-detour item 3: the walk-time go-round of a point path_plan refused
+                self._stop(f"去绕路点 {r1(t)}（{why}）时 path_plan 回答 {cause}，从这里换更远的绕路点（余量 "
+                           f"{'、'.join(f'{x:g}' for x in tried)} 码）也没有能走的：交回给执行者，请手动给一个中转点")
+            else:
+                self._stop(f"去绕行点 {r1(t)} 的路线本身也穿过{why}（服务器寻路切进了区域边缘），"
+                           f"换更远的绕行点（余量 {'、'.join(f'{x:g}' for x in tried)} 码）也不行：交回给执行者，请手动给一个中转点")
             return None
         here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
         del self.segments[self.seg_i]                    # this detour point: skipped
@@ -4697,6 +4749,17 @@ class Walker:
             partial = (f"path_plan 只能走到 {r1(end)}，离第 {seg.get('n')} 段终点还有 "
                        f"{d3(end, t) if end else 0:.0f} 码（地形走不通）：走到这里停下，交回给执行者{jumped}")
         else:
+            # wow commander msg_666d77ec56aa: a walk to a detour point of ours that path_plan refuses (any of ours,
+            # e.g. one left unchecked at plan time, far from the main then): from here, round the same zone again (_detour_now,
+            # same_stop -> _detour_same: wider points to the walk after it, each path_plan'd), else the stop
+            dz = to_.get("detour_zone")
+            nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+            if st in ("no_path", "shortcut") and to_.get("key") == "Z" and isinstance(dz, list) and len(dz) == 3 \
+                    and nxt is not None and nxt.get("kind") == "walk":
+                zone = {"map": (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"),
+                        "x": dz[0], "y": dz[1], "r": dz[2], "name": to_.get("name")}
+                if self._detour_now(mp, seg, force=zone, why=to_.get("name") or "绕路点", same_stop=True, cause=st):
+                    return
             return self._stop(f"path_plan 回答 {st}：第 {seg.get('n')} 段走不了，交回给执行者{jumped}")
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
