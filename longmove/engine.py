@@ -8,7 +8,9 @@ segment by segment:
          healer's and the mage's guards follow the main themselves (follow_skip: a follow from here would cut their
          out-of-combat cast bars). The main's own walk: path_plan from where it stands to the segment's end, then
          move_to a point step_yd ahead along those checkpoints (swim_step_yd while it swims), the next one when it is
-         within reach_yd of the last. The start of the move's first walk segment and of the walk after a ride (fly /
+         within _lead (step_lead_yd, at most a quarter of the step, at least reach_yd) of the last; a walk segment
+         followed by another walk hands over that far from its end (_hand_over; wow commander 2026-12-13
+         msg_f84fd153e78b: 100 yd steps, no stand between steps or segments). The start of the move's first walk segment and of the walk after a ride (fly /
          boat / link; not a walk after a walk: START_AFTER) (D', Supervisor msg_9399531c52e9): while the
          main is within start_yd of where the segment began and has walked less than start_s, its steps are at most
          start_step_yd, and before each step (the first one too) every companion here must be within
@@ -3074,6 +3076,20 @@ class Walker:
         self.seg_i += 1
         self._begin_segment()
 
+    def _hand_over(self, mem, mp, w, nxt):
+        """A walk segment followed by another walk (a detour's point, the next leg) ends _lead yd from its end, while
+        the main still walks there: the next one's path_plan (about 0.8 s) and first step go out before it stands
+        (wow commander 2026-12-13 msg_f84fd153e78b: "段与段之间不要停顿"; before, 1.2 s from segment_done to the next
+        step, the main standing at the end). Only with a complete plan to that end, on its last leg, within arrive_dz
+        of the end's height; not before a flight, a ship or a tram (their tolerances, _tol), nor at the move's end. The
+        next walk plans afresh from where the main is: the no-go zones, the danger and the water checks judge its
+        path as any."""
+        if not nxt or nxt.get("kind") != "walk" or not self.cfg["step_lead_yd"] or not w.get("final") \
+                or not w.get("path") or w["i"] < len(w["path"]) - 2:
+            return False
+        t = w["target"]
+        return d3(mp, t) <= self._lead(mem) and abs(mp[2] - t[2]) <= self.cfg["arrive_dz"]
+
     def _arrived(self, mp, w):
         t = w["target"]
         if d3(mp, t) <= w["tol"]:
@@ -3328,7 +3344,7 @@ class Walker:
             w["map"], w["zone"] = here_map, mm.get("zone")
         if nxt and nxt.get("kind") == "link" and here_map is not None and here_map != (seg.get("to") or {}).get("map"):
             return self._next()                     # it walked into the entrance: the ride takes over
-        if self._arrived(mp, w):
+        if self._arrived(mp, w) or self._hand_over(mem, mp, w, nxt):
             if w.get("short") is not None:
                 self._halt_main(mp)                 # stop_short_yd: its step point lies farther on
                 self.log("stop_short", left_yd=w["short"], stop_short_yd=self._short_yd())
@@ -3466,13 +3482,15 @@ class Walker:
                 w["prog"]["t"] += gap             # small-11 B: after a data gap the clock goes on, less the gap
             else:
                 w["prog"] = None
-        if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"]:
+        if w["strike_at"] is not None and d3(mp, w["strike_at"]) >= c["stuck_reset_yd"] and self._gained(mp, w):
             w["strikes"], w["strike_at"] = 0, None   # it got going again: earlier stops do not add up
         if w["sent"] is not None and now - w["hist"][0][0] >= c["stuck_s"] and \
                 max(d3(h[1], mp) for h in w["hist"]) < c["stuck_yd"]:
             return self._strike(mem, mp, seg, "still", f"{c['stuck_s']:.0f} 秒走不到 {c['stuck_yd']:.0f} 码")
         carrot, at_end = self._carrot(mp, w, self._step(mem))
-        if at_end and not w["final"] and d3(mp, w["path"][-1]) <= c["reach_yd"]:
+        # a truncated plan plans its next piece _lead yd before its end (the main still walking); a partial one
+        # walks to its end (it hands back there)
+        if at_end and not w["final"] and d3(mp, w["path"][-1]) <= (c["reach_yd"] if w["partial"] else self._lead(mem)):
             if w["partial"]:
                 return self._stop(w["partial"])
             w["path"] = None                       # a truncated plan's end: plan the rest from here
@@ -3491,7 +3509,8 @@ class Walker:
         wrong = self._heading(mm, mp, w, now)
         if wrong:
             return self._stop(wrong)
-        new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
+        lead = self._lead(mem)
+        new = w["sent"] is None or (d3(mp, w["sent"]) <= lead and d3(carrot, w["sent"]) > 1.0)
         # standing resend_s short of the step point: sent again. While the collector backs off the reading itself
         # must be taken resend_s after the step: with the step held up to 3 s and the rounds of a slower configured
         # period, a reading from before the step would resend a step the main is walking
@@ -3594,6 +3613,13 @@ class Walker:
             self.heading["ok"] = False
             self.log("heading", ok=False, why=why, **{k: v for k, v in self.heading.items() if k != "ok"})
         return why
+
+    def _lead(self, mem):
+        """How close to its step point the main is when the next step goes (wow commander 2026-12-13
+        msg_f84fd153e78b, "在主力到达当前步终点之前就发下一步"): step_lead_yd, at most a quarter of this step, at
+        least reach_yd (the start's 15 yd steps and the swim's 8 yd ones: reach_yd, as before)."""
+        c = self.cfg
+        return max(c["reach_yd"], min(c["step_lead_yd"], 0.25 * self._step(mem)))
 
     def _step(self, mem):
         """The step's length: swim_step_yd while the main swims; at a walk segment's start (D', _start_on) at most
@@ -3913,6 +3939,17 @@ class Walker:
         lows = [x for x in (prev, left, self._route_left(mp)) if x is not None]
         w["strike_left"] = min(lows) if lows else None   # the least route left at a strike of this walk
         return out
+
+    def _gained(self, mp, w):
+        """The main got on since its strikes (the strike count's reset): stuck_reset_yd from the last strike's point
+        AND, once a strike measured the route (w["strike_left"]), stuck_progress_yd less of it left than the least
+        then. With 100 yd steps (2026-12-13) a main pushed along an unknown wall slid 57 yd between two strikes and
+        the distance alone started the count again for ever (test_engine.Stops)."""
+        low = w.get("strike_left")
+        if low is None:
+            return True
+        left = self._route_left(mp)
+        return left is not None and left <= low - self.cfg["stuck_progress_yd"]
 
     def _route_left(self, mp):
         """Yards still to walk along the current path from mp: to its next point, then point to point; a path

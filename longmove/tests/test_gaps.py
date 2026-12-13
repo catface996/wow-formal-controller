@@ -17,7 +17,7 @@ from unittest import mock
 
 from longmove import config
 from longmove.engine import Walker, lerp
-from longmove.tests.test_engine import LONG, START_OFF, World, d3, line, walk_seg, walker
+from longmove.tests.test_engine import LONG, START_OFF, World, d3, line, old_step, walk_seg, walker
 
 # the analyst's reconstruction (osc22/sim.py, fitted to the logged steps 3083 / 3086 / 3087 within 0.03 yd)
 M0 = (-637.6, -284.0, 43.5)        # the main at step 3083, 22:11:03.99
@@ -134,6 +134,7 @@ def flips(seq):
     return n
 
 
+@old_step
 class TheIndexCatchesUp(unittest.TestCase):
     def test_the_two_spots_of_22_11_step_40_yd_on(self):
         """fix_sim.txt: from A and from B, index 2: before 3.2 / 3.3 yd (to the other spot), now 40 yd ahead, index 5."""
@@ -356,6 +357,7 @@ def strikes(wd):
     return [(round(e["t"]), e["how"]) for e in wd.events if e["event"] == "stuck"]
 
 
+@old_step
 class TheNoProgressClockAcrossGaps(unittest.TestCase):
     """B: a data gap ("stale" / "unread" waits) pauses the noprog_s clock instead of restarting it."""
 

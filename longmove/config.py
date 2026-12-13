@@ -12,7 +12,13 @@ CONFIG = Path(__file__).resolve().parent / "config.json"
 DEFAULTS_RANGED = {
     "port": (8772, 1024, 65535),       # 127.0.0.1 only
     "tick_s": (1.0, 0.5, 5.0),         # one decision a second (the collector reads every second)
-    "step_yd": (40.0, 5.0, 140.0),     # a move_to goes this far ahead along the path (bounds the run-on after a fight)
+    "step_yd": (100.0, 5.0, 140.0),    # a move_to goes this far ahead along the path (bounds the run-on after a fight;
+                                       # 40 until 2026-12-13, wow commander msg_f84fd153e78b: 100)
+    # no stand between steps (msg_f84fd153e78b): the next step goes when the main is this close to the one it walks
+    # (at most a quarter of the step, at least reach_yd: the start's 15 yd and the swim's 8 yd steps as before); a
+    # walk segment followed by another walk hands over this far from its end, and a truncated plan plans its next
+    # piece this far from its end, while the main still walks. 0: as before (reach_yd)
+    "step_lead_yd": (20.0, 0.0, 60.0),
     "swim_step_yd": (8.0, 3.0, 40.0),  # shorter steps while the main swims (navmesh holes at the shore)
     "reach_yd": (6.0, 2.0, 20.0),      # the main this close to its step point: the next one is sent
     "resend_s": (2.0, 1.0, 10.0),      # the main stopped this long short of its step point: the step is sent again

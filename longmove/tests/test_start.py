@@ -14,7 +14,8 @@ from unittest import mock
 
 from longmove import config
 from longmove.tests import test_engine as TE
-from longmove.tests.test_engine import (LONG, START_OFF, World, d3, drowning, line, started, walk_seg, walker)
+from longmove.tests.test_engine import (LONG, START_OFF, World, d3, drowning, line, old_step, started, walk_seg,
+                                        walker)
 
 S = (-347.3, 1762.8, 138.4)          # where the five stood
 A = (-339.3, 1733.0, 140.1)          # the first step 00:39:40.82, 31 yd straight, 40 yd along the path
@@ -57,6 +58,7 @@ def steps(wd):
     return [e for e in wd.events if e["event"] == "step"]
 
 
+@old_step
 class ThunderAxe_00_39_40(unittest.TestCase):
     def test_as_it_was_the_first_step_went_31_yd_off(self):
         wd, w = thunder_axe(**START_OFF)
@@ -171,6 +173,7 @@ class TheStartEnds(unittest.TestCase):
         self.assertIn("Owenheal 掉队", w.why)
 
 
+@old_step
 class OffIsAsBefore(unittest.TestCase):
     """Each 0 turns its part off (Supervisor msg_9399531c52e9 "每个设成 0 就是关掉这部分，回到原来的做法")."""
 

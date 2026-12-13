@@ -20,6 +20,23 @@ RUN = 7.0
 # one lags on purpose). The start itself: longmove/tests/test_start.py; the scenes of these tests again with D' on (W5,
 # W6a, the loot, the ship): test_start.UnderTheDefaults / TheLiftAtTheStart (review-small2-20261210 items 3 and 4)
 START_OFF = {"start_step_yd": 0.0, "start_group_yd": 0.0, "start_yd": 0.0, "start_s": 0.0}
+# the 40 yd steps without a lead of before 2026-12-13 (wow commander msg_f84fd153e78b: step_yd 100, step_lead_yd 20):
+# the scenes whose evidence was taken with them and whose subject is something else (the water, the data gaps, the
+# start, the backoff) keep them; the new steps themselves: test_engine.LongSteps
+OLD_STEP = {"step_yd": 40.0, "step_lead_yd": 0.0}
+
+
+def old_step(cls):
+    """Class decorator: config.DEFAULTS with OLD_STEP for each test of the class, setUp included."""
+    setup = cls.setUp
+
+    def setUp(self):
+        p = mock.patch.dict(config.DEFAULTS, OLD_STEP)
+        p.start()
+        self.addCleanup(p.stop)
+        setup(self)
+    cls.setUp = setUp
+    return cls
 
 
 def d3(a, b):
@@ -470,7 +487,7 @@ class Walking(unittest.TestCase):
         w.start("0:300,0,0")
         wd.run(w, 80)
         self.assertEqual(w.phase, "arrived", w.why)
-        self.assertTrue(all(d3(at, to) <= 40.5 for at, to in positions), positions[:5])
+        self.assertTrue(all(d3(at, to) <= config.DEFAULTS["step_yd"] + 0.5 for at, to in positions), positions[:5])
 
     def test_swimming_steps_are_short(self):
         wd = World([walk_seg(1, (0, 0, 0), (100.0, 0.0, 0.0))])
@@ -838,6 +855,7 @@ def dk_cycle(wd, w, ticks, surface_at=30.0):
     return out
 
 
+@old_step
 class WaterDuskwood(unittest.TestCase):
     """W5 with the Duskwood evidence (Supervisor msg_f6a3591e5bf6): the main itself and everyone near it short of air.
     Review-breath-w1-w5-20261209 item 3: 3f4d9e6 stopped the main in the water and all five waited for their guards'
@@ -1268,6 +1286,7 @@ class BankWorld(World):
             self.advance()
 
 
+@old_step
 class WaterBankEntry(unittest.TestCase):
     """Item 1 (Supervisor msg_73b10123f57e decision 1): a) before anyone is seen breathing at the surface, the floor is
     the main's z where its status last said "not swimming" less 1 yd (the bank's edge, above the surface's breath line,
@@ -8979,6 +8998,7 @@ def short_gaps(wd, pace=3.0, since=None, st=None):
     return out
 
 
+@old_step
 class Backoff(unittest.TestCase):
     """Supervisor msg_c559a8784f0f: "longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避
     状态，别各自乱重试加重 sidecar 负担". The walker follows deps.backoff (the record's "backoff"): each member's calls
@@ -9639,7 +9659,7 @@ class Parsing(unittest.TestCase):
                                  "group_yd": 50, "follow_skip": ["Owenheal"]}), encoding="utf-8")
         cfg, bad = config.load(p)
         self.assertEqual((cfg["step_yd"], cfg["port"], cfg["healer"], cfg["tick_s"], cfg["max_strikes"]),
-                         (40.0, 8772, "Owenheal", 1.0, 3))
+                         (100.0, 8772, "Owenheal", 1.0, 3))
         self.assertEqual((cfg["group_yd"], cfg["follow_skip"]), (50, ["Owenheal"]))
         self.assertEqual(len(bad), 6)
 
