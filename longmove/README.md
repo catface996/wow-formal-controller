@@ -141,6 +141,11 @@ Supervisor msg_5486c43a8f97：2026-12-10 杜斯伍德，08:40:11 W5 以"主力�
 - **规划预告**：`POST /api/longmove/plan`（从主力出发）按现在的水下记忆做一遍出发时的检查，会被拒时第一条警告是"按现在的水下记忆，出发会被拒（……）"，`would_refuse: {text, water}`；危险记忆也会拒时，危险的那条在最前面，水下的紧跟着，`would_refuse` 是危险记忆的，多带 `water` 和 `water_text`。规划请求带 `"ignore_water": true` 就不预告。危险检查关着（三个线都是 0）时也预告。
 - **查看 / 忘掉**：`GET /api/longmove/water`；`POST /api/longmove/water/forget`（见上面接口表），记一条 `water_forgot`。
 - 配置 `water_memory_yd`（默认 40，0 = 关：不拒绝、不停下，W5 照样记）、`water_route_yd`（默认 15：计划里的直线和出发后 path_plan 的路线；0 = 只看主力出发的地方）。
+- **绕开水域**（指挥官 2026-12-13 msg_c9d39565e617：Elwynn、Duskwood 这种陆地区域，规划的路线反复穿湖穿河，领航员只能手动加中转点、把人拉上岸）。path_plan 不收代价参数，也不说哪里是水；这里知道水的两个来源，发现了都把那一段水当成一个禁行圆绕过去（和禁行区同一套 `zones.detour_line` / `_detour_now`，占 `zone_detour_max` 的次数），不针对任何地点：
+  - **水下记忆**：path_plan 规划出的路线离某处水下记忆不到 `water_route_yd`（15）码，以前直接停下，现在绕开（`water_detour` 事件，`how: "memory"`）。主力正离开的那片水（20 码内的潜水点）和这一趟已经在绕的那片水不算。出发时不再因为水下记忆拒绝。
+  - **刚开始游泳时**：主力从不游泳变成游泳的那一轮，用 W6a 的水面高度（主力下水前最后一个干地点的 z）比前面的路点，从 40 码内开始、连续低于水面 `water_wet_depth_yd`（2）码以上、总长至少 `water_detour_min_yd`（15）码的那一段就是"路线在水下"。这一段记进水下记忆（`water_learned`，下次规划时就会绕开），主力先回到下水前最后的干地点，再从那里绕开（`how: "swim"`）。短于 15 码的浅水照常走。上一次绕路的点本身就在这片水里时（水下记忆只记得一部分），跳过那个点，直接绕到下一段的终点（`how: "skip"`）。
+  - 绕不开（主力就站在这片水中间、终点在水里、绕路次数用完）时照旧停下，或者照旧游过去（W6a、W5 的上浮和"第 2 次潜水就停"都还在）。停下的文字末尾会提示改用已录好的 waypoints 路线：从 `longmove/routes/*.json` 里找同一张地图、不是 unsafe、有点离主力 200 码内、有点离这一段终点 300 码内的路线，写出 `python3 -m longmove.waypoints walk <名字> [--reverse] --from-nearest`；一条都没有就提示先加岸上的中转点，走通后用 `waypoints make` 录一条。
+  - 开关 `water_detour`（默认 1；0 = 和以前一样：出发拒绝、路线停下）；`ignore_water: true` 的这一趟也不绕。
 
 ## 怎么走
 

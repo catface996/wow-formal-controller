@@ -233,6 +233,7 @@ STALE_FLAG_S = 30.0      # leave stage: after the ship sails, this long for a fl
 LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from him is stale (_left_behind)
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
+WET_NEAR_YD = 20.0      # water detours: the remembered water within this of the main is the water it is leaving
 DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
 DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
@@ -530,6 +531,7 @@ class Walker:
         zp = getattr(self.deps, "zones_path", None)
         self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
+        self.wet_zones = []                # the water zones this move goes round (_water_path leaves their water out)
         self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
         self.nudge = {}            # the start's wait: member -> {"at", "t" (still since), "sent"} (_nudge_still)
         self.danger_dirty, self.danger_saved_t, self.danger_seen_t = False, 0.0, 0.0
@@ -773,9 +775,10 @@ class Walker:
     def _water_start(self, plan, v, main):
         """-> an error answer when the main sets off within water_memory_yd (2-D) of a remembered water place on its
         map, or one of the plan's walks (_water_lines) passes within water_route_yd of one, else None (water_memory_yd 0:
-        off; water_route_yd 0: only where the main sets off)."""
+        off; water_route_yd 0: only where the main sets off). With water_detour (wow commander msg_c9d39565e617) no
+        refusal: the walk's route goes round the place (_plan_walk, _water_detour)."""
         yd = self.cfg["water_memory_yd"]
-        if not yd or not isinstance(plan, dict):
+        if not yd or not isinstance(plan, dict) or self.cfg["water_detour"]:
             return None
         mm = ((v or {}).get("members") or {}).get(main) or {}
         here = pt(mm.get("pos"))
@@ -802,12 +805,108 @@ class Walker:
         if not yd or (self.req or {}).get("ignore_water") or not path:
             return None
         m = (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map")
+        line = [mp] + list(path)
+        skip = None
+        if self.cfg["water_detour"]:
+            # water detours: the water the main is leaving (its dive points within WET_NEAR_YD: else a walk set off
+            # from the bank of a remembered river could never get a detour, the zone would hold the main) and the
+            # water this move already goes round (its legs pass close to that water's ends) are not on its way
+            zs = [z for z in self.wet_zones if z.get("map") == m]
+
+            def skip(d):
+                return d2(d, mp) <= WET_NEAR_YD or any(d2(d, (z["x"], z["y"])) <= z["r"] for z in zs)
         with self.water_lock:
-            hits = self.water.hits(m, [[mp] + list(path)], yd)
+            hits = self.water.hits(m, [line], yd, skip=skip)
         if not hits:
             return None
         self.water_hit = {"where": "path", "hits": hits[:5]}
         return "停下：规划的" + self._water_text("路线", hits[0], danger_mod.d2(mp, hits[0]["at"]), hits[1:])
+
+    # --- water detours (wow commander 2026-12-13 msg_c9d39565e617) ----------------------------------------------------
+    # 09:5x-10:0x Elwynn / Duskwood (land with roads): the planned routes went through lakes and rivers again and again
+    # (out of Stormwind through the Elwynn lakes; Goldshire -> Nesingwary stopped for the remembered water at
+    # (-10090, 3); a dive in the small lake at (-9875, -530)); the operator added waypoints by hand and pulled the
+    # party out, more than ten minutes. path_plan takes no cost and says nothing of water; what is known here: the
+    # water memory (where moves stopped for water before) and, the tick the main starts to swim, the water's surface
+    # (W6a's entry z) against the route's checkpoints ahead. Either way the wet stretch becomes a no-go circle that
+    # the walk goes round as round a zone (zones.detour_line, _detour_now; one of zone_detour_max); none found: the
+    # stop as before, with the recorded waypoints routes that fit (water.routes_hint).
+    def _water_detour_memory(self, mp, seg, path):
+        """The planned route passes the water memory (_water_path, self.water_hit) -> round it (True), else False."""
+        c = self.cfg
+        m = (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map")
+        hits = (self.water_hit or {}).get("hits") or []
+        ids = {h["id"] for h in hits}
+        route = [list(q) for q in path if d2(q, mp) > WET_NEAR_YD]
+        with self.water_lock:
+            dives = [d for p in self.water.places if p["id"] in ids for d in p["dives"] if d2(d, mp) > WET_NEAR_YD]
+        near = [d for d in dives if danger_mod.line_d2(d, route or [list(mp)]) is not None
+                and danger_mod.line_d2(d, route or [list(mp)]) <= c["water_route_yd"]]
+        wet = near + [q for q in route if any(d2(q, d) <= c["water_route_yd"] for d in near)]
+        name = "水域（水下记忆第 " + "、".join(str(h["id"]) for h in hits[:3]) + " 处）"
+        zone = water_mod.wet_zone(wet, mp, m, name)
+        if zone is None:
+            self.log("water_detour", how="memory", ok=False, why="主力就在这片水里", ids=sorted(ids))
+            return False
+        ok = self._detour_now(mp, seg, force=zone, why=name)
+        self.log("water_detour", how="memory", ok=ok, ids=sorted(ids), zone=zone)
+        if ok:
+            self.water_hit = None
+            self.wet_zones.append(zone)
+        return ok
+
+    def _wet_ahead(self, mm, mp, seg):
+        """The tick the main starts to swim (W6a's swim_start, the surface known): the route ahead that lies more than
+        water_wet_depth_yd under that surface for water_detour_min_yd or more is remembered (water.json, as a W5 stop
+        is) and gone round -> True (a new walk began), else False (it swims on as before: W6a / W5)."""
+        c, w = self.cfg, self.w
+        w["wet_tried"] = True                          # once a walk (a detour's walk is a new one)
+        if not c["water_detour"] or (self.req or {}).get("ignore_water") or not w.get("path"):
+            return False
+        s = w.get("surf")
+        if not s:
+            return False
+        run, length = water_mod.wet_run(mp, w["path"], w.get("i") or 0, s["z"], c["water_wet_depth_yd"])
+        if not run or length < c["water_detour_min_yd"]:
+            return False
+        m = mm.get("map")
+        depth = s["z"] - min(q[2] for q in run)
+        self._water_learn(m, [r1(q) for q in water_mod.thin(run)],
+                          f"规划的路线在水下：主力在 {r1(mp)} 开始游泳，前面 {length:.0f} 码的路点在水面 z {s['z']:.1f} 以下"
+                          f"（最深 {depth:.0f} 码）")
+        name = f"水域（前面 {length:.0f} 码在水下）"
+        d = self.main_dry
+        back = list(d["pos"]) if d and d.get("map") == m and d2(d["pos"], mp) <= WET_NEAR_YD else None
+        zone = water_mod.wet_zone(run, back or mp, m, name)
+        nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+        if zone is not None and seg.get("basis") == "detour" and zones_mod.inside(w["target"], zone) \
+                and nxt is not None and nxt.get("kind") == "walk":
+            # this walk's end is a detour point that lies in this very water (a detour round a place the memory
+            # knows only a part of): skip it, the detour goes from here to the next walk's end
+            self.log("water_detour", how="skip", at=r1(mp), point=r1(w["target"]))
+            here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
+            del self.segments[self.seg_i]
+            self.segments[self.seg_i] = dict(nxt, **{"from": here})
+            for k, x in enumerate(self.segments):
+                x["n"] = k + 1
+            self._begin_segment()
+            seg = self.segments[self.seg_i]
+            self.w["wet_tried"] = True
+        ok = zone is not None and self._detour_now(mp, seg, force=zone, why=name, via=back)
+        if ok:
+            self.wet_zones.append(zone)
+        self.log("water_detour", how="swim", ok=ok, at=r1(mp), surface_z=round(s["z"], 1), wet_yd=round(length),
+                 deepest=round(depth, 1), zone=zone)
+        return ok
+
+    def _routes_hint(self, mp):
+        """The stop's hint: the recorded waypoints routes from here to this walk's end (water.routes_hint)."""
+        try:
+            m = (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map")
+            t = (self.w or {}).get("target")
+            return water_mod.routes_hint(m, mp, t, getattr(self.deps, "routes_dir", water_mod.ROUTES))
+        except Exception:  # noqa: BLE001  a hint only
+            return ""
 
     def _with_water_note(self, plan, v, main):
         """POST /api/longmove/plan (refuse_note): when the water memory refuses a start of this plan now (_water_start),
@@ -1543,10 +1642,11 @@ class Walker:
                         "zone": s["zone_blocked"]}
         return None
 
-    def _detour_now(self, mp, seg, force=None, why="禁行区"):
+    def _detour_now(self, mp, seg, force=None, why="禁行区", via=None):
         """Walking: the server's route of this walk passes a zone (force: that one, the straight line may miss it)
         -> the walk from here through detour points replaces the rest of this segment (True), or False when none is
-        found or zone_detour_max is used up."""
+        found or zone_detour_max is used up. via: a point to walk back to first, the detour from there (the main's
+        last dry point when it has just walked into water: _wet_ahead)."""
         c = self.cfg
         if self.zone_detours >= c["zone_detour_max"] or not self.w:
             return False
@@ -1556,9 +1656,12 @@ class Walker:
         if force is not None and force not in zs:
             zs = zs + [force]
         t = self.w["target"]
-        pts = zones_mod.detour_line(list(mp), list(t), zs, c["zone_detour_margin"], force=force)
+        a = list(via) if via is not None else list(mp)
+        pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force)
         if not pts:
             return False
+        if via is not None:
+            pts = [[round(x, 1) for x in a]] + pts
         if all(d2(q, mp) <= DETOUR_HERE_YD for q in pts):
             # a detour to where the main stands gets nowhere: the same plan, the same zone, the same detour again
             # (2026-12-13 05:20:18-05:20:28 Dustwallow: five detours 1 yd from the main every 2 s, then the stop);
@@ -1811,6 +1914,7 @@ class Walker:
         self._reset_timers()
         self.replans, self.t0 = 0, t0
         self.zone_detours = 0
+        self.wet_zones = []
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.near_resumes = 0
@@ -3474,6 +3578,8 @@ class Walker:
                 self._end_probe(mp, w)              # the move's end: can the main walk back from there?
             return self._next()
         self._swim_floor(mem, mp)                   # W6a: the lowest z of its steps while the main swims
+        if w.get("swim_start") and not w.get("wet_tried") and self._wet_ahead(mm, mp, seg):
+            return                                  # the route ahead lies under water: round it (msg_c9d39565e617)
         # someone short of air under water, the main included (W5, Supervisor msg_9405d7109706 / msg_f6a3591e5bf6;
         # 12-09 12:10:36 Hillsbrad: this walk set off from Owenheal and Owenfrost drowning 8 yd away; 13:05-13:07
         # Duskwood: it stepped all five along the river bed, and again right after their guards had surfaced them): no
@@ -3529,7 +3635,8 @@ class Walker:
                     self._water_learn(mm.get("map"), [r1(q) for q in pts],
                                       f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下）")
                     return self._stop(f"主力第 {n_dive} 次在 {r1(mp)} 附近潜到水下没气（这段路线在水下，长途移动走不过去），"
-                                      f"{self._up_text(to, how) + ' ' if to else '原地'}停下，交回执行者",
+                                      f"{self._up_text(to, how) + ' ' if to else '原地'}停下，交回执行者"
+                                      + (self._routes_hint(mp) if c["water_detour"] else ""),
                                       halt_at=to, air_from=mp, floor=how == "floor")
                 if to:
                     self._halt_main(to, air_from=mp, floor=how == "floor")
@@ -4177,9 +4284,15 @@ class Walker:
                 if self._detour_now(mp, seg, force=z, why=f"高等级怪 {first['name']}"):
                     self.danger_hit = None
                     return
-        bad = dbad or self._water_path(mp, w["path"])   # small-4 C: water on it
-        if bad:
-            return self._stop(bad)
+        if dbad:
+            return self._stop(dbad)
+        wbad = self._water_path(mp, w["path"])        # small-4 C: water on it
+        if wbad:
+            if self.cfg["water_detour"]:
+                if self._water_detour_memory(mp, seg, w["path"]):
+                    return                              # round it (wow commander msg_c9d39565e617)
+                wbad += self._routes_hint(mp)
+            return self._stop(wbad)
         mp = self._walk_pos(mp)                     # W6a: under a swim floor, the new path's depth below the main
         carrot, _ = self._carrot(mp, w, self._step(mem))   # the first step goes out in the same tick
         if self._start_hold(mem, self.deps.clock()):

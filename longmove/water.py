@@ -18,10 +18,17 @@ Data: data/longmove/water.json {"places": [{"id", "map", "at": [x, y, z] (the di
 "dives": [[x, y, z], ...], "t" (first stop, epoch s), "last_t", "stops", "why", "to"}], "next_id"}; read when the
 service starts (a file that cannot be read is set aside as water.bad-<time>.json and the memory starts empty, as the
 danger memory does), written at once after every change (a temp file, then a replace)."""
+import json
 import math
+from pathlib import Path
 
 from longmove.danger import line_d2
 
+ROUTES = Path(__file__).with_name("routes")   # longmove.waypoints' recorded routes
+HINT_NEAR_YD = 200.0     # a recorded route with a point this close (2-D) to the main and one to the walk's end: a hint
+HINT_END_YD = 300.0
+WET_R_MIN = 10.0         # a water zone's radius at least
+WET_EDGE_YD = 3.0        # ... beyond the wet points it was made from; the main this much outside it at least
 MERGE_YD = 10.0     # a new stop's dive point this close (3-D) to a place's dive point: the same place
 KEEP = 200          # places kept (the least recently stopped at go first)
 DIVES_MAX = 20      # dive points a place keeps (the newest)
@@ -110,10 +117,10 @@ class Memory:
             del self.places[:len(self.places) - self.keep]
         return p, True
 
-    def hits(self, map_, lines, yd):
+    def hits(self, map_, lines, yd, skip=None):
         """The places on map_ with a dive point within yd (2-D) of one of the polylines `lines` ([[point, ...], ...]),
         one per place with its nearest dive point -> [{"id", "map", "at", "yd", "t", "last_t", "stops"}], nearest
-        first."""
+        first. skip(dive point) True: that point does not count (the engine's water detours)."""
         out = []
         if _map(map_) is None:
             return out
@@ -122,6 +129,8 @@ class Memory:
                 continue
             best = None
             for d in p["dives"]:
+                if skip is not None and skip(d):
+                    continue
                 for ln in lines:
                     dd = line_d2(d, [q for q in ln if q is not None])
                     if dd is not None and dd <= yd and (best is None or dd < best[0]):
@@ -152,3 +161,82 @@ class Memory:
 def describe(h, now):
     """A hit -> the refusal's words (Supervisor's text): 'X 分钟前因为在水下停过（在 [x, y, z] 附近）'."""
     return f"{ago_text(now - h['last_t'])}前因为在水下停过（在 {h['at']} 附近）"
+
+
+def wet_zone(pts, mp, map_, name="水域"):
+    """The wet points of a route (path_plan checkpoints under water, remembered dive points) -> a no-go circle round
+    them for the detour {map, x, y, r, name, water}, kept WET_EDGE_YD clear of the main (a zone holding it is no
+    zone for the detour); None when the main stands in the middle of them (no way to keep it out)."""
+    pts = [q for q in pts if q is not None]
+    if not pts:
+        return None
+    xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    need = max(math.hypot(q[0] - cx, q[1] - cy) for q in pts) + WET_EDGE_YD
+    room = math.hypot(mp[0] - cx, mp[1] - cy) - WET_EDGE_YD
+    r = min(max(need, WET_R_MIN), room, 300.0)
+    if r < WET_R_MIN * 0.8:
+        return None
+    return {"map": map_, "x": round(cx, 1), "y": round(cy, 1), "r": round(r, 1), "name": name, "water": True}
+
+
+def wet_run(mp, path, i, surface_z, depth, look_yd=400.0, start_yd=40.0):
+    """The stretch of the route ahead (path from index i, at most look_yd along it) that lies more than depth under
+    the water's surface surface_z, starting within start_yd -> (its points, its length along the route) or ([], 0)."""
+    run, along, prev, length = [], 0.0, mp, 0.0
+    for q in path[i:]:
+        step = math.dist(prev, q)
+        along += step
+        if along > look_yd:
+            break
+        if q[2] < surface_z - depth:
+            if not run and along > start_yd:
+                break
+            if run:
+                length += step
+            run.append(list(q))
+        elif run:
+            break
+        prev = q
+    return run, length
+
+
+def thin(pts, keep=20):
+    """At most keep points, evenly picked (the first and the last kept)."""
+    if len(pts) <= keep:
+        return [list(q) for q in pts]
+    n = len(pts) - 1
+    return [list(pts[round(k * n / (keep - 1))]) for k in range(keep)]
+
+
+def routes_hint(map_, a, b, routes=ROUTES):
+    """The recorded waypoints routes (longmove/routes/*.json, not unsafe) on map_ that pass within HINT_NEAR_YD of a
+    (the main) and HINT_END_YD of b (the walk's end) -> the stop's hint text (always one: none found says how to make
+    one)."""
+    found = []
+    try:
+        files = sorted(Path(routes).glob("*.json"))
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pts = [q for q in (d.get("points") or []) if isinstance(q, (list, tuple)) and len(q) >= 2]
+        if not pts or d.get("map") != map_ or d.get("unsafe") or a is None or b is None:
+            continue
+        ia = min(range(len(pts)), key=lambda k: math.hypot(pts[k][0] - a[0], pts[k][1] - a[1]))
+        ib = min(range(len(pts)), key=lambda k: math.hypot(pts[k][0] - b[0], pts[k][1] - b[1]))
+        da = math.hypot(pts[ia][0] - a[0], pts[ia][1] - a[1])
+        db = math.hypot(pts[ib][0] - b[0], pts[ib][1] - b[1])
+        if da <= HINT_NEAR_YD and db <= HINT_END_YD and ia != ib:
+            found.append((da + db, d.get("name") or f.stem, ib < ia))
+    if not found:
+        return ("；没有已录好的 waypoints 路线经过这里：加一个岸上的中转点再出发，走通以后可以用 "
+                "python3 -m longmove.waypoints make 录一条")
+    found.sort()
+    return "；可以改用已录好的 waypoints 路线：" + "，或 ".join(
+        f"python3 -m longmove.waypoints walk {n}{' --reverse' if rev else ''} --from-nearest"
+        for _s, n, rev in found[:3])
+

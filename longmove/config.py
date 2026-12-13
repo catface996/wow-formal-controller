@@ -207,6 +207,15 @@ DEFAULTS_RANGED = {
     "zone_detour_danger": (1, 0, 1),
     "zone_detour_margin": (10.0, 2.0, 100.0),
     "zone_detour_max": (6, 0, 50),
+    # water detours (wow commander 2026-12-13 msg_c9d39565e617: Elwynn / Duskwood, land with roads, but the planned
+    # routes went through lakes and rivers again and again): a planned route that passes the water memory, or, the tick
+    # the main starts to swim, the stretch of the route ahead that lies more than water_wet_depth_yd under the water's
+    # surface for at least water_detour_min_yd, is gone round like a no-go zone (one of zone_detour_max); a start is
+    # no longer refused for the memory. None found: the stop says which recorded waypoints route to take instead.
+    # 0: as before (the start refused, the route stopped)
+    "water_detour": (1, 0, 1),
+    "water_detour_min_yd": (15.0, 0.0, 300.0),
+    "water_wet_depth_yd": (2.0, 0.5, 20.0),
     "danger_pack_n": (3, 2, 20),
     "danger_pack_yd": (30.0, 5.0, 100.0),
     # crowds (wow commander 2026-12-12 msg_d65f7a852fe8, the 17:42 Mirefin wipe; danger.py in_crowds): danger_crowd_n
