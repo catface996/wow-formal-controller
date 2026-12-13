@@ -601,7 +601,8 @@ class Outrank(unittest.TestCase):
             s.fight([ins, bazil])
             s.round()
             locks.append(s.lock())
-        self.assertEqual(locks, ["I"] * 9 + ["B"] * 2, "Taunt ready again 10 s after 1001: B from 1011")
+        # Taunt's 10 s from 1001 are timed 10.3 s (execute.COOLDOWN_PAD_S, wow commander msg_07bace904e5d): B from 1012
+        self.assertEqual(locks, ["I"] * 10 + ["B"], "Taunt ready again 10.3 s after 1001: B from 1012")
         s = Sim()
         s.ex.unavailable[TAUNT] = s.now[0] + 60                          # refused "not ready" lately
         s.ex.unavailable[MOCK] = s.now[0] + 60

@@ -293,6 +293,18 @@ class Gcd(unittest.TestCase):
         self.assertTrue(self.ex.ready("Taunt"), "the next round (0.9-1.1 s later) may cast it")
         self.assertTrue(self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1"})["ok"])
 
+    def test_a_spells_own_cooldown_is_timed_from_the_send_plus_the_pad(self):
+        """wow commander 2026-12-13 msg_07bace904e5d: 14:48-14:51 Owenfrost's Fire Blast (8 s) went out 7.95 s after the
+        last one, "ERR spell not ready (on cooldown)", 4 times. Its own cooldown is timed COOLDOWN_PAD_S (0.3) longer:
+        Taunt (10 s) is not ready 10.1 s after the cast, ready at 10.3 s."""
+        self.assertEqual(execute_mod.COOLDOWN_PAD_S, 0.3)
+        self.assertTrue(self.ex.execute({"do": "cast", "spell": "Taunt", "target": "m1"})["ok"])
+        self.assertAlmostEqual(self.ex.unavailable["Taunt"] - self.now[0], 10.3)
+        self.now[0] += 10.1
+        self.assertFalse(self.ex.ready("Taunt"))
+        self.now[0] += 0.2
+        self.assertTrue(self.ex.ready("Taunt"))
+
     def test_not_ready_later_is_the_spells_own_cooldown(self):
         self.assertTrue(self.ex.execute({"do": "cast", "spell": "Heroic Strike", "target": "m1"})["ok"])
         self.now[0] += execute_mod.GCD_S + 0.1

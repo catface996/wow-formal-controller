@@ -174,6 +174,7 @@ _TYPE_REFUSAL = re.compile(r"invalid target", re.IGNORECASE)
 INVALID_NAME_AFTER = 2   # a type-restricted spell refused so on this many mobs of one name: no mob of that name
                          # (mage.NO_SHEEP_NAME_AFTER: one refusal alone may be a mob that died just then)
 GCD_SPELL_S = 1.5        # a spell cooldown longer than the global one is marked when the spell is cast
+COOLDOWN_PAD_S = 0.3     # a spell's own cooldown is timed this much longer (the server's starts as the cast lands)
 COOLDOWN_END_S = 1.0     # "not ready" on a spell whose own cooldown this guard timed (it cast it): nearly over
 POWER_WAIT_S = 3.0
 OTHER_WAIT_S = 2.0
@@ -593,7 +594,9 @@ class Executor:
                 self.gcd_seen.clear()     # a cast went through: the global cooldown moves again
                 cd_until = None
                 if own_cd > GCD_SPELL_S:  # cast: its own cooldown runs now (Desperate Prayer 10 min, the shield 4 s)
-                    cd_until = self.unavailable[name] = now + own_cd
+                    # + COOLDOWN_PAD_S: the server's runs from the cast landing, not from the send (wow commander
+                    # 2026-12-13 msg_07bace904e5d: Fire Blast 8 s sent 7.95 s after the last, "spell not ready", 4 times)
+                    cd_until = self.unavailable[name] = now + own_cd + COOLDOWN_PAD_S
                 # what this acceptance set, so a failure the server reports later (events) can take it back
                 self.last_accept = {"spell": name, "ok_t": self.cast_ok_t, "at": now, "cd_until": cd_until, **before}
                 for item in opt.get("makes") or ():  # a conjure (Conjure Water): those items are in the bags again
