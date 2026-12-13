@@ -331,6 +331,184 @@ class Game:
         return Cl()
 
 
+class UnderWater(unittest.TestCase):
+    """wow commander 2026-12-13 msg_0b6b1de2af6c: 23:15-23:30 STV grind pulled Snapjaw Crocolisks in the river
+    (23:29 one at (-12142.1, -341.1, -0.9)); the five held their breath at about z 8.0 there (Owenheal 23:29:13 at
+    (-12152.6, -340.2, 8.0)), down to 15.5 s. A mob within WET_NEAR_YD of an under-water point and at most WET_DZ above
+    it is not pulled; one on the bank above is."""
+    MAIN = (-12109.8, -305.7, 11.2)
+    WET = [[-12152.6, -340.2, 8.0], [-12149.1, -348.6, 8.0]]
+
+    def rec(self, *mobs):
+        r = record(list(mobs))
+        for n in NAMES:
+            r["members"][n]["pos"] = list(self.MAIN)
+        return r
+
+    def croc(self):
+        return dict(mob(1, -12142.1, -341.1), name="Snapjaw Crocolisk", pos=[-12142.1, -341.1, -0.9])
+
+    def basilisk(self, z=12.5):
+        """On the bank: 24 yd from the croc (not its neighbour), 24 yd from the second under-water point, 4.5 yd above."""
+        return dict(mob(2, -12128.0, -360.0), name="Cold Eye Basilisk", pos=[-12128.0, -360.0, z])
+
+    def test_the_rule(self):
+        self.assertTrue(core.under_water([-12142.1, -341.1, -0.9], self.WET))
+        self.assertTrue(core.under_water([-12142.1, -341.1, 9.0], self.WET), "8.0 + WET_DZ 1: still the water")
+        self.assertFalse(core.under_water([-12142.1, -341.1, 9.1], self.WET), "above: the bank")
+        self.assertFalse(core.under_water([-12100.0, -341.1, -0.9], self.WET), "farther than 25 yd: not known")
+        self.assertFalse(core.under_water([-12142.1, -341.1, -0.9], []))
+
+    def test_the_croc_in_the_river_is_skipped_the_basilisk_on_the_bank_pulled(self):
+        center = [-12140.0, -335.0]
+        m, why = core.pick(self.rec(self.croc()), "Owentank", C, center, wet=self.WET)
+        self.assertIsNone(m)
+        self.assertIn("在水下 1 只", why)
+        m, why = core.pick(self.rec(self.croc(), self.basilisk()), "Owentank", C, center, wet=self.WET)
+        self.assertEqual(m["name"], "Cold Eye Basilisk", why)
+        m, why = core.pick(self.rec(self.basilisk(z=9.0)), "Owentank", C, center, wet=self.WET)
+        self.assertIsNone(m, "the same place 1 yd above the under-water point: the water")
+        m, _ = core.pick(self.rec(self.croc()), "Owentank", dict(C, water_ok=True), center, wet=self.WET)
+        self.assertEqual(m["name"], "Snapjaw Crocolisk", "--water-ok")
+        m, _ = core.pick(self.rec(self.croc()), "Owentank", C, center)
+        self.assertEqual(m["name"], "Snapjaw Crocolisk", "no under-water point known: as before")
+
+    def test_the_points_from_the_guards_logs_the_long_move_and_the_record(self):
+        w = World()
+        g, _ = grind(w, center=(-12140.0, -335.0))
+        logs = Path(tempfile.mkdtemp())
+        g.seed_logs = logs
+        now = runner.utc(w.t)
+        old = runner.utc(w.t - runner.WET_LOG_S - 10)
+        (logs / "decide_Owenheal.jsonl").write_text("\n".join(json.dumps(x) for x in [
+            {"t": now, "breath": "notice", "at": [-12152.6, -340.2, 8.0]},
+            {"t": now, "breath": "surface", "from": [-12155.4, -339.4, 8.0], "to": [-12156.1, -356.9, 10.4]},
+            {"t": now, "breath": "ok", "at": [-12109.0, -326.2, 10.2]},           # surfaced: not under water
+            {"t": old, "breath": "notice", "at": [-1.0, -1.0, 1.0]},                # older than WET_LOG_S
+        ]) + "\nnot json\n", encoding="utf-8")
+        g.water = lambda: [{"id": 8, "map": 0, "dives": [[-12261.3, -331.5, 8.2]]},
+                           {"id": 9, "map": 1, "dives": [[5.0, 5.0, 5.0]]}]
+        rec = self.rec()
+        for n in NAMES:
+            rec["members"][n]["map"] = 0
+        rec["members"]["Owenfrost"].update(breath={"remaining_sec": 40, "state": "draining"}, swimming=True,
+                                           pos=[-12150.0, -345.0, 7.5], status_age_s=0.4)
+        rec["members"]["Owenheal"].update(breath={"remaining_sec": 50, "state": "recovering"}, swimming=False,
+                                          pos=[-12109.0, -326.2, 10.2], status_age_s=0.4)   # refilling on the bank
+        rec["members"]["Owenlight"].update(breath={"remaining_sec": 20, "state": "draining"}, swimming=True,
+                                           pos=[-12120.0, -322.0, 10.8], status_age_s=30.0)   # stale: he is out
+        rec["members"]["Owenblade"].update(breath={"remaining_sec": 20, "state": "draining"}, swimming=None,
+                                           pos=[-12151.0, -352.0, 7.9], status_age_s=1.0)     # swimming unknown
+        g.learn_wet(rec, w.t)
+        pts = g.wet_points(w.t, rec)
+        self.assertIn([-12152.6, -340.2, 8.0], pts)
+        self.assertIn([-12155.4, -339.4, 8.0], pts)
+        self.assertIn([-12261.3, -331.5, 8.2], pts)
+        self.assertIn([-12150.0, -345.0, 7.5], pts, "the one holding his breath now")
+        self.assertNotIn([-1.0, -1.0, 1.0], pts)
+        self.assertNotIn([5.0, 5.0, 5.0], pts, "another map's dives")
+        self.assertNotIn([-12109.0, -326.2, 10.2], pts, "a bar refilling ashore (review-grind-water 2)")
+        self.assertNotIn([-12120.0, -322.0, 10.8], pts, "a 30 s old status (review-grind-water2 1)")
+        self.assertIn([-12151.0, -352.0, 7.9], pts, "draining, swimming unknown: counted")
+
+    def test_a_pair_with_its_companion_in_the_water_is_not_pulled(self):
+        """review-grind-water 1: a bank croc pulled with its companion 9 yd away in the river: no."""
+        center = [-12140.0, -335.0]
+        bank = dict(mob(3, -12134.0, -337.0), name="Snapjaw Crocolisk", pos=[-12134.0, -337.0, 12.5])   # 9.1 yd
+        m, why = core.pick(self.rec(bank, self.croc()), "Owentank", dict(C, water_ok=True), center, pairs=True,
+                           wet=self.WET)
+        self.assertEqual((m or {}).get("pair", {}).get("name"), "Snapjaw Crocolisk", ("a pair without the rule", why))
+        river = self.croc()
+        m, why = core.pick(self.rec(bank, river), "Owentank", C, center, pairs=True, wet=self.WET)
+        self.assertIsNone(m, why)
+        self.assertIn("在水下", why)
+
+    def test_points_kept_across_runs_and_learnt_while_fighting(self):
+        """review-grind-water 3-4: learnt on every tick (here while pulling), saved per map, read by the next run."""
+        w = World()
+        w.rec = self.rec(self.basilisk())
+        for n in NAMES:
+            w.rec["members"][n]["map"] = 0
+        g, _ = grind(w, center=(-12140.0, -335.0))
+        g.state = "pulling"
+        w.rec["members"]["Owenheal"].update(breath={"state": "draining", "remaining_sec": 30}, swimming=True,
+                                            pos=[-12152.6, -340.2, 8.0], status_age_s=0.5)
+        g.tick()
+        self.assertIn([-12152.6, -340.2, 8.0], [x[:3] for x in g.wet_kept["0"]])
+        g.wet_save_t = -1e18
+        g._save_wet(w.t + 100)
+        g2, _ = grind(w)
+        g2.wet_path = g.wet_path
+        g2.wet_kept = g2._load_wet()
+        self.assertIn([-12152.6, -340.2, 8.0], g2.wet_points(w.t, w.rec))
+
+    def test_dedupe_per_member_and_bad_numbers(self):
+        w = World()
+        g, _ = grind(w)
+        rec = self.rec()
+        for i, n in enumerate(NAMES):
+            rec["members"][n].update(map=0, swimming=True, breath={"state": "draining"}, status_age_s=0.5,
+                                     pos=[-12150.0 + 10 * i, -340.0, 8.0])
+        g.learn_wet(rec, w.t)
+        g.learn_wet(rec, w.t + 1)                     # nobody moved: nothing new
+        self.assertEqual(len(g.wet_kept["0"]), 5)
+        rec["members"]["Owenheal"]["pos"] = [-12150.5, -340.4, 8.1]   # into Owentank's 3 yd cell: nothing new
+        g.learn_wet(rec, w.t + 2)
+        self.assertEqual(len(g.wet_kept["0"]), 5, "one point a cell of the map (review-grind-water2 nit 3)")
+        g.wet_path.write_text(json.dumps({"0": [["1", "2", "3", "4"], [1, 2], [5.0, 6.0, 7.0, 8.0]]}))
+        self.assertEqual(g._load_wet(), {"0": [[1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]]}, "numbers (nit 4)")
+        g.wet_path.write_text('{"0": [[NaN, 1, 2, 3], [1, Infinity, 2, 3], [5.0, 6.0, 7.0, 8.0]]}')
+        self.assertEqual(g._load_wet(), {"0": [[5.0, 6.0, 7.0, 8.0]]}, "no NaN / inf (review-grind-water3 nit 2)")
+        self.assertFalse(core.under_water([1.0, 2.0, 3.0], [["x", 2.0, 3.0]]), "a bad number is no water")
+        g.water = lambda: [{"map": 0, "dives": [[1.0, "z", None]]}]
+        self.assertIsInstance(g.wet_points(w.t, rec), list)
+
+    def test_the_stop_saves_the_newest_points(self):
+        """review-grind-water2 item 2: grind stops (here at once: the stop file) -> wet.json has the points."""
+        w = World()
+        g, _ = grind(w)
+        g.wet_kept = {"0": [[1.0, 2.0, 3.0, 4.0]]}
+        g.wet_dirty, g.wet_save_t = True, w.t        # saved a moment ago: the 60 s would hold it back
+        (runner.LOGS / "grind.stop").write_text("")
+        try:
+            g.run()
+        finally:
+            (runner.LOGS / "grind.stop").unlink()
+        self.assertEqual(json.loads(g.wet_path.read_text()), {"0": [[1.0, 2.0, 3.0, 4.0]]})
+
+    def test_water_ok_in_the_loop(self):
+        w = World()
+        w.rec = self.rec(self.croc())
+        g, _ = grind(w, center=(-12140.0, -335.0))
+        g.cfg["water_ok"] = True
+        g.wet_points = lambda now, rec: list(self.WET)
+        for _ in range(3):
+            g.tick()
+            w.t += 1
+        self.assertTrue([c for c in w.calls if c[1] == "attack"], "--water-ok: the croc is pulled")
+
+    def test_unreadable_sources_are_none(self):
+        w = World()
+        g, _ = grind(w)
+        g.seed_logs = Path("/nonexistent/logs")
+
+        def boom():
+            raise OSError("gone")
+        g.water = boom
+        self.assertEqual(g.wet_points(w.t, record()), [])
+
+    def test_the_loop_skips_it(self):
+        w = World()
+        w.rec = self.rec(self.croc())
+        g, log = grind(w, center=(-12140.0, -335.0))
+        g.wet_points = lambda now, rec: list(self.WET)
+        for _ in range(3):
+            g.tick()
+            w.t += 1
+        self.assertFalse([c for c in w.calls if c[1] == "attack"], w.calls)
+        self.assertTrue(any("在水下" in str(x.get("wait") or x.get("why") or "") for x in lines(log)))
+
+
 class World:
     def __init__(self):
         self.t = 1000.0
@@ -358,7 +536,8 @@ def grind(world, center=(0.0, 0.0), **cfg):
     g = Grind(dict({"calm_s": 0.0}, **cfg), center=list(center) if center else None, clock=lambda: world.t,
               sleep=lambda s: None, client=Game(world), http=world.http, record=lambda: world.rec, log_path=log,
               zones=[], pull_mark=d / "pull.json", post=world.post, sheep=lambda: dict(world.sheep),
-              mob_zones_path=d / "mob_zones.json", seed_logs=d)   # never the live data/grind, never the live logs
+              mob_zones_path=d / "mob_zones.json", seed_logs=d,   # never the live data/grind, never the live logs
+              wet_path=d / "wet.json")
     g.calm_t = world.t - 100
     g.xp_t = world.t                                  # no xp line in the middle of a test
     return g, log

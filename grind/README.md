@@ -5,9 +5,18 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
 - **空等 60 秒后可以拉 2 只一组**（wow 指挥官 msg_79054a65455f；2026-12-13 20:12–20:14 STV Kurzen 营地空等 120 秒，`alone_yd` 20 和半径都不改）：连续 `PAIR_AFTER_S`（60）秒没有可拉的单只后，一只本来因为「旁边还有怪」被排除的怪，如果它 20 码内只有一只同伴、同伴离它不超过 `PAIR_YD`（10）码、同伴 20 码内没有第三只敌对、两只都是普通怪（不是精英 / 稀有 / 首领）、等级都不高于主力、同伴还没在打人，就可以拉（同伴不是目标也行，顺带打掉；单只永远优先）。每拉一组记一行 `pull_pair`（两只的名字、等级、离主力几码）、`apart_yd`、`waited_s`。今天那堆 3 只 Medicine Man（互相 3.3–9.3 码）仍然不拉。测试 `test_grind.Pairs`。
 - **`--level-below N`**（wow 指挥官 msg_762a6ef1b546；2026-12-13 21:05 STV 河边，L30 的 River Crocolisk 比 L36 主力低 6 级，默认的 5 级把它排除了）：最多比主力低 N 级的怪才拉（默认 5，和以前一样；0–8）。灰名怪永远不拉，灰名线按服务器的算法（`core.grey_level`，MaNGOS 的 XP::GetGrayLevel：5 级以下 0；39 级以下是 等级 − 5 − 等级÷10；59 级以下是 等级 − 1 − 等级÷5；60 级是 51），36 级是 28，所以 L36 用 `--level-below 8` 也只到 L29。look 返回的 `difficulty` 不用（服务器对 L36 把 L30–32 的怪也标成 trivial）。
 
+- **不拉水下的怪**（wow 指挥官 msg_0b6b1de2af6c；2026-12-13 23:15–23:30 STV，grind 在河里拉 Snapjaw Crocolisk（23:29 那只 z −0.9），五人反复潜水憋气，最少只剩 15.5 秒）：
+  - 水下的点来自三处：
+    1. 长途移动水下记忆（`data/longmove/water.json`）里主力当前地图上的潜水点；
+    2. 五个守护日志里最近 2 小时的水下呼吸行（notice / important / warning / stuck / unstuck / unfollow 的 `at`，surface 行的 `from`；每个文件只读最后 2 MB，每 60 秒重读）。日志里没有地图，只取离这次运行的中心 300 码内的点，按时间留最新的；
+    3. grind 自己每轮记下的：有人 breath 条在掉（`state` 是 draining、在游泳）时的位置。打架、拉怪、走路时也记；按人去重（离他上一个点 3 码内不记）；按地图存在 `data/grind/wet.json`，下次运行也用，每张图最多 2000 个点。breath 条在回涨（上岸后）不算。
+  - 一只怪离任何一个水下点水平 ≤ `WET_NEAR_YD`（25）码、而且 z ≤ 那个点的 z + `WET_DZ`（1）码，就当在水面以下，不拉；成对拉的时候它的同伴也要满足这一条。"没有合适的怪"里列成「在水下 N 只」。岸上比水下点高 1 码以上的照拉（2026-12-13 那里的人在 z 8.0 左右开始憋气，岸边是 z 10.2）。
+  - 点或坐标里有坏数字时当作没有水，不会让 grind 出错。
+  - `--water-ok` 关掉这条。测试 `test_grind.UnderWater`。
+
     python3 -m grind [--center x,y | --centers "0:x,y,z;0:x,y,z"] [--radius 80] [--minutes 10]
                      [--targets "A,B"] [--quest-targets] [--only-targets] [--empty-s 60]
-                     [--notify term_...] [--notify-role commander] [--parent-pid <控制台 pid>]
+                     [--notify term_...] [--notify-role commander] [--water-ok] [--parent-pid <控制台 pid>]
 
 停止：写 `logs/grind.stop`，或者 `--minutes` 到时、父进程退出、有人死亡、连续 3 场异常战斗时自己停下。停下时用 `--notify` 发一条 orca 消息；`--notify-role <角色>`（可以给多个）经采集发给注册了这个角色、收 grind 事件的会话（`collector/README.md`「Orca 会话注册、静止检测和包裹快满」）。日志在 `logs/grind.jsonl`。
 

@@ -35,6 +35,8 @@ def main(argv=None):
     ap.add_argument("--level-below", type=int, default=None,
                     help="pick mobs down to the main's level - this (default 5, at most 8); grey mobs (the server's "
                          "grey line, core.grey_level) never (wow commander msg_762a6ef1b546)")
+    ap.add_argument("--water-ok", action="store_true",
+                    help="also pull mobs below the water (default: a mob under water where someone dived is skipped)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -57,6 +59,7 @@ def main(argv=None):
         print("grind: --only-targets needs --targets or --quest-targets", file=sys.stderr)
         return 2
     cfg["only_targets"] = bool(a.only_targets)
+    cfg["water_ok"] = bool(a.water_ok)
     if a.centers:
         cs = []
         for part in a.centers.split(";"):

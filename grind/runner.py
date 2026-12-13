@@ -10,6 +10,7 @@
 Stops on its stop file (logs/grind.stop), --minutes, its parent gone (--parent-pid) or abnormal fights; the last
 line says why. It never moves anyone but by that one attack (the guards fight, loot+ loots)."""
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -40,6 +41,17 @@ WATER = ROOT / "data" / "longmove" / "water.json"
 EMPTY_LOG_S = 30.0       # no mob to pull: its reason logged at most this often (unless the missing targets change)
 MARK_TAIL_S = 5.0     # the pull mark holds this long past a fight's last tick (keep_mark)
 WATER_YD = 15.0          # a centre this close (2-D) to a remembered water place lies in the water
+# msg_0b6b1de2af6c: the under-water points (core.under_water) are read again this often, from the guards' breath lines
+# of the last WET_LOG_S (their tails, WET_TAIL_BYTES each), the long move's dives and the record's members holding
+# their breath; at most WET_MAX points kept (the newest)
+WET_EVERY_S, WET_LOG_S, WET_TAIL_BYTES, WET_MAX = 60.0, 7200.0, 2_000_000, 2000
+WET_BREATH = ("notice", "important", "warning", "stuck", "unstuck", "unfollow")   # lines whose "at" is under water
+# review-grind-water: the points are kept across runs (data/grind/wet.json, {map: [[x, y, z, t], ...]}, the newest
+# WET_MAX a map); points of the guards' logs (no map there) only within WET_NEAR_CENTER_YD of a centre of this run
+WET = ROOT / "data" / "grind" / "wet.json"
+WET_NEAR_CENTER_YD = 300.0
+WET_DEDUPE_YD = 3.0      # one point a 3 yd cell of the map (review-grind-water2 nit 3)
+WET_STATUS_FRESH_S = 2.0   # a breath bar from a status older than this is not trusted (review-grind-water2 item 1)
 LONGMOVE = "http://127.0.0.1:8772"
 ORCA = os.environ.get("ORCA_CLI") or shutil.which("orca") or "orca"   # --notify: the Orca CLI
 
@@ -81,6 +93,7 @@ class Grind:
     def __init__(self, cfg, center=None, notify=None, parent_pid=0, clock=time.time, sleep=time.sleep,
                  client=None, http=get_json, record=None, log_path=None, zones=None, pull_mark=None,
                  lootplus_root=None, post=post_json, sheep=None, water=None, mob_zones_path=None, seed_logs=None,
+                 wet_path=None,
                  notify_roles=(), notify_http=None):
         self.cfg = dict(core.DEFAULTS, **(cfg or {}))
         self.clock, self.sleep, self.http = clock, sleep, http
@@ -121,6 +134,12 @@ class Grind:
         self.first_go = True
         self.start_move = False    # the move now is that first one: not getting there ends grind
         self.water = water or self._water
+        self.wet, self.wet_t = [], -1e18      # msg_0b6b1de2af6c: under-water points (wet_points)
+        self.wet_path = WET if wet_path is None else Path(wet_path)
+        self.wet_kept = self._load_wet()       # {map: [[x, y, z, t], ...]} kept across runs (review-grind-water 4)
+        self.wet_cells = {m: {self._cell(x) for x in v} for m, v in self.wet_kept.items()}   # dedupe a map
+        self.wet_dirty, self.wet_save_t = False, -1e18
+        self.wet_err = None                    # the last learn / save error logged (once each)
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
         self.quest_dropped = {}                # msg_1b34a830e981: targets of other zones (name -> their zones)
         # msg_67bb4cbac3b0: --notify-role: the sessions of these roles, through the collector (collector/orca.py)
@@ -182,6 +201,135 @@ class Grind:
                     if isinstance(p, dict)]
         except (OSError, ValueError, AttributeError):
             return []
+
+    @staticmethod
+    def _pt3(q):
+        """[x, y, z] floats of q, or None (review-grind-water 10: a bad number never breaks the tick)."""
+        try:
+            out = [float(q[0]), float(q[1]), float(q[2])] if isinstance(q, (list, tuple)) and len(q) >= 3 else None
+        except (TypeError, ValueError):
+            return None
+        return out if out is not None and all(math.isfinite(v) for v in out) else None   # no NaN / inf (review 3)
+
+    @staticmethod
+    def _cell(q):
+        return (round(float(q[0]) / WET_DEDUPE_YD), round(float(q[1]) / WET_DEDUPE_YD), round(float(q[2]) / WET_DEDUPE_YD))
+
+    def _load_wet(self):
+        """{map: [[x, y, z, t], ...]} as numbers (review-grind-water2 nit 4: a string coordinate kept as read made
+        under_water fail for every mob)."""
+        try:
+            d = json.loads(self.wet_path.read_text(encoding="utf-8"))
+            out = {}
+            for k, v in (d or {}).items():
+                if not isinstance(v, list):
+                    continue
+                pts = []
+                for x in v:
+                    q = self._pt3(x)
+                    if q:
+                        try:
+                            t = float(x[3]) if len(x) > 3 else 0.0
+                        except (TypeError, ValueError):
+                            t = 0.0
+                        pts.append(q + [t])
+                out[str(k)] = pts[-WET_MAX:]
+            return out
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def _wet_error(self, what, e):
+        text = f"{what}: {type(e).__name__}: {str(e)[:160]}"
+        if text != self.wet_err:
+            self.wet_err = text
+            self.log(error=f"under-water points {text}")
+
+    def _save_wet(self, now, force=False):
+        """data/grind/wet.json at most every MOB_ZONES_SAVE_S; force (the stop, review-grind-water2 item 2): now."""
+        if not self.wet_dirty or (not force and now - self.wet_save_t < MOB_ZONES_SAVE_S):
+            return
+        self.wet_dirty, self.wet_save_t = False, now
+        try:
+            self.wet_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.wet_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.wet_kept), encoding="utf-8")
+            tmp.replace(self.wet_path)
+        except OSError as e:
+            self.wet_dirty = True                       # tried again (at the stop too; review-grind-water3 nit 1)
+            self._wet_error("save", e)
+
+    def learn_wet(self, rec, now):
+        """Every tick (review-grind-water 3: also while pulling / fighting / moving): a member whose breath bar drains
+        (status breath state "draining", swimming: review-grind-water 2, not a bar refilling ashore) is under water at
+        its position: kept for its map (deduped against that member's last point, review-grind-water 7)."""
+        for n, m in ((rec or {}).get("members") or {}).items():
+            if not isinstance(m, dict):
+                continue
+            b = m.get("breath")
+            if not isinstance(b, dict) or b.get("state") != "draining" or m.get("swimming") is False:
+                continue
+            age = m.get("status_age_s")                 # the bar is the last status's, the pos this round's look
+            if not isinstance(age, (int, float)) or age > WET_STATUS_FRESH_S:
+                continue                                # review-grind-water2 item 1: not a stale bar ashore
+            q, mp = self._pt3(m.get("pos")), m.get("map")
+            if q is None or mp is None:
+                continue
+            cells = self.wet_cells.setdefault(str(mp), set())
+            if self._cell(q) in cells:
+                continue
+            cells.add(self._cell(q))
+            pts = self.wet_kept.setdefault(str(mp), [])
+            pts.append([round(q[0], 1), round(q[1], 1), round(q[2], 1), round(now, 1)])
+            if len(pts) > WET_MAX:
+                del pts[:-WET_MAX]
+                self.wet_cells[str(mp)] = {self._cell(x) for x in pts}
+            self.wet_dirty = True
+        self._save_wet(now)
+
+    def wet_points(self, now, rec):
+        """Under-water points [[x, y, z], ...] near here (msg_0b6b1de2af6c): the long move's dives on the main's map,
+        the guards' breath lines of the last WET_LOG_S ("at" of WET_BREATH, "from" of a surface line; no map in them:
+        only within WET_NEAR_CENTER_YD of this run's centres), read again every WET_EVERY_S, and the points kept for
+        the main's map (learn_wet, across runs). Never raises."""
+        mp = (((rec or {}).get("members") or {}).get(self.main) or {}).get("map")
+        if now - self.wet_t >= WET_EVERY_S:
+            self.wet_t = now
+            pts = []
+            try:
+                for p in self.water() or []:
+                    if mp is None or p.get("map") == mp:
+                        pts += [q for q in (self._pt3(d) for d in p.get("dives") or []) if q]
+            except Exception:  # noqa: BLE001  the memory unreadable: the other sources
+                pass
+            centres = [self.center] if self.center else []
+            centres += [[float(c[1]), float(c[2])] for c in self.cfg.get("centers") or [] if len(c) >= 3
+                        and (mp is None or int(c[0]) == int(mp))]
+            cut = utc(self.clock() - WET_LOG_S)
+            found = []
+            for f in sorted(self.seed_logs.glob("decide_*.jsonl")) if self.seed_logs.exists() else []:
+                try:
+                    with open(f, "rb") as fh:
+                        fh.seek(max(0, f.stat().st_size - WET_TAIL_BYTES))
+                        text = fh.read().decode("utf-8", "replace")
+                except OSError:
+                    continue
+                for line in text.splitlines():
+                    if '"breath"' not in line:
+                        continue
+                    try:
+                        x = json.loads(line)
+                    except ValueError:
+                        continue                         # the cut first line too
+                    if not isinstance(x, dict) or str(x.get("t") or "") < cut:
+                        continue
+                    q = self._pt3(x.get("at") if x.get("breath") in WET_BREATH else
+                                  x.get("from") if x.get("breath") == "surface" else None)
+                    if q and (not centres or any(core.d2(q, c) <= WET_NEAR_CENTER_YD for c in centres)):
+                        found.append((str(x.get("t")), q))
+            found.sort(key=lambda tq: tq[0])             # review-grind-water 6: the newest kept, not by file name
+            self.wet = pts + [q for _, q in found[-WET_MAX:]]
+        kept = [x[:3] for x in self.wet_kept.get(str(mp), [])] if mp is not None else []
+        return self.wet + kept
 
     def in_water(self, map_, c):
         """The remembered water place within WATER_YD of centre c on map_ -> its id, else None."""
@@ -304,6 +452,10 @@ class Grind:
         if rec is None:
             return self._wait("采集记录不新鲜")
         self.learn_zones(rec, now)
+        try:
+            self.learn_wet(rec, now)               # every tick (review-grind-water 3)
+        except Exception as e:  # noqa: BLE001  never breaks the loop; said once
+            self._wet_error("learn", e)
         ms = rec.get("members") or {}
         if self.center is None:
             p = (ms.get(self.main) or {}).get("pos")
@@ -404,7 +556,8 @@ class Grind:
                 return self.move_to_center(now, mm, mp)
         self.skip = {k: v for k, v in self.skip.items() if v > now}
         pairs = self.empty_t is not None and now - self.empty_t >= core.PAIR_AFTER_S   # msg_79054a65455f
-        mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones, pairs=pairs)
+        wet = () if self.cfg.get("water_ok") else self.wet_points(now, rec)   # msg_0b6b1de2af6c
+        mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones, pairs=pairs, wet=wet)
         if mob is None:
             self.empty_t = now if self.empty_t is None else self.empty_t
             if self.cfg["centers"] and now - self.empty_t >= self.cfg["empty_s"]:
@@ -617,6 +770,10 @@ class Grind:
                 pass
         try:
             self.xp_line(self.clock(), final=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._save_wet(self.clock(), force=True)   # review-grind-water2 item 2: the newest points too
         except Exception:  # noqa: BLE001
             pass
         self.log(stopped=why, pulls=self.pulls, fights=self.fights, kills=self.kills)

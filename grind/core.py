@@ -36,7 +36,12 @@ DEFAULTS = {
     "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
     "near_center_yd": 30.0,   # the main this close to a centre counts as there
     "center_dz_yd": 30.0,     # ... and this far above / below its z: a warning line (center z_far)
+    "water_ok": False,        # True (--water-ok): mobs below the water are pulled too (under_water)
 }
+# wow commander 2026-12-13 msg_0b6b1de2af6c (23:15-23:30 STV: grind pulled Snapjaw Crocolisks in the river, the five
+# dived again and again, down to 15.5 s of breath): a mob within WET_NEAR_YD (2-D) of a point someone was under water
+# at (or the long move dived at) and at most WET_DZ above it lies below the surface: not pulled
+WET_NEAR_YD, WET_DZ = 25.0, 1.0   # 1: the swimmers lose breath at z ~8.0 there, the bank is 10.2 (review-grind-water 9)
 
 
 def d2(a, b):
@@ -162,11 +167,22 @@ def grey_level(lv):
     return lv - 9
 
 
-def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
+def under_water(p, wet):
+    """p ([x, y, z]) within WET_NEAR_YD (2-D) of an under-water point of wet and at most WET_DZ above it."""
+    try:
+        return p is not None and len(p) >= 3 and any(
+            d2(p, q) <= WET_NEAR_YD and float(p[2]) <= float(q[2]) + WET_DZ
+            for q in wet or () if q is not None and len(q) >= 3)
+    except (TypeError, ValueError):                   # review-grind-water 10: a bad number is no water
+        return False
+
+
+def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     """The mob to pull -> (mob, why) or (None, why not). A hostile (or, named in targets, neutral) normal creature within radius_yd of center (2-D),
     level main-level_below .. main+level_above, untouched (no target, full hp), no other living hostile within
     alone_yd of it nor within line_yd of the main's straight line to it, not in / behind a no-go zone; a mob named in
-    targets (a kill quest's, any case) before any other, then the nearest to the main; only_targets: no other."""
+    targets (a kill quest's, any case) before any other, then the nearest to the main; only_targets: no other. wet:
+    under-water points (msg_0b6b1de2af6c): a mob below the water there is not picked (unless water_ok)."""
     names = {str(x).strip().lower() for x in cfg.get("targets") or [] if str(x).strip()} | set(cfg.get("_quest") or ())
     ms = (record or {}).get("members") or {}
     mm = ms.get(main) or {}
@@ -210,12 +226,18 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
             if pair is None:
                 why["not_alone"] = why.get("not_alone", 0) + 1
                 continue
+            if wet and not cfg.get("water_ok") and under_water(pair.get("pos"), wet):
+                why["water"] = why.get("water", 0) + 1          # review-grind-water 1: its companion in the water
+                continue
             others = [o for o in others if o.get("id") != pair["id"]]   # its companion is no mob in the way
         if any(seg_dist(_pos(o), mp, p) <= cfg["line_yd"] for o in others):
             why["line"] = why.get("line", 0) + 1
             continue
         if inside_zone(p, zones) or line_zone(mp, p, zones):
             why["zone"] = why.get("zone", 0) + 1
+            continue
+        if wet and not cfg.get("water_ok") and under_water(p, wet):
+            why["water"] = why.get("water", 0) + 1
             continue
         out.append(((0 if wanted else 1) + (2 if pair else 0), d2(mp, p), dict(m, pair=pair) if pair else m))
     if not out:
@@ -229,7 +251,7 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
 
 WHY_ZH = (("far", "在半径外"), ("level", "等级不合适"), ("big", "精英 / 稀有 / 首领 / 非生物"), ("busy", "已被别人打"),
           ("not_alone", "旁边还有怪"), ("line", "路上有怪"), ("zone", "在禁行区"), ("bounds", "在范围外"),
-          ("skip", "刚放弃过"))
+          ("skip", "刚放弃过"), ("water", "在水下"))
 
 
 def empty_why(why, names, mobs, center, cfg, disp=None):
