@@ -394,6 +394,20 @@ function formatLongmove(r, t) {
       text: `长途移动：${r.name || '码头'} 的码头点是船在水上的停靠点 ${xyz(r.pier)}（没有实测的栈桥点），路线在 ${xyz(r.wet)} 下到水里；`
         + `停在最后一个干燥的路点 ${xyz(r.at)}（离停船点 ${r.pier_yd ?? '?'} 码），到了就交回执行者` };
   }
+  // its refused game calls (commander msg_f81c2d4d0d70 (3): 17:13:55-17:15:08, 24 move_to to the flying Owenfrost):
+  // a run of the same member, tool and error folds into one row ×N (placer: foldAs stands in for the member)
+  if (r.event === 'call_failed') {
+    const err = String(r.error || '?').replace(new RegExp(`^${r.tool || ''}: (ERR )?`), '');
+    const a = r.args && r.args.x != null ? ` ${xyz([r.args.x, r.args.y, r.args.z])}` : '';
+    return { t, type: 'fail', cls: 'c-error', label: '长途调用', key: 'error', who: r.member || null,
+      text: `长途移动给 ${r.member || '?'} 的 ${r.tool || '?'}${a} 被拒绝：${err}`,
+      foldAs: `longmove:${r.member || ''}`, sig: `call_failed|${r.member || ''}|${r.tool || ''}|${err}` };
+  }
+  if (r.event === 'ride_astray') {
+    const who = Object.entries(r.members || {}).map(([n, w]) => `${n}（${w}）`).join('、') || '?';
+    return { t, type: 'event', cls: 'c-error', label: '分开', key: 'error',
+      text: `长途移动：${who} 不在${r.kind === 'tram' ? '地铁站' : '码头'}（这次乘坐的地图 map ${r.ride_map ?? '?'}，阶段 ${r.stage || '?'}）：等他回来，不给他发 move_to、不上车，60 秒还不在就停下` };
+  }
   if (r.event !== 'backoff') return null;
   const more = `${r.flips ? `；这一分钟里还变过 ${r.flips} 次` : ''}${r.late_s ? `；${r.late_s} 秒前就变了（一分钟只记一行）` : ''}`;
   if (r.backoff === 'start') {
@@ -1255,7 +1269,7 @@ function placer(on, gapS) {
       joined.endT = f.t; joined.endSeq = f.seq;
       return { group: joined, merged: true };
     }
-    const m = f.member;
+    const m = f.member || f.foldAs || null; // foldAs: a row of no member that folds as one (longmove's call_failed)
     const g = m ? last.get(m) : null;
     if (on && g && !g.dead && (!gapS || secs(f.t) - secs(g.endT) <= gapS)) {
       if (f.sig && g.sig === f.sig) { g.count++; g.lastF = f; g.endT = f.t; g.endSeq = f.seq; return { group: g, merged: true }; }
@@ -1548,11 +1562,23 @@ function readFailAlert(s) {
   return f ? `⚠ 采集连续 ${f.rounds} 轮一个人都读不到${f.seconds != null ? `（${f.seconds} 秒）` : ''}，守护全部看不见游戏：${f.error}` : '';
 }
 
+// members not on the main's map for OFF_MAP_S or more (commander msg_f81c2d4d0d70 (3); main.js offMap): one red line in
+// the top bar with each one's map, the main's map, flying; a fresh record only (a ride's entrance flips maps for a moment)
+const OFF_MAP_S = 5;
+function offMapAlert(s) {
+  const c = s && s.collector;
+  if (!c || !(c.ageS < Math.max(3, 2.5 * (c.pollS || 1))) || !Array.isArray(c.offMap)) return '';
+  const off = c.offMap.filter((x) => (x.offS || 0) >= OFF_MAP_S);
+  if (!off.length) return '';
+  const who = off.map((x) => `${x.name}（map ${x.map}${x.zone ? ' ' + x.zone : ''}${x.flying ? '，在飞行' : ''}）`).join('、');
+  return `⚠ ${who} 不在同一张图：主力${c.main ? ' ' + c.main + ' ' : ''}在 map ${c.mainMap ?? '?'}，队伍分开了`;
+}
+
 async function refresh() {
   const s = await window.guard.status();
   lastStatus = s;
   renderCards(s);
-  const alert = [readFailAlert(s), guardAlert(s)].filter(Boolean).join('\n');
+  const alert = [readFailAlert(s), offMapAlert(s), guardAlert(s)].filter(Boolean).join('\n');
   $('#alert').textContent = alert;
   $('#alert').classList.toggle('show', !!alert);
   const stopped = s.daemons.filter((d) => d.stopFile).map((d) => d.label);

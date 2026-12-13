@@ -5849,7 +5849,7 @@ class Walker:
                 txt = "、".join(f"{n}（{w}）" for n, w in sorted(astray.items()))
                 if r.get("astray_log") != astray:
                     r["astray_log"] = dict(astray)
-                    self.log("ride_astray", stage=r["stage"], members=astray, ride_map=c["tram_map"] if tram else
+                    self.log("ride_astray", kind=r["kind"], stage=r["stage"], members=astray, ride_map=c["tram_map"] if tram else
                              (mem.get(self.main) or {}).get("map"))
                 if now - r["astray_t"] > c["enter_max_s"]:
                     return self._stop(f"{txt} 不在{'地铁站' if tram else '码头'} {c['enter_max_s']:.0f} 秒，队伍分开了",

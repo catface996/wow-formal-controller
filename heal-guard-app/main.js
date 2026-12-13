@@ -144,6 +144,23 @@ function writeCollectorConfig(pollS, statusS) {
 // (records this app saw: the window may poll slower than the rounds) and since when (the first such record's ts)
 const readFail = { seq: null, rounds: 0, since: null };
 
+// members not on the main's map (lizard brain 2026-12-13, commander msg_f81c2d4d0d70 (3): 17:13 Deeprun Tram, Owenheal
+// and Owenfrost flipped back to map 0 while the other three were in the tram (map 369), seen only in common's log):
+// name -> since when (ms) it is off; the main's map, or with no main the map most members are on
+const offSince = new Map();
+function offMap(d, mainName, nowMs = Date.now()) {
+  const ms = Object.entries(d.members || {}).filter(([, v]) => v && v.ok !== false && v.map != null);
+  const count = new Map();
+  for (const [, v] of ms) count.set(v.map, (count.get(v.map) || 0) + 1);
+  const main = ms.find(([n]) => n === mainName);
+  const want = main ? main[1].map : [...count.entries()].sort((x, y) => y[1] - x[1])[0]?.[0];
+  const off = ms.filter(([, v]) => want != null && v.map !== want);
+  for (const n of [...offSince.keys()]) if (!off.some(([m]) => m === n)) offSince.delete(n);
+  for (const [n] of off) if (!offSince.has(n)) offSince.set(n, nowMs);
+  return { mainMap: want ?? null, offMap: off.map(([n, v]) => ({ name: n, map: v.map, zone: v.zone || null, flying: v.flying === true,
+    offS: Math.round((nowMs - offSince.get(n)) / 100) / 10 })) };
+}
+
 // what the collector is doing now, from its last record; who is main, from common's file
 function collectorNow() {
   const d = readJson(files().snapshot);
@@ -164,7 +181,7 @@ function collectorNow() {
   return { seq: d.seq, ageS: Math.round((Date.now() / 1000 - d.ts) * 10) / 10, pollS: d.poll_s, statusS: d.status_s, ms: d.round_ms,
     ok: okN, total, failed: d.failed || [], mobs: (d.mobs || []).length, allFailRounds: readFail.rounds,
     allFailS: readFail.since != null ? Math.max(0, Math.round(Date.now() / 1000 - readFail.since)) : null, firstError,
-    main: m && m.main ? m.main.name ?? null : undefined,
+    main: m && m.main ? m.main.name ?? null : undefined, ...offMap(d, m && m.main ? m.main.name : null),
     fighting: Object.entries(d.members || {}).filter(([, v]) => v && v.combat === true).map(([k]) => k) };
 }
 
@@ -617,7 +634,8 @@ function send(lines, reset = false) {
 const LOOT_ONLY = ['summary', 'yield', 'stop', 'unsure', 'manual', 'destroy', 'method', 'auto_off', 'error', 'need_vendor', 'sheep_read'];
 const lootKey = (rec) => !!rec && (LOOT_ONLY.includes(rec.loot) || (rec.loot === 'skip' && /包满/.test(String(rec.why || ''))));
 const LONGMOVE_ONLY = ['backoff', 'deck_breath', 'deck_all_off', 'deck_handoff', 'deck_handoff_back', 'sheep_read',
-  'stop', 'dive', 'stuck', 'dock_wet']; // the last four: commander msg_1bfdbec8e649 b1
+  'stop', 'dive', 'stuck', 'dock_wet', // those four: commander msg_1bfdbec8e649 b1
+  'call_failed', 'ride_astray']; // its refused game calls, folded in the renderer, and a ride's member away (msg_f81c2d4d0d70)
 const EXTRA_LOGS = [{ src: 'longmove', base: 'longmove', only: (rec) => !!rec && LONGMOVE_ONLY.includes(rec.event) },
   { src: 'lootplus', base: 'lootplus', only: lootKey }];
 function sources() {

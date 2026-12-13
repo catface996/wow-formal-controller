@@ -119,6 +119,13 @@ check('read fail: a skipped seq still counts', f3.allFailRounds === 2, f3);
 snap(14, ['Owentank']); const f0 = j(M.collectorNow());
 check('read fail: one member read -> 0', f0.allFailRounds === 0 && f0.allFailS === null && f0.firstError === 'Owenheal：other', f0);
 snap(15, []); snap(2, []); check('read fail: a restarted collector (lower seq) counts from 1', j(M.collectorNow()).allFailRounds === 1);
+// members off the main's map (commander msg_f81c2d4d0d70 (3)): the main's map, else the map most are on
+fs.writeFileSync(path.join(tmp, 'data', 'snapshot.json'), JSON.stringify({ seq: 20, ts: Date.now() / 1000, poll_s: 1, ok: ['Owentank'], mobs: [],
+  members: { Owentank: { id: '2136', map: 369 }, Owenlight: { id: '2135', map: 369 }, Owenblade: { id: '2139', map: 369 },
+    Owenheal: { id: '2137', map: 0, zone: 'Dun Morogh' }, Owenfrost: { id: '2138', map: 0, flying: true }, Gone: { ok: false, map: 1 } } }));
+const om = j(M.collectorNow());
+check('off map: the two on map 0, by the majority (no main file)', om.mainMap === 369 && om.offMap.map((x) => `${x.name}/${x.map}/${x.flying}`).join(',') === 'Owenheal/0/false,Owenfrost/0/true'
+  && om.offMap.every((x) => x.offS === 0), om);
 M.collectorNow(); snap(5, ['Owentank']); M.collectorNow(); // leave a good record for the checks below
 const s = j(M.status());
 check('status has 7 modules', s.daemons.length === 7 && s.daemons.every((d) => d.paths.log.startsWith(tmp)), s.daemons.map((d) => d.paths.log));
@@ -154,7 +161,7 @@ const rsandbox = {
   setInterval() {}, setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, console, confirm: () => true, Date, isNaN,
 };
 const R = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'renderer', 'renderer.js'), 'utf8')}
-;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, allVisible,
+;({ format, actText, resultText, resultParts, nodePath, placer, procSummary, refresh, refreshProcs, locate, P, allRows, keyRows, cards, guardAlert, readFail, readFailAlert, offMapAlert, allVisible,
     TYPE_LABEL, KEY_TIP, MAX_ALL, hhmmss })`, rsandbox, { filename: 'renderer.js' });
 const TYPES = Object.keys(R.TYPE_LABEL);
 
@@ -354,6 +361,26 @@ check('longmove backoff end without its numbers', !/undefined/.test(f.text) && f
 // the long move's stops, dives, strikes and an unmeasured pier's dry end reach the console (commander msg_1bfdbec8e649 b1)
 check('longmove: stop / dive / stuck / dock_wet pass main.js', ['stop', 'dive', 'stuck', 'dock_wet'].every((e) => moveOnly({ event: e }))
   && !moveOnly({ event: 'step' }) && !moveOnly({ event: 'path' }));
+// its refused calls fold into one row ×N, and a ride's member away (commander msg_f81c2d4d0d70 (2)(3))
+check('longmove: call_failed / ride_astray pass main.js', moveOnly({ event: 'call_failed' }) && moveOnly({ event: 'ride_astray' }));
+const cf = (sec, x = -12.6, who = 'Owenfrost', err = "move_to: ERR you're on a flight path — you can't move until you land (poll status.flying)") => ({
+  ...R.format({ raw: '', rec: { t: T(sec), event: 'call_failed', seq: sec, member: who, tool: 'move_to', args: { x, y: 9.7, z: -3.6 }, error: err }, daemon: 'longmove', member: null }),
+  member: null, seq: sec });
+f = j(cf(1));
+check('longmove call_failed', f.type === 'fail' && f.key === 'error' && f.label === '长途调用' && f.who === 'Owenfrost'
+  && f.text === "长途移动给 Owenfrost 的 move_to (-13, 10, -4) 被拒绝：you're on a flight path — you can't move until you land (poll status.flying)", f);
+{
+  const place = R.placer(true, 15);
+  const rows = [cf(1), cf(4), cf(7, -45.4), cf(10), cf(13, -12.6, 'Owenheal'), cf(16, -12.6, 'Owenfrost', 'move_to: ERR server busy')];
+  const gsCF = [];
+  for (const r of rows) { const p = place(r); if (!p.merged && !p.absorbed) gsCF.push(p.group); }
+  check('longmove call_failed folds: same member, tool, error (any point)', gsCF.map((x) => x.count).join(',') === '4,1,1', gsCF.map((x) => x.count));
+}
+f = g({ event: 'ride_astray', kind: 'tram', stage: 'station', members: { Owenfrost: '在飞行', Owenheal: '在 map 0' }, ride_map: 369 }, 'longmove', null);
+check('longmove ride_astray', f.key === 'error' && f.label === '分开'
+  && f.text.startsWith('长途移动：Owenfrost（在飞行）、Owenheal（在 map 0） 不在地铁站（这次乘坐的地图 map 369，阶段 station）'), f);
+f = g({ event: 'ride_astray' }, 'longmove', null);
+check('longmove ride_astray without its fields', !/undefined|null/.test(f.text), f);
 f = g({ event: 'stop', seq: 47, why: '前方有高等级怪：Coral Shark（47 级精英）', segment: 1, split: null, after_s: 79.8 }, 'longmove', null);
 check('longmove stop: a key error', f.type === 'fail' && f.key === 'error' && f.label === '长途停下'
   && f.text === '长途移动停下（第 1 段，出发 80 秒后）：前方有高等级怪：Coral Shark（47 级精英）', f);
@@ -2133,6 +2160,14 @@ async function linuxChecks() {
   check('read fail: collector not running -> none', R.readFail({ daemons: [{ ...RUN, running: false }], collector: rc(9) }) === null);
   const ra = R.readFailAlert({ daemons: [RUN], collector: rc(3) });
   check('read fail: alert names rounds and the error', /连续 3 轮一个人都读不到/.test(ra) && /wow_owenzb is not in/.test(ra), ra);
+  // members off the main's map for 5 s or more: a red line in the top bar (commander msg_f81c2d4d0d70 (3))
+  const oc = (offS, ageS = 1) => ({ ageS, pollS: 1, main: 'Owentank', mainMap: 369,
+    offMap: [{ name: 'Owenheal', map: 0, zone: 'Dun Morogh', flying: false, offS }, { name: 'Owenfrost', map: 0, zone: null, flying: true, offS }] });
+  check('off map: under 5 s -> none', R.offMapAlert({ collector: oc(4.9) }) === '');
+  check('off map: an old record -> none', R.offMapAlert({ collector: oc(30, 60) }) === '');
+  check('off map: none off -> none', R.offMapAlert({ collector: { ageS: 1, pollS: 1, offMap: [] } }) === '' && R.offMapAlert({ collector: { ageS: 1 } }) === '');
+  const oa = R.offMapAlert({ collector: oc(5) });
+  check('off map: the alert', oa === '⚠ Owenheal（map 0 Dun Morogh）、Owenfrost（map 0，在飞行） 不在同一张图：主力 Owentank 在 map 369，队伍分开了', oa);
   const keep = { collector: realStatus.collector, daemons: realStatus.daemons };
   realStatus.collector = { ...(keep.collector || {}), ...rc(5), seq: 9, ok: 0, total: 5, failed: [], mobs: 0 };
   realStatus.daemons = keep.daemons.map((d) => (d.id === 'collector' ? { ...d, running: true, pid: 4242, mode: 'live', heartbeatAge: 1 } : d));
