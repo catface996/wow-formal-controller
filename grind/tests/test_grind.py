@@ -187,6 +187,7 @@ class World:
         self.lm = {"phase": "idle"}
         self.lp = {"status": "idle", "hold": None}
         self.posts, self.post_answer = [], {"ok": True}
+        self.sheep = {}
 
     def http(self, url, timeout=1.5):
         return self.lp if url.endswith("/api/loot") else self.lm
@@ -203,7 +204,7 @@ def grind(world, center=(0.0, 0.0), **cfg):
     log = d / "grind.jsonl"
     g = Grind(dict({"calm_s": 0.0}, **cfg), center=list(center) if center else None, clock=lambda: world.t,
               sleep=lambda s: None, client=Game(world), http=world.http, record=lambda: world.rec, log_path=log,
-              zones=[], pull_mark=d / "pull.json", post=world.post)
+              zones=[], pull_mark=d / "pull.json", post=world.post, sheep=lambda: dict(world.sheep))
     g.calm_t = world.t - 100
     g.xp_t = world.t                                  # no xp line in the middle of a test
     return g, log
@@ -231,6 +232,24 @@ class Loop(unittest.TestCase):
         g.tick()
         self.assertEqual((g.state, g.kills, g.abnormal), ("idle", 1, 0))
         self.assertTrue(any(x.get("fight") == "end" for x in lines(log)))
+
+    def test_a_live_sheep_no_new_pull(self):
+        w = World()
+        w.sheep = {"9": w.t + 25}
+        g, log = grind(w)
+        self.assertIsNone(g.tick())
+        self.assertEqual(w.calls, [])
+        self.assertIn("被变羊", lines(log)[-1]["wait"])
+        w.sheep = {}                                   # the tank killed it
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_marks_unreadable_goes_on(self):
+        w = World()
+        g, _ = grind(w)
+        g.sheep = lambda: 1 / 0
+        g.tick()
+        self.assertEqual([c[1] for c in w.calls], ["attack"])
 
     def test_a_pull_marks_it_for_loot_plus(self):
         w = World()

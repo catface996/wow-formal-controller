@@ -10,7 +10,7 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
 
 ## 每秒一轮（`runner.py`；规则是纯函数，在 `core.py`）
 
-- **开怪的条件**：全队活着、都读得到；没人在战斗；离上一场打完已过 `calm_s`（4）秒；loot+ 已经为上一场写出新一轮的汇总（最多等 `loot_wait_s` 20 秒）；长途移动不在走；loot+ 不是 running / waiting 状态，也没加锁（让位 yielded 不算忙）；所有人血量 ≥ `hp_min`（70%）；治疗、法师蓝 ≥ `mana_min`（60%）。
+- **开怪的条件**：全队活着、都读得到；没人在战斗；离上一场打完已过 `calm_s`（4）秒；loot+ 已经为上一场写出新一轮的汇总（最多等 `loot_wait_s` 20 秒）；长途移动不在走；loot+ 不是 running / waiting 状态，也没加锁（让位 yielded 不算忙）；还没有活着的羊（`data/marks` 里守护的变羊标记，坦克已经开打的 woken 不算；用户规则"还有被变羊后的怪没有击杀的时候，不能向下一个目标移动"，指挥官 2026-12-13 msg_0efb8c86afe9：没有别的怪在打队伍时坦克会去打羊，grind 只等它打掉，不拉下一只；标记读不了就照旧不管）；所有人血量 ≥ `hp_min`（70%）；治疗、法师蓝 ≥ `mana_min`（60%）。
 - **挑怪**（`core.pick`）：离中心 `radius_yd`（80）码内；敌对的普通 creature，不挑精英、稀有、首领、NPC；等级在主力 −`level_below`（5）到 +`level_above`（2）之间；没目标、满血（没被别人动过）；`alone_yd`（20）码内没有别的敌对怪；主力到它的直线 `line_yd`（15）码内没有别的敌对怪；不在禁行区（`data/longmove/zones.json`）里，主力到它的直线也不穿过禁行区。`--targets` 里的名字和 `--quest-targets` 算出的任务怪排最前，然后按离主力从近到远；加 `--only-targets` 时只挑这些名字。
 - **开怪**：先写 `data/grind/pull.json`（`{member, t, until}`）。loot+ 看到这个标记，就知道主力往怪那边走是 grind 的移动，不会当成别人在移动他而让位。然后发 `attack`，坦克自己跑过去。`pull_s`（15）秒内没进入战斗，就发 `stop_attack`，这只怪 `skip_s`（300）秒内不再挑。
 - **战斗中**：记录异常（`core.fight_trouble`）：2 只以上在打队伍、精英 / 稀有 / NPC 在打队伍、有人血量低于 `low_hp`（30%）。有人死亡立刻停。打完一场有异常就计数，连续 `abnormal_max`（3）场异常就停。不是 grind 拉的怪打过来时，交给守护打，打完再继续。

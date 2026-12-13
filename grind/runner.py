@@ -21,6 +21,7 @@ from pathlib import Path
 from collector import config as ccfg
 from collector import logfile, mcp
 from collector.runner import ParentWatch, pid_alive
+from decide import marks
 
 from . import core
 
@@ -60,10 +61,15 @@ def get_json(url, timeout=1.5):
         return None
 
 
+def live_sheep():
+    """The live guards' sheep marks still running ({mob id: until}; data/marks, a woken one left out: decide/marks.py)."""
+    return dict(marks.read_all(time.time()).get("sheep") or {})
+
+
 class Grind:
     def __init__(self, cfg, center=None, notify=None, parent_pid=0, clock=time.time, sleep=time.sleep,
                  client=None, http=get_json, record=None, log_path=None, zones=None, pull_mark=None,
-                 lootplus_root=None, post=post_json):
+                 lootplus_root=None, post=post_json, sheep=None):
         self.cfg = dict(core.DEFAULTS, **(cfg or {}))
         self.clock, self.sleep, self.http = clock, sleep, http
         c = ccfg.load()
@@ -98,6 +104,7 @@ class Grind:
         self.first_go = bool(cs)   # the first ready tick: the main far from centres[0] -> the long move walks there
         self.quest_t, self.quest = -1e9, {}   # quest_targets() of the last read (name -> why)
         self.loot_mark = None    # loot+'s last summary when a fight ended: wait for a newer one (loot_wait_s)
+        self.sheep = sheep or live_sheep   # -> {mob id: until} of the live guards' sheep marks
 
     # ---- io
     def log(self, **rec):
@@ -163,7 +170,16 @@ class Grind:
 
     # ---- the tick
     def blocked(self):
-        """None when nobody else leads now, else why: the long move walking, loot+ running / held."""
+        """None when nobody else leads now, else why: the long move walking, loot+ running / held, a live sheep (the
+        user's rule via msg_15b81ba90095 "还有被变羊后的怪没有击杀的时候，不能向下一个目标移动"; commander msg_0efb8c86afe9:
+        no other mob fights the party, so the tank opens on it, decide/trees/tank.py sheep_left)."""
+        try:
+            sh = self.sheep()
+        except Exception:  # noqa: BLE001  the marks unreadable: not known, as before this check
+            sh = None
+        if sh:
+            left = max(sh.values()) - self.clock()
+            return f"还有 {len(sh)} 只被变羊的怪没杀（变羊最多还剩 {left:.0f} 秒）：等坦克打掉它再拉下一只"
         lm = self.http(f"{LONGMOVE}/api/longmove?brief=1")
         if lm is None:
             return "长途移动读不到"

@@ -2224,6 +2224,56 @@ class StatusOnly(unittest.TestCase):
         self.assertIsNone(s.lock(), "the server called it dead")
 
 
+class SheepNoTarget(unittest.TestCase):
+    """Commander 2026-12-13 msg_0efb8c86afe9: a sheep whose record target is nobody (01:47:25, a Witch Doctor sheeped
+    before it had a target) is a sheep left as well: nothing else fighting the party -> the tank opens on it, also once
+    the fight sign is gone (its own fight goes on: flags sheep_fight); another mob fighting the party -> not."""
+
+    def sim(self, combat=True, sheep_at=(3, 1, 0), others=()):
+        s = Sim()
+        s.mobs = [mob("B", sheep_at)] + list(others)          # no target, no attacking
+        if combat:
+            s.set("Owentank", combat=True)
+        s.mark("Owenfrost", "sheep", "B", 20)
+        return s
+
+    def test_in_the_fight_opened_on(self):
+        s = self.sim()
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], act(d).get("do"), act(d).get("target")), ("B", P + "sheep_only", "attack", "B"))
+
+    def test_out_of_the_fight_the_tank_still_opens_on_it(self):
+        s = self.sim(combat=False)
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"], act(d).get("do"), act(d).get("target")), ("B", P + "sheep_only", "attack", "B"))
+        self.assertIn("only sheep left", act(d)["why"])
+
+    def test_far_one_out_of_the_fight_stepped_out_to(self):
+        s = self.sim(combat=False, sheep_at=(20, 0, 0))
+        d = s.round()
+        self.assertEqual((d["by"], act(d).get("do"), act(d).get("target")), (P + "far_lock/sheep_only", "attack", "B"))
+        for _ in range(8):                      # past LOCK_IDLE_S, farther than LOCK_EVADE_YD
+            s.round()
+        self.assertEqual(s.lock(), "B", "a sheep without a target is no 'not_fighting' lock")
+        self.assertNotIn("not_fighting", s.ended())
+
+    def test_another_mob_on_the_party_first(self):
+        s = self.sim(others=[mob("A", (2, 0, 0), "Owentank")])
+        s.round()
+        self.assertEqual(s.lock(), "A")
+
+    def test_an_idle_mob_beside_it_waits(self):
+        s = self.sim(combat=False, others=[mob("C", (6, 1, 0))])   # opening on B would pull C (walk_clear)
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"]), (None, "Owentank/B_out_of_combat"))
+
+    def test_no_sheep_out_of_the_fight_as_before(self):
+        s = Sim()
+        s.mobs = [mob("C", (30, 0, 0))]
+        d = s.round()
+        self.assertEqual((s.lock(), d["by"]), (None, "Owentank/B_out_of_combat"))
+
+
 class SheepOnly(unittest.TestCase):
     """Supervisor msg_b282b61c5973 G1 (the user's rule via msg_15b81ba90095: "当还有被变羊后的怪没有击杀的时候，不能向下一个
     目标移动，要把变羊后的怪物也击杀"): every mob fighting the party is a sheep, no gouge out, no other mob that may be hit:

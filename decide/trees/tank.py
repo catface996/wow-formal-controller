@@ -508,8 +508,8 @@ def update_lock(c):
             lk.pop("away", None)
             d = dist(x.get("pos"), me)
             lk["hp"], lk["yd"] = x.get("hp_pct"), d
-            if victim(x):
-                lk["seen"] = now
+            if victim(x) or (lk.get("sheep_only") and x["id"] in sleep):
+                lk["seen"] = now   # an only-sheep lock on a sheep without a target (sheep_left) is not "not fighting"
             if now - lk["seen"] <= LOCK_IDLE_S or d <= LOCK_EVADE_YD:
                 return x, "kept"
             ended = "not_fighting"
@@ -625,10 +625,15 @@ def sheep_left(c, sleep):
     if c.marked("gouge"):
         return []
     fighting = [y for y in c.mobs if victim(y)]
-    if not fighting or any(y["id"] not in sleep for y in fighting) or any(usable(c, y, sleep) for y in status_only(c)):
+    if any(y["id"] not in sleep for y in fighting) or any(usable(c, y, sleep) for y in status_only(c)):
         return []
+    # a sheep whose target is nobody counts too (commander 2026-12-13 msg_0efb8c86afe9: 01:47:25 a Witch Doctor sheeped
+    # before it had a target, record target null; no fight sign left, nobody opened on it, the party waited 20 s for
+    # it to wake): any mob of the record with a sheep mark
+    sheep = c.marked("sheep")
+    left = fighting + [y for y in c.mobs if not victim(y) and y["id"] in sheep and y["id"] in sleep]
     me = c.my["pos"]
-    ok = [y for y in fighting if y.get("pos") and walk_clear(c, y) and not healer_far_at(c, y["pos"])]
+    ok = [y for y in left if y.get("pos") and walk_clear(c, y) and not healer_far_at(c, y["pos"])]
     return sorted(ok, key=lambda y: (dist(y["pos"], me), y["id"]))
 
 
@@ -850,6 +855,11 @@ def prepare(c):
     else:
         m.pop("healer_unread_t", None)
     on, _, _ = S.fight_clock(c)
+    if not on and sheep_left(c, asleep(c)):
+        # out of the fight with a sheep left (its target nobody: no fight sign; commander msg_0efb8c86afe9): the tank
+        # fights on, its C_fight opens on the sheep (sheep_lock); only the tank, the others' fight clocks are untouched
+        on = c.flags["fight"] = True
+        c.flags["sheep_fight"] = True
     marks = m.setdefault("marks", {})
     c.flags.update(lock=None, lock_why=None, yd=math.inf)
     if not on:
