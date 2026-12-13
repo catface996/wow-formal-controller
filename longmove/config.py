@@ -165,6 +165,10 @@ DEFAULTS_RANGED = {
     "ship_board_yd": (38.0, 5.0, 40.0),     # board_transport reaches a deck 40 yd away
     "min_board_ship_s": (10.0, 0.0, 120.0),
     "boat_wait_max_s": (900.0, 60.0, 3600.0),
+    # a ship of ours that docked and sailed without the party (wow commander 2026-12-13 msg_d1db4d622828: 07:55-07:59
+    # Rut'theran, Moonspray came and went, the five not beside it, the operator gave up): this many missed -> the stop,
+    # its why saying who stood how far from the deck and how long it was docked (ship_missed lines); 0: wait on
+    "ship_miss_max": (2, 0, 10),
     "ship_far_yd": (80.0, 10.0, 300.0),     # docked this close to the destination pier: get off
     "ship_wait_yd": (40.0, 10.0, 60.0),     # on deck too early: back to land this far back along the walk from the
     #                                         pier point (2026-12-08 Menethil: a deck step 32 yd from it, the walk's

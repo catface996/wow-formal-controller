@@ -4575,6 +4575,50 @@ class Walker:
             return float(e["s"]), f"{e.get('path')} {e.get('name') or ''}".strip()
         return float(self.cfg["ship_dock_default_s"]), "default"
 
+    def _ship_miss(self, car, docked, alive, mem, age):
+        """A ship of ours docking (seen not docked, then docked: one ship_docked line with how long it stays and
+        who stands how far from its deck, also wet ones) and then sailing (or out of sight) with nobody boarded while
+        someone stands beyond ship_board_yd of where it docked is one missed (a ship_missed line; all within reach:
+        the deck rules' own wait, on deck too early and the like, not a miss). ship_miss_max of them -> the stop, its why saying why (wow commander 2026-12-13
+        msg_d1db4d622828: Rut'theran, the ship came and went, the five 60 yd off and the wait went on). -> the stop's
+        result or None."""
+        r, c = self.r, self.cfg
+        seen = r.get("dock_seen")
+        if docked and (seen is None or seen["car"] != str(car["id"])):
+            left = car.get("departs_in_sec")
+            left = round(left - age, 1) if isinstance(left, (int, float)) else None
+            who = {n: {"yd": round(d3(pt(mem[n]["pos"]), car["pos"])) if pt(mem[n].get("pos")) else None,
+                       **({"wet": True} if (mem[n] or {}).get("swimming") else {})} for n in alive}
+            r["dock_seen"] = {"car": str(car["id"]), "name": car.get("name"), "left": left, "who": who,
+                              "at": r1(car["pos"])}
+            self.log("ship_docked", car=str(car["id"]), name=car.get("name"), at=r1(car["pos"]), departs_in_sec=left,
+                     members=who)
+            return None
+        if seen is None or docked or r["boarded"] or r.get("stage") != "dock":
+            return None
+        r["dock_seen"] = None
+        deck = pt(seen["at"])
+        far = {}
+        for n in alive:                               # where they stand as it sails (and how far at its docking)
+            p = pt((mem.get(n) or {}).get("pos"))
+            yd = round(d3(p, deck)) if p is not None and deck is not None else None
+            if yd is None or yd > c["ship_board_yd"]:
+                far[n] = {"yd": yd, "docked_yd": (seen["who"].get(n) or {}).get("yd"),
+                          **({"wet": True} if (mem.get(n) or {}).get("swimming") else {})}
+        if not far:
+            return None   # all within reach of its deck: a wait of the deck rules (on deck too early ...), not a miss
+        if r.get("handoff") or r.get("all_off") or r.get("all_off_check") or r.get("deck") or r["early_left"] \
+                or r["carried"]:
+            return None   # the deck rules are at work (a handoff, an all-off, someone on deck early, carried): theirs
+        r["misses"] = r.get("misses", 0) + 1
+        self.log("ship_missed", car=seen["car"], name=seen["name"], n=r["misses"], docked_left_s=seen["left"], far=far)
+        if c["ship_miss_max"] and r["misses"] >= c["ship_miss_max"]:
+            who = "、".join(f"{n} {x['yd']} 码{'（在水里）' if x.get('wet') else ''}" for n, x in far.items()) or "无"
+            return self._stop(f"{seen['name'] or '船'} 靠岸 {seen['left'] if seen['left'] is not None else '?'} 秒又开走了，"
+                              f"没人上去：离甲板超过 {c['ship_board_yd']:g} 码的有 {who}"
+                              f"（等船点 {r1(r.get('land'))}）；交回执行者：走到码头上、船旁边等下一班，或改走别的路")
+        return None
+
     def _dry_miss(self, car, docked):
         """Waiting at a dry route point (land_how "dry"): a ship of ours that docked since the party moved there (seen
         docking: not docked the tick before) and left (not docked, or out of sight) without them is one missed from
@@ -5103,6 +5147,9 @@ class Walker:
         for n, mark in list((r.get("handoff") or {}).items()):   # fix round 4 item 2 (review-small3-followup3-20261210
             if mark.get("wet") and n in alive:                 # item 2): the handoff's move_to to the shore the backoff
                 self._handoff_move(n, mark, now)               # held in the last resort's tick goes from here, once
+        missed = self._ship_miss(car, docked, alive, mem, age)   # 2026-12-13: a ship that sailed without us
+        if missed:
+            return missed
         self._dry_miss(car, docked)                    # fix round item 2: a ship missed from a dry wait point
         arriving = self._carried(car, docked, flagged, flags, settle, now)
         if arriving:                                   # small-3 item 1: it docks around them: wait until it docked

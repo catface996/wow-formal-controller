@@ -4667,7 +4667,10 @@ class Riding(unittest.TestCase):
                 self.assertTrue(all(e["members"] == sorted(NAMES) and "walked_on" not in e for e in boards), label)
                 if dock_s == 14.0 or (dock_s == 18.0 and slow):
                     self.assertEqual((w.phase, boards), ("stopped", []), label)
-                    self.assertTrue(w.why.startswith("等了 900 秒没上船"), (label, w.why))
+                    # 2026-12-13 (ship_miss_max 2): the second ship that sails without them stops the move with
+                    # the why, not the 900 s wait (wow commander msg_d1db4d622828)
+                    self.assertIn("又开走了，没人上去", w.why, (label, w.why))
+                    self.assertEqual(len([e for e in wd.events if e["event"] == "ship_missed"]), 2, label)
                 else:
                     self.assertEqual(w.phase, "arrived", (label, w.why))
                     self.assertEqual(len(boards), 1, label)
