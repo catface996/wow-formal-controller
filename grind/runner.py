@@ -397,7 +397,8 @@ class Grind:
             if mp and core.d2(mp, self.center) > self.cfg["radius_yd"]:
                 return self.move_to_center(now, mm, mp)
         self.skip = {k: v for k, v in self.skip.items() if v > now}
-        mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones)
+        pairs = self.empty_t is not None and now - self.empty_t >= core.PAIR_AFTER_S   # msg_79054a65455f
+        mob, why = core.pick(rec, self.main, self.cfg, self.center, set(self.skip), self.zones, pairs=pairs)
         if mob is None:
             self.empty_t = now if self.empty_t is None else self.empty_t
             if self.cfg["centers"] and now - self.empty_t >= self.cfg["empty_s"]:
@@ -409,6 +410,7 @@ class Grind:
                 self.empty_key, self.empty_log_t, self.why_wait = key, now, why
                 self.log(wait=why, no_target_s=round(now - self.empty_t))
             return None
+        waited = round(now - self.empty_t, 1) if self.empty_t is not None else None
         self.empty_t = None
         self.mark_pull(now)                 # loot+ reads it: the main walking there is grind's (no yield)
         try:
@@ -421,6 +423,15 @@ class Grind:
         self.mob = {"id": mob["id"], "name": mob.get("name"), "level": mob.get("level"),
                     "pos": [round(c, 1) for c in mob["pos"][:3]]}
         self.why_wait = None
+        if mob.get("pair"):
+            pr = mob["pair"]
+            self.mob["pair"] = pr
+            mp_ = (rec.get("members", {}).get(self.main) or {}).get("pos")
+            self.log(pull_pair=[{"name": mob.get("name"), "level": mob.get("level"),
+                                 "yd": round(core.d2(mp_, mob["pos"]), 1) if mp_ else None},
+                                {"name": pr["name"], "level": pr["level"],
+                                 "yd": round(core.d2(mp_, pr["pos"]), 1) if mp_ else None}],
+                     apart_yd=pr["yd"], waited_s=waited)
         self.log(pull="attack", mob=self.mob, why=why)
         self._set("pulling", now)
         return None

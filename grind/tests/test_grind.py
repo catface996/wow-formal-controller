@@ -230,6 +230,63 @@ class QuestZones(unittest.TestCase):
         self.assertEqual(seed_mob_zones(d / "grind.jsonl"), {"buzzard": ["Badlands"]})
 
 
+class Pairs(unittest.TestCase):
+    """wow commander 2026-12-13 msg_79054a65455f: after 60 s with no single mob to pull, a pair may be pulled (the mob
+    and one companion within 10 yd, no third hostile within alone_yd 20 of either, both normal and at most the
+    main's level). 20:12-20:14 STV Kurzen camp: three Medicine Men 3.3-9.3 yd apart are still left alone."""
+    MAIN = {n: {"pos": [-11578.4, -593.4, 28.0], "level": 36} for n in NAMES}
+    KURZEN = [dict(mob("a", -11585.4, -615.9, level=32), name="Kurzen Medicine Man"),
+              dict(mob("b", -11590.8, -619.7, level=33), name="Kurzen Medicine Man"),
+              dict(mob("c", -11594.1, -619.2, level=33), name="Kurzen Medicine Man"),
+              dict(mob("d", -11593.2, -627.4, level=33), name="Kurzen Jungle Fighter")]
+
+    def cfg(self, **kw):
+        return dict(C, radius_yd=45.0, level_above=0, level_below=5, targets=["Kurzen Medicine Man"], **kw)
+
+    def test_the_kurzen_three_are_still_left_alone(self):
+        m, why = core.pick(record(self.KURZEN, **self.MAIN), "Owentank", self.cfg(), [-11578.4, -593.4], pairs=True)
+        self.assertIsNone(m, why)
+        self.assertIn("旁边还有怪", why)
+
+    def two(self, rank="normal", level=33, third=None):
+        ms = [dict(mob("a", 20.0, 0.0, level=33), name="Kurzen Medicine Man"),
+              dict(mob("b", 26.0, 0.0, level=level, rank=rank), name="Kurzen Jungle Fighter")]
+        if third:
+            ms.append(dict(mob("c", *third, level=33), name="Kurzen Jungle Fighter"))
+        return record(ms, **{n: {"level": 36} for n in NAMES})
+
+    def test_a_pair_after_the_wait_not_before(self):
+        cfg = self.cfg()
+        self.assertIsNone(core.pick(self.two(), "Owentank", cfg, [0, 0])[0], "no wait: no pair")
+        m, why = core.pick(self.two(), "Owentank", cfg, [0, 0], pairs=True)
+        self.assertEqual((m["id"], m["pair"]["id"], m["pair"]["yd"]), ("a", "b", 6.0))
+        self.assertIn("和 Kurzen Jungle Fighter（33 级，6 码）一起拉", why)
+
+    def test_no_pair_with_an_elite_a_higher_level_or_a_third(self):
+        cfg = self.cfg()
+        for kw in ({"rank": "elite"}, {"level": 37}, {"third": (40.0, 0.0)}):   # the third 14 yd from the companion
+            self.assertIsNone(core.pick(self.two(**kw), "Owentank", cfg, [0, 0], pairs=True)[0], kw)
+
+    def test_the_loop_waits_60_s_then_pulls_the_pair_with_a_pull_pair_line(self):
+        w = World()
+        w.rec = self.two()
+        g, log = grind(w, radius_yd=45.0, level_above=0, targets=["Kurzen Medicine Man"])
+        g.tick()
+        self.assertEqual(w.calls, [], "no single one: wait")
+        w.t += 59
+        g.tick()
+        self.assertEqual(w.calls, [], "59 s: still no pair")
+        w.t += 2
+        g.tick()
+        self.assertEqual([(c[1], c[2].get("target")) for c in w.calls], [("attack", "a")])
+        pp = [x for x in lines(log) if "pull_pair" in x]
+        self.assertEqual(len(pp), 1)
+        self.assertEqual([(x["name"], x["level"]) for x in pp[0]["pull_pair"]],
+                         [("Kurzen Medicine Man", 33), ("Kurzen Jungle Fighter", 33)])
+        self.assertEqual((pp[0]["apart_yd"], pp[0]["waited_s"]), (6.0, 61.0))
+        self.assertEqual([x["pull_pair"][0]["yd"] for x in pp], [20.0])
+
+
 class Game:
     def __init__(self, world):
         self.world = world

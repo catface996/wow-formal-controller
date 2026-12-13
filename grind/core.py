@@ -116,7 +116,38 @@ def line_zone(a, b, zones):
                  and d2(a, (z["x"], z["y"])) > z["r"]), None)
 
 
-def pick(record, main, cfg, center, skip=(), zones=()):
+# wow commander 2026-12-13 msg_79054a65455f: after PAIR_AFTER_S with no single mob to pull (runner: empty_t), a pair
+# may be pulled: the mob and one companion within PAIR_YD, no third hostile within alone_yd of either, both normal and
+# at most the main's level, the companion untouched; a non-target companion is fine (it dies too)
+PAIR_AFTER_S, PAIR_YD = 60.0, 10.0
+
+
+def _pair_of(m, others, lv, cfg):
+    """msg_79054a65455f: m's only neighbour within alone_yd, when the two may be pulled together -> its info, else
+    None (more than one neighbour, it farther than PAIR_YD, a third hostile within alone_yd of it, elite / rare, above
+    the main's level, or already fighting)."""
+    p = _pos(m)
+    near = [o for o in others if d2(_pos(o), p) <= cfg["alone_yd"]]
+    if len(near) != 1:
+        return None
+    o = near[0]
+    q = _pos(o)
+    if d2(p, q) > PAIR_YD:
+        return None
+    if any(d2(_pos(x), q) <= cfg["alone_yd"] for x in others if x is not o):
+        return None
+    for x in (m, o):
+        if str(x.get("rank") or "normal").lower() in BIG or x.get("kind") not in (None, "creature"):
+            return None
+        if not isinstance(x.get("level"), (int, float)) or x["level"] > lv:
+            return None
+    if o.get("target") or o.get("attacking") or (_pct(o.get("hp_pct")) or 100) < 100:
+        return None
+    return {"id": o.get("id"), "name": o.get("name"), "level": o.get("level"), "pos": [round(c, 1) for c in q[:3]],
+            "yd": round(d2(p, q), 1)}
+
+
+def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
     """The mob to pull -> (mob, why) or (None, why not). A hostile (or, named in targets, neutral) normal creature within radius_yd of center (2-D),
     level main-level_below .. main+level_above, untouched (no target, full hp), no other living hostile within
     alone_yd of it nor within line_yd of the main's straight line to it, not in / behind a no-go zone; a mob named in
@@ -157,21 +188,27 @@ def pick(record, main, cfg, center, skip=(), zones=()):
             why["busy"] = why.get("busy", 0) + 1
             continue
         others = [o for o in mobs if o is not m]
+        pair = None
         if any(d2(_pos(o), p) <= cfg["alone_yd"] for o in others):
-            why["not_alone"] = why.get("not_alone", 0) + 1
-            continue
+            pair = _pair_of(m, others, lv, cfg) if pairs else None
+            if pair is None:
+                why["not_alone"] = why.get("not_alone", 0) + 1
+                continue
+            others = [o for o in others if o.get("id") != pair["id"]]   # its companion is no mob in the way
         if any(seg_dist(_pos(o), mp, p) <= cfg["line_yd"] for o in others):
             why["line"] = why.get("line", 0) + 1
             continue
         if inside_zone(p, zones) or line_zone(mp, p, zones):
             why["zone"] = why.get("zone", 0) + 1
             continue
-        out.append((0 if wanted else 1, d2(mp, p), m))
+        out.append(((0 if wanted else 1) + (2 if pair else 0), d2(mp, p), dict(m, pair=pair) if pair else m))
     if not out:
         disp = {str(x).strip().lower(): str(x).strip() for x in cfg.get("targets") or [] if str(x).strip()}
         return None, "没有合适的怪" + empty_why(why, names, mobs + named, center, cfg, disp)
     w, d, m = min(out, key=lambda x: (x[0], x[1]))
-    return m, f"{m.get('name')}（{m.get('level')} 级，离主力 {d:.0f} 码{'，任务目标' if names and not w else ''}）"
+    pr = m.get("pair")
+    tail = f"，和 {pr['name']}（{pr['level']} 级，{pr['yd']:g} 码）一起拉" if pr else ""
+    return m, f"{m.get('name')}（{m.get('level')} 级，离主力 {d:.0f} 码{'，任务目标' if names and not w % 2 else ''}{tail}）"
 
 
 WHY_ZH = (("far", "在半径外"), ("level", "等级不合适"), ("big", "精英 / 稀有 / 首领 / 非生物"), ("busy", "已被别人打"),

@@ -2,6 +2,7 @@
 
 wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d023610749，用户确认）。主力一次只拉一只合适的怪，打架由守护负责，拾取交给 loot+。grind 自己只发一种动作：主力的 `attack`，开怪没成功时补一个 `stop_attack`。另外还会做这几件事：每 10 分钟读一次五人的 `status`（算经验），开了 `--quest-targets` 时读任务日志（`quest_log`），开了 `--centers` 时调用长途移动去下一个中心点。
 - **任务目标只算当前区域的**（wow 指挥官 msg_1b34a830e981；2026-12-13 20:12 STV，Badlands 的 buzzard、lesser rock elemental 还在任务目标里，每条「没有合适的怪」都列出它们）：grind 记住每种怪在哪些区域见过（`data/grind/mob_zones.json`：每轮采集记录里看到的怪记在主力当时的区域；文件不存在时先从 `logs/grind.jsonl` 的拉怪 / 战斗点，和 loot+ 的尸体行配上长途移动那时主力的位置，按 `data/coords-1.12.1` 的区域矩形算出区域）。读任务日志时，一个任务目标只在别的区域见过、没在主力现在的区域见过，就不算进去（`core.zone_filter`），`quest_targets` 行带 `other_zones`（这些目标和它们的区域）和 `zone`；从没见过的照常算。
+- **空等 60 秒后可以拉 2 只一组**（wow 指挥官 msg_79054a65455f；2026-12-13 20:12–20:14 STV Kurzen 营地空等 120 秒，`alone_yd` 20 和半径都不改）：连续 `PAIR_AFTER_S`（60）秒没有可拉的单只后，一只本来因为「旁边还有怪」被排除的怪，如果它 20 码内只有一只同伴、同伴离它不超过 `PAIR_YD`（10）码、同伴 20 码内没有第三只敌对、两只都是普通怪（不是精英 / 稀有 / 首领）、等级都不高于主力、同伴还没在打人，就可以拉（同伴不是目标也行，顺带打掉；单只永远优先）。每拉一组记一行 `pull_pair`（两只的名字、等级、离主力几码）、`apart_yd`、`waited_s`。今天那堆 3 只 Medicine Man（互相 3.3–9.3 码）仍然不拉。测试 `test_grind.Pairs`。
 
     python3 -m grind [--center x,y | --centers "0:x,y,z;0:x,y,z"] [--radius 80] [--minutes 10]
                      [--targets "A,B"] [--quest-targets] [--only-targets] [--empty-s 60]
