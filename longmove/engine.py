@@ -229,6 +229,8 @@ BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps
 # (its a end: an area trigger) and lands at its b end; no car, no boarding (_teleport)
 TELEPORT_TYPES = ("portal", "teleport")
 TELEPORT_LAND_YD = 40.0  # a member this close to the b end (its map) has come through
+STALE_FLAG_S = 30.0      # leave stage: after the ship sails, this long for a flag on with its leave OK'd to go stale
+LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from him is stale (_left_behind)
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
 DETOUR_HERE_YD = 10.0   # _detour_now: detour points all this close to the main (2D) are no way round: no detour
@@ -5410,6 +5412,37 @@ class Walker:
         self._begin_segment()
         return True
 
+    @staticmethod
+    def _left_behind(m, car):
+        """His flag says aboard, but the ship (in view) is more than LEFT_BEHIND_YD from him: he did not move with it,
+        the flag is stale (after a leave)."""
+        p = pt((m or {}).get("pos"))
+        return car is not None and p is not None and d3(p, car["pos"]) > LEFT_BEHIND_YD
+
+    def _ashore(self, alive, mem, now):
+        """After a ship's leave (wow commander 2026-12-13 msg_617efcead327: Owenfrost left the ship at Menethil into the
+        water at z -12 and drowned): each one whose fresh status says he swims gets one move_to the nearest member who
+        stands on dry ground (his own status: not swimming, not aboard), a real point; none known: nothing (his
+        guard's A_breath surfaces him). One leave_ashore line."""
+        dry = [(n, pt(mem[n]["pos"])) for n in alive if mem[n].get("swimming") is False and not mem[n].get("transport")
+               and pt(mem[n].get("pos")) is not None]
+        sent = {}
+        for n in alive:
+            m = mem[n]
+            p = pt(m.get("pos"))
+            if m.get("swimming") is not True or p is None or not dry:
+                continue
+            k, q = min(dry, key=lambda x: d3(x[1], p))
+            try:
+                self._call(n, "move_to", x=round(q[0], 2), y=round(q[1], 2), z=round(q[2], 2))
+                sent[n] = {"to": r1(q), "ref": k, "from": r1(p)}
+            except Exception:  # noqa: BLE001  logged in _call; his guard surfaces him
+                pass
+        if sent or any(mem[n].get("swimming") is True for n in alive):
+            self.log("leave_ashore", sent=sent or None,
+                     wet=[n for n in alive if mem[n].get("swimming") is True] or None,
+                     dry_known=[n for n, _ in dry] or None)
+
     def _landed(self, m, seg):
         """A member at a teleport link's b end: on its map, within TELEPORT_LAND_YD of it."""
         to = seg.get("to") or {}
@@ -5586,18 +5619,30 @@ class Walker:
             r.update(stage="leave", t0=now, arrived_at=car["pos"], left=set(), off_ticks=0)
             self.log("ride_stage", stage="leave", at=r1(car["pos"]))
         if r["stage"] == "leave":                              # all off while it waits at this stop
-            on = [n for n in alive if mem[n].get("transport")]
+            # a flag on while the ship is far from him (it sailed, he did not move with it) is a stale flag: he is off
+            # (wow commander 2026-12-13 msg_617efcead327: the flag may lag after a leave; position wins then)
+            on = [n for n in alive if mem[n].get("transport") and not self._left_behind(mem[n], car)]
             r["off_ticks"] = 0 if on else r["off_ticks"] + 1
             off = not on and r["off_ticks"] >= 2 + float(v.get("status_s") or 1)
             done = off or (tram and set(alive) <= r["left"])   # a ship: every flag off (a leave's OK is not enough)
             if done:
                 if not tram:
                     self.log("ride_stage", stage="done")
+                    self._ashore(alive, mem, now)            # off the ship into the water: onto dry ground first
                     return self._next()
                 r.update(stage="exit", t0=now, sent={})
                 self.log("ride_stage", stage="exit")
                 return self._wait("exit", "下车了，走进出口")
+            # those still "on" all had their leave answered OK: their flag may be stale (msg_617efcead327); wait for
+            # the ship to sail away from them (_left_behind), STALE_FLAG_S at most, before calling it a split
+            stale_wait = bool(on) and not tram and set(on) <= r["left"]
             if car is not None and car.get("state") != "docked":
+                if stale_wait:
+                    r.setdefault("sail_t", now)
+                    if now - r["sail_t"] <= STALE_FLAG_S:
+                        return self._wait("ride", f"{'、'.join(on)} 已下船（leave 回了 OK），等船开远确认标志")
+                if r["left"] and not on:
+                    return self._wait("ride", f"下{what}：都下来了，等状态稳定")   # (off_ticks: done in a tick or two)
                 if r["left"]:
                     return self._stop(f"{'、'.join(on) or '有人'} 没下来，{what}又开了，队伍分开了", split=True)
                 r.update(stage="ride", t0=now)                 # nobody got off: ride on to the next stop here
@@ -5617,7 +5662,7 @@ class Walker:
                     failed.pop(n, None)
                 except Exception:  # noqa: BLE001  logged: again next tick while it waits
                     failed[n] = now
-            if now - r["t0"] > c["leave_max_s"]:
+            if now - r["t0"] > c["leave_max_s"] and on and not stale_wait:   # (all off: done in a tick or two)
                 return self._stop(f"{'、'.join(on) or '有人'} {c['leave_max_s']:.0f} 秒没下来", split=bool(r["left"]))
             return self._wait("ride", f"下{what}")
         if r["stage"] == "exit":                               # tram: into the exit at this station

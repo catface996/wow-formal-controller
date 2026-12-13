@@ -235,6 +235,9 @@ SIMPLE = {  # do -> (game tool, arguments from the action)
     "follow": ("follow", _target),
     "stop_follow": ("stop_follow", lambda a: {}),
     "unstuck": ("unstuck", lambda a: {}),   # stuck under water (decide/trees/breath.py, wow commander 2026-12-12)
+    # aboard with the breath bar draining (under the hull, a deck flag that stayed on): off it first, then surface
+    # (decide/trees/breath.py aboard_leave; wow commander 2026-12-13 msg_368187ba1c48 / msg_617efcead327)
+    "leave_transport": ("leave_transport", lambda a: {}),
 }
 TRADE = ("trade_open", "trade_offer", "trade_accept_if", "trade_cancel")
 MANUAL_HELD = ("move", "follow")   # what the operator's manual hold keeps the guard from sending (decide/manual.py)

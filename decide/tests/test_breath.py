@@ -169,6 +169,57 @@ class StatusAge(unittest.TestCase):
         self.assertEqual(lines(self.p, HEAL), [])
 
 
+class AboardDrowning(unittest.TestCase):
+    """wow commander 2026-12-13 msg_368187ba1c48 / msg_617efcead327: 08:19:11-08:20:21 Owenfrost left the ship at
+    Menethil into the water (z -12.6), the transport flag went on again 13 s later, the gate's transport stop held every
+    round and the bar ran out. Now a draining bar aboard lets the round through to A_breath only: leave_transport,
+    then up at once, whatever the stage; aboard without a draining bar: the stop, as always."""
+
+    def setUp(self):
+        self.p = Party(who=(FROST,))
+
+    def at(self, left, pos, aboard, swimming=True):
+        under(self.p, FROST, left, pos=pos, swimming=swimming)
+        self.p.party[FROST]["transport"] = aboard
+
+    def test_left_the_ship_into_the_water_flag_still_on(self):
+        p = self.p
+        self.at(50, (-3699.4, -576.0, -12.6), True)     # stage 1: 50 s left
+        d = p.round()[FROST]
+        self.assertEqual((case(d), act(d).get("do")), ("aboard_leave", "leave_transport"))
+        self.assertEqual(tools(p, FROST)[-1], "leave_transport")
+        self.assertIn("aboard_leave", events(p, FROST))
+        self.at(49, (-3699.4, -576.0, -12.6), True)
+        d = p.round()[FROST]
+        self.assertTrue((d["by"] or "").startswith("Owenfrost/A_breath"), d["by"])
+        self.assertNotEqual(act(d).get("do"), "follow")
+        for left in (48, 47, 46):                                            # off the ship now, stage 1 still
+            self.at(left, (-3699.4, -576.0, -12.6), False)
+            d = p.round()[FROST]
+            self.assertTrue((d["by"] or "").startswith("Owenfrost/A_breath"), (left, d["by"]))
+        self.assertIn("move_to", tools(p, FROST), "it surfaces at stage 1: begun aboard")
+
+    def test_aboard_and_breathing_is_the_stop_as_always(self):
+        p = self.p
+        self.at(None, (0, 0, 3), True)  # on deck, swimming says nothing
+        n = len(p.games[FROST].acts())
+        d = p.round()[FROST]
+        self.assertEqual((d["by"], d["action"]), ("observe", None))
+        self.assertEqual(len(p.games[FROST].acts()), n)
+
+    def test_aboard_draining_holds_every_other_rule(self):
+        p = self.p
+        self.at(50, (0, 0, -12), True)
+        p.round()
+        self.at(49, (0, 0, -12), True)
+        with mock.patch.object(breath, "w_unfollow", lambda c: False), \
+                mock.patch.object(breath, "w_first", lambda c: False), \
+                mock.patch.object(breath, "w_refused", lambda c: False):
+            d = p.round()[FROST]
+        self.assertFalse(act(d).get("do") in ("follow", "move", "cast") and not (d["by"] or "").startswith(
+            ("Owenfrost/A_breath", "Owenfrost/aboard_drain")), d)
+
+
 class Surfacing(unittest.TestCase):
     def setUp(self):
         self.p = Party(who=(HEAL,))
@@ -485,12 +536,12 @@ class Table(unittest.TestCase):
 
     def test_the_table_order(self):
         self.assertEqual([row[0] for row in breath.TABLE],
-                         ["unfollow", "unstuck", "surface_first", "surface_refused", "surface_wait", "surface_unjudged",
-                          "surface_there", "surface_stalled", "surface_on"])
+                         ["aboard_leave", "unfollow", "unstuck", "surface_first", "surface_refused", "surface_wait",
+                          "surface_unjudged", "surface_there", "surface_stalled", "surface_on"])
         self.assertEqual(breath.RULE.name, "A_breath")
         self.assertEqual([r.name for r in breath.RULE.children], [row[0] for row in breath.TABLE], "the tree is the table")
         self.assertEqual([r.then for r in breath.RULE.children], [row[2] for row in breath.TABLE])
-        self.assertLessEqual({row[2] for row in breath.TABLE} - {breath.t_unstuck},
+        self.assertLessEqual({row[2] for row in breath.TABLE} - {breath.t_unstuck, breath.t_aboard_leave},
                              {breath.t_unfollow, breath.t_first, breath.t_refused, breath.t_hold, breath.t_resend_keep,
                               breath.t_stalled, breath.t_resend},
                              "every then gives HOLD or an action, never None (a None would fall through)")

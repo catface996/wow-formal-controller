@@ -74,19 +74,20 @@ class Chain(unittest.TestCase):
         m["transport"], m["swimming"], m["status_age_s"], m["breath"] = transport, swimming, age, bar
         return m
 
-    def test_the_transport_stop_notes_its_own_breath_draining(self):
-        """small-3 item 3: the stop stays (memory kept, nothing done); its note is the bar draining aboard, the seconds
-        left counted down by the status's age (0.5 s + 1 s since the collector round)."""
+    def test_the_transport_stop_lets_a_draining_bar_through(self):
+        """small-3 item 3 kept a draining bar aboard to a note; since 2026-12-13 (wow commander msg_368187ba1c48 /
+        msg_617efcead327: Owenfrost off the ship into the water at Menethil, the flag on again, the stop held every
+        round, drowned) a draining bar (a fresh status) is no stop: the tree runs, only its A_breath may act
+        (guard.aboard_drain holds the note, the seconds left counted down by the status's age)."""
         g = self.guard()
         drain = {"remaining_sec": 40.0, "max_sec": 60, "state": "draining"}
-        stop = gate.first_stop(g, self.info(Owenheal=self.aboard(drain)), 1001.0)
-        self.assertEqual((stop.why, stop.memory, stop.extra), ("transport", "keep", {}))
-        n = stop.note
+        self.assertIsNone(gate.first_stop(g, self.info(Owenheal=self.aboard(drain)), 1001.0))
+        n = g.aboard_drain
         self.assertEqual((n["breath"], n["gate"], n["left_s"], n["max_s"], n["age_s"], n["swimming"], n["stage"], n["level"]),
                          ("aboard", "transport", 38.5, 60, 1.5, True, 1, "提示"))
         self.assertEqual(n["at"], [0.0, 0.0, 0.0])
-        warn = gate.first_stop(g, self.info(Owenheal=self.aboard(dict(drain, remaining_sec=21.0))), 1001.0).note
-        self.assertEqual((warn["left_s"], warn["stage"], warn["level"]), (19.5, 3, "警告"))
+        self.assertIsNone(gate.first_stop(g, self.info(Owenheal=self.aboard(dict(drain, remaining_sec=21.0))), 1001.0))
+        self.assertEqual((g.aboard_drain["left_s"], g.aboard_drain["stage"], g.aboard_drain["level"]), (19.5, 3, "警告"))
         for bar, age in (({"remaining_sec": 40.0, "max_sec": 60, "state": "recovering"}, 0.5), (None, 0.5),
                          (drain, 9.5)):
             stop = gate.first_stop(g, self.info(Owenheal=self.aboard(bar, age=age)), 1001.0)
@@ -143,29 +144,22 @@ class InTheGuard(unittest.TestCase):
         self.step(Owenheal=member("Owenheal", alive=False))
         self.assertNotIn("kept", self.g.memory, "dead: forgotten at once")
 
-    def test_one_breath_line_an_episode_aboard_and_nothing_done(self):
-        """small-3 item 3 (2026-12-10 02:09:31-02:12:03: all five in the transport stop, two under the ship's deck with
-        their breath draining, no line): one {"breath": "aboard"} line an episode, no action, memory kept; the bar
-        recovering ends the episode, so does a round the tree runs; the transport stop is logged once as before."""
+    def test_aboard_a_draining_bar_leaves_the_transport_a_recovering_one_is_the_stop(self):
+        """2026-12-13 (wow commander msg_368187ba1c48 / msg_617efcead327): aboard with the bar draining the tree runs
+        and its A_breath leaves the transport first; aboard with the bar recovering (or none): the stop, nothing done,
+        memory kept."""
         drain = {"remaining_sec": 49.0, "max_sec": 60, "state": "draining"}
         rec = {"remaining_sec": 50.0, "max_sec": 60, "state": "recovering"}
         self.g.memory["kept"] = 1
-        rounds = [drain] * 4 + [rec, drain, drain, None, drain]
-        got = []
-        for bar in rounds:
-            d = self.step() if bar is None else self.step(Owenheal=Chain.aboard(bar))
-            got.append((d["observe"], (d["action"] or {}).get("do")))
-        self.assertEqual(got, [("transport", None)] * 7 + [(None, "follow"), ("transport", None)])
+        d = self.step(Owenheal=Chain.aboard(rec))
+        self.assertEqual((d["observe"], d["action"]), ("transport", None))
         self.assertEqual(self.g.memory.get("kept"), 1)
+        d = self.step(Owenheal=Chain.aboard(drain))
+        # this test's tree (T/go) has no A_breath: its follow is held, nothing else may act aboard (the real trees'
+        # A_breath leaves the transport: test_breath.AboardDrowning)
+        self.assertEqual((d["observe"], d["action"], d["by"]), (None, None, "Owenheal/aboard_drain"))
         log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
-        lines = [x for x in log if x.get("breath") == "aboard"]
-        self.assertEqual([x["left_s"] for x in lines], [48.5, 48.5, 48.5], "rounds 1, 6 and 9 (a status 0.5 s old)")
-        self.assertEqual([x.get("src") for x in lines], [1, 1, 1])
-        self.assertTrue(all("observe" not in x and x["gate"] == "transport" for x in lines))
-        self.assertEqual([x["observe"] for x in log if "observe" in x], ["transport", "end", "transport"])
-        self.assertEqual([x["action"]["do"] for x in log if "action" in x], ["follow"], "nothing sent aboard")
-        order = [x.get("observe") or x.get("breath") for x in log if "observe" in x or "breath" in x]
-        self.assertEqual(order[:2], ["transport", "aboard"], "the stop's line first, then its note")
+        self.assertEqual([(x["by"], x["do"]) for x in log if x.get("aboard_drain") == "held"], [("T/go", "follow")])
 
     def test_a_note_that_failed_then_the_breath_line_are_two_lines(self):
         """review-small3-20261210 item 7 r15: the note's key carries its kind: in one transport episode a note that
@@ -177,8 +171,10 @@ class InTheGuard(unittest.TestCase):
         self.step(Owenheal=Chain.aboard(drain))
         self.step(Owenheal=Chain.aboard(drain))
         log = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([x["breath"] for x in log if "breath" in x], ["log_error", "aboard"])
-        self.assertEqual([x["observe"] for x in log if "observe" in x], ["transport"], "one transport episode")
+        self.assertEqual([x["breath"] for x in log if "breath" in x][0], "log_error", "one log_error line")
+        self.assertEqual([x["breath"] for x in log if "breath" in x].count("log_error"), 1)
+        self.assertTrue([x for x in log if x.get("aboard_drain") == "held"], "then the bar: the tree runs, held")
+        self.assertEqual([x["observe"] for x in log if "observe" in x], ["transport", "end"])
 
 
 if __name__ == "__main__":

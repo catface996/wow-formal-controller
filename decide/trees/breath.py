@@ -326,12 +326,14 @@ def due(c, r=None):
     r = reading(c) if r is None else r
     if not r or r.get("stale") or not r["draining"] or _z(c.my.get("pos")) is None:
         return None
+    if aboard(c):
+        return "aboard"       # aboard with the bar draining: under it or a stale flag; off it and up at once
     st = stage_of(r["left_s"])
     if st == 3:
         return "warning"
     began = (c.memory.get(EPISODE) or {}).get("surfacing")
-    if began and (st == 2 or (began == "main_up" and main_above_on(c))):
-        return "on"
+    if began and (st == 2 or began == "aboard" or (began == "main_up" and main_above_on(c))):
+        return "on"           # (begun aboard: on at every stage until it breathes)
     if stuck(c, r) and not standing_fight(c):
         if st == 2:
             return "stuck"
@@ -634,10 +636,12 @@ def prepare(c):
                                    "how": (ep.get("up") or {}).get("how"), "sends": ep["sends"],
                                    "risen_yd": _risen(pos, ep), **_facts(c, r, ep)})
         ep["warn_t"] = c.now
-    if st == 1 and not (ep.get("surfacing") == "main_up" and main_above_on(c)):
+    if st == 1 and not (ep.get("surfacing") == "main_up" and main_above_on(c)) and ep.get("surfacing") != "aboard" \
+            and not aboard(c):
         # more than IMPORTANT_S left (a potion of Underwater Breathing): not about to drown, the tree decides; a later
         # drop to stage 3 starts over with its stop_follow. Not a surfacing begun at stage 1 because the main breathes
-        # above it (main_up, W6a item 4) while the switch breath_main_above is on: that goes on until it breathes
+        # above it (main_up, W6a item 4) while the switch breath_main_above is on: that goes on until it breathes;
+        # nor one begun aboard (2026-12-13 Menethil: off the ship into the water, it surfaces at once at any stage)
         ep["up"] = ep["unfollowed"] = ep["surfacing"] = None
         ep["failed"], ep["up_n"] = [], 0
     s = stuck(c, r) if not standing_fight(c) else None   # no stuck line while it stands in a fight (low 2)
@@ -1083,8 +1087,31 @@ def t_resend(c):
 #         t_resend_keep  the same way again, the same progress window ("none": a new look)
 #         t_stalled      the next way (no progress)
 #         t_resend       the same way again, a new progress window
+LEAVE_EVERY_S, LEAVE_TRIES = 3.0, 2   # aboard_leave: leave_transport this often, at most this many times an episode
+
+
+def w_aboard_leave(c):
+    """Aboard with the bar draining (due "aboard"; gate.transport lets the round through then): leave_transport,
+    LEAVE_EVERY_S apart, LEAVE_TRIES at most an episode; then the usual surfacing rows."""
+    if _due(c) != "aboard":
+        return False
+    ep = _ep(c)
+    return ep.get("left_n", 0) < LEAVE_TRIES and c.now - ep.get("left_t", -1e9) >= LEAVE_EVERY_S - TICK_SLACK_S
+
+
+def t_aboard_leave(c):
+    ep, r = _ep(c), _r(c)
+    ep["left_n"], ep["left_t"] = ep.get("left_n", 0) + 1, c.now
+    ep.setdefault("surfacing", "aboard")
+    log(c, "aboard_leave", lambda: {"n": ep["left_n"], "left_s": r["left_s"], "at": _p(c.my.get("pos"))})
+    return {"do": "leave_transport", "why": f"breath {r['left_s']:.0f} s left aboard: off the transport, then surface"}
+
+
 TABLE = (
     # case               condition    then
+    ("aboard_leave",     w_aboard_leave, t_aboard_leave),   # 在交通工具上、呼吸条在掉（在船底下、或下船后标志没更新）：
+                                                       # 先 leave_transport，再照常上浮 (指挥官 2026-12-13
+                                                       # msg_368187ba1c48 / msg_617efcead327)
     ("unfollow",         w_unfollow,  t_unfollow),     # 上浮第一步先停掉服务器跟随：12-09 两人被跟随按在水下 75 秒；下一轮
                                                        # 再上浮 (Supervisor msg_9405d7109706 W1)
     ("unstuck",          w_unstuck,   t_unstuck),      # 卡在水下：上浮试了 2 个点没进展，或 30 秒没动、不在战斗：用服务器的

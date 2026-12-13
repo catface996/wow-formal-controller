@@ -311,6 +311,13 @@ class Guard:
             self.note_marks_problems(problems)
             self.note_trade_problems(tproblems)
             res = decide(self.tree, ctx)
+            drain = getattr(self, "aboard_drain", None)
+            if drain and res.get("action") and not str(res.get("by") or "").startswith(
+                    (f"{self.name}/A_breath", f"{self.name}/self_save")):
+                # aboard, its bar draining (gate.transport): only surfacing may act there, nothing else moves it
+                self.log({"aboard_drain": "held", "by": res.get("by"), "do": (res.get("action") or {}).get("do"),
+                          "left_s": drain.get("left_s")})
+                res = dict(res, action=None, by=f"{self.name}/aboard_drain")
             if failed:   # one line per matched failure: what the executor and the tree's prepare cancelled
                 undo = ctx.flags.get("cast_undo") or {}
                 waited = list(ctx.flags.get("cast_waited") or [])

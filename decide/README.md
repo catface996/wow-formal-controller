@@ -30,6 +30,12 @@
 
 **退出时停止跟随**：守护退出（停止文件、控制台退出、Ctrl+C）时，如果角色正在服务器端跟随（决策树记忆里的 `follow`，或者上一轮刚被受理的 follow），就发一次 `stop_follow`（超时 1.5 秒），失败只记日志。演练模式不发；旧脚本在跑（`paused_legacy`）时也不发，免得打断旧脚本自己的跟随。
 
+## 在交通工具上溺水（2026-12-13）
+
+指挥官 msg_368187ba1c48 / msg_617efcead327：08:19:11 Owenfrost 在 Menethil leave_transport 后落到水下（z −12.6），08:19:24 交通工具标志又变成 on（标志过时，或者船体又把他带了上去），免动作检查的"交通工具"一条（`gate.transport`）每轮都把整轮挡住，守护只记了日志，08:20:21 呼吸条耗尽。原来这样设计（small-3 第 3 条）是因为船在开时 move_to 会被拒，所以在船上什么都不做。
+
+现在：在交通工具上、但自己的呼吸条在掉（状态新鲜）时，不再挡住这一轮，决策树照常跑，但只有 `A_breath`（以及圣骑士的 `self_save`）可以出手，其他节点给出的动作一律不发（`runner` 记一行 `aboard_drain: held`，节点 `<角色>/aboard_drain`）。`A_breath` 新的第一行 `aboard_leave`：先 `leave_transport`（每 3 秒一次，一次溺水最多 2 次，日志 `aboard_leave`），然后照常上浮；在交通工具上开始的这次上浮，不管剩几秒（第 1 段也算）都一直做到能呼吸为止。呼吸条不在掉时，照旧挡住、什么都不做。`leave_transport` 加进了守护执行器的动作白名单。测试 `decide/tests/test_breath.py` 的 `AboardDrowning`（下船落水标志还是 on：先 leave 再上浮；在船上能呼吸：照旧不动；其他节点的动作被挡住），`test_gate.py`。
+
 ## 决策树（`tree.py`）
 
 节点按优先级从高到低排：

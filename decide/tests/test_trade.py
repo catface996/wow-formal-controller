@@ -46,7 +46,8 @@ def expect_give(count=4, partner="2137"):
 class Actions(unittest.TestCase):
     def test_only_the_four_trade_actions_are_new(self):
         self.assertEqual(set(execute.ACTIONS) - {"cast", "use_item", "attack", "stop_attack", "move", "follow",
-                                                 "stop_follow", "unstuck"},   # unstuck: breath.py, 2026-12-12
+                                                 "stop_follow", "unstuck",    # unstuck: breath.py, 2026-12-12
+                                                 "leave_transport"},          # breath.py aboard_leave, 2026-12-13
                          {"trade_open", "trade_offer", "trade_accept_if", "trade_cancel"})
         r = ex_for(world(), "Owenfrost").execute({"do": "trade_accept"})
         self.assertFalse(r["ok"])

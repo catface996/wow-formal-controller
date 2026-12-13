@@ -89,11 +89,20 @@ def flying(guard, info, now):
 
 
 def transport(guard, info, now):
+    """Aboard: the stop, as always (no decision on a ship / tram / elevator) -- unless its own breath bar drains (a
+    fresh status): then the round goes on to the tree and only its A_breath may act (runner.Guard.step:
+    guard.aboard_drain), which leaves the transport and surfaces (wow commander 2026-12-13 msg_368187ba1c48 /
+    msg_617efcead327: 08:19:11-08:20:21 Owenfrost left the ship at Menethil into the water at z -12.6, the flag went on
+    again at 08:19:24, this stop held every round and the bar ran out)."""
+    guard.aboard_drain = None
     if _me(info, guard).get("transport"):
         try:
             note = aboard_breath(guard, info, now)
         except Exception as e:  # noqa: BLE001  a note never changes the stop
             note = {"breath": "log_error", "event": "aboard", "error": f"{type(e).__name__}: {str(e)[:160]}"}
+        if note and note.get("breath") == "aboard":
+            guard.aboard_drain = note
+            return None
         return Stop("transport", "keep", {}, note)
     return None
 
