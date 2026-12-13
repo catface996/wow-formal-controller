@@ -1673,6 +1673,27 @@ check('breath no_follow_high: to a member on dry ground', f.key === 'breath' && 
   && f.text.startsWith('在水下掉气，主力 Owentank 在干地上、高 17.3 码：不跟随，走到站在干地上的 Owenlight 那里 (-3896, -596, 6)（17.4 码）；剩 57.5 秒气'), f);
 f = g({ breath: 'no_follow_high', main: 'Owentank', up_yd: 17, left_s: 57.5, to: null, skipped: { dry_own: 'none', dry_member: 'high', dry_main: 'high' }, at: [0, 0, -11.5] }, 'frost', 'Owenfrost');
 check('breath no_follow_high: no dry point', f.text.includes('没有能游到的干地点：原地不动，等上浮；剩 57.5 秒气；跳过') && !/undefined|null/.test(f.text), f);
+// commander msg_39a7304723dc (3): a run of ashore lines folds ×N, past the move rows between them
+{
+  const T2 = (sec) => `2026-12-13T17:59:${String(sec).padStart(2, '0')}.00Z`;
+  const row = (rec, sec, k) => ({ ...R.format({ raw: '', rec: { t: T2(sec), ...rec }, daemon: 'heal', member: 'Owenheal' }), member: 'Owenheal', seq: k });
+  const ash = (sec, to, k) => row({ breath: 'ashore', to, source: 'own_dry', yd: 3, main: 'Owentank', at: [0, 0, 0] }, sec, k);
+  const mv = (sec, to, k) => row({ action: { do: 'move', pos: to, why: 'just surfaced, Owentank in the water: onto dry ground (own_dry)' },
+    by: 'Owenheal/B_out_of_combat/follow_main', result: { ok: true, tool: 'move_to', ms: 40 } }, sec, k);
+  const A = [-11046.3, 537.2, 21.3]; const B = [-11038.3, 548.9, 22.3];
+  for (const gap of [0, 15]) {
+    const place = R.placer(true, gap);
+    const out = [];
+    let k = 0;
+    for (const [sec, to] of [[13, B], [14, A], [16, B], [17, A], [18, B], [19, A], [21, B]]) {
+      for (const r of [mv(sec, to, ++k), ash(sec, to, ++k)]) { const p = place(r); if (!p.merged && !p.absorbed) out.push(p.group); }
+    }
+    const ashore = out.filter((x) => x.f.foldAs);
+    check(`breath ashore folds ×7 (gap ${gap})`, ashore.length === 1 && ashore[0].count === 7 && ashore[0].lastF.text.includes('(-11038, 549, 22)'), out.map((x) => [x.f.label, x.count]));
+  }
+  const other = R.format({ raw: '', rec: { t: T2(30), breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [0, 0, 0] }, daemon: 'heal', member: 'Owenheal' });
+  check('breath shore_wait does not fold as ashore', !other.foldAs && !other.sig, other);
+}
 f = g({ breath: 'shore_wait', main: 'Owentank', after_s: 4, at: [-10977, 534.5, 24] });
 check('breath shore_wait', f.key === 'breath' && f.text.startsWith('上岸了，主力 Owentank 还在水里：在岸上等它出水再跟随（浮上来 4 秒）'), f);
 f = g({ breath: 'dry', after_s: 44, walks: 0, at: [-10977, 534.5, 24], main_wait_s: 38, ashore_walks: 1 });

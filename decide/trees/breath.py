@@ -227,6 +227,8 @@ MAIN_DRY = "breath_main_dry"   # memory key: the main's dry trail (small-4 A, th
 # wow commander 2026-12-13 msg_5fc309f1d59c (2): swimming with the bar draining and the main on dry ground at least
 # this much higher: b_follow sends no follow (under_dry_main); HIGH: its memory key (note_high)
 FOLLOW_HIGH_YD = 5.0
+# msg_39a7304723dc (2): the locked ashore point counts as the same while a source still has one this close to it
+LOCK_SAME_YD = 2.0
 HIGH = "breath_high"
 # small-4 B's wait for a main in the water: one key line after this long, then at most one this often (Supervisor
 # msg_a7f6798a3bf4 (2): "在岸上等主力出水，已等 N 秒")
@@ -403,10 +405,25 @@ def ashore_point(c):
     """small-4 B: where it walks onto dry ground while the main is in the water: the nearest of its own dry points
     (memory["breath_dry"], this map, not older than DRY_FORGET_S), else the nearest other member on dry ground
     (on_dry_ground), more than ARRIVE_YD (one it stands at is no step out) and at most SHORE_MAX_YD away ->
-    (point, {"source", "member"?, "yd"}) or (None, None)."""
+    (point, {"source", "member"?, "yd"}) or (None, None). A point chosen before (after["ashore_to"]) is kept while
+    it is still one of those points (within LOCK_SAME_YD: a member's spot moves a little) and SHORE_MAX_YD away;
+    within ARRIVE_YD of it: (None, None), it is ashore (msg_39a7304723dc (2))."""
     pos = c.my.get("pos")
     if not pos:
         return None, None
+    # wow commander 2026-12-13 msg_39a7304723dc (2): the point it walks to stays its target (after["ashore_to"],
+    # note_ashore) until it is within ARRIVE_YD of it (ashore: no next point) or the point is gone (its own trail
+    # dropped it, the member moved off it, more than SHORE_MAX_YD off); 17:59 Westfall, Owenheal / Owenfrost turned
+    # between two own points 3 and 14 yd off every 1-2 s, 7 walks each
+    locked = (c.memory.get(AFTER) or {}).get("ashore_to")
+    if locked:
+        if dist(pos, locked) <= ARRIVE_YD:
+            return None, None
+        for pts in (dry_own(c, pos), dry_member(c, pos)):
+            for p, ref in pts:
+                if dist(p, locked) <= LOCK_SAME_YD and dist(pos, p) <= SHORE_MAX_YD:
+                    return list(p), {"source": ref["source"], **({"member": ref["member"]} if "member" in ref else {}),
+                                     "yd": round(dist(pos, p), 1)}
     for pts in (dry_own(c, pos), dry_member(c, pos)):
         near = sorted((dist(pos, p), k) for k, (p, _ref) in enumerate(pts) if ARRIVE_YD < dist(pos, p) <= SHORE_MAX_YD)
         if near:

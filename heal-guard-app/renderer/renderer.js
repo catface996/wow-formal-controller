@@ -845,8 +845,11 @@ function breathText(r, member) {
     default: return `呼吸：${r.breath}`;
   }
 }
+// commander msg_39a7304723dc (3): a member's run of "ashore" lines (a new point each, 7 in 8 s at 17:59 Westfall) folds
+// into one row ×N, its own stream (foldAs) beside the member's actions, whose move rows come between them
 function formatBreath(r, t, member) {
-  return { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r, member), key: 'breath', who: member };
+  const f = { t, type: 'event', cls: BREATH_CLS[r.breath] || 'c-event', label: '呼吸', text: (r.dry_run ? '【演练】' : '') + breathText(r, member), key: 'breath', who: member };
+  return r.breath === 'ashore' ? { ...f, foldAs: `${member || ''}:ashore`, sig: 'breath|ashore' } : f;
 }
 
 // ---------------------------------------------------------------- rotation lines (decide/trees/shared.py self_buff_check,
@@ -1274,7 +1277,7 @@ function placer(on, gapS) {
       joined.endT = f.t; joined.endSeq = f.seq;
       return { group: joined, merged: true };
     }
-    const m = f.member || f.foldAs || null; // foldAs: a row of no member that folds as one (longmove's call_failed)
+    const m = f.foldAs || f.member || null; // foldAs: rows folding as their own stream (longmove's call_failed, ashore)
     const g = m ? last.get(m) : null;
     if (on && g && !g.dead && (!gapS || secs(f.t) - secs(g.endT) <= gapS)) {
       if (f.sig && g.sig === f.sig) { g.count++; g.lastF = f; g.endT = f.t; g.endSeq = f.seq; return { group: g, merged: true }; }

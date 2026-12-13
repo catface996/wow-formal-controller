@@ -1839,6 +1839,47 @@ class ShoreWait(unittest.TestCase):
         self.assertEqual((to, ref), ([5.0, 0.0, 0.0], {"source": "member", "member": "Owenlight", "yd": 5.0}))
 
 
+class AshoreLock(unittest.TestCase):
+    """wow commander 2026-12-13 msg_39a7304723dc (2): 17:59:13-17:59:21 Westfall, Owenheal turned between its own dry
+    points A (-11046.3, 537.2, 21.3) and B (-11038.3, 548.9, 22.3) every 1-2 s (7 ashore walks): the nearest point
+    more than 3 yd off changed each time it came within 3 yd of one. Now the point it walks to stays its target until
+    it is within 3 yd of it (ashore: no next point) or the point is gone."""
+    A, B = (-11046.3, 537.2, 21.3), (-11038.3, 548.9, 22.3)
+
+    def ctx(self, pos, own, after, members=()):
+        from types import SimpleNamespace
+        me = {"state": "alive", "pos": list(pos), "map": 0}
+        mem, col = {HEAL: me}, {HEAL: {"swimming": True, "status_age_s": 0.2}}
+        for n, pt in members:
+            mem[n], col[n] = {"state": "alive", "pos": list(pt), "map": 0}, {"swimming": False, "status_age_s": 0.2}
+        return SimpleNamespace(name=HEAL, my=me, now=1000.0, info={"source": {"ts": 1000.0}}, flags={}, main=None,
+                               memory={breath.DRY: [{"pos": list(pt), "map": 0, "t": 990.0} for pt in own],
+                                       breath.AFTER: after}, members=mem, collected=col)
+
+    def test_westfall_17_59_no_turning_between_two_points(self):
+        after = {"t": 990.0, "walks": 0}
+        path = [(-11046.5, 536.4, 20.7), (-11044.4, 540.0, 21.1), (-11046.3, 537.2, 20.8), (-11044.6, 539.6, 21.0)]
+        got = []
+        for pos in path:                                   # the 17:59 positions, it moves as the server moved it
+            c = self.ctx(pos, [self.B, self.A], after)     # (DRY oldest first: A the newest)
+            to, ref = breath.ashore_point(c)
+            got.append(to)
+            if to:
+                breath.note_ashore(c, after, to, ref)
+        self.assertEqual(got[0], list(self.B), "A is within 3 yd: B, as before")
+        self.assertEqual(got[1:], [list(self.B)] * 3, "then B every time (not A again)")
+        self.assertEqual(after["ashore_walks"], 4)
+
+    def test_within_3_yd_of_it_is_ashore_and_a_gone_point_is_replaced(self):
+        after = {"t": 990.0, "walks": 0, "ashore_to": list(self.B)}
+        self.assertEqual(breath.ashore_point(self.ctx((-11039.5, 547.0, 22.0), [self.B, self.A], after)), (None, None))
+        to, _ = breath.ashore_point(self.ctx((-11050.0, 530.0, 20.0), [self.A], after))     # B dropped from the trail
+        self.assertEqual(to, list(self.A))
+        to, ref = breath.ashore_point(self.ctx((0.0, 0.0, 0.0), [], {"t": 990.0, "ashore_to": [10.0, 0.0, 0.0]},
+                                               members=[("Owenlight", (11.5, 0.0, 0.0)), ("Owenblade", (5.0, 0.0, 0.0))]))
+        self.assertEqual((to, ref["member"]), ([11.5, 0.0, 0.0], "Owenlight"), "a member's spot 1.5 yd on: the same one")
+
+
 class MainWaitLine(unittest.TestCase):
     """Supervisor msg_a7f6798a3bf4 (2): small-4 B's wait for a main in the water logs one key line ("main_wait":
     "X 在岸上等主力出水，已等 N 秒") after 60 s, then at most one more every 60 s; counted from the first pass of the
