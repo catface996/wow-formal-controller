@@ -360,6 +360,216 @@ class Walking(unittest.TestCase):
         self.assertEqual(w.phase, "stopped")
         self.assertIn("穿过禁行区", w.why)
 
+    def walk_time(self, side_bad, ground=None):
+        """wow commander msg_789573b16f5a: 22:06:49 STV, a walk-time detour point (-13198.8, -152.8) at the main's z
+        30.9 got no_path and the move stopped. Here: the walk across (0,0,0) -> (400,0,0), a zone added on the way;
+        path_plan to a detour point answers no_path when side_bad(point), else complete with the ground at `ground`."""
+        from longmove.tests.test_engine import line
+        wd = World(ACROSS)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+
+        def pp(member, target):
+            here = wd.m[member]["pos"]
+            if d2(target, [400.0, 0.0, 0.0]) > 1.0 and d2(target, here) > 1.0:   # a detour point
+                if side_bad(target):
+                    return {"status": "no_path", "checkpoints": [], "actual_end": dict(zip("xyz", target))}
+                end = [target[0], target[1], ground if ground is not None else target[2]]
+                return {"status": "complete", "checkpoints": line(here, end), "actual_end": dict(zip("xyz", end))}
+            return {"status": "complete", "checkpoints": line(here, target), "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = pp
+        return wd, w
+
+    def test_walk_time_detour_one_side_no_path_takes_the_other(self):
+        wd, w = self.walk_time(side_bad=lambda p: p[1] > 0, ground=6.5)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        mids = [s["to"]["pos"] for s in w.segments if s.get("basis") == "detour" and (s.get("to") or {}).get("kind") == "point"]
+        self.assertTrue(mids and all(q[1] < 0 for q in mids), mids)
+        self.assertTrue(all(q[2] == 6.5 for q in mids), "the ground's z from path_plan")
+        d = [e for e in wd.events if e["event"] == "detour"][-1]
+        self.assertTrue(all(q[1] < 0 for q in d["points"]), d)
+
+    def test_walk_time_detour_both_sides_off_the_ground_stops_naming_them(self):
+        wd, w = self.walk_time(side_bad=lambda p: True)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("走路中要绕开", w.why)
+        self.assertIn("no_path", w.why)
+        ref = [e for e in wd.events if e["event"] == "detour_refused"]
+        self.assertEqual(len(ref), 1)
+        self.assertTrue(ref[0]["checked"] and all(c["status"] == "no_path" for c in ref[0]["checked"]))
+
+    def test_walk_time_detour_widens_when_both_sides_are_refused(self):
+        """review-detour-bc item 6: the zone r 40, margin 10: zones._candidates tries 50 and 60 yd off on both sides
+        (refused here), the x3 margin 70 yd (on the ground)."""
+        wd, w = self.walk_time(side_bad=lambda p: abs(p[1]) < 65.0)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        d = [e for e in wd.events if e["event"] == "detour"][-1]
+        self.assertTrue(all(abs(q[1]) >= 70.0 for q in d["points"]), d["points"])
+
+    def test_walk_time_errors_are_no_refusal(self):
+        """review-detour-bc item 2: a busy / failed path_plan of a point: taken unchecked, as before the check."""
+        wd, w = self.walk_time(side_bad=lambda p: False)
+        real = w._call
+
+        def call(member, tool, patient=False, now=False, **args):
+            if tool == "path_plan" and not patient and abs(args.get("y", 0.0)) > 1.0:
+                raise RuntimeError("server_busy")       # the point checks (not patient); the walk's own plan answers
+            return real(member, tool, patient=patient, now=now, **args)
+        w._call = call
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving", w.why)
+        self.assertEqual(w.zone_detours, 1)
+        self.assertNotIn("detour_refused", [e["event"] for e in wd.events])
+
+    def test_walk_time_checks_are_capped(self):
+        """review-detour-bc item 3: at most WALK_POINT_CHECKS path_plans of points in one detour."""
+        from longmove import engine
+        wd, w = self.walk_time(side_bad=lambda p: True)
+        n = {"k": 0}
+        real = w._call
+
+        def call(member, tool, patient=False, now=False, **args):
+            if tool == "path_plan" and abs(args.get("y", 0.0)) > 1.0:
+                n["k"] += 1
+            return real(member, tool, patient=patient, now=now, **args)
+        w._call = call
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertLessEqual(n["k"], engine.WALK_POINT_CHECKS)
+
+    def test_a_water_detour_with_via_checks_no_point(self):
+        """review-detour-bc item 4: with via (walk back to the dry point first) the points are not path_plan'd."""
+        wd, w = self.walk_time(side_bad=lambda p: False)
+        w.zones.zones = []                          # no zone on the walk: nothing before the call below
+        wd.run(w, 1)
+        asked = []
+        real = w._call
+
+        def call(member, tool, patient=False, now=False, **args):
+            if tool == "path_plan" and not patient:
+                asked.append(args)
+            return real(member, tool, patient=patient, now=now, **args)
+        w._call = call
+        mp = list(wd.m["Owentank"]["pos"])
+        seg = w.segments[w.seg_i]
+        zone = {"map": 0, "x": mp[0] + 60.0, "y": 0.0, "r": 20.0, "name": "水"}
+        before = len(asked)
+        w.w["target"] = [400.0, 0.0, 0.0]
+        w._detour_now(mp, seg, force=zone, why="水域", via=[mp[0] - 5.0, mp[1], mp[2]])
+        self.assertEqual(asked[before:], [], "no point check with via")
+        self.assertNotEqual(w.phase, "stopped")
+
+    def test_a_stop_asked_during_the_checks_is_that_stop(self):
+        """review-detour-bc2 item 1: the operator's stop lands while the points are checked: the stop as asked, not a
+        detour_refused."""
+        wd, w = self.walk_time(side_bad=lambda p: True)
+        real = w._call
+        n = {"k": 0}
+
+        def call(member, tool, patient=False, now=False, **args):
+            if tool == "path_plan" and not patient:
+                n["k"] += 1
+                if n["k"] == 3:
+                    w.request_stop("停止（请求）") if hasattr(w, "request_stop") else setattr(w, "stop_req", "停止（请求）")
+            return real(member, tool, patient=patient, now=now, **args)
+        w._call = call
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("停止", w.why)
+        self.assertNotIn("detour_refused", [e["event"] for e in wd.events])
+        self.assertLessEqual(n["k"], 3, "no check after the stop was asked")
+
+    def test_walk_time_detour_all_on_the_ground_unchanged(self):
+        wd, w = self.walk_time(side_bad=lambda p: False)
+        wd.run(w, 3)
+        self.assertEqual(w.phase, "moving")
+        self.assertEqual(w.zone_detours, 1)
+        wd.run(w, 200)
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def partial_walk(self, short_yd, ours=True):
+        """wow commander msg_c5a6f7c701cc c): 2026-12-13 14:09 Dustwallow (15 yd short of "绕开水域"), 16:40 Badlands
+        (12 yd short of "绕开高等级怪 Rock Elemental"), 19:03 STV (11 yd short of "绕开King Bangalash elite"): path_plan
+        to a detour point of ours answered partial ending short_yd before it; each stopped the move. ours False: the
+        executor's own end answers so (never treated so)."""
+        from longmove.tests.test_engine import line
+        wd = World(ACROSS)
+        w = walker(wd)
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        if ours:
+            w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
+        w._point_check = lambda *a, **k: None     # c) alone (review-detour-bc item 6: not tied to b)'s calls)
+
+        def pp(member, target):
+            here = wd.m[member]["pos"]
+            point = d2(target, [400.0, 0.0, 0.0]) > 1.0 and d2(target, here) > 1.0
+            if (point and ours) or (not ours and not point):
+                if True:
+                    dx, dy = target[0] - here[0], target[1] - here[1]
+                    k = max(0.0, 1.0 - short_yd / max(1e-6, (dx * dx + dy * dy) ** 0.5))
+                    end = [here[0] + dx * k, here[1] + dy * k, target[2]]
+                    return {"status": "partial", "checkpoints": line(here, end), "actual_end": dict(zip("xyz", end))}
+            return {"status": "complete", "checkpoints": line(here, target), "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = pp
+        return wd, w
+
+    def test_detour_point_partial_close_goes_on(self):
+        for short in (11.0, 12.0, 15.0, 19.5):
+            wd, w = self.partial_walk(short)
+            wd.run(w, 3)
+            self.assertEqual(w.phase, "moving", (short, w.why))
+            e = [x for x in wd.events if x["event"] == "detour_partial"]
+            self.assertGreaterEqual(len(e), 1, short)
+            self.assertAlmostEqual(e[0]["short_yd"], short, delta=0.5)
+            wd.run(w, 200)
+            self.assertEqual(w.phase, "arrived", (short, w.why))
+
+    def test_detour_point_partial_far_still_stops(self):
+        wd, w = self.partial_walk(25.0)
+        wd.run(w, 3)
+        wd.run(w, 60)
+        self.assertNotIn("detour_partial", [x["event"] for x in wd.events])
+        self.assertEqual(w.phase, "stopped")
+        self.assertIn("只能走到", w.why)
+
+    def test_a_partial_end_inside_the_place_gone_round_is_not_taken(self):
+        """review-detour-bc2 item 6: the partial end lies inside the place the point goes round (here the camp
+        itself, as for a danger place): not taken, the stop as before."""
+        wd, w = self.partial_walk(15.0)
+        wd.run(w, 3)
+        e = [x for x in wd.events if x["event"] == "detour_partial"]
+        self.assertTrue(e)
+        seg = {"n": 1, "to": {"key": "Z", "name": "绕开高等级怪 X", "pos": [200.0, 60.0, 0.0],
+                              "detour_zone": [200.0, 50.0, 20.0]}}
+        w.w = dict(w.w, target=[200.0, 60.0, 0.0])
+        before = len([x for x in wd.events if x["event"] == "detour_partial"])
+        # a direct check of the condition: an end 12 yd short, inside the r 20 place round (200, 50)
+        from longmove.tests.test_engine import line
+        wd.path_plan = lambda member, target: {"status": "partial", "checkpoints": line(wd.m[member]["pos"], [200.0, 48.0, 0.0]),
+                                               "actual_end": {"x": 200.0, "y": 48.0, "z": 0.0}}
+        w._plan_walk({}, list(wd.m["Owentank"]["pos"]), seg)
+        self.assertEqual(len([x for x in wd.events if x["event"] == "detour_partial"]), before)
+
+    def test_after_a_detour_partial_the_next_walk_starts_there(self):
+        """review-detour-bc item 9: the next walk's from is the partial end."""
+        wd, w = self.partial_walk(15.0)
+        wd.run(w, 3)
+        (e, *_) = [x for x in wd.events if x["event"] == "detour_partial"]
+        nxt = w.segments[e["segment"]] if e["segment"] < len(w.segments) else None
+        self.assertIsNotNone(nxt)
+        self.assertEqual(nxt["from"]["pos"], [round(v, 1) for v in e["to"]])
+
+    def test_the_executors_end_partial_is_not_taken(self):
+        wd, w = self.partial_walk(11.0, ours=False)
+        wd.run(w, 200)
+        self.assertNotIn("detour_partial", [x["event"] for x in wd.events])
+        self.assertEqual(w.phase, "stopped", w.why)
+        self.assertIn("只能走到", w.why)
+
     def test_a_detour_to_where_the_main_stands_stops_at_once(self):
         """2026-12-13 05:20:18-05:20:28 Dustwallow: the detour point lay 1 yd from the main, the same plan crossed the
         same zone again, five detours every 2 s, then the stop. Now no such detour: the stop the first time."""
@@ -369,7 +579,7 @@ class Walking(unittest.TestCase):
         w = walker(wd)
         self.assertTrue(w.start("0:400,0,0")["ok"])
         w.zones.add({"map": 0, "x": 200, "y": 0, "r": 40, "name": "营地"})
-        here = lambda frm, to, zs, margin, force=None: [[frm[0] + 1.0, frm[1], frm[2]]]  # noqa: E731
+        here = lambda frm, to, zs, margin, force=None, accept=None: [[frm[0] + 1.0, frm[1], frm[2]]]  # noqa: E731
         with mock.patch.object(zones_mod, "detour_line", here):
             wd.run(w, 5)
         self.assertEqual(w.phase, "stopped")
@@ -413,6 +623,26 @@ class Walking(unittest.TestCase):
         self.assertEqual(w.zone_detours, 2)
         legs = [e for e in wd.events if e["event"] == "detour"]
         self.assertEqual([abs(x["points"][0][1]) for x in legs], [50.0, 70.0], "the 50 yd point, then the 70 yd one")
+
+    def test_the_same_detour_point_with_point_checks_still_arrives(self):
+        """review-detour-bc item 1 (blocker): the clipping(55) world where path_plan answers no_path for every point
+        but the first detour point (50 yd), the end and the 70 yd one _detour_same picks: _detour_same decides first
+        (as before the checks) and the walk arrives; no detour_refused."""
+        from longmove.tests.test_engine import d3
+        wd, w = self.clipping(clip_yd=55.0)
+        inner = wd.path_plan
+
+        def plan(member, target):
+            p = wd.m[member]["pos"]
+            ok = d2(target, [400.0, 0.0, 0.0]) < 1.0 or d3(p, target) < 1.0 or abs(abs(target[1]) - 50.0) < 1.0 \
+                or abs(abs(target[1]) - 70.0) < 1.0
+            return inner(member, target) if ok else {"status": "no_path", "checkpoints": [],
+                                                     "actual_end": dict(zip("xyz", target))}
+        wd.path_plan = plan
+        wd.run(w, 400)
+        self.assertEqual(w.phase, "arrived", w.why)
+        self.assertNotIn("detour_refused", [e["event"] for e in wd.events])
+        self.assertEqual(len([e for e in wd.events if e["event"] == "detour_same"]), 1)
 
     def test_no_wider_detour_stops_with_its_reason(self):
         """Every detour point (50, 70, 130 yd) gets a route cutting the edge: each crossing takes the next wider one

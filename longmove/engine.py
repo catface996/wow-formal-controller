@@ -301,6 +301,11 @@ END_GROUND_D2 = 2.0
 NEAR_CROWD_YD, NEAR_CROWD_N = 60.0, 3
 # msg_891c0eb736c3 A: a detour point is on the ground when path_plan from the main to it answers one of these
 POINT_OK = ("complete", "truncated")
+# review-detour-bc item 3: a walk-time detour path_plans at most this many points (each about 1 s in the tick, about
+# pace_s ~3 s while the collector backs off; not patient: a busy answer is an error, the point taken unchecked); past
+# it, or once a stop is asked, no point is taken (the detour_refused stop names the ones checked). 24: one zone's
+# candidates at x1, x3 and x9 (8 each; review-detour-bc2 item 2)
+WALK_POINT_CHECKS = 24
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -876,8 +881,9 @@ class Walker:
             self.log("water_detour", how="memory", ok=False, why="主力就在这片水里", ids=sorted(ids))
             return False
         ok = self._detour_now(mp, seg, force=zone, why=name)
-        self.log("water_detour", how="memory", ok=ok, ids=sorted(ids), zone=zone)
-        if ok:
+        went = ok and self.phase != "stopped"           # review-detour-bc item 7: True after a stop is no detour
+        self.log("water_detour", how="memory", ok=went, ids=sorted(ids), zone=zone)
+        if went:
             self.water_hit = None
             self.wet_zones.append(zone)
         return ok
@@ -920,9 +926,9 @@ class Walker:
             seg = self.segments[self.seg_i]
             self.w["wet_tried"] = True
         ok = zone is not None and self._detour_now(mp, seg, force=zone, why=name, via=back)
-        if ok:
+        if ok and self.phase != "stopped":
             self.wet_zones.append(zone)
-        self.log("water_detour", how="swim", ok=ok, at=r1(mp), surface_z=round(s["z"], 1), wet_yd=round(length),
+        self.log("water_detour", how="swim", ok=ok and self.phase != "stopped", at=r1(mp), surface_z=round(s["z"], 1), wet_yd=round(length),
                  deepest=round(depth, 1), zone=zone)
         return ok
 
@@ -1695,24 +1701,7 @@ class Walker:
             warn.append(f"第 {s.get('n')} 段步行绕开 {names}（多走 {len(pts)} 个点）")
             pieces = self._split_walk(s, pts, names)
             if accept is not None and not bad:
-                for i, x in enumerate(pieces[:-1]):       # every point on the ground, reachable from the main
-                    key = tuple(round(float(c), 1) for c in x["to"]["pos"])
-                    st = seen.get(key)
-                    x["check"] = dict(x["check"], state="connected", detail=f"绕开{names}的点：path_plan {st}")
-                    # wow commander msg_c45577553b67 (21:34:45 STV): the point's z was the end's (16.6), the ground
-                    # there 39.6; path_plan's actual_end at plan time is the ground: the point takes its z
-                    g = grounds.get(key)
-                    if g is not None and d2(g, x["to"]["pos"]) < END_GROUND_D2 and abs(g[2] - x["to"]["pos"][2]) > 0.5:
-                        x["check"]["ground_from"] = round(float(x["to"]["pos"][2]), 1)
-                        x["to"]["pos"] = [x["to"]["pos"][0], x["to"]["pos"][1], round(float(g[2]), 1)]
-                        pieces[i + 1]["from"] = dict(pieces[i + 1]["from"], pos=list(x["to"]["pos"]))
-                # review-batch2 item 7: the walks' yd / seconds and the note's points follow the new z
-                for x in pieces:
-                    fa, tb = pt((x.get("from") or {}).get("pos")), pt((x.get("to") or {}).get("pos"))
-                    if fa is not None and tb is not None and x.get("yd") and x.get("seconds"):
-                        speed = float(x["yd"]) / float(x["seconds"])
-                        x["yd"] = round(d3(fa, tb) * 1.15)
-                        x["seconds"] = round(x["yd"] / speed)
+                self._ground_pieces(pieces, seen, grounds, names)   # every point on the ground, reachable
                 note["points"] = [list(x["to"]["pos"]) for x in pieces[:-1]]
             elif bad:
                 for x in pieces[:-1]:
@@ -1725,16 +1714,44 @@ class Walker:
         return dict(plan, segments=out, total_s=sum(float(x.get("seconds") or 0) for x in out),
                     detours=notes, warnings=list(plan.get("warnings") or []) + warn)
 
-    def _point_check(self, main, m, here_map, seen, grounds=None):
+    @staticmethod
+    def _ground_pieces(pieces, seen, grounds, names):
+        """The detour walks (all but the last) to points path_plan accepted: check connected; wow commander
+        msg_c45577553b67 (21:34:45 STV: the point's z was the end's 16.6, the ground there 39.6): a point with a
+        complete answer whose actual_end is less than END_GROUND_D2 across takes that z (check.ground_from: the old
+        one; the next walk's from follows); every walk's yd / seconds from the new points (review-batch2 item 7)."""
+        for i, x in enumerate(pieces[:-1]):
+            key = tuple(round(float(c), 1) for c in x["to"]["pos"])
+            st = seen.get(key)
+            if st not in POINT_OK:
+                continue                                # not one of the checked points (a via point)
+            x["check"] = dict(x["check"], state="connected", detail=f"绕开{names}的点：path_plan {st}")
+            g = grounds.get(key)
+            if g is not None and d2(g, x["to"]["pos"]) < END_GROUND_D2 and abs(g[2] - x["to"]["pos"][2]) > 0.5:
+                x["check"]["ground_from"] = round(float(x["to"]["pos"][2]), 1)
+                x["to"]["pos"] = [x["to"]["pos"][0], x["to"]["pos"][1], round(float(g[2]), 1)]
+                pieces[i + 1]["from"] = dict(pieces[i + 1]["from"], pos=list(x["to"]["pos"]))
+        for x in pieces:
+            fa, tb = pt((x.get("from") or {}).get("pos")), pt((x.get("to") or {}).get("pos"))
+            if fa is not None and tb is not None and x.get("yd") and x.get("seconds"):
+                speed = float(x["yd"]) / float(x["seconds"])
+                x["yd"] = round(d3(fa, tb) * 1.15)
+                x["seconds"] = round(x["yd"] / speed)
+
+    def _point_check(self, main, m, here_map, seen, grounds=None, walk=False):
         """msg_891c0eb736c3 A: accept(point) for zones.detour_line: path_plan from the main to the point (on the
         main's map only, once a point: seen {point: status}) is complete or truncated (POINT_OK); shortcut, no_path,
         partial or a failed call: not. None (nothing checked) off the main's map or without a main. grounds {point:
-        actual_end} of the complete answers (msg_c45577553b67: the ground's z there)."""
+        actual_end} of the complete answers (msg_c45577553b67: the ground's z there). walk (the tick's detours,
+        review-detour-bc items 2-3): a failed / busy call accepts the point unchecked (as before this check), at most
+        WALK_POINT_CHECKS calls, and none once a stop is asked (each point after that refused)."""
         if not main or m != here_map:
             return None
 
         def accept(p):
             key = tuple(round(float(x), 1) for x in p)
+            if walk and key not in seen and (len(seen) >= WALK_POINT_CHECKS or self.stop_req):
+                return False                            # not checked any more: not taken (the tick is not held longer)
             if key not in seen:
                 try:
                     r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
@@ -1743,7 +1760,7 @@ class Walker:
                         grounds[key] = pt(r.get("actual_end"))
                 except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
                     seen[key] = f"error: {str(e)[:60]}"
-            return seen[key] in POINT_OK
+            return seen[key] in POINT_OK or (walk and str(seen[key]).startswith("error"))
         return accept
 
     @staticmethod
@@ -1798,15 +1815,50 @@ class Walker:
             zs = zs + [force]
         t = self.w["target"]
         a = list(via) if via is not None else list(mp)
-        pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force)
+        # wow commander msg_789573b16f5a (22:06:49 STV: the walk-time detour point (-13198.8, -152.8) at the main's z
+        # 30.9, path_plan no_path, the stop): every point path_plan'd from the main as at plan time; off the ground ->
+        # the other side, then the wider margins; a complete one takes the ground's z (_ground_pieces); none on the
+        # ground: the stop, naming each point and its answer
+        # review-detour-bc: not with `via` (a water detour walks back to its dry point first, as before: the points
+        # are not checked from the swimming main); a failed or busy call is no refusal (the point unchecked, as
+        # before); at most WALK_POINT_CHECKS calls a detour, none once a stop is asked
+        seen, grounds = {}, {}
+        accept = self._point_check(self.main, m, m, seen, grounds, walk=True) \
+            if m is not None and via is None else None
+        pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force)   # as before (the same check)
         k = 1.0
         if same_stop and force is not None and via is None:
-            same = self._detour_same(mp, seg, pts, t, zs, force, why)
+            same = self._detour_same(mp, seg, pts, t, zs, force, why, accept=accept)   # its points checked too
             if same is None:
                 return True                              # stopped (_detour_same)
             if same is not False:
                 seg, pts, k = same                       # this detour point skipped: wider points to the walk after it
+                accept = None                            # checked in _detour_same already
+        if accept is not None:
+            pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"], force=force, accept=accept)
+            if pts is None and any(st not in POINT_OK and not str(st).startswith("error") for st in seen.values()):
+                for kk in DETOUR_WIDER:   # only when points were refused (no candidate at all: the stop as before)
+                    pts = zones_mod.detour_line(a, list(t), zs, c["zone_detour_margin"] * kk, force=force,
+                                                accept=accept)
+                    if pts is not None:
+                        k = kk
+                        break
+                bad = [{"point": list(q), "status": st} for q, st in seen.items()
+                       if st not in POINT_OK and not str(st).startswith("error")]
+                if pts is None and self.stop_req:          # review-detour-bc2 item 1: the operator's stop, as asked
+                    self._stop(self.stop_req)
+                    return True
+                if pts is None and bad:
+                    capped = len(seen) >= WALK_POINT_CHECKS
+                    self.log("detour_refused", n=self.seg_i + 1, why=why, at=r1(mp), checked=bad, capped=capped)
+                    self._stop(f"走路中要绕开{why}，两侧（含放宽的偏移）的绕路点 path_plan 都不行："
+                               + "、".join(f"({b['point'][0]:.0f}, {b['point'][1]:.0f}) {b['status']}" for b in bad[:6])
+                               + (f"（检查了 {len(seen)} 个点，到上限）" if capped else "") + "：交回给执行者")
+                    return True
         if not pts:
+            if self.stop_req and seen:                     # a stop asked while it checked: that stop
+                self._stop(self.stop_req)
+                return True
             return False
         if via is not None:
             pts = [[round(x, 1) for x in a]] + pts
@@ -1818,6 +1870,9 @@ class Walker:
             return False
         here = dict(seg.get("from") or {}, name=self.main, pos=[round(x, 2) for x in mp])
         pieces = self._split_walk(dict(seg, **{"from": here}), pts, why, zone=force, margin_k=k)
+        if seen:
+            self._ground_pieces(pieces, seen, grounds, why)
+            pts = [list(x["to"]["pos"]) for x in pieces[:-1]]
         self.zone_detours += 1
         self.log("detour", n=self.seg_i + 1, why=why, points=pts, at=r1(mp), detours=self.zone_detours)
         self.segments[self.seg_i:self.seg_i + 1] = pieces
@@ -1827,7 +1882,7 @@ class Walker:
         self._begin_segment()
         return True
 
-    def _detour_same(self, mp, seg, pts, t, zs, force, why):
+    def _detour_same(self, mp, seg, pts, t, zs, force, why, accept=None):
         """wow commander 2026-12-13 msg_fc1ff4085858 (14:04:58-14:05:04 Dustwallow: the route to a detour point 10 yd
         outside the Mirefin camp cut into the camp's edge; the detour found for that walk was the same point, six
         times, then the stop): this walk goes to a detour point made for this very zone (basis detour, its end a
@@ -1852,7 +1907,8 @@ class Walker:
                 continue
             mg = c["zone_detour_margin"] * kk
             tried.append(mg)
-            p2 = zones_mod.detour_line(list(mp), list(t2), zs, mg, force=force) if t2 is not None else None
+            p2 = zones_mod.detour_line(list(mp), list(t2), zs, mg, force=force, accept=accept) \
+                if t2 is not None else None          # review-detour-bc item 5: its wider points checked too
             if p2 and d2(p2[0], t) > DETOUR_SAME_YD:
                 found, k = p2, kk
                 break
@@ -4611,6 +4667,25 @@ class Walker:
                 return                              # the walk goes to the portal now (_via_portal)
             return self._stop(f"路上要穿过传送门 {r.get('portal')}：传送门信息不全或这趟已经穿过 "
                               f"{PORTAL_HOPS_MAX} 次，交回给执行者")
+        to_ = seg.get("to") if isinstance(seg.get("to"), dict) else {}
+        if st == "partial" and not near and end is not None and to_.get("key") == "Z" \
+                and d3(end, t) <= self.cfg["detour_partial_yd"] \
+                and not any(zones_mod.inside(end, z) for z in self._zones_on(
+                    (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"), None,
+                    danger=False)) \
+                and not (isinstance(to_.get("detour_zone"), list) and len(to_["detour_zone"]) == 3
+                         and d2(end, to_["detour_zone"]) < to_["detour_zone"][2]):
+            # review-detour-bc item 8 / bc2 item 6: never an end inside a no-go zone, nor inside the place this point
+            # goes round (a danger place: 绕开高等级怪)
+            # msg_c5a6f7c701cc c): a detour point of ours that path_plan gets within detour_partial_yd of: its
+            # partial end is the point (the ground there); the move goes on to the next walk
+            self.log("detour_partial", segment=seg.get("n"), name=to_.get("name"), was=r1(t), to=r1(end),
+                     short_yd=round(d3(end, t), 1))
+            w["target"] = t = list(end)
+            near = True
+            nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+            if nxt is not None and nxt.get("kind") == "walk":   # review-detour-bc item 9: it starts there now
+                nxt["from"] = dict(nxt.get("from") or {}, pos=[round(float(x), 1) for x in end])
         if st == "complete" or (st == "partial" and near):
             path, final, partial = pts or [t], True, None
             if d3(path[-1], t) > 1.0 and st == "complete":

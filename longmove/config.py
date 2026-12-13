@@ -222,6 +222,10 @@ DEFAULTS_RANGED = {
     "zone_detour_danger": (1, 0, 1),
     "zone_detour_margin": (10.0, 2.0, 100.0),
     "zone_detour_max": (6, 0, 50),
+    # wow commander msg_c5a6f7c701cc c): a walk to a detour point of ours (never an end the executor gave) whose
+    # path_plan answers partial ending this close to it counts the partial end as the point: the walk goes on
+    # (2026-12-13 14:09 / 16:40 / 19:03: 15, 12, 11 yd short, each stopped the whole move)
+    "detour_partial_yd": (20.0, 10.0, 60.0),
     # water detours (wow commander 2026-12-13 msg_c9d39565e617: Elwynn / Duskwood, land with roads, but the planned
     # routes went through lakes and rivers again and again): a planned route that passes the water memory, or, the tick
     # the main starts to swim, the stretch of the route ahead that lies more than water_wet_depth_yd under the water's
