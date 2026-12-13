@@ -460,6 +460,17 @@ const RETREAT_END = { 'out of combat': '脱离战斗了', 'no more points': '来
 // 撤退 a (common/retreat.py "chased", Supervisor msg_55b3a13596e0, scorecard 2026-12-08 #3): the same mob still on the
 // same member after retreat_chase_s (since msg_f64cda038366 only within 10 yd of him; each mob's yd when the line has it)
 const chaserList = (ms) => (ms || []).map((m) => `${m.name || m.id}${m.yd != null ? `（${m.yd} 码）` : ''}`).join('、') || '?';
+// never abandon the chased (common/retreat.py _never_abandon, wow commander 2026-12-13 msg_a9c2fea8663b / msg_53472a2633aa)
+const HELD_KIND = { root: '定住', stun: '昏迷' };
+const HELD_END = { winnable: '能打', 'held too long': '被定住太久', 'hp low': '血太低' };
+function retreatNeverAbandon(r) {
+  const who = r.member || '?';
+  if (r.how === 'chased_normal') {
+    return `能打（${r.winnable_why || '?'}）：${chaserList(r.mobs)} 追着 ${who} 打了 ${r.chase_s ?? '?'} 秒、他在掉血，回头开打`;
+  }
+  const held = `${who} 被 ${r.aura || '?'} ${HELD_KIND[r.held] || r.held || '?'}挨打 ${r.held_s ?? '?'} 秒（血 ${r.hp_pct ?? '?'}%）`;
+  return `${held}，${HELD_END[r.why] || r.why || '?'}${r.winnable ? '' : '（不算能打）'}：回头开打，不丢下他`;
+}
 function retreatChased(r) {
   return `撤了 ${r.chase_s ?? '?'} 秒还没甩掉：${chaserList(r.mobs)} 一直在打 ${r.member || '?'}，回头开打`;
 }
@@ -519,8 +530,11 @@ function retreatText(r) {
     case 'start': return `大撤退：威胁 ${r.score}，门槛 ${r.line}（队伍实力 ${r.strength}/${r.full}），${(r.mobs || []).length} 只怪：${mobList(r.mobs)}`;
     case 'skip': return `威胁 ${r.score} 到了门槛 ${r.line}，但不撤：${retreatSkip(r.why)}`;
     case 'tick': return `撤退中 ${r.after_s} 秒：威胁 ${r.score}，在打 ${r.chasers ?? 0} 只、追来 ${r.coming ?? 0} 只，主力还剩 ${r.main_left ?? '?'} 个点${r.chased ? `，同一只怪追着 ${r.chased} 打了 ${r.chased_s} 秒` : ''}`;
-    case 'end': return `大撤退结束：${r.how === 'chased' ? retreatChased(r) : RETREAT_END[r.how] || r.how}（${r.after_s} 秒，主力退了 ${r.main_moved_yd ?? '?'} 码${(r.dead || []).length ? '，倒下：' + r.dead.join('、') : ''}）`;
+    case 'end': return `大撤退结束：${r.how === 'chased' ? retreatChased(r) : r.how === 'held' || r.how === 'chased_normal' ? retreatNeverAbandon(r) : RETREAT_END[r.how] || r.how}（${r.after_s} 秒，主力退了 ${r.main_moved_yd ?? '?'} 码${(r.dead || []).length ? '，倒下：' + r.dead.join('、') : ''}）`;
     case 'assess': return `这一波威胁最高 ${r.peak}，门槛 ${r.line}（${r.ratio ?? '?'} 倍），${r.retreated ? '撤了' : '没撤'}${(r.mobs || []).length ? '：' + mobList(r.mobs) : ''}`;
+    case 'hold_for': return `${r.member || '?'} 被 ${r.aura || '?'} ${HELD_KIND[r.held] || r.held || '?'}挨打（血 ${r.hp_pct ?? '?'}%，不算能打：${r.winnable_why || '?'}）：其余的人在他 ${r.yd ?? 30} 码内等，最多 15 秒或他的血低于 25% 就回头打`;
+    case 'hold_for_end': return `不再等 ${r.member || '?'}（${r.why === 'free or not hit' ? '他能走了或不再挨打' : r.why || '?'}），接着撤`;
+    case 'hold_back': return `离 ${r.member || '?'} ${r.yd ?? '?'} 码，走回到他附近 ${xyz(r.to)} 等他`;
     case 'leg': return `往回走第 ${r.leg}/${r.legs} 个点：${r.yd} 码（血量 ${r.hp ?? '?'}%，${r.hit_by ?? 0} 只怪在打它）`;
     case 'done': return `来路走完了（${r.legs} 个点，${r.after_s} 秒），原地等`;
     case 'stuck_skip': return `第 ${r.leg}/${r.legs} 个点走不过去${stuckFacts(r)}，跳过${r.not_to ? `（不朝 ${r.not_to.member} 走：${STUCK_TO_WHY[r.not_to.why] || r.not_to.why}）` : ''}`;
@@ -538,9 +552,10 @@ function retreatText(r) {
   }
 }
 function formatRetreat(r, t, who) {
-  const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end', 'mobbed', 'mobbed_end', 'mobbed_cap', 'chase_withheld'].includes(r.retreat) ? 'retreat' : null;
+  const key = ['start', 'skip', 'end', 'done', 'frost_nova', 'rooted', 'rooted_end', 'mobbed', 'mobbed_end', 'mobbed_cap', 'chase_withheld',
+    'hold_for', 'hold_for_end', 'hold_back'].includes(r.retreat) ? 'retreat' : null;
   const type = ['leg', 'tick', 'assess'].includes(r.retreat) ? 'sys' : 'event';
-  const cls = ['start', 'stuck_skip', 'stuck_to', 'rooted', 'mobbed'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
+  const cls = ['start', 'stuck_skip', 'stuck_to', 'rooted', 'mobbed', 'hold_for'].includes(r.retreat) ? 'c-incident' : type === 'sys' ? 'c-tick' : 'c-event';
   // a wave far below the retreat line, no retreat (one line a fight, 19 in 15 minutes; commander msg_ba445030eadb):
   // quiet, the full log shows it only while a search runs (allVisible)
   const quiet = r.retreat === 'assess' && !r.retreated && typeof r.ratio === 'number' && r.ratio < ASSESS_SHOW_RATIO;

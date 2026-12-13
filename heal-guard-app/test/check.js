@@ -975,6 +975,21 @@ check('retreat end', f.key === 'retreat' && f.text === '大撤退结束：来路
 }
 f = g({ retreat: 'assess', peak: 5, line: 6, ratio: 0.83, retreated: false, strength: 5, here: [], mobs: [], episode_s: 20 }, 'common', null);
 check('retreat assess is no key event', f.key === null && f.type === 'sys' && f.text === '这一波威胁最高 5，门槛 6（0.83 倍），没撤', f);
+// never abandon the chased (common/retreat.py, commander msg_53472a2633aa): key events 大撤退
+f = g({ retreat: 'end', how: 'chased_normal', after_s: 9, score: 9.8, main_moved_yd: 30, hp: {}, dead: [], member: 'Owenheal', chase_s: 8,
+  mobs: [{ id: 'x', name: 'Glassweb Spider', for_s: 8, yd: 3 }], winnable_why: '2 normal', hp_loss_per_s: 3.5 }, 'common', null);
+check('retreat end chased_normal', f.key === 'retreat' && f.text === '大撤退结束：能打（2 normal）：Glassweb Spider（3 码） 追着 Owenheal 打了 8 秒、他在掉血，回头开打（9 秒，主力退了 30 码）', f);
+f = g({ retreat: 'end', how: 'held', after_s: 2, score: 9.8, main_moved_yd: 5, hp: {}, dead: [], member: 'Owenheal', held: 'root', aura: 'Web',
+  held_s: 0, hp_pct: 88, winnable: true, why: 'winnable' }, 'common', null);
+check('retreat end held', f.key === 'retreat' && f.text.startsWith('大撤退结束：Owenheal 被 Web 定住挨打 0 秒（血 88%），能打：回头开打，不丢下他'), f);
+f = g({ retreat: 'end', how: 'held', after_s: 16, member: 'Owenheal', held: 'root', aura: 'Web', held_s: 15, hp_pct: 60, winnable: false, why: 'held too long', hp: {}, dead: [] }, 'common', null);
+check('retreat end held too long', /被定住太久（不算能打）：回头开打/.test(f.text), f);
+f = g({ retreat: 'hold_for', after_s: 3, member: 'Owenheal', held: 'root', aura: 'Web', hp_pct: 70, winnable: false, winnable_why: 'Mob x elite', yd: 30 }, 'common', null);
+check('retreat hold_for', f.key === 'retreat' && f.cls === 'c-incident' && f.text.startsWith('Owenheal 被 Web 定住挨打（血 70%，不算能打：Mob x elite）：其余的人在他 30 码内等'), f);
+f = g({ retreat: 'hold_for_end', member: 'Owenheal', why: 'free or not hit' }, 'common', null);
+check('retreat hold_for_end', f.key === 'retreat' && f.text === '不再等 Owenheal（他能走了或不再挨打），接着撤', f);
+f = g({ retreat: 'hold_back', member: 'Owenheal', yd: 50, to: [64, 0, 0] }, 'heal', 'Owenblade');
+check('retreat hold_back', f.key === 'retreat' && f.text.startsWith('离 Owenheal 50 码，走回到他附近'), f);
 f = g({ retreat: 'tick', main: 'Owentank', after_s: 5, score: 6, chasers: 2, coming: 3, main_left: 4, hp: {} }, 'common', null);
 check('retreat tick', f.type === 'sys' && f.text === '撤退中 5 秒：威胁 6，在打 2 只、追来 3 只，主力还剩 4 个点', f);
 f = g({ retreat: 'leg', leg: 2, legs: 8, from: [1, 2, 3], to: [4, 5, 6], yd: 10.5, hp: 80, hit_by: 1, after_s: 2 }, 'rogue', 'Owenblade');
