@@ -1319,3 +1319,121 @@ class Logged(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NeverAbandon(unittest.TestCase):
+    """wow commander 2026-12-13 msg_a9c2fea8663b (the user: "两只蜘蛛能打过，为什么要撤退"; ontology rule
+    fight-if-winnable-never-abandon-chased:v1). 15:01:32 Searing Gorge: two normal Glassweb Spiders 44 / 45, 9 levels over
+    the party (threat 9.81 against 6.0), on Owenheal, webbed; the four ran on, 撤退 a was withheld at 20 s ("too
+    strong"), he died at 15:02. Now: winnable (all five here, at most 2 mobs, all normal, whatever their level) and
+    the same mob on him 8 s while his hp drops -> the retreat ends (chased_normal); a member rooted / stunned and hit:
+    winnable -> it ends at once (held); not winnable -> the others wait within 30 yd (hold_for) and it ends after 15 s
+    held or once his hp is below 25 %."""
+
+    def retreat(self, mobs=("x", "y"), level=33, rank="normal", n_mobs_in_record=True):
+        """Chased's retreat, then `mobs` (in the record: level, rank) on Owenheal 3 yd off."""
+        p = Chased.retreat(Chased(), on=None)
+        p.att["Owenheal"] = tuple(mobs)
+        if n_mobs_in_record:
+            p.mobs = [(mob(m, (p.x, 0, 0), rank=rank, level=level), (0.0, 0.0)) for m in mobs]
+        p.auras = {}
+        rec0 = p.record
+
+        def record(step=0.0, main_step=None):
+            r = rec0(step, main_step)
+            for n, a in p.auras.items():
+                r["members"][n]["auras"] = a
+                r["members"][n]["status_age_s"] = 0.2
+            return r
+        p.record = record
+        return p
+
+    def walk(self, p, rounds, each=None):
+        """Rounds walking back 3 yd each (each(k) before round k): -> [(after_s, on, hold_for)]."""
+        since = p.pipe.retreat.since
+        out = []
+        for k in range(1, rounds + 1):
+            if each:
+                each(k)
+            ts = p.ts
+            r = p.round(-3.0)
+            out.append((round(ts - since), r["on"], r.get("hold_for")))
+            if not r["on"]:
+                break
+        return out
+
+    def ends(self, p):
+        return [x for x in p.log if x["retreat"] == "end"]
+
+    def dropping(self, p):
+        return lambda k: p.hp.__setitem__("Owenheal", max(5, 90 - 4 * k))
+
+    def test_the_15_01_scene_two_normal_9_levels_over_hp_dropping_ends_at_8_s(self):
+        p = self.retreat()
+        out = self.walk(p, 30, each=self.dropping(p))
+        self.assertEqual(out[-1][:2], (9, False), out)   # on him from the round after the start: 8 s of it
+        (end,) = self.ends(p)
+        self.assertEqual((end["how"], end["member"]), ("chased_normal", "Owenheal"))
+        self.assertEqual(end["winnable_why"], "2 normal")
+        self.assertGreater(end["hp_loss_per_s"], 0)
+        self.assertFalse([x for x in p.log if x["retreat"] == "chase_withheld"], "not withheld as too strong")
+
+    def test_hp_not_dropping_waits_for_20_s_as_before(self):
+        p = self.retreat(mobs=("x",), n_mobs_in_record=False, level=24)
+        out = self.walk(p, 30)
+        self.assertEqual(out[-1][:2], (21, False), out)  # on him from the round after the start: 20 s of it
+        self.assertEqual(self.ends(p)[0]["how"], "chased")
+
+    def test_an_elite_or_three_mobs_are_not_winnable(self):
+        for kw in ({"rank": "elite", "mobs": ("x", "y")}, {"mobs": ("x", "y", "z")}):
+            with self.subTest(**kw):
+                p = self.retreat(**kw)
+                out = self.walk(p, 30, each=self.dropping(p))
+                self.assertTrue(all(on for _s, on, _h in out), (kw, out[-1], self.ends(p)))
+                self.assertFalse(self.ends(p))
+                self.assertTrue([x for x in p.log if x["retreat"] == "chase_withheld"], "撤退 a withheld as before")
+
+    def test_one_not_here_is_not_winnable(self):
+        p = self.retreat()
+        p.state["Owenblade"] = "dead"
+        out = self.walk(p, 12, each=self.dropping(p))
+        self.assertTrue(all(on for _s, on, _h in out), out)
+
+    def test_rooted_and_hit_winnable_ends_at_once(self):
+        p = self.retreat()
+        p.auras["Owenheal"] = [{"name": "Web", "type": "debuff", "remaining_sec": 6.0}]
+        out = self.walk(p, 5)
+        self.assertEqual(out[-1][:2], (1, False), out)
+        (end,) = self.ends(p)
+        self.assertEqual((end["how"], end["member"], end["held"], end["aura"], end["why"]),
+                         ("held", "Owenheal", "root", "Web", "winnable"))
+
+    def test_rooted_and_hit_by_an_elite_the_others_wait_then_15_s_ends_it(self):
+        p = self.retreat(rank="elite")
+        p.auras["Owenheal"] = [{"name": "Web", "type": "debuff", "remaining_sec": 60.0}]
+        out = self.walk(p, 30)
+        self.assertEqual(out[-1][:2], (16, False), out)
+        held = [h for _s, on, h in out if on]
+        self.assertTrue(held and all(h and h["member"] == "Owenheal" and h["aura"] == "Web" for h in held), held)
+        self.assertEqual(len([x for x in p.log if x["retreat"] == "hold_for"]), 1)
+        (end,) = self.ends(p)
+        self.assertEqual((end["how"], end["why"], end["winnable"]), ("held", "held too long", False))
+
+    def test_rooted_hp_below_25_ends_it_whatever_the_mobs(self):
+        p = self.retreat(rank="elite")
+        p.auras["Owenheal"] = [{"name": "Web", "type": "debuff", "remaining_sec": 60.0}]
+        out = self.walk(p, 30, each=lambda k: p.hp.__setitem__("Owenheal", 60 if k < 4 else 20))
+        self.assertEqual(out[-1][:2], (4, False), out)
+        self.assertEqual(self.ends(p)[0]["why"], "hp low")
+
+    def test_the_web_gone_the_wait_ends(self):
+        p = self.retreat(rank="elite")
+        p.auras["Owenheal"] = [{"name": "Web", "type": "debuff", "remaining_sec": 60.0}]
+        out = self.walk(p, 6, each=lambda k: p.auras.__setitem__("Owenheal", [] if k >= 4 else p.auras["Owenheal"]))
+        self.assertTrue(out[2][2] and not out[3][2], out)
+        self.assertEqual([x["retreat"] for x in p.log if x["retreat"].startswith("hold_for")], ["hold_for", "hold_for_end"])
+
+    def test_dazed_or_an_old_status_is_no_hold(self):
+        p = self.retreat(rank="elite")
+        p.auras["Owenheal"] = [{"name": "Dazed", "type": "debuff", "remaining_sec": 4.0}]
+        self.assertFalse(any(h for _s, _on, h in self.walk(p, 5)))

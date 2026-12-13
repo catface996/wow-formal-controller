@@ -811,9 +811,12 @@ class Off(unittest.TestCase):
                 self.assertNotIn("/rooted", by(res, "Owenblade"))
                 self.assertFalse(s.lines("Owenblade", "rooted"))
 
-    def test_the_file_has_it_off_for_all_five(self):
+    def test_the_file_has_it_on_for_the_healer_and_the_mage_only(self):
+        # wow commander 2026-12-13 msg_a9c2fea8663b: on for Owenheal and Owenfrost (15:01 Glassweb Spider webs);
+        # the tank, the paladin and the rogue as before (off)
         cfg = json.loads((Path(S.__file__).parents[1] / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual({n: cfg[n].get("retreat_rooted") for n in IDS}, {n: False for n in IDS})
+        self.assertEqual({n: cfg[n].get("retreat_rooted") for n in IDS},
+                         {n: n in ("Owenheal", "Owenfrost") for n in IDS})
 
 
 if __name__ == "__main__":

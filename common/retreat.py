@@ -129,6 +129,16 @@ DANGER_LEVELS, DANGER_LEVELS_ELITE = 7, 3
 # danger_guards_all, read the same way; this copy of its default is used when its loader cannot be read)
 DANGER_GUARDS_ALL = 1
 BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worldboss"})   # longmove/danger.py's
+# never abandon the chased (wow commander 2026-12-13 msg_a9c2fea8663b; the user: "两只蜘蛛能打过，为什么要撤退";
+# ontology rule fight-if-winnable-never-abandon-chased:v1; 15:01 Searing Gorge: two normal Glassweb Spiders 44 / 45
+# (+9 over the party) webbed Owenheal, the four ran on, 撤退 a was withheld as "too strong", he died at 15:02):
+WINNABLE_MAX = 2      # winnable: at most this many mobs fighting or coming, all normal (no elite / rare / boss, no NPC
+#                       or guard), with all five here
+CHASE_NORMAL_S = 8.0  # winnable and the same mob on the same member this long while his hp drops: the retreat ends
+HELD_MAX_S = 15.0     # a member rooted / stunned and hit: winnable, the retreat ends at once; else the others wait
+HELD_HP_PCT = 25.0    # within HOLD_FOR_YD of him (hold_for) and it ends after this long held, or once his hp is below this
+HOLD_FOR_YD = 30.0    # (the guards' r_walk keeps them this close to him)
+HELD_FRESH_S = 3.0    # his status at most this old says whether he is held (decide/trees/shared.py's)
 WITHHELD_LOG_S = 10.0  # a chase_withheld line at most this often (or when the strongest chaser changes)
 TICK_S = 5.0
 CONTINENTS = (0, 1)
@@ -289,6 +299,8 @@ class Retreat:
         #                       starts it again)
         self.withheld = None  # the last chase_withheld line: {"t", "id" (its strongest chaser)} (rate limit)
         self.hopeless_t = None  # the last chase_withheld "hopeless" line (retreat_chase_hopeless; rate limit)
+        self.held_t = {}       # member -> since when he has been held (rooted / stunned) and hit in this retreat
+        self.hold_for = None   # {"member", "pos", "since", "aura"}: the others wait within HOLD_FOR_YD of him
         self.strong_seen = {}  # mob id -> {"t" (the last round it was too strong), "rank", "npc", "guard", "level"
         #                        (the highest seen), "entry" (its strong() entry then)}: the too strong mobs seen
         #                        fighting the party in this retreat (follow-up review item 1; a new retreat: empty)
@@ -440,6 +452,7 @@ class Retreat:
                             else f"forced (collector.reenter: in combat right after entering the world), threat {score:g}")
                 self.start_pos, self.main_seen, self.tick_t = list(mpos), [(ts, list(mpos))], ts
                 self.chase, self.withheld, self.strong_seen = {}, None, {}
+                self.held_t, self.hold_for = {}, None
                 self._chase_note(ts, counted)
                 self._strong_round(ts, threats, rec, party_level, cfg)
                 logs.append({"retreat": "start", "why": self.why, "main": main, "map": mmap, "score": score,
@@ -466,6 +479,8 @@ class Retreat:
                     # only on a round that read its position (Supervisor msg_7bcc777453c9: with the main unreadable
                     # this raised a TypeError, and none of the five guard files was written that round)
                     how = "stuck"
+            if how is None:
+                how, chased = self._never_abandon(ts, threats, rec, raw, members, counted, here, strength, full, logs)
             if how is None:
                 # 撤退 a: the same mob still on the same member after retreat_chase_s (module docstring, "chased"),
                 # unless a too strong mob fights the party, or did within CHASE_GAP_S (decision 4 and the follow-up
@@ -509,7 +524,107 @@ class Retreat:
                "why": self.why if self.state != "idle" else None, "score": score, "line": round(line, 2),
                "strength": round(strength, 2), "threats": len(threats),
                "routes": self.routes if self.state == "retreat" else {}}
+        if self.state == "retreat" and self.hold_for:
+            out["hold_for"] = dict(self.hold_for)
         return out, logs
+
+    def winnable(self, threats, rec, here, strength, full):
+        """wow commander 2026-12-13 msg_a9c2fea8663b (fight-if-winnable-never-abandon-chased:v1): the five here (all
+        of the party's strength) and at most WINNABLE_MAX mobs fighting or coming, every one of them normal (no elite /
+        rare / boss: BIG_RANKS; no NPC, no hostile guard) -> (True, why) else (False, why). The level does not count:
+        15:01 two normal spiders 9 levels above were "too strong" for 撤退 a, the party beats one alone in 10 s."""
+        if full <= 0 or strength < full - 1e-6:
+            return False, "not all here"
+        mobs = [m for m in threats if m["how"] in ("fighting", "coming")]
+        if not mobs:
+            return False, "no mobs"
+        if len(mobs) > WINNABLE_MAX:
+            return False, f"{len(mobs)} mobs"
+        rec_mob = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict)}
+        for m in mobs:
+            x, seen = rec_mob.get(m["id"]), self.strong_seen.get(m["id"]) or {}
+            rank = str(m["rank"] or seen.get("rank") or "normal").lower()
+            if rank in BIG_RANKS:
+                return False, f"{m['name']} {rank}"
+            if (x or {}).get("kind") == "npc" or seen.get("npc") or (x is not None and hostile_guard(x)) or seen.get("guard"):
+                return False, f"{m['name']} npc"
+        return True, f"{len(mobs)} normal"
+
+    def held_now(self, raw, name, ts, rec_ts):
+        """(kind, aura) when member name's own status (at most HELD_FRESH_S old with the record's age) has a root or a
+        stun debuff with time left (decide/trees/shared.py ROOT_AURAS / STUN_AURAS, by name), else None."""
+        try:
+            from decide.trees.shared import ROOT_AURAS, STUN_AURAS
+        except Exception:  # noqa: BLE001  decide not importable: no hold is judged
+            return None
+        m = raw.get(name) or {}
+        age, auras = m.get("status_age_s"), m.get("auras")
+        if not _num(age) or not isinstance(auras, list):
+            return None
+        age_s = float(age) + (max(0.0, ts - float(rec_ts)) if _num(rec_ts) else 0.0)
+        if age_s > HELD_FRESH_S:
+            return None
+        out = None
+        for a in auras:
+            if not isinstance(a, dict) or a.get("type") != "debuff":
+                continue
+            left = a.get("remaining_sec")
+            if left is not None and (not _num(left) or float(left) - age_s <= 0):
+                continue
+            if a.get("name") in STUN_AURAS:
+                return ("stun", a["name"])
+            if a.get("name") in ROOT_AURAS:
+                out = out or ("root", a["name"])
+        return out
+
+    def _never_abandon(self, ts, threats, rec, raw, members, counted, here, strength, full, logs):
+        """Every round of a retreat, before 撤退 a (wow commander 2026-12-13 msg_a9c2fea8663b): -> (how, extra) that
+        ends it, else (None, None).
+          held   a member here rooted / stunned (held_now) and hit by a counted mob (within CHASE_YD): winnable, the
+                 retreat ends now; else the others wait within HOLD_FOR_YD of him (self.hold_for, the guards' r_walk)
+                 and it ends once he has been held HELD_MAX_S or his hp is below HELD_HP_PCT, too strong or not.
+          chased_normal  winnable and the same mob has hit the same member CHASE_NORMAL_S while his hp drops
+                 (hp_loss_per_s > 0, common/pipeline.py)."""
+        ok, why = self.winnable(threats, rec, here, strength, full)
+        hit = {n for n, _mid in counted}
+        held = {}
+        for n in here:
+            h = self.held_now(raw, n, ts, rec.get("ts")) if n in hit else None
+            if h:
+                held[n] = h
+                self.held_t.setdefault(n, ts)
+            else:
+                self.held_t.pop(n, None)
+        if held:
+            n = min(held, key=lambda k: (self.held_t[k], k))
+            kind, aura = held[n]
+            for_s = ts - self.held_t[n]
+            hp = (members.get(n) or {}).get("hp_pct")
+            low = _num(hp) and hp < HELD_HP_PCT
+            mobs = [{"id": mid, "for_s": _r(ts - self.chase[(m, mid)]["first"]) if (m, mid) in self.chase else None}
+                    for m, mid in counted if m == n]
+            extra = {"member": n, "held": kind, "aura": aura, "held_s": _r(for_s), "hp_pct": hp, "winnable": ok,
+                     "winnable_why": why, "mobs": mobs}
+            if ok or for_s >= HELD_MAX_S or low:
+                self.hold_for = None
+                return "held", dict(extra, why="winnable" if ok else "held too long" if for_s >= HELD_MAX_S else "hp low")
+            pos = (members.get(n) or {}).get("pos")
+            if pos and (self.hold_for or {}).get("member") != n:
+                logs.append({"retreat": "hold_for", "after_s": _r(ts - (self.since or ts)), **extra,
+                             "pos": [round(v, 1) for v in pos if v is not None], "yd": HOLD_FOR_YD})
+            self.hold_for = {"member": n, "pos": list(pos), "since": self.held_t[n], "aura": aura} if pos else None
+            return None, None
+        if self.hold_for:
+            logs.append({"retreat": "hold_for_end", "after_s": _r(ts - (self.since or ts)),
+                         "member": self.hold_for["member"], "why": "free or not hit"})
+            self.hold_for = None
+        if ok:
+            chased = self._chased(ts, counted, here, CHASE_NORMAL_S)
+            if chased:
+                loss = (members.get(chased["member"]) or {}).get("hp_loss_per_s")
+                if _num(loss) and loss > 0:
+                    return "chased_normal", dict(chased, winnable_why=why, hp_loss_per_s=_r(loss))
+        return None, None
 
     def _left(self, route, pos):
         """Route points left from the one nearest to pos."""

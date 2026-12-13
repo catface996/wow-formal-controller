@@ -782,6 +782,24 @@ def r_walk(c, stuck_to=None):
         st = c.memory["retreat_walk"] = {"since": since, "i": 0, "n": len(route), "t0": c.now, "done": False,
                                          "leg": None, "to": None}
     here, i = c.my["pos"], st["i"]
+    hold = r.get("hold_for") if isinstance(r.get("hold_for"), dict) else None
+    if hold and hold.get("member") != c.name and isinstance(hold.get("pos"), list) and len(hold["pos"]) >= 2:
+        # common/retreat.py hold_for (wow commander 2026-12-13 msg_a9c2fea8663b, never abandon the chased): a member
+        # held in place (rooted / stunned) and hit: nobody walks on farther than HOLD_FOR_YD from him; one already
+        # farther walks back to HOLD_BACK_YD from him (a real point: on the line to where he stands), the leg waits
+        hp = hold["pos"]
+        d = dist(here, hp)
+        if d > HOLD_FOR_YD:
+            k = HOLD_BACK_YD / d
+            to = [hp[0] + (here[0] - hp[0]) * k, hp[1] + (here[1] - hp[1]) * k,
+                  hp[2] if len(hp) > 2 and hp[2] is not None else here[2]]
+            if st.get("hold_log") != hold.get("since"):
+                st["hold_log"] = hold.get("since")
+                retreat_log(c, {"retreat": "hold_back", "member": hold["member"], "yd": round(d, 1),
+                                "to": [round(v, 1) for v in to], "at": [round(v, 1) for v in here if v is not None]})
+            return go(c, to, f"retreat: wait for {hold['member']} ({hold.get('aura')})")
+    else:
+        hold = None
     if st.get("to"):
         pos, why = stuck_target(c, st["to"]) if st["to"] == stuck_to else (None, "off")  # the switch turned off
         if pos is not None:
@@ -802,6 +820,9 @@ def r_walk(c, stuck_to=None):
         break
     act = None
     while i < len(route):
+        if hold and dist(route[i], hold["pos"]) > HOLD_FOR_YD:
+            st["i"] = i
+            return None                      # hold_for: the next point is farther than HOLD_FOR_YD from him: wait
         act = go(c, route[i], f"retreat {i + 1}/{len(route)}")
         if act is None and c.flags.pop("stuck", None):
             pos, why_not = stuck_target(c, stuck_to) if stuck_to else (None, None)
@@ -833,6 +854,9 @@ def r_walk(c, stuck_to=None):
                         "hp": c.my.get("hp_pct"), "hit_by": len(c.me.get("attackers") or []),
                         "after_s": round(c.now - st["t0"], 1)})
     return act
+
+
+HOLD_FOR_YD, HOLD_BACK_YD = 30.0, 20.0   # r_walk: common/retreat.py's hold_for radius; one farther walks back to this
 
 
 STUCK_TO_SWITCH = "retreat_stuck_to"   # decide/config.json: the stuck_to walk on for this character (default off)

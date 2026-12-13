@@ -445,3 +445,44 @@ class StuckTo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HoldFor(unittest.TestCase):
+    """wow commander 2026-12-13 msg_a9c2fea8663b: common/retreat.py's hold_for (a member rooted / stunned and hit,
+    not winnable yet): nobody walks on farther than 30 yd (HOLD_FOR_YD) from him; one farther walks back to 20 yd of
+    him; the held one himself is not held back."""
+
+    def test_the_others_wait_within_30_yd_and_one_farther_walks_back(self):
+        from unittest import mock
+        from common import retreat as R
+        from decide.trees import shared as S
+        b = Back()
+        retreating(b)
+        hp = [b.x - 4.0, 0.0, 0.0]                                  # Owenheal's place (OFF)
+
+        def never(self, ts, *a, **k):
+            self.hold_for = {"member": "Owenheal", "pos": hp, "since": 1000.0, "aura": "Web"}
+            return None, None
+        with mock.patch.object(R.Retreat, "_never_abandon", never):
+            # all stand by him (within 5 yd): every next point of the way back is within 30 yd at first; after some
+            # rounds the next point is farther: no walk for the four, Owenheal (not held back) walks on
+            walks = {n: [] for n in OFF}
+            for _ in range(2):
+                res = b.round()
+                for n in OFF:
+                    a = act(res[n]) if res[n].get("action") else {}
+                    if a.get("do") == "move":
+                        walks[n].append(a["pos"])
+            for n in ("Owentank", "Owenlight", "Owenblade", "Owenfrost"):
+                self.assertTrue(all(math.dist(q[:2], hp[:2]) <= S.HOLD_FOR_YD + 0.01 for q in walks[n]),
+                                (n, walks[n]))
+            # one 50 yd off: walks back to 20 yd from him (its hold_back line; the move itself may be the one it is
+            # on already: go() sends nothing new for about the same place)
+            far = [hp[0] - 50.0, 0.0, 0.0]
+            b.p.set("Owenblade", pos=tuple(far))
+            for _ in range(2):                                      # the new place shows a round later
+                b.round()
+            back = [x for x in b.lines("Owenblade") if x["retreat"] == "hold_back"][0]
+            self.assertEqual((back["member"], back["yd"]), ("Owenheal", 50.0))
+            self.assertAlmostEqual(math.dist(back["to"][:2], hp[:2]), S.HOLD_BACK_YD, delta=0.5)
+
