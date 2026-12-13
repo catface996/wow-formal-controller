@@ -12,7 +12,7 @@ from longmove import config
 from longmove import zones as Z
 from longmove.engine import Walker
 from longmove.http import make_server, serve_in_thread
-from longmove.tests.test_engine import World, walk_seg
+from longmove.tests.test_engine import World, d2, walk_seg
 
 
 def zone(x, y, r, **kw):
@@ -144,6 +144,71 @@ def walker(world, **over):
 
 
 ACROSS = [walk_seg(1, (0, 0, 0), (400.0, 0.0, 0.0))]
+
+
+class DetourPointCheck(unittest.TestCase):
+    """wow commander 2026-12-13 msg_891c0eb736c3: 19:22-19:23 STV, a plan "verified" (only its last walk was) went
+    round the Grom'gol camp (-12407, 147, r 200) through (-12419.6, 356.6), the camp's sea side; at the walk path_plan
+    answered shortcut and the move stopped. A: every detour point is path_plan'd from the main at plan time; shortcut /
+    no_path / partial -> the other side; neither -> the unchecked point as before, the plan unverified with the reason.
+    B: a plan is verified only when every walk is (verified / connected / portal)."""
+    MAIN, END = (-13009.8, 310.8, 18.5), (-11628.0, -51.0, 10.9)
+    CAMP = {"map": 0, "x": -12407.0, "y": 147.0, "r": 200.0, "name": "Grom'gol 部落营地"}
+
+    def plan(self, bad=lambda p: p[1] > 147.0, end_check="verified", zones=True):
+        seg = walk_seg(1, self.MAIN, self.END)
+        seg["check"] = {"state": end_check}
+        wd = World([seg], start=self.MAIN)
+        wd.m["Owentank"]["pos"] = list(self.MAIN)
+        wd.plans = lambda req: {"ok": True, "segments": [dict(seg)], "total_s": 600, "warnings": [], "verified": True}
+        asked = []
+
+        def pp(member, t):
+            asked.append(list(t))
+            st = "shortcut" if bad(t) else "complete"
+            return {"status": st, "checkpoints": [dict(zip("xyz", self.MAIN)), dict(zip("xyz", t))],
+                    "actual_end": dict(zip("xyz", t))}
+        wd.path_plan = pp
+        w = walker(wd)
+        w.zones.zones = [dict(self.CAMP)] if zones else []
+        return w.make_plan(f"0:{self.END[0]},{self.END[1]},{self.END[2]}"), asked
+
+    def test_stv_19_23_the_sea_side_point_is_replaced_by_the_inland_one(self):
+        p, asked = self.plan()
+        self.assertTrue(p["ok"])
+        mids = [s["to"]["pos"] for s in p["segments"][:-1]]
+        self.assertTrue(mids and all(q[1] < 147.0 for q in mids), mids)     # the inland side (y less than the camp's)
+        self.assertTrue(any(q[1] > 147.0 for q in asked), "the sea side was tried first and refused")
+        self.assertEqual([s["check"]["state"] for s in p["segments"]], ["connected"] * len(mids) + ["verified"])
+        self.assertIs(p["verified"], True)
+        d = p["detours"][0]
+        self.assertIn("shortcut", [c["status"] for c in d["checked"]])
+        self.assertNotIn("unverified", d)
+
+    def test_both_sides_off_the_ground_the_plan_is_unverified_with_the_reason(self):
+        p, _ = self.plan(bad=lambda t: d2(t, self.MAIN) > 1.0 and d2(t, self.END) > 1.0)
+        self.assertTrue(p["ok"])
+        self.assertGreaterEqual(len(p["segments"]), 2, "the unchecked detour as before")
+        self.assertIs(p["verified"], False)
+        self.assertTrue(p["unverified"] and all(u["state"] == "unknown" for u in p["unverified"]), p["unverified"])
+        self.assertIn("两侧的绕路点 path_plan 都不行", p["unverified"][0]["why"])
+        self.assertIn("两侧的绕路点 path_plan 都不行", " ".join(p["warnings"]))
+        self.assertIn("unverified", p["detours"][0])
+
+    def test_a_complete_plan_is_untouched(self):
+        p, asked = self.plan(zones=False)
+        self.assertEqual(len(p["segments"]), 1)
+        self.assertIs(p["verified"], True)
+        self.assertNotIn("unverified", p)
+        self.assertEqual(asked, [], "no detour, no extra path_plan")
+        p, _ = self.plan(bad=lambda t: False)                                # a detour, every point on the ground
+        self.assertIs(p["verified"], True)
+        self.assertTrue(all(s["check"]["state"] in ("connected", "verified") for s in p["segments"]))
+
+    def test_b_a_walk_route_left_unconfirmed_makes_the_plan_unverified(self):
+        p, _ = self.plan(zones=False, end_check="unknown")
+        self.assertIs(p["verified"], False)
+        self.assertEqual([(u["n"], u["state"]) for u in p["unverified"]], [(1, "unknown")])
 
 
 class Plan(unittest.TestCase):

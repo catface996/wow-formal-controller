@@ -106,10 +106,12 @@ def _candidates(a, b, z, margin):
     return out
 
 
-def detour_line(a, b, zones, margin=10.0, depth=0, force=None):
+def detour_line(a, b, zones, margin=10.0, depth=0, force=None, accept=None):
     """a -> b round the zones -> the points in between ([] when the line passes none), None when no way round is
     found (see the module's text). a, b: [x, y, z]; the points get a z along a -> b. force: a zone to go round even
-    though the straight line misses it (the server's route passes it: path_hits)."""
+    though the straight line misses it (the server's route passes it: path_hits). accept(point) -> bool (wow commander
+    2026-12-13 msg_891c0eb736c3: the engine's path_plan of the point at plan time): a candidate with a point it
+    refuses is passed over (the other side, the wider offsets), also in the sub-detours."""
     hit = line_hits(a, b, zones) or ([force] if force is not None and not inside(a, force) and not inside(b, force)
                                       else [])
     if not hit:
@@ -125,10 +127,12 @@ def detour_line(a, b, zones, margin=10.0, depth=0, force=None):
             #                                            2026-12-12 18:26 north of Theramore the main stood inside the
             #                                            operator's r250 avoid zone, every point beside the Murk
             #                                            Thresher place was in it too, "找不到绕开的路")
+        if accept is not None and not all(accept(p) for p in pts3):
+            continue                                   # off the ground (path_plan shortcut / no_path / partial)
         legs = [a] + pts3 + [b]
         full, ok = [], True
         for i in range(len(legs) - 1):
-            sub = detour_line(legs[i], legs[i + 1], zones, margin, depth + 1)
+            sub = detour_line(legs[i], legs[i + 1], zones, margin, depth + 1, accept=accept)
             if sub is None:
                 ok = False
                 break

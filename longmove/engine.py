@@ -296,6 +296,8 @@ DECK_LOW_YD, DECK_FIX_S = 1.5, 3.0
 END_LEVEL_DZ, END_LEVEL_D2 = 15.0, 50.0
 # msg_c978cdb08615: a detour point of ours this close across to path_plan's complete end takes that end's z (_end_ground)
 END_GROUND_D2 = 2.0
+# msg_891c0eb736c3 A: a detour point is on the ground when path_plan from the main to it answers one of these
+POINT_OK = ("complete", "truncated")
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -1628,20 +1630,77 @@ class Walker:
                 out.append(s)
                 continue
             names = "、".join(dict.fromkeys(zones_mod.label(z) for z in hit))
-            pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"])
+            # wow commander 2026-12-13 msg_891c0eb736c3 A: every detour point is path_plan'd from the main now (19:23
+            # STV: "绕开Grom'gol 部落营地" (-12419.6, 356.6) on the camp's sea side answered shortcut at the walk);
+            # one off the ground: the other side / the wider offsets; none on the ground: the unchecked one as before,
+            # the plan unverified with the reason
+            seen = {}
+            accept = self._point_check(main, m, here_map, seen)
+            pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"], accept=accept)
+            bad = None
+            if pts is None and accept is not None:
+                pts = zones_mod.detour_line(a, b, zs, self.cfg["zone_detour_margin"])
+                if pts:
+                    bad = {p: st for p, st in seen.items() if st not in POINT_OK}
             if not pts:
                 warn.append(f"第 {s.get('n')} 段步行穿过 {names}，找不到绕开的路")
                 out.append(dict(s, zone_blocked=[zones_mod.label(z) for z in hit]))
                 continue
-            notes.append({"n": s.get("n"), "zone": names, "points": pts})
+            note = {"n": s.get("n"), "zone": names, "points": pts}
+            if seen:
+                note["checked"] = [{"point": list(p), "status": st} for p, st in seen.items()]
+            if bad:
+                note["unverified"] = "两侧的绕路点 path_plan 都不行：" + "、".join(
+                    f"({p[0]:.0f}, {p[1]:.0f}) {st}" for p, st in bad.items())
+                warn.append(f"第 {s.get('n')} 段步行绕开 {names}：{note['unverified']}，用的点没验证过，走到时可能停下")
+            notes.append(note)
             warn.append(f"第 {s.get('n')} 段步行绕开 {names}（多走 {len(pts)} 个点）")
-            out += self._split_walk(s, pts, names)
+            pieces = self._split_walk(s, pts, names)
+            if accept is not None and not bad:
+                for x in pieces[:-1]:                     # every point on the ground, reachable from the main
+                    st = seen.get(tuple(x["to"]["pos"]))
+                    x["check"] = dict(x["check"], state="connected", detail=f"绕开{names}的点：path_plan {st}")
+            elif bad:
+                for x in pieces[:-1]:
+                    x["check"] = dict(x["check"], state="unknown", unverified=note["unverified"])
+            out += pieces
         if not notes and not warn:
             return plan
         for i, s in enumerate(out):
             out[i] = dict(s, n=i + 1)
         return dict(plan, segments=out, total_s=sum(float(x.get("seconds") or 0) for x in out),
                     detours=notes, warnings=list(plan.get("warnings") or []) + warn)
+
+    def _point_check(self, main, m, here_map, seen):
+        """msg_891c0eb736c3 A: accept(point) for zones.detour_line: path_plan from the main to the point (on the
+        main's map only, once a point: seen {point: status}) is complete or truncated (POINT_OK); shortcut, no_path,
+        partial or a failed call: not. None (nothing checked) off the main's map or without a main."""
+        if not main or m != here_map:
+            return None
+
+        def accept(p):
+            key = tuple(round(float(x), 1) for x in p)
+            if key not in seen:
+                try:
+                    r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
+                    seen[key] = (r or {}).get("status") if isinstance(r, dict) else None
+                except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
+                    seen[key] = f"error: {str(e)[:60]}"
+            return seen[key] in POINT_OK
+        return accept
+
+    @staticmethod
+    def _verified_walks(plan):
+        """msg_891c0eb736c3 B: a plan counts as verified only when every walk is (verified / connected / portal) ->
+        the plan with verified false and unverified [{n, state, why}] when one is not (verified stays as route gave
+        it when it is not true)."""
+        if not isinstance(plan, dict) or not plan.get("ok") or not plan.get("verified"):
+            return plan
+        open_ = [{"n": x.get("n"), "state": (x.get("check") or {}).get("state"),
+                  "why": (x.get("check") or {}).get("unverified") or (x.get("check") or {}).get("detail")}
+                 for x in plan.get("segments") or [] if x.get("kind") == "walk"
+                 and (x.get("check") or {}).get("state") not in ("verified", "connected", "portal")]
+        return dict(plan, verified=False, unverified=open_) if open_ else plan
 
     def _zone_start(self, plan, v, main, move_zones):
         """-> a refusal when the end lies in a kept zone or one of avoid_zones, or a walk (not the main's first, which
@@ -1780,6 +1839,7 @@ class Walker:
                 plan = self._with_detours(plan, v, main, avoid_zones, [str(x) for x in ignore_danger or []])
         except Exception as x:  # noqa: BLE001  a help: the plan as route made it (the start still checks the zones)
             self.log("zone_error", error=f"detour: {type(x).__name__}: {str(x)[:160]}")
+        plan = self._verified_walks(plan)         # msg_891c0eb736c3 B
         if self._danger_levels():
             ignore = [str(x) for x in ignore_danger or []]
             with self.danger_lock:
