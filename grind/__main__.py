@@ -29,6 +29,9 @@ def main(argv=None):
                                      "picked outside")
     ap.add_argument("--level-above", type=int, default=None,
                     help="pick mobs up to the main's level + this (default 2, at most 4: the danger rules stop at 6)")
+    ap.add_argument("--level-below", type=int, default=None,
+                    help="pick mobs down to the main's level - this (default 5, at most 8); grey mobs (the server's "
+                         "grey line, core.grey_level) never (wow commander msg_762a6ef1b546)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -94,6 +97,11 @@ def main(argv=None):
             print("grind: --level-above must be 0..4", file=sys.stderr)
             return 2
         cfg["level_above"] = a.level_above
+    if a.level_below is not None:
+        if not 0 <= a.level_below <= 8:
+            print("grind: --level-below must be 0..8", file=sys.stderr)
+            return 2
+        cfg["level_below"] = a.level_below
     LOGS.mkdir(parents=True, exist_ok=True)
     stop = LOGS / "grind.stop"
     if stop.exists():

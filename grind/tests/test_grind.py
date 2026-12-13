@@ -230,6 +230,34 @@ class QuestZones(unittest.TestCase):
         self.assertEqual(seed_mob_zones(d / "grind.jsonl"), {"buzzard": ["Badlands"]})
 
 
+class LevelBelow(unittest.TestCase):
+    """wow commander 2026-12-13 msg_762a6ef1b546: --level-below N (default 5, at most 8) lets the L30 River Crocolisk
+    in for a L36 main; a grey mob (the server's grey line, core.grey_level: 28 at 36) never."""
+
+    def pick(self, mlv, **cfg):
+        rec = record([dict(mob(1, 30, level=mlv), name="River Crocolisk")], **{n: {"level": 36} for n in NAMES})
+        return core.pick(rec, "Owentank", dict(C, **cfg), [0, 0])[0]
+
+    def test_default_5_as_before(self):
+        self.assertEqual(C["level_below"], 5)
+        self.assertIsNone(self.pick(30), "L30 below 36 - 5")
+        self.assertIsNotNone(self.pick(31))
+
+    def test_level_below_6_takes_the_l30_crocolisk(self):
+        self.assertIsNotNone(self.pick(30, level_below=6))
+        self.assertIsNone(self.pick(29, level_below=6))
+
+    def test_grey_never(self):
+        self.assertEqual([core.grey_level(lv) for lv in (5, 10, 36, 39, 40, 59, 60)], [0, 4, 28, 31, 31, 47, 51])
+        self.assertIsNone(self.pick(28, level_below=8), "L28 is grey to a L36")
+        self.assertIsNotNone(self.pick(29, level_below=8))
+
+    def test_the_argument(self):
+        from grind import __main__ as gm
+        self.assertEqual(gm.main(["--level-below", "9", "--minutes", "0.01"]), 2, "at most 8")
+        self.assertEqual(gm.main(["--level-below", "-1", "--minutes", "0.01"]), 2)
+
+
 class Pairs(unittest.TestCase):
     """wow commander 2026-12-13 msg_79054a65455f: after 60 s with no single mob to pull, a pair may be pulled (the mob
     and one companion within 10 yd, no third hostile within alone_yd 20 of either, both normal and at most the

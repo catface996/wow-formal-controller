@@ -147,6 +147,21 @@ def _pair_of(m, others, lv, cfg):
             "yd": round(d2(p, q), 1)}
 
 
+def grey_level(lv):
+    """wow commander msg_762a6ef1b546: the highest mob level that is grey (no xp) for a character of level lv, the
+    server's own line (MaNGOS / CMaNGOS XP::GetGrayLevel, the 1.12 rule): 0 up to level 5; level - 5 - level // 10
+    up to 39; level - 1 - level // 5 up to 59; level - 9 at 60. Level 36: 28 (L30 River Crocolisk: green). The look's
+    "difficulty" field is not used: the server says "trivial" for L30-32 mobs to a L36 too."""
+    lv = int(lv)
+    if lv <= 5:
+        return 0
+    if lv <= 39:
+        return lv - 5 - lv // 10
+    if lv <= 59:
+        return lv - 1 - lv // 5
+    return lv - 9
+
+
 def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
     """The mob to pull -> (mob, why) or (None, why not). A hostile (or, named in targets, neutral) normal creature within radius_yd of center (2-D),
     level main-level_below .. main+level_above, untouched (no target, full hp), no other living hostile within
@@ -173,7 +188,8 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False):
         if m.get("kind") not in (None, "creature") or str(m.get("rank") or "normal").lower() in BIG:
             why["big"] = why.get("big", 0) + 1
             continue
-        if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"]:
+        if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"] \
+                or mlv <= grey_level(lv):                     # never a grey one (msg_762a6ef1b546)
             why["level"] = why.get("level", 0) + 1
             continue
         if d2(p, center) > cfg["radius_yd"]:
