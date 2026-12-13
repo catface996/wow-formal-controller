@@ -170,6 +170,57 @@ class IntentionalWait(unittest.TestCase):
         self.assertIsNone(maint.show(d))
 
 
+class Grind(unittest.TestCase):
+    """wow commander msg_ec97549c1082: grind at work is a reason (still and the long move stopped); stuck 3 min is not."""
+    LM = {"phase": "stopped", "why": "停止（请求）", "events": [{"event": "stop", "seq": 4, "t": 0.0}]}
+
+    def ticks(self, w, t0, t1, grind):
+        out, t = [], t0
+        while t <= t1:
+            out += w.judge(t, snap(t), self.LM, None, {}, {}, None, grind(t))
+            t += 5.0
+        return out
+
+    def test_at_work_no_alarm(self):
+        w = core.Watch()
+        got = self.ticks(w, 0, 900, lambda t: {"alive": True, "last_t": t - 20})
+        self.assertEqual(got, [])
+        self.assertIn("grind 刷怪中", w.reason["Owentank"])
+
+    def test_stuck_three_minutes_the_alarms_go(self):
+        w = core.Watch()
+        got = self.ticks(w, 0, 700, lambda t: {"alive": True, "last_t": 0.0})
+        kinds = [a["kind"] for a in got]
+        self.assertIn("still", kinds)
+        self.assertIn("longmove_stopped", kinds)
+        still = [a for a in got if a["kind"] == "still"][0]
+        self.assertGreaterEqual(still["detail"]["Owentank"]["still_s"], 180)
+
+    def test_the_longmove_stop_counts_from_grinds_last_work(self):
+        w = core.Watch()
+        self.assertEqual(self.ticks(w, 0, 600, lambda t: {"alive": True, "last_t": t}), [])
+        got = self.ticks(w, 605, 880, lambda t: {"alive": False, "last_t": None})
+        self.assertFalse([a for a in got if a["kind"] == "longmove_stopped"], "275 s after grind ended: not yet")
+        got = self.ticks(w, 885, 920, lambda t: {"alive": False, "last_t": None})
+        self.assertEqual([a["kind"] for a in got if a["kind"] == "longmove_stopped"], ["longmove_stopped"])
+
+    def test_a_log_without_the_process_is_no_reason(self):
+        w = core.Watch()
+        got = self.ticks(w, 0, 300, lambda t: {"alive": False, "last_t": t})
+        self.assertIn("still", [a["kind"] for a in got])
+
+    def test_the_log_reader(self):
+        d = Path(tempfile.mkdtemp())
+        log = d / "grind.jsonl"
+        log.write_text('{"t": "2026-12-13T10:34:38.61Z", "pull": "attack"}\n', encoding="utf-8")
+        self.assertEqual(runner.grind_last(log), 1797158078.0)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write('{"t": "2026-12-13T10:34:57.25Z", "stopped": "停止文件"}\n')
+        self.assertIsNone(runner.grind_last(log), "it ended")
+        self.assertIsNone(runner.grind_last(d / "none.jsonl"))
+        self.assertIn(runner.grind_alive(), (True, False))
+
+
 class Longmove(unittest.TestCase):
     def test_stopped_five_minutes_is_one_alarm_a_stop(self):
         w = core.Watch()
@@ -201,7 +252,7 @@ class RunnerTests(unittest.TestCase):
             return None
         r = runner.Runner(cfg={"min_gap_s": 300, "notify_to": "x"}, clock=lambda: t["now"], read=read,
                           http=lambda url: None, send=lambda s, b: sent.append((s, b)) or True,
-                          log_path=d / "stillwatch.jsonl", data=d)
+                          log_path=d / "stillwatch.jsonl", data=d, grind=lambda: {"alive": False, "last_t": None})
         for _ in range(80):                      # 400 s
             r.tick()
             t["now"] += 5
@@ -224,7 +275,8 @@ class RunnerTests(unittest.TestCase):
             return files.get(p.name)
         r = runner.Runner(cfg={"min_gap_s": 300, "notify_to": "x"}, clock=lambda: t["now"], read=read,
                           http=lambda url: None, send=lambda s, b: sent.append((s, b)) or True,
-                          log_path=d / "stillwatch.jsonl", data=d, run=d)
+                          log_path=d / "stillwatch.jsonl", data=d, run=d,
+                          grind=lambda: {"alive": False, "last_t": None})
         for _ in range(80):                      # 400 s within the 5 min window (x2)
             r.tick()
             t["now"] += 5

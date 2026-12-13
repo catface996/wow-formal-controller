@@ -5,6 +5,7 @@ Watch.judge; each alarm -> one logs/stillwatch.jsonl line and
 one Orca status to stillwatch/config.json's notify_to (at most one message every min_gap_s; alarms meanwhile go into
 the next one). Stops on logs/stillwatch.stop or when the parent process is gone."""
 import argparse
+import calendar
 import json
 import os
 import shutil
@@ -53,6 +54,52 @@ def get_json(url, timeout=1.5):
         return None
 
 
+GRIND_LOG = LOGS / "grind.jsonl"
+GRIND_TAIL = 16384        # bytes of grind.jsonl read from its end
+
+
+def grind_alive():
+    """A `python3 -m grind` process runs (Linux /proc; any user's we can read)."""
+    for d in Path("/proc").iterdir() if Path("/proc").is_dir() else []:
+        if not d.name.isdigit():
+            continue
+        try:
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if b"-m" in argv and b"grind" in argv:
+            i = argv.index(b"-m")
+            if i + 1 < len(argv) and argv[i + 1] == b"grind":
+                return True
+    return False
+
+
+def grind_last(path=GRIND_LOG):
+    """The time of grind's last log line (epoch s), None when it ended (its last line says stopped) or no log."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - GRIND_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if "stopped" in d:
+            return None
+        try:
+            return float(calendar.timegm(time.strptime(str(d.get("t"))[:19], "%Y-%m-%dT%H:%M:%S")))
+        except ValueError:
+            continue
+    return None
+
+
 def orca_exe(cfg):
     for x in (cfg.get("orca_exe"), os.environ.get("ORCA_CLI"), shutil.which("orca"), SHIM):
         if x and Path(x).is_file():
@@ -62,11 +109,12 @@ def orca_exe(cfg):
 
 class Runner:
     def __init__(self, cfg=None, clock=time.time, read=read_json, http=get_json, send=None, log_path=None,
-                 data=DATA, run=RUN):
+                 data=DATA, run=RUN, grind=None):
         self.cfg = dict({"min_gap_s": 300.0, "notify_to": None, "notify_from": None}, **(cfg or load_cfg()))
         self.watch = core.Watch({k: v for k, v in self.cfg.items() if k in core.DEFAULTS})
         self.clock, self.read, self.http, self.data, self.run = clock, read, http, Path(data), Path(run)
         self.send = send or self._send
+        self.grind = grind or (lambda: {"alive": grind_alive(), "last_t": grind_last()})
         self.log_path = log_path or LOGS / "stillwatch.jsonl"
         self.pending, self.sent_t = [], -1e18
 
@@ -97,7 +145,7 @@ class Runner:
         decisions = {n: self.read(self.data / "decisions" / f"{n}.json") for n in core.MEMBERS}
         waits = {"maintenance": self.read(self.run / "maintenance.json"),
                  "manual": {n: self.read(self.data / "manual" / f"{n}.json") for n in core.MEMBERS}}
-        alarms = self.watch.judge(now, snap, lm, loot, quests, decisions, waits)
+        alarms = self.watch.judge(now, snap, lm, loot, quests, decisions, waits, self.grind())
         for a in alarms:
             body = core.text(a, lm)
             self.log(alarm=a["kind"], members=a.get("members"), body=body)

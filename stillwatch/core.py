@@ -16,6 +16,11 @@ but only up to WAIT_GRACE times its expected length: past that the still time co
 alarm comes at once) and the alarm says the wait ran over. A maintenance window holds the long move's stopped alarm
 the same way. A death is always an alarm.
 
+grind (wow commander msg_ec97549c1082: 10:31 the operator ran python3 -m grind, the long move was not used, and the
+"longmove 停下 5 分钟" alarm was false): a grind process running whose log (logs/grind.jsonl) has a new line within
+grind_active_s (pulls, fights, loot waits, centres...) is a good reason for everyone and holds the long move's stopped
+alarm; the process there but nothing new for grind_active_s (180 s) is no reason: grind is stuck, the alarms go.
+
 Watch.judge(now, snap, lm, loot, quests, decisions, waits) -> the alarms of this tick (a list of dicts, maybe empty). One
 alarm per member and kind until it moves again / the condition changes; the party's still members in one alarm."""
 import math
@@ -26,7 +31,7 @@ DEAD_TICKS = 2           # a death alarm once read dead this many ticks in a row
 WAIT_GRACE = 2.0         # an intentional wait counts up to this many times its expected length
 WAIT_DEFAULT_MIN = 10.0  # a maintenance record without its expected length
 WAIT_MAX_MIN = 120.0     # an expected length is capped: a forgotten marker cannot hide a stall for long
-DEFAULTS = {"still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
+DEFAULTS = {"grind_active_s": 180.0, "still_min": 3.0, "longmove_stopped_min": 5.0, "move_yd": 3.0, "snapshot_max_age_s": 10.0}
 
 
 def d2(a, b):
@@ -104,8 +109,15 @@ class Watch:
         self.lm_seen = None    # (seq, t): the long move's last event seen
         self.lm_alarmed = None
         self.waiting = {}      # member -> the intentional wait holding him now (text), for the log / tests
+        self.grind_t = None    # the last tick grind was at work (the long move's stopped time counts from it)
 
-    def judge(self, now, snap, lm=None, loot=None, quests=None, decisions=None, waits=None):
+    def grinding(self, now, grind):
+        """grind = {"alive": bool, "last_t": epoch of its log's last line} -> it is at work now."""
+        g = grind or {}
+        t = g.get("last_t")
+        return bool(g.get("alive")) and isinstance(t, (int, float)) and now - t <= self.cfg["grind_active_s"]
+
+    def judge(self, now, snap, lm=None, loot=None, quests=None, decisions=None, waits=None, grind=None):
         c = self.cfg
         alarms = []
         if not isinstance(snap, dict) or not isinstance(snap.get("ts"), (int, float)) \
@@ -118,6 +130,9 @@ class Watch:
             party.append("长途移动进行中")
         if (loot or {}).get("status") in ("running", "waiting"):
             party.append("loot+ 拾取中")
+        grinding = self.grinding(now, grind)
+        if grinding:
+            party.append("grind 刷怪中")
         for n, sec in (quests or {}).items():
             sig = quest_sig(sec)
             if sig is None:
@@ -180,7 +195,9 @@ class Watch:
                                           "last_action": _action((decisions or {}).get(n))} for n, s, m, over in still},
                            "all": len(still) == len([x for x in MEMBERS if isinstance(mem.get(x), dict)])})
         mt = wait_of((waits or {}).get("maintenance"), "maintenance")
-        if not (mt and mt["start"] <= now <= mt["end"]):   # services restarting: the long move stopped on purpose
+        if grinding:
+            self.grind_t = now                  # the long move's stopped time counts from grind's last work
+        elif not (mt and mt["start"] <= now <= mt["end"]):   # services restarting: the long move stopped on purpose
             alarms += self._longmove(now, lm)
         return alarms
 
@@ -195,6 +212,8 @@ class Watch:
             return []
         if self.lm_alarmed == seq:
             return []
+        if self.grind_t is not None:
+            t = max(t, self.grind_t)
         if now - t >= self.cfg["longmove_stopped_min"] * 60.0:
             self.lm_alarmed = seq
             return [{"kind": "longmove_stopped", "stopped_s": round(now - t), "why": lm.get("why") or ev.get("why"),
@@ -227,7 +246,7 @@ def text(alarm, lm=None):
         return (f"longmove 停下 {alarm['stopped_s'] // 60} 分钟没有新动作（最后一条事件 {alarm['event']}）："
                 f"{alarm['why']}")
     head = "全队静止" if alarm.get("all") else "、".join(alarm["members"]) + " 静止"
-    lines = [f"{head}（没有战斗、吃喝、飞行、交通工具、长途移动、拾取、任务日志变化、有意等待这些原因）。{lmtxt}"]
+    lines = [f"{head}（没有战斗、吃喝、飞行、交通工具、长途移动、拾取、grind 刷怪、任务日志变化、有意等待这些原因）。{lmtxt}"]
     for n, d in alarm["detail"].items():
         w, a = d["where"], d.get("last_action") or {}
         lines.append(f"- {n}：静止 {d['still_s'] // 60} 分 {d['still_s'] % 60} 秒，地图 {w['map']} {w['zone']} {w['pos']}；"
