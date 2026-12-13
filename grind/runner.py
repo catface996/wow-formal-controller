@@ -272,6 +272,7 @@ class Grind:
                 self.moved_fail = 0
                 self.log(center="arrived", center_n=self.ci + 1, at=self.center,
                          **({} if lm.get("phase") == "arrived" else {"stopped_near": lm.get("why")}))
+                self.z_check(mp)
             else:
                 self.moved_fail += 1
                 self.log(center="not_arrived", center_n=self.ci + 1, why=lm.get("why"), phase=lm.get("phase"))
@@ -342,6 +343,21 @@ class Grind:
         self.empty_t = None
         self._set("moving", now)
         return None
+
+    def z_check(self, mp):
+        """After a centre move (wow commander 2026-12-13 msg_2980f8a1cbf3): the main more than center_dz_yd above /
+        below the centre's z -> a warning line (center z_far, dz), nothing else (the long move's own heading check
+        stops a walk that climbs away). A centre z of 0 is a z left out: no check."""
+        z = float(self.cfg["centers"][self.ci][3])
+        if mp is None or len(mp) < 3 or mp[2] is None or z == 0:
+            return None
+        dz = float(mp[2]) - z
+        if abs(dz) > self.cfg["center_dz_yd"]:
+            self.log(center="z_far", center_n=self.ci + 1, center_z=z, main_z=round(float(mp[2]), 1),
+                     dz=round(dz, 1), warning=f"到了第 {self.ci + 1} 个中心点附近，但主力 z {float(mp[2]):.0f}，中心点 z "
+                                              f"{z:.0f}，差 {abs(dz):.0f} 码（超过 {self.cfg['center_dz_yd']:g}）：可能走到了"
+                                              f"{'上面' if dz > 0 else '下面'}的一层")
+        return dz
 
     def read_quests(self, now):
         """The five's quest logs (quest_log) -> self.quest (core.quest_targets), cfg["_quest"] for pick; a line when the

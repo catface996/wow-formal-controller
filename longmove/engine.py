@@ -217,11 +217,12 @@ WAIT_EVENTS = ("segment_done", "end", "stop", "replan")   # GET /api/longmove/wa
 END_EVENTS = ("end", "stop")   # wait?until=end (and start wait_s) wakes only on these
 BRIEF_KEYS = ("wait", "wait_key", "remaining_eta_s", "expected_arrival_at", "next_check_in_s", "elapsed_s", "eta_s",
               "strikes", "stopping", "split", "near_target", "retreated", "notify", "looted", "bag_full", "busy_retries",
-              "outbox_error", "error", "swim", "stragglers")
+              "outbox_error", "error", "swim", "stragglers", "heading_ok", "dist_trend")
 BRIEF_EVENT_KEYS = ("event", "seq", "t", "key", "why", "n", "kind", "segment", "after_s", "split", "near_target",
                     "retreated")
 FIGHT_KEYS = ("fight", "retreat", "sheep")   # the pauses that count as fight time (G2: a sheep left is the fight's end)
 BIG_RANKS = ("elite", "rare_elite", "boss")   # loot_corpses: a living one keeps twice the enemy margin
+DIR_GAP_S = 3.5         # the heading check (_heading): no walking tick this long (a wait, a pause): its samples again
 AIR_TRACK_S = 10.0      # W5: the main's positions kept this long, to find where it stood when its status was read
 # W5: a just-surfaced member's walk to where the main stands (air_walk) goes again once the main is AIR_WALK_YD from
 # where the last one went, or after AIR_WALK_S (the guard's go() with FOLLOW_MOVE_S / MOVE_SAME_YD; every
@@ -461,6 +462,7 @@ class Walker:
         self.seg_paused = 0.0        # fight seconds in this segment
         self.near_fight = None       # left_yd: a fight began this close to the move's end (stop once it is over)
         self.near_target = None      # {left_yd}: the move stopped for that (state / stop event)
+        self.heading = None          # the walk's heading check (_heading): {"ok", "dist_trend", ...} or None
         self.retreat_seen = None     # module 2's retreat why: a retreat happened during this move
         self.retreated = None        # {why}: the move stopped after a retreat (state / stop event)
         self.seg_t0 = None
@@ -1373,6 +1375,8 @@ class Walker:
                     "known_nodes": self.usable_nodes(), "allow": (self.req or {}).get("allow") or [],
                     "stop_short_yd": (self.req or {}).get("stop_short_yd") or 0, "near_target": self.near_target,
                     "stragglers": self.stragglers,
+                    "heading_ok": (self.heading or {}).get("ok"), "dist_trend": (self.heading or {}).get("dist_trend"),
+                    **({"heading": dict(self.heading)} if self.heading else {}),
                     "retreated": self.retreated, **({"notify": dict(self.notified)} if self.notified else {}),
                 **({"danger": self.danger_hit} if self.danger_hit else {}),
                     **({"water": self.water_hit} if self.water_hit else {}),
@@ -1760,6 +1764,7 @@ class Walker:
         self.zone_detours = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
+        self.heading = None
         self.danger_hit = self.water_hit = None
         self.gather_t, self.stragglers = {}, None
         self.nudge = {}
@@ -3483,6 +3488,9 @@ class Walker:
             w["prog"] = {"t": now, "i": w["i"], "d": d_next}
         elif now - p["t"] >= c["noprog_s"]:
             return self._strike(mem, mp, seg, "no_progress", f"{c['noprog_s']:.0f} 秒没有沿路线前进（来回走）")
+        wrong = self._heading(mm, mp, w, now)
+        if wrong:
+            return self._stop(wrong)
         new = w["sent"] is None or (d3(mp, w["sent"]) <= c["reach_yd"] and d3(carrot, w["sent"]) > 1.0)
         # standing resend_s short of the step point: sent again. While the collector backs off the reading itself
         # must be taken resend_s after the step: with the step held up to 3 s and the rounds of a slower configured
@@ -3518,6 +3526,74 @@ class Walker:
             if lift and not new:
                 return self._send_step(mp, w["sent"], again=True, lift=True)
             self._send_step(mp, carrot, again=bool(again and not new))
+
+    def _heading(self, mm, mp, w, now):
+        """The heading check (wow commander 2026-12-13 msg_2980f8a1cbf3, the user's order "长途移动时务必检查方向是否
+        正确"; 01:45 a walk to (-2030, -3260, 60) took the party up the hill above Witherbark Village to z 140, then
+        path_plan said no_path). One sample a walking tick, in w["dir"]:
+          - how far the segment's end is: with a complete plan the yards still to walk along it (_route_left; its way
+            round, away from the end for a while, is no wrong way: 2026-12-11 Stranglethorn, test_engine.DangerFresh);
+            with a truncated / partial one the straight line (its route is the server's guess and may lead away, as
+            the 01:45 one did, and the yards along it shrink all the same);
+          - the main's height gap to the end's z: the ground a complete path_plan found there, else the asked z (an
+            asked z of 0 with no complete plan: no height check, 0 is how a z is left out); none while it swims.
+        A wait going on (self.wait: the start's wait for a companion is decided after this, the same tick) takes
+        no sample and starts them again, so does more than DIR_GAP_S since the last one (a pause: no walking tick);
+        the route's yards also start again with each new plan (w["plan_n"]: its length jumps), the straight line and
+        the height do not (a truncated plan's end reached plans the next piece every few seconds).
+          - dir_check_s of samples and the least distance in them not dir_gain_yd less than at the first ->
+            "方向不对";
+          - the gap now above dir_dz_yd and dir_dz_grow_yd larger than dir_dz_s ago -> "高度不对" (the 01:45 climb: 42
+            yd above the end at the start, 59 yd 6 s later).
+        Keeps self.heading for the state (heading_ok; dist_trend closer / same / farther over the samples, at most
+        dir_check_s back). -> the stop's why or None."""
+        c, t = self.cfg, w.get("target")
+        if t is None:
+            return None
+        real = self._real(mp)
+        ge = w.get("ground_end")
+        tz = ge[2] if ge is not None else (t[2] if t[2] != 0 else None)
+        route = self._route_left(mp) if w.get("final") else None
+        left = d3(mp, t) if route is None else route
+        gap = abs(real[2] - tz) if tz is not None and not mm.get("swimming") else None
+        if self.wait:
+            w["dir"] = []                           # standing in a wait (the start's for a companion ...): no walk
+            return None
+        old = w.get("dir") or []
+        if old and now - old[-1][0] > DIR_GAP_S:
+            old = []
+        keep = max(c["dir_check_s"], c["dir_dz_s"]) + 2.0
+        plan_n = w.get("plan_n") if route is not None else None
+        w["dir"] = [x for x in old if now - x[0] <= keep] + [(now, left, gap, plan_n)]
+        hz = w["dir"]
+        h = [x for x in hz if x[3] == plan_n]       # the distance: one metric (and one route) only
+
+        def base(win, xs):
+            older = [x for x in xs if now - x[0] >= win - 0.01]
+            return older[-1] if win and older else None
+
+        b = base(c["dir_check_s"], h)
+        first = b or next((x for x in h if now - x[0] <= c["dir_check_s"]), h[0])
+        diff = left - first[1]
+        trend = "closer" if diff < -c["dir_gain_yd"] else "farther" if diff > c["dir_gain_yd"] else "same"
+        self.heading = {"ok": True, "dist_trend": trend if len(h) > 1 else None, "left_yd": round(left),
+                        "by": "route" if route is not None else "straight", "from_yd": round(first[1]),
+                        "over_s": round(now - first[0], 1),
+                        **({"dz": round(gap, 1), "end_z": round(tz, 1)} if gap is not None else {})}
+        why = None
+        if b is not None and min(x[1] for x in h if x[0] > b[0]) > b[1] - c["dir_gain_yd"]:
+            how = "沿路线" if route is not None else "直线"
+            why = (f"方向不对：走了 {now - b[0]:.0f} 秒，{how}离第 {self.seg_i + 1} 段终点从 {b[1]:.0f} 码变 {left:.0f} 码"
+                   f"（没有近 {c['dir_gain_yd']:g} 码），停在 {r1(real)}，交回执行者")
+        bz = base(c["dir_dz_s"], hz)
+        if why is None and gap is not None and bz is not None and bz[2] is not None and gap > c["dir_dz_yd"] \
+                and gap - bz[2] >= c["dir_dz_grow_yd"]:
+            why = (f"高度不对：{now - bz[0]:.0f} 秒里离第 {self.seg_i + 1} 段终点的高度差从 {bz[2]:.0f} 码变 {gap:.0f} 码"
+                   f"（主力 z {real[2]:.0f}，终点 z {tz:.0f}），离终点 {d3(real, t):.0f} 码，停在 {r1(real)}，交回执行者")
+        if why:
+            self.heading["ok"] = False
+            self.log("heading", ok=False, why=why, **{k: v for k, v in self.heading.items() if k != "ok"})
+        return why
 
     def _step(self, mem):
         """The step's length: swim_step_yd while the main swims; at a walk segment's start (D', _start_on) at most
@@ -3902,7 +3978,10 @@ class Walker:
         if not path:
             return self._stop(f"path_plan 回答 {st} 但没有路点")
         w.update(path=path, i=0, final=final, partial=partial, sent=None, sent_t=None, sent_pos=None, hist=[],
-                 last_path=path)                       # kept when a pause clears the path (a boat's wait point)
+                 last_path=path,                       # kept when a pause clears the path (a boat's wait point)
+                 plan_n=w.get("plan_n", 0) + 1)        # the heading check: a new route
+        # the heading check's end height: the ground a complete plan found at the end (else the asked z)
+        w["ground_end"] = list(end) if st == "complete" and end is not None else None
         self._restart_progress()
         self._ship_wait_cut(seg, mp)                # small-3 item 1: a ship's pier: the walk ends at the wait point
         zs = self._zones_on((((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"), None,
@@ -5496,6 +5575,8 @@ def brief_of(st):
     for k in BRIEF_KEYS:
         if _has(st.get(k)):
             out[k] = st[k]
+    if st.get("heading_ok") is False:
+        out["heading_ok"] = False               # the heading check stopped the walk: false is the news here
     if out.get("looted") == 0:
         del out["looted"]                       # nothing looted (or loot off): not every poll
     if out.get("busy_retries") == 0:

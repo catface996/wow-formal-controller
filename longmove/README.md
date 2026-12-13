@@ -47,7 +47,7 @@
 
 用户 2026-12-07 经 Supervisor：“longmove 可以改成支持同步也和异步，同步就相当于到达目的地会返回结果，自动唤醒 agent，异步就是只需要提交，让 agent 自己监控”；“实现一个支持 orca cli 发消息的能力，原有的能力不变，是做扩展”。
 
-- 简报 `brief`：`GET /api/longmove?brief=1`、`wait?...&brief=1`、start 的 `"brief": true` 只回要紧的字段，约 400 字节（完整状态约 5.8 KB）：`phase`、`done`（不在移动中就是 true）、`why`、`to`、`seq`、`now`、`segment`（`n` / `of` 共几段 / `kind` / `to` / `left_s` / `expected_done_at`）、`wait` / `wait_key`、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`elapsed_s`、`eta_s`、`strikes`、`stopping`、`split`、`near_target`、`retreated`、`notify`、`looted`、`error`，结束后加 `after_s`（这一趟用了多久）。没有值的字段不出现。start 的简报回答是 `ok`、`eta_s`、`segments`（每段 `n` / `kind` / `to` / `eta_s`）、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`seq` 和 `warnings`（规划没能确认的地方，只在出发时给一次）。
+- 简报 `brief`：`GET /api/longmove?brief=1`、`wait?...&brief=1`、start 的 `"brief": true` 只回要紧的字段，约 400 字节（完整状态约 5.8 KB）：`phase`、`done`（不在移动中就是 true）、`why`、`to`、`seq`、`now`、`segment`（`n` / `of` 共几段 / `kind` / `to` / `left_s` / `expected_done_at`）、`wait` / `wait_key`、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`elapsed_s`、`eta_s`、`strikes`、`stopping`、`split`、`near_target`、`retreated`、`notify`、`looted`、`error`、`heading_ok` / `dist_trend`（方向校验，见"怎么走"里的"方向不对就停下"；`heading_ok` 为 false 时也会出现），结束后加 `after_s`（这一趟用了多久）。没有值的字段不出现。start 的简报回答是 `ok`、`eta_s`、`segments`（每段 `n` / `kind` / `to` / `eta_s`）、`remaining_eta_s`、`expected_arrival_at`、`next_check_in_s`、`seq` 和 `warnings`（规划没能确认的地方，只在出发时给一次）。
 - 同步 `wait?until=end` / start 的 `wait_s`：`GET /api/longmove/wait?since=<seq>&timeout=<1-300>&until=end` 只在整趟到达或停下（任何交还：split、死人、no_path、卡住、撤退后停下……）时回答，一段走完、打架这些中间的事不叫醒；到 `timeout` 还在走就回答 `woke: timeout`，把回答的 `seq` 当下一次的 `since` 接着等。`since` 之后又开始了新的一趟时，只认这一趟自己的到达 / 停下（上一趟的 end 不会替它回答）。start 带 `"wait_s": N`（0–300）时，出发后直接这样等：到达 / 停下或者从请求到达起 N 秒（含规划的几秒）就回答，回答是等待的结果（`woke`、`event`、状态），出发的回答放在 `started` 里；出发失败（正在移动、规划失败、服务正在退出）时回答就是那个失败本身（`ok: false`、`error`），没有 `started` / `woke`。一次调用最多等 300 秒：调用方自己的超时要比 `wait_s` 长（例如 `wait_s` 240，bash 超时 300，curl `--max-time 290`）。例：
 
       curl -s -m 290 -H "Content-Type: application/json" -d '{"to":"node:Menethil","brief":true,"wait_s":240}' http://127.0.0.1:8772/api/longmove/start
@@ -216,6 +216,20 @@ flowchart TD
 - **大撤退、有人在飞行 / 交通工具上**：暂停。**有人死了、主力换了人**：停止。暂停的时间不算进等人、集合的计时。
 - 打完以后从主力当时的位置重新 `path_plan`。卡住的次数在主力又走出 20 码后清零。
 
+### 方向不对就停下（2026-12-13）
+
+用户指令（指挥官 msg_2980f8a1cbf3）："长途移动时务必检查方向是否正确。" 起因：01:45 grind 让长途移动去 (-2030, -3260, 60)，path_plan 给的是半截路线（truncated），一路往上，全队爬到 Witherbark 村上方的山顶 (-1991, -3263) z 140（村子 z 约 56），20 秒后 path_plan 回答 no_path 才停下。
+
+走路段每一轮（主力真的在走：等人、打架、休息这些等待里不算，等待结束后从头算）记一个点：
+- **离终点多远**：path_plan 给的是完整路线（complete）时，按路线还要走的码数算（绕湖、绕山先背着终点走一段是正常的，不算方向不对）；给的是半截路线（truncated / partial）时按直线算（半截路线是服务器猜的，可能走错，01:45 那条就是；沿它走的码数照样在变少）。每次重新规划，按路线算的距离从头算。
+- **高度差**：主力 z 和终点 z 差多少。终点 z 用完整路线终点的地面高度；没有完整路线时用请求里的 z；请求的 z 是 0（没给 z）又没有完整路线时，不查高度。主力在游泳时不查高度。
+
+两条停下的规则（停下后交回执行者，`why` 写明，日志记一行 `heading`）：
+- `dir_check_s`（25）秒里离终点没有近 `dir_gain_yd`（3）码 → "方向不对：走了 25 秒，直线离第 1 段终点从 95 码变 97 码（没有近 3 码），停在 …，交回执行者"。
+- 高度差超过 `dir_dz_yd`（40）码，并且比 `dir_dz_s`（8）秒前大了 `dir_dz_grow_yd`（15）码以上 → "高度不对：8 秒里离第 1 段终点的高度差从 56 码变 76 码（主力 z 136，终点 z 60），离终点 86 码，停在 …，交回执行者"。01:45 那次的回放（`longmove/tests/test_heading.py`）在开走后 12 秒、z 136 停下，没有爬到山顶。
+
+状态里的 `heading_ok`（true / false）和 `dist_trend`（closer 变近 / same 差不多 / farther 变远，最多看最近 25 秒），完整状态里还有 `heading`：`left_yd`（离终点多远）、`by`（route 按路线 / straight 按直线）、`from_yd`、`over_s`、`dz`、`end_z`。两个秒数设成 0 就关掉对应的检查。
+
 ## 跟着采集器退避（2026-12-09）
 
 Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退避期间它的读和移动命令间隔也拉到 3 秒级），统一一个退避状态，别各自乱重试加重 sidecar 负担。"
@@ -278,6 +292,7 @@ Supervisor msg_c559a8784f0f："longmove 也跟着采集器的退避放慢（退�
 | `step_yd` / `swim_step_yd` | 40 / 8 | 主力一步走多远；游泳时短一点（岸边有导航网格的洞）。数据断档后路线下标沿路线找主力所在的段，最远找 40 码和 `step_yd` 里大的那个（small-11 A） |
 | `reach_yd` / `resend_s` | 6 / 2 | 离这一步终点 6 码就发下一步；停下 2 秒没到就重发 |
 | `stuck_yd` / `stuck_s` / `noprog_s` / `max_strikes` / `stuck_reset_yd` / `stuck_progress_yd` | 2 / 6 / 15 / 3 / 20 / 10 | 卡住的判断和次数：6 秒内走不到 2 码，或者 15 秒既没经过下一个路点、离它也没近 2 码（2026-12-06 22:20 在暴风城，主力在两个点之间来回走了 100 秒，每次都超过 2 码，原来的判断发现不了；数据断档只暂停这 15 秒、不从头数，small-11 B）；每次卡住都重新 path_plan，第 3 次停下；走出 20 码清零；这次卡住时沿路线还要走的路比这一段以前卡住时最少的那次还少 10 码以上，也从头算（比最少的那次，不是比上一次：重新规划先往旁边绕、再撞上同一堵墙时，绕出去的那几码不算前进；一次规划只给到半路时，剩下的路按半路终点到目的地的直线算；打完架重新规划后，从新路线重新算最少）（2026-12-07 21:11 湿地陡坡：每次重新规划都往上走了 11–13 码又停住，连续 3 次就把一趟能走到的行程停掉了）。stuck 事件带 `route_left_yd`（沿路线还剩多少码）和 `gained_yd`（比以前最少的那次少了多少） |
+| `dir_check_s` / `dir_gain_yd` / `dir_dz_s` / `dir_dz_yd` / `dir_dz_grow_yd` | 25 / 3 / 8 / 40 / 15 | 方向校验（2026-12-13，见"方向不对就停下"）：走 25 秒离终点没近 3 码就停；高度差超过 40 码、8 秒里又大了 15 码就停。秒数设 0 关掉对应的检查 |
 | `follow_yd` / `follow_every_s` / `follow_skip` | 8 / 5 / ["Owenheal", "Owenfrost"] | 跟随；follow_skip 里的人由自己的守护跟随 |
 | `group_yd` / `straggle_max_s` | 30 / 40 | 等掉队的人（在岸上等主力出水的人除外：主力走回他旁边再停下，`straggle_max_s` 内没走到也停下；一段步行的开头（D'）这个距离是 `start_group_yd`，出发等待已经等过的时间不算） |
 | `start_step_yd` / `start_group_yd` / `start_yd` / `start_s` | 15 / 8 / 60 / 20 | 第一段步行和坐车 / 船 / 飞以后那段步行的开头（见上"出发慢一点"）：一步最多 15 码；每步之前同伴都要在主力 8 码内（至少按 `follow_yd`），否则不发、等他（最多 `straggle_max_s`）；离起点 60 码或走了 20 秒（等的时间不算）就结束；各设 0 关掉那一部分 |

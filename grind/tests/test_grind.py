@@ -4,8 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from grind import core
+from grind import core, runner
 from grind.runner import Grind
+
+# the loop's stop file (logs/grind.stop) of these tests: a temp dir, not the live one (an operator's stop file there
+# stopped every loop test, 2026-12-13 01:58)
+runner.LOGS = Path(tempfile.mkdtemp())
 
 C = dict(core.DEFAULTS)
 NAMES = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
@@ -320,6 +324,36 @@ class Loop(unittest.TestCase):
         w.rec = record([mob(1, 530)])
         g.tick()
         self.assertEqual([c[1] for c in w.calls], ["attack"])
+
+    def test_a_centre_reached_on_another_floor_is_warned(self):
+        w = World()
+        w.rec = record([])
+        g, log = grind(w, center=None, centers=[[0, 0.0, 0.0, 0.0], [0, 500.0, 0.0, 56.0]], empty_s=10.0)
+        g.tick()
+        w.t += 11
+        g.tick()                                            # dry: to centre 2
+        w.lm = {"phase": "arrived"}
+        w.rec = record([], Owentank={"pos": [500.0, 0.0, 140.0]})
+        w.t += 4
+        g.tick()
+        z = [x for x in lines(log) if x.get("center") == "z_far"]
+        self.assertEqual((len(z), z[0]["dz"], z[0]["center_n"]), (1, 84.0, 2))
+        self.assertIn("上面", z[0]["warning"])
+        self.assertEqual(g.state, "idle")                   # a warning only
+
+    def test_a_centre_z_within_30_or_left_out_no_warning(self):
+        for cz, mz in ((56.0, 70.0), (0.0, 140.0)):
+            w = World()
+            w.rec = record([])
+            g, log = grind(w, center=None, centers=[[0, 0.0, 0.0, 0.0], [0, 500.0, 0.0, cz]], empty_s=10.0)
+            g.tick()
+            w.t += 11
+            g.tick()
+            w.lm = {"phase": "arrived"}
+            w.rec = record([], Owentank={"pos": [500.0, 0.0, mz]})
+            w.t += 4
+            g.tick()
+            self.assertFalse([x for x in lines(log) if x.get("center") == "z_far"], (cz, mz))
 
     def test_it_walks_to_the_first_centre_when_far_from_it(self):
         w = World()                                         # the main stands at 0,0; a mob 30 yd off

@@ -23,6 +23,17 @@ DEFAULTS_RANGED = {
     "stuck_progress_yd": (10.0, 3.0, 100.0),  # a strike with this much less route to walk than the least at an earlier one
                                               # starts the count again (a slow climb, 2026-12-07)
     "noprog_s": (15.0, 5.0, 120.0),    # no checkpoint passed, not stuck_yd closer to the next one this long: a strike
+    # the heading check (wow commander 2026-12-13 msg_2980f8a1cbf3, user's order "长途移动时务必检查方向是否正确"; 01:45
+    # the main climbed the hill above Witherbark Village to z 140 for a walk to (-2030, -3260, 60)): while walking,
+    # dir_check_s of walking without dir_gain_yd closer to the segment's end (a complete plan: along its route; a
+    # truncated / partial one: the straight line) -> stop and hand back;
+    # the main's height gap to the end above dir_dz_yd and dir_dz_grow_yd larger than dir_dz_s ago -> the same.
+    # 0 s: that check off
+    "dir_check_s": (25.0, 0.0, 300.0),
+    "dir_gain_yd": (3.0, 0.0, 50.0),
+    "dir_dz_s": (8.0, 0.0, 120.0),     # the 01:45 climb: 42 -> 59 yd above the end in 6 s
+    "dir_dz_yd": (40.0, 10.0, 300.0),
+    "dir_dz_grow_yd": (15.0, 3.0, 200.0),
     "follow_yd": (8.0, 3.0, 30.0),     # a member farther than this from the main is told to follow it
     "follow_every_s": (5.0, 1.0, 30.0),
     "group_yd": (30.0, 10.0, 80.0),    # a member farther than this: the main stops and waits for him

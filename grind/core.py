@@ -35,6 +35,7 @@ DEFAULTS = {
     "centers": [],            # [[map, x, y, z], ...]: rotate (the long move walks there) when one runs dry
     "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
     "near_center_yd": 30.0,   # the main this close to a centre counts as there
+    "center_dz_yd": 30.0,     # ... and this far above / below its z: a warning line (center z_far)
 }
 
 
