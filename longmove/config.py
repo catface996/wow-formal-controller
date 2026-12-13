@@ -224,6 +224,12 @@ DEFAULTS_RANGED = {
     # not -> the stop as before, saying a jump was tried. 0: off. 10 yd, 2 yd (the commander said 5 and 3): at 10:15
     # the plan's end lay 5.7-8.9 yd from the main, and the main read 14.0-14.4 over its own walked point at 11.7
     # (2.3-2.7 yd: the snapshot's z is the feet a little above the ledge's floor)
+    # a walk whose path_plan cannot get there (partial / no_path), at least walk_fallback_min_yd long: the move is
+    # planned again from there with no single walk that long (wow commander msg_e419e2e5559b: 12:15 Ironforge's
+    # Mystic Ward -> node:Menethil Harbor walked into the mountain instead of flying from the city's flight master);
+    # a plan that flies / sails / takes a link takes over, else the stop as before. Once a move. 0: off
+    "walk_fallback": (1, 0, 1),
+    "walk_fallback_min_yd": (150.0, 0.0, 5000.0),
     "start_jump": (1, 0, 1),
     "start_jump_yd": (10.0, 1.0, 50.0),
     "start_jump_dz": (2.0, 1.0, 20.0),

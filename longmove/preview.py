@@ -67,7 +67,8 @@ def usable_nodes(raw):
     return (sorted(set.intersection(*sets)) if sets else []), sorted(lack)
 
 
-def preview(frm, to, avoid=None, allow=None, cfg=None, svc=None, nodes=None, zone_store=None, water_mem=None):
+def preview(frm, to, avoid=None, allow=None, cfg=None, svc=None, nodes=None, zone_store=None, water_mem=None,
+            max_walk_yd=None, alternative=True):
     """-> {"ok", "from", "to", "total_s", "segments": [{n, kind, kind_zh, from, to, seconds, yd, copper, zones,
     water}], "warnings"} or {"ok": false, "error"}."""
     for p in (frm, to):
@@ -78,6 +79,8 @@ def preview(frm, to, avoid=None, allow=None, cfg=None, svc=None, nodes=None, zon
     cfg = cfg or config.load()[0]
     svc = svc or service()
     req = {"from": frm, "to": to, "verify": False}
+    if max_walk_yd:
+        req["max_walk_yd"] = float(max_walk_yd)
     warns = []
     if cfg["known_nodes_only"]:
         disc, lack = usable_nodes(_read(NODES) if nodes is None else nodes)
@@ -112,8 +115,18 @@ def preview(frm, to, avoid=None, allow=None, cfg=None, svc=None, nodes=None, zon
                 row["water"].append({"id": h["id"], "at": h["at"], "yd": h["yd"]})
         segs.append(row)
     total = out.get("total_s")
-    return {"ok": True, "from": frm, "to": to, "total_s": total, "copper": out.get("copper"), "segments": segs,
-            "warnings": warns + list(out.get("warnings") or [])}
+    ans = {"ok": True, "from": frm, "to": to, "total_s": total, "copper": out.get("copper"), "segments": segs,
+           "warnings": warns + list(out.get("warnings") or [])}
+    # what the move falls back to when its longest walk's path_plan cannot get there (engine._walk_fallback, wow
+    # commander msg_e419e2e5559b: 80 % of that walk's length at most)
+    walks = [((x["from_pos"][0] - x["to_pos"][0]) ** 2 + (x["from_pos"][1] - x["to_pos"][1]) ** 2) ** 0.5
+             for x in segs if x["kind"] == "walk" and x.get("from_pos") and x.get("to_pos")]   # straight, 2-D
+    if alternative and walks and max(walks) >= cfg["walk_fallback_min_yd"] and \
+            not any(x["kind"] in ("fly", "boat", "link") for x in segs):
+        alt = preview(frm, to, avoid, allow, cfg, svc, nodes, zs, wm, max_walk_yd=0.8 * max(walks), alternative=False)
+        if alt.get("ok") and any(x["kind"] in ("fly", "boat", "link") for x in alt["segments"]):
+            ans["fallback"] = {k: alt[k] for k in ("total_s", "segments")}
+    return ans
 
 
 def text(p):
@@ -130,6 +143,11 @@ def text(p):
             extra += "；直线经过水下记忆 " + "、".join(f"第 {w['id']} 处（{w['yd']} 码）" for w in s["water"]) + "（走时绕开）"
         lines.append(f"  {s['n']}. {s['kind_zh']} {s['from']} → {s['to']}：约 {(s['seconds'] or 0) / 60:.1f} 分钟"
                      + (f"，{s['yd']} 码" if s.get("yd") else "") + extra)
+    fb = p.get("fallback")
+    if fb:
+        t2 = fb["total_s"] or 0
+        lines.append(f"  步行走不通时 longmove 会改走（约 {t2 // 60:.0f} 分 {t2 % 60:.0f} 秒）："
+                     + " → ".join(f"{s['kind_zh']} {s['to']}" for s in fb["segments"]))
     for w in p.get("warnings") or []:
         lines.append(f"  注意：{w}")
     return "\n".join(lines)

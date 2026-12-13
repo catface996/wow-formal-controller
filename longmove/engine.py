@@ -536,6 +536,7 @@ class Walker:
         self.zones = zones_mod.Store(zp if isinstance(zp, (str, os.PathLike)) else None, clock=self.deps.clock)
         self.zone_detours = 0              # detours inserted while walking this move (zone_detour_max)
         self.wet_zones = []                # the water zones this move goes round (_water_path leaves their water out)
+        self.walk_fallbacks = 0            # walk fallbacks this move (_walk_fallback: once)
         self.main_trail = []               # [(map, [x, y, z])]: the main's walked points, kept across moves (_jump_off)
         self.gather_t, self.stragglers = {}, None   # gathering: member -> his last move_to to the main; the stop's list
         self.nudge = {}            # the start's wait: member -> {"at", "t" (still since), "sent"} (_nudge_still)
@@ -1685,7 +1686,7 @@ class Walker:
         return True
 
     def make_plan(self, to, frm=None, avoid=None, walk_only=False, allow=None, refuse_note=False, ignore_danger=None,
-                  ignore_water=False, avoid_zones=None):
+                  ignore_water=False, avoid_zones=None, max_walk_yd=None):
         """_make_plan; a plan from the main also carries the brief of the old places it passes (W-D,
         _with_danger_brief: warnings and danger_old) and, with refuse_note (POST /api/longmove/plan only), what the
         memory says of a start now (would_refuse): POST /api/longmove/plan, a start's plan, a replan. ignore_danger
@@ -1696,7 +1697,7 @@ class Walker:
         One view for both (review-danger-fresh 5: no second read, no second GET /api/party); the memory is read under
         danger_lock (the HTTP side plans outside the service's lock while a tick may be learning)."""
         v = self.deps.view()
-        plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow)
+        plan = self._make_plan(v, to, frm, avoid=avoid, walk_only=walk_only, allow=allow, max_walk_yd=max_walk_yd)
         if not isinstance(plan, dict) or not plan.get("ok"):
             return plan
         main = (v or {}).get("main")
@@ -1718,7 +1719,7 @@ class Walker:
             plan = self._with_water_note(plan, v, main)
         return plan
 
-    def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None):
+    def _make_plan(self, v, to, frm=None, avoid=None, walk_only=False, allow=None, max_walk_yd=None):
         """The route plan from the main (or frm) to `to`, nothing moves. -> the route answer (ok false on errors).
         v: the view (make_plan's).
         avoid: flight node ids / name fragments to leave out, besides every node a member is known to lack.
@@ -1734,6 +1735,8 @@ class Walker:
         if walk_only and not own:
             return {"ok": False, "error": "walk_only 只能从主力现在的位置规划（path_plan 从角色脚下算）"}
         req = {"from": frm or f"char:{main}", "to": to}
+        if max_walk_yd:
+            req["max_walk_yd"] = float(max_walk_yd)   # route: no single walk longer (the walk fallback)
         if main:
             req["char"] = main
         cost = self.walk_cost(v, main)
@@ -1920,6 +1923,7 @@ class Walker:
         self.replans, self.t0 = 0, t0
         self.zone_detours = 0
         self.wet_zones = []
+        self.walk_fallbacks = 0
         self.pause_t0, self.seg_paused = None, 0.0
         self.near_fight = self.near_target = None
         self.near_resumes = 0
@@ -4270,6 +4274,13 @@ class Walker:
         pts = [p for p in (pt(c) for c in r.get("checkpoints") or []) if p]
         end = pt(r.get("actual_end"))
         near = end is not None and d2(end, t) <= max(w["tol"], 5.0) and abs(end[2] - t[2]) <= self.cfg["arrive_dz"]
+        self.log("path", status=st, checkpoints=len(pts), total_yd=r.get("total_yd"), actual_end=r1(end),
+                 at=r1(self._real(mp)))                # W6a item 7: where the main is, not the path's depth
+        if r.get("portal") and st != "complete":
+            if self._via_portal(seg, mp, r["portal"]):
+                return                              # the walk goes to the portal now (_via_portal)
+            return self._stop(f"路上要穿过传送门 {r.get('portal')}：传送门信息不全或这趟已经穿过 "
+                              f"{PORTAL_HOPS_MAX} 次，交回给执行者")
         jumped = ""
         stuck_here = st in ("partial", "no_path") and not near and \
             (end is None or d2(end, mp) <= self.cfg["start_jump_yd"])
@@ -4284,13 +4295,12 @@ class Walker:
                 return                              # off the ledge first, then this plan again (msg_cc656844fa69)
             if w.get("jumped"):
                 jumped = f"；起点可能在高处或卡位，已尝试 jump（{w['jumped']}）"
-        self.log("path", status=st, checkpoints=len(pts), total_yd=r.get("total_yd"), actual_end=r1(end),
-                 at=r1(self._real(mp)))                # W6a item 7: where the main is, not the path's depth
-        if r.get("portal") and st != "complete":
-            if self._via_portal(seg, mp, r["portal"]):
-                return                              # the walk goes to the portal now (_via_portal)
-            return self._stop(f"路上要穿过传送门 {r.get('portal')}：传送门信息不全或这趟已经穿过 "
-                              f"{PORTAL_HOPS_MAX} 次，交回给执行者")
+        if st in ("partial", "no_path") and not near:
+            fb = self._walk_fallback(seg, mp, t, st)
+            if fb is True:
+                return                              # flying instead (wow commander msg_e419e2e5559b)
+            if fb:
+                jumped += fb
         if st == "complete" or (st == "partial" and near):
             path, final, partial = pts or [t], True, None
             if d3(path[-1], t) > 1.0 and st == "complete":
@@ -4350,6 +4360,47 @@ class Walker:
         if self._held(self.main):
             return                                  # ... or, while the collector backs off, once the spacing allows
         return self._send_step(mp, carrot)
+
+    # --- walk fallback (wow commander 2026-12-13 msg_e419e2e5559b) ---------------------------------------------------
+    # 12:15 Ironforge's Mystic Ward -> node:Menethil Harbor: route's estimate walked it (1,245 yd straight through the
+    # mountain, 178 s) rather than walk 457 yd to the city's flight master and fly (about 215 s); the walk's path_plan
+    # went partial 938 yd short and the move stopped. route cannot tell a straight line through rock from one over
+    # open ground without path_plan; the walk's own path_plan does.
+    def _walk_fallback(self, seg, mp, t, st):
+        """The walk's plan cannot get there (partial / no_path, its end not the walk's): plan the move again from
+        here with no single walk of this walk's straight length or more (route's max_walk_yd, 80 %: a walk to a flight
+        master here, a ship or a link stays possible) -> True when that plan rides (a flight, a ship, a link) and
+        took over the move; else the text the stop adds (why the fallback did not help), or "" (not tried: off,
+        walk_only, the move's last fallback used, max_replans reached, a short walk)."""
+        c = self.cfg
+        req = self.req or {}
+        yd = d2(mp, t)
+        if not c["walk_fallback"] or req.get("walk_only") or self.walk_fallbacks >= 1 or \
+                self.replans >= c["max_replans"] or yd < c["walk_fallback_min_yd"] or not req.get("to"):
+            return ""
+        self.walk_fallbacks += 1
+        self.busy = "步行走不通，改走飞行重新规划"
+        try:
+            plan = self.make_plan(req["to"], avoid=req.get("avoid"), allow=req.get("allow"),
+                                  ignore_danger=req.get("ignore_danger"), avoid_zones=req.get("avoid_zones"),
+                                  max_walk_yd=max(c["walk_fallback_min_yd"], 0.8 * yd))
+        except Exception as e:  # noqa: BLE001
+            plan = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:160]}"}
+        finally:
+            self.busy = None
+        segs = list((plan or {}).get("segments") or [])
+        rides = [x for x in segs if x.get("kind") in ("fly", "boat", "link")]
+        self.log("walk_fallback", status=st, walk_yd=round(yd), ok=bool(plan.get("ok") and rides),
+                 total_s=plan.get("total_s"), error=plan.get("error"),
+                 segments=[seg_brief(x, i) for i, x in enumerate(segs)])
+        if not plan.get("ok") or not rides:
+            why = plan.get("error") if not plan.get("ok") else "新方案还是只有步行"
+            return f"；改走飞行重新规划也不行（{str(why)[:120]}）"
+        self.replans += 1
+        self.plan, self.segments, self.seg_i = plan, segs, 0
+        self._eta()
+        self._begin_segment()
+        return True
 
     # --- start jump (wow commander 2026-12-13 msg_cc656844fa69) ------------------------------------------------------
     def _trail_note(self, map_, mp):

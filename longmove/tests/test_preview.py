@@ -64,6 +64,14 @@ class Preview(unittest.TestCase):
         self.assertIn("直线穿过禁行区 测试营地（走时绕开）", t)
         self.assertIn("直线经过水下记忆 第 3 处", t)
 
+    def test_the_walk_fallback_is_shown(self):
+        """wow commander msg_e419e2e5559b: Mystic Ward -> node:Menethil Harbor plans one walk through the mountain;
+        the preview also shows the flight the move falls back to."""
+        p = self.run_("0:-4604,-902,503", "node:Menethil Harbor")
+        self.assertEqual([s["kind"] for s in p["segments"]], ["walk"])
+        self.assertEqual([s["kind"] for s in p["fallback"]["segments"]], ["walk", "fly"])
+        self.assertIn("步行走不通时 longmove 会改走", preview.text(p))
+
     def test_a_character_start_is_refused(self):
         p = preview.preview("char:Owentank", HARBORAGE, cfg=self.cfg, svc=self.svc)
         self.assertFalse(p["ok"])
