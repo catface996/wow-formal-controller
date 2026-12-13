@@ -1,7 +1,7 @@
 {
   "character": "Owenfrost",
   "class": "mage",
-  "updated": "2026-12-11",
+  "updated": "2026-12-13",
   "note": "法师技能配置。守护启动时读一次；改了要重启守护。伤害、读条按经典 1.12 数值，按等级列；没列到的等级用比它低的最近一级。",
   "skills": {
     "Fireball": {
@@ -289,6 +289,11 @@
       "use": "unconfigured",
       "enabled": false,
       "note": "2026-12-11 训练学会，未进规则"
+    },
+    "Mage Armor": {
+      "use": "unconfigured",
+      "enabled": false,
+      "note": "2026-12-13 学会（skills_sync），未进规则；护甲同一时间只能有一个，现用 Frost Armor"
     }
   }
 }
