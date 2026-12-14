@@ -475,6 +475,30 @@ def main_dry(c, name):
     return age is not None and age <= STALE_S and col.get("swimming") is False and not drains(c, name)
 
 
+SURFACE_UNDER_YD = 2.0   # main_surface: this far below the main's z (the surface) counts as under water
+SURFACE_UP_YD = 2.0      # main_surface: the rise goes to the main's z plus this (a swimmer stops at the surface)
+
+
+def main_surface(c, main):
+    """wow commander msg_8adaa2e2ed43 (2026-12-14 05:34 Arathi west coast: Owenfrost's server follows on a main
+    swimming at the surface took him along the sea floor to z -28): the main's own status, at most STALE_S old, says
+    it swims and its bar does not drain (it breathes: at the surface) -> {"z": its z (the surface), "under": this
+    character is under water (its own fresh bar drains while it swims, or it is SURFACE_UNDER_YD or more below that
+    z)} or None (no main / itself, no position, a stale status, the main on dry ground or under water)."""
+    name = (main or {}).get("name")
+    if not name or name == c.name or not getattr(c, "collected", None):
+        return None
+    col, age = c.collected.get(name) or {}, status_age(c, name)
+    its, mine = _z((main or {}).get("pos")), _z(c.my.get("pos"))
+    if age is None or age > STALE_S or col.get("swimming") is not True or drains(c, name) or its is None \
+            or mine is None:
+        return None
+    r = reading(c)
+    under = bool(r and not r.get("stale") and r["draining"] and r.get("swimming") is not False) \
+        or (c.me.get("swimming") is True and its - mine >= SURFACE_UNDER_YD)
+    return {"z": its, "under": under}
+
+
 def dry_point(c, high):
     """b_follow's point under a main on dry ground (under_dry_main): the first point of A_breath's dry ways in their
     order (dry_own, dry_member, dry_main) that A_breath itself would swim to (_dry: at least MIN_AWAY_YD across, at

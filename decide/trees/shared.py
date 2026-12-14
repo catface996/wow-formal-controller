@@ -1882,7 +1882,7 @@ def follow_stalled(c):
     m, main, f, pos = c.memory, c.main, c.memory.get("follow"), c.my.get("pos")
     if not f or not pos or not main or not main.get("pos") or main["name"] == c.name or f.get("id") != main["id"]:
         return None
-    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c):
+    if drinking(c) or breath.stuck(c) or breath.surfaced_lately(c) or breath.main_surface(c, main):
         return None
     w = m.get("follow_watch") or []
     a = _sample_by(w, c.now - FOLLOW_STALL_S + TICK_SLACK_S)
@@ -2031,6 +2031,11 @@ def b_follow(c, drink_hold=True):
     Under water below a main on dry ground (breath.under_dry_main: swimming, the bar draining, the main's fresh status
     out of the water, it FOLLOW_HIGH_YD or more higher; wow commander msg_5fc309f1d59c (2), 2026-12-13 17:08 Menethil):
     no follow; it walks to a real dry point (breath.dry_point), none: nothing (a follow still on is stopped once).
+    The main swimming at the surface (breath.main_surface: its own fresh status swims and breathes; wow commander
+    msg_8adaa2e2ed43, 2026-12-14 05:34 Arathi: the server follow took Owenfrost along the sea floor to z -28): no
+    server follow; under water a move_to its own x, y up to the main's z first, then a move_to the main's x, y at its
+    z (re-sent every FOLLOW_MOVE_S); within FOLLOW_MAX_YD nothing (a follow still on is stopped). Just surfaced, with
+    a dry point ashore_point finds or already on dry ground: small-4 B as above.
     After a "no main" stop_follow (memory["follow_lost"]): no follow and no walk to the main until the main has been
     here FOLLOW_BACK_ROUNDS rounds in a row and FOLLOW_BACK_S (main_steady; Supervisor msg_1a21e54db47f B): HOLD.
     Only when there is really no main (none here, or the main is this character itself): a main that is there
@@ -2050,6 +2055,24 @@ def b_follow(c, drink_hold=True):
     if drink_hold and drinking(c):
         return {"do": "stop_follow", "why": "drinking"} if f else HOLD
     d = dist(c.my["pos"], main["pos"])
+    # wow commander msg_8adaa2e2ed43: the main swims at the surface -> no server follow (it goes along the bottom); a
+    # move_to at the surface instead (swimming, a move_to goes straight in 3D), and under water first up where it is.
+    # Just surfaced (small-4 B, below, as before): onto a dry point ashore_point finds, on dry ground the shore wait;
+    # floating with no such point it swims after the main at the surface too
+    surf = breath.main_surface(c, main)
+    if surf and breath.surfaced_lately(c) and (c.me.get("swimming") is not True or breath.ashore_point(c)[0]):
+        surf = None
+    if surf:
+        p = c.my["pos"]
+        if surf["under"]:
+            return go(c, [p[0], p[1], surf["z"] + breath.SURFACE_UP_YD],
+                      f"under water, {main['name']} swims at the surface: up first (no follow)", FOLLOW_MOVE_S) or HOLD
+        if d <= FOLLOW_MAX_YD:
+            return {"do": "stop_follow", "why": f"{main['name']} swims at the surface {d:.0f} yd: no follow"} if f \
+                else HOLD
+        return go(c, [main["pos"][0], main["pos"][1], surf["z"]],
+                  f"{main['name']} swims at the surface {d:.0f} yd: to it at the surface (no follow)",
+                  FOLLOW_MOVE_S) or HOLD
     after = breath.surfaced_lately(c)
     if after:
         if breath.main_wet(c, main["name"]):
