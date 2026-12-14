@@ -651,7 +651,9 @@ class Grind:
         body = {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}
         ign = self.own_targets_ignored()
         if ign:
-            body["ignore_danger"] = ign
+            # review-ignore 1: the mobs in view too (09:55:18 its centre move stopped mid-walk for a crowd of its own
+            # Darkweavers in view; ignore_danger alone covers the long move's danger memory only)
+            body["ignore_danger"], body["ignore_danger_in_view"] = ign, True
         return body
 
     def next_center(self, now, why):
@@ -661,6 +663,17 @@ class Grind:
     def go_center(self, i, now, why):
         """The long move walks the party to cfg["centers"][i] (state moving); grind picks round it from then."""
         cs = self.cfg["centers"]
+        if len(cs) == 1:
+            # review-ignore 4: the only centre ran dry and the party stands at it: no walk back to it; twice -> stop
+            # (before: the long move's refusal stopped grind there as a side effect)
+            mp = core._pos(((getattr(self, "last_rec", None) or {}).get("members") or {}).get(self.main) or {})
+            if mp is not None and core.d2(mp, [float(cs[0][1]), float(cs[0][2])]) <= self.cfg["radius_yd"]:
+                self.moved_fail += 1
+                self.log(center="stay", center_n=1, why=why, empty_rounds=self.moved_fail)
+                if self.moved_fail >= 2:
+                    return f"唯一的中心点连续 {self.moved_fail} 次没有能拉的怪（{why}）"
+                self.empty_t = now
+                return None
         self.ci = i
         m, x, y, z = cs[self.ci]
         self.center = [float(x), float(y)]

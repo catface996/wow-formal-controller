@@ -1118,7 +1118,31 @@ class OwnTargetsIgnored(unittest.TestCase):
         g = self.g([dict(mob("a", 30, level=36), name="Shadowforge Tunneler"),
                     dict(mob("b", 33, level=38), name="Shadowforge Darkweaver"),
                     dict(mob("c", 60, level=40), name="Rock Elemental")])
-        self.assertEqual(g.start_body("0:1,2,3")["ignore_danger"], ["Shadowforge Darkweaver", "Shadowforge Tunneler"])
+        b = g.start_body("0:1,2,3")
+        self.assertEqual(b["ignore_danger"], ["Shadowforge Darkweaver", "Shadowforge Tunneler"])
+        self.assertIs(b["ignore_danger_in_view"], True, "review-ignore 1: the ones in view too (09:55:18)")
+
+    def test_the_centre_move_posts_it_and_logs_it(self):
+        w = World()
+        w.rec = record([dict(mob("a", 30, level=36), name="Shadowforge Tunneler")], **{n: {"level": 37} for n in NAMES})
+        g, log = grind(w, targets=["Shadowforge Tunneler"], centers=[(0, 0.0, 0.0, 0.0), (0, 500.0, 0.0, 0.0)])
+        g.last_rec = w.rec
+        g.go_center(1, w.t, "test")
+        url, body = w.posts[-1]
+        self.assertTrue(url.endswith("/api/longmove/start"))
+        self.assertEqual((body["ignore_danger"], body["ignore_danger_in_view"]), (["Shadowforge Tunneler"], True))
+        self.assertEqual([x for x in lines(log) if x.get("center") == "move"][-1]["ignore_danger"], ["Shadowforge Tunneler"])
+
+    def test_the_only_centre_dry_twice_stops_without_a_walk(self):
+        """review-ignore 4: one centre, the party at it: no walk back to it; the second dry round stops grind."""
+        w = World()
+        w.rec = record([], **{n: {"level": 37} for n in NAMES})
+        g, log = grind(w, centers=[(0, 0.0, 0.0, 0.0)])
+        g.last_rec = w.rec
+        n0 = len(w.posts)
+        self.assertIsNone(g.go_center(0, w.t, "dry"))
+        self.assertIn("唯一的中心点连续 2 次", g.go_center(0, w.t, "dry"))
+        self.assertEqual(len(w.posts), n0, "no walk")
 
     def test_not_an_elite_a_higher_one_or_others(self):
         g = self.g([dict(mob("a", 30, level=36), name="Shadowforge Tunneler"),
