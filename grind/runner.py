@@ -485,7 +485,9 @@ class Grind:
         if self.state == "fight":
             if fight:
                 self.keep_mark(now)
-                t = core.fight_trouble(rec, self.main, self.cfg)
+                pr = (self.mob or {}).get("pair")
+                t = core.fight_trouble(rec, self.main, self.cfg,
+                                       expect=1 + (len(pr.get("pack") or [pr]) if pr else 0))   # what was pulled
                 for x in t:
                     if x not in self.trouble:
                         self.trouble.append(x)
@@ -589,9 +591,9 @@ class Grind:
             self.mob["pair"] = pr
             mp_ = (rec.get("members", {}).get(self.main) or {}).get("pos")
             self.log(pull_pair=[{"name": mob.get("name"), "level": mob.get("level"),
-                                 "yd": round(core.d2(mp_, mob["pos"]), 1) if mp_ else None},
-                                {"name": pr["name"], "level": pr["level"],
-                                 "yd": round(core.d2(mp_, pr["pos"]), 1) if mp_ else None}],
+                                 "yd": round(core.d2(mp_, mob["pos"]), 1) if mp_ else None}]
+                     + [{"name": x["name"], "level": x["level"],
+                         "yd": round(core.d2(mp_, x["pos"]), 1) if mp_ else None} for x in (pr.get("pack") or [pr])],
                      apart_yd=pr["yd"], waited_s=waited)
         self.log(pull="attack", mob=self.mob, why=why)
         self._set("pulling", now)

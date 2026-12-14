@@ -312,6 +312,42 @@ class LevelBelow(unittest.TestCase):
         self.assertEqual(gm.main(["--level-below", "-1", "--minutes", "0.01"]), 2)
 
 
+class Packs(unittest.TestCase):
+    """wow commander msg_427f1ebd123b: --pack-max 3: after the pair wait, up to three normal mobs at most the main's
+    level + 1 pulled together (neighbours within alone_yd <= 2, no elite / rare, no fourth within alone_yd of any);
+    pack_max 2 (the default): as before (alone or a pair)."""
+    LV = {n: {"level": 37} for n in NAMES}
+
+    def camp(self, extra=(), level=36, rank="normal"):
+        ms = [dict(mob("a", 30.0, 0.0, level=36), name="Shadowforge Tunneler"),
+              dict(mob("b", 36.0, 4.0, level=level, rank=rank), name="Shadowforge Darkweaver"),
+              dict(mob("c", 34.0, -6.0, level=37), name="Shadowforge Tunneler")]
+        return record(ms + [dict(mob(k, *p, level=36), name="Shadowforge Tunneler") for k, p in extra], **self.LV)
+
+    def test_three_with_pack_max_3_not_with_2(self):
+        self.assertIsNone(core.pick(self.camp(), "Owentank", C, [0, 0], pairs=True)[0], "default 2: three left alone")
+        m, why = core.pick(self.camp(), "Owentank", dict(C, pack_max=3), [0, 0], pairs=True)
+        self.assertEqual(m["id"], "a")
+        self.assertEqual(sorted(x["id"] for x in m["pair"]["pack"]), ["b", "c"])
+        self.assertIsNone(core.pick(self.camp(), "Owentank", dict(C, pack_max=3), [0, 0])[0], "not before the wait")
+
+    def test_no_fourth_no_elite_no_one_two_levels_up(self):
+        c3 = dict(C, pack_max=3)
+        self.assertIsNone(core.pick(self.camp(extra=[("d", (45.0, 0.0))]), "Owentank", c3, [0, 0], pairs=True)[0])
+        self.assertIsNone(core.pick(self.camp(rank="elite"), "Owentank", c3, [0, 0], pairs=True)[0])
+        self.assertIsNone(core.pick(self.camp(level=39), "Owentank", c3, [0, 0], pairs=True)[0], "39 > 37 + 1")
+        self.assertIsNotNone(core.pick(self.camp(level=38), "Owentank", c3, [0, 0], pairs=True)[0], "38 = 37 + 1")
+
+    def test_a_pulled_pack_is_no_abnormal_fight(self):
+        rec = record([mob(k, 3.0 * i, attacking="Owentank") for i, k in enumerate("abc")], **self.LV)
+        self.assertEqual(core.fight_trouble(rec, "Owentank", C, expect=3), [])
+        self.assertTrue(any("3 只怪" in x for x in core.fight_trouble(rec, "Owentank", C)), "one pulled, three on it")
+
+    def test_the_cli_flag(self):
+        from grind import __main__ as gm
+        self.assertEqual(gm.main(["--pack-max", "4", "--minutes", "0"]), 2, "--pack-max must be 2..3")
+
+
 class Pairs(unittest.TestCase):
     """wow commander 2026-12-13 msg_79054a65455f: after 60 s with no single mob to pull, a pair may be pulled (the mob
     and one companion within 10 yd, no third hostile within alone_yd 20 of either, both normal and at most the

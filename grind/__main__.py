@@ -37,6 +37,9 @@ def main(argv=None):
                          "grey line, core.grey_level) never (wow commander msg_762a6ef1b546)")
     ap.add_argument("--water-ok", action="store_true",
                     help="also pull mobs below the water (default: a mob under water where someone dived is skipped)")
+    ap.add_argument("--pack-max", type=int, default=None,
+                    help="the most mobs one pull may bring, 2..3 (default 2: alone or a pair; 3: up to three normal "
+                         "ones at most the main's level + 1, after empty_pair as for pairs; msg_427f1ebd123b)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -103,6 +106,11 @@ def main(argv=None):
             print("grind: --level-above must be 0..4", file=sys.stderr)
             return 2
         cfg["level_above"] = a.level_above
+    if a.pack_max is not None:
+        if not 2 <= a.pack_max <= 3:
+            print("grind: --pack-max must be 2..3", file=sys.stderr)
+            return 2
+        cfg["pack_max"] = a.pack_max
     if a.level_below is not None:
         if not 0 <= a.level_below <= 8:
             print("grind: --level-below must be 0..8", file=sys.stderr)

@@ -17,6 +17,7 @@ DEFAULTS = {
     "level_below": 5,         # ... and at most this many below (less xp)
     "alone_yd": 20.0,         # no other living hostile this close to it
     "line_yd": 15.0,          # no other living hostile this close to the main's straight line to it
+    "pack_max": 2,            # the most mobs one pull may bring (2: alone or a pair; 3: up to three, msg_427f1ebd123b)
     "elite_yd": 60.0,         # no pull while a living hostile elite / rare / boss is this close to the main or the
                               # mob (wow commander msg_8deacd5ac8d6: Desolace's roaming Deepstrider giants)
     "hp_min": 70,             # every member at or above this hp % before a pull
@@ -154,6 +155,32 @@ def _pair_of(m, others, lv, cfg):
             "yd": round(d2(p, q), 1)}
 
 
+def _pack_of(m, others, lv, cfg):
+    """wow commander msg_427f1ebd123b (the Shadowforge Tunneler / Darkweaver camp, all in groups of 3+): with pack_max
+    3 or more, m and its neighbours within alone_yd pulled together when there are 1 .. pack_max - 1 of them, each a
+    normal creature at most the main's level + 1, untouched, and no other hostile within alone_yd of any of them (no
+    pack_max + 1-th) -> the pair info of the nearest one with "pack": every companion, else None."""
+    p = _pos(m)
+    near = [o for o in others if d2(_pos(o), p) <= cfg["alone_yd"]]
+    if not near or len(near) > cfg["pack_max"] - 1:
+        return None
+    group = [m] + near
+    rest = [x for x in others if x not in near]
+    if any(d2(_pos(x), _pos(g)) <= cfg["alone_yd"] for g in group for x in rest):
+        return None
+    for x in group:
+        if str(x.get("rank") or "normal").lower() in BIG or x.get("kind") not in (None, "creature"):
+            return None
+        if not isinstance(x.get("level"), (int, float)) or x["level"] > lv + 1:
+            return None
+    if any(o.get("target") or o.get("attacking") or (_pct(o.get("hp_pct")) or 100) < 100 for o in near):
+        return None
+    info = [{"id": o.get("id"), "name": o.get("name"), "level": o.get("level"),
+             "pos": [round(c, 1) for c in _pos(o)[:3]], "yd": round(d2(p, _pos(o)), 1)} for o in near]
+    info.sort(key=lambda x: x["yd"])
+    return dict(info[0], pack=info)
+
+
 def grey_level(lv):
     """wow commander msg_762a6ef1b546: the highest mob level that is grey (no xp) for a character of level lv, the
     server's own line (MaNGOS / CMaNGOS XP::GetGrayLevel, the 1.12 rule): 0 up to level 5; level - 5 - level // 10
@@ -229,14 +256,17 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
         others = [o for o in mobs if o is not m]
         pair = None
         if any(d2(_pos(o), p) <= cfg["alone_yd"] for o in others):
-            pair = _pair_of(m, others, lv, cfg) if pairs else None
+            if pairs:
+                pair = (_pack_of if cfg.get("pack_max", 2) >= 3 else _pair_of)(m, others, lv, cfg)
             if pair is None:
                 why["not_alone"] = why.get("not_alone", 0) + 1
                 continue
-            if wet and not cfg.get("water_ok") and under_water(pair.get("pos"), wet):
+            mates = pair.get("pack") or [pair]
+            if wet and not cfg.get("water_ok") and any(under_water(x.get("pos"), wet) for x in mates):
                 why["water"] = why.get("water", 0) + 1          # review-grind-water 1: its companion in the water
                 continue
-            others = [o for o in others if o.get("id") != pair["id"]]   # its companion is no mob in the way
+            ids = {x["id"] for x in mates}
+            others = [o for o in others if o.get("id") not in ids]   # its companions are no mobs in the way
         if any(seg_dist(_pos(o), mp, p) <= cfg["line_yd"] for o in others):
             why["line"] = why.get("line", 0) + 1
             continue
@@ -293,15 +323,16 @@ def empty_why(why, names, mobs, center, cfg, disp=None):
     return "：" + "；".join(parts) if parts else ""
 
 
-def fight_trouble(record, main, cfg):
-    """What makes this fight abnormal now: an elite / rare / boss or NPC on the party, 2+ mobs on the party, a member
-    below low_hp, a member dead. -> [text]"""
+def fight_trouble(record, main, cfg, expect=1):
+    """What makes this fight abnormal now: an elite / rare / boss or NPC on the party, more mobs on the party than the
+    pull brought (expect: 1, a pair 2, a pack its size; msg_427f1ebd123b), a member below low_hp, a member dead.
+    -> [text]"""
     ms = (record or {}).get("members") or {}
     ids = {str(m.get("id")): n for n, m in ms.items() if isinstance(m, dict)}
     on = [m for m in alive_mobs((record or {}).get("mobs"))
           if m.get("attacking") in ms or str((m.get("target") or {}).get("id")) in ids]
     out = []
-    if len(on) >= 2:
+    if len(on) > max(1, expect):
         out.append(f"{len(on)} 只怪在打队伍")
     for m in on:
         if str(m.get("rank") or "").lower() in BIG or m.get("kind") == "npc":
