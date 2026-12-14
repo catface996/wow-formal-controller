@@ -76,6 +76,7 @@ DECISIONS_DIR = snapshot.ROOT / "data" / "decisions"
 LOGS = snapshot.ROOT / "logs"
 SCHEMA = 1
 CHECK_S = 0.02     # how often the guard file is checked for a new round (a stat call)
+BLIND_S = 3.0      # msg_0e06f5859ea9: a round with the whole party unseen longer than this counts as blind
 SUMMARY_S = 60.0
 UNREADABLE_FORGET_S = gate.UNREADABLE_FORGET_S   # unreadable this long without a break: forgotten as after a death
 LEGACY_CHECK_S = 3.0           # how often the old teamfight pid / lock files are looked at
@@ -156,7 +157,7 @@ class Guard:
     @staticmethod
     def _new_stats():
         return {"t0": time.time(), "passes": 0, "actions": 0, "failed": 0, "observe": 0, "stale": 0, "ms": [],
-                "latency": [], "exec_ms": [], "second": 0, "second_skip": {}}
+                "latency": [], "exec_ms": [], "second": 0, "second_skip": {}, "blind": 0, "blind_max_s": 0.0}
 
     def new_info(self):
         """Module 2's file for this character when a new round is there, else None. Whether it is fresh enough to
@@ -262,6 +263,12 @@ class Guard:
         now0 = self.clock()
         # the no-action gate first (decide/gate.py): the first case that holds ends the judging and the round
         stop = gate.first_stop(self, info, now0)
+        # wow commander msg_0e06f5859ea9: a round in which the collector had seen none of the party for more than
+        # BLIND_S (the record is fresh, only every member unread: not "stale") counts in the minute's "blind"
+        b = (info.get("collected") or {}).get("blind_s")
+        if isinstance(b, (int, float)) and not isinstance(b, bool) and b > BLIND_S:
+            self.stats["blind"] += 1
+            self.stats["blind_max_s"] = max(self.stats["blind_max_s"], float(b))
         if stop is not None and stop.why == "stale":
             self.stats["stale"] += 1
             return None
@@ -565,6 +572,8 @@ class Guard:
         conn, self.conn_mark = mcp.conn_summary(conn_now, self.conn_mark), conn_now
         self.log({"summary": {"seconds": round(secs), "passes": st["passes"], "actions": st["actions"],
                               "failed": st["failed"], "observe": st["observe"], "stale": st["stale"],
+                              **({"blind": st["blind"], "blind_max_s": round(st["blind_max_s"], 1)}
+                                 if st["blind"] else {}),
                               "decide_ms_max": max(st["ms"]), "exec_ms_max": max(st["exec_ms"] or [0]),
                               "latency_ms_avg": round(sum(lat) / len(lat)), "latency_ms_max": max(lat),
                               **({"second": st["second"], "second_skip": st["second_skip"]}

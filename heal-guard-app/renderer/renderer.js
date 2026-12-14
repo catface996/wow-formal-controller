@@ -8,7 +8,7 @@ const MAX_ALL = 4000; // log lines kept for the full pane (the page shows at mos
 const MAX_KEY = 2000;
 const KEY_GAP_S = 15; // key pane: repeats of one member fold only when this close together
 // key events, derived from the module logs (the modules write no separate key-event log)
-const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', idle: '静止', bagsfull: '包裹快满', error: '错误' };
+const KEY_LABEL = { danger: '濒危救治', spot: '安全站位', breath: '水下呼吸', flee: '逃跑的怪', travel: '赶路不还手', retreat: '大撤退', polymorph: '变羊', trade: '交水', failed: '动作失败', death: '死亡/复活', main: '主力切换', bags: '包裹', loot: '拾取', idle: '静止', bagsfull: '包裹快满', blind: '守护看不到人', error: '错误' };
 const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、骑士的保治疗', spot: '治疗、法师、盗贼的安全站位：选点（为什么、从哪到哪、轨迹第几个点、候选点淘汰原因）、找不到点、到位、到位 3 秒后复查、放弃的点；治疗看不到人时的跟随和停止跟随',
   breath: '水下无法呼吸（每个角色）：提示（开始憋气）→ 重要（剩 30 秒内）→ 警告（剩 20 秒内，主动上浮，每 5 秒再报一次）；水下卡住（10 秒没动 1 码：不再重发跟随；脱战或赶路不还手时剩 30 秒内就提前上浮，站着打架时不算；开关 breath_main_above 打开时（默认关），主力在它上面的水面能呼吸就不等 30 秒）；上浮前先停跟随；上浮方式（先去水平 8 码外、剩的气游得到的干地（最多比自己高 4 码，队友正站着的点 8 码）：自己的来路 / 站在干地上的队友 / 主力的来路；都没有才原地垂直往上，一次憋气最多试一次；再回最后能呼吸的点（游得到才算）、任何一个不在正上方的干地，最后才是游不到的回气点；什么都不知道就先不动、每 3 秒再找）、恢复呼吸；浮上来以后出水之前不发服务器跟随（走到主力站的位置），出水了再跟；主力还在水里时不跟随、不走向主力，先上岸，在岸上等主力出水再跟；等满 60 秒记一条关键事件，之后每 60 秒最多再记一条；在船、电车上（守护只观察）气在掉：每次一条；长途移动：开船后船上有人在水下掉气（甲板下），每人每趟一条',
   flee: '残血逃跑的怪（坦克、骑士、盗贼、法师）：开始逃跑时前方 20 码内有没有别的怪、近战追不追、追的判断变了、不再逃跑；近战停手是一条 stop_attack 动作',
@@ -18,6 +18,7 @@ const KEY_TIP = { danger: '治疗的极速治疗、法师和盗贼的保命、�
   loot: '战后拾取 loot+（lootplus，默认关）：每轮的汇总、待人工分配、让位、停止、需要卖店、拾取方式警告（loot 永远不销毁物品；旧日志里的清理行照样显示）',
   idle: '静止（采集，collector/idle.py）：有人 N 码内超过 T 秒没动（默认 3 码、180 秒；飞行、坐船、死亡、战斗中不算），每次站住只报一次，多人合并，至少隔 60 秒；同时发给订阅 idle 的 Orca 会话（只显示，不做动作）',
   bagsfull: '包裹快满 / 已满（采集，collector/bagwatch.py）：有人包裹空格 ≤ 阈值（默认 4 格，可按角色设）算快满，0 格算已满；快满报一次、变成已满再报一次，空格回到阈值 + 2 以上才重新算；多人合并，和静止共用限频；同时发给订阅 bags 的 Orca 会话（只显示，不做动作）',
+  blind: '守护看不到人（采集，collector/blind.py）：采集连续 3 秒以上一个人都读不到（服务器忙、502、掉线），守护这时不行动；一次只出一条开始、一条结束（带总时长和原因）；10 秒以上另外发给订阅 blind 的 Orca 会话（只显示，不做动作）',
   failed: '服务器没接受的动作', error: '读取失败、规则错误、技能没配置、进程退出；公共模块某一步（来路记录、赶路不还手、大撤退）出错（本轮关掉那一步，五个守护照常收到文件；恢复正常的那一行在完整日志里）' };
 const SRC_LABEL = { collector: '采集', common: '共享', heal: '治疗', tank: '坦克', paladin: '骑士', frost: '法师', rogue: '盗贼', longmove: '长途', lootplus: '拾取', grind: '刷怪' };
 // row types of the full pane (format() sets f.type)
@@ -295,6 +296,21 @@ function formatCollector(r, t) {
       text: `包裹快满检测${c.enabled === false ? '关闭' : '开启'}：空格 ≤ ${c.low_free ?? '?'} 格算快满，0 格算已满${per}` };
   }
   if (r.bags_watch_error) return { t, type: 'fail', cls: 'c-error', label: '包裹快满', key: 'error', text: `包裹快满检测出错（不影响采集）：${r.bags_watch_error}` };
+  // collector/blind.py (wow commander msg_0e06f5859ea9): the party unseen 3 s and more is the key event 守护看不到人
+  if (r.blind === 'begin' || r.blind === 'end' || r.blind === 'tell') {
+    const zh = { busy: '服务器忙', not_in_world: '掉线', '502': '游戏接口 502', timeout: '超时', other: '其他' };
+    const cs = Object.entries(r.causes || {}).sort((a, b) => b[1] - a[1]).map(([c, k]) => `${zh[c] || c} ${k}`).join('、');
+    if (r.blind === 'begin') return { t, type: 'event', cls: 'c-error', label: '守护看不到人', key: 'blind',
+      text: `采集已经 ${r.after_s ?? '?'} 秒一个人都读不到（${cs || '?'}），守护这时不行动` };
+    if (r.blind === 'tell') {
+      const to = Array.isArray(r.sent_to) ? r.sent_to : [];
+      return { t, type: 'event', cls: 'c-error', label: '守护看不到人', key: 'blind',
+        text: `已经 ${r.after_s ?? '?'} 秒看不到人${to.length ? `，已通知 ${to.map(shortHandle).join('、')}` : ''}${Array.isArray(r.dropped) && r.dropped.length ? `，${r.dropped.map(shortHandle).join('、')} 在退避中没发` : ''}${!to.length && !(Array.isArray(r.dropped) && r.dropped.length) ? '，没有会话订阅 blind（没发）' : ''}` };
+    }
+    return { t, type: 'event', cls: 'c-event', label: '守护看不到人', key: 'blind',
+      text: `恢复：共 ${r.after_s ?? '?'} 秒看不到人（${cs || '?'}）${r.told ? '，已通知过会话' : ''}` };
+  }
+  if (r.blind_error) return { t, type: 'fail', cls: 'c-error', label: '守护看不到人', key: 'error', text: `看不到人检测出错（不影响采集）：${r.blind_error}` };
   if (r.idle_error) return { t, type: 'fail', cls: 'c-error', label: '静止', key: 'error', text: `静止检测出错（不影响采集）：${r.idle_error}` };
   if (r.orca === 'register') return { t, type: 'sys', cls: 'c-event', label: '会话', key: null,
     text: `${r.updated ? '更新' : '注册'}会话 ${shortHandle(r.handle)}：${r.role || '?'}，收 ${(r.events || []).join('、') || '?'}` };
@@ -1861,7 +1877,8 @@ $('#btn-kill').onclick = () => busy($('#btn-kill'), async () => {
 
 // ---------------------------------------------------------------- processes: one-line summary, table on demand
 let procs = [];
-const OWNER = { child: '本应用子进程（关闭应用时自动结束）', other_app: '另一个应用窗口的子进程', external: '外部启动（关闭应用不会结束它）' };
+const OWNER = { child: '本应用子进程（关闭应用时自动结束）', detached: '本应用启动、独立运行（--detach-children：关闭应用不会结束它）',
+  other_app: '另一个应用窗口的子进程', external: '外部启动（关闭应用不会结束它）' };
 
 function td(text, cls) { const e = document.createElement('td'); e.textContent = text; if (cls) e.className = cls; return e; }
 
@@ -1870,15 +1887,18 @@ function procSummary(list) {
   const mods = list.filter((x) => x.daemon !== 'legacy');
   const legacy = list.filter((x) => x.daemon === 'legacy');
   const own = (o) => mods.filter((x) => x.owner === o).length;
-  const parts = [['本应用', own('child')], ['其他窗口', own('other_app')], ['外部', own('external')], ['旧版', legacy.length]].filter(([, n]) => n);
+  const parts = [['本应用', own('child')], ['独立运行', own('detached')], ['其他窗口', own('other_app')], ['外部', own('external')],
+    ['旧版', legacy.length]].filter(([, n]) => n);
   const text = list.length ? `${list.length} 个在运行（${parts.map(([k, n]) => `${k} ${n}`).join(' · ')}）` : '没有模块在运行';
   const per = mods.reduce((m, x) => ((m[x.daemon] = (m[x.daemon] || 0) + 1), m), {});
   const dup = Object.entries(per).filter(([, n]) => n > 1).map(([id, n]) => `${label(id)} ${n} 个`);
-  const ext = mods.filter((x) => x.owner !== 'child').length;
+  const ext = mods.filter((x) => x.owner !== 'child' && x.owner !== 'detached').length;
+  const det = mods.filter((x) => x.owner === 'detached').length;
   const warn = [
     legacy.length ? `⚠ ${legacy.length} 个旧版 teamfight 脚本在运行：新模块不会启动，先结束它们（强制结束全部不含它们，在表里逐个结束）` : '',
     dup.length ? `⚠ 同一个模块有多个进程（${dup.join('、')}），会互相抢操作` : '',
     ext ? `${ext} 个不是本应用启动的，关闭本应用不会结束它们` : '',
+    det ? `${det} 个独立运行（--detach-children）：关闭本应用不会结束它们，要停请点一键停止` : '',
   ].filter(Boolean);
   const tip = [...warn, legacy.length ? `旧版：${legacy.map((x) => `${x.script || x.label} PID ${x.pid}`).join('、')}` : ''].filter(Boolean).join('\n');
   return { text, warn, tip, bad: !!(legacy.length || dup.length) };

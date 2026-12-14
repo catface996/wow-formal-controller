@@ -119,6 +119,7 @@ from . import atlas as atlas_mod
 from . import drinks as drinks_mod
 from . import idle as idle_mod
 from . import bagwatch as bagwatch_mod
+from . import blind as blind_mod
 from . import mobtrace
 from . import orca as orca_mod
 from . import party_items as items_mod
@@ -298,6 +299,7 @@ class Collector:
             bags_local = (config.read_raw(self.config_path) or {}).get("bags_watch")
         except (OSError, ValueError):
             bags_local = None
+        self.blind = blind_mod.BlindWatch(list(self.members))   # msg_0e06f5859ea9: how long the party is unseen
         self.bagwatch = bagwatch_mod.BagWatch(bags_local, override_path=self.snapshot_path.with_name("bags_config.json"),
                                               members=list(self.members), log=self.log, gate=self.idle.gate)
         self.last_place = {}      # member -> {"map", "zone"} in the last record (/api/mappct?near=)
@@ -905,6 +907,7 @@ class Collector:
         if win:   # only while the window is open (corpse_view / look_full: in every record while loot_window_s > 0)
             rec["loot_window"] = {k: win[k] for k in ("until", "by", "why", "alternating")}
         self.last_round_ms = rec["round_ms"]
+        self.blind_round(rec, t0)
         if not snapshot.write(rec, self.snapshot_path):
             self.stats["write_failed"] += 1
         self.write_items(now)
@@ -914,6 +917,24 @@ class Collector:
         self.stats["wide"] += sum(1 for n in futs if n == wide)
         self.feed_sightings(t0, res, body, sent)
         return rec
+
+    def blind_round(self, rec, now):
+        """msg_0e06f5859ea9: the record's blind_s and each member's last_ok_s (collector/blind.py); a spell's begin /
+        end logged ({"blind": ...}: the console's key event 守护看不到人), its "tell" sent to the sessions that take
+        "blind". Never breaks the round."""
+        try:
+            fields, events = self.blind.feed(rec.get("members"), now)
+            rec["blind_s"] = fields["blind_s"]
+            for n, v in fields["last_ok_s"].items():
+                if isinstance((rec.get("members") or {}).get(n), dict):
+                    rec["members"][n]["last_ok_s"] = v
+            for ev in events:
+                if ev["blind"] == "tell":
+                    sent = self.orca.notify("blind", blind_mod.BlindWatch.text(ev), subject="守护看不到人")
+                    ev = dict(ev, sent_to=sent.get("to"), dropped=sent.get("dropped") or None)
+                self.log(ev)
+        except Exception as e:  # noqa: BLE001
+            self.log({"blind_error": f"{type(e).__name__}: {str(e)[:160]}"})
 
     def trace_round(self, rec):
         """The mob target trace's line of a fight round (collector/mobtrace.py), after the snapshot: counted for the

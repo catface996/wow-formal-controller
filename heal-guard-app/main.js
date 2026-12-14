@@ -275,7 +275,16 @@ function status() {
 
 // ---- modules as children of this app. When the app quits it stops every child (stop file, then kill). If the app
 // dies without quitting, each module sees its --parent-pid gone and exits by itself within a second.
-const children = new Map(); // pid -> { child, id, mode, startedAt }
+// --detach-children (wow commander msg_ab4131096c7a, the user's authority: 2026-12-14 00:02 a Wayland drop closed the
+// app and took the collector, common and the five guards with it; the five died unguarded): the collector, common and
+// the guards start with no --parent-pid, in their own session, their output straight to their files (no pipe through
+// this process), and outlive the app: its quit leaves them running (a stop file stops them, or 一键停止 of a console
+// opened again, which lists them as external). The long move still follows the app. Without the flag: as before (the
+// rule "a module never outlives the app" holds only then).
+const DETACH = process.argv.includes('--detach-children');
+// review-detach-blind 2: a dry-run guard left running would be taken for "already running" by a later live start
+const DETACH_DRY_ERROR = '--detach-children 不能和演练模式一起用：演练的守护会在控制台退出后留下，之后实战启动会把它当成"已在运行"跳过';
+const children = new Map(); // pid -> { child, id, mode, startedAt, detached }
 
 function notify() { if (win && !win.isDestroyed()) win.webContents.send('proc:changed'); }
 
@@ -287,20 +296,34 @@ function spawnDaemon(id, opts = {}) {
   if (!fs.existsSync(p.module)) return { ok: false, id, error: `找不到模块 ${p.module}` };
   try { fs.rmSync(p.stop, { force: true }); } catch { /* ignore */ }
   const dry = !!opts.dryRun && !DAEMONS[id].infra; // collector and common only read: no dry mode
-  const args = ['-m', ...DAEMONS[id].args, '--quiet', '--parent-pid', String(process.pid)];
+  if (dry && DETACH) return { ok: false, id, error: DETACH_DRY_ERROR };
+  const args = ['-m', ...DAEMONS[id].args, '--quiet', ...(DETACH ? [] : ['--parent-pid', String(process.pid)])];
   if (dry) args.push('--dry-run');
   fs.mkdirSync(path.dirname(p.out), { recursive: true });
   let child;
+  let fds = null;
   try {
-    child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    if (DETACH) { // its own files: nothing breaks when this process (its pipes) goes
+      fds = [fs.openSync(p.out, 'a')];
+      fds.push(fs.openSync(p.err, 'a'));   // review-detach-blind 8: the first one is closed in finally if this throws
+      child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, detached: true,
+        stdio: ['ignore', fds[0], fds[1]], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    } else {
+      child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
+    }
   } catch (e) {
     return { ok: false, id, error: String(e) };
+  } finally {
+    if (fds) for (const fd of fds) { try { fs.closeSync(fd); } catch { /* the child has its own copies */ } }
   }
-  child.stdout.pipe(fs.createWriteStream(p.out, { flags: 'a' }));
-  child.stderr.pipe(fs.createWriteStream(p.err, { flags: 'a' }));
+  if (DETACH) child.unref();
+  else {
+    child.stdout.pipe(fs.createWriteStream(p.out, { flags: 'a' }));
+    child.stderr.pipe(fs.createWriteStream(p.err, { flags: 'a' }));
+  }
   const run = { ok: true, id, pid: child.pid, args, exited: null };
-  children.set(child.pid, { child, id, mode: dry ? 'dry' : 'live', startedAt: new Date().toISOString() });
+  children.set(child.pid, { child, id, mode: dry ? 'dry' : 'live', startedAt: new Date().toISOString(), detached: DETACH });
   child.on('exit', (code) => { run.exited = code; children.delete(child.pid); procChanged(); notify(); });
   child.on('error', (e) => { run.exited = String(e); children.delete(child.pid); procChanged(); notify(); });
   procChanged();
@@ -494,7 +517,9 @@ const CIM_CMD = `Get-CimInstance Win32_Process -ErrorAction Stop -Filter "${CIM_
 function classify(r) {
   const cl = String(r.CommandLine);
   const m = cl.match(/--parent-pid\s+(\d+)/);
-  const owner = children.has(r.ProcessId) ? 'child' : (m && pidAlive(+m[1]) ? 'other_app' : 'external');
+  const kid = children.get(r.ProcessId);
+  // review-detach-blind 3: a --detach-children child outlives this app: say so (closing the app does not stop it)
+  const owner = kid ? (kid.detached ? 'detached' : 'child') : (m && pidAlive(+m[1]) ? 'other_app' : 'external');
   const base = { pid: r.ProcessId, ppid: r.ParentProcessId, created: r.Created, cmd: cl, owner, parentPid: m ? +m[1] : null,
     mode: /--dry-run/.test(cl) ? 'dry' : 'live' };
   const id = Object.keys(DAEMONS).find((k) => DAEMONS[k].re.test(cl));
@@ -573,7 +598,7 @@ let quitting = false;
 app.on('before-quit', (e) => {
   const mover = moveChild && moveChild.exitCode === null ? moveChild : null;
   if (quitting) return;
-  if (!children.size && !mover) { longmoveOutbox(); return; } // e.g. the service had crashed: its notices still go
+  if (![...children.values()].some((c) => !c.detached) && !mover) { longmoveOutbox(); return; } // e.g. the service had crashed
   e.preventDefault();
   quitting = true;
   (async () => {
@@ -585,7 +610,8 @@ app.on('before-quit', (e) => {
       if (mover.exitCode === null) await killPid({ pid: mover.pid, daemon: 'longmove' });
     }
     longmoveOutbox(); // after the service is gone (or when it was not running): what it could not send
-    const kids = [...children.entries()].map(([pid, c]) => ({ pid, daemon: c.id }));
+    // --detach-children: they outlive the app (msg_ab4131096c7a); only attached ones are stopped
+    const kids = [...children.entries()].filter(([, c]) => !c.detached).map(([pid, c]) => ({ pid, daemon: c.id }));
     for (const id of new Set(kids.map((k) => k.daemon))) { try { fs.writeFileSync(paths(id).stop, new Date().toISOString()); } catch { /* */ } }
     for (let i = 0; i < 16 && kids.some((k) => pidAlive(k.pid)); i++) await sleep(500);
     for (const k of kids.filter((x) => pidAlive(x.pid))) await killPid(k);

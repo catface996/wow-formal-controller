@@ -177,7 +177,10 @@ class Pipeline:
                 "trail_settings": {"same_yd": self.cfg["trail_same_yd"], "max_points": self.cfg["trail_max_points"],
                                    "jump_yd": self.cfg["trail_jump_yd"], "climb_yd": self.cfg["trail_climb_yd"],
                                    "return_yd": self.cfg["trail_return_yd"]},
-                "collected": {"members": rec.get("members") or {}, "mobs": rec.get("mobs") or []}}
+                "collected": {"members": rec.get("members") or {}, "mobs": rec.get("mobs") or [],
+                              # wow commander msg_0e06f5859ea9: how long the collector has seen none of the party
+                              # (collector/blind.py); None from a collector before it
+                              "blind_s": rec.get("blind_s")}}
         outputs = {}
         none = trail.MapTrails()   # for a member whose queues were never made (stage 3 failed in its first round)
         for name, i in ind["members"].items():

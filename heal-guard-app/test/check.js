@@ -518,6 +518,25 @@ check('questrate of another kind: its fields, no error', f.type === 'event' && f
     check('sessions: a bags subscriber shows bags', rows[0].events === 'bags、idle', rows);
   }
 
+  // collector/blind.py (wow commander msg_0e06f5859ea9): the key event 守护看不到人
+  check('key kind 守护看不到人 exists', R.KEY_LABEL.blind === '守护看不到人' && !!R.KEY_TIP.blind);
+  g = fc({ blind: 'begin', after_s: 3.0, causes: { busy: 15 } });
+  check('blind begin: key event', g.key === 'blind' && g.cls === 'c-error' && g.text === '采集已经 3 秒一个人都读不到（服务器忙 15），守护这时不行动', g);
+  g = fc({ blind: 'tell', after_s: 10.0, causes: { busy: 40, '502': 10 }, sent_to: [HC] });
+  check('blind tell: who was told', g.key === 'blind' && g.text === '已经 10 秒看不到人，已通知 term_09c83348…', g);
+  g = fc({ blind: 'tell', after_s: 10.0, causes: {}, sent_to: [] });
+  check('blind tell: nobody subscribed', /没有会话订阅 blind/.test(g.text), g);
+  g = fc({ blind: 'tell', after_s: 10.0, causes: {}, sent_to: [], dropped: [HC] });
+  check('blind tell: all in backoff is not "nobody subscribed" (review-detach-blind 7)', g.text === '已经 10 秒看不到人，term_09c83348… 在退避中没发', g);
+  {
+    const ps = j(R.procSummary([{ pid: 1, daemon: 'collector', owner: 'detached' }, { pid: 2, daemon: 'heal', owner: 'detached' }]));
+    check('summary: detached ones counted as running on their own, and warned', ps.text === '2 个在运行（独立运行 2）' && ps.warn.some((w) => /2 个独立运行（--detach-children）：关闭本应用不会结束它们/.test(w)) && !ps.warn.some((w) => /不是本应用启动的/.test(w)), ps);
+  }
+  g = fc({ blind: 'end', after_s: 64.0, causes: { not_in_world: 250, '502': 30 }, told: true });
+  check('blind end: total and causes', g.key === 'blind' && g.cls === 'c-event' && g.text === '恢复：共 64 秒看不到人（掉线 250、游戏接口 502 30），已通知过会话', g);
+  g = fc({ blind_error: 'KeyError' });
+  check('blind error', g.type === 'fail' && g.key === 'error', g);
+
   // the panel
   const now = 1765650000;
   let rows = j(R.renderSessions({ ok: true, sessions: [
@@ -2293,6 +2312,81 @@ async function processChecks() {
   fs.rmSync(userData, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- --detach-children (wow commander msg_ab4131096c7a):
+// the collector, common and the guards start with no --parent-pid, in their own session, their output straight to
+// their files, and the app's quit leaves them running; without the flag: as before. Nothing is started for real.
+async function detachChecks() {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const run = async (argv) => {
+    const st = { alive: new Set([99990]), spawns: [], unref: 0, quit: false };
+    const cp = {
+      execFile(cmd, args, opts, cb) {
+        if (typeof opts === 'function') { cb = opts; opts = {}; }
+        setImmediate(() => cb(null, cmd === 'ps' ? '' : '[]', ''));
+      },
+      spawn(cmd, args, opts) {
+        const child = new EventEmitter();
+        child.pid = 6000 + st.spawns.length;
+        child.exitCode = null;
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.unref = () => { st.unref++; };
+        st.alive.add(child.pid);
+        st.spawns.push({ args, opts });
+        return child;
+      },
+    };
+    const proc = { pid: 99990, env: {}, argv, execPath: process.execPath, platform: 'linux',
+      kill(pid, sig) { if (!st.alive.has(pid)) { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; } if (sig && sig !== 0) st.alive.delete(pid); return true; } };
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-det-'));
+    const appOn = {};
+    const handlers = {};
+    const electron = { app: { on(ev, f) { appOn[ev] = f; }, getPath: () => userData, setPath() {}, whenReady: () => new Promise(() => {}), quit() { st.quit = true; } },
+      BrowserWindow: function BrowserWindow() {}, ipcMain: { handle: (n, f) => { handlers[n] = f; } } };
+    const fast = (fn, ms, ...a) => setTimeout(fn, Math.min(ms || 0, 5), ...a);
+    const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: proc, console, URL,
+      __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
+    const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
+;({ setConfig: (c) => { config = { ...config, ...c }; }, spawnDaemon, DETACH, children, classify })`, sandbox, { filename: 'main.js' });
+    const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-detp-'));
+    for (const d of ['collector', 'common', 'decide', 'data', 'logs']) fs.mkdirSync(path.join(proj, d), { recursive: true });
+    for (const d of ['collector', 'common', 'decide']) fs.writeFileSync(path.join(proj, d, '__main__.py'), '');
+    S.setConfig({ projectDir: proj });
+    const r = j(S.spawnDaemon('collector', {}));
+    const sp = st.spawns[0];
+    const dryRun = j(S.spawnDaemon('heal', { dryRun: true }));
+    const owner = j(S.classify({ ProcessId: 6000, ParentProcessId: 1, CommandLine: '/usr/bin/python3 -m collector --quiet', Created: '' })).owner;
+    let prevented = false;
+    if (appOn['before-quit']) appOn['before-quit']({ preventDefault() { prevented = true; } });
+    for (let i = 0; i < 100 && prevented && !st.quit; i++) await new Promise((res) => setTimeout(res, 5));
+    const out = { r, sp, st, S, proj, prevented, dryRun, owner, stopFile: fs.existsSync(path.join(proj, 'logs', 'collector.stop')) };
+    fs.rmSync(userData, { recursive: true, force: true });
+    return out;
+  };
+  const d = await run(['electron', '.', '--start-all', '--detach-children']);
+  check('detach: the flag is read', d.S.DETACH === true);
+  check('detach: no --parent-pid', d.r.ok && !d.sp.args.includes('--parent-pid'), d.sp && d.sp.args);
+  check('detach: its own session, its output straight to its files', d.sp.opts.detached === true && Array.isArray(d.sp.opts.stdio)
+    && typeof d.sp.opts.stdio[1] === 'number' && typeof d.sp.opts.stdio[2] === 'number' && d.st.unref === 1, d.sp && d.sp.opts);
+  check('detach: the quit leaves it running (no stop file, not killed)', !d.prevented && !d.stopFile && d.st.alive.has(d.sp && 6000),
+    [d.prevented, d.stopFile, [...d.st.alive]]);
+  check('detach: a dry run is refused (it would be left running, review-detach-blind 2)', d.dryRun.ok === false
+    && /不能和演练模式一起用/.test(d.dryRun.error) && d.st.spawns.length === 1, d.dryRun);
+  check('detach: listed as running on its own, not "ends with the app" (review-detach-blind 3)', d.owner === 'detached', d.owner);
+  fs.rmSync(d.proj, { recursive: true, force: true });
+  const a = await run(['electron', '.', '--start-all']);
+  check('attached (no flag): --parent-pid as before', a.S.DETACH === false && a.sp.args.includes('--parent-pid')
+    && a.sp.args[a.sp.args.indexOf('--parent-pid') + 1] === '99990', a.sp && a.sp.args);
+  check('attached: piped, not detached', a.sp.opts.detached !== true && a.sp.opts.stdio[1] === 'pipe' && a.st.unref === 0, a.sp && a.sp.opts);
+  check('attached: the quit stops it (its stop file)', a.prevented && a.stopFile, [a.prevented, a.stopFile]);
+  check('attached: owner child, a dry run as before', a.owner === 'child' && a.dryRun.ok === true, [a.owner, a.dryRun]);
+  fs.rmSync(a.proj, { recursive: true, force: true });
+  const mainSrc = fs.readFileSync(path.join(appDir, 'main.js'), 'utf8');
+  check('detach: the long move still follows the app (--parent-pid kept there)',
+    /spawn\(config\.python, \['-m', 'longmove', 'serve', '--quiet', '--parent-pid', String\(process\.pid\)\]/.test(mainSrc));
+}
+
 // ---------------------------------------------------------------- main.js on Linux, with stubs: ps instead of
 // PowerShell / CIM, SIGKILL to the process tree instead of taskkill. Nothing is listed or killed for real.
 async function linuxChecks() {
@@ -2385,6 +2479,7 @@ async function linuxChecks() {
 (async () => {
   try { await processChecks(); } catch (e) { check('process checks run', false, e.stack); }
   try { await linuxChecks(); } catch (e) { check('linux checks run', false, e.stack); }
+  try { await detachChecks(); } catch (e) { check('detach checks run', false, e.stack); }
   let threw = null;
   try {
     onLines({ lines: realLines.slice(0, Math.max(1, realLines.length - 20)), reset: true });

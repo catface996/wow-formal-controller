@@ -129,6 +129,31 @@ class GuardLoop(unittest.TestCase):
         self.now[0] = 1000.5
         self.assertIsNone(g2.new_info())         # a file written for somebody else
 
+    def test_blind_rounds_in_the_summary(self):
+        """wow commander msg_0e06f5859ea9: 2026-12-14 02:42-02:49 the collector saw none of the five for 35-40 s a
+        minute; each round's file was fresh (not "stale"), only every member unread. A round whose collected blind_s
+        is over runner.BLIND_S counts in the minute summary's "blind" / "blind_max_s"; the decision is unchanged."""
+        g = self.guard()
+        for b in (0.0, 1.5, 3.0, 4.2, 9.8, None):
+            info = guard_info()
+            info["collected"]["blind_s"] = b
+            self.put(info)
+            g._key = None
+            g.last_src = None
+            self.assertIsNotNone(g.step(g.new_info()))
+        self.assertEqual((g.stats["blind"], g.stats["blind_max_s"]), (2, 9.8), "over 3 s only: 4.2 and 9.8")
+        g.summary(force=True)
+        s = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenheal.jsonl").read_text(encoding="utf-8").splitlines()
+             if '"summary"' in x][-1]["summary"]
+        self.assertEqual((s["blind"], s["blind_max_s"]), (2, 9.8))
+        g2 = self.guard("Owenfrost")
+        self.put(guard_info("Owenfrost"), "Owenfrost")
+        g2.step(g2.new_info())
+        g2.summary(force=True)
+        s2 = [json.loads(x) for x in (self.tmp / "logs" / "decide_Owenfrost.jsonl").read_text(encoding="utf-8").splitlines()
+              if '"summary"' in x][-1]["summary"]
+        self.assertNotIn("blind", s2, "no blind round: no key")
+
     def test_run(self):
         g = self.guard()
         self.put(guard_info())

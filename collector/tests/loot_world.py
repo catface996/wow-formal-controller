@@ -182,13 +182,20 @@ WINDOW_KEYS = ("corpses", "loot_window")   # what the corpse window adds to a re
 MEMBER_WINDOW_KEYS = ("corpse_view", "look_full")   # each member's, in every record while loot_window_s > 0
 
 
+# wow commander msg_0e06f5859ea9: what collector/blind.py adds to every record (how long the party / each member has
+# been unseen); additive, checked in test_blind.py, so the golden records stay as before
+BLIND_KEYS = ("blind_s",)
+MEMBER_BLIND_KEYS = ("last_ok_s",)
+
+
 def strip(rec, window=False):
     """A record without what changes from run to run (TIME_KEYS); window: also without what the corpse window adds
     (WINDOW_KEYS, MEMBER_WINDOW_KEYS)."""
-    out = {k: v for k, v in rec.items() if k not in TIME_KEYS and not (window and k in WINDOW_KEYS)}
-    if window:
-        out["members"] = {n: {k: v for k, v in m.items() if k not in MEMBER_WINDOW_KEYS}
-                          for n, m in rec["members"].items()}
+    out = {k: v for k, v in rec.items() if k not in TIME_KEYS and k not in BLIND_KEYS
+           and not (window and k in WINDOW_KEYS)}
+    out["members"] = {n: {k: v for k, v in m.items() if k not in MEMBER_BLIND_KEYS
+                          and not (window and k in MEMBER_WINDOW_KEYS)}
+                      for n, m in rec["members"].items()}
     return out
 
 

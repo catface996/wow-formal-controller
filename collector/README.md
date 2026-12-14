@@ -418,7 +418,7 @@ Supervisor msg_3430340156c4 D（只加日志，不改行为）：2026-12-11 07:0
 
 采集进程里登记 Orca 会话（`orca.py`），出事时直接发 orca 消息给它们；第一种事件是有人站着不动（`idle.py`）。接口在视野缓存的 HTTP 服务上（只绑 127.0.0.1，`sightings_port`，默认 8771），代码里不预设任何会话。
 
-- **注册**：`POST /api/orca/register {"handle": "term_<uuid>", "role": "commander|navigator|lizard|supervisor", "events": ["idle","grind","longmove","bags"] 或 ["all"]（默认，包括 bags）}`；同一个 handle 再注册是替换（回答 `updated: true`）；最多 16 个。`DELETE /api/orca/register/<handle>` 注销，`GET /api/orca/sessions` 列出（每个会话的 `send`：`fails`、`until`（退避到的时刻）、`dropped`、`last`（上次发送的时间、成功与否、message_id 或错误））。存在 `data/orca_sessions.json`，采集重启后照用。
+- **注册**：`POST /api/orca/register {"handle": "term_<uuid>", "role": "commander|navigator|lizard|supervisor", "events": ["idle","grind","longmove","bags","blind"] 或 ["all"]（默认，包括 bags、blind）}`；同一个 handle 再注册是替换（回答 `updated: true`）；最多 16 个。`DELETE /api/orca/register/<handle>` 注销，`GET /api/orca/sessions` 列出（每个会话的 `send`：`fails`、`until`（退避到的时刻）、`dropped`、`last`（上次发送的时间、成功与否、message_id 或错误））。存在 `data/orca_sessions.json`，采集重启后照用。
 - **命令行**（走上面的 HTTP，采集要在运行）：`python3 -m collector.orca register <handle> <role> [--events idle,grind,bags]`、`unregister <handle>`、`list`、`notify <event> <text> [--role R] [--subject S]`。
 - **发送**：`POST /api/orca/notify {"event", "text", "role"?, "subject"?}` 发给收这个事件（或 all）的会话，role 给了只发这个角色。后台线程排队（最多 64 条），每条 `orca orchestration send --to <handle> --type status --subject … --body-file <临时文件>`：参数列表、不经 shell，正文放文件里（正文里的 `--` 不会被当成参数），主题开头的 `-` 换成全角，最长 80 字；不带 `--from`。失败后这个会话退避 60 秒，每再失败一次翻倍，最多 900 秒；退避期间的消息直接丢掉、计数（`dropped`），不重试。日志：`orca`（register / unregister）、`orca_send`（ok / failed / dropped）、`orca_error`。
 - **写接口的来源检查**（review-524fae4 第 1 条，blocker）：所有 POST / DELETE 带 `Origin` 且不是 `http://127.0.0.1:<端口>` / `http://localhost:<端口>` 回 403，POST 的 `Content-Type` 不是 `application/json` 回 415（本机浏览器里的网页不能再跨站发 text/plain 过来）。命令行、grind、控制台主进程都发 JSON、不带 Origin。GET 不变。
@@ -434,6 +434,17 @@ Supervisor msg_3430340156c4 D（只加日志，不改行为）：2026-12-11 07:0
 - **设置接口**：POST `/api/idle/config`、`/api/bags/config` 一次只有一个在写，写文件成功后才生效（失败回 `ok: false`，设置不变）。
 - **包裹快满的设置**：`config.local.json` 的 `"bags_watch": {"enabled", "low_free" (0–30 整数), "members": {"Owenheal": {"low_free"}}}`；`GET /api/bags/config` 看，`POST /api/bags/config` 改，存在 `data/bags_config.json`，盖过 `config.local.json`，立即生效（日志 `{"bags_watch": "config"}`）。和 `collector/config.json` 的 `bags_low_free`（控制台「包裹」行用的）互相独立。
 - 测试：`collector/tests/test_orca.py`、`collector/tests/test_bagwatch.py`。
+
+## 守护看不到人（`blind.py`，2026-12-14，wow 指挥官 msg_0e06f5859ea9）
+
+2026-12-14 02:42–02:49 服务器 server_busy，采集每分钟有 35–40 秒一个人都读不到，但守护的 stale 一直是 0：记录本身每轮都按时写，只是每个人都标成 `ok: false`。所以当时谁也不知道守护在"发呆"。
+
+- 每轮记录里，每个人多一项 `last_ok_s`（这个人上一次读成功距今几秒；这轮读到是 0；从没读到是 null）。记录上多一项 `blind_s`（五人里最小的 `last_ok_s`，即全队都看不到持续了多久；有人读到就是 0）。module 2 把 `blind_s` 原样放进守护文件的 `collected` 里。
+- 一次"看不到人"从最后一次有人读到开始算：满 3 秒（`START_S`）记一行 `{"blind": "begin", "after_s", "causes"}`；满 10 秒（`ORCA_S`）记一行 `"tell"`，并发给订阅 `blind` 事件的会话（主题「守护看不到人」，正文写持续多久、原因、建议领航员停 grind、不开新怪）；有人重新读到时记一行 `"end"`（总时长、原因、是否通知过）。每次各一条，不刷屏。原因按每个人每轮的错误归类：busy、502、not_in_world（掉线）、timeout、other。
+- 守护的决策不变：读不到的人照旧不行动。守护每分钟的统计多 `blind`（这一分钟 `blind_s` > 3 秒的轮数）和 `blind_max_s`，只在有这种轮次时才写。
+- 控制台：关键事件「守护看不到人」。
+- Orca 事件白名单加 `blind`，`all` 包括它。
+- 测试 `collector/tests/test_blind.py`、`decide/tests/test_decide.py`（`test_blind_rounds_in_the_summary`）。
 
 ## 读取（给其他模块）
 
@@ -453,7 +464,7 @@ if not snapshot.is_stale(rec):     # 超过 max(3 秒, 2.5 个周期) 的记录�
 - `runner.py`：主循环，包括轮询调度、并行读取、截止时间、写文件和日志；也有进程工具：`--parent-pid` 的父进程检查（Windows 下启动时打开并一直持有父进程句柄，用它判断父进程是否退出，句柄没关时这个 PID 不会被别的进程复用）、`exclusive_with` 检查。
 - `mcp.py`：MCP 客户端，只接受 https，不跟随重定向；单次请求超时 2.5 秒；每个会话复用一条 HTTPS 连接（见上面"MCP 客户端：复用连接"）；`discard()` 在后台关闭丢掉的会话。
 - `snapshot.py`：记录的原子写入和读取。
-- `orca.py` / `idle.py` / `bagwatch.py`：Orca 会话注册和发送、静止检测、包裹快满（见上）。
+- `orca.py` / `idle.py` / `bagwatch.py` / `blind.py`：Orca 会话注册和发送、静止检测、包裹快满、守护看不到人（见上）。
 - `party_items.py`：`data/party_items.json` 的格式，把 `inventory` / `quest_log` / `equipment` / `skills` 的回复变成文件里的各节（纯函数，见上面"队员物品"）。
 - `config.py` / `config.json`：配置。
 - `sightings.py` / `sightings_http.py` / `sightings.html`：视野缓存、它的 HTTP 接口和页面（见上）。
