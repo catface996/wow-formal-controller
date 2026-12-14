@@ -1714,9 +1714,33 @@ class MainAtTheSurface(unittest.TestCase):
         ep = {"surfacing": "shallow", "shallow": {"air_yd": 1.0, "air_dz": 0.5, "air_age_s": 3.0}, "up_n": 1,
               "up": {"how": "dry_own"}, "stalls": 2, "failed": [1]}
         c = SimpleNamespace(name=HEAL, now=1000.0, flags={}, memory={breath.EPISODE: ep}, my={"pos": [0, 0, 0]})
+        self.assertTrue(breath.up_first(ep))
         breath.learn_unstuck(c, {"do": "unstuck"}, {"ok": True, "reply": "ok"})
         self.assertNotIn("shallow", c.memory[breath.EPISODE])
+        # msg_268465a7c85b: the pick after the unstuck takes the ways in the usual order (the dry ways first)
+        self.assertFalse(breath.up_first(c.memory[breath.EPISODE]))
         self.assertEqual(c.memory[breath.EPISODE]["up_n"], 0)
+
+    def test_the_kept_breath_runs_out_after_30_s(self):
+        """msg_268465a7c85b: the main breathed at the surface, then drains at the same z: at the surface until
+        SURFACE_KEEP_S after that breath, then not (the main in the water, not known at the surface: it waits)."""
+        p = self.party(FROST)
+        under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+        under(p, TANK, None, pos=(30.0, 0.0, -1.9))
+        p.round()
+        t0 = p.now[0]
+        seen = {}
+        for k in range(36):
+            under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+            under(p, TANK, 59, pos=(30.0, 0.0, -1.9))
+            d = p.round()[FROST]
+            seen[round(p.now[0] - t0)] = act(d)
+        self.assertGreater(max(seen), breath.SURFACE_KEEP_S + 2, "the rounds run past the keep")
+        why = {k: (a.get("why") or "") for k, a in seen.items()}
+        self.assertTrue(any("swims at the surface" in w for k, w in why.items() if k <= breath.SURFACE_KEEP_S - 2), why)
+        self.assertFalse([w for k, w in why.items() if k > breath.SURFACE_KEEP_S + 1 and "swims at the surface" in w],
+                         why)
+        self.assertNotIn("follow", [a.get("do") for a in seen.values()])
 
     def test_on_dry_ground_toward_a_main_at_the_surface_a_move_not_a_follow(self):
         p = self.party(HEAL)
