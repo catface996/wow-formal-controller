@@ -1102,6 +1102,31 @@ class Loop(unittest.TestCase):
         self.assertIn("运行满", g.tick())
 
 
+class OwnTargetsIgnored(unittest.TestCase):
+    """wow commander msg_baf7804a09c9 (10:12-10:13: the long move refused grind's centre move twice for its own
+    targets, Shadowforge Tunnelers L36 in a group): grind's starts carry ignore_danger for its target names whose every
+    mob in view is normal and at most the main's level + 1; an elite / rare / higher one with that name: none."""
+
+    def g(self, mobs, **cfg):
+        w = World()
+        w.rec = record(mobs, **{n: {"level": 37} for n in NAMES})
+        g, _log = grind(w, targets=["Shadowforge Tunneler", "Shadowforge Darkweaver"], **cfg)
+        g.last_rec = w.rec
+        return g
+
+    def test_normal_targets_ignored(self):
+        g = self.g([dict(mob("a", 30, level=36), name="Shadowforge Tunneler"),
+                    dict(mob("b", 33, level=38), name="Shadowforge Darkweaver"),
+                    dict(mob("c", 60, level=40), name="Rock Elemental")])
+        self.assertEqual(g.start_body("0:1,2,3")["ignore_danger"], ["Shadowforge Darkweaver", "Shadowforge Tunneler"])
+
+    def test_not_an_elite_a_higher_one_or_others(self):
+        g = self.g([dict(mob("a", 30, level=36), name="Shadowforge Tunneler"),
+                    dict(mob("b", 33, level=36, rank="elite"), name="Shadowforge Tunneler"),
+                    dict(mob("c", 40, level=39), name="Shadowforge Darkweaver")])
+        self.assertNotIn("ignore_danger", g.start_body("0:1,2,3"))
+
+
 class DropModes(unittest.TestCase):
     def test_a_drop_mode_line(self):
         root = Path(tempfile.mkdtemp())

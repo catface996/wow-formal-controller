@@ -450,6 +450,7 @@ class Grind:
         if self.cfg["quest_targets"] and now - self.quest_t >= self.cfg["quest_s"]:
             self.read_quests(now)
         rec = self.read_record()
+        self.last_rec = rec
         if rec is None:
             return self._wait("采集记录不新鲜")
         self.learn_zones(rec, now)
@@ -614,7 +615,8 @@ class Grind:
             self.log(move_to_center="refused", center=[x, y], map=m, why=f"中心在水里（水下记忆第 {wid} 处）")
             return f"中心 ({x:g}, {y:g}) 在水里（长途移动的水下记忆第 {wid} 处 {WATER_YD:g} 码内）：换一个岸上的中心"
         to = f"{int(m)}:{x:g},{y:g},{z:g}"
-        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}) or {}
+        body = self.start_body(to)
+        r = self.post(f"{LONGMOVE}/api/longmove/start", body) or {}
         self.log(move_to_center="start", to=to, from_yd=round(d), radius_yd=self.cfg["radius_yd"], ok=r.get("ok"),
                  error=r.get("error"))
         if not r.get("ok"):
@@ -623,6 +625,34 @@ class Grind:
         self.ci, self.start_move, self.empty_t = 0, True, None
         self._set("moving", now)
         return None
+
+    def own_targets_ignored(self):
+        """wow commander msg_baf7804a09c9 (10:12-10:13 Badlands: the long move refused the centre move twice for grind's
+        own targets, the Shadowforge Tunnelers L36 in a group, and grind stopped): the target names (--targets, the
+        quest targets) whose every mob in view is a normal creature at most the main's level + 1 -> the long move's
+        ignore_danger for grind's own moves; elites, rares, other mobs: its danger check as before."""
+        rec = getattr(self, "last_rec", None) or {}
+        names = {str(x).strip().lower() for x in self.cfg.get("targets") or [] if str(x).strip()} \
+            | set(self.cfg.get("_quest") or ())
+        lv = ((rec.get("members") or {}).get(self.main) or {}).get("level")
+        if not names or not isinstance(lv, (int, float)):
+            return []
+        seen = {}
+        for m in core.alive_mobs(rec.get("mobs")):
+            n = str(m.get("name") or "").lower()
+            if n in names:
+                ok = (str(m.get("rank") or "normal").lower() not in core.BIG and m.get("kind") in (None, "creature")
+                      and isinstance(m.get("level"), (int, float)) and m["level"] <= lv + 1)
+                seen[m.get("name")] = seen.get(m.get("name"), True) and ok
+        return sorted(k for k, v in seen.items() if v)[:10]   # longmove's MAX_IGNORE
+
+    def start_body(self, to):
+        """The long move's start for grind's own walk: brief, near_fight_yd, its own targets as ignore_danger."""
+        body = {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}
+        ign = self.own_targets_ignored()
+        if ign:
+            body["ignore_danger"] = ign
+        return body
 
     def next_center(self, now, why):
         """This centre ran dry: the long move walks the party to the next one of cfg["centers"] (state moving)."""
@@ -635,8 +665,10 @@ class Grind:
         m, x, y, z = cs[self.ci]
         self.center = [float(x), float(y)]
         to = f"{int(m)}:{x:g},{y:g},{z:g}"
-        r = self.post(f"{LONGMOVE}/api/longmove/start", {"to": to, "brief": True, "near_fight_yd": NEAR_FIGHT_YD}) or {}
-        self.log(center="move", center_n=self.ci + 1, to=to, why=why, ok=r.get("ok"), error=r.get("error"))
+        body = self.start_body(to)
+        r = self.post(f"{LONGMOVE}/api/longmove/start", body) or {}
+        self.log(center="move", center_n=self.ci + 1, to=to, why=why, ok=r.get("ok"), error=r.get("error"),
+                 ignore_danger=body.get("ignore_danger"))
         if not r.get("ok"):
             self.moved_fail += 1
             if self.moved_fail >= max(2, len(cs)):
