@@ -729,7 +729,7 @@ class CentreHere(unittest.TestCase):
         self.assertIsNone(g.tick())
         self.assertEqual(g.state, "idle")
         self.assertEqual(g.center, far[:2])
-        self.assertEqual(g.cfg["centers"][0], [0, 0.0, 300.0, 5.0])
+        self.assertEqual(g.cfg["centers"][0], [0, 0.0, 0.0, 1.0], "review 1: the configured centre stays")
         m = [x for x in lines(log) if x.get("center") == "moved_here"][-1]
         self.assertEqual((m["old"], m["new"], m["left_yd"]), ([0.0, 0.0], far[:2], 85))
         self.assertIn("中心改为当前位置", m["text"])
@@ -740,6 +740,15 @@ class CentreHere(unittest.TestCase):
         self.assertIsNone(g.tick())
         self.assertEqual((g.state, g.ci, g.center), ("idle", 1, far[:2]))
         self.assertEqual(g.moved_fail, 0)
+
+    def test_a_retreat_or_someone_elses_move_does_not_move_it(self):
+        """review-grind-centre-here 2, 3."""
+        w, g, log, far = self.run_to(True)
+        w.lm = dict(w.lm, retreated={"n": 1})
+        self.assertIn("没走到中心", g.tick())
+        w, g, log, far = self.run_to(True)
+        w.lm = dict(w.lm, to="0:5,5,5")
+        self.assertIn("没走到中心", g.tick())
 
     def test_another_stop_still_ends_the_first_move(self):
         w, g, log, far = self.run_to(True)

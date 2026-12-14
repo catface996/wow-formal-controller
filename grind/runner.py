@@ -516,24 +516,22 @@ class Grind:
             lm = self.http(f"{LONGMOVE}/api/longmove?brief=1") or {}
             if lm.get("phase") == "moving" or now - self.t_state < 3.0:
                 return None
-            self.my_move = None              # its move is over: a later one to the same "to" is not ours
+            mine, self.my_move = self.my_move, None   # its move is over: a later one to the same "to" is not ours
             mp = ((self.read_record() or {}).get("members", {}).get(self.main) or {}).get("pos")
             near = mp is not None and core.d2(mp, self.center) <= self.cfg["near_center_yd"]
             first, self.start_move = self.start_move, False
             nt = lm.get("near_target")
+            # review-grind-centre-here 2, 3: grind's own move only (its "to"), and not a retreat's stop
             if (lm.get("phase") != "arrived" and not near and isinstance(nt, dict) and mp is not None
-                    and len(mp) >= 2):
+                    and len(mp) >= 2 and mine is not None and lm.get("to") in (None, mine)
+                    and not lm.get("retreated")):
                 # wow commander msg_38fe9cacc14f (17:03 Alterac, the 4th time today: the move stopped 85 yd short for
                 # a fight / a crowd at the centre, "终点附近有怪(堆)", and grind ended): the main's spot is this
                 # centre from now on; grind pulls from the edge there (alone_yd / pack-max as ever; rest first is
-                # core.ready's as ever)
+                # core.ready's as ever). review-grind-centre-here 1: this visit only; cfg["centers"] keeps the
+                # configured spot, so a later visit walks to the camp again (no drift)
                 old = list(self.center)
                 self.center = [float(mp[0]), float(mp[1])]
-                cs = self.cfg.get("centers") or []
-                if cs and 0 <= self.ci < len(cs):
-                    m0 = cs[self.ci][0]
-                    z0 = float(mp[2]) if len(mp) > 2 and isinstance(mp[2], (int, float)) else cs[self.ci][3]
-                    cs[self.ci] = [m0, self.center[0], self.center[1], z0]
                 self.log(center="moved_here", center_n=self.ci + 1, old=old, new=self.center,
                          left_yd=nt.get("left_yd"), why=lm.get("why"),
                          text=f"中心改为当前位置 ({self.center[0]:.0f}, {self.center[1]:.0f})：{lm.get('why')}")
