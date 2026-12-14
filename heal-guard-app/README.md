@@ -54,7 +54,16 @@ Linux 上第一次运行要注意两件事（2026-12-13，蜥蜴脑）：
 
 `--detach-children`（wow 指挥官 msg_ab4131096c7a，用户授权）：`electron . --start-all --detach-children` 启动时，采集、共享信息和五个守护不带 `--parent-pid`，在自己的会话里运行，输出直接写自己的日志文件，控制台退出（比如 Wayland 断开）后它们照常运行。要停它们：写停止文件，或者重新打开控制台再点一键停止（重新打开的控制台把它们列成「外部启动」）。长途移动不受影响，仍然跟着控制台退出。不带这个参数时和以前一样：模块不会比应用活得久。起因：2026-12-14 00:02 Wayland 断开，控制台退出，带走了采集和五个守护，五人在没有守护的 40 分钟里全灭。
 
-**带 `--detach-children` 时的全部重启**（review-detach-blind 4）：只结束控制台已经不会停掉采集、共享信息和守护，新控制台的一键启动会因为它们「已在运行」而跳过，旧代码会继续跑。要上线新代码：先在控制台点「一键停止」（或者写 `logs/collector.stop`、`logs/common.stop`、`logs/decide_<角色>.stop`），等这些进程都退出，再结束控制台、按原来的方法重新启动。进程表里这种进程标成「本应用启动、独立运行」，摘要里单独提醒。`--detach-children` 不能和演练模式一起用（演练的守护会留下，之后实战启动会把它们当成已在运行）。注意：Linux 上它们仍在控制台所在的 systemd 用户 scope 里，停掉那个 scope（或者用户会话结束）还是会结束它们；上线后要实际结束一次控制台确认它们还在。
+**带 `--detach-children` 时的全部重启**（review-detach-blind 4）：只结束控制台已经不会停掉采集、共享信息和守护，新控制台的一键启动会因为它们「已在运行」而跳过，旧代码会继续跑。要上线新代码：先在控制台点「一键停止」（或者写 `logs/collector.stop`、`logs/common.stop`、`logs/decide_<角色>.stop`），等这些进程都退出，再结束控制台、按原来的方法重新启动。进程表里这种进程标成「本应用启动、独立运行」，摘要里单独提醒。`--detach-children` 不能和演练模式一起用（演练的守护会留下，之后实战启动会把它们当成已在运行）。Linux 上（wow 指挥官 msg_9ed6fbffbb3c）每个模块用 `systemd-run --user --scope --collect --unit=wow-<模块>-<时间>` 启动，在自己的 systemd 用户 scope 里，pid 不变；停掉控制台所在的 scope 不会再带走它们，模块退出后它的 scope 自动删除。控制台第一次启动模块前试一次 `systemd-run --user --scope true`，不行（没有用户 systemd / 总线）就照旧启动，原因写进控制台日志（`[detach] systemd-run --user --scope 不可用`）。它挡不住整个用户 systemd 停止（没开 linger 时用户会话结束），那会结束所有 scope。
+
+**全部重启的步骤（带 `--detach-children`）**：
+
+1. 控制台点「一键停止」，或者写 `logs/collector.stop`、`logs/common.stop`、`logs/decide_<角色>.stop`。
+2. 等采集、共享信息和五个守护都退出（`pgrep -af 'python[0-9.]* -m (collector|common|decide)'` 没有输出）。
+3. `kill -TERM` 控制台进程（长途移动随它退出）。
+4. 删掉 `logs/*.stop`（`grind.stop` 除外）。
+5. 在 `heal-guard-app` 里：`setsid nohup ./node_modules/.bin/electron . --no-sandbox --start-all --detach-children > ../logs/console-app.out 2>&1 < /dev/null &`
+6. 检查：每个模块各一个；`cat /proc/<pid>/cgroup` 是 `.../wow-<模块>-<时间>.scope`（`systemctl --user list-units 'wow-*'` 能看到 7 个，前提是 7 个都由这次的控制台启动）；`logs/console-app.out` 里没有 `[detach]` 那行。
 
 关键日志「守护看不到人」：采集连续 3 秒以上一个人都读不到（服务器忙、502、掉线）时出一条，恢复时再出一条（带总时长和原因），见 `collector/README.md`。
 

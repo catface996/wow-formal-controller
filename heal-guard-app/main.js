@@ -12,7 +12,7 @@
 // start / startAll / stop / kill run one after another (a promise queue), each on a fresh process query; a query
 // that fails is an error for them, never "nothing is running".
 const { app, BrowserWindow, ipcMain } = require('electron');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -285,6 +285,26 @@ const DETACH = process.argv.includes('--detach-children');
 // review-detach-blind 2: a dry-run guard left running would be taken for "already running" by a later live start
 const DETACH_DRY_ERROR = '--detach-children 不能和演练模式一起用：演练的守护会在控制台退出后留下，之后实战启动会把它当成"已在运行"跳过';
 const children = new Map(); // pid -> { child, id, mode, startedAt, detached }
+// own systemd scope (wow commander msg_9ed6fbffbb3c): on Linux a --detach-children module still sat in the console's
+// app-*.scope, so stopping that scope ended it. With systemd-run --user --scope each one gets its own scope
+// (wow-<module>-<time>.scope, removed when it exits); systemd-run execs the module itself, so the pid stays the same.
+// Probed once (systemd-run --user --scope true); if that fails (no user manager / bus) the module starts as before
+// and the reason goes to the console log (tried again a minute later). It does not help when the whole user manager stops (session end without
+// linger): that ends every scope.
+let ownScope = null; // null: not probed yet; else { ok, why }
+function scopeWrap() {
+  if (!DETACH || IS_WIN) return null;
+  // review-own-scope 1: a failure (e.g. the user bus not up yet) is tried again after a minute, a success is kept
+  if (ownScope === null || (!ownScope.ok && Date.now() - ownScope.at > 60000)) {
+    try {
+      const r = spawnSync('systemd-run', ['--user', '--scope', '--quiet', '--collect', 'true'], { timeout: 5000, windowsHide: true, encoding: 'utf8' });
+      ownScope = r.status === 0 ? { ok: true } : { ok: false, why: r.error ? String(r.error) : `退出码 ${r.status}：${String(r.stderr || '').trim()}` };
+    } catch (e) { ownScope = { ok: false, why: String(e) }; }
+    ownScope.at = Date.now();
+    if (!ownScope.ok) console.error(`[detach] systemd-run --user --scope 不可用，模块留在控制台的 scope 里：${ownScope.why}`);
+  }
+  return ownScope.ok ? ownScope : null;
+}
 
 function notify() { if (win && !win.isDestroyed()) win.webContents.send('proc:changed'); }
 
@@ -306,7 +326,10 @@ function spawnDaemon(id, opts = {}) {
     if (DETACH) { // its own files: nothing breaks when this process (its pipes) goes
       fds = [fs.openSync(p.out, 'a')];
       fds.push(fs.openSync(p.err, 'a'));   // review-detach-blind 8: the first one is closed in finally if this throws
-      child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, detached: true,
+      const unit = `wow-${id}-${Date.now()}`;
+      const [cmd, argv] = scopeWrap() ? ['systemd-run', ['--user', '--scope', '--quiet', '--collect', `--unit=${unit}`, '--', config.python, ...args]]
+        : [config.python, args];
+      child = spawn(cmd, argv, { cwd: config.projectDir, windowsHide: true, detached: true,
         stdio: ['ignore', fds[0], fds[1]], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
     } else {
       child = spawn(config.python, args, { cwd: config.projectDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],

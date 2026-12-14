@@ -2318,9 +2318,10 @@ async function processChecks() {
 async function detachChecks() {
   const { EventEmitter } = require('events');
   const { PassThrough } = require('stream');
-  const run = async (argv) => {
-    const st = { alive: new Set([99990]), spawns: [], unref: 0, quit: false };
+  const run = async (argv, scopeRc = 1) => {
+    const st = { alive: new Set([99990]), spawns: [], unref: 0, quit: false, probes: [] };
     const cp = {
+      spawnSync(cmd, args) { st.probes.push([cmd, ...args]); return { status: scopeRc, stderr: scopeRc ? 'Failed to connect to bus' : '' }; },
       execFile(cmd, args, opts, cb) {
         if (typeof opts === 'function') { cb = opts; opts = {}; }
         setImmediate(() => cb(null, cmd === 'ps' ? '' : '[]', ''));
@@ -2348,7 +2349,7 @@ async function detachChecks() {
     const sandbox = { require: (m) => (m === 'electron' ? electron : m === 'child_process' ? cp : m === 'http' ? fakeHttp : require(m)), process: proc, console, URL,
       __dirname: appDir, setTimeout: fast, setInterval: () => 0, clearInterval() {}, setImmediate, Buffer, SharedArrayBuffer, Int32Array, Atomics };
     const S = vm.runInNewContext(`${fs.readFileSync(path.join(appDir, 'main.js'), 'utf8')}
-;({ setConfig: (c) => { config = { ...config, ...c }; }, spawnDaemon, DETACH, children, classify })`, sandbox, { filename: 'main.js' });
+;({ setConfig: (c) => { config = { ...config, ...c }; }, config: () => config, spawnDaemon, DETACH, children, classify })`, sandbox, { filename: 'main.js' });
     const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'hga-detp-'));
     for (const d of ['collector', 'common', 'decide', 'data', 'logs']) fs.mkdirSync(path.join(proj, d), { recursive: true });
     for (const d of ['collector', 'common', 'decide']) fs.writeFileSync(path.join(proj, d, '__main__.py'), '');
@@ -2356,11 +2357,13 @@ async function detachChecks() {
     const r = j(S.spawnDaemon('collector', {}));
     const sp = st.spawns[0];
     const dryRun = j(S.spawnDaemon('heal', { dryRun: true }));
+    const second = j(S.spawnDaemon('common', {})); // review-own-scope 4: the probe result is reused
+    const sp2 = st.spawns[1];
     const owner = j(S.classify({ ProcessId: 6000, ParentProcessId: 1, CommandLine: '/usr/bin/python3 -m collector --quiet', Created: '' })).owner;
     let prevented = false;
     if (appOn['before-quit']) appOn['before-quit']({ preventDefault() { prevented = true; } });
     for (let i = 0; i < 100 && prevented && !st.quit; i++) await new Promise((res) => setTimeout(res, 5));
-    const out = { r, sp, st, S, proj, prevented, dryRun, owner, stopFile: fs.existsSync(path.join(proj, 'logs', 'collector.stop')) };
+    const out = { r, sp, sp2, second, st, S, proj, prevented, dryRun, owner, stopFile: fs.existsSync(path.join(proj, 'logs', 'collector.stop')) };
     fs.rmSync(userData, { recursive: true, force: true });
     return out;
   };
@@ -2368,19 +2371,33 @@ async function detachChecks() {
   check('detach: the flag is read', d.S.DETACH === true);
   check('detach: no --parent-pid', d.r.ok && !d.sp.args.includes('--parent-pid'), d.sp && d.sp.args);
   check('detach: its own session, its output straight to its files', d.sp.opts.detached === true && Array.isArray(d.sp.opts.stdio)
-    && typeof d.sp.opts.stdio[1] === 'number' && typeof d.sp.opts.stdio[2] === 'number' && d.st.unref === 1, d.sp && d.sp.opts);
+    && typeof d.sp.opts.stdio[1] === 'number' && typeof d.sp.opts.stdio[2] === 'number' && d.st.unref === 2, d.sp && d.sp.opts);
   check('detach: the quit leaves it running (no stop file, not killed)', !d.prevented && !d.stopFile && d.st.alive.has(d.sp && 6000),
     [d.prevented, d.stopFile, [...d.st.alive]]);
   check('detach: a dry run is refused (it would be left running, review-detach-blind 2)', d.dryRun.ok === false
-    && /不能和演练模式一起用/.test(d.dryRun.error) && d.st.spawns.length === 1, d.dryRun);
+    && /不能和演练模式一起用/.test(d.dryRun.error) && d.st.spawns.length === 2, d.dryRun);
   check('detach: listed as running on its own, not "ends with the app" (review-detach-blind 3)', d.owner === 'detached', d.owner);
+  check('detach: no systemd scope -> started as before, probed once', d.sp.args[0] === '-m' && d.st.probes.length === 1
+    && d.st.probes[0].join(' ') === 'systemd-run --user --scope --quiet --collect true', [d.sp.args, d.st.probes]);
   fs.rmSync(d.proj, { recursive: true, force: true });
+  // own scope (msg_9ed6fbffbb3c): systemd-run --user --scope wraps the module, one probe for all
+  const o = await run(['electron', '.', '--start-all', '--detach-children'], 0);
+  const oa = o.sp.args;
+  check('own scope: systemd-run --user --scope --collect --unit=wow-collector-<time> -- python -m collector',
+    oa.slice(0, 4).join(' ') === '--user --scope --quiet --collect' && /^--unit=wow-collector-\d+$/.test(oa[4]) && oa[5] === '--'
+    && oa.slice(7).join(' ') === '-m collector --quiet' && o.r.args.join(' ') === '-m collector --quiet', oa);
+  check('own scope: still detached, own files, one probe', o.sp.opts.detached === true && typeof o.sp.opts.stdio[1] === 'number'
+    && o.st.probes.length === 1 && o.owner === 'detached', [o.sp.opts, o.st.probes]);
+  check('own scope: the second module reuses the probe, its own unit, the python path after --', o.second.ok && o.st.probes.length === 1
+    && /^--unit=wow-common-\d+$/.test(o.sp2.args[4]) && o.sp.args[6] === o.S.config().python && o.sp2.args.slice(7).join(' ') === '-m common --quiet', [o.sp2.args, o.st.probes]);
+  fs.rmSync(o.proj, { recursive: true, force: true });
   const a = await run(['electron', '.', '--start-all']);
   check('attached (no flag): --parent-pid as before', a.S.DETACH === false && a.sp.args.includes('--parent-pid')
     && a.sp.args[a.sp.args.indexOf('--parent-pid') + 1] === '99990', a.sp && a.sp.args);
   check('attached: piped, not detached', a.sp.opts.detached !== true && a.sp.opts.stdio[1] === 'pipe' && a.st.unref === 0, a.sp && a.sp.opts);
   check('attached: the quit stops it (its stop file)', a.prevented && a.stopFile, [a.prevented, a.stopFile]);
   check('attached: owner child, a dry run as before', a.owner === 'child' && a.dryRun.ok === true, [a.owner, a.dryRun]);
+  check('attached: no systemd-run, no probe', a.st.probes.length === 0 && a.sp.args[0] === '-m', [a.st.probes, a.sp.args]);
   fs.rmSync(a.proj, { recursive: true, force: true });
   const mainSrc = fs.readFileSync(path.join(appDir, 'main.js'), 'utf8');
   check('detach: the long move still follows the app (--parent-pid kept there)',
