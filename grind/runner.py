@@ -630,42 +630,46 @@ class Grind:
         """wow commander msg_baf7804a09c9 (10:12-10:13 Badlands: the long move refused the centre move twice for grind's
         own targets, the Shadowforge Tunnelers L36 in a group, and grind stopped): the target names (--targets, the
         quest targets) whose every mob in view is a normal creature at most the main's level + 1 -> the long move's
-        ignore_danger for grind's own moves; elites, rares, other mobs: its danger check as before."""
+        ignore_danger for grind's own moves; elites, rares, other mobs: its danger check as before. A target name not
+        in view (msg_0b88be0bd567) is judged from the long move's danger memory on the main's map: every entry a normal,
+        non-NPC, non-guard creature at most the main's level + 1. In-view names first, then memory names, at most 10."""
         rec = getattr(self, "last_rec", None) or {}
         names = {str(x).strip().lower() for x in self.cfg.get("targets") or [] if str(x).strip()} \
             | set(self.cfg.get("_quest") or ())
         lv = ((rec.get("members") or {}).get(self.main) or {}).get("level")
         if not names or not isinstance(lv, (int, float)):
             return []
-        seen = {}
+        seen, shown = {}, {}
         for m in core.alive_mobs(rec.get("mobs")):
             n = str(m.get("name") or "").lower()
             if n in names:
                 ok = (str(m.get("rank") or "normal").lower() not in core.BIG and m.get("kind") in (None, "creature")
                       and isinstance(m.get("level"), (int, float)) and m["level"] <= lv + 1)
-                seen[m.get("name")] = seen.get(m.get("name"), True) and ok
+                seen[n] = seen.get(n, True) and ok
+                shown.setdefault(n, str(m.get("name")))
+        out = sorted(shown[n] for n, v in seen.items() if v)
         # wow commander msg_0b88be0bd567 (16:36 Alterac: grind's centre move 187 yd out had no Argus Shadow Mage in
         # view, passed no ignore_danger, and the long move stopped 68 yd from them): a target name not in view
-        # counts from the long move's danger memory instead: every entry of that name a normal creature (no elite /
-        # rare, no NPC, no guard) at most the main's level + 1. The ones in view decide as before.
-        in_view = {str(k).lower() for k in seen}
-        rest = names - in_view
+        # counts from the long move's danger memory instead (review-ignore-memory 1, 4, 5: the main's map only, names
+        # lower-cased, a list only). The ones in view decide as before and come first under the cap (review 2).
+        rest = names - set(seen)
         if rest:
+            mp = ((rec.get("members") or {}).get(self.main) or {}).get("map")
             mem = self.http(f"{LONGMOVE}/api/longmove/danger")
-            known = {}
-            for e in (mem.get("mobs") if isinstance(mem, dict) else None) or []:
+            mobs = mem.get("mobs") if isinstance(mem, dict) else None
+            known, shown = {}, {}
+            for e in mobs if isinstance(mobs, list) else []:
                 if not isinstance(e, dict):
                     continue
                 n = str(e.get("name") or "").lower()
-                if n not in rest:
+                if n not in rest or (mp is not None and e.get("map") is not None and e.get("map") != mp):
                     continue
                 ok = (str(e.get("rank") or "normal").lower() not in core.BIG and not e.get("npc")
                       and not e.get("guard") and isinstance(e.get("level"), (int, float)) and e["level"] <= lv + 1)
-                key = str(e.get("name"))
-                known[key] = known.get(key, True) and ok
-            for k, v in known.items():
-                seen[k] = v
-        return sorted(k for k, v in seen.items() if v)[:10]   # longmove's MAX_IGNORE
+                known[n] = known.get(n, True) and ok
+                shown.setdefault(n, str(e.get("name")))
+            out += sorted(shown[n] for n, v in known.items() if v)
+        return out[:10]   # longmove's MAX_IGNORE
 
     def start_body(self, to):
         """The long move's start for grind's own walk: brief, near_fight_yd, its own targets as ignore_danger."""

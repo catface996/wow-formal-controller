@@ -1189,8 +1189,44 @@ class OwnTargetsIgnored(unittest.TestCase):
                     ["Shadowforge Tunneler"])
         self.assertNotIn("ignore_danger", g.start_body("0:1,2,3"))
 
+    def test_memory_on_the_main_map_only_boundary_and_case(self):
+        """review-ignore-memory 1, 4 and the main + 1 boundary: another map's entry is neither proof nor veto;
+        level 38 for a 37 main passes, 39 does not; two casings of one name share one verdict."""
+        w = World()
+        w.rec = record([], **{n: {"level": 37, "map": 0} for n in NAMES})
+        w.danger = {"mobs": [{"name": "Far", "map": 1, "level": 36.0, "rank": "normal"},
+                             {"name": "Edge", "map": 0, "level": 38.0, "rank": "normal"},
+                             {"name": "Over", "map": 0, "level": 39.0, "rank": "normal"},
+                             {"name": "Mixed", "map": 0, "level": 36.0, "rank": "normal"},
+                             {"name": "mixed", "map": 0, "level": 36.0, "rank": "elite"},
+                             {"name": "Local", "map": 0, "level": 36.0, "rank": "normal"},
+                             {"name": "Local", "map": 1, "level": 36.0, "rank": "elite"}]}
+        g, _log = grind(w, targets=["Far", "Edge", "Over", "Mixed", "Local"])
+        g.last_rec = w.rec
+        self.assertEqual(g.own_targets_ignored(), ["Edge", "Local"])
+
+    def test_in_view_names_come_first_under_the_cap(self):
+        w = World()
+        w.rec = record([dict(mob("a", 30, level=36), name="Zed")], **{n: {"level": 37} for n in NAMES})
+        w.danger = {"mobs": [{"name": f"A{i}", "level": 36.0, "rank": "normal"} for i in range(12)]}
+        g, _log = grind(w, targets=["Zed"] + [f"A{i}" for i in range(12)])
+        g.last_rec = w.rec
+        got = g.own_targets_ignored()
+        self.assertEqual((len(got), got[0]), (10, "Zed"))
+
+    def test_no_memory_read_when_every_target_is_in_view(self):
+        w = World()
+        w.rec = record([dict(mob("a", 30, level=36), name="Zed")], **{n: {"level": 37} for n in NAMES})
+        urls = []
+        h = w.http
+        w.http = lambda url, timeout=1.5: (urls.append(url), h(url))[1]
+        g, _log = grind(w, targets=["Zed"])
+        g.last_rec = w.rec
+        self.assertEqual(g.own_targets_ignored(), ["Zed"])
+        self.assertFalse([u for u in urls if u.endswith("/api/longmove/danger")])
+
     def test_no_memory_answer_is_no_change(self):
-        for dm in (None, {"ok": False}, {"mobs": "x"}, {"mobs": [1, None]}):
+        for dm in (None, {"ok": False}, {"mobs": "x"}, {"mobs": [1, None]}, {"mobs": 5}, {"mobs": True}):
             self.assertNotIn("ignore_danger", self.gm([], dm, ["Argus Shadow Mage"]).start_body("0:1,2,3"))
 
 
