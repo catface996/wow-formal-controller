@@ -338,6 +338,20 @@ class Packs(unittest.TestCase):
         self.assertIsNone(core.pick(self.camp(level=39), "Owentank", c3, [0, 0], pairs=True)[0], "39 > 37 + 1")
         self.assertIsNotNone(core.pick(self.camp(level=38), "Owentank", c3, [0, 0], pairs=True)[0], "38 = 37 + 1")
 
+    def test_review_pack_shapes(self):
+        c3 = dict(C, pack_max=3)
+        spread = record([dict(mob("a", 30.0, 0.0, level=36)), dict(mob("b", 30.0, 19.0, level=36)),
+                         dict(mob("c", 30.0, -19.0, level=36))], **self.LV)
+        self.assertIsNone(core.pick(spread, "Owentank", c3, [0, 0], pairs=True)[0], "38 yd apart: no pack (2)")
+        far_one = record([dict(mob("a", 30.0, 0.0, level=36)), dict(mob("b", 30.0, 16.0, level=38))], **self.LV)
+        self.assertIsNone(core.pick(far_one, "Owentank", c3, [0, 0], pairs=True)[0], "two: the pair rule (1)")
+        el = self.camp(extra=[])
+        el["mobs"].append(dict(mob("e", 34.0, -62.0, level=40, rank="elite")))   # 56 yd from c, 62+ from a
+        m, why = core.pick(el, "Owentank", c3, [0, 0], pairs=True)
+        self.assertIsNone(m, "an elite 56 yd from a companion (3)")
+        lv0 = dict(c3, level_above=0)
+        self.assertIsNone(core.pick(self.camp(level=38), "Owentank", lv0, [0, 0], pairs=True)[0], "--level-above 0 (5)")
+
     def test_a_pulled_pack_is_no_abnormal_fight(self):
         rec = record([mob(k, 3.0 * i, attacking="Owentank") for i, k in enumerate("abc")], **self.LV)
         self.assertEqual(core.fight_trouble(rec, "Owentank", C, expect=3), [])

@@ -128,6 +128,7 @@ def line_zone(a, b, zones):
 # may be pulled: the mob and one companion within PAIR_YD, no third hostile within alone_yd of either, both normal and
 # at most the main's level, the companion untouched; a non-target companion is fine (it dies too)
 PAIR_AFTER_S, PAIR_YD = 60.0, 10.0
+PACK_YD = 12.0   # a pack's companion within this of the mob or another companion (review-pack 2)
 
 
 def _pair_of(m, others, lv, cfg):
@@ -164,15 +165,21 @@ def _pack_of(m, others, lv, cfg):
     near = [o for o in others if d2(_pos(o), p) <= cfg["alone_yd"]]
     if not near or len(near) > cfg["pack_max"] - 1:
         return None
+    if len(near) == 1:
+        return _pair_of(m, others, lv, cfg)      # review-pack 1: two are a pair, by the pair rule (10 yd, <= main)
+    # review-pack 2: each companion within PACK_YD of the mob or of another one (the server's assist radius is ~10 yd:
+    # one 40 yd off would not come); a spread group is no pack
     group = [m] + near
+    if any(not any(d2(_pos(o), _pos(g)) <= PACK_YD for g in group if g is not o) for o in near):
+        return None
     rest = [x for x in others if x not in near]
     if any(d2(_pos(x), _pos(g)) <= cfg["alone_yd"] for g in group for x in rest):
         return None
     for x in group:
         if str(x.get("rank") or "normal").lower() in BIG or x.get("kind") not in (None, "creature"):
             return None
-        if not isinstance(x.get("level"), (int, float)) or x["level"] > lv + 1:
-            return None
+        if not isinstance(x.get("level"), (int, float)) or x["level"] > lv + min(1, cfg["level_above"]):
+            return None   # review-pack 5: + 1 at most, never above --level-above
     if any(o.get("target") or o.get("attacking") or (_pct(o.get("hp_pct")) or 100) < 100 for o in near):
         return None
     info = [{"id": o.get("id"), "name": o.get("name"), "level": o.get("level"),
@@ -274,7 +281,10 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
             why["zone"] = why.get("zone", 0) + 1
             continue
         # review-elite 3: near the mob, or near the main's way to it (the walk there passes it)
-        if ey and any(d2(_pos(b), p) <= ey or seg_dist(_pos(b), mp, p) <= ey for b in bigs if b is not m):
+        pack_pts = [x["pos"] for x in ((pair or {}).get("pack") or ([pair] if pair else []))]
+        if ey and any(d2(_pos(b), p) <= ey or seg_dist(_pos(b), mp, p) <= ey
+                      or any(d2(_pos(b), q) <= ey for q in pack_pts)        # review-pack 3: near a companion too
+                      for b in bigs if b is not m):
             why["elite_near"] = why.get("elite_near", 0) + 1
             continue
         if wet and not cfg.get("water_ok") and under_water(p, wet):
