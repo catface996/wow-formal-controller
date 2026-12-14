@@ -208,6 +208,7 @@ SWIM_YD_S, REACH_DETOUR, REACH_SPARE_S = 4.7, 1.3, 5.0
 # another member stands on dry ground: its own status at most this old says swimming false (the collector's default
 # status_s 2 plus a round; live status_s is 1)
 MEMBER_DRY_FRESH_S = 3.0
+UP_FIRST_DZ = 2.0   # a "shallow" surfacing whose air was less than this above it: "up" first (msg_49e5979142f6 (2))
 UP_TRIES = 1   # "up" windows an episode (the Supervisor: at most one try, or none)
 # its own dry points (W2): a status this fresh saying "not swimming" marks where it stands now (a run of 1.5 s is ~10
 # yd: a point taken right as it walked into the water can lie that far in; the progress check then moves on); one point
@@ -943,9 +944,17 @@ def _target(c, how, pos, r, ep):
 def _pick(c, pos, r, ep):
     """The first way in WAYS with a point now -> (way, point, extra, {skipped way: why}, again); every known point
     failed: they count again once (again True, ep["failed"] emptied; "up" stays tried); nothing at all: way None."""
+    # wow commander msg_49e5979142f6 (2): a "shallow" surfacing (stage 1, stopped a moment just under the surface,
+    # air a step away; 2026-12-14 05:35 / 05:38 Owentank mid-swim was taken back 9-23 yd to its start, dry_own): "up"
+    # where it is first, the dry ways only after that try
+    # where the air was less than UP_FIRST_DZ above it (just under the surface; Duskwood 08:41 / Menethil 12-10 with
+    # their air 2.4-2.5 yd up still take the dry ways first, as before)
+    sh = ep.get("shallow") or {}
+    first = ep.get("surfacing") == "shallow" and _num(sh.get("air_dz")) and sh["air_dz"] < UP_FIRST_DZ
+    ways = ("up",) + tuple(w for w in WAYS if w != "up") if first else WAYS
     for again in (False, True):
         skipped = {}
-        for way in WAYS:
+        for way in ways:
             to, extra = _target(c, way, pos, r, ep)
             if to is not None:
                 return way, to, extra, skipped, again
@@ -1092,6 +1101,8 @@ def w_stalled(c):
 def t_unfollow(c):
     ep, r, why = _ep(c), _r(c), _due(c)
     ep["unfollowed"], ep["surfacing"] = c.now, why
+    if why == "shallow":
+        ep["shallow"] = shallow(c)   # _pick: "up" first when its air was just above (msg_49e5979142f6 (2))
     early, pos = why in EARLY, c.my.get("pos")
     log(c, "unfollow", lambda: {"early": early, "following": bool(c.memory.get("follow")), "left_s": r["left_s"],
                                 "at": _p(pos), **({"main_up": True} if why == "main_up" else {}),

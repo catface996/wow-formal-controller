@@ -2064,12 +2064,13 @@ def b_follow(c, drink_hold=True):
         surf = None
     if surf:
         p = c.my["pos"]
+        if f:   # msg_49e5979142f6 (1): a follow still on drags it down even past a move_to: stopped first
+            return {"do": "stop_follow", "why": f"{main['name']} swims at the surface {d:.0f} yd: no follow"}
         if surf["under"]:
             return go(c, [p[0], p[1], surf["z"] + breath.SURFACE_UP_YD],
                       f"under water, {main['name']} swims at the surface: up first (no follow)", FOLLOW_MOVE_S) or HOLD
         if d <= FOLLOW_MAX_YD:
-            return {"do": "stop_follow", "why": f"{main['name']} swims at the surface {d:.0f} yd: no follow"} if f \
-                else HOLD
+            return HOLD
         return go(c, [main["pos"][0], main["pos"][1], surf["z"]],
                   f"{main['name']} swims at the surface {d:.0f} yd: to it at the surface (no follow)",
                   FOLLOW_MOVE_S) or HOLD

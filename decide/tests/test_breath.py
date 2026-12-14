@@ -1613,6 +1613,20 @@ class MainAtTheSurface(unittest.TestCase):
             got.append(act(p.round()[HEAL]).get("do"))
         self.assertEqual(got, ["stop_follow", None, None, None])
 
+    def test_a_follow_on_is_stopped_before_the_first_move(self):
+        """msg_49e5979142f6 (1): a follow still on drags it to the bottom even after a move_to: stop_follow first."""
+        p = self.party(FROST)
+        on_land(p, FROST, pos=(0.0, 0.0, 1.0))
+        on_land(p, TANK, pos=(20.0, 0.0, 1.0))
+        self.assertEqual(act(p.round()[FROST]).get("do"), "follow")
+        got = []
+        for k in range(3):
+            under(p, FROST, 52, pos=(0.0, 0.0, -14.9))
+            under(p, TANK, None, pos=(40.0, 0.0, -1.9))
+            got.append(act(p.round()[FROST]))
+        self.assertEqual([g.get("do") for g in got][:2], ["stop_follow", "move"])
+        self.assertEqual(got[1]["pos"], [0.0, 0.0, 0.1], "then up where it is")
+
     def test_on_dry_ground_toward_a_main_at_the_surface_a_move_not_a_follow(self):
         p = self.party(HEAL)
         n0 = len(p.games[HEAL].acts())
@@ -1963,8 +1977,21 @@ class ShallowStuck(unittest.TestCase):
         self.assertTrue(u["early"])
         self.assertEqual(u["shallow"], {"air_yd": 4.7, "air_dz": 0.2, "air_age_s": 11.0})
         surf = next(r for r in lines(p, HEAL) if r["breath"] == "surface")
-        self.assertEqual((surf["how"], surf["why"], surf["early"], round(surf["left_s"])), ("dry_own", "first", True, 49))
+        # msg_49e5979142f6 (2): its air 0.2 yd up (under UP_FIRST_DZ): "up" where it is first (was dry_own)
+        self.assertEqual((surf["how"], surf["why"], surf["early"], round(surf["left_s"])), ("up", "first", True, 49))
         self.assertFalse([r for r in lines(p, HEAL) if r["breath"] == "warning"], "never down to 20 s")
+
+    def test_air_just_above_up_first_air_2_yd_or_more_up_the_dry_ways_as_before(self):
+        """msg_49e5979142f6 (2), 2026-12-14 05:35 / 05:38 Arathi: Owentank stopped a moment mid-swim, its air 1.4 / 0.8
+        yd up, was taken back 9-23 yd to where it set off (dry_own). Air under UP_FIRST_DZ above: "up" where it is
+        first (a move straight up at its x, y); 2 yd or more (Duskwood 08:41, Menethil: 2.4-2.5): dry_own as before."""
+        for air_z, how in ((19.3 + 1.4, "up"), (19.3 + 2.4, "dry_own")):
+            p, first = self.replay(air=(-11052.0, 518.5, air_z))
+            self.assertEqual(first, (50, "unfollow", "stop_follow"), air_z)
+            surf = next(r for r in lines(p, HEAL) if r["breath"] == "surface")
+            self.assertEqual(surf["how"], how, air_z)
+            if how == "up":
+                self.assertEqual(surf["to"][:2], [-11049.4, 522.4], "straight up where it is")
 
     def test_stage_1_surfacing_goes_on_until_it_breathes(self):
         p, _ = self.replay(rounds=14)
@@ -2306,7 +2333,9 @@ class Hillsbrad20261209(unittest.TestCase):
             self.assertEqual([r["to_ref"]["member"] for r in surf[1:4]], ["Owenlight", "Owenblade", "Owenlight"], n)
             self.assertEqual((surf[1]["to"], surf[1]["to_ref"]["yd"], surf[1]["to_ref"]["yd_2d"], surf[2]["to"]),
                              ([-782.0, -282.0, 20.0], 8.7, 4.6, [-783.0, -278.0, 20.0]), n)
-            self.assertEqual(surf[0]["skipped"], {"dry_own": "none", "dry_member": "near", "dry_main": "near"}, n)
+            # msg_49e5979142f6 (2): a shallow surfacing with its air level with it: "up" is tried first, no dry way
+            # looked at before it (was: skipped dry_own none, dry_member / dry_main near; the same pick)
+            self.assertNotIn("skipped", surf[0], n)
             self.assertEqual({k: surf[1]["skipped"][k] for k in ("up", "air")}, {"up": "tried", "air": "here"}, n)
             self.assertNotIn("none", [r["how"] for r in surf], f"{n}: never without a way (77c5a1d: none after the up)")
             moves = [c[2] for c in self.p.games[n].acts() if c[1] == "move_to"]
