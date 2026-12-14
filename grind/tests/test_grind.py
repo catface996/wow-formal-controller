@@ -67,6 +67,7 @@ class Pick(unittest.TestCase):
             self.assertIsNone(m, rank)
             self.assertIn("精英 Deepstrider Giant", why)
             self.assertIn("50 码外", why)
+            self.assertNotIn("50", why.split("；视野里的怪")[0], "the runner's log key without the distance")
         m, _ = core.pick(record([mob(1, 30), mob(9, -65, rank="elite")]), "Owentank", C, [0, 0])
         self.assertEqual(m["id"], "1")
         m, _ = core.pick(record([mob(1, 30), mob(9, -50, rank="elite", reaction="friendly")]), "Owentank", C, [0, 0])

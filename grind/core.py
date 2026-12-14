@@ -199,8 +199,9 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     near_main = sorted((d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey) if ey else []
     if near_main:
         d, b = near_main[0][0], near_main[0][1]
-        return None, (f"没有合适的怪：精英 {b.get('name')}（{b.get('level')} 级 {b.get('rank')}）在主力 {d:.0f} 码外"
-                      f"（{ey:g} 码内不拉怪），等它走开")
+        # the distance after "；视野里的怪": the runner logs a new line only when the part before it changes
+        return None, (f"没有合适的怪：精英 {b.get('name')}（{b.get('level')} 级 {b.get('rank')}）在主力 {ey:g} 码内，"
+                      f"不拉怪，等它走开；视野里的怪：它在 {d:.0f} 码外")
     named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
              and str(m.get("name") or "").lower() in names]       # a neutral one only when it is a target
     out, why = [], {}
