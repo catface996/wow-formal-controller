@@ -1,6 +1,7 @@
 """longmove/config.json: every key optional, defaults below. A bad value (wrong type or out of its range) falls back
 to its default and is reported."""
 import json
+import math
 from pathlib import Path
 
 from longmove.danger import CAPITALS
@@ -340,13 +341,18 @@ DEFAULTS["ship_shore"] = [
 ]
 
 
+def _fin(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
 def _num3(q):
-    return isinstance(q, list) and len(q) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in q)
+    return isinstance(q, list) and len(q) == 3 and all(_fin(x) for x in q)
 
 
 def _shore_entry(e):
-    return (isinstance(e, dict) and isinstance(e.get("at"), list) and len(e["at"]) == 2
-            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in e["at"]) and _num3(e.get("dry"))
+    # review-shore 9: finite numbers only, no unknown keys (a typo like "vias" would drop the leg that matters)
+    return (isinstance(e, dict) and set(e) <= {"at", "via", "dry", "name"} and isinstance(e.get("at"), list)
+            and len(e["at"]) == 2 and all(_fin(x) for x in e["at"]) and _num3(e.get("dry"))
             and (e.get("via") is None or (isinstance(e["via"], list) and len(e["via"]) <= 5
                                           and all(_num3(q) for q in e["via"])))
             and (e.get("name") is None or isinstance(e["name"], str)))

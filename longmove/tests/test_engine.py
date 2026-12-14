@@ -5434,12 +5434,37 @@ class ShipShore(unittest.TestCase):
         self.assertIsNone(clear["way"])
         self.assertGreaterEqual(clear["t"], leave["t"])
 
+    def test_no_entry_dry_ones_are_not_pushed(self):
+        """review-shore 4: at a stop with no entry, those standing dry near the berth get no off-berth moves."""
+        wd, w = self.run_trip([])
+        clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
+        done = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "done")
+        self.assertFalse([c for c in wd.calls if c[2] == "move_to" and clear["t"] <= c[0] < done["t"]])
+
+    def test_skip_down_and_the_nearest_entry(self):
+        from longmove.engine import Walker
+        way = [[10.0, 0.0, -12.0], [10.0, 0.0, 8.0], [10.0, 50.0, 1.0]]
+        breathing = {"pos": [9.0, 0.0, -1.0], "breath": None}
+        self.assertTrue(Walker._skip_down(breathing, way, 0), "a guard surfaced him beside it: not back down")
+        self.assertFalse(Walker._skip_down({"pos": [40.0, 0.0, -1.0], "breath": None}, way, 0), "far: go there")
+        short = {"pos": [30.0, 0.0, -4.0], "breath": {"state": "draining", "remaining_sec": 20}}
+        self.assertTrue(Walker._skip_down(short, way, 0), "short of air: up instead")
+        plenty = {"pos": [30.0, 0.0, -4.0], "breath": {"state": "draining", "remaining_sec": 50}}
+        self.assertFalse(Walker._skip_down(plenty, way, 0))
+        self.assertFalse(Walker._skip_down(breathing, way, 2), "never the last (dry) point")
+        wd = AubWorld()
+        w = walker(wd, ship_near_yd=200.0)
+        got = w._shore_of([-3709.5, -575.1, 0.0])
+        self.assertEqual(got[0], [-3738.0, -562.0, -12.0], "the Auberdine berth's own way, not the Theramore pier's")
+
     def test_the_config_entry_checks(self):
         ok = config._ok
         self.assertTrue(ok("ship_shore", [self.WAY]))
         self.assertTrue(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, 3]}]))
         self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2]}]))
         self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, 3], "via": [[1, 2]]}]))
+        self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, float("nan")]}]))
+        self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, 3], "vias": [[1, 2, 3]]}]), "a typo")
         self.assertTrue(any(e["at"] == [-3709.5, -575.1] and e.get("via") for e in config.DEFAULTS["ship_shore"]),
                         "the navigator's Menethil Auberdine berth (msg_fb7d28056e44)")
 

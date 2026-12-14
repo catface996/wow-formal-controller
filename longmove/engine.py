@@ -234,6 +234,7 @@ LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from hi
 SHORE_TRIES = 2          # leave stage: move_tos to the stop's dry point before leave_transport (msg_4b37bf5b641e a)
 OFF_BERTH_YD = 25.0      # clear stage, no dry point known: swim this far straight away from the berth
 SHORE_ARRIVE_YD, SHORE_ARRIVE_DZ = 4.0, 3.0   # clear stage: at a way point this close (2-D) and in height
+SHORE_SKIP_YD, SHORE_AIR_S = 8.0, 30.0   # clear stage: an under-water way point skipped (_skip_down)
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
 JUMP_NEAR_YD = 30.0     # start jump: members this close (2-D) to the main are looked at / jump
@@ -6183,10 +6184,26 @@ class Walker:
         p = pt(at)
         if p is None:
             return None
-        for e in self.cfg.get("ship_shore") or []:
-            if d2(e["at"], p) <= self.cfg["ship_near_yd"]:
-                return [[float(x) for x in q] for q in list(e.get("via") or []) + [e["dry"]]]
-        return None
+        near = [e for e in self.cfg.get("ship_shore") or [] if d2(e["at"], p) <= self.cfg["ship_near_yd"]]
+        if not near:
+            return None
+        e = min(near, key=lambda x: d2(x["at"], p))      # review-shore 8: the nearest entry, not the first
+        return [[float(x) for x in q] for q in list(e.get("via") or []) + [e["dry"]]]
+
+    @staticmethod
+    def _skip_down(m, way, i):
+        """review-shore 2 / 3: way point i lies under water below him (SHORE_ARRIVE_DZ or more lower) and is not the
+        last: skipped when he breathes within SHORE_SKIP_YD (2-D) of it (a guard surfaced him: not back down), or when
+        his bar drains with less than SHORE_AIR_S left (up instead: the next point)."""
+        p, q = pt((m or {}).get("pos")), way[i]
+        if p is None or i >= len(way) - 1 or q[2] > p[2] - SHORE_ARRIVE_DZ:
+            return False
+        b = (m or {}).get("breath")
+        drains = isinstance(b, dict) and b.get("state") == "draining"
+        if drains:
+            left = b.get("remaining_sec")
+            return isinstance(left, (int, float)) and left < SHORE_AIR_S
+        return d2(p, q) <= SHORE_SKIP_YD
 
     @staticmethod
     def _reached(m, q, prev):
@@ -6209,7 +6226,9 @@ class Walker:
         d = math.hypot(dx, dy) or 1.0
         if d < 0.5:
             dx, dy, d = 1.0, 0.0, 1.0
-        return [p[0] + dx / d * OFF_BERTH_YD, p[1] + dy / d * OFF_BERTH_YD, berth[2] + 1.0 if len(berth) > 2 else p[2]]
+        # (only swimmers get it, review-shore 4/5: the surface, not below a pier deck: max of his z and the berth's)
+        return [p[0] + dx / d * OFF_BERTH_YD, p[1] + dy / d * OFF_BERTH_YD,
+                max(p[2], berth[2]) + 1.0 if len(berth) > 2 else p[2]]
 
     def _ashore(self, alive, mem, now, shore=None):
         """After a ship's leave (wow commander 2026-12-13 msg_617efcead327: Owenfrost left the ship at Menethil into the
@@ -6495,19 +6514,29 @@ class Walker:
             berth = pt(r.get("arrived_at"))
             docked = car is not None and car.get("state") == "docked"
             way, idx, sent = self._shore_of(berth), r.setdefault("clear_i", {}), r.setdefault("clear_sent", {})
+            # review-shore 1: one back aboard (a surfacing under the hull): off again while it lies docked; it sailed
+            # with him: the party is split
+            aboard = [n for n in alive if mem[n].get("transport") and not self._left_behind(mem[n], car)]
+            if aboard and not docked and car is not None:
+                return self._stop(f"{'、'.join(aboard)} 下{what}后又被带上船，{what}开了，队伍分开了", split=True)
+            dry_mates = [n for n in alive if mem[n].get("swimming") is False and not mem[n].get("transport")]
             if way is not None:
                 # msg_fb7d28056e44: each one walks the way off in turn (under water from the hull, up, the shallows)
                 for n in alive:
                     i = idx.get(n, 0)
-                    while i < len(way) and self._reached(mem[n], way[i], way[i - 1] if i else None):
+                    while i < len(way) and (self._reached(mem[n], way[i], way[i - 1] if i else None)
+                                            or self._skip_down(mem[n], way, i)):
                         i += 1
                     if i != idx.get(n, 0):
                         idx[n] = i
                         sent.pop(n, None)
                 todo = [n for n in alive if idx.get(n, 0) < len(way)]
             else:
-                todo = [n for n in alive if berth is not None and pt(mem[n].get("pos")) is not None
-                        and d2(pt(mem[n]["pos"]), berth) < c["ship_clear_yd"]] if docked else []
+                # review-shore 4: only those in the water near the berth (dry ones on the pier stay where they are);
+                # with a teammate on dry ground _ashore's move to him stands
+                todo = [n for n in alive if docked and berth is not None and pt(mem[n].get("pos")) is not None
+                        and mem[n].get("swimming") is True and d2(pt(mem[n]["pos"]), berth) < c["ship_clear_yd"]
+                        and not dry_mates] + [n for n in aboard if docked]
             if not todo or now - r["t0"] > c["ship_clear_max_s"]:
                 self.log("ride_stage", stage="done", **({"clear": "timeout", "left": todo} if todo else {}))
                 if todo and way is not None:
@@ -6516,9 +6545,13 @@ class Walker:
             for n in todo:
                 if now - sent.get(n, -1e9) < c["resend_s"] + 1:
                     continue
-                to = way[idx.get(n, 0)] if way is not None else self._off_berth(pt(mem[n]["pos"]), berth)
                 try:
-                    self._call(n, "move_to", x=round(to[0], 2), y=round(to[1], 2), z=round(to[2], 2))
+                    if n in aboard and way is None:
+                        self._call(n, "leave_transport", now=True)
+                    else:
+                        to = way[idx.get(n, 0)] if way is not None else self._off_berth(pt(mem[n]["pos"]), berth)
+                        self._call(n, "move_to", now=n in aboard, x=round(to[0], 2), y=round(to[1], 2),
+                                   z=round(to[2], 2))
                 except Exception:  # noqa: BLE001  logged in _call; again after resend_s
                     pass
                 sent[n] = now
