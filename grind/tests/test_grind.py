@@ -790,16 +790,45 @@ class EliteOk(unittest.TestCase):
         self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
 
     def test_named_elite_is_no_reason_to_hold_off_a_normal_pull(self):
-        rec = record([mob(1, 30, level=36), mob(2, -45, level=38, rank="elite", name="Kurzen Elite", y=40)],
+        """review-grind-elite-ok tests: the elite 50 yd from the main, more than 60 from the normal one."""
+        rec = record([mob(1, 30, level=36), mob(2, -40, level=38, rank="elite", name="Kurzen Elite", y=30)],
                      **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", C, [0, 0])[0], "without the flag it holds off")
         self.assertIsNotNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_a_named_elite_too_high_still_holds_off(self):
+        rec = record([mob(1, 30, level=36), mob(2, -40, level=43, rank="elite", name="Kurzen Elite", y=30)],
+                     **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_a_normal_mob_near_a_named_elite_is_not_pulled(self):
+        rec = record([mob(1, 30, level=36), mob(2, 30, level=38, rank="elite", name="Kurzen Elite", y=25)],
+                     **{n: {"level": 37} for n in NAMES})
+        got = core.pick(rec, "Owentank", self.cfg(), [0, 0])[0]
+        self.assertTrue(got is None or got["id"] != "1")
+
+    def test_two_named_elites_near_each_other_none(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite"),
+                      mob(2, 30, level=38, rank="elite", name="Kurzen Elite", y=25)], **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_an_npc_with_the_name_is_not_picked(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite", kind="npc")],
+                     **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
 
     def test_its_fight_is_not_abnormal_but_another_elite_is(self):
         on = {"attacking": "Owentank"}
-        rec = record([mob(1, 3, level=38, rank="elite", name="Kurzen Elite", **on)])
+        rec = record([mob(1, 3, level=38, rank="elite", name="Kurzen Elite", **on)], **{n: {"level": 37} for n in NAMES})
         self.assertEqual(core.fight_trouble(rec, "Owentank", self.cfg()), [])
         rec = record([mob(1, 3, level=38, rank="elite", name="Other Elite", **on)])
         self.assertTrue(core.fight_trouble(rec, "Owentank", self.cfg()))
+        rec = record([mob(1, 3, level=45, rank="elite", name="Kurzen Elite", **on)], **{n: {"level": 37} for n in NAMES})
+        self.assertTrue(core.fight_trouble(rec, "Owentank", self.cfg()), "review 2: too high")
+        rec = record([mob(1, 3, level=38, rank="elite", name="Kurzen Elite", **on), mob(2, 4, **on)],
+                     **{n: {"level": 37} for n in NAMES})
+        self.assertTrue(any("Kurzen Elite" in x for x in core.fight_trouble(rec, "Owentank", self.cfg(), expect=2)),
+                        "review 2: with another mob on the party")
 
     def test_walks_ignore_it(self):
         w = World()

@@ -39,8 +39,8 @@ DEFAULTS = {
     "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
     "near_center_yd": 30.0,   # the main this close to a centre counts as there
     "center_dz_yd": 30.0,     # ... and this far above / below its z: a warning line (center z_far)
-    "water_ok": False,
-    "elite_ok": [],           # --elite-ok: elite / rare names pulled too, one alone, <= main + ELITE_OK_ABOVE (msg_9e4a4e5dc2e3)        # True (--water-ok): mobs below the water are pulled too (under_water)
+    "water_ok": False,        # True (--water-ok): mobs below the water are pulled too (under_water)
+    "elite_ok": [],           # --elite-ok: elite / rare names pulled too, one alone, <= main + ELITE_OK_ABOVE (msg_9e4a4e5dc2e3)
 }
 # wow commander 2026-12-13 msg_0b6b1de2af6c (23:15-23:30 STV: grind pulled Snapjaw Crocolisks in the river, the five
 # dived again and again, down to 15.5 s of breath): a mob within WET_NEAR_YD (2-D) of a point someone was under water
@@ -130,6 +130,13 @@ def line_zone(a, b, zones):
 # at most the main's level, the companion untouched; a non-target companion is fine (it dies too)
 PAIR_AFTER_S, PAIR_YD = 60.0, 10.0
 ELITE_OK_ABOVE = 3   # wow commander msg_9e4a4e5dc2e3: an --elite-ok one at most the main's level + 3
+
+
+def _elite_pickable(m, eok, lv):
+    """An --elite-ok one grind could pull: named, a creature, a known level at most lv + ELITE_OK_ABOVE."""
+    return (str(m.get("name") or "").lower() in eok and m.get("kind") in (None, "creature")
+            and isinstance(m.get("level"), (int, float)) and isinstance(lv, (int, float))
+            and m["level"] <= lv + ELITE_OK_ABOVE)
 
 
 def elite_ok_names(cfg):
@@ -236,11 +243,13 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     # msg_8deacd5ac8d6 (1): a living hostile elite / rare / boss within elite_yd of the main: no pull at all (it may
     # walk into the fight); one within elite_yd of a mob: not that mob
     eok = elite_ok_names(cfg)
-    # msg_9e4a4e5dc2e3: an --elite-ok name is a target here, not a reason to hold off (any other elite still is)
-    bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG
-            and str(m.get("name") or "").lower() not in eok]
+    bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG]
     ey = cfg.get("elite_yd", DEFAULTS["elite_yd"])
-    near_main = [(d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey] if ey else []
+    # msg_9e4a4e5dc2e3, review-grind-elite-ok 1: an --elite-ok one grind may pull itself (a creature at most
+    # main + ELITE_OK_ABOVE) is no reason to hold off near the main; it still keeps other mobs within elite_yd of it
+    # (and of the way to them) from being pulled, and any other elite holds off as before
+    pickable = {id(b) for b in bigs if _elite_pickable(b, eok, lv)}
+    near_main = [(d2(_pos(b), mp), b) for b in bigs if id(b) not in pickable and d2(_pos(b), mp) <= ey] if ey else []
     named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
              and str(m.get("name") or "").lower() in names]       # a neutral one only when it is a target
     out, why = [], {}
@@ -358,9 +367,12 @@ def fight_trouble(record, main, cfg, expect=1):
     if len(on) > max(1, expect):
         out.append(f"{len(on)} 只怪在打队伍")
     eok = elite_ok_names(cfg)
+    lv = (ms.get(main) or {}).get("level")
     for m in on:
-        if m.get("kind") == "npc" or (str(m.get("rank") or "").lower() in BIG
-                                      and str(m.get("name") or "").lower() not in eok):   # msg_9e4a4e5dc2e3
+        # msg_9e4a4e5dc2e3, review-grind-elite-ok 2: an --elite-ok one is no abnormal fight only when grind could
+        # have pulled it (its level) and it is the only mob on the party
+        ok_big = _elite_pickable(m, eok, lv) and len(on) == 1
+        if m.get("kind") == "npc" or (str(m.get("rank") or "").lower() in BIG and not ok_big):
             out.append(f"{m.get('name')}（{m.get('rank') or m.get('kind')}）在打队伍")
     for n, m in ms.items():
         hp = _pct(m.get("hp"))
