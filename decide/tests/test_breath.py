@@ -1587,31 +1587,37 @@ class MainAtTheSurface(unittest.TestCase):
                     got.append(act(d))
             self.assertNotIn("follow", tools(p, who, n0), who)
             self.assertTrue(got, who)
-            self.assertEqual(got[0]["pos"], [-2370.0, -1792.0, -1.9], who)
+            # the first round: one stop_follow (review-surface2 5: also with no follow in memory), the move next
+            self.assertEqual(got[0]["pos"], [-2367.0, -1794.0, -1.9], who)
+            self.assertEqual(tools(p, who, n0)[0], "stop_follow", who)
             self.assertEqual(got[0]["why"], "Owentank swims at the surface 37 yd: to it at the surface (no follow)")
 
     def test_under_water_it_goes_up_where_it_is_first(self):
         p = self.party(FROST)
-        under(p, FROST, 55, pos=(-2366.0, -1797.0, -21.3))
-        under(p, TANK, None, pos=(-2365.0, -1795.0, -1.9))
-        d = p.round()[FROST]
+        for left in (56, 55):                                         # one stop_follow first (review-surface2 5)
+            under(p, FROST, left, pos=(-2366.0, -1797.0, -21.3))
+            under(p, TANK, None, pos=(-2365.0, -1795.0, -1.9))
+            d = p.round()[FROST]
         self.assertEqual((act(d).get("do"), act(d).get("pos")), ("move", [-2366.0, -1797.0, 0.1]))
         self.assertEqual(act(d)["why"], "under water, Owentank swims at the surface: up first (no follow)")
 
     def test_below_the_surface_before_its_bar_shows(self):
         p = self.party(HEAL)
-        under(p, HEAL, None, pos=(0.0, 0.0, -6.0))                       # swimming, 4.1 yd under the main's z
-        under(p, TANK, None, pos=(10.0, 0.0, -1.9))
-        self.assertEqual(act(p.round()[HEAL]).get("pos"), [0.0, 0.0, 0.1])
+        for _ in range(2):                                               # one stop_follow first
+            under(p, HEAL, None, pos=(0.0, 0.0, -6.0))                   # swimming, 4.1 yd under the main's z
+            under(p, TANK, None, pos=(10.0, 0.0, -1.9))
+            a = act(p.round()[HEAL])
+        self.assertEqual(a.get("pos"), [0.0, 0.0, 0.1])
 
     def test_the_z_test_only_near_the_main_and_with_a_fresh_status(self):
         """review-surface 2: 2 yd lower 40 yd off (a river stepping down) or its own status stale: not "under", it
         swims to the main."""
         for heal_at, age in (((0.0, 0.0, -6.0), 0.2), ((30.0, 0.0, -6.0), 11.0)):
             p = self.party(HEAL)
-            under(p, HEAL, None, pos=heal_at, age=age)
-            under(p, TANK, None, pos=(40.0, 0.0, -1.9))
-            a = act(p.round()[HEAL])
+            for _ in range(2):                                           # one stop_follow first
+                under(p, HEAL, None, pos=heal_at, age=age)
+                under(p, TANK, None, pos=(40.0, 0.0, -1.9))
+                a = act(p.round()[HEAL])
             self.assertEqual(a.get("pos"), [40.0, 0.0, -1.9], (heal_at, age))
 
     def test_near_the_main_a_follow_on_is_stopped_then_it_holds(self):
@@ -1653,6 +1659,64 @@ class MainAtTheSurface(unittest.TestCase):
         self.assertEqual(poss[0], [0.0, 0.0, 0.1])
         self.assertIn([12.0, 0.0, -1.9], poss, got)
         self.assertNotIn("follow", [a.get("do") for a in got])
+
+    def test_arathi_05_59_the_main_s_bar_drains_12_s_at_the_surface_no_follow(self):
+        """review-surface2 1 / live 05:59:01-05:59:13: Owentank breathed at z -1.9, then his bar drained 12 s at the
+        same z (A_breath's stuck surfacing at 05:59:11); Owenfrost's guard sent five server follows (34-14 yd) that
+        took him to z -24. Now: still "at the surface" (the kept z) while within 2 yd of it, SURFACE_KEEP_S."""
+        p = self.party(FROST)
+        n0 = len(p.games[FROST].acts())
+        under(p, FROST, None, pos=(-2226.7, -1856.9, -2.0))
+        under(p, TANK, None, pos=(-2258.5, -1848.1, -1.9))           # it breathes at the surface
+        p.round()
+        for k in range(12):
+            under(p, FROST, None, pos=(-2226.7 - k, -1856.9, -2.0))
+            under(p, TANK, 59 - k, pos=(-2258.5, -1848.1, -1.9))     # draining at the same z
+            p.round()
+        self.assertNotIn("follow", tools(p, FROST, n0))
+        self.assertIn("move_to", tools(p, FROST, n0))
+
+    def test_a_main_that_really_dives_is_no_longer_at_the_surface(self):
+        p = self.party(FROST)
+        under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+        under(p, TANK, None, pos=(30.0, 0.0, -1.9))
+        p.round()
+        under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+        under(p, TANK, 58, pos=(30.0, 0.0, -6.0))                    # 4.1 yd below its last breath
+        d = p.round()[FROST]
+        self.assertNotIn("swims at the surface", act(d).get("why") or "")
+
+    def test_deep_with_swimming_false_still_goes_up_first(self):
+        """Live 05:59:16: Owenfrost at z -16.3 read swimming false, no bar: the move to the main went along the bottom
+        to z -23. The z test no longer asks for swimming."""
+        p = self.party(FROST)
+        for _ in range(2):                                           # one stop_follow first
+            under(p, FROST, None, pos=(-2258.0, -1844.4, -16.3), swimming=False)
+            under(p, TANK, None, pos=(-2246.9, -1840.8, -1.9))
+            a = act(p.round()[FROST])
+        self.assertEqual(a.get("pos"), [-2258.0, -1844.4, 0.1])
+
+    def test_after_a_no_main_stop_it_waits_for_the_main_to_stay(self):
+        """review-surface2 6: memory follow_lost (a "no main" stop): the surface branch also waits for main_steady."""
+        p = self.party(HEAL)
+        under(p, HEAL, None, pos=(0.0, 0.0, -2.0))
+        under(p, TANK, None, pos=(30.0, 0.0, -1.9))
+        p.round()
+        p.guards[HEAL].memory["follow_lost"] = p.now[0]
+        under(p, HEAL, None, pos=(0.0, 0.0, -2.0))
+        under(p, TANK, None, pos=(30.0, 0.0, -1.9))
+        d = p.round()[HEAL]
+        self.assertIsNone(d["action"])
+
+    def test_an_accepted_unstuck_forgets_the_shallow_air_point(self):
+        """review-surface2 3: a new place after an unstuck: no "up" first again from the old air point."""
+        from types import SimpleNamespace
+        ep = {"surfacing": "shallow", "shallow": {"air_yd": 1.0, "air_dz": 0.5, "air_age_s": 3.0}, "up_n": 1,
+              "up": {"how": "dry_own"}, "stalls": 2, "failed": [1]}
+        c = SimpleNamespace(name=HEAL, now=1000.0, flags={}, memory={breath.EPISODE: ep}, my={"pos": [0, 0, 0]})
+        breath.learn_unstuck(c, {"do": "unstuck"}, {"ok": True, "reply": "ok"})
+        self.assertNotIn("shallow", c.memory[breath.EPISODE])
+        self.assertEqual(c.memory[breath.EPISODE]["up_n"], 0)
 
     def test_on_dry_ground_toward_a_main_at_the_surface_a_move_not_a_follow(self):
         p = self.party(HEAL)

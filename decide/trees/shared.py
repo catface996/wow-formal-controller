@@ -2060,11 +2060,16 @@ def b_follow(c, drink_hold=True):
     # Just surfaced (small-4 B, below, as before): onto a dry point ashore_point finds, on dry ground the shore wait;
     # floating in open water (breath.open_water: no dry point within SHORE_MAX_YD) it swims after the main too
     surf = breath.main_surface(c, main)
+    if surf and not f and "follow_lost" in m and not main_steady(c):
+        return HOLD   # review-surface2 6: after a "no main" stop the main must stay first, as for the follow below
     if surf and breath.surfaced_lately(c) and (c.me.get("swimming") is not True or not breath.open_water(c)):
         surf = None   # review-surface 1: small-4 B keeps it while any dry point is near (no shore / main ping-pong)
     if surf:
         p = c.my["pos"]
-        if f:   # msg_49e5979142f6 (1): a follow still on drags it down even past a move_to: stopped first
+        # msg_49e5979142f6 (1): a follow still on drags it down even past a move_to: stopped first; also once when the
+        # memory has none (refollow forgets a refused one without a stop; review-surface2 5), once a main-swim stretch
+        if f or not m.get("surface_unfollowed"):
+            m["surface_unfollowed"] = c.now
             return {"do": "stop_follow", "why": f"{main['name']} swims at the surface {d:.0f} yd: no follow"}
         if surf["under"]:
             act = go(c, [p[0], p[1], surf["z"] + breath.SURFACE_UP_YD],
@@ -2080,6 +2085,7 @@ def b_follow(c, drink_hold=True):
         return go(c, [main["pos"][0], main["pos"][1], surf["z"]],
                   f"{main['name']} swims at the surface {d:.0f} yd: to it at the surface (no follow)",
                   FOLLOW_MOVE_S) or HOLD
+    m.pop("surface_unfollowed", None)
     after = breath.surfaced_lately(c)
     if after:
         if breath.main_wet(c, main["name"]):

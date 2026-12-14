@@ -477,6 +477,9 @@ def main_dry(c, name):
 
 
 SURFACE_UNDER_YD = 2.0   # main_surface: this far below the main's z (the surface) counts as under water
+SURFACE_KEEP_S = 30.0    # main_surface: a main that breathed at the surface this recently, draining reads since
+                         # (live 05:59:01-05:59:13: Owentank's bar drained 12 s at the same z -1.9, then A_breath)
+MAIN_SURF = "breath_main_surface"   # memory key: the main's last breath at the surface {name, t, z}
 SURFACE_UNDER_NEAR_YD = 15.0   # main_surface: the z-only "under" test within this 2-D distance of the main
 SURFACE_UP_YD = 2.0      # main_surface: the rise goes to the main's z plus this (a swimmer stops at the surface)
 
@@ -492,15 +495,29 @@ def main_surface(c, main):
         return None
     col, age = c.collected.get(name) or {}, status_age(c, name)
     its, mine = _z((main or {}).get("pos")), _z(c.my.get("pos"))
-    if age is None or age > STALE_S or col.get("swimming") is not True or drains(c, name) or its is None \
-            or mine is None:
+    if age is None or age > STALE_S or col.get("swimming") is not True or its is None or mine is None:
         return None
+    kept = c.memory.get(MAIN_SURF) or {}
+    if drains(c, name):
+        # review-surface2 1: draining reads of a main at the surface (live: Owentank at z -1.9 drained 12 s at the
+        # same z, 05:59:01-05:59:13; Owenfrost's follows meanwhile took him to z -24) are no dive: still "at the
+        # surface" for SURFACE_KEEP_S after its last breath,
+        # while it stays within SURFACE_UNDER_YD of that z (the surface: the kept z)
+        if kept.get("name") != name or c.now - float(kept.get("t") or -1e9) > SURFACE_KEEP_S \
+                or its < float(kept["z"]) - SURFACE_UNDER_YD:
+            return None
+        its = float(kept["z"])
+    else:
+        c.memory[MAIN_SURF] = {"name": name, "t": c.now, "z": its}
     r, own_age, pos = reading(c), status_age(c), c.my.get("pos")
     # review-surface 2: the z test only with its own status fresh and the main close in 2-D (a river stepping down,
     # a main just up a dock: 2 yd lower 40 yd off is no "under water")
     under = bool(r and not r.get("stale") and r["draining"] and r.get("swimming") is not False) \
-        or (c.me.get("swimming") is True and own_age is not None and own_age <= STALE_S
-            and its - mine >= SURFACE_UNDER_YD and dist(pos, main["pos"]) <= SURFACE_UNDER_NEAR_YD)
+        or (own_age is not None and own_age <= STALE_S
+            and its - mine >= SURFACE_UNDER_YD and _d2(pos, main["pos"]) <= SURFACE_UNDER_NEAR_YD)
+    # (no "swimming" asked for the z test: live 05:59:16 Owenfrost at z -16.3 read swimming false with no bar, the
+    # move to the main at the surface went along the bottom to z -23; a member on dry ground 2 yd below a main
+    # within 15 yd gets a rise that does not move it, then the stuck rise's move to the main, shared.b_follow)
     return {"z": its, "under": under}
 
 
@@ -1196,6 +1213,7 @@ def learn_unstuck(c, action, result):
         ep = _ep(c)
         if ep:
             ep["failed"], ep["up_n"], ep["up"], ep["stalls"] = [], 0, None, 0   # a new place: the ways count again
+            ep.pop("shallow", None)   # review-surface2 3: its old air point says nothing here: no "up" first again
     else:
         m = re.search(r"ready_in_s['\"]?\s*[:=]\s*(\d+)", str(res.get("error") or ""))
         u["until"] = c.now + (float(m.group(1)) if m else UNSTUCK_COOLDOWN_S)
@@ -1213,7 +1231,10 @@ def t_resend_keep(c):
 
 def t_stalled(c):
     ep = _ep(c)
-    ep["stalls"] = (ep.get("stalls") or 0) + 1
+    # review-surface2 4: the "up" tried first of a shallow surfacing is no stall towards UNSTUCK_FAILS (unstuck after
+    # two dry ways, as before the up-first)
+    if not ((ep.get("up") or {}).get("how") == "up" and ep.get("shallow")):
+        ep["stalls"] = (ep.get("stalls") or 0) + 1
     yd = round(progress(c), 1)
     _fail(ep)
     return _go(c, "no_progress", progress_yd=yd)
