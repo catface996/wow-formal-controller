@@ -1939,8 +1939,12 @@ class Walker:
         c = self.cfg
         to = seg.get("to") or {}
         nxt = self.segments[self.seg_i + 1] if self.seg_i + 1 < len(self.segments) else None
+        dz = to.get("detour_zone")
+        same_zone = dz == [force["x"], force["y"], force["r"]] or (
+            force.get("danger") and isinstance(dz, list) and len(dz) == 3 and dz[2] == force["r"]
+            and d2(dz, [force["x"], force["y"]]) <= DETOUR_SAME_YD)   # a danger place: the mob's sighting moves a bit
         if seg.get("basis") != "detour" or to.get("kind") != "point" or not nxt or nxt.get("kind") != "walk" \
-                or to.get("detour_zone") != [force["x"], force["y"], force["r"]]:
+                or not same_zone:
             return False
         chk = nxt.get("check") or {}
         t2 = (pt(chk.get("actual_end")) if chk.get("state") == "verified" else None) or pt((nxt.get("to") or {}).get("pos"))
@@ -1966,6 +1970,10 @@ class Walker:
             if cause:   # review-plan-detour item 3: the walk-time go-round of a point path_plan refused
                 self._stop(f"去绕路点 {r1(t)}（{why}）时 path_plan 回答 {cause}，从这里换更远的绕路点（余量 "
                            f"{'、'.join(f'{x:g}' for x in tried)} 码）也没有能走的：交回给执行者，请手动给一个中转点")
+            elif force.get("danger"):   # review-danger-same 1: a mob, not a zone's edge
+                self._stop(f"去绕行点 {r1(t)} 的路线又经过{why}附近，换更远的绕行点（余量 "
+                           f"{'、'.join(f'{x:g}' for x in tried)} 码）也绕不开：交回给执行者，换路线或目标；确实要去就带 "
+                           f"ignore_danger: [\"{force.get('name') or ''}\"] 重新出发")
             else:
                 self._stop(f"去绕行点 {r1(t)} 的路线本身也穿过{why}（服务器寻路切进了区域边缘），"
                            f"换更远的绕行点（余量 {'、'.join(f'{x:g}' for x in tried)} 码）也不行：交回给执行者，请手动给一个中转点")
@@ -4789,7 +4797,11 @@ class Walker:
                 z = {"map": (((self.view_now or {}).get("members") or {}).get(self.main) or {}).get("map"),
                      "x": float(first["at"][0]), "y": float(first["at"][1]), "r": float(self.cfg["danger_path_yd"]),
                      "name": first["name"], "danger": True}
-                if self._detour_now(mp, seg, force=z, why=f"高等级怪 {first['name']}"):
+                # wow commander msg_7731a455687b (2026-12-14 01:13:51-56 STV: the point round Kurzen Commando, up the
+                # slope, got a route through the same place again; the same point was inserted 5 times, all six
+                # detours used, the main never moved): same_stop as for a no-go zone (_detour_same: the same point
+                # again -> wider margins, this point skipped, else the stop with its reason)
+                if self._detour_now(mp, seg, force=z, why=f"高等级怪 {first['name']}", same_stop=True):
                     self.danger_hit = None
                     return
         if dbad:

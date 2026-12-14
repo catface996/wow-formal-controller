@@ -727,6 +727,61 @@ class Walking(unittest.TestCase):
         self.assertNotIn("服务器寻路切进了区域边缘", w.why)
         self.assertLessEqual(w.zone_detours, w.cfg["zone_detour_max"])
 
+    def danger_loop(self, wider_ok):
+        """wow commander msg_7731a455687b: 2026-12-14 01:13:51-56 STV, a walk round Kurzen Commando (a danger place,
+        r danger_path_yd 40): the detour point up the slope got a path_plan route through the same place again, the
+        same point was inserted 5 times, all six detours used, the main never moved. Here: every route to the first
+        (10 yd margin) point passes the mob; wider_ok: the routes to the x3 / x9 points do not."""
+        from longmove.tests.test_engine import line
+        wd = World(ACROSS)
+        w = walker(wd)
+        mob = [200.0, 0.0, 0.0]
+        w._danger_levels = lambda: True
+        r = w.cfg["danger_path_yd"]
+        state = {"first": None}
+
+        def danger_path(mp, path, seg):
+            to = (seg.get("to") or {})
+            tp = to.get("pos")
+            # the route to the first detour point passes the mob; one to a wider point (or the end, after it) does not
+            if to.get("key") == "Z" and tp is not None and abs(abs(tp[1]) - (r + w.cfg["zone_detour_margin"])) < 1.0:
+                hit = True
+            elif to.get("key") == "Z":
+                hit = not wider_ok
+            else:
+                hit = state["first"] is None or not wider_ok
+            if not hit:
+                return None
+            state["first"] = state["first"] or True
+            # the sighting shifts a little each time (the mob moves): 0-3 yd
+            at = [mob[0] + (len(wd.events) % 4), mob[1], 0.0]
+            w.danger_hit = {"where": "path", "hits": [{"name": "Kurzen Commando", "at": at}]}
+            return "规划的路线上有高等级怪：Kurzen Commando"
+        w._danger_path = danger_path
+        self.assertTrue(w.start("0:400,0,0")["ok"])
+        return wd, w
+
+    def test_a_danger_detour_to_the_same_point_widens_not_loops(self):
+        wd, w = self.danger_loop(wider_ok=True)
+        wd.run(w, 400)
+        ds = [e for e in wd.events if e["event"] == "detour"]
+        same = [e for e in wd.events if e["event"] == "detour_same"]
+        self.assertTrue(same, [e["event"] for e in wd.events][:40])
+        self.assertEqual(same[0]["ok"], True)
+        firsts = [d["points"][0] for d in ds]
+        self.assertEqual(len([p for p in firsts if abs(abs(p[1]) - 50.0) < 1.0]), 1, "the 50 yd point once, not 5 times")
+        self.assertLess(w.zone_detours, w.cfg["zone_detour_max"])
+        self.assertEqual(w.phase, "arrived", w.why)
+
+    def test_a_danger_detour_with_no_wider_way_stops_saying_so(self):
+        wd, w = self.danger_loop(wider_ok=False)
+        wd.run(w, 60)
+        self.assertEqual(w.phase, "stopped")
+        self.assertLess(w.zone_detours, w.cfg["zone_detour_max"], "not all six used on one point")
+        self.assertIn("余量", w.why)
+        self.assertIn('ignore_danger: ["Kurzen Commando"]', w.why)
+        self.assertNotIn("区域边缘", w.why)
+
     def test_a_detour_to_where_the_main_stands_stops_at_once(self):
         """2026-12-13 05:20:18-05:20:28 Dustwallow: the detour point lay 1 yd from the main, the same plan crossed the
         same zone again, five detours every 2 s, then the stop. Now no such detour: the stop the first time."""
