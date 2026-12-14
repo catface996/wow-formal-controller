@@ -707,6 +707,45 @@ class StopMyMove(unittest.TestCase):
         self.assertFalse(g.stop_my_move())
 
 
+class CentreHere(unittest.TestCase):
+    """wow commander msg_38fe9cacc14f (17:03 Alterac, the 4th time today): the move to a centre stopped short for a
+    fight / crowd at it ("终点附近有怪(堆)", near_target): the main's spot becomes this centre; grind goes on there."""
+
+    def run_to(self, first):
+        w = World()
+        far = [0.0, 300.0, 5.0]
+        w.rec = record([], **{n: {"pos": list(far), "level": 37} for n in NAMES})
+        g, log = grind(w, center=None, centers=[[0, 0.0, 0.0, 1.0], [0, 900.0, 0.0, 2.0]])
+        if first:
+            self.assertIsNone(g.move_to_center(w.t, w.rec["members"]["Owentank"], far))
+        else:
+            self.assertIsNone(g.go_center(1, w.t, "test"))
+        w.lm = {"phase": "stopped", "why": "终点附近有怪堆：离终点 85 码时打了一架", "near_target": {"left_yd": 85, "crowd": 4}}
+        w.t += 5
+        return w, g, log, far
+
+    def test_the_first_move_goes_on_at_the_main(self):
+        w, g, log, far = self.run_to(True)
+        self.assertIsNone(g.tick())
+        self.assertEqual(g.state, "idle")
+        self.assertEqual(g.center, far[:2])
+        self.assertEqual(g.cfg["centers"][0], [0, 0.0, 300.0, 5.0])
+        m = [x for x in lines(log) if x.get("center") == "moved_here"][-1]
+        self.assertEqual((m["old"], m["new"], m["left_yd"]), ([0.0, 0.0], far[:2], 85))
+        self.assertIn("中心改为当前位置", m["text"])
+        self.assertFalse([x for x in lines(log) if x.get("move_to_center") == "not_arrived"])
+
+    def test_a_later_centre_too(self):
+        w, g, log, far = self.run_to(False)
+        self.assertIsNone(g.tick())
+        self.assertEqual((g.state, g.ci, g.center), ("idle", 1, far[:2]))
+        self.assertEqual(g.moved_fail, 0)
+
+    def test_another_stop_still_ends_the_first_move(self):
+        w, g, log, far = self.run_to(True)
+        w.lm = {"phase": "stopped", "why": "前方有高等级怪：X"}
+        self.assertIn("没走到中心", g.tick())
+
 class World:
     def __init__(self):
         self.t = 1000.0
