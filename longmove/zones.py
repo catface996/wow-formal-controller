@@ -298,7 +298,7 @@ ROAD_WARN_MAX = 5
 def roads_crossed(zone, cache=VERIFY_CACHE):
     """wow commander msg_9fb277f6b966 (1), after zone 26 (Uldaman's dig site, 2026-12-14) lay on the only road from Loch
     Modan into Badlands: the route's checked walks (data/route/verify_cache.json edges "map:x,y,z>x,y,z", state
-    verified / connected) on the zone's map whose straight line passes through it, neither end inside it ->
+    verified / connected) on the zone's map whose straight line passes through it or with one end inside it ->
     [{"from", "to", "yd", "state", "pass_yd"}] (the closest pass to the centre first, at most ROAD_WARN_MAX).
     Only the straight lines between the checked ends: a winding road (Thelsamar -> Lotwil) is not seen; the start's
     stricter detour points (engine _point_check, msg_9fb277f6b966 (2)) are the check that holds."""
@@ -314,11 +314,12 @@ def roads_crossed(zone, cache=VERIFY_CACHE):
         try:
             m, rest = key.split(":", 1)
             a, b = ([float(x) for x in side.split(",")] for side in rest.split(">"))
+            m = int(m)
         except ValueError:
             continue
-        if int(m) != zone.get("map") or inside(a, zone) or inside(b, zone):
-            continue
-        dd = seg_dist(c, a, b)
+        if m != zone.get("map") or (inside(a, zone) and inside(b, zone)):
+            continue   # review-roadcheck 8: a walk with one end inside the zone counts too (zone 26's case)
+        dd = 0.0 if inside(a, zone) or inside(b, zone) else seg_dist(c, a, b)
         if dd <= zone["r"]:
             out.append({"from": [round(x) for x in a], "to": [round(x) for x in b], "yd": e.get("yd"),
                         "state": e.get("state"), "pass_yd": round(dd)})

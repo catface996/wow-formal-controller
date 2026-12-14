@@ -98,6 +98,7 @@ JSON 顶层还有两个字段：`verify_errors`（验证时 `path_plan` 调用�
 | `known_nodes` | `{}` | 每个角色已发现的飞行节点 id，例如 `{"Owenlight": [2, 4, 6, 26]}`。没配时按全部飞行点规划并提示 |
 | `dock_points` | Auberdine 去鲁瑟兰的栈桥 | `"<航线id>:<途经点序号>": [x, y, z]`，码头在栈桥上的真实点 |
 | `transports` | 8 条船和飞艇 | 船的中文名和阵营，航线 id 见 `coords.json` |
+| `boat_penalty_s` | `{"295:7": 800}` | 船段只在规划里多算的秒数（显示的时间不变）：`"<航线id>"` 整条船，`"<航线id>:<停靠点序号>"` 只算到这一站下船的船段。295:7 是 Menethil 的 Auberdine 船码头，下船会落在船底下的水里（指挥官 msg_83ec6073f7f4） |
 | `members_from` | `collector/config.json` | 五个角色和各自的 MCP 服务器 |
 
 `route/links.json` 用来补客户端数据里没有的连接（电梯、矿道地铁、传送门），格式写在文件里，目前为空。只添加有人实际站过的点。

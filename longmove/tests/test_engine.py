@@ -5459,6 +5459,7 @@ class ShipShore(unittest.TestCase):
             self.assertNotIn((6230.0, 1790.0, -12.0), goals, n)
             self.assertNotIn((6230.0, 1790.0, 8.0), goals, n)
             self.assertIn((6235.0, 1800.0, 0.0), goals, f"{n}: the dry point itself (review-penalty 8)")
+        self.assertNotIn("clear", done, "review-roadcheck 4: done on arrival, not the 90 s timeout")
 
     def test_no_entry_dry_ones_are_not_pushed(self):
         """review-shore 4: at a stop with no entry, those standing dry near the berth get no off-berth moves."""

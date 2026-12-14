@@ -919,8 +919,6 @@ class Http(unittest.TestCase):
         self.assertEqual(code, 400)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class RoadCheck(unittest.TestCase):
@@ -939,21 +937,28 @@ class RoadCheck(unittest.TestCase):
             got = Z.roads_crossed(zone, cache)
             self.assertEqual([(g["from"], g["to"]) for g in got], [([-5855, -3030, 336], [-6421, -3285, 242])])
             self.assertEqual(Z.roads_crossed(dict(zone, r=10.0), cache), [])
+            one_in = Z.roads_crossed(dict(zone, x=-5855.0, y=-3030.0, r=20.0), cache)   # an end inside it
+            self.assertEqual([g["pass_yd"] for g in one_in], [0], "review-roadcheck 8: one end inside counts")
             self.assertEqual(Z.roads_crossed(zone, Path(d) / "none.json"), [], "no cache: nothing")
 
-    def test_plan_time_a_detour_point_needs_a_complete_way_not_a_ridge(self):
-        from types import SimpleNamespace
+    def test_a_detour_point_whose_way_ends_far_above_or_below_it_is_not_taken(self):
+        """08:33 Loch Modan (a walk-time detour): truncated at the ridge, its end 119 yd above the point: refused, also
+        while walking, with its own status (no fallback takes it); a complete or truncated answer ending at the point's
+        height passes, whatever the main's height (review-roadcheck 5/6)."""
         w = Walker.__new__(Walker)
         w.cfg, w.stop_req = dict(config.DEFAULTS), False
-        answers = {}
+        answers = {(-6049.8, -3100.8): {"status": "truncated", "actual_end": {"x": -6090.7, "y": -3053.6, "z": 402.1}},
+                   (-5600.0, -2950.0): {"status": "complete", "actual_end": {"x": -5600.0, "y": -2950.0, "z": 401.0}},
+                   (-5700.0, -2950.0): {"status": "truncated", "actual_end": {"x": -5690.0, "y": -2950.0, "z": 300.0}}}
         w._call = lambda member, tool, **a: answers[(a["x"], a["y"])]
-        seen, grounds = {}, {}
-        acc = Walker._point_check(w, "Owentank", 0, 0, seen, grounds, origin=[-5346.0, -2934.0, 326.0])
-        answers[(-6049.8, -3100.8)] = {"status": "truncated", "actual_end": {"x": -6090.7, "y": -3053.6, "z": 402.1}}
-        self.assertFalse(acc([-6049.8, -3100.8, 283.6]), "08:33: truncated at the ridge")
-        answers[(-5500.0, -2950.0)] = {"status": "complete", "actual_end": {"x": -5500.0, "y": -2950.0, "z": 390.0}}
-        self.assertFalse(acc([-5500.0, -2950.0, 390.0]), "complete but 64 yd up")
-        answers[(-5600.0, -2950.0)] = {"status": "complete", "actual_end": {"x": -5600.0, "y": -2950.0, "z": 330.0}}
-        self.assertTrue(acc([-5600.0, -2950.0, 330.0]))
-        walk = Walker._point_check(w, "Owentank", 0, 0, {}, {}, walk=True, origin=[-5346.0, -2934.0, 326.0])
-        self.assertTrue(walk([-6049.8, -3100.8, 283.6]), "the walk-time check as before: truncated still closing in")
+        for walk in (False, True):
+            seen = {}
+            acc = Walker._point_check(w, "Owentank", 0, 0, seen, {}, walk=walk, origin=[-5346.0, -2934.0, 326.0])
+            self.assertFalse(acc([-6049.8, -3100.8, 283.6]), walk)
+            self.assertEqual(seen[(-6049.8, -3100.8, 283.6)], "truncated_z+118")
+            self.assertTrue(acc([-5600.0, -2950.0, 401.0]), "a pass 75 yd above the main: complete, at its height")
+            self.assertTrue(acc([-5700.0, -2950.0, 290.0]), "truncated, still closing in at the point's height")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -315,7 +315,7 @@ WALK_POINT_CHECKS = 24
 # then: checked when the walk to it starts closer (_detour_now from there, same_stop). 2026-12-13's path_plans by the
 # 2-D distance to their target: up to 1,500 yd 275 of 290 complete / truncated, beyond it 2 of 8 no_path
 PLAN_CHECK_FAR_YD = 1500.0
-PLAN_POINT_DZ = 50.0   # plan time: a detour point more than this above / below the main is not taken (msg_9fb277f6b966)
+POINT_END_DZ = 50.0    # a detour point whose path_plan ends more than this above / below it is not taken (msg_9fb277f6b966)
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -1793,9 +1793,15 @@ class Walker:
                 try:
                     r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
                     seen[key] = (r or {}).get("status") if isinstance(r, dict) else None
-                    if grounds is not None and seen[key] == "complete" and pt(r.get("actual_end")) is not None:
-                        grounds[key] = pt(r.get("actual_end"))
                     end = pt(r.get("actual_end")) if isinstance(r, dict) else None
+                    # msg_9fb277f6b966 (2), review-roadcheck 1/2/5/6 (08:33 Loch Modan: a truncated answer ending on a
+                    # ridge 119 yd above the point was taken while walking): an answer whose end lies more than
+                    # POINT_END_DZ above / below the point itself is no way there, at plan time and while walking;
+                    # its own status (not one of POINT_OK: the refused ones are named, no fallback takes them)
+                    if seen[key] in POINT_OK and end is not None and abs(end[2] - key[2]) > POINT_END_DZ:
+                        seen[key] = f"{seen[key]}_z{end[2] - key[2]:+.0f}"
+                    if grounds is not None and seen[key] == "complete" and end is not None:
+                        grounds[key] = end
                     if not walk and seen[key] == "partial" and end is not None \
                             and d3(end, key) <= self.cfg["detour_partial_yd"] and grounds is not None \
                             and not any(zones_mod.inside(end, z) for z in avoid or []):
@@ -1803,11 +1809,6 @@ class Walker:
                         grounds[key] = ("partial", end)
                 except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
                     seen[key] = f"error: {str(e)[:60]}"
-            if not walk and seen[key] == "truncated":
-                return False   # msg_9fb277f6b966 (2): at plan time only a complete way there (08:33 Loch Modan)
-            if not walk and seen[key] == "complete" and grounds is not None and origin is not None \
-                    and isinstance(grounds.get(key), list) and abs(grounds[key][2] - origin[2]) > PLAN_POINT_DZ:
-                return False   # ... and not PLAN_POINT_DZ up or down from the main (a ridge or a pit)
             return seen[key] in POINT_OK + PLAN_TAKEN or str(seen[key]).startswith("error")
         return accept
 
@@ -4800,7 +4801,8 @@ class Walker:
             if self._detour_now(mp, seg, force=z, why=f"禁行区 {zones_mod.label(z)}", same_stop=True):
                 return
             return self._stop(f"规划的路线穿过禁行区 {zones_mod.label(z)}（{z['x']:.0f}, {z['y']:.0f}，半径 "
-                              f"{z['r']:.0f} 码），找不到绕开的路：交回给执行者")
+                              f"{z['r']:.0f} 码），找不到绕开的路：禁行区挡住了主路，需要指挥官决定（换路线 / 目标，或改这个"
+                              f"禁行区）；交回给执行者")
         dbad = self._danger_path(mp, w["path"], seg)
         if dbad and self.cfg["zone_detour_danger"] and (self.danger_hit or {}).get("where") == "path":
             first = (self.danger_hit.get("hits") or [None])[0]
@@ -6548,6 +6550,8 @@ class Walker:
                     # landed dry (the navigator 08:23: on the pier boards, z 6): the dry point, judged afresh each tick
                     # (review-penalty 1: a stale dry reading under the hull falls back to the way's points next tick)
                     dry_now = self._dry_landed(mem[n], way[-1]) and i < len(way) - 1
+                    if dry_now and self._reached(mem[n], way[-1], None):
+                        idx[n], dry_now = len(way), False      # review-roadcheck 4: there: done (not a 90 s timeout)
                     if dry_now != r.setdefault("dry_j", {}).get(n, False):
                         r["dry_j"][n] = dry_now
                         sent.pop(n, None)

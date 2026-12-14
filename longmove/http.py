@@ -346,16 +346,17 @@ def make_server(walker, lock, port, host="127.0.0.1", info=None, looter=None, gu
                                                                   "'remove': id"})
                 with lock:
                     ans = walker.zones.add(req["add"]) if "add" in req else walker.zones.remove(req["remove"])
-                if "add" in req and ans.get("ok") and isinstance(ans.get("zone"), dict):
-                    # msg_9fb277f6b966 (1): does it lie on a checked road? said in the answer and the log
-                    roads = zones_mod.roads_crossed(ans["zone"])
-                    if roads:
-                        ans = dict(ans, roads=roads, warning=f"这个禁行区盖住了 {len(roads)} 条已验证的路（例如 "
-                                   f"{roads[0]['from']} → {roads[0]['to']}，离圈心 {roads[0]['pass_yd']} 码）；"
-                                   "如果它是唯一的路，出发时会找不到绕路，需要指挥官决定")
-                    if hasattr(walker, "log"):
-                        walker.log("zone_added", id=ans["zone"].get("id"), name=ans["zone"].get("name"),
-                                   roads=roads or None)
+                    if "add" in req and ans.get("ok") and isinstance(ans.get("zone"), dict):
+                        # msg_9fb277f6b966 (1): does it lie on a checked road? said in the answer and the log
+                        roads = zones_mod.roads_crossed(ans["zone"], getattr(walker, "verify_cache",
+                                                                             zones_mod.VERIFY_CACHE))
+                        if roads:
+                            ans = dict(ans, roads=roads, warning=f"这个禁行区盖住了 {len(roads)} 条已验证的路（例如 "
+                                       f"{roads[0]['from']} → {roads[0]['to']}，离圈心 {roads[0]['pass_yd']} 码）；"
+                                       "如果它是唯一的路，出发时会找不到绕路，需要指挥官决定")
+                        if hasattr(walker, "log"):
+                            walker.log("zone_added", id=ans["zone"].get("id"), name=ans["zone"].get("name"),
+                                       roads=roads or None)
                 return self._send(200 if ans.get("ok") else 400, ans)
             if path.endswith("/nodes"):
                 disc, err1 = avoid_of(req, "discovered")
