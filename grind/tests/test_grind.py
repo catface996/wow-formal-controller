@@ -509,6 +509,97 @@ class UnderWater(unittest.TestCase):
         self.assertTrue(any("在水下" in str(x.get("wait") or x.get("why") or "") for x in lines(log)))
 
 
+class StopMyMove(unittest.TestCase):
+    """wow commander msg_99ecea5d7eac: 2026-12-14 02:46:36 grind stopped; the long move it had started at 02:46:11
+    (to 0:-12006,-706) walked on and gathered members who had hearthed to Booty Bay, 2,765 yd off. Now grind's end
+    stops the long move only when it moves to the "to" grind itself started."""
+    TO = "0:-12006,-706,14.49"
+
+    def setup(self, phase, to):
+        w = World()
+        g, log = grind(w)
+        g.my_move = self.TO
+        w.lm = {"phase": phase, "to": to}
+        w.posts.clear()
+        return w, g, log
+
+    def stops(self, w):
+        return [u for u, _ in w.posts if u.endswith("/api/longmove/stop")]
+
+    def test_its_own_move_is_stopped(self):
+        w, g, log = self.setup("moving", self.TO)
+        self.assertTrue(g.stop_my_move())
+        self.assertEqual(len(self.stops(w)), 1)
+        self.assertTrue(any(x.get("stop_move") == "sent" for x in lines(log)))
+
+    def test_another_ones_move_is_left_alone(self):
+        w, g, _ = self.setup("moving", "0:-14466,421,24.09")     # the navigator's own move to Booty Bay
+        self.assertFalse(g.stop_my_move())
+        self.assertEqual(self.stops(w), [])
+
+    def test_not_moving_nothing_sent(self):
+        for phase in ("arrived", "stopped", "idle"):
+            w, g, _ = self.setup(phase, self.TO)
+            self.assertFalse(g.stop_my_move(), phase)
+            self.assertEqual(self.stops(w), [], phase)
+
+    def test_never_started_one(self):
+        w, g, _ = self.setup("moving", self.TO)
+        g.my_move = None
+        self.assertFalse(g.stop_my_move())
+        self.assertEqual(self.stops(w), [])
+
+    def test_the_long_move_unreadable(self):
+        w, g, log = self.setup("moving", self.TO)
+
+        def boom(url, timeout=1.5):
+            raise OSError("connection refused")
+        g.http = boom
+        self.assertFalse(g.stop_my_move())
+        self.assertEqual(self.stops(w), [])
+        self.assertTrue(any(x.get("stop_move") == "unknown" for x in lines(log)))
+
+    def test_a_centre_move_is_recorded_and_the_end_stops_it(self):
+        """The real path: go_center records its "to"; the stop file ends grind -> run() stops that move."""
+        w = World()
+        g, _ = grind(w, center=None, centers=[[0, -11590.0, -620.0, 28.5], [0, -12006.0, -706.0, 14.49]])
+        self.assertIsNone(g.go_center(1, w.t, "test"))
+        self.assertEqual(g.my_move, "0:-12006,-706,14.49")
+        w.lm = {"phase": "moving", "to": g.my_move}
+        w.posts.clear()
+        (runner.LOGS / "grind.stop").write_text("")
+        try:
+            g.run()
+        finally:
+            (runner.LOGS / "grind.stop").unlink()
+        self.assertEqual(len(self.stops(w)), 1)
+        self.assertEqual([b for u, b in w.posts if u.endswith("/api/longmove/stop")], [{}], "no exit: true")
+
+    def test_the_start_move_to_the_centre_too(self):
+        """review-grind-stopmove 3: move_to_center (grind's start, the main far off) records its "to" as well."""
+        w = World()
+        g, _ = grind(w, center=None, centers=[[0, -12006.0, -706.0, 14.49]])
+        mm = w.rec["members"]["Owentank"]
+        self.assertIsNone(g.move_to_center(w.t, mm, [0.0, 0.0, 0.0]))
+        self.assertEqual(g.my_move, "0:-12006,-706,14.49")
+        w.lm = {"phase": "moving", "to": g.my_move}
+        w.posts.clear()
+        self.assertTrue(g.stop_my_move())
+
+    def test_after_arrival_it_is_not_ours_any_more(self):
+        """review-grind-stopmove 1: once its move is over, a later move to the same "to" is someone else's."""
+        w = World()
+        g, _ = grind(w, centers=[[0, -12006.0, -706.0, 14.49]])
+        g.go_center(0, w.t, "test")
+        w.lm = {"phase": "arrived", "to": g.my_move}
+        w.t += 5
+        g.tick()
+        self.assertIsNone(g.my_move)
+        w.lm = {"phase": "moving", "to": "0:-12006,-706,14.49"}      # the navigator, the same target
+        w.posts.clear()
+        self.assertFalse(g.stop_my_move())
+
+
 class World:
     def __init__(self):
         self.t = 1000.0

@@ -18,6 +18,8 @@ wow 指挥官 2026-12-12（msg_7b69551d12a9、msg_5fd0df4502a0、msg_07d02361074
                      [--targets "A,B"] [--quest-targets] [--only-targets] [--empty-s 60]
                      [--notify term_...] [--notify-role commander] [--water-ok] [--parent-pid <控制台 pid>]
 
+停下时（任何原因），如果长途移动正在走的是 grind 自己发起的那一趟（按发起时的 `to` 对比；wow 指挥官 msg_99ecea5d7eac：2026-12-14 02:46 grind 停了，它发起的移动还在走，把已经炉石回城的人往回拉），就发一次 `POST /api/longmove/stop`（一行 `stop_move`）；别人发起的移动、或者已经不在 moving 的，不碰。
+
 停止：写 `logs/grind.stop`，或者 `--minutes` 到时、父进程退出、有人死亡、连续 3 场异常战斗时自己停下。停下时用 `--notify` 发一条 orca 消息；`--notify-role <角色>`（可以给多个）经采集发给注册了这个角色、收 grind 事件的会话（`collector/README.md`「Orca 会话注册、静止检测和包裹快满」）。日志在 `logs/grind.jsonl`。
 
 ## 每秒一轮（`runner.py`；规则是纯函数，在 `core.py`）

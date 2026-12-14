@@ -133,6 +133,7 @@ class Grind:
         # off the centre, grind idled 2 minutes)
         self.first_go = True
         self.start_move = False    # the move now is that first one: not getting there ends grind
+        self.my_move = None        # msg_99ecea5d7eac: the "to" of the long move grind itself started last
         self.water = water or self._water
         self.wet, self.wet_t = [], -1e18      # msg_0b6b1de2af6c: under-water points (wet_points)
         self.wet_path = WET if wet_path is None else Path(wet_path)
@@ -512,6 +513,7 @@ class Grind:
             lm = self.http(f"{LONGMOVE}/api/longmove?brief=1") or {}
             if lm.get("phase") == "moving" or now - self.t_state < 3.0:
                 return None
+            self.my_move = None              # its move is over: a later one to the same "to" is not ours
             mp = ((self.read_record() or {}).get("members", {}).get(self.main) or {}).get("pos")
             near = mp is not None and core.d2(mp, self.center) <= self.cfg["near_center_yd"]
             first, self.start_move = self.start_move, False
@@ -615,6 +617,7 @@ class Grind:
                  error=r.get("error"))
         if not r.get("ok"):
             return f"主力离中心 {d:.0f} 码（半径 {self.cfg['radius_yd']:g}），长途移动去不了中心：{r.get('error')}"
+        self.my_move = to
         self.ci, self.start_move, self.empty_t = 0, True, None
         self._set("moving", now)
         return None
@@ -638,9 +641,28 @@ class Grind:
                 return f"连续 {self.moved_fail} 次去不了下一个中心点（{r.get('error')}）"
             self.empty_t = now                 # try the one after in empty_s
             return None
+        self.my_move = to
         self.empty_t = None
         self._set("moving", now)
         return None
+
+    def stop_my_move(self):
+        """grind's end (wow commander msg_99ecea5d7eac: 2026-12-14 02:46:36 grind stopped, the move it had started at
+        02:46:11 walked on and gathered members who had hearthed to Booty Bay, 2,765 yd off): the long move moving to
+        the "to" grind itself started -> one POST /api/longmove/stop (a stop_move line); another's move, or none
+        moving: nothing. -> True when it sent the stop."""
+        if not self.my_move:
+            return False
+        try:
+            lm = self.http(f"{LONGMOVE}/api/longmove?brief=1") or {}
+        except Exception as e:  # noqa: BLE001  not known: not stopped
+            self.log(stop_move="unknown", to=self.my_move, error=f"{type(e).__name__}: {str(e)[:120]}")
+            return False
+        if lm.get("phase") != "moving" or lm.get("to") != self.my_move:
+            return False
+        r = self.post(f"{LONGMOVE}/api/longmove/stop", {}) or {}
+        self.log(stop_move="sent", to=self.my_move, ok=r.get("ok"), phase=r.get("phase"), error=r.get("error"))
+        return True
 
     def z_check(self, mp):
         """After a centre move (wow commander 2026-12-13 msg_2980f8a1cbf3): the main more than center_dz_yd above /
@@ -768,6 +790,10 @@ class Grind:
                 self.call(self.main, "stop_attack")
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            self.stop_my_move()      # first: the xp line below makes five game calls (review-grind-stopmove 2)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.xp_line(self.clock(), final=True)
         except Exception:  # noqa: BLE001
