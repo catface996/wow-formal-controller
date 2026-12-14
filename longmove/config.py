@@ -175,6 +175,10 @@ DEFAULTS_RANGED = {
     "tram_far_yd": (500.0, 50.0, 3000.0),   # docked this far from where it was boarded: the far station
     "ride_max_s": (300.0, 60.0, 3600.0),    # tram ride limit (a boat: at least 2 x its planned seconds + 300)
     "leave_max_s": (20.0, 5.0, 120.0),
+    # wow commander msg_dafe91adf68b / msg_4b37bf5b641e c: after a ship's leave, while it still lies docked, everyone
+    # first this far (2-D) from where it docked before the walk (a surfacing under its hull put all five back on deck)
+    "ship_clear_yd": (40.0, 10.0, 100.0),
+    "ship_clear_max_s": (90.0, 5.0, 300.0),
     "exit_max_s": (60.0, 10.0, 300.0),
     "ship_near_yd": (60.0, 10.0, 200.0),    # a ship / zeppelin docked this close to the planned pier is ours
     "ship_board_yd": (38.0, 5.0, 40.0),     # board_transport reaches a deck 40 yd away
@@ -321,6 +325,33 @@ DEFAULTS["ship_dock_s"] = [
 ]
 
 
+# a dry point on land at a ship stop (wow commander msg_dafe91adf68b a, msg_4b37bf5b641e; 2026-12-14 08:03 Menethil:
+# the leave dropped all five into the water beside Serenity's Shore, 12-13 Owenfrost drowned there): the leave is a
+# move_to it while the ship is docked (a move_to off a vehicle at a station steps off), and the way ashore of those in
+# the water. A stop is the entry whose at is within ship_near_yd (2-D) of where the ship docked; none: leave_transport.
+# via: points walked in turn before dry (msg_fb7d28056e44, the navigator's 08:10 test at Menethil's Auberdine berth:
+# both a move_to off and leave_transport land at z -14.3 under the hull; under water 28 yd west, then straight up, then
+# the shallows south to the shore). Measured points only (07:09 Menethil: the party's ship_wait spot on the Theramore
+# pier; 08:10 the navigator's); the others when walked.
+DEFAULTS["ship_shore"] = [
+    {"at": [-3905.2, -585.8], "dry": [-3894.4, -632.9, 6.4], "name": "Menethil Harbor (Menethil - Theramore)"},
+    {"at": [-3709.5, -575.1], "via": [[-3738.0, -562.0, -12.0], [-3738.0, -562.0, 8.0]], "dry": [-3712.0, -704.0, 6.6],
+     "name": "Menethil Harbor (Menethil - Auberdine)"},
+]
+
+
+def _num3(q):
+    return isinstance(q, list) and len(q) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in q)
+
+
+def _shore_entry(e):
+    return (isinstance(e, dict) and isinstance(e.get("at"), list) and len(e["at"]) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in e["at"]) and _num3(e.get("dry"))
+            and (e.get("via") is None or (isinstance(e["via"], list) and len(e["via"]) <= 5
+                                          and all(_num3(q) for q in e["via"])))
+            and (e.get("name") is None or isinstance(e["name"], str)))
+
+
 def _dock_entry(e):
     return (isinstance(e, dict) and isinstance(e.get("s"), (int, float)) and not isinstance(e.get("s"), bool)
             and 5 <= e["s"] <= 600 and isinstance(e.get("at"), list) and len(e["at"]) == 2
@@ -333,6 +364,8 @@ def _ok(k, v):
     d = DEFAULTS[k]
     if k == "ship_dock_s":
         return isinstance(v, list) and all(_dock_entry(e) for e in v)
+    if k == "ship_shore":
+        return isinstance(v, list) and all(_shore_entry(e) for e in v)
     if k in ("tram_exits", "tram_platforms"):
         return isinstance(v, list) and bool(v) and all(
             isinstance(e, list) and len(e) == 3 and all(isinstance(x, (int, float)) for x in e) for e in v)

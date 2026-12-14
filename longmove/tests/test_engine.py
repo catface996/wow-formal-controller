@@ -5391,6 +5391,59 @@ class AubWorld(World):
         self.env()
 
 
+class ShipShore(unittest.TestCase):
+    """wow commander msg_dafe91adf68b / msg_4b37bf5b641e / msg_fb7d28056e44 (2026-12-14 08:03 Menethil: the leave put
+    all five into the water under Serenity's Shore, the walk dived, the surfacing put them back on deck and the ship
+    took them to Auberdine): at a stop with a ship_shore entry the leave is a move_to its first way point, then the
+    clear stage walks each one through the via points to the dry point before the walk; without one: leave_transport,
+    then off the berth (ship_clear_yd) before the walk."""
+
+    WAY = {"at": [AUB_FAR[0], AUB_FAR[1]], "via": [[6230.0, 1790.0, -12.0], [6230.0, 1790.0, 8.0]],
+           "dry": [6235.0, 1800.0, 0.0], "name": "test berth"}
+
+    def run_trip(self, shore):
+        wd = AubWorld(dock_s=60.0)
+        wd.keep_departs = True
+        w = walker(wd, ship_shore=shore)
+        self.assertTrue(w.start("0:6240,1800,0")["ok"])
+        wd.run(w, 1500)
+        return wd, w
+
+    def test_the_way_off_in_turn_then_the_walk(self):
+        wd, w = self.run_trip([self.WAY])
+        self.assertEqual(w.phase, "arrived", w.why)
+        leave = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave")
+        clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
+        done = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "done")
+        self.assertEqual(clear["way"], [[6230.0, 1790.0, -12.0], [6230.0, 1790.0, 8.0], [6235.0, 1800.0, 0.0]])
+        self.assertNotIn("clear", done, "the way walked, no timeout")
+        for n in NAMES:
+            first = [c for c in wd.calls if c[1] == n and c[0] >= leave["t"] and c[2] in ("move_to", "leave_transport")]
+            self.assertEqual((first[0][2], first[0][3]["x"], first[0][3]["z"]), ("move_to", 6230.0, -12.0), n)
+            self.assertFalse([c for c in wd.sent("leave_transport", n) if c[0] >= leave["t"]], n)
+            goals = [(c[3]["x"], c[3]["y"], c[3]["z"]) for c in wd.sent("move_to", n) if clear["t"] <= c[0] <= done["t"]]
+            self.assertIn((6230.0, 1790.0, 8.0), goals, n)
+            self.assertIn((6235.0, 1800.0, 0.0), goals, n)
+
+    def test_no_entry_leave_transport_then_off_the_berth(self):
+        wd, w = self.run_trip([])
+        self.assertEqual(w.phase, "arrived", w.why)
+        leave = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave")
+        self.assertTrue(all(wd.sent("leave_transport", n) for n in NAMES))
+        clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
+        self.assertIsNone(clear["way"])
+        self.assertGreaterEqual(clear["t"], leave["t"])
+
+    def test_the_config_entry_checks(self):
+        ok = config._ok
+        self.assertTrue(ok("ship_shore", [self.WAY]))
+        self.assertTrue(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, 3]}]))
+        self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2]}]))
+        self.assertFalse(ok("ship_shore", [{"at": [1, 2], "dry": [1, 2, 3], "via": [[1, 2]]}]))
+        self.assertTrue(any(e["at"] == [-3709.5, -575.1] and e.get("via") for e in config.DEFAULTS["ship_shore"]),
+                        "the navigator's Menethil Auberdine berth (msg_fb7d28056e44)")
+
+
 class LowDeck(AubWorld):
     """review-small3-20261210's probe B2: board_transport always puts Owenblade on a lower deck level (DECK_DZ - 2: 2 yd
     below the main), and the hull takes him on again at that level: he stays "low" for the whole dock, breathing
@@ -5992,7 +6045,8 @@ class DeckCheck(unittest.TestCase):
             self.assertLess(d3(fx[1]["to"], seen["tank"][fx[1]["t"]]), 0.2, "where the main stands")
             self.assertEqual(wd.vehicle.view(fx[1]["t"])["state"], "docked")
             self.assertTrue([c for c in wd.sent("board_transport", n) if c[0] == fx[0]["t"]])
-            mv = [c for c in wd.sent("move_to", n) if c[0] > t_board]
+            t_leave = next((e["t"] for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave"), 1e18)
+            mv = [c for c in wd.sent("move_to", n) if t_board < c[0] < t_leave]   # (the clear stage's after the leave)
             self.assertEqual([c[0] for c in mv], [fx[1]["t"]], "one move_to aboard, while it is docked")
             ok = next(e for e in wd.events if e["event"] == "deck_ok" and e["member"] == n)
             self.assertGreater(ok["t"], fx[1]["t"])
@@ -7212,7 +7266,9 @@ class DeckCheck(unittest.TestCase):
         self.assertEqual((cap["member"], cap["tries"]), ("Owenblade", 2))
         self.assertGreaterEqual(cap["low_yd"], 1.5)
         board = next(e for e in wd.events if e["event"] == "board")["t"]
-        sails = [c for c in wd.calls if c[1] == "Owenblade" and c[2] in ("board_transport", "move_to") and c[0] > board]
+        leave = next((e["t"] for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave"), 1e18)
+        sails = [c for c in wd.calls if c[1] == "Owenblade" and c[2] in ("board_transport", "move_to")
+                 and board < c[0] < leave]                    # (msg_4b37bf5b641e c: the clear stage's moves after it)
         self.assertEqual(len(sails), DECK_LOW_FIX_MAX, "only the two fixes after the board")
         self.assertEqual([e for e in wd.events if e["event"] == "deck_leave"], [])
         self.assertTrue(all(wd.low[n] == 60.0 for n in NAMES), wd.low)

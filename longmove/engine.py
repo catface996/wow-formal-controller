@@ -231,6 +231,9 @@ TELEPORT_TYPES = ("portal", "teleport")
 TELEPORT_LAND_YD = 40.0  # a member this close to the b end (its map) has come through
 STALE_FLAG_S = 30.0      # leave stage: after the ship sails, this long for a flag on with its leave OK'd to go stale
 LEFT_BEHIND_YD = 60.0    # leave stage: a flag on with the ship this far from him is stale (_left_behind)
+SHORE_TRIES = 2          # leave stage: move_tos to the stop's dry point before leave_transport (msg_4b37bf5b641e a)
+OFF_BERTH_YD = 25.0      # clear stage, no dry point known: swim this far straight away from the berth
+SHORE_ARRIVE_YD, SHORE_ARRIVE_DZ = 4.0, 3.0   # clear stage: at a way point this close (2-D) and in height
 PORTAL_HOPS_MAX = 3      # path_plan's portals a move goes through at most (_via_portal)
 HEADING_HINT_N, HEADING_HINT_S, HEADING_HINT_YD = 3, 900.0, 400.0   # this many heading stops this close: the hint
 JUMP_NEAR_YD = 30.0     # start jump: members this close (2-D) to the main are looked at / jump
@@ -2367,7 +2370,7 @@ class Walker:
                 self.log("wait", key=back[0], why=back[1])
         if seg.get("kind") == "fly" and self.f and self.f["stage"] == "air":
             return self._fly(v, mem, mp, seg, now)    # in the air nothing pauses it
-        if riding and self.r["stage"] in ("board", "ride", "leave", "exit"):
+        if riding and self.r["stage"] in ("board", "ride", "leave", "clear", "exit"):
             return self._ride(v, mem, mp, seg, now)   # someone may be aboard: nothing pauses it
         why = self._pause_reason(v, mem, seg, now)
         if why:
@@ -6174,7 +6177,41 @@ class Walker:
         p = pt((m or {}).get("pos"))
         return car is not None and p is not None and d3(p, car["pos"]) > LEFT_BEHIND_YD
 
-    def _ashore(self, alive, mem, now):
+    def _shore_of(self, at):
+        """The ship_shore entry for a stop (its at within ship_near_yd, 2-D, of where the ship docked) -> its way off,
+        the via points then the dry point, [[x, y, z], ...], or None (msg_4b37bf5b641e a, msg_fb7d28056e44)."""
+        p = pt(at)
+        if p is None:
+            return None
+        for e in self.cfg.get("ship_shore") or []:
+            if d2(e["at"], p) <= self.cfg["ship_near_yd"]:
+                return [[float(x) for x in q] for q in list(e.get("via") or []) + [e["dry"]]]
+        return None
+
+    @staticmethod
+    def _reached(m, q, prev):
+        """At way point q: within SHORE_ARRIVE_YD (2-D) and SHORE_ARRIVE_DZ in height, or, for a point straight up
+        from the one before (a rise: the surface stops him below it), there and breathing."""
+        p = pt((m or {}).get("pos"))
+        if p is None or d2(p, q) > SHORE_ARRIVE_YD:
+            return False
+        if abs(p[2] - q[2]) <= SHORE_ARRIVE_DZ:
+            return True
+        rise = prev is not None and d2(prev, q) <= 1.0 and q[2] > prev[2]
+        b = (m or {}).get("breath")
+        return rise and p[2] > prev[2] + SHORE_ARRIVE_DZ and not (isinstance(b, dict) and b.get("state") == "draining")
+
+    @staticmethod
+    def _off_berth(p, berth):
+        """No dry point known at this stop: OFF_BERTH_YD further from where the ship docked, straight away from it, at
+        the water's surface (z of the berth + 1: a swimmer's move_to goes straight; msg_4b37bf5b641e c)."""
+        dx, dy = p[0] - berth[0], p[1] - berth[1]
+        d = math.hypot(dx, dy) or 1.0
+        if d < 0.5:
+            dx, dy, d = 1.0, 0.0, 1.0
+        return [p[0] + dx / d * OFF_BERTH_YD, p[1] + dy / d * OFF_BERTH_YD, berth[2] + 1.0 if len(berth) > 2 else p[2]]
+
+    def _ashore(self, alive, mem, now, shore=None):
         """After a ship's leave (wow commander 2026-12-13 msg_617efcead327: Owenfrost left the ship at Menethil into the
         water at z -12 and drowned): each one whose fresh status says he swims gets one move_to the nearest member who
         stands on dry ground (his own status: not swimming, not aboard), a real point; none known: nothing (his
@@ -6185,16 +6222,17 @@ class Walker:
         for n in alive:
             m = mem[n]
             p = pt(m.get("pos"))
-            if m.get("swimming") is not True or p is None or not dry:
+            if m.get("swimming") is not True or p is None or not (dry or shore):
                 continue
-            k, q = min(dry, key=lambda x: d3(x[1], p))
+            # msg_4b37bf5b641e b: nobody on dry ground -> the stop's dry point (ship_shore)
+            k, q = min(dry, key=lambda x: d3(x[1], p)) if dry else ("ship_shore", shore)
             try:
                 self._call(n, "move_to", x=round(q[0], 2), y=round(q[1], 2), z=round(q[2], 2))
                 sent[n] = {"to": r1(q), "ref": k, "from": r1(p)}
             except Exception:  # noqa: BLE001  logged in _call; his guard surfaces him
                 pass
         if sent or any(mem[n].get("swimming") is True for n in alive):
-            self.log("leave_ashore", sent=sent or None,
+            self.log("leave_ashore", sent=sent or None, **({"shore": r1(shore)} if shore else {}),
                      wet=[n for n in alive if mem[n].get("swimming") is True] or None,
                      dry_known=[n for n, _ in dry] or None)
 
@@ -6401,9 +6439,13 @@ class Walker:
             done = off or (tram and set(alive) <= r["left"])   # a ship: every flag off (a leave's OK is not enough)
             if done:
                 if not tram:
-                    self.log("ride_stage", stage="done")
-                    self._ashore(alive, mem, now)            # off the ship into the water: onto dry ground first
-                    return self._next()
+                    way = self._shore_of(r.get("arrived_at"))
+                    if way is None:
+                        self._ashore(alive, mem, now)        # off the ship into the water: onto dry ground first
+                    # msg_4b37bf5b641e c: everyone off the berth (its way off when known) before the walk
+                    r.update(stage="clear", t0=now, clear_sent={}, clear_i={})
+                    self.log("ride_stage", stage="clear", way=[r1(q) for q in way] if way else None)
+                    return self._wait("ride", f"下{what}了，先离开船边")
                 r.update(stage="exit", t0=now, sent={})
                 self.log("ride_stage", stage="exit")
                 return self._wait("exit", "下车了，走进出口")
@@ -6430,7 +6472,17 @@ class Walker:
                 if n in failed and self.bo is not None and now - failed[n] < num(self.bo.get("pace_s"), 3.0):
                     continue          # a failed one again in the backoff: pace_s after it (review-lows1-20261209 5)
                 try:                                           # at once, also in the backoff (msg_52ca00475b5e)
-                    self._call(n, "leave_transport", now=True)
+                    way = None if tram else self._shore_of(r.get("arrived_at"))
+                    tries = r.setdefault("shore_tries", {})
+                    if way is not None and tries.get(n, 0) < SHORE_TRIES:
+                        # msg_4b37bf5b641e a: a move_to the stop's first way point steps off towards it (the pier,
+                        # or under water away from the hull, msg_fb7d28056e44); after SHORE_TRIES still aboard:
+                        # leave_transport
+                        tries[n] = tries.get(n, 0) + 1
+                        q = way[0]
+                        self._call(n, "move_to", now=True, x=q[0], y=q[1], z=q[2])
+                    else:
+                        self._call(n, "leave_transport", now=True)
                     r["left"].add(n)
                     r.setdefault("left_t", {})[n] = now
                     failed.pop(n, None)
@@ -6439,6 +6491,39 @@ class Walker:
             if now - r["t0"] > c["leave_max_s"] and on and not stale_wait:   # (all off: done in a tick or two)
                 return self._stop(f"{'、'.join(on) or '有人'} {c['leave_max_s']:.0f} 秒没下来", split=bool(r["left"]))
             return self._wait("ride", f"下{what}")
+        if r["stage"] == "clear":                              # a ship: everyone off its berth before the walk
+            berth = pt(r.get("arrived_at"))
+            docked = car is not None and car.get("state") == "docked"
+            way, idx, sent = self._shore_of(berth), r.setdefault("clear_i", {}), r.setdefault("clear_sent", {})
+            if way is not None:
+                # msg_fb7d28056e44: each one walks the way off in turn (under water from the hull, up, the shallows)
+                for n in alive:
+                    i = idx.get(n, 0)
+                    while i < len(way) and self._reached(mem[n], way[i], way[i - 1] if i else None):
+                        i += 1
+                    if i != idx.get(n, 0):
+                        idx[n] = i
+                        sent.pop(n, None)
+                todo = [n for n in alive if idx.get(n, 0) < len(way)]
+            else:
+                todo = [n for n in alive if berth is not None and pt(mem[n].get("pos")) is not None
+                        and d2(pt(mem[n]["pos"]), berth) < c["ship_clear_yd"]] if docked else []
+            if not todo or now - r["t0"] > c["ship_clear_max_s"]:
+                self.log("ride_stage", stage="done", **({"clear": "timeout", "left": todo} if todo else {}))
+                if todo and way is not None:
+                    self._ashore(alive, mem, now, way[-1])    # still wet ones: the dry point
+                return self._next()
+            for n in todo:
+                if now - sent.get(n, -1e9) < c["resend_s"] + 1:
+                    continue
+                to = way[idx.get(n, 0)] if way is not None else self._off_berth(pt(mem[n]["pos"]), berth)
+                try:
+                    self._call(n, "move_to", x=round(to[0], 2), y=round(to[1], 2), z=round(to[2], 2))
+                except Exception:  # noqa: BLE001  logged in _call; again after resend_s
+                    pass
+                sent[n] = now
+            return self._wait("ride", f"下{what}了，先离开船边：{'、'.join(todo)} 还没走完"
+                                      + ("下船的路" if way is not None else f"（离停靠点不到 {c['ship_clear_yd']:.0f} 码）"))
         if r["stage"] == "exit":                               # tram: into the exit at this station
             out = [n for n in alive if mem[n].get("map") == c["tram_map"]]
             if not out:
