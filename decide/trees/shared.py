@@ -2086,6 +2086,12 @@ def b_follow(c, drink_hold=True):
                   f"{main['name']} swims at the surface {d:.0f} yd: to it at the surface (no follow)",
                   FOLLOW_MOVE_S) or HOLD
     m.pop("surface_unfollowed", None)
+    if breath.main_wet(c, main["name"]) and not breath.surfaced_lately(c):
+        # review-surface3 1 (live 05:59: Owentank stepped off dry ground straight into a draining read at z -1.9, no
+        # breath seen to keep): the main in the water and not known at the surface -> no server follow either (it goes
+        # along the bottom); a follow still on is stopped, then it waits where it is (A_breath minds its own air)
+        return {"do": "stop_follow", "why": f"{main['name']} in the water, not at the surface: no follow"} if f \
+            else HOLD
     after = breath.surfaced_lately(c)
     if after:
         if breath.main_wet(c, main["name"]):

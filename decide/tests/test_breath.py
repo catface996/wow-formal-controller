@@ -1728,8 +1728,10 @@ class MainAtTheSurface(unittest.TestCase):
         self.assertNotIn("follow", tools(p, HEAL, n0))
         self.assertIn("move_to", tools(p, HEAL, n0))
 
-    def test_as_before_when_the_main_is_under_water_or_its_status_is_stale(self):
-        for bar, age in ((50, 0.2), (None, 11.0)):
+    def test_a_main_under_water_no_follow_a_stale_status_as_before(self):
+        """review-surface3 1: the main in the water and not known at the surface (its bar drains, no breath kept): no
+        server follow, it waits. Its status stale (main_wet unknown): the follow as before."""
+        for bar, age, follows in ((50, 0.2, False), (None, 11.0, True)):
             p = self.party(HEAL)
             n = 0
             for k in range(6):
@@ -1738,7 +1740,43 @@ class MainAtTheSurface(unittest.TestCase):
                 d = p.round()[HEAL]
                 n += act(d).get("do") == "follow"
                 self.assertNotIn("swims at the surface", act(d).get("why") or "", (bar, age))
-            self.assertGreaterEqual(n, 1, (bar, age))
+            self.assertEqual(n >= 1, follows, (bar, age))
+
+    def test_arathi_05_59_first_read_in_the_water_already_draining(self):
+        """review-surface3 1, the live order: Owentank on dry ground (z 0.6), his first read in the water already
+        draining at z -1.9 (no breath to keep): Owenfrost sends no server follow (live: four in 12 s)."""
+        p = self.party(FROST)
+        on_land(p, TANK, pos=(-2247.0, -1841.0, 0.6))
+        under(p, FROST, None, pos=(-2226.7, -1856.9, -2.0))
+        p.round()
+        n0 = len(p.games[FROST].acts())
+        for k in range(12):
+            under(p, FROST, None, pos=(-2226.7, -1856.9, -2.0))
+            under(p, TANK, 59 - k, pos=(-2258.5, -1848.1, -1.9))
+            p.round()
+        self.assertNotIn("follow", tools(p, FROST, n0))
+
+    def test_the_kept_breath_only_for_the_same_water(self):
+        """review-surface3 2: a kept breath 80 yd off, or a main now 3 yd above the kept z: not at the surface."""
+        for later in ((110.0, 0.0, -1.9), (30.0, 0.0, 1.2)):
+            p = self.party(FROST)
+            under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+            under(p, TANK, None, pos=(30.0, 0.0, -1.9))
+            p.round()
+            under(p, FROST, None, pos=(0.0, 0.0, -2.0))
+            under(p, TANK, 58, pos=later)
+            d = p.round()[FROST]
+            self.assertNotIn("swims at the surface", act(d).get("why") or "", later)
+
+    def test_dry_ground_2_to_5_yd_below_a_swimming_main_is_not_under(self):
+        """review-surface3 3: on dry ground 3 yd below the main within 15 yd: no rise (before: walked into it)."""
+        p = self.party(HEAL)
+        for _ in range(3):
+            on_land(p, HEAL, pos=(0.0, 0.0, -5.0))
+            under(p, TANK, None, pos=(10.0, 0.0, -1.9))
+            a = act(p.round()[HEAL])
+            self.assertNotIn("up first", a.get("why") or "")
+
 
 
 class FollowAfterSurfacing(unittest.TestCase):

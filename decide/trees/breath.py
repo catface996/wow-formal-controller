@@ -480,6 +480,8 @@ SURFACE_UNDER_YD = 2.0   # main_surface: this far below the main's z (the surfac
 SURFACE_KEEP_S = 30.0    # main_surface: a main that breathed at the surface this recently, draining reads since
                          # (live 05:59:01-05:59:13: Owentank's bar drained 12 s at the same z -1.9, then A_breath)
 MAIN_SURF = "breath_main_surface"   # memory key: the main's last breath at the surface {name, t, z}
+SURFACE_KEEP_YD = 60.0   # main_surface: the kept breath counts within this 2-D distance of where it was
+SURFACE_DEEP_YD = 5.0    # main_surface: this far below the main's z counts as under water also with swimming false
 SURFACE_UNDER_NEAR_YD = 15.0   # main_surface: the z-only "under" test within this 2-D distance of the main
 SURFACE_UP_YD = 2.0      # main_surface: the rise goes to the main's z plus this (a swimmer stops at the surface)
 
@@ -503,21 +505,27 @@ def main_surface(c, main):
         # same z, 05:59:01-05:59:13; Owenfrost's follows meanwhile took him to z -24) are no dive: still "at the
         # surface" for SURFACE_KEEP_S after its last breath,
         # while it stays within SURFACE_UNDER_YD of that z (the surface: the kept z)
-        if kept.get("name") != name or c.now - float(kept.get("t") or -1e9) > SURFACE_KEEP_S \
-                or its < float(kept["z"]) - SURFACE_UNDER_YD:
+        # review-surface3 2: the same water (within SURFACE_KEEP_YD of where it breathed, this map, not above it)
+        kz, kp = kept.get("z"), kept.get("pos")
+        if kept.get("name") != name or c.now - float(kept.get("t") or -1e9) > SURFACE_KEEP_S or kz is None \
+                or not (float(kz) - SURFACE_UNDER_YD <= its <= float(kz) + SURFACE_UNDER_YD) \
+                or kept.get("map") != main.get("map", c.my.get("map")) or not kp \
+                or _d2(kp, main["pos"]) > SURFACE_KEEP_YD:
             return None
-        its = float(kept["z"])
+        its = float(kz)
     else:
-        c.memory[MAIN_SURF] = {"name": name, "t": c.now, "z": its}
+        c.memory[MAIN_SURF] = {"name": name, "t": c.now, "z": its, "pos": list(main["pos"][:3]),
+                               "map": main.get("map", c.my.get("map"))}
     r, own_age, pos = reading(c), status_age(c), c.my.get("pos")
     # review-surface 2: the z test only with its own status fresh and the main close in 2-D (a river stepping down,
     # a main just up a dock: 2 yd lower 40 yd off is no "under water")
     under = bool(r and not r.get("stale") and r["draining"] and r.get("swimming") is not False) \
-        or (own_age is not None and own_age <= STALE_S
-            and its - mine >= SURFACE_UNDER_YD and _d2(pos, main["pos"]) <= SURFACE_UNDER_NEAR_YD)
-    # (no "swimming" asked for the z test: live 05:59:16 Owenfrost at z -16.3 read swimming false with no bar, the
-    # move to the main at the surface went along the bottom to z -23; a member on dry ground 2 yd below a main
-    # within 15 yd gets a rise that does not move it, then the stuck rise's move to the main, shared.b_follow)
+        or (own_age is not None and own_age <= STALE_S and _d2(pos, main["pos"]) <= SURFACE_UNDER_NEAR_YD
+            and (its - mine >= SURFACE_DEEP_YD
+                 or (c.me.get("swimming") is True and its - mine >= SURFACE_UNDER_YD)))
+    # (swimming or SURFACE_DEEP_YD down: live 05:59:16 Owenfrost at z -16.3 read swimming false with no bar, the
+    # move to the main at the surface went along the bottom to z -23; review-surface3 3: a member on dry ground 2-5
+    # yd below a main is not walked into the water)
     return {"z": its, "under": under}
 
 
@@ -971,6 +979,12 @@ def _target(c, how, pos, r, ep):
     return _any_dry(c, pos, ep)
 
 
+def up_first(ep):
+    """A "shallow" surfacing whose air was less than UP_FIRST_DZ above it (_pick's up-first; t_stalled's exemption)."""
+    sh = ep.get("shallow") or {}
+    return ep.get("surfacing") == "shallow" and _num(sh.get("air_dz")) and sh["air_dz"] < UP_FIRST_DZ
+
+
 def _pick(c, pos, r, ep):
     """The first way in WAYS with a point now -> (way, point, extra, {skipped way: why}, again); every known point
     failed: they count again once (again True, ep["failed"] emptied; "up" stays tried); nothing at all: way None."""
@@ -979,9 +993,7 @@ def _pick(c, pos, r, ep):
     # where it is first, the dry ways only after that try
     # where the air was less than UP_FIRST_DZ above it (just under the surface; Duskwood 08:41 / Menethil 12-10 with
     # their air 2.4-2.5 yd up still take the dry ways first, as before)
-    sh = ep.get("shallow") or {}
-    first = ep.get("surfacing") == "shallow" and _num(sh.get("air_dz")) and sh["air_dz"] < UP_FIRST_DZ
-    ways = ("up",) + tuple(w for w in WAYS if w != "up") if first else WAYS
+    ways = ("up",) + tuple(w for w in WAYS if w != "up") if up_first(ep) else WAYS
     for again in (False, True):
         skipped = {}
         for way in ways:
@@ -1233,7 +1245,7 @@ def t_stalled(c):
     ep = _ep(c)
     # review-surface2 4: the "up" tried first of a shallow surfacing is no stall towards UNSTUCK_FAILS (unstuck after
     # two dry ways, as before the up-first)
-    if not ((ep.get("up") or {}).get("how") == "up" and ep.get("shallow")):
+    if not ((ep.get("up") or {}).get("how") == "up" and up_first(ep)):
         ep["stalls"] = (ep.get("stalls") or 0) + 1
     yd = round(progress(c), 1)
     _fail(ep)
