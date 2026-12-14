@@ -128,7 +128,7 @@ def line_zone(a, b, zones):
 # may be pulled: the mob and one companion within PAIR_YD, no third hostile within alone_yd of either, both normal and
 # at most the main's level, the companion untouched; a non-target companion is fine (it dies too)
 PAIR_AFTER_S, PAIR_YD = 60.0, 10.0
-PACK_YD = 12.0   # a pack's companion within this of the mob or another companion (review-pack 2)
+PACK_YD = 10.0   # a pack's companion within this of the mob itself (review-pack 2, review-pack2 4: the assist radius)
 
 
 def _pair_of(m, others, lv, cfg):
@@ -170,7 +170,7 @@ def _pack_of(m, others, lv, cfg):
     # review-pack 2: each companion within PACK_YD of the mob or of another one (the server's assist radius is ~10 yd:
     # one 40 yd off would not come); a spread group is no pack
     group = [m] + near
-    if any(not any(d2(_pos(o), _pos(g)) <= PACK_YD for g in group if g is not o) for o in near):
+    if any(d2(_pos(o), p) > PACK_YD for o in near):
         return None
     rest = [x for x in others if x not in near]
     if any(d2(_pos(x), _pos(g)) <= cfg["alone_yd"] for g in group for x in rest):

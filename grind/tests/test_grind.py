@@ -343,6 +343,9 @@ class Packs(unittest.TestCase):
         spread = record([dict(mob("a", 30.0, 0.0, level=36)), dict(mob("b", 30.0, 19.0, level=36)),
                          dict(mob("c", 30.0, -19.0, level=36))], **self.LV)
         self.assertIsNone(core.pick(spread, "Owentank", c3, [0, 0], pairs=True)[0], "38 yd apart: no pack (2)")
+        chain = record([dict(mob("a", 30.0, 0.0, level=36)), dict(mob("b", 42.0, 0.0, level=36)),
+                        dict(mob("c", 34.0, 8.0, level=36))], **self.LV)              # b 12 yd off: no pack
+        self.assertIsNone(core.pick(chain, "Owentank", c3, [0, 0], pairs=True)[0], "review-pack2 4: 10 yd from it")
         far_one = record([dict(mob("a", 30.0, 0.0, level=36)), dict(mob("b", 30.0, 16.0, level=38))], **self.LV)
         self.assertIsNone(core.pick(far_one, "Owentank", c3, [0, 0], pairs=True)[0], "two: the pair rule (1)")
         el = self.camp(extra=[])

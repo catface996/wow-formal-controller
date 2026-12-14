@@ -542,8 +542,9 @@ class Retreat:
     def winnable(self, threats, rec, here, strength, full):
         """wow commander 2026-12-13 msg_a9c2fea8663b (fight-if-winnable-never-abandon-chased:v1): the five here (all
         of the party's strength) and at most WINNABLE_MAX mobs fighting or coming, every one of them normal (no elite /
-        rare / boss: BIG_RANKS; no NPC, no hostile guard) -> (True, why) else (False, why). The level does not count:
-        15:01 two normal spiders 9 levels above were "too strong" for 撤退 a, the party beats one alone in 10 s."""
+        rare / boss: BIG_RANKS; no NPC, no hostile guard) -> (True, why) else (False, why). Two: the level does not count
+        (15:01 two normal spiders 9 levels above were "too strong" for 撤退 a, the party beats one alone in 10 s); three:
+        each at most the top level here + WINNABLE_PACK_ABOVE (msg_5ff2e7236eac)."""
         if full <= 0 or strength < full - 1e-6:
             return False, "not all here"
         mobs = [m for m in threats if m["how"] in ("fighting", "coming")]
