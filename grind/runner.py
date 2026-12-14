@@ -654,7 +654,7 @@ class Grind:
             | set(self.cfg.get("_quest") or ())
         lv = ((rec.get("members") or {}).get(self.main) or {}).get("level")
         if not names or not isinstance(lv, (int, float)):
-            return []
+            return [str(x).strip() for x in self.cfg.get("elite_ok") or [] if str(x).strip()][:10]
         seen, shown = {}, {}
         for m in core.alive_mobs(rec.get("mobs")):
             n = str(m.get("name") or "").lower()
@@ -685,6 +685,10 @@ class Grind:
                 known[n] = known.get(n, True) and ok
                 shown.setdefault(n, str(e.get("name")))
             out += sorted(shown[n] for n, v in known.items() if v)
+        # msg_9e4a4e5dc2e3: the --elite-ok names, chosen by the executor, pass too (after the others under the cap)
+        for x in self.cfg.get("elite_ok") or []:
+            if str(x).strip() and str(x).strip().lower() not in {o.lower() for o in out}:
+                out.append(str(x).strip())
         return out[:10]   # longmove's MAX_IGNORE
 
     def start_body(self, to):

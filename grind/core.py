@@ -39,7 +39,8 @@ DEFAULTS = {
     "empty_s": 60.0,          # ... no mob to pick for this long, the party ready, nobody fighting
     "near_center_yd": 30.0,   # the main this close to a centre counts as there
     "center_dz_yd": 30.0,     # ... and this far above / below its z: a warning line (center z_far)
-    "water_ok": False,        # True (--water-ok): mobs below the water are pulled too (under_water)
+    "water_ok": False,
+    "elite_ok": [],           # --elite-ok: elite / rare names pulled too, one alone, <= main + ELITE_OK_ABOVE (msg_9e4a4e5dc2e3)        # True (--water-ok): mobs below the water are pulled too (under_water)
 }
 # wow commander 2026-12-13 msg_0b6b1de2af6c (23:15-23:30 STV: grind pulled Snapjaw Crocolisks in the river, the five
 # dived again and again, down to 15.5 s of breath): a mob within WET_NEAR_YD (2-D) of a point someone was under water
@@ -128,6 +129,12 @@ def line_zone(a, b, zones):
 # may be pulled: the mob and one companion within PAIR_YD, no third hostile within alone_yd of either, both normal and
 # at most the main's level, the companion untouched; a non-target companion is fine (it dies too)
 PAIR_AFTER_S, PAIR_YD = 60.0, 10.0
+ELITE_OK_ABOVE = 3   # wow commander msg_9e4a4e5dc2e3: an --elite-ok one at most the main's level + 3
+
+
+def elite_ok_names(cfg):
+    """--elite-ok's names, lower case."""
+    return {str(x).strip().lower() for x in (cfg or {}).get("elite_ok") or [] if str(x).strip()}
 PACK_YD = 10.0   # a pack's companion within this of the mob itself (review-pack 2, review-pack2 4: the assist radius)
 
 
@@ -228,7 +235,10 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     mobs = hostile_alive((record or {}).get("mobs"))
     # msg_8deacd5ac8d6 (1): a living hostile elite / rare / boss within elite_yd of the main: no pull at all (it may
     # walk into the fight); one within elite_yd of a mob: not that mob
-    bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG]
+    eok = elite_ok_names(cfg)
+    # msg_9e4a4e5dc2e3: an --elite-ok name is a target here, not a reason to hold off (any other elite still is)
+    bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG
+            and str(m.get("name") or "").lower() not in eok]
     ey = cfg.get("elite_yd", DEFAULTS["elite_yd"])
     near_main = [(d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey] if ey else []
     named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
@@ -242,10 +252,13 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
         if m.get("id") in skip:
             why["skip"] = why.get("skip", 0) + 1
             continue
-        if m.get("kind") not in (None, "creature") or str(m.get("rank") or "normal").lower() in BIG:
+        big = str(m.get("rank") or "normal").lower() in BIG
+        ok_big = big and str(m.get("name") or "").lower() in eok and m.get("kind") in (None, "creature")
+        if m.get("kind") not in (None, "creature") or (big and not ok_big):
             why["big"] = why.get("big", 0) + 1
             continue
-        if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= lv + cfg["level_above"] \
+        top = lv + (ELITE_OK_ABOVE if ok_big else cfg["level_above"])
+        if not isinstance(mlv, (int, float)) or not lv - cfg["level_below"] <= mlv <= top \
                 or mlv <= grey_level(lv):                     # never a grey one (msg_762a6ef1b546)
             why["level"] = why.get("level", 0) + 1
             continue
@@ -263,7 +276,7 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
         others = [o for o in mobs if o is not m]
         pair = None
         if any(d2(_pos(o), p) <= cfg["alone_yd"] for o in others):
-            if pairs:
+            if pairs and not ok_big:                        # an --elite-ok one only alone
                 pair = (_pack_of if cfg.get("pack_max", 2) >= 3 else _pair_of)(m, others, lv, cfg)
             if pair is None:
                 why["not_alone"] = why.get("not_alone", 0) + 1
@@ -344,8 +357,10 @@ def fight_trouble(record, main, cfg, expect=1):
     out = []
     if len(on) > max(1, expect):
         out.append(f"{len(on)} 只怪在打队伍")
+    eok = elite_ok_names(cfg)
     for m in on:
-        if str(m.get("rank") or "").lower() in BIG or m.get("kind") == "npc":
+        if m.get("kind") == "npc" or (str(m.get("rank") or "").lower() in BIG
+                                      and str(m.get("name") or "").lower() not in eok):   # msg_9e4a4e5dc2e3
             out.append(f"{m.get('name')}（{m.get('rank') or m.get('kind')}）在打队伍")
     for n, m in ms.items():
         hp = _pct(m.get("hp"))

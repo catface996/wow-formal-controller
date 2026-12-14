@@ -40,6 +40,10 @@ def main(argv=None):
     ap.add_argument("--pack-max", type=int, default=None,
                     help="the most mobs one pull may bring, 2..3 (default 2: alone or a pair; 3: up to three normal "
                          "ones at most the main's level + 1, after empty_pair as for pairs; msg_427f1ebd123b)")
+    ap.add_argument("--elite-ok", default=None,
+                    help="NAME[,NAME]: also pull these elite / rare mobs (by name, any case): one alone (no other "
+                         "hostile within alone_yd), at most the main's level + 3; grind's own walks pass them as "
+                         "ignore_danger; the retreat is unchanged (wow commander msg_9e4a4e5dc2e3; default off)")
     ap.add_argument("--parent-pid", type=int, default=0)
     a = ap.parse_args(argv)
     other = running_pid()
@@ -111,6 +115,8 @@ def main(argv=None):
             print("grind: --pack-max must be 2..3", file=sys.stderr)
             return 2
         cfg["pack_max"] = a.pack_max
+    if a.elite_ok:
+        cfg["elite_ok"] = [x.strip() for x in a.elite_ok.split(",") if x.strip()][:10]
     if a.level_below is not None:
         if not 0 <= a.level_below <= 8:
             print("grind: --level-below must be 0..8", file=sys.stderr)

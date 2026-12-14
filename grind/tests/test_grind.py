@@ -755,6 +755,63 @@ class CentreHere(unittest.TestCase):
         w.lm = {"phase": "stopped", "why": "前方有高等级怪：X"}
         self.assertIn("没走到中心", g.tick())
 
+class EliteOk(unittest.TestCase):
+    """wow commander msg_9e4a4e5dc2e3: --elite-ok NAME: an elite / rare of that name is pulled, alone only, at most
+    the main's level + 3; other elites hold off as before; its fight is no abnormal one; grind's walks ignore it."""
+
+    def cfg(self, **kw):
+        return dict(C, elite_ok=["Kurzen Elite"], **kw)
+
+    def test_a_named_elite_alone_is_picked(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite")], **{n: {"level": 37} for n in NAMES})
+        m, why = core.pick(rec, "Owentank", self.cfg(), [0, 0])
+        self.assertEqual(m["id"], "1", why)
+
+    def test_not_without_the_flag_or_another_name(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite")], **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", C, [0, 0])[0])
+        rec = record([mob(1, 30, level=38, rank="elite", name="Other Elite")], **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_level_cap_is_main_plus_three(self):
+        for lv, ok in ((40, True), (41, False)):
+            rec = record([mob(1, 30, level=lv, rank="elite", name="Kurzen Elite")], **{n: {"level": 37} for n in NAMES})
+            self.assertEqual(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0] is not None, ok, lv)
+
+    def test_alone_only_even_with_pairs(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite"), mob(2, 35, level=35)],
+                     **{n: {"level": 37} for n in NAMES})
+        got = core.pick(rec, "Owentank", self.cfg(), [0, 0], pairs=True)[0]
+        self.assertTrue(got is None or got["id"] != "1")
+
+    def test_another_elite_still_holds_off(self):
+        rec = record([mob(1, 30, level=38, rank="elite", name="Kurzen Elite"),
+                      mob(2, -40, level=38, rank="elite", name="Other Elite")], **{n: {"level": 37} for n in NAMES})
+        self.assertIsNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_named_elite_is_no_reason_to_hold_off_a_normal_pull(self):
+        rec = record([mob(1, 30, level=36), mob(2, -45, level=38, rank="elite", name="Kurzen Elite", y=40)],
+                     **{n: {"level": 37} for n in NAMES})
+        self.assertIsNotNone(core.pick(rec, "Owentank", self.cfg(), [0, 0])[0])
+
+    def test_its_fight_is_not_abnormal_but_another_elite_is(self):
+        on = {"attacking": "Owentank"}
+        rec = record([mob(1, 3, level=38, rank="elite", name="Kurzen Elite", **on)])
+        self.assertEqual(core.fight_trouble(rec, "Owentank", self.cfg()), [])
+        rec = record([mob(1, 3, level=38, rank="elite", name="Other Elite", **on)])
+        self.assertTrue(core.fight_trouble(rec, "Owentank", self.cfg()))
+
+    def test_walks_ignore_it(self):
+        w = World()
+        w.rec = record([], **{n: {"level": 37} for n in NAMES})
+        g, _log = grind(w, targets=["Kurzen Elite"], elite_ok=["Kurzen Elite"])
+        g.last_rec = w.rec
+        self.assertIn("Kurzen Elite", g.start_body("0:1,2,3")["ignore_danger"])
+        g2, _ = grind(w, elite_ok=["Kurzen Elite"])
+        g2.last_rec = w.rec
+        self.assertEqual(g2.own_targets_ignored(), ["Kurzen Elite"])
+
+
 class World:
     def __init__(self):
         self.t = 1000.0
