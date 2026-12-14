@@ -58,6 +58,32 @@ class Pick(unittest.TestCase):
             self.assertIsNone(core.pick(record([m]), "Owentank", C, [0, 0])[0], m)
         self.assertIsNone(core.pick(record([mob(1, 30)]), "Owentank", C, [0, 0], skip={"1"})[0])
 
+    def test_an_elite_within_60_yd_of_the_main_no_pull(self):
+        """wow commander msg_8deacd5ac8d6 (1): a living hostile elite / rare / boss within elite_yd (60) of the main: no
+        pull at all, the reason names it; beyond: as before."""
+        for rank in ("elite", "rare", "boss"):
+            m, why = core.pick(record([mob(1, 30), mob(9, -50, rank=rank, name="Deepstrider Giant", level=39)]),
+                               "Owentank", C, [0, 0])
+            self.assertIsNone(m, rank)
+            self.assertIn("精英 Deepstrider Giant", why)
+            self.assertIn("50 码外", why)
+        m, _ = core.pick(record([mob(1, 30), mob(9, -65, rank="elite")]), "Owentank", C, [0, 0])
+        self.assertEqual(m["id"], "1")
+        m, _ = core.pick(record([mob(1, 30), mob(9, -50, rank="elite", reaction="friendly")]), "Owentank", C, [0, 0])
+        self.assertEqual(m["id"], "1", "a friendly elite (a guard) does not count")
+
+    def test_an_elite_within_60_yd_of_the_mob_not_that_mob(self):
+        recs = record([mob(1, 40, y=40), mob(2, -40, y=40), mob(9, 70, y=70, rank="elite")])   # 42 yd from 1, 110 from 2
+        m, _ = core.pick(recs, "Owentank", C, [0, 0])
+        self.assertEqual(m["id"], "2")
+        m, why = core.pick(record([mob(1, 40, y=40), mob(9, 70, y=70, rank="elite")]), "Owentank", C, [0, 0])
+        self.assertIsNone(m)
+        self.assertIn("60 码内有精英 1 只", why)
+
+    def test_elite_yd_0_turns_it_off(self):
+        m, _ = core.pick(record([mob(1, 30), mob(9, -50, rank="elite")]), "Owentank", dict(C, elite_yd=0), [0, 0])
+        self.assertEqual(m["id"], "1")
+
     def test_targets_first(self):
         mobs = [mob(1, 20, y=60, name="Jungle Stalker"), mob(2, 60, name="Stranglethorn Tiger")]
         c = dict(C, targets=["stranglethorn tiger"])

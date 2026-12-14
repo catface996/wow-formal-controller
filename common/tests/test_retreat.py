@@ -215,6 +215,17 @@ class Start(unittest.TestCase):
         p.round()
         self.assertTrue(p.round()["on"])
 
+    def test_elites_count_as_coming_from_60_yd_normal_ones_from_40(self):
+        """wow commander msg_8deacd5ac8d6 (2): an elite closing in counts as coming within COMING_BIG_YD (60): two
+        elites 55 yd off start a retreat; two normal ones 55 yd off do not (COMING_YD 40)."""
+        for rank, on in (("elite", True), ("normal", False)):
+            p = Party()
+            p.walk_in()
+            p.coming(2 if rank == "elite" else 6, at=57.0, speed=5.0, rank=rank)   # 52 then 47 yd: inside 60, outside 40
+            p.round()
+            r = p.round()
+            self.assertEqual(r["on"], on, (rank, r))
+
     def test_the_level_counts(self):
         p = Party()
         p.walk_in()

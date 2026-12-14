@@ -6,7 +6,7 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
 队伍没了tank，没人抗，不容打赢，没了治疗，也不容易打赢".
 
   threat   every mob fighting the party (on a living member's attackers) and every hostile mob coming at it (within
-           COMING_YD of the nearest member and closing in by COMING_YD_S or more, its own movement over the last
+           COMING_YD of the nearest member, an elite / rare / boss within COMING_BIG_YD (60, msg_8deacd5ac8d6), and closing in by COMING_YD_S or more, its own movement over the last
            ~2 s against where the members stand now). Each weighs its rank (RANK_WEIGHT: normal 1, rare 2, elite 3,
            rare elite 4, boss 10; unknown 1) times its level against the party's average (x1.2 a level above, x0.8 a
            level below, at least 0.3). threat = the sum. Only the mobs on the main's map count (2026-12-08 10:51,
@@ -106,6 +106,7 @@ except Exception:  # noqa: BLE001  module 2 starts all the same: no mob is a gua
     longmove_hostile_mobs = longmove_is_guard = None   # (config.longmove_lines says so in the start line)
 
 COMING_YD, COMING_YD_S = 40.0, 2.0
+COMING_BIG_YD = 60.0   # wow commander msg_8deacd5ac8d6 (2): an elite / rare / boss (BIG_RANKS) counts as coming from here
 RANK_WEIGHT = {"normal": 1.0, "rare": 2.0, "elite": 3.0, "rare_elite": 4.0, "boss": 10.0}
 LEVEL_UP, LEVEL_DOWN, LEVEL_MIN = 1.2, 0.8, 0.3
 HERE_YD = 100.0       # the default of config retreat_here_yd (160 since 2026-12-12, wow commander msg_143ab8e4e5f9)
@@ -339,7 +340,8 @@ class Retreat:
                     closing = (min(_d3(p0, p) for p in now_pos) - yd) / (ts - t0)
             if k in att:
                 how = "fighting"
-            elif x and x.get("reaction") == "hostile" and yd is not None and yd <= COMING_YD \
+            elif x and x.get("reaction") == "hostile" and yd is not None \
+                    and yd <= (COMING_BIG_YD if str(x.get("rank") or "").lower() in BIG_RANKS else COMING_YD) \
                     and closing is not None and closing >= COMING_YD_S:
                 how = "coming"
             else:

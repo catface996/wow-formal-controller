@@ -17,6 +17,8 @@ DEFAULTS = {
     "level_below": 5,         # ... and at most this many below (less xp)
     "alone_yd": 20.0,         # no other living hostile this close to it
     "line_yd": 15.0,          # no other living hostile this close to the main's straight line to it
+    "elite_yd": 60.0,         # no pull while a living hostile elite / rare / boss is this close to the main or the
+                              # mob (wow commander msg_8deacd5ac8d6: Desolace's roaming Deepstrider giants)
     "hp_min": 70,             # every member at or above this hp % before a pull
     "mana_min": 60,           # the healer and the mage at or above this mana %
     "low_hp": 30,             # a member below this in a fight: abnormal
@@ -190,6 +192,15 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     if mp is None or not isinstance(lv, (int, float)):
         return None, "主力位置或等级读不到"
     mobs = hostile_alive((record or {}).get("mobs"))
+    # msg_8deacd5ac8d6 (1): a living hostile elite / rare / boss within elite_yd of the main: no pull at all (it may
+    # walk into the fight); one within elite_yd of a mob: not that mob
+    bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG]
+    ey = cfg.get("elite_yd", DEFAULTS["elite_yd"])
+    near_main = sorted((d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey) if ey else []
+    if near_main:
+        d, b = near_main[0][0], near_main[0][1]
+        return None, (f"没有合适的怪：精英 {b.get('name')}（{b.get('level')} 级 {b.get('rank')}）在主力 {d:.0f} 码外"
+                      f"（{ey:g} 码内不拉怪），等它走开")
     named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
              and str(m.get("name") or "").lower() in names]       # a neutral one only when it is a target
     out, why = [], {}
@@ -236,6 +247,9 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
         if inside_zone(p, zones) or line_zone(mp, p, zones):
             why["zone"] = why.get("zone", 0) + 1
             continue
+        if ey and any(d2(_pos(b), p) <= ey for b in bigs if b is not m):
+            why["elite_near"] = why.get("elite_near", 0) + 1
+            continue
         if wet and not cfg.get("water_ok") and under_water(p, wet):
             why["water"] = why.get("water", 0) + 1
             continue
@@ -251,7 +265,7 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
 
 WHY_ZH = (("far", "在半径外"), ("level", "等级不合适"), ("big", "精英 / 稀有 / 首领 / 非生物"), ("busy", "已被别人打"),
           ("not_alone", "旁边还有怪"), ("line", "路上有怪"), ("zone", "在禁行区"), ("bounds", "在范围外"),
-          ("skip", "刚放弃过"), ("water", "在水下"))
+          ("skip", "刚放弃过"), ("water", "在水下"), ("elite_near", "60 码内有精英"))
 
 
 def empty_why(why, names, mobs, center, cfg, disp=None):
