@@ -477,6 +477,7 @@ def main_dry(c, name):
 
 
 SURFACE_UNDER_YD = 2.0   # main_surface: this far below the main's z (the surface) counts as under water
+SURFACE_UNDER_NEAR_YD = 15.0   # main_surface: the z-only "under" test within this 2-D distance of the main
 SURFACE_UP_YD = 2.0      # main_surface: the rise goes to the main's z plus this (a swimmer stops at the surface)
 
 
@@ -494,10 +495,22 @@ def main_surface(c, main):
     if age is None or age > STALE_S or col.get("swimming") is not True or drains(c, name) or its is None \
             or mine is None:
         return None
-    r = reading(c)
+    r, own_age, pos = reading(c), status_age(c), c.my.get("pos")
+    # review-surface 2: the z test only with its own status fresh and the main close in 2-D (a river stepping down,
+    # a main just up a dock: 2 yd lower 40 yd off is no "under water")
     under = bool(r and not r.get("stale") and r["draining"] and r.get("swimming") is not False) \
-        or (c.me.get("swimming") is True and its - mine >= SURFACE_UNDER_YD)
+        or (c.me.get("swimming") is True and own_age is not None and own_age <= STALE_S
+            and its - mine >= SURFACE_UNDER_YD and dist(pos, main["pos"]) <= SURFACE_UNDER_NEAR_YD)
     return {"z": its, "under": under}
+
+
+def open_water(c):
+    """review-surface 1: no dry point of its own or a member's within SHORE_MAX_YD (and none locked as its step
+    ashore): small-4 B has nothing to walk to, b_follow's surface branch may take it after a surfacing."""
+    pos = c.my.get("pos")
+    if not pos or (c.memory.get(AFTER) or {}).get("ashore_to"):
+        return False
+    return not any(dist(pos, p) <= SHORE_MAX_YD for pts in (dry_own(c, pos), dry_member(c, pos)) for p, _r in pts)
 
 
 def dry_point(c, high):

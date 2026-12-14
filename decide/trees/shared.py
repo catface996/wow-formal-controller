@@ -2058,17 +2058,23 @@ def b_follow(c, drink_hold=True):
     # wow commander msg_8adaa2e2ed43: the main swims at the surface -> no server follow (it goes along the bottom); a
     # move_to at the surface instead (swimming, a move_to goes straight in 3D), and under water first up where it is.
     # Just surfaced (small-4 B, below, as before): onto a dry point ashore_point finds, on dry ground the shore wait;
-    # floating with no such point it swims after the main at the surface too
+    # floating in open water (breath.open_water: no dry point within SHORE_MAX_YD) it swims after the main too
     surf = breath.main_surface(c, main)
-    if surf and breath.surfaced_lately(c) and (c.me.get("swimming") is not True or breath.ashore_point(c)[0]):
-        surf = None
+    if surf and breath.surfaced_lately(c) and (c.me.get("swimming") is not True or not breath.open_water(c)):
+        surf = None   # review-surface 1: small-4 B keeps it while any dry point is near (no shore / main ping-pong)
     if surf:
         p = c.my["pos"]
         if f:   # msg_49e5979142f6 (1): a follow still on drags it down even past a move_to: stopped first
             return {"do": "stop_follow", "why": f"{main['name']} swims at the surface {d:.0f} yd: no follow"}
         if surf["under"]:
-            return go(c, [p[0], p[1], surf["z"] + breath.SURFACE_UP_YD],
-                      f"under water, {main['name']} swims at the surface: up first (no follow)", FOLLOW_MOVE_S) or HOLD
+            act = go(c, [p[0], p[1], surf["z"] + breath.SURFACE_UP_YD],
+                     f"under water, {main['name']} swims at the surface: up first (no follow)", FOLLOW_MOVE_S)
+            if act or not c.flags.get("stuck"):
+                return act or HOLD
+            c.flags.pop("stuck", None)   # review-surface 3: the rise is stuck (a pier, a hull): to the main, it has air
+            return go(c, [main["pos"][0], main["pos"][1], surf["z"]],
+                      f"under water, the way up stuck: to {main['name']} at the surface {d:.0f} yd (no follow)",
+                      FOLLOW_MOVE_S) or HOLD
         if d <= FOLLOW_MAX_YD:
             return HOLD
         return go(c, [main["pos"][0], main["pos"][1], surf["z"]],

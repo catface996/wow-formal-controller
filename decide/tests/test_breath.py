@@ -1545,7 +1545,7 @@ class FollowUnderDryMain(unittest.TestCase):
         self.assertEqual(got.count("stop_follow"), 1, got)
 
     def test_as_before_when_the_main_is_not_5_yd_up_or_its_status_is_not_fresh_or_it_swims(self):
-        for main_z, age, swims in ((-2.0, 0.2, False), (6.0, 11.0, False)):   # swims: MainAtTheSurface
+        for main_z, age, swims in ((-2.0, 0.2, False), (6.0, 11.0, False), (6.0, 0.2, True)):
             p = self.party(main=(30.0, 0.0, main_z), light=None)
             n = 0
             for left in range(58, 46, -1):
@@ -1555,7 +1555,10 @@ class FollowUnderDryMain(unittest.TestCase):
                 else:
                     on_land(p, TANK, pos=(30.0, 0.0, main_z), age=age)
                 n += act(p.round()[HEAL]).get("do") == "follow"
-            self.assertGreaterEqual(n, 3, (main_z, age, swims))
+            if swims:   # msg_8adaa2e2ed43: the main at the surface: no follow at all (MainAtTheSurface)
+                self.assertEqual(n, 0)
+            else:
+                self.assertGreaterEqual(n, 3, (main_z, age, swims))
             self.assertFalse([r for r in lines(p, HEAL) if r["breath"] == "no_follow_high"], (main_z, age, swims))
 
 
@@ -1598,8 +1601,18 @@ class MainAtTheSurface(unittest.TestCase):
     def test_below_the_surface_before_its_bar_shows(self):
         p = self.party(HEAL)
         under(p, HEAL, None, pos=(0.0, 0.0, -6.0))                       # swimming, 4.1 yd under the main's z
-        under(p, TANK, None, pos=(20.0, 0.0, -1.9))
+        under(p, TANK, None, pos=(10.0, 0.0, -1.9))
         self.assertEqual(act(p.round()[HEAL]).get("pos"), [0.0, 0.0, 0.1])
+
+    def test_the_z_test_only_near_the_main_and_with_a_fresh_status(self):
+        """review-surface 2: 2 yd lower 40 yd off (a river stepping down) or its own status stale: not "under", it
+        swims to the main."""
+        for heal_at, age in (((0.0, 0.0, -6.0), 0.2), ((30.0, 0.0, -6.0), 11.0)):
+            p = self.party(HEAL)
+            under(p, HEAL, None, pos=heal_at, age=age)
+            under(p, TANK, None, pos=(40.0, 0.0, -1.9))
+            a = act(p.round()[HEAL])
+            self.assertEqual(a.get("pos"), [40.0, 0.0, -1.9], (heal_at, age))
 
     def test_near_the_main_a_follow_on_is_stopped_then_it_holds(self):
         p = self.party(HEAL)
@@ -1626,6 +1639,20 @@ class MainAtTheSurface(unittest.TestCase):
             got.append(act(p.round()[FROST]))
         self.assertEqual([g.get("do") for g in got][:2], ["stop_follow", "move"])
         self.assertEqual(got[1]["pos"], [0.0, 0.0, 0.1], "then up where it is")
+
+    def test_a_rise_that_does_not_move_it_then_to_the_main(self):
+        """review-surface 3: the rise stuck (under a pier / a hull: it stays where it is) -> a move to the main at the
+        surface (it has air there), before A_breath's stuck surfacing at 10 s."""
+        p = self.party(FROST)
+        got = []
+        for k in range(9):
+            under(p, FROST, 58 - k, pos=(0.0, 0.0, -10.0))
+            under(p, TANK, None, pos=(12.0, 0.0, -1.9))
+            got.append(act(p.round()[FROST]))
+        poss = [a.get("pos") for a in got if a.get("do") == "move"]
+        self.assertEqual(poss[0], [0.0, 0.0, 0.1])
+        self.assertIn([12.0, 0.0, -1.9], poss, got)
+        self.assertNotIn("follow", [a.get("do") for a in got])
 
     def test_on_dry_ground_toward_a_main_at_the_surface_a_move_not_a_follow(self):
         p = self.party(HEAL)
@@ -1799,18 +1826,31 @@ class ShoreWait(unittest.TestCase):
         self.assertEqual((act(d).get("do"), act(d).get("pos")), ("move", [-2.0, 0.0, 0.0]))
         self.assertIn("just surfaced: walk to Owentank", act(d)["why"])
 
-    def test_no_dry_point_known_it_swims_to_the_main_at_the_surface(self):
-        """Was: it holds (small-4 B). wow commander msg_8adaa2e2ed43: floating with no step ashore and the main at the
-        surface, it swims to the main at the surface (a move, the main's z), never a server follow."""
+    def test_no_dry_point_known_it_holds(self):
+        """Its only dry point 1 yd off: small-4 B holds it there, also with the main at the surface (review-surface 1:
+        the surface branch only in open water, else it swam to the main and back, ping-pong)."""
         p, n0, d = self.surfaced(main=(-2.0, 0.0, 0.0), dry=((9.0, 1.0, 1.0),))   # its only dry point 1 yd off
-        self.assertEqual((d["by"], act(d).get("do"), act(d).get("pos")),
-                         ("Owenheal/B_out_of_combat/follow_main", "move", [-2.0, 0.0, 0.0]))
-        self.assertIn("swims at the surface", act(d)["why"])
+        self.assertEqual((d["by"], d["action"]), ("Owenheal/B_out_of_combat/follow_main", None))
         for k in range(4):
-            under(p, HEAL, 40 + k, state="recovering", pos=(8 - 2 * k, 0, 0))
+            under(p, HEAL, 40 + k, state="recovering", pos=(8, 0, 0))
             under(p, TANK, None, pos=(-2.0, 0.0, 0.0))
             d = p.round()[HEAL]
-            self.assertIn(act(d).get("do"), (None, "move"), k)
+            self.assertEqual((d["by"], d["action"]), ("Owenheal/B_out_of_combat/follow_main", None), k)
+        self.assertEqual(tools(p, HEAL, n0), [])
+
+    def test_open_water_it_swims_to_the_main_at_the_surface(self):
+        """msg_8adaa2e2ed43: floating with no dry point within SHORE_MAX_YD and the main at the surface: moves to the
+        main at its z, every target the main's spot, never a server follow."""
+        p, n0, d = self.surfaced(main=(-2.0, 0.0, 0.0), dry=())
+        moves = [act(d)] if act(d).get("do") == "move" else []
+        for k in range(6):
+            under(p, HEAL, 40 + k, state="recovering", pos=(8 - k, 0, 0))
+            under(p, TANK, None, pos=(-2.0, 0.0, 0.0))
+            a = act(p.round()[HEAL])
+            if a.get("do") == "move":
+                moves.append(a)
+        self.assertTrue(moves)
+        self.assertTrue(all(m["pos"] == [-2.0, 0.0, 0.0] and "swims at the surface" in m["why"] for m in moves), moves)
         self.assertNotIn("follow", tools(p, HEAL, n0))
 
     def test_a_member_on_dry_ground_when_it_has_no_dry_point_of_its_own(self):
@@ -2114,9 +2154,7 @@ class MainWaitLine(unittest.TestCase):
         self.assertEqual((w["wait_s"], w["ashore"], w["main_yd"]), (60.0, False, 10.0))
         self.assertNotIn("shore_wait", events(p, HEAL))
         self.assertNotIn("follow", tools(p, HEAL, n0))
-        # msg_8adaa2e2ed43: no longer a hold while the main swims at the surface: at most moves to it at the surface
-        self.assertTrue(all(d["action"] is None or (act(d).get("do") == "move" and "swims at the surface" in act(d)["why"])
-                            for k, d, _ln in got if k >= 10))
+        self.assertEqual([d["action"] for k, d, _ln in got if k >= 10], [None] * 65, "it holds while the main swims")
 
     def test_two_passes_of_a_round_one_line(self):
         """The second action's pass runs prepare again at the same time: no second line (no TICK_SLACK_S)."""
