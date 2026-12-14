@@ -921,3 +921,39 @@ class Http(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoadCheck(unittest.TestCase):
+    """wow commander msg_9fb277f6b966 (1)/(2), after zone 26 (Uldaman's dig site) lay on the only road from Loch Modan
+    into Badlands and its plan-time detour point led onto a ridge (2026-12-14 08:33)."""
+
+    def test_a_zone_on_a_checked_road_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d) / "verify_cache.json"
+            cache.write_text(json.dumps({"edges": {
+                "0:-5855,-3030,336>-6421,-3285,242": {"state": "verified", "yd": 700.0},      # through it
+                "0:-5422,-2930,324>-5300,-2900,320": {"state": "verified", "yd": 125.0},      # far off
+                "1:-5422,-2930,324>-6632,-2728,243": {"state": "verified", "yd": 1927.0},     # another map
+                "0:-6000,-3300,260>-6632,-2728,243": {"state": "unverified"}}}), encoding="utf-8")
+            zone = {"map": 0, "x": -6072.0, "y": -3239.0, "r": 130.0}
+            got = Z.roads_crossed(zone, cache)
+            self.assertEqual([(g["from"], g["to"]) for g in got], [([-5855, -3030, 336], [-6421, -3285, 242])])
+            self.assertEqual(Z.roads_crossed(dict(zone, r=10.0), cache), [])
+            self.assertEqual(Z.roads_crossed(zone, Path(d) / "none.json"), [], "no cache: nothing")
+
+    def test_plan_time_a_detour_point_needs_a_complete_way_not_a_ridge(self):
+        from types import SimpleNamespace
+        w = Walker.__new__(Walker)
+        w.cfg, w.stop_req = dict(config.DEFAULTS), False
+        answers = {}
+        w._call = lambda member, tool, **a: answers[(a["x"], a["y"])]
+        seen, grounds = {}, {}
+        acc = Walker._point_check(w, "Owentank", 0, 0, seen, grounds, origin=[-5346.0, -2934.0, 326.0])
+        answers[(-6049.8, -3100.8)] = {"status": "truncated", "actual_end": {"x": -6090.7, "y": -3053.6, "z": 402.1}}
+        self.assertFalse(acc([-6049.8, -3100.8, 283.6]), "08:33: truncated at the ridge")
+        answers[(-5500.0, -2950.0)] = {"status": "complete", "actual_end": {"x": -5500.0, "y": -2950.0, "z": 390.0}}
+        self.assertFalse(acc([-5500.0, -2950.0, 390.0]), "complete but 64 yd up")
+        answers[(-5600.0, -2950.0)] = {"status": "complete", "actual_end": {"x": -5600.0, "y": -2950.0, "z": 330.0}}
+        self.assertTrue(acc([-5600.0, -2950.0, 330.0]))
+        walk = Walker._point_check(w, "Owentank", 0, 0, {}, {}, walk=True, origin=[-5346.0, -2934.0, 326.0])
+        self.assertTrue(walk([-6049.8, -3100.8, 283.6]), "the walk-time check as before: truncated still closing in")

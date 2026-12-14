@@ -315,6 +315,7 @@ WALK_POINT_CHECKS = 24
 # then: checked when the walk to it starts closer (_detour_now from there, same_stop). 2026-12-13's path_plans by the
 # 2-D distance to their target: up to 1,500 yd 275 of 290 complete / truncated, beyond it 2 of 8 no_path
 PLAN_CHECK_FAR_YD = 1500.0
+PLAN_POINT_DZ = 50.0   # plan time: a detour point more than this above / below the main is not taken (msg_9fb277f6b966)
 DECK_LOW_CAP_YD = 2.0   # ... and only while he is less than this below the reference (msg_5fc309f1d59c)
 DECK_LOW_FIX_MAX = 2   # only DECK_LOW_YD low, on this ship's flag, breathing: this many fixes at most (msg_081f0a7b4bc3)
 # review-small3-20261210 item 1: a move_to on a docked deck may step him off it (the server's own words); his way back
@@ -1787,7 +1788,7 @@ class Walker:
                 return False                            # not checked any more: not taken (the tick is not held longer)
             if not walk and key not in seen and origin is not None and d2(origin, key) > PLAN_CHECK_FAR_YD:
                 seen[key] = "far"                       # checked when the walk to it starts closer
-                return True
+                return True   # (a path_plan from that far only truncates: the walk-time check judges it)
             if key not in seen:
                 try:
                     r = self._call(main, "path_plan", x=key[0], y=key[1], z=key[2])
@@ -1802,6 +1803,11 @@ class Walker:
                         grounds[key] = ("partial", end)
                 except Exception as e:  # noqa: BLE001  logged by _call; counts as not checked on the ground
                     seen[key] = f"error: {str(e)[:60]}"
+            if not walk and seen[key] == "truncated":
+                return False   # msg_9fb277f6b966 (2): at plan time only a complete way there (08:33 Loch Modan)
+            if not walk and seen[key] == "complete" and grounds is not None and origin is not None \
+                    and isinstance(grounds.get(key), list) and abs(grounds[key][2] - origin[2]) > PLAN_POINT_DZ:
+                return False   # ... and not PLAN_POINT_DZ up or down from the main (a ridge or a pit)
             return seen[key] in POINT_OK + PLAN_TAKEN or str(seen[key]).startswith("error")
         return accept
 
@@ -1843,7 +1849,8 @@ class Walker:
             if s.get("zone_blocked"):
                 return {"ok": False, "error": f"没有出发：第 {s.get('n')} 段步行穿过禁行区 "
                                               f"{'、'.join(s['zone_blocked'])}，找不到绕开的路"
-                                              + (f"（{s['zone_why']}）" if s.get("zone_why") else "") + "；换路线或目标",
+                                              + (f"（{s['zone_why']}）" if s.get("zone_why") else "")
+                                              + "；禁行区挡住了主路，需要指挥官决定（换路线 / 目标，或改这个禁行区）",
                         "zone": s["zone_blocked"]}
         return None
 
