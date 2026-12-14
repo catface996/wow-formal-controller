@@ -6198,6 +6198,8 @@ class Walker:
         p, q = pt((m or {}).get("pos")), way[i]
         if p is None or i >= len(way) - 1 or q[2] > p[2] - SHORE_ARRIVE_DZ:
             return False
+        if (m or {}).get("swimming") is False and not (m or {}).get("transport"):
+            return True      # the navigator 08:23: the leave put Owenfrost on the pier boards, dry: no dive, walk on
         b = (m or {}).get("breath")
         drains = isinstance(b, dict) and b.get("state") == "draining"
         if drains:
@@ -6524,6 +6526,8 @@ class Walker:
                 # msg_fb7d28056e44: each one walks the way off in turn (under water from the hull, up, the shallows)
                 for n in alive:
                     i = idx.get(n, 0)
+                    if mem[n].get("swimming") is False and not mem[n].get("transport"):
+                        i = max(i, len(way) - 1)   # landed dry (the navigator 08:23: on the pier boards): the dry point
                     while i < len(way) and (self._reached(mem[n], way[i], way[i - 1] if i else None)
                                             or self._skip_down(mem[n], way, i)):
                         i += 1

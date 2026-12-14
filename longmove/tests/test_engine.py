@@ -5391,6 +5391,17 @@ class AubWorld(World):
         self.env()
 
 
+class WetBerth(AubWorld):
+    """AubWorld with water at the far berth: one not aboard within 45 yd (2-D) of AUB_FAR below z 5 swims (the
+    Menethil Auberdine berth, 2026-12-14: the leave put them under the hull)."""
+
+    def env(self):
+        super().env()
+        for m in self.m.values():
+            if not m["aboard"] and m["map"] == 0 and d2(m["pos"], AUB_FAR) <= 45.0 and m["pos"][2] < 5.0:
+                m["swimming"] = m["_swim"] = True
+
+
 class ShipShore(unittest.TestCase):
     """wow commander msg_dafe91adf68b / msg_4b37bf5b641e / msg_fb7d28056e44 (2026-12-14 08:03 Menethil: the leave put
     all five into the water under Serenity's Shore, the walk dived, the surfacing put them back on deck and the ship
@@ -5401,8 +5412,8 @@ class ShipShore(unittest.TestCase):
     WAY = {"at": [AUB_FAR[0], AUB_FAR[1]], "via": [[6230.0, 1790.0, -12.0], [6230.0, 1790.0, 8.0]],
            "dry": [6235.0, 1800.0, 0.0], "name": "test berth"}
 
-    def run_trip(self, shore):
-        wd = AubWorld(dock_s=60.0)
+    def run_trip(self, shore, world=None):
+        wd = (world or AubWorld)(dock_s=60.0)
         wd.keep_departs = True
         w = walker(wd, ship_shore=shore)
         self.assertTrue(w.start("0:6240,1800,0")["ok"])
@@ -5410,7 +5421,7 @@ class ShipShore(unittest.TestCase):
         return wd, w
 
     def test_the_way_off_in_turn_then_the_walk(self):
-        wd, w = self.run_trip([self.WAY])
+        wd, w = self.run_trip([self.WAY], WetBerth)
         self.assertEqual(w.phase, "arrived", w.why)
         leave = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "leave")
         clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
@@ -5434,6 +5445,17 @@ class ShipShore(unittest.TestCase):
         self.assertIsNone(clear["way"])
         self.assertGreaterEqual(clear["t"], leave["t"])
 
+    def test_landed_dry_straight_to_the_dry_point(self):
+        """The navigator 08:23:35: Owenfrost's leave put him on the pier boards, dry: no dive, the dry point at once."""
+        wd, w = self.run_trip([self.WAY])               # AubWorld: dry at the berth
+        self.assertEqual(w.phase, "arrived", w.why)
+        clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
+        done = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "done")
+        for n in NAMES:
+            goals = [(c[3]["x"], c[3]["y"], c[3]["z"]) for c in wd.sent("move_to", n) if clear["t"] <= c[0] <= done["t"]]
+            self.assertNotIn((6230.0, 1790.0, -12.0), goals, n)
+            self.assertNotIn((6230.0, 1790.0, 8.0), goals, n)
+
     def test_no_entry_dry_ones_are_not_pushed(self):
         """review-shore 4: at a stop with no entry, those standing dry near the berth get no off-berth moves."""
         wd, w = self.run_trip([])
@@ -5452,6 +5474,8 @@ class ShipShore(unittest.TestCase):
         plenty = {"pos": [30.0, 0.0, -4.0], "breath": {"state": "draining", "remaining_sec": 50}}
         self.assertFalse(Walker._skip_down(plenty, way, 0))
         self.assertFalse(Walker._skip_down(breathing, way, 2), "never the last (dry) point")
+        pier = {"pos": [-3725.4, -575.2, 6.1], "swimming": False, "breath": None}   # 08:23:35 Owenfrost on the boards
+        self.assertTrue(Walker._skip_down(pier, [[-3738.0, -562.0, -12.0], [-3738.0, -562.0, 8.0], [-3712.0, -704.0, 6.6]], 0))
         wd = AubWorld()
         w = walker(wd, ship_near_yd=200.0)
         got = w._shore_of([-3709.5, -575.1, 0.0])
