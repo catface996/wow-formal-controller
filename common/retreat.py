@@ -135,7 +135,10 @@ BIG_RANKS = frozenset({"elite", "rare", "rare_elite", "rareelite", "boss", "worl
 # never abandon the chased (wow commander 2026-12-13 msg_a9c2fea8663b; the user: "两只蜘蛛能打过，为什么要撤退";
 # ontology rule fight-if-winnable-never-abandon-chased:v1; 15:01 Searing Gorge: two normal Glassweb Spiders 44 / 45
 # (+9 over the party) webbed Owenheal, the four ran on, 撤退 a was withheld as "too strong", he died at 15:02):
-WINNABLE_MAX = 2      # winnable: at most this many mobs fighting or coming, all normal (no elite / rare / boss, no NPC
+WINNABLE_MAX = 3      # wow commander msg_5ff2e7236eac (grind --pack-max 3): 3 only when each is at most the party's top
+#                       level + 1 (WINNABLE_PACK_ABOVE), 2 at any level as before
+WINNABLE_PAIR, WINNABLE_PACK_ABOVE = 2, 1
+#                       winnable: at most this many mobs fighting or coming, all normal (no elite / rare / boss, no NPC
 #                       or guard), with all five here
 CHASE_NORMAL_S = 8.0  # winnable and the same mob on the same member this long while his hp drops: the retreat ends
 HELD_MAX_S = 15.0     # a member rooted / stunned and hit: winnable, the retreat ends at once; else the others wait
@@ -548,6 +551,14 @@ class Retreat:
             return False, "no mobs"
         if len(mobs) > WINNABLE_MAX:
             return False, f"{len(mobs)} mobs"
+        if len(mobs) > WINNABLE_PAIR:
+            # msg_5ff2e7236eac: three only at most the party's top level + WINNABLE_PACK_ABOVE (two: any level)
+            mem = rec.get("members") or {}
+            lvs = [mem[n].get("level") for n in here if isinstance((mem.get(n) or {}).get("level"), (int, float))]
+            top = max(lvs) if lvs else None
+            if top is None or any(not isinstance(m.get("level"), (int, float)) or m["level"] > top + WINNABLE_PACK_ABOVE
+                                  for m in mobs):
+                return False, f"{len(mobs)} mobs, one above level {top} + {WINNABLE_PACK_ABOVE}"
         rec_mob = {str(x.get("id")): x for x in rec.get("mobs") or [] if isinstance(x, dict)}
         for m in mobs:
             x, seen = rec_mob.get(m["id"]), self.strong_seen.get(m["id"]) or {}

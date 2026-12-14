@@ -108,6 +108,26 @@ def started(**kw):
     return p, r
 
 
+class WinnablePack(unittest.TestCase):
+    """wow commander msg_5ff2e7236eac (grind --pack-max 3): three normal mobs at most the party's top level + 1 are
+    winnable; two at any level as before; four never; an elite never."""
+
+    def judge(self, levels, rank="normal"):
+        r = retreat.Retreat()
+        names = ["Owentank", "Owenlight", "Owenheal", "Owenfrost", "Owenblade"]
+        rec = {"members": {n: {"level": 37 if n == "Owentank" else 36} for n in names}, "mobs": []}
+        threats = [{"id": str(i), "name": f"m{i}", "rank": rank, "level": lv, "how": "fighting"}
+                   for i, lv in enumerate(levels)]
+        return r.winnable(threats, rec, names, 5.0, 5.0)[0]
+
+    def test_the_rule(self):
+        self.assertTrue(self.judge([38, 38, 37]), "three at top + 1")
+        self.assertFalse(self.judge([38, 39, 37]), "one at top + 2")
+        self.assertTrue(self.judge([46, 46]), "two: any level, as before (15:01 spiders)")
+        self.assertFalse(self.judge([36, 36, 36, 36]), "four")
+        self.assertFalse(self.judge([36, 36, 36], rank="elite"))
+
+
 class Start(unittest.TestCase):
     def test_six_normal_mobs_coming_is_a_retreat(self):
         p, r = started()
