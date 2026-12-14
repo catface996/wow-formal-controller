@@ -644,6 +644,27 @@ class Grind:
                 ok = (str(m.get("rank") or "normal").lower() not in core.BIG and m.get("kind") in (None, "creature")
                       and isinstance(m.get("level"), (int, float)) and m["level"] <= lv + 1)
                 seen[m.get("name")] = seen.get(m.get("name"), True) and ok
+        # wow commander msg_0b88be0bd567 (16:36 Alterac: grind's centre move 187 yd out had no Argus Shadow Mage in
+        # view, passed no ignore_danger, and the long move stopped 68 yd from them): a target name not in view
+        # counts from the long move's danger memory instead: every entry of that name a normal creature (no elite /
+        # rare, no NPC, no guard) at most the main's level + 1. The ones in view decide as before.
+        in_view = {str(k).lower() for k in seen}
+        rest = names - in_view
+        if rest:
+            mem = self.http(f"{LONGMOVE}/api/longmove/danger")
+            known = {}
+            for e in (mem.get("mobs") if isinstance(mem, dict) else None) or []:
+                if not isinstance(e, dict):
+                    continue
+                n = str(e.get("name") or "").lower()
+                if n not in rest:
+                    continue
+                ok = (str(e.get("rank") or "normal").lower() not in core.BIG and not e.get("npc")
+                      and not e.get("guard") and isinstance(e.get("level"), (int, float)) and e["level"] <= lv + 1)
+                key = str(e.get("name"))
+                known[key] = known.get(key, True) and ok
+            for k, v in known.items():
+                seen[k] = v
         return sorted(k for k, v in seen.items() if v)[:10]   # longmove's MAX_IGNORE
 
     def start_body(self, to):

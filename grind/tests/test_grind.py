@@ -717,8 +717,11 @@ class World:
         self.lp = {"status": "idle", "hold": None}
         self.posts, self.post_answer = [], {"ok": True}
         self.sheep = {}
+        self.danger = {"ok": True, "mobs": []}
 
     def http(self, url, timeout=1.5):
+        if url.endswith("/api/longmove/danger"):
+            return self.danger
         return self.lp if url.endswith("/api/loot") else self.lm
 
     def post(self, url, body):
@@ -1149,6 +1152,46 @@ class OwnTargetsIgnored(unittest.TestCase):
                     dict(mob("b", 33, level=36, rank="elite"), name="Shadowforge Tunneler"),
                     dict(mob("c", 40, level=39), name="Shadowforge Darkweaver")])
         self.assertNotIn("ignore_danger", g.start_body("0:1,2,3"))
+
+    def gm(self, mobs, danger, targets):
+        w = World()
+        w.rec = record(mobs, **{n: {"level": 37} for n in NAMES})
+        w.danger = danger
+        g, _log = grind(w, targets=targets)
+        g.last_rec = w.rec
+        return g
+
+    def test_a_target_out_of_view_counts_from_the_danger_memory(self):
+        """wow commander msg_0b88be0bd567 (16:36 Alterac: the Shadow Mages 187 yd out, none in view, no ignore_danger)."""
+        dm = {"ok": True, "mobs": [
+            {"name": "Argus Shadow Mage", "map": 0, "level": 36.0, "rank": "normal", "npc": False, "guard": False},
+            {"name": "Syndicate Sentry", "map": 0, "level": 37.0, "rank": "normal", "npc": False, "guard": False},
+            {"name": "Tarren Mill Deathguard", "map": 0, "level": 55.0, "rank": "normal", "npc": True, "guard": True}]}
+        g = self.gm([], dm, ["Argus Shadow Mage", "Syndicate Wizard"])
+        b = g.start_body("0:1,2,3")
+        self.assertEqual(b["ignore_danger"], ["Argus Shadow Mage"], "a target only; Sentry is not one, Wizard unknown")
+        self.assertIs(b["ignore_danger_in_view"], True)
+
+    def test_the_memory_does_not_pass_elites_higher_ones_npcs_or_guards(self):
+        dm = {"ok": True, "mobs": [
+            {"name": "A", "level": 36.0, "rank": "elite", "npc": False, "guard": False},
+            {"name": "B", "level": 39.0, "rank": "normal", "npc": False, "guard": False},
+            {"name": "C", "level": 36.0, "rank": "normal", "npc": True, "guard": False},
+            {"name": "D", "level": 36.0, "rank": "normal", "npc": False, "guard": True},
+            {"name": "E", "level": 36.0, "rank": "normal", "npc": False, "guard": False},
+            {"name": "E", "level": 40.0, "rank": "normal", "npc": False, "guard": False}]}
+        self.assertNotIn("ignore_danger", self.gm([], dm, ["A", "B", "C", "D", "E"]).start_body("0:1,2,3"))
+
+    def test_in_view_decides_over_the_memory(self):
+        """A name in view: the view's mobs decide (an elite one in view: not ignored, whatever the memory says)."""
+        dm = {"ok": True, "mobs": [{"name": "Shadowforge Tunneler", "level": 36.0, "rank": "normal"}]}
+        g = self.gm([dict(mob("a", 30, level=36, rank="elite"), name="Shadowforge Tunneler")], dm,
+                    ["Shadowforge Tunneler"])
+        self.assertNotIn("ignore_danger", g.start_body("0:1,2,3"))
+
+    def test_no_memory_answer_is_no_change(self):
+        for dm in (None, {"ok": False}, {"mobs": "x"}, {"mobs": [1, None]}):
+            self.assertNotIn("ignore_danger", self.gm([], dm, ["Argus Shadow Mage"]).start_body("0:1,2,3"))
 
 
 class DropModes(unittest.TestCase):
