@@ -5446,8 +5446,11 @@ class ShipShore(unittest.TestCase):
         self.assertGreaterEqual(clear["t"], leave["t"])
 
     def test_landed_dry_straight_to_the_dry_point(self):
-        """The navigator 08:23:35: Owenfrost's leave put him on the pier boards, dry: no dive, the dry point at once."""
-        wd, w = self.run_trip([self.WAY])               # AubWorld: dry at the berth
+        """The navigator 08:23:35: Owenfrost's leave put him on the pier boards, dry: no dive, the dry point at once.
+        (leave_transport, SHORE_TRIES 0: AubWorld puts him beside the ship, dry; a move_to would walk him away.)"""
+        from longmove import engine as eng
+        with mock.patch.object(eng, "SHORE_TRIES", 0):
+            wd, w = self.run_trip([self.WAY])           # AubWorld: dry at the berth
         self.assertEqual(w.phase, "arrived", w.why)
         clear = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "clear")
         done = next(e for e in wd.events if e["event"] == "ride_stage" and e["stage"] == "done")
@@ -5455,6 +5458,7 @@ class ShipShore(unittest.TestCase):
             goals = [(c[3]["x"], c[3]["y"], c[3]["z"]) for c in wd.sent("move_to", n) if clear["t"] <= c[0] <= done["t"]]
             self.assertNotIn((6230.0, 1790.0, -12.0), goals, n)
             self.assertNotIn((6230.0, 1790.0, 8.0), goals, n)
+            self.assertIn((6235.0, 1800.0, 0.0), goals, f"{n}: the dry point itself (review-penalty 8)")
 
     def test_no_entry_dry_ones_are_not_pushed(self):
         """review-shore 4: at a stop with no entry, those standing dry near the berth get no off-berth moves."""
@@ -5475,11 +5479,14 @@ class ShipShore(unittest.TestCase):
         self.assertFalse(Walker._skip_down(plenty, way, 0))
         self.assertFalse(Walker._skip_down(breathing, way, 2), "never the last (dry) point")
         pier = {"pos": [-3725.4, -575.2, 6.1], "swimming": False, "breath": None}   # 08:23:35 Owenfrost on the boards
-        self.assertTrue(Walker._skip_down(pier, [[-3738.0, -562.0, -12.0], [-3738.0, -562.0, 8.0], [-3712.0, -704.0, 6.6]], 0))
+        self.assertTrue(Walker._dry_landed(pier, [-3712.0, -704.0, 6.6]))
+        stale = {"pos": [-3708.8, -562.5, -13.9], "swimming": False, "breath": None}   # a stale dry reading under it
+        self.assertFalse(Walker._dry_landed(stale, [-3712.0, -704.0, 6.6]), "under the hull is no pier")
+        self.assertFalse(Walker._dry_landed(dict(pier, transport=True), [-3712.0, -704.0, 6.6]), "aboard")
         wd = AubWorld()
         w = walker(wd, ship_near_yd=200.0)
         got = w._shore_of([-3709.5, -575.1, 0.0])
-        self.assertEqual(got[0], [-3732.0, -562.0, -12.0], "the Auberdine berth's own way, not the Theramore pier's")
+        self.assertEqual(got[0], [-3735.0, -562.0, -12.0], "the Auberdine berth's own way, not the Theramore pier's")
 
     def test_the_config_entry_checks(self):
         ok = config._ok

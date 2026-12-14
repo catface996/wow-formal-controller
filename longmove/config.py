@@ -331,14 +331,14 @@ DEFAULTS["ship_dock_s"] = [
 # move_to it while the ship is docked (a move_to off a vehicle at a station steps off), and the way ashore of those in
 # the water. A stop is the entry whose at is within ship_near_yd (2-D) of where the ship docked; none: leave_transport.
 # via: points walked in turn before dry (msg_fb7d28056e44, the navigator's 08:10 test at Menethil's Auberdine berth:
-# both a move_to off and leave_transport land at z -14.3 under the hull; under water 28 yd west, then straight up, then
+# both a move_to off and leave_transport land at z -14.3 under the hull; under water 26 yd west, then straight up, then
 # the shallows south to the shore). Measured points only (07:09 Menethil: the party's ship_wait spot on the Theramore
 # pier; 08:10 the navigator's); the others when walked.
 DEFAULTS["ship_shore"] = [
     {"at": [-3905.2, -585.8], "dry": [-3894.4, -632.9, 6.4], "name": "Menethil Harbor (Menethil - Theramore)"},
     # msg_83ec6073f7f4 2: off the hull as short a way as works: the navigator 08:23 "x > -3730 the hull takes you
-    # back on deck", so 22 yd west (x -3732) rather than 28
-    {"at": [-3709.5, -575.1], "via": [[-3732.0, -562.0, -12.0], [-3732.0, -562.0, 8.0]], "dry": [-3712.0, -704.0, 6.6],
+    # back on deck", plus the clear stage's 4 yd arrival tolerance (review-penalty 2): x -3735, not -3738 (08:10)
+    {"at": [-3709.5, -575.1], "via": [[-3735.0, -562.0, -12.0], [-3735.0, -562.0, 8.0]], "dry": [-3712.0, -704.0, 6.6],
      "name": "Menethil Harbor (Menethil - Auberdine)"},
 ]
 

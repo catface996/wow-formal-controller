@@ -6198,14 +6198,20 @@ class Walker:
         p, q = pt((m or {}).get("pos")), way[i]
         if p is None or i >= len(way) - 1 or q[2] > p[2] - SHORE_ARRIVE_DZ:
             return False
-        if (m or {}).get("swimming") is False and not (m or {}).get("transport"):
-            return True      # the navigator 08:23: the leave put Owenfrost on the pier boards, dry: no dive, walk on
         b = (m or {}).get("breath")
         drains = isinstance(b, dict) and b.get("state") == "draining"
         if drains:
             left = b.get("remaining_sec")
             return isinstance(left, (int, float)) and left < SHORE_AIR_S
         return d2(p, q) <= SHORE_SKIP_YD
+
+    @staticmethod
+    def _dry_landed(m, dry):
+        """Out of the water off the ship: his status says not swimming, no transport flag, and he stands at least as high
+        as the dry point less SHORE_ARRIVE_DZ (a pier deck, not a stale reading under the hull; review-penalty 1)."""
+        p = pt((m or {}).get("pos"))
+        return (p is not None and (m or {}).get("swimming") is False and not (m or {}).get("transport")
+                and p[2] >= dry[2] - SHORE_ARRIVE_DZ)
 
     @staticmethod
     def _reached(m, q, prev):
@@ -6526,13 +6532,17 @@ class Walker:
                 # msg_fb7d28056e44: each one walks the way off in turn (under water from the hull, up, the shallows)
                 for n in alive:
                     i = idx.get(n, 0)
-                    if mem[n].get("swimming") is False and not mem[n].get("transport"):
-                        i = max(i, len(way) - 1)   # landed dry (the navigator 08:23: on the pier boards): the dry point
                     while i < len(way) and (self._reached(mem[n], way[i], way[i - 1] if i else None)
                                             or self._skip_down(mem[n], way, i)):
                         i += 1
                     if i != idx.get(n, 0):
                         idx[n] = i
+                        sent.pop(n, None)
+                    # landed dry (the navigator 08:23: on the pier boards, z 6): the dry point, judged afresh each tick
+                    # (review-penalty 1: a stale dry reading under the hull falls back to the way's points next tick)
+                    dry_now = self._dry_landed(mem[n], way[-1]) and i < len(way) - 1
+                    if dry_now != r.setdefault("dry_j", {}).get(n, False):
+                        r["dry_j"][n] = dry_now
                         sent.pop(n, None)
                 todo = [n for n in alive if idx.get(n, 0) < len(way)]
             else:
@@ -6546,14 +6556,22 @@ class Walker:
                 if todo and way is not None:
                     self._ashore(alive, mem, now, way[-1])    # still wet ones: the dry point
                 return self._next()
+            settle = 2.0 + float(v.get("status_s") or 1)
             for n in todo:
                 if now - sent.get(n, -1e9) < c["resend_s"] + 1:
                     continue
+                if n in aboard and now - r["t0"] < settle:
+                    continue     # his flag may lag the leave by a tick or two: no dive order to one on the pier yet
+                if way is not None and not (r.get("dry_j") or {}).get(n) and mem[n].get("swimming") is not True:
+                    q, p = way[idx.get(n, 0)], pt(mem[n].get("pos"))
+                    if p is not None and q[2] < p[2] - SHORE_ARRIVE_DZ:
+                        continue   # a dive point only to one his status says swims (unknown / dry: no dive order)
                 try:
                     if n in aboard and way is None:
                         self._call(n, "leave_transport", now=True)
                     else:
-                        to = way[idx.get(n, 0)] if way is not None else self._off_berth(pt(mem[n]["pos"]), berth)
+                        to = (way[-1] if (r.get("dry_j") or {}).get(n) else way[idx.get(n, 0)]) if way is not None \
+                            else self._off_berth(pt(mem[n]["pos"]), berth)
                         self._call(n, "move_to", now=n in aboard, x=round(to[0], 2), y=round(to[1], 2),
                                    z=round(to[2], 2))
                 except Exception:  # noqa: BLE001  logged in _call; again after resend_s

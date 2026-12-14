@@ -160,7 +160,27 @@ class PlannerTests(unittest.TestCase):
         b1 = next(s for s in pen if s.kind == "boat")
         self.assertEqual(b1.seconds, b0.seconds, "the time shown is the ship's own")
         self.assertEqual(b1.info.get("penalty_s"), 600.0)
-        self.assertEqual(rc.DEFAULTS["boat_penalty_s"], {"295": 600}, "Menethil - Auberdine (msg_83ec6073f7f4)")
+        self.assertEqual(rc.DEFAULTS["boat_penalty_s"], {"295:7": 800}, "landing at Menethil (msg_83ec6073f7f4)")
+
+    def test_a_penalty_per_landing_stop_and_a_choice(self):
+        """review-penalty 3/4/7: "<path>:<stop>" only on legs landing there; with a flight as the other way the
+        penalised ship loses, without it it is still taken; inf is ignored (no route lost)."""
+        data = copy.deepcopy(DATA)
+        # a flight Alpha (Kalimdor) -> Delta (Eastern Kingdoms), slower than the ship
+        data["flight_paths"].append({"id": 13, "kind": "flight", "from_id": 1, "to_id": 5, "price_copper": 10,
+                                     "length_yd": 12000.0, "waypoints": []})
+        mk = lambda pen: World(copy.deepcopy(data), rc.merged({"faction": "alliance", "max_rounds": 12,  # noqa: E731
+                                                            "transports": {"20": {"name": "Ship", "faction": "both"}},
+                                                            "boat_penalty_s": pen}), [])
+        s, e = pt("S", 1, 0, 290), pt("E", 0, 0, 0, kind="end")
+        free = [x.kind for x in plan(mk({"20:0": 0}), s, e, estimate)]
+        self.assertIn("boat", free, "the ship is quicker")
+        land_ek = [x.kind for x in plan(mk({"20:3": 5000}), s, e, estimate)]
+        self.assertNotIn("boat", land_ek, "landing at stop 3 is penalised: the flight")
+        other = [x.kind for x in plan(mk({"20:0": 5000}), s, e, estimate)]
+        self.assertIn("boat", other, "a penalty on landing at the other stop does not touch this way")
+        inf = [x.kind for x in plan(mk({"20": float("inf")}), s, e, estimate)]
+        self.assertIn("boat", inf, "inf ignored")
 
     def test_no_zero_length_walk(self):
         w = world()
