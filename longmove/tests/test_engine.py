@@ -5479,7 +5479,7 @@ class ShipShore(unittest.TestCase):
         wd = AubWorld()
         w = walker(wd, ship_near_yd=200.0)
         got = w._shore_of([-3709.5, -575.1, 0.0])
-        self.assertEqual(got[0], [-3738.0, -562.0, -12.0], "the Auberdine berth's own way, not the Theramore pier's")
+        self.assertEqual(got[0], [-3732.0, -562.0, -12.0], "the Auberdine berth's own way, not the Theramore pier's")
 
     def test_the_config_entry_checks(self):
         ok = config._ok

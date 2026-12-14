@@ -148,6 +148,20 @@ class PlannerTests(unittest.TestCase):
         segs = plan(w, pt("S", 1, 0, 0), pt("E", 0, 0, 0, kind="end"), estimate)
         self.assertIn("boat", [s.kind for s in segs])
 
+    def test_a_ship_penalty_costs_but_the_shown_time_stays(self):
+        """wow commander msg_83ec6073f7f4: boat_penalty_s adds to a ship path's planning cost only: with an equal or
+        cheaper other way it loses; alone it is still taken, its seconds as before."""
+        base = plan(world(), pt("S", 1, 0, 0), pt("E", 0, 0, 0, kind="end"), estimate)
+        cfg = rc.merged({"faction": "alliance", "transports": {"20": {"name": "Ship", "faction": "both"}},
+                         "max_rounds": 12, "boat_penalty_s": {"20": 600}})
+        w = World(copy.deepcopy(DATA), cfg, [])
+        pen = plan(w, pt("S", 1, 0, 0), pt("E", 0, 0, 0, kind="end"), estimate)
+        b0 = next(s for s in base if s.kind == "boat")
+        b1 = next(s for s in pen if s.kind == "boat")
+        self.assertEqual(b1.seconds, b0.seconds, "the time shown is the ship's own")
+        self.assertEqual(b1.info.get("penalty_s"), 600.0)
+        self.assertEqual(rc.DEFAULTS["boat_penalty_s"], {"295": 600}, "Menethil - Auberdine (msg_83ec6073f7f4)")
+
     def test_no_zero_length_walk(self):
         w = world()
         segs = plan(w, pt("S", 1, 0, 0), pt("E", 1, 5000, 0, kind="end"), estimate)

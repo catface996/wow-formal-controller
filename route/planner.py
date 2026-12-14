@@ -89,7 +89,7 @@ def plan(world, start, end, walk_cost, max_walk_yd=None, home=None, hearth_s=30.
                     continue
                 used = ships | {seg.info["path"]}
             nxt = (seg.b.key, seg.kind, used)
-            c = cost + seg.seconds
+            c = cost + seg.seconds + (seg.info.get("penalty_s") or 0.0)   # msg_83ec6073f7f4: a ship not preferred
             if c < best.get(nxt, float("inf")) - 1e-9:
                 best[nxt] = c
                 back[nxt] = (seg, state)

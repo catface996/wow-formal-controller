@@ -151,9 +151,12 @@ class World:
                     if k != j:
                         delays += w[k]["delay"]
                 secs = wait + yd / sp["boat_yd_s"] + delays + jumps * sp["map_change_s"] + sp["boat_overhead_s"]
+                pen = (self.cfg.get("boat_penalty_s") or {}).get(str(path["id"]))
                 self._edge(Edge("boat", f"d:{path['id']}:{i}", f"d:{path['id']}:{j}", secs, yd=yd,
                                 info={"path": path["id"], "transport": t["name"], "wait_s": round(wait),
-                                      "period_s": round(period), "map_changes": jumps}))
+                                      "period_s": round(period), "map_changes": jumps,
+                                      **({"penalty_s": float(pen)} if isinstance(pen, (int, float))
+                                         and not isinstance(pen, bool) and pen > 0 else {})}))
 
     def _link(self, i, ln, tol):
         if ln.get("faction", "both") not in (self.faction, "both"):

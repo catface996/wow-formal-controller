@@ -336,7 +336,9 @@ DEFAULTS["ship_dock_s"] = [
 # pier; 08:10 the navigator's); the others when walked.
 DEFAULTS["ship_shore"] = [
     {"at": [-3905.2, -585.8], "dry": [-3894.4, -632.9, 6.4], "name": "Menethil Harbor (Menethil - Theramore)"},
-    {"at": [-3709.5, -575.1], "via": [[-3738.0, -562.0, -12.0], [-3738.0, -562.0, 8.0]], "dry": [-3712.0, -704.0, 6.6],
+    # msg_83ec6073f7f4 2: off the hull as short a way as works: the navigator 08:23 "x > -3730 the hull takes you
+    # back on deck", so 22 yd west (x -3732) rather than 28
+    {"at": [-3709.5, -575.1], "via": [[-3732.0, -562.0, -12.0], [-3732.0, -562.0, 8.0]], "dry": [-3712.0, -704.0, 6.6],
      "name": "Menethil Harbor (Menethil - Auberdine)"},
 ]
 

@@ -26,6 +26,10 @@ DEFAULTS = {
     "known_nodes": {},
     "dock_points": {},
     "transports": {},
+    # wow commander msg_83ec6073f7f4: a ship path's extra planning cost (seconds added to its legs' cost only, not to
+    # the time shown): 295 Menethil - Auberdine, its Menethil berth puts the party under the hull (Owenheal 17.7 s of
+    # air, 2026-12-14 08:19); the Theramore ship (a dry pier) or a flight wins when there is one
+    "boat_penalty_s": {"295": 600},
 }
 
 
