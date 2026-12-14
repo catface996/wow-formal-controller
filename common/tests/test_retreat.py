@@ -226,6 +226,28 @@ class Start(unittest.TestCase):
             r = p.round()
             self.assertEqual(r["on"], on, (rank, r))
 
+    def test_an_elite_running_past_at_50_yd_is_no_retreat(self):
+        """review-elite 2: one elite 4 levels up (3 x 1.2^4 = 6.2, the line alone) running past 50 yd off at 7 yd/s:
+        it closes only a little of its speed: no retreat. The same one heading straight in from 57 yd: a retreat."""
+        p = Party()
+        p.walk_in()
+        p.mobs.append((mob("e1", (p.x + 40, 50.0, 0), rank="elite", level=28), (-7.0, 0.0)))   # passes, 50 yd off
+        for _ in range(4):
+            r = p.round()
+        self.assertFalse(r["on"], r)
+        p = Party()
+        p.walk_in()
+        p.coming(1, at=57.0, speed=5.0, rank="elite", level=28)
+        p.round()
+        self.assertTrue(p.round()["on"])
+
+    def test_an_elite_beyond_60_yd_does_not_count_yet(self):
+        p = Party()
+        p.walk_in()
+        p.coming(2, at=75.0, speed=5.0, rank="elite")    # 70, then 65 yd
+        p.round()
+        self.assertFalse(p.round()["on"])
+
     def test_the_level_counts(self):
         p = Party()
         p.walk_in()

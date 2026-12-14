@@ -196,12 +196,7 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
     # walk into the fight); one within elite_yd of a mob: not that mob
     bigs = [m for m in mobs if str(m.get("rank") or "normal").lower() in BIG]
     ey = cfg.get("elite_yd", DEFAULTS["elite_yd"])
-    near_main = sorted((d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey) if ey else []
-    if near_main:
-        d, b = near_main[0][0], near_main[0][1]
-        # the distance after "；视野里的怪": the runner logs a new line only when the part before it changes
-        return None, (f"没有合适的怪：精英 {b.get('name')}（{b.get('level')} 级 {b.get('rank')}）在主力 {ey:g} 码内，"
-                      f"不拉怪，等它走开；视野里的怪：它在 {d:.0f} 码外")
+    near_main = [(d2(_pos(b), mp), b) for b in bigs if d2(_pos(b), mp) <= ey] if ey else []
     named = [m for m in alive_mobs((record or {}).get("mobs")) if m.get("reaction") == "neutral"
              and str(m.get("name") or "").lower() in names]       # a neutral one only when it is a target
     out, why = [], {}
@@ -248,15 +243,23 @@ def pick(record, main, cfg, center, skip=(), zones=(), pairs=False, wet=()):
         if inside_zone(p, zones) or line_zone(mp, p, zones):
             why["zone"] = why.get("zone", 0) + 1
             continue
-        if ey and any(d2(_pos(b), p) <= ey for b in bigs if b is not m):
+        # review-elite 3: near the mob, or near the main's way to it (the walk there passes it)
+        if ey and any(d2(_pos(b), p) <= ey or seg_dist(_pos(b), mp, p) <= ey for b in bigs if b is not m):
             why["elite_near"] = why.get("elite_near", 0) + 1
             continue
         if wet and not cfg.get("water_ok") and under_water(p, wet):
             why["water"] = why.get("water", 0) + 1
             continue
         out.append(((0 if wanted else 1) + (2 if pair else 0), d2(mp, p), dict(m, pair=pair) if pair else m))
+    disp = {str(x).strip().lower(): str(x).strip() for x in cfg.get("targets") or [] if str(x).strip()}
+    if near_main:
+        d, b = min(near_main, key=lambda t: t[0])    # review-elite 1: by distance only (two at one distance)
+        # the distance after "；视野里的怪" (the runner logs a new line only when the part before it changes); the
+        # missing targets after it too (review-elite 5)
+        rest = empty_why(why, names, mobs + named, center, cfg, disp).lstrip("：")
+        return None, (f"没有合适的怪：精英 {b.get('name')}（{b.get('level')} 级 {b.get('rank')}）在主力 {ey:g} 码内，"
+                      f"不拉怪，等它走开；视野里的怪：精英在 {d:.0f} 码外" + (f"；{rest}" if rest else ""))
     if not out:
-        disp = {str(x).strip().lower(): str(x).strip() for x in cfg.get("targets") or [] if str(x).strip()}
         return None, "没有合适的怪" + empty_why(why, names, mobs + named, center, cfg, disp)
     w, d, m = min(out, key=lambda x: (x[0], x[1]))
     pr = m.get("pair")

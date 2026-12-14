@@ -81,6 +81,33 @@ class Pick(unittest.TestCase):
         self.assertIsNone(m)
         self.assertIn("60 码内有精英 1 只", why)
 
+    def test_two_elites_at_one_distance_no_crash(self):
+        """review-elite 1: two elites the same distance from the main (a tie compared the mobs: TypeError)."""
+        m, why = core.pick(record([mob(1, -30), mob(8, 30, y=40, rank="elite"), mob(9, 40, y=30, rank="elite")]),
+                           "Owentank", C, [0, 0])
+        self.assertIsNone(m)
+        self.assertIn("50 码外", why)
+
+    def test_an_elite_near_the_way_to_the_mob(self):
+        """review-elite 3: the giant 63 yd from the main and from the mob but 32 yd off the way between them."""
+        rec = record([mob(1, 80, y=0), mob(9, 25, y=32, rank="elite")])
+        rec["members"]["Owentank"]["pos"] = [-30.0, 0.0, 0.0]
+        m, why = core.pick(rec, "Owentank", C, [0, 0])
+        self.assertIsNone(m)
+        self.assertIn("60 码内有精英", why)
+
+    def test_a_neutral_elite_does_not_count(self):
+        m, _ = core.pick(record([mob(1, 30), mob(9, -50, rank="elite", reaction="neutral")]), "Owentank", C, [0, 0])
+        self.assertEqual(m["id"], "1")
+
+    def test_the_elite_wait_still_names_missing_targets(self):
+        """review-elite 5: with targets set, the reason keeps saying which are not in view."""
+        c = dict(C, targets=["Kolkar Centaur"])
+        m, why = core.pick(record([mob(1, 30), mob(9, -50, rank="elite")]), "Owentank", c, [0, 0])
+        self.assertIsNone(m)
+        self.assertIn("没有 Kolkar Centaur", why)
+        self.assertNotIn("Kolkar", why.split("；视野里的怪")[0])
+
     def test_elite_yd_0_turns_it_off(self):
         m, _ = core.pick(record([mob(1, 30), mob(9, -50, rank="elite")]), "Owentank", dict(C, elite_yd=0), [0, 0])
         self.assertEqual(m["id"], "1")

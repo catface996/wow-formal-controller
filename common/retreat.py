@@ -5,9 +5,10 @@ User 2026-12-06: "增加另外一个机制，就是整个team大撤退，发现�
 "先按照你的建议来写一个版本，记录好日志，方便后续的分析优化" (my eight proposals as they were) and "不同角色的加权值不一样，比如，
 队伍没了tank，没人抗，不容打赢，没了治疗，也不容易打赢".
 
-  threat   every mob fighting the party (on a living member's attackers) and every hostile mob coming at it (within
-           COMING_YD of the nearest member, an elite / rare / boss within COMING_BIG_YD (60, msg_8deacd5ac8d6), and closing in by COMING_YD_S or more, its own movement over the last
-           ~2 s against where the members stand now). Each weighs its rank (RANK_WEIGHT: normal 1, rare 2, elite 3,
+  threat   every mob fighting the party (on a living member's attackers) and every hostile mob coming at it: within
+           COMING_YD of the nearest member and closing in by COMING_YD_S or more, its own movement over the last ~2 s
+           against where the members stand now; an elite / rare / boss also from COMING_BIG_YD (60) when at least
+           COMING_BIG_HEADING of its own speed is closing in (msg_8deacd5ac8d6). Each weighs its rank (RANK_WEIGHT: normal 1, rare 2, elite 3,
            rare elite 4, boss 10; unknown 1) times its level against the party's average (x1.2 a level above, x0.8 a
            level below, at least 0.3). threat = the sum. Only the mobs on the main's map count (2026-12-08 10:51,
            Shadowfang Keep: the main walked out of the instance to map 0 while the other four fought Rethilgore's
@@ -107,6 +108,7 @@ except Exception:  # noqa: BLE001  module 2 starts all the same: no mob is a gua
 
 COMING_YD, COMING_YD_S = 40.0, 2.0
 COMING_BIG_YD = 60.0   # wow commander msg_8deacd5ac8d6 (2): an elite / rare / boss (BIG_RANKS) counts as coming from here
+COMING_BIG_HEADING = 0.7   # ... beyond COMING_YD only when this share of its own speed or more is closing in
 RANK_WEIGHT = {"normal": 1.0, "rare": 2.0, "elite": 3.0, "rare_elite": 4.0, "boss": 10.0}
 LEVEL_UP, LEVEL_DOWN, LEVEL_MIN = 1.2, 0.8, 0.3
 HERE_YD = 100.0       # the default of config retreat_here_yd (160 since 2026-12-12, wow commander msg_143ab8e4e5f9)
@@ -332,17 +334,21 @@ class Retreat:
         for k in set(att) | set(mobs):
             x = mobs.get(k)
             yd = min((_d3(x["pos"], p) for p in now_pos), default=None) if x else None
-            closing = None
+            closing = speed = None
             if x and now_pos:
                 old = [(t, p) for t, p in self.track.get(k, [])[:-1] if ts - t >= 0.5]
                 if old:
                     t0, p0 = old[0]
                     closing = (min(_d3(p0, p) for p in now_pos) - yd) / (ts - t0)
+                    speed = _d3(p0, x["pos"]) / (ts - t0)
             if k in att:
                 how = "fighting"
-            elif x and x.get("reaction") == "hostile" and yd is not None \
-                    and yd <= (COMING_BIG_YD if str(x.get("rank") or "").lower() in BIG_RANKS else COMING_YD) \
-                    and closing is not None and closing >= COMING_YD_S:
+            elif x and x.get("reaction") == "hostile" and yd is not None and closing is not None \
+                    and closing >= COMING_YD_S and (yd <= COMING_YD or (
+                        str(x.get("rank") or "").lower() in BIG_RANKS and yd <= COMING_BIG_YD
+                        and speed is not None and closing >= COMING_BIG_HEADING * speed)):
+                # review-elite 2: the 40-60 yd band only for one heading at the party (most of its own movement is
+                # closing in), not an elite running past
                 how = "coming"
             else:
                 continue
